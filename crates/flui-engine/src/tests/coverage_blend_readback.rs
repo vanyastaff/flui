@@ -50,6 +50,7 @@ use flui_painting::{
 
 use crate::{
     headless::HeadlessRenderer,
+    pipelines::effects::GradientKind,
     tests::blend_oracle::{
         CLIP_HEIGHT, CLIP_LEFT, CLIP_RADIUS, CLIP_TOP, CLIP_WIDTH, EdgeSamples, FRINGE_COVERAGE,
         SIDE, assert_pixel, coverage_correct as coverage_correct_for,
@@ -80,14 +81,62 @@ fn off_the_grid(canvas: &mut Canvas) {
 /// Paints `DESTINATION` over the surface, then `SOURCE` with `mode` through an
 /// anti-aliased rounded clip whose left edge falls mid-column.
 fn blend_through_an_anti_aliased_clip(renderer: &HeadlessRenderer, mode: BlendMode) -> EdgeSamples {
-    try_blend_through_an_anti_aliased_clip(renderer, mode)
+    try_blend_through_an_anti_aliased_clip(renderer, mode, None)
+        .expect("the admitted capture must rasterize the scene")
+}
+
+/// [`blend_through_an_anti_aliased_clip`] with `SOURCE` drawn as a gradient
+/// of `kind` whose every stop is `SOURCE`, so the gradient pipeline of that
+/// kind blends it.
+fn gradient_through_an_anti_aliased_clip(
+    renderer: &HeadlessRenderer,
+    mode: BlendMode,
+    kind: GradientKind,
+) -> EdgeSamples {
+    let colors = vec![SOURCE, SOURCE];
+    let stops = Some(vec![0.0, 1.0]);
+    let centre = Offset::new(f64::from(SIDE) / 2.0, f64::from(SIDE) / 2.0);
+    let shader = match kind {
+        GradientKind::Linear => Shader::LinearGradient {
+            from: Offset::new(0.0, 0.0),
+            to: Offset::new(f64::from(SIDE), 0.0),
+            colors,
+            stops,
+            tile_mode: TileMode::Clamp,
+        },
+        GradientKind::Radial => Shader::RadialGradient {
+            center: centre,
+            radius: f64::from(SIDE),
+            colors,
+            stops,
+            tile_mode: TileMode::Clamp,
+            focal: None,
+            focal_radius: None,
+        },
+        GradientKind::Sweep => Shader::SweepGradient {
+            center: centre,
+            colors,
+            stops,
+            tile_mode: TileMode::Clamp,
+            start_angle: 0.0,
+            end_angle: f64::from(std::f32::consts::TAU),
+        },
+    };
+    try_blend_through_an_anti_aliased_clip(renderer, mode, Some(shader))
         .expect("the admitted capture must rasterize the scene")
 }
 
 fn try_blend_through_an_anti_aliased_clip(
     renderer: &HeadlessRenderer,
     mode: BlendMode,
+    shader: Option<Shader>,
 ) -> crate::Result<EdgeSamples> {
+    let mut source = Paint::fill(SOURCE)
+        .with_anti_alias(false)
+        .with_blend_mode(mode);
+    if let Some(shader) = shader {
+        source = source.with_shader(shader);
+    }
     let full_surface = Rect::from_xywh(0.0, 0.0, f64::from(SIDE as f32), f64::from(SIDE as f32));
 
     let tree = {
@@ -112,12 +161,7 @@ fn try_blend_through_an_anti_aliased_clip(
             ClipOp::Intersect,
             Clip::AntiAlias,
         );
-        canvas.draw_rect(
-            full_surface,
-            &Paint::fill(SOURCE)
-                .with_anti_alias(false)
-                .with_blend_mode(mode),
-        );
+        canvas.draw_rect(full_surface, &source);
         canvas.restore();
         builder.add_picture(canvas.finish());
         builder.build()
@@ -241,6 +285,13 @@ fn modes_that_cannot_absorb_coverage_feather_their_partially_covered_edge(
 /// which draws them through a pipeline of their own or isolated: the fold
 /// changes no pixel. `SrcOver` keeps its own pipeline and is read beside
 /// them.
+///
+/// A shape takes the folded shape pipeline under the clip's partial
+/// coverage for every folded mode but `Plus`, which no blend factor undoes
+/// the clamp of: it composites through the portable path on both devices.
+/// A gradient of each kind takes the folded gradient pipeline of its kind
+/// for the same modes, so the mode each instance carries in its flags is
+/// read back for all three.
 fn folded_modes_match_the_coverage_correct_definition(
     native: &HeadlessRenderer,
     portable: &HeadlessRenderer,
@@ -250,32 +301,43 @@ fn folded_modes_match_the_coverage_correct_definition(
         return;
     }
     let mut failures = Vec::new();
+    let fills = [
+        None,
+        Some(GradientKind::Linear),
+        Some(GradientKind::Radial),
+        Some(GradientKind::Sweep),
+    ];
     for mode in crate::pipelines::variants::FOLDED_MODES
         .into_iter()
         .chain([BlendMode::SrcOver])
     {
         for (device, renderer) in [("folded", native), ("one source", portable)] {
-            let samples = blend_through_an_anti_aliased_clip(renderer, mode);
-            if std::panic::catch_unwind(|| {
-                assert_pixel(
-                    samples.outside_the_clip,
-                    coverage_correct(mode, 0.0),
-                    "outside the clip",
-                );
-                assert_pixel(
-                    samples.partially_covered,
-                    coverage_correct(mode, FRINGE_COVERAGE),
-                    "partially covered",
-                );
-                assert_pixel(
-                    samples.fully_covered,
-                    coverage_correct(mode, 1.0),
-                    "fully covered",
-                );
-            })
-            .is_err()
-            {
-                failures.push((mode, device));
+            for fill in fills {
+                let samples = match fill {
+                    None => blend_through_an_anti_aliased_clip(renderer, mode),
+                    Some(kind) => gradient_through_an_anti_aliased_clip(renderer, mode, kind),
+                };
+                if std::panic::catch_unwind(|| {
+                    assert_pixel(
+                        samples.outside_the_clip,
+                        coverage_correct(mode, 0.0),
+                        "outside the clip",
+                    );
+                    assert_pixel(
+                        samples.partially_covered,
+                        coverage_correct(mode, FRINGE_COVERAGE),
+                        "partially covered",
+                    );
+                    assert_pixel(
+                        samples.fully_covered,
+                        coverage_correct(mode, 1.0),
+                        "fully covered",
+                    );
+                })
+                .is_err()
+                {
+                    failures.push((mode, device, fill));
+                }
             }
         }
     }

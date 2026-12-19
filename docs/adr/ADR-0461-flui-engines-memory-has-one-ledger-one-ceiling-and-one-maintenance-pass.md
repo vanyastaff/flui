@@ -266,7 +266,7 @@ and `ReclaimMode`. A reclaim is the same order with a target:
 |---|---|
 | idle release, no window drew for a while (`RasterBackend::reclaim_transient`) | the transient class (`memory::evict_class`), the replay's held textures, batch and segment scratch; while a `Critical` notice holds, each window's spare |
 | `Moderate` | the transient class, and the cache class down to half the budget, oldest first, what the last draw used kept; ends a `Critical` notice's hold |
-| `Critical` | the transient and cache classes whole, the glyph atlas reset, fragment programs, scratch; each shown window's spare once, and a hold on the spares until a `Moderate` notice or until 120 draws (`IDLE_EVICTION_DRAWS`, the transient class's age) pass with no new `Critical` |
+| `Critical` | the transient and cache classes whole, the glyph atlas reset, the pipelines of fragment programs nobody registered (a registered program's stay, ADR-0456 §1), scratch; each shown window's spare once, and a hold on the spares until a `Moderate` notice or until 120 draws (`IDLE_EVICTION_DRAWS`, the transient class's age) pass with no new `Critical` |
 | a frame out of GPU memory (ADR-0460) | what `Critical` frees through the same order, each window's spare once, the blitter's pipelines; no hold |
 
 A shown window keeps its committed target under `Critical`: it is what the screen shows, and

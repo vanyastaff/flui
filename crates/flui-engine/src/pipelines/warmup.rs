@@ -1,5 +1,5 @@
 //! The worker that builds a context's pipelines ahead of its frames
-//! (ADR-0420 §2, ADR-0456).
+//! (ADR-0456 §6).
 //!
 //! Driver compilation dominates a cold first frame: the eager set
 //! `PipelineSet::new` builds takes tens of milliseconds to hundreds on a
@@ -36,8 +36,7 @@ use crate::{
     device::domain::DeviceDomain,
     pipelines::{
         PipelineDevice, WarmupScope, deferred::DeferredPipeline, discard_logged,
-        library::PipelineLibrary, precompile::RegisteredPrograms, set::PipelineSet,
-        store::PipelineStore,
+        library::PipelineLibrary, registered::Programs, set::PipelineSet, store::PipelineStore,
     },
 };
 
@@ -60,7 +59,7 @@ struct Order {
     start: WarmupStart,
     /// The programs the context registered when it ordered, whose pipelines
     /// the answer carries (ADR-0456 §1).
-    programs: RegisteredPrograms,
+    programs: Programs,
     #[cfg(test)]
     panics: bool,
     /// The last sender of the orders, which the worker drops as it starts
@@ -114,7 +113,7 @@ pub(crate) struct PipelineWarmup {
     /// or is building, whatever the context has kept of it.
     ordered: Vec<(wgpu::TextureFormat, WarmupScope)>,
     /// The programs the context registered, which each order carries.
-    programs: RegisteredPrograms,
+    programs: Programs,
     /// How many orders the worker was given, and how many it has reported
     /// built.
     #[cfg(test)]
@@ -146,7 +145,7 @@ impl PipelineWarmup {
                 owed: Vec::new(),
                 owes_library: false,
                 ordered: Vec::new(),
-                programs: Arc::from([]),
+                programs: Programs::default(),
                 #[cfg(test)]
                 sent: 0,
                 #[cfg(test)]
@@ -160,8 +159,8 @@ impl PipelineWarmup {
 
     /// The programs the orders from now on carry: their pipelines are in
     /// every set the worker answers with or hands over (ADR-0456 §1).
-    pub(crate) fn set_programs(&mut self, programs: &RegisteredPrograms) {
-        self.programs = Arc::clone(programs);
+    pub(crate) fn set_programs(&mut self, programs: &Programs) {
+        self.programs = programs.clone();
     }
 
     /// Makes the worker panic in the next order it is given.
@@ -195,7 +194,7 @@ impl PipelineWarmup {
             format,
             scope,
             start,
-            programs: Arc::clone(&self.programs),
+            programs: self.programs.clone(),
             #[cfg(test)]
             panics: std::mem::take(&mut self.panic_in_next_order),
             #[cfg(test)]
@@ -223,9 +222,15 @@ impl PipelineWarmup {
         true
     }
 
-    /// Whether the worker takes orders: `false` once it has ended.
+    /// Whether the worker takes orders: `false` once it has ended, whether
+    /// or not a [`Self::poll`] or [`Self::wait`] has found that yet. Its
+    /// thread finishes only on a panic while this warm-up lives.
     pub(crate) fn serves(&self) -> bool {
         self.orders.is_some()
+            && self
+                .worker
+                .as_ref()
+                .is_some_and(|worker| !worker.is_finished())
     }
 
     /// Whether `format` is already ordered to `scope` or a wider one.
@@ -298,14 +303,24 @@ impl PipelineWarmup {
 
     /// Waits until the worker has built every order so far and saved the
     /// pipeline cache, keeping what it built for the context to take; a
-    /// panic of the worker is left for the frame that finds it.
+    /// panic of the worker is left for the frame that finds it, once the
+    /// worker's thread has finished unwinding.
     #[cfg(test)]
     pub(crate) fn settle(&mut self) {
         while self.settled < self.sent {
             match self.built.recv() {
                 Ok(Warmed::Settled(through)) => self.settled = through,
                 Ok(warmed) => self.waited.push_back(warmed),
-                Err(mpsc::RecvError) => return,
+                Err(mpsc::RecvError) => {
+                    while self
+                        .worker
+                        .as_ref()
+                        .is_some_and(|worker| !worker.is_finished())
+                    {
+                        std::thread::yield_now();
+                    }
+                    return;
+                }
             }
         }
     }
@@ -438,7 +453,10 @@ fn work(
             let builds_set = known.is_none() && held.is_none();
             let index = match (known, held) {
                 (Some(index), Some(held)) => {
-                    // What the frames built since is kept, not built again.
+                    // What the frames built since is kept, not built again:
+                    // the order's list first, so the programs the context
+                    // built for it are among what this set takes.
+                    sets[index].1.adopt_programs(&order.programs);
                     sets[index].1.absorb(*held);
                     index
                 }
@@ -566,7 +584,7 @@ mod tests {
     use super::{Order, PipelineWarmup, Warmed, WarmupStart};
     use crate::{
         device::domain::DeviceDomain,
-        pipelines::{WarmupScope, set::PipelineSet},
+        pipelines::{WarmupScope, registered::Programs, set::PipelineSet},
     };
 
     const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -781,7 +799,7 @@ mod tests {
                     format,
                     scope,
                     start,
-                    programs: Arc::from([]),
+                    programs: Programs::default(),
                     panics: false,
                     closes: None,
                 })
@@ -859,7 +877,7 @@ mod tests {
                     format,
                     scope: WarmupScope::EveryKey,
                     start,
-                    programs: Arc::from([]),
+                    programs: Programs::default(),
                     panics: false,
                     closes: None,
                 })
@@ -892,7 +910,7 @@ mod tests {
                 format: FORMAT,
                 scope: WarmupScope::EveryKey,
                 start: WarmupStart::Library,
-                programs: Arc::from([]),
+                programs: Programs::default(),
                 panics: false,
                 // The worker drops the last sender as it starts the set.
                 closes: Some(last),
@@ -987,6 +1005,74 @@ mod tests {
             Arc::strong_count(&domain),
             1,
             "the worker ended, and let the device go, before the drop returned"
+        );
+    }
+
+    /// The next set the worker hands over, past its reports of being idle.
+    fn next_set(warmup: &mut PipelineWarmup) -> Box<PipelineSet> {
+        loop {
+            match warmup.wait() {
+                Some(Warmed::Set(format, set)) => {
+                    assert_eq!(format, FORMAT);
+                    return set;
+                }
+                Some(Warmed::Settled(_)) => {}
+                Some(Warmed::Library(_)) => panic!("a set was ordered"),
+                None => panic!("the worker ended"),
+            }
+        }
+    }
+
+    /// A held set whose registered program the frame thread built, ordered
+    /// under the list that registers it, keeps that pipeline in the
+    /// worker's set: the worker takes the order's list before the set, so
+    /// it builds the program no second time.
+    ///
+    /// Red-check: absorb the held set before `adopt_programs` in `work` and
+    /// the set the worker hands over holds a pipeline it built again.
+    #[test]
+    fn a_held_sets_registered_program_is_not_built_again_by_the_worker() {
+        let Some((mut warmup, domain)) = warmup_or_skip("held program") else {
+            return;
+        };
+        let device = domain.device();
+        assert!(warmup.order(FORMAT, WarmupScope::FirstFrame, WarmupStart::Set));
+        let mut held = next_set(&mut warmup);
+        let program = flui_painting::paint::FragmentProgram::try_new(
+            "held",
+            "fn flui_fragment(_fc: vec2<f32>, _uv: vec2<f32>) -> vec4<f32> {
+                return vec4<f32>(0.0, 0.5, 0.0, 1.0);
+            }",
+            0,
+        )
+        .expect("a constant colour is a valid fragment program");
+        let listed = Programs::default()
+            .with(crate::ProgramDraws::new(program.clone()))
+            .expect("an empty list takes a program");
+        held.adopt_programs(&listed);
+        held.build_programs(device).expect("the program compiles");
+        let key = (
+            program.id().get(),
+            flui_painting::paint::BlendMode::SrcOver,
+            crate::pipelines::fragment_program::ProgramGeometry::Quad,
+        );
+        let registered = |set: &PipelineSet| {
+            set.fragment_programs
+                .as_ref()
+                .and_then(|cache| cache.registered_pipelines().get(&key).cloned())
+        };
+        let built = registered(&held).expect("the frame thread built the program");
+
+        warmup.set_programs(&listed);
+        assert!(warmup.order(
+            FORMAT,
+            WarmupScope::EveryKey,
+            WarmupStart::Held(Box::new(held.to_grow())),
+        ));
+        let grown = next_set(&mut warmup);
+        assert!(
+            registered(&grown) == Some(built),
+            "the worker kept the pipeline the frame thread built"
         );
     }
 }

@@ -4,7 +4,7 @@
 - **Date:** 2026-12-16
 - **Related:** [ADR-0422](ADR-0422-an-image-decodes-at-the-size-its-layout-can-show.md) (mip chains for
   `FilterQuality::Medium` and `High`),
-  [ADR-0420](ADR-0420-a-contexts-worker-builds-every-keyed-pipeline-ahead-of-the-frames.md) (closed
+  [ADR-0456](ADR-0456-off-frame-pipeline-warmup-folds-dual-source-blends-and-retains-precompiled-programs.md) (closed
   pipeline key space)
 - **Sources:** `crates/flui-painting/src/paint/canvas.rs` (`FilterQuality`, `VertexMode`,
   `VertexBlendMode`), `crates/flui-painting/src/display_list/payload.rs` (`VertexMesh`),

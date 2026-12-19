@@ -158,7 +158,7 @@ enum Asked {
 }
 
 /// The device a presentation pipeline is created on for whoever `asked`
-/// (ADR-0420 §1).
+/// (ADR-0456 §5).
 fn creator<'a>(
     device: &'a wgpu::Device,
     cache: Option<&'a wgpu::PipelineCache>,

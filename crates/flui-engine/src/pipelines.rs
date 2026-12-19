@@ -9,7 +9,7 @@ pub(crate) mod external_yuv;
 pub(crate) mod filters;
 pub(crate) mod fragment_program;
 pub(crate) mod library;
-pub(crate) mod precompile;
+pub(crate) mod registered;
 pub(crate) mod runs;
 pub(crate) mod samplers;
 pub(crate) mod set;
@@ -24,7 +24,7 @@ pub(crate) mod warmup;
 use std::cell::Cell;
 
 /// A device, the pipeline cache its pipelines are created through, and
-/// where a build a frame asked for is counted (ADR-0420 §1).
+/// where a build a frame asked for is counted (ADR-0456 §5).
 ///
 /// The only caller of `wgpu::Device::create_render_pipeline` is
 /// [`Self::create_render_pipeline`], so no site creates a pipeline outside
@@ -98,7 +98,7 @@ impl<'a> PipelineDevice<'a> {
         };
         #[expect(
             clippy::disallowed_methods,
-            reason = "ADR-0420 §1: the one site that creates a render pipeline"
+            reason = "ADR-0456 §5: the one site that creates a render pipeline"
         )]
         let pipeline = self.device.create_render_pipeline(&descriptor);
         // Counted once the pipeline exists: a create that unwinds (wgpu's

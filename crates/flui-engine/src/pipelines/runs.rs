@@ -5,7 +5,7 @@
 //! every run kind in such a pass binds a pipeline of that count (ADR-0454 §1).
 //! [`super::set::PipelineSet`] builds the one-sample [`RunPipelines`] with the
 //! set and the four-sample one at the head of the deferred warm-up list
-//! (ADR-0420 §2), or on the first frame that opens a four-sample pass before
+//! (ADR-0456 §6), or on the first frame that opens a four-sample pass before
 //! the warm-up reaches it.
 
 use crate::pipelines::{

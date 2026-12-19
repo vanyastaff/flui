@@ -20,7 +20,7 @@ use crate::{
 /// The filter passes' pipelines of one target format, sharing one pair of
 /// samplers.
 #[derive(Clone)]
-pub(crate) struct FilterPipelines {
+pub(crate) struct PassSet {
     pub(crate) advanced_blend: AdvancedBlendPipeline,
     pub(crate) color_matrix: ColorMatrixPipeline,
     pub(crate) morphology: MorphologyPipeline,
@@ -31,7 +31,7 @@ pub(crate) struct FilterPipelines {
     pub(crate) lut: LutPipeline,
 }
 
-impl FilterPipelines {
+impl PassSet {
     /// Every filter pipeline for `surface_format`, whose advanced blend
     /// composite binds `viewport_layout` at group 0.
     pub(crate) fn new(

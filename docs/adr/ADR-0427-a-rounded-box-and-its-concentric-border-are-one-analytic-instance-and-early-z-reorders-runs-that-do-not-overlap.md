@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-12-09)
 - **Date:** 2026-12-09
-- **Related:** [ADR-0420](ADR-0420-a-contexts-worker-builds-every-keyed-pipeline-ahead-of-the-frames.md) (every pipeline
+- **Related:** [ADR-0456](ADR-0456-off-frame-pipeline-warmup-folds-dual-source-blends-and-retains-precompiled-programs.md) (every pipeline
   here is built with the set, none on the frame path),
   [ADR-0425](ADR-0425-content-snaps-to-the-device-grid-in-its-rest-frame-and-a-transform-states-whether-it-is-moving.md)
   (a band's edges go through `fit_ring` like any ring)
@@ -31,7 +31,7 @@ raising the register cost of the common rectangle on tiling mobile GPUs?
 - Paint order is the contract: a reordered draw is exact or it is not reordered.
 - The fragment shader of the most common primitive (a rounded box) keeps its register count: a
   border adds one flat varying and two ALU operations, not a second distance field.
-- No pipeline is compiled on the frame path (ADR-0420): new variants are members of the set.
+- No pipeline is compiled on the frame path (ADR-0456): new variants are members of the set.
 - Every walk the replay adds per frame is bounded, and a warm frame allocates nothing
   (`warm_frame_allocations`).
 - Edges of a band land where a fill at the same coordinate lands (ADR-0425 §4).

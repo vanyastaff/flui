@@ -195,7 +195,7 @@ pub use executor::ExecutorHandle;
 pub use executor::{RasterExecutor, RasterPlacement, RasterSender};
 pub use gpu_context::GpuContext;
 pub use headless::HeadlessRenderer;
-pub use pipelines::precompile::ProgramPrecompileSpec;
+pub use pipelines::registered::{MAX_REGISTERED_PROGRAMS, ProgramDraws};
 #[cfg(not(target_arch = "wasm32"))]
 pub use pipelines::store::PIPELINE_CACHE;
 pub use surface::{FrameLatency, PendingSurface, SurfaceColor, SurfaceFactory};

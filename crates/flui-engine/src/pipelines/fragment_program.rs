@@ -4,7 +4,7 @@ use std::num::NonZeroU64;
 
 use bytemuck::{Pod, Zeroable};
 use flui_painting::paint::{BlendMode, FragmentProgram};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{PipelineDevice, variants::blend_state_for};
 #[cfg(not(target_arch = "wasm32"))]
@@ -191,13 +191,21 @@ pub(crate) struct FragmentProgramPipelines {
 
     pub(crate) host_layout: wgpu::BindGroupLayout,
     host_pipe_layout: wgpu::PipelineLayout,
-    fragment_pipelines: FxHashMap<(u64, BlendMode, ProgramGeometry), CachedFragmentPipeline>,
+    fragment_pipelines: FxHashMap<ProgramPipelineKey, CachedFragmentPipeline>,
     access_serial: u64,
-    /// The pipelines of the programs the context registered (ADR-0456 §1):
-    /// neither the bound of `fragment_pipelines` nor a memory trim lets one
-    /// go, only the program's unregistration.
-    registered: FxHashMap<(u64, BlendMode, ProgramGeometry), wgpu::RenderPipeline>,
+    /// The pipelines the context's registered programs ask for
+    /// (ADR-0456 §1): `registered` holds these and no other.
+    wanted: FxHashSet<ProgramPipelineKey>,
+    /// The pipelines of `wanted` built so far, by a registration, a warm-up
+    /// or the frame that first drew one: neither the bound of
+    /// `fragment_pipelines` nor a memory trim lets one go, only a
+    /// registration that no longer asks for it.
+    registered: FxHashMap<ProgramPipelineKey, wgpu::RenderPipeline>,
 }
+
+/// A fragment program's pipeline: the program's id, the blend mode it is
+/// drawn under and the geometry it fills.
+pub(crate) type ProgramPipelineKey = (u64, BlendMode, ProgramGeometry);
 
 /// The blend mode an image shader's or a fragment program's own pipeline
 /// draws a paint of `mode` under: a mode the frame composites through an
@@ -341,6 +349,7 @@ impl FragmentProgramPipelines {
             host_pipe_layout,
             fragment_pipelines: FxHashMap::default(),
             access_serial: 0,
+            wanted: FxHashSet::default(),
             registered: FxHashMap::default(),
         }
     }
@@ -419,7 +428,16 @@ impl FragmentProgramPipelines {
         geometry: ProgramGeometry,
     ) -> Result<&wgpu::RenderPipeline> {
         let key = (program.id().get(), mode, geometry);
-        if self.registered.contains_key(&key) {
+        if self.wanted.contains(&key) {
+            // A registered program's pipeline stays with the registration
+            // whoever builds it first, this frame included.
+            if !self.registered.contains_key(&key) {
+                let pipeline = match self.fragment_pipelines.remove(&key) {
+                    Some(cached) => cached.pipeline,
+                    None => self.compile(gpu, program, mode, geometry)?,
+                };
+                self.registered.insert(key, pipeline);
+            }
             return Ok(&self.registered[&key]);
         }
         self.access_serial = self.access_serial.saturating_add(1);
@@ -489,7 +507,7 @@ impl FragmentProgramPipelines {
         ))
     }
 
-    /// Builds the pipelines `spec` asks for that this cache does not keep
+    /// Builds the pipelines `draws` asks for that this cache does not keep
     /// for its registration, moving one the bounded cache holds instead of
     /// building it again.
     ///
@@ -498,26 +516,21 @@ impl FragmentProgramPipelines {
     pub(crate) fn build_registered(
         &mut self,
         gpu: PipelineDevice<'_>,
-        spec: &crate::pipelines::precompile::ProgramPrecompileSpec,
+        draws: &crate::pipelines::registered::ProgramDraws,
     ) -> Result<()> {
-        for (mode, geometry) in spec.pipelines() {
-            let key = (spec.program().id().get(), mode, geometry);
-            if self.registered.contains_key(&key) {
-                continue;
-            }
-            let pipeline = match self.fragment_pipelines.remove(&key) {
-                Some(cached) => cached.pipeline,
-                None => self.compile(gpu, spec.program(), mode, geometry)?,
-            };
-            self.registered.insert(key, pipeline);
+        for (mode, geometry) in draws.pipelines() {
+            let _pipeline = self.ensure_fragment_program(gpu, draws.program(), mode, geometry)?;
         }
         Ok(())
     }
 
-    /// Lets go of the registered pipelines of every program `keeps` does
-    /// not name: an unregistered program's pipelines leave with it.
-    pub(crate) fn retain_registered(&mut self, keeps: impl Fn(u64) -> bool) {
-        self.registered.retain(|(program, _, _), _| keeps(*program));
+    /// Takes `wanted` as the pipelines the registered programs ask for,
+    /// letting go of every registered pipeline outside it: an
+    /// unregistered program's, and the modes and geometries a program
+    /// registered again no longer names.
+    pub(crate) fn keep_registered(&mut self, wanted: FxHashSet<ProgramPipelineKey>) {
+        self.registered.retain(|key, _| wanted.contains(key));
+        self.wanted = wanted;
     }
 
     /// Lets go of the pipelines of the programs nobody registered, the
@@ -528,13 +541,13 @@ impl FragmentProgramPipelines {
 
     /// Takes the image-shader pipelines `other` built that this cache has
     /// not, `other` being a clone of this cache a warm-up built further
-    /// (ADR-0420 §2).
+    /// (ADR-0456 §6).
     ///
     /// The pipelines of the programs nobody registered are not taken: this
     /// cache evicts and reclaims them, and a clone made before that still
-    /// holds the ones it let go. Those of the registered programs are, and
-    /// the set that absorbs drops the ones whose program left the list
-    /// since ([`crate::pipelines::set::PipelineSet::release_unregistered`]).
+    /// holds the ones it let go. Of the registered programs' pipelines it
+    /// takes those this cache's registration asks for, so one a program
+    /// left behind when `other` was cloned stays out.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn absorb(&mut self, other: Self) {
         // Every field is named, so a cache added here is absorbed or does
@@ -545,6 +558,8 @@ impl FragmentProgramPipelines {
             // An application's programs: this cache's own to evict.
             fragment_pipelines: _,
             access_serial: _,
+            // This cache's registration is the current one.
+            wanted: _,
             // What `new` built, the same objects in both.
             surface_format: _,
             image_shader_layout: _,
@@ -559,7 +574,9 @@ impl FragmentProgramPipelines {
             self.image_shader_pipelines.entry(key).or_insert(pipeline);
         }
         for (key, pipeline) in registered {
-            self.registered.entry(key).or_insert(pipeline);
+            if self.wanted.contains(&key) {
+                self.registered.entry(key).or_insert(pipeline);
+            }
         }
     }
 
@@ -567,6 +584,14 @@ impl FragmentProgramPipelines {
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn program_pipelines(&self) -> usize {
         self.fragment_pipelines.len() + self.registered.len()
+    }
+
+    /// The registered pipelines this cache keeps, by key.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn registered_pipelines(
+        &self,
+    ) -> &FxHashMap<ProgramPipelineKey, wgpu::RenderPipeline> {
+        &self.registered
     }
 }
 

@@ -1,5 +1,5 @@
 //! Pipeline cache persistence, background worker warm-up ordering, and shared
-//! [`FramePainter`] checkout and panic recovery (`ADR-0420 §2`, `ADR-0305 §7`).
+//! [`FramePainter`] checkout and panic recovery (`ADR-0456 §6`, `ADR-0305 §7`).
 
 use std::sync::Arc;
 
@@ -19,17 +19,13 @@ use crate::{
     executor::SlotId,
     gpu_context::{GpuContext, slots::ContextSlot},
     painter::FramePainter,
-    pipelines::{
-        WarmupScope,
-        library::PipelineLibrary,
-        precompile::{self, ProgramPrecompileSpec},
-    },
+    pipelines::{WarmupScope, library::PipelineLibrary, registered::ProgramDraws},
 };
 
 impl GpuContext {
     /// Create the driver's pipeline cache from the data `storage` kept for
     /// this adapter, and save the cache's data there as the pipeline worker
-    /// builds (ADR-0420 §2), off the frame path. A driver without a disk
+    /// builds (ADR-0456 §6), off the frame path. A driver without a disk
     /// cache of its own (Android's Vulkan drivers) then compiles a pipeline
     /// once, not at every launch.
     ///
@@ -91,7 +87,7 @@ impl GpuContext {
     }
 
     /// Orders from the context's worker what it lacks of `format`'s
-    /// pipelines, to `scope` (ADR-0420 §2). wasm32 builds between frames
+    /// pipelines, to `scope` (ADR-0456 §6). wasm32 builds between frames
     /// instead ([`GpuContext::step_warmup`]).
     #[cfg_attr(
         target_arch = "wasm32",
@@ -298,7 +294,7 @@ impl GpuContext {
     }
 
     /// Check out the shared painter retargeted to `format` and `size`,
-    /// ordering and adopting warmed pipelines first (ADR-0420 §1, §2).
+    /// ordering and adopting warmed pipelines first (ADR-0456 §5, §6).
     pub(super) fn take_painter(
         &mut self,
         format: wgpu::TextureFormat,
@@ -385,23 +381,30 @@ impl GpuContext {
         });
     }
 
-    /// Registers `spec`'s program, whose pipelines this context builds ahead
+    /// Registers `draws`' program, whose pipelines this context builds ahead
     /// of the frames that draw it, in every format it draws to, and keeps
     /// through a memory trim and a device rebuild until
-    /// [`Self::unregister_fragment_program`] (ADR-0456 §1). A spec of a
-    /// program registered before takes its place.
+    /// [`Self::unregister_fragment_program`] (ADR-0456 §1). Draws of a
+    /// program registered before take its place, and the pipelines only
+    /// the earlier draws asked for go.
     ///
-    /// The sets this context holds build the pipelines now, and every set
-    /// made later (a new format's, a rebuilt device's) carries them when the
-    /// pipeline worker hands it over, or builds them on the frame that first
-    /// draws the program where no worker serves the context.
+    /// The sets this context holds build the pipelines now, after the sets
+    /// the pipeline worker still owes them arrive; a panic of the worker
+    /// found while waiting is logged and discarded, and the frames build
+    /// what it had not reached. Every set made later (a new format's, a
+    /// rebuilt device's) carries them when the worker hands it over, or
+    /// keeps each with the registration from the frame that first draws it
+    /// where no worker serves the context.
     ///
     /// # Errors
     /// [`Error::InvalidFragmentShader`](crate::error::Error::InvalidFragmentShader)
     /// when `naga` rejects the program, or the device binds no fragment
-    /// program; nothing is registered then.
-    pub fn register_fragment_program(&mut self, spec: ProgramPrecompileSpec) -> Result<()> {
-        let program = spec.program();
+    /// program, and
+    /// [`Error::RegisteredProgramLimit`](crate::error::Error::RegisteredProgramLimit)
+    /// when the context keeps [`crate::MAX_REGISTERED_PROGRAMS`] other
+    /// programs; nothing is registered then.
+    pub fn register_fragment_program(&mut self, draws: ProgramDraws) -> Result<()> {
+        let program = draws.program();
         crate::pipelines::fragment_program::validate_program(program)?;
         if !crate::pipelines::set::draws_fragment_programs(self.domain.device()) {
             return Err(crate::error::Error::InvalidFragmentShader {
@@ -409,37 +412,46 @@ impl GpuContext {
                 reason: "the device binds no fragment program".to_owned(),
             });
         }
-        self.programs = precompile::with_program(&self.programs, spec);
-        self.hand_programs_on()
+        self.programs = self.programs.with(draws)?;
+        if self.rebuilding || self.domain.is_lost() {
+            return Ok(());
+        }
+        // The sets an order sent before this registration answers with carry
+        // that order's list: they are taken first, so the build below
+        // reaches them (ADR-0456 §1).
+        #[cfg(not(target_arch = "wasm32"))]
+        self.take_owed();
+        self.hand_programs_on();
+        let domain = Arc::clone(&self.domain);
+        match self.library_mut() {
+            Some(library) => library.build_programs(domain.device()),
+            None => Ok(()),
+        }
     }
 
     /// Lets go of `program`'s registration and the pipelines it kept;
     /// nothing when it is not registered. A frame that draws it again builds
-    /// what it draws with.
+    /// what it draws with. It waits for nothing: a set the worker hands
+    /// over later takes the list as the context adopts it.
     pub fn unregister_fragment_program(&mut self, program: &FragmentProgram) {
-        self.programs = precompile::without_program(&self.programs, program.id());
-        // Nothing is left to build: the sets only let pipelines go.
-        let _built = self.hand_programs_on();
+        self.programs = self.programs.without(program.id());
+        if self.rebuilding || self.domain.is_lost() {
+            return;
+        }
+        self.hand_programs_on();
     }
 
     /// Gives the registered list to the worker's next orders and to every
-    /// set this context holds, and builds what those sets lack of it.
-    fn hand_programs_on(&mut self) -> Result<()> {
-        if self.rebuilding || self.domain.is_lost() {
-            return Ok(());
-        }
+    /// set this context holds, building nothing.
+    fn hand_programs_on(&mut self) {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(warmup) = self.warmup.as_mut() {
             warmup.set_programs(&self.programs);
-            self.take_owed();
         }
-        let domain = Arc::clone(&self.domain);
-        let programs = Arc::clone(&self.programs);
-        let Some(library) = self.library_mut() else {
-            return Ok(());
-        };
-        library.adopt_programs(&programs);
-        library.build_programs(domain.device())
+        let programs = self.programs.clone();
+        if let Some(library) = self.library_mut() {
+            library.adopt_programs(&programs);
+        }
     }
 
     /// Builds, for about `budget`, what the sets this context holds left to

@@ -2,7 +2,7 @@
 //!
 //! [`PipelineSet`] owns the named instanced `wgpu::RenderPipeline`s built
 //! eagerly in [`PipelineSet::new`], the filter pipelines
-//! ([`FilterPipelines`], built at first use or by the warm-up, ADR-0456 §3)
+//! ([`PassSet`], built at first use or by the warm-up, ADR-0456 §3)
 //! and the keyed sub-caches:
 //! - [`PipelineVariants`] (tessellated shapes + shared viewport bind-group layout)
 //! - [`GradientPipelines`] (linear, radial, and sweep gradients per blend mode)
@@ -25,15 +25,15 @@
 //! declares identical entries so `GpuReplay`'s viewport and glyph-atlas bind
 //! groups remain valid across format switches (WebGPU group equivalence).
 
-use std::{cell::Cell, sync::Arc};
+use std::cell::Cell;
 
 use flui_painting::paint::BlendMode;
 
 use crate::pipelines::{
     PipelineDevice,
     effects::GradientPipelines,
-    filters::FilterPipelines,
-    precompile::RegisteredPrograms,
+    filters::PassSet,
+    registered::Programs,
     runs::{FourSamplePipelines, RunLayouts, RunPipelines},
     textures::{TextureBasePipelines, TextureCompositePipelines, TextureLayouts},
     unit_quad::{
@@ -80,14 +80,14 @@ pub(crate) struct PipelineSet {
     /// The filter and advanced blend pipelines: an entry at the head of the
     /// deferred warm-up list, or built by the first frame that draws a filter
     /// before the warm-up reaches them (ADR-0456 §3).
-    pub(super) filters: Option<FilterPipelines>,
+    pub(super) filters: Option<PassSet>,
 
     pub(super) textures: TextureCompositePipelines,
     pub(crate) fragment_programs:
         Option<crate::pipelines::fragment_program::FragmentProgramPipelines>,
     /// The programs the context registered, whose pipelines
     /// `fragment_programs` keeps through a memory trim (ADR-0456 §1).
-    pub(super) programs: RegisteredPrograms,
+    pub(super) programs: Programs,
     pub(crate) scene3d: Option<crate::scene3d::Scene3dPipelines>,
     pub(super) portable_coverage:
         Option<crate::replay::portable_coverage::PortableCoveragePipeline>,
@@ -114,7 +114,7 @@ pub(crate) fn draws_fragment_programs(device: &wgpu::Device) -> bool {
 impl PipelineSet {
     /// `device` for a pipeline a frame under way needs now: created through
     /// this set's pipeline cache and counted as that frame's build
-    /// (ADR-0420 §1).
+    /// (ADR-0456 §5).
     pub(crate) fn frame_device<'a>(&'a self, device: &'a wgpu::Device) -> PipelineDevice<'a> {
         PipelineDevice::on_frame(device, self.driver_cache.as_ref(), &self.mid_frame_builds)
     }
@@ -164,41 +164,33 @@ impl PipelineSet {
         device: &wgpu::Device,
     ) -> Option<&mut crate::pipelines::fragment_program::FragmentProgramPipelines> {
         if self.fragment_programs.is_none() && draws_fragment_programs(device) {
-            self.fragment_programs = Some(
-                crate::pipelines::fragment_program::FragmentProgramPipelines::new(
-                    PipelineDevice::on_frame(
-                        device,
-                        self.driver_cache.as_ref(),
-                        &self.mid_frame_builds,
-                    ),
-                    self.surface_format,
-                    self.shape_cache.viewport_bind_group_layout(),
-                    &self.clip_table_bind_group_layout,
+            let mut cache = crate::pipelines::fragment_program::FragmentProgramPipelines::new(
+                PipelineDevice::on_frame(
+                    device,
+                    self.driver_cache.as_ref(),
+                    &self.mid_frame_builds,
                 ),
+                self.surface_format,
+                self.shape_cache.viewport_bind_group_layout(),
+                &self.clip_table_bind_group_layout,
             );
+            cache.keep_registered(self.programs.pipeline_keys());
+            self.fragment_programs = Some(cache);
         }
         self.fragment_programs.as_mut()
     }
 
-    /// Takes `programs` as the programs the context registered, letting go
-    /// of the kept pipelines of any program that left the list
-    /// (ADR-0456 §1). It builds nothing: [`Self::build_programs`] does.
-    pub(crate) fn adopt_programs(&mut self, programs: &RegisteredPrograms) {
-        if Arc::ptr_eq(&self.programs, programs) {
+    /// Takes `programs` as the programs the context registered
+    /// (ADR-0456 §1): a frame's first draw of one of their pipelines keeps
+    /// it with the registration, and the kept pipelines the list no longer
+    /// asks for go. It builds nothing: [`Self::build_programs`] does.
+    pub(crate) fn adopt_programs(&mut self, programs: &Programs) {
+        if self.programs.is(programs) {
             return;
         }
-        self.programs = Arc::clone(programs);
-        self.release_unregistered();
-    }
-
-    /// Lets go of the kept pipelines of every program the registered list
-    /// does not name.
-    pub(super) fn release_unregistered(&mut self) {
-        let programs = &self.programs;
+        self.programs = programs.clone();
         if let Some(cache) = self.fragment_programs.as_mut() {
-            cache.retain_registered(|id| {
-                programs.iter().any(|spec| spec.program().id().get() == id)
-            });
+            cache.keep_registered(self.programs.pipeline_keys());
         }
     }
 
@@ -214,12 +206,12 @@ impl PipelineSet {
         if self.programs.is_empty() {
             return Ok(());
         }
-        let programs = Arc::clone(&self.programs);
+        let programs = self.programs.clone();
         let Some((gpu, cache)) = self.fragment_programs_on(device) else {
             return Ok(());
         };
-        for spec in programs.iter() {
-            cache.build_registered(gpu, spec)?;
+        for draws in programs.iter() {
+            cache.build_registered(gpu, draws)?;
         }
         Ok(())
     }
@@ -346,7 +338,7 @@ impl PipelineSet {
         }
         let gpu =
             PipelineDevice::on_frame(device, self.driver_cache.as_ref(), &self.mid_frame_builds);
-        self.filters = Some(FilterPipelines::new(
+        self.filters = Some(PassSet::new(
             gpu,
             self.surface_format,
             self.shape_cache.viewport_bind_group_layout(),
@@ -359,7 +351,7 @@ impl PipelineSet {
     ///
     /// Before [`Self::ensure_filters`]: every path that encodes a filter
     /// pass ensures them while it still holds the set mutably.
-    pub(crate) fn filters(&self) -> &FilterPipelines {
+    pub(crate) fn filters(&self) -> &PassSet {
         self.filters
             .as_ref()
             .expect("BUG: a filter pass is encoded after PipelineSet::ensure_filters")
@@ -790,7 +782,7 @@ impl PipelineSet {
             filters: None,
             textures,
             fragment_programs: None,
-            programs: Arc::from([]),
+            programs: Programs::default(),
             scene3d: None,
             portable_coverage: None,
             external_yuv: [None, None],

@@ -131,8 +131,9 @@ fn image_shader_and_fragment_program_precompile_and_read_back() {
         16,
     )
     .expect("valid custom fragment program");
-    let registered: crate::pipelines::precompile::RegisteredPrograms =
-        std::sync::Arc::from([crate::ProgramPrecompileSpec::new(custom_prog.clone())]);
+    let registered = crate::pipelines::registered::Programs::default()
+        .with(crate::ProgramDraws::new(custom_prog.clone()))
+        .expect("an empty list takes a program");
     painter.pipelines_mut().adopt_programs(&registered);
     painter
         .pipelines_mut()

@@ -110,7 +110,7 @@ pub struct GpuContext {
     /// The programs the application registered: kept through a memory trim
     /// and a device rebuild, and given to every set and every warm-up order
     /// (ADR-0456 §1).
-    programs: crate::pipelines::precompile::RegisteredPrograms,
+    programs: crate::pipelines::registered::Programs,
     blit: Option<SurfaceBlitter>,
     slots: SlotTable,
     lineages: crate::record::cache::DrawnLineages<SlotId>,
@@ -274,7 +274,7 @@ impl GpuContext {
             warmup: None,
             #[cfg(not(target_arch = "wasm32"))]
             pipeline_store: None,
-            programs: Arc::from([]),
+            programs: crate::pipelines::registered::Programs::default(),
             blit: None,
             slots: SlotTable::default(),
             lineages: crate::record::cache::DrawnLineages::new(),

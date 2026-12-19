@@ -7,7 +7,7 @@
 use std::cell::Cell;
 
 use crate::{
-    pipelines::{PipelineDevice, precompile::RegisteredPrograms, set::PipelineSet},
+    pipelines::{PipelineDevice, registered::Programs, set::PipelineSet},
     resources::mipmap::GpuMipmapGenerator,
 };
 
@@ -157,7 +157,7 @@ impl PipelineLibrary {
 
     /// Gives every set `programs` as the programs the context registered
     /// (ADR-0456 §1), building nothing.
-    pub(crate) fn adopt_programs(&mut self, programs: &RegisteredPrograms) {
+    pub(crate) fn adopt_programs(&mut self, programs: &Programs) {
         for (_, set) in &mut self.sets {
             set.adopt_programs(programs);
         }

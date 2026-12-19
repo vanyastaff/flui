@@ -5,7 +5,7 @@
 - **Superseded-by:** [ADR-0429](ADR-0429-a-frames-image-filters-and-path-shadows-lower-onto-one-render-graph-before-replay.md) for §2 the graph the passes join (the frame graph) and the tile (a transient of that graph)
 - **Related:** [ADR-0414](ADR-0414-render-graph-pass-scheduling-and-3d-scene-composition.md) (the
   `RenderGraph` that schedules, aliases and discards the chain's passes),
-  [ADR-0420](ADR-0420-a-contexts-worker-builds-every-keyed-pipeline-ahead-of-the-frames.md) (the
+  [ADR-0456](ADR-0456-off-frame-pipeline-warmup-folds-dual-source-blends-and-retains-precompiled-programs.md) (the
   chain's three pipelines join the worker's list, none is built on a warm frame)
 - **Sources:** `google/skia` main, read 2026-12-10: `src/utils/SkShadowUtils.cpp`
   (`kConcaveBlurOnly_ShadowFlag`, the blur fallback) and `src/utils/SkShadowTessellator.cpp`;
@@ -32,7 +32,7 @@ cast the shadow the analytic instance casts?
 - The same shadow as the analytic instance: one sigma, offset and alpha, isotropic, within 3
   levels of 255 of the separable Gaussian of the silhouette.
 - Any path: concave, self-intersecting, with holes, under any 2D affine transform.
-- The frame path builds no pipeline (ADR-0420) and a warm frame allocates nothing on the CPU
+- The frame path builds no pipeline (ADR-0456) and a warm frame allocates nothing on the CPU
   (`warm_frame_allocations`).
 - GPU memory and bandwidth bounded by what shows, not by the path or the blur: a clipped or
   off-screen shadow costs what its visible part costs, and a wide blur stays a bounded number of

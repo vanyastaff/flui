@@ -95,7 +95,7 @@ gains `uploaded_bytes`, the bytes the frame writes to buffers.
   transform.
 - Good, because one entry owns a mesh's bytes, generation and age.
 - Bad, because each resident mesh is a draw call of its own.
-- Bad, because the shape pipeline gains an instanced variant (ADR-0420's lists).
+- Bad, because the shape pipeline gains an instanced variant (ADR-0456's lists).
 
 ### Confirmation
 

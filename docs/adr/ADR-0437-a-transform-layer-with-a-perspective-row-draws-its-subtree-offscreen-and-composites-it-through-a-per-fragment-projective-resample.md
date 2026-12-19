@@ -7,7 +7,7 @@
   no longer collapses one); §3 below states the current rule
 - **Related:** [ADR-0436](ADR-0436-a-tilted-card-is-its-live-subtree-under-a-perspective-transform-and-a-scene-view-picks-meshes-by-raycast.md)
   (the `Transform3d` whose layer this draws), [ADR-0429](ADR-0429-a-frames-image-filters-and-path-shadows-lower-onto-one-render-graph-before-replay.md)
-  (the frame graph the group lowers onto), [ADR-0420](ADR-0420-a-contexts-worker-builds-every-keyed-pipeline-ahead-of-the-frames.md)
+  (the frame graph the group lowers onto), [ADR-0456](ADR-0456-off-frame-pipeline-warmup-folds-dual-source-blends-and-retains-precompiled-programs.md)
   (no pipeline is compiled on the frame path), [ADR-0425](ADR-0425-content-snaps-to-the-device-grid-in-its-rest-frame-and-a-transform-states-whether-it-is-moving.md)
   (the grid a flattened transform keeps), [ADR-0430](ADR-0430-a-glyph-is-a-hinted-mask-on-the-resting-device-grid-and-a-canonical-distance-field-under-motion.md)
   (text resolution under a projection)
@@ -39,7 +39,7 @@ recording, damage and pipeline rules it already has?
 - **No non-finite geometry is published** (`AGENTS.md`, "Recurring defects"): a quad that crosses
   the camera plane is cut before any divide, in bounds and in shaders alike.
 - **Offscreens lower onto the frame graph** (ADR-0429) and no pipeline is compiled on the frame
-  path (ADR-0420).
+  path (ADR-0456).
 - **Damage and allocation follow what is shown**: the composite's bounds are the projected
   corners' box, and no input texture outgrows the device's texture limit.
 - **Cost scales with the number of projected layers**, which in a UI is small (a flipped card, a

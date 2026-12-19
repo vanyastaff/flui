@@ -204,7 +204,7 @@ impl GpuReplay {
     fn apply_image_filter_passes(
         op: &FilterOp,
         input: PassTarget,
-        pipelines: &crate::pipelines::filters::FilterPipelines,
+        pipelines: &crate::pipelines::filters::PassSet,
         resources: &mut GpuResources,
         device: &Arc<wgpu::Device>,
         queue: &Arc<wgpu::Queue>,

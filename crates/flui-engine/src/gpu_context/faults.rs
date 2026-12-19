@@ -351,6 +351,26 @@ impl GpuContext {
             .map(crate::painter::FramePainter::font_source)
     }
 
+    /// How many pipelines of registered programs the sets this context
+    /// holds keep, in every format.
+    #[cfg(feature = "testing")]
+    pub(crate) fn registered_program_pipelines(&mut self) -> usize {
+        let library = match self.painter.as_mut() {
+            Some(painter) => Some(painter.pipelines_mut()),
+            None => self.pipelines.as_mut(),
+        };
+        library.map_or(0, |library| {
+            library
+                .sets_mut()
+                .map(|set| {
+                    set.fragment_programs
+                        .as_ref()
+                        .map_or(0, |cache| cache.registered_pipelines().len())
+                })
+                .sum::<usize>()
+        })
+    }
+
     pub(crate) fn kept_recordings(&mut self) -> Option<usize> {
         self.painter
             .as_mut()

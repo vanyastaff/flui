@@ -172,7 +172,7 @@ const WARMUP_BUDGET: Duration = Duration::from_secs(90);
 /// when the idle loop wakes on a timer.
 ///
 /// The window's slot orders the engine's warm-up of every pipeline its format
-/// may draw with (ADR-0420 §2), the warm-up's one order in this application:
+/// may draw with (ADR-0456 §6), the warm-up's one order in this application:
 /// seconds of compiling on lavapipe that end on their own. The quiet span
 /// starts once the warm-up reports it has built that order and waits for the
 /// next, so it measures the application with nothing left to do; a warm-up

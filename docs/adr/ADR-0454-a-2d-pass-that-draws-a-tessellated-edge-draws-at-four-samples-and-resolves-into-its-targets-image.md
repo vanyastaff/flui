@@ -22,7 +22,9 @@
   that name the SSAA tile, and the sentence of
   [ADR-0420](ADR-0420-a-contexts-worker-builds-every-keyed-pipeline-ahead-of-the-frames.md) that
   counts its key space as kinds times blend modes together with its deferred list's contents and
-  counts (§1); each lists this record in its own header
+  counts (§1), a rule
+  [ADR-0456](ADR-0456-off-frame-pipeline-warmup-folds-dual-source-blends-and-retains-precompiled-programs.md)
+  now states whole; each lists this record in its own header
 - **Related:** [ADR-0103](ADR-0103-portable-independent-primitive-coverage.md) (a view-only
   target draws what does not read its destination),
   [ADR-0429](ADR-0429-a-frames-image-filters-and-path-shadows-lower-onto-one-render-graph-before-replay.md)
@@ -89,7 +91,7 @@ five, and costs nothing where no such edge is drawn?
   `wgpu-hal/src/gles/adapter.rs:437`) and WebGL2 cannot sample a multisample texture
   (gfx-rs/wgpu#2117, #5263).
 - A partial frame touches the pixels of its rects, not the target.
-- No pipeline is built on a frame once a format is warmed (ADR-0420), and its key space stays
+- No pipeline is built on a frame once a format is warmed (ADR-0456), and its key space stays
   closed.
 - CPU time per frame does not grow with the number of paths that move.
 - One place decides each pass's sample count, from what that pass draws.
@@ -170,17 +172,13 @@ The families split into two closed sets:
   path shadow's composite, a `ShaderFill`), the filter passes, clip-mask membership, the mipmap
   and blit pipelines, and the path shadow's silhouette and blur.
 
-ADR-0420's first set keeps its contents and its length, so the first frame waits for what it
-waited for. The `Four` pipelines of the first set's families join the head of ADR-0420's deferred
-list, before the `Plus` entries, and the other `Four` pipelines follow their `One` twins in the
-list. A window's first frame that draws a four-sample pass before the worker reaches its
-pipelines builds them, and `RasterCounters::pipeline_builds` counts them, as ADR-0420 already
-records for every deferred pipeline ("a frame that draws a deferred pipeline before the worker
-reaches it still builds it"). A first frame with no build at all is EC2's target, held by task
-T2 of [engine-capabilities](../plans/specs/engine-capabilities/tasks.md), which comes after this
-record's code so that its measurement includes these pipelines and its record weighs ADR-0420's
-option 4 for them. ADR-0420 names "MSAA variants of the shape pipeline" as a revisit trigger;
-this record meets it with a second count for the families above and no other variant.
+The first set holds no `Four` pipeline, so the first frame waits for none of them (ADR-0456 §3
+states its contents and its count). The `Four` pipelines of the first set's families head the
+deferred list, after the registered programs, and the other `Four` pipelines follow their `One`
+twins in the list (ADR-0456 §6). A window's first frame that draws a four-sample pass before the
+worker reaches its pipelines builds them, and `RasterCounters::pipeline_builds` counts them, as
+for every deferred pipeline. The multisample variants of the shape pipeline are the families
+above at a second count and no other variant.
 
 ### §2 A content target
 
@@ -548,7 +546,7 @@ it stays as it is.
   the memory ledger; an entry unused for 120 draw ticks goes; a reclaim at `Moderate` and the
   transient reclaim leave none; two windows of different sizes that alternate create nothing
   after their first frames.
-- ADR-0420's `a_warmed_formats_first_frame_through_every_cache_builds_no_pipeline` and
+- ADR-0456's `a_warmed_formats_first_frame_through_every_cache_builds_no_pipeline` and
   `a_one_source_devices_key_space_is_every_pipeline_its_frames_ask_for`
   (`gpu_context/warm_up_tests.rs`), with path-free and path frames in every mode added to
   `every_cache_scene`: `RasterCounters::pipeline_builds` stays 0, and

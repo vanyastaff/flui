@@ -605,7 +605,7 @@ impl FramePainter {
     }
 
     /// The painter's library, to take what the context's warm-up built
-    /// ahead of the frames (ADR-0420 §2) and the programs it registered
+    /// ahead of the frames (ADR-0456 §6) and the programs it registered
     /// (ADR-0456 §1).
     pub(crate) fn pipelines_mut(&mut self) -> &mut PipelineLibrary {
         &mut self.pipelines

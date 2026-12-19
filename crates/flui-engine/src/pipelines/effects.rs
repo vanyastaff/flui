@@ -18,7 +18,7 @@ use crate::pipelines::unit_quad::{
     create_unit_quad_pipeline_with_targets_from_module,
 };
 use crate::pipelines::variants::{
-    BlendPipeline, CoverageShaderSources, Samples, folded_blend_state, select_coverage_blend,
+    BlendKey, CoverageShaderSources, Samples, folded_blend_state, select_coverage_blend,
 };
 
 /// Texels in a row of the gradient stop texture: `GRADIENT_STOP_ROW_TEXELS` in
@@ -134,7 +134,7 @@ struct CompiledGradientShaders {
     folded: wgpu::ShaderModule,
     second_source: Option<wgpu::ShaderModule>,
     isolation: Option<wgpu::ShaderModule>,
-    /// The assembly of [`BlendPipeline::Folded`], compiled with the kind's
+    /// The assembly of [`BlendKey::Folded`], compiled with the kind's
     /// first folded pipeline.
     folded_modes: Option<wgpu::ShaderModule>,
 }
@@ -180,7 +180,7 @@ pub(crate) struct GradientPipelines {
     /// Whether the device folds [`crate::pipelines::variants::FOLDED_MODES`]
     /// into one pipeline (ADR-0456 §2).
     folds: bool,
-    cache: FxHashMap<(GradientKind, BlendPipeline, Samples), wgpu::RenderPipeline>,
+    cache: FxHashMap<(GradientKind, BlendKey, Samples), wgpu::RenderPipeline>,
     isolation_cache: FxHashMap<GradientKind, wgpu::RenderPipeline>,
     isolation_layout: Option<wgpu::PipelineLayout>,
     isolation_bind_group_layout: Option<wgpu::BindGroupLayout>,
@@ -304,7 +304,7 @@ impl GradientPipelines {
             "advanced blend mode {mode:?} reached GradientPipelines; advanced \
              gradients must divert to DrawItem::AdvancedShape in dispatch_shader",
         );
-        let blend = BlendPipeline::of_mode(mode, self.folds);
+        let blend = BlendKey::of_mode(mode, self.folds);
         if self.cache.contains_key(&(kind, blend, samples)) {
             return;
         }
@@ -319,7 +319,7 @@ impl GradientPipelines {
         mode: BlendMode,
         samples: Samples,
     ) -> &wgpu::RenderPipeline {
-        let blend = BlendPipeline::of_mode(mode, self.folds);
+        let blend = BlendKey::of_mode(mode, self.folds);
         self.cache.get(&(kind, blend, samples)).unwrap_or_else(|| {
             panic!(
                 "BUG: no cached {kind:?} gradient pipeline for {mode:?} at {samples:?}; call \
@@ -391,7 +391,7 @@ impl GradientPipelines {
     }
 
     /// Takes the pipelines `other` built that this cache has not, `other`
-    /// being a clone of this cache a warm-up built further (ADR-0420 §2).
+    /// being a clone of this cache a warm-up built further (ADR-0456 §6).
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn absorb(&mut self, other: Self) {
         let Self {
@@ -434,24 +434,26 @@ impl GradientPipelines {
         &mut self,
         gpu: PipelineDevice<'_>,
         kind: GradientKind,
-        blend: BlendPipeline,
+        blend: BlendKey,
         samples: Samples,
     ) -> wgpu::RenderPipeline {
         let index = kind.index();
-        if blend == BlendPipeline::Folded && self.shaders[index].folded_modes.is_none() {
+        if blend == BlendKey::Folded && self.shaders[index].folded_modes.is_none() {
             self.shaders[index].folded_modes = Some(gpu.device().create_shader_module(
                 wgpu::ShaderModuleDescriptor {
                     label: Some(kind.pipeline_label()),
-                    source: wgpu::ShaderSource::Wgsl(kind.shader_sources().folded_modes().into()),
+                    source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Owned(
+                        kind.shader_sources().folded_modes(),
+                    )),
                 },
             ));
         }
         let compiled = self.shaders_for(kind);
         let selection = match blend {
-            BlendPipeline::Fixed(mode) => {
+            BlendKey::Fixed(mode) => {
                 select_coverage_blend(mode, &compiled.folded, compiled.second_source.as_ref())
             }
-            BlendPipeline::Folded => crate::pipelines::variants::CoverageBlendSelection {
+            BlendKey::Folded => crate::pipelines::variants::CoverageBlendSelection {
                 shader: compiled
                     .folded_modes
                     .as_ref()
@@ -460,9 +462,7 @@ impl GradientPipelines {
                 constants: &[],
             },
             // A gradient is never drawn without blending.
-            BlendPipeline::Opaque => {
-                select_coverage_blend(BlendMode::SrcOver, &compiled.folded, None)
-            }
+            BlendKey::Opaque => select_coverage_blend(BlendMode::SrcOver, &compiled.folded, None),
         };
         create_unit_quad_pipeline_from_module(
             gpu,

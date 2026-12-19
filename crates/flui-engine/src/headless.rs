@@ -251,23 +251,22 @@ impl HeadlessRenderer {
         &self.adapter
     }
 
-    /// Registers `spec`'s program with the renderer's context, which builds
+    /// Registers `draws`' program with the renderer's context, which builds
     /// its pipelines ahead of the captures that draw it and keeps them
     /// through a memory trim and a device rebuild
     /// ([`GpuContext::register_fragment_program`](crate::GpuContext::register_fragment_program)).
     ///
     /// # Errors
     /// [`Error::FrameAlreadyActive`] if a capture is active;
-    /// [`Error::InvalidFragmentShader`] when `naga` rejects the program.
-    pub fn register_fragment_program(
-        &self,
-        spec: crate::pipelines::precompile::ProgramPrecompileSpec,
-    ) -> Result<()> {
+    /// [`Error::InvalidFragmentShader`] when `naga` rejects the program;
+    /// [`Error::RegisteredProgramLimit`] when the context keeps
+    /// [`crate::MAX_REGISTERED_PROGRAMS`] other programs.
+    pub fn register_fragment_program(&self, draws: crate::ProgramDraws) -> Result<()> {
         let mut capture = self
             .capture
             .try_borrow_mut()
             .map_err(|_busy| Error::FrameAlreadyActive)?;
-        capture.context.register_fragment_program(spec)
+        capture.context.register_fragment_program(draws)
     }
 
     /// Lets go of `program`'s registration
@@ -1545,7 +1544,7 @@ mod warmup_readback_tests {
     use flui_layer::LayerTree;
 
     /// A headless renderer starts its capture format's pipelines on a worker
-    /// when it is made, and its first capture takes them (ADR-0420 §2).
+    /// when it is made, and its first capture takes them (ADR-0456 §6).
     ///
     /// Red-check: drop the `warm_pipelines` call from `HeadlessRenderer::over`
     /// and no warm-up is under way before the first capture.

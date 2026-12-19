@@ -6,8 +6,8 @@
   makes a module boundary), [ADR-0217](ADR-0217-interaction-module-layers-and-pointer-assembly.md)
   (the same rule for `flui-interaction`'s modules), [ADR-0303](ADR-0303-a-rule-takes-the-first-rung-that-states-it-and-an-xtask-gate-is-the-last.md)
   and [ADR-0371](ADR-0371-before-the-first-release-no-xtask-gate-holds-a-rule-about-the-sources.md)
-  (which rung holds a rule about one crate's sources), [ADR-0420](ADR-0420-a-contexts-worker-builds-every-keyed-pipeline-ahead-of-the-frames.md)
-  (§1, one creation seam for pipelines), [ADR-0429](ADR-0429-a-frames-image-filters-and-path-shadows-lower-onto-one-render-graph-before-replay.md)
+  (which rung holds a rule about one crate's sources), [ADR-0456](ADR-0456-off-frame-pipeline-warmup-folds-dual-source-blends-and-retains-precompiled-programs.md)
+  (§5, one creation seam for pipelines), [ADR-0429](ADR-0429-a-frames-image-filters-and-path-shadows-lower-onto-one-render-graph-before-replay.md)
   (whose owner of `FrameGraph` §3 M12 changes: the change that accepts this record supersedes
   that statement, rewrites ADR-0429's line, and lists M12 in `docs/gaps.md` until the graph moves)
 - **Sources:** `google/skia@7888148c779c`, `flutter/flutter@3.50.3`, `linebender/vello@237b71a3e096`,
@@ -81,7 +81,7 @@ each other. The crate root (`lib.rs`) sits above every row.
 | 1 | `shaders`, `device` | WGSL sources and the shader variant keys (`PipelineKey`, `Samples`, `CoverageShaderSources`); the device, queue, domain, adapter and backend choice, instance policy, GPU timers, device health and requests, and the encoding primitives (`FrameEncoder`, `CountedPass`, `DebugGroups`, `RenderTarget`, `EncodeWorker`, readback) |
 | 2 | `resources` | pools, the image texture cache and atlas, mipmaps, KTX2, external textures, the glyph atlas, memory admission |
 | 3 | `record` | the Command IR and every datum it names (stage ids, spatial ops, clip-chain masks, filter descriptors, the layer compositor), the state stack, batches, tessellation, the recording and path caches, and the stage geometry the lowering and replay share |
-| 4 | `pipelines` | the creation seam of ADR-0420 §1 (store, cache, worker queue, counters), the shared library, and the variant builders over `record`'s vertex formats |
+| 4 | `pipelines` | the creation seam of ADR-0456 §5 (store, cache, worker queue, counters), the shared library, and the variant builders over `record`'s vertex formats |
 | 5 | `graph` | the frame graph and the lowering of a recording onto it |
 | 6 | `filters` | the filter passes and their pipeline types |
 | 7 | `replay` | `GpuReplay` with every method it has, `ReplayContext`, `PipelineSet`, the warmup list, the replay passes, 3D replay with its resources and pipelines, and `ReplayResources`, the replay state kept across frames |
