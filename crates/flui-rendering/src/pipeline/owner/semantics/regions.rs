@@ -9,6 +9,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{error::SemanticsError, storage::RenderTree};
 
+use super::super::paint_poison::PaintPoison;
 use super::{BuiltSemanticsNode, SemanticsPlan, graft::GraftScratch};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -91,6 +92,9 @@ pub(super) struct AssemblyRegions<'f> {
     /// a [`SlotSet`], since emptying it costs what it holds, where a hash
     /// table's clear walks every bucket the largest pass grew.
     pub(super) visited: SlotSet<RenderId>,
+    /// The render objects whose paint panicked: the frame drew none of their children, so
+    /// the walks visit none of them either (ADR-0478 §4).
+    pub(super) paint_poison: &'f PaintPoison,
     pub(super) authored: FxHashSet<RegionSource>,
     pub(super) duplicate: Option<RegionSource>,
     pub(super) invalid_sort_key: Option<RenderId>,
@@ -109,12 +113,14 @@ impl<'f> AssemblyRegions<'f> {
         arena: &'f FrameArena,
         built: &'f FrameArena,
         mut visited: SlotSet<RenderId>,
+        paint_poison: &'f PaintPoison,
     ) -> Self {
         visited.clear();
         Self {
             arena,
             built,
             visited,
+            paint_poison,
             authored: FxHashSet::default(),
             duplicate: None,
             invalid_sort_key: None,

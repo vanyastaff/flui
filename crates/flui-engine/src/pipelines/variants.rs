@@ -255,7 +255,7 @@ pub(crate) fn blend_state_for(mode: BlendMode) -> wgpu::BlendState {
 /// expect to break alongside `Clear`, and its `(Zero, OneMinusSrcAlpha)` pair
 /// has exactly the absorbing shape, so it is already correct.
 ///
-/// The value is handed to `shape_fragment_second_source.wgsl` as the
+/// The value is handed to `include/fragment_second_source.wgsl` as the
 /// `destination_alpha_scale` overridable constant, which turns it into the
 /// second blend source `coverage * (1 - k*alpha)`;
 /// [`coverage_blend_state_for`] pairs that with `dst_factor = OneMinusSrc1`.
@@ -308,7 +308,7 @@ pub(crate) fn needs_portable(device: &wgpu::Device, mode: BlendMode) -> bool {
 /// Identical to [`blend_state_for`] except for the modes
 /// [`destination_alpha_scale_for`] names: their destination factor becomes
 /// `OneMinusSrc1`, which reads the coverage term
-/// `shape_fragment_second_source.wgsl` emits as its second blend source.
+/// `include/fragment_second_source.wgsl` emits as its second blend source.
 ///
 /// Only valid on a device with [`wgpu::Features::DUAL_SOURCE_BLENDING`], and
 /// only paired with that shader. `PipelineVariants` owns both halves of that
@@ -329,7 +329,7 @@ pub(crate) fn coverage_blend_state_for(mode: BlendMode) -> wgpu::BlendState {
     }
 }
 
-/// The name of the overridable constant `shape_fragment_second_source.wgsl`
+/// The name of the overridable constant `include/fragment_second_source.wgsl`
 /// declares, through which [`PipelineVariants`] hands each pipeline the
 /// `destination_alpha_scale` for its blend mode.
 ///

@@ -1,6 +1,8 @@
 //! The executor's GPU-free seam (ADR-0305 §11).
 
-use flui_foundation::{FrameStamp, geometry::DeviceSize, memory::MemoryPressureLevel};
+use flui_foundation::{
+    FrameStamp, PresentGrant, SwapMode, geometry::DeviceSize, memory::MemoryPressureLevel,
+};
 use flui_layer::{DamageRegion, Scene, TextureUpdates};
 use flui_platform::DisplayColor;
 
@@ -10,7 +12,7 @@ use super::{
 };
 use crate::{
     FrameLatency, PendingSurface,
-    device::GpuDevice,
+    device::{DeviceReport, GpuDevice},
     error::{Error, Result},
     executor::{FontReset, PresentOutcome},
 };
@@ -35,9 +37,10 @@ pub trait RasterBackend {
     ///
     /// # Errors
     /// The target cannot be made at `size`; the slot keeps its target. The
-    /// executor retries a transient refusal on its next turn
-    /// ([`Recoverability::Recoverable`](crate::error::Recoverability::Recoverable)),
-    /// and holds any other until the owner sends another size.
+    /// executor keeps the size pending and retries it on its next turn,
+    /// except a size past the device's limit
+    /// ([`Error::InvalidTargetSize`]), which it holds until the owner sends
+    /// another.
     fn resize(&mut self, slot: SlotId, size: DeviceSize) -> Result<()>;
 
     /// Drop the surface of window slot `slot`; its frames render nothing
@@ -62,6 +65,19 @@ pub trait RasterBackend {
 
     /// Window slot `slot`'s swapchain holds `latency` frames from now on.
     fn set_frame_latency(&mut self, slot: SlotId, latency: FrameLatency);
+
+    /// Window slot `slot`'s frames reach the screen as `mode` asks from now
+    /// on, resolved against what its surface offers (ADR-0462 §1).
+    fn set_swap_mode(&mut self, slot: SlotId, mode: SwapMode);
+
+    /// What window slot `slot`'s frames present with now: the mode asked for
+    /// and the mode its surface is configured with (ADR-0462 §3). `None` for
+    /// an offscreen slot and a window slot holding no configured surface; a
+    /// backend without surfaces answers `None` for every slot.
+    fn present_grant(&self, slot: SlotId) -> Option<PresentGrant> {
+        let _ = slot;
+        None
+    }
 
     /// Window slot `slot`'s visibility changed; a hidden slot releases its
     /// retained targets until shown again.
@@ -91,7 +107,9 @@ pub trait RasterBackend {
     ///
     /// # Errors
     /// The frame's render, submission or present error, which the executor
-    /// classifies into the frame's verdict.
+    /// classifies into the frame's verdict. A frame whose work the device
+    /// refused answers [`Error::Gpu`], once the backend has reset what the
+    /// frame drew with (ADR-0460 §2).
     fn render(
         &mut self,
         slot: SlotId,
@@ -134,12 +152,38 @@ pub trait RasterBackend {
     /// The next frame refills the pools and re-records nothing. The executor
     /// asks it once no slot has drawn for a while, so a window that stays shown
     /// and draws nothing does not hold the pools until a memory-pressure notice.
+    /// While a `Critical` notice holds, it drops the windows' spare images too.
     fn reclaim_transient(&mut self);
 
     /// Whether the device is lost: every frame fails
     /// [`Error::DeviceLost`] until a requested device is installed
     /// ([`install_requested_device`](Self::install_requested_device)).
     fn is_device_lost(&self) -> bool;
+
+    /// Treat the device as lost from now on, so
+    /// [`is_device_lost`](Self::is_device_lost) answers `true` until a
+    /// replacement is installed. The executor calls it when a frame settles
+    /// [`FrameStatus::DeviceLost`](super::FrameStatus::DeviceLost): an error
+    /// that names a lost device and that no device callback reported, or the
+    /// third frame in a row whose work the device refused (ADR-0460 §2).
+    fn lose_device(&mut self);
+
+    /// The GPU fault a frame raised before it unwound, taken once: the
+    /// executor asks after a render that panicked, and the fault, not the
+    /// panic, decides the frame's status (ADR-0460 §1). `None` for a frame
+    /// that raised none, and for a backend that keeps no record of the
+    /// device's errors, which the default answers.
+    fn take_unwound_fault(&mut self) -> Option<flui_foundation::GpuFault> {
+        None
+    }
+
+    /// The device the backend draws on now, which the executor publishes
+    /// for the host ([`DeviceReportReader`](super::DeviceReportReader)) each
+    /// time the device's health moves. `None` while the device is lost, and
+    /// for a backend that draws on no GPU device of its own.
+    fn device_report(&self) -> Option<DeviceReport> {
+        None
+    }
 
     /// Start asking for a new device on the instance every surface was made
     /// on, off the executor's thread, under `request_id` (ADR-0305 §8). The
@@ -212,6 +256,17 @@ pub trait RasterBackend {
         let _ = slot;
         None
     }
+
+    /// A turn of the executor begins, which may draw several slots: what any
+    /// of them uses from now on is one draw newer than what the turns before
+    /// used, so a cache entry ages by the turns that drew, not by the number
+    /// of windows (ADR-0461).
+    fn begin_turn(&mut self) {}
+
+    /// The turn begun by [`Self::begin_turn`] ended, after every slot of it
+    /// drew: the memory ledger's one pass runs now, so no window's frame
+    /// evicts what a window drawn later in the same turn uses (ADR-0461).
+    fn end_turn(&mut self) {}
 }
 
 /// A boxed backend is one, so a host that picks its backend at run time (a
@@ -239,6 +294,14 @@ impl<B: RasterBackend + ?Sized> RasterBackend for Box<B> {
 
     fn set_frame_latency(&mut self, slot: SlotId, latency: FrameLatency) {
         (**self).set_frame_latency(slot, latency);
+    }
+
+    fn set_swap_mode(&mut self, slot: SlotId, mode: SwapMode) {
+        (**self).set_swap_mode(slot, mode);
+    }
+
+    fn present_grant(&self, slot: SlotId) -> Option<PresentGrant> {
+        (**self).present_grant(slot)
     }
 
     fn set_visibility(&mut self, slot: SlotId, visibility: super::SlotVisibility) {
@@ -289,6 +352,18 @@ impl<B: RasterBackend + ?Sized> RasterBackend for Box<B> {
         (**self).is_device_lost()
     }
 
+    fn lose_device(&mut self) {
+        (**self).lose_device();
+    }
+
+    fn take_unwound_fault(&mut self) -> Option<flui_foundation::GpuFault> {
+        (**self).take_unwound_fault()
+    }
+
+    fn device_report(&self) -> Option<DeviceReport> {
+        (**self).device_report()
+    }
+
     fn request_device(&mut self, request_id: DeviceRequestId, waker: DeviceWaker) -> Result<()> {
         (**self).request_device(request_id, waker)
     }
@@ -320,5 +395,13 @@ impl<B: RasterBackend + ?Sized> RasterBackend for Box<B> {
         slot: SlotId,
     ) -> Option<crate::frame::protocol::RasterCounters> {
         (**self).take_last_counters(slot)
+    }
+
+    fn begin_turn(&mut self) {
+        (**self).begin_turn();
+    }
+
+    fn end_turn(&mut self) {
+        (**self).end_turn();
     }
 }

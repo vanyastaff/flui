@@ -173,6 +173,10 @@ fn native_linux() {
                 "native_linux::an_idle_window_draws_no_frame_and_sleeps",
                 native_linux::an_idle_window_draws_no_frame_and_sleeps as fn(),
             ),
+            (
+                "native_linux::a_threads_sleeps_are_read_from_its_status",
+                native_linux::a_threads_sleeps_are_read_from_its_status as fn(),
+            ),
         ],
     );
 }
@@ -256,6 +260,10 @@ fn runner_windows() {
             (
                 "runner_windows::a_root_that_panics_while_mounting_fails_as_panicked",
                 runner_windows::a_root_that_panics_while_mounting_fails_as_panicked as fn(),
+            ),
+            (
+                "runner_windows::a_window_whose_first_frame_paint_panics_fails_its_open",
+                runner_windows::a_window_whose_first_frame_paint_panics_fails_its_open as fn(),
             ),
             (
                 "runner_windows::dropping_an_opening_window_leaves_no_window",

@@ -371,7 +371,10 @@ fn reuse_decoded_source(fail_first: bool) {
             .expect("cached decode completes")
             .expect("completed cache hit must not reload the missing source");
             assert_eq!((repeated.pixels.width(), repeated.pixels.height()), (5, 3));
-            assert_eq!(repeated.pixels.data(), first.pixels.data());
+            assert_eq!(
+                repeated.pixels.content().pixel_bytes(),
+                first.pixels.content().pixel_bytes()
+            );
         });
 }
 

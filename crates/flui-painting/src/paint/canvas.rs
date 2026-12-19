@@ -31,7 +31,11 @@ pub enum TileMode {
     Decal,
 }
 
-/// Quality levels for sampling images and scaled textures.
+/// Quality levels for sampling images and scaled textures (ADR-0457 §1).
+///
+/// An image larger than the device's texture side is drawn in tiles that read
+/// their one level: at [`Medium`](Self::Medium) and [`High`](Self::High) it is
+/// sampled as at [`Low`](Self::Low), with the bicubic magnification of `High`.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(flui_foundation::inspect::Inspect)]
@@ -49,17 +53,22 @@ pub enum FilterQuality {
     #[default]
     Low,
 
-    /// Bicubic interpolation.
+    /// Trilinear interpolation through a mip chain, with up to 4x anisotropic
+    /// filtering where the device offers it.
     ///
-    /// Higher quality, slower than bilinear. A decoded image is sampled through
-    /// a mip chain the engine builds on its first draw at this quality, which
-    /// adds a third to its texture memory.
+    /// A decoded image is sampled through a mip chain the engine builds on its
+    /// first draw at this quality, which adds a third to its texture memory. A
+    /// draw that shows a texel over at least one pixel reads level zero
+    /// bilinearly.
     Medium,
 
-    /// Best available quality.
+    /// [`Medium`](Self::Medium) where the draw minifies the image, and
+    /// Mitchell-Netravali bicubic interpolation (`B = C = 1/3`) of level zero
+    /// where it magnifies it along both axes.
     ///
-    /// Slowest, but highest quality. Use for high-quality image rendering. Reads
-    /// the same mip chain as [`Medium`](Self::Medium).
+    /// The cubic reads 16 texels per pixel and draws in the same pass as the
+    /// other qualities. Its negative lobes are clamped, so a magnified edge
+    /// never rings past the colours on either side of it.
     High,
 }
 
@@ -169,7 +178,9 @@ impl flui_foundation::inspect::ToValue for TextureId {
     reason = "points draw as points, lines or a polygon"
 )]
 pub enum PointMode {
-    /// Draw each point as a separate dot.
+    /// Draw each point as a separate dot, filled whatever the paint's style:
+    /// a disc `stroke_width` across for `StrokeCap::Round`, else a square
+    /// `stroke_width` on a side; a width of 0 is one device pixel.
     #[default]
     Points,
 
@@ -179,9 +190,106 @@ pub enum PointMode {
     /// If there's an odd number of points, the last point is ignored.
     Lines,
 
-    /// Draw a closed polygon connecting all points
-    ///
-    /// All points are connected sequentially, and the last point is
-    /// connected back to the first point to close the polygon.
+    /// Draw one open polyline through every point in order, stroked as one
+    /// path whatever the paint's style: each corner takes the paint's join,
+    /// and nothing returns from the last point to the first. A closed
+    /// polygon is [`Path::polygon`](crate::paint::Path::polygon), stroked.
     Polygon,
+}
+
+/// How the indices of a [`VertexMesh`](crate::display_list::VertexMesh) form
+/// triangles.
+///
+/// The engine expands a strip or a fan to a triangle list when it records the
+/// draw, so every mode draws through one pipeline and batches with its
+/// neighbours (ADR-0457 §2).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "a mesh is a triangle list, strip or fan, as Skia's SkVertices::VertexMode"
+)]
+pub enum VertexMode {
+    /// Each three indices are one triangle.
+    #[default]
+    Triangles,
+
+    /// Each index after the second closes a triangle with the two before it:
+    /// `n` indices give `n - 2` triangles, every second one wound back.
+    TriangleStrip,
+
+    /// Each index after the second closes a triangle with the one before it
+    /// and the first index: `n` indices give `n - 2` triangles.
+    TriangleFan,
+}
+
+/// How a mesh combines each vertex's colour, the destination, with the
+/// paint's shader sampled at the vertex's texture coordinate, the source
+/// (Flutter's `Canvas.drawVertices` blend mode, ADR-0457 §2).
+///
+/// It lists the Porter-Duff and arithmetic modes the textured mesh pipeline
+/// evaluates per fragment; an advanced mode is not one. The paint's own
+/// [`BlendMode`](crate::paint::BlendMode) composites the result over the
+/// canvas.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "the Porter-Duff and arithmetic modes of BlendMode, which is closed by W3C \
+              Compositing Level 1"
+)]
+pub enum VertexBlendMode {
+    /// Neither colour.
+    Clear,
+    /// The shader alone.
+    Src,
+    /// The vertex colour alone.
+    Dst,
+    /// The shader over the vertex colour.
+    SrcOver,
+    /// The vertex colour over the shader.
+    DstOver,
+    /// The shader where the vertex colour is.
+    SrcIn,
+    /// The vertex colour where the shader is.
+    DstIn,
+    /// The shader where the vertex colour is not.
+    SrcOut,
+    /// The vertex colour where the shader is not.
+    DstOut,
+    /// The shader over the vertex colour, inside the vertex colour.
+    SrcAtop,
+    /// The vertex colour over the shader, inside the shader.
+    DstAtop,
+    /// Each colour where the other is not.
+    Xor,
+    /// The sum of both colours.
+    Plus,
+    /// The product of both colours: the shader tinted by the vertex colour.
+    #[default]
+    Modulate,
+}
+
+impl VertexBlendMode {
+    /// The [`BlendMode`](crate::paint::BlendMode) of the same formula.
+    #[must_use]
+    pub const fn blend_mode(self) -> crate::paint::BlendMode {
+        use crate::paint::BlendMode;
+        match self {
+            Self::Clear => BlendMode::Clear,
+            Self::Src => BlendMode::Src,
+            Self::Dst => BlendMode::Dst,
+            Self::SrcOver => BlendMode::SrcOver,
+            Self::DstOver => BlendMode::DstOver,
+            Self::SrcIn => BlendMode::SrcIn,
+            Self::DstIn => BlendMode::DstIn,
+            Self::SrcOut => BlendMode::SrcOut,
+            Self::DstOut => BlendMode::DstOut,
+            Self::SrcAtop => BlendMode::SrcAtop,
+            Self::DstAtop => BlendMode::DstAtop,
+            Self::Xor => BlendMode::Xor,
+            Self::Plus => BlendMode::Plus,
+            Self::Modulate => BlendMode::Modulate,
+        }
+    }
 }

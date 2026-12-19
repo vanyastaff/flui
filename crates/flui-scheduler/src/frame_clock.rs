@@ -937,7 +937,7 @@ impl FrameClock {
             times,
             present_outcome,
             input_epochs,
-            raster,
+            raster.as_ref(),
         )
     }
 
@@ -977,7 +977,7 @@ impl FrameClock {
             times,
             present_outcome,
             input_epochs,
-            raster,
+            raster.as_ref(),
         )
     }
 
@@ -1004,7 +1004,7 @@ impl FrameClock {
         times: FrameTimes,
         present_outcome: PresentOutcome,
         input_epochs: InputEpochs,
-        raster: Option<flui_foundation::RasterCounters>,
+        raster: Option<&flui_foundation::RasterCounters>,
     ) -> FrameSnapshot {
         let frame_id = FrameId::from_count(cut.produced).expect(
             "BUG: record_frame(_retaining_epochs) called before this clock's poll() ever \
@@ -1024,7 +1024,7 @@ impl FrameClock {
             phases: times.phases,
             gpu_time: None,
             shown_at: None,
-            raster,
+            raster: raster.copied(),
         };
         self.history.borrow_mut().record(&mut snapshot);
         snapshot

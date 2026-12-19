@@ -107,10 +107,11 @@ pub use context::{
     BoxHitTestContext, BoxLayoutContext, FragmentRecorder, HitTestContext, LayoutContext,
     PaintContext, PaintFragment, SliverHitTestContext, SliverLayoutContext,
 };
-pub use error::{PoisonPhase, RenderError, RenderResult, SemanticsError};
+pub use error::{RenderError, RenderResult, SemanticsError, error_fill};
 pub use parent_data::ParentData;
 pub use pipeline::{
-    LayoutPremise, PipelineCell, PipelineOwner, TextContextHandle, TextContextMut, TextSource,
+    LayoutPremise, PaintPanic, PaintPanicSite, PipelineCell, PipelineOwner, TakenPaintPanics,
+    TextContextHandle, TextContextMut, TextSource,
 };
 pub use protocol::{
     BoxChildSize, BoxProtocol, ChildLayout, HitTestContextApi, LayoutContextApi, Protocol,

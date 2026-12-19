@@ -286,11 +286,19 @@ impl GpuContext {
                     format,
                 ));
             }
-            self.painter = Some(Self::build_painter(
-                Arc::clone(&self.domain),
-                &mut self.pipelines,
-                size,
-            ));
+            let mut painter =
+                Self::build_painter(Arc::clone(&self.domain), &mut self.pipelines, size);
+            // A painter after a panicked one takes over the ledger that still
+            // counts the windows' retained images.
+            if let Some(kept) = self.kept_memory.take() {
+                *painter.memory_mut() = kept;
+            }
+            painter.memory_mut().set_explicit_budget(self.memory_budget);
+            self.painter = Some(painter);
+            #[cfg(test)]
+            if self.faults.take_setup_refusal() {
+                super::faults::refused_allocation(self.domain.device());
+            }
         }
         let painter = self
             .painter
@@ -305,6 +313,8 @@ impl GpuContext {
         let sets_before = painter.pipeline_sets_built();
         painter.set_pass_profiling(self.pass_profiling);
         painter.retarget(format);
+        // A window frame sets its window's headroom; any other frame has none.
+        painter.sample_images_for(1.0);
         #[cfg(test)]
         {
             self.faults.builds.pipeline_sets += painter.pipeline_sets_built() - sets_before;
@@ -321,7 +331,10 @@ impl GpuContext {
         mut painter: Box<FramePainter>,
         caught: &mut FirstPanic,
     ) {
-        let _bytes = self.painter_reports.gather(&mut painter);
+        self.painter_reports.gather(&mut painter);
+        // The painter's holders go with it, and what they charged; the
+        // windows' retained images stay, counted by the ledger kept here.
+        self.kept_memory = Some(painter.take_surviving_ledger());
         #[cfg(test)]
         let cleanup_panics = self.faults.take_cleanup_panic();
         self.pipelines = caught.contain(|| {

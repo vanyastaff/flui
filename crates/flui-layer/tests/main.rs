@@ -15,6 +15,8 @@ static ALLOCATOR: flui_foundation::testing::heap::CountingAllocator =
 mod annotations;
 #[path = "external_surface.rs"]
 mod external_surface;
+#[path = "filter_closure.rs"]
+mod filter_closure;
 #[path = "follower.rs"]
 mod follower;
 #[path = "inspect.rs"]
@@ -292,6 +294,10 @@ fn scene_apply_contract() {
             (
                 "a_patch_is_empty_until_an_op_is_buffered",
                 s::a_patch_is_empty_until_an_op_is_buffered,
+            ),
+            (
+                "a_background_change_is_a_patch_and_damages_the_whole_frame",
+                s::a_background_change_is_a_patch_and_damages_the_whole_frame,
             ),
             (
                 "a_slot_naming_its_own_ancestor_is_refused",

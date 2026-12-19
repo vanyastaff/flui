@@ -20,7 +20,7 @@
 //! `draw_inset_shadow`. Each takes `(&mut RecordTarget, &GpuStateStack, ...)`
 //! through the same seam. `draw_path` owns the tessellation-cache hit and miss
 //! logic; `draw_vertices` owns the per-vertex colour and uv assembly and the
-//! u16→u32 index conversion.
+//! expansion of a strip or a fan into its triangle list.
 //!
 //! # Invariants
 //!
@@ -49,9 +49,12 @@ use crate::{
 
 mod bands;
 pub(crate) mod corners;
+mod elliptical_rings;
 mod gradients;
 pub(crate) use gradients::MAX_GRADIENT_STOPS;
 use gradients::ShaderGeometry;
+#[cfg(all(test, feature = "testing"))]
+pub(crate) use text::COLOR_MAX_DEVICE_SIZE;
 pub(crate) use text::{GlyphCull, GlyphInk, field_quad_bounds, outside_scissor};
 mod images;
 pub(crate) use images::ExternalTexturePlacement;
@@ -214,11 +217,13 @@ pub(crate) struct DrawBatcher {
     /// Reusable scratch buffer for gradient-shaded mesh vertex positions.
     pub(super) scratch_positions: Vec<[f32; 2]>,
 
-    /// Reusable scratch buffer for `u16 -> u32` widened vertex indices.
+    /// Reusable scratch buffer for a vertex mesh's triangle list: a list's whole
+    /// triangles, or the triangles a strip or a fan expands to.
     pub(super) scratch_indices: Vec<u32>,
 
     /// Reusable deduplication map for 3D live `DisplayList` surfaces.
-    pub(crate) spatial_dedup: rustc_hash::FxHashMap<(usize, u32, u32, [u8; 4]), u16>,
+    pub(crate) spatial_dedup:
+        rustc_hash::FxHashMap<(usize, u32, u32, flui_painting::styling::Color), u16>,
 
     /// Recycled isolated 2D state stacks for live 3D surface recording.
     pub(crate) isolated_state: Vec<(GpuStateStack, crate::layers::compositor::LayerCompositor)>,
@@ -246,14 +251,6 @@ impl DrawBatcher {
         self.spatial_dedup.shrink_to_fit();
         self.isolated_state.clear();
         self.isolated_state.shrink_to_fit();
-    }
-
-    /// Reclaim the tessellation cache and, above `Moderate`, the scratch containers.
-    pub(crate) fn reclaim(&mut self, level: flui_foundation::memory::MemoryPressureLevel) {
-        self.path_cache.reclaim(level);
-        if level != flui_foundation::memory::MemoryPressureLevel::Moderate {
-            self.reclaim_scratch();
-        }
     }
 
     // ===== Segment accumulation primitives =====
@@ -314,6 +311,9 @@ impl DrawBatcher {
     ///
     /// Plus and Modulate are Porter-Duff (`is_advanced()` = false) and take the
     /// existing fixed-function path unchanged.
+    ///
+    /// A mesh with a vertex that is not finite, as a transform past the `f32` range leaves
+    /// it, draws nothing: the check reads the device-space positions the GPU would.
     pub(crate) fn add_tessellated_with_key(
         target: &mut RecordTarget<'_>,
         state: &GpuStateStack,
@@ -342,28 +342,39 @@ impl DrawBatcher {
             target.seal();
 
             let clip_for_isolated = state.active_clip();
-            let (shape_segment, device_bounds) = target.segment.record_sibling(|shape_segment| {
-                // Indices reference vertices[0..], so base_index = 0.
-                shape_segment
-                    .vertices
-                    .extend(&mut shape_segment.budget, vertices);
-                let device_bounds = vertices_aabb(&shape_segment.vertices);
-                shape_segment
-                    .indices
-                    .extend_from_slice(&mut shape_segment.budget, indices);
-                shape_segment.tess_batches.push(
-                    &mut shape_segment.budget,
-                    TessellatedBatch {
-                        pipeline_key: PipelineKey::alpha_blend(),
-                        scissor: state.current_scissor(),
-                        index_start: 0,
-                        index_count: indices.len() as u32,
-                        clip: clip_for_isolated,
-                    },
-                );
-                shape_segment.record_run(DrawRun::Tess(0..1), state.clip_chain_ref());
-                device_bounds
-            });
+            let Some((shape_segment, device_bounds)) =
+                target.segment.try_record_sibling(|shape_segment| {
+                    // Indices reference vertices[0..], so base_index = 0.
+                    shape_segment
+                        .vertices
+                        .extend(&mut shape_segment.budget, vertices);
+                    if !shape_segment
+                        .vertices
+                        .iter()
+                        .all(Vertex::has_finite_position)
+                    {
+                        return None;
+                    }
+                    let device_bounds = vertices_aabb(&shape_segment.vertices);
+                    shape_segment
+                        .indices
+                        .extend_from_slice(&mut shape_segment.budget, indices);
+                    shape_segment.tess_batches.push(
+                        &mut shape_segment.budget,
+                        TessellatedBatch {
+                            pipeline_key: PipelineKey::alpha_blend(),
+                            scissor: state.current_scissor(),
+                            index_start: 0,
+                            index_count: indices.len() as u32,
+                            clip: clip_for_isolated,
+                        },
+                    );
+                    shape_segment.record_run(DrawRun::Tess(0..1), state.clip_chain_ref());
+                    Some(device_bounds)
+                })
+            else {
+                return;
+            };
 
             target.order.push(DrawItem::AdvancedShape(AdvancedShapeOp {
                 segment: shape_segment.seal(),
@@ -375,13 +386,24 @@ impl DrawBatcher {
             return;
         }
 
-        let base_index = target.segment.vertices.len() as u32;
+        let vertex_start = target.segment.vertices.len();
+        let base_index = vertex_start as u32;
         let index_start = target.segment.indices.len() as u32;
 
         target
             .segment
             .vertices
             .extend(&mut target.segment.budget, vertices);
+        if !target.segment.vertices[vertex_start..]
+            .iter()
+            .all(Vertex::has_finite_position)
+        {
+            target
+                .segment
+                .vertices
+                .truncate(&mut target.segment.budget, vertex_start);
+            return;
+        }
         target.segment.indices.extend(
             &mut target.segment.budget,
             indices.iter().map(|&i| i + base_index),

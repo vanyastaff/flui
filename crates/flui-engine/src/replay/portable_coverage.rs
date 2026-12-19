@@ -229,20 +229,7 @@ impl PreparedCoverage {
                 height: size.1,
             });
         }
-        let bpp = format.block_copy_size(None).unwrap_or(4) as usize;
-        let bytes_per_pixel = bpp.saturating_mul(2).saturating_add(1);
-        let bytes = (size.0 as usize)
-            .checked_mul(size.1 as usize)
-            .and_then(|pixels| pixels.checked_mul(bytes_per_pixel))
-            .and_then(|bytes| bytes.checked_add(48))
-            .ok_or_else(|| limit("coverage prepared bytes", usize::MAX, usize::MAX - 1))?;
-        resources.reserve_prepared(PreparedCost {
-            gpu_bytes: bytes,
-            cpu_bytes: std::mem::size_of::<Self>()
-                + 48
-                + 5 * std::mem::size_of::<wgpu::BindGroupEntry<'_>>(),
-            objects: 10,
-        })?;
+        resources.reserve_prepared(PreparedCost::objects(10))?;
         let pool = resources.layer_texture_pool_mut();
         let source = pool.acquire(size.0, size.1, format);
         let coverage = pool.acquire(size.0, size.1, wgpu::TextureFormat::R8Unorm);
@@ -316,7 +303,10 @@ impl PreparedCoverage {
         scissor: Option<TexelRect>,
     ) -> Result<()> {
         let result = (|| -> Result<()> {
-            let mode = mode_index(mode)?;
+            if !mode.is_porter_duff() {
+                return Err(Error::UnsupportedCoverageBlend { mode });
+            }
+            let mode = crate::shaders::blend_mode_number(mode);
             if pipeline.format != self.format {
                 return Err(Error::CompositeBackdropUnavailable);
             }
@@ -391,36 +381,66 @@ impl PreparedCoverage {
     }
 }
 
-fn mode_index(mode: BlendMode) -> Result<u32> {
-    Ok(match mode {
-        BlendMode::Clear => 0,
-        BlendMode::Src => 1,
-        BlendMode::Dst => 2,
-        BlendMode::SrcOver => 3,
-        BlendMode::DstOver => 4,
-        BlendMode::SrcIn => 5,
-        BlendMode::DstIn => 6,
-        BlendMode::SrcOut => 7,
-        BlendMode::DstOut => 8,
-        BlendMode::SrcAtop => 9,
-        BlendMode::DstAtop => 10,
-        BlendMode::Xor => 11,
-        BlendMode::Plus => 12,
-        BlendMode::Modulate => 13,
-        BlendMode::Screen
-        | BlendMode::Overlay
-        | BlendMode::Darken
-        | BlendMode::Lighten
-        | BlendMode::ColorDodge
-        | BlendMode::ColorBurn
-        | BlendMode::HardLight
-        | BlendMode::SoftLight
-        | BlendMode::Difference
-        | BlendMode::Exclusion
-        | BlendMode::Multiply
-        | BlendMode::Hue
-        | BlendMode::Saturation
-        | BlendMode::Color
-        | BlendMode::Luminosity => return Err(Error::UnsupportedCoverageBlend { mode }),
-    })
+#[cfg(all(test, feature = "testing"))]
+mod tests {
+    use std::sync::Arc;
+
+    use flui_painting::paint::BlendMode;
+
+    use super::{PortableCoveragePipeline, PreparedCoverage};
+    use crate::{
+        device::domain::DeviceDomain, error::Error, frame::RenderTarget, pixel_space::TexelRect,
+        resources::GpuResources,
+    };
+
+    /// The composite numbers only the Porter-Duff modes: an advanced mode is
+    /// refused with its typed error, where the shader would otherwise read a
+    /// number it has no factors for and keep the destination unchanged.
+    #[test]
+    fn an_advanced_mode_is_refused_by_the_coverage_composite() {
+        let (device, queue) =
+            crate::tests::support::test_device_and_queue("Portable Coverage Refusal");
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let (texture, view) = crate::tests::support::create_sampleable_target(
+            &device,
+            "Portable Coverage Refusal Target",
+            4,
+            4,
+            format,
+        );
+        let pipeline = PortableCoveragePipeline::new(
+            crate::pipelines::PipelineDevice::uncached(&device),
+            format,
+        );
+        let mut resources =
+            GpuResources::new(DeviceDomain::new(Arc::clone(&device), Arc::clone(&queue)));
+        let region = TexelRect::try_new(0, 0, 4, 4).expect("a 4 by 4 region");
+        let advanced = crate::shaders::ALL_BLEND_MODES
+            .into_iter()
+            .filter(BlendMode::is_advanced);
+        let mut refused = 0;
+        for mode in advanced {
+            let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+            let target = RenderTarget::sampleable(&view, &texture);
+            let prepared =
+                PreparedCoverage::prepare(&device, &mut resources, target, region, &mut encoder)
+                    .expect("a single-sample COPY_SRC target prepares");
+            let outcome = prepared.composite(
+                &pipeline,
+                &device,
+                &mut resources,
+                &mut encoder,
+                target,
+                mode,
+                None,
+            );
+            assert!(
+                matches!(outcome, Err(Error::UnsupportedCoverageBlend { mode: refused_mode }) if refused_mode == mode),
+                "{mode:?}: {outcome:?}"
+            );
+            refused += 1;
+            queue.submit(encoder.finish());
+        }
+        assert_eq!(refused, 15, "every advanced mode is tried");
+    }
 }

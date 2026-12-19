@@ -2,6 +2,7 @@
 //! partitioning for [`FramePainter`].
 
 use flui_foundation::geometry::Rect;
+use flui_painting::paint::TileMode;
 use smallvec::SmallVec;
 
 use super::{FramePainter, bounds::segment_content_aabb};
@@ -16,6 +17,85 @@ use crate::{
 
 /// Signed root origin and admitted attachment dimensions.
 type FilterFramebuffer = (AttachmentOrigin, (u32, u32));
+
+/// The tile mode of `pass` when it is a blur that tiles its input (`Repeat`
+/// or `Mirror`).
+fn periodic_blur_mode(pass: &ImageFilterPass) -> Option<TileMode> {
+    match pass {
+        ImageFilterPass::Blur {
+            tile_mode: mode @ (TileMode::Repeat | TileMode::Mirror),
+            ..
+        } => Some(*mode),
+        _ => None,
+    }
+}
+
+/// The span of `period` along one axis that a periodic blur's taps read
+/// once they leave it, given the span `demand` they cover, or `None` when no
+/// tap leaves it.
+///
+/// A `Repeat` tap past one end reads the other end; a `Mirror` tap reads
+/// its reflection, beside the end it crossed.
+fn wrapped_span(mode: TileMode, demand: (f64, f64), period: (f64, f64)) -> Option<(f64, f64)> {
+    let (d0, d1) = demand;
+    let (p0, p1) = period;
+    let before = (d0 < p0).then_some(p0 - d0);
+    let after = (d1 > p1).then_some(d1 - p1);
+    let spans = match mode {
+        TileMode::Mirror => [
+            before.map(|over| (p0, p1.min(p0 + over))),
+            after.map(|over| (p0.max(p1 - over), p1)),
+        ],
+        _ => [
+            before.map(|over| (p0.max(p1 - over), p1)),
+            after.map(|over| (p0, p1.min(p0 + over))),
+        ],
+    };
+    spans
+        .into_iter()
+        .flatten()
+        .reduce(|(a0, a1), (b0, b1)| (a0.min(b0), a1.max(b1)))
+}
+
+/// `ceiling` widened, along each axis, to hold the part of `period` that a
+/// periodic blur of `mode` reads past it over `demand`.
+///
+/// An axis is widened only while the frame stays within twice the demand's
+/// extent along it: a `Repeat` period longer than that would put the whole
+/// period, which may be any length, in the frame. Along such an axis the
+/// blur wraps at the frame's edge.
+fn hold_period(
+    ceiling: Rect<f64>,
+    demand: Rect<f64>,
+    period: Rect<f64>,
+    mode: TileMode,
+) -> Rect<f64> {
+    if period.is_empty() {
+        return ceiling;
+    }
+    let widen = |ceiling: (f64, f64), demand: (f64, f64), period: (f64, f64)| {
+        let Some((lo, hi)) = wrapped_span(mode, demand, period) else {
+            return ceiling;
+        };
+        let widened = (ceiling.0.min(lo), ceiling.1.max(hi));
+        if widened.1 - widened.0 <= 2.0 * (demand.1 - demand.0) {
+            widened
+        } else {
+            ceiling
+        }
+    };
+    let (left, right) = widen(
+        (ceiling.left(), ceiling.right()),
+        (demand.left(), demand.right()),
+        (period.left(), period.right()),
+    );
+    let (top, bottom) = widen(
+        (ceiling.top(), ceiling.bottom()),
+        (demand.top(), demand.bottom()),
+        (period.top(), period.bottom()),
+    );
+    Rect::from_ltrb(left, top, right, bottom).expand_to_int()
+}
 
 impl FramePainter {
     /// Integer device-pixel frame, including required input outside the viewport.
@@ -63,7 +143,9 @@ impl FramePainter {
         ))
     }
 
-    /// Fail the frame for a layer filter that cannot be recorded.
+    /// Refuse a layer filter that cannot be recorded: inside an open
+    /// [`super::ChunkScope`] its layer is left out, outside one the frame
+    /// fails (ADR-0463 §2).
     pub(crate) fn reject_image_filter(&mut self, error: RecordError) {
         self.current_segment.budget.record_error(error);
     }
@@ -152,17 +234,7 @@ impl FramePainter {
                 matches!(pass, ImageFilterPass::ColorMatrix(matrix) if matrix[19] > 0.0)
                     || matches!(pass, ImageFilterPass::Lut(lut) if lut.modifies_transparent_black())
             });
-            let has_periodic_blur = passes.iter().any(|pass| {
-                matches!(
-                    pass,
-                    ImageFilterPass::Blur { tile_mode, .. }
-                        if matches!(
-                            *tile_mode,
-                            flui_painting::paint::TileMode::Repeat
-                                | flui_painting::paint::TileMode::Mirror
-                        )
-                )
-            });
+            let has_periodic_blur = passes.iter().any(|pass| periodic_blur_mode(pass).is_some());
             let input_support = if creates_alpha {
                 required
             } else {
@@ -177,29 +249,39 @@ impl FramePainter {
             if input_support.is_empty() && !creates_alpha {
                 return Ok(None);
             }
+            // `stage_supports[i]` is what pass `i` reads inside its demand;
+            // `periods[i]` is its whole input, which a periodic blur tiles
+            // whatever the demand of the passes before it.
             let mut stage_supports: SmallVec<[Rect<f64>; 5]> = SmallVec::new();
+            let mut periods: SmallVec<[Rect<f64>; 5]> = SmallVec::new();
             let mut support = input_support;
+            let mut period = input_support;
             stage_supports.push(support);
+            periods.push(period);
             for (pass, demand) in passes.iter().zip(&demands[1..]) {
-                support = if matches!(pass, ImageFilterPass::ColorMatrix(matrix) if matrix[19] > 0.0)
+                let fills_its_demand = matches!(pass, ImageFilterPass::ColorMatrix(matrix) if matrix[19] > 0.0)
                     || matches!(pass, ImageFilterPass::Lut(lut) if lut.modifies_transparent_black())
                     || matches!(
                         pass,
                         ImageFilterPass::Blur { tile_mode, .. }
                             if *tile_mode != flui_painting::paint::TileMode::Decal
-                    ) {
-                    *demand
-                } else if support.is_empty() {
-                    Rect::ZERO
-                } else {
-                    pass.output_support(support)
-                        .map_err(RecordError::Geometry)?
+                    );
+                let output = |support: Rect<f64>| -> Result<Rect<f64>, RecordError> {
+                    if fills_its_demand {
+                        Ok(*demand)
+                    } else if support.is_empty() {
+                        Ok(Rect::ZERO)
+                    } else {
+                        pass.output_support(support).map_err(RecordError::Geometry)
+                    }
                 };
-                support = support.intersect(demand).unwrap_or(Rect::ZERO);
+                support = output(support)?.intersect(demand).unwrap_or(Rect::ZERO);
                 if support.is_empty() && !creates_alpha {
                     return Ok(None);
                 }
                 stage_supports.push(support);
+                period = output(period)?;
+                periods.push(period);
             }
             let output_support = support;
             if output_support.is_empty() {
@@ -207,13 +289,26 @@ impl FramePainter {
             }
 
             let epoch_fb = |start: usize, end: usize| -> Result<Option<FilterFrame>, RecordError> {
+                let periodic = || {
+                    (start..end).filter_map(|index| {
+                        periodic_blur_mode(&passes[index]).map(|mode| (index, mode))
+                    })
+                };
                 let mut union_rect: Option<Rect<f64>> = None;
-                for s in &stage_supports[start..=end] {
+                let held_inputs = periodic().map(|(index, _)| &periods[index]);
+                for s in stage_supports[start..=end].iter().chain(held_inputs) {
                     if !s.is_empty() {
                         union_rect = Some(union_rect.map_or(*s, |u| u.union(s)));
                     }
                 }
-                let ceiling = demands[start].expand_to_int();
+                // A periodic blur tiles its whole input. Along an axis where
+                // its demand leaves that input, the frame holds the part a
+                // wrapped or reflected tap reads, so the tap reads the input
+                // and not the frame's edge.
+                let ceiling =
+                    periodic().fold(demands[start].expand_to_int(), |ceiling, (index, mode)| {
+                        hold_period(ceiling, demands[index], periods[index], mode)
+                    });
                 let mut bounded = union_rect
                     .and_then(|u| u.intersect(&ceiling))
                     .unwrap_or(Rect::ZERO);
@@ -368,6 +463,68 @@ mod tests {
         assert_eq!(
             rotated_arc, unrotated_arc,
             "an arc's bounding circle is rotation-invariant and must not bloat its filter framebuffer"
+        );
+    }
+}
+
+#[cfg(test)]
+mod period_tests {
+    use flui_foundation::geometry::Rect;
+    use flui_painting::paint::TileMode;
+
+    use super::{hold_period, wrapped_span};
+
+    /// Each tile mode reads its own end of the period past each side: a
+    /// `Repeat` tap the far end, a `Mirror` tap its reflection; a demand
+    /// inside the period reads nothing past it.
+    #[test]
+    fn a_wrapped_tap_reads_the_end_its_tile_mode_names() {
+        let period = (0.0, 100.0);
+        let rows = [
+            (TileMode::Repeat, (-10.0, 50.0), Some((90.0, 100.0))),
+            (TileMode::Repeat, (50.0, 120.0), Some((0.0, 20.0))),
+            (TileMode::Repeat, (-10.0, 120.0), Some((0.0, 100.0))),
+            (TileMode::Mirror, (-10.0, 50.0), Some((0.0, 10.0))),
+            (TileMode::Mirror, (50.0, 120.0), Some((80.0, 100.0))),
+            (TileMode::Mirror, (-300.0, 50.0), Some((0.0, 100.0))),
+            (TileMode::Repeat, (10.0, 90.0), None),
+        ];
+        for (mode, demand, read) in rows {
+            assert_eq!(
+                wrapped_span(mode, demand, period),
+                read,
+                "{mode:?} over {demand:?}"
+            );
+        }
+    }
+
+    /// The frame holds what a wrapped tap reads while it stays within twice
+    /// the demand along that axis, and an empty period widens nothing.
+    #[test]
+    fn the_frame_holds_a_period_only_within_twice_its_demand() {
+        let demand = Rect::from_ltrb(-10.0, -10.0, 90.0, 90.0);
+        let held = hold_period(
+            demand,
+            demand,
+            Rect::from_ltrb(-100.0, 0.0, 80.0, 80.0),
+            TileMode::Repeat,
+        );
+        assert_eq!(held, Rect::from_ltrb(-100.0, -10.0, 90.0, 90.0));
+        let too_long = hold_period(
+            demand,
+            demand,
+            Rect::from_ltrb(-150.0, 0.0, 80.0, 80.0),
+            TileMode::Repeat,
+        );
+        assert_eq!(too_long, demand);
+        assert_eq!(
+            hold_period(
+                demand,
+                demand,
+                Rect::from_ltrb(150.0, 0.0, 150.0, 80.0),
+                TileMode::Mirror
+            ),
+            demand
         );
     }
 }

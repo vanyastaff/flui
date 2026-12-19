@@ -11,7 +11,7 @@ use std::cell::{Cell, RefCell};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use flui_foundation::Leaf;
 use flui_foundation::geometry::Size;
@@ -272,12 +272,9 @@ fn an_action_sent_off_thread_is_applied_by_the_next_harness_pump() {
 // Contained frame failures
 // ---------------------------------------------------------------------------
 
-/// A 40 × 24 leaf whose paint panics while `armed` is set: a paint panic is
-/// what the pipeline refuses the frame for.
+/// A 40 × 24 leaf, the root a failing frame is driven over.
 #[derive(Debug)]
-struct TripwireBox {
-    armed: Arc<AtomicBool>,
-}
+struct TripwireBox;
 
 impl flui_foundation::inspect::Inspect for TripwireBox {
     fn kind(&self) -> &'static str {
@@ -298,24 +295,18 @@ impl RenderBox for TripwireBox {
         Ok(Size::new(40.0, 24.0))
     }
 
-    fn paint(&self, _ctx: &mut PaintContext<'_, Leaf>) {
-        assert!(!self.armed.load(Ordering::SeqCst), "tripwire paint fired");
-    }
+    fn paint(&self, _ctx: &mut PaintContext<'_, Leaf>) {}
 }
 
 #[derive(Clone)]
-struct Tripwire {
-    armed: Arc<AtomicBool>,
-}
+struct Tripwire;
 
 impl RenderView for Tripwire {
     type Protocol = flui_rendering::protocol::BoxProtocol;
     type RenderObject = TripwireBox;
 
     fn create_render_object(&self, _ctx: &flui_view::RenderObjectContext<'_>) -> TripwireBox {
-        TripwireBox {
-            armed: Arc::clone(&self.armed),
-        }
+        TripwireBox
     }
 
     fn update_render_object(
@@ -341,16 +332,14 @@ fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
         .unwrap_or_default()
 }
 
-/// A mounted tripwire, armed and dirty for paint: the next frame fails.
-fn armed_tripwire() -> (flui_testing::widgets::LaidOut, Arc<AtomicBool>) {
-    let armed = Arc::new(AtomicBool::new(false));
-    let laid = lay_out(
-        Tripwire {
-            armed: Arc::clone(&armed),
-        },
-        tight(40.0, 24.0),
-    );
-    armed.store(true, Ordering::SeqCst);
+/// A mounted tripwire, armed and dirty for paint: the next frame drops in its Scene segment, and
+/// so does each retry while the returned flag is set (`LaidOut::fail_frames_while`), since the
+/// runtime marks the window for a repaint before each retry.
+fn armed_tripwire() -> (flui_testing::widgets::LaidOut, Rc<Cell<bool>>) {
+    let armed = Rc::new(Cell::new(false));
+    let laid = lay_out(Tripwire, tight(40.0, 24.0));
+    laid.fail_frames_while(Rc::clone(&armed));
+    armed.set(true);
     laid.reassemble_render_tree();
     (laid, armed)
 }
@@ -365,11 +354,11 @@ fn a_frame_failure_under_the_harness_is_contained_reported_and_raised() {
     let (mut laid, _armed) = armed_tripwire();
 
     let raised = catch_unwind(AssertUnwindSafe(|| laid.tick()))
-        .expect_err("the contained paint failure is raised");
+        .expect_err("the contained frame failure is raised");
 
     let text = panic_text(&*raised);
     assert!(
-        text.contains("frame pipeline failed") && text.contains("paint"),
+        text.contains("frame segment panicked in Scene"),
         "the raised panic carries the ui_runtime's report, got {text:?}"
     );
 }
@@ -385,7 +374,7 @@ fn the_harness_makes_progress_after_a_contained_failure() {
     let _ = catch_unwind(AssertUnwindSafe(|| laid.tick())).expect_err("the armed frame fails");
     let painted = laid.painted_frame_count();
 
-    armed.store(false, Ordering::SeqCst);
+    armed.set(false);
     // The host wakes for the retry when the dropped frame's backoff ends.
     laid.pump_for(flui_runtime::frame_failure::FAILURE_RETRY_CAP);
 
@@ -413,7 +402,10 @@ fn a_contained_frame_failure_stays_authoritative_over_a_later_post_frame_panic()
         .expect_err("the frame fails twice and raises once");
 
     let text = panic_text(&*raised);
-    assert!(text.contains("frame pipeline failed"), "got {text:?}");
+    assert!(
+        text.contains("frame segment panicked in Scene"),
+        "got {text:?}"
+    );
     assert!(
         !text.contains("post-frame callback panicked"),
         "got {text:?}"
@@ -424,7 +416,7 @@ fn a_contained_frame_failure_stays_authoritative_over_a_later_post_frame_panic()
         "the unscoped host callback competes in this same pump"
     );
     let painted = laid.painted_frame_count();
-    armed.store(false, Ordering::SeqCst);
+    armed.set(false);
     laid.pump_for(flui_runtime::frame_failure::FAILURE_RETRY_CAP);
     assert!(
         laid.did_paint_last_frame(),
@@ -442,7 +434,7 @@ fn a_contained_frame_failure_stays_authoritative_over_a_later_post_frame_panic()
 #[test]
 fn the_harness_paints_after_a_post_frame_unwind() {
     let (mut laid, armed) = armed_tripwire();
-    armed.store(false, Ordering::SeqCst);
+    armed.set(false);
     laid.post_frame_handle()
         .schedule(|_timing| panic!("post-frame callback panicked"))
         .expect("the ui_runtime's post-frame lane is alive");

@@ -290,6 +290,10 @@ fn theme_and_color_resolution() {
             cupertino_app::a_nested_media_query_resolves_the_app_theme_below_it,
         ),
         (
+            "cupertino_app::the window clears to the scaffold background",
+            cupertino_app::the_window_clears_to_the_scaffold_background,
+        ),
+        (
             "theme::every text role set on the theme reaches a reader",
             theme::every_text_role_set_on_the_theme_reaches_a_reader,
         ),

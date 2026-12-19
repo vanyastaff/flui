@@ -134,7 +134,7 @@ module of that row the table of §1 names for it.
 | M7 | `PipelineKey`, `Samples` and `CoverageShaderSources` to `shaders`; `PipelineDevice` to `device`; `YuvConversionKey` to `resources` | shaders → pipelines, record → pipelines, resources → pipelines |
 | M8 | `PipelineSet`, the warmup list (`pipelines/deferred.rs`) and the pass calls of `pipelines/effects.rs` to `replay`; `Scene3dPipelines` to `replay`; the device-limit checks of `PortableCoveragePipeline` and `clip_mask` to `pipelines`; filter pipeline types stay in `filters` | pipelines → filters, replay, scene3d |
 | M9 | `StageId`, `SpatialOp` with `SpatialPayload` and `IsolatedSurface`, `MaskNode`, `MaskEdge`, `filters::image_source`, the descriptor half of `filters::resample` (`ResampleFilter`, `Homography`, `mapped_bounds`), `MAX_RECYCLED_SEGMENTS`, and `layers::compositor` to `record` | record → graph, scene3d, replay, filters, painter, layers; graph → scene3d |
-| M10 | the stage geometry the lowering and replay share to `record`, one copy: `BackdropPlan`, `BackdropGeometry`, `ShadowTile`, `tight_attachment_bounds` as a function over the op, `blur_target_sizes`, `blur_sampling_work` | graph → painter, replay, filters |
+| M10 | the stage geometry the lowering and replay share to `record`, one copy: `backdrop::Plan`, `backdrop::Geometry`, `ShadowTile`, `tight_attachment_bounds` as a function over the op, `pass_target_sizes` with `blur_target_sizes_with_terminal`, `chain_cost` with `blur_sampling_work_with_terminal` | graph → painter, replay, filters |
 | M11 | every `impl GpuReplay` block and the `impl RenderTarget` block of `frame::sample_pass` to `replay`, with `backdrop_backing`; the rest of `scene3d` (`Scene3dResources`, cards, PBR, the scenes ahead) to `replay`, and `scene3d/record.rs` to `painter` | replay → layers, painter, scene3d; scene3d → replay, painter |
 | M12 | `FrameGraph`, `Scene3dResources` and `LutCache` from `GpuResources` to `replay::ReplayResources`, an instance `FramePainter` owns beside its `GpuResources`; `lower_frame` moves with the graph; `admit_foreground_filter` stays in `resources` and takes the sizes it charges, not IR passes | resources → graph, scene3d, filters, record |
 | M13 | the display-list entry at `painter.rs:1088-1089` to `layers` | painter → layers |
@@ -142,14 +142,14 @@ module of that row the table of §1 names for it.
 | M15 | `PresentOutcome` to `frame`, `FontReset` to `surface` | frame → executor, surface → executor |
 | M16 | `RasterExecutor`'s default type parameter to the crate root: `executor::RasterExecutor<B>` has none, and `lib.rs` exports `type RasterExecutor<B = GpuContext>` | executor → gpu_context |
 
-M12 keeps one function for the order that `GpuResources::reclaim` holds today
-(`resources.rs:603-631`):
-`ReplayResources::reclaim(&mut self, mode: ReclaimMode, resources: &mut GpuResources)` releases
-the graph's bindings and the 3D textures held live into the layer pool and trims the LUT cache at
-the level `mode` gives, then has `resources` trim its pools for that mode. A pressure reclaim
-(`FramePainter::reclaim`) still reclaims the texture cache at its level, and a transient reclaim
-(`FramePainter::reclaim_transient_pools`) still keeps it. `ReplayResources::end_frame` carries
-the 3D end of frame. Every reader of these fields is
+M12 keeps one function for the order a reclaim needs: the graph's bindings, the replay's clip
+masks and the 3D textures held live go back to the layer pool before the memory ledger's
+eviction runs over the pools
+([ADR-0461](ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md)
+§4), so the pool's idle textures can go with them. The pools, the LUT cache and the 3D caches are
+holders of that ledger, which ages and evicts them; the replay's resources keep no pass or level
+of their own: their `reclaim` returns the frame's textures and drops every binding and scratch
+capacity, whenever the ledger's release asks. Every reader of these fields is
 replay code once M11 lands, so the state sits on replay's row and not on `FramePainter`'s.
 
 After these moves `record` cannot name `graph`, `replay`, `painter` or `layers`, so the seam of

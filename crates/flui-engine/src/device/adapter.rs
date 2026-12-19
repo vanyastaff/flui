@@ -5,18 +5,21 @@
 //! wgpu API migration (most recently wgpu 30 adding `apply_limit_buckets`)
 //! had to touch all of them. The policy now lives here once:
 //!
-//! - `trusted_adapter_options` — the `RequestAdapterOptions` used everywhere.
-//! - `adapter_for`, `device_on` and `adapter_and_device` — the adapter a
+//! - `trusted_adapter_options`: the `RequestAdapterOptions` used everywhere.
+//! - `adapter_for` and `device_on`: the adapter a
 //!   probed backend attempt asks for and its capability-negotiated device,
 //!   which the GPU probe and the context's device rebuild both take.
-//! - `required_features` and `required_limits` — what that device asks
+//! - `required_features` and `negotiated_limits`: what that device asks
 //!   for, read from the adapter's [`GpuCapabilities`].
 //!
 //! `HeadlessRenderer` and the offscreen contexts deliberately do not use the
 //! negotiated device: capture wants wgpu's default (downlevel-friendly)
 //! device instead.
 
-use crate::error::{Error, Result};
+use crate::{
+    device::report::LimitReduction,
+    error::{Error, Result},
+};
 
 /// What the GPU adapter reports, which the device request is negotiated from.
 ///
@@ -114,18 +117,6 @@ pub(crate) fn trusted_adapter_options<'a, 'b>(
 }
 
 /// The adapter `attempt` asks `instance` for, one that can present to
-/// `surface` when one is given, and its device.
-pub(crate) async fn adapter_and_device(
-    instance: &wgpu::Instance,
-    attempt: crate::device::backend::Attempt,
-    surface: Option<&wgpu::Surface<'static>>,
-) -> Result<(wgpu::Adapter, GpuCapabilities, wgpu::Device, wgpu::Queue)> {
-    let adapter = adapter_for(instance, attempt, surface).await?;
-    let (capabilities, device, queue) = device_on(&adapter).await?;
-    Ok((adapter, capabilities, device, queue))
-}
-
-/// The adapter `attempt` asks `instance` for, one that can present to
 /// `surface` when one is given.
 pub(crate) async fn adapter_for(
     instance: &wgpu::Instance,
@@ -165,12 +156,11 @@ pub(crate) async fn request_flui_device(
     capabilities: &GpuCapabilities,
     label: &str,
 ) -> Result<(wgpu::Device, wgpu::Queue)> {
-    let adapter_limits = adapter.limits();
     adapter
         .request_device(&wgpu::DeviceDescriptor {
             label: Some(label),
             required_features: required_features(capabilities),
-            required_limits: required_limits(capabilities, &adapter_limits),
+            required_limits: negotiated_limits(capabilities).required,
             // Desktop UI: trade VRAM for faster per-frame GPU allocations.
             memory_hints: wgpu::MemoryHints::Performance,
             experimental_features: wgpu::ExperimentalFeatures::disabled(),
@@ -242,7 +232,18 @@ pub(crate) fn required_features(capabilities: &GpuCapabilities) -> wgpu::Feature
     features
 }
 
-/// Required GPU limits based on capabilities and adapter support
+/// The limits the device is asked for, and those of them the adapter
+/// lowered from what the engine wants.
+#[derive(Debug, Clone)]
+pub(crate) struct NegotiatedLimits {
+    /// What the device request asks for: what the engine wants, each field
+    /// lowered to the adapter's where the adapter offers less.
+    pub(crate) required: wgpu::Limits,
+    /// Each field the adapter lowered, in wgpu's order of its fields.
+    pub(crate) reduced: Vec<LimitReduction>,
+}
+
+/// The device limits negotiated from the adapter's `capabilities`.
 ///
 /// Same one-definition rationale as [`required_features`]. Every
 /// field is clamped down to what the adapter actually advertises.
@@ -250,15 +251,36 @@ pub(crate) fn required_features(capabilities: &GpuCapabilities) -> wgpu::Feature
 /// `max_inter_stage_shader_variables: 16`, which the iOS simulator's Metal
 /// adapter caps at 15, so a plain `..default()` makes device creation fail
 /// with `LimitsExceeded` on that platform. Requesting a limit above the
-/// adapter's own can never succeed — the adapter's `Limits` are what
-/// `request_device` validates against — so the engine takes the adapter's
+/// adapter's own can never succeed (the adapter's `Limits` are what
+/// `request_device` validates against), so the engine takes the adapter's
 /// value wherever the default exceeds it, as the GLES 3.0 and WebGL2
 /// fallback adapters (ADR-0244 §1) do for every storage and compute
-/// limit.
-pub(crate) fn required_limits(
-    capabilities: &GpuCapabilities,
-    adapter_limits: &wgpu::Limits,
-) -> wgpu::Limits {
+/// limit. Those fields are the device report's reduced limits
+/// ([`DeviceReport`](crate::device::DeviceReport)).
+pub(crate) fn negotiated_limits(capabilities: &GpuCapabilities) -> NegotiatedLimits {
+    let wanted = wanted_limits(capabilities);
+    let mut reduced = Vec::new();
+    wanted.check_limits_with_fail_fn(&capabilities.limits, false, |limit, wanted, granted| {
+        reduced.push(LimitReduction {
+            limit,
+            wanted,
+            granted,
+        });
+    });
+    NegotiatedLimits {
+        // Never ask for more than the adapter offers, field by field: a
+        // GLES 3.0 or WebGL2 adapter has no storage buffers, storage textures
+        // or compute, which the desktop default asks for, and the engine
+        // uses none of them.
+        required: wanted.or_worse_values_from(&capabilities.limits),
+        reduced,
+    }
+}
+
+/// The limits the engine asks a device for before the adapter's own are
+/// read: wgpu's desktop default, the 2D texture size the adapter offers up
+/// to the largest surface, and immediates where the adapter has them.
+fn wanted_limits(capabilities: &GpuCapabilities) -> wgpu::Limits {
     let mut limits = wgpu::Limits {
         max_texture_dimension_2d: capabilities
             .limits
@@ -271,12 +293,7 @@ pub(crate) fn required_limits(
     if capabilities.supports_push_constants() {
         limits.max_immediate_size = 128;
     }
-
-    // Never ask for more than the adapter offers, field by field: a
-    // GLES 3.0 or WebGL2 adapter has no storage buffers, storage textures
-    // or compute, which the desktop default asks for, and the engine
-    // uses none of them.
-    limits.or_worse_values_from(adapter_limits)
+    limits
 }
 
 #[cfg(test)]

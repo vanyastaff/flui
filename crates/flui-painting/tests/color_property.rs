@@ -59,6 +59,130 @@ pub(crate) fn normalized_admission_and_hashing_are_canonical() {
     }
 }
 
+/// An extended colour (ADR-0470 §1) keeps the laws of every colour: its channels are
+/// finite, bounded and free of negative zero, equal colours hash alike, and every
+/// reader defined only in `0.0..=1.0` reads it clipped, while the operations that are
+/// defined beyond that range keep it.
+pub(crate) fn color_extended_range_is_finite_and_hashable() {
+    use flui_painting::styling::{HslColor, HsvColor};
+    use std::hash::BuildHasher as _;
+
+    let p3_red = Color::display_p3(1.0, 0.0, 0.0, 1.0);
+    let [red, green, blue, alpha] = p3_red.to_rgba_f32_array();
+    // CSS Color 4: color(display-p3 1 0 0) is rgb(109.3% -22.7% -15.0%) in extended sRGB.
+    for (channel, expected) in [(red, 1.093_1), (green, -0.226_7), (blue, -0.150_2)] {
+        assert!(
+            (channel - expected).abs() < 1e-3,
+            "{channel} against {expected}"
+        );
+    }
+    assert_eq!(alpha, 1.0);
+    assert!(p3_red.is_extended());
+    assert!(!Color::RED.is_extended());
+    assert_eq!(Color::display_p3(1.0, 1.0, 1.0, 1.0), Color::WHITE);
+    assert_eq!(Color::display_p3(0.0, 0.0, 0.0, 1.0), Color::BLACK);
+    let [p3_r, p3_g, p3_b, _] = p3_red.to_display_p3();
+    assert!(
+        (p3_r - 1.0).abs() < 1e-5 && p3_g.abs() < 1e-5 && p3_b.abs() < 1e-5,
+        "P3 red returns to P3 red: {p3_r} {p3_g} {p3_b}"
+    );
+
+    // Admission: finite, within ±65504, no negative zero, alpha saturated.
+    for input in [
+        f32::NAN,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        1e30,
+        -1e30,
+        -0.0,
+        -2.5,
+    ] {
+        let color = Color::display_p3(input, input, -input, input);
+        for channel in color.to_rgba_f32_array() {
+            assert!(
+                channel.is_finite() && channel.abs() <= 65_504.0,
+                "{input}: {channel}"
+            );
+            assert!(
+                channel != 0.0 || channel.is_sign_positive(),
+                "{input}: negative zero"
+            );
+        }
+        assert!((0.0..=1.0).contains(&color.opacity()), "{input}");
+        let squared = color.multiply(color);
+        assert!(
+            squared
+                .to_rgba_f32_array()
+                .into_iter()
+                .all(|channel| channel.is_finite() && channel.abs() <= 65_504.0),
+            "{input}: the product of two extended colours stays bounded"
+        );
+    }
+
+    // Eq and Hash: equal values hash alike, a negative zero is the positive one.
+    let hasher = rustc_hash::FxBuildHasher;
+    let again = Color::display_p3(1.0, 0.0, 0.0, 1.0);
+    assert_eq!(p3_red, again);
+    assert_eq!(hasher.hash_one(p3_red), hasher.hash_one(again));
+    assert_eq!(Color::display_p3(-0.0, -0.0, -0.0, 1.0), Color::BLACK);
+    assert_eq!(
+        hasher.hash_one(Color::display_p3(-0.0, -0.0, -0.0, 1.0)),
+        hasher.hash_one(Color::BLACK)
+    );
+    let mut colors = rustc_hash::FxHashSet::default();
+    assert!(colors.insert(p3_red));
+    assert!(!colors.insert(again));
+    assert!(colors.insert(Color::RED), "P3 red is not sRGB red");
+
+    // Readers defined in 0..=1 read the colour clipped.
+    let clipped = Color::from_rgba_f32_array(p3_red.to_rgba_f32_array());
+    assert_eq!(clipped, Color::RED);
+    assert_eq!(p3_red.to_rgba8(), [255, 0, 0, 255]);
+    assert_eq!(p3_red.to_argb(), 0xFFFF_0000);
+    assert_eq!(p3_red.to_hex(), "#FF0000");
+    assert_eq!(HslColor::from(p3_red), HslColor::from(clipped));
+    assert_eq!(HsvColor::from(p3_red), HsvColor::from(clipped));
+    assert_eq!(p3_red.luminance(), clipped.luminance());
+    assert_eq!(p3_red.is_dark(), clipped.is_dark());
+    for mode in [Multiply, Screen, Plus, Hue, SrcIn, ColorDodge] {
+        assert_eq!(
+            p3_red.blend(Color::GRAY, mode),
+            clipped.blend(Color::GRAY, mode),
+            "{mode:?}"
+        );
+    }
+
+    // Operations defined beyond the range keep it.
+    assert_eq!(p3_red.blend(Color::GRAY, Src), p3_red);
+    assert_eq!(Color::GRAY.blend(p3_red, Dst), p3_red);
+    assert_eq!(p3_red.blend_over(Color::GRAY), p3_red);
+    assert!(
+        p3_red
+            .with_opacity(0.5)
+            .blend_over(Color::BLACK)
+            .is_extended()
+    );
+    assert_eq!(p3_red.darken(1.0), p3_red);
+    assert!(p3_red.lighten(0.25).is_extended());
+    assert_eq!(p3_red.multiply(Color::WHITE), p3_red);
+    let p3_green = Color::display_p3(0.0, 1.0, 0.0, 1.0);
+    let mixed = Color::lerp(p3_red, p3_green, 0.5);
+    assert!(mixed.is_extended(), "a mix of two P3 primaries stays wide");
+    for (channel, (from, to)) in mixed.to_rgba_f32_array().into_iter().zip(
+        p3_red
+            .to_rgba_f32_array()
+            .into_iter()
+            .zip(p3_green.to_rgba_f32_array()),
+    ) {
+        assert!(
+            channel >= from.min(to).min(0.0) && channel <= from.max(to).max(1.0),
+            "the mix stays within the range its endpoints span: {channel}"
+        );
+    }
+    let narrow = Color::lerp(Color::RED, Color::GREEN, 0.5);
+    assert!(!narrow.is_extended(), "a mix inside sRGB stays inside it");
+}
+
 #[cfg(feature = "serde")]
 pub(crate) fn color_wire_validates_normalized_units_before_narrowing() {
     let color = Color::from_rgba_f32_array([0.125, 0.25, 0.5, 0.0025]);
@@ -68,9 +192,17 @@ pub(crate) fn color_wire_validates_normalized_units_before_narrowing() {
         color
     );
     assert!(encoded.get("srgb").is_some() && encoded.get("alpha").is_some());
+    // An extended colour crosses the wire with its range (ADR-0470 §1).
+    let wide = Color::display_p3(1.0, 0.0, 0.0, 1.0);
+    let encoded_wide = serde_json::to_value(wide).expect("an extended Color serializes");
+    assert_eq!(
+        serde_json::from_value::<Color>(encoded_wide).expect("extended Color roundtrip"),
+        wide
+    );
     for malformed in [
         r#"{"r":255,"g":0,"b":0,"a":255}"#,
-        r#"{"srgb":[1.000000000001,0,0],"alpha":1}"#,
+        r#"{"srgb":[65504.5,0,0],"alpha":1}"#,
+        r#"{"srgb":[0,-1e100,0],"alpha":1}"#,
         r#"{"srgb":[0,0,0],"alpha":-1e-100}"#,
         r#"{"srgb":[0,0,0],"alpha":1e100}"#,
         r#"{"srgb":[0,0,0],"alpha":0.5,"extra":true}"#,

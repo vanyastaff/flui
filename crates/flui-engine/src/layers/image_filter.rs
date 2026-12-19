@@ -13,13 +13,7 @@ use flui_foundation::geometry::Rect;
 
 use crate::{
     error::Result,
-    filters::{
-        blur::{BlurEncoder, apply_blur},
-        color_matrix::apply_color_matrix,
-        lut::{LutGpuEnv, apply_lut},
-        morphology::apply_morphology,
-        resample::apply_resample,
-    },
+    filters::{blur::BlurTerminal, chain},
     frame::RenderTarget,
     graph::PassTarget,
     pipelines::set::PipelineSet,
@@ -52,12 +46,7 @@ impl GpuReplay {
         // Admission refuses a frame past the device's texture limit before
         // the frame graph's textures are read; the lowering declares no stage
         // for such a filter.
-        resources.admit_foreground_filter(
-            op.fb_dim,
-            surface_format,
-            &op.passes,
-            &op.pass_frames,
-        )?;
+        resources.admit_foreground_filter(op.fb_dim, &op.passes, &op.pass_frames)?;
         let (input_step, _) = resources.frame_graph().filter(op.stage);
         let input = resources.frame_graph().target(input_step);
         self.render_filter_input(
@@ -141,7 +130,6 @@ impl GpuReplay {
                 &op.input,
                 destination,
                 op.fb_dim,
-                surface_format,
                 device,
                 queue,
                 pipelines,
@@ -204,8 +192,8 @@ impl GpuReplay {
     ///   `texture_size` uniform of blur and morphology is the integer frame
     ///   size.
     ///
-    /// The match has no `_ =>` arm: a new pass kind fails to compile until it
-    /// has one.
+    /// Each pass is encoded by `filters::chain::apply`, which a backdrop's
+    /// chain shares.
     fn apply_image_filter_passes(
         op: &FilterOp,
         input: PassTarget,
@@ -232,126 +220,27 @@ impl GpuReplay {
                     .map(|&step| resources.frame_graph().target(step))
                     .collect()
             };
-            match pass {
-                ImageFilterPass::Identity => {}
-                ImageFilterPass::Morph { radius, op: morph } => apply_morphology(
-                    *radius,
-                    *morph,
-                    &acc.view,
+            chain::apply(
+                chain::Step {
+                    pass,
+                    source: &acc.view,
                     support,
-                    cur_origin,
-                    cur_dim,
-                    &pipelines.morphology,
-                    [&targets[0], &targets[1]],
-                    resources.uniform_pool_mut(),
-                    device,
-                    encoder,
-                ),
-                ImageFilterPass::Blur {
-                    sigma_x,
-                    sigma_y,
-                    tile_mode,
-                } => {
-                    let (_, uniform_pool, profiler) = resources.frame_graph_parts_mut();
-                    apply_blur(
-                        *sigma_x,
-                        *sigma_y,
-                        *tile_mode,
-                        &acc.view,
-                        support,
-                        cur_origin,
-                        cur_dim,
-                        &targets,
-                        BlurEncoder {
-                            pipeline: &pipelines.blur,
-                            uniform_pool,
-                            profiler,
-                            device,
-                            encoder,
-                        },
-                    );
-                }
-                ImageFilterPass::Lut(lut) => apply_lut(
-                    lut,
-                    &acc.view,
-                    &targets[0],
-                    &pipelines.lut,
-                    LutGpuEnv {
-                        resources,
-                        device,
-                        queue,
-                        encoder,
+                    input: FilterFrame {
+                        origin: cur_origin,
+                        dim: cur_dim,
                     },
-                ),
-                ImageFilterPass::ColorMatrix(matrix) => apply_color_matrix(
-                    *matrix,
-                    &acc.view,
-                    &targets[0],
-                    &pipelines.color_matrix,
-                    resources.uniform_pool_mut(),
+                    output: next_fb,
+                    targets: &targets,
+                    terminal: BlurTerminal::FullRes,
+                },
+                chain::Gpu {
+                    pipelines,
+                    resources,
                     device,
+                    queue,
                     encoder,
-                ),
-                ImageFilterPass::Projective(pass) => {
-                    let src_origin = glam::DVec2::new(cur_origin.x as f64, cur_origin.y as f64);
-                    let dst_origin =
-                        glam::DVec2::new(next_fb.origin.x as f64, next_fb.origin.y as f64);
-                    let reach = pass.filter.reach();
-                    let decal = if support.is_empty() {
-                        Rect::ZERO
-                    } else {
-                        Rect::from_ltrb(
-                            support.left() - src_origin.x - reach,
-                            support.top() - src_origin.y - reach,
-                            support.right() - src_origin.x + reach,
-                            support.bottom() - src_origin.y + reach,
-                        )
-                    };
-                    apply_resample(
-                        pass.map.texel_map(src_origin, dst_origin),
-                        pass.filter,
-                        &acc.view,
-                        cur_dim,
-                        decal,
-                        &targets[0],
-                        &pipelines.resample,
-                        resources.uniform_pool_mut(),
-                        device,
-                        encoder,
-                    );
-                }
-                ImageFilterPass::Resample { map, filter } => {
-                    let src_origin = glam::DVec2::new(cur_origin.x as f64, cur_origin.y as f64);
-                    let dst_origin =
-                        glam::DVec2::new(next_fb.origin.x as f64, next_fb.origin.y as f64);
-                    let texel_map = glam::DAffine2::from_translation(-src_origin)
-                        * *map
-                        * glam::DAffine2::from_translation(dst_origin);
-                    let reach = filter.reach();
-                    let decal = if support.is_empty() {
-                        Rect::ZERO
-                    } else {
-                        Rect::from_ltrb(
-                            support.left() - src_origin.x - reach,
-                            support.top() - src_origin.y - reach,
-                            support.right() - src_origin.x + reach,
-                            support.bottom() - src_origin.y + reach,
-                        )
-                    };
-                    apply_resample(
-                        glam::DMat3::from(texel_map),
-                        *filter,
-                        &acc.view,
-                        cur_dim,
-                        decal,
-                        &targets[0],
-                        &pipelines.resample,
-                        resources.uniform_pool_mut(),
-                        device,
-                        encoder,
-                    );
-                }
-            }
+                },
+            );
             if let Some(last) = targets.into_iter().last() {
                 acc = last;
             }

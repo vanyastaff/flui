@@ -170,7 +170,8 @@ pub(crate) enum ImageFilterSpec {
     /// pixels.
     Morph {
         /// Kernel half-radius in physical pixels: the shader samples
-        /// `[-ceil(radius)..=ceil(radius)]` texels in each direction.
+        /// `[-ceil(radius)..=ceil(radius)]` texels in each direction, the
+        /// radius cut at `MAX_MORPHOLOGY_RADIUS`.
         radius: f32,
         /// Whether to accumulate the per-channel maximum (dilate) or minimum
         /// (erode).
@@ -186,7 +187,10 @@ pub(crate) enum ImageFilterSpec {
     ///
     /// ## Kernel extent
     ///
-    /// Half-radius = `ceil(sigma * sqrt(3))` per [`crate::record::effects::kernel_radius`].
+    /// The support is `ImageFilter::blur_renderer_reach`: at full resolution
+    /// `ImageFilter::blur_kernel_radius`, three of the kernel sigma rounded up,
+    /// and past `MAX_BLUR_RADIUS` the reach of the halved Gaussian or
+    /// the Dual Kawase pyramid.
     /// The sampling support expands independently along each physical axis.
     Blur {
         /// Gaussian sigma for the horizontal sub-pass.
@@ -199,7 +203,8 @@ pub(crate) enum ImageFilterSpec {
     /// 1D or 3D RGBA8 color lookup table filter.
     Lut(flui_painting::paint::ColorLut),
     /// A pre-flattened ordered chain of [`ImageFilterPass`]es produced by
-    /// `flatten_compose` for `ImageFilter::Compose`.
+    /// `record::filter_chain::lower` for `ImageFilter::Compose`
+    /// and `ImageFilter::Transform`.
     ///
     /// The passes are already in execution order (index 0 = innermost = applied
     /// first), and `restore_layer` emits a single `DrawItem::Filter` carrying
@@ -232,9 +237,10 @@ impl ImageFilterSpec {
 /// maps a pass's input support forward and
 /// [`ImageFilterPass::required_input`] maps its output demand back.
 ///
-/// Adding a new variant requires a match arm in `apply_image_filter_passes`
-/// (`layers/image_filter.rs`) and in `FrameGraphBuilder::filter_chain`
-/// (`graph/frame.rs`), which declares its targets; neither has a `_` arm.
+/// Adding a new variant requires a match arm in `filters::chain::apply`,
+/// which encodes it, and in `pass_target_sizes` and `chain_cost`
+/// (`graph/frame.rs`), which declare its targets and charge it; none has a
+/// `_` arm.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ImageFilterPass {
     /// Passthrough: render the input segment and copy it through unchanged.
@@ -242,7 +248,7 @@ pub(crate) enum ImageFilterPass {
     /// Exercises the `DrawItem::Filter` seam end-to-end with zero filter math
     /// and grows `FilterOp::output_support` by 0 pixels.
     // Its only producer is the debug-only overflow indicator inside a
-    // `Compose` (`layers::dispatcher::flatten_compose`).
+    // filter chain (`record::filter_chain::lower`).
     #[cfg_attr(
         not(debug_assertions),
         expect(
@@ -251,21 +257,22 @@ pub(crate) enum ImageFilterPass {
         )
     )]
     Identity,
-    /// Morphological filter: separable H then V pass with the given radius and op.
+    /// Morphological filter: separable H then V pass with the given radii and op.
     ///
     /// The H and V sub-passes are internal to `apply_morphology`; callers see a
-    /// single `Morph` pass. `radius` is in physical pixels; `op` selects
-    /// dilate/erode. Grows `FilterOp::output_support` by `ceil(radius)` pixels on
-    /// each side before clipping to the viewport.
+    /// single `Morph` pass. `radius` is in physical pixels, across then down;
+    /// `op` selects dilate/erode. Grows `FilterOp::output_support` by
+    /// `ceil(radius)` pixels along each axis, at most `MAX_MORPHOLOGY_RADIUS`,
+    /// before clipping to the viewport.
     Morph {
-        /// Kernel half-radius in physical pixels.
-        radius: f32,
+        /// Kernel half-radius in physical pixels: across, then down.
+        radius: [f32; 2],
         /// Dilate (max) or erode (min).
         op: MorphOp,
     },
     /// Separable Gaussian blur: H pass (`sigma_x`) then V pass (`sigma_y`).
     ///
-    /// The two sub-passes are internal to `apply_blur`; callers see a single
+    /// The two sub-passes are internal to `apply_blur_with_terminal`; callers see a single
     /// `Blur` pass. `sigma_x` / `sigma_y` are in physical pixels.
     ///
     /// ## Premultiplied-direct, sRGB-encoded
@@ -275,7 +282,10 @@ pub(crate) enum ImageFilterPass {
     ///
     /// ## Kernel extent
     ///
-    /// Half-radius = `ceil(sigma * sqrt(3))` per [`crate::record::effects::kernel_radius`].
+    /// The support is `ImageFilter::blur_renderer_reach`: at full resolution
+    /// `ImageFilter::blur_kernel_radius`, three of the kernel sigma rounded up,
+    /// and past `MAX_BLUR_RADIUS` the reach of the halved Gaussian or
+    /// the Dual Kawase pyramid.
     /// Grows output independently by the horizontal and vertical sampling radii.
     Blur {
         /// Gaussian sigma for the horizontal sub-pass.
@@ -300,13 +310,13 @@ pub(crate) enum ImageFilterPass {
     ///
     /// ## Two-route rule
     ///
-    /// A standalone `ImageFilter::Matrix`/`ColorAdjust` (not inside a `Compose`)
-    /// still routes to the `LayerFilter::ColorMatrix` seam. Only
-    /// `ImageFilter::Compose` produces this variant: the flatten at record time
-    /// (`flatten_compose`) promotes Matrix/ColorAdjust inside a Compose to
-    /// `ImageFilterPass::ColorMatrix` so the ordered fold can interleave them
-    /// with growing passes. Both routes call `apply_color_matrix` underneath,
-    /// so the pixel output is identical.
+    /// A standalone `ImageFilter::Matrix`/`ColorAdjust` on a layer (not inside
+    /// a `Compose`) still routes to the `LayerFilter::ColorMatrix` seam. A
+    /// layer's `Compose` and every backdrop filter produce this variant: the
+    /// lowering at record time (`record::filter_chain::lower`)
+    /// promotes Matrix/ColorAdjust to `ImageFilterPass::ColorMatrix` so the
+    /// ordered fold can interleave them with growing passes. Both routes call
+    /// `apply_color_matrix` underneath, so the pixel output is identical.
     ColorMatrix([f32; 20]),
     /// The input seen through an affine map: the output pixel centred at `p`
     /// shows the input at `map · p`, both in root device pixels, read through
@@ -448,7 +458,7 @@ impl ImageFilterPass {
                 });
             }
             let extent = if gaussian {
-                crate::record::effects::kernel_radius(value) as f32
+                flui_painting::paint::ImageFilter::blur_kernel_radius(f64::from(value)) as f32
             } else {
                 value
             };
@@ -486,8 +496,17 @@ impl ImageFilterPass {
                 Ok((rx as u32, ry as u32))
             }
             Self::Morph { radius, .. } => {
-                let radius = validate(*radius, false)?;
-                Ok((radius, radius))
+                // The renderer draws a larger radius as the limit.
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    reason = "MAX_MORPHOLOGY_RADIUS is a small whole number"
+                )]
+                let limit = flui_painting::paint::MAX_MORPHOLOGY_RADIUS as u32;
+                Ok((
+                    validate(radius[0], false)?.min(limit),
+                    validate(radius[1], false)?.min(limit),
+                ))
             }
             Self::ColorMatrix(matrix) => {
                 if matrix.iter().any(|v| !v.is_finite()) {
@@ -563,11 +582,20 @@ impl ImageFilterSpec {
                 tile_mode: *tile_mode,
             }]),
             Self::Morph { radius, op } => f(&[ImageFilterPass::Morph {
-                radius: *radius,
+                radius: [*radius; 2],
                 op: *op,
             }]),
             Self::Lut(lut) => f(&[ImageFilterPass::Lut(lut.clone())]),
         }
+    }
+
+    /// Whether a pass warps the content by a projective map.
+    pub(crate) fn is_projective(&self) -> bool {
+        self.with_passes(|passes| {
+            passes
+                .iter()
+                .any(|pass| matches!(pass, ImageFilterPass::Projective(_)))
+        })
     }
 
     /// Validate every pass's shader arithmetic.
@@ -608,7 +636,10 @@ impl ImageFilterSpec {
                 }]
             }
             Self::Morph { radius, op } => {
-                smallvec::smallvec![ImageFilterPass::Morph { radius, op }]
+                smallvec::smallvec![ImageFilterPass::Morph {
+                    radius: [radius; 2],
+                    op
+                }]
             }
             Self::Lut(lut) => smallvec::smallvec![ImageFilterPass::Lut(lut)],
             Self::Chain(passes) => passes,

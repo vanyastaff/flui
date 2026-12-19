@@ -27,6 +27,7 @@ use smallvec::SmallVec;
 
 use super::debug_group::{DebugGroups, GroupDepth};
 use crate::pipelines::variants::Samples;
+use crate::pixel_space::TexelRect;
 
 fn bump(count: &mut u64) {
     *count = count.saturating_add(1);
@@ -73,6 +74,9 @@ pub struct FrameEncoder {
     work: GpuWork,
     /// The debug groups open on the live encoder (`frame::debug_group`).
     groups: DebugGroups,
+    /// Every scissor a pass set, in order.
+    #[cfg(test)]
+    scissors: Vec<TexelRect>,
 }
 
 #[cfg_attr(
@@ -92,6 +96,8 @@ impl FrameEncoder {
             finished: SmallVec::new(),
             work: GpuWork::default(),
             groups: DebugGroups::default(),
+            #[cfg(test)]
+            scissors: Vec::new(),
         }
     }
 
@@ -204,11 +210,24 @@ impl FrameEncoder {
             reason = "the one place a render pass begins, so its work is tallied"
         )]
         let pass = self.encoder.begin_render_pass(desc);
+        let resolved = desc
+            .color_attachments
+            .iter()
+            .flatten()
+            .find(|attachment| attachment.resolve_target.is_some())
+            .and_then(|attachment| {
+                let texture = attachment.view.texture();
+                TexelRect::whole((texture.width(), texture.height()))
+            });
         CountedPass {
             pass,
             work: &mut self.work,
             samples: Samples::One,
             empty_draw: None,
+            resolved,
+            narrowed: false,
+            #[cfg(test)]
+            scissors: &mut self.scissors,
         }
     }
 
@@ -290,6 +309,14 @@ impl FrameEncoder {
 
 /// A render pass begun by [`FrameEncoder::begin_render_pass`]: the state and
 /// draw calls the engine uses, each tallied where it counts.
+///
+/// A pass that resolves a multisample attachment ends with its scissor over
+/// the whole attachment. wgpu 31's OpenGL backend resolves with
+/// `glBlitFramebuffer` at the end of the pass with the pass's last scissor
+/// still enabled, and a blit is scissored, so a pass whose last draw was
+/// clipped would resolve only the clip and leave the rest of the image as it
+/// was before the pass. Vulkan, Metal and Direct3D 12 resolve the whole render
+/// area whatever the scissor.
 #[derive(Debug)]
 pub(crate) struct CountedPass<'e> {
     pass: wgpu::RenderPass<'e>,
@@ -299,6 +326,13 @@ pub(crate) struct CountedPass<'e> {
     /// The draw a four-sample pass issues when it ends without one; taken
     /// by the pass's first draw.
     empty_draw: Option<wgpu::RenderPipeline>,
+    /// Every texel of the multisample attachment the pass resolves; `None`
+    /// for a pass that resolves nothing.
+    resolved: Option<TexelRect>,
+    /// Whether the scissor last set covers less than `resolved`.
+    narrowed: bool,
+    #[cfg(test)]
+    scissors: &'e mut Vec<TexelRect>,
 }
 
 impl Drop for CountedPass<'_> {
@@ -306,6 +340,11 @@ impl Drop for CountedPass<'_> {
         if let Some(pipeline) = self.empty_draw.take() {
             self.set_pipeline(&pipeline);
             self.draw(0..3, 0..1);
+        }
+        if let Some(whole) = self.resolved
+            && self.narrowed
+        {
+            self.set_scissor(whole);
         }
     }
 }
@@ -347,7 +386,10 @@ impl CountedPass<'_> {
         clippy::disallowed_methods,
         reason = "the one call of wgpu's scissor setter: every other takes a `TexelRect` here"
     )]
-    pub(crate) fn set_scissor(&mut self, rect: crate::pixel_space::TexelRect) {
+    pub(crate) fn set_scissor(&mut self, rect: TexelRect) {
+        self.narrowed = self.resolved.is_some_and(|whole| rect != whole);
+        #[cfg(test)]
+        self.scissors.push(rect);
         self.pass
             .set_scissor_rect(rect.x(), rect.y(), rect.width(), rect.height());
     }
@@ -379,5 +421,79 @@ impl CountedPass<'_> {
         bump(&mut self.work.draws);
         self.empty_draw = None;
         self.pass.draw_indexed(indices, base_vertex, instances);
+    }
+}
+
+#[cfg(all(test, feature = "testing"))]
+mod tests {
+    use super::{FrameEncoder, TexelRect};
+
+    fn attachment(device: &wgpu::Device, sample_count: u32) -> wgpu::TextureView {
+        device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size: wgpu::Extent3d {
+                    width: 16,
+                    height: 8,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            })
+            .create_view(&wgpu::TextureViewDescriptor::default())
+    }
+
+    /// A pass that resolves its four samples and whose last scissor was
+    /// narrower than the attachment sets the scissor over the whole
+    /// attachment before it ends: wgpu's GLES backend resolves with a blit
+    /// under the last scissor. A pass that resolves nothing, or whose
+    /// scissor already covers the attachment, sets none.
+    #[test]
+    fn a_resolving_pass_ends_with_its_scissor_over_the_attachment() {
+        let (device, _queue) = crate::tests::support::noop_device_and_queue();
+        let samples = attachment(&device, 4);
+        let resolve = attachment(&device, 1);
+        let whole = TexelRect::whole((16, 8)).expect("a 16 by 8 attachment");
+        let clip = TexelRect::try_new(2, 1, 4, 3).expect("a clip inside the attachment");
+        // (case, resolves, the scissors the pass sets, the scissors it ends with)
+        let cases: [(&str, bool, &[TexelRect], &[TexelRect]); 5] = [
+            ("clipped last draw", true, &[clip], &[clip, whole]),
+            ("clip then the whole", true, &[clip, whole], &[clip, whole]),
+            (
+                "whole then clip",
+                true,
+                &[whole, clip],
+                &[whole, clip, whole],
+            ),
+            ("no scissor", true, &[], &[]),
+            ("no resolve", false, &[clip], &[clip]),
+        ];
+        for (case, resolves, set, ends_with) in cases {
+            let mut encoder = FrameEncoder::new(&device, None);
+            {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: None,
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &samples,
+                        resolve_target: resolves.then_some(&resolve),
+                        depth_slice: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    ..Default::default()
+                });
+                for rect in set {
+                    pass.set_scissor(*rect);
+                }
+            }
+            assert_eq!(encoder.scissors, ends_with, "{case}");
+        }
     }
 }

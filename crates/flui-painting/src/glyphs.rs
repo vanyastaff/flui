@@ -10,19 +10,27 @@
 //!
 //! - `key` - [`GlyphKey`] and its parts.
 //! - `registry` - [`FontRegistry`]: faces and interned variation instances.
+//! - `color_glyph` - [`ColorImage`]: what a key of a colour glyph rasterizes
+//!   to and where its image lies, found without rasterizing it.
 //! - `rasterizer` - [`FontRasterizer`], unified `skrifa` scaler for outlines,
-//!   `COLRv0`/`COLRv1` paint graphs, embedded bitmap strikes, and `MSDF` fields.
+//!   `COLRv0`/`COLRv1` paint graphs, `SVG ` glyphs, embedded bitmap strikes,
+//!   and `MSDF` fields.
+//! - `svg` - the bounded subset interpreter that reads an `SVG ` glyph into
+//!   the colour-glyph canvas (ADR-0476).
 //!
 //! Everything here is owned and used through `&mut`: no `static`, no lock.
 
 mod bitmap;
+mod color_glyph;
 mod colr;
 mod key;
 mod msdf;
 mod rasterizer;
 mod registry;
+mod svg;
 
 pub use crate::error::RegisterFaceError;
+pub use color_glyph::ColorImage;
 pub use key::{FaceKey, GlyphKey, SubpixelBin, Synthesis, VariationId};
 pub use rasterizer::FontRasterizer;
 pub use registry::{FontBytes, FontRegistry, RunKey};
@@ -55,8 +63,8 @@ pub enum GlyphContent {
     /// One byte per texel: coverage, to be tinted by the glyph's colour.
     Mask,
     /// Four bytes per texel: straight-alpha RGBA in the paragraph's colour
-    /// space (an emoji, a colour bitmap face, or a `COLRv0`/`COLRv1` glyph),
-    /// drawn as-is.
+    /// space (an emoji, a colour bitmap face, a `COLRv0`/`COLRv1` glyph or an
+    /// `SVG ` glyph), drawn as-is.
     Color,
     /// Four bytes per texel: 3-channel edge-coloured signed distance field in
     /// RGB plus true signed distance in alpha, normalized over
@@ -226,9 +234,10 @@ fn glyph_byte_len(width: u32, height: u32, content: GlyphContent) -> Option<usiz
 /// # Contract
 ///
 /// - **Deterministic:** equal keys rasterize to equal images, however often
-///   and in whatever order. The atlas re-rasterizes live keys when a page
-///   grows and uploads into the slot the first image sized; an image of
-///   another size or content is not uploaded.
+///   and in whatever order. The atlas asks for a key again after it evicted
+///   it or reset, after the rasterizer answered `None`, and after it refused
+///   the image as larger than the device's page; a page that grows copies the
+///   texels it holds and asks for nothing.
 /// - Images preserve the validated byte layout enforced by [`GlyphImage::try_new`].
 /// - An empty glyph (a space) is `Some` with zero `width` or `height`.
 /// - `None`: this rasterizer cannot draw the key (an unknown face or

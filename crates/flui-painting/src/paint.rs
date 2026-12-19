@@ -5,11 +5,21 @@ mod blend_mode;
 mod canvas;
 mod clipping;
 mod effects;
+pub(crate) mod half_float;
 mod image;
 #[cfg(feature = "decode")]
 mod image_decode;
 #[cfg(feature = "decode")]
 mod image_downscale;
+#[cfg(feature = "decode")]
+mod image_gain_map;
+#[cfg(feature = "decode")]
+mod image_hdr;
+#[cfg(feature = "decode")]
+mod image_png;
+#[cfg(feature = "decode")]
+mod image_profile;
+mod image_range;
 mod image_request;
 pub(crate) mod ktx2;
 mod path;
@@ -20,19 +30,27 @@ mod style;
 pub use blend_mode::{BlendMode, CoverageClass};
 pub use canvas::{
     FilterQuality, PathFillType, PointMode, StrokeCap, StrokeJoin, TextureId, TileMode,
+    VertexBlendMode, VertexMode,
 };
 pub use clipping::{Clip, ClipOp};
 pub use effects::{
     ColorAdjustment, ColorLut, ColorLutKind, ColorMatrix, CubicResampler, ImageFilter,
     ImageSampling, ImageTransform, InvalidColorLut, InvalidCubicResampler, InvalidImageTransform,
+    MAX_BLUR_RADIUS, MAX_MORPHOLOGY_RADIUS,
 };
-pub use image::{ColorFilter, Image, ImageDataError, ImageRepeat, MAX_ENCODED_IMAGE_BYTES};
+pub use image::{
+    ColorFilter, Image, ImageContent, ImageDataError, ImagePixels, ImageRepeat,
+    MAX_ENCODED_IMAGE_BYTES,
+};
 #[cfg(feature = "decode")]
 pub use image_decode::{ImageDecodeError, MAX_DECODED_IMAGE_BYTES};
+pub use image_range::{
+    GainMap, GainMapChannels, GainMapMetadata, GainMapPixels, ImageRange, InvalidGainMap,
+};
 pub use image_request::{DecodedImage, ImageRequest, decode_step};
 pub use ktx2::{
-    KTX2_MAGIC, Ktx2Error, Ktx2Format, Ktx2Image, Ktx2MipLevel, MAX_KTX2_DIMENSION,
-    MAX_KTX2_UNCOMPRESSED_BYTES,
+    KTX2_MAGIC, Ktx2DecodeError, Ktx2Error, Ktx2Format, Ktx2Image, Ktx2MipLevel,
+    MAX_KTX2_DIMENSION, MAX_KTX2_UNCOMPRESSED_BYTES,
 };
 pub use path::{ContourMeasure, Path, PathCommand, PathMeasure, PathOp};
 pub use shader::{

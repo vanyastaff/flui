@@ -78,6 +78,13 @@ impl FrameSink for SlotFrame {
             .try_with(|host| host.take_last_counters(address))
             .flatten()
     }
+
+    fn take_gpu_fault(&mut self) -> Option<flui_foundation::GpuFault> {
+        let address = self.address;
+        self.host
+            .try_with(|host| host.take_last_fault(address))
+            .flatten()
+    }
 }
 
 /// What a window's frames a raster thread finished became, as
@@ -132,6 +139,18 @@ impl RasterSlot {
     /// The sink of one frame, measured now.
     pub(crate) fn frame(&self) -> SlotFrame {
         SlotFrame::new(self.host.clone(), self.address, self.size)
+    }
+
+    /// Whether the window's frames are paced by the refresh deadline: its
+    /// surface is paced by the display and its last frame presented in a mode
+    /// whose present does not wait (ADR-0462 §2).
+    #[cfg(all(
+        not(target_os = "android"),
+        not(target_os = "ios"),
+        not(target_arch = "wasm32")
+    ))]
+    pub(crate) fn paces_by_refresh(&self) -> bool {
+        self.host.paces_by_refresh(self.address)
     }
 
     /// Report the first panic of the window's frames since the last report

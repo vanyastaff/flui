@@ -12,6 +12,8 @@ use std::num::NonZeroU64;
 
 use etagere::{AllocId, AtlasAllocator, size2};
 use flui_foundation::IdMint;
+
+use super::generation::PageGeneration;
 use rustc_hash::FxHashMap;
 use wgpu::{
     Device, Extent3d, Queue, Texture, TextureDescriptor, TextureDimension, TextureFormat,
@@ -93,10 +95,19 @@ pub(crate) struct TextureAtlas {
     allocator: AtlasAllocator,
     entries: FxHashMap<AtlasImageId, AtlasEntry>,
     image_ids: IdMint<NonZeroU64>,
+    /// The placement of this page's texture: a page made after another went
+    /// is another texture, whose bindings are not the old page's.
+    generation: PageGeneration,
 }
 
 impl TextureAtlas {
-    pub(crate) fn new(device: &Device, width: u32, height: u32, format: TextureFormat) -> Self {
+    pub(crate) fn new(
+        device: &Device,
+        width: u32,
+        height: u32,
+        format: TextureFormat,
+        generation: PageGeneration,
+    ) -> Self {
         let texture = device.create_texture(&TextureDescriptor {
             label: Some("Texture Atlas"),
             size: Extent3d {
@@ -122,7 +133,13 @@ impl TextureAtlas {
             allocator: AtlasAllocator::new(size2(width as i32, height as i32)),
             entries: FxHashMap::default(),
             image_ids: IdMint::new(),
+            generation,
         }
+    }
+
+    /// The placement of this page's texture.
+    pub(crate) fn generation(&self) -> PageGeneration {
+        self.generation
     }
 
     /// Allocates space (`width + 2 * GUTTER`, `height + 2 * GUTTER`) for an
@@ -262,7 +279,10 @@ mod tests {
     #[test]
     fn every_allocation_keeps_a_four_sided_gutter_inset() {
         let (device, _queue) = crate::tests::support::test_device_and_queue("Atlas Gutter Layout");
-        let mut atlas = TextureAtlas::new(&device, 64, 64, TextureFormat::Rgba8Unorm);
+        let generation = crate::resources::generation::GenerationMint::default()
+            .next_page()
+            .expect("a fresh mint");
+        let mut atlas = TextureAtlas::new(&device, 64, 64, TextureFormat::Rgba8Unorm, generation);
 
         let (_id_a, a) = atlas.allocate(16, 16).expect("first allocation fits");
         let (_id_b, b) = atlas.allocate(16, 16).expect("second allocation fits");

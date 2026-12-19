@@ -97,8 +97,7 @@ where
             }
         };
         routes.adopt(&host);
-        let presentation_window =
-            super::presentation_window(host).with_pointer_resampling(config.pointer_resampling);
+        let presentation_window = super::configured_presentation_window(host, &config);
         let window = std::rc::Rc::clone(presentation_window.window());
 
         // 3. Mount root widget at the LOGICAL size; the paint root's DPR
@@ -184,8 +183,7 @@ where
             textures,
             gpu_loss,
             owner_wake: wake,
-            frame_latency: config.frame_latency,
-            surface_color: config.surface_color,
+            surface_request: super::raster_host::slot_lifecycle::SurfaceRequest::of(&config),
         }))?;
 
         tracing::info!("Web platform initialized with callbacks");
@@ -254,10 +252,10 @@ pub(super) struct WebFrameDriver {
     /// Wakes the owner: the next turn draws on a rebuilt context without
     /// waiting for a frame.
     owner_wake: std::sync::Arc<dyn Fn() + Send + Sync>,
-    /// The swapchain latency the canvas's slot is given.
-    frame_latency: flui_engine::FrameLatency,
-    /// The colour capability the window asked of its surface.
-    surface_color: flui_engine::SurfaceColor,
+    /// What the application asked of the canvas's surface: its colour, its
+    /// swapchain latency and its swap mode, kept for the attach once the
+    /// device arrives.
+    surface_request: super::raster_host::slot_lifecycle::SurfaceRequest,
 }
 
 impl WebFrameDriver {
@@ -461,7 +459,7 @@ impl WebFrameDriver {
         let address = self.raster.address;
         let window = std::rc::Rc::clone(&self.window);
         let textures = self.textures.clone();
-        let (frame_latency, surface_color) = (self.frame_latency, self.surface_color);
+        let surface_request = self.surface_request;
         let wake = Arc::clone(&self.owner_wake);
         wasm_bindgen_futures::spawn_local(async move {
             if !authority.is_live() {
@@ -503,10 +501,11 @@ impl WebFrameDriver {
             // Read now: the page's screen may have changed while the device
             // was asked for.
             let display = super::host::display_color_of(window.as_ref());
-            let config = flui_engine::executor::SlotConfig::new()
-                .surface_color(surface_color)
-                .display_color(display)
-                .frame_latency(frame_latency);
+            let config = super::raster_host::slot_lifecycle::slot_config(
+                window.as_ref(),
+                surface_request,
+                display,
+            );
             let attached = host
                 .try_with(|host| {
                     host.attach_bootstrapped(

@@ -103,17 +103,24 @@ fn vertexStage(
 // two entry points. All this module owes them is `shadeFragment`.
 
 fn shadeFragment(in: VertexOutput) -> ShadedFragment {
-    // Evaluate derivatives in uniform control flow before per-fragment tile/stop branches.
+    // Evaluate derivatives in uniform control flow before the clip, the box's
+    // field and the tile and stop branches, each of which branches per fragment.
     let centered_pos = in.local_pos - in.rect_size * 0.5;
-    let field = ellipticalRoundedBoxField(centered_pos, in.rect_size * 0.5, in.corner_radii, in.corner_radii_y);
-    let edge_alpha = gradientEdgeCoverage(
-        in.stop_count,
-        sdfToAlpha(field.x, centered_pos, field.yz),
-    );
+    let box_derivatives = screenDerivatives(centered_pos);
     let clip_alpha = clipAlphaFromTable(
         in.clip_position.xy,
         in.world_pos,
         in.clip_and_flags.x,
+    );
+    let edge_alpha = gradientEdgeCoverage(
+        in.stop_count,
+        ellipticalRoundedBoxCoverage(
+            centered_pos,
+            box_derivatives,
+            in.rect_size * 0.5,
+            in.corner_radii,
+            in.corner_radii_y,
+        ),
     );
 
     // CPU-derived affine coefficients avoid distant-endpoint subtraction.
@@ -136,6 +143,7 @@ fn shadeFragment(in: VertexOutput) -> ShadedFragment {
         gradientStopCount(in.stop_count),
         in.stop_offset,
         color_space,
+        in.clip_position.xy,
     );
 
     var shaded: ShadedFragment;

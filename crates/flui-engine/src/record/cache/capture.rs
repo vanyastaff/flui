@@ -13,6 +13,8 @@ use crate::record::instancing::{
 use crate::record::pixel_shift::{GridExtent, PixelOrigin};
 use crate::record::state_stack::ResolvedClip;
 use crate::record::vertex::Vertex;
+use crate::resources::generation::Generation;
+use crate::resources::texture_cache::TextureKey;
 
 /// An arena's length where a chunk began, and the extent of its last
 /// element, which the chunk's first draw may have grown in place: a region's
@@ -93,8 +95,9 @@ pub(crate) struct ChunkRecording {
     /// The whole device pixels the chunk was recorded at, which every device
     /// position it holds is relative to.
     pub(super) origin: PixelOrigin,
-    /// The glyphs the recording placed, which a replay keeps placed.
-    pub(super) glyph_keys: Vec<flui_painting::glyphs::GlyphKey>,
+    /// The glyphs the recording placed, each with the generation of its
+    /// placement, which a splice checks and keeps placed (ADR-0461 §3).
+    pub(super) glyph_placements: Vec<(flui_painting::glyphs::GlyphKey, Generation)>,
     /// What the glyphs it holds on the device grid cover, which a splice
     /// tests against the entry scissor before it tests each glyph; `None`
     /// when it holds none.
@@ -103,8 +106,17 @@ pub(crate) struct ChunkRecording {
 }
 
 impl ChunkRecording {
-    pub(crate) fn glyph_keys(&self) -> &[flui_painting::glyphs::GlyphKey] {
-        &self.glyph_keys
+    /// The glyphs the recording placed, at the generation of each placement.
+    pub(crate) fn glyph_placements(&self) -> &[(flui_painting::glyphs::GlyphKey, Generation)] {
+        &self.glyph_placements
+    }
+
+    /// The image of each draw the recording holds, at the generation of the
+    /// texture its UV rectangle names.
+    pub(crate) fn image_placements(&self) -> impl Iterator<Item = (&TextureKey, Generation)> {
+        self.cached_images
+            .iter()
+            .map(|draw| (&draw.key, draw.generation))
     }
 }
 
@@ -393,16 +405,114 @@ impl DrawSegment {
         }
     }
 
+    /// Takes back everything recorded since `mark`: each arena truncated to
+    /// its length there, with the budget's charges for what it held given
+    /// back, and the last element before the mark shrunk to the extent it had,
+    /// which a later draw may have grown in place. Clip-table entries added
+    /// since stay, unreferenced, until the segment is cleared.
+    pub(crate) fn rewind(&mut self, mark: &SegmentMark) {
+        // Every arena, so a new one fails to compile until it is rewound.
+        let Self {
+            budget,
+            rect_batch,
+            elliptical_rect_batch,
+            circle_batch,
+            arc_batch,
+            shadow_batch,
+            linear_gradient_batch,
+            radial_gradient_batch,
+            sweep_gradient_batch,
+            current_gradient_stops,
+            gradient_mesh_vertices,
+            gradient_mesh_indices,
+            vertices,
+            indices,
+            tess_batches,
+            glyph_batch,
+            glyph_scissors,
+            rect_scissors,
+            elliptical_rect_scissors,
+            circle_scissors,
+            arc_scissors,
+            shadow_scissors,
+            linear_gradient_runs,
+            radial_gradient_runs,
+            sweep_gradient_runs,
+            cached_images,
+            external_images,
+            attachment_to_root: _,
+            clip_table: _,
+            runs,
+            record_error: _,
+        } = self;
+        rect_batch.instances.truncate(budget, mark.rects);
+        elliptical_rect_batch
+            .instances
+            .truncate(budget, mark.elliptical_rects);
+        circle_batch.instances.truncate(budget, mark.circles);
+        arc_batch.instances.truncate(budget, mark.arcs);
+        shadow_batch.instances.truncate(budget, mark.shadows);
+        linear_gradient_batch
+            .instances
+            .truncate(budget, mark.linear_gradients);
+        radial_gradient_batch
+            .instances
+            .truncate(budget, mark.radial_gradients);
+        sweep_gradient_batch
+            .instances
+            .truncate(budget, mark.sweep_gradients);
+        glyph_batch.instances.truncate(budget, mark.glyphs);
+        current_gradient_stops.truncate(budget, mark.stops);
+        gradient_mesh_vertices.truncate(budget, mark.mesh_vertices);
+        gradient_mesh_indices.truncate(budget, mark.mesh_indices);
+        vertices.truncate(budget, mark.vertices);
+        indices.truncate(budget, mark.indices);
+        cached_images.truncate(budget, mark.cached_images);
+        external_images.truncate(budget, mark.external_images);
+        tess_batches.truncate(budget, mark.tess_batches.len);
+        if let (Some(extent), Some(last)) = (mark.tess_batches.extent, tess_batches.last_mut()) {
+            last.index_count = u32::try_from(extent).expect("BUG: a batch's count was a u32");
+        }
+        for (regions, tail) in [
+            (glyph_scissors, mark.glyph_scissors),
+            (rect_scissors, mark.rect_scissors),
+            (elliptical_rect_scissors, mark.elliptical_rect_scissors),
+            (circle_scissors, mark.circle_scissors),
+            (arc_scissors, mark.arc_scissors),
+            (shadow_scissors, mark.shadow_scissors),
+        ] {
+            regions.truncate(budget, tail.len);
+            if let (Some(extent), Some(last)) = (tail.extent, regions.last_mut()) {
+                last.count = u32::try_from(extent).expect("BUG: a region's count was a u32");
+            }
+        }
+        for (gradient_runs, tail) in [
+            (linear_gradient_runs, mark.linear_gradient_runs),
+            (radial_gradient_runs, mark.radial_gradient_runs),
+            (sweep_gradient_runs, mark.sweep_gradient_runs),
+        ] {
+            gradient_runs.truncate(budget, tail.len);
+            if let (Some(extent), Some(last)) = (tail.extent, gradient_runs.last_mut()) {
+                last.count = u32::try_from(extent).expect("BUG: a run's count was a u32");
+            }
+        }
+        runs.truncate(budget, mark.runs.len);
+        if let (Some(end), Some(last)) = (mark.runs.extent, runs.last_mut()) {
+            let start = range(&last.kind).start;
+            last.kind = with_range(&last.kind, start..end);
+        }
+    }
+
     /// What was appended since `mark`, recorded under `clip` at `origin` and
-    /// placing `glyph_keys`; `None` when it cannot be replayed alone: an arena
-    /// below its mark (the segment was replaced) or an external image (its
-    /// allocation is leased at recording).
+    /// placing `glyph_placements`; `None` when it cannot be replayed alone: an
+    /// arena below its mark (the segment was replaced) or an external image
+    /// (its allocation is leased at recording).
     pub(crate) fn capture_since(
         &self,
         mark: &SegmentMark,
         clip: ResolvedClip,
         origin: PixelOrigin,
-        glyph_keys: Vec<flui_painting::glyphs::GlyphKey>,
+        glyph_placements: Vec<(flui_painting::glyphs::GlyphKey, Generation)>,
     ) -> Option<ChunkRecording> {
         let Self {
             budget: _,
@@ -597,7 +707,7 @@ impl DrawSegment {
             runs: captured_runs,
             clip,
             origin,
-            glyph_keys,
+            glyph_placements,
             glyph_extent: None,
             bytes: 0,
         };
@@ -704,7 +814,7 @@ fn recording_bytes(recording: &ChunkRecording) -> usize {
         runs,
         clip: _,
         origin: _,
-        glyph_keys,
+        glyph_placements,
         glyph_extent: _,
         bytes: _,
     } = recording;
@@ -735,7 +845,7 @@ fn recording_bytes(recording: &ChunkRecording) -> usize {
         + held(sweep_gradient_runs)
         + held(cached_images)
         + held(runs)
-        + held(glyph_keys)
+        + held(glyph_placements)
 }
 
 /// The bytes `values` holds on the heap.
@@ -775,7 +885,7 @@ fn shrink_to_fit(recording: &mut ChunkRecording) {
         runs,
         clip: _,
         origin: _,
-        glyph_keys,
+        glyph_placements,
         glyph_extent: _,
         bytes: _,
     } = recording;
@@ -805,7 +915,7 @@ fn shrink_to_fit(recording: &mut ChunkRecording) {
     sweep_gradient_runs.shrink_to_fit();
     cached_images.shrink_to_fit();
     runs.shrink_to_fit();
-    glyph_keys.shrink_to_fit();
+    glyph_placements.shrink_to_fit();
 }
 
 #[cfg(test)]

@@ -78,15 +78,17 @@ impl std::fmt::Debug for RasterFactory {
 
 #[cfg(not(target_arch = "wasm32"))]
 mod bounded_wait;
+mod device_reports;
 mod device_retry;
 mod executor_turn;
 mod frame_submit;
 mod raster_slot;
 mod shared_host;
-mod slot_lifecycle;
+pub(super) mod slot_lifecycle;
 mod slot_surface;
 #[cfg(not(target_arch = "wasm32"))]
 mod thread_link;
+pub(crate) use device_reports::DeviceReports;
 pub(crate) use raster_slot::RasterSlot;
 #[cfg(all(test, feature = "testing"))]
 use raster_slot::SlotFrame;
@@ -102,6 +104,9 @@ pub(crate) struct RasterHost {
     factory: RasterFactory,
     placement: RasterPlacement,
     placed: Option<Placed>,
+    /// The report of the placed executor's device, which the application's
+    /// handle reads, shared with the [`SharedRasterHost`].
+    device_reports: DeviceReports,
     /// The textures each window's slot kept on an executor its owner
     /// retired, for the slot attached for it next (the web, ADR-0305 §8).
     carried: rustc_hash::FxHashMap<PresentationAddress, flui_layer::TextureUpdates>,
@@ -287,6 +292,17 @@ struct HostSlot {
     /// ([`in_flight_limit`]), by who paces the surface target, which says so
     /// once, when the slot is attached.
     in_flight_limit: NonZeroUsize,
+    /// Who paces the window's surface, as its target said when the slot was
+    /// attached: with the grant, whether the host paces the window's frames
+    /// by the refresh period (`RasterHost::paces_by_refresh`).
+    #[cfg_attr(
+        any(target_os = "android", target_os = "ios", target_arch = "wasm32"),
+        expect(
+            dead_code,
+            reason = "only the desktop loop paces by the refresh deadline; a mobile display link and a browser's animation frame come once a refresh"
+        )
+    )]
+    pacing: flui_platform::FramePacing,
     /// The frames a raster thread holds for the slot, oldest first: what the
     /// verdict of each needs once it settles (ADR-0305 §4).
     pending: Vec<PendingFrame>,
@@ -297,6 +313,13 @@ struct HostSlot {
     /// Raster counters from the last inline frame settled on this slot, until
     /// `SlotFrame`'s `take_raster_counters` takes them.
     last_counters: Option<flui_foundation::RasterCounters>,
+    /// What the GPU refused of the last inline frame settled on this slot,
+    /// until `SlotFrame`'s `take_gpu_fault` takes it.
+    last_fault: Option<flui_foundation::GpuFault>,
+    /// What the window's last presented frame was presented with (ADR-0462
+    /// §3), replaced by each settlement that presented, inline or from a
+    /// raster thread; `None` until the window presented a frame.
+    present_grant: Option<flui_engine::PresentGrant>,
 }
 
 /// What the owner keeps of a frame a raster thread holds, to settle it.
@@ -602,5 +625,7 @@ pub(crate) fn desktop_placement(host: flui_native::CurrentHost) -> RasterPlaceme
     RasterPlacement::Inline
 }
 
+#[cfg(all(test, feature = "testing"))]
+mod gpu_fault_tests;
 #[cfg(all(test, feature = "testing"))]
 pub(super) mod tests;

@@ -35,8 +35,8 @@ struct Opener {
     opened: Opened,
     /// Whether the opened window's content holds its close.
     hold: bool,
-    /// Whether the opened window's content panics as it is built.
-    panics: bool,
+    /// How the opened window's content fails, if it does.
+    fault: Fault,
 }
 
 struct OpenerState {
@@ -70,7 +70,7 @@ impl ViewState<Opener> for OpenerState {
         let content = Content {
             opened: self.view.opened.clone(),
             hold: self.view.hold,
-            panics: self.view.panics,
+            fault: self.view.fault,
         };
         let window = windows
             .open(NewWindow::new().title("Second"), content)
@@ -83,13 +83,38 @@ impl ViewState<Opener> for OpenerState {
     }
 }
 
+/// How the opened window's content fails in its first frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Fault {
+    /// It mounts and paints.
+    None,
+    /// Its root panics as it is built.
+    Mount,
+    /// Its root mounts and its paint panics.
+    Paint,
+}
+
+/// Panics in paint, every time it is asked to paint.
+#[derive(Debug)]
+struct PanickingPainter;
+
+impl flui_rendering::delegates::CustomPainter for PanickingPainter {
+    fn paint(&self, _ctx: &mut flui_rendering::delegates::CustomPaintContext<'_>) {
+        panic!("the opened window's paint panics");
+    }
+
+    fn should_repaint(&self, _old: &dyn flui_rendering::delegates::CustomPainter) -> bool {
+        false
+    }
+}
+
 /// The opened window's content: acquires its window's close guard and holds
-/// the close when `hold` is set.
+/// the close when `hold` is set, and fails as `fault` says.
 #[derive(Clone)]
 struct Content {
     opened: Opened,
     hold: bool,
-    panics: bool,
+    fault: Fault,
 }
 
 struct ContentState;
@@ -98,7 +123,10 @@ impl StatefulView for Content {
     type State = ContentState;
 
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        assert!(!self.panics, "the opened window's root panics");
+        assert!(
+            self.fault != Fault::Mount,
+            "the opened window's root panics"
+        );
         let guard = ctx.close_guard().expect("a hosted window has a guard");
         if self.hold {
             self.opened.holds.borrow_mut().push(guard.hold());
@@ -115,8 +143,14 @@ impl View for Content {
 }
 
 impl ViewState<Content> for ContentState {
-    fn build(&self, _view: &Content, _ctx: &dyn BuildContext) -> impl IntoView {
-        flui_widgets::SizedBox::new(10.0, 10.0)
+    fn build(&self, view: &Content, _ctx: &dyn BuildContext) -> impl IntoView {
+        let content =
+            flui_widgets::CustomPaint::new().size(flui_foundation::geometry::Size::new(10.0, 10.0));
+        if view.fault == Fault::Paint {
+            content.painter(PanickingPainter)
+        } else {
+            content
+        }
     }
 }
 
@@ -128,7 +162,7 @@ fn opened_window(hold: bool) -> (HeadlessHost, Opened) {
     host.attach(&Opener {
         opened: opened.clone(),
         hold,
-        panics: false,
+        fault: Fault::None,
     })
     .expect("the primary root attaches");
     let _ = host.pump(Duration::ZERO);
@@ -154,7 +188,7 @@ pub(crate) fn a_widget_opens_a_window_that_reaches_open_with_a_handle() {
     host.attach(&Opener {
         opened: opened.clone(),
         hold: false,
-        panics: false,
+        fault: Fault::None,
     })
     .expect("the primary root attaches");
     let _ = host.pump(Duration::ZERO);
@@ -313,7 +347,7 @@ pub(crate) fn a_quit_fails_a_pending_open_and_closes_an_open_one() {
         host.attach(&Opener {
             opened: opened.clone(),
             hold: false,
-            panics: false,
+            fault: Fault::None,
         })
         .expect("the primary root attaches");
         let _ = host.pump(Duration::ZERO);
@@ -355,7 +389,7 @@ pub(crate) fn an_open_pending_as_the_last_window_closes_fails_as_loop_gone() {
     host.attach(&Opener {
         opened: opened.clone(),
         hold: false,
-        panics: false,
+        fault: Fault::None,
     })
     .expect("the primary root attaches");
     let _ = host.pump(Duration::ZERO);
@@ -383,7 +417,7 @@ pub(crate) fn a_root_that_panics_while_mounting_fails_as_panicked() {
     host.attach(&Opener {
         opened: opened.clone(),
         hold: false,
-        panics: true,
+        fault: Fault::Mount,
     })
     .expect("the primary root attaches");
     let _ = host.pump(Duration::ZERO);
@@ -406,7 +440,7 @@ pub(crate) fn dropping_an_opening_window_cancels_it() {
     host.attach(&Opener {
         opened: opened.clone(),
         hold: false,
-        panics: false,
+        fault: Fault::None,
     })
     .expect("the primary root attaches");
     let _ = host.pump(Duration::ZERO);
@@ -419,4 +453,31 @@ pub(crate) fn dropping_an_opening_window_cancels_it() {
         opened.guard.borrow().is_none(),
         "no window was installed for the cancelled open"
     );
+}
+
+/// A window whose root mounts and whose first frame's paint panics fails its open as `Panicked`
+/// with the panic's text, as a root that panics while mounting does: the frame is presented with
+/// the painter's box filled (ADR-0478), and the opener asked for content that did not paint whole.
+///
+/// Fails against a host whose first-mount witness matches only a recovered view panic: the window
+/// reaches `Open`.
+pub(crate) fn a_window_whose_first_frame_paint_panics_fails_its_open() {
+    let opened = Opened::default();
+    let mut host = HeadlessHost::new(HeadlessWindow::new(10, 10));
+    host.attach(&Opener {
+        opened: opened.clone(),
+        hold: false,
+        fault: Fault::Paint,
+    })
+    .expect("the primary root attaches");
+    let _ = host.pump(Duration::ZERO);
+    let _ = host.pump(Duration::ZERO);
+    let taken = host.take_paint_panics();
+    assert_eq!(taken.len(), 1, "one paint panic, reported once: {taken:?}");
+    match state(&opened) {
+        OpenState::Failed(OpenError::Panicked(text)) => {
+            assert!(text.contains("the opened window's paint panics"), "{text}");
+        }
+        other => panic!("the window fails as panicked, got {other:?}"),
+    }
 }

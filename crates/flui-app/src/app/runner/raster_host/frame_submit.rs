@@ -36,6 +36,7 @@ impl RasterHost {
         };
         if let Some(slot) = placed.slots.get_mut(&address) {
             slot.last_counters = None;
+            slot.last_fault = None;
         }
         // A dead executor takes no frame (ADR-0305 §9): the frame is finished
         // as far as the window can tell, and commits, so input and the agent
@@ -141,6 +142,8 @@ impl RasterHost {
             .find(|settlement| settlement.epoch == epoch);
         let settled = settled_outcome.map(|settlement| settlement.status);
         let counters = settled_outcome.and_then(|settlement| settlement.counters);
+        let fault = settled_outcome.and_then(|settlement| settlement.fault);
+        let grant = settled_outcome.and_then(|settlement| settlement.grant);
         let Some(verdict) = Self::settle_one(placed, address, frame, settled, turned) else {
             let slot = placed
                 .slots
@@ -153,6 +156,10 @@ impl RasterHost {
         };
         if let Some(slot) = placed.slots.get_mut(&address) {
             slot.last_counters = counters;
+            slot.last_fault = fault;
+            if grant.is_some() {
+                slot.present_grant = grant;
+            }
         }
         verdict
     }
@@ -364,6 +371,9 @@ impl RasterHost {
                 continue;
             };
             let frame = slot.pending.remove(at);
+            if settlement.grant.is_some() {
+                slot.present_grant = settlement.grant;
+            }
             let forget = frame.tainted || torn;
             let verdict = Self::settle_one(
                 placed,
@@ -388,7 +398,8 @@ impl RasterHost {
             };
             into.push(
                 flui_runtime::sink::FrameSettlement::new(address, settlement.epoch, verdict)
-                    .counters(settlement.counters),
+                    .counters(settlement.counters)
+                    .fault(settlement.fault),
             );
         }
         // A dead executor's frames still held never settle, or settle only
@@ -456,6 +467,53 @@ impl RasterHost {
             .slots
             .get_mut(&address)?
             .last_counters
+            .take()
+    }
+
+    /// What `address`'s last presented frame was presented with (ADR-0462
+    /// §3); `None` for a window with no slot or that presented no frame yet.
+    pub(crate) fn present_grant(
+        &self,
+        address: PresentationAddress,
+    ) -> Option<flui_engine::PresentGrant> {
+        self.placed.as_ref()?.slots.get(&address)?.present_grant
+    }
+
+    /// Whether the host paces `address`'s frames by the refresh period
+    /// (ADR-0462 §2): the display paces its surface and its last frame
+    /// presented in a mode whose present does not wait for the refresh
+    /// (`Mailbox`, `Immediate`). A compositor-paced window is paced by the
+    /// compositor's frame callback, and a window that presented nothing yet
+    /// by its present, as under `Fifo`.
+    #[cfg(all(
+        not(target_os = "android"),
+        not(target_os = "ios"),
+        not(target_arch = "wasm32")
+    ))]
+    pub(crate) fn paces_by_refresh(&self, address: PresentationAddress) -> bool {
+        let Some(slot) = self
+            .placed
+            .as_ref()
+            .and_then(|placed| placed.slots.get(&address))
+        else {
+            return false;
+        };
+        slot.pacing == flui_platform::FramePacing::Display
+            && slot
+                .present_grant
+                .is_some_and(|grant| !grant.mode.waits_for_refresh())
+    }
+
+    /// What the GPU refused of `address`'s last inline frame, taken once.
+    pub(super) fn take_last_fault(
+        &mut self,
+        address: PresentationAddress,
+    ) -> Option<flui_foundation::GpuFault> {
+        self.placed
+            .as_mut()?
+            .slots
+            .get_mut(&address)?
+            .last_fault
             .take()
     }
 

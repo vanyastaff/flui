@@ -132,6 +132,14 @@ impl<T> RecencyList<T> {
         self.oldest.map(EntryId)
     }
 
+    /// The least recently used value, read without counting a visit.
+    pub(crate) fn peek_oldest(&self) -> Option<&T> {
+        match &self.nodes[self.oldest?] {
+            Node::Held { value, .. } => Some(value),
+            Node::Vacant(_) => unreachable!("BUG: the oldest place names a held value"),
+        }
+    }
+
     /// Lets every value go, and the room of every node with them.
     pub(crate) fn release(&mut self) {
         #[cfg(test)]

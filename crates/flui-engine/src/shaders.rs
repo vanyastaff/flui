@@ -13,8 +13,13 @@
 //! the end of this file: a shader added here is checked without being added
 //! to a list.
 
+mod blend_mode;
 #[cfg(test)]
 mod stripped;
+
+#[cfg(all(test, feature = "testing"))]
+pub(crate) use blend_mode::ALL_BLEND_MODES;
+pub(crate) use blend_mode::blend_mode_number;
 
 use crate::pipelines::variants::CoverageShaderSources;
 
@@ -262,7 +267,10 @@ shader_texts! {
         wgsl_source!("circle_instanced.wgsl")
     );
     /// Compact 32-byte uniform circle shader for Early-Z pass 2.
-    CIRCLE_COMPACT_Z = wgsl_source!("circle_compact_z.wgsl");
+    CIRCLE_COMPACT_Z = concat!(
+        wgsl_source!("include/sdf.wgsl"),
+        wgsl_source!("circle_compact_z.wgsl")
+    );
     /// Instanced arc rendering shader.
     ARC_INSTANCED = concat!(
         clip_prelude!(),
@@ -278,7 +286,9 @@ shader_texts! {
     TEXTURE_INSTANCED = concat!(
         clip_prelude!(),
         wgsl_source!("include/clip_table.wgsl"),
+        wgsl_source!("include/image_sample.wgsl"),
         "fn filterSourceTexel(t: vec4<f32>) -> vec4<f32> { return vec4<f32>(t.rgb * t.a, t.a); }\n",
+        wgsl_source!("cubic.wgsl"),
         wgsl_source!("texture_instanced.wgsl"),
         "@fragment fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> { return folded_image(input); }\n"
     );
@@ -286,7 +296,9 @@ shader_texts! {
     TEXTURE_ISOLATION = concat!(
         clip_prelude!(),
         wgsl_source!("include/clip_table.wgsl"),
+        wgsl_source!("include/image_sample.wgsl"),
         "fn filterSourceTexel(t: vec4<f32>) -> vec4<f32> { return vec4<f32>(t.rgb * t.a, t.a); }\n",
+        wgsl_source!("cubic.wgsl"),
         wgsl_source!("texture_instanced.wgsl"),
         wgsl_source!("texture_isolation.wgsl")
     );
@@ -294,7 +306,9 @@ shader_texts! {
     TEXTURE_FILTERED = concat!(
         clip_prelude!(),
         wgsl_source!("include/clip_table.wgsl"),
+        wgsl_source!("include/image_sample.wgsl"),
         composed_wgsl!("image_source_filter"),
+        wgsl_source!("cubic.wgsl"),
         wgsl_source!("texture_instanced.wgsl"),
         "@fragment fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> { return folded_image(input); }\n"
     );
@@ -302,16 +316,22 @@ shader_texts! {
     TEXTURE_FILTERED_ISOLATION = concat!(
         clip_prelude!(),
         wgsl_source!("include/clip_table.wgsl"),
+        wgsl_source!("include/image_sample.wgsl"),
         composed_wgsl!("image_source_filter"),
+        wgsl_source!("cubic.wgsl"),
         wgsl_source!("texture_instanced.wgsl"),
         wgsl_source!("texture_isolation.wgsl")
     );
     /// A two-plane Y'CbCr texture sampled in place and converted at the draw
-    /// (`pipelines::external_yuv`, ADR-0444).
+    /// (`pipelines::external_yuv`, ADR-0444). Its group 1 holds the planes, not
+    /// an image's range, and no `Image` reaches it: `image_sample` returns the
+    /// texel.
     TEXTURE_YUV = concat!(
         clip_prelude!(),
         wgsl_source!("include/clip_table.wgsl"),
+        "fn image_sample(t: vec4<f32>, uv: vec2<f32>, s: sampler, h: f32) -> vec4<f32> { return t; }\n",
         "fn filterSourceTexel(t: vec4<f32>) -> vec4<f32> { return vec4<f32>(t.rgb * t.a, t.a); }\n",
+        wgsl_source!("cubic.wgsl"),
         wgsl_source!("texture_instanced.wgsl"),
         wgsl_source!("texture_yuv.wgsl")
     );
@@ -319,11 +339,13 @@ shader_texts! {
     GLYPH_INSTANCED = concat!(
         clip_prelude!(),
         wgsl_source!("include/clip_table.wgsl"),
+        wgsl_source!("include/glyph_coverage.wgsl"),
         wgsl_source!("glyph_instanced.wgsl")
     );
     /// Instanced glyph fast-path shader (no per-fragment clip evaluation).
     GLYPH_INSTANCED_UNCLIPPED = concat!(
         clip_unclipped_prelude!(),
+        wgsl_source!("include/glyph_coverage.wgsl"),
         wgsl_source!("glyph_instanced.wgsl")
     );
     /// Compact 60-byte axis-aligned glyph shader for early-Z pass 2 in a
@@ -331,6 +353,7 @@ shader_texts! {
     GLYPH_COMPACT_Z = concat!(
         clip_unclipped_prelude!(),
         wgsl_source!("include/texel_scissor.wgsl"),
+        wgsl_source!("include/glyph_coverage.wgsl"),
         wgsl_source!("glyph_compact_z.wgsl")
     );
     /// [`GLYPH_COMPACT_Z`] reading the segment's clip table (ADR-0427 §3).
@@ -338,6 +361,7 @@ shader_texts! {
         clip_prelude!(),
         wgsl_source!("include/clip_table.wgsl"),
         wgsl_source!("include/texel_scissor.wgsl"),
+        wgsl_source!("include/glyph_coverage.wgsl"),
         wgsl_source!("glyph_compact_z.wgsl")
     );
     /// Unclipped folded linear gradient shader for Early-Z pass.
@@ -354,13 +378,16 @@ shader_texts! {
     /// The clip mask's shader (`replay::clip_mask`).
     CLIP_MASK = wgsl_source!("clip_mask.wgsl");
     /// The portable coverage composite (`replay::portable_coverage`).
-    PORTABLE_COVERAGE = wgsl_source!("portable_coverage.wgsl");
+    PORTABLE_COVERAGE = composed_wgsl!("portable_coverage");
     /// Fullscreen blit of an intermediate texture onto the surface (`blit`).
     BLIT = wgsl_source!("effects/blit.wgsl");
     /// Seeds a four-sample attachment from its target's image (`frame::sample_pass`).
     SAMPLE_SEED = wgsl_source!("effects/sample_seed.wgsl");
+    /// A partial frame's clear of its damage, blending off
+    /// (`replay::background_clear`).
+    BACKGROUND_CLEAR = wgsl_source!("effects/background_clear.wgsl");
     /// Premultiplied box/bilinear mipmap downsample (`resources::mipmap`).
-    MIPMAP_DOWNSAMPLE = wgsl_source!("effects/mipmap_downsample.wgsl");
+MIPMAP_DOWNSAMPLE = wgsl_source!("effects/mipmap_downsample.wgsl");
     /// Presentation blit with conversion to the surface's gamut and transfer
     /// function (`blit::transform`).
     PRESENT_TRANSFORM = wgsl_source!("effects/present_transform.wgsl");
@@ -378,13 +405,16 @@ shader_texts! {
         clip_prelude!(),
         wgsl_source!("include/clip_table.wgsl"),
         wgsl_source!("include/coverage.wgsl"),
+        wgsl_source!("blend_math.wgsl"),
+        wgsl_source!("cubic.wgsl"),
+        wgsl_source!("include/image_sample.wgsl"),
         wgsl_source!("image_shader.wgsl"),
         wgsl_source!("include/fragment_folded.wgsl"),
     );
     /// Separable dilate or erode (`filters::morphology`).
     MORPHOLOGY = wgsl_source!("effects/morphology.wgsl");
     /// A source resampled through an affine or projective map (`filters::resample`).
-    RESAMPLE = wgsl_source!("effects/resample.wgsl");
+    RESAMPLE = composed_wgsl!("effects/resample");
     /// Advanced blend-mode composite (`filters::advanced_blend`).
     ADVANCED_BLEND = composed_wgsl!("advanced_blend");
     /// Per-pixel 5×4 colour-matrix filter (`filters::color_matrix`).
@@ -402,6 +432,24 @@ shader_texts! {
     /// `WBOIT` fullscreen revealage resolve pass (`scene3d`).
     SCENE3D_WBOIT_RESOLVE = wgsl_source!("scene3d/wboit_resolve.wgsl");
 }
+
+/// The module of blend formulas and mode numbers the composed shaders import,
+/// read by the test that holds its numbers to [`blend_mode_number`].
+#[cfg(test)]
+const BLEND_MATH: &str = wgsl_source!("blend_math.wgsl");
+
+/// `glyph_coverage` of both glyph shaders under a compute entry point that
+/// evaluates it for each `(coverage, r, g, b)` of `inputs`, so a test reads
+/// what the shader does with an instance's colour (`resources::glyph_coverage`).
+#[cfg(all(test, feature = "testing"))]
+pub(crate) const GLYPH_COVERAGE_PROBE: &str = concat!(
+    wgsl_source!("include/glyph_coverage.wgsl"),
+    "@group(0) @binding(0) var<storage, read> inputs: array<vec4<f32>>;\n",
+    "@group(0) @binding(1) var<storage, read_write> outputs: array<f32>;\n",
+    "@compute @workgroup_size(64) fn probe(@builtin(global_invocation_id) id: vec3<u32>) {\n",
+    "if (id.x < arrayLength(&inputs)) { let p = inputs[id.x]; outputs[id.x] = glyph_coverage(p.x, p.yzw); }\n",
+    "}\n",
+);
 
 /// Stripped host prefix prepended before a `FragmentProgram`'s WGSL body.
 pub(crate) const FRAGMENT_PROGRAM_PREFIX: &str = concat!(
@@ -499,7 +547,9 @@ mod tests {
 
     /// The glyph shaders read an MSDF slot over the distance range the atlas
     /// generated it with: their `MSDF_PX_RANGE` is
-    /// `GlyphContent::MSDF_PX_RANGE`.
+    /// `GlyphContent::MSDF_PX_RANGE`. It reads the texts through naga's WGSL
+    /// front, which a wasm32 build leaves out.
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn msdf_px_range_matches_the_atlas() {
         use flui_painting::glyphs::GlyphContent;

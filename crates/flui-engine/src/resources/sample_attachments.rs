@@ -6,20 +6,25 @@
 //! `RENDER_ATTACHMENT | TRANSIENT_ATTACHMENT` and one texture of a size and
 //! format serves every pass of that size in turn. A pass takes an entry when
 //! it opens; passes of one frame run in the order they were encoded, so two
-//! passes of one size share the entry. The cache holds at most
-//! [`MULTISAMPLE_ATTACHMENT_BYTES`], outside the prepared-resource budget,
-//! drops an entry no pass took for [`IDLE_EVICTION_FRAMES`] of the painter's
-//! frames, and is emptied by every reclaim.
+//! passes of one size share the entry.
+//!
+//! The cache is a holder of the memory ledger (ADR-0461) with no byte bound
+//! of its own: an entry the open frame's passes took is pinned until the
+//! frame ends, and an idle one is transient, aged by the draw that last took
+//! it and evicted after [`IDLE_EVICTION_DRAWS`] draws, by the ledger's one
+//! order when the budget needs room, and by the transient reclaims. The
+//! ledger's hard limit is what refuses a new entry
+//! ([`MemoryLedger::admit`]). An entry the cache drops may still be read by
+//! submitted work, so its bytes are retired, not released.
 
 use std::sync::Arc;
 
-/// The bytes the cache may hold: 192 MiB, counted as width times height
-/// times bytes per pixel times four samples.
-pub(crate) const MULTISAMPLE_ATTACHMENT_BYTES: u64 = 192 * 1024 * 1024;
+use flui_foundation::MemoryHolderKind;
 
-/// The painter frames an entry may go untaken before [`SampleAttachments::end_frame`]
-/// drops it. One painter counts the frames of every window it serves.
-pub(crate) const IDLE_EVICTION_FRAMES: u64 = 120;
+use crate::resources::memory::{
+    DrawTick, DroppedBytes, Evicted, HolderReport, MemoryClass, MemoryHolder, MemoryLedger,
+};
+pub(crate) use crate::resources::texture_pool::IDLE_EVICTION_DRAWS;
 
 /// The samples of every attachment the cache holds.
 const SAMPLE_COUNT: u32 = 4;
@@ -48,28 +53,33 @@ struct Entry {
     key: AttachmentKey,
     view: wgpu::TextureView,
     bytes: u64,
-    /// The painter frame of the last pass that took the entry.
-    last_taken: u64,
+    /// The draw of the last pass that took the entry.
+    last_taken: DrawTick,
 }
 
-/// Why the cache gave a pass no attachment.
+/// Why the cache gave a pass no attachment: the ledger's hard limit refused
+/// its bytes with everything else the engine holds, or its bytes overflow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct AttachmentRefused {
-    /// The bytes the attachment would hold.
+    /// The bytes the attachment would hold, `u64::MAX` when they overflow.
     pub(crate) requested: u64,
-    /// The bytes the cache held when it refused: the entries taken this frame,
-    /// which no drop frees, and for an attachment past the cap on its own the
-    /// idle entries too.
-    pub(crate) held: u64,
+    /// The ledger's hard limit when it refused.
+    pub(crate) limit: u64,
 }
 
 /// The four-sample attachments of the passes that draw tessellated geometry.
 pub(crate) struct SampleAttachments {
     device: Arc<wgpu::Device>,
     entries: Vec<Entry>,
+    /// The bytes of `entries`.
     held_bytes: u64,
-    /// The painter frame, advanced by [`Self::end_frame`].
-    frame: u64,
+    /// The ledger's tick, as the last draw began.
+    now: DrawTick,
+    /// The draw whose passes took entries and has not ended: its entries are
+    /// pinned until [`Self::end_frame`].
+    holding: Option<DrawTick>,
+    /// The entries dropped since the last report.
+    dropped: DroppedBytes,
     /// Textures created since [`Self::take_creations`] last read them.
     creations: u64,
 }
@@ -80,17 +90,19 @@ impl SampleAttachments {
             device,
             entries: Vec::new(),
             held_bytes: 0,
-            frame: 0,
+            now: DrawTick::default(),
+            holding: None,
+            dropped: DroppedBytes::default(),
             creations: 0,
         }
     }
 
     /// The attachment of `width` by `height` in `format` for a pass opening
-    /// now, created when the cache holds none. A creation that does not fit
-    /// [`MULTISAMPLE_ATTACHMENT_BYTES`] drops idle entries, least recently
-    /// taken first, and is refused when it still does not fit.
+    /// now, created when the cache holds none and `ledger` admits its bytes
+    /// under its hard limit.
     pub(crate) fn take(
         &mut self,
+        ledger: &mut MemoryLedger,
         width: u32,
         height: u32,
         format: wgpu::TextureFormat,
@@ -100,34 +112,24 @@ impl SampleAttachments {
             height: height.max(1),
             format,
         };
-        let frame = self.frame;
+        let now = self.now;
+        self.holding = Some(now);
         if let Some(entry) = self.entries.iter_mut().find(|entry| entry.key == key) {
-            entry.last_taken = frame;
+            entry.last_taken = now;
             return Ok(entry.view.clone());
         }
-        let refused = |held| AttachmentRefused {
-            requested: key.bytes().unwrap_or(u64::MAX),
-            held,
+        let limit = ledger.hard_limit();
+        let Some(bytes) = key.bytes() else {
+            return Err(AttachmentRefused {
+                requested: u64::MAX,
+                limit,
+            });
         };
-        let Some(bytes) = key
-            .bytes()
-            .filter(|&bytes| bytes <= MULTISAMPLE_ATTACHMENT_BYTES)
-        else {
-            return Err(refused(self.held_bytes));
-        };
-        while self.held_bytes.saturating_add(bytes) > MULTISAMPLE_ATTACHMENT_BYTES {
-            let Some(oldest) = self
-                .entries
-                .iter()
-                .enumerate()
-                .filter(|(_, entry)| entry.last_taken < frame)
-                .min_by_key(|(_, entry)| entry.last_taken)
-                .map(|(index, _)| index)
-            else {
-                return Err(refused(self.held_bytes));
-            };
-            let dropped = self.entries.swap_remove(oldest);
-            self.held_bytes = self.held_bytes.saturating_sub(dropped.bytes);
+        if ledger.admit("multisample attachment bytes", bytes).is_err() {
+            return Err(AttachmentRefused {
+                requested: bytes,
+                limit,
+            });
         }
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("FLUI Multisample Attachment"),
@@ -152,38 +154,25 @@ impl SampleAttachments {
             key,
             view: view.clone(),
             bytes,
-            last_taken: frame,
+            last_taken: now,
         });
         Ok(view)
     }
 
-    /// Ends a painter frame: drops each entry no pass took for
-    /// [`IDLE_EVICTION_FRAMES`] frames.
+    /// The frame ended: no pass holds an entry, and every entry is idle.
     pub(crate) fn end_frame(&mut self) {
-        self.frame = self.frame.saturating_add(1);
-        let frame = self.frame;
-        let mut dropped = 0_u64;
-        self.entries.retain(|entry| {
-            let keep = frame.saturating_sub(entry.last_taken) < IDLE_EVICTION_FRAMES;
-            if !keep {
-                dropped = dropped.saturating_add(entry.bytes);
-            }
-            keep
-        });
-        self.held_bytes = self.held_bytes.saturating_sub(dropped);
-    }
-
-    /// Drops every entry: a reclaim at any pressure level and the transient
-    /// reclaim of a context with no window shown.
-    pub(crate) fn clear(&mut self) {
-        self.entries = Vec::new();
-        self.held_bytes = 0;
+        self.holding = None;
     }
 
     /// The textures created since the last call, which a frame reports as
     /// `GpuWork::texture_creations`.
     pub(crate) fn take_creations(&mut self) -> u64 {
         std::mem::take(&mut self.creations)
+    }
+
+    /// Whether `entry` is held by the open frame's passes.
+    fn is_held(&self, entry: &Entry) -> bool {
+        self.holding == Some(entry.last_taken)
     }
 
     /// The bytes the entries hold.
@@ -199,11 +188,86 @@ impl SampleAttachments {
     }
 }
 
+impl MemoryHolder for SampleAttachments {
+    fn report(&mut self, report: &mut HolderReport<'_>) {
+        let kind = MemoryHolderKind::MultisampleAttachments;
+        let pinned = self
+            .entries
+            .iter()
+            .filter(|entry| self.is_held(entry))
+            .map(|entry| entry.bytes)
+            .sum::<u64>();
+        report.held(kind, MemoryClass::Pinned, pinned);
+        report.held(
+            kind,
+            MemoryClass::Transient,
+            self.held_bytes.saturating_sub(pinned),
+        );
+        report.dropped(kind, &mut self.dropped);
+    }
+
+    fn begin_draw(&mut self, now: DrawTick) {
+        self.now = now;
+    }
+
+    fn oldest(&self, class: MemoryClass, now: DrawTick) -> Option<DrawTick> {
+        if class != MemoryClass::Transient {
+            return None;
+        }
+        self.entries
+            .iter()
+            .filter(|entry| !self.is_held(entry))
+            .map(|entry| entry.last_taken)
+            .filter(|taken| *taken < now)
+            .min()
+    }
+
+    fn evict_oldest(&mut self, class: MemoryClass, before: DrawTick, need: u64) -> Evicted {
+        if class != MemoryClass::Transient {
+            return Evicted::default();
+        }
+        let mut evicted = 0_u64;
+        while evicted < need {
+            let holding = self.holding;
+            let Some(oldest) = self
+                .entries
+                .iter()
+                .enumerate()
+                .filter(|(_, entry)| holding != Some(entry.last_taken))
+                .filter(|(_, entry)| entry.last_taken < before)
+                .min_by_key(|(_, entry)| entry.last_taken)
+                .map(|(index, _)| index)
+            else {
+                break;
+            };
+            let dropped = self.entries.swap_remove(oldest);
+            self.held_bytes = self.held_bytes.saturating_sub(dropped.bytes);
+            self.dropped.add(MemoryClass::Transient, dropped.bytes);
+            evicted = evicted.saturating_add(dropped.bytes);
+        }
+        Evicted { bytes: evicted }
+    }
+
+    fn max_age(&self, class: MemoryClass) -> Option<u64> {
+        (class == MemoryClass::Transient).then_some(IDLE_EVICTION_DRAWS)
+    }
+}
+
 #[cfg(all(test, feature = "testing"))]
 mod tests {
     use super::*;
 
+    use crate::resources::memory::{evict_aged, evict_class, evict_to};
+
     const RGBA: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+    const MIB: u64 = 1024 * 1024;
+
+    /// Begins the next draw of `cache` on `ledger`'s clock.
+    fn next_draw(ledger: &mut MemoryLedger, cache: &mut SampleAttachments) {
+        cache.end_frame();
+        ledger.advance_tick();
+        cache.begin_draw(ledger.tick());
+    }
 
     #[test]
     fn sample_attachments_are_shared_aged_and_bounded() {
@@ -220,92 +284,95 @@ mod tests {
             Some(265_420_800)
         );
 
+        let ledger = &mut MemoryLedger::default();
         let mut cache = SampleAttachments::new(crate::tests::support::noop_device());
+        cache.begin_draw(ledger.tick());
 
         // Two passes of one size take one texture; another format takes another.
-        cache.take(64, 32, RGBA).expect("fits");
-        cache.take(64, 32, RGBA).expect("fits");
+        cache.take(ledger, 64, 32, RGBA).expect("fits");
+        cache.take(ledger, 64, 32, RGBA).expect("fits");
         assert_eq!((cache.len(), cache.take_creations()), (1, 1));
         cache
-            .take(64, 32, wgpu::TextureFormat::Bgra8Unorm)
+            .take(ledger, 64, 32, wgpu::TextureFormat::Bgra8Unorm)
             .expect("fits");
         assert_eq!((cache.len(), cache.take_creations()), (2, 1));
-        assert_eq!(cache.held_bytes(), 2 * 64 * 32 * 4 * 4);
+        let both = 2 * 64 * 32 * 4 * 4;
+        assert_eq!(cache.held_bytes(), both);
 
-        // An entry unused for `IDLE_EVICTION_FRAMES` frames goes.
-        for _ in 0..IDLE_EVICTION_FRAMES - 1 {
-            cache.end_frame();
-        }
-        assert_eq!(cache.len(), 2, "kept until its last idle frame");
-        cache.take(64, 32, RGBA).expect("fits");
+        // Taken by the open frame they are pinned; once it ends, transient.
+        let memory = ledger.measure(&mut [&mut cache]);
+        assert_eq!((memory.pinned, memory.transient), (both, 0));
+        assert_eq!(
+            memory.holder(MemoryHolderKind::MultisampleAttachments),
+            both
+        );
         cache.end_frame();
+        let memory = ledger.measure(&mut [&mut cache]);
+        assert_eq!((memory.pinned, memory.transient), (0, both));
+
+        // An entry no pass took for more than `IDLE_EVICTION_DRAWS` draws
+        // goes in the memory pass.
+        for _ in 0..IDLE_EVICTION_DRAWS {
+            next_draw(ledger, &mut cache);
+            evict_aged(ledger, &mut [&mut cache]);
+        }
+        assert_eq!(cache.len(), 2, "kept through its last idle draw");
+        cache.take(ledger, 64, 32, RGBA).expect("held");
+        next_draw(ledger, &mut cache);
+        evict_aged(ledger, &mut [&mut cache]);
         assert_eq!(cache.len(), 1, "the untaken format aged out");
         assert_eq!(cache.held_bytes(), 64 * 32 * 4 * 4);
-        cache.clear();
-
-        // A creation past the cap drops idle entries, oldest first.
-        cache.take(4096, 2048, RGBA).expect("128 MiB fits");
-        cache.end_frame();
-        cache.take(2048, 2048, RGBA).expect("64 MiB fills the cap");
-        assert_eq!(cache.held_bytes(), MULTISAMPLE_ATTACHMENT_BYTES);
-        cache.end_frame();
-        cache.take(2048, 2048, RGBA).expect("held");
-        cache.take_creations();
-        cache
-            .take(1024, 1024, RGBA)
-            .expect("the older idle entry goes");
-        assert_eq!(cache.take_creations(), 1);
-        assert_eq!(cache.len(), 2, "the entry taken this frame stays");
         assert_eq!(
-            cache.held_bytes(),
-            (2048 * 2048 + 1024 * 1024) * 4 * 4,
-            "128 MiB dropped"
+            cache.dropped.total(),
+            64 * 32 * 4 * 4,
+            "an aged entry's bytes retire until its submission completes"
         );
-        // It refuses when the entries taken this frame leave no room.
-        let refused = cache
-            .take(4096, 2048, RGBA)
-            .expect_err("taken entries are not dropped");
-        assert_eq!(refused.requested, 4096 * 2048 * 4 * 4);
-        assert_eq!(cache.take_creations(), 0);
-        // An attachment above the cap on its own is refused at once.
-        cache.end_frame();
-        let hdr = cache
-            .take(3840, 2160, wgpu::TextureFormat::Rgba16Float)
-            .expect_err("265,420,800 B is past the cap");
-        assert_eq!(hdr.requested, 265_420_800);
-        assert_eq!(cache.len(), 2, "a refusal past the cap drops nothing");
 
-        // A reclaim at `Moderate` and the transient reclaim leave none.
-        let (device, queue) = crate::tests::support::noop_device_and_queue();
-        let mut resources = crate::resources::GpuResources::new(
-            crate::device::domain::DeviceDomain::new(device, queue),
-        );
-        for mode in [
-            crate::resources::ReclaimMode::Pressure(
-                flui_foundation::memory::MemoryPressureLevel::Moderate,
-            ),
-            crate::resources::ReclaimMode::Transient,
-        ] {
-            resources
-                .sample_attachments_mut()
-                .take(64, 64, RGBA)
-                .expect("fits");
-            resources.reclaim(mode, |_| {});
-            assert_eq!(resources.sample_attachments_mut().len(), 0, "{mode:?}");
-            assert_eq!(resources.sample_attachments_mut().held_bytes(), 0);
-        }
+        // The ledger's one order evicts an idle entry for room, and never one
+        // the open frame took.
+        let held = cache.take(ledger, 128, 128, RGBA).expect("fits");
+        drop(held);
+        evict_to(ledger, &mut [&mut cache], 0);
+        assert_eq!(cache.len(), 1, "the idle entry went, the taken one stays");
+        assert_eq!(cache.held_bytes(), 128 * 128 * 4 * 4);
+
+        // The transient reclaims leave none, the entry taken last included.
+        cache.end_frame();
+        evict_class(ledger, &mut [&mut cache], MemoryClass::Transient);
+        assert_eq!((cache.len(), cache.held_bytes()), (0, 0));
+        assert_eq!(cache.take_creations(), 1, "the 128 px entry");
+
+        // The hard limit refuses a creation, and an attachment the cache
+        // holds is never refused. A budget of 40 MiB is a 160 MiB limit: a
+        // 4K `Rgba16Float` attachment passes it, a 4K `Rgba8Unorm` fits.
+        ledger.set_explicit_budget(Some(40 * MIB));
+        let hdr = cache
+            .take(ledger, 3840, 2160, wgpu::TextureFormat::Rgba16Float)
+            .expect_err("265,420,800 B is past the 167,772,160 B limit");
+        assert_eq!((hdr.requested, hdr.limit), (265_420_800, 160 * MIB));
+        assert_eq!(cache.take_creations(), 0);
+        cache
+            .take(ledger, 3840, 2160, RGBA)
+            .expect("fits the limit");
+        ledger.measure(&mut [&mut cache]);
+        cache
+            .take(ledger, 3840, 2160, RGBA)
+            .expect("held, not admitted again");
 
         // Two windows of different sizes that alternate create nothing after
-        // their first frames.
+        // their first draws.
+        ledger.set_explicit_budget(None);
+        evict_class(ledger, &mut [&mut cache], MemoryClass::Transient);
         cache.take_creations();
-        for frame in 0..3 * IDLE_EVICTION_FRAMES {
-            let size = if frame % 2 == 0 {
+        for draw in 0..3 * IDLE_EVICTION_DRAWS {
+            let size = if draw % 2 == 0 {
                 (800, 600)
             } else {
                 (1920, 1080)
             };
-            cache.take(size.0, size.1, RGBA).expect("both fit");
-            cache.end_frame();
+            cache.take(ledger, size.0, size.1, RGBA).expect("both fit");
+            next_draw(ledger, &mut cache);
+            evict_aged(ledger, &mut [&mut cache]);
         }
         assert_eq!(cache.take_creations(), 2);
     }

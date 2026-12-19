@@ -1,12 +1,18 @@
 //! `Scene3d` (`3D-in-2D` PBR viewport) and `CardScene3d` (`2D-in-3D`
 //! perspective `Mat4` cards with shared `Depth32Float` Z-testing and order-independent transparency).
 
-use std::{num::NonZeroU64, ops::Deref, sync::Arc};
+use std::{
+    hash::{Hash, Hasher},
+    num::NonZeroU64,
+    ops::Deref,
+    sync::{Arc, OnceLock},
+};
 
 use flui_foundation::{
     AtomicIdMint,
     geometry::{Matrix4, Point, Rect},
 };
+use rustc_hash::FxHasher;
 
 use crate::{
     DisplayList,
@@ -16,7 +22,7 @@ use crate::{
 
 use super::{
     bvh::{CardHit, SceneHit, moller_trumbore},
-    camera::Camera3d,
+    camera::{Camera3d, Projection3d},
     light::PunctualLight3d,
     mesh::Mesh3d,
     radiance::RadianceSh9,
@@ -271,7 +277,9 @@ impl PbrMaterial {
     pub fn is_finite(&self) -> bool {
         let surface_ok = match &self.base_color_texture {
             Some(SurfaceContent::Picture { list, .. }) => {
-                self.surface_size.0 > 0 && self.surface_size.1 > 0 && list.non_finite().is_empty()
+                self.surface_size.0 > 0
+                    && self.surface_size.1 > 0
+                    && list.refused().non_finite() == 0
             }
             Some(SurfaceContent::Layer(surface)) => surface.is_finite(),
             _ => true,
@@ -429,6 +437,9 @@ pub struct Scene3d {
     environment: EnvironmentLight3d,
     msaa_samples: u32,
     clear_color: Color,
+    /// [`Self::content_hash`], computed once per value; a builder that changes the
+    /// content empties it.
+    content_hash: OnceLock<u64>,
 }
 
 impl PartialEq for Scene3d {
@@ -459,7 +470,23 @@ impl Scene3d {
             environment: EnvironmentLight3d::default(),
             msaa_samples: 4,
             clear_color: Color::TRANSPARENT,
+            content_hash: OnceLock::new(),
         }
+    }
+
+    /// A hash of everything [`PartialEq`] compares: the camera, the MSAA count, the clear
+    /// colour, the environment, the lights and the instances (each mesh by its content
+    /// hash, each image by its identity, as `PartialEq` compares them). Two equal scenes
+    /// hash alike, a rebuilt one with a new [`Self::id`] included; two that hash alike may
+    /// still differ, so a reader that keys by it compares the scenes on a match. Computed
+    /// once per value and kept in it.
+    #[must_use]
+    pub fn content_hash(&self) -> u64 {
+        *self.content_hash.get_or_init(|| {
+            let mut hasher = ContentHasher(FxHasher::default());
+            hasher.scene(self);
+            hasher.0.finish()
+        })
     }
 
     /// Unique fingerprint key for this immutable scene configuration.
@@ -473,12 +500,20 @@ impl Scene3d {
     #[must_use]
     pub fn with_instance(mut self, instance: MeshInstance3d) -> Self {
         self.instances.push(instance);
-        self.id = mint_spatial_id();
+        self.changed();
         self
     }
 
     pub(crate) fn push_instance(&mut self, instance: MeshInstance3d) {
         self.instances.push(instance);
+        self.content_hash = OnceLock::new();
+    }
+
+    /// The scene's content changed: it takes a new identity, and its content hash is
+    /// computed again when next asked.
+    fn changed(&mut self) {
+        self.id = mint_spatial_id();
+        self.content_hash = OnceLock::new();
     }
 
     /// The instance at `instance` shows `surface` as its base colour texture, in place of the
@@ -489,7 +524,7 @@ impl Scene3d {
         if let Some(target) = self.instances.get_mut(instance) {
             target.material.base_color_texture = Some(SurfaceContent::Layer(surface));
         }
-        self.id = mint_spatial_id();
+        self.changed();
         self
     }
 
@@ -497,7 +532,7 @@ impl Scene3d {
     #[must_use]
     pub fn with_lights(mut self, lights: Vec<DirectionalLight3d>) -> Self {
         self.lights = lights;
-        self.id = mint_spatial_id();
+        self.changed();
         self
     }
 
@@ -505,7 +540,7 @@ impl Scene3d {
     #[must_use]
     pub fn with_environment(mut self, environment: EnvironmentLight3d) -> Self {
         self.environment = environment;
-        self.id = mint_spatial_id();
+        self.changed();
         self
     }
 
@@ -514,7 +549,7 @@ impl Scene3d {
     #[must_use]
     pub fn punctual_light(mut self, light: impl Into<PunctualLight3d>) -> Self {
         self.punctual_lights.push(light.into());
-        self.id = mint_spatial_id();
+        self.changed();
         self
     }
 
@@ -522,7 +557,7 @@ impl Scene3d {
     #[must_use]
     pub fn with_msaa_samples(mut self, samples: u32) -> Self {
         self.msaa_samples = if samples >= 4 { 4 } else { 1 };
-        self.id = mint_spatial_id();
+        self.changed();
         self
     }
 
@@ -530,7 +565,7 @@ impl Scene3d {
     #[must_use]
     pub fn with_clear_color(mut self, color: Color) -> Self {
         self.clear_color = color;
-        self.id = mint_spatial_id();
+        self.changed();
         self
     }
 
@@ -538,7 +573,7 @@ impl Scene3d {
     #[must_use]
     pub fn with_camera(mut self, camera: Camera3d) -> Self {
         self.camera = camera;
-        self.id = mint_spatial_id();
+        self.changed();
         self
     }
 
@@ -711,6 +746,159 @@ impl Scene3d {
     }
 }
 
+/// Feeds the values [`Scene3d`]'s `PartialEq` compares to a hasher. A float is fed by its
+/// bits, with `-0.0` as `0.0`, which it equals.
+struct ContentHasher(FxHasher);
+
+impl ContentHasher {
+    fn f32(&mut self, value: f32) {
+        self.0
+            .write_u32(if value == 0.0 { 0 } else { value.to_bits() });
+    }
+
+    fn f64(&mut self, value: f64) {
+        self.0
+            .write_u64(if value == 0.0 { 0 } else { value.to_bits() });
+    }
+
+    fn f32s(&mut self, values: &[f32]) {
+        for &value in values {
+            self.f32(value);
+        }
+    }
+
+    /// An image by its identity: its size and the allocation of its pixels, which
+    /// `Image`'s `PartialEq` compares.
+    fn image(&mut self, image: &Image) {
+        self.0.write_u32(image.width());
+        self.0.write_u32(image.height());
+        self.0.write_usize(image.data_ptr());
+    }
+
+    fn camera(&mut self, camera: &Camera3d) {
+        for value in camera.eye.into_iter().chain(camera.target).chain(camera.up) {
+            self.f64(value);
+        }
+        match camera.projection {
+            Projection3d::Perspective {
+                fov_y_radians,
+                z_near,
+                z_far,
+            } => {
+                self.0.write_u8(0);
+                self.f64(fov_y_radians);
+                self.f64(z_near);
+                self.f64(z_far);
+            }
+            Projection3d::Orthographic {
+                half_height,
+                z_near,
+                z_far,
+            } => {
+                self.0.write_u8(1);
+                self.f64(half_height);
+                self.f64(z_near);
+                self.f64(z_far);
+            }
+        }
+    }
+
+    fn punctual_light(&mut self, light: &PunctualLight3d) {
+        match light {
+            PunctualLight3d::Point(point) => {
+                self.0.write_u8(0);
+                self.f32s(&point.position);
+                self.f32s(&point.color);
+                self.f32(point.intensity);
+                self.f32(point.range);
+            }
+            PunctualLight3d::Spot(spot) => {
+                self.0.write_u8(1);
+                self.f32s(&spot.position);
+                self.f32s(&spot.direction);
+                self.f32s(&spot.color);
+                self.f32(spot.intensity);
+                self.f32(spot.range);
+                self.f32(spot.inner_cone_angle);
+                self.f32(spot.outer_cone_angle);
+            }
+        }
+    }
+
+    fn surface(&mut self, surface: Option<&SurfaceContent>) {
+        match surface {
+            None => self.0.write_u8(0),
+            Some(SurfaceContent::Image(image)) => {
+                self.0.write_u8(1);
+                self.image(image);
+            }
+            // `SurfacePicture` compares by its list's fingerprint.
+            Some(SurfaceContent::Picture { list, background }) => {
+                self.0.write_u8(2);
+                self.0.write_u64(list.fingerprint());
+                background.hash(&mut self.0);
+            }
+            Some(SurfaceContent::Layer(surface)) => {
+                self.0.write_u8(3);
+                surface.id.hash(&mut self.0);
+                self.f64(surface.size.width);
+                self.f64(surface.size.height);
+            }
+        }
+    }
+
+    fn instance(&mut self, instance: &MeshInstance3d) {
+        self.0.write_u64(instance.mesh.content_hash());
+        for &value in &instance.transform.m {
+            self.f64(value);
+        }
+        let material = &instance.material;
+        self.f32s(&material.base_color);
+        self.f32(material.metallic);
+        self.f32(material.roughness);
+        self.f32s(&material.emissive);
+        self.surface(material.base_color_texture.as_ref());
+        self.0.write_u32(material.surface_size.0);
+        self.0.write_u32(material.surface_size.1);
+        for image in [
+            &material.metallic_roughness_texture,
+            &material.normal_texture,
+        ] {
+            self.0.write_u8(u8::from(image.is_some()));
+            if let Some(image) = image {
+                self.image(image);
+            }
+        }
+        self.0.write_u8(u8::from(material.alpha_blend));
+        self.0.write_u8(u8::from(material.double_sided));
+    }
+
+    fn scene(&mut self, scene: &Scene3d) {
+        self.camera(&scene.camera);
+        self.0.write_u32(scene.msaa_samples);
+        scene.clear_color.hash(&mut self.0);
+        for coefficient in scene.environment.radiance.coefficients() {
+            self.f32s(coefficient);
+        }
+        self.f32(scene.environment.intensity);
+        self.0.write_usize(scene.lights.len());
+        for light in &scene.lights {
+            self.f32s(&light.direction);
+            self.f32s(&light.color);
+            self.f32(light.intensity);
+            self.0.write_u8(u8::from(light.casts_shadows));
+        }
+        self.0.write_usize(scene.punctual_lights.len());
+        for light in &scene.punctual_lights {
+            self.punctual_light(light);
+        }
+        self.0.write_usize(scene.instances.len());
+        for instance in &scene.instances {
+            self.instance(instance);
+        }
+    }
+}
+
 // ============================================================================
 // 2D-in-3D: Projected 2D UI Cards with Mat4 Perspective, Depth32Float & OIT
 // ============================================================================
@@ -837,7 +1025,7 @@ impl Card3d {
     #[must_use]
     pub fn is_finite(&self) -> bool {
         let content_ok = match &self.content {
-            SurfaceContent::Picture { list, .. } => list.non_finite().is_empty(),
+            SurfaceContent::Picture { list, .. } => list.refused().non_finite() == 0,
             SurfaceContent::Image(_) => true,
             SurfaceContent::Layer(surface) => surface.is_finite(),
         };

@@ -37,6 +37,15 @@ serde = { workspace = true, optional = true, features = ["rc"] }
 image = { workspace = true, optional = true }
 # A decode reduced to a smaller size (`Image::decode_at`, feature `decode`).
 fast_image_resize = { workspace = true, optional = true }
+# An image's ICC profile converted into the working encoding at decode
+# (`Image::decode_at`, feature `decode`, ADR-0470 §3).
+moxcms = { workspace = true, optional = true }
+# A PNG's `cICP` and `iCCP`, and a JPEG's gain map (`Image::decode_at`, feature
+# `decode`, ADR-0477 §1); `bytemuck` fills a 16-bit PNG's samples in one block.
+png = { workspace = true, optional = true }
+zune-jpeg = { workspace = true, optional = true }
+fdeflate = { workspace = true, optional = true }
+bytemuck = { workspace = true, optional = true }
 # BC7, ETC2 and ASTC 4x4 blocks decoded to RGBA8 on the CPU (feature
 # `ktx2-software-decode`).
 texture2ddecoder = { workspace = true, optional = true }
@@ -60,6 +69,10 @@ icu_segmenter = { workspace = true }
 skrifa = { workspace = true }
 zeno = { workspace = true }
 yazi = { workspace = true }
+# A font's `SVG ` glyph documents: the XML with a node limit, and the paint,
+# transforms and path data of the subset `glyphs::svg` reads (ADR-0476).
+roxmltree = { workspace = true }
+svgtypes = { workspace = true }
 parley = { workspace = true }
 lru = { workspace = true }
 # Hash tables keyed by ids the process mints (fonts, glyphs, textures).
@@ -80,6 +93,8 @@ proptest = { workspace = true }
 trybuild = { workspace = true }
 criterion = { workspace = true }
 serde_json = { workspace = true }
+# `tests/values.rs`: an image through a format whose maps carry their length.
+ciborium = { workspace = true }
 # `tests/font_assets.rs`: SHA-256 of the bundled fonts and notices.
 sha2 = { workspace = true }
 # `tests/font_assets.rs`: reads `assets/fonts/inventory.toml`.
@@ -123,10 +138,21 @@ material-icons = []
 cupertino-icons = []
 
 # decode: `Image::decode` and `Image::decode_at`, encoded PNG, JPEG and GIF bytes
-# as RGBA8 pixels, at the source's size or reduced to a smaller one, with
-# the decoded size bounded by `MAX_DECODED_IMAGE_BYTES` before any pixel is
-# decoded. The one image decoder: flui-assets and flui-widgets decode through it.
-decode = ["dep:image", "dep:fast_image_resize"]
+# as pixels, at the source's size or reduced to a smaller one, with the decoded
+# size bounded by `MAX_DECODED_IMAGE_BYTES` before any pixel is decoded, and an
+# ICC profile converted into the working encoding (RGBA8, or `Rgba16Float` for
+# an image wider than sRGB), a PQ or HLG PNG decoded scene-referred and a JPEG's
+# gain map kept beside its base (ADR-0477). The one image decoder: flui-assets
+# and flui-widgets decode through it.
+decode = [
+    "dep:image",
+    "dep:fast_image_resize",
+    "dep:moxcms",
+    "dep:png",
+    "dep:zune-jpeg",
+    "dep:fdeflate",
+    "dep:bytemuck",
+]
 
 # ktx2-software-decode: `Ktx2Image::decode_level_rgba8` decodes BC7, ETC2 and
 # ASTC 4x4 too, so every `Ktx2Format` shows on an adapter without the
@@ -174,6 +200,14 @@ harness = false
 [[bench]]
 name = "text_startup"
 harness = false
+
+# What one SVG glyph of 1 000 paths costs to convert in the release profile,
+# the figure ADR-0476 sets its bar on. Run with
+# `cargo bench -p flui-painting --features testing --bench svg_glyph_convert`.
+[[bench]]
+name = "svg_glyph_convert"
+harness = false
+required-features = ["testing"]
 
 [package.metadata.flui]
 tier = "S"

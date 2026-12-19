@@ -38,6 +38,11 @@ impl super::FramePainter {
             rect,
             paint
         );
+        if self.draw_mask_blurred_shader(rect, is_stroke(paint), paint, |painter, mask| {
+            painter.draw_path(&flui_painting::paint::Path::rectangle(rect), mask);
+        }) {
+            return;
+        }
 
         let super::RecordBorrows {
             batcher,
@@ -55,12 +60,25 @@ impl super::FramePainter {
     /// circular and no longer than half the shorter side, and as an
     /// `EllipticalRectInstance` otherwise; the SDF evaluator in
     /// `rect_instanced.wgsl` or `rect_elliptical.wgsl` cuts the rounded
-    /// boundary in the fragment shader, so no tessellation is needed.
+    /// boundary in the fragment shader, so no tessellation is needed. A solid
+    /// `SrcOver` stroke takes the same instances: a `RectInstance` band on
+    /// circular corners, an `EllipticalRectInstance` on any other corners
+    /// that are all rounded or under a round join (ADR-0427 §1).
     pub(crate) fn draw_rrect(
         &mut self,
         rrect: flui_foundation::geometry::RRect,
         paint: &flui_painting::paint::Paint,
     ) {
+        if self.draw_mask_blurred_shader(
+            rrect.bounding_rect(),
+            is_stroke(paint),
+            paint,
+            |painter, mask| {
+                painter.draw_path(&flui_painting::paint::Path::from_rrect(rrect), mask);
+            },
+        ) {
+            return;
+        }
         let super::RecordBorrows {
             batcher,
             mut target,
@@ -76,6 +94,19 @@ impl super::FramePainter {
         rsuperellipse: flui_foundation::geometry::RSuperellipse,
         paint: &flui_painting::paint::Paint,
     ) {
+        if self.draw_mask_blurred_shader(
+            rsuperellipse.outer_rect(),
+            is_stroke(paint),
+            paint,
+            |painter, mask| {
+                painter.draw_path(
+                    &flui_painting::paint::Path::from_rsuperellipse(rsuperellipse),
+                    mask,
+                );
+            },
+        ) {
+            return;
+        }
         let super::RecordBorrows {
             batcher,
             mut target,
@@ -105,6 +136,24 @@ impl super::FramePainter {
             radius,
             paint
         );
+        let r = f64::from(radius);
+        if r > 0.0
+            && self.draw_mask_blurred_shader(
+                flui_foundation::geometry::Rect::from_ltrb(
+                    center.x - r,
+                    center.y - r,
+                    center.x + r,
+                    center.y + r,
+                ),
+                is_stroke(paint),
+                paint,
+                |painter, mask| {
+                    painter.draw_path(&flui_painting::paint::Path::circle(center, r), mask);
+                },
+            )
+        {
+            return;
+        }
 
         let super::RecordBorrows {
             batcher,
@@ -132,6 +181,11 @@ impl super::FramePainter {
             rect,
             paint
         );
+        if self.draw_mask_blurred_shader(rect, is_stroke(paint), paint, |painter, mask| {
+            painter.draw_path(&flui_painting::paint::Path::oval(rect), mask);
+        }) {
+            return;
+        }
 
         let super::RecordBorrows {
             batcher,
@@ -187,10 +241,13 @@ impl super::FramePainter {
 
     /// Draw a double rounded rectangle (annular ring / bordered shape).
     ///
-    /// Renders the area between `outer` and `inner` rounded rectangles.
-    /// Typical use: a border or ring where `inner` carves out the fill.
-    /// Both shapes must be coaxial (same center); the behaviour is undefined
-    /// if `inner` extends beyond `outer`.
+    /// Renders `outer` less `inner`. A solid `SrcOver` fill whose inner shape
+    /// is the outer one's concentric band on circular corners is a
+    /// `RectInstance`, and such a band the `RectInstance` refuses (fitted
+    /// sides of unequal width, or sides too thin to stay apart) tessellates;
+    /// any other ring whose inner shape provably nests in the outer one is an
+    /// `EllipticalRectInstance`; the rest tessellate the difference
+    /// (ADR-0427 §1).
     pub(crate) fn draw_drrect(
         &mut self,
         outer: flui_foundation::geometry::RRect,
@@ -234,6 +291,15 @@ impl super::FramePainter {
             p2,
             paint
         );
+        // A line is a stroke whatever the paint's style.
+        if self.draw_mask_blurred_shader(
+            flui_foundation::geometry::Rect::from_ltrb(p1.x, p1.y, p2.x, p2.y),
+            true,
+            paint,
+            |painter, mask| painter.draw_line(p1, p2, mask),
+        ) {
+            return;
+        }
 
         let super::RecordBorrows {
             batcher,
@@ -341,16 +407,29 @@ impl super::FramePainter {
     /// The path is tessellated by lyon into a triangle mesh for filled paths or
     /// a stroke quad-mesh for stroked paths.  For `SrcOver` blend mode the mesh
     /// is accumulated in the current `DrawSegment`; for advanced (dst-read)
-    /// blend modes the tessellated segment is isolated into a
-    /// `DrawItem::AdvancedShape` so `flush_advanced_layer` can dst-read the backdrop.
+    /// blend modes the mesh is isolated into a `DrawItem::AdvancedShape` so
+    /// `flush_advanced_shape` can dst-read the backdrop.
     ///
     /// Tessellation quality is governed by the current CTM scale (see
     /// `current_max_scale`).
+    ///
+    /// A paint with both a shader and a mask filter draws the shader through
+    /// the path's blurred coverage, as a rectangle, a rounded rectangle, a
+    /// rounded superellipse, a circle, an oval and a line do
+    /// (`draw_mask_blurred_shader`, ADR-0455 §2).
     pub fn draw_path(
         &mut self,
         path: &flui_painting::paint::Path,
         paint: &flui_painting::paint::Paint,
     ) {
+        if self.draw_mask_blurred_shader(
+            path.compute_bounds(),
+            is_stroke(paint),
+            paint,
+            |painter, mask| painter.draw_path(path, mask),
+        ) {
+            return;
+        }
         // Material surfaces retain their exact rounded-rectangle source in
         // Path. Keep that geometry on the direct shape route, whose coverage is
         // analytic, instead of tessellating it into a four-sample pass.
@@ -634,26 +713,13 @@ impl super::FramePainter {
         );
     }
 
-    /// Draw indexed triangle geometry with per-vertex color + uv.
-    ///
-    /// # `tex_coords` parameter
-    ///
-    /// The per-vertex uv extraction IS implemented (the
-    /// `tex_coords` slice is consumed at the per-vertex loop, copied into
-    /// `Vertex::tex_coord`, and baked into the GPU vertex buffer).  What is
-    /// NOT yet wired is the **texture-binding pipeline path**:
-    /// `PipelineKey::from_paint(paint)` returns a solid-color pipeline today,
-    /// so the uv values reach the vertex shader but the fragment shader has no
-    /// texture to sample.  A textured pipeline-key variant is tracked as
-    /// follow-up work; until then `tex_coords` callers pre-populate the vertex
-    /// stream for forward-compat (the data path is correct, only the pipeline
-    /// binding is missing).
+    /// Draw `mesh` (ADR-0457 §2): a strip or a fan expands to a triangle list
+    /// here, and a mesh with texture coordinates under an image shader samples
+    /// the image, combined with its vertex colours by `blend_mode`.
     pub(crate) fn draw_vertices(
         &mut self,
-        vertices: &[flui_foundation::geometry::Point<f64>],
-        colors: Option<&[flui_painting::styling::Color]>,
-        tex_coords: Option<&[flui_foundation::geometry::Point<f64>]>,
-        indices: &[u16],
+        mesh: &flui_painting::VertexMesh,
+        blend_mode: flui_painting::paint::VertexBlendMode,
         paint: &flui_painting::paint::Paint,
     ) {
         let super::RecordBorrows {
@@ -662,15 +728,7 @@ impl super::FramePainter {
             state,
             ..
         } = self.recording();
-        batcher.draw_vertices(
-            &mut target,
-            state,
-            vertices,
-            colors,
-            tex_coords,
-            indices,
-            paint,
-        );
+        batcher.draw_vertices(&mut target, state, mesh, blend_mode, paint);
     }
 
     /// Draw a registered external texture with explicit per-draw sampling.
@@ -800,11 +858,10 @@ impl super::FramePainter {
 /// The largest device-pixel sigma a text shadow's blur is drawn with
 /// (ADR-0309 §3).
 ///
-/// The blur samples `2·⌈√3·σ⌉ + 1` texels per pixel and pass at full
-/// resolution, over the text's box grown by that radius, against the
-/// frame's effect budget. At 64 a full-width line of a 4K window costs
-/// about 6·10⁸ of the budget's 10⁹; a logical sigma of 32 is exact at a
-/// device pixel ratio of 2. A downsampled blur would lift the cap.
+/// The blur reads at most `2·MAX_BLUR_RADIUS + 1` texels per pixel and pass,
+/// halving its input where the kernel needs more, over the text's box grown
+/// by its reach, against the frame's effect budget. A logical sigma of 32 is
+/// exact at a device pixel ratio of 2.
 const MAX_TEXT_SHADOW_DEVICE_SIGMA: f32 = 64.0;
 
 /// The layer filter that blurs a text shadow of `sigma` logical pixels under
@@ -830,4 +887,9 @@ fn text_shadow_blur(
             None
         }
     }
+}
+
+/// Whether `paint` strokes the geometry it draws.
+fn is_stroke(paint: &flui_painting::paint::Paint) -> bool {
+    paint.style == flui_painting::paint::PaintStyle::Stroke
 }

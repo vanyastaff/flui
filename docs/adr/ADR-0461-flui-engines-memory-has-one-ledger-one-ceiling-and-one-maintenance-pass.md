@@ -1,44 +1,54 @@
 # ADR-0461: flui-engine's memory has one ledger, one ceiling and one maintenance pass
 
-- **Status:** Proposed (2026-12-16)
+- **Status:** Accepted (2026-12-17)
 - **Date:** 2026-12-16
+- **Supersedes:**
+  - [ADR-0100](ADR-0100-prepared-gpu-work-and-retained-frame-commit.md) for its byte quotas only:
+    the GPU bytes of the listed prepared resources, the 128 MiB of CPU bookkeeping bytes and the
+    committed-plus-candidate footprint check. Its object and submission counts, the candidate and
+    its commit stand.
+  - [ADR-0454](ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md)
+    §3 for the attachment cache's own byte bound and its refusal by that bound only: the cache is a
+    holder of this ledger, and the hard limit of §3 here is what refuses an attachment.
+  - [ADR-0305](ADR-0305-one-gpu-context-serves-every-surface-through-a-raster-executor.md) §1's
+    clause "An atlas entry ages by queue submission" for the image cache only: an image entry
+    ages by this ledger's draw tick (§2), and only the current turn's entries are immune (§3).
 - **Related:** [ADR-0237](ADR-0237-window-state-and-host-notices.md) decision 9 (pressure reaches
   every receiver: kept; this record says what the engine's receiver frees),
-  [ADR-0454](ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md)
-  §3 (the attachment cache: on acceptance this record supersedes its byte bound, its idle rule
-  and its pressure rule, and keeps the cache as a holder),
+  [ADR-0480](ADR-0480-a-full-glyph-page-grows-before-it-evicts-and-evicts-only-at-the-device-limit.md)
+  (how a glyph page grows and what it evicts; its growth is this ledger's cache class),
   [ADR-0328](ADR-0328-a-frame-s-scratch-memory-comes-from-the-owner-s-frame-arena.md) (no
   allocation on a warm frame), [ADR-0458](ADR-0458-flui-engines-top-level-modules-form-layers-and-import-only-downward.md)
-  (rows; its `ReplayResources::reclaim(ReclaimMode)` becomes a holder's eviction on acceptance),
+  (rows: the replay's reclaim keeps its scratch release, and its pools are holders here),
   [ADR-0460](ADR-0460-a-frames-gpu-errors-reach-its-outcome-and-one-classification-and-one-owner-of-owed-damage-decide-the-retry.md)
-  (an out-of-memory frame reclaims through §4 here; the slot's `DamageTracker` owns owed damage).
-  The change that builds this record rewrites the memory rows of
-  `crates/flui-engine/ARCHITECTURE.md`, the docs of `RasterBackend::reclaim_transient` and
-  `FramePainter::finish_frame`, and the line of `docs/gaps.md` ("The engine's limits its code does
-  not lift yet") that says no cap covers the engine's memory.
+  (an out-of-memory frame gives back memory through §4's order; the slot's `DamageTracker` owns
+  owed damage),
+  [ADR-0464](ADR-0464-a-retained-frame-draws-into-its-retained-image-in-place-inside-its-one-submission.md)
+  (a slot's one retained image; until it is built a window keeps a committed target and a spare,
+  both of the retained class),
+  [ADR-0323](ADR-0323-a-value-stays-on-the-owner-thread-unless-its-signature-names-what-crosses.md)
+  §2 (the crossings a shared value may make)
 - **Sources:** `gfx-rs/wgpu@v31.0.1`; Skia `chrome/m161`; `flutter/flutter@3.50.1`;
-  `zed-industries/gpui@72729192`; `linebender/vello@v0.12.1`; Android `ComponentCallbacks2`;
-  cited inline
+  `zed-industries/gpui@72729192`; `linebender/vello@v0.12.1`; Android `ComponentCallbacks2`
+  (<https://developer.android.com/reference/android/content/ComponentCallbacks2>) and AOSP HWUI
+  `libs/hwui/renderthread/CacheManager.cpp`; cited inline
 
 ## Context and problem statement
 
-What holds memory in `flui-engine`, at `00d5190a92`:
+What held memory in `flui-engine`, at `00d5190a92`:
 
 | Fact | Evidence |
 |---|---|
-| About 25 caches, pools and atlases each enforce their own byte or count limit, at insert or at the end of a frame, and nothing sums them: the recording cache 64 MiB, the buffer pool 64 MiB, the layer texture pool's idle budget 64 MiB, the path cache 16 MiB, the 3D mesh cache 64 MiB, the multisample attachments 192 MiB (ADR-0454 §3), the image cache with up to 4 atlas pages, glyph pages up to 4096² | `record/cache.rs:51`, `resources/buffer_pool.rs:45`, `resources/texture_pool.rs:13,17`, `record/path_cache.rs:34,589`, `scene3d/resources.rs:16-38`, `resources/texture_cache.rs:31`, `resources/glyph_atlas.rs:54` |
-| Each holder ages its entries by its own frame counter: 120 frames for the texture pool, the path cache and the attachments, 60 for 3D attachments and materials; the recording cache evicts by bytes only | `resources/texture_pool.rs:17`, `record/path_cache.rs:31`, `scene3d/bindings.rs:15`, `scene3d/resources.rs:20` |
-| The device's ledger admits prepared resources against 256 MiB GPU and 128 MiB CPU; a window's retained target and its spare reserve through it, and so do the early-Z depth attachments, per frame; pools and caches are outside it | `device/domain.rs:1-2,11-57`, `frame/retained_target.rs` |
-| `reclaim(Critical)` reaches the painter and the blit, never a window's retained target or spare | `gpu_context.rs:964-971` |
-| The end of a frame runs five maintenance passes: `end_frame_maintenance`, `settle_recording_cache`, the recording cache's `end_frame`, the texture pool's `end_frame`, and, when idle or when no window is shown, `reclaim_transient_pools`, which keeps glyphs, pipelines and recordings warm | `painter.rs:492,872,1282`, `record/cache.rs:552`, `resources/texture_pool.rs:353` |
-| Evicting any image or resetting an atlas advances the recording cache's epoch, which drops every kept recording, those of shapes and text included, and the bind-group epochs; an image budget that evicts each frame keeps the cache empty | `painter.rs:897-902`, `record/cache.rs:218-228` |
-| A frame reports the recording cache's bytes and nothing else about memory | `flui-foundation/src/raster_counters.rs:129` |
-| `DrawItem` metadata of a frame's records is in no budget | `docs/gaps.md`, "The engine's limits its code does not lift yet" |
+| About 25 caches, pools and atlases each enforced their own byte or count limit, at insert or at the end of a frame, and nothing summed them: the recording cache 64 MiB, the buffer pool 64 MiB, the layer texture pool's idle budget 64 MiB, the path cache 16 MiB, the 3D mesh cache 64 MiB, the image cache with up to 4 atlas pages, glyph pages up to 4096² | `record/cache.rs:51`, `resources/buffer_pool.rs:45`, `resources/texture_pool.rs:13,17`, `record/path_cache.rs:34,589`, `scene3d/resources.rs:16-38`, `resources/texture_cache.rs:31`, `resources/glyph_atlas.rs:54` |
+| Each holder aged its entries by its own frame counter: 120 frames for the texture pool, the path cache and the attachments, 60 for 3D attachments and materials; the recording cache evicted by bytes only | `resources/texture_pool.rs:17`, `record/path_cache.rs:31`, `scene3d/bindings.rs:15`, `scene3d/resources.rs:20` |
+| The device's ledger admitted prepared resources against 256 MiB GPU and 128 MiB CPU; a window's retained target and its spare reserved through it, and so did the early-Z depth attachments; pools and caches were outside it | `device/domain.rs:1-2,11-57`, `frame/retained_target.rs` |
+| `reclaim(Critical)` reached the painter and the blit, never a window's retained target or spare | `gpu_context.rs:964-971` |
+| The end of a frame ran five maintenance passes: `end_frame_maintenance`, `settle_recording_cache`, the recording cache's `end_frame`, the texture pool's `end_frame`, and, when idle or when no window was shown, `reclaim_transient_pools` | `painter.rs:492,872,1282`, `record/cache.rs:552`, `resources/texture_pool.rs:353` |
+| A frame reported the recording cache's bytes and nothing else about memory | `flui-foundation/src/raster_counters.rs:129` |
 
-The host maps Android's trim levels to pressure: `RUNNING_CRITICAL` and `COMPLETE` to `Critical`,
-`RUNNING_MODERATE`, `RUNNING_LOW`, `BACKGROUND` and `MODERATE` to `Moderate`, and `UI_HIDDEN` to
-none (`crates/flui-native/src/lifecycle/android.rs:60-85`), so `Critical` can arrive while a window
-is shown.
+Each host turns its system's notice into a pressure level; §4 lists them. `Critical` can arrive
+while a window is shown: Android's `RUNNING_CRITICAL`, iOS's memory warning, Windows's low-memory
+event and a Linux full stall all name an application in front.
 
 The question: who owns the engine's memory, what bounds it, and what does pressure free?
 
@@ -46,176 +56,351 @@ The question: who owns the engine's memory, what bounds it, and what does pressu
 
 - **Every byte counted once,** by the holder that owns it, including targets and attachments.
 - **A bound on what is kept for reuse,** inside a frame as well as at its end; what the open frame
-  needs is never refused, only reported.
+  needs is refused only past a hard limit, with a typed error, and otherwise reported.
 - **One eviction order** across holders, on one clock.
+- **Every queue and cache bounded:** a degenerate or hostile scene meets a typed refusal, not a
+  driver's out-of-memory, which some backends answer by losing the device (ADR-0460).
 - **Eviction keeps what depends on it correct:** a recording never samples an evicted slot.
 - **Pressure frees what it says,** and never what the visible frame stands on.
-- **No cost on a warm frame** (ADR-0328), and the ledger's total checked against wgpu's own.
+- **No cost on a warm frame** (ADR-0328), and no state two threads share that ADR-0323 §2 does not
+  name.
 
 ## Considered options
 
 1. Keep the per-holder constants and add the retained target to `reclaim(Critical)`.
-2. Holders report their bytes when polled, one ceiling over everything, one end-of-frame pass.
-3. Charge at insert: every entry a holder keeps carries a charge into one raster-thread ledger,
-   one budget over what is kept for reuse, eviction asked of holders by one clock, at chunk boundaries and
-   at the end of the frame.
+2. Holders compute their bytes when polled, one ceiling over everything, one end-of-frame pass.
+3. Charge at insert: every holder changes its count where it makes or evicts an entry, one
+   raster-thread ledger reads the counts, one budget over every class, eviction asked of holders
+   by one clock, at chunk boundaries and at the end of the turn.
 4. Size each cache from the window, as Flutter's Skia path does (`w × h × 12 × 4`,
    `shell/common/shell.cc:1155-1160`), without a shared bound.
+5. Option 3 with two budgets, one for CPU-resident bytes (recordings, paths) and one for
+   GPU-resident bytes (textures, buffers), as the device's ledger bounded them before.
+6. Option 3 on a wall clock: an entry ages by the time since its last use, as Skia's
+   `purgeResourcesNotUsedSince` and Flutter's 15 s clean-up do.
 
 ## Decision
 
-Chosen option: 3, because a charge made where the bytes are made is counted once and at once,
-and one clock gives eviction a meaning across windows and runtimes.
+Chosen option: 3, because a count changed where the bytes are made or dropped is counted once and
+is current at every chunk boundary, and one clock gives eviction a meaning across windows and
+runtimes.
 
 ### §1. The ledger and its classes
 
-`resources::memory::MemoryLedger` (row 2) is owned by `GpuResources`, so every painter, whether a
-context's, a headless renderer's or a caller's, has one; the context's retained targets charge the
-same ledger through an `Rc` handle. It is owner-thread state (`Rc`, `Cell`) on the raster thread.
+`resources::memory::MemoryLedger` is a plain value owned by `GpuResources`, so every painter,
+whether a context's, a headless renderer's or a caller's, has one, and `GpuContext` stays `Send`
+and not `Sync`.
 
-A holder's entry carries a `Charge`, made by `MemoryLedger::charge(holder, class, bytes)` and
-given back on drop, so a byte is added when the object is made and subtracted when it goes. Each
-charge has one class:
+A holder the painter owns keeps a running count of its bytes by class, added where it makes an
+entry and subtracted where it evicts or drops one, and hands it over through
+`MemoryHolder::report` whenever the ledger measures (`MemoryLedger::measure`: at each chunk
+boundary, in the pass, and when a report or `memory()` reads it). An object a holder drops, by
+eviction, by its own LRU at insert or by a full pool, goes into the holder's `DroppedBytes`, and
+the report retires those bytes until the last submission the device domain has made completes:
+submitted work may still read the object, so its bytes stay counted until then.
 
-- **Pinned:** what the open or the shown frame reads: the shown slot's retained target while it is
-  valid, the open frame's targets and attachments. An invalidated target is not pinned.
-- **Cache:** what a later frame reuses and could rebuild: recordings, paths, images, glyph pages,
-  pipelines, LUTs, 3D meshes and materials.
-- **Transient:** what only saves an allocation: the buffer, uniform and layer texture pools, the
-  multisample and early-Z attachments between frames, and the frame's
-  `DrawItem` metadata.
-- **Retained:** each slot's one retained image (ADR-0464). It lives in the slot's `FrameProtocol`,
-  out of the painter's reach, so it is counted outside the budget, as pinned bytes are;
-  `GpuContext::reclaim` walks the slots for every reclaim (§4), after the painter's eviction and
-  once the frame that may hold the painter has returned it, the out-of-memory reclaim of ADR-0460
-  §2 included.
+What a holder outside the painter keeps (a window's retained images, the offscreen slots'
+targets) is a `#[must_use]` token, `Charge`, made by `MemoryLedger::charge(holder, class, bytes)`
+and handed back through `MemoryLedger::release`, or through `MemoryLedger::retire(charge, serial)`
+when submitted work may still read its object. The ledger keeps a retired charge in a list keyed
+by the `SubmissionSerial` the device domain tracks and releases it in
+`MemoryLedger::sweep(completed, submitted)`, which the painter runs at each draw's start, after
+each poll of the device, before an eviction and before a report reads the ledger. A `Charge` is
+not released on drop: dropping its object does not end the GPU's use of it. A window's candidate
+image lends its charge to the `RetainedTarget` while the frame is drawn, so a frame that fails or
+unwinds leaves the charge where the next settle retires it.
 
-`Holder` is a fixed, exhaustive enum, and `MemoryLedger::charge` takes it; whether every holder
-charges what it makes is checked against wgpu's own count (Confirmation). The device ledger keeps
-admitting submissions; its byte fields go, so a retained target is charged once, to
-`Holder::RetainedTargets`.
+A painter a panic tears down hands on `MemoryLedger::survivor`: its charges, the windows'
+included, and what its holders last reported, retired until the last submission completes. The
+context keeps that ledger and sweeps it until the next painter takes it over.
+
+Each charge has one class:
+
+- **Pinned:** what the open frame reads, the layer textures the pool lends it, and what every
+  frame binds, the glyph atlas's pages at their first size.
+- **Cache:** what a later frame reuses and could rebuild: recordings, paths, images, the glyph
+  pages' growth past their first size, colour LUTs, 3D meshes, the still 3D scenes' images each
+  window keeps (ADR-0473).
+- **Transient:** what only saves an allocation: the buffer and uniform pools, the layer texture
+  pool's idle textures, the early-Z depth attachments, the 3D scenes' attachments.
+- **Retained:** a window's committed target and its spare, charged by the slot's `RetainedTarget`
+  through the painter's ledger when it makes them, and the offscreen slots' targets. ADR-0464's
+  single retained image is not built yet; when it is, it is the one image of this class.
+
+`flui_foundation::MemoryHolderKind` names the fifteen holders, and each count and charge names
+one. The device domain counts prepared objects and admits submissions; it counts no bytes, so a
+retained target is charged once, to `RetainedImages`. A frame's `DrawItem` metadata and the
+segment pool are CPU scratch, outside the ledger, and released under `Critical`
+([gaps](../gaps.md#accepted-adr-sections-not-built-yet)).
+
+The ledger is the raster thread's. It reads the completed serial from
+`DeviceDomain::completed_submission`, whose submission bookkeeping already crosses from the
+thread that polls the device under the domain's lock (ADR-0100), and adds no state of its own
+that two threads share. The other form weighed kept the byte totals themselves in atomics that
+wgpu's `on_submitted_work_done` callback decrements when a submission completes: a second
+crossing ADR-0323 §2 does not name, which the "Current forms" row for owner-thread state rules
+out; the serial list costs one comparison per retired charge at a sweep.
 
 ### §2. The clock
 
-The ledger keeps a `DrawTick`, a context-wide `u64` that only increases. The executor advances it
-once per turn that draws, before the turn's first frame, so the windows one turn draws share a
-tick and two windows age an entry as fast as one; a headless renderer and a caller's painter,
-which draw one frame at a time, advance it per frame. Every entry records the tick of its last
-use; holders' own frame counters go. Ages are counted in ticks and keep today's values (120 for
-pools, paths and attachments, 60 for 3D attachments and materials), so a window that redraws once
-every few seconds keeps its entries as long as today, and a stall does not age anything. An entry
-used at the current tick is never evicted. Nothing ages while nothing draws: a context whose
-windows stop drawing releases through the executor's idle timer (`executor/idle.rs`, 10 s), as
-today.
+The ledger keeps a `DrawTick` that only increases. `RasterBackend::begin_turn` opens each turn of
+the executor and `RasterBackend::end_turn` closes it; the first frame of the turn that a
+`GpuContext` draws advances the tick, so the windows one turn draws share a tick and two windows
+age an entry as fast as one. A draw outside a turn (an immediate render, a context no executor
+drives), a headless capture and a caller's painter (`FramePainter::begin_frame`) advance it per
+frame. Every entry records the tick of its last use; holders' frame counters went. A painter
+built in the middle of a turn, after a panicked one, stamps its entries with the ledger's tick
+(`FramePainter::begin_draw_at`), not with a tick of its own.
+
+Ages are counted in ticks: 120 for the layer texture pool's idle textures, the idle multisample
+attachments, the uniform ring and the path cache, 60 for the 3D scenes' attachments; the other holders keep their entries until the
+budget or pressure needs them. An age bounds how long an entry no frame uses outlives its last
+use while the screen keeps drawing: 120 turns is two seconds at 60 Hz, long enough for a scroll
+or a transition to come back to what it left. It is the figure the holders used before; no
+measurement has set it. The 3D attachments age at half that because each is the size of a
+window and a resize leaves the old size unused for good. An entry used at the current tick is
+never evicted by the budget. Nothing ages while nothing draws: a context whose windows stop
+drawing releases through the executor's idle timer (`executor/idle.rs`).
+
+A wall clock (option 6) was weighed: Skia purges resources not used since a time
+(`GrDirectContext::purgeResourcesNotUsedSince`) and Flutter cleans up after 15 s unused
+(`shell/common/rasterizer.cc:52,737`). An age in draws was kept because what an entry costs is
+the room a later draw needs, and draws are what ask for room: a window drawing at 120 Hz turns its
+caches over twice as fast as one at 60 Hz and frees idle entries in step, and a stalled or hidden
+application, which asks for nothing, loses nothing to the clock. The idle timer is the wall clock
+for the case with no draws, and tests drive ticks without a clock. The cost: the same 120 is one
+second at 120 Hz and four at 30 Hz.
+
+A window frame that ends before its content (no damage, occluded, refused) never reaches
+`FramePainter::finish_frame`; `GpuContext::draw_slot` closes its frame's memory for it, so it
+ages the entries as a drawn frame does. A hidden window's frame does not reach the backend at all
+(`Undrawn::Hidden`); the frames other windows draw and the idle release age what it left.
 
 ### §3. The budget and one eviction order
 
-The budget bounds the cache and transient classes; pinned bytes are outside it and reported, as
-Skia keeps a surface outside its resource budget. The budget is the larger of 256 MiB (Skia's
+The budget bounds every class: pinned, cache, transient and retained bytes all count toward it,
+and eviction takes only what can be built again, the cache and transient classes. Pinned and
+retained bytes therefore leave the caches less room, as Skia's graphite cache counts every
+budgeted resource in `fBudgetedBytes` at insert and purges purgeable ones while it is over
+(`graphite/ResourceCache.cpp:176-183`, `purgeAsNeeded`), saveLayer textures, the counterpart of
+the layer textures a frame is lent, included. The budget is the larger of 256 MiB (Skia's
 default, `GrResourceCache.h:91`, `graphite/ContextOptions.h:130-133`) and `w × h × b × 12` summed
-over shown slots, `b` the bytes per pixel of each slot's content format, unless
-`GpuInit::memory_budget` sets it; the host passes `AppConfig::memory_budget` through, and the
-value survives a device rebuild. A budget below the pinned bytes keeps nothing beyond the open
-frame.
+over the shown windows, `b` the bytes per pixel of each window's target format, unless the
+application sets one through `GpuContext::set_memory_budget` or
+`HeadlessRenderer::set_memory_budget`. The value lives on the context, so every painter it builds,
+the one after a panicked frame and the one on a rebuilt or adopted device included, takes it. The
+shown windows' share is refreshed whenever a window is shown, hidden, resized, attached or
+detached, not only at the next draw.
 
-A charge never evicts: `MemoryLedger::charge` records the bytes and answers whether the budget
-still holds. Eviction is run by the painter, which owns every holder, at the points where no
-holder is mid-change: before each chunk is recorded or spliced, after each offscreen layer, and
-in the frame's pass (§4). So a frame passes the budget by at most what one chunk or one layer
-charges, and the excess is reported. Eviction takes one order: transient before cache, oldest
-tick first, never an entry used at the current tick. It asks each holder
-`evict_oldest(before: DrawTick) -> usize`, the bytes freed; an atlas evicts and reports by page,
-so an eviction that frees no page frees nothing and ends the holder's turn. A loop over holders
-ends when the budget holds or no holder made progress.
+A draw that cannot meet the budget without the entries it uses runs over it: what the open frame
+needs is not refused below the hard limit, four budgets (`HARD_LIMIT_BUDGETS`), and the frame's
+report carries the most it held past the budget (`EngineMemory::overrun`). Past the hard limit
+`MemoryLedger::admit` refuses with `Error::PreparedResourceLimit`, naming the resource, the bytes
+asked for and the limit; `GpuResources::admit_foreground_target` asks it for a frame's foreground
+attachments, the allocation a scene's size decides. Four budgets is 1 GiB at the floor: room for
+a frame's pinned peak over several 4K `Rgba16Float` windows (66 MiB an image), and a bound under
+what a phone's driver gives an application before it fails the device, where a driver's
+out-of-memory is a lost device on some backends (ADR-0460) and a typed refusal fails one frame.
 
-Nothing is pushed from one holder to another when an entry goes. Every image entry and glyph slot
-carries a `Generation` that changes whenever its texels can change (eviction, a re-placement by
-the atlas's own LRU or growth, an atlas reset), and a recording stores the generation of each
-image and glyph it names. A splice checks each against its holder: all present at the same
-generation, the recording is spliced and each entry is marked used at the current tick, which
-also keeps it from eviction for the rest of the frame; otherwise the recording is dropped and the
-chunk records again. The replay's image bind groups are keyed by key and generation, so a
-binding to an evicted texture never matches and ages out as a transient entry. The recording
-cache's resource epoch, its whole-cache drop on any eviction or lost glyph slot, and the
-bind-group epochs go; a font-source switch and a reclaim drop the cache as the reset of the
-holders they are.
+One budget covers CPU-resident bytes (recordings, paths, the glyph shadows) and GPU-resident ones.
+Two budgets (option 5), as the device's ledger kept them, were weighed: on the unified memory of
+phones, Apple silicon and integrated GPUs both are the same pool, every host's pressure notice
+names no space, and two budgets would need the order to rank an entry against two totals. The
+cost is on a discrete GPU: when video memory is what runs short, the order can evict a CPU
+recording that frees none of it.
 
-Two other forms were weighed: a reverse index from each key to the recordings that name it, which
-misses the slots an atlas evicts in its own allocation path and pushes a change into a holder
-that may be mid-change; and a lease a recording holds on its slots, as an external texture's
-draw does (`resources/external_textures.rs:134`), which would keep every kept recording's
-images from eviction. Skia checks an atlas location's plot generation when a cached draw is
-reused (`GrAtlasManager::hasGlyph`, `GrDrawOpAtlas.cpp:137-142`, chrome/m161), the form chosen
-here.
+A count never evicts. Eviction is run by the painter, which owns every holder, where no holder is
+mid-change: in the turn's pass (§4), and at each chunk boundary of a frame's recording
+(`FramePainter::hold_budget`), where the paths and the recordings a frame makes grow. Eviction
+takes one order, `memory::evict_to`, across every holder: transient before cache, oldest tick
+first, never an entry used at the current tick, so a chunk boundary takes what earlier draws
+left, from whichever holder holds it, and never what the open frame drew or will reuse. It asks
+each holder, through `MemoryHolder`, for its oldest entry and to `evict_oldest(class, before,
+need)`, which answers `Evicted { bytes }`; a holder that answers no bytes is skipped
+for the rest of the order, and the order ends when the budget holds or no holder has an older
+entry. An atlas evicts by page: the glyph atlas resets whole, only once it grew past its first
+pages, and the image atlas's pages go with their last entry.
+
+An eviction tells no other holder. Every image entry, image atlas page and glyph slot carries a
+`Generation` (`resources/generation.rs`), minted when it is placed, so it changes whenever its
+texels can change: an eviction, a repack of the image atlas, a re-placement by the glyph atlas's
+own LRU, a glyph atlas reset; a glyph page that grows keeps every slot's texels and generation.
+A recording stores the generation of each image and glyph it names, and a splice checks each
+against its holder (`TextureCache::retain`, `GlyphAtlas::retain`): all present at the same
+generation, the recording is spliced and each entry is marked used at the current tick;
+otherwise it records again. An eviction leaves the recording cache's epoch, so an animated image
+evicts only its own earlier frames and every other kept recording still splices; the epoch
+advances only when the glyph atlas is replaced for a new font source and when a raster panic
+drops the recordings. The replay's image bind groups are keyed by key and generation, an atlas
+page's by the page's generation, and after each eviction the bindings whose placement went are
+dropped (`FramePainter::follow_eviction`), so no binding keeps an evicted texture alive.
+
+Two other forms of invalidation were weighed: a reverse index from each key to the recordings
+that name it, which misses the slots an atlas evicts in its own allocation path and pushes a
+change into a holder that may be mid-change; and a lease a recording holds on its slots, as an
+external texture's draw does (`resources/external_textures.rs:134`), which would keep every kept
+recording's images from eviction. Skia's atlas, at chrome/m161, does both of the generation's
+halves and one of those: `GrAtlasManager::hasGlyph` (`text/GrAtlasManager.cpp:52-54`) checks a
+glyph's plot locator through `hasID`, whose generation is the plot's, a region many glyphs share,
+when a cached draw is reused; and `GrDrawOpAtlas::processEviction`
+(`GrDrawOpAtlas.cpp:137-143`) calls the eviction callbacks registered with it and advances an
+atlas-wide generation. The generation here is per entry, so an eviction of one glyph does not
+miss the draws of its neighbours, and no callback runs inside a holder's eviction.
+
+Count bounds stay where they bound a lookup rather than memory: the path cache's 512 entries, 256
+3D meshes, 32 colour LUTs, the two early-Z attachments and the image atlas's four pages.
 
 ### §4. One pass, and pressure
 
-`FramePainter::finish_frame` ends every painter frame and runs the ledger's one pass, so a context,
-a headless renderer and a caller's painter share it. The pass runs the holders' rewinds (buffer and uniform
-pools, the glyph atlas's frame close), then age eviction, then eviction to the budget. It replaces
-`end_frame_maintenance`, `settle_recording_cache`, the recording cache's and the texture pool's
-`end_frame`, and `reclaim_transient_pools`; `ReclaimMode` goes, and a reclaim is a target for the
-same eviction:
+`FramePainter::finish_frame` ends every painter frame: it rewinds the buffer and uniform pools,
+ends the layer pool's loans and closes the frame's memory (`FramePainter::end_frame_memory`). In
+an executor's turn the memory pass waits for `end_turn`, after every window of the turn has drawn,
+so no window's pass evicts the entries a window the turn has not drawn yet is about to use;
+outside a turn, and for a headless renderer or a caller's painter, it runs at the frame's end. The
+pass repacks a full image atlas, evicts what is past its age (`memory::evict_aged`), then evicts to
+the budget, and notes what stays over it. It replaced `end_frame_maintenance`,
+`settle_recording_cache`, the holders' own `end_frame` and `reclaim`, `reclaim_transient_pools`
+and `ReclaimMode`. A reclaim is the same order with a target:
 
 | Request | Frees |
 |---|---|
-| idle release, no window shown (`reclaim_transient`) | the transient class |
-| `Moderate` | the transient class, and the cache class down to half the budget |
-| `Critical` | the transient and cache classes, the retained image of every slot not shown and every invalidated one |
+| idle release, no window drew for a while (`RasterBackend::reclaim_transient`) | the transient class (`memory::evict_class`), the replay's held textures, batch and segment scratch; while a `Critical` notice holds, each window's spare |
+| `Moderate` | the transient class, and the cache class down to half the budget, oldest first, what the last draw used kept; ends a `Critical` notice's hold |
+| `Critical` | the transient and cache classes whole, the glyph atlas reset, fragment programs, scratch; each shown window's spare once, and a hold on the spares until a `Moderate` notice or until 120 draws (`IDLE_EVICTION_DRAWS`, the transient class's age) pass with no new `Critical` |
+| a frame out of GPU memory (ADR-0460) | what `Critical` frees through the same order, each window's spare once, the blitter's pipelines; no hold |
 
-A window that is shown keeps its committed target under `Critical`: it is what the screen shows,
-and dropping it would make the next frame allocate the largest object the window holds while the
-system is shortest of memory. A slot whose target goes, by `Critical`, by eviction or by the idle
-release, has `Full(Resync(RasterReset))` owed in its `DamageTracker` (ADR-0460 §3), one writer for
-every cause; the host's `RasterBase` is unchanged, since the screen still shows its frame.
+A shown window keeps its committed target under `Critical`: it is what the screen shows, and
+dropping it would make the next frame allocate the largest object the window holds while the
+system is shortest of memory. Its spare goes once. A window that draws on makes one candidate and
+keeps it as the spare again at the commit, since a candidate is never the committed image
+(ADR-0100) and one made anew each frame would trade the spare's bytes for an allocation a frame.
+While the notice holds, the idle release, which runs once no window has drawn for a while, drops
+the spares again, so a window that stopped drawing holds one image. A hidden window holds neither:
+hiding releases both. A detached window hands its images' charges to the ledger before its target
+drops.
+
+Each host turns its system's notice into a level:
+
+| Host | Notice | Level |
+|---|---|---|
+| Android | `onTrimMemory`: `RUNNING_MODERATE`, `RUNNING_LOW` | `Moderate` |
+| Android | `onTrimMemory`: `RUNNING_CRITICAL`, `BACKGROUND`, `MODERATE`, `COMPLETE`; `onLowMemory` | `Critical` |
+| iOS | `didReceiveMemoryWarning` | `Critical` |
+| macOS | the dispatch memory-pressure source: `warn`, `critical` | `Moderate`, `Critical` |
+| Windows | the low-memory resource notification | `Critical` |
+| Linux | `/proc/pressure/memory` triggers: some stall, full stall | `Moderate`, `Critical` |
+| Web | none | none |
+| headless | `HeadlessRenderer::reclaim`, called by its owner | either |
+
+Android's `BACKGROUND` is `Critical`: `ComponentCallbacks2` says the process is then on the list
+the system kills from and should release what it can rebuild quickly, from API level 34 it is the
+only pressure level an application is sent, and AOSP's HWUI frees every GPU resource at that level
+(`libs/hwui/renderthread/CacheManager.cpp`, `trimMemory`). The hosts that send only `Critical`
+send no `Moderate` to end its hold, so the hold also ends once 120 draws pass with no new
+`Critical`.
+
+ADR-0454 §3's attachment cache (`resources/sample_attachments.rs`) is the holder of the 2D
+passes' multisample attachments: it charges each attachment through this ledger, pinned while
+the open frame holds it and transient when idle, keeps no byte bound of its own, and downgrades a
+pass whose attachment the hard limit refuses
+(`sample_attachments_are_shared_aged_and_bounded`).
 
 ### §5. Report
 
-`flui_foundation::EngineMemory` is one snapshot: pinned, cache and transient bytes, the budget,
-and bytes by `MemoryHolderKind`, an enum `flui-foundation` owns and the engine maps its `Holder`
-to. `RasterCounters::memory` carries the snapshot of the frame's pass, and folding two counters
-keeps the later snapshot instead of adding them. `HeadlessRenderer::memory()` reads the ledger at
-any time, after a reclaim included. `RasterCounters::recording_cache_bytes` goes.
+`flui_foundation::EngineMemory` is one snapshot: pinned, cache, transient and retained bytes, the
+budget, the overrun, and bytes by `MemoryHolderKind`. `RasterCounters::memory` carries the
+snapshot a frame's report takes; a frame that drew nothing (skipped, not shown) carries the
+ledger's snapshot as well, and folding two counters keeps the later snapshot unless the later one
+carries none, so a fold never publishes zeros. The `flui.frame` trace event names each holder's
+bytes (`memory_<holder>_bytes`, the holder's `MemoryHolderKind::name`) and the overrun, and the
+devtools capture and timeline read them back. `GpuContext::memory()` and
+`HeadlessRenderer::memory()` read the ledger at any time, after a reclaim included, which a
+frame's report cannot show: it is taken after the next frame filled the caches again.
+`RasterCounters::recording_cache_bytes` went.
 
 ### Consequences
 
-- Good, because every byte the engine keeps is charged once, at the point it is made, and one
+- Good, because every byte the engine keeps is counted once, where it is made or dropped, and one
   clock and one order decide what goes.
-- Good, because a kept recording stays correct when what it samples is evicted.
 - Good, because `Critical` frees every byte a frame can rebuild while the visible frame stays.
-- Bad, because the ledger counts what the engine asked for, not what the driver holds; the
-  comparison with wgpu's counters bounds the difference in tests only.
-- Bad, because pinned bytes are unbounded by design: many large windows hold their targets.
-- Neutral, because each charge is a `Cell` add on insert and a subtract on drop.
+- Bad, because the ledger counts what the engine asked for, not what the driver holds.
+- Bad, because a kept recording over an evicted image or glyph keeps its bytes until the order
+  evicts it in turn: nothing removes it when its image goes, and its splice misses.
+- Bad, because the hard limit refuses only a frame's foreground attachments: a mask, a layer
+  texture or a filter's scratch past it is still made, and the frame runs over and reports it.
+- Bad, because a window that draws under `Critical` holds its spare again from the frame after
+  the notice: the notice frees the spare's bytes only while the window is idle.
+- Neutral, because a count is an add where an entry is made and a subtract where it goes, and the
+  ledger reads the holders' counts at each chunk boundary and pass.
 
 ### Confirmation
 
-- A scenario that draws 10 000 clip masks, 2 000 images and a 4K window in `Rgba16Float` holds
-  cache and transient bytes at or under the budget at every chunk boundary, pinned reported, and makes
-  0 texture creations on its warm frames.
-- A test through `HeadlessRenderer` with wgpu's `counters` feature: the ledger's GPU total and
-  wgpu's buffer and texture bytes agree within 5 % after a scenario that fills every holder.
-- A kept recording whose image or glyph slot was evicted, re-placed by the atlas's own LRU or
-  growth, or reset since it was recorded is dropped at its splice and recorded again; a spliced
-  recording's images and glyphs survive a charge later in the same frame. Under an image budget
-  that evicts every frame, chunks of shapes and text alone keep their recordings.
-- The idle release leaves recordings, glyphs, images and pipelines in place
-  (`an_idle_reclaim_empties_the_transient_pools_and_the_next_frame_replays` keeps passing).
-- `Critical` leaves cache and transient at zero, keeps the shown target, drops the hidden one, and
-  that slot's tracker owes `Full(Resync(RasterReset))`; `Moderate` leaves the cache at most half
-  the budget.
-- Two runtimes' windows on one context: ages follow `DrawTick`, and neither window's entries age
-  by the other's epochs.
-- Two windows drawing at 60 Hz age a pooled texture in the same two seconds as one window; a
-  window whose frames end with no damage still ages its entries; `Critical` through
-  `GpuContext::reclaim` drops a hidden slot's retained target.
-- An atlas whose evictable entries share pages with live ones frees no bytes, and the pass ends.
-- `warm_frame_allocations` and a counting test through `HeadlessRenderer` hold 0 allocations.
-- `rg` finds none of the byte constants of Context, `MULTISAMPLE_ATTACHMENT_BYTES`,
-  `end_frame_maintenance`, `settle_recording_cache`, `reclaim_transient_pools`, `ReclaimMode`,
-  `recording_cache_bytes`, `advance_epoch`, `take_slots_lost` or a bind-group epoch. The change
-  that builds this rewrites the "Invalidation" paragraph of `crates/flui-engine/ARCHITECTURE.md`
-  ("advances the epoch, which drops every entry").
+- `memory::tests`: `eviction_takes_transient_before_cache_and_the_oldest_first`,
+  `eviction_never_takes_an_entry_the_current_draw_used`,
+  `a_holder_that_evicts_nothing_leaves_the_order_to_the_others`,
+  `a_pressure_class_eviction_takes_the_current_draws_entries_too`,
+  `a_retired_charge_stays_counted_until_its_submission_completes`,
+  `the_budget_is_the_applications_or_the_larger_of_the_floor_and_the_windows`,
+  `pinned_and_retained_bytes_leave_the_caches_less_room`,
+  `an_evicted_gpu_object_stays_counted_until_its_submission_completes`,
+  `the_survivor_of_a_panicked_painter_retires_what_its_holders_held` and
+  `the_whole_past_the_hard_limit_refuses_the_frame`.
+- A count lives as long as the memory: `a_dropped_target_keeps_its_charge_until_its_submissions_retire`,
+  `an_early_z_attachment_stays_charged_while_it_sits_in_its_lru` and
+  `a_dropped_pool_texture_stays_counted_until_its_submission_completes`; a 4K `Rgba16Float`
+  window's target and spare are admitted above the old 256 MiB prepared cap
+  (`a_4k_rgba16float_window_is_admitted_above_the_old_256_mib_prepared_cap`), and a foreground
+  target past the hard limit is refused (`a_foreground_target_past_the_hard_limit_refuses_the_frame`).
+- Every exit releases: `a_candidate_dropped_without_a_commit_releases_its_charge` (a failed and
+  an unwound frame) and `a_failed_or_unwound_frame_leaves_only_what_is_still_held` (a failure, a
+  panic in the frame, a panic before it, a panic in the frame and in its cleanup).
+- The clock: `the_slots_one_turn_draws_share_one_draw_tick`,
+  `a_window_whose_frames_end_with_no_damage_still_ages_its_entries`,
+  `a_turns_memory_pass_runs_once_every_slot_has_drawn` and `an_executor_turn_runs_the_memory_pass`.
+- The budget inside a frame: `the_chunk_hold_evicts_earlier_draws_across_holders_and_keeps_the_frames_paths`
+  and `a_frame_of_ten_thousand_distinct_paths_reports_what_it_held_past_the_budget`; across
+  painters: `a_device_rebuild_keeps_the_applications_memory_budget`; the windows' share and the
+  offscreen targets: `the_window_budget_follows_a_hide_a_resize_and_a_detach` and
+  `an_offscreen_slots_target_is_charged_until_it_detaches`.
+- Pressure: `critical_is_read_from_the_ledger_not_from_the_next_frames_counters`,
+  `moderate_leaves_the_cache_at_most_half_the_budget`,
+  `critical_drops_a_shown_windows_spare_until_a_moderate_notice_or_a_quiet_horizon`,
+  `a_window_drawing_under_critical_pressure_makes_one_candidate_not_one_a_frame`,
+  `a_detached_window_takes_its_retained_images_out_of_the_ledger`,
+  `pressure_releases_every_free_buffer_at_either_level`, `trim_evicts_image_textures_by_level`,
+  the Android levels (`flui-native`'s `lifecycle::android` rule tests), and the idle release
+  keeps recordings, glyphs, images and pipelines
+  (`an_idle_reclaim_empties_the_transient_pools_and_the_next_frame_replays`).
+- Bindings and recordings: `an_evicted_images_bind_group_does_not_keep_its_texture_alive`, which
+  also holds that the eviction leaves the recording epoch;
+  `image_bind_group_cache_shares_atlas_pages_and_keys_each_binding_by_generation`; an image
+  animated for 60 frames over the budget keeps the other recordings
+  (`an_image_animated_over_a_full_budget_keeps_the_other_recordings`, by the hits of every
+  frame); a recording over an image placed again since, on the atlas over another image's texels
+  and standalone, records again and draws it
+  (`a_recording_over_an_image_placed_again_records_again_and_draws_it`), and a replayed draw of
+  another placement takes no texture (`a_draw_of_another_placement_takes_no_texture`); a glyph
+  placed again takes a new generation and a grown page keeps it
+  (`a_glyph_placed_again_takes_a_new_generation_and_a_grown_page_keeps_it`), and a kept text
+  recording records again once its glyphs were evicted or placed again
+  (`a_text_recording_records_again_once_its_glyphs_were_evicted_or_placed_again`); the image no
+  draw used longest goes first (`the_image_not_drawn_longest_is_evicted_first`), and an atlas page
+  is charged, and its bind group goes with it
+  (`an_atlas_page_is_in_the_accounting_and_its_binding_goes_with_it`); float images at their own size:
+  `a_float_image_is_charged_at_eight_bytes_a_pixel`.
+- The report: `a_skipped_frame_leaves_the_painters_work_to_the_next_report` (a skipped frame
+  carries the ledger's snapshot) and `flui-devtools`'s produced-frame tests (each holder's bytes
+  and the overrun reach the capture and the trace).
+- The glyph atlas: its first pages pinned and its growth freed whole only after a draw that used
+  none of its glyphs (`a_grown_page_is_freed_whole_only_after_a_draw_that_uses_none_of_its_glyphs`),
+  its own frame counter closed by each frame's pass
+  (`a_window_frame_that_presents_twice_closes_an_atlas_frame_per_pass`).
+- `rg` finds none of `DEFAULT_IDLE_BUDGET_BYTES`, `DEFAULT_BUDGET_BYTES`, `MAX_MESH_CACHE_BYTES`,
+  `end_frame_maintenance`, `settle_recording_cache`, `reclaim_transient_pools`, `ReclaimMode` or
+  `recording_cache_bytes` in `crates/`.
+- Not confirmed yet: a warm frame's count of texture and bind-group creations, which `GpuWork`
+  does not count, and the ledger's total against wgpu's `counters` feature
+  ([gaps](../gaps.md#accepted-adr-sections-not-built-yet)).
 
 ## Pros and cons of the options
 
@@ -228,20 +413,33 @@ any time, after a reclaim included. `RasterCounters::recording_cache_bytes` goes
 ### 2. Polled holders, one pass
 
 - Good, because holders keep their structure.
-- Bad, because each holder's `held()` is a second copy of its own state, checked only against
-  itself, and a ceiling checked at the end of a frame does not bound the frame's peak.
+- Bad, because a holder that computes its bytes on demand walks its entries at each read, a
+  ceiling checked at the end of a frame does not bound the frame's peak, and nothing orders one
+  holder's entries against another's.
 
 ### 3. Charge at insert, one clock
 
 - Good, because the count is made where the bytes are, once, and Skia's caches charge the same
   way (`fBudgetedBytes` added on insert and subtracted on purge, `graphite/ResourceCache.cpp`).
-- Bad, because every entry carries a charge and every holder answers `evict_oldest`.
+- Bad, because every holder answers `MemoryHolder`, and an atlas can free only whole pages.
 
 ### 4. Window-sized caches
 
 - Good, because the bound scales with the screen.
 - Bad, because it bounds each cache and leaves targets, pools and attachments unbounded; Flutter's
   raster cache has no byte limit (`flow/raster_cache.h:72-92,141`).
+
+### 5. Separate CPU and GPU budgets
+
+- Good, because on a discrete GPU a shortage of video memory evicts only what frees it.
+- Bad, because on unified memory the two budgets bound one pool twice, no host's notice names a
+  space, and the order needs a rule to rank an entry against two totals.
+
+### 6. A wall clock
+
+- Good, because an age means the same time at every refresh rate.
+- Bad, because a stalled or hidden application loses its caches to time while it asks for no
+  room, and tests need a clock where ticks need none.
 
 ## More information
 

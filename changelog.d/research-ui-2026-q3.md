@@ -1,7 +1,7 @@
 ### Fixed
 
 - Update the AccessKit adapter cohort to include Unix enabled/sensitive states and the AT-SPI Image interface.
-- Retry glyphs whose bitmap cannot be reproduced when the atlas grows instead of retaining an empty cached slot; protect slots referenced by the current frame until retirement.
+- Ask the rasterizer again for a glyph it answered with `None` instead of retaining an empty cached slot.
 - Reject color glyph bitmaps whose byte count overflows instead of panicking during validation.
 
 ### Changed

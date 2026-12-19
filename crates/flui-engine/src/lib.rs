@@ -189,7 +189,7 @@ mod tests;
 // Protocol, device, and surface detail types live in `device`, `executor`,
 // and `surface`.
 pub use device::{GpuBackend, GpuInit};
-pub use error::{Error, ExternalTextureError, GeometryError, Recoverability, Result};
+pub use error::{Error, ExternalTextureError, GeometryError, Result};
 #[cfg(not(target_arch = "wasm32"))]
 pub use executor::ExecutorHandle;
 pub use executor::{RasterExecutor, RasterPlacement, RasterSender};
@@ -198,3 +198,6 @@ pub use headless::HeadlessRenderer;
 #[cfg(not(target_arch = "wasm32"))]
 pub use pipelines::store::PIPELINE_CACHE;
 pub use surface::{FrameLatency, PendingSurface, SurfaceColor, SurfaceFactory};
+// What a window slot's surface is asked to present with and what it granted
+// (ADR-0462); the types are foundation's, below the platform's frame request.
+pub use flui_foundation::{PresentGrant, PresentedMode, SwapMode};

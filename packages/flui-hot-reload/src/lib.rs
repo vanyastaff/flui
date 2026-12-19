@@ -191,16 +191,36 @@ pub use flui_sdk::hooks::{PluginFrameError, PluginPipeline};
 /// empty one, and its reason with each `source` is written where the
 /// plugin's platform shows it: the host's tracing subscriber does not reach a
 /// `dlopen`ed image, so this writes to logcat on Android and to stderr
-/// elsewhere. `#[doc(hidden)]`, never named outside this crate's own macros.
+/// elsewhere. Each render object whose paint panicked in the frame, which the
+/// scene shows as a filled box (ADR-0478), is written there too, once per
+/// failure streak. `#[doc(hidden)]`, never named outside this crate's own
+/// macros.
 #[cfg(feature = "app-plugin")]
 #[doc(hidden)]
 pub fn __private_draw_frame(pipeline: &mut PluginPipeline, width: f64, height: f64) -> Scene {
-    pipeline
+    let scene = pipeline
         .draw_frame(flui_sdk::geometry::Size::new(width, height))
         .unwrap_or_else(|error| {
             report_frame(&error);
             Scene::default()
-        })
+        });
+    let taken = pipeline.take_paint_panics();
+    for panic in &taken.panics {
+        entry::report(&format!(
+            "PluginPipeline: render object {} ({:?}) panicked during {}: {}",
+            panic.render_object,
+            panic.render_id,
+            panic.site,
+            panic.payload_text.as_deref().unwrap_or("<no text>"),
+        ));
+    }
+    if taken.unreported > 0 {
+        entry::report(&format!(
+            "PluginPipeline: {} more render objects panicked during paint",
+            taken.unreported
+        ));
+    }
+    scene
 }
 
 #[cfg(feature = "app-plugin")]

@@ -113,6 +113,19 @@ fn scene(
     boundaries: &[Boundary<'_>],
     backdrop: Option<Rect<f64>>,
 ) -> Authored {
+    scene_with_backdrop(
+        root,
+        boundaries,
+        backdrop.map(|bounds| (bounds, ImageFilter::blur(3.0))),
+    )
+}
+
+/// [`scene`] with the backdrop's filter named.
+fn scene_with_backdrop(
+    root: &ContentToken,
+    boundaries: &[Boundary<'_>],
+    backdrop: Option<(Rect<f64>, ImageFilter)>,
+) -> Authored {
     let mut tree = StampedTree::new(
         LayerNode::new(Layer::from(TransformLayer::at_rest(Matrix4::IDENTITY)))
             .with_boundary(id(1), root.clone()),
@@ -128,14 +141,10 @@ fn scene(
         (boundary.paint)(&mut canvas);
         tree.push_child(layer, Layer::from(PictureLayer::new(canvas.finish())));
     }
-    if let Some(bounds) = backdrop {
+    if let Some((bounds, filter)) = backdrop {
         tree.push_child(
             root_id,
-            Layer::from(BackdropFilterLayer::new(
-                ImageFilter::blur(3.0),
-                BlendMode::SrcOver,
-                bounds,
-            )),
+            Layer::from(BackdropFilterLayer::new(filter, BlendMode::SrcOver, bounds)),
         );
     }
     Authored::new(tree)
@@ -301,6 +310,71 @@ fn a_moved_box_repaints_its_old_and_new_positions_only() {
     assert_eq!(px(&pixels, 88, 88), BLUE, "the still box is untouched");
 }
 
+/// A backdrop blur whose tile mode is `Clamp` reads the backdrop only its
+/// kernel's reach around its bounds, so a box moving far from it repaints a
+/// partial frame equal to a full one, with the backdrop's pixels kept.
+#[test]
+fn a_clamp_backdrop_blur_with_damage_outside_its_reach_gives_a_partial_frame() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let (root, moving, still) = (
+        ContentToken::mint(),
+        ContentToken::mint(),
+        ContentToken::mint(),
+    );
+    let red = square(Color::RED);
+    let blue = square(Color::BLUE);
+    let glass = Rect::from_xywh(4.0, 4.0, 24.0, 24.0);
+    let build = |at: Offset<f64>| {
+        scene_with_backdrop(
+            &root,
+            &[
+                Boundary {
+                    id: 2,
+                    token: &still,
+                    at: Offset::new(8.0, 8.0),
+                    paint: &blue,
+                },
+                Boundary {
+                    id: 3,
+                    token: &moving,
+                    at,
+                    paint: &red,
+                },
+            ],
+            Some((
+                glass,
+                ImageFilter::blur_with_tile_mode(3.0, 3.0, flui_painting::paint::TileMode::Clamp),
+            )),
+        )
+    };
+    let before = build(Offset::new(96.0, 64.0));
+    let after = build(Offset::new(96.0, 100.0));
+    let mut differ = LayerDiffer::default();
+    let _ = differ.diff(&before.tree, (SIDE, SIDE));
+    let DamageRegion::Region(damage) = differ.diff(&after.tree, (SIDE, SIDE)) else {
+        panic!("a box moving far from a Clamp backdrop damages a region");
+    };
+    let damage = damage.bounds();
+    assert!(
+        damage.left() >= 64,
+        "the damage stays away from the backdrop's reach: {damage:?}"
+    );
+
+    let (partial, full) = partial_and_full(&renderer, &before, &after);
+    let mismatches = mismatches(&partial, &full, 2);
+    assert!(
+        mismatches.is_empty(),
+        "partial and full frames differ at (x, y, partial, full): {mismatches:?}"
+    );
+    assert_ne!(
+        px(&full, 16, 16),
+        WHITE,
+        "precondition: the backdrop blurs the still box under it"
+    );
+}
+
 /// Content inside the damage blends over the background, not over what the
 /// previous frame left there: 50% blue over the partial clear reads light
 /// blue, where 50% blue over the old opaque red would read purple.
@@ -362,17 +436,15 @@ fn bounded_reused_targets_preserve_pixels() {
         Arc::clone(&device),
         queue,
         PreparedIrLimits {
-            cost: PreparedCost {
-                gpu_bytes: 8 * 8 * 4 * 2,
-                cpu_bytes: 4096,
-                objects: 5,
-            },
+            // Two slots of two objects each.
+            cost: PreparedCost::objects(5),
             submissions: 64,
             frame_submissions: 64,
         },
     );
     missing_partial_source_preserves_both_targets(&device, domain.queue());
     let mut target = RetainedTarget::default();
+    let ledger = &mut crate::resources::memory::MemoryLedger::default();
     for (size, fail, red) in [
         ((8, 8), false, false),
         ((8, 8), false, true),
@@ -382,7 +454,13 @@ fn bounded_reused_targets_preserve_pixels() {
         ((4, 4), false, false),
     ] {
         let candidate = target
-            .begin(&domain, size, wgpu::TextureFormat::Rgba8Unorm, false)
+            .begin(
+                &domain,
+                size,
+                wgpu::TextureFormat::Rgba8Unorm,
+                false,
+                ledger,
+            )
             .expect("two-slot quota admits reused candidate");
         let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
         {
@@ -441,15 +519,12 @@ fn missing_partial_source_preserves_both_targets(
     queue: &std::sync::Arc<wgpu::Queue>,
 ) {
     use crate::device::domain::{DeviceDomain, DomainError, PreparedCost, PreparedIrLimits};
-    use crate::error::{Error, Recoverability};
+    use crate::error::Error;
     use crate::frame::retained_target::RetainedTarget;
     use std::sync::Arc;
     let limits = PreparedIrLimits {
-        cost: PreparedCost {
-            gpu_bytes: 8 * 8 * 4 * 2,
-            cpu_bytes: 4096,
-            objects: 5,
-        },
+        // Two slots of two objects each.
+        cost: PreparedCost::objects(5),
         submissions: 64,
         frame_submissions: 64,
     };
@@ -457,34 +532,32 @@ fn missing_partial_source_preserves_both_targets(
     let foreign = DeviceDomain::new(Arc::clone(device), Arc::clone(queue));
     let format = wgpu::TextureFormat::Rgba8Unorm;
     let mut target = RetainedTarget::default();
-    let Err(missing) = target.begin(&domain, (8, 8), format, true) else {
+    let ledger = &mut crate::resources::memory::MemoryLedger::default();
+    let Err(missing) = target.begin(&domain, (8, 8), format, true, ledger) else {
         panic!("partial preparation requires a committed source");
     };
     assert!(matches!(missing, Error::MissingRetainedSource));
-    assert_eq!(missing.recoverability(), Recoverability::Recoverable);
     for color in [wgpu::Color::GREEN, wgpu::Color::RED] {
         let candidate = target
-            .begin(&domain, (8, 8), format, false)
+            .begin(&domain, (8, 8), format, false, ledger)
             .expect("bounded candidate");
         crate::tests::support::clear_target(device, queue, candidate.view(), color);
         target.commit(candidate);
     }
     for (owner, size, expected_missing) in [(&foreign, (8, 8), false), (&domain, (4, 4), true)] {
-        let Err(error) = target.begin(owner, size, format, true) else {
+        let Err(error) = target.begin(owner, size, format, true, ledger) else {
             panic!("incompatible partial source must fail");
         };
         if expected_missing {
             assert!(matches!(error, Error::MissingRetainedSource));
-            assert_eq!(error.recoverability(), Recoverability::Recoverable);
         } else {
             assert!(matches!(error, Error::DeviceDomainMismatch));
-            assert_eq!(error.recoverability(), Recoverability::Unrecoverable);
         }
     }
     // Acquire/reconfigure can invalidate the source after planning a partial.
     target.invalidate();
     assert!(matches!(
-        target.begin(&domain, (8, 8), format, true),
+        target.begin(&domain, (8, 8), format, true, ledger),
         Err(Error::MissingRetainedSource)
     ));
     let pixels = crate::tests::support::readback_bytes(
@@ -501,15 +574,11 @@ fn missing_partial_source_preserves_both_targets(
     // Both allocations must remain owned: polling must not free a spare that
     // failed source validation never had authority to consume.
     assert!(matches!(
-        domain.reserve(PreparedCost {
-            gpu_bytes: 1,
-            cpu_bytes: 0,
-            objects: 0
-        }),
+        domain.reserve(PreparedCost::objects(2)),
         Err(DomainError::Budget { .. })
     ));
     let candidate = target
-        .begin(&domain, (8, 8), format, false)
+        .begin(&domain, (8, 8), format, false, ledger)
         .expect("full retry reuses spare within two-target quota");
     crate::tests::support::clear_target(device, queue, candidate.view(), wgpu::Color::GREEN);
     target.commit(candidate);
@@ -1263,9 +1332,21 @@ fn registry_frames_upload_replace_resize_and_retire() {
         None,
     );
     capture.mark_full_repaint();
+    // A retired texture is no longer drawable: the list that samples it is
+    // left out of the frame, and the frame counts it (ADR-0463 §1).
+    capture
+        .render_scene(&tree)
+        .expect("a list sampling a retired texture is left out");
+    let counters = capture.counters();
+    assert_eq!(counters.chunks_left_out, 1);
+    assert_eq!(
+        counters.first_left_out.map(|left_out| left_out.kind),
+        Some(flui_foundation::LayerFault::External)
+    );
+    let shown = px(&capture.read_rgba().expect("readback"), 56, 56);
     assert!(
-        capture.render_scene(&tree).is_err(),
-        "a retired texture is no longer drawable"
+        !near(shown, GREEN, 2),
+        "the retired texture's last frame is not drawn: {shown:?}"
     );
 }
 
@@ -1754,8 +1835,8 @@ fn green_background(canvas: &mut Canvas) {
 const GREEN_COLOR: Color = Color::rgba(0, 255, 0, 255);
 
 /// A damage scissor belongs to the group's output, even when recording the
-/// group's input temporarily clears it. Failed geometry must not commit a
-/// candidate, and the same capture must accept the following valid frame.
+/// group's input temporarily clears it. A list whose clip is invalid is left
+/// out of the frame, and the same capture accepts the following valid frame.
 #[test]
 fn save_layer_output_preserves_damage_and_recovers_after_invalid_clip() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -1790,7 +1871,8 @@ fn save_layer_output_preserves_damage_and_recovers_after_invalid_clip() {
                 let mut canvas = Canvas::new();
                 green_background(&mut canvas);
                 if invalid {
-                    // Finite but inverted: the engine refuses it at the frame.
+                    // Finite but inverted: the engine refuses it, a fault of
+                    // the list.
                     canvas.clip_rect(Rect::from_xywh(20.0, 0.0, -20.0, 20.0));
                 }
                 canvas.save_layer(None, &Paint::fill(Color::WHITE).with_opacity(opacity));
@@ -1827,17 +1909,18 @@ fn save_layer_output_preserves_damage_and_recovers_after_invalid_clip() {
             assert_eq!(px(&partial, 48, 48), px(&expected, 48, 48));
             assert_eq!(px(&partial, 20, 80), px(&expected, 20, 80));
 
-            let committed = capture.read_retained_rgba().expect("committed readback");
+            // The inverted clip is a fault of the background's list, which
+            // the partial frame leaves out alone (ADR-0463 §1).
             capture.mark_dirty(Rect::from_xywh(40.0, 40.0, 16.0, 16.0));
-            assert!(matches!(
-                capture.render_scene(&build(true)),
-                Err(crate::Error::InvalidGeometry(_))
-            ));
-            assert_eq!(
-                capture
-                    .read_retained_rgba()
-                    .expect("failed candidate readback"),
-                committed
+            capture
+                .render_scene(&build(true))
+                .expect("a list with an inverted clip is left out");
+            let left_out = capture.read_retained_rgba().expect("left-out readback");
+            assert_eq!(px(&left_out, 100, 100), BLUE, "outside damage is untouched");
+            assert_ne!(
+                px(&left_out, 48, 48),
+                px(&expected, 48, 48),
+                "nothing of the left-out list is drawn"
             );
             capture.mark_full_repaint();
             capture.render_scene(&valid).expect("same painter recovers");
@@ -2473,7 +2556,7 @@ fn an_effect_layer_composites_its_whole_region_with_its_mode() {
 /// A change in the halo of a foreground blur under a shrinking transform
 /// presents the same pixels as a full frame. The renderer blurs with the
 /// filter's sigma in physical pixels whatever the transform, so its halo
-/// reaches `ceil(sqrt(3) x sigma)` pixels even where the transform shrinks
+/// reaches three of `ImageFilter::blur_kernel_sigma(sigma)` pixels even where the transform shrinks
 /// the content to a quarter, and damage there must take in the blur.
 #[test]
 fn a_change_in_a_shrunk_blurs_halo_matches_a_full_frame() {
@@ -2514,8 +2597,8 @@ fn a_change_in_a_shrunk_blurs_halo_matches_a_full_frame() {
             );
         })
     };
-    // Beside the blur, 8 to 12 px past its edge: inside the renderer's
-    // 14 px halo, outside a quarter-scaled three-sigma reach of 6 px.
+    // Beside the blur, 8 to 12 px past its edge: inside the 25 px the
+    // renderer's kernel reaches, past the 7 px of a kernel scaled to a quarter.
     let (before, after) = (
         build(Offset::new(78.0, 50.0)),
         build(Offset::new(78.0, 56.0)),

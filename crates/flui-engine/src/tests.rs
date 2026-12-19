@@ -6,14 +6,17 @@ pub(crate) mod readback_dump;
 pub(crate) mod superellipse;
 pub(crate) mod support;
 
+mod background_readback;
 mod card_batching;
 mod clip_layer_readback;
 mod coverage_blend_readback;
 mod damage_readback;
+mod frame_fault_readback;
 mod gradient_blend_readback;
 mod grid_seam_readback;
 mod layer_blend;
 mod layer_effect;
+mod layer_walk_readback;
 mod mesh_surface_readback;
 mod painter_reports;
 mod paragraph_readback;
@@ -33,21 +36,35 @@ mod color_lut_filter;
 #[cfg(feature = "testing")]
 mod color_matrix_filter;
 #[cfg(feature = "testing")]
+mod colour_glyph_readback;
+#[cfg(feature = "testing")]
 mod compositing_readback;
 #[cfg(feature = "testing")]
 mod cubic_resample_readback;
 #[cfg(feature = "testing")]
+mod elliptical_stroke_readback;
+#[cfg(feature = "testing")]
 mod fragment_program_readback;
+#[cfg(feature = "testing")]
+mod glyph_atlas_growth_readback;
+#[cfg(feature = "testing")]
+mod glyph_key_readback;
 #[cfg(feature = "testing")]
 mod gradient_oklab_readback;
 #[cfg(feature = "testing")]
 mod hdr_readback;
 #[cfg(feature = "testing")]
+mod image_range_readback;
+#[cfg(feature = "testing")]
 mod inset_shadow_readback;
 #[cfg(feature = "testing")]
 mod ktx2_readback;
 #[cfg(feature = "testing")]
+mod memory_ledger;
+#[cfg(feature = "testing")]
 mod mipmap_readback;
+#[cfg(feature = "testing")]
+mod mode_filter_readback;
 #[cfg(feature = "testing")]
 mod morphology_filter;
 #[cfg(feature = "testing")]
@@ -61,10 +78,18 @@ mod rsuperellipse_readback;
 #[cfg(feature = "testing")]
 mod sample_pass_readback;
 #[cfg(feature = "testing")]
+mod scene3d_composite_readback;
+#[cfg(feature = "testing")]
 mod scene3d_lights_readback;
 #[cfg(feature = "testing")]
 mod scene3d_readback;
 #[cfg(feature = "testing")]
 mod sdf_line_readback;
 #[cfg(feature = "testing")]
+mod shape_shadow_readback;
+#[cfg(feature = "testing")]
+mod svg_glyph_readback;
+#[cfg(feature = "testing")]
 mod text_zoom_readback;
+#[cfg(feature = "testing")]
+mod texture_generations;

@@ -246,6 +246,36 @@ pub enum Ktx2Error {
     },
 }
 
+/// Why [`Ktx2Image::decode_level_rgba8`] gave no pixels. The load error of an
+/// encoded image is [`ImageDecodeError`](crate::paint::ImageDecodeError); this
+/// one comes later, from a reader of blocks a load already accepted (ADR-0474).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum Ktx2DecodeError {
+    /// The format has no CPU decoder in this build: `BC7`, `ETC2` and
+    /// `ASTC 4x4` decode only with the `ktx2-software-decode` feature
+    /// ([`Ktx2Format::supports_cpu_decode`]).
+    #[error("{format:?} has no CPU decoder in this build (`ktx2-software-decode`)")]
+    NoDecoder {
+        /// The image's format.
+        format: Ktx2Format,
+    },
+    /// The decoder refused the level's blocks.
+    #[error("KTX2 level {level} does not decode")]
+    Blocks {
+        /// Zero-based mip index.
+        level: usize,
+    },
+    /// The image has no such level.
+    #[error("KTX2 level {level} is past the image's {levels} levels")]
+    NoLevel {
+        /// The level asked for.
+        level: usize,
+        /// The levels the image carries.
+        levels: usize,
+    },
+}
+
 /// One validated 2D mip level inside a [`Ktx2Image`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ktx2MipLevel {
@@ -396,15 +426,16 @@ impl Ktx2Image {
     }
 
     /// Serializes a validated `KTX 2.0` binary container from `format`, base
-    /// `(width, height)` and raw mip-level payloads (ordered `mip 0 .. mip N-1`).
+    /// `(width, height)` and raw mip-level payloads (ordered `mip 0 .. mip N-1`), copied once
+    /// into the container.
     ///
     /// # Errors
     /// Returns [`Ktx2Error`] when dimensions or level byte lengths do not match `format`.
-    pub fn encode(
+    pub fn encode<P: AsRef<[u8]>>(
         format: Ktx2Format,
         width: u32,
         height: u32,
-        mip_payloads: &[Vec<u8>],
+        mip_payloads: &[P],
     ) -> Result<Vec<u8>, Ktx2Error> {
         if width == 0
             || height == 0
@@ -423,7 +454,7 @@ impl Ktx2Image {
             let expected = format
                 .expected_level_bytes(mw, mh)
                 .ok_or(Ktx2Error::CorruptLevel { level })?;
-            if payload.len() != expected {
+            if payload.as_ref().len() != expected {
                 return Err(Ktx2Error::CorruptLevel { level });
             }
         }
@@ -431,19 +462,16 @@ impl Ktx2Image {
         let header_and_index = 80 + mip_payloads.len() * 24;
         // KTX2 stores mip levels smallest-to-largest or largest-to-smallest as
         // indexed by `byteOffset`; align each level to 16 bytes.
-        let mut data_section = Vec::new();
         let mut index_entries = Vec::with_capacity(mip_payloads.len());
+        let mut end = header_and_index;
         for payload in mip_payloads {
-            while !(header_and_index + data_section.len()).is_multiple_of(16) {
-                data_section.push(0);
-            }
-            let offset = (header_and_index + data_section.len()) as u64;
-            let len = payload.len() as u64;
-            data_section.extend_from_slice(payload);
-            index_entries.push((offset, len, len));
+            let offset = end.next_multiple_of(16);
+            let len = payload.as_ref().len();
+            end = offset + len;
+            index_entries.push((offset, len));
         }
 
-        let mut out = Vec::with_capacity(header_and_index + data_section.len());
+        let mut out = Vec::with_capacity(end);
         out.extend_from_slice(&KTX2_MAGIC);
         out.extend_from_slice(&format.vk_format().to_le_bytes());
         out.extend_from_slice(&1u32.to_le_bytes()); // typeSize = 1 for block/UNORM8
@@ -458,12 +486,17 @@ impl Ktx2Image {
         out.extend_from_slice(&[0u8; 32]);
         debug_assert_eq!(out.len(), 80);
 
-        for (offset, byte_len, uncomp_len) in index_entries {
+        for &(offset, len) in &index_entries {
+            let (offset, len) = (offset as u64, len as u64);
             out.extend_from_slice(&offset.to_le_bytes());
-            out.extend_from_slice(&byte_len.to_le_bytes());
-            out.extend_from_slice(&uncomp_len.to_le_bytes());
+            // byteLength and uncompressedByteLength: no supercompression.
+            out.extend_from_slice(&len.to_le_bytes());
+            out.extend_from_slice(&len.to_le_bytes());
         }
-        out.extend_from_slice(&data_section);
+        for (payload, (offset, _)) in mip_payloads.iter().zip(index_entries) {
+            out.resize(offset, 0);
+            out.extend_from_slice(payload.as_ref());
+        }
         Ok(out)
     }
 
@@ -583,45 +616,53 @@ impl Ktx2Image {
     }
 
     /// Decodes mip `level` into tightly packed straight `RGBA8` (`width * height * 4` bytes)
-    /// when [`Ktx2Format::supports_cpu_decode`] is `true`.
+    /// when [`Ktx2Format::supports_cpu_decode`] is `true`. Each call decodes anew: the image
+    /// keeps no decoded copy.
     ///
-    /// Returns `None` if `level` is out of bounds, or for `Bc7*`, `Etc2*` and `Astc4x4*`
-    /// without the `ktx2-software-decode` feature, which leaves them to the GPU's block
-    /// decompression.
-    #[must_use]
-    pub fn decode_level_rgba8(&self, level: usize) -> Option<Vec<u8>> {
-        let mip = self.levels.get(level)?;
+    /// # Errors
+    ///
+    /// [`Ktx2DecodeError::NoDecoder`] for `Bc7*`, `Etc2*` and `Astc4x4*` without the
+    /// `ktx2-software-decode` feature, which leaves them to the GPU's block decompression;
+    /// [`Ktx2DecodeError::Blocks`] for blocks the decoder refuses;
+    /// [`Ktx2DecodeError::NoLevel`] for a `level` the image does not carry.
+    pub fn decode_level_rgba8(&self, level: usize) -> Result<Vec<u8>, Ktx2DecodeError> {
+        let mip = self.levels.get(level).ok_or(Ktx2DecodeError::NoLevel {
+            level,
+            levels: self.levels.len(),
+        })?;
         let (w, h) = (mip.width, mip.height);
         let src = mip.bytes();
         match self.format {
-            Ktx2Format::Rgba8Unorm | Ktx2Format::Rgba8Srgb => Some(src.to_vec()),
-            Ktx2Format::Bc1RgbUnorm | Ktx2Format::Bc1RgbSrgb => Some(decode_bc1(w, h, src, true)),
-            Ktx2Format::Bc1RgbaUnorm | Ktx2Format::Bc1RgbaSrgb => {
-                Some(decode_bc1(w, h, src, false))
-            }
-            Ktx2Format::Bc3RgbaUnorm | Ktx2Format::Bc3RgbaSrgb => Some(decode_bc3(w, h, src)),
-            Ktx2Format::Bc5RgUnorm => Some(decode_bc5(w, h, src)),
+            Ktx2Format::Rgba8Unorm | Ktx2Format::Rgba8Srgb => Ok(src.to_vec()),
+            Ktx2Format::Bc1RgbUnorm | Ktx2Format::Bc1RgbSrgb => Ok(decode_bc1(w, h, src, true)),
+            Ktx2Format::Bc1RgbaUnorm | Ktx2Format::Bc1RgbaSrgb => Ok(decode_bc1(w, h, src, false)),
+            Ktx2Format::Bc3RgbaUnorm | Ktx2Format::Bc3RgbaSrgb => Ok(decode_bc3(w, h, src)),
+            Ktx2Format::Bc5RgUnorm => Ok(decode_bc5(w, h, src)),
             #[cfg(feature = "ktx2-software-decode")]
             Ktx2Format::Bc7RgbaUnorm
             | Ktx2Format::Bc7RgbaSrgb
             | Ktx2Format::Etc2Rgba8Unorm
             | Ktx2Format::Etc2Rgba8Srgb
             | Ktx2Format::Astc4x4RgbaUnorm
-            | Ktx2Format::Astc4x4RgbaSrgb => decode_with_texture2ddecoder(self.format, w, h, src),
+            | Ktx2Format::Astc4x4RgbaSrgb => decode_with_texture2ddecoder(self.format, w, h, src)
+                .ok_or(Ktx2DecodeError::Blocks { level }),
             #[cfg(not(feature = "ktx2-software-decode"))]
             Ktx2Format::Bc7RgbaUnorm
             | Ktx2Format::Bc7RgbaSrgb
             | Ktx2Format::Etc2Rgba8Unorm
             | Ktx2Format::Etc2Rgba8Srgb
             | Ktx2Format::Astc4x4RgbaUnorm
-            | Ktx2Format::Astc4x4RgbaSrgb => None,
+            | Ktx2Format::Astc4x4RgbaSrgb => Err(Ktx2DecodeError::NoDecoder {
+                format: self.format,
+            }),
         }
     }
 }
 
 /// `BC7`, `ETC2` RGBA8 or `ASTC 4x4` blocks of a `width` by `height` level decoded to straight
 /// `RGBA8`; `None` for another format, or blocks the decoder refuses. The parser has checked the
-/// blocks' byte length against the level's size.
+/// blocks' byte length against the level's size, and `texture2ddecoder` 0.1.2 refuses nothing
+/// else: a corrupt block decodes to some colour, `ASTC`'s reserved encodings to magenta.
 #[cfg(feature = "ktx2-software-decode")]
 fn decode_with_texture2ddecoder(
     format: Ktx2Format,
@@ -837,17 +878,35 @@ fn decode_bc5(width: u32, height: u32, blocks: &[u8]) -> Vec<u8> {
     out
 }
 
-pub(crate) fn decompress_zlib_exact(compressed: &[u8], expected: usize) -> Option<Vec<u8>> {
+/// Why [`inflate_within`] returned no bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum InflateFailure {
+    /// The stream inflates past the limit; the inflate stopped there.
+    PastLimit,
+    /// The stream is not one of its format, or ends early.
+    Malformed,
+}
+
+/// `compressed`, a `format` stream, inflated into a writer that refuses the
+/// write that would take it past `limit` bytes, which stops the inflate
+/// there: the inflated bytes and the stream's checksum (zlib's Adler-32).
+pub(crate) fn inflate_within(
+    compressed: &[u8],
+    format: yazi::Format,
+    limit: usize,
+) -> Result<(Vec<u8>, Option<u32>), InflateFailure> {
     struct BoundedVecWriter<'a> {
         out: &'a mut Vec<u8>,
         limit: usize,
+        past_limit: bool,
     }
     impl std::io::Write for BoundedVecWriter<'_> {
         fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
             if self.out.len().saturating_add(buf.len()) > self.limit {
+                self.past_limit = true;
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::WriteZero,
-                    "zlib stream exceeds declared uncompressed byte length",
+                    "the stream inflates past its byte limit",
                 ));
             }
             self.out.extend_from_slice(buf);
@@ -858,19 +917,32 @@ pub(crate) fn decompress_zlib_exact(compressed: &[u8], expected: usize) -> Optio
         }
     }
 
-    let mut out = Vec::with_capacity(expected.min(65_536));
+    let mut out = Vec::with_capacity(limit.min(65_536));
     let mut decoder = yazi::Decoder::new();
-    decoder.set_format(yazi::Format::Zlib);
-    let checksum = {
-        let mut writer = BoundedVecWriter {
-            out: &mut out,
-            limit: expected,
-        };
-        let mut stream = decoder.stream(&mut writer);
-        stream.write(compressed).ok()?;
-        let (_, checksum) = stream.finish().ok()?;
-        checksum
+    decoder.set_format(format);
+    let mut writer = BoundedVecWriter {
+        out: &mut out,
+        limit,
+        past_limit: false,
     };
+    let mut stream = decoder.stream(&mut writer);
+    let inflated = match stream.write(compressed) {
+        Ok(()) => stream.finish(),
+        Err(error) => {
+            drop(stream);
+            Err(error)
+        }
+    };
+    let checksum = match inflated {
+        Ok((_, checksum)) => checksum,
+        Err(_) if writer.past_limit => return Err(InflateFailure::PastLimit),
+        Err(_) => return Err(InflateFailure::Malformed),
+    };
+    Ok((out, checksum))
+}
+
+pub(crate) fn decompress_zlib_exact(compressed: &[u8], expected: usize) -> Option<Vec<u8>> {
+    let (out, checksum) = inflate_within(compressed, yazi::Format::Zlib, expected).ok()?;
     if out.len() != expected {
         return None;
     }

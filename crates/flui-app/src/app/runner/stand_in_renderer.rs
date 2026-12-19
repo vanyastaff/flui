@@ -15,6 +15,9 @@ use flui_foundation::sync::CrossThreadMutex;
 use flui_layer::{DamageRegion, Scene, TextureUpdates};
 use flui_platform::{DisplayColor, WindowId};
 
+/// The adapter the stand-in's device reports until a test names another.
+const STAND_IN_ADAPTER: &str = "stand-in renderer";
+
 /// The renderer that stands in for the GPU in one window of a headless run,
 /// as the test sees it: what the window presented, and the faults the test
 /// injects.
@@ -56,6 +59,8 @@ struct Device {
     refused_restores: u32,
     /// The largest side a slot can be sized to.
     max_side: Option<i32>,
+    /// The adapter the device reports, once a test named one.
+    adapter: Option<String>,
 }
 
 struct Window {
@@ -80,6 +85,22 @@ impl Device {
             });
         }
         Ok(())
+    }
+
+    /// The device's report while it renders: an adapter of unknown kind that
+    /// lowered nothing, named [`STAND_IN_ADAPTER`] until a test names another
+    /// ([`StandInRenderer::name_adapter`]). A report names a backend, and the
+    /// stand-in names Vulkan, the headless Linux host's first.
+    fn report(&self) -> Option<flui_engine::device::DeviceReport> {
+        if self.lost {
+            return None;
+        }
+        Some(flui_engine::testing::device_report(
+            flui_engine::GpuBackend::Vulkan,
+            self.adapter.as_deref().unwrap_or(STAND_IN_ADAPTER),
+            flui_engine::device::AdapterKind::Unknown,
+            Vec::new(),
+        ))
     }
 }
 
@@ -109,6 +130,13 @@ impl StandInRenderer {
     /// Lose the run's device: every window's frames fail until a rebuild.
     pub fn lose_device(&self) {
         self.shared.lock().device.lost = true;
+    }
+
+    /// Name the adapter the run's device reports from now on: the executor
+    /// reads the report again once the device is lost or replaced, as a
+    /// rebuild that answers on another adapter.
+    pub fn name_adapter(&self, adapter: &str) {
+        self.shared.lock().device.adapter = Some(adapter.to_owned());
     }
 
     /// Fail the next `attempts` rebuilds of the device.
@@ -313,6 +341,8 @@ impl RasterBackend for StandInBackend {
 
     fn set_frame_latency(&mut self, _slot: SlotId, _latency: FrameLatency) {}
 
+    fn set_swap_mode(&mut self, _slot: SlotId, _mode: flui_engine::SwapMode) {}
+
     fn apply_textures(&mut self, _slot: SlotId, _updates: TextureUpdates) -> EngineResult<()> {
         Ok(())
     }
@@ -355,6 +385,14 @@ impl RasterBackend for StandInBackend {
 
     fn is_device_lost(&self) -> bool {
         self.shared.lock().device.lost
+    }
+
+    fn device_report(&self) -> Option<flui_engine::device::DeviceReport> {
+        self.shared.lock().device.report()
+    }
+
+    fn lose_device(&mut self) {
+        self.shared.lock().device.lost = true;
     }
 
     fn request_device(

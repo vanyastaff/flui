@@ -149,7 +149,8 @@ pub enum InspectValue {
     },
     /// A logical rectangle.
     Rect(LogicalRect),
-    /// A colour: straight-alpha sRGB channels in `0.0..=1.0`.
+    /// A colour: straight-alpha sRGB-encoded channels, alpha in `0.0..=1.0` and the colour
+    /// channels finite, outside `0.0..=1.0` for a colour wider than sRGB.
     Color {
         /// Red.
         red: f32,

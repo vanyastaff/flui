@@ -9,9 +9,10 @@
 //! cleared attachment by a full-attachment triangle. A four-sample pass that
 //! clears and draws nothing else ends with a draw that writes no fragment, so
 //! no pass resolves without a draw (gfx-rs/wgpu#11415). Every other pass
-//! draws at one sample into the image itself. A pass the format, the seed
-//! source or the attachment cache cannot serve at four samples draws at one,
-//! and `GpuWork::sample_downgrades` counts it.
+//! draws at one sample into the image itself. A pass the format or the seed
+//! source cannot serve at four samples, or whose attachment the memory
+//! ledger's hard limit refuses, draws at one, and `GpuWork::sample_downgrades`
+//! counts it.
 
 use crate::{
     frame::{
@@ -56,8 +57,9 @@ enum Downgrade {
     Format,
     /// The pass loads and the target has no texture it can copy from.
     SeedSource,
-    /// The attachment cache cannot hold the attachment.
-    AttachmentCache,
+    /// The memory ledger's hard limit refuses the attachment's bytes
+    /// (ADR-0461 §3).
+    HardLimit,
 }
 
 /// What a pass with tessellated geometry opens on.
@@ -95,21 +97,21 @@ pub(crate) fn serves_four_samples(format: wgpu::TextureFormat, features: wgpu::F
 impl RenderTarget<'_> {
     /// Opens a pass on this target. `edges` says whether the runs it will
     /// draw hold tessellated geometry; the count follows from it, the format,
-    /// the seed source and the attachment cache, and `GpuWork` counts it. The
+    /// the seed source and the memory ledger, and `GpuWork` counts it. The
     /// pass's pipelines are looked up with [`CountedPass::samples`].
     ///
     /// # Errors
     ///
-    /// The prepared budget's refusal of a seed scratch the texture pool has
-    /// to create: every error of `GpuResources::reserve_prepared`, as for
-    /// every other prepared resource. Over the budget is
+    /// The refusal of a seed scratch the texture pool has to create
+    /// (`GpuResources::admit_seed_scratch`): past the memory ledger's hard
+    /// limit or the device's prepared objects is
     /// [`Error::PreparedResourceLimit`] and an overflow
     /// [`Error::PreparedResourceOverflow`], which drop the frame; submitted
-    /// work still holding the budget is [`Error::GpuBackpressure`], which the
-    /// next frame retries; a closing or lost device is
+    /// work still holding the device's objects is [`Error::GpuBackpressure`],
+    /// which the next frame retries; a closing or lost device is
     /// [`Error::GpuUnavailable`]. A refusal is not a downgrade: a one-sample
     /// draw into a retained target would keep its aliased edges once the
-    /// budget frees.
+    /// memory frees.
     ///
     /// [`Error::PreparedResourceLimit`]: crate::error::Error::PreparedResourceLimit
     /// [`Error::PreparedResourceOverflow`]: crate::error::Error::PreparedResourceOverflow
@@ -174,11 +176,9 @@ impl RenderTarget<'_> {
 
     /// The four-sample attachment of a pass on this target and the seed it
     /// draws first when the pass loads, or the reason four samples cannot be
-    /// served. The seed scratch is reserved against the prepared budget only
-    /// once the attachment is granted, and only when the pool creates it:
-    /// the budget charges a creation, and a texture already in the pool,
-    /// whichever user created it, is outside the budget, as the pool is
-    /// (`device/domain.rs`).
+    /// served. The seed scratch is admitted only once the attachment is
+    /// granted, and only when the pool creates it: the ledger already counts
+    /// a texture the pool holds, whichever user created it.
     fn four_sample_attachment(
         &self,
         encoder: &mut FrameEncoder,
@@ -208,37 +208,19 @@ impl RenderTarget<'_> {
             }
             wgpu::LoadOp::Clear(_) | wgpu::LoadOp::DontCare(_) => None,
         };
-        let attachment = match resources
-            .sample_attachments_mut()
-            .take(width, height, format)
-        {
+        let attachment = match resources.take_sample_attachment(width, height, format) {
             Ok(attachment) => attachment,
             Err(refused) => {
                 tracing::debug!(
                     requested = refused.requested,
-                    held = refused.held,
-                    "the multisample attachment cache refused an attachment"
+                    limit = refused.limit,
+                    "the memory ledger's hard limit refused a multisample attachment"
                 );
-                return Ok(FourSample::Downgraded(Downgrade::AttachmentCache));
+                return Ok(FourSample::Downgraded(Downgrade::HardLimit));
             }
         };
-        if let Some(source) = seed_source
-            && !resources.layer_texture_pool_mut().holds_idle(
-                source.width(),
-                source.height(),
-                source.format(),
-            )
-        {
-            let bytes = u64::from(source.width())
-                .saturating_mul(u64::from(source.height()))
-                .saturating_mul(u64::from(
-                    source.format().block_copy_size(None).unwrap_or(4),
-                ));
-            resources.reserve_prepared(crate::device::domain::PreparedCost {
-                gpu_bytes: usize::try_from(bytes).unwrap_or(usize::MAX),
-                cpu_bytes: 0,
-                objects: 2,
-            })?;
+        if let Some(source) = seed_source {
+            resources.admit_seed_scratch(source.width(), source.height(), source.format())?;
         }
         pipelines.ensure_four_sample(device);
         let four = pipelines.four_sample();

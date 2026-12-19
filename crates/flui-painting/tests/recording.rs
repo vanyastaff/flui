@@ -10,7 +10,7 @@ use flui_painting::glyphs::Synthesis;
 use flui_painting::paint::Path;
 use flui_painting::styling::Color;
 use flui_painting::{
-    Canvas, DisplayList, DrawCommand, DrawOp, NonFiniteOps, PayloadId, paint::Paint,
+    Canvas, DisplayList, DrawCommand, DrawOp, PayloadId, RefusedOps, paint::Paint,
 };
 
 pub(crate) fn save_restore_tracks_the_save_count() {
@@ -561,18 +561,22 @@ fn non_finite_rows() -> Vec<(&'static str, Record, Refusal)> {
             "vertices",
             Box::new(move |c| {
                 c.draw_vertices(
-                    vec![
-                        Point::new(0.0, 0.0),
-                        Point::new(4.0, 0.0),
-                        Point::new(0.0, 4.0),
-                    ],
-                    None,
-                    Some(vec![
-                        Point::new(0.0, 0.0),
-                        Point::new(NAN, 0.0),
-                        Point::new(0.0, 1.0),
-                    ]),
-                    vec![0, 1, 2],
+                    flui_painting::VertexMesh::new(
+                        flui_painting::paint::VertexMode::Triangles,
+                        vec![
+                            Point::new(0.0, 0.0),
+                            Point::new(4.0, 0.0),
+                            Point::new(0.0, 4.0),
+                        ],
+                        None,
+                        Some(vec![
+                            Point::new(0.0, 0.0),
+                            Point::new(NAN, 0.0),
+                            Point::new(0.0, 1.0),
+                        ]),
+                        vec![0, 1, 2],
+                    ),
+                    flui_painting::paint::VertexBlendMode::Modulate,
                     &fill(),
                 );
             }),
@@ -722,7 +726,7 @@ fn extents_are_finite(list: &DisplayList) -> bool {
 /// Every recorded variant holding a non-finite value is refused by its kind,
 /// and so is every op under a non-finite transform: a draw is absent, a clip
 /// is empty, a save-layer is unbounded, the scope markers remain, the list's
-/// extents stay finite and `non_finite()` counts the reason (ADR-0306 §4).
+/// extents stay finite and `refused()` counts the reason (ADR-0306 §4).
 pub(crate) fn a_non_finite_op_is_refused_by_kind() {
     use flui_painting::paint::ClipOp;
 
@@ -764,9 +768,9 @@ pub(crate) fn a_non_finite_op_is_refused_by_kind() {
                             && !paint.anti_alias))
             ),
         };
-        let counted = list.non_finite().geometry == 1 && list.non_finite().transform == 0;
+        let counted = list.refused().geometry == 1 && list.refused().transform == 0;
         if !kept || !counted || !extents_are_finite(&list) {
-            failures.push(format!("{name}: {ops:?}, {:?}", list.non_finite()));
+            failures.push(format!("{name}: {ops:?}, {:?}", list.refused()));
         }
     }
     assert!(failures.is_empty(), "refused by kind: {failures:#?}");
@@ -849,8 +853,8 @@ pub(crate) fn a_non_finite_op_is_refused_by_kind() {
             .all(|command| command.transform.m.iter().all(|value| value.is_finite())),
         "no recorded transform is non-finite"
     );
-    assert_eq!(list.non_finite().transform, 3);
-    assert_eq!(list.non_finite().geometry, 0);
+    assert_eq!(list.refused().transform, 3);
+    assert_eq!(list.refused().geometry, 0);
     assert_eq!(list.bounds(), Some(bounded), "only the finite draw counts");
     assert!(extents_are_finite(&list));
 
@@ -858,7 +862,7 @@ pub(crate) fn a_non_finite_op_is_refused_by_kind() {
     let mut combined = DisplayList::new();
     combined.append_isolated(list.clone());
     combined.append(list);
-    assert_eq!(combined.non_finite().transform, 6);
+    assert_eq!(combined.refused().transform, 6);
 
     // A run whose every op was refused is empty, and an isolated append
     // still counts it.
@@ -870,8 +874,8 @@ pub(crate) fn a_non_finite_op_is_refused_by_kind() {
     });
     assert!(refused.is_empty());
     combined.append_isolated(refused);
-    assert_eq!(combined.non_finite().geometry, 1);
-    assert_eq!(combined.non_finite().transform, 6);
+    assert_eq!(combined.refused().geometry, 1);
+    assert_eq!(combined.refused().transform, 6);
 }
 
 /// Font bytes whose destructor panics: user code a recorded paragraph's last
@@ -920,7 +924,7 @@ pub(crate) fn a_destructor_that_panics_during_clear_leaves_the_list_empty() {
     assert_eq!(list.bounds(), None);
     assert_eq!(list.damage_extent(), None);
     assert_eq!(list.volatile_extent(), None);
-    assert_eq!(list.non_finite(), NonFiniteOps::default());
+    assert_eq!(list.refused(), RefusedOps::default());
 
     let rect = Rect::from_xywh(1.0, 2.0, 3.0, 4.0);
     let mut next = Canvas::new();
@@ -960,7 +964,7 @@ pub(crate) fn a_destructor_that_panics_during_reset_leaves_the_canvas_empty() {
     assert!(canvas.is_empty());
     assert_eq!(canvas.bounds(), None);
     assert_eq!(canvas.display_list().damage_extent(), None);
-    assert_eq!(canvas.display_list().non_finite(), NonFiniteOps::default());
+    assert_eq!(canvas.display_list().refused(), RefusedOps::default());
     assert_eq!(canvas.save_count(), 1);
     assert_eq!(
         canvas.transform_matrix(),
@@ -1367,11 +1371,66 @@ pub(crate) fn a_command_describes_itself_wherever_its_payload_sits() {
     }
 }
 
+/// A paint's fingerprint takes an extended colour as it is (ADR-0470 §1): a Display
+/// P3 red reads apart from the sRGB red its bytes clip to, in a fill and in a
+/// gradient's stops, and two extended colours read apart from each other.
+pub(crate) fn paint_fingerprint_distinguishes_extended_colours() {
+    use flui_painting::paint::Shader;
+
+    let p3_red = Color::display_p3(1.0, 0.0, 0.0, 1.0);
+    let p3_orange = Color::display_p3(1.0, 0.5, 0.0, 1.0);
+    assert_eq!(
+        p3_red.to_rgba8(),
+        Color::RED.to_rgba8(),
+        "the two reds share their bytes"
+    );
+    let fill = |color: Color| {
+        flui_painting::testing::record(|canvas| {
+            canvas.draw_rect(Rect::from_ltrb(0.0, 0.0, 4.0, 4.0), &Paint::fill(color));
+        })
+    };
+    let ramp = |color: Color| {
+        flui_painting::testing::record(|canvas| {
+            canvas.draw_rect(
+                Rect::from_ltrb(0.0, 0.0, 4.0, 4.0),
+                &Paint::fill(Color::WHITE).with_shader(Shader::simple_linear(
+                    Offset::new(0.0, 0.0),
+                    Offset::new(4.0, 0.0),
+                    vec![Color::BLACK, color],
+                )),
+            );
+        })
+    };
+    let mut values = flui_painting::CommandValues::default();
+    let lists: [(&str, &dyn Fn(Color) -> DisplayList); 2] =
+        [("a fill", &fill), ("a gradient stop", &ramp)];
+    for (what, list) in lists {
+        let wide = list(p3_red);
+        assert_eq!(
+            wide.fingerprint(),
+            list(p3_red).fingerprint(),
+            "{what}: one extended colour reads alike"
+        );
+        assert!(wide.draws_as(&list(p3_red), &mut values), "{what}");
+        for (other, name) in [(Color::RED, "sRGB red"), (p3_orange, "P3 orange")] {
+            let other = list(other);
+            assert_ne!(
+                wide.fingerprint(),
+                other.fingerprint(),
+                "{what}: P3 red reads apart from {name}"
+            );
+            assert!(!wide.draws_as(&other, &mut values), "{what} against {name}");
+        }
+    }
+}
+
 /// A list's fingerprint follows what its commands draw: the same drawing
 /// reads alike wherever the list keeps its payloads, and a change of any value
 /// a command draws with, a payload's content included, reads apart.
 pub(crate) fn a_fingerprint_reads_what_the_commands_draw() {
-    use flui_painting::paint::Image;
+    use flui_painting::paint::{
+        GainMap, GainMapChannels, GainMapMetadata, GainMapPixels, Image, ImageRange,
+    };
 
     let (card, curve) = sample_paths();
     let pixel = |red: u8| Image::from_rgba8(1, 1, vec![red, 0, 0, 255]);
@@ -1426,6 +1485,61 @@ pub(crate) fn a_fingerprint_reads_what_the_commands_draw() {
             "a change of {what} reads apart"
         );
     }
+
+    // Images of the same pixels read apart by what those pixels mean above SDR
+    // white: the range, the gain map's samples and its metadata.
+    let ranged = |range: Option<ImageRange>| {
+        let image = pixel(10);
+        let image = match range {
+            Some(range) => image
+                .try_with_range(range)
+                .expect("a one-sample map fits a one-pixel image"),
+            None => image,
+        };
+        flui_painting::testing::record(|canvas| {
+            canvas.draw_image(image, Rect::from_ltrb(0.0, 0.0, 1.0, 1.0), None);
+        })
+        .fingerprint()
+    };
+    let gain_map = |sample: u8, metadata: GainMapMetadata| {
+        let pixels =
+            GainMapPixels::try_new(1, 1, GainMapChannels::One, vec![sample]).expect("one sample");
+        Some(ImageRange::GainMapped(
+            GainMap::try_new(pixels, metadata).expect("metadata in range"),
+        ))
+    };
+    let metadata = GainMapMetadata::new(0.0, 2.0);
+    let ranges = [
+        ("SDR", ranged(None)),
+        ("HDR", ranged(Some(ImageRange::Hdr))),
+        ("gain-mapped", ranged(gain_map(128, metadata))),
+        ("another map sample", ranged(gain_map(129, metadata))),
+        (
+            "another alternate headroom",
+            ranged(gain_map(128, GainMapMetadata::new(0.0, 3.0))),
+        ),
+        (
+            "another offset",
+            ranged(gain_map(128, metadata.offsets([0.0; 3], [1.0 / 64.0; 3]))),
+        ),
+        (
+            "another gamma",
+            ranged(gain_map(128, metadata.gamma([1.0, 1.0, 2.0]))),
+        ),
+    ];
+    for (index, (what, fingerprint)) in ranges.iter().enumerate() {
+        for (other, other_fingerprint) in &ranges[index + 1..] {
+            assert_ne!(
+                fingerprint, other_fingerprint,
+                "{what} reads apart from {other}"
+            );
+        }
+    }
+    assert_eq!(
+        ranges[2].1,
+        ranged(gain_map(128, metadata)),
+        "the same gain map reads alike"
+    );
 
     // A paragraph reads apart by what its glyphs rasterize with, though its
     // text, glyphs and placement stay the same.
@@ -1984,6 +2098,54 @@ pub(crate) fn interning_many_paints_deduplicates_across_signed_zero_and_shaders(
     );
 }
 
+/// The vertex blend mode and the vertex mode each reach a vertex draw's fingerprint:
+/// two draws of one mesh that differ in either draw differently.
+///
+/// Red-check: drop `self.tag(blend_mode)` from the `DrawOp::Vertices` arm of
+/// `fingerprint.rs`, or `self.tag(&mesh.mode)` from its payload arm, and the
+/// fingerprints match.
+#[test]
+fn two_vertex_draws_that_differ_in_the_blend_mode_have_distinct_fingerprints() {
+    use flui_painting::VertexMesh;
+    use flui_painting::paint::{VertexBlendMode, VertexMode};
+
+    let record = |mode: VertexMode, blend: VertexBlendMode| {
+        let mut canvas = Canvas::new();
+        canvas.draw_vertices(
+            VertexMesh::new(
+                mode,
+                vec![
+                    Point::new(0.0, 0.0),
+                    Point::new(10.0, 0.0),
+                    Point::new(0.0, 10.0),
+                    Point::new(10.0, 10.0),
+                ],
+                Some(vec![Color::RED; 4]),
+                None,
+                vec![0, 1, 2, 3],
+            ),
+            blend,
+            &Paint::fill(Color::WHITE),
+        );
+        canvas.finish().fingerprint()
+    };
+    let modulate = record(VertexMode::TriangleStrip, VertexBlendMode::Modulate);
+    assert_eq!(
+        modulate,
+        record(VertexMode::TriangleStrip, VertexBlendMode::Modulate)
+    );
+    assert_ne!(
+        modulate,
+        record(VertexMode::TriangleStrip, VertexBlendMode::SrcOver),
+        "the vertex blend mode reaches the fingerprint"
+    );
+    assert_ne!(
+        modulate,
+        record(VertexMode::TriangleFan, VertexBlendMode::Modulate),
+        "the vertex mode reaches the fingerprint"
+    );
+}
+
 #[test]
 fn mask_filter_and_miter_limit_affect_fingerprint_and_finiteness() {
     use flui_painting::paint::{BlurStyle, MaskFilter};
@@ -2023,7 +2185,7 @@ fn mask_filter_and_miter_limit_affect_fingerprint_and_finiteness() {
 
     let non_finite_miter = record(&base.with_stroke_miter_limit(f64::NAN));
     assert_eq!(
-        non_finite_miter.non_finite().geometry,
+        non_finite_miter.refused().geometry,
         1,
         "non-finite stroke_miter_limit must be refused as non-finite geometry"
     );
@@ -2031,4 +2193,161 @@ fn mask_filter_and_miter_limit_affect_fingerprint_and_finiteness() {
         non_finite_miter.is_empty(),
         "refused draw must be omitted from the display list"
     );
+}
+
+/// Each draw whose paint's mask filter no engine route draws (an image of
+/// every kind, an atlas, a vertex mesh, an arc, a double rounded rectangle)
+/// is kept whole and counted once under `RefusedOps::dropped_mask_filters`,
+/// refused nowhere; the same draw without a mask filter, and a shape that
+/// blurs, add nothing there. A draw refused for its transform counts under
+/// the transform only, and `append` sums the count.
+///
+/// Red-check: move any variant of `DrawOp::drops_mask_filter`'s first two
+/// arms to its `false` arm, or drop its call from `record_parts`, and that
+/// row's count is zero.
+#[test]
+fn a_mask_filter_no_route_blurs_is_counted_once_and_its_draw_kept() {
+    use flui_painting::VertexMesh;
+    use flui_painting::paint::{
+        BlendMode, BlurStyle, ColorFilter, Image, ImageRepeat, MaskFilter, VertexBlendMode,
+        VertexMode,
+    };
+
+    type Draw = Box<dyn Fn(&mut Canvas, &Paint)>;
+    let blurred = Paint::fill(Color::WHITE)
+        .with_mask_filter(MaskFilter::blur(BlurStyle::Normal, 3.0).expect("positive finite sigma"));
+    let image = || Image::from_rgba8(2, 2, vec![255; 16]);
+    let dst = Rect::from_xywh(0.0, 0.0, 8.0, 8.0);
+    let part = Rect::from_xywh(0.0, 0.0, 1.0, 1.0);
+    let rows: [(&str, Draw, usize); 10] = [
+        (
+            "image",
+            Box::new(move |c, paint| c.draw_image(image(), dst, Some(paint))),
+            1,
+        ),
+        (
+            "image region",
+            Box::new(move |c, paint| c.draw_image_region(image(), part, dst, Some(paint))),
+            1,
+        ),
+        (
+            "image repeat",
+            Box::new(move |c, paint| {
+                c.draw_image_repeat(image(), dst, ImageRepeat::Repeat, Some(paint));
+            }),
+            1,
+        ),
+        (
+            "image nine slice",
+            Box::new(move |c, paint| c.draw_image_nine_slice(image(), part, dst, Some(paint))),
+            1,
+        ),
+        (
+            "image filtered",
+            Box::new(move |c, paint| {
+                c.draw_image_filtered(
+                    image(),
+                    dst,
+                    ColorFilter::mode(Color::RED, BlendMode::Modulate),
+                    Some(paint),
+                );
+            }),
+            1,
+        ),
+        (
+            "atlas",
+            Box::new(move |c, paint| {
+                c.draw_atlas(
+                    image(),
+                    vec![part],
+                    vec![Matrix4::IDENTITY],
+                    None,
+                    BlendMode::SrcOver,
+                    Some(paint),
+                );
+            }),
+            1,
+        ),
+        (
+            "vertex mesh",
+            Box::new(|c, paint| {
+                c.draw_vertices(
+                    VertexMesh::new(
+                        VertexMode::Triangles,
+                        vec![
+                            Point::new(0.0, 0.0),
+                            Point::new(10.0, 0.0),
+                            Point::new(0.0, 10.0),
+                        ],
+                        None,
+                        None,
+                        vec![0, 1, 2],
+                    ),
+                    VertexBlendMode::Modulate,
+                    paint,
+                );
+            }),
+            1,
+        ),
+        (
+            "arc",
+            Box::new(move |c, paint| c.draw_arc(dst, 0.0, 1.0, true, paint)),
+            1,
+        ),
+        (
+            "double rounded rectangle",
+            Box::new(move |c, paint| {
+                c.draw_drrect(
+                    RRect::from_rect_circular(dst, 2.0),
+                    RRect::from_rect_circular(dst.inset(2.0), 1.0),
+                    paint,
+                );
+            }),
+            1,
+        ),
+        (
+            "rectangle, which blurs",
+            Box::new(move |c, paint| c.draw_rect(dst, paint)),
+            0,
+        ),
+    ];
+    for (name, draw, dropped) in &rows {
+        let mut canvas = Canvas::new();
+        draw(&mut canvas, &blurred);
+        draw(&mut canvas, &Paint::fill(Color::WHITE));
+        canvas.save();
+        canvas.translate(f64::NAN, 0.0);
+        draw(&mut canvas, &blurred);
+        canvas.restore();
+        let list = canvas.finish();
+
+        let refused = list.refused();
+        assert_eq!(
+            refused.dropped_mask_filters, *dropped,
+            "{name}: {refused:?}"
+        );
+        assert_eq!(refused.transform, 1, "{name}: {refused:?}");
+        assert_eq!(refused.geometry, 0, "{name}: {refused:?}");
+        assert_eq!(
+            refused.non_finite(),
+            1,
+            "{name}: a sharp draw is not refused"
+        );
+        assert_eq!(
+            list.iter()
+                .filter(|command| !matches!(command.op, DrawOp::Save | DrawOp::Restore))
+                .count(),
+            2,
+            "{name}: both finite draws are kept, the mask filter with its own"
+        );
+
+        let mut combined = DisplayList::new();
+        combined.append_isolated(list.clone());
+        combined.append(list);
+        assert_eq!(
+            combined.refused().dropped_mask_filters,
+            2 * dropped,
+            "{name}"
+        );
+    }
 }

@@ -273,13 +273,14 @@ fn failure_retry_delay(frame_interval: Duration, streak: NonZeroU32) -> Duration
 The attempt is an entry in the presentation's deadline queue, which `UiRuntime::next_wake` already
 reads, so the host's wake deadline carries it without new wiring, and a pump woken at the deadline
 makes the attempt. Only a discrete user action, a key press or a pointer button, makes an attempt
-early, once per window per interval; a signal write, a ticker, pointer motion and the failed paint's
+early, once per window per interval; a signal write, a ticker, pointer motion and the failed frame's
 own writes only confirm the deadline. In the steady state that is one attempt per
 `FAILURE_RETRY_CAP`, and each failure is still one `frame_failure` report.
 
 **What a test holds it to (option 6d, the properties against the named cap).** The headless host's
-virtual clock records the instant of each `frame_failure` report of a paint that always panics, with
-no input; the rows run at frame intervals of 1/60, 1/120 and 1/240 s. The test asserts the
+virtual clock records the instant of each `frame_failure` report of a frame that always drops, with
+no input (a panic in its Scene segment; a render object's paint panic drops no frame, ADR-0478);
+the rows run at frame intervals of 1/60, 1/120 and 1/240 s. The test asserts the
 properties the requirement names, not the instants the formula yields:
 
 - **backoff:** every interval is at least `T`, and below the cap each interval is at least the
@@ -419,8 +420,8 @@ was flushed before the panic resumed is what tells the fix from the old code, no
   (ADR-0151 §16).
 - §5: `a_runtime_dropped_inside_an_unwind_destroys_its_values` (a child: `dispose` panics and a future's
   `Drop` panics during the same unwind, without an abort).
-- §6: `a_repeating_paint_panic_backs_off_but_keeps_retrying` (the three properties, one row per
-  frame interval: 1/60, 1/120 and 1/240 s), `a_single_paint_panic_redraws_without_input`,
+- §6: `a_repeating_frame_failure_backs_off_but_keeps_retrying` (the three properties, one row per
+  frame interval: 1/60, 1/120 and 1/240 s), `a_single_frame_failure_redraws_without_input`,
   `a_pointer_move_does_not_bypass_the_backoff`,
   `a_failure_streak_past_thirty_three_keeps_the_one_second_cap`, and
   `the_runner_sleeps_until_the_failure_retry_deadline`.

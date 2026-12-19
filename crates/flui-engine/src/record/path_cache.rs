@@ -18,20 +18,22 @@
 //!
 //! # Eviction
 //!
-//! Entries not accessed for 120 frames are evicted by
-//! [`PathCache::advance_frame`](crate::record::path_cache::PathCache::advance_frame); at capacity an insert
-//! evicts the least recently used entry.
+//! The cache is a cache-class holder of the memory ledger (ADR-0461): its
+//! geometry bytes are charged, the ledger's one order evicts the least
+//! recently used entries, and an entry no draw used for 120 draws goes. An
+//! insert at the entry count evicts the least recently used entry; bytes
+//! refuse no insert.
 
 use std::hash::{BuildHasher, Hash, Hasher, RandomState};
 
+use flui_foundation::MemoryHolderKind;
 use flui_painting::paint::{Paint, PaintStyle, Path, PathCommand, StrokeCap, StrokeJoin};
 use hashbrown::HashTable;
 
-/// Number of idle frames before a cached entry is evicted.
-const EVICTION_THRESHOLD: u64 = 120;
+use crate::resources::memory::{DrawTick, Evicted, HolderReport, MemoryClass, MemoryHolder};
 
-/// Default maximum byte budget for cached tessellated geometry (16 MiB).
-pub(crate) const DEFAULT_MAX_BYTES: usize = 16 * 1024 * 1024;
+/// The draws an entry may go unused before the memory pass evicts it.
+const EVICTION_THRESHOLD: u64 = 120;
 
 #[inline]
 fn geometry_bytes(vertices: &[[f32; 2]], indices: &[u32]) -> usize {
@@ -70,8 +72,8 @@ pub struct PathCache<S = RandomState> {
     ptr_index: rustc_hash::FxHashMap<(usize, u8, GeometryParams), u64>,
     hasher: S,
     max_entries: usize,
-    max_bytes: usize,
     bytes: usize,
+    /// The ledger's draw tick now being drawn.
     current_frame: u64,
 }
 
@@ -81,7 +83,6 @@ impl<S> std::fmt::Debug for PathCache<S> {
             .field("len", &self.entries.len())
             .field("max_entries", &self.max_entries)
             .field("bytes", &self.bytes)
-            .field("max_bytes", &self.max_bytes)
             .field("current_frame", &self.current_frame)
             .finish_non_exhaustive()
     }
@@ -162,8 +163,8 @@ impl CachedPath {
 }
 
 impl PathCache {
-    /// Create a new path cache with the given maximum entry count and the
-    /// default 16 MiB byte budget.
+    /// Create a new path cache of at most `max_entries` entries; its bytes
+    /// are bounded by the engine's memory ledger, not by the cache.
     ///
     /// A reasonable default for most UIs is 512.
     #[must_use]
@@ -175,28 +176,15 @@ impl PathCache {
         )
     )]
     pub fn new(max_entries: usize) -> Self {
-        Self::with_limits(max_entries, DEFAULT_MAX_BYTES)
-    }
-
-    /// Create a new path cache bounded by both `max_entries` and `max_bytes`.
-    #[must_use]
-    pub(crate) fn with_limits(max_entries: usize, max_bytes: usize) -> Self {
-        Self::with_limits_and_hasher(max_entries, max_bytes, RandomState::new())
+        Self::with_hasher(max_entries, RandomState::new())
     }
 }
 
 impl<S: BuildHasher> PathCache<S> {
-    /// Create a cache whose buckets hash with `hasher`.
-    #[cfg(test)]
+    /// Create a cache of at most `max_entries` whose buckets hash with
+    /// `hasher`.
     #[must_use]
     pub(crate) fn with_hasher(max_entries: usize, hasher: S) -> Self {
-        Self::with_limits_and_hasher(max_entries, DEFAULT_MAX_BYTES, hasher)
-    }
-
-    /// Create a cache bounded by `max_entries` and `max_bytes` whose buckets
-    /// hash with `hasher`.
-    #[must_use]
-    pub(crate) fn with_limits_and_hasher(max_entries: usize, max_bytes: usize, hasher: S) -> Self {
         let initial = max_entries.min(512);
         Self {
             entries: HashTable::with_capacity(initial),
@@ -207,7 +195,6 @@ impl<S: BuildHasher> PathCache<S> {
             ptr_index: rustc_hash::FxHashMap::default(),
             hasher,
             max_entries,
-            max_bytes,
             bytes: 0,
             current_frame: 0,
         }
@@ -434,8 +421,8 @@ impl<S: BuildHasher> PathCache<S> {
         }
     }
 
-    fn prepare_insert(&mut self, key: &TessellationKey<'_>, incoming_bytes: usize) -> InsertAction {
-        if self.entries.is_empty() && (self.max_entries == 0 || incoming_bytes > self.max_bytes) {
+    fn prepare_insert(&self, key: &TessellationKey<'_>, incoming_bytes: usize) -> InsertAction {
+        if self.max_entries == 0 {
             return InsertAction::Reject;
         }
         let existing_slot = self
@@ -456,24 +443,8 @@ impl<S: BuildHasher> PathCache<S> {
                 .map_or(0, |node| {
                     geometry_bytes(&node.entry.vertices, &node.entry.indices)
                 });
-            if self.max_entries == 0 || incoming_bytes > self.max_bytes {
-                if let Ok(occupied) = self.entries.find_entry(key.hash, |&s| s == slot) {
-                    let _ = occupied.remove();
-                }
-                self.retire_slot(slot);
-                return InsertAction::Reject;
-            }
             let base_bytes = self.bytes.saturating_sub(old_bytes);
-            let new_bytes = base_bytes.saturating_add(incoming_bytes);
-            if new_bytes <= self.max_bytes {
-                return InsertAction::ReplaceInPlace(slot, new_bytes);
-            }
-            if let Ok(occupied) = self.entries.find_entry(key.hash, |&s| s == slot) {
-                let _ = occupied.remove();
-            }
-            self.retire_slot(slot);
-        } else if self.max_entries == 0 || incoming_bytes > self.max_bytes {
-            return InsertAction::Reject;
+            return InsertAction::ReplaceInPlace(slot, base_bytes.saturating_add(incoming_bytes));
         }
 
         InsertAction::InsertFresh
@@ -486,10 +457,7 @@ impl<S: BuildHasher> PathCache<S> {
         vertices: Vec<[f32; 2]>,
         indices: Vec<u32>,
     ) {
-        while !self.entries.is_empty()
-            && (self.entries.len() >= self.max_entries
-                || self.bytes.saturating_add(incoming_bytes) > self.max_bytes)
-        {
+        while !self.entries.is_empty() && self.entries.len() >= self.max_entries {
             self.evict_least_recently_used();
         }
         let free_slot = self.free_slots.pop();
@@ -536,38 +504,30 @@ impl<S: BuildHasher> PathCache<S> {
         });
     }
 
-    /// Advance the frame counter and evict stale entries from the head of the
-    /// monotonically ordered recency queue in `O(evicted)` time.
-    #[cfg_attr(
-        not(feature = "testing"),
-        expect(
-            unreachable_pub,
-            reason = "`flui_engine::testing` re-exports it only under `testing`, for the benches"
-        )
-    )]
-    pub fn advance_frame(&mut self) {
-        self.current_frame += 1;
+    /// The draw count the least recently used entry was last used at.
+    fn oldest_used(&self) -> Option<u64> {
+        let oldest = self.lru_head?;
+        let Some(Some(node)) = self.slots.get(oldest as usize) else {
+            return None;
+        };
+        Some(node.entry.last_used_frame)
+    }
 
-        let threshold = self.current_frame.saturating_sub(EVICTION_THRESHOLD);
-        let mut evicted = 0usize;
-        while let Some(oldest) = self.lru_head {
-            let Some(Some(node)) = self.slots.get(oldest as usize) else {
-                break;
-            };
-            if node.entry.last_used_frame >= threshold {
-                break;
-            }
+    /// Evicts entries last used before `before` from the head of the
+    /// monotonically ordered recency queue until `need` bytes are gone, in
+    /// `O(evicted)` time.
+    fn evict_before(&mut self, before: u64, need: usize) -> usize {
+        let held = self.bytes;
+        while held - self.bytes < need
+            && let Some(oldest) = self.oldest_used()
+            && oldest < before
+        {
             self.evict_least_recently_used();
-            evicted += 1;
         }
-
-        if evicted > 0 {
-            tracing::debug!(
-                evicted,
-                remaining = self.entries.len(),
-                "Path cache frame eviction"
-            );
+        if self.entries.is_empty() {
+            self.release();
         }
+        held - self.bytes
     }
 
     /// Removes the oldest entry at the head of the intrusive recency queue in `O(1)`.
@@ -585,35 +545,53 @@ impl<S: BuildHasher> PathCache<S> {
         self.retire_slot(oldest);
     }
 
-    /// Trim cached tessellations according to `level`.
-    pub(crate) fn reclaim(&mut self, level: flui_foundation::memory::MemoryPressureLevel) {
-        if level == flui_foundation::memory::MemoryPressureLevel::Moderate {
-            let keep_entries = self.max_entries / 2;
-            let keep_bytes = self.max_bytes / 2;
-            while !self.entries.is_empty()
-                && (self.entries.len() > keep_entries || self.bytes > keep_bytes)
-            {
-                self.evict_least_recently_used();
-            }
-        } else {
-            self.entries.clear();
-            let slots = &self.slots;
-            self.entries.shrink_to_fit(|&s| {
-                slots
-                    .get(s as usize)
-                    .and_then(Option::as_ref)
-                    .map_or(0, |n| n.entry.hash)
-            });
-            self.slots.clear();
-            self.slots.shrink_to_fit();
-            self.free_slots.clear();
-            self.free_slots.shrink_to_fit();
-            self.lru_head = None;
-            self.lru_tail = None;
-            self.ptr_index.clear();
-            self.ptr_index.shrink_to_fit();
-            self.bytes = 0;
+    /// Lets the room of an empty cache go.
+    fn release(&mut self) {
+        self.entries.clear();
+        self.entries.shrink_to_fit(|_| 0);
+        self.slots.clear();
+        self.slots.shrink_to_fit();
+        self.free_slots.clear();
+        self.free_slots.shrink_to_fit();
+        self.lru_head = None;
+        self.lru_tail = None;
+        self.ptr_index.clear();
+        self.ptr_index.shrink_to_fit();
+        self.bytes = 0;
+    }
+}
+
+impl<S: BuildHasher> MemoryHolder for PathCache<S> {
+    fn report(&mut self, report: &mut HolderReport<'_>) {
+        let bytes = self.bytes as u64;
+        report.held(MemoryHolderKind::Paths, MemoryClass::Cache, bytes);
+    }
+
+    fn begin_draw(&mut self, now: DrawTick) {
+        self.current_frame = now.count();
+    }
+
+    fn oldest(&self, class: MemoryClass, now: DrawTick) -> Option<DrawTick> {
+        if class != MemoryClass::Cache {
+            return None;
         }
+        let oldest = DrawTick::from_count(self.oldest_used()?);
+        (oldest < now).then_some(oldest)
+    }
+
+    fn evict_oldest(&mut self, class: MemoryClass, before: DrawTick, need: u64) -> Evicted {
+        if class != MemoryClass::Cache {
+            return Evicted::default();
+        }
+        let need = usize::try_from(need).unwrap_or(usize::MAX);
+        let freed = self.evict_before(before.count(), need);
+        Evicted {
+            bytes: freed as u64,
+        }
+    }
+
+    fn max_age(&self, class: MemoryClass) -> Option<u64> {
+        (class == MemoryClass::Cache).then_some(EVICTION_THRESHOLD)
     }
 }
 
@@ -698,6 +676,7 @@ mod tests {
     use flui_painting::paint::{Paint, Path};
 
     use super::PathCache;
+    use crate::resources::memory::{MemoryHolder, MemoryLedger, evict_aged, evict_to};
 
     /// A hasher under which every key lands in one bucket.
     #[derive(Default)]
@@ -768,12 +747,35 @@ mod tests {
         assert!(cache.get(&cache.key(&again, &paint, 8.0)).is_none());
     }
 
-    #[test]
-    fn byte_budget_evicts_least_recently_used_and_skips_oversized_entry() {
-        use flui_foundation::memory::MemoryPressureLevel;
+    /// The ledger a test's cache is charged to, and its draws.
+    struct Draws(MemoryLedger);
 
+    impl Draws {
+        fn new() -> Self {
+            Self(MemoryLedger::default())
+        }
+
+        /// Ends the draw and begins the next.
+        fn next(&mut self, cache: &mut PathCache) {
+            self.0.advance_tick();
+            cache.begin_draw(self.0.tick());
+        }
+
+        /// Runs the memory pass: the aged entries go, then the budget holds.
+        fn pass(&mut self, cache: &mut PathCache, budget: u64) {
+            let _ = evict_aged(&self.0, &mut [&mut *cache]);
+            let _ = evict_to(&mut self.0, &mut [cache], budget);
+        }
+    }
+
+    /// The ledger's one order evicts the least recently used entries down to
+    /// the budget, and an entry larger than the budget is admitted: bytes
+    /// refuse no insert.
+    #[test]
+    fn the_ledger_evicts_least_recently_used_and_no_insert_is_refused_by_bytes() {
+        let mut draws = Draws::new();
         // Each entry below holds 4 vertices (32 bytes) + 6 indices (24 bytes) = 56 bytes.
-        let mut cache = PathCache::with_limits(64, 120);
+        let mut cache = PathCache::new(64);
         let paint = Paint::default();
         let (p1, p2, p3) = (triangle(2.0), triangle(4.0), triangle(6.0));
         let verts = vec![[0.0, 0.0]; 4];
@@ -781,50 +783,47 @@ mod tests {
 
         let k1 = cache.key(&p1, &paint, 1.0);
         cache.insert(&k1, verts.clone(), idxs.clone());
-        cache.advance_frame();
+        draws.next(&mut cache);
         let k2 = cache.key(&p2, &paint, 1.0);
         cache.insert(&k2, verts.clone(), idxs.clone());
         assert_eq!((cache.len(), cache.bytes()), (2, 112));
 
         // Touch p1 so p2 becomes least recently used.
-        cache.advance_frame();
+        draws.next(&mut cache);
         assert!(cache.get(&cache.key(&p1, &paint, 1.0)).is_some());
 
-        // Inserting p3 (56 bytes) exceeds 120 bytes and evicts p2.
+        // Inserting p3 (56 bytes) goes over 120 bytes; the pass evicts p2.
         let k3 = cache.key(&p3, &paint, 1.0);
         cache.insert(&k3, verts, idxs);
+        assert_eq!((cache.len(), cache.bytes()), (3, 168));
+        draws.pass(&mut cache, 120);
         assert_eq!((cache.len(), cache.bytes()), (2, 112));
+        assert_eq!(draws.0.measure(&mut [&mut cache]).cache, 112);
         assert!(cache.get(&cache.key(&p1, &paint, 1.0)).is_some());
         assert!(cache.get(&cache.key(&p2, &paint, 1.0)).is_none());
         assert!(cache.get(&cache.key(&p3, &paint, 1.0)).is_some());
 
-        // Single geometry exceeding max_bytes is skipped without evicting live entries.
+        // A geometry larger than the budget is kept for the draw that made it.
         let huge = triangle(12.0);
         let kh = cache.key(&huge, &paint, 1.0);
         cache.insert(&kh, vec![[0.0, 0.0]; 32], vec![0_u32; 32]);
-        assert!(cache.get(&cache.key(&huge, &paint, 1.0)).is_none());
-        assert_eq!((cache.len(), cache.bytes()), (2, 112));
-
-        // Moderate memory pressure halves cached bytes, keeping most recently
-        // touched `p3` and evicting older `p1`; Critical drops all.
-        cache.reclaim(MemoryPressureLevel::Moderate);
-        assert_eq!((cache.len(), cache.bytes()), (1, 56));
-        assert!(cache.get(&cache.key(&p3, &paint, 1.0)).is_some());
-        assert!(cache.get(&cache.key(&p1, &paint, 1.0)).is_none());
-        cache.reclaim(MemoryPressureLevel::Critical);
+        draws.pass(&mut cache, 120);
+        assert!(cache.get(&cache.key(&huge, &paint, 1.0)).is_some());
+        draws.next(&mut cache);
+        draws.pass(&mut cache, 0);
         assert!(cache.is_empty());
-        assert_eq!(cache.bytes(), 0);
+        assert_eq!(draws.0.measure(&mut [&mut cache]).cache, 0);
     }
 
     /// The cached byte count follows every way an entry changes: replaced in
-    /// place, replaced by geometry that evicts its neighbours, removed for
-    /// outgrowing the cache, and dropped once idle.
+    /// place, replaced by larger geometry, and dropped once idle.
     #[test]
-    fn byte_count_follows_replacement_eviction_and_idle_retirement() {
+    fn byte_count_follows_replacement_and_idle_retirement() {
+        let mut draws = Draws::new();
         // `n` vertices (8 bytes each) and three indices (12 bytes).
         let geometry = |vertices: usize| (vec![[0.0_f32, 0.0]; vertices], vec![0_u32; 3]);
         let bytes_of = |vertices: usize| vertices * 8 + 12;
-        let mut cache = PathCache::with_limits(64, 200);
+        let mut cache = PathCache::new(64);
         let paint = Paint::default();
         let (replaced, neighbour) = (triangle(2.0), triangle(4.0));
 
@@ -845,28 +844,25 @@ mod tests {
             Some(5)
         );
 
-        // Replaced by geometry that fits only alone: the neighbour is evicted.
+        // Replaced by larger geometry: the bytes follow, the neighbour stays.
         let (vertices, indices) = geometry(21);
         cache.insert(&cache.key(&replaced, &paint, 1.0), vertices, indices);
-        assert_eq!((cache.len(), cache.bytes()), (1, bytes_of(21)));
-        assert!(cache.get(&cache.key(&neighbour, &paint, 1.0)).is_none());
-
-        // Replaced by geometry larger than the cache: the entry goes.
-        let (vertices, indices) = geometry(30);
-        cache.insert(&cache.key(&replaced, &paint, 1.0), vertices, indices);
-        assert_eq!((cache.len(), cache.bytes()), (0, 0));
+        assert_eq!(
+            (cache.len(), cache.bytes()),
+            (2, bytes_of(2) + bytes_of(21))
+        );
 
         // An entry left unused for the idle threshold retires with its bytes,
         // while one used meanwhile keeps them.
-        let (vertices, indices) = geometry(2);
-        cache.insert(&cache.key(&neighbour, &paint, 1.0), vertices, indices);
-        cache.advance_frame();
+        draws.next(&mut cache);
         let (vertices, indices) = geometry(3);
         cache.insert(&cache.key(&replaced, &paint, 1.0), vertices, indices);
-        for _ in 0..super::EVICTION_THRESHOLD {
-            cache.advance_frame();
+        for _ in 0..=super::EVICTION_THRESHOLD {
+            draws.next(&mut cache);
             assert!(cache.get(&cache.key(&replaced, &paint, 1.0)).is_some());
+            draws.pass(&mut cache, u64::MAX);
         }
         assert_eq!((cache.len(), cache.bytes()), (1, bytes_of(3)));
+        assert!(cache.get(&cache.key(&neighbour, &paint, 1.0)).is_none());
     }
 }

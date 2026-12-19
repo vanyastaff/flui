@@ -1087,7 +1087,8 @@ fn clip_failures_and_singular_membership_recover() {
             .expect("a non-finite clip is refused at record, not by the frame");
         assert_eq!(sample(&frame, 32, 32), [255, 255, 255, 255]);
     }
-    // Finite but invalid geometry is the engine's typed refusal.
+    // Finite but invalid geometry is the engine's typed refusal, a fault of
+    // the list that leaves it out of the frame (ADR-0463 §1).
     let invalid: [InvalidClip; 2] = [
         |c| c.clip_rect(Rect::from_xywh(8.0, 8.0, -4.0, 32.0)),
         |c| {
@@ -1103,12 +1104,13 @@ fn clip_failures_and_singular_membership_recover() {
             clip(c);
             full_surface(c, Color::BLUE);
         });
-        assert!(
-            matches!(
-                renderer.render_scene(&tree, (SIDE, SIDE)),
-                Err(crate::Error::InvalidGeometry(_))
-            ),
-            "invalid clip returns typed geometry refusal"
+        let frame = renderer
+            .render_scene(&tree, (SIDE, SIDE))
+            .expect("a list with an invalid clip is left out of its frame");
+        assert_eq!(
+            sample(&frame, 32, 32),
+            [255, 255, 255, 255],
+            "nothing of the left-out list is drawn"
         );
         let frame = renderer
             .render_scene(
@@ -1561,10 +1563,7 @@ fn lazy_pipeline_admission_recovers() {
             Arc::clone(&device),
             Arc::clone(&queue),
             PreparedIrLimits {
-                cost: PreparedCost {
-                    objects: 7,
-                    ..PreparedIrLimits::default().cost
-                },
+                cost: PreparedCost::objects(7),
                 ..Default::default()
             },
         );
@@ -1600,10 +1599,7 @@ fn lazy_pipeline_admission_recovers() {
         // Leave room for the mask (6 objects) but not its first membership pipeline (+1 object).
         for occupied in [1, 2] {
             let blocker = domain
-                .reserve(PreparedCost {
-                    objects: occupied,
-                    ..Default::default()
-                })
+                .reserve(PreparedCost::objects(occupied))
                 .expect("competing allocation fits");
             let mut resources = GpuResources::new(Arc::clone(&domain));
             let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
@@ -1635,10 +1631,7 @@ fn lazy_pipeline_admission_recovers() {
         drop(resources);
         // A materialized pipeline requires no second creation charge.
         let blocker = domain
-            .reserve(PreparedCost {
-                objects: 1,
-                ..Default::default()
-            })
+            .reserve(PreparedCost::objects(1))
             .expect("competing allocation fits after completion");
         let mut resources = GpuResources::new(Arc::clone(&domain));
         let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);

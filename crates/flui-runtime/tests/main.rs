@@ -137,6 +137,8 @@ mod failed_frame;
 mod frame_rate_demand;
 #[path = "contracts/frame_settlement.rs"]
 mod frame_settlement;
+#[path = "contracts/gpu_fault.rs"]
+mod gpu_fault;
 #[path = "contracts/host_capabilities.rs"]
 mod host_capabilities;
 #[path = "contracts/input_lowering.rs"]
@@ -186,6 +188,8 @@ mod settledness;
 mod table_test;
 #[path = "contracts/text_frame.rs"]
 mod text_frame;
+#[path = "contracts/window_background.rs"]
+mod window_background;
 
 /// The vsync these contracts deliver frames at: past the last instant the clock represents, so the
 /// pump runs each frame at its host's own reading, as when no vsync is reported. None of them

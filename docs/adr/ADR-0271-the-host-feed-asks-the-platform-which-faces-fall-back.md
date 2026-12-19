@@ -119,7 +119,7 @@ The emoji generic is:
 Each face appears once, in the first position where it occurs. Only faces the collection holds
 are written. A `FaceRef::File` resolves by file and face index, with both paths canonicalised, so a
 path through a symlink still matches. A `FaceRef::Family` resolves through the collection's family
-names. A face with colour glyph tables (`COLR`, `CBDT`, `sbix`) never enters a script
+names. A face with colour glyph tables (`COLR`, `SVG `, `CBDT`, `sbix`) never enters a script
 list or the common list, only the emoji generic: one the host named in a text list moves to the
 end of the host's emoji list (Android 6 leaves its emoji family untagged). Without that rule, a
 platform that ranks an emoji face high for Latin digits reintroduces the word-gap defect that

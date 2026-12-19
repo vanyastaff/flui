@@ -5,6 +5,7 @@
 //! tells the compositor it changed, and what a committed frame reports of the
 //! painter's context-wide work.
 
+pub(crate) mod clear;
 pub(crate) mod damage;
 pub(crate) mod debug_group;
 pub(crate) mod encode_worker;
@@ -16,7 +17,7 @@ mod region_cost;
 pub(crate) mod retained_target;
 mod sample_pass;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "testing"))]
 pub(crate) use sample_pass::serves_four_samples;
 pub(crate) use sample_pass::{PassGpu, TessellatedEdges};
 
@@ -50,6 +51,7 @@ impl<'a> RenderTarget<'a> {
     /// Construct a write-only target: no pass reads it, and a four-sample
     /// pass that would load it draws at one sample instead.
     #[inline]
+    #[cfg(feature = "testing")]
     pub(crate) fn view_only(view: &'a wgpu::TextureView) -> Self {
         Self {
             view,

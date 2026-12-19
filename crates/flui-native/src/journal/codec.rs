@@ -2549,6 +2549,7 @@ fn window_state_to_wire(state: &RecordedWindowState) -> DtoResult<wire::WindowSt
         interaction,
         cursor_grab,
         level,
+        backdrop,
         capabilities,
     } = (*state.parts).clone();
     Ok(wire::WindowState {
@@ -2614,6 +2615,7 @@ fn window_state_to_wire(state: &RecordedWindowState) -> DtoResult<wire::WindowSt
             WindowLevel::AlwaysOnTop => Some(wire::WindowLevel::AlwaysOnTop),
             WindowLevel::AlwaysOnBottom => Some(wire::WindowLevel::AlwaysOnBottom),
         },
+        backdrop,
         capabilities: capabilities_to_wire(capabilities),
     })
 }
@@ -2731,6 +2733,7 @@ fn window_state_from_wire(wire: wire::WindowState) -> DtoResult<RecordedWindowSt
         user_resizing,
         cursor_grab,
         level,
+        backdrop,
         capabilities,
     } = wire;
     let metrics = metrics
@@ -2829,6 +2832,7 @@ fn window_state_from_wire(wire: wire::WindowState) -> DtoResult<RecordedWindowSt
             Some(wire::WindowLevel::AlwaysOnBottom) => WindowLevel::AlwaysOnBottom,
             Some(other) => return Err(unread(other.name())),
         },
+        backdrop,
         capabilities: capabilities_from_wire(capabilities)?,
     };
     Ok(RecordedWindowState {

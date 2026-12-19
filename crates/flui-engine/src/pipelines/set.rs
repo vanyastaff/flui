@@ -100,6 +100,8 @@ pub(crate) struct PipelineSet {
     /// pass sample count (`Samples::index`).
     pub(super) external_yuv: [Option<crate::pipelines::external_yuv::ExternalYuvPipeline>; 2],
     pub(super) path_shadow: Option<crate::replay::path_shadow::PathShadowPipeline>,
+    /// A partial frame's clear of its damage, blending off (ADR-0469 §2).
+    pub(super) background_clear: Option<crate::replay::background_clear::BackgroundClearPipeline>,
     pub(super) clip_mask: Option<crate::replay::clip_mask::ClipMaskPipeline>,
 
     pub(super) surface_format: wgpu::TextureFormat,
@@ -215,7 +217,12 @@ impl PipelineSet {
                 reason: "fragment program pipelines unavailable for target format".to_owned(),
             });
         };
-        programs.ensure_fragment_program(gpu, program, BlendMode::SrcOver, false)?;
+        programs.ensure_fragment_program(
+            gpu,
+            program,
+            BlendMode::SrcOver,
+            crate::pipelines::fragment_program::ProgramGeometry::Quad,
+        )?;
         Ok(())
     }
 
@@ -316,6 +323,20 @@ impl PipelineSet {
         let format = self.surface_format;
         self.path_shadow
             .get_or_insert_with(|| crate::replay::path_shadow::PathShadowPipeline::new(gpu, format))
+    }
+
+    /// The pipeline of a partial frame's background clear, built the first
+    /// time a frame draws one the warm-up has not reached.
+    pub(crate) fn background_clear(
+        &mut self,
+        device: &wgpu::Device,
+    ) -> &crate::replay::background_clear::BackgroundClearPipeline {
+        let gpu =
+            PipelineDevice::on_frame(device, self.driver_cache.as_ref(), &self.mid_frame_builds);
+        let format = self.surface_format;
+        self.background_clear.get_or_insert_with(|| {
+            crate::replay::background_clear::BackgroundClearPipeline::new(gpu, format)
+        })
     }
 
     /// The run pipelines of a pass at `samples`.
@@ -769,6 +790,7 @@ impl PipelineSet {
             portable_coverage: None,
             external_yuv: [None, None],
             path_shadow: None,
+            background_clear: None,
             clip_mask,
             surface_format,
             driver_cache: gpu.owned_cache(),
@@ -835,6 +857,18 @@ fn create_glyph_atlas_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGrou
                 binding: 2,
                 visibility: wgpu::ShaderStages::FRAGMENT,
                 ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+            // The coverage table (`resources::glyph_coverage`), read by
+            // `textureLoad` alone.
+            wgpu::BindGroupLayoutEntry {
+                binding: 3,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
                 count: None,
             },
         ],

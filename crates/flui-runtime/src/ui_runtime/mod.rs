@@ -567,4 +567,7 @@ mod frame_commit_state_tests;
 mod frame_failure_recovery_tests;
 
 #[cfg(test)]
+mod frame_failure_paint_tests;
+
+#[cfg(test)]
 mod tests;

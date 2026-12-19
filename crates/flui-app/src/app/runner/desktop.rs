@@ -145,8 +145,8 @@ pub(super) fn install_desktop_window<V>(
 where
     V: View + Clone + 'static,
 {
-    let presentation_window = super::presentation_window(Rc::clone(&host_window))
-        .with_pointer_resampling(config.pointer_resampling);
+    let presentation_window =
+        super::configured_presentation_window(Rc::clone(&host_window), config);
     let (is_main_window, first_mount) = match installed {
         InstalledWindow::Main => (true, None),
         InstalledWindow::Opened(first_mount) => (false, Some(first_mount)),
@@ -471,6 +471,14 @@ pub(super) struct DesktopFrameDriver {
     pub(super) first_mount: Option<Rc<super::window_host::FirstMount>>,
 }
 
+/// The UI runtime a window's frame ran in and the window's presentation in
+/// it: what a present that did not wait for the refresh reads to pace the
+/// window's next frame (`DesktopFrameDriver::pace_unblocked_present`).
+pub(super) type WindowRuntime<'a> = (
+    &'a crate::app::ui_runtime::UiRuntime,
+    flui_foundation::PresentationId,
+);
+
 /// Presentation-owned pacing sources, retained even while its driver is leased.
 pub(super) struct DesktopWakeDeadlines {
     pub(super) fallback: Rc<FallbackWake>,
@@ -552,15 +560,45 @@ impl DesktopFrameDriver {
         }
     }
 
-    /// A frame of the window presented at `at`, settled after the wake that
-    /// submitted it: the first reveals the window, and the pacing fallback
-    /// stands down, as for a frame that presented within its wake.
-    fn after_presented(&self, at: web_time::Instant) {
-        // The present is recorded before the reveal runs platform code, so
-        // a panic there leaves the pacing it paced.
+    /// A frame of the window presented at `at`, in its wake or settled after
+    /// the wake that submitted it: the pacing fallback stands down, a present
+    /// that did not wait for the refresh paces the next frame
+    /// ([`Self::pace_unblocked_present`], given the window's runtime), and the
+    /// first reveals the window. Both pacing steps come before the reveal
+    /// runs platform code, so a panic there leaves the window paced.
+    pub(super) fn after_presented(&self, at: web_time::Instant, paced: Option<WindowRuntime<'_>>) {
         self.deadlines.fallback.record_present(at);
+        if let Some((ui_runtime, presentation)) = paced {
+            self.pace_unblocked_present(ui_runtime, presentation, at);
+        }
         if self.deadlines.first_reveal.after_frame(true, at) {
             self.reveal();
+        }
+    }
+
+    /// A frame of the window presented at `at` in a mode whose present does
+    /// not wait for the refresh (`Mailbox`, `Immediate` on a surface the
+    /// display paces, ADR-0462 §2): nothing held the loop to the display's
+    /// cadence, so a next frame the window still wants (its gate stays open)
+    /// waits for the deadline a frame that presented nothing arms, anchored to
+    /// this present. A window that wants no frame arms nothing, so a still
+    /// window runs no pump at that deadline, and any other present paces
+    /// itself.
+    fn pace_unblocked_present(
+        &self,
+        ui_runtime: &crate::app::ui_runtime::UiRuntime,
+        presentation: flui_foundation::PresentationId,
+        at: web_time::Instant,
+    ) {
+        let wants_frame = keeps_frame_gate_open(
+            ui_runtime.needs_redraw(),
+            ui_runtime.scheduler().is_frame_scheduled(),
+            ui_runtime.has_pending_work(),
+        );
+        if wants_frame && self.raster.paces_by_refresh() {
+            let _deadline = self
+                .deadlines
+                .defer_after_no_present(ui_runtime, presentation, at);
         }
     }
 
@@ -580,7 +618,10 @@ impl DesktopFrameDriver {
         // The reveal runs platform code: contained on its own, so a panic
         // there neither drops the settlements' first one nor skips the
         // wake's frame.
-        let _paced = caught.contain(|| self.after_settled(settled, crate::app::runner::run_now()));
+        let settled_at = crate::app::runner::run_now();
+        let runtime: &crate::app::ui_runtime::UiRuntime = ui_runtime;
+        let _paced =
+            caught.contain(|| self.after_settled(settled, settled_at, (runtime, presentation)));
         let deferred = caught.contain(|| self.turn(ui_runtime, presentation));
         // The outcome of a reassemble this turn ran names what its frame left behind (ADR-0394
         // §2): a turn whose gate deferred the frame leaves it for the turn that draws, and one
@@ -601,10 +642,15 @@ impl DesktopFrameDriver {
 
     /// Pace the window on what its frames a raster thread finished became,
     /// as on a frame of the wake itself.
-    fn after_settled(&self, settled: ThreadSettled, at: web_time::Instant) {
+    fn after_settled(
+        &self,
+        settled: ThreadSettled,
+        at: web_time::Instant,
+        window: WindowRuntime<'_>,
+    ) {
         match settled {
             ThreadSettled::Nothing => {}
-            ThreadSettled::Presented => self.after_presented(at),
+            ThreadSettled::Presented => self.after_presented(at, Some(window)),
             ThreadSettled::NotPresented => {
                 if self.deadlines.first_reveal.after_frame(false, at) {
                     self.reveal();
@@ -714,7 +760,10 @@ impl DesktopFrameDriver {
         // each is contained and the first panic resumes once both ran.
         if let Some(owned) = plugin_frame {
             let mut caught = FirstPanic::new();
-            let _paced = caught.contain(|| self.after_presented(crate::app::runner::run_now()));
+            // A plugin's scene is not presented through the window's swap
+            // mode, so its present arms no refresh pacing.
+            let _paced =
+                caught.contain(|| self.after_presented(crate::app::runner::run_now(), None));
             let _served = caught.contain(|| owned.finish(ui_runtime, &self.raster));
             // No widget frame runs while the plugin draws, which may be for
             // as long as the window lives: a window opened through
@@ -793,7 +842,9 @@ impl DesktopFrameDriver {
         // and presented nothing (`FirstReveal`). A frame a raster thread
         // still holds is neither: its settlement wakes and paces the window.
         match after_pump(presented, self.raster.has_pending(), keeps_gate_open) {
-            AfterPump::Presented => self.after_presented(pace_now),
+            AfterPump::Presented => {
+                self.after_presented(pace_now, Some((&*ui_runtime, presentation)));
+            }
             AfterPump::Held => {}
             AfterPump::NotPresented { defer } => {
                 if defer {

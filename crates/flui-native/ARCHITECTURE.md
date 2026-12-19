@@ -175,7 +175,14 @@ trait depends on `flui-platform` instead.
   and `Win32Window::set_backdrop` answers the same; every write of the
   attribute takes the gate's proof. A refusal of the desktop window manager
   is `ApplyError::Platform`. A Win32 window opens on Mica through the same
-  gate. AppKit draws `System` as `NSVisualEffectView`'s window-background
+  gate. The snapshot's `backdrop` says whether a material is drawn behind
+  the content, whatever drew it (ADR-0469 §1): Win32 reads
+  `DWMWA_SYSTEMBACKDROP_TYPE` back and AppKit reads which view holds FLUI's
+  (`draws_backdrop` in each `backdrop.rs`), the Mica a window opens on, an
+  applied `SetMaterial` and the extensions' `set_backdrop` included, and each
+  path that writes a backdrop publishes the snapshot after its write; the
+  hosts that draw none report `false`, and headless reports the material
+  its policy opened with or its last applied `SetMaterial` drew. AppKit draws `System` as `NSVisualEffectView`'s window-background
   material behind FLUI's view, on the main thread every AppKit window is
   made on. Where the OS draws a material and the host does not yet (UIKit,
   Android from API 31 with cross-window blur on), the capability is
@@ -4048,10 +4055,10 @@ broken iOS build is at least loud.
 **Replacement coverage.** A manual simulator run (a Metal device and a rendered
 frame from the app's own log, plus a screenshot) for the
 end-to-end path, and three host-run unit tests on `display.rs`'s bounds
-arithmetic. The engine-side portability fix this uncovered —
-`required_limits` clamped to the adapter's own, because the simulator's Metal
-adapter caps `max_inter_stage_shader_variables` at 15 where
-`wgpu::Limits::default()` asks for 16 — carries a comment at the clamp.
+arithmetic. The engine-side portability fix this uncovered, the requested
+device limits lowered to the adapter's own (`negotiated_limits`) because the
+simulator's Metal adapter caps `max_inter_stage_shader_variables` at 15 where
+`wgpu::Limits::default()` asks for 16, carries a comment at the clamp.
 
 ### macOS and iOS share the `objc2` binding stack
 

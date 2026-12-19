@@ -7,7 +7,7 @@ use flui_foundation::sync::CrossThreadMutex;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use flui_app::testing::{HeadlessRun, HeadlessRunHandle, RunExit, StandInRenderer, TeardownStep};
@@ -52,9 +52,6 @@ struct Observed {
     disposed: Rc<Cell<u32>>,
     /// The root's rebuild, once it is mounted.
     rebuild: Rc<RefCell<Option<RebuildHandle>>>,
-    /// While set, the leaf under the load fails its paint: the frame is
-    /// dropped.
-    fail_paint: Arc<AtomicBool>,
     /// How many times the leaf under the load painted.
     paints: Arc<std::sync::atomic::AtomicU32>,
     /// The presentation the root's next build closes, and what the close
@@ -132,29 +129,26 @@ impl std::future::Future for GatedLoad {
     }
 }
 
-/// A leaf whose paint fails while `armed` is set: the pipeline drops the
-/// frame for it (`RenderError::Poisoned`).
+/// A leaf that counts its paints.
 #[derive(Clone)]
-struct PaintTrip {
-    armed: Arc<AtomicBool>,
+struct PaintCount {
     paints: Arc<std::sync::atomic::AtomicU32>,
 }
 
 #[derive(Debug)]
-struct PaintTripBox {
-    armed: Arc<AtomicBool>,
+struct PaintCountBox {
     paints: Arc<std::sync::atomic::AtomicU32>,
 }
 
-impl flui_foundation::inspect::Inspect for PaintTripBox {
+impl flui_foundation::inspect::Inspect for PaintCountBox {
     fn kind(&self) -> &'static str {
-        "PaintTripBox"
+        "PaintCountBox"
     }
 
     fn inspect(&self, _: &mut flui_foundation::inspect::Fields<'_>) {}
 }
 
-impl RenderBox for PaintTripBox {
+impl RenderBox for PaintCountBox {
     type Arity = Leaf;
     type ParentData = BoxParentData;
 
@@ -167,20 +161,15 @@ impl RenderBox for PaintTripBox {
 
     fn paint(&self, _ctx: &mut PaintContext<'_, Leaf>) {
         self.paints.fetch_add(1, Ordering::SeqCst);
-        assert!(
-            !self.armed.load(Ordering::SeqCst),
-            "the leaf's paint failed"
-        );
     }
 }
 
-impl RenderView for PaintTrip {
+impl RenderView for PaintCount {
     type Protocol = flui_rendering::protocol::BoxProtocol;
-    type RenderObject = PaintTripBox;
+    type RenderObject = PaintCountBox;
 
-    fn create_render_object(&self, _ctx: &flui_view::RenderObjectContext<'_>) -> PaintTripBox {
-        PaintTripBox {
-            armed: Arc::clone(&self.armed),
+    fn create_render_object(&self, _ctx: &flui_view::RenderObjectContext<'_>) -> PaintCountBox {
+        PaintCountBox {
             paints: Arc::clone(&self.paints),
         }
     }
@@ -188,14 +177,14 @@ impl RenderView for PaintTrip {
     fn update_render_object(
         &self,
         _ctx: &flui_view::RenderObjectContext<'_>,
-        _render_object: &mut PaintTripBox,
+        _render_object: &mut PaintCountBox,
     ) -> flui_rendering::RenderUpdateImpact {
-        // A rebuild repaints, so arming the trip and rebuilding fails a frame.
+        // A rebuild repaints, so the leaf counts each frame a rebuild asks for.
         flui_rendering::RenderUpdateImpact::PAINT
     }
 }
 
-impl View for PaintTrip {
+impl View for PaintCount {
     fn create_element(self: std::rc::Rc<Self>) -> flui_view::element::ElementKind {
         flui_view::element::ElementKind::render_variable(self)
     }
@@ -237,7 +226,6 @@ impl ViewState<ObservedRoot> for ObservedRootState {
             self.observed.closed_from_build.borrow_mut().push(closed);
         }
         let observed = self.observed.clone();
-        let trip = Arc::clone(&self.observed.fail_paint);
         let paints = Arc::clone(&self.observed.paints);
         FutureBuilder::keyed(
             Some(0_u32),
@@ -248,8 +236,7 @@ impl ViewState<ObservedRoot> for ObservedRootState {
                 }) as flui_view::element::BoxedResultFuture<(), ()>
             }),
             Rc::new(move |_, _| {
-                PaintTrip {
-                    armed: Arc::clone(&trip),
+                PaintCount {
                     paints: Arc::clone(&paints),
                 }
                 .boxed()
@@ -535,9 +522,16 @@ pub(crate) fn the_runner_sleeps_until_the_failure_retry_deadline() {
         None,
         "an idle loop sleeps until an event"
     );
-    observed.fail_paint.store(true, Ordering::SeqCst);
-    observed.schedule_rebuild();
-    started.run.run_owner_turn();
+    // A panic that escapes the frame's pipeline segment drops the frame and reports it: a
+    // `tracing` subscriber that panics as the paint pass opens. A render object's paint panic
+    // drops no frame (ADR-0478).
+    flui_rendering::testing::unwind::panics_once_under(
+        flui_rendering::testing::unwind::Trigger::SpanOpens("paint"),
+        || {
+            observed.schedule_rebuild();
+            started.run.run_owner_turn();
+        },
+    );
     let failed_at = started.clock.now();
     let presented = started.renderer.frames_presented();
 
@@ -550,7 +544,6 @@ pub(crate) fn the_runner_sleeps_until_the_failure_retry_deadline() {
         "the retry is due at once, so the loop would spin: {:?} before the failure",
         failed_at.saturating_duration_since(deadline)
     );
-    observed.fail_paint.store(false, Ordering::SeqCst);
     started.run.run_owner_turn();
     assert_eq!(
         started.renderer.frames_presented(),
@@ -1157,6 +1150,59 @@ pub(crate) fn a_given_up_device_renders_again_when_the_application_asks() {
         "the rebuilt device shows the window again"
     );
     join_ok_after_close(started);
+}
+
+/// The application's handle reports the device its windows draw on, from
+/// any thread: none while the device is lost, the adapter the rebuild
+/// answered on once it is back, and none once the application shut down.
+pub(crate) fn the_handle_reports_the_device_the_windows_draw_on() {
+    let observed = Observed::default();
+    let started = start(&observed);
+    let handle = started.handle.clone();
+    let first = std::thread::spawn(move || handle.device_report())
+        .join()
+        .expect("the handle answers off the owner's thread")
+        .expect("the first window placed a device");
+    assert_ne!(first.adapter, "rebuilt adapter");
+
+    started.renderer.name_adapter("rebuilt adapter");
+    started.renderer.fail_recoveries(1);
+    started.renderer.lose_device();
+    observed.schedule_rebuild();
+    started.run.run_owner_turn();
+    assert!(
+        !device_reports(&observed).is_empty(),
+        "the window met the lost device"
+    );
+    assert_eq!(
+        started.handle.device_report(),
+        None,
+        "no device draws while it is lost"
+    );
+
+    let deadline = started
+        .run
+        .wake_deadline()
+        .expect("the failed rebuild asks to be woken for the next");
+    wake_at(&started, deadline);
+    let rebuilt = started
+        .handle
+        .device_report()
+        .expect("the rebuilt device reports");
+    assert_eq!(rebuilt.adapter, "rebuilt adapter");
+    assert_eq!(
+        (rebuilt.backend, rebuilt.kind, &rebuilt.reduced_limits),
+        (first.backend, first.kind, &first.reduced_limits),
+        "only the adapter moved"
+    );
+
+    let handle = started.handle.clone();
+    join_ok_after_close(started);
+    assert_eq!(
+        handle.device_report(),
+        None,
+        "a closed application draws on nothing"
+    );
 }
 
 /// Close the last window and join the run.
@@ -1806,6 +1852,10 @@ fn runner_close() {
             (
                 "a_lost_device_waits_out_its_rebuild_backoff",
                 a_lost_device_waits_out_its_rebuild_backoff,
+            ),
+            (
+                "the_handle_reports_the_device_the_windows_draw_on",
+                the_handle_reports_the_device_the_windows_draw_on,
             ),
             (
                 "two_windows_draw_on_one_device",

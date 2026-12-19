@@ -5,6 +5,7 @@ use flui_painting::paint::BlendMode;
 
 use crate::pipelines::{
     effects::GradientKind,
+    fragment_program::ShaderGeometryKind,
     set::PipelineSet,
     variants::{PORTER_DUFF_MODES, PipelineKey, Samples},
 };
@@ -18,6 +19,9 @@ pub(crate) enum DeferredPipeline {
     ClipMasks,
     /// The mask, blur and tile pipelines of a path shadow.
     PathShadow,
+    /// The clear a partial frame opens with: first, since every partial
+    /// frame draws it.
+    BackgroundClear,
     /// The composite of an isolated source and its coverage.
     PortableCoverage,
     /// The tessellated shape drawn into the isolation targets.
@@ -50,8 +54,8 @@ pub(crate) enum DeferredPipeline {
     ImageShader {
         /// The blend mode of the draw.
         mode: BlendMode,
-        /// Drawn over a mesh, not a quad.
-        mesh: bool,
+        /// What the draw covers: its rounded box, a mesh or a textured mesh.
+        geometry: crate::pipelines::fragment_program::ShaderGeometryKind,
     },
     /// The two-plane Y'CbCr pipeline of an external texture, in a pass at
     /// this count.
@@ -74,8 +78,10 @@ impl PipelineSet {
         let can_filter_image = self.textures.can_filter_image();
         // The four-sample twins of the first set come first: a frame that
         // draws a path opens a four-sample pass (ADR-0454 §1).
+        // Then the background clear every partial frame draws.
         let mut deferred = vec![
             DeferredPipeline::FourSample,
+            DeferredPipeline::BackgroundClear,
             DeferredPipeline::ClipMasks,
             DeferredPipeline::PathShadow,
         ];
@@ -113,8 +119,13 @@ impl PipelineSet {
         }
         for mode in PORTER_DUFF_MODES {
             if !crate::pipelines::variants::coverage_must_not_fold(mode) {
-                deferred.push(DeferredPipeline::ImageShader { mode, mesh: false });
-                deferred.push(DeferredPipeline::ImageShader { mode, mesh: true });
+                for geometry in [
+                    ShaderGeometryKind::Quad,
+                    ShaderGeometryKind::Mesh,
+                    ShaderGeometryKind::TexturedMesh,
+                ] {
+                    deferred.push(DeferredPipeline::ImageShader { mode, geometry });
+                }
             }
         }
         deferred.push(DeferredPipeline::ExternalYuv(Samples::One));
@@ -166,6 +177,9 @@ impl PipelineSet {
             DeferredPipeline::PathShadow => {
                 let _ = self.path_shadow(device);
             }
+            DeferredPipeline::BackgroundClear => {
+                let _ = self.background_clear(device);
+            }
             DeferredPipeline::PortableCoverage => {
                 let _ = self.portable_coverage(device);
             }
@@ -205,9 +219,9 @@ impl PipelineSet {
             DeferredPipeline::FilteredComposite(mode) => {
                 let _ = self.filtered_texture_composite(device, mode);
             }
-            DeferredPipeline::ImageShader { mode, mesh } => {
+            DeferredPipeline::ImageShader { mode, geometry } => {
                 if let Some((gpu, programs)) = self.fragment_programs_on(device) {
-                    let _ = programs.get_or_build_image_shader(gpu, mode, mesh);
+                    let _ = programs.get_or_build_image_shader(gpu, mode, geometry);
                 }
             }
             DeferredPipeline::ExternalYuv(samples) => {
@@ -234,6 +248,7 @@ impl PipelineSet {
             portable_coverage,
             external_yuv,
             path_shadow,
+            background_clear,
             clip_mask,
             // The warm-up's builds are no frame's: its count is not taken.
             mid_frame_builds: _,
@@ -286,6 +301,9 @@ impl PipelineSet {
         if self.path_shadow.is_none() {
             self.path_shadow = path_shadow;
         }
+        if self.background_clear.is_none() {
+            self.background_clear = background_clear;
+        }
         if self.portable_coverage.is_none() {
             self.portable_coverage = portable_coverage;
         }
@@ -310,8 +328,8 @@ mod tests {
     const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
     const FIRST_SET_PIPELINES: u32 = 36;
-    const DEFERRED_ENTRIES: usize = 163;
-    const DEFERRED_PIPELINES: u32 = 196;
+    const DEFERRED_ENTRIES: usize = 170;
+    const DEFERRED_PIPELINES: u32 = 203;
     const TWO_SOURCE_ENTRIES: usize = 42;
 
     fn deferred_counts(device: &wgpu::Device) -> (usize, u32) {
@@ -359,9 +377,14 @@ mod tests {
         let (entries, pipelines) = deferred_counts(&device);
         assert_eq!(deferred.len(), entries);
         assert_eq!(
-            deferred[0],
-            DeferredPipeline::FourSample,
-            "a frame that draws a path opens a four-sample pass (ADR-0454 §1)"
+            deferred[..3],
+            [
+                DeferredPipeline::FourSample,
+                DeferredPipeline::BackgroundClear,
+                DeferredPipeline::ClipMasks
+            ],
+            "a frame that draws a path opens a four-sample pass (ADR-0454 §1), every partial \
+             frame clears its damage, and a rounded clip is the likeliest of the rest"
         );
         let first_mode = deferred
             .iter()
@@ -435,9 +458,12 @@ mod tests {
         let built = PipelineLibrary::on_frame(&device, None, FORMAT);
         assert_eq!(
             built.take_pipeline_builds(),
-            FIRST_SET_PIPELINES + 1,
-            "a library a frame builds whole reports the set and the downsampler"
+            FIRST_SET_PIPELINES + crate::resources::mipmap::GpuMipmapGenerator::PIPELINES,
+            "a library a frame builds whole reports the set and the RGBA8 downsampler"
         );
+        // An adapter that cannot render `Rgba16Float` builds a library: the float
+        // downsampler waits for the first wide image with a mip chain.
+        assert!(!built.mipmaps().has_wide_pipeline());
     }
 
     #[test]

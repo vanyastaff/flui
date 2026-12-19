@@ -24,15 +24,15 @@ Design decisions are recorded under [Mapping decisions](#mapping-decisions).
 | Per-UI runtime text context | `text_layout/context.rs` | `FontCollection` (the app's shared, add-only fontique collection), `HostFontFeed` (the host's faces, added off the owner thread), `HostFaceCache` (what the feed delivered, for a restart's fresh collection) and `TextContext` (one UI runtime's Parley font and layout contexts over it, used through `&mut`); constructed by the runtime, one context per UI runtime; every `TextPainter` measurement shapes on it |
 | Parley shaping | `parley_text/{shape,shape_cache,caret}.rs`, `parley_text/shape/display.rs` | `TextContext::shape`: a `ParagraphSpec` (styled spans, width, line height, direction, `max_lines`, ellipsis) to a `ParagraphLayout` whose `metrics()` read the laid-out lines, whose `to_shaped()` is the paragraph paint records, and whose caret, hit-test, selection, line and word queries `TextPainter` answers from (decision 15) |
 | Text boundaries | `text_boundaries.rs` | Grapheme and word boundaries over ICU4X, the segmenters Parley clusters with: what hit-testing snaps to and word selection picks from, and what `flui-widgets`' editor steps through (ADR-0416 §6); each query segments from the start of its line |
-| Raster side | `glyphs/{mod,key,registry,rasterizer,colr,bitmap,msdf}.rs` | `GlyphKey` (a face named by font blob, plus MSDF mode), `FontRegistry` (faces and interned variation instances), `FontRasterizer` (unified `skrifa` scaler for outlines, `COLRv0`/`COLRv1`, bitmap strikes, and 3-channel MSDF), `GlyphRasterizer`, `PlacedGlyph`, `GlyphImage` |
-| Paint values | `paint/{style,path,shader,effects,image,ktx2,clipping,blend_mode,canvas}.rs`, `paint/path/` | `Paint`, `Path` (with shape hint, `PathOp` boolean ops, `DashPattern`, `PathMeasure`, and `hit_test`), shaders (`GradientColorSpace::Srgb` and `Oklab`, plus Naga AST-validated WGSL `FragmentProgram`s), filters (`Blur` with `TileMode`, `Dilate`, `Erode`, `Matrix`, `ColorLut` 1D and 3D LUTs), images (`Rgba8` and `Ktx2Image` `BC1`/`BC3`/`BC7`/`ETC2`/`ASTC`/`RGBA8` containers with mipmaps, decoded by `Image::decode` and on the CPU for `BC7`, `ETC2` and `ASTC` only with `ktx2-software-decode`, ADR-0431), clip and blend modes: the vocabulary the recorder records. `BlendMode::coverage_class` is the one classification coverage, compositing and damage route on; it and every blend predicate derived from it, `ColorFilter::modifies_transparent_black` and `Color::blend` name every mode with no wildcard arm |
+| Raster side | `glyphs/{mod,key,registry,rasterizer,color_glyph,colr,svg,bitmap,msdf}.rs`, `glyphs/svg/{document,convert,raster}.rs` | `GlyphKey` (a face named by font blob, plus MSDF mode), `FontRegistry` (faces and interned variation instances, and which glyphs draw in colour), `FontRasterizer` (unified `skrifa` scaler for outlines, `COLRv0`/`COLRv1`, `SVG ` glyphs through a bounded subset interpreter (ADR-0476), bitmap strikes, and 3-channel MSDF; `color_image`, where a key's colour image lies without drawing it), `ColorImage`, `GlyphRasterizer`, `PlacedGlyph`, `GlyphImage` |
+| Paint values | `paint/{style,path,shader,effects,image,ktx2,clipping,blend_mode,canvas}.rs`, `paint/path/` | `Paint`, `Path` (with shape hint, `PathOp` boolean ops, `DashPattern`, `PathMeasure`, and `hit_test`), shaders (`GradientColorSpace::Srgb` and `Oklab`, plus Naga AST-validated WGSL `FragmentProgram`s), filters (`Blur` with `TileMode`, `Dilate`, `Erode`, `Matrix`, `ColorLut` 1D and 3D LUTs), images (pixels in `ImagePixels::Rgba8`, or `Rgba16Float` for one wider than sRGB, or a `Ktx2Image` of `BC1`/`BC3`/`BC7`/`ETC2`/`ASTC`/`RGBA8` blocks with mipmaps, read through `Image::content`, parsed by `Image::decode` and decoded on the CPU only by the reader that needs pixels, `BC7`, `ETC2` and `ASTC` only with `ktx2-software-decode`, ADR-0431, ADR-0474), clip and blend modes: the vocabulary the recorder records. `BlendMode::coverage_class` is the one classification coverage, compositing and damage route on; it and every blend predicate derived from it, `ColorFilter::modifies_transparent_black` and `Color::blend` name every mode with no wildcard arm |
 | Scene 3D | `scene3d.rs`, `scene3d/{camera,mesh,bvh,glb,light,radiance,scene}.rs` | `Camera3d` (`Perspective` and `Orthographic` projections, `screen_to_ray`), `Mesh3d` (`Vertex3d`, `quad`/`cube`/`uv_sphere`, Khronos binary glTF 2.0 `.glb` loader and encoder), `MeshBvh` (binned SAH BVH and watertight `f64` Möller-Trumbore raycasting), `SurfaceContent` (`Image` and depth-bounded `SurfacePicture`, ADR-0414), `Scene3d` (`PbrMaterial`, directional lights, at most `MAX_PUNCTUAL_LIGHTS` point and spot lights as `PunctualLight3d`, and an `EnvironmentLight3d` of `RadianceSh9` spherical-harmonic radiance, projected from an equirectangular image on the CPU, ADR-0435), and `CardScene3d` (`Card3d` with `4x4` `Matrix4`, shared depth testing, and `WBOIT`), recorded via `Canvas::draw_scene3d` and `Canvas::draw_card_scene3d` (`DrawOp::Spatial`) |
 | Painted values | `paint_value.rs` | `PaintValue<T>`: a value a render object paints, `Fixed` by its view or `Live`, a `LiveValue` that reads one field of its owner's `PaintSource` (a `PaintRecord` in a `flui_foundation::Hosted`) at paint; the field is a `RecordField<I>` of the record's tuple, read by this crate's sealed `PaintField`, so no application code runs at paint (`paint_field_is_sealed`); values that read one source share its subscription, which the render object holds while attached (ADR-0423 §3, Proposed, whose first step this is) |
-| Style values | `styling/*.rs`, `lerp_impls.rs` | `Color` (straight-alpha sRGB; `lerp` in premultiplied Oklab), `LinearRgba` (unclamped linear RGBA / Display P3), borders, radii, decorations, gradients, shadows |
+| Style values | `styling/*.rs`, `lerp_impls.rs` | `Color` (straight-alpha, extended-range sRGB encoding, `display_p3` for a wide colour; `lerp` in premultiplied Oklab), `LinearRgba` (unclamped linear RGBA / Display P3), borders, radii, decorations, gradients, shadows |
 | Text values | `typography/*.rs` | `TextStyle`, spans, alignment, decoration (`TextDecoration`, `DecorationThickness`), metrics |
 | Layout-facing values | `alignment.rs`, `box_fit.rs`, `typography/text_baseline.rs` | `Alignment` and its directional form, `BoxFit`/`BoxShape`/`FittedSizes` at the root; `TextBaseline` in `typography` |
 | Decorations | `styling/box_decoration_paint.rs`, `styling/table_border_paint.rs` | `BoxDecoration::paint` / `BoxDecoration::hit_test`, `TableBorder::paint`: a decoration value records itself |
-| Test support | `testing.rs`, `testing/colr_font.rs` | `record`, the collection and host-scan queries tests read, `EVERY_BLEND_MODE`, a list a compile-time match keeps complete, and `colrv1_gradient_font`, a generated `COLRv1` face that draws a colour glyph on any host (`testing` feature) |
+| Test support | `testing.rs`, `testing/colr_font.rs`, `testing/bitmap_font.rs`, `testing/svg_font.rs`, `testing/font_file.rs` | `record`, the collection and host-scan queries tests read, `EVERY_BLEND_MODE`, a list a compile-time match keeps complete, and generated fonts that draw a colour glyph on any host: `colrv1_gradient_font` (a `COLRv1` gradient), `colrv1_foreground_font` (a `COLRv1` glyph painting the foreground), `colrv1_large_font` (a `COLRv1` glyph wider than the compositor draws at 256 px), `colrv1_variable_font` (a `COLRv1` glyph whose paint varies with `wght`), `sbix_strike_font` (an `sbix` bitmap strike), `sbix_strikes_font` (several, each with its origin offset), `svg_glyph_font` (an `SVG ` table of `SvgDocument`s, plain, gzip, stored as given or a prefix of the document before, with an optional `CPAL` palette), `svg_glyph_font_over_strike` (an `SVG ` glyph over an `sbix` strike), `svg_glyph_font_over_colr` (an `SVG ` glyph under `colrv1_large_font`'s paint), `svg_paths_font` (a glyph of many paths, for timing) and `gzip_member`, written by the `font_file.rs` table writer (`testing` feature) |
 | Pixel comparison | `pixels.rs`, `pixels/{diff,golden}.rs` | `compare_rgba8`, the one per-channel metric of two RGBA8 frames, and `GoldenStore`, a directory of reference PNGs beside the `goldens.toml` that names the adapter they were drawn on and its tolerance, which compares, blesses and writes the actual, expected and diff images (`pixels` feature, ADR-0400 §6) |
 
 ---
@@ -71,7 +71,14 @@ colour, blend mode, and anti-alias flag, while keeping an already-finite paint
 unchanged), and a scope marker under a non-finite
 transform is kept under the
 identity, so every scope stays balanced and the list's extents stay finite.
-`DisplayList::non_finite` counts the refusals, `append` sums them and
+An op under a finite transform with a perspective row
+(`Matrix4::has_perspective_row`) is refused the same way
+([ADR-0465](../../docs/adr/ADR-0465-a-canvas-op-recorded-under-a-perspective-row-is-refused-at-recording-and-perspective-is-drawn-by-a-transform-layer.md)
+§2), except that its save-layer composites a transparent `SrcOver` paint, so
+no command of a list holds a perspective row; a `Transform3d` layer draws under
+a camera. The canvas keeps one `transform_refusal` beside its matrix, read from each
+product, since a later factor can clear a perspective row.
+`DisplayList::refused` counts the refusals by reason, `append` sums them and
 `Canvas::finish` warns once when one is not zero. The canvas has no
 finiteness `debug_assert!`, so a release build and the dev profile do the
 same thing; a finite value too large for the engine's `f32` payload stays the
@@ -273,16 +280,46 @@ them into `offset` rounds the fraction at the translation's magnitude. A glyph
 whose pen alone is outside the `i32` range is omitted
 (`placed_glyphs_omit_a_pen_the_split_would_saturate`). For a non-negative
 position these are the rules cosmic-text placed glyphs with; cosmic-text
-truncated, which placed a glyph differently on each side of 0. The atlas draws through the `GlyphRasterizer` trait: a key type
+truncated, which placed a glyph differently on each side of 0.
+`ShapedRun::grid_placement` returns the `GridPlacement` that rule computes once per run, and
+`GridPlacement::place` places one glyph by it: the engine places a colour glyph of a field-route
+run on the device grid that way, after `FontRegistry::is_color_glyph` names it as drawn in
+colour from its `COLR` paint, its `SVG ` glyph or colour bitmap (ADR-0471 §2, ADR-0476 §1,
+`the_face_names_its_color_glyphs`), and culls it by `FontRasterizer::color_image`: the box the
+raster of a key lies in, read through the code the raster runs (the same strike, paint,
+variation location, synthetic skew and subpixel offset) without compositing it, or
+`ColorImage::Oversized` where the `COLR` paint or `SVG ` glyph is wider than the compositor
+draws and the raster is the outline (`a_color_image_lies_where_its_raster_lies`).
+The atlas draws through the `GlyphRasterizer` trait: a key type
 plus `rasterize(&mut self, key)`, deterministic per key, with `None` for a key
 the rasterizer cannot draw (the atlas does not place it and asks again next
 use). `FontRasterizer` implements it with `GlyphKey`: blob id and face index,
-glyph id, exact size bits, an interned variation instance, a horizontal
+glyph id, the size rounded to `GlyphKey::SIZE_STEP` (a quarter pixel, so a font size
+animated through layout rasterizes once per step, not once per frame,
+`a_font_size_animation_rasterizes_one_glyph_per_size_step` in flui-engine), an interned
+variation instance, a colour-glyph foreground (the text's colour made opaque, set by
+`FontRegistry::color_glyph_foreground` on every route and only for a glyph whose `COLR` paint
+reads `CPAL` index `0xFFFF` or whose `SVG ` glyph paints `currentColor`, either form being the
+one drawn at some size; a shadow keys none, `a_colr_foreground_glyph_paints_in_its_runs_colour` and
+`a_colour_animation_rasterizes_again_only_a_glyph_whose_paint_reads_the_foreground` in
+flui-engine), a horizontal
 quarter-pixel bin, hinting, MSDF mode and synthesis. A `VariationId` carries the random
 identity of the `FontRegistry` that minted it, so a rasterizer over another
 registry refuses it instead of drawing its own instance at the same index. It
-drives `skrifa` 0.49 outlines, `COLRv0`/`COLRv1` paint graphs and embedded
-bitmap strikes with `zeno`'s analytic scanline coverage, matching the recorded
+drives `skrifa` 0.49 outlines, `COLRv0`/`COLRv1` paint graphs, `SVG ` glyphs and embedded
+bitmap strikes, in that order of preference for colour (a strike drawn smaller than its size
+averaged over the area each pixel covers, `a_strike_drawn_smaller_averages_the_texels_each_pixel_covers`, and one drawn larger
+interpolated, `a_strike_drawn_larger_interpolates_between_its_texels`), with `zeno`'s
+analytic scanline coverage. An `SVG ` glyph is read by `glyphs::svg`, a bounded subset
+interpreter (ADR-0476): its document's stored and inflated bytes, the `<` and `=` the parser
+reserves for, its nodes, the walk's visits and depth, operations, segments, clip shapes,
+references and nesting are each bounded before the work they bound, a glyph that uses more is
+refused and draws its outline, and its raster's passes shrink the side its image may have. The
+registry caches each conversion or refusal per face and glyph within 512 entries and 8 MiB,
+keeping it before it counts or logs a refusal, so a refusal is read and counted once
+(`svg_glyphs_drawn_as_fallback`), and each document per face, offset and length. The converted
+operations keep `currentColor` and `CPAL` variables symbolic until the raster resolves them
+from the key. Outlines match the recorded
 bitmaps `tests/parley_oracle.rs` checks bit for bit on
 Parley-shaped Latin, Cyrillic and Greek (Roboto) and icon glyphs (Material
 Icons), against bitmaps recorded from cosmic-text before it was removed
@@ -619,7 +656,7 @@ a Black by five thirds. The constants are the interpolation `SkScalerContext`
 uses (`kStdFakeBoldInterpKeys` `{9, 36}`, `kStdFakeBoldInterpValues`
 `{1/24, 1/32}`), recalled from Skia source and not checked against a clone.
 The contour emboldener moves each point by its strength on each side, so the
-strength passed is half the width. Colour (`COLR`) and bitmap glyphs are drawn
+strength passed is half the width. Colour (`COLR`, `SVG `) and bitmap glyphs are drawn
 without the growth. `Synthesis::embolden_width` is the width at a size. A
 glyph on `flui-engine`'s field route is rasterized at the canonical 48 px,
 whose ratio is 1/32; the run's own device size may ask for up to 1/24, and the
@@ -751,10 +788,16 @@ divided by the mixed alpha (`from_premultiplied_oklab`), as CSS Color 4 does:
 red to transparent stays red, `(255, 0, 0, 128)`. When the mixed alpha is zero
 there is nothing to weight by and the components mix straight. `t = 0` and
 `t = 1` return the endpoints exactly (the round trip through Oklab and `u8` is
-not exact), out-of-gamut channels clamp, and a NaN `t` returns the beginning.
+not exact), each channel stays within the range its endpoints span and `0.0..=1.0` (a mix of
+two Display P3 colours stays wide, one of two sRGB colours stays in sRGB), and a NaN `t` returns
+the beginning.
 `Color::lerp` clamps `t`; `Lerp for Color` is the same path without the clamp.
 Everything that lerps a colour inherits it: `Tween<Color>`, border sides,
-shadows, decorations and gradient stops. Locked by
+shadows, decorations and gradient stops. A spring over a colour runs on the same
+Oklab vectors and converts back through `from_premultiplied_oklab`, which has no
+endpoints to bound by: it keeps a channel outside `0.0..=1.0` and lands one within
+half a code step of it in the range (`a_spring_keeps_a_display_p3_colour_wide`,
+`flui-animation`). Locked by
 `color_lerp_is_premultiplied_oklab` (`tests/main.rs`).
 
 ### 14. `TextPainter` measures through the context it is given
@@ -1233,8 +1276,9 @@ nearest stop.
 
 ### 20. Serialized paint values pass the constructor's admission rules
 
-`Image` deserialization uses `try_from_rgba8`: a serialized buffer must match
-the checked `width * height * 4` byte count, including zero-sized images.
+`Image` deserialization uses `try_from_pixels`: a serialized buffer must match
+the checked `width * height` times its `pixels`' bytes (`Rgba8` when the wire names none),
+including zero-sized images, and an `Rgba16Float` channel must be finite with its alpha in `0.0..=1.0`.
 Serialization preserves the existing dimensions and byte-array representation.
 `deserialized_images_validate_rgba_dimensions_and_data` in `value_contract`
 checks rejected lengths and dimensions followed by a valid round trip.
@@ -1464,7 +1508,7 @@ and replay contract; actual producer readbacks join the engine's existing
 
 ### Decoding at a size
 
-`Image::decode` (feature `decode`) decodes PNG, JPEG or GIF bytes into RGBA8 pixels at the
+`Image::decode` (feature `decode`) decodes PNG, JPEG or GIF bytes into pixels at the
 source's size, refusing a header whose size passes `MAX_DECODED_IMAGE_BYTES` before any pixel
 decodes. `Image::decode_at(bytes, size_for)` decodes in full under the same limits and keeps the
 size `size_for` answers for the source's size, each axis in `1..=source`: it reduces through
@@ -1472,6 +1516,32 @@ size `size_for` answers for the source's size, each axis in `1..=source`: it red
 filter where both axes keep half or less and a triangle filter where either keeps more, where a
 box drops whole source columns (ADR-0422 §7). It answers a `DecodedImage`: the pixels beside
 the source's size, which layout reads, so a reduced decode lays out as the full one.
+
+A PNG decodes through `png` (`paint/image_png.rs`), which hands over its `cICP` code points; its
+`iCCP` profile is inflated here, bounded at 1 MiB as it inflates. JPEG and GIF decode through
+`image`, which reads a JPEG's APP2 profile. The `cICP` chunk names the colour first, then the
+profile's own `cicp` tag, read with the matrix and range it states, then the profile's curves. PQ
+and HLG over full-range RGB decode scene-referred (`paint/image_hdr.rs`, ADR-0477 §1): linear
+light over 203-nit white, the HLG OOTF applied on the scene luminance for a 1000-nit peak, stored
+as `Rgba16Float` with `ImageRange::Hdr`. A JPEG's gain map, the second image of its Multi-Picture
+Format index with ISO 21496-1 or Ultra HDR XMP metadata, is checked offset by offset, decoded into
+what its base leaves of `MAX_DECODED_IMAGE_BYTES`, reduced by the base's factor and kept as
+`ImageRange::GainMapped` (`paint/image_gain_map.rs`); a map refused for any reason, a panic in its
+decode included, keeps the base SDR and logs `image_gain_map_refused`. `Image::range` carries the
+range, `Image::held_bytes` counts the map with the base, and the display list's fingerprint reads
+both. Another profile converts with `moxcms` into the
+working encoding, extended-range sRGB (`paint/image_profile.rs`, ADR-0470 §3): into linear sRGB
+with extended range, then through the mirrored sRGB transfer, since `moxcms`' own extended curve
+continues the linear segment below zero. A profile that takes sRGB ramps and secondaries to
+themselves within half a code step converts nothing. The result stays RGBA8 where every channel
+lands within `1/510` of `0.0..=1.0`, and is otherwise written again as `Rgba16Float`, which
+`MAX_DECODED_IMAGE_BYTES` bounds at eight bytes a pixel before it is allocated. A 16-bit source
+converts from its own depth, reduced at that depth when it is reduced. A
+grey profile converts the grey, which `moxcms` reads only as grey channels. A profile over 1 MiB, or one `moxcms`
+refuses, decodes as sRGB and logs `image_profile_refused` at `warn` on `flui.painting`
+(`an_icc_tagged_png_converts_at_decode`, `a_refused_profile_decodes_as_srgb`,
+`a_float_image_is_bounded_at_its_stored_depth`, `a_reduced_icc_tagged_png_converts_at_its_size`,
+`a_grey_profile_converts_at_decode`).
 
 `ImageRequest` (`paint/image_request.rs`) is the size a caller asks a decode to keep: `full()`,
 or a `Send + Sync` function of the source's size, whose answer `decode_size` clamps.

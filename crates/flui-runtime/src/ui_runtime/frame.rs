@@ -6,10 +6,10 @@ use crate::frame_failure::{FrameFailureKind, SegmentPhase};
 use crate::held_input::HeldPointerReplay;
 use crate::presentation::PresentationState;
 use crate::renderer_binding::ViewHitTest;
-use flui_foundation::PresentationId;
 use flui_foundation::geometry::Size;
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::panic::catch;
+use flui_foundation::{MemoryHolderKind, PresentationId};
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::pipeline::PipelineOwner;
 use flui_scheduler::__runtime::DriveFrame as _;
@@ -144,9 +144,9 @@ impl UiRuntime {
 
             // The presentation-frame transaction boundary (ADR-0048): a
             // panic that escaped every inner recovery layer (per-element
-            // build recovery substitutes an `ErrorView`; the pipeline's own
-            // `catch_unwind` surfaces layout/paint panics as
-            // `RenderError::Poisoned`) is caught HERE, per presentation, so
+            // build recovery substitutes an `ErrorView`; the pipeline contains
+            // a render object's layout panic as `RenderError::Poisoned` and
+            // its paint panic in the node, ADR-0478) is caught HERE, per presentation, so
             // it poisons at most this presentation's own frame. Without
             // this seam the unwind aborts every later sibling's segment in
             // this same loop and then kills the process through the
@@ -222,6 +222,18 @@ impl UiRuntime {
                     .get()
                     .recovered_panic_kind(recovered);
                 self.report_frame_failure(presentation, kind);
+            }
+            // The paint panics the pipeline committed, in the same place: a
+            // Tail or Scene unwind after paint loses none, and the detail
+            // policy applies before any text leaves the drain (ADR-0478 §5).
+            let paint_panics = presentation
+                .pipeline()
+                .with_mut(flui_rendering::PipelineOwner::take_paint_panics);
+            if !paint_panics.panics.is_empty() {
+                let detail = self.frame_failure_detail.get();
+                for kind in detail.paint_panic_kinds(paint_panics) {
+                    self.report_frame_failure(presentation, kind);
+                }
             }
 
             let result = match attempt {
@@ -701,9 +713,14 @@ impl UiRuntime {
                     })
                 })
         };
+        // The background the window asks for, read before the scene's patch
+        // opens: a version that clears to another one is published with full
+        // damage even when the pipeline paints nothing.
+        let background = presentation.scene_background();
         let painted = {
             let pipeline = presentation.pipeline();
             scene.produce(
+                background,
                 |writer| pipeline.run_frame(writer),
                 banner,
                 || pipeline.scene_frame_node(),
@@ -1188,12 +1205,17 @@ impl UiRuntime {
                 hover_panic.contain(|| {
                     raster_counters = sink.take_raster_counters();
                 });
+                let mut gpu_fault = None;
+                hover_panic.contain(|| {
+                    gpu_fault = sink.take_gpu_fault();
+                });
                 let held = std::mem::replace(&mut hover_panic, FirstPanic::new());
                 let tail = self.settle_pending_frame(
                     producer,
                     pending,
                     render_verdict,
-                    raster_counters,
+                    raster_counters.as_ref(),
+                    gpu_fault,
                     held,
                 );
                 presented = tail.presented;
@@ -1508,7 +1530,7 @@ impl UiRuntime {
         presentation: &PresentationState,
         submit_at: Instant,
         present_outcome: PresentOutcome,
-        raster: Option<flui_foundation::RasterCounters>,
+        raster: Option<&flui_foundation::RasterCounters>,
         epochs: EpochDisposition,
     ) {
         if let Some((segment_start, segment_end, phases)) = telemetry.segment {
@@ -1530,7 +1552,7 @@ impl UiRuntime {
                     telemetry.epoch,
                     times,
                     present_outcome,
-                    raster,
+                    raster.copied(),
                 ),
                 EpochDisposition::Retain => presentation.clock().record_frame_retaining_epochs(
                     telemetry.cut,
@@ -1538,7 +1560,7 @@ impl UiRuntime {
                     telemetry.epoch,
                     times,
                     present_outcome,
-                    raster,
+                    raster.copied(),
                 ),
             };
             // A GPU time that arrived before this frame was recorded rides on its snapshot. Each
@@ -1587,6 +1609,9 @@ impl UiRuntime {
         // A frame whose sink reported no raster counters carries none of their fields: tracing
         // records an `Option` field only when it is `Some`.
         let raster = snapshot.raster.as_ref();
+        // Each holder's bytes, named `memory_<holder>_bytes` as
+        // `MemoryHolderKind::name` spells them.
+        let held = |kind: MemoryHolderKind| raster.map(|raster| raster.memory.holder(kind));
         tracing::trace!(
             target: "flui.frame",
             event = "frame_telemetry",
@@ -1611,8 +1636,36 @@ impl UiRuntime {
             region_passes = raster.map(|raster| raster.region_passes),
             recording_cache_hits = raster.map(|raster| raster.recording_cache_hits),
             recording_cache_evictions = raster.map(|raster| raster.recording_cache_evictions),
-            recording_cache_bytes = raster.map(|raster| raster.recording_cache_bytes),
+            memory_pinned_bytes = raster.map(|raster| raster.memory.pinned),
+            memory_cache_bytes = raster.map(|raster| raster.memory.cache),
+            memory_transient_bytes = raster.map(|raster| raster.memory.transient),
+            memory_retained_bytes = raster.map(|raster| raster.memory.retained),
+            memory_budget_bytes = raster.map(|raster| raster.memory.budget),
+            memory_overrun_bytes = raster.map(|raster| raster.memory.overrun),
+            memory_retained_images_bytes = held(MemoryHolderKind::RetainedImages),
+            memory_layer_textures_bytes = held(MemoryHolderKind::LayerTextures),
+            memory_buffers_bytes = held(MemoryHolderKind::Buffers),
+            memory_uniforms_bytes = held(MemoryHolderKind::Uniforms),
+            memory_depth_attachments_bytes = held(MemoryHolderKind::DepthAttachments),
+            memory_scene_attachments_bytes = held(MemoryHolderKind::SceneAttachments),
+            memory_recordings_bytes = held(MemoryHolderKind::Recordings),
+            memory_paths_bytes = held(MemoryHolderKind::Paths),
+            memory_images_bytes = held(MemoryHolderKind::Images),
+            memory_glyphs_bytes = held(MemoryHolderKind::Glyphs),
+            memory_color_luts_bytes = held(MemoryHolderKind::ColorLuts),
+            memory_scene_meshes_bytes = held(MemoryHolderKind::SceneMeshes),
+            memory_offscreen_targets_bytes = held(MemoryHolderKind::OffscreenTargets),
+            memory_scene_images_bytes = held(MemoryHolderKind::SceneImages),
+            memory_multisample_attachments_bytes =
+                held(MemoryHolderKind::MultisampleAttachments),
             pipeline_builds = raster.map(|raster| u64::from(raster.pipeline_builds)),
+            ktx2_levels_decoded = raster.map(|raster| raster.ktx2_levels_decoded),
+            ktx2_images_refused = raster.map(|raster| raster.ktx2_images_refused),
+            chunks_left_out = raster.map(|raster| raster.chunks_left_out),
+            color_glyphs_unplaced = raster.map(|raster| raster.color_glyphs_unplaced),
+            svg_glyphs_drawn_as_fallback =
+                raster.map(|raster| raster.svg_glyphs_drawn_as_fallback),
+            scene3d_viewports_clamped = raster.map(|raster| raster.scene3d_viewports_clamped),
             glyph_atlas_occupancy_permille =
                 raster.map(|raster| u64::from(raster.glyph_atlas_occupancy_permille)),
             texture_atlas_occupancy_permille =

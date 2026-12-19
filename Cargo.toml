@@ -243,6 +243,9 @@ slab = "0.4.12"
 # SERIALIZATION - Core functionality
 serde = { version = "1.0", features = ["derive", "rc"] }
 serde_json = "1.0"
+# CBOR, whose maps carry their length: a test of a `Serialize` whose field
+# count must match what it writes (serde_json ignores the count).
+ciborium = "0.2.2"
 # Heap profiles by allocation site for perf tests (flui-testing's `dhat`).
 dhat = "0.3"
 # Symbols of the addresses a DHAT profile records, resolved in the process that recorded them.
@@ -442,6 +445,18 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 # A decode reduced to the size its layout draws (`flui_painting::Image::decode_at`,
 # ADR-0422 §7): fixed-point SIMD convolution over u8 with premultiplied alpha.
 fast_image_resize = "6.2"
+# An image's ICC profile converted into the working encoding at decode
+# (`flui_painting::Image::decode_at`, ADR-0470 §3): the version `image` already
+# builds. `extended_range` keeps a wide colour's channels outside `0..=1`.
+moxcms = { version = "0.8.1", default-features = false, features = ["extended_range"] }
+# A PNG decoded directly, for the `cICP` chunk `image` does not expose, and a JPEG's
+# gain map read from its MPF entry and its ISO 21496-1 or XMP metadata
+# (`flui_painting::Image::decode_at`, ADR-0477 §1): the versions `image` already
+# builds, with the features it already enables. `fdeflate` inflates a PNG's `iCCP`
+# under the profile's own bound.
+png = "0.18.1"
+zune-jpeg = "0.5.15"
+fdeflate = "0.3.7"
 
 # === Engine/geometry shared math dependencies ===
 # glam: SIMD GPU math used by flui-engine (serde+bytemuck features) and
@@ -452,8 +467,12 @@ glam = { version = "0.34", default-features = false, features = ["std", "f64"] }
 # curves, exact winding and tight bounds. Crate-internal; no kurbo type is public.
 kurbo = "0.13"
 # XML of the Material animated icons' SVG key frames, read by flui-material's
-# `tests/animated_icon_data.rs` when it regenerates their constants.
+# `tests/animated_icon_data.rs` when it regenerates their constants, and of a
+# font's `SVG ` glyph documents (flui-painting, ADR-0476).
 roxmltree = "0.21"
+# Paint, colour, transform and path data of a font's SVG glyphs, read by
+# flui-painting's subset interpreter (ADR-0476).
+svgtypes = "0.16"
 # Private sRGB/Oklab conversions; FLUI owns admission and interpolation policy.
 color = "0.3.3"
 # bytemuck: zero-copy Pod/Zeroable derives used by flui-engine.

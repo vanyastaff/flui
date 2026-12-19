@@ -11,9 +11,9 @@
 
 use flui_foundation::geometry::Rect;
 use flui_painting::paint::BlendMode;
+use smallvec::SmallVec;
 
 use crate::{
-    filters::resample::ResampleFilter,
     pipelines::variants::PipelineKey,
     record::effects::GradientStop,
     record::instancing::{
@@ -22,7 +22,7 @@ use crate::{
         SweepGradientInstance, TextureInstance,
     },
     record::vertex::Vertex,
-    resources::texture_cache::TextureKey,
+    resources::{generation::Generation, texture_cache::TextureKey},
 };
 
 mod filter;
@@ -240,6 +240,10 @@ pub(crate) struct SavedLayer {
 #[derive(Debug, Clone)]
 pub(crate) struct CachedImageDraw {
     pub(crate) key: TextureKey,
+    /// The placement of the texture the instance's UV rectangle names: the
+    /// replay binds only that placement, and a kept recording splices only
+    /// while the texture cache still holds it (ADR-0461 §3).
+    pub(crate) generation: Generation,
     pub(crate) instance: TextureInstance,
     pub(crate) scissor: ScissorRect,
     pub(crate) mode: flui_painting::paint::BlendMode,
@@ -484,7 +488,8 @@ impl DrawSegment {
     ///
     /// A sibling `record` keeps (`Some`) hands its budget back whole. A
     /// sibling it discards (`None`) hands back only its first failure, so a
-    /// refused or invalid draw still fails the frame while the content no one
+    /// refused or invalid draw still fails the frame, or its list's scope where
+    /// the fault is the list's own (ADR-0463 §2), while the content no one
     /// draws is not charged. The budget returns on every exit of `record`,
     /// which is why no other path branches a sibling off.
     pub(crate) fn try_record_sibling<T>(
@@ -710,7 +715,9 @@ impl DrawSegment {
         self.charged_footprint().0 > 0
     }
 
-    fn charged_footprint(&self) -> (usize, usize) {
+    /// The capacity bytes and live elements this segment's arenas have
+    /// charged.
+    pub(crate) fn charged_footprint(&self) -> (usize, usize) {
         let mut bytes = 0usize;
         let mut elems = 0usize;
         let mut add = |(b, e): (usize, usize)| {
@@ -1051,8 +1058,9 @@ pub(crate) struct PathShadowOp {
     pub(crate) indices: crate::record::budget::BudgetVec<u32>,
     /// The axis-aligned bounds of `vertices`.
     pub(crate) device_bounds: Rect<f64>,
-    /// The Gaussian's standard deviation in device pixels, finite and positive.
-    pub(crate) sigma: f32,
+    /// The Gaussian's standard deviation along device x and y, in device
+    /// pixels, each finite and positive.
+    pub(crate) sigma: [f32; 2],
     /// Where the blurred silhouette lands relative to the path, in device pixels.
     pub(crate) offset: [f32; 2],
     /// The shadow's straight-alpha colour.
@@ -1077,9 +1085,9 @@ pub(crate) struct PathShadowOp {
 
 // ─── Draw item (top-level ordering enum) ─────────────────────────────────────
 
-/// An item in the draw order list: a segment of batched commands, an
-/// offscreen texture to composite, an opacity layer, an advanced shape, a
-/// filter or a shader fill.
+/// An item in the draw order list: a segment of batched commands, or an item
+/// a pass of its own draws (a backdrop, a layer, an advanced shape, a shadow,
+/// a filter, a shader fill, a 3D scene).
 pub(crate) enum DrawItem {
     /// An ordered read/filter/write of the current attachment, before subsequent children.
     Backdrop(BackdropOp),
@@ -1113,6 +1121,18 @@ pub(crate) enum DrawItem {
     Spatial(crate::scene3d::SpatialOp),
 }
 
+/// The clear a pass of a partial frame opens with: every texel of `scissor`
+/// written with `color`, whatever the retained image held there. It is no
+/// draw item: the painter keeps a frame's clears apart and draws them in the
+/// pass that seeds the 4x target (ADR-0469 §2).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct BackgroundClearOp {
+    /// The damage rect the clear writes, in root device pixels.
+    pub(crate) scissor: ScissorRect,
+    /// The frame's clear colour, premultiplied.
+    pub(crate) color: [f32; 4],
+}
+
 /// Specific shader payload carried by [`ShaderFillOp`].
 pub(crate) enum ShaderFillPayload {
     Image(flui_painting::paint::ImageShader),
@@ -1132,29 +1152,71 @@ pub(crate) struct ShaderFillOp {
     pub(crate) scissor: ScissorRect,
     pub(crate) clip: crate::record::clip_chain::ClipChain,
     pub(crate) attachment_to_root: [f64; 6],
-    pub(crate) mesh: Option<(Vec<[f32; 2]>, Vec<u32>)>,
+    /// The triangles drawn in place of the rounded box.
+    pub(crate) mesh: Option<ShaderFillMesh>,
 }
+
+/// The triangles a [`ShaderFillOp`] draws in place of its rounded box.
+pub(crate) enum ShaderFillMesh {
+    /// Positions in the op's bounds, `0..=1` on each axis: the triangles are the
+    /// coverage and the shader is evaluated where they land.
+    Positions {
+        positions: Vec<[f32; 2]>,
+        indices: Vec<u32>,
+    },
+    /// A mesh whose vertices name the point the image shader is sampled at
+    /// (ADR-0457 §2); only an image shader draws one.
+    Textured {
+        vertices: Vec<TexturedMeshVertex>,
+        indices: Vec<u32>,
+        /// How the vertex colours combine with the sample; `None` for a mesh
+        /// without colours, which draws the sample alone.
+        blend: Option<flui_painting::paint::VertexBlendMode>,
+    },
+}
+
+impl ShaderFillMesh {
+    /// The vertex bytes and the indices the GPU reads.
+    pub(crate) fn buffers(&self) -> (&[u8], &[u32]) {
+        match self {
+            Self::Positions { positions, indices } => (bytemuck::cast_slice(positions), indices),
+            Self::Textured {
+                vertices, indices, ..
+            } => (bytemuck::cast_slice(vertices), indices),
+        }
+    }
+
+    /// The pipeline geometry that reads these buffers.
+    pub(crate) const fn geometry(&self) -> crate::pipelines::fragment_program::ShaderGeometryKind {
+        match self {
+            Self::Positions { .. } => crate::pipelines::fragment_program::ShaderGeometryKind::Mesh,
+            Self::Textured { .. } => {
+                crate::pipelines::fragment_program::ShaderGeometryKind::TexturedMesh
+            }
+        }
+    }
+}
+
+/// One vertex of a [`ShaderFillMesh::Textured`], as `vs_textured_mesh` of
+/// `image_shader.wgsl` reads it.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub(crate) struct TexturedMeshVertex {
+    /// Where the vertex lies in the op's bounds, `0..=1` on each axis.
+    pub(crate) unit: [f32; 2],
+    /// Where the image shader is sampled, in local coordinates relative to the
+    /// bounds' origin.
+    pub(crate) shader_point: [f32; 2],
+    /// The vertex colour, premultiplied; white where the mesh has none.
+    pub(crate) color: [f32; 4],
+}
+
+const _: () = assert!(std::mem::size_of::<TexturedMeshVertex>() == 32);
 
 // Boxing `DrawSegment` inside `SealedSegment` and cold-path `FilterOp` keeps
 // `DrawItem` compact (<= 448 B instead of ~2.8 KB) while `FramePainter::recycled_segments`
 // reuses `Box<DrawSegment>` across frames with zero warm-frame allocations.
 const _: () = assert!(std::mem::size_of::<DrawItem>() <= 448);
-
-/// What a backdrop read does to the pixels under it, in device pixels.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) enum BackdropEffect {
-    /// A Gaussian or Dual Kawase blur with device sigmas and boundary tiling.
-    Blur {
-        sigma: [f32; 2],
-        tile_mode: flui_painting::paint::TileMode,
-    },
-    /// The backdrop resampled through an affine map: the output pixel
-    /// centred at `p` shows the backdrop at `map · p`, read through `filter`.
-    Resample {
-        map: glam::DAffine2,
-        filter: ResampleFilter,
-    },
-}
 
 /// Backdrop input is independent of the output clip and damage write region.
 pub(crate) struct BackdropOp {
@@ -1166,7 +1228,9 @@ pub(crate) struct BackdropOp {
     /// target (`LayerCompositor::composite_clip_bounds`): the filter neither
     /// reads nor writes past it, as the scene's cull skips what lies there.
     pub(crate) layer_clip_bounds: Option<Rect<f64>>,
-    pub(crate) effect: BackdropEffect,
+    /// The filter's device passes, in the order they run over the one copy
+    /// of the backdrop (ADR-0468); inline for the usual single step.
+    pub(crate) chain: SmallVec<[ImageFilterPass; 1]>,
     pub(crate) blend: BlendMode,
     /// Grouped filters read one backdrop snapshot per item list and pass.
     pub(crate) group: Option<flui_layer::BackdropGroupKey>,

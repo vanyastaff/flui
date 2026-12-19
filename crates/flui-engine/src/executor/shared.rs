@@ -23,7 +23,7 @@ use super::{
     inbox::{INLINE_DEPTH, SlotInbox},
     sender::DeviceSnapshot,
 };
-use crate::{PendingSurface, error::Error};
+use crate::{PendingSurface, device::DeviceReport, error::Error};
 
 /// A lifecycle command as it travels the queue: the owner's command plus the
 /// inbox it shares with the executor.
@@ -89,6 +89,10 @@ pub(crate) struct DeviceRecord {
     pub(crate) snapshot: DeviceSnapshot,
     /// Why the last rebuild failed, until the owner takes it.
     pub(crate) failure: Option<Error>,
+    /// The device the backend draws on, as the executor last read it: read
+    /// again each time the health it publishes moves, so a rebuilt or adopted
+    /// device replaces it and a lost one clears it.
+    pub(crate) report: Option<DeviceReport>,
 }
 
 /// What the owner and the executor share: the lifecycle queue, the coalesced

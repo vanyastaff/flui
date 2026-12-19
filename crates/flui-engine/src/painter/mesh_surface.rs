@@ -44,6 +44,16 @@ impl MeshSurfaces {
     pub(crate) fn is_recording(&self) -> bool {
         !self.open.is_empty()
     }
+
+    /// The frame's state, layers and size where the outermost open surface
+    /// began: what stands in the frame's device pixels while the walk records
+    /// inside a surface. `None` outside every surface.
+    pub(crate) fn frame_outside(&self) -> Option<(&GpuStateStack, &LayerCompositor, (u32, u32))> {
+        self.open.first().map(|surface| {
+            let isolation = &surface.isolation;
+            (&isolation.state, &isolation.compositor, isolation.size)
+        })
+    }
 }
 
 impl FramePainter {

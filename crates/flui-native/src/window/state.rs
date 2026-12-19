@@ -55,6 +55,11 @@ pub(crate) struct ReportedFacts {
     /// Where the window stands among the others, as the window system says;
     /// [`WindowLevel::Normal`] where it has no levels.
     pub(crate) level: WindowLevel,
+    /// Whether the window system draws a backdrop behind the content, as the
+    /// host applied or read it: every path that puts a material behind the
+    /// window (one it opened on, a command, an extension) sets it, and the
+    /// path that takes it away clears it (ADR-0469 §1).
+    pub(crate) backdrop: bool,
 }
 
 impl ReportedFacts {
@@ -72,6 +77,7 @@ impl ReportedFacts {
             .with_interaction(self.interaction)
             .with_cursor_grab(self.cursor_grab)
             .with_level(self.level)
+            .with_backdrop(self.backdrop)
     }
 }
 

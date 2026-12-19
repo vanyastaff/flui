@@ -173,7 +173,9 @@ impl DrawBatcher {
         // Advanced blend modes are handled inside dispatch_shader:
         // an isolated DrawSegment is pushed as DrawItem::AdvancedShape so the
         // replay loop can dst-read blend without coupling the gradient path to
-        // the tessellator funnel (add_tessellated_with_key).
+        // the tessellator funnel (add_tessellated_with_key). A shader paint
+        // with a mask filter never reaches here: the painter draws the shader
+        // through the blurred coverage (`draw_mask_blurred_shader`).
         if paint.style == PaintStyle::Fill
             && paint.has_shader()
             && Self::dispatch_shader(
@@ -257,7 +259,9 @@ impl DrawBatcher {
                 );
             } else {
                 // Slow path: any non-SrcOver blend mode, tessellated. Its edges
-                // are smoothed by the four-sample pass it draws in (ADR-0454 §2).
+                // are smoothed by the four-sample pass it draws in (ADR-0454 §2);
+                // an advanced mode is isolated for its dst-read
+                // (`DrawItem::AdvancedShape`).
                 let [tl, tr, br, bl] = match state.fit_edges(rect) {
                     Ok(fitted) => fitted_corners(&fitted),
                     Err(route) => affine_corners(state, rect, route),
@@ -463,6 +467,11 @@ impl DrawBatcher {
             {
                 return;
             }
+            if let Some(width) = super::bands::contour_stroke_width(&rrect, paint)
+                && Self::try_record_elliptical_stroke(target, state, &rrect, width, paint)
+            {
+                return;
+            }
             // Any other stroke of a rounded rect tessellates.
             self.prime_tessellator_scale(state);
             // A tessellated stroke thinner than a pixel follows the stroke rule
@@ -561,22 +570,12 @@ impl DrawBatcher {
         if !anti_alias {
             instance = instance.aliased();
         }
-        let clip_id = Self::intern_state_clip(target, state);
         if let Some((x, y)) = elliptical {
             let instance = EllipticalRectInstance::placed_as(&instance, radius_scale, x, y);
-            let batch = &mut target.segment.elliptical_rect_batch;
-            let _ = batch.add_budgeted(&mut target.segment.budget, instance.with_clip_id(clip_id));
-            let run = batch.len().saturating_sub(1)..batch.len();
-            target
-                .segment
-                .record_run(DrawRun::EllipticalRect(run), state.clip_chain_ref());
-            DrawSegment::push_scissor_region(
-                &mut target.segment.budget,
-                &mut target.segment.elliptical_rect_scissors,
-                state.current_scissor(),
-            );
+            Self::record_elliptical_rect(target, state, instance);
             return;
         }
+        let clip_id = Self::intern_state_clip(target, state);
         let _ = target
             .segment
             .rect_batch
@@ -1096,9 +1095,15 @@ impl DrawBatcher {
         }
     }
 
-    /// Record a double rounded rectangle (ring with inner cutout). A gradient
-    /// paints the tessellated ring. The two shapes' bounds go through the grid
-    /// as a ring (ADR-0425 §4); the corner curves stay as recorded.
+    /// Record a double rounded rectangle (ring with inner cutout). A solid
+    /// `SrcOver` fill is one instance: a `RectInstance` band when the inner
+    /// shape is the outer one deflated by one width with circular corners,
+    /// else an `EllipticalRectInstance` ring when the inner shape nests in the
+    /// outer one. A concentric band the `RectInstance` refuses (fitted sides
+    /// of unequal width, sides too thin to stay apart), a gradient and any
+    /// other ring paint the tessellated ring.
+    /// The two shapes' bounds go through the grid as a ring (ADR-0425 §4); the
+    /// corner curves stay as recorded.
     pub(crate) fn draw_drrect(
         &mut self,
         target: &mut RecordTarget<'_>,
@@ -1110,14 +1115,21 @@ impl DrawBatcher {
         if target.segment.recording_result().is_err() {
             return;
         }
-        if paint.style == PaintStyle::Fill
-            && super::bands::solid_source_over(paint)
-            && let Some(width) = super::bands::concentric_band_width(&outer, &inner)
+        let solid_fill = paint.style == PaintStyle::Fill && super::bands::solid_source_over(paint);
+        let band_width = super::bands::concentric_band_width(&outer, &inner);
+        if solid_fill
+            && let Some(width) = band_width
             && Self::try_record_concentric_band(target, state, &outer, width, paint)
         {
             return;
         }
         let placed = state.fit_ring(outer.rect, inner.rect);
+        if solid_fill
+            && band_width.is_none()
+            && Self::try_record_elliptical_ring(target, state, (outer, inner), placed, paint)
+        {
+            return;
+        }
         self.draw_placed_ring(target, state, (outer, inner), placed, paint);
     }
 

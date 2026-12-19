@@ -714,6 +714,8 @@ mod toplevel {
                     cursor_grab: self.cursor_grab,
                     // xdg-shell keeps no window above or below the others.
                     level: WindowLevel::Normal,
+                    // No material: the compositor draws nothing behind the content.
+                    backdrop: false,
                 }
                 .onto(state)
             })

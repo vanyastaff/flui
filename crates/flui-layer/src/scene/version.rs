@@ -212,6 +212,8 @@ pub(crate) struct VersionInner {
     pub(crate) tracked: Table<NodeKey>,
     /// Total node retirements applied on this lineage.
     pub(crate) retired_total: u64,
+    /// What a frame of this version clears to before content.
+    pub(crate) background: super::SceneBackground,
 }
 
 /// The most emptied version records a [`VersionSpares`] keeps: an apply
@@ -334,6 +336,14 @@ impl SceneVersion {
     #[must_use]
     pub fn retired_count(&self) -> u64 {
         self.0.retired_total
+    }
+
+    /// What a frame of this version clears to before content (ADR-0469 §1):
+    /// the background the last patch set ([`SceneWriter::set_background`](super::SceneWriter::set_background)),
+    /// white for a version no patch gave one.
+    #[must_use]
+    pub fn background(&self) -> super::SceneBackground {
+        self.0.background
     }
 
     /// The node every attached boundary hangs under.
@@ -530,7 +540,7 @@ impl SceneVersion {
         SubtreeCull {
             version: self,
             rect,
-            path: Vec::new(),
+            path: SmallVec::new(),
             scratch: Links::new(),
             tests: 0,
             met: None,
@@ -592,8 +602,10 @@ pub struct SubtreeCull<'v> {
     version: &'v SceneVersion,
     rect: Rect<f64>,
     /// The folded chain of each node from the root down to the last one
-    /// whose subtree met the rect.
-    path: Vec<Folded<'v>>,
+    /// whose subtree met the rect. The first eight are inline: every frame,
+    /// a full one too, walks under a cull, and a scene of that depth culls
+    /// asking the heap for nothing.
+    path: SmallVec<[Folded<'v>; 8]>,
     scratch: Links<'v>,
     /// The reaches tested against the rect.
     tests: u64,

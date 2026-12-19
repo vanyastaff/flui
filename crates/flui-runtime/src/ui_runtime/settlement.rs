@@ -273,16 +273,17 @@ impl UiRuntime {
     /// haptic actuator, a `tracing` subscriber). The first panic of that code resumes after the
     /// settlement's own obligations (the retry, the hover refresh) have run.
     pub fn settle_frame(&mut self, settlement: FrameSettlement) -> Settled {
-        self.enter(|ui_runtime| ui_runtime.settle_frame_entered(settlement))
+        self.enter(|ui_runtime| ui_runtime.settle_frame_entered(&settlement))
     }
 
-    fn settle_frame_entered(&self, settlement: FrameSettlement) -> Settled {
+    fn settle_frame_entered(&self, settlement: &FrameSettlement) -> Settled {
         let FrameSettlement {
             address,
             epoch,
             verdict,
-            counters,
-        } = settlement;
+            ref counters,
+            fault,
+        } = *settlement;
         let stale = |why: &'static str| {
             tracing::trace!(
                 target: "flui.frame",
@@ -327,7 +328,8 @@ impl UiRuntime {
         for superseded in superseded {
             held.contain(|| Self::abandon_pending_frame(producer, superseded));
         }
-        let tail = self.settle_pending_frame(producer, frame, verdict, counters, held);
+        let tail =
+            self.settle_pending_frame(producer, frame, verdict, counters.as_ref(), fault, held);
         // The settlement discharged the frame in flight, and no owner turn follows it: a wait
         // that reads settledness is answered here on a host that composes no half of its own,
         // behind the settlement's own tail and its failure.
@@ -399,7 +401,8 @@ impl UiRuntime {
         producer: &PresentationState,
         frame: PendingFrame,
         render_verdict: SubmitVerdict,
-        raster_counters: Option<flui_foundation::RasterCounters>,
+        raster_counters: Option<&flui_foundation::RasterCounters>,
+        gpu_fault: Option<flui_foundation::GpuFault>,
         mut held: FirstPanic,
     ) -> VerdictTail {
         let PendingFrame {
@@ -449,6 +452,7 @@ impl UiRuntime {
         // The first panic of the work that follows the submit is kept beside a layer read's
         // reply panic (`held`), so neither replaces the other.
         let mut post_submit = FirstPanic::new();
+        let streak_before = producer.frame_failure_streak();
         post_submit.contain(|| {
             // Telemetry: sampled AFTER the submit returns, never before
             // it -- a `Presented` verdict means the backend called
@@ -777,6 +781,16 @@ impl UiRuntime {
                 }
             }
         });
+        // The GPU refused the frame's work (ADR-0460 §2): reported for every settlement that
+        // carries a fault, after the verdict's retry is armed, since the handler is user code.
+        // A dropped frame its verdict did not count (a retry, a frame a later one shows) is
+        // counted by the report, so the report carries it.
+        if let Some(fault) = gpu_fault {
+            let uncounted = !shown_on_screen && producer.frame_failure_streak() == streak_before;
+            post_submit.contain(|| {
+                self.deliver_failure_report(self.gpu_fault_report(producer, fault, uncounted));
+            });
+        }
         // What the log held drops here, after the replies and the commit, with no borrow
         // held, beside the first panic of the work above; what nobody else holds goes back
         // to the scene's owner.

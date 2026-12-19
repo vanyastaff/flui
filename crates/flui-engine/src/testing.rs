@@ -40,7 +40,7 @@ pub fn measure_warm_render_graph<R>(
             tile_mode: flui_painting::paint::TileMode::Decal,
         },
         ImageFilterPass::Morph {
-            radius: 2.0,
+            radius: [2.0; 2],
             op: MorphOp::Dilate,
         },
         ImageFilterPass::ColorMatrix([0.0; 20]),
@@ -54,7 +54,7 @@ pub fn measure_warm_render_graph<R>(
     let attachment = (AttachmentOrigin::ROOT, (256, 256));
     let tile = ShadowTile::plan(
         Rect::from_ltrb(20.0, 20.0, 60.0, 60.0),
-        4.0,
+        [4.0, 4.0],
         [0.0, 2.0],
         Rect::from_ltrb(0.0, 0.0, 256.0, 256.0),
         8192,
@@ -73,6 +73,26 @@ pub fn measure_warm_render_graph<R>(
     };
 
     step();
+    step();
+    measure(&mut step)
+}
+
+/// Invokes `measure` with a step that opens the error window of a frame on
+/// `painter`'s device and closes it with no fault, as every frame's
+/// submission scope does (ADR-0460 §1), after one warming step.
+///
+/// # Panics
+/// Panics if the window keeps a fault: an error the device raised on this
+/// thread while it was open.
+pub fn measure_frame_error_window<R>(
+    painter: &FramePainter,
+    measure: impl FnOnce(&mut dyn FnMut()) -> R,
+) -> R {
+    let errors = painter.domain().frame_errors();
+    let mut step = || {
+        let window = errors.open();
+        assert!(window.close().is_none(), "a clean window keeps no fault");
+    };
     step();
     measure(&mut step)
 }
@@ -124,6 +144,10 @@ pub enum ScriptedAnswer {
     Fail(Error),
     /// Panic.
     Panic,
+    /// Panic after the frame's work raised this GPU fault, which the backend
+    /// answers to [`RasterBackend::take_unwound_fault`] once (a render or a
+    /// lent render).
+    PanicAfterFault(flui_foundation::GpuFault),
 }
 
 /// The target an attach named, as a [`SlotCall`] records it.
@@ -152,6 +176,8 @@ pub enum SlotCall {
     DisplayColor(SlotId, DisplayColor),
     /// `set_frame_latency`.
     FrameLatency(SlotId, FrameLatency),
+    /// `set_swap_mode`.
+    SwapMode(SlotId, flui_foundation::SwapMode),
     /// `apply_textures`; [`ScriptedSlots::textures`] holds what it applied.
     Textures(SlotId),
     /// `render`, with the damage it was asked to repaint.
@@ -211,6 +237,8 @@ struct Script {
     /// The slots the next successful rebuild cannot present to.
     rebuild_refusals: Vec<(SlotId, Error)>,
     device_lost: bool,
+    /// What `device_report` answers while the device renders.
+    device_report: Option<crate::device::DeviceReport>,
     lose_in_next_render: bool,
     no_device_requests: bool,
     /// GPU times each slot hands out, oldest first; `None` panics when
@@ -234,6 +262,18 @@ struct Script {
     resize_hold: Option<HeldCall>,
     /// What each presented render reports as its raster counters.
     counters: Option<crate::frame::protocol::RasterCounters>,
+    /// The fault the last render that panicked raised before it unwound.
+    unwound_fault: Option<flui_foundation::GpuFault>,
+    /// Whether the next `lose_device` panics.
+    lose_device_panics: bool,
+    /// Whether the next `take_unwound_fault` panics.
+    take_unwound_fault_panics: bool,
+    /// The configuration each attach was given, oldest first.
+    attach_configs: Vec<(SlotId, SlotConfig)>,
+    /// What `present_grant` answers for every slot.
+    present_grant: Option<flui_foundation::PresentGrant>,
+    /// Whether the next `present_grant` panics.
+    panic_in_present_grant: bool,
 }
 
 /// The two ends a held call waits on: it tells the test it began, then
@@ -370,6 +410,25 @@ impl ScriptedSlots {
     /// while a frame records.
     pub fn lose_device_in_next_render(&self) {
         self.script.lock().lose_in_next_render = true;
+    }
+
+    /// Panic in the next [`RasterBackend::lose_device`], before the device
+    /// is marked lost.
+    pub fn panic_in_next_lose_device(&self) {
+        self.script.lock().lose_device_panics = true;
+    }
+
+    /// Panic in the next [`RasterBackend::take_unwound_fault`], before the
+    /// fault is taken.
+    pub fn panic_in_next_take_unwound_fault(&self) {
+        self.script.lock().take_unwound_fault_panics = true;
+    }
+
+    /// Answer `report` from [`RasterBackend::device_report`] while the device
+    /// renders, and nothing while it is lost; the executor reads it again
+    /// when the device's health moves or another device is installed.
+    pub fn report_device(&self, report: Option<crate::device::DeviceReport>) {
+        self.script.lock().device_report = report;
     }
 
     /// Make the owner's next probe for a retried device answer no device,
@@ -509,6 +568,23 @@ impl ScriptedSlots {
         self.script.lock().rebuild_refusals.push((slot, error));
     }
 
+    /// The configuration each attach so far was given, oldest first.
+    #[must_use]
+    pub fn attach_configs(&self) -> Vec<(SlotId, SlotConfig)> {
+        self.script.lock().attach_configs.clone()
+    }
+
+    /// Answer `grant` to every `present_grant` from now on, as a window
+    /// slot's surface configured in its mode would.
+    pub fn answer_present_grant(&self, grant: Option<flui_foundation::PresentGrant>) {
+        self.script.lock().present_grant = grant;
+    }
+
+    /// The next `present_grant` panics.
+    pub fn panic_in_next_present_grant(&self) {
+        self.script.lock().panic_in_present_grant = true;
+    }
+
     /// Every call so far, oldest first.
     #[must_use]
     pub fn calls(&self) -> Vec<SlotCall> {
@@ -564,6 +640,7 @@ impl ScriptedSlots {
             SlotCall::Release(_)
             | SlotCall::DisplayColor(..)
             | SlotCall::FrameLatency(..)
+            | SlotCall::SwapMode(..)
             | SlotCall::NotPresented(_) => None,
             SlotCall::Detach(_) => script.detaches.pop_front(),
             SlotCall::Reclaim(_) | SlotCall::ReclaimTransient => script.reclaims.pop_front(),
@@ -577,13 +654,16 @@ impl ScriptedSlots {
         match self.answer(call) {
             None | Some(ScriptedAnswer::Answer(_)) => Ok(()),
             Some(ScriptedAnswer::Fail(error)) => Err(error),
-            Some(ScriptedAnswer::Panic) => panic!("scripted {what} panic"),
+            Some(ScriptedAnswer::Panic | ScriptedAnswer::PanicAfterFault(_)) => {
+                panic!("scripted {what} panic")
+            }
         }
     }
 }
 
 impl RasterBackend for ScriptedSlots {
-    fn attach(&mut self, slot: SlotId, target: SlotTarget, _config: SlotConfig) -> Result<()> {
+    fn attach(&mut self, slot: SlotId, target: SlotTarget, config: SlotConfig) -> Result<()> {
+        self.script.lock().attach_configs.push((slot, config));
         let attached = match target {
             SlotTarget::Window(_) => AttachedTarget::Window,
             SlotTarget::Offscreen { size, format } => AttachedTarget::Offscreen(size, format),
@@ -615,6 +695,22 @@ impl RasterBackend for ScriptedSlots {
 
     fn set_frame_latency(&mut self, slot: SlotId, latency: FrameLatency) {
         let _none = self.answer(SlotCall::FrameLatency(slot, latency));
+    }
+
+    fn set_swap_mode(&mut self, slot: SlotId, mode: flui_foundation::SwapMode) {
+        let _none = self.answer(SlotCall::SwapMode(slot, mode));
+    }
+
+    fn present_grant(&self, _slot: SlotId) -> Option<flui_foundation::PresentGrant> {
+        let (grant, panics) = {
+            let mut script = self.script.lock();
+            (
+                script.present_grant,
+                std::mem::take(&mut script.panic_in_present_grant),
+            )
+        };
+        assert!(!panics, "injected panic in present_grant");
+        grant
     }
 
     fn apply_textures(&mut self, slot: SlotId, updates: TextureUpdates) -> Result<()> {
@@ -679,6 +775,10 @@ impl RasterBackend for ScriptedSlots {
             Some(ScriptedAnswer::Answer(disposition)) => Ok(disposition),
             Some(ScriptedAnswer::Fail(error)) => Err(error),
             Some(ScriptedAnswer::Panic) => panic!("scripted render panic"),
+            Some(ScriptedAnswer::PanicAfterFault(fault)) => {
+                self.script.lock().unwound_fault = Some(fault);
+                panic!("scripted render panic after a GPU fault")
+            }
         }
     }
 
@@ -700,6 +800,10 @@ impl RasterBackend for ScriptedSlots {
             Some(ScriptedAnswer::Answer(disposition)) => Ok(disposition),
             Some(ScriptedAnswer::Fail(error)) => Err(error),
             Some(ScriptedAnswer::Panic) => panic!("scripted lent render panic"),
+            Some(ScriptedAnswer::PanicAfterFault(fault)) => {
+                self.script.lock().unwound_fault = Some(fault);
+                panic!("scripted lent render panic after a GPU fault")
+            }
         }
     }
 
@@ -751,6 +855,32 @@ impl RasterBackend for ScriptedSlots {
         self.script.lock().device_lost
     }
 
+    fn lose_device(&mut self) {
+        let mut script = self.script.lock();
+        if std::mem::take(&mut script.lose_device_panics) {
+            drop(script);
+            panic!("scripted lose_device panic");
+        }
+        script.device_lost = true;
+    }
+
+    fn take_unwound_fault(&mut self) -> Option<flui_foundation::GpuFault> {
+        let mut script = self.script.lock();
+        if std::mem::take(&mut script.take_unwound_fault_panics) {
+            drop(script);
+            panic!("scripted take_unwound_fault panic");
+        }
+        script.unwound_fault.take()
+    }
+
+    fn device_report(&self) -> Option<crate::device::DeviceReport> {
+        let script = self.script.lock();
+        if script.device_lost {
+            return None;
+        }
+        script.device_report.clone()
+    }
+
     fn request_device(&mut self, request_id: DeviceRequestId, waker: DeviceWaker) -> Result<()> {
         let mut script = self.script.lock();
         // A request under an earlier ID is dropped, as a context drops
@@ -800,7 +930,7 @@ impl RasterBackend for ScriptedSlots {
                 Ok(std::mem::take(&mut script.rebuild_refusals))
             }
             Some(ScriptedAnswer::Fail(error)) => Err(error),
-            Some(ScriptedAnswer::Panic) => {
+            Some(ScriptedAnswer::Panic | ScriptedAnswer::PanicAfterFault(_)) => {
                 // The new device is in place when the install unwinds.
                 self.script.lock().device_lost = false;
                 panic!("scripted device rebuild panic")
@@ -1028,6 +1158,55 @@ impl raw_window_handle::HasDisplayHandle for FakeDisplay {
 
 impl flui_platform::DisplayConnection for FakeDisplay {}
 
+/// The display of a host with no window system: it answers no handle, so
+/// [`GpuContext::probe`](crate::GpuContext::probe) over it asks each backend
+/// for an adapter without a window, on the machine's real GPU.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct NoDisplay;
+
+impl raw_window_handle::HasDisplayHandle for NoDisplay {
+    fn display_handle(
+        &self,
+    ) -> Result<raw_window_handle::DisplayHandle<'_>, raw_window_handle::HandleError> {
+        Err(raw_window_handle::HandleError::NotSupported)
+    }
+}
+
+impl flui_platform::DisplayConnection for NoDisplay {}
+
+/// The report of a device on `backend`, named `adapter`, of `kind`, that
+/// lowered `reduced_limits`: what a [`RasterBackend`] a test drives answers
+/// from [`RasterBackend::device_report`], since no adapter stands behind it.
+#[must_use]
+pub fn device_report(
+    backend: crate::device::GpuBackend,
+    adapter: &str,
+    kind: crate::device::AdapterKind,
+    reduced_limits: Vec<crate::device::LimitReduction>,
+) -> crate::device::DeviceReport {
+    crate::device::DeviceReport {
+        backend,
+        adapter: adapter.to_owned(),
+        kind,
+        reduced_limits,
+    }
+}
+
+/// A limit named `limit` the adapter lowered to `granted` from the
+/// `wanted` the engine asks for, for a [`device_report`].
+#[must_use]
+pub fn limit_reduction(
+    limit: &'static str,
+    wanted: u64,
+    granted: u64,
+) -> crate::device::LimitReduction {
+    crate::device::LimitReduction {
+        limit,
+        wanted,
+        granted,
+    }
+}
+
 /// A window on [`FakeDisplay`], named by an Xlib window id: a target a
 /// [`noop_surface_factory`] makes a surface for, which no real adapter
 /// ([`SurfaceTarget::keep_past_close`](flui_platform::SurfaceTarget::keep_past_close))
@@ -1042,10 +1221,11 @@ pub struct FakeWindow {
     kept_past_close: std::sync::atomic::AtomicUsize,
     frames_settled: std::sync::atomic::AtomicUsize,
     announced: flui_foundation::sync::CrossThreadMutex<Vec<Option<flui_foundation::FrameStamp>>>,
+    pacing: flui_platform::FramePacing,
 }
 
 impl FakeWindow {
-    /// A window with Xlib id `id`.
+    /// A window with Xlib id `id`, whose display paces its surface.
     #[must_use]
     pub fn new(id: std::ffi::c_ulong) -> Self {
         Self {
@@ -1053,6 +1233,17 @@ impl FakeWindow {
             kept_past_close: std::sync::atomic::AtomicUsize::new(0),
             frames_settled: std::sync::atomic::AtomicUsize::new(0),
             announced: flui_foundation::sync::CrossThreadMutex::new(Vec::new()),
+            pacing: flui_platform::FramePacing::Display,
+        }
+    }
+
+    /// A window with Xlib id `id` whose compositor paces its surface, as a
+    /// Wayland window's does.
+    #[must_use]
+    pub fn compositor_paced(id: std::ffi::c_ulong) -> Self {
+        Self {
+            pacing: flui_platform::FramePacing::Compositor,
+            ..Self::new(id)
         }
     }
 
@@ -1110,6 +1301,10 @@ impl flui_platform::SurfaceTarget for FakeWindow {
         _statistics: flui_platform::SwapChainStatistics,
     ) {
         self.announced.lock().push(frame);
+    }
+
+    fn frame_pacing(&self) -> flui_platform::FramePacing {
+        self.pacing
     }
 
     fn keep_past_close(&self) {
@@ -1182,6 +1377,58 @@ impl From<ScriptedAcquire> for AcquireScript {
     }
 }
 
+/// What a test's window slot answers a configure in a mode other than `Fifo`
+/// instead of the device (ADR-0462 §1), each answer the error wgpu 31 hands
+/// the device's error sink for it: wgpu's no-op adapter offers no present
+/// mode, so its own answer is always a failure that names none.
+#[cfg(test)]
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ScriptedConfigure {
+    /// The modes the surface refuses, with the error that names the mode.
+    pub(crate) refused_modes: Vec<wgpu::PresentMode>,
+    /// The surface is lost for every other mode: the error of a lost or
+    /// outdated surface, which names no mode.
+    pub(crate) lost: bool,
+}
+
+#[cfg(test)]
+impl ScriptedConfigure {
+    /// A surface that refuses `modes` and takes every other.
+    pub(crate) fn refusing(modes: &[wgpu::PresentMode]) -> Self {
+        Self {
+            refused_modes: modes.to_vec(),
+            lost: false,
+        }
+    }
+
+    /// A surface lost for every mode it does not refuse.
+    pub(crate) fn lost() -> Self {
+        Self {
+            refused_modes: Vec::new(),
+            lost: true,
+        }
+    }
+
+    /// What a configure in `mode` answers: `None` when the surface took it.
+    pub(crate) fn answer(&self, mode: wgpu::PresentMode) -> Option<wgpu::Error> {
+        let description = if self.refused_modes.contains(&mode) {
+            format!(
+                "Validation Error\n\nCaused by:\n  In Surface::configure\n    Requested present \
+                 mode {mode:?} is not in the list of supported present modes: [Fifo]\n"
+            )
+        } else if self.lost {
+            "Validation Error\n\nCaused by:\n  In Surface::configure\n    Invalid surface\n"
+                .to_owned()
+        } else {
+            return None;
+        };
+        Some(wgpu::Error::Validation {
+            source: Box::new(std::io::Error::other(description.clone())),
+            description,
+        })
+    }
+}
+
 /// The texture a scripted acquisition hands a window slot in place of its
 /// surface's: an offscreen one of the size, format, usage and view formats
 /// of `config`, the slot's surface configuration. No surface shows it.
@@ -1207,30 +1454,29 @@ pub(crate) fn scripted_surface_texture(
     })
 }
 
-/// The calls wgpu refused on a device, as the text of each error: the
-/// device's uncaptured-error handler, replaced by one that keeps them.
-/// wgpu validates every call over its no-op backend, which executes none, so
-/// a test of a frame on that backend reads here whether the frame's passes,
-/// pipelines and bindings fit the textures they were given.
+/// The calls wgpu refused on a domain's device, as the text of each error,
+/// read from the log of the record the domain's handler writes
+/// (`device::frame_errors`): the handler stays the domain's, so a frame's
+/// window still sees the errors its work raises. wgpu validates every call
+/// over its no-op backend, which executes none, so a test of a frame on that
+/// backend reads here whether the frame's passes, pipelines and bindings fit
+/// the textures they were given.
 #[cfg(test)]
-#[derive(Debug, Clone, Default)]
-pub(crate) struct RefusedCalls(Arc<flui_foundation::sync::CrossThreadMutex<Vec<String>>>);
+#[derive(Debug, Clone)]
+pub(crate) struct RefusedCalls(Arc<crate::device::frame_errors::FrameErrors>);
 
 #[cfg(test)]
 impl RefusedCalls {
-    /// Keep what wgpu refuses on `device` from here on.
-    pub(crate) fn of(device: &wgpu::Device) -> Self {
-        let refused = Self::default();
-        let kept = Arc::clone(&refused.0);
-        device.on_uncaptured_error(Arc::new(move |error: wgpu::Error| {
-            kept.lock().push(error.to_string());
-        }));
-        refused
+    /// Keep what wgpu refuses on `domain`'s device from here on.
+    pub(crate) fn of(domain: &crate::device::domain::DeviceDomain) -> Self {
+        let errors = Arc::clone(domain.frame_errors());
+        let _earlier = errors.take_log();
+        Self(errors)
     }
 
     /// What was refused since the last call, in order.
     pub(crate) fn take(&self) -> Vec<String> {
-        std::mem::take(&mut *self.0.lock())
+        self.0.take_log()
     }
 }
 

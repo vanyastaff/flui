@@ -1,40 +1,57 @@
 //! Instance-owned admission and submission retirement for prepared IR resources.
-//! This quota excludes existing pools/caches and is not a physical VRAM cap.
+//!
+//! The domain admits submissions and counts the prepared objects they carry; it
+//! counts no bytes. Every byte the engine keeps is charged once, by the holder
+//! that made it, to the painter's `MemoryLedger` (ADR-0461 §1), which learns from
+//! [`DeviceDomain::completed_submission`] when a retired object's last submission
+//! is done.
 
+use crate::device::frame_errors::{CapturedFault, ErrorWindow, FrameErrors};
 use crate::resources::external_textures::ExternalAllocationLease;
 
 use parking_lot::{Mutex, MutexGuard};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::Arc;
 
+/// The prepared objects a reservation admits: GPU objects a frame makes and
+/// submission metadata. A count, not bytes: the bytes are the ledger's.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct PreparedCost {
-    pub(crate) gpu_bytes: usize,
-    pub(crate) cpu_bytes: usize,
     pub(crate) objects: usize,
 }
 
 impl PreparedCost {
+    /// A reservation of `objects` prepared objects.
+    pub(crate) const fn objects(objects: usize) -> Self {
+        Self { objects }
+    }
+
     fn checked_add(self, other: Self) -> Option<Self> {
         Some(Self {
-            gpu_bytes: self.gpu_bytes.checked_add(other.gpu_bytes)?,
-            cpu_bytes: self.cpu_bytes.checked_add(other.cpu_bytes)?,
             objects: self.objects.checked_add(other.objects)?,
         })
     }
 
     fn saturating_sub(self, other: Self) -> Self {
         Self {
-            gpu_bytes: self.gpu_bytes.saturating_sub(other.gpu_bytes),
-            cpu_bytes: self.cpu_bytes.saturating_sub(other.cpu_bytes),
             objects: self.objects.saturating_sub(other.objects),
         }
     }
 
     fn fits(self, cap: Self) -> bool {
-        self.gpu_bytes <= cap.gpu_bytes
-            && self.cpu_bytes <= cap.cpu_bytes
-            && self.objects <= cap.objects
+        self.objects <= cap.objects
+    }
+}
+
+/// The ordinal of a submission the domain made, from 1; `0` names none, so a
+/// charge retired before any submission is released at once.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct SubmissionSerial(u64);
+
+impl SubmissionSerial {
+    #[cfg(test)]
+    pub(crate) const fn new(serial: u64) -> Self {
+        Self(serial)
     }
 }
 
@@ -48,20 +65,14 @@ pub(crate) struct PreparedIrLimits {
 
 impl Default for PreparedIrLimits {
     fn default() -> Self {
-        let cost = PreparedCost {
-            gpu_bytes: 256 * 1024 * 1024,
-            cpu_bytes: 128 * 1024 * 1024,
-            objects: 65_536,
-        };
+        let cost = PreparedCost::objects(65_536);
         Self {
             cost,
             submissions: 64,
             // One callback metadata object per submission; cumulative work
-            // cannot exceed the prepared object/CPU metadata profile even if
-            // callbacks retire while recording continues.
-            frame_submissions: cost
-                .objects
-                .min(cost.cpu_bytes / submission_metadata_base()),
+            // cannot exceed the prepared object profile even if callbacks
+            // retire while recording continues.
+            frame_submissions: cost.objects,
         }
     }
 }
@@ -90,6 +101,8 @@ pub(crate) enum DomainError {
     SubmissionBudget,
     #[error("nonblocking device progress failed: {0}")]
     Poll(#[from] wgpu::PollError),
+    #[error("another device domain took this device's error handler")]
+    ErrorHandlerReplaced,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,6 +123,10 @@ struct LedgerState {
     /// fit beside it never fits while that frame asks.
     frame_held: PreparedCost,
     next_frame: u64,
+    /// The last submission admitted.
+    submitted: SubmissionSerial,
+    /// The highest submission whose work the queue reported done.
+    completed: SubmissionSerial,
 }
 
 #[derive(Debug)]
@@ -130,6 +147,8 @@ impl Ledger {
                 frame: None,
                 frame_held: PreparedCost::default(),
                 next_frame: 0,
+                submitted: SubmissionSerial::default(),
+                completed: SubmissionSerial::default(),
             }),
         })
     }
@@ -205,6 +224,14 @@ impl Ledger {
         if state.frame.is_none() && state.submissions >= self.limits.submissions {
             return Err(DomainError::SubmissionBudget);
         }
+        let serial = SubmissionSerial(
+            state
+                .submitted
+                .0
+                .checked_add(1)
+                .ok_or(DomainError::Overflow)?,
+        );
+        state.submitted = serial;
         state.submissions += 1;
         let frame = state.frame.map(|(id, _, _)| id);
         if let Some((_, count, live)) = state.frame.as_mut() {
@@ -212,7 +239,11 @@ impl Ledger {
             *live += 1;
         }
         drop(state);
-        Ok(SubmissionPermit(Arc::clone(self), frame))
+        Ok(SubmissionPermit {
+            ledger: Arc::clone(self),
+            frame,
+            serial,
+        })
     }
 
     fn retirement(self: &Arc<Self>) -> Result<RetirementPermit, DomainError> {
@@ -255,15 +286,29 @@ impl Ledger {
         Ok(FrameSubmissionScope {
             ledger: Arc::clone(self),
             id,
+            errors: None,
         })
     }
 }
 
 /// Outer managed frame work bound; child painter resets never reset this count.
+/// It holds the frame's error window ([`DeviceDomain::begin_frame_scope`]),
+/// which closes with it on every exit.
 #[derive(Debug)]
 pub(crate) struct FrameSubmissionScope {
     ledger: Arc<Ledger>,
     id: u64,
+    errors: Option<ErrorWindow>,
+}
+
+impl FrameSubmissionScope {
+    /// Closes the frame's error window and answers the first GPU error the
+    /// frame's thread raised while it was open (ADR-0460 §1): read after the
+    /// frame's last submit and before it commits anything. A second call
+    /// answers `None`.
+    pub(crate) fn fault(&mut self) -> Option<CapturedFault> {
+        self.errors.take()?.close()
+    }
 }
 
 impl Drop for FrameSubmissionScope {
@@ -289,9 +334,7 @@ pub(crate) struct PreparedPermit {
 impl Drop for PreparedPermit {
     fn drop(&mut self) {
         let mut state = self.ledger.state();
-        state.used.gpu_bytes = state.used.gpu_bytes.saturating_sub(self.cost.gpu_bytes);
-        state.used.cpu_bytes = state.used.cpu_bytes.saturating_sub(self.cost.cpu_bytes);
-        state.used.objects = state.used.objects.saturating_sub(self.cost.objects);
+        state.used = state.used.saturating_sub(self.cost);
         if let Some(frame) = self.frame
             && state.frame.is_some_and(|(id, _, _)| id == frame)
         {
@@ -301,14 +344,21 @@ impl Drop for PreparedPermit {
 }
 
 #[derive(Debug)]
-struct SubmissionPermit(Arc<Ledger>, Option<u64>);
+struct SubmissionPermit {
+    ledger: Arc<Ledger>,
+    frame: Option<u64>,
+    serial: SubmissionSerial,
+}
 
 impl Drop for SubmissionPermit {
+    /// Runs when the queue reports the submission's work done (the hold
+    /// completes), or with a quarantined hold at the domain's teardown.
     fn drop(&mut self) {
-        let mut state = self.0.state();
+        let mut state = self.ledger.state();
         state.submissions = state.submissions.saturating_sub(1);
+        state.completed = state.completed.max(self.serial);
         if let Some((id, _, live)) = state.frame.as_mut()
-            && Some(*id) == self.1
+            && Some(*id) == self.frame
         {
             *live = live.saturating_sub(1);
         }
@@ -391,13 +441,6 @@ fn quarantine(ledger: &Ledger, holds: &Mutex<Vec<Arc<CompletionHold>>>, hold: Ar
     holds.lock().push(hold);
 }
 
-// Conservative requested bookkeeping model, not a physical allocator charge.
-fn submission_metadata_base() -> usize {
-    std::mem::size_of::<CompletionHold>()
-        + 2 * std::mem::size_of::<usize>()
-        + std::mem::size_of::<Arc<CompletionHold>>()
-}
-
 /// Shared production/private-failure seam. Submit panic may follow partial GPU
 /// acceptance, so no callback is taken as proof for that failed invocation.
 fn submit_and_track<T>(
@@ -459,6 +502,10 @@ pub(crate) struct DeviceDomain {
     // Imported allocations carry only a weak Domain owner; completion holds
     // must not form a Domain -> queue -> callback -> Domain ownership cycle.
     quarantine: Mutex<Vec<Arc<CompletionHold>>>,
+    /// The device's uncaptured errors, each frame's first kept while its
+    /// window is open (ADR-0460 §1). The device's handler holds it, not the
+    /// domain, so the handler forms no cycle with the domain.
+    errors: Arc<FrameErrors>,
 }
 
 impl DeviceDomain {
@@ -471,13 +518,44 @@ impl DeviceDomain {
         queue: Arc<wgpu::Queue>,
         limits: PreparedIrLimits,
     ) -> Arc<Self> {
+        let errors = FrameErrors::install(&device);
+        Self::with_errors(device, queue, limits, errors)
+    }
+
+    /// Another domain on `domain`'s device and queue, with a ledger of its
+    /// own under `limits`, whose frames read `domain`'s error record: wgpu
+    /// keeps one error handler a device, which a record of its own would take
+    /// from `domain` ([`FrameErrors::install`]).
+    #[cfg(test)]
+    pub(crate) fn sharing_errors(domain: &Self, limits: PreparedIrLimits) -> Arc<Self> {
+        Self::with_errors(
+            Arc::clone(&domain.device),
+            Arc::clone(&domain.queue),
+            limits,
+            Arc::clone(&domain.errors),
+        )
+    }
+
+    fn with_errors(
+        device: Arc<wgpu::Device>,
+        queue: Arc<wgpu::Queue>,
+        limits: PreparedIrLimits,
+        errors: Arc<FrameErrors>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             device,
             queue,
             ledger: Ledger::new(limits),
             submit_gate: Mutex::new(()),
             quarantine: Mutex::new(Vec::new()),
+            errors,
         })
+    }
+
+    /// The record of the device's errors, whose handler this domain
+    /// installed when it was made.
+    pub(crate) fn frame_errors(&self) -> &Arc<FrameErrors> {
+        &self.errors
     }
 
     pub(crate) fn device(&self) -> &Arc<wgpu::Device> {
@@ -488,10 +566,24 @@ impl DeviceDomain {
         &self.queue
     }
 
+    /// Opens a frame: its submissions count against the frame's budget, and
+    /// its error window is open on the calling thread until the scope's
+    /// [`fault`](FrameSubmissionScope::fault) is read or the scope drops.
+    ///
+    /// A domain whose error record another took the device's handler from
+    /// opens no frame ([`DomainError::ErrorHandlerReplaced`]): its window
+    /// would see none of the frame's errors.
     pub(crate) fn begin_frame_scope(&self) -> Result<FrameSubmissionScope, DomainError> {
+        if self.errors.displaced() {
+            return Err(DomainError::ErrorHandlerReplaced);
+        }
         self.poll()?;
-        let _gate = self.submit_gate.lock();
-        self.ledger.begin_frame()
+        let mut scope = {
+            let _gate = self.submit_gate.lock();
+            self.ledger.begin_frame()?
+        };
+        scope.errors = Some(self.errors.open_frame());
+        Ok(scope)
     }
 
     /// Whether [`Self::begin_frame_scope`] would open a frame now, without
@@ -507,17 +599,15 @@ impl DeviceDomain {
         self.ledger.reserve(cost).map(Arc::new)
     }
 
-    /// Validates a known simultaneous live footprint independently of transient
-    /// submitted occupancy, so impossible double buffering is not retried forever.
-    pub(crate) fn check_footprint(&self, cost: PreparedCost) -> Result<(), DomainError> {
-        if !cost.fits(self.ledger.limits.cost) {
-            return Err(DomainError::Budget {
-                requested: cost,
-                used: PreparedCost::default(),
-                limit: self.ledger.limits.cost,
-            });
-        }
-        Ok(())
+    /// The last submission the domain admitted: an object retired now waits
+    /// for it, since every earlier use of the object was submitted by then.
+    pub(crate) fn last_submission(&self) -> SubmissionSerial {
+        self.ledger.state().submitted
+    }
+
+    /// The highest submission whose work the queue reported done.
+    pub(crate) fn completed_submission(&self) -> SubmissionSerial {
+        self.ledger.state().completed
     }
 
     pub(crate) fn prepare(
@@ -570,42 +660,10 @@ impl DeviceDomain {
         // Progress must precede admission and stay outside submit_gate: a full
         // prior backlog must be able to retire on scheduled native retries.
         self.poll()?;
-        let permits_heap = if prepared.permits.spilled() {
-            prepared.permits.capacity()
-        } else {
-            0
-        };
-        let buffers_heap = if prepared.buffers.spilled() {
-            prepared.buffers.capacity()
-        } else {
-            0
-        };
-        let cpu_bytes = permits_heap
-            .checked_mul(std::mem::size_of::<Arc<PreparedPermit>>())
-            .and_then(|bytes| {
-                buffers_heap
-                    .checked_mul(std::mem::size_of::<wgpu::CommandBuffer>())
-                    .and_then(|buffers| bytes.checked_add(buffers))
-            })
-            .and_then(|bytes| {
-                prepared
-                    .external_leases
-                    .capacity()
-                    .checked_mul(std::mem::size_of::<ExternalAllocationLease>())
-                    .and_then(|leases| bytes.checked_add(leases))
-            })
-            .and_then(|bytes| bytes.checked_add(submission_metadata_base()))
-            .ok_or(DomainError::Overflow)?;
+        // The submission's completion metadata is one prepared object.
         let metadata = self
             .ledger
-            .reserve_with_closing(
-                PreparedCost {
-                    gpu_bytes: 0,
-                    cpu_bytes,
-                    objects: 1,
-                },
-                true,
-            )
+            .reserve_with_closing(PreparedCost::objects(1), true)
             .map(Arc::new)?;
         let _gate = self.submit_gate.lock();
         submit_and_track(
@@ -726,26 +784,15 @@ mod tests {
     #[test]
     fn prepared_quota_failure_and_retirement() {
         let limits = PreparedIrLimits {
-            cost: PreparedCost {
-                gpu_bytes: 8,
-                cpu_bytes: 8,
-                objects: 2,
-            },
+            cost: PreparedCost::objects(1),
             submissions: 1,
             frame_submissions: 1,
         };
-        let cost = PreparedCost {
-            gpu_bytes: 8,
-            cpu_bytes: 4,
-            objects: 1,
-        };
+        let cost = PreparedCost::objects(1);
         let ledger = Ledger::new(limits);
         let first = ledger.reserve(cost).expect("initial admission");
         assert!(matches!(
-            ledger.reserve(PreparedCost {
-                gpu_bytes: usize::MAX,
-                ..cost
-            }),
+            ledger.reserve(PreparedCost::objects(usize::MAX)),
             Err(DomainError::Overflow)
         ));
         assert!(matches!(
@@ -771,10 +818,7 @@ mod tests {
         let next = ledger.reserve(cost).expect("capacity after completion");
         drop(next);
         assert_eq!(ledger.state().used, PreparedCost::default());
-        let overflow = ledger.reserve(PreparedCost {
-            gpu_bytes: usize::MAX,
-            ..cost
-        });
+        let overflow = ledger.reserve(PreparedCost::objects(usize::MAX));
         assert!(matches!(overflow, Err(DomainError::Budget { .. })));
         let kept = ledger.reserve(cost).expect("next valid operation");
         ledger.state().lifecycle = Lifecycle::Lost;
@@ -795,11 +839,7 @@ mod tests {
     }
 
     fn delayed_allocation_retirement_keeps_retry_durable() {
-        let cost = PreparedCost {
-            gpu_bytes: 8,
-            cpu_bytes: 0,
-            objects: 1,
-        };
+        let cost = PreparedCost::objects(1);
         let ledger = Ledger::new(PreparedIrLimits {
             cost,
             ..Default::default()
@@ -822,13 +862,10 @@ mod tests {
             ledger.reserve(cost),
             Err(DomainError::Backpressure)
         ));
-        // An intrinsically too-large allocation still fails hard, irrespective
-        // of pending retirement. Known simultaneous footprints are preflighted.
+        // An intrinsically too-large reservation still fails hard, irrespective
+        // of pending retirement.
         assert!(matches!(
-            ledger.reserve(PreparedCost {
-                gpu_bytes: 9,
-                ..cost
-            }),
+            ledger.reserve(PreparedCost::objects(2)),
             Err(DomainError::Budget { .. })
         ));
         hold.complete();
@@ -881,17 +918,9 @@ mod tests {
     /// Red-check: test `cost` instead of the frame's held charge plus `cost`
     /// in `Ledger::reserve` and the too-large request answers `Backpressure`.
     fn a_request_the_open_frame_cannot_hold_is_refused_for_good() {
-        let unit = PreparedCost {
-            gpu_bytes: 8,
-            cpu_bytes: 0,
-            objects: 1,
-        };
+        let unit = PreparedCost::objects(1);
         let ledger = Ledger::new(PreparedIrLimits {
-            cost: PreparedCost {
-                gpu_bytes: 24,
-                cpu_bytes: 0,
-                objects: 8,
-            },
+            cost: PreparedCost::objects(3),
             submissions: 4,
             frame_submissions: 4,
         });
@@ -899,14 +928,8 @@ mod tests {
         let in_flight = ledger.submission().expect("the earlier frame's work");
         let frame = ledger.begin_frame().expect("the next frame");
         let held = ledger.reserve(unit).expect("the frame's first charge");
-        let double = PreparedCost {
-            gpu_bytes: 16,
-            ..unit
-        };
-        let triple = PreparedCost {
-            gpu_bytes: 24,
-            ..unit
-        };
+        let double = PreparedCost::objects(2);
+        let triple = PreparedCost::objects(3);
         assert!(
             matches!(ledger.reserve(double), Err(DomainError::Backpressure)),
             "room the earlier work holds comes back when it retires"
@@ -931,11 +954,7 @@ mod tests {
     }
 
     fn current_frame_resource_shortage_is_hard() {
-        let cost = PreparedCost {
-            gpu_bytes: 8,
-            cpu_bytes: 0,
-            objects: 1,
-        };
+        let cost = PreparedCost::objects(1);
         let ledger = Ledger::new(PreparedIrLimits {
             cost,
             submissions: 4,
@@ -963,11 +982,7 @@ mod tests {
 
     fn registration_completion_races() {
         for fail in [false, true] {
-            let cost = PreparedCost {
-                gpu_bytes: 8,
-                cpu_bytes: 0,
-                objects: 1,
-            };
+            let cost = PreparedCost::objects(1);
             let ledger = Ledger::new(PreparedIrLimits {
                 cost,
                 submissions: 1,
@@ -1034,11 +1049,7 @@ mod tests {
 
     fn competing_submit_faults_keep_charges() {
         for (submit_fault, registration_fault) in [(true, false), (false, true), (true, true)] {
-            let cost = PreparedCost {
-                gpu_bytes: 8,
-                cpu_bytes: 0,
-                objects: 1,
-            };
+            let cost = PreparedCost::objects(1);
             let ledger = Ledger::new(PreparedIrLimits {
                 cost,
                 submissions: 1,
@@ -1103,20 +1114,12 @@ mod tests {
     fn real_gpu_completion_releases_charge() {
         let (device, queue) =
             crate::tests::support::test_device_and_queue("Prepared quota retirement");
-        let cost = PreparedCost {
-            gpu_bytes: 8,
-            cpu_bytes: 0,
-            objects: 1,
-        };
+        let cost = PreparedCost::objects(1);
         let domain = DeviceDomain::with_limits(
             Arc::clone(&device),
             Arc::clone(&queue),
             PreparedIrLimits {
-                cost: PreparedCost {
-                    cpu_bytes: 4096,
-                    objects: 2,
-                    ..cost
-                },
+                cost: PreparedCost::objects(2),
                 submissions: 1,
                 frame_submissions: 1,
             },
@@ -1145,11 +1148,7 @@ mod tests {
         );
         // Callback has not been pumped: only actual completion may release it.
         assert!(matches!(
-            domain.reserve(PreparedCost {
-                gpu_bytes: 0,
-                cpu_bytes: 0,
-                objects: 1,
-            }),
+            domain.reserve(PreparedCost::objects(1)),
             Err(DomainError::Backpressure)
         ));
         assert!(matches!(
@@ -1292,11 +1291,7 @@ mod tests {
             crate::tests::support::test_device_and_queue("DeviceDomain Closing Drain");
         let domain = DeviceDomain::new(Arc::clone(&device), queue);
         let permit = domain
-            .reserve(PreparedCost {
-                gpu_bytes: 64,
-                cpu_bytes: 0,
-                objects: 1,
-            })
+            .reserve(PreparedCost::objects(1))
             .expect("reserve while open");
         let encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("Closing Drain Test"),

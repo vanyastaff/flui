@@ -21,6 +21,10 @@
   устройстве), становится строкой `crates/flui-native/platform-parity.toml` в PR задачи.
 - Число «до» задача снимает первым коммитом и пишет в [design.md](design.md) рядом с числом
   «после».
+- Ловушка, которую нашло чтение записи и которая не меняет решение, пишется в блок задачи
+  «До кода» строкой «ловушка → тест или место в коде, которое её удержит». Задача отмечается
+  сделанной, только когда каждая строка блока сходится на `HEAD`: тест находится `rg`, а
+  комментарий стоит у названного места.
 
 ## Задачи
 
@@ -32,40 +36,49 @@
 | T4. Мип-цепочка декодированного изображения | EC6 | ADR-0422 | сделана (`image_mip_chain.rs`, `mipmap_readback.rs`; запись «Decoded images upload without mipmaps» удалена из `docs/gaps.md`) | нет |
 | T5. Debug-группы | EC12 | не нужен | сделана (`frame::debug_group`, фича `debug-groups`, 4 теста в `painter/tests/debug_groups.rs`) | нет |
 | T6. Частичный показ | EC9 | не нужен (запись `docs/gaps.md`) | сделана, прогон на устройстве за строкой паритета | нет |
-| T7. Краски dart:ui: размытие маски, предел митры, квадратные точки | EC4, EC14 | ADR-0455 | сделана (`BlurStyle`, `MaskFilter::blur`, `Paint::stroke_miter_limit`, `PointMode::Points` с `PaintStyle::Fill` и квадратами; `mask_filter_miter_points.rs`, `mask_filter_and_miter_limit_affect_fingerprint_and_finiteness`) | нет |
-| T8. Выборка изображения: бикубика, текстурированные сетки, индексы `u32`, плитки | EC6 | [ADR-0457](../../../adr/ADR-0457-high-quality-images-use-mitchell-bicubic-textured-meshes-use-u32-indices-and-oversized-images-tile.md) | запись предложена, код не начат | T4 |
+| T7. Краски dart:ui: размытие маски, предел митры, квадратные точки | EC4, EC14 | ADR-0455 | сделана (`BlurStyle`, `MaskFilter::blur`, `Paint::stroke_miter_limit`, `PointMode::Points` с `PaintStyle::Fill` и квадратами; `mask_filter_miter_points.rs`, `mask_filter_and_miter_limit_affect_fingerprint_and_finiteness`); проверена направлением 14: модуль readback-тестов подключён к сборке, точки ширины 0, открытая ломаная и охват митры в повреждении добавлены | нет |
+| T8. Выборка изображения: бикубика, текстурированные сетки, индексы `u32`, плитки | EC6 | [ADR-0457](../../../adr/ADR-0457-high-quality-images-use-mitchell-bicubic-textured-meshes-use-u32-indices-and-oversized-images-tile.md), принят | сделана на ветке `engine/image-sampling`: бикубика Митчелла при `High` (`image_sampling.rs`), анизотропия 4 у сэмплера изображения (`samplers.rs`), `VertexMode`, `VertexBlendMode`, индексы `u32` и текстурированная сетка (`textured_vertices.rs`, `record/batches/paths.rs`), плитки с полем в два текселя; что не построено, в записи «Image sampling limits ADR-0457 leaves» `docs/gaps.md` | T4 |
 | T9. Программы с изображениями, программа как фильтр | EC5 | [ADR-0467](../../../adr/ADR-0467-a-fragment-program-reads-up-to-four-images-and-draws-as-a-filter-with-a-declared-reach.md), предложен | не начата | T2 |
-| T10. Цвет источников и дизеринг | EC7 | новый, дополняет ADR-0256 | не начата | нет |
+| T10. Цвет источников и дизеринг | EC7 | [ADR-0470](../../../adr/ADR-0470-a-colour-and-an-image-carry-wide-gamut-into-the-working-encoding-and-gradients-dither.md), принят; [ADR-0477](../../../adr/ADR-0477-an-hdr-image-is-scene-referred-in-the-working-target-and-a-gain-map-is-weighted-by-its-windows-headroom-where-the-image-is-sampled.md), принят | построена: ADR-0470 и ADR-0477 (`cICP` через `png`, PQ и HLG, карты усиления JPEG, `image_sample` с запасом окна); остаются заряд изображений и карт в бюджет ADR-0461 (ждёт T13), чтение карты материалами 3D и карточками (`docs/gaps.md`), время GPU выборки с картой и прогоны на HDR-, P3- и Ultra HDR-устройствах | нет |
 | T11. Нативные поверхности на каждой платформе | EC8 | ADR-0444 | в работе: построены DXGI shared handle на Direct3D 12 (`SurfaceMemory::DxgiSharedHandle`) и 10-bit `P010` (`SurfaceFormat::P010`, `YuvColor::rgb_rows_p010`, `p010_planes_are_drawn_as_the_colours_their_codes_name`); остались `IOSurface` и `AHardwareBuffer`; Web остаётся на копии с CPU, импорт в WebGPU требует нового решения, заменяющего вариант 3 ADR-0444 | нет |
-| T12. Снимок слоя и сцены из окна | EC10 | новый | не начата | нет |
-| T13. Одна книга памяти движка: потолок, один проход, давление | EC11 | [ADR-0461](../../../adr/ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md), предложен | не начата | T1 (те же файлы) |
+| T12. Снимок слоя и сцены из окна | EC10 | [ADR-0472](../../../adr/ADR-0472-a-window-snapshot-is-a-ticketed-copy-of-its-retained-image-answered-once-on-the-owners-thread.md), предложен | не начата | T28 |
+| T13. Одна книга памяти движка: потолок, один проход, давление | EC11 | [ADR-0461](../../../adr/ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md), принят | сделана: книга, такт, бюджет, один порядок и давление (`memory::tests`, `memory_tests.rs`, `tests/memory_ledger.rs`); поколения §3 ушли в T41, счёт созданий тёплого кадра в T35, поле `AppConfig` в запись ADR-0461 в `docs/gaps.md` | T1 (те же файлы) |
 | T14. Измерение кадра: кольцо меток, фазы, Tracy, оверлеи | EC12 | [ADR-0459](../../../adr/ADR-0459-flui-engine-measures-a-frame-through-one-timestamp-ring-one-phase-record-and-overlays-drawn-after-composition.md), предложен | не начата | T1 (те же файлы) |
 | T15. Золотые кадры каждого вида | EC13 | ADR-0400 §6 | сделана (`images_and_filters`, `color_filters_and_shader_masks`, `paths_strokes_and_dashes`, `oklab_gradients`, `damaged_partial_repaint` + исчерпывающий тест `every_draw_op_and_layer_kind_is_covered_by_goldens`; пункт о покрытии убран из `docs/gaps.md`) | T1, T3, T7; кадры T9, T16 и T17 пишут сами эти задачи |
-| T16. Цепочка фильтров фона | EC15 | [ADR-0468](../../../adr/ADR-0468-a-backdrop-filter-runs-any-image-filter-chain-planned-against-the-live-attachment.md), предложен | не начата | T29 |
-| T17. Перспектива в командах холста | EC16 | [ADR-0465](../../../adr/ADR-0465-a-canvas-op-recorded-under-a-perspective-row-is-refused-at-recording-and-perspective-is-drawn-by-a-transform-layer.md), предложен | не начата | нет |
-| T18. Изоляция паники слоя | EC17 | новый | не начата | нет |
-| T19. Режим показа от приложения и растровый поток хостов | EC18 | [ADR-0462](../../../adr/ADR-0462-an-application-chooses-a-swap-mode-and-the-engine-resolves-it-against-the-surface-and-reports-what-it-got.md), предложен | не начата | нет |
-| T20. Гамма и контраст текста | EC19 | новый, рядом с ADR-0430 | не начата | T10 |
-| T21. LCD-сглаживание текста | EC19 | тот же, что T20 | не начата | T20 |
-| T22. SVG-глифы | EC19 | тот же, что T20 | не начата | T20 |
-| T23. Записи против кода | нет (дефекты записей) | не нужен | не начата | нет |
-| T24. Ошибки GPU кадра в его исходе, одна классификация, один владелец долга | EC20 | [ADR-0460](../../../adr/ADR-0460-a-frames-gpu-errors-reach-its-outcome-and-one-classification-and-one-owner-of-owed-damage-decide-the-retry.md), предложен | не начата | T1 (те же файлы) |
-| T25. Одна последовательность кадра | EC23 | не нужен | не начата | T24 |
-| T26. Одна таблица режимов смешивания | EC23 | не нужен | не начата | нет |
+| T16. Цепочка фильтров фона | EC15 | [ADR-0468](../../../adr/ADR-0468-a-backdrop-filter-runs-any-image-filter-chain-planned-against-the-live-attachment.md), принят | сделана: `filter_chain::lower`, `backdrop::Geometry::plan` по цепочке, `chain::apply`, `pass_target_sizes`, `chain_cost`; проверка в разделе задачи | T29 |
+| T17. Перспектива в командах холста | EC16 | [ADR-0465](../../../adr/ADR-0465-a-canvas-op-recorded-under-a-perspective-row-is-refused-at-recording-and-perspective-is-drawn-by-a-transform-layer.md), принят | сделана (`Matrix4::has_perspective_row`, `TransformRefusal`, `RefusedOps::perspective`; `perspective_refusal_contract`, 10 рядов в `flui-painting/tests/perspective_refusal.rs`; `plane_map_and_has_perspective_row_read_the_w_row_over_edge_matrices`, `a_save_layer_under_a_perspective_row_with_a_destructive_blend_leaves_its_clip`, `a_command_matrix_with_a_perspective_row_stops_a_debug_build`, `a_command_matrix_with_a_perspective_row_draws_nothing_past_the_debug_check`; запись `docs/gaps.md` переписана) | нет |
+| T18. Изоляция паники слоя | EC17 | [ADR-0478](../../../adr/ADR-0478-a-render-object-whose-paint-panics-is-left-out-of-its-frame-poisoned-until-marked-again-and-reported-as-a-contained-panic.md), принят | сделана (`crates/flui-rendering/tests/paint_panic.rs`, 12 тестов с рядами; `frame_failure_paint_tests`, `flui-testing` `paint_panic.rs`, `a_window_whose_first_frame_paint_panics_fails_its_open` на обоих хостах; запись движка в `docs/gaps.md` остаётся) | нет |
+| T19. Режим показа от приложения и растровый поток хостов | EC18 | [ADR-0462](../../../adr/ADR-0462-an-application-chooses-a-swap-mode-and-the-engine-resolves-it-against-the-surface-and-reports-what-it-got.md), выполнен | код сделан на ветке `engine/swap-mode` (`surface::pacing::SwapChoice`, `swap_mode_tests`, `a_presented_frames_grant_is_the_windows_and_decides_its_refresh_pacing`); прогоны на устройствах открыты (строки `swap-mode-*` в `platform-parity.toml`); перевод хостов на растровый поток не начат | нет |
+| T20. Гамма и контраст текста, маршрут цветных глифов | EC19 | [ADR-0471](../../../adr/ADR-0471-glyph-coverage-follows-skias-correcting-table-and-a-resting-colour-glyph-draws-at-its-device-size.md), принят | сделана (`resources::glyph_coverage::tests`, `painter::tests::glyph_coverage`, `painter::tests::colour_glyph_route`, `tests::colour_glyph_readback`, `text_zoom_readback` с эмодзи; строка паритета `text-weight-against-the-platforms-text`; золотые кадры текста ниже) | T10, T43 |
+| T21. LCD-сглаживание текста | EC19 | [ADR-0475](../../../adr/ADR-0475-text-stays-grayscale-and-lcd-coverage-waits-on-an-opaque-target-known-at-record-time-and-an-unmixed-presentation.md), предложен: LCD нет | закрыта записью | T20 |
+| T22. SVG-глифы | EC19 | [ADR-0476](../../../adr/ADR-0476-an-svg-glyph-is-read-by-a-bounded-subset-interpreter-into-the-colour-glyph-canvas-and-draws-its-outline-where-it-uses-more.md), построен | сделана на ветке `engine/svg-glyphs`: `glyphs::svg` (документ, преобразование, растр), порядок COLR, SVG, страйк, контур, `has_svg`, счётчик `svg_glyphs_drawn_as_fallback`; проверка в разделе задачи | T20, T43 |
+| T23. Записи против кода | нет (дефекты записей) | не нужен | сделана (`two_windows_whose_glyphs_overflow_a_page_together_grow_it_once_and_rasterize_each_glyph_once`, ниже) | нет |
+| T24. Ошибки GPU кадра в его исходе, одна классификация, один владелец долга | EC20 | [ADR-0460](../../../adr/ADR-0460-a-frames-gpu-errors-reach-its-outcome-and-one-classification-and-one-owner-of-owed-damage-decide-the-retry.md), принят | сделана на native (ветка `engine/frame-gpu-errors`); половина wasm32 §1 открыта в `docs/gaps.md` | T1 (те же файлы) |
+| T25. Одна последовательность кадра | EC23 | не нужен | сделана (`GpuContext::draw_slot`, `OffscreenSlot::render`; `every_exit_of_a_slot_frame_leaves_the_same_state_on_each_path`) | T24 |
+| T26. Одна таблица режимов смешивания | EC23 | не нужен | сделана (`shaders::blend_mode_number`, константы `BLEND_*` в `blend_math.wgsl`; `every_blend_mode_has_one_number_in_wgsl_and_rust`) | нет |
 | T27. Геометрия контура: пунктир, ключ кэша, пределы, атлас | EC24 | не нужен (внутри ADR-0098, ADR-0454, ADR-0306) | не начата | T1 |
 | T28. Частичный кадр по цене повреждения | EC22 | [ADR-0464](../../../adr/ADR-0464-a-retained-frame-draws-into-its-retained-image-in-place-inside-its-one-submission.md), предложен, заменяет второй абзац ADR-0100 | не начата | T1, T24 |
-| T29. Предел ядра фильтров | EC15 | не нужен | не начата | нет |
-| T30. Ленивое декодирование KTX2 | EC6 | не нужен | не начата | нет |
+| T29. Предел ядра фильтров | EC15 | не нужен | сделана: `MAX_BLUR_RADIUS`, маршрут с уменьшением входа, `blur_kernel_sigma` и `kawase_tap_offset`, `MAX_MORPHOLOGY_RADIUS`, ограниченное замыкание размытия фона, период периодического размытия; проверка в разделе задачи | нет |
+| T30. Ленивое декодирование KTX2 | EC6 | [ADR-0474](../../../adr/ADR-0474-an-image-holds-pixels-or-ktx2-blocks-and-a-ktx2-image-decodes-only-for-an-upload-that-needs-it.md), построен | сделана: `Image::content`, формат пикселей это `Image::pixels` из T10 (`Rgba8` у KTX2); проверка в разделе задачи | нет |
 | T31. Границы модулей движка | нет (ARCHITECTURE.md) | [ADR-0458](../../../adr/ADR-0458-flui-engines-top-level-modules-form-layers-and-import-only-downward.md), предложен | не начата: код после слияния T1 | T1 |
-| T32. Отчёт о понижении устройства | EC21 | не нужен | не начата | нет |
+| T32. Отчёт о понижении устройства | EC21 | не нужен | сделана (`DeviceReport`, `AppHandle::device_report`, `BackendRefusal`; `the_report_names_each_limit_the_adapter_lowered`, `the_probed_device_reports_the_adapter_and_limits_it_was_granted`, `the_handle_reports_the_device_the_windows_draw_on`, `each_backend_refusal_reaches_the_host_with_wgpus_words`) | нет |
 | T33. Устойчивость золотых кадров | EC13 | ADR-0400 §6 | не начата | нет |
-| T34. Обход слоёв: кусок с ошибкой вне кадра, одна стопка состояния | нет | [ADR-0463](../../../adr/ADR-0463-a-layer-that-fails-to-record-is-left-out-of-its-frame-and-the-walk-restores-the-state-it-entered-with.md), предложен | не начата | нет |
+| T34. Обход слоёв: кусок с ошибкой вне кадра, одна стопка состояния | нет | [ADR-0463](../../../adr/ADR-0463-a-layer-that-fails-to-record-is-left-out-of-its-frame-and-the-walk-restores-the-state-it-entered-with.md), принят | сделана, кроме долга внешней текстуры у реестра (§3), освобождения слотов глифов, одного преобразования `ImageFilter`, охранника `offscreen.rs` и теста в поверхности сетки: записи в `docs/gaps.md`; проверка в разделе задачи | нет |
 | T35. Запись и воспроизведение: мёртвое состояние и привязки тёплого кадра | нет | не нужен | не начата | T1, T13 |
 | T36. Граф проходов: мёртвое планирование, корзины размеров | нет | не нужен | не начата | T1 |
 | T37. Оффскрины слоёв по содержимому и свёртка непрозрачности | нет | не нужен (внутри ADR-0102 §6) | не начата | T1 |
 | T38. Сетки путей на GPU | EC24 | [ADR-0466](../../../adr/ADR-0466-a-cached-path-mesh-above-a-size-lives-on-the-gpu-and-a-draw-of-it-uploads-only-its-transform-and-colour.md), предложен | не начата | T1, T13 |
 | T39. Краска: одно правило градиента, отказы вместо пропусков | EC5 | не нужен | не начата | T1, T26 |
-| T40. Размытие маски на заливке шейдером, счёт для текста и изображений | EC15 | ADR-0455 §2, принят | не начата | T29 |
+| T40. Размытие маски на заливке шейдером, счёт для текста и изображений | EC15 | ADR-0455 §2, принят | сделана (`draw_mask_blurred_shader`, `device_blur_scales`, `RefusedOps::dropped_mask_filters`; тесты в разделе T40, «Проверка») | T29 |
+| T41. Кэш текстур на учёте ADR-0461 | EC6 | ADR-0461, принят | сделана на ветке `engine/texture-cache-generations`: поколения §3 вместо эпохи при вытеснении, привязки изображений по ключу и поколению | T13 |
+| T42. Цвет фона окна | EC7 | [ADR-0469](../../../adr/ADR-0469-a-windows-frame-clears-to-the-windows-background-and-a-material-window-clears-to-transparent.md), принят | сделана (`SceneBackground`, `frame::clear::ClearColor`, `replay::background_clear`, режим альфы при подключении; тесты раздела подтверждения ADR-0469); прогон окна с материалом за строкой паритета `backdrop-material-transparency-corners` | нет |
+| T43. Глифы: цвет переднего плана COLR, выборка штрихов, рост атласа | EC19 | не нужен (ADR-0413 §2, ADR-0416 §5, ADR-0067, ADR-0122, ADR-0430) | сделана (`a_colr_foreground_glyph_paints_in_its_runs_colour`, `a_colour_animation_rasterizes_again_only_a_glyph_whose_paint_reads_the_foreground`, `a_strike_drawn_smaller_averages_the_texels_each_pixel_covers`, `glyphs_placed_before_a_page_grows_draw_after_it`, `a_font_size_animation_rasterizes_one_glyph_per_size_step`) | нет |
+| T44. 3D в 2D-кадре: удержанная сцена, точное составление | EC10 | [ADR-0473](../../../adr/ADR-0473-a-still-3d-scene-keeps-its-resolved-image-in-its-windows-cache-and-composites-pixel-exact-at-rest.md), реализован | сделана (`scene3d/kept.rs`, `gpu_context/scene_images.rs`; модуль `gpu_context/scene_image_tests.rs`, `tests/scene3d_composite_readback.rs`, строка `content_hash_follows_equality_and_every_builder`) | T13 |
+| T45. Одно покрытие полупрозрачного штриха | EC25 | новый, внутри ADR-0454 | не начата | T1 |
+| T46. Тень формы по свёртке | EC3 | [ADR-0479](../../../adr/ADR-0479-a-shapes-blur-is-its-convolution-with-the-gaussian-integrated-row-by-row.md), принят | сделана: тесты `shape_shadow_readback.rs` и `a_rectangle_spelled_as_lines_shadows_like_the_analytic_rectangle`, замер `shadow_fill` | нет |
+| T47. Покрытие формы уже пикселя | EC1 | не нужен (внутри ADR-0103) | сделана (`subpixelShape`, `bandCoverage` в `include/sdf.wgsl`, `band_sides_stay_apart` в `bands.rs`; тесты `tests/thin_shape_coverage.rs`, `a_thin_band_is_an_instance_only_where_its_sides_stay_two_pixels_apart`, модуль `painter/tests/thin_early_z.rs`) | нет |
+| T48. Цена SDF-шейдера | EC12 | не нужен | не начата | T14 |
+| T49. Аналитический штрих с эллиптическими углами | EC3 | не нужен (внутри [ADR-0427](../../../adr/ADR-0427-a-rounded-box-and-its-concentric-border-are-one-analytic-instance-and-early-z-reorders-runs-that-do-not-overlap.md) §1) | сделана: тесты `elliptical_stroke_readback.rs` | нет |
 
 Порядок задач задаёт раздел «Программа по направлениям». Задача, начатая до него (T1 в
 сессии, которая его строит), доводится до конца и проверяется заново, когда до её направления
@@ -84,28 +97,28 @@
 |---|---|---|---|---|---|---|---|
 | 1 | Архитектура движка: модули, владельцы, направление зависимостей | 1 | нет | T31, T23 | E: запись предложена; код после слияния T1 | REDESIGN (модули) | [ADR-0458](../../../adr/ADR-0458-flui-engines-top-level-modules-form-layers-and-import-only-downward.md) |
 | 2 | Измерение и диагностика | 23 | M50–M54 | T5, T14, T15, T33 | E: запись предложена | IMPROVE | [ADR-0459](../../../adr/ADR-0459-flui-engine-measures-a-frame-through-one-timestamp-ring-one-phase-record-and-overlays-drawn-after-composition.md) |
-| 3 | Ошибки и восстановление устройства | 24 | M47 | T24 | E: запись предложена; код после слияния T1 | REDESIGN (исход кадра) | [ADR-0460](../../../adr/ADR-0460-a-frames-gpu-errors-reach-its-outcome-and-one-classification-and-one-owner-of-owed-damage-decide-the-retry.md) |
+| 3 | Ошибки и восстановление устройства | 24 | M47 | T24 | G: запись принята, код и тесты на ветке `engine/frame-gpu-errors`; wasm32 открыт | REDESIGN (исход кадра) | [ADR-0460](../../../adr/ADR-0460-a-frames-gpu-errors-reach-its-outcome-and-one-classification-and-one-owner-of-owed-damage-decide-the-retry.md) |
 | 4 | Ресурсы GPU и память | 13, 15 | M49 | T13 | E: запись предложена; код после слияния T1 | REDESIGN (владелец памяти) | [ADR-0461](../../../adr/ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md) |
 | 5 | Бэкенды | 21 | M46 | T32 | D: запись не нужна, код T32 | KEEP | нет |
-| 6 | Поверхности и показ | 22 | M43–M45 | T19 | E: запись предложена | IMPROVE (выбор режима) | [ADR-0462](../../../adr/ADR-0462-an-application-chooses-a-swap-mode-and-the-engine-resolves-it-against-the-surface-and-reports-what-it-got.md) |
+| 6 | Поверхности и показ | 22 | M43–M45 | T19 | G: запись выполнена, код на ветке `engine/swap-mode`; прогоны на устройствах открыты | IMPROVE (выбор режима) | [ADR-0462](../../../adr/ADR-0462-an-application-chooses-a-swap-mode-and-the-engine-resolves-it-against-the-surface-and-reports-what-it-got.md) |
 | 7 | Шейдеры, кэш конвейеров, прогрев | 10, 14 | M48 | T2, T26 | D: новая запись не нужна | IMPROVE (одна нумерация смешивания) | [ADR-0456](../../../adr/ADR-0456-off-frame-pipeline-warmup-folds-dual-source-blends-and-retains-precompiled-programs.md) |
 | 8 | Граф сцены у движка | 3 | M34 | T34 | E: запись предложена | IMPROVE (швы обхода) | [ADR-0463](../../../adr/ADR-0463-a-layer-that-fails-to-record-is-left-out-of-its-frame-and-the-walk-restores-the-state-it-entered-with.md) |
 | 9 | Запись и воспроизведение | 4 | нет | T35, T13 | D: новая запись не нужна, инвалидация в ADR-0461 | IMPROVE | [ADR-0461](../../../adr/ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md) §3 |
 | 10 | Путь кадра и граф проходов | 2 | нет | T25, T36 | D: новая запись не нужна, правки ADR-0460 и ADR-0461 | IMPROVE (граф без планирования, долг в четырёх записях) | [ADR-0460](../../../adr/ADR-0460-a-frames-gpu-errors-reach-its-outcome-and-one-classification-and-one-owner-of-owed-damage-decide-the-retry.md) §1, §3; [ADR-0461](../../../adr/ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md) §2, §4 |
 | 11 | Повреждения и частичный кадр | 17 | M36, M37 | T6, T28 | E: запись предложена | IMPROVE (рисование на месте в одной отправке) | [ADR-0464](../../../adr/ADR-0464-a-retained-frame-draws-into-its-retained-image-in-place-inside-its-one-submission.md) |
-| 12 | Композиция слоёв | 18 | M35, M39 | T17, T18, T37 | E: запись предложена | IMPROVE | [ADR-0465](../../../adr/ADR-0465-a-canvas-op-recorded-under-a-perspective-row-is-refused-at-recording-and-perspective-is-drawn-by-a-transform-layer.md) |
-| 13 | Геометрия | 5 | M3, M6, M7 | T27, T38, T8 | E: запись предложена | IMPROVE | [ADR-0466](../../../adr/ADR-0466-a-cached-path-mesh-above-a-size-lives-on-the-gpu-and-a-draw-of-it-uploads-only-its-transform-and-colour.md) |
-| 14 | Тесселяция | 6 | M4, M5 | T7 (митра, точки) | | | |
-| 15 | SDF | 7 | M1, M2, M19 | T3 | | | |
-| 16 | Сглаживание | 8 | M8–M11 | T1 | | | |
+| 12 | Композиция слоёв | 18 | M35, M39 | T17, T18, T37 | F: код T17 и T18 под принятыми записями; T37 не начата | IMPROVE | [ADR-0465](../../../adr/ADR-0465-a-canvas-op-recorded-under-a-perspective-row-is-refused-at-recording-and-perspective-is-drawn-by-a-transform-layer.md) |
+| 13 | Геометрия | 5 | M3, M6, M7 | T27, T38, T8 | E: ADR-0466 предложен; T8 сделана по принятому ADR-0457 | IMPROVE | [ADR-0466](../../../adr/ADR-0466-a-cached-path-mesh-above-a-size-lives-on-the-gpu-and-a-draw-of-it-uploads-only-its-transform-and-colour.md) |
+| 14 | Тесселяция | 6 | M4, M5 | T7 (митра, точки), T45 | G: код и тесты слиты (#4115); новая запись не нужна, ADR-0455 §3, §4 переписан | IMPROVE (открытая ломаная, охват митры, lyon 1.0.23) | [ADR-0455](../../../adr/ADR-0455-paint-carries-mask-blur-miter-limit-and-point-cap-shape.md) §3, §4 |
+| 15 | SDF | 7 | M1, M2, M19 | T3, T46, T47, T48, T49 | D: тень фигуры получила ADR-0479 (T46) | IMPROVE (тень формы, тонкие формы, цена шейдера) | [ADR-0427](../../../adr/ADR-0427-a-rounded-box-and-its-concentric-border-are-one-analytic-instance-and-early-z-reorders-runs-that-do-not-overlap.md) |
+| 16 | Сглаживание | 8 | M8–M11 | T1, T45 | G: код в PR #4097, ждёт замера и эталонов | IMPROVE (решение ADR-0454 строится) | [ADR-0454](../../../adr/ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md) |
 | 17 | Краски и режимы смешивания | 9 | M12–M15, M20, M21 | T9, T39, T26 | E: запись предложена | IMPROVE | [ADR-0467](../../../adr/ADR-0467-a-fragment-program-reads-up-to-four-images-and-draws-as-a-filter-with-a-declared-reach.md) |
-| 18 | Фильтры | 11 | M16–M18 | T16, T29, T40 | E: запись предложена | IMPROVE | [ADR-0468](../../../adr/ADR-0468-a-backdrop-filter-runs-any-image-filter-chain-planned-against-the-live-attachment.md) |
-| 19 | Текстуры и изображения | 12 | M22–M24, M26 | T4, T8, T30 | | | |
-| 20 | Цвет, HDR, источники | 19 | M25, M40–M42 | T10 | | | |
-| 21 | Текст | 20 | M28–M33 | T20, T21, T22 | | | |
-| 22 | Внешние поверхности | 12 | M27 | T11 | | | |
-| 23 | Снимки слоя и сцены | нет | M38 | T12 | | | |
-| 24 | 3D внутри 2D-кадра | нет | M55 | нет | | | |
+| 18 | Фильтры | 11 | M16–M18 | T16, T29, T40 | E: запись принята, T16 и T29 сделаны | IMPROVE | [ADR-0468](../../../adr/ADR-0468-a-backdrop-filter-runs-any-image-filter-chain-planned-against-the-live-attachment.md) |
+| 19 | Текстуры и изображения | 12 | M22–M24, M26 | T8, T30, T41 | G: ADR-0457 принят, код T8 на ветке `engine/image-sampling` (PR #4155); T41 сделана на ветке `engine/texture-cache-generations`; T30 не начата | IMPROVE | [ADR-0457](../../../adr/ADR-0457-high-quality-images-use-mitchell-bicubic-textured-meshes-use-u32-indices-and-oversized-images-tile.md) |
+| 20 | Цвет, HDR, источники | 19 | M13, M25, M40–M42 | T10, T42 | E: записи предложены | IMPROVE | [ADR-0469](../../../adr/ADR-0469-a-windows-frame-clears-to-the-windows-background-and-a-material-window-clears-to-transparent.md), [ADR-0470](../../../adr/ADR-0470-a-colour-and-an-image-carry-wide-gamut-into-the-working-encoding-and-gradients-dither.md), [ADR-0477](../../../adr/ADR-0477-an-hdr-image-is-scene-referred-in-the-working-target-and-a-gain-map-is-weighted-by-its-windows-headroom-where-the-image-is-sampled.md) |
+| 21 | Текст | 20 | M28–M33 | T20, T21, T22, T43, T23 | E: ADR-0471 принята, T20 сделана; T21 закрыта записью (LCD нет); ADR-0476 построена, T22 сделана; остальные записи предложены | IMPROVE | [ADR-0471](../../../adr/ADR-0471-glyph-coverage-follows-skias-correcting-table-and-a-resting-colour-glyph-draws-at-its-device-size.md), [ADR-0475](../../../adr/ADR-0475-text-stays-grayscale-and-lcd-coverage-waits-on-an-opaque-target-known-at-record-time-and-an-unmixed-presentation.md), [ADR-0476](../../../adr/ADR-0476-an-svg-glyph-is-read-by-a-bounded-subset-interpreter-into-the-colour-glyph-canvas-and-draws-its-outline-where-it-uses-more.md) |
+| 22 | Внешние поверхности | 12 | M27 | T11, T10 | D: новая запись не нужна, цвет YUV в T10 | IMPROVE | нет |
+| 23 | Снимки слоя и сцены | нет | M38 | T12 | E: запись предложена | REPLACE (путь приложения) | [ADR-0472](../../../adr/ADR-0472-a-window-snapshot-is-a-ticketed-copy-of-its-retained-image-answered-once-on-the-owners-thread.md) |
+| 24 | 3D внутри 2D-кадра | нет | M55 | T44 | G: код и тесты на ветке `engine/kept-scene3d` | IMPROVE | [ADR-0473](../../../adr/ADR-0473-a-still-3d-scene-keeps-its-resolved-image-in-its-windows-cache-and-composites-pixel-exact-at-rest.md) |
 
 ### Матрица 2027 года
 
@@ -117,8 +130,8 @@
 | M1 | Прямоугольники, скругления, овалы, суперэллипсы | есть | 15 |
 | M2 | Эллиптические углы скругления | частично | 15 |
 | M3 | Заливка и обводка произвольных контуров | есть | 13 |
-| M4 | Предел митры | частично | 14 |
-| M5 | Точки, линии и ломаная по списку точек | частично | 14 |
+| M4 | Предел митры | есть: предел SVG (ADR-0455 §3), повреждение доходит до кончика митры | 14 |
+| M5 | Точки, линии и ломаная по списку точек | есть: круги, квадраты и точки ширины 0, отрезки, открытая ломаная одним путём (ADR-0455 §4) | 14 |
 | M6 | Сетки вершин | частично | 13 |
 | M7 | Атласы спрайтов | есть | 13 |
 | M8 | Кромка фигур на SDF | есть | 16 |
@@ -126,20 +139,20 @@
 | M10 | Кромка штрихов, мелких заливок и семи режимов смешивания | нет | 16 |
 | M11 | MSAA на 2D-цели | нет | 16 |
 | M12 | Градиенты | есть | 17 |
-| M13 | Дизеринг градиентов | нет | 17 |
+| M13 | Дизеринг градиентов | нет (T10) | 20 |
 | M14 | Режимы смешивания | есть | 17 |
 | M15 | Цветовые фильтры | есть | 17 |
 | M16 | Фильтры изображения | есть | 18 |
 | M17 | Фильтры в трудных случаях | частично | 18 |
-| M18 | Размытие маски | частично: путь без шейдера; шейдер, текст, изображения теряют размытие (T40) | 18 |
-| M19 | Тени | есть | 15 |
+| M18 | Размытие маски | частично: есть у путей, линий и заливок форм, с шейдером тоже; изображения, атласы, сетки вершин, дуги и двойные скруглённые прямоугольники рисуются без размытия и считаются (`RefusedOps::dropped_mask_filters`); обводка формы без шейдера и заливка формы не в `SrcOver` размытие теряют ([gaps](../../../gaps.md#accepted-adr-sections-not-built-yet)) | 18 |
+| M19 | Тени | есть: тень фигуры есть её свёртка с гауссианом (ADR-0479) | 15 |
 | M20 | Фрагментные программы | частично | 17 |
 | M21 | Маска шейдером | частично | 17 |
 | M22 | Загрузка и сжатые форматы | есть | 19 |
-| M23 | Мип-уровни | частично | 19 |
-| M24 | Бикубическая и анизотропная выборка | нет | 19 |
+| M23 | Мип-уровни | частично: нет у записей атласа и у виджета изображения (T8 их не строила, запись «Image sampling limits ADR-0457 leaves» в `docs/gaps.md`); KTX2 с одним уровнем рисует этот уровень, и ассет, которому нужна минификация, несёт свои уровни (ADR-0474) | 19 |
+| M24 | Бикубическая и анизотропная выборка | есть (T8): Митчелл при `High` и увеличении по обеим осям, `anisotropy_clamp: 4` у сэмплера изображения | 19 |
 | M25 | Источники с широким охватом, HDR и float | нет | 20 |
-| M26 | Изображения больше предела текстуры | нет | 19 |
+| M26 | Изображения больше предела текстуры | частично (T8): рисование изображения идёт плитками с полем на каждом пути, изолированное покрытие тоже; у плиток один уровень; шейдер, сетка и материал с таким изображением ничего не рисуют, а кадр пишет событие после завершения; изображение с диапазоном и KTX2 за пределом отказывают (`docs/gaps.md`) | 19 |
 | M27 | Внешние текстуры: видео, камера, нативные поверхности | частично | 22 |
 | M28 | Растр глифов | есть | 21 |
 | M29 | Вариативные шрифты, синтетические жирный и курсив | есть | 21 |
@@ -184,7 +197,7 @@
 | 3 | Граф сцены у движка | IMPROVE | тела `layers/` прочитаны: обход итеративен и исчерпывающ; несбалансированный список сдвигает соседей, ошибка слоя гасит кадр, полный кадр не отсекается | T34 |
 | 4 | Запись и воспроизведение | IMPROVE | тела прочитаны: любое вытеснение изображения сбрасывает все записи; мёртвое `attachment_to_root`; создание текстур и групп привязок на тёплом кадре | T35, T13 |
 | 5 | Геометрия | IMPROVE | попадание в кэш тесселяции пересобирает 32-байтовые вершины и применяет CTM на CPU на каждом кадре (`record/batches/paths.rs:1112`, `batches.rs:420`); подтверждено направлением 13, а также: пунктир без кэша и сплошной сверх предела молча, абсолютная корзина масштаба в ключе кэша, `f32` за пределом до lyon | T27, T38 |
-| 6 | Тесселяция | IMPROVE | пунктир плоский с допуском 0,5 px против 0,1 px у штриха (`tessellator.rs:85,90`), сверх 4096 кусков молча рисуется сплошным | T27 |
+| 6 | Тесселяция | IMPROVE | пунктир плоский с допуском 0,5 px против 0,1 px у штриха (`tessellator.rs:85,90`), сверх 4096 кусков молча рисуется сплошным; подтверждено направлением 14, а также: readback-тесты T7 не подключены, `Polygon` замыкал ломаную и рисовал отрезки без соединений, точка ширины 0 не рисовалась, повреждение не доходило до кончика митры при пределе выше 4, вершины за `f32` уходили на GPU, шип внутреннего соединения lyon 1.0.22, двойное смешивание полупрозрачного штриха на самопересечении | T27, T45 |
 | 7 | SDF | KEEP | каждый прямоугольник считает и скругление, и суперэллипс ради однородного потока; цена не измерена | нет |
 | 8 | Сглаживание | IMPROVE | четыре сэмпла на проход с контуром построены (`frame/sample_pass.rs`); не построено вложение размером с прямоугольник частичного кадра | T1 |
 | 9 | Краска в состояние конвейера | IMPROVE | см. 10 | T26 |
@@ -218,7 +231,8 @@
 - **Что:** код ADR-0454 поверх построенного варианта 1: четыре сэмпла только на проходе, чьи
   прогоны держат тесселированную геометрию, через `RenderTarget::begin_pass`; сэмплы не
   переживают проход (`Clear`, `Discard`, разрешение в конце прохода, засев следующего прохода из
-  изображения); вложения в кэше `SampleAttachments` с `TRANSIENT_ATTACHMENT` и пределом 192 MiB;
+  изображения); вложения в кэше `SampleAttachments` с `TRANSIENT_ATTACHMENT`, держатель книги
+  памяти ADR-0461 без своего предела;
   `PipelineKey` без числа сэмплов и пары `One`/`Four` в списках воркера; понижение прохода до
   одного сэмпла; глубина early-Z снова одного сэмпла; тонкие штрихи по §5; закрытие сегмента
   после не-`SrcOver` контура остаётся, а переносимая изоляция рисуется при одном сэмпле (§4);
@@ -238,6 +252,11 @@
   perf-сценарий при 3840×2160 держит 0 созданий текстур на тёплом кадре. Число сэмплов прохода
   удваивает пространство ключей конвейеров (у SDF-конвейеров `Samples::Four` зашито,
   `pipelines/unit_quad.rs:163`): T2 считает двойников `One` в своём списке.
+- **Ловушка из T13:** кэш `SampleAttachments` заряжает каждое вложение в книгу памяти
+  (`MemoryLedger::charge`, класс `Transient` в простое и `Pinned`, пока проход держит его) и
+  отвечает `MemoryHolder`, иначе 192 MiB вложений лежат вне бюджета и вне `Critical`; новый
+  `MemoryHolderKind` для него
+  → `sample_attachments_are_shared_aged_and_bounded` проверяет заряд и уход по `Moderate`.
 
 ### T2. Сборка конвейеров вне кадра
 
@@ -307,8 +326,87 @@
   индексами `u32`, `VertexMode` (полосы и веера разворачиваются в список при записи) и
   `VertexBlendMode` в `Canvas::draw_vertices`, с переносом всех вызывающих; плитки для
   изображения больше предела текстуры; док `FilterQuality` говорит то, что делает движок.
-- **Проверка:** раздел Confirmation ADR-0457.
-
+- **До кода:** ADR-0457 §1 читается заново и решает: выборку при следе, растянутом по одной оси и
+  сжатом по другой (бикубика читает только уровень 0); вариант с девятью билинейными отсчётами;
+  переиспользование ресемплера Митчелла, который в движке уже есть; отдельные сэмплеры для
+  качеств вместо общего `default_sampler`, который читают и составление, и 3D. Решено в
+  ADR-0457, варианты 2–5: смешанный след идёт путём `Medium`, бикубика только при увеличении по
+  обеим осям (наибольшее сингулярное число меньше `0.999`); шестнадцать `textureLoad`, а не девять
+  билинейных; веса Митчелла в общем модуле `cubic.wgsl`, который читают и ресемплер, и выборка
+  изображения, без лишнего прохода; `samplers::TRILINEAR_IMAGE` с анизотропией 4 отдельно от
+  `samplers::LINEAR`.
+- **До кода:** ловушки чтения ADR-0457; каждая держится названным тестом или комментарием:
+  - Шестнадцать отсчётов бикубики идут не прямым `textureLoad`, а через
+    `load_filtered_premultiplied_texel` (`texture_instanced.wgsl:128-134`): он зажимает координату
+    в `original_image_uv` (обрезка источника и запись атласа, иначе край читает соседей) и гонит
+    каждый отсчёт через `filterSourceTexel`; сырой `textureLoad` теряет `Image.color` (оттенок,
+    матрица, гамма) именно при `High` →
+    `bicubic_high_quality_applies_color_filter_per_tap_and_clamps_to_image_bounds`
+  - Зажим «rgb не больше alpha» из §1 верен, только если отсчёты премультиплицированы до
+    взвешивания (`texture_instanced.wgsl:126-127`); веса на straight-rgb красят край у прозрачного
+    соседа, а отрицательные доли Митчелла нужно зажимать в порядке alpha, затем rgb →
+    `bicubic_weights_premultiplied_taps_at_a_transparent_edge`
+  - Бикубика входит в ветку `source_mode == 3u` вместо ручного чтения 2x2 при следе не больше
+    одного текселя (`texture_instanced.wgsl:150-170`); `dpdx`/`dpdy` остаются до первого
+    ветвления, иначе naga примет шейдер, а Tint в браузере откажет → комментарий
+    `// wgsl-uniformity` у `texture_instanced.wgsl:sampledImage`
+  - Цель «`anisotropy_clamp = 4`» в таблице ADR не держится ни одним тестом Confirmation; wgpu
+    отвергает `anisotropy_clamp > 1` без `Linear` у увеличения, уменьшения и mip-фильтра и не
+    отдаёт предел адаптера, а `external_textures.rs:42` обещает «без анизотропии» →
+    `trilinear_sampler_has_anisotropy_four_and_every_other_sampler_keeps_one`
+  - Предел текстуры читают два места: рекордер отказывает до кэша
+    (`record/batches/images.rs:391-393` логирует и роняет рисование), загрузка в
+    `texture_cache.rs:298-303`; подменённый предел плиток читается в обоих, а решение «плитки»
+    принимается до `load_image`, иначе тест падает в отказ рекордера →
+    `oversized_image_tiles_without_seams`
+  - §3 плиткует только `draw_image`; `Shader::Image` и текстурированная сетка с большим
+    изображением идут по `replay.rs:543-546` (`Err(_) => return Ok(())`) и 3D по `.ok()`, то есть
+    заливка пропадает без лога и счётчика; решить явно (отказ с событием `flui.gpu` или плитки) →
+    `textured_mesh_of_an_oversized_image_is_reported_not_dropped_silently`
+  - Плитки одного изображения одна запись `TextureCache`: считаются и выселяются вместе, иначе
+    `evict_over_budget` (`texture_cache.rs:615-649`, самое большое первым) уберёт одну плитку и
+    оставит дыру в кадре → `oversized_image_tiles_are_charged_and_evicted_as_one_entry`
+  комментарием:
+  - полоса и веер разворачиваются при записи в движке, а `VertexMesh::mode` остаётся в списке
+    (его читают равенство и отпечаток, `display_list/payload.rs:167`); развёртка стоит
+    `3(n − 2)` индексов, поэтому размер проверяется до развёртки и до копии, а `n < 3` даёт
+    ничего; у веера опорная вершина первая, у полосы чётные треугольники с обратным обходом
+    → `vertex_modes_draw_as_their_triangle_lists` и
+    `a_strip_expansion_past_the_index_limit_is_refused_before_it_is_built`;
+  - `u32`-индекс шире прежнего `u16`: индекс не меньше числа вершин отказывается при записи со
+    счётом, а не читается из буфера на устройстве, где доступ не зажат
+    → `a_vertex_index_past_the_vertex_count_is_refused_at_recording`;
+  - `Canvas::draw_vertices` меняет сигнатуру (`canvas/drawing.rs:343`: `u32`, `VertexMode`,
+    `VertexBlendMode`), и все вызывающие в рабочем дереве (около 22 мест: движок, примеры,
+    бенчмарки, doctest, галерея) переходят тем же изменением, старый вид исчезает; значением
+    прежнего поведения служит `Modulate`
+    → `rg "draw_vertices\("` не находит старой сигнатуры; комментарий у
+    `crates/flui-painting/src/canvas/drawing.rs:Canvas::draw_vertices`;
+  - в `DrawOp::Vertices` поле режима входит в отпечаток (`display_list/fingerprint.rs:947`
+    сегодня пишет `mesh: _, paint`), хеш и проверку конечности без подстановочных ветвей
+    → `two_vertex_draws_that_differ_in_the_blend_mode_have_distinct_fingerprints`;
+  - два смешения в одном вызове идут по порядку: режим вершин смешивает цвет вершины
+    (приёмник) с шейдером (источник), затем `paint.blend_mode` кладёт результат на холст
+    (не-`SrcOver` закрывает сегмент, `record/batches.rs:404-407`); без шейдера и без цветов
+    рисуется цвет краски, как сегодня
+    → `vertex_blend_mode_combines_colours_with_the_shader` с `Multiply` краски и случаем без
+    цветов и шейдера.
+- **Проверка:** раздел Confirmation ADR-0457. Тесты: `painter/tests/image_sampling.rs`
+  (`bicubic_high_quality_matches_mitchell_weights_and_clamps_premul`,
+  `bicubic_high_quality_applies_color_filter_per_tap_and_clamps_to_image_bounds`,
+  `bicubic_weights_premultiplied_taps_at_a_transparent_edge`,
+  `image_shader_high_quality_matches_mitchell_weights`,
+  `oversized_image_tiles_without_seams`,
+  `oversized_image_tiles_are_charged_and_evicted_as_one_entry`), `painter/tests/textured_vertices.rs`
+  (`textured_vertex_mesh_above_65536_vertices_samples_image`,
+  `vertex_modes_draw_as_their_triangle_lists`,
+  `vertex_blend_mode_combines_colours_with_the_shader`,
+  `textured_mesh_of_an_oversized_image_is_reported_not_dropped_silently`),
+  `record/batches/paths.rs` (`a_vertex_index_past_the_vertex_count_is_refused_at_recording`,
+  `a_strip_expansion_past_the_index_limit_is_refused_before_it_is_built`,
+  `vertex_modes_expand_to_their_triangle_lists`), `pipelines/samplers.rs`
+  (`trilinear_sampler_has_anisotropy_four_and_every_other_sampler_keeps_one`), flui-painting
+  `two_vertex_draws_that_differ_in_the_blend_mode_have_distinct_fingerprints`.
 
 ### T9. Программы с изображениями, программа как фильтр
 
@@ -320,53 +418,270 @@
   `ImageFilter` в замыкании без подстановочных ветвей; программа как маска по границам маски;
   ключ конвейера и `ProgramPrecompileSpec` с назначением, сэмплами и форматом; отказ при
   воспроизведении не рисует; `try_f32` и `try_vec4` вместо `with_*`. Фон через ADR-0468 §1.
+- **До кода:** ловушки чтения ADR-0467; каждая держится названным тестом или комментарием:
+  - значение `FragmentShader` читают не только `PartialEq` и serde: отпечаток записи
+    (`display_list/fingerprint.rs:439`, ключ кэша записи), проверка конечности
+    (`display_list/finite.rs:273` смотрит только на uniform, а `transform` картинки слота может
+    быть NaN) и хеш пула красок (`canvas.rs:479-587`, `hash_shader_bucket`); картинка слота
+    входит в каждый из трёх так же, как у `Shader::Image`
+    → `two_fragment_shaders_that_differ_in_a_slot_image_have_distinct_fingerprints` и
+    `a_fragment_slot_with_a_non_finite_transform_is_refused_at_recording`;
+  - проверка naga держит копию пролога хоста (`paint/shader.rs:750-790`, только `flui_host` и
+    `flui_uniform`; разрешены лишь глобалы `flui_host`; `is_host_reserved_ident` с 705; на wasm32
+    проверка не идёт): `flui_image`, `flui_input`, текстуры и сэмплеры слотов вносятся и в пролог,
+    и в список зарезервированных имён, а программа, которая называет текстуру слота и зовёт
+    `textureSample` в неоднородном потоке, отказывается (naga пропустит, Tint в браузере нет)
+    → `a_program_naming_a_slot_texture_or_sampler_is_refused`;
+  - отказ при воспроизведении закрыт, а не открыт: фильтр и маска, чей конвейер не построен или
+    чья картинка слота не загрузилась, не рисуют покрытое содержимое и не пропускают его без
+    фильтра; ADR-0429 уже опустил проход и составление, поэтому гасится составление, а следующий
+    шаг цепочки не читает пустой выход; слот `None` (читает прозрачную 1×1) и слот `Some` с
+    незагруженной картинкой (отказ, один счёт `shader_images_missing`) не смешиваются
+    → `a_program_filter_whose_pipeline_fails_draws_nothing_not_the_unfiltered_content`;
+  - один отображённый вылет читают трое: зажим `flui_input(offset)`, рост повреждения
+    (`flui-layer/damage/closure.rs`: каждая ветка `ImageFilter` без `_`, подстановочные арки на
+    `:95,151,287,392,487,492,560,625,662`, часть из них не про `ImageFilter`) и входная область
+    (выход плюс вылет); вылет 256 при масштабе 8 это 2048 px, и область входа ограничена пределом
+    текстуры с типизированным отказом; тест с единичным масштабом и осями вместе не видит
+    перепутанных единиц, нужен неравномерный масштаб
+    → `program_filter_damage_and_clamp_use_one_mapped_reach_per_axis`;
+  - вход читается как прозрачный за содержимым даже тогда, когда целевая текстура больше
+    содержимого и в пуле грязная (билинейный отсчёт на краю не смешивает чужие пиксели,
+    Flutter#177795)
+    → `program_filter_input_past_content_reads_transparent_over_a_dirty_pooled_target`;
+  - `uv` нормирован по границам содержимого узла, а не по обрезанному клипом или повреждением
+    вспомогательному слою (T37 ужимает его), и `frag_coord` в пространстве узла: частичный кадр
+    равен полному для программы, читающей `uv` и `frag_coord`, а не только `flui_input`
+    → `program_filter_uv_and_frag_coord_match_between_full_and_partial_frames`;
+  - маска с программой: `shader_mask.rs:113` и `:171` (`_ => UnsupportedMaskShader`) пропускают
+    `Fragment`, `supported_mask_shader` проверяет и его uniform, и слоты, `source_bounds` строится
+    не от рабочего окна (`map_bounds(viewport)`, `:160-165`), а от границ маски; отказ для
+    `Shader::Image` остаётся и его читает `executor.rs:1080`
+    → `a_program_mask_uv_is_normalised_over_the_mask_bounds`;
+  - ключ конвейера программы (`replay.rs:765-835`, `pipelines/fragment_program.rs:318-357`) и
+    `ProgramPrecompileSpec` получают использование, число выборок и формат целей; проход фильтра
+    не `is_mesh` и идёт при одной выборке, а целевой формат может быть `Rgba16Float` (ADR-0470):
+    программа, подготовленная под другой формат, строится на кадре и это видно по счётчику
+    сборок конвейера
+    → `a_program_precompiled_for_another_target_format_builds_on_the_frame`;
+  - `ImageFilter::Program` публичен и `ImageFilter` не `non_exhaustive` (`paint/effects.rs:632`):
+    `Reach` держит поля закрытыми, строится `try_new`, а serde идёт через `try_from`, иначе
+    литерал и `Deserialize` обходят предел 256; `with_f32` и `with_vec4` уходят вместе со всеми
+    вызывающими (`git grep "with_f32(\|with_vec4("`: примеры, галерея, документы), а вычисленные
+    из анимации uniform, бывшие NaN, теперь возвращают ошибку
+    → `a_deserialized_program_filter_with_reach_300_is_refused`;
+  - `flui_image` зовёт ту же функцию выборки, что `image_shader.wgsl:134`, не копию: T8 меняет её
+    на бикубику, а атлас, `Repeat` и `Decal` на краю `uv_rect` берут одно место
+    → `flui_image_matches_an_image_shader_under_every_filter_quality_and_tile_mode`.
 - **Проверка:** раздел Confirmation ADR-0467; золотой кадр программы с изображением (тест T15).
 
 ### T10. Цвет источников и дизеринг
 
-- **Что:** ADR о рабочем пространстве источников (P3, float16, ICC, HLG, карта усиления Ultra
-  HDR) и о дизеринге; затем декодер, загрузка, преобразование и шейдер градиента; пункт
-  «Sources are still sRGB» уходит из записи «No HDR, wide gamut or colour management».
-- **Проверка:** readback P3-изображения на целях P3 и sRGB; float16-изображение; ICC-профиль;
-  градиент малого контраста без ступеней по строке пикселей; строки паритета для HDR-дисплеев.
+- **Что:** код ADR-0470:
+  - `Color` держит расширенный диапазон в кодировке sRGB, `Color::display_p3` строит широкий
+    цвет, `Color::from_display_p3` с отсечением уходит; читатели каналов, ждущие `0..1`,
+    отсекают;
+  - декодер читает ICC-профиль и переводит его через `moxcms` (уже в `Cargo.lock` через `image`)
+    в рабочую кодировку: в пределах sRGB остаётся RGBA8, иначе `Rgba16Float`; профиль больше
+    1 МиБ или отказанный декодируется как sRGB;
+  - градиенты дизерингуются упорядоченным 8x8 амплитудой `±0.5/255` без отсечения;
+  - `WideGamut` предпочитает 10-битную или FP16 пару `DisplayP3`; белый PQ из отчёта дисплея.
+  Затем код ADR-0477: PQ и HLG в рабочей цели относительно белого 203 нит, карта усиления с
+  весом по запасу окна там, где изображение читается. Отвергнуто: переключение цели окна по
+  содержимому (ADR-0470, вариант 5); цена широкого окна остаётся ценой запроса.
+- **До кода:** ловушки чтения ADR-0470 и ADR-0477; каждая держится названным тестом или
+  комментарием:
+  - каждый читатель каналов `Color`, ждущий `0..1` (`to_rgba8`, HSL, HSV, сравнения с `1.0`),
+    отсекает, а `Eq` и `Hash` законны на расширенных значениях →
+    `color_extended_range_is_finite_and_hashable`;
+  - PNG декодируется `png` напрямую и читает `cICP`; AVIF, HEIF и JPEG XL в сборке нет →
+    комментарий у `paint/image_decode.rs:decode_at` и их запись в `docs/gaps.md`;
+  - профиль ограничен 1 МиБ до разбора, а `png` 0.18.1 уже раздувает `iCCP` сверх предела →
+    `a_refused_profile_decodes_as_srgb`;
+  - `MAX_DECODED_IMAGE_BYTES` считается на хранимой глубине, `Rgba16Float` вдвое меньше пикселей →
+    `a_float_image_is_bounded_at_its_stored_depth`;
+  - 16-битный PNG без профиля или с sRGB остаётся RGBA8, допуск «внутри sRGB» полшага кода
+    (`1/510`) → `an_icc_tagged_png_converts_at_decode`;
+  - дизеринг не отсекает и сохраняет знак (flutter#157731), не зависит от формата цели, блит не
+    дизерингуется → `a_dithered_ramp_tracks_the_exact_ramp`;
+  - отпечаток `Paint` (`display_list/fingerprint.rs`) берёт расширенный цвет как есть →
+    `paint_fingerprint_distinguishes_extended_colours`;
+  - обратная кривая до смешения ломает каждую операцию после рисования, поэтому рабочая цель
+    хранит значения относительно белого → `a_translucent_gain_mapped_image_blends_scene_referred`;
+  - каждый читатель `Image` в 2D (текстуры, фильтры, шейдер изображения) читает через
+    `image_sample`, материалы 3D и карточки читают основу → комментарий в
+    `shaders/include/image_sample.wgsl` и запись ADR-0477 в `docs/gaps.md`;
+  - `h` кадра и `h` блита одно значение слота → `a_change_of_headroom_drops_the_slots_copies`;
+  - паника декодирования карты оставляет основу →
+    `a_refused_gain_map_keeps_its_base_when_its_decode_panics`.
+- **Проверка:** тесты, названные в разделах подтверждения ADR-0470 и ADR-0477; строки паритета
+  для HDR- и P3-дисплеев и устройства Android с Ultra HDR.
+- **Построена.** Ловушки ADR-0470 держат: `color_extended_range_is_finite_and_hashable`
+  (`color_contract`), `paint_fingerprint_distinguishes_extended_colours` (`recording_contract`),
+  `an_icc_tagged_png_converts_at_decode`, `a_refused_profile_decodes_as_srgb`,
+  `a_float_image_is_bounded_at_its_stored_depth`, `a_float_image_refuses_a_channel_that_is_not_finite`,
+  `a_reduced_icc_tagged_png_converts_at_its_size`, `a_grey_profile_converts_at_decode`,
+  `a_float_sky_projects_its_own_radiance`, `an_image_serde_form_carries_its_pixels`
+  (`image_profile_contract`), `a_dithered_ramp_tracks_the_exact_ramp`,
+  `display_p3_red_keeps_its_gamut_in_a_wide_target`, `a_wide_image_keeps_its_range_on_a_float_target`,
+  `a_wide_image_with_a_mip_chain_keeps_its_range`, `wide_backgrounds_that_clip_alike_keep_their_own_3d_surfaces`
+  (`tests/hdr_readback.rs`), `wide_gamut_prefers_a_deeper_p3_pair`, `pq_white_follows_the_display`,
+  `the_presentation_blit_places_pq_white_at_the_display_white` (`surface/color.rs`),
+  `a_float_frame_is_refused_and_keeps_the_previous_image` (`resources/external_textures.rs`),
+  `a_spring_keeps_a_display_p3_colour_wide` (`flui-animation`, `animated_value`); комментарий у `paint/image_decode.rs:decode_at` и запись про AVIF, HEIF и
+  JPEG XL в `docs/gaps.md`. ADR-0477 держат: `a_pq_image_decodes_relative_to_203_nits`,
+  `an_hlg_image_applies_its_ootf`, `a_cicp_tagged_png_converts_at_decode` (`image_hdr_contract`),
+  `a_gain_mapped_jpeg_keeps_its_map_and_metadata`, `a_refused_gain_map_keeps_its_base`
+  (`image_gain_map_contract`), `a_refused_gain_map_keeps_its_base_when_its_decode_panics`,
+  `a_gain_map_past_the_budget_is_refused_before_its_decode` (`paint/image_gain_map.rs`),
+  `an_hdr_image_keeps_its_hue_on_an_sdr_window`, `a_gain_map_is_weighted_by_the_headroom`,
+  `a_translucent_gain_mapped_image_blends_scene_referred` (`tests/image_range_readback.rs`),
+  `a_change_of_headroom_drops_the_slots_copies` (`gpu_context/tests.rs`); `iCCP` раздувает сам
+  декодер с пределом 1 МиБ (`a_refused_profile_decodes_as_srgb`). Остаются: заряд изображений и
+  карт в бюджет ADR-0461, который ждёт T13; чтение карты и `Hdr` материалами 3D и карточками; время
+  GPU выборки с картой против простой, которое ни один сценарий не измеряет; строки паритета для
+  HDR- и P3-дисплеев и устройства Android с Ultra HDR. Всё это записано в `docs/gaps.md`.
 
 ### T11. Нативные поверхности на каждой платформе
 
 - **Что:** построены DXGI shared handle на Direct3D 12 и формат P010. Остались `IOSurface` на
   Metal и `AHardwareBuffer` на Vulkan Android. Веб остаётся на копии с CPU: вариант 3 ADR-0444
   (`GPUExternalTexture`) отклонён, и импорт в WebGPU требует нового решения, заменяющего его.
-- **Проверка:** на CI отказы каждого импорта на устройстве без него; импорт DXGI на этой
-  машине (Windows, Direct3D 12) readback-ом; остальные импорты строками паритета.
+  Внутри ADR-0444:
+  - импорт кэшируется по идентичности буфера и поколению (сейчас `OpenSharedHandle`, обёртка и
+    проверка на каждый кадр, `external_textures/import.rs:434-510`, хотя декодер ходит по 4–8
+    буферам), с замером 4K60 против нынешнего пути;
+  - отказ устройства сообщается один раз на текстуру и устройство (сейчас `tracing::warn!` на
+    каждую поверхность, и текстура застывает), а `sampled` идёт по устройству, чтобы отказ
+    повторного импорта после восстановления (§6) дошёл до производителя
+    (`flui-layer/src/external_surface.rs:414-417`);
+  - тест отказа DXGI идёт в ночной полосе Windows (сейчас `#[cfg(windows)]`, и PR на Linux его
+    не запускает).
+  Передача и первичные цвета `YuvColor` (P010 обычно PQ и BT.2020, а рисуется как sRGB) входят в
+  запись T10.
+- **Проверка:** на CI отказы каждого импорта на устройстве без него, DXGI в ночной полосе Windows;
+  импорт DXGI на этой машине readback-ом; повторный кадр того же буфера не открывает его снова;
+  остальные импорты строками паритета.
 
 ### T12. Снимок слоя и сцены из окна
 
-- **Что:** ADR о снимке на устройстве окна (асинхронный ответ, исход при потере устройства, на
-  чьём потоке); затем код; запись `docs/gaps.md` о снимке удаляется.
-- **Проверка:** readback снимка против кадра окна; снимок во время восстановления устройства
-  получает типизированный отказ.
+- **Что:** код ADR-0472: `RasterSender::snapshot` с билетом `SnapshotTicket` на очереди жизненного
+  цикла слота; копия удержанного образа отдельной отправкой без кадра, в том числе у скрытого окна;
+  `map_async` без ожидания, обратный вызов звонит в дверной звонок исполнителя, срок 2 с;
+  запись ответов слота на четыре места рядом с кольцом расчётов; таблица ожидающих билетов у
+  хоста приложения; поле `keep_image` запроса кадра; ответ `window.screenshot` с переводом в
+  8-битный sRGB. Код флага `CaptureSource::Presented` и абзац спеки flui-driver переписаны на
+  ADR-0472, как и запись ADR-0305 о расчётах слота и `ARCHITECTURE.md` движка. Снимок слоя,
+  `window.rendered_screenshot` и образы для перетаскивания ждут второй
+  записи.
+- **До кода:** ловушки чтения ADR-0472; каждая держится названным тестом или комментарием:
+  - запрос на входящем ящике слота заменяет прежний того же вида без ответа: только очередь
+    жизненного цикла → `a_full_lifecycle_queue_refuses_busy`, `every_ticket_is_answered_once`;
+  - ответы в кольце расчётов кадров ломают его глубину 1 или 2 и держат кадры: отдельная запись
+    → комментарий у записи ответов в `executor/snapshot.rs`;
+  - простаивающий исполнитель паркуется и не опрашивает устройство →
+    `an_idle_executor_completes_a_pending_map`;
+  - wgpu бросает обратный вызов при `Surface::configure` и оставляет буфер отображённым; буфер не
+    возвращается в пул → `a_dropped_map_callback_times_out_and_drops_its_buffer`;
+  - отказ при `Detach` пишет хозяин: исполнитель отпускает запись слота непрочитанной →
+    `every_ticket_is_answered_once`;
+  - образ недействителен после изменения поверхности, а `Restore` его меняет →
+    `a_snapshot_without_a_retained_image_is_refused_no_image`;
+  - строки копируются блоками, не по байту из отображённой памяти (emilk/egui#9021: задержка
+    3–5 с) → комментарий у распаковки строк;
+  - обе реализации `RasterBackend` (`GpuContext`, `ScriptedSlots`) получают поведение копии,
+    и сценарий `ScriptedSlots` отвечает каждым отказом → `every_ticket_is_answered_once`.
+- **Проверка:** тесты раздела подтверждения ADR-0472; строки `platform-parity.toml` для копии на
+  Windows, macOS, Linux, Android, iOS и в браузере.
 
 ### T13. Одна книга памяти движка: бюджет, один порядок, давление
 
-- **Что:** код ADR-0461:
-  - `resources::memory::MemoryLedger` у `GpuResources`, заряд `Charge` на каждую запись
-    держателя в момент создания, классы `Pinned`, `Cache`, `Transient`; байтовые поля книги
-    устройства и константы держателей уходят, удержанная цель заряжается один раз;
-  - `DrawTick` книги вместо счётчиков кадров держателей: исполнитель продвигает его раз за ход,
-    что рисует, headless и painter вызывающего раз за кадр; возрасты прежние в тиках; удержанное
-    изображение слота своего класса вне бюджета, `GpuContext::reclaim`
-    обходит слоты;
-  - бюджет на кэш и переходный класс: больше из 256 МиБ и `ш × в × b × 12` по показанным
-    слотам, или `GpuInit::memory_budget` из `AppConfig::memory_budget`; вытеснение при заряде
-    по одному порядку, с `Evicted { bytes, invalidates }` и остановкой без прогресса;
-  - один проход в `FramePainter::finish_frame`; `ReclaimMode` и пять проходов уходят; простой
-    освобождает переходный класс, `Moderate` ещё кэш до половины, `Critical` всё, кроме
-    показанной зафиксированной цели; ушедшая цель пишет долг в `DamageTracker`;
-  - `flui_foundation::EngineMemory` в `RasterCounters::memory`, `HeadlessRenderer::memory()`;
-    `recording_cache_bytes` уходит.
+- **Что:** код ADR-0461, сделано:
+  - `resources::memory::MemoryLedger`, простое значение у `GpuResources`; `Charge` без
+    освобождения на `Drop`, возврат через `release` или `retire` по серийному номеру отправки,
+    сбор в `sweep` в начале такта и после опроса устройства; классы `Pinned`, `Cache`,
+    `Transient`, `Retained`; байтовые поля книги устройства и константы держателей ушли,
+    удержанная цель и её запасная заряжаются один раз, в класс `Retained`;
+  - `DrawTick` книги вместо счётчиков кадров держателей: `RasterBackend::begin_turn` открывает
+    ход, первый кадр хода продвигает такт; headless и painter вызывающего раз за кадр;
+  - бюджет на кэш и переходный класс: больше из 256 МиБ и `ш × в × b × 12` по показанным окнам,
+    или `GpuContext::set_memory_budget` и `HeadlessRenderer::set_memory_budget`; вытеснение
+    одним порядком `memory::evict_to` в проходе кадра и на границе куска для кэша путей, с
+    `Evicted { bytes }` и пропуском держателя без прогресса;
+  - один проход `FramePainter::memory_pass` из `finish_frame` и из `draw_slot` для кадра без
+    покраски; `ReclaimMode`, `end_frame_maintenance`, `settle_recording_cache`,
+    `reclaim_transient_pools` ушли; простой освобождает переходный класс, `Moderate` ещё кэш до
+    половины бюджета, `Critical` оба класса, запасную показанного окна и оба изображения
+    скрытого;
+  - `flui_foundation::EngineMemory` в `RasterCounters::memory`, `GpuContext::memory()`,
+    `HeadlessRenderer::memory()`; `recording_cache_bytes` ушёл.
 
-  Принятие записи переписывает правило кэша вложений в ADR-0454 §3 и `ReclaimMode` в ADR-0458;
-  строка `docs/gaps.md` о потолке уходит, когда код в `main`.
-- **Проверка:** раздел Confirmation ADR-0461.
+  Не здесь: поколения §3 (T41), счёт созданий тёплого кадра (T35), поле `AppConfig`, которое
+  доводит бюджет приложения до `GpuContext::set_memory_budget` (запись ADR-0461 в
+  `docs/gaps.md`).
+- **До кода:** ловушки чтения ADR-0461; каждая держится названным тестом или комментарием:
+  - жёсткий допуск по байтам переживает книгу: `DeviceDomain::check_footprint` и `reserve`
+    (`device/domain.rs:506-512`) отказывают `DomainError::Budget` по 256 МиБ GPU, и окно 4K
+    `Rgba16Float` с целью и запасной упирается в него при бюджете книги выше;
+    байтовые поля уходят вместе с отказом по ним, допуск отправок остаётся
+    → `a_4k_rgba16float_window_is_admitted_above_the_old_256_mib_prepared_cap`;
+  - `Charge` живёт, пока жива память, а не пока жив владелец: `Slot::drop` отдаёт текстуру в
+    `retire_after_previous_submissions` (`domain.rs:659`), текстура ранней глубины остаётся в LRU
+    на две записи после ухода разрешения `reserve_prepared` (`replay/flush/early_z.rs:48-51,124`);
+    заряд едет с объектом в отложенное освобождение и в LRU, иначе сверка с `counters` wgpu
+    расходится, а повтор после OOM видит «освобождённое»
+    → `a_dropped_target_keeps_its_charge_until_its_submissions_retire`,
+    `an_early_z_attachment_stays_charged_while_it_sits_in_its_lru` и
+    `a_retired_charge_stays_counted_until_its_submission_completes`;
+  - группа привязки держит `TextureView` и этим текстуру, уже вычтенную из книги:
+    `ImageBindGroupCache` (`replay/flush.rs:49-95`) ключует `atlas_pages` номером страницы, и
+    сброс или рост атласа не снимает группу старой страницы; группа уходит с вытеснением записи
+    и со сменой поколения страницы
+    → `an_evicted_images_bind_group_does_not_keep_its_texture_alive`;
+  - Confirmation требует и «окно, чьи кадры кончаются без повреждений, старит записи», и тик раз
+    за ход, который рисует; `render` возвращает `Undrawn::Hidden` до вызова бэкенда
+    (`executor.rs:1512-1514`), а проход живёт в `finish_frame` (`painter.rs:251`): решить, чей
+    тик и чей проход у кадра без покраски, и закрепить
+    → `a_window_whose_frames_end_with_no_damage_still_ages_its_entries`;
+  - «0 созданий текстур на тёплом кадре» нечем наблюдать: живые счётчики wgpu гасят
+    создание с последующим освобождением, в `GpuWork` нет счёта созданий (есть только
+    `scene3d_bind_groups_created`); счёт создания растёт там, где объект делается
+    → перенесено в T35, которая заводит этот счёт (`warm_frame_creates_no_textures_or_bind_groups`);
+  - второй порядок вытеснения внутри кадра: `PathCache::prepare_insert` и `insert_fresh`
+    (`record/path_cache.rs:437-482`) отказывают и вытесняют по своему `max_bytes`, как и
+    `RecordingCache::with_budget`; вместе с константой уходит и проверка при вставке, остаётся
+    порядок книги на границе куска по всем держателям, без записей текущего хода
+    → `the_chunk_hold_evicts_earlier_draws_across_holders_and_keeps_the_frames_paths` и
+    `a_frame_of_ten_thousand_distinct_paths_reports_what_it_held_past_the_budget`;
+  - бюджет приложения теряется на пути, который строит состояние заново: `bootstrap`,
+    `offscreen`, `from_device` (`gpu_context.rs:160-202`), `adopt` и `install_requested`
+    (`gpu_context/rebuild.rs:236-264`); значение приложения молча заменяется умолчанием
+    → `a_device_rebuild_keeps_the_applications_memory_budget`;
+  - состояние после `Critical` между кадрами не доходит до отчёта окна: `take_last_counters`
+    (`executor/backend.rs:208`, `gpu_context.rs:1016`) отдаёт снимок следующего кадра, который уже
+    заново заполнил кэши; проверка «кэш и переходный класс равны нулю» читает книгу через
+    `HeadlessRenderer::memory()` и `GpuContext`, а не `RasterCounters`
+    → `critical_is_read_from_the_ledger_not_from_the_next_frames_counters`.
+- **После чтения дизайна и кода:** ловушки, которые решение оставляет в силе:
+  - кандидат кадра, который упал или раскрутился, уносит свой заряд; заряд лежит в
+    `RetainedTarget`, пока кадр рисуется
+    → `a_candidate_dropped_without_a_commit_releases_its_charge`;
+  - painter, отпущенный паникой или отказом устройства, роняет свою книгу; её место занимает
+    `MemoryLedger::survivor`, и контекст подметает её до следующего painter-а
+    → `a_failed_or_unwound_frame_leaves_only_what_is_still_held`;
+  - проход памяти посреди хода вытесняет записи окна, которое ход ещё не нарисовал
+    → `a_turns_memory_pass_runs_once_every_slot_has_drawn`, `an_executor_turn_runs_the_memory_pass`;
+  - пропущенный кадр с нулевым снимком обнуляет свёртку
+    → `a_skipped_frame_leaves_the_painters_work_to_the_next_report`.
+- **Проверка:** раздел Confirmation ADR-0461; кроме тестов ловушек:
+  `the_slots_one_turn_draws_share_one_draw_tick`,
+  `critical_drops_a_shown_windows_spare_until_a_moderate_notice_or_a_quiet_horizon`,
+  `a_window_drawing_under_critical_pressure_makes_one_candidate_not_one_a_frame`,
+  `a_detached_window_takes_its_retained_images_out_of_the_ledger`,
+  `moderate_leaves_the_cache_at_most_half_the_budget`,
+  `a_float_image_is_charged_at_eight_bytes_a_pixel`,
+  `a_holder_that_evicts_nothing_leaves_the_order_to_the_others`,
+  `a_grown_page_is_freed_whole_only_after_a_draw_that_uses_none_of_its_glyphs`.
 
 ### T14. Измерение кадра: кольцо меток, фазы, Tracy, оверлеи
 
@@ -383,6 +698,49 @@
   публичного API; тесты включают проходы через `testing`. Принятие записи переписывает ADR-0388,
   строку `gpu-frame-time` в `platform-parity.toml` и фрагменты `changelog.d`, которые объявляют
   снятый API.
+- **До кода:** ловушки чтения ADR-0459; каждая держится названным тестом или комментарием:
+  - `tests/warm_frame_allocations.rs` считает запись `FramePainter` и `FrameEncoder`, кадр слота
+    и кольцо меток он не проходит, а без адаптера или без `TIMESTAMP_QUERY` проходит вхолостую;
+    «0 выделений с включёнными проходами» ему не доказать → новый
+    `a_warm_slot_frame_with_the_ring_armed_allocates_nothing_of_its_own` (сначала проверяет, что
+    кольцо создано; обратный вызов `map_buffer_on_submit` внутри wgpu-core не считается, как и
+    сказано в шапке файла)
+  - Фазы пишутся в `RasterCounters` (`flui-foundation`): `AddAssign` и его исчерпывающий тест,
+    базовые счета `flui_testing::perf::Baselines` исключают времена фаз так же, как
+    `raster_cpu_us`, тесты хоста, обнуляющие `raster_cpu_us`; `NotRun` плюс число остаётся
+    числом, `NotRun` плюс `NotRun` остаётся `NotRun`, а не 0 →
+    `raster_phases_add_keeps_not_run_distinct_from_zero` и `perf_baselines_ignore_phase_times`
+  - `present` измеряется после точки, где `FrameProtocol::run` складывает счётчики, значит нужна
+    вторая запись в отчёт кадра; кадр взаймы (`render_immediate`, `WindowFrame::Lent`) и повтор
+    показа `NotShown` (`configured_again`) берут свои `PhaseClock`, иначе время одного уходит в
+    запись следующего и сумма превышает `raster_cpu_us` →
+    `a_lent_frames_phases_do_not_reach_the_next_report`
+  - Рисование оверлея стоит в `run` между блитом и отправкой (`frame/protocol.rs`), и `?` на его
+    ошибке пропустил бы фиксацию кадра и показ: ошибка оверлея ловится внутри самого рисования,
+    пишется в `flui.gpu` и снимает оверлей, кадр фиксируется как без него →
+    `an_overlay_that_fails_to_draw_drops_the_overlay_not_the_frame` (отказ конвейера через
+    `testing`)
+  - `FrameEncoder::untallied` (`frame/encoder.rs:243`) отдаёт сырой кодировщик, но конвейер
+    оверлея строится не в обход шва ADR-0420 §1: ключ закрыт, а у конвейера есть вариант на
+    формат и преобразование показываемого образа (HDR, формат не рабочий, `blit`), без вариантов
+    оверлей выходит не того цвета или падает на валидации →
+    `overlay_draws_on_an_hdr_and_a_non_working_format_target`
+  - `set_debug_overlays` «должен кадр», но долг без побудки не исполнится: `FramePlan::Skip`
+    возвращается до захвата образа (`surface/slot.rs:510-512`), прямоугольники оверлея обязаны
+    входить в повреждение, которое читает план, а не только в подсказку `PresentDamage`, а выше
+    `Region::MAX` они расширяются до всей поверхности; смена флагов на простаивающем окне
+    просит у хоста кадр → `setting_debug_overlays_on_an_idle_window_requests_a_frame`
+  - Золотой кадр `Damage` не снять через `HeadlessRenderer::render_scene`: у него нет области
+    повреждения; он идёт на оконном слоте со сценарным захватом образа (там читается
+    `presented_damage`) → `damage_overlay_golden_runs_on_a_scripted_window_slot`
+  - Код проходов в кольце вызывается только под `tracy` и `testing`: в сборке по умолчанию под
+    `clippy --all-targets -D warnings` это `dead_code` или `pub` без вызывающего; закрывать
+    `cfg(any(feature = "tracy", feature = "testing"))` и проверять три конфигурации →
+    комментарий у `device/timestamps.rs:arm_pass_scopes`
+  - Зависимость `tracy-client` стоит в `[target.'cfg(not(target_arch = "wasm32"))'.dependencies]`,
+    а каждое использование под `cfg(all(feature = "tracy", not(target_arch = "wasm32")))`:
+    `cargo check --all-features --target wasm32-unknown-unknown -p flui-engine` не должен
+    тянуть C++-клиент → комментарий у фичи `tracy` в `crates/flui-engine/Cargo.toml`
 - **Проверка:** раздел Confirmation ADR-0459. Прогоны Apple, драйвера wgpu 6406 и Tracy на
   Vulkan и Direct3D 12 становятся строками `platform-parity.toml`.
 
@@ -397,73 +755,440 @@
 
 ### T16. Цепочка фильтров фона
 
-- **Что:** код ADR-0468: фон принимает любой `ImageFilter` слоя; `BackdropGeometry::plan` при
+- **Что:** код ADR-0468: фон принимает любой `ImageFilter` слоя; `backdrop::Geometry::plan` при
   понижении и воспроизведении идёт по цепочке назад через `required_input` каждого шага и режет
   по `min(viewport, backing)`, копия одна; каждый шаг есть стадия `Filter`; шаг `Transform` меняет
   отображение следующих шагов на фоне и в `flatten_compose`; `BackdropEffect`, `blur_effect` и
   `resample_effect` уходят; документ `RenderBackdropFilter` и тест
   `competing_effect_errors_and_limits_recover` переписаны. Размытие под поворотом остаётся
   отказом до кода ADR-0447 §5. Маска шейдером с изображением и программой: T9.
+- **До кода:** ловушки чтения ADR-0468; каждая держится названным тестом или комментарием:
+  - четверть оборота и проверка точности живут в `blur_effect` (`painter/backdrop.rs:158-200`:
+    `axis_roundoff`, обмен осей сигмы, упаковка в `f32` с отказом при `> 1_048_576.0` и при
+    потере ненулевой сигмы); уходя с `BackdropEffect`, они переезжают в отображение шага, а не
+    пропадают: `quarter_turn_backdrops_match_baked_axes` остаётся, отказ косого поворота
+    (`tests/layer_effect/backdrop_rotation.rs:68-74`) остаётся и для цепочки, где поворот даёт
+    шаг `Transform` перед размытием
+    → `a_blur_after_a_rotating_transform_step_is_refused_not_axis_snapped`;
+  - морфология (`Dilate`, `Erode`) на фоне теперь принимается, а типизированного правила под
+    поворотом и сдвигом у неё нет (отказ вычислялся тем, что всякая морфология отказывалась):
+    до формул ADR-0447 §5 она отказывается там же, где размытие
+    → `a_backdrop_morphology_under_a_turn_is_refused_like_a_blur`;
+  - `flatten_compose` (`layers/dispatcher.rs:316-386`) сегодня отображает каждый шаг одной
+    матрицей слоя; исправление по §1 двигает вывод цепочек слоя с `Transform` перед размытием, и
+    каждый тест, где это стоит, ищется и переписывается с причиной в `## Preflight` (прежнее
+    ожидание было неверным), а не подгоняется
+    → `compose_transform_then_blur_blurs_by_the_composed_scale_on_the_layer_path`;
+  - проверка фильтра остаётся на записи (`painter/backdrop.rs:38,79-96`, `RecordError::Backdrop`)
+    и повторяется на воспроизведении, потому что опора `min(viewport, backing)` узнаётся только
+    там; запись не планирует прямоугольник чтения, и изменение размера не копирует за
+    изображение
+    → `layer_effect.rs:1460-1467` с цепочкой из двух шагов (строка Confirmation);
+  - цепочка разбирается назад по `required_input`, и пользователь задаёт её длину: у `Compose`
+    нужен предел шагов и вложенности, а рост прямоугольника сводится с неконечной суммой к
+    типизированному отказу, а не к `INFINITY` в размере копии
+    → `a_backdrop_compose_past_the_step_limit_is_refused_before_planning`;
+  - отказ по сэмплингу `Transform` (`ResampleFilter::from_sampling`, `backdrop.rs:206`), по
+    формату поверхности (`:73-83`) и по неконечной длине остаются полами хоста под
+    `UnsupportedBackdropFilter`; `competing_effect_errors_and_limits_recover`
+    (`tests/layer_effect.rs:632-667`) берёт один из них (неконечная сигма), порядок «первая
+    ошибка по времени» сохранён, а `rg "Gaussian blur or a transform" crates` пуст
+    → `competing_effect_errors_and_limits_recover`;
+  - копия одна: каждый шаг цепочки это `Filter` стадия со своей промежуточной целью, а снимок
+    группы (`captured_group_clip`, `backdrop.rs:100`) и `region_pass` не умножаются на шаги
+    → `a_backdrop_chain_records_one_copy` (счёт копий `GpuWork`).
 - **Проверка:** раздел Confirmation ADR-0468; фильтр с отрицательными лепестками держит альфу в
   0..=1; золотой кадр каждого нового варианта (тест T15).
+- **Сделано:** `record::filter_chain::lower` понижает цепочку для слоя и фона
+  (`flatten_compose`, `BackdropEffect`, `blur_effect`, `resample_effect` удалены), длину шага
+  проверяет `filter_chain::stated_length`, правило одиночного фильтра слоя; у морфологии
+  радиус по осям (`ImageFilterPass::Morph { radius: [f32; 2] }`); `painter/backdrop/plan.rs`
+  планирует копию и кадры шагов; `filters::chain::apply`, `graph::frame::pass_target_sizes` и
+  `graph::frame::chain_cost` общие у слоя и фона; замыкание повреждения `flui-layer`
+  (`backdrop_reach`, `footprint`, `device_spread`) берёт длины после шагов `Transform`, у
+  размытия и у морфологии.
+  Тесты: `a_backdrop_chain_equals_the_layer_chain`, `a_backdrop_chain_records_one_copy`,
+  `a_backdrop_chain_matches_its_f64_oracle` (тождество, `scale(2, 0.5)`, поворот с равным
+  масштабом, морфология с неравными радиусами под `scale(2, 0.5)` и под четвертью оборота
+  `scale(3, 1)`; матрица с отрицательными лепестками, альфа зажата в 0..=1 с обеих сторон),
+  `moving_steps_draw_on_the_backdrop_as_on_the_layer`,
+  `a_flooding_step_after_an_empty_transform_still_draws`,
+  `a_backdrop_chain_reduces_only_its_last_blur`, `only_the_last_step_of_a_chain_ends_reduced`,
+  `a_backdrop_chain_whose_reads_sum_past_the_frame_range_is_refused`,
+  `a_blur_after_a_magnifier_blurs_by_the_magnified_sigma` (оба пути),
+  `compose_transform_then_blur_blurs_by_the_composed_scale_on_the_layer_path`,
+  `transform_steps_compose_lengths_in_their_order`,
+  `a_kernel_takes_each_axis_of_its_lengths_map`,
+  `a_kernel_after_a_magnifier_spreads_by_the_magnified_lengths` (`flui-layer`),
+  `a_blur_after_a_rotating_transform_step_is_refused_not_axis_snapped`,
+  `a_morphology_under_a_turn_is_refused_like_a_blur`, `a_kernel_under_a_shear_is_refused`,
+  `a_backdrop_morphology_under_a_turn_is_refused_like_a_blur`,
+  `a_chain_past_its_bounds_or_with_a_nonfinite_length_is_refused`,
+  `a_composed_length_is_held_to_the_lone_filters_rule`,
+  `a_device_length_packing_loses_is_refused`,
+  `a_backdrop_compose_past_the_step_limit_is_refused_before_planning`,
+  `backdrop_resize_attachment_coordinates` (лишняя цепочка `Compose(Matrix, Blur)`),
+  `competing_effect_errors_and_limits_recover` (неконечная сигма),
+  `quarter_turn_backdrops_match_baked_axes`. Нового варианта `DrawOp` или слоя нет, золотой
+  кадр не добавлен; `backdrop_blur.png` не сдвинут (одношаговый фон рисуется как прежде).
 
 ### T17. Перспектива в командах холста: отказ при записи
 
 - **Что:** код ADR-0465: `Matrix4::has_perspective_row` в `flui-foundation`, его вызов из
-  `PlaneMap::of`; холст держит признак перспективы рядом с `ctm_finite`, и операция под ним
-  отказывается `finite::refusal` со счётом по причине `Perspective` (`NonFinite` становится
-  `Refusal`); проективная ветка `FramePainter::transform` с `debug_assert!`; документация
-  `Canvas::transform` указывает на слой `Transform3d`; первый пункт записи `docs/gaps.md` о
-  перспективе в командах холста переписывается под правило отказа при записи.
+  `PlaneMap::of`; холст держит одно поле `transform_refusal: Option<TransformRefusal>`
+  (`NonFinite`, `Perspective`) вместо `ctm_finite`, и операция под ним отказывается
+  `finite::replacement` со счётом по причине `RefusalReason::Perspective` (`NonFiniteOps` стал
+  `RefusedOps`, `DisplayList::non_finite` стал `DisplayList::refused`); `FramePainter::transform`
+  с `debug_assert!` и за ним `FramePainter::concat_command`; документация `Canvas::transform` указывает на слой
+  `Transform3d`; запись `docs/gaps.md` о перспективе в командах холста переписана под правило
+  отказа при записи и названа по тому, что в ней осталось.
+- **Цели:**
+
+  | Цель | Планка | Тест |
+  |---|---|---|
+  | какие команды отказываются | каждая операция под конечной матрицей с перспективной строкой, какой бы операцией преобразования эта матрица ни получена: рисование, `Color` и `Paint` выпадают, клип любого `ClipOp` становится пустым пересечением, `SaveLayer` открывается без границ с прозрачной `SrcOver`; `Save`, `Restore`, `RestoreLayer` остаются и не считаются; операция с неконечным значением под камерой считается как перспектива; после `restore` и при повороте вокруг Y без камеры операция пишется | `a_canvas_op_under_a_perspective_row_is_refused_by_its_kind`, `every_transform_operation_that_leaves_a_perspective_row_refuses_the_next_op`, `a_non_finite_op_under_a_perspective_row_counts_under_perspective`, `a_color_fill_under_a_perspective_row_is_refused_by_its_kind`, `a_difference_clip_under_a_perspective_row_hides_what_follows_until_restore`, `a_save_layer_under_a_perspective_row_composites_nothing` |
+  | что видит автор | счёт `DisplayList::refused().perspective`, по одному на отказ, отдельно от `transform` и `geometry`, и одно предупреждение `Canvas::finish` | те же ряды, `a_decoration_refused_under_a_perspective_row_counts_one_refusal`, `refused_ops_count_a_perspective_refusal_in_every_reader` |
+  | что рисуется вместо | ничего на месте операции, остальной кадр рисуется, слой с `Src` не стирает пиксели под собой | `a_canvas_transform_with_a_perspective_row_drops_only_its_draws`, `a_save_layer_under_a_perspective_row_with_a_destructive_blend_leaves_its_clip` |
+
+- **Сделано:** ловушки ниже держатся названными тестами на `HEAD`; ряды
+  `perspective_refusal_contract` в `crates/flui-painting/tests/perspective_refusal.rs`.
+- **До кода:** ловушки чтения ADR-0465; каждая держится названным тестом или комментарием:
+  - признак перспективы не липкий, в отличие от `ctm_finite`: тот только гаснет
+    (`self.ctm_finite && …`, `canvas/transform.rs:19-60`), а перспектива уходит после
+    `camera * camera.inverse()`; признак пересчитывается из матрицы после каждой операции, лежит
+    в `CanvasState` (`canvas/state.rs:20,37,67,135`: `save`, `save_layer`, `restore`) и
+    сбрасывается в `take_recording` и `reset` (`canvas.rs:294,379`); решено одним полем
+    `transform_refusal`, которое каждая операция преобразования читает из произведения
+    → `a_perspective_flag_follows_the_matrix_through_save_restore_and_cancellation` и
+    `every_transform_operation_that_leaves_a_perspective_row_refuses_the_next_op`;
+  - замена и метка отказанной операции пишутся под `IDENTITY`: `match reason` в `record_parts`
+    (`display_list.rs:383-405`) выбирает преобразование для двух причин, у третьей он положил бы
+    матрицу с камерой в `transforms`, и `account` прочёл бы её; `Transform` проверяется раньше
+    `Perspective` (`has_perspective_row` говорит о конечной матрице), `debug_assert_eq!` на
+    `display_list.rs:382` обобщается на оба признака
+    → `refused_ops_under_a_perspective_row_are_recorded_under_the_identity` и
+    `a_non_finite_op_under_a_perspective_row_counts_under_perspective`;
+  - `SaveLayer` отказывается слоем без границ (`finite.rs:97-110`), и его `RestoreLayer`
+    составит весь клип с режимом краски: `Src` или `Clear` над пустым слоем стирает область,
+    чего старый коллапс (границы в точку) не делал; решено: под перспективой замена берёт
+    прозрачную `SrcOver` вместо краски слоя, метки `Save`, `Restore`, `RestoreLayer` остаются
+    парами и не считаются
+    → `a_save_layer_under_a_perspective_row_with_a_destructive_blend_leaves_its_clip` (движок,
+    чтение пикселей) и `a_save_layer_under_a_perspective_row_composites_nothing` (запись);
+  - у нового счёта читатели `NonFiniteOps`: `is_empty` и `saturating_add` (`finite.rs:34-47`,
+    `append` и `append_isolated` на `display_list.rs:468,517,542`), `record_into`
+    (`canvas.rs:321`), предупреждение `report_finished` (`canvas.rs:344`) и
+    `scene3d/scene.rs:274,840`,
+    где `list.non_finite().is_empty()` решает «конечна» ли картинка поверхности: список с одним
+    отказом перспективы стал бы неконечным целиком; решено: `is_empty`, `append`,
+    `append_isolated`, `record_into` и предупреждение считают каждый отказ, а поверхность читает
+    `RefusedOps::non_finite()`, где перспективы нет
+    → `refused_ops_count_a_perspective_refusal_in_every_reader`;
+  - `has_perspective_row` равен `PlaneMap::of` буквально (`record/plane_map.rs:26-60`: `m[3] == 0`,
+    `m[7] == 0`, `m[15] > 0`, без эпсилон; `m[2]`, `m[6]`, `m[11]` и `m[15] != 1` аффинны), а не
+    трём копиям с эпсилон и `m[15] != 1` (`display_list/command_ops.rs:103`,
+    `flui-layer/damage/closure.rs:577`, `painter/layer.rs:38`): они считают границы слоя и
+    остаются; остаток `1e-17` после `camera * inverse` тоже перспектива
+    → `plane_map_and_has_perspective_row_read_the_w_row_over_edge_matrices` (`m[15]` 2, 0, -1;
+    `m[3]` `1e-17`; NaN; `m[11] != 0`; поворот вокруг Y без камеры; каждый ряд со своим ответом и
+    строкой `w`, прочитанной из массива) и
+    `has_perspective_row_reads_the_w_row_of_a_finite_matrix` в `flui-foundation`;
+  - клип под камерой заменяется `ClipRect::ZERO` с `Intersect` независимо от `clip_op`
+    (`finite.rs:77-86`): для `ClipOp::Difference` «пустая вырезка» читается как «ничего не
+    клипует»; оставить, как у коллапса (скрыто всё до `restore`), с сохранённым `clip_behavior`
+    → `a_difference_clip_under_a_perspective_row_hides_what_follows_until_restore`;
+  - `DrawOp::Color` и `DrawOp::Paint` не читают матрицу (`finite.rs:117-140`, ветка `Omitted`),
+    а старый движок рисовал их под камерой: заливка клипа теперь пропадает, это решение, а не
+    случайность; третья строка таблицы Confirmation
+    → `a_color_fill_under_a_perspective_row_is_refused_by_its_kind`;
+  - `refuse_non_finite_draw(ctm_finite)` (`display_list.rs:412`; восемь вызовов в
+    `styling/box_decoration_paint.rs:457-593`) знает только `ctm_finite`: отказ геометрии под
+    камерой считается `Geometry`, и счёт зависит от пути отказа; передавать то же состояние, что
+    `record_parts`
+    → `a_decoration_refused_under_a_perspective_row_counts_one_refusal`;
+  - проективная ветка движка с `debug_assert!` падает на каждом списке, собранном без `Canvas`:
+    на тесте `a_canvas_transform_with_a_perspective_row_drops_only_its_draws`
+    (`tests/projective_layer_readback.rs:217`) и на любом движковом тесте с такой матрицей;
+    `collapse()` (`painter/projective.rs:44`) остаётся для списка из serde; проверено: у
+    `DisplayList` нет десериализатора, а `record` у него `pub(crate)`, так что список собирает
+    только холст, и тест вызывает `FramePainter::transform` с такой матрицей напрямую; ветка за
+    проверкой вынесена в `FramePainter::concat_command`, чтобы её проходил тест любого профиля
+    → `a_command_matrix_with_a_perspective_row_stops_a_debug_build` (`#[should_panic]` в debug) и
+    `a_command_matrix_with_a_perspective_row_draws_nothing_past_the_debug_check` (пустой порядок
+    рисования);
+  - документ `FramePainter::transform` («collapses the transform») и `Canvas::transform` переписаны
+    на правило отказа при записи, со ссылкой на `Transform3d` → комментарий у
+    `crates/flui-engine/src/painter/projective.rs:FramePainter::transform` и
+    `crates/flui-painting/src/canvas/transform.rs:Canvas::transform`.
 - **Проверка:** раздел Confirmation ADR-0465.
 
 ### T18. Изоляция паники слоя
 
-- **Что:** ADR на стороне `flui-rendering`: панику покраски узла содержит рисование узла, узел
-  оставляет свои последние опубликованные куски или дыру, паника доставляется владельцу; он
-  отменяет правило `crates/flui-rendering/ARCHITECTURE.md` (около строки 1405), `PoisonPhase::Paint`
-  отбрасывает весь кадр. Запись движка паник не изолирует: она не выполняет пользовательского
-  кода, а паника в ней остаётся ошибкой кадра (ADR-0463 §2), так что изоляция там скрыла бы
-  дефект движка.
-- **Проверка:** паника в покраске одного узла: остальные узлы показаны, паника доставлена
-  владельцу, следующий кадр рисует узел заново; цена кадра без паники в perf-сценарии.
+- **Что:** код ADR-0478. Узел, чья покраска паникует, ловится `flui_foundation::panic::catch`;
+  кадр заливает его прямоугольник цветом `flui_rendering::error::error_fill()` (константы
+  `RenderErrorBox` переезжают в `flui-rendering`) и не рисует его поддерево; пустой порядок детей
+  узла убирает поддерево из проверки попадания, семантика не посещает его детей. Узел отравлен в
+  своей таблице `PaintPoison` (`pipeline/owner/paint_poison.rs`), которую пишет только проход
+  покраски, и красится снова только по своей отметке, раскладке или обновлению композитного
+  слоя. Паника обновления слоя возвращает «перекрасить», и перекраска границы обходит пойманный
+  узел по множеству прохода. Проход покраски больше не возвращает ошибок, `PoisonPhase` удалён,
+  `RenderError::Poisoned { render_object }` остаётся паникой раскладки. Первая паника серии
+  доходит через `PipelineOwner::take_paint_panics` (не больше 16) до
+  `FrameFailureKind::PaintPanic` (`Contained`) и `LogEntryKind::PaintPanic`; свидетели первого
+  монтирования валят открытие окна на ней; `HeadlessHost`, `Tester` и `RenderTester` поднимают
+  невзятую. В том же PR записи из раздела Confirmation ADR-0478 переписываются или получают
+  `Superseded-by:`, тесты из того же раздела переходят на новые драйверы. Запись движка паник не
+  изолирует (ADR-0463 §2).
+- **До кода:** ловушки чтения ADR-0478; каждая держится названным тестом или комментарием:
+  - пропуск отравленного узла стоит до снятия его флагов: узел сохраняет `NEEDS_PAINT`, и его же
+    следующая отметка отказывает себе по правилу идемпотентности (`scheduler.rs:426`); флаги
+    снимаются и обновление слоя записывается потреблённым (`paint.rs:870-899`) до решения
+    → `a_poisoned_node_retries_on_each_own_invalidation` и комментарий у пропуска в
+    `paint_subtree_impl`;
+  - повтор по одному `needs_paint`: отметка потомка ставит его каждому узлу до границы, а
+    перекраска соседа обходит каждый встроенный узел, и узел паникует каждый кадр
+    → `a_descendants_mark_does_not_retry_a_poisoned_node`,
+    `a_poisoned_node_is_skipped_when_a_sibling_repaints_its_boundary`;
+  - источник отметки, который поставит `NEEDS_PAINT` без `PAINT_CHANGED`, оставит узел
+    пропущенным после его изменения; сейчас все идут через `commit_needs_paint`
+    (`invalidation.rs:209`, `compositing.rs:104`, `layout.rs:127,306,340,376,786`,
+    `scheduler.rs:630`, `PipelineOwner::mark_needs_paint` из `relocation.rs:468`)
+    → строки `a_poisoned_node_retries_on_each_own_invalidation`;
+  - отчёт на каждое отравление, а не на серию: узел, которого анимация или раскладка поднимает
+    каждый кадр, шлёт отчёт каждый кадр; признак отчёта снимает только успешная покраска
+    → `a_node_marked_every_frame_reports_its_panic_once`, `a_recovered_node_reports_its_next_panic`;
+  - таблицу покраски читает раскладка (`layout.rs:177`, `subtree_arena.rs:1005`, `query.rs:280`,
+    `note_success` в `query.rs:335`): узел без сбоя раскладки получает подставной размер
+    → `a_paint_poisoned_node_still_lays_out`;
+  - проход читает отравление только из таблицы владельца, а не из своего множества: узел,
+    который проход обслуживает дважды (перекраска после обновления слоя, граница, отданная
+    назад, граница после перекраски кадра), красится и сообщается дважды
+    → `a_contained_panic_leaves_the_walk_balanced` (покраска один раз за проход);
+  - паника обновления слоя возвращает «оставить как есть» (`None` у `refresh_boundary`): узел
+    виден с эффектами, которые паниковали, флаг второй цели не снят и отказывает её отметкам
+    (`scheduler.rs:590`)
+    → `a_layer_update_panic_repaints_the_boundary_without_the_node`;
+  - отчёт едет в исходе кадра, а не в очереди владельца: раскрутка сегмента Tail или Scene
+    после покраски теряет его, а отравление уже зафиксировано
+    → `a_paint_panic_is_reported_when_the_frame_unwinds_after_paint`;
+  - пропущенный узел не пишет свой порядок детей, а отсутствие записи значит «нарисованы все»
+    (`paint/child_order.rs:69-81`): указатель попадает в невидимых потомков
+    → `a_hole_hits_only_its_node`;
+  - вход в таблицу и выход из неё не отмечают семантику, и поддерево остаётся в дереве
+    доступности или не возвращается после восстановления
+    → `a_hole_leaves_its_subtree_out_of_semantics`;
+  - очередь отчётов без предела: 10 000 паникующих узлов дают 10 000 текстов
+    → `paint_panic_reports_are_bounded_per_take`;
+  - текст полезной нагрузки переживает выборку под `FrameFailureDetail::Redacted`
+    → `a_paint_panic_report_keeps_its_text_under_verbatim_only` (строки `Verbatim` и `Redacted`
+    в рантайме, где политика применяется);
+  - свидетели первого монтирования сопоставляют только `RecoveredPanic`, и окно с паникой
+    покраски на первом кадре открывается на одном хосте и падает на другом
+    → `a_window_whose_first_frame_paint_panics_fails_its_open` на `flui-app` и `flui-testing`;
+  - тестовый хост поднимает только `FrameDropped`, и тест проходит с дырой в кадре
+    → `a_paint_panic_fails_the_test_unless_taken`;
+  - заливка для сливера в обратном направлении оси стоит не с той стороны
+    → строки сливера в `a_paint_panic_fills_its_box_and_presents_the_frame`;
+  - куски записи заливки переиспользуются как куски узла после восстановления
+    → `a_recovered_node_reports_its_next_panic` (кадр после успеха без заливки);
+  - набор тестов отката ADR-0258 §6 теряет драйвер и проходит впустую, когда кадр больше не
+    падает: новый драйвер (паника в сегменте Tail или Scene) роняет каждую попытку без новой
+    отметки, и тесты проверяют рост серии
+    → `a_repeating_frame_failure_backs_off_but_keeps_retrying` и комментарий у
+    драйвера в `crates/flui-testing/tests/headless_host.rs`;
+  - тесты проваленного прохода роняют его паникой подписчика после фиксации и не проверяют
+    ничего из отказа
+    → `a_pass_that_unwinds_does_not_downgrade_a_real_repaint_to_an_update` и соседи проверяют, что
+    очередь покраски сохранилась.
+- **Сделано:** тесты таблицы Targets ADR-0478 (имена разрешаются на `HEAD`), сценарий
+  `a_counter_beside_a_panicking_painter_keeps_updating`; записи раздела Confirmation переписаны
+  под новое правило. Заливка проверяется в той сборке, где идёт тест: `error_fill()` выбирает
+  цвет по `debug_assertions`, и строки отладочной и релизной заливки в одном прогоне не сойдутся.
+- **Проверка:** таблица Targets ADR-0478 и сценарий `flui-testing` с паникующим художником
+  рядом со счётчиком, который анимируется дальше, а тест берёт один отчёт; файлы
+  `crates/flui-rendering/perf/baseline/` без поднятых чисел
+  (`perf_scaling_a_repaint_inside_a_boundary_costs_the_same_on_any_tree_size`,
+  `perf_the_first_frame_of_1000_rows`).
 
 ### T19. Режим показа от приложения и растровый поток хостов
 
 - **Что:** код ADR-0462: `SwapMode` (`Paced`, `Adaptive`, `Newest`, `Tearing`), `PresentGrant` и
-  `PresentedMode` в `flui_foundation::present`; разрешение в слоте по `FramePacing`, предложенным
-  режимам и периоду обновления, со спуском по строке при отказе конфигурации или показа;
-  `AppConfig::swap_mode`, `SlotConfig::swap_mode`, копия веб-раннера,
-  `RasterBackend::set_swap_mode`; выдача в расчёте кадра и `FrameRequest::present_grant`;
+  `PresentedMode` в корне `flui_foundation`; разрешение в слоте по `FramePacing`, предложенным
+  режимам и периоду обновления, со спуском по строке при отказе конфигурации, названном в ошибке
+  режимом; `AppConfig::swap_mode`, `SlotConfig::swap_mode`, копия веб-раннера,
+  `RasterBackend::set_swap_mode`; выдача в расчёте кадра (`FrameOutcome::grant`),
+  `FrameRequest::present_grant` и `WindowHandle::present_grant`;
   пейсер по сроку обновления у хоста для `Mailbox` и `Immediate` на окне с темпом дисплея.
   Отдельно прогон темпа двух окон на Windows и macOS, по которому `desktop_placement` переводит
   хост на растровый поток (цель EC18); прогоны, которых требует `docs/gaps.md` до перевода хоста:
   на Windows `OwnerWait`, обслуживающий сообщения DXGI при прикреплении, откреплении и смене
   размера; на macOS и iOS `CAMetalLayer`, показанный из растрового потока; на Android
   `ANativeWindow`, отпущенный и восстановленный.
+- **До кода:** ловушки чтения ADR-0462; каждая держится названным тестом или комментарием:
+  - слот настраивает поверхность в четырёх местах, и режим выбирает только `configure`:
+    `resize` и `set_frame_latency` строят конфигурацию сами (`surface/slot.rs:245,389,651`), а
+    `release` и `rebuild` (`slot.rs:281,327`) сбрасывают её; спуск по строке «до конца жизни
+    слота» и выданный режим проходят через все четыре, иначе изменение размера возвращает
+    отказавший `Immediate` или `Fifo` по умолчанию
+    → `a_fallen_mode_survives_resize_latency_change_release_and_rebuild`;
+  - `PresentGrant::requested` читается из запроса слота, а не из `Configured`:
+    `set_swap_mode`, чей режим разрешается в тот же, не перенастраивает поверхность (WebGPU
+    выдаёт `Fifo` на всё, Wayland `Mailbox` на `Newest` и `Paced`), и копия в настроенном
+    состоянии продолжает называть прежний запрос; приложение, ждущее своего запроса, не отличит
+    «не применён» от «понижен»
+    → `set_swap_mode_that_resolves_to_the_same_mode_still_updates_requested`;
+  - отказ настройки или показа под `Immediate` не должен стать ошибкой кадра: ошибка Direct3D 12
+    или Vulkan при настройке или показе может прийти через окно ошибок ADR-0460 как
+    `Validation`, и серия `FaultStreak` дойдёт до `DeviceLost` там, где слот должен упасть на
+    строку ниже; настройка идёт вне `begin_frame_scope` кадра или ошибка отделяется до окна
+    → `a_configure_failure_under_immediate_falls_back_and_does_not_advance_the_fault_streak`;
+  - `AppConfig::swap_mode` компилируется со значением по умолчанию в каждом месте, которое его
+    не задаёт: `SlotConfig` при прикреплении (`raster_host/slot_lifecycle.rs:97`), копия веб-
+    раннера (`runner/web.rs:187,258,464,509`) и `set_swap_mode` при смене; пропущенный путь
+    молча теряет настройку, и ни один тест на `HeadlessHost` его не видит
+    → `app_swap_mode_reaches_the_desktop_slot_and_the_request_the_web_runner_keeps`,
+    `a_window_attached_through_the_context_resolves_its_swap_mode_against_its_pacing`;
+  - потерянная или устаревшая поверхность под `Immediate` не отказ режима: отказ только в ошибке,
+    назвавшей режим, иначе слот навсегда теряет режим после первой потери поверхности
+    → `a_surface_lost_under_immediate_keeps_immediate_after_recovery`,
+    `only_an_error_naming_the_present_mode_refuses_it`;
+  - срок обновления после показа без ожидания взводится только пока окно хочет кадр и до
+    показа первого кадра окна, иначе неподвижное окно гоняет лишний кадр, а паника в показе
+    оставляет кадр без темпа
+    → `a_present_that_did_not_wait_arms_the_refresh_deadline_only_for_a_wanted_frame`.
 - **Проверка:** раздел Confirmation ADR-0462; прогоны выше становятся строками
   `platform-parity.toml`.
+- **Состояние:** код ADR-0462 сделан на ветке `engine/swap-mode`; каждая ловушка держится
+  названным тестом, и каждый тест падает со снятым исправлением (снятия в отчёте ветки):
+  `a_fallen_mode_survives_resize_latency_change_release_and_rebuild`,
+  `set_swap_mode_that_resolves_to_the_same_mode_still_updates_requested` и
+  `a_configure_failure_under_immediate_falls_back_and_does_not_advance_the_fault_streak`,
+  `a_surface_lost_under_immediate_keeps_immediate_after_recovery` и
+  `a_window_attached_through_the_context_resolves_its_swap_mode_against_its_pacing`
+  (`crates/flui-engine/src/gpu_context/swap_mode_tests.rs`),
+  `app_swap_mode_reaches_the_desktop_slot_and_the_request_the_web_runner_keeps`
+  (`crates/flui-app/src/app/runner/raster_host/tests.rs`),
+  `a_desktop_windows_grant_reaches_the_application_through_its_handle` и
+  `a_present_that_did_not_wait_arms_the_refresh_deadline_only_for_a_wanted_frame`
+  (`crates/flui-app/src/app/runner/frame_driver/tests.rs`); таблица разрешения
+  `a_swap_mode_resolves_against_the_pacing_and_the_offered_modes`. Период обновления не
+  исключает `Mailbox` и `Immediate`: хост берёт период дисплея или 60 Гц, как запасной путь
+  ADR-0353. Открыто: прогоны на устройствах (строки `swap-mode-tearing-on-windows`,
+  `swap-mode-newest-on-x11`, `swap-mode-tearing-on-macos`, `swap-mode-adaptive-on-android`),
+  смена режима окна после открытия (запись в `docs/gaps.md`), прогон темпа двух окон и перевод
+  `desktop_placement` на растровый поток.
 
-### T20. Гамма и контраст текста
+### T20. Гамма и контраст текста, маршрут цветных глифов
 
-- **Что:** ADR о качестве покрытия глифа (гамма, контраст, LCD, SVG-глифы); кривая зависит от
-  выбора рабочего пространства T10. ADR-0413 и ADR-0430 о гамме и LCD молчат, на них ADR только
-  опирается (растеризация глифа, поле расстояний при движении). Затем коррекция гаммы и
-  контраста маски глифа.
-- **Проверка:** золотые кадры светлого текста на тёмном и тёмного на светлом.
+- **Что:** код ADR-0471: таблица Skia `CoverageTable` (8 строк яркости по 256 покрытий), текстура
+  `R8Unorm` 256 на 8, функция `glyph_coverage` в одном файле WGSL для обоих конвейеров глифов;
+  цветной глиф в покое рисуется на сетке своего размера до 256 px. После T43: передний план в
+  ключе цветного глифа ставит `FontRegistry::color_glyph_foreground` на обоих маршрутах, штрих берётся фильтром
+  площади.
+- **До кода:** ловушки чтения ADR-0471; каждая держится названным тестом или комментарием:
+  - `glyph_compact_z.wgsl` рисует маски тем же `in.color.a * coverage`: поправка в одном
+    `glyph_instanced.wgsl` даёт два веса одной строки → `both_glyph_pipelines_apply_one_correction`;
+  - яркость берётся из цвета экземпляра с отсечением в `0..1` (ADR-0470 пускает каналы вне) →
+    `extended_text_colour_clamps_its_luminance`;
+  - силуэт тени текста не поправляется: размытие и цвет приходят позже →
+    `a_text_shadow_silhouette_is_not_corrected`;
+  - маршрут поля просит ключ 48 px раньше, чем знает, что глиф цветной; цветной глиф в покое не
+    должен оставлять пробную запись 48 px → `a_resting_colour_glyph_draws_at_its_device_size`;
+  - глиф растеризуется после отсечения по ножницам, иначе невидимые эмодзи абзаца занимают
+    страницу и вытесняют видимые → комментарий у растра цветного глифа в
+    `record/batches/text.rs`;
+  - глиф, который атлас не разместил, рисует образ поля 48 px и считается, а не пропадает →
+    `an_unplaced_colour_glyph_draws_its_field_image`; глиф, чей образ поля тоже не размещён, не
+    считается → `a_colour_glyph_neither_image_of_which_is_placed_is_not_counted`;
+  - рамка отсечения до растра есть рамка самого растра: страйк по размеру, точка вариации,
+    синтетический наклон → `a_color_image_lies_where_its_raster_lies`,
+    `a_resting_colour_glyph_is_culled_by_the_box_its_image_lies_in`;
+  - образ `COLR` шире 512 px растеризатор рисует контуром как маску в цвете текста; цветной глиф
+    маской не рисуется → `an_oversized_colour_glyph_draws_the_largest_image_that_fits`;
+  - тест масштаба ADR-0430 со строкой с эмодзи держится: в движении ключ не меняется →
+    `a_zoom_rasterizes_no_glyph_after_its_second_frame_and_rests_in_place`;
+  - золотые кадры текста перегенерируются один раз в PR кода §1, и тело PR называет каждый.
+- **Проверка:** сделано. `coverage_table_matches_skia_at_sampled_points`,
+  `coverage_table_is_identity_at_its_ends`, `extended_text_colour_clamps_its_luminance`,
+  `coverage_between_entries_reads_between_them` (`resources/glyph_coverage.rs`);
+  `text_ink_gap_between_light_and_dark_narrows`, `both_glyph_pipelines_apply_one_correction`,
+  `a_text_shadow_silhouette_is_not_corrected`,
+  `a_text_shadow_over_an_opaque_rectangle_is_the_instanced_shadow`
+  (`painter/tests/glyph_coverage.rs`); `a_compact_glyph_is_axis_aligned_and_keeps_no_edge_bias`,
+  `a_glyph_page_reads_back_from_its_lane` (`replay/flush/early_z.rs`);
+  `a_resting_colour_glyph_draws_at_its_device_size`,
+  `an_oversized_colour_glyph_draws_the_largest_image_that_fits`,
+  `a_resting_colour_glyph_is_culled_by_the_box_its_image_lies_in`,
+  `a_resting_colour_glyph_outside_the_scissor_is_not_rasterized`,
+  `an_unplaced_count_outlives_the_atlas_a_font_source_replaces`
+  (`painter/tests/colour_glyph_route.rs`); `an_unplaced_colour_glyph_draws_its_field_image`,
+  `a_colour_glyph_neither_image_of_which_is_placed_is_not_counted`
+  (`tests/colour_glyph_readback.rs`); `a_zoom_rasterizes_no_glyph_after_its_second_frame_and_rests_in_place`
+  со строкой, которую кончает глиф `COLRv1`; `the_face_names_its_color_glyphs`,
+  `a_color_image_lies_where_its_raster_lies` (flui-painting). Комментарий об отсечении до растра
+  стоит в `resting_color_glyph` (`record/batches/text.rs`). Строка паритета `text-weight-against-the-platforms-text`
+  (`crates/flui-native/platform-parity.toml`) держит сравнение с Core Text и другими хостами.
+  Золотые кадры, взятые один раз из `readback-frames` прогона CI на lavapipe: `text_msdf`,
+  `text_colrv1`, `paths_strokes_and_dashes` (`crates/flui-engine/tests/goldens/`) и
+  `facade_card` (`tests/goldens/`). Прежние смешивали непоправленное покрытие в кодировке sRGB,
+  а большой глиф `COLRv1` в `text_colrv1` был увеличенным образом 48 px.
 
 ### T21. LCD-сглаживание текста
 
-- **Что:** трёхканальная маска глифа; порядок субпикселей: `DisplayDescription`
-  (`crates/flui-platform/src/display.rs`) поля порядка не имеет, поэтому задача добавляет поле,
-  чтение его на каждом хосте, строки `platform-parity.toml` и запись `docs/gaps.md`; отказ от LCD
-  под поворотом, на прозрачной цели и в движении.
-- **Проверка:** золотые кадры RGB и BGR; маска одноканальная там, где LCD отключён.
+- **Что:** ADR-0475 оставляет текст в оттенках серого и называет, что должно появиться, чтобы
+  LCD вернулся (свойство поддерева, известное при записи; порядок субпикселей из настроек
+  пользователя с поворотом выхода; переносимое смешивание по каналам; строки таблицы ADR-0471 по
+  каналам). Кода задача не несёт, кроме теста `glyph_masks_are_one_channel`.
+- **Проверка:** `glyph_masks_are_one_channel`.
 
 ### T22. SVG-глифы
 
-- **Что:** глифы таблицы `SVG ` рисуются; разбор и растр документа глифа ограничены по размеру.
-- **Проверка:** золотой кадр шрифта со SVG-глифами; отказ документа сверх предела.
+- **Что:** код ADR-0476: порядок COLR, SVG, растровый шрифт, контур; `has_svg` у грани и правила
+  «цветная грань» по трём флагам; документ ищется по записи, ограничен до и во время распаковки
+  через `yazi` в ограниченный писатель `decompress_zlib_exact`, проверяется по числу `<` и `=`
+  до того, как `roxmltree` под них резервирует, разбирается с `nodes_limit`; поддерево
+  `id="glyphN"` с `use` глубиной до 8, обход ограничен числом посещённых узлов и глубиной;
+  подмножество элементов и атрибутов §2; `SvgPaint` с `CurrentColor` и `Palette`; клип по
+  контуру с пределом фигур, группа с прозрачностью и градиент без предумножения в
+  `ColorGlyphCanvas`; сторона изображения уменьшается с числом проходов растра; кэши глифов (512
+  и 8 МиБ) и документов (8 МиБ, ключ грань, смещение и длина); отказ под `panic::catch`,
+  сохранённый до счёта и записи в журнал; счётчик `svg_glyphs_drawn_as_fallback` в отчёте кадра;
+  передний план в ключе, если его читает COLR или SVG глифа; шрифт-образец с эталонами;
+  `svgtypes` в `deny.toml`, если `cargo deny` попросит.
+- **До кода:** ловушки чтения ADR-0476; каждая держится названным тестом или комментарием:
+  - COLR, слишком большой при размере, уступает SVG того же глифа, и ключ тогда несёт цвет
+    прогона → `a_colr_paint_too_large_gives_way_to_the_svg_glyph_in_the_runs_colour`;
+  - холст молча отбрасывает слой и клип сверх пределов; для SVG это отказ `TooComplex` →
+    `each_bound_draws_at_its_limit_and_refuses_past_it`;
+  - ключ цветного глифа несёт передний план, а кэш операций нет: краска разрешается при растре →
+    `current_color_follows_the_run`;
+  - отказ одного глифа документа не трогает соседей → `one_glyphs_refusal_leaves_its_neighbours`.
+- **Проверка:** сделано. `an_svg_glyph_matches_its_reference` (эталон градиента это растр
+  `COLRv1` той же краски, клип и группа сверяются с точными цветами),
+  `each_branch_of_the_subset_draws_what_svg_specifies` (20 рядов),
+  `current_color_follows_the_run`,
+  `a_colr_paint_too_large_gives_way_to_the_svg_glyph_in_the_runs_colour`,
+  `a_palette_variable_takes_its_entry_or_fallback`,
+  `each_bound_draws_at_its_limit_and_refuses_past_it` (15 пар),
+  `svg_bounds_refuse_before_their_work` (14 рядов, не больше 12 МиБ за раз),
+  `a_gzip_document_is_read_by_its_header` (13 рядов),
+  `a_glyph_of_more_passes_has_a_smaller_image_side`, `the_glyph_cache_keeps_512_entries`,
+  `the_glyph_cache_drops_the_least_recent_past_its_bytes`,
+  `a_document_is_inflated_once_for_its_glyphs`,
+  `records_at_one_offset_read_the_bytes_their_lengths_name`,
+  `a_refusal_is_kept_before_its_event`, `one_glyphs_refusal_leaves_its_neighbours`,
+  `a_refused_svg_glyph_is_read_once`, `a_vector_colour_glyph_keeps_its_subpixel_offset`,
+  `an_svg_glyph_converts_within_its_budget` (`crates/flui-painting/tests/svg_glyph*.rs`);
+  `a_conversion_that_panics_is_refused_as_malformed`; ряды SVG в
+  `the_face_names_its_color_glyphs`,
+  `only_a_glyph_whose_colour_paint_reads_the_foreground_is_keyed_with_it` и
+  `a_color_image_lies_where_its_raster_lies`; `a_colour_face_in_a_text_list_moves_to_the_emoji_generic`
+  с таблицей `SVG `; `an_svg_glyph_draws_in_colour_and_its_current_color_in_the_runs` и
+  `a_refused_svg_glyph_draws_its_outline_and_is_reported_once`
+  (`crates/flui-engine/src/tests/svg_glyph_readback.rs`); бенчмарк `svg_glyph_convert` (1,1 мс
+  в release). Шрифты-образцы генерирует `flui_painting::testing::svg_glyph_font`,
+  `svg_glyph_font_over_strike`, `svg_glyph_font_over_colr` и `svg_paths_font`, а не файлы
+  репозитория. `svgtypes` 0.16 (Apache-2.0 OR MIT) не просит строки в `deny.toml`.
 
 ### T23. Записи против кода
 
@@ -475,8 +1200,10 @@
   - `texture_cache.rs` и `ARCHITECTURE.md` называют кэш изображений LRU, он вытесняет самые
     большие;
   - ADR-0067 (поправка ADR-0305 §1) обещает неприкосновенность последнего кадра старейшего окна,
-    код защищает только текущий кадр: правится запись или строится правило, по прочтению
-    `frame/encode_worker.rs`;
+    код защищает только текущий кадр (`glyph_atlas.rs:478`), и при давлении на атлас окно B
+    вытесняет глифы последнего кадра окна A, которое растеризует их снова каждый кадр; строится
+    правило места в общем атласе (ADR-0480), а не правится запись (ниже, «Защита глифов»);
+  - `docs/gaps.md`: долг внешних поверхностей записан дважды, а запись о NV12 молчит о P010;
   - `docs/gaps.md`: атлас масок отсечения ограничен на отправку; запись о сырых замках
     `parking_lot` не называет `flui-engine` (`device/domain.rs:6`);
   - комментарии об удалённой плитке SSAA и несуществующих модулях: `pipelines/variants.rs:10-11`,
@@ -487,6 +1214,39 @@
   - комментарий `the_renderer_kernel_stays_inside_read_closure` называет порог sigma 4, в коде 12
     (`DUAL_KAWASE_MIN_SIGMA`).
 - **Проверка:** `tools/prose-check.sh`; поиск каждого старого имени по `crates/` и `docs/` пуст.
+- **Сделано:** записи сведены с кодом:
+  - `SurfaceLost` и `SurfaceValidation` в `error.rs` описывают разбор `classify`: кадр не показан,
+    слот получает следующее поколение (`SurfaceStale`);
+  - `Critical` в «Idle and memory release» и в `FramePainter::reclaim` перечисляет то, что
+    опустошается, и то, что остаётся (встроенные конвейеры, внешние текстуры, удерживаемая цель);
+  - кэш изображений назван кэшем вытеснения по размеру (`resources.rs`, `texture_cache.rs`,
+    «Frame-aged pools» в `ARCHITECTURE.md`), `LRU` остался за атласом глифов и малыми кэшами;
+  - `docs/gaps.md`: долг импортов внешних поверхностей живёт в записи ADR-0444 §7, запись о
+    DMA-BUF и DXGI называет P010, запись о пределах движка говорит о масках без атласа, запись о
+    сырых замках называет `flui-engine`;
+  - комментарии о плитке SSAA, о модуле `pipeline_cache`, файлах `profiler.rs` и
+    `testing/inspect.rs`, порог сигмы 12 в комментарии теста размытия и «Performance Notes» в
+    `rect_instanced.wgsl` исправлены или удалены; места, названные задачей в `shapes.rs`,
+    `flush.rs`, `textures.rs`, `gradients.rs`, `paths.rs` и `variants.rs`, к этому времени
+    исправила T1.
+- **Защита глифов:** общий атлас окон освобождает место в порядке `DrawAtlas::addRect` Skia
+  (ADR-0480): свободное место страницы, иначе рост страницы, на пределе устройства самые давно
+  использованные глифы прежних кадров, иначе глиф теряется на кадр. До предела ничего не
+  вытесняется, поэтому окна не отнимают друг у друга ни глифы, ни сохранённые записи
+  (вытеснение глифа снимает записи, которые его называют, по поколению ADR-0461 §3). ADR-0480 заменяет правило ADR-0067 и пункт
+  ADR-0305 §1 об атласе глифов и взвешивает отвергнутые: вытеснение до роста, вытеснение
+  состарившихся до роста, порог по штампу старейшего показанного кадра, тот же порог с
+  вытеснением на пределе, списки последнего кадра каждого слота и вторую страницу каждого вида
+  (отложена). Проверка: `two_windows_whose_glyphs_overflow_a_page_together_grow_it_once_and_rasterize_each_glyph_once`,
+  `the_recordings_each_window_keeps_survive_the_other_windows_misses_below_the_page_limit`,
+  `at_the_page_limit_a_frame_evicts_older_glyphs_and_drops_only_what_its_own_glyphs_leave_no_room_for`,
+  `a_window_frame_that_presents_twice_closes_an_atlas_frame_per_pass`,
+  `at_the_page_limit_an_earlier_frames_pixels_keep_the_glyphs_a_later_frame_evicted` и
+  `at_the_limit_a_glyph_no_freed_shelf_fits_is_dropped_and_the_evictions_stand`. Не сделано и
+  записано в `docs/gaps.md`: сжатие страницы, вторая страница, смена источника шрифтов, общая для
+  всех окон («A glyph page keeps the size it grew to»), и правило ADR-0305 §1 для кэша
+  изображений, который вытесняет изображения другого окна каждый кадр («Accepted ADR sections not
+  built yet»).
 
 ### T24. Ошибки GPU кадра в его исходе, одна классификация, один владелец долга
 
@@ -507,8 +1267,118 @@
 
   Переписываются правило 5 и правило долга в ARCHITECTURE.md движка, документация `error.rs` и
   `executor/draw.rs`, упоминание `Recoverability` в ADR-0447.
+- **До кода:** ловушки чтения ADR-0460; каждая держится названным тестом или комментарием:
+  - Загрузка текстур идёт раньше кадра: `executor.rs:1205` зовёт `backend.apply_textures` до
+    `render`, а окно открывают `begin_frame_scope` внутри путей кадра (`frame/protocol.rs:461`,
+    `gpu_context.rs:474`, `painter.rs:215`); нехватка памяти при загрузке пишется в лог без окна,
+    кадр потом падает на невалидной текстуре как `Validation` и получает `Failed` вместо `Retry` с
+    освобождением → `an_upload_that_runs_out_of_memory_settles_as_out_of_memory` (окно открыто
+    или загрузка ловится отдельно)
+  - Чтение сбоя стоит между последней отправкой и `retained.commit` (`frame/protocol.rs:529-538`),
+    а там же сбрасываются `force_full_next_frame` и `damage_off`: `OwedDamage` возвращает и
+    третий флаг, иначе кадр с отключённым повреждением и сбоем оставит следующему кадру
+    кэшированные куски → `a_faulted_damage_off_frame_gives_damage_off_back`
+  - `ReclaimMode::Pressure(Critical)` освобождает `GpuResources`, а не удерживаемую цель и запас
+    `FrameProtocol`: сброс на шаге 1 таблицы обязан дойти и до них, иначе невалидная текстура
+    остаётся запасом и каждый второй кадр падает `Validation` →
+    `a_faulted_frame_drops_its_retained_candidate_and_spare`
+  - `status_of` держит статус каждого варианта таким, каким его даёт `classify` сегодня
+    (`executor/draw.rs:105-118`), включая варианты, попавшие в `Retry` и `Failed` через
+    `recoverability()`; таблица пишется из вывода старой функции до её удаления, расхождение
+    `SurfaceValidation` (`Unrecoverable` против `SurfaceStale`) решено в её пользу осознанно →
+    `status_of_answers_each_variants_status`; пользователи `recoverability` в
+    `painter/tests.rs:2534,3011` и ссылки в доках `executor/backend.rs:39`, `error.rs:316` и
+    `ARCHITECTURE.md` уходят вместе
+  - `DeviceLost` из `GpuProgress` и `GpuUnavailable` не помечает домен потерянным, если ошибка
+    вернулась мимо `DeviceDomain::poll` (`headless.rs:1267`): хост получает `DeviceLost`, а
+    `note_loss` спрашивает `backend.is_device_lost()` и перестройки не запускает →
+    `status_of_device_lost_variants_mark_the_domain_lost`
+  - Рабочий поток кодирования не создаёт буферов и текстур (`frame/encode_worker.rs:40-46`,
+    `scene3d/recording.rs:302`, `scene3d/ahead.rs:66-90`): нехватка памяти там сработает в
+    обработчике на потоке рабочего, будет залогирована и дойдёт до отправки как `Validation`;
+    тест на реальном wgpu идёт с рабочим потоком, а не со встроенным запасным путём (один
+    процессор, переполненная очередь, wasm32), иначе проходит по числу ядер →
+    `a_copy_encoded_on_another_thread_fails_the_frame_with_validation` и комментарий у
+    `SideRecording`
+  - `RefusedCalls::of` заменяет обработчик через `device.on_uncaptured_error`, а не цепляет:
+    существующие тесты набора читают отказы через журнал окна, иначе тест с `RefusedCalls` снимает
+    запись `FrameErrors` и кадр остаётся `Presented` →
+    `refused_calls_read_the_window_log_and_keep_the_frame_errors_writer`
+  - Позиция `CrossThreadMutex` окна ошибок пересекает поток как `handle` ADR-0323 §2; шлюза с
+    перечнем позиций на `main` больше нет (правило держит читатель, AGENTS.md «Rules a reader
+    holds») → комментарий у поля `FrameErrors::state` (`device/frame_errors.rs`) и правило 6
+    `ARCHITECTURE.md` движка
+  - сброс после `OutOfMemory` (строка 1 таблицы §2) идёт, пока пейнтер взят из контекста на
+    время кадра (`gpu_context.rs:94`, `Option<Box<FramePainter>>`), а `GpuContext::reclaim`
+    достаёт его через `if let Some(painter) = self.painter.as_mut()` (`gpu_context.rs:964-967`):
+    вызванный до возврата пейнтера, он молча освобождает только цели слотов; на пути раскрутки с
+    пойманной ошибкой пейнтер не возвращается вовсе, поэтому освобождение после отказа отдаёт то,
+    что держит контекст (конвейеры блиттера, завершённая работа устройства), на каждом выходе
+    кадра → `an_out_of_memory_frame_gives_back_the_blitters_pipelines_on_every_exit`
+  - успешная перестройка сбрасывает счёт ADR-0267, и отказ в каждом кадре перестраивал бы
+    устройство вечно → `FaultRebuilds` и `FAULT_REBUILDS` (`executor/verdict.rs`),
+    `a_fault_every_frame_raises_fails_its_frames_after_two_rebuilds`
+  - второй `DeviceDomain` на том же устройстве молча забирает обработчик ошибок у первого →
+    `Error::GpuErrorHandlerReplaced`, `a_second_record_on_a_device_displaces_the_first`
+  - пейнтер, атлас и конвейеры окна строятся до окна протокола кадра →
+    `GpuContext::prepare_frame`,
+    `a_painter_setup_the_device_refuses_fails_the_window_frame`
+  - уже прочитанный отказ теряется, если очистка пейнтера паникует, а паника загрузки после
+    отказа пропускает `after_fault` → `GpuContext::resume_refused`,
+    `a_fault_read_before_a_panic_in_its_cleanup_is_kept`,
+    `an_upload_that_panics_after_its_refusal_lets_the_textures_go`.
 - **Проверка:** раздел Confirmation ADR-0460. Ошибки исполнения буфера команд на Metal (wgpu
   9545) становятся строкой `platform-parity.toml`.
+- **Сделано (native):** ADR-0460 принят и переписан по коду (`FrameSubmissionScope::fault`,
+  `arm` и `inject`, окно загрузок, долг платит показанный кадр); `Recoverability`,
+  `Error::recoverability`, `classify`, `force_full_next_frame`, `presented()` и
+  `DamageTracker::reset` удалены вместе с пользователями; правила 5 и 6, правило долга и окно
+  ошибок в `ARCHITECTURE.md` движка, упоминание в ADR-0447 переписаны; строка
+  `gpu-errors-reach-the-frame` в `platform-parity.toml`; протокол 0.51 с видом журнала
+  `gpu_fault`. Тесты Confirmation: `a_mark_made_while_a_frame_runs_is_owed_to_the_next_frame`,
+  `an_uncommitted_frame_gives_its_debt_back_in_full`,
+  `a_faulted_damage_off_frame_gives_damage_off_back`,
+  `a_gpu_fault_streak_retries_then_fails_then_loses_the_device` (исполнитель),
+  `a_fault_streak_escalates_to_a_lost_device_while_rebuilds_remain` (`FaultStreak`),
+  `a_fault_every_frame_raises_fails_its_frames_after_two_rebuilds`,
+  `an_unshown_frame_neither_breaks_nor_extends_a_fault_run`,
+  `a_lent_scene_the_device_refused_counts_in_the_slots_run`,
+  `a_tick_that_cannot_draw_ends_the_ticks` (строка `GpuFault`),
+  `a_panic_in_a_backend_call_after_the_draw_is_held_after_the_draws_own`,
+  `a_panic_losing_the_device_after_a_refused_tick_is_held`,
+  `status_of_device_lost_variants_mark_the_domain_lost`,
+  `a_faulted_window_frame_is_neither_presented_nor_committed`,
+  `a_faulted_frame_drops_its_retained_candidate_and_spare`,
+  `an_out_of_memory_frame_gives_back_the_blitters_pipelines_on_every_exit`,
+  `an_upload_the_device_refuses_fails_its_frame_on_each_path`,
+  `an_upload_that_runs_out_of_memory_settles_as_out_of_memory`,
+  `a_painter_setup_the_device_refuses_fails_the_window_frame`,
+  `a_fault_read_before_a_panic_in_its_cleanup_is_kept`,
+  `an_upload_that_panics_after_its_refusal_lets_the_textures_go`,
+  `the_first_fault_of_a_frame_names_its_cause`,
+  `the_handler_keeps_the_first_error_by_its_kind_and_counts_the_rest`,
+  `a_second_record_on_a_device_displaces_the_first`,
+  `metal_and_browser_webgpu_leave_a_frames_errors_unobserved`,
+  `a_frame_that_panics_after_a_fault_settles_by_the_fault_and_holds_the_panic`,
+  `a_frame_that_unwinds_after_a_fault_keeps_the_fault_for_its_owner`,
+  `a_refused_call_fails_the_frame_only_on_the_frames_thread`,
+  `a_copy_encoded_on_another_thread_fails_the_frame_with_validation`,
+  `refused_calls_read_the_window_log_and_keep_the_frame_errors_writer`,
+  `a_headless_capture_returns_the_frames_gpu_fault`,
+  `warm_rect_gradient_text_record_allocates_nothing` (окно без выделений),
+  `status_of_answers_each_variants_status`,
+  `each_verdict_with_a_gpu_fault_reports_it_with_the_frames_count`,
+  `a_settlement_carrying_a_gpu_fault_delivers_gpu_fault`,
+  `a_refused_frame_without_a_fault_reports_no_gpu_fault`,
+  `an_unshown_frame_is_recovered_as_its_reason_says` (строка `GpuFault`, `flui-testing`),
+  `an_inline_frame_the_gpu_refused_reports_its_fault_to_the_runtime`,
+  `a_threaded_frame_the_gpu_refused_reports_its_fault_to_the_runtime` (хост `flui-app`).
+  Ожидание `every_render_outcome_settles_its_frame` изменено: кадр `DeviceLost` теперь помечает
+  устройство потерянным, следующий ход его перестраивает и слот получает новое поколение.
+- **Не сделано:** половина wasm32 §1 (три области ошибок и ответы, которые исправляют
+  завершённый кадр): будильника кадра слота, через который §1 шлёт поздний ответ, нет; запись
+  в `docs/gaps.md`, «ADR-0460 §1, a frame's GPU errors on wasm32». Прогон окна с отказом GPU на
+  каждом native-хосте за строкой паритета.
 
 ### T25. Одна последовательность кадра
 
@@ -516,6 +1386,65 @@
   как окно и захват, с `FrameCleanup` вместо ручного `finish_frame`; его кадр даёт исход T24.
 - **Проверка:** существующие тесты внеэкранного слота; паника в нём оставляет те же счётчики и
   обслуживание кэшей, что у окна.
+- **Цели:** одна последовательность на каждый путь кадра (кадр окна, такт, одолженная сцена,
+  кадр внеэкранного слота, захват `HeadlessRenderer`), её шаги по порядку: отказ потерянному
+  устройству и неприкреплённому слоту до работы, цель слота, отказ книги до записи текстур,
+  загрузки и пейнтер под своим окном ошибок (`prepare_frame`), `FrameProtocol::run` слота с
+  `FrameCleanup`, вердикт окна ошибок, отчёт `SlotReport::of`, выход контекста (пейнтер назад или
+  отпущен, сброс записей текстур, отказ для исполнителя). Каждый выход каждого вида рисования
+  (кадр окна и внеэкранного слота, одолженная сцена, захват) оставляет контекст в одном
+  состоянии; одолженная сцена только не даёт отчёта.
+- **Ловушки:**
+  - внеэкранный кадр после одолженной окну сцены рисовал шрифтами сцены плагина: путь не выбирал
+    источник шрифтов → `OffscreenSlot::render` (`select_font_source`),
+    `an_offscreen_frame_after_a_lent_scene_draws_with_the_ordinary_fonts`
+  - кадр, раскрученный паникой, отпускает пейнтер, и его записи уходят вместе с ним; шаг
+    `unwound` его очистки выселяет их раньше, и следующий отчёт их считает → `FrameSteps::unwound`
+    обоих видов слота, поле `next_evictions` строк паники в
+    `every_exit_of_a_slot_frame_leaves_the_same_state_on_each_path`
+  - загрузки внеэкранного слота шли под окном кадра, а не своим → `GpuContext::prepare_frame`,
+    `an_upload_the_device_refuses_fails_its_frame_on_each_path`
+  - внедрённая ошибка кадра доходила только до внеэкранного пути, а кадр без отправки тратил её →
+    контекст одалживает взведённые `SubmitFaults` пейнтеру на кадр и забирает невстреченные
+    (`GpuContext::draw_slot`), `an_armed_submission_fault_waits_for_a_frame_that_submits`
+  - захват читает удержанные записи, сэмплирует треки в покое и не измеряется на GPU → ветка
+    `SlotDraw::Capture` в `GpuContext::draw_slot`,
+    `a_capture_replays_kept_recordings_samples_tracks_at_rest_and_is_untimed`
+  - внеэкранный слот теперь носит долг повреждения между кадрами: неудачный кадр с
+    `Full(DamageOff)` оставляет выключатель до кадра, который зафиксирован →
+    `OffscreenSlot::render` (`apply_damage`, `owed.paid()`),
+    `an_offscreen_slot_owes_a_failed_frames_damage_off_until_a_frame_commits`
+  - кадр, который дошёл до `finish_frame` и вернул ошибку, закрывал память дважды: второй кадр
+    атласа глифов и второй проход памяти → `FramePainter::close_draw_memory` в
+    `GpuContext::draw_slot`, поле `atlas_frames_closed` строки ошибки отправки в
+    `every_exit_of_a_slot_frame_leaves_the_same_state_on_each_path`
+  - паника между выдачей пейнтера и его кадром (`begin_draw`) должна отпустить пейнтер через
+    `keep_pipelines`, чья книга не держит его держателей, на обоих видах слота → содержимая
+    настройка в `GpuContext::draw_slot`, строка паники настройки и поле `holders_charged` в
+    `every_exit_of_a_slot_frame_leaves_the_same_state_on_each_path`.
+- **Сделано:** `GpuContext::render_slot_at` и `draw_window` заменены одним `GpuContext::draw_slot`
+  (виды `SlotDraw::Frame`, `Capture`, `Lent`); внеэкранный слот (`gpu_context/offscreen.rs`)
+  держит свой `FrameProtocol` и рисует план `FramePlan::Direct` шагами `OffscreenFrame`;
+  `prepare_window_frame` стал `prepare_frame` для обоих видов слота; `WindowReport` и
+  `WindowFrame` стали `SlotReport` и `SlotFrame`; `InjectedFault` заменён
+  `painter::SubmitFaults`, которые контекст одалживает пейнтеру на кадр; `render_window` удалён,
+  тесты рисуют через `RasterBackend::render`. Книга памяти (T13) идёт по той же
+  последовательности: `begin_draw` в содержимой настройке и одно закрытие памяти
+  (`close_draw_memory`) на каждый вид рисования, `OffscreenFrame` отдаёт книгу пейнтера
+  (`FrameSteps::ledger`). Записи `ARCHITECTURE.md` движка, ADR-0063,
+  ADR-0068, ADR-0459 и ADR-0460 переписаны. Тесты:
+  `every_exit_of_a_slot_frame_leaves_the_same_state_on_each_path` (успех, ошибка отправки, отказ
+  GPU, паника отправки, паника отправки и очистки, отказ и паника очистки, паника после загрузок,
+  паника настройки до кадра, потерянное устройство, снятый слот, с тем, держит ли книга памяти
+  держателей пейнтера; для кадра окна, кадра внеэкранного слота, одолженной сцены
+  и захвата), `a_slot_with_nothing_to_draw_into_answers_before_any_work`,
+  `an_offscreen_frame_after_a_lent_scene_draws_with_the_ordinary_fonts`,
+  `an_armed_submission_fault_waits_for_a_frame_that_submits`,
+  `a_capture_replays_kept_recordings_samples_tracks_at_rest_and_is_untimed`,
+  `an_offscreen_slot_owes_a_failed_frames_damage_off_until_a_frame_commits`; строка окна с
+  паникой кадра в `a_fault_read_before_a_panic_in_its_cleanup_is_kept`. Кадр, который устройство
+  отвергло, отпускает пейнтер без шага `unwound`, и его записи следующий отчёт не считает:
+  строки отказа в той же таблице держат `next_evictions: Some(0)`.
 
 ### T26. Одна таблица режимов смешивания
 
@@ -524,6 +1453,28 @@
   того же перечисления, что `blend_state_for`.
 - **Проверка:** `blend_oracle.rs`, `coverage_blend_readback.rs`, `gradient_blend_readback.rs`
   без правки ожиданий; тест, что номер каждого режима в WGSL совпадает с Rust.
+- **Сделано:** номер режима в шейдере это индекс объявления варианта `BlendMode`
+  (`shaders::blend_mode_number`, `src/shaders/blend_mode.rs`); `blend_math.wgsl` объявляет
+  константу `BLEND_*` на режим и пишет каждую формулу один раз: `blend_composite` (любой режим),
+  `blend_porter_duff` с множителями `blend_porter_duff_factors`, `blend_porter_duff_covered`
+  (составление с покрытием без деления), `blend_advanced` с `blend_separable` и
+  `blend_non_separable`. `advanced_blend.wgsl`, `color_filter.wgsl` и `portable_coverage.wgsl`
+  (теперь модуль WESL) вызывают их; `mode_to_u32`, `blend_mode_to_u32` и `mode_index` удалены.
+  Тест `shaders::blend_mode::tests::every_blend_mode_has_one_number_in_wgsl_and_rust` читает
+  константы из встроенного текста `blend_math.wgsl` и названных конвейеров (`ADVANCED_BLEND`,
+  `MODE`, `TEXTURE_FILTERED`, `TEXTURE_FILTERED_ISOLATION`, `PORTABLE_COVERAGE`), требует хотя бы
+  одну в каждом, падает на объявлении, которое не разобрал, и падает, если поменять местами два
+  номера; `a_blend_mode_number_is_its_declaration_index` держит порядок.
+  `tests::mode_filter_readback::a_mode_filter_matches_the_cpu_blend_for_every_mode` сверяет слой
+  и изображение с фильтром каждого из 29 режимов с `Color::blend` на полупрозрачных цветах;
+  `a_modulate_filter_clamps_an_extended_range_destination` держит зажим: фильтр `ColorFilter::Mode`
+  зажимает в `[0, 1]` и Modulate, как остальные режимы, а прежде его произведение над
+  назначением выше 1.0 (цель с плавающей точкой) оставалось выше 1.0.
+  `replay::portable_coverage::tests::an_advanced_mode_is_refused_by_the_coverage_composite` держит
+  отказ составления с покрытием для расширенного режима. Ожидания трёх наборов не правились;
+  `cargo heli nextest run -p flui-engine --features testing` проходит, кроме
+  `tracks::the_raster_thread_draws_a_spring_while_the_owner_is_blocked`, который на этом
+  Windows-хосте падает и без правки.
 
 ### T27. Геометрия контура: пунктир, ключ кэша, пределы, атлас
 
@@ -536,7 +1487,8 @@
     `tessellator.rs:88` исправлен;
   - корзина масштаба в ключе кэша относительная (`log2` масштаба с шагом 1/16), а не
     `round(s*100)` (`path_cache.rs:634-640`);
-  - координаты за пределом `f32` отказываются при записи (проверка ADR-0306 §4), предел числа
+  - координаты за пределом `f32` отказываются при записи (проверка ADR-0306 §4; тесселятор уже
+    не выдаёт неконечных вершин, `Tessellator::finite_geometry`, но молча), предел числа
     команд пути до lyon (`tessellator.rs:1227`, `paths.rs:1363`, `batches.rs:432-436`);
   - режим смешивания атласа сочетает цвет спрайта с изображением, а режим краски составляет
     результат (`layers/dispatcher/commands.rs:257`, `record/batches/images.rs:921`);
@@ -555,6 +1507,28 @@
   снимается перед
   отправкой и ставится по вердикту кадра (ADR-0460); кандидат, запасная, засев `begin_encoded` и засев целой
   поверхности частичного кадра в `painter.rs` уходят; `GpuWork::copied_bytes` и `resolved_bytes`.
+- **До кода:** ловушки чтения ADR-0464; каждая держится названным тестом или комментарием:
+  - `GpuWork` считает числа копий, а не байты: `FrameEncoder::copy_texture_to_texture` только
+    наращивает `texture_copies` (`frame/encoder.rs:219`), не читая размер копии, а поле лежит в
+    `flui-foundation` (`raster_counters.rs:14-31`) и сворачивается через `AddAssign` в рантайме и
+    `testing`; `copied_bytes` берётся из размера, который кадр кодирует, `resolved_bytes` там, где
+    кодируется проход с `resolve_target`, показ в окно не входит; ожидания
+    `texture_copies(1)` и `texture_copies(3)` (`tests/version_readback.rs:1595,1616`) и
+    `gpu_context/tests.rs:194` сдвигаются от копий по прямоугольникам, и PR говорит, почему
+    прежнее число было неверно
+    → `a_frame_counts_the_bytes_it_copies_and_resolves_apart_from_the_presentation_blit`;
+  - корневой проход частичного кадра с `LoadOp::Load` строят два хоста, и каждый переносит
+    целевое изображение целиком: `SwapchainFrame::content` (`surface/present.rs:350-376`) и
+    `CaptureFrame::content` (`headless.rs:1029-1056`); снять нужно общий путь `effective_load`
+    (`painter.rs:684-726`, `replay/flush.rs:1004`), а не копию в одном хосте, иначе байты каретки
+    на поверхности остаются прежними при зелёном тесте на захвате
+    → `a_caret_frame_copies_its_rect_on_the_swapchain_host_and_on_the_capture_host`;
+  - вся атомарность держится на одной отправке: `queue.submit` в пути кадра один
+    (`frame/protocol.rs:529`), и любой второй вызов в нём (фильтр, трёхмерная сцена, внешняя
+    текстура) оставляет полузаписанное изображение на экране после сбоя между отправками; тест
+    считает отправки кадра с каждой из этих веток, а не только с простой сценой
+    → `a_retained_frame_makes_one_submission_whatever_its_content` и комментарий у
+    `frame/protocol.rs:run` с правилом единственной отправки.
 - **Проверка:** раздел Confirmation ADR-0464; perf-сценарий мигающей каретки при 3840×2160:
   байты копий и разрешения на кадр по прямоугольнику каретки; `region_frames_match_a_full_frame`
   без правки ожиданий.
@@ -568,24 +1542,95 @@
     разрешении, `blur.wgsl:101`, до отказа всего кадра по бюджету, `resources.rs:222-235`);
   - усечённый гауссиан и Kawase рисуют одну сигму (сейчас усечение на √3σ даёт около 0,81σ, и
     анимация сигмы прыгает на 12);
-  - один предел радиуса морфологии в `flui-painting` читают шейдер, `support_radius` и замыкание
-    повреждения (сейчас шейдер режет на 512, `morphology.wgsl:133`, а план и повреждение нет);
+  - один предел радиуса морфологии в `flui-painting` читают `apply_morphology`, `support_radius`
+    и замыкание повреждения (сейчас шейдер режет на 512, `morphology.wgsl:133`, а план и повреждение нет);
   - размытие фона с режимом не Decal даёт замыканию повреждения `Unbounded`
     (`transform_renderer_growth`, `flui-layer/src/damage/closure.rs`), и каждый кадр с любым
     повреждением перерисовывает всю поверхность: дальность такого размытия ограничена областью
     чтения;
   - периодическое размытие (Repeat, Mirror) читает период из своего входа, а не край буфера
     (`image_filter.rs:169-171,216-219`).
-- **Проверка:** размытие sigma 100 на 10 укладывается в предел отсчётов; сигма 11,9 и 12,1
-  рисуют одну ширину в пределах шага 8 бит; морфология радиуса 600 рисует то, что план;
+- **Проверка:** размытие sigma 100 на 10 укладывается в предел отсчётов; сигма по обе стороны
+  каждой смены маршрута рисует одну ширину; морфология радиуса 600 рисует то, что план;
   Repeat по контенту шире области просмотра совпадает со снимком; размытие фона Clamp при
   повреждении вне его дальности даёт частичный кадр.
+- **Сделано:** гауссов проход читает не больше `MAX_BLUR_RADIUS` (36) отсчётов на сторону
+  (`record::effects::kernel_radius`, один радиус прохода для драйвера и CPU-оракула), сигма
+  сверх него идёт маршрутом с уменьшением входа по оси (`blur_downsample_levels`,
+  `blur_reduced_sigma`, `filters/blur.rs`) при любом режиме плитки и анизотропии
+  (`a_blur_of_sigma_100_on_10_fits_the_sample_bound`, `a_blur_of_sigma_100_on_10_draws_both_sigmas`
+  по обеим осям, `a_halved_blur_tiles_at_its_content` для Repeat, Mirror и Clamp,
+  `a_halved_blur_writes_inside_its_damage_footprint`, уменьшенный выход размытия фона сверен с
+  CPU в `layer_effects_capture_as_specified`); проход взвешивает отсчёты сигмой ядра
+  (`blur_kernel_sigma`), Kawase берёт смещение из одной измеренной модели дисперсии
+  (`kawase_tap_offset`) и самую мелкую глубину от 3 до 5, которая рисует сигму
+  (`desired_kawase_levels`, до ≈66,4; дальше маршрут с уменьшением), и все маршруты рисуют данную
+  сигму (`a_gaussian_pass_draws_the_sigma_it_is_given`,
+  `a_near_isotropic_sigma_past_12_takes_the_shallowest_pyramid_that_draws_it`,
+  `an_animated_sigma_draws_one_width_across_each_route_change`: ширина на сигму по обе стороны
+  смены маршрута меняется меньше чем на один 8-битный уровень края, 1/(255 φ(1)) ≈ 1,6 %: проход
+  без расширения сигмы ядра расходится с пирамидой на 1,7 %, смена глубины на lavapipe на 1,3 %);
+  `MAX_MORPHOLOGY_RADIUS` читают `apply_morphology`,
+  `support_radius` и замыкание (`a_morphology_of_radius_600_draws_what_the_plan_says`,
+  `a_morphology_past_its_limit_reaches_the_limit`); замыкание размытия фона в любом режиме
+  плитки ограничено его чтением, а периодическое размытие слоя заполняет весь спрос
+  (`a_backdrop_blur_reads_its_kernels_reach_in_every_tile_mode`,
+  `a_layers_tiled_blur_fills_its_demand`,
+  `a_clamp_backdrop_blur_with_damage_outside_its_reach_gives_a_partial_frame`); периодическое
+  размытие на любом проходе цепочки держит в кадре фильтра ту часть периода входа, которую читают
+  завёрнутые отсчёты, пока кадр не шире двух спросов по оси, а дальше режет период краем кадра
+  (`a_periodic_blur_tiles_the_whole_period_of_its_input`: x и y, Repeat и Mirror, после цветовой
+  матрицы, сверка с CPU-оракулом, потому что золотые кадры пишутся только на lavapipe CI;
+  `a_repeat_blur_over_a_long_strip_still_draws`; `a_wrapped_tap_reads_the_end_its_tile_mode_names`,
+  `the_frame_holds_a_period_only_within_twice_its_demand`).
 
 ### T30. Ленивое декодирование KTX2
 
-- **Что:** `Image::from_ktx2` (`crates/flui-painting/src/paint/image.rs:194`) не декодирует уровень 0
-  на CPU, пока сжатые блоки идут в GPU; сбой декода даёт ошибку, а не прозрачное изображение.
-- **Проверка:** `ktx2_readback.rs`; KTX2 с битыми блоками отказывает типом.
+- **Что:** код ADR-0474: `Image::content()` с `ImageContent::{Pixels, Ktx2}`, `Image::data()`
+  удаляется; `Ktx2Image::decode_level_rgba8` возвращает `Ktx2DecodeError::{NoDecoder, Blocks}`;
+  кэш текстур декодирует уровни только для загрузки на устройство без формата и хранит отказ
+  записью под ключом изображения (`ktx2_images_refused`); вызывающие `data()` переходят на
+  `content()`: кэш текстур, загрузка внешних текстур, отпечаток списка,
+  `EnvironmentMap::try_from_equirect`, учёт байтов кэша изображений, `Serialize`, отпечаток
+  пикселей шва отрисовки. После T10: `ImagePixels` в `ImageContent::Pixels`; до него формат
+  RGBA8. `GlyphImage::data()` у атласа глифов и кадра Wayland это другой тип, он остаётся.
+- **До кода:** ловушки чтения ADR-0474; каждая держится названным тестом или комментарием:
+  - имя `paint::ImageDecodeError` занято ошибкой загрузки; ошибка блоков называется
+    `Ktx2DecodeError` → `a_ktx2_without_a_cpu_decoder_is_refused_no_decoder`;
+  - учёт кэша изображений не должен вызывать декод →
+    `the_image_cache_charges_a_ktx2_entry_its_blocks`;
+  - отказ не повторяется каждый кадр: запись отказа живёт в кэше текстур →
+    `a_broken_ktx2_image_is_refused_once`;
+  - кэш текстур общий для всех слотов контекста, поэтому конец кадра слота не снимает отказ;
+    отказов не больше `MAX_REFUSALS`, вытесняется давнее всех нарисованный →
+    `a_refusal_stands_across_the_frames_of_every_slot_and_is_reported_once`,
+    `the_refusals_keep_the_most_recently_drawn_up_to_their_cap`;
+  - декодер включает признак `flui-painting`, а не `flui-engine`: тесты движка спрашивают
+    `Ktx2Format::supports_cpu_decode` → `a_broken_ktx2_image_is_refused_once`;
+  - ключ текстуры `with_options` не строит цепочку для KTX2, и запись это не меняет → комментарий
+    у ветки KTX2 в `TextureKey::with_options`.
+- **Проверка:** тесты раздела подтверждения ADR-0474; `ktx2_readback.rs`.
+- **Сделано:** все ловушки держатся названными тестами и комментарием у ветки KTX2 в
+  `TextureKey::with_options`. Формат пикселей остался у `Image::pixels` из T10, а не полем
+  `ImageContent::Pixels`: у одного факта один источник, и `Rgba8` отвечает за KTX2. `texture2ddecoder` 0.1.2 не отказывает испорченным блокам, поэтому
+  `a_broken_ktx2_image_is_refused_once` берёт отказ `NoDecoder` (`ASTC` на устройстве без него, сборка
+  без `ktx2-software-decode`); добавлены `Ktx2DecodeError::NoLevel`,
+  `ExternalTextureError::Ktx2Frame`, `EnvironmentMapError::Undecodable`, счётчики
+  `RasterCounters::ktx2_levels_decoded` и `ktx2_images_refused` в телеметрии кадра и devtools.
+  Тесты: `a_ktx2_image_holds_no_pixels`, `a_ktx2_fingerprint_follows_its_blocks`,
+  `a_ktx2_image_round_trips_through_serde`, `an_encoded_ktx2_level_starts_on_a_16_byte_boundary`,
+  `block_formats_decode_on_the_cpu_as_the_feature_says` (`flui-painting`);
+  `a_ktx2_image_on_a_device_with_its_format_is_never_decoded`,
+  `a_fallback_upload_decodes_each_level_once`, `a_decoding_upload_holds_one_decoded_level_at_a_time`,
+  `a_ktx2_without_a_cpu_decoder_is_refused_no_decoder`, `a_broken_ktx2_image_is_refused_once`,
+  `a_refusal_stands_across_the_frames_of_every_slot_and_is_reported_once`,
+  `the_refusals_keep_the_most_recently_drawn_up_to_their_cap`,
+  `a_critical_reclaim_drops_the_refusals_and_a_moderate_one_keeps_them`,
+  `a_ktx2_frame_is_refused_as_an_external_texture` (`flui-engine`);
+  `the_peak_of_a_window_is_what_it_held_at_once_above_its_start` (`flui-foundation`);
+  `a_ktx2_image_command_names_its_image_by_size_format_and_blocks` (`flui-rendering`);
+  `the_image_cache_charges_a_ktx2_entry_its_blocks` (`flui-assets`);
+  `a_ktx2_equirect_projects_its_decoded_first_level` (`flui-painting`, `scene3d`).
 
 ### T31. Границы модулей движка
 
@@ -594,6 +1639,37 @@
   из §3, каждый отдельным изменением, каждый удаляет свои исключения; ARCHITECTURE.md получает
   карту модулей по рядам. Деление полей `FramePainter` между записью и воспроизведением решает
   направление 9; деление `RasterExecutor::service` по шагам решает направление 10.
+- **До кода:** ловушки чтения ADR-0458; каждая держится названным тестом или комментарием:
+  - M12 переносит порядок `GpuResources::reclaim` (`resources.rs:603-631`): граф и 3D отдают
+    текстуры в пул слоя, затем пул урезается; уровни зависят от режима (`Pressure(level)` урезает
+    кэш текстур, `Transient` его не трогает, LUT и 3D на `Moderate`, буферы и пул на `Critical`);
+    `ReplayResources::reclaim` повторяет их по режимам, а не одним уровнем →
+    `a_reclaim_empties_the_layer_pool_of_the_textures_a_frame_left_held`
+    (`gpu_context/tests.rs:4375`) и
+    `transient_reclaim_keeps_the_texture_cache_and_trims_luts_moderately`
+  - `GpuReplay::submit` отпускает граф на обоих выходах (`replay.rs:450` ошибка подготовки 3D,
+    `replay.rs:473` обычный); после переезда графа в `ReplayResources` оба выхода сохраняют вызов,
+    иначе кадр с ранней ошибкой держит транзиенты до следующего кадра →
+    `a_frame_that_fails_before_replay_releases_the_graph_transients`
+  - Тест порядка читает формы, которые автор не написал бы первыми: `syn::visit` не заходит в
+    токены макроса (`crate :: B` ищется по `TokenStream`), `crate::GpuContext` без модуля идёт
+    через `pub use` корня, `crate::device::GpuInit` это ребро к `gpu_context`, `super::super::`,
+    `cfg(all(test, feature = "testing"))` против `cfg(any(test, ..))`, `impl` чужого типа; файлы
+    находятся обходом `mod` от `lib.rs`, а не перечнем `src/` →
+    `import_walk_reads_every_form_of_a_path` (фикстуры-исходники рядом с
+    `top_level_modules_import_downward`)
+  - Список исключений по (откуда, куда, имя): ветка, начатая до переезда, добавит использование
+    переехавшего имени и позеленеет на своей базе, а `main` покраснеет после слияния; сообщение
+    теста называет переезд записи, чтобы автор ветки знал, куда перенести использование →
+    комментарий у списка исключений в `crates/flui-engine/tests/` рядом с
+    `top_level_modules_import_downward`
+  - Список исключений строится прогоном обхода на `HEAD` первого изменения, а не копируется из
+    таблицы ADR (155 рёбер, 44 пары, 131 имя считались на `70ca2dced6`): первый тест падает на
+    расхождении со списком, и это расхождение чинится списком, а не подгонкой чисел →
+    комментарий у `top_level_modules_import_downward`
+  - M12 переписывает строку ADR-0429 §3 о владельце `FrameGraph` и убирает запись M12 из
+    `docs/gaps.md` в том же изменении; поиск `rg` по «`GpuResources` владеет графом» в
+    `ARCHITECTURE.md` и ADR → комментарий у записи M12 в `docs/gaps.md`
 - **Проверка:** `top_level_modules_import_downward` без исключений; тесты движка без правки
   ожиданий; `warm_*_allocates_nothing`.
 
@@ -608,6 +1684,35 @@
   порядок бэкендов не меняется, это отчёт и тип ошибки внутри одного крейта и его фасада.
 - **Проверка:** тест выбора устройства с урезанными лимитами адаптера сообщает урезанные поля;
   тест на lavapipe сообщает `Software`; таблица отказов по каждому варианту `BackendRefusal`.
+- **Сделано:** `device::DeviceReport` (бэкенд, имя адаптера, `AdapterKind` с `Unknown` для
+  `DeviceType::Other`, который отдают WebGPU браузера и многие драйверы GL, и `LimitReduction`
+  на каждое поле). Бэкенд берётся у ответившего адаптера: попытка аппаратного Direct3D 12, на
+  которую ответил WARP, отчитывается `Dx12Warp`. `GpuContext::device_report` читает адаптер
+  контекста, так что после пересборки отчёт называет новый адаптер, и отдаёт `None`, пока
+  устройство потеряно; `None` и у устройства без попытки бэкенда (вне экрана, пробник no-op
+  набора `testing`). Исполнитель читает `RasterBackend::device_report` при каждом сдвиге
+  здоровья устройства и после установки нового в запись, которую читает `DeviceReportReader`
+  с любого потока; хост кладёт его при размещении исполнителя и снимает при выводе,
+  `AppHandle::device_report` отдаёт приложению (`DeviceReport`, `AdapterKind`, `LimitReduction`
+  выходят через `flui-app` и фасад). Лимиты устройства и отчёт считает одна функция
+  `adapter::negotiated_limits`; `required_limits` удалена. Пробник пишет в `gpu_probe` отчёт
+  `GpuDevice::report` отданного устройства; `gpu_device_installed` пишется после завершения
+  установки. `BackendFailure::reason` стал `BackendRefusal`, текст wgpu в `detail`; шаг отказа
+  ставит место ошибки в `probe::answer`.
+  Тесты: `device::report::tests::the_report_names_each_limit_the_adapter_lowered` (точный набор
+  полей и размер текстуры 2D), `the_report_names_the_backend_and_limits_of_the_adapter_that_answered`,
+  `a_report_reads_as_its_backend_adapter_kind_and_every_lowered_limit`,
+  `the_adapter_kind_follows_the_driver_and_the_software_attempt`,
+  `device::probe::tests::the_probed_device_reports_the_adapter_and_limits_it_was_granted`
+  (`GpuContext::probe` над `testing::NoDisplay`; в шаге GPU CI с `FLUI_REQUIRE_GPU` на lavapipe
+  падает, а не пропускается), `warp_reports_a_software_adapter` (только Windows),
+  `gpu_context::tests::the_device_report_is_withdrawn_while_the_device_is_lost` (до потери,
+  потеря, усыновление с паникующим подписчиком), `engine_it`
+  `executor::the_device_report_follows_the_device_the_executor_draws_on`, `flui-app`
+  `runner_close::the_handle_reports_the_device_the_windows_draw_on`,
+  `each_backend_refusal_reaches_the_host_with_wgpus_words`,
+  `a_backend_is_refused_at_the_step_that_failed`. `DeviceRefused` из `probe::answer` тест не
+  вызывает: адаптер не отказывает в лимитах и возможностях, урезанных по нему самому.
 
 ### T33. Устойчивость золотых кадров
 
@@ -634,8 +1739,90 @@
   Слой непрозрачности с нулевой альфой обходится по-прежнему: сумму переносов читает
   разрешитель последователей. Переезд `compositor.rs`, `offscreen.rs` и `image_filter.rs`
   остаётся за T31 (ADR-0458, M9 и M11).
+- **До кода:** ловушки чтения ADR-0463; каждая держится названным тестом или комментарием:
+  - ошибка слоя попадает в проход двумя путями: через защёлку (`RecordingBudget::record_error`,
+    `record/budget.rs:53`, затем копия в `record_error` сегмента и в каждый наследник сегмента) и
+    возвратом `crate::Error` прямо из `Recorder` (`layers/walk.rs:339-401`, маска шейдера и
+    подложка); защёлка первой ошибки отказывает каждому следующему `charge` и `charge_elements`
+    (`budget.rs:67-93`), поэтому ошибка слоя не должна лечь в неё даже на миг, иначе все
+    следующие куски оставлены; перехват стоит на месте возникновения
+    → `a_chunk_left_out_does_not_latch_the_budget_so_the_next_sibling_charges`;
+  - деление на ошибки куска и ошибки кадра идёт одним полным `match` без `_` над `crate::Error`
+    и `RecordError`: `Geometry` делится на `PathCommandLimit` (кадра) и остальное (куска),
+    `PreparedResourceLimit`, `UnsupportedMaskShader` и неотображённые подложкой варианты не
+    попадают в четыре вида `LayerFault` молча
+    → `every_error_variant_is_classified_as_chunk_or_frame_by_one_total_match`;
+  - отказ входа эффекта называет один из четырёх видов `LayerFault`, а неконечное преобразование
+    и неизвестный вариант `ColorFilter` ни в один из них не ложатся сами: сейчас неизвестный
+    вариант открывает сбалансированный пустой слой ради совместимости вперёд
+    (`layers/dispatcher/state_stack.rs:212-280`), и это поведение меняется на пропуск слоя с
+    предупреждением
+    → `an_unknown_color_filter_variant_leaves_its_layer_out_with_a_named_kind`;
+  - через публичный `Canvas` несбалансированного списка в отладочной сборке не получить
+    (`Canvas::finish` держит `debug_assert!` на пустой стек), поэтому закрытие и полы проверяются
+    на художнике, а «pop без push» предупреждает и ничего не меняет в любой сборке
+    → `an_unbalanced_list_is_closed_by_its_scope`,
+    `a_list_with_extra_restores_keeps_the_walks_save_and_layer` и
+    `a_pop_without_a_push_leaves_the_save_depth_unchanged`.
 - **Проверка:** раздел Confirmation ADR-0463; тест полного кадра, где узел вне окна не входит в
   обход; счётный тест тёплого кадра без аллокаций диспетчера.
+- **Сделано:** `ChunkScope` (`painter/chunk_scope.rs`) на каждый список, картинку дерева и вход
+  эффекта; слот ошибок у `RecordingBudget` (`FaultSlot`); деление ошибок
+  (`record/fault.rs`); `DrawSegment::rewind`, `GpuStateStack::mark`/`rewind`/`hold_floor`,
+  `LayerFloor` и `LayerCompositor::abandon_top`; `RasterCounters::chunks_left_out`,
+  `first_left_out`, `LeftOut`, `LayerFault` во `flui-foundation`; одно предупреждение на кадр
+  (`walk::report_left_out`); стопка `WalkScope` в художнике вместо `clip_frames`,
+  `transform_scopes` и `followers`; полный кадр отсекается поверхностью. Ловушки:
+  - защёлка → `a_chunk_left_out_does_not_latch_the_budget_so_the_next_sibling_charges`
+    (`painter/tests/chunk_scope.rs`); второй путь, возврат из `Recorder`, классифицирует
+    `Recorder::refuse` в `layers/walk.rs`, а `record_backdrop_filter` пишет ошибку подложки в
+    слот через `record_error`;
+  - деление → `every_error_variant_is_classified_as_chunk_or_frame_by_one_total_match`
+    (`record/fault.rs`);
+  - неизвестный `ColorFilter` → `an_unknown_color_filter_variant_leaves_its_layer_out_with_a_named_kind`,
+    который зовёт `LayerDispatcher::refuse_color_filter`, единственное тело ветви `_` в
+    `push_color_filter`;
+  - дисбаланс → `an_unbalanced_list_is_closed_by_its_scope`,
+    `a_list_with_extra_restores_keeps_the_walks_save_and_layer` и
+    `a_pop_without_a_push_leaves_the_save_depth_unchanged` (`painter/tests/chunk_scope.rs`);
+  - очистка кадра после раскрутки → `a_frame_begun_after_an_unwound_scope_starts_with_none_open`;
+  - откат после печати слоя и вина внутри слоя списка →
+    `content_before_a_list_survives_the_rewind_of_a_seal_its_layer_made`,
+    `a_fault_inside_a_lists_layer_reaches_the_list_through_its_restore`;
+  - заряды соседнего сегмента → `a_rewind_gives_back_what_a_kept_sibling_segment_charged`;
+  - границы в пикселях кадра (проективная группа, меш-поверхность, проективное преобразование) →
+    `left_out_bounds_are_in_the_frames_pixels_where_a_list_stands_in_others`;
+  - один счёт на список за кадр из нескольких проходов →
+    `a_list_two_damage_rects_reach_is_left_out_once` (`tests/layer_walk_readback.rs`);
+  - `break` после вины и предупреждение пути `record_frame_content` →
+    `a_list_records_nothing_after_its_fault`, `a_frame_that_left_a_list_out_warns_once`.
+- **Тесты:** `a_list_that_faults_is_left_out_and_its_sibling_draws_at_its_position`,
+  `a_picture_layer_that_faults_is_left_out`, `an_effect_whose_input_is_refused_is_not_entered`,
+  `a_full_frame_does_not_enter_a_node_outside_the_window` (`tests/layer_walk_readback.rs`);
+  `a_fault_after_a_save_layer_takes_the_layer_back`,
+  `a_fault_after_a_seal_takes_the_marked_segment_back`,
+  `an_entered_effect_keeps_its_layer_and_closes_its_slot`,
+  `an_unbalanced_list_is_closed_by_its_scope` (`painter/tests/chunk_scope.rs`);
+  `a_panic_inside_a_faulting_lists_scope_fails_only_its_frame`,
+  `a_panic_at_the_frames_left_out_warning_fails_only_its_frame`,
+  `two_panics_in_a_walk_keep_the_first` (`gpu_context/layer_walk_tests.rs`);
+  `a_warm_walk_of_nested_clips_and_transforms_allocates_nothing`
+  (`tests/warm_frame_allocations.rs`); тёплые кадры `dashboard_grid_early_z_scaling_allocs_and_gpu_work`
+  и `warm_retained_boundary_repaint_and_scene3d_record_allocate_nothing` держат ноль аллокаций
+  под отсечением полного кадра, для чего путь `SubtreeCull` держит восемь узлов на стеке.
+  Ожидания `layer_effects_capture_as_specified`, `a_frame_counts_the_chunks_it_records`,
+  `scroll_one_row_under_fixed_clip`, `twin_renderers_tear_down_without_blocking`,
+  `registry_frames_upload_replace_resize_and_retire`,
+  `save_layer_output_preserves_damage_and_recovers_after_invalid_clip`,
+  `clip_layers_read_back_as_the_clip_contract_specifies`,
+  `surface_selection_and_layer_compositing_read_back_as_specified`,
+  `foreground_filter_invalid_parameters_refuse_and_recover` и
+  `rsuperellipse_sdf_matches_cpu_path_and_handles_anisotropic_normals_and_tiny_radii` переведены
+  с ошибки кадра на исход «вне кадра» (кадр показан, список не нарисован) и на отсечение полного
+  кадра; ожидания `Limit`, маски без понижения и ошибки закрытия маски оставлены.
+- **Не сделано (в `docs/gaps.md`):** долг границ внешней текстуры у реестра (§3), освобождение
+  слотов глифов, одно преобразование `ImageFilter`, охранник `offscreen.rs`, тест ошибки в
+  поверхности сетки, `first_left_out` в событии телеметрии, путь отсечения глубже восьми узлов.
 
 ### T35. Запись и воспроизведение: мёртвое состояние и привязки тёплого кадра
 
@@ -658,6 +1845,10 @@
     поле остаётся до записи, которая их заменит (направление 12).
 - **Проверка:** счётный тест тёплого кадра с 20 сегментами градиентов и клипов и с чередованием
   20 и 3 сегментов: счётчики созданных текстур и групп привязок равны 0.
+- **Ловушка из T13:** живые счётчики wgpu гасят создание с последующим освобождением, так что
+  счёт созданий растёт там, где объект делается (`create_texture` и `create_bind_group`
+  движка), а не читается из wgpu; тот же счёт держит строку Confirmation ADR-0461 о тёплом кадре
+  → `warm_frame_creates_no_textures_or_bind_groups`.
 
 ### T36. Граф проходов: мёртвое планирование, корзины размеров
 
@@ -705,10 +1896,53 @@
 
 ### T38. Сетки путей на GPU
 
-- **Что:** код ADR-0466: `MeshStore` как держатель класса кэша книги памяти с поколениями;
-  `MeshInstance` в списке экземпляров сегмента; экземплярный вариант конвейера фигур с
-  позициями в слоте 0 и экземплярами в слоте 1; проверка поколения при сращивании записи;
-  `RESIDENT_MESH_VERTICES` по замеру.
+- **Что:** код ADR-0466: `ResidentMesh` в `CachedPath` (`gpu: Option<ResidentMesh>`), учтённый в
+  книге памяти; `ResidentMeshDraw` (ключ, поколение, аффинная матрица) в записи сегмента;
+  экземплярный вариант конвейера фигур с позициями в слоте 0 и экземплярами в слоте 1; проверка
+  поколения при сращивании записи; `RESIDENT_MESH_VERTICES` по замеру.
+- **До кода:** ловушки чтения ADR-0466; каждая держится названным тестом или комментарием:
+  - порядок рисования: запечённая геометрия идёт одним пакетом сегмента
+    (`add_tessellated_with_key`, `record/batches.rs:395-407`), экземпляр идёт в список
+    экземпляров, и запечённый A, резидентный P, запечённый B под `SrcOver` рисуются как A, B, P;
+    сегмент закрывается вокруг экземпляра (`target.seal()`, как после не-`SrcOver`) или порядок
+    хранится явно; экземпляр строится на каждом `PipelineKey` пути, а режимы, читающие цель,
+    остаются запечёнными
+    → `resident_mesh_keeps_draw_order_between_baked_neighbours`;
+  - слияние подряд идущих рисунков одной записи («один вызов отрисовки») берёт ключом ещё
+    ножницы, `active_clip` и `PipelineKey` (`batches.rs:395-399`): иначе второй рисунок пройдёт
+    через ножницы и клип первого
+    → `consecutive_resident_draws_under_different_scissors_stay_separate_draws`;
+  - цвет и ширина идут из `effective_stroke_paint` каждого рисунка
+    (`record/batches/paths.rs:1073-1076`:
+    тонкий штрих расширен до пикселя, альфа умножена на ширину в устройстве), а не из исходной
+    краски, и ключ кэша строится от расширенной краски
+    → `a_resident_hairline_stroke_matches_the_baked_one_under_scale`;
+  - резидентным становится только попадание на `paths.rs:1108`: маска-фильтр, градиент
+    (`draw_shaded_path`) и пунктир выходят раньше, потому что экземпляр несёт один цвет
+    → `a_gradient_filled_path_stays_baked_whatever_its_size`;
+  - запись только помечает запись «нужна», буферы создаёт prepare воспроизведения
+    (`replay/flush.rs:150-175`) после записи кадра; экземпляр, чьих буферов к воспроизведению нет
+    (отказ потолка ADR-0461, вытеснение между фрагментами, смена устройства), не рисует молча
+    ничего и не падает: рисуется запечённым из позиций записи (`CachedPath::vertices` остаются,
+    пока меш резидентен, и учтены), а `generation` меняется и при `ReplaceInPlace`
+    (`record/path_cache.rs`, `InsertAction`) и при смене эпохи ресурсов
+    → `a_resident_draw_whose_buffers_are_gone_at_flush_draws_baked`;
+  - «два такта подряд» считается по тактам ADR-0461, а не по `last_used_frame`
+    (`path_cache.rs:149`), только по попаданиям записи (сращённый кусок `get` не зовёт) и
+    обрывается пропущенным тактом; порог точен: 255 вершин запечено, 256 резидентно
+    → `a_mesh_hit_on_non_consecutive_ticks_stays_baked` и `resident_threshold_is_exact`;
+  - `GpuWork::uploaded_bytes` (`flui-foundation/raster_counters.rs:15-37`) считает каждую запись
+    в буфер за кадр, в том числе вершины сегментов через пул (`replay/flush.rs:394-406`) и
+    экземпляры; сорок байт в Confirmation это шесть и четыре `f32` экземпляра (ключ и поколение не
+    пишутся), поэтому тест берёт кадр, где кроме пути ничего не пишется, или вычитает фон; рост
+    `draws` в базовой линии `path_heavy_frame` (ADR-0454) намерен, и `## Preflight` называет
+    причину
+    → `uploaded_bytes_of_a_resident_path_frame_is_the_instance_only`;
+  - экземплярный вариант строится при четырёх выборках, как остальные семейства содержимого
+    (`PipelineKey` несёт число выборок, ADR-0454 §1), с теми же состояниями смешения и глубины,
+    что у запечённого пути
+    → `resident_and_baked_path_read_back_equal_under_rotation_and_non_uniform_scale` (строка
+    Confirmation).
 - **Проверка:** раздел Confirmation ADR-0466; замер `path_scene` при 100, 256, 1 000 и 10 000
   вершин в design.md и базовой линии perf.
 
@@ -747,7 +1981,386 @@
   маски в `dispatch_shader` (`shapes.rs:176-187`); сигма маски под неравномерным масштабом идёт по
   осям (сейчас `max_scale` на обе, `paths.rs:1037`). Текст, изображения и вершины с фильтром маски
   ADR-0455 не покрывает: до своего ADR они рисуются без размытия, как сейчас, и считаются по
-  правилу ADR-0306 §4 (`finite.rs`), а не роняют кадр.
-- **Проверка:** readback пути с градиентом и размытием маски против эталона; круг с шейдером и
-  размытием размыт; текст с фильтром маски считается один раз.
+  правилу ADR-0306 §4 (`finite.rs`), а не роняют кадр. Текст краски не несёт (`DrawOp::Paragraph`
+  без `Paint`), поэтому фильтр маски до текста не доходит и счёта для текста нет.
+- **Проверка:** readback пути и формы с градиентом и размытием маски против свёртки
+  (`a_shaded_path_is_its_gradient_times_its_blurred_coverage`,
+  `a_shaded_shape_keeps_its_mask_blur`); обводки, овал, суперэллипс и линия с шейдером совпадают
+  со своим размытием без шейдера (`a_shaded_stroke_keeps_its_blur_past_its_miters`,
+  `a_shaded_oval_superellipse_and_line_keep_their_blur`); сигма линии и пути по осям, и при
+  грубом текселе (`a_blurred_line_takes_its_sigma_per_axis`,
+  `a_wide_path_blur_samples_each_axis_at_its_own_texel`, `each_axis_takes_its_own_sigma`);
+  альфа и режим краски, `uv` фрагментной программы, круг нулевого радиуса, отрицательная
+  обводка, почти вырожденное преобразование (`a_shaded_blur_keeps_its_paint_alpha_and_blend`,
+  `a_blurred_fragment_program_keeps_its_uv_on_its_box`,
+  `a_shaded_circle_of_no_radius_draws_as_without_its_blur`,
+  `a_shaded_blur_of_a_negative_stroke_is_a_hairline`,
+  `a_shaded_blur_under_a_nearly_singular_transform_renders`); каждое изображение, атлас, сетка
+  вершин, дуга и двойной скруглённый прямоугольник с фильтром маски сохраняются и считаются один
+  раз (`a_mask_filter_no_route_blurs_is_counted_once_and_its_draw_kept`,
+  `an_image_and_a_mesh_with_a_mask_filter_draw_sharp_and_count_once`); область повреждения
+  размытия (`a_mask_filter_extent_spreads_by_its_blur`).
+- **Сделано:** краска с шейдером и фильтром маски у пути, линии, прямоугольника, скруглённого
+  прямоугольника, скруглённого суперэллипса, круга и овала рисуется через
+  `FramePainter::draw_mask_blurred_shader` (`painter/mask_blur.rs`): размытое покрытие белым в
+  изолированный слой (`save_isolated_layer`: границы задают только размер слоя и не входят в
+  отсечение), поверх шейдер в `SrcIn`, у фрагментной программы `uv` на её собственном прямоугольнике
+  (`DrawBatcher::fill_past_box`), слой составляется режимом и альфой краски. Сигма размытия пути и
+  линии идёт по осям устройства, по нормам строк линейной части
+  (`GpuStateStack::device_blur_scales`, `ShadowTile` с сигмой, текселем и радиусом на ось).
+  Изображение, атлас, сетка вершин, дуга и двойной скруглённый прямоугольник с фильтром маски
+  сохраняются, рисуются без размытия и считаются в `RefusedOps::dropped_mask_filters`
+  (`DrawOp::drops_mask_filter`). Область повреждения формы, линии и пути с фильтром маски
+  растёт на три сигмы и пиксель (`mask_blurred` в `command_ops.rs`). Обводка формы без шейдера и
+  заливка формы не в `SrcOver` размытие теряют, а аналитическое размытие формы берёт одну сигму
+  по длиннейшему столбцу: запись `docs/gaps.md` «ADR-0455 §2, the shapes past the analytic
+  route».
 
+### T42. Цвет фона окна
+
+- **Что:** код ADR-0469:
+  - `SceneBackground` в опубликованной сцене (`Opaque` или `Transparent { fallback }`), выведенный
+    средой UI из цвета окна (`WindowHandle::set_background`, `AppConfig::background`, тема
+    `MaterialApp` и `CupertinoApp`) и опубликованного хостом `WindowState::backdrop`, который
+    каждый хост ставит при любом пути к материалу;
+  - каждая очистка кадра, блиты показа включительно, читает значение кадра вместо
+    `frame/protocol.rs:26`; частичная очистка идёт своим конвейером без смешивания;
+  - режим альфы выбирается один раз при подключении поверхности (сейчас `Auto`,
+    `surface/slot.rs:763`), а прозрачный фон без `PreMultiplied` очищается в свой `fallback`.
+- **До кода:** ловушки чтения ADR-0469; каждая держится названным тестом или комментарием:
+  - режим альфы не меняется на живой поверхности: на DX12 `configure` держащей поверхности зовёт
+    `ResizeBuffers` и сохраняет режим создания цепочки (wgpu-hal 31.0.1 `dx12/mod.rs:1153-1186`) →
+    `alpha_mode_is_chosen_at_attach` и комментарий у выбора режима в `surface/slot.rs`;
+  - `Inherit` и `PostMultiplied` не выбираются, `Opaque` проверяется по списку поверхности →
+    `alpha_mode_is_chosen_at_attach`;
+  - частичная очистка идёт своим конвейером, а не `BlendMode::Src`, чей край клипа требует
+    dual-source blending →
+    `transparent_background_clears_alpha_zero_on_full_and_partial_frames`;
+  - блиты показа (`blit/copy.rs:300-318`, `blit/transform.rs:176-186`) очищают значением кадра, а
+    не чёрным → комментарий у очистки в `blit/copy.rs` и тот же readback-тест;
+  - `backdrop` ставит каждый хост на каждом пути: Win32 открывается на Mica без `SetMaterial`
+    (`windows/window.rs:857-883`), расширения идут мимо команды, отказанный `SetMaterial` флаг не
+    меняет → тест хоста из раздела подтверждения ADR-0469 и комментарий у
+    `windows/window.rs` в месте применения Mica;
+  - цвет окна не входит в `flui-platform`: `WindowControl` не называет типов рисования →
+    комментарий у `WindowSource` в `flui-view/src/window_handle.rs`;
+  - предупреждение о понижении один раз на подключённую поверхность, не на каждый `configure` →
+    `downgraded_transparent_clears_to_fallback_once` и
+    `a_window_clears_its_frames_to_the_background_its_surface_can_show`.
+- **Проверка:** тесты, названные в разделе подтверждения ADR-0469; строки паритета окна с
+  материалом на Windows 11 и macOS.
+- **Сделано:** версия сцены несёт `SceneBackground` (`flui-layer`, `scene/background.rs`), смена
+  его даёт `Full(BackgroundChanged)`
+  (`a_background_change_is_a_patch_and_damages_the_whole_frame`); среда UI выводит его из цвета
+  `WindowHandle` и `WindowState::backdrop` и просит кадр при смене любого
+  (`background_change_publishes_and_damages_whole_frame`); хук смены фона идёт после записи
+  состояния, и его паника ничего не теряет (`a_panicking_background_hook_loses_no_state`). Цвет
+  ставят `AppConfig::background` через одну функцию всех раннеров
+  (`a_configured_background_is_the_first_frame_s`), `WindowBackground`
+  (`a_window_clears_to_the_colour_its_view_hands_it`) и темы
+  (`the_window_clears_to_the_theme_surface`, `the_window_clears_to_the_scaffold_background`).
+  Каждая очистка читает `frame::clear::ClearColor` кадра: полная, частичная
+  (`replay::background_clear`, один треугольник под ножницами без смешивания, рисуется в проходе
+  засева 4x-цели, так что частичный кадр остаётся в двух проходах:
+  `a_frame_counts_the_gpu_work_it_encodes`; проход засева разрешается в цель, если первый
+  элемент читает цель до своего разрешения:
+  `a_destination_reading_first_draw_sees_the_damage_cleared`), офскрин, headless и блит показа
+  окна (`transparent_background_clears_alpha_zero_on_full_and_partial_frames`,
+  `a_mid_tone_background_clears_a_partial_frame_as_the_full_frame_does`,
+  `opaque_background_and_headless_default`). Режим альфы выбирается при подключении по
+  `SlotConfig::may_show_material`, который ставит доступность материала окна
+  (`alpha_mode_is_chosen_at_attach`,
+  `a_window_slot_shows_a_material_only_where_the_window_can_draw_one`); прозрачный фон без
+  `PreMultiplied` очищается в `fallback`, предупреждение `background_downgraded` один раз на
+  подключённую поверхность, флаг сбрасывает `WindowSlot::release`
+  (`downgraded_transparent_clears_to_fallback_once`,
+  `a_window_clears_its_frames_to_the_background_its_surface_can_show`). `backdrop` ставят Win32
+  и AppKit чтением того, что рисует система, после каждой записи, headless по своей политике,
+  остальные хосты `false` (`the_backdrop_follows_every_material_the_host_draws`, тесты
+  `windows/backdrop.rs`); запись и повтор его сохраняют
+  (`backdrop_snapshots_keep_their_wire_values_and_replay`). Протокол 0.50. Прозрачный кадр над Mica и материалом AppKit не прогонялся: строка паритета
+  `backdrop-material-transparency-corners`.
+
+### T41. Кэш текстур на учёте ADR-0461
+
+- **Что:** вытеснение изображений и глифов проверяется поколением ADR-0461 §3 при сращивании
+  записи, а не продвигает эпоху кэша записей (`FramePainter::follow_eviction`,
+  `painter/memory.rs`), так что анимированное изображение больше не опустошает кэш записей
+  каждый кадр; группы привязок изображений по ключу и поколению. Заряд кэша текстур, вытеснение
+  по такту, старые первыми, и учёт страниц атласа построены в T13.
+- **Проверка:** анимированное изображение 60 кадров при превышенном бюджете оставляет записи
+  кэша записей; изображение, не рисованное дольше других, вытесняется первым; страница атласа в
+  учёте.
+- **Не здесь:** ключ без клона `Image` (пиксели CPU держит ключ) и загрузка больших изображений
+  частями через кадры требуют решения о владельце пикселей и о том, что рисует кадр до конца
+  загрузки; ни ADR-0461, ни ADR-0457 этого не решают.
+- **Сделано:** `Generation` (`resources/generation.rs`) у записи кэша текстур, страницы атласа
+  изображений и слота атласа глифов; запись кэша записей хранит поколение каждого изображения
+  (`CachedImageDraw::generation`) и глифа (`glyph_placements`), сращивание сверяет их через
+  `TextureCache::retain` и `GlyphAtlas::retain`. `MemoryHolder::follow_invalidation`,
+  `Evicted::invalidates`, `bind_group_epoch` и `take_slots_lost` ушли; эпоха записей растёт
+  только при смене источника шрифтов и панике растра. `ImageBindGroupCache` ключует привязку
+  ключом и поколением, страницу `PageGeneration` (свой тип, не спутать с поколением записи);
+  `FramePainter::follow_eviction` снимает привязки ушедших размещений. Исчерпанный счётчик
+  поколений отказывает `TextureLoadError::GenerationsSpent(IdExhausted)`. Тесты в
+  `tests/texture_generations.rs` идут через `RetainedCapture`:
+  - `an_image_animated_over_a_full_budget_keeps_the_other_recordings`: 60 кадров нового
+    изображения 300×300 при бюджете на полтора изображения, каждый кадр 8 попаданий и 1 запись,
+    число записей кэша неизменно, изображение прошлого кадра вытеснено;
+  - `the_image_not_drawn_longest_is_evicted_first`: из трёх изображений уходит второе, хотя
+    первое загружено раньше;
+  - `an_atlas_page_is_in_the_accounting_and_its_binding_goes_with_it`: значок 8×8 заряжает
+    страницу 2048² целиком, заряд и общая группа привязки страницы уходят со страницей;
+  - `a_recording_over_an_image_placed_again_records_again_and_draws_it`: значок атласа, чьи
+    тексели занял другой значок, и отдельная текстура, загруженная заново, дают запись заново
+    и красный пиксель;
+  - `a_draw_of_another_placement_takes_no_texture`: `get_at` со старым поколением не отвечает;
+  - `a_text_recording_records_again_once_its_glyphs_were_evicted_or_placed_again`: текст в
+    кэше записей после сброса атласа глифов, с глифами, поставленными заново другим куском до
+    него, и без, записывается заново и рисует как свежий рендерер;
+  - `a_glyph_placed_again_takes_a_new_generation_and_a_grown_page_keeps_it`;
+  - `image_bind_group_cache_shares_atlas_pages_and_keys_each_binding_by_generation`,
+    `a_mint_never_hands_out_a_generation_twice`;
+  - `an_evicted_images_bind_group_does_not_keep_its_texture_alive` держит, что вытеснение не
+    двигает эпоху записей.
+
+### T43. Глифы: цвет переднего плана COLR, выборка штрихов, рост атласа
+
+- **Что:**
+  - глиф COLR с индексом CPAL 0xFFFF берёт разрешённый цвет заливки прогона на обоих маршрутах
+    (сейчас ключ поля расстояний не вызывает `with_foreground`, `record/batches/text.rs:178-182`,
+    и прогон без цвета спана на маршруте сетки тоже, `display_list/paragraph.rs:429-432`; глиф
+    рисуется серым `DEFAULT_FOREGROUND_RGBA`, `glyphs/colr.rs:36`);
+  - уменьшение штриха эмодзи идёт фильтром по площади, а не билинейным по четырём отсчётам
+    (`glyphs/bitmap.rs:134-175`: штрих 136 ppem при 16 px сжимается в 8,5 раза);
+  - рост атласа копирует тексели (копией строк тени или `copy_texture_to_texture`), а не
+    растеризует каждый живой глиф заново (`resources/glyph_atlas.rs:536-560`); тень CPU
+    ограничена или уходит;
+  - размер в ключе глифа на маршруте сетки идёт корзиной, чтобы анимация размера шрифта не
+    давала новый ключ каждый кадр (`glyphs/key.rs:216`).
+- **Проверка:** глиф COLR с цветом переднего плана под поворотом читает цвет прогона; эмодзи 16 px
+  из штриха 136 ppem против эталона с фильтром площади; рост атласа 2048 → 4096 растеризует 0
+  глифов; анимация размера 60 кадров растеризует не больше глифов, чем корзин.
+- **Сделано:**
+  - ключ цвета переднего плана ставит `FontRegistry::color_glyph_foreground` на обоих маршрутах и
+    только глифу, чья раскраска COLR читает индекс 0xFFFF (обход графа раскраски, ответ хранится
+    у грани); цвет в ключе непрозрачный, альфу прогона несёт экземпляр; тень ключа цвета не
+    берёт → `a_colr_foreground_glyph_paints_in_its_runs_colour` (сетка и поле, цвет спана и
+    абзаца, полупрозрачный цвет против прямоугольника того же цвета),
+    `a_colour_animation_rasterizes_again_only_a_glyph_whose_paint_reads_the_foreground` (8
+    цветов: грань без COLR, глиф COLR только с палитрой, затухание и тень растеризуются один
+    раз, глиф с передним планом 8 раз), `a_colour_glyphs_shadow_is_its_coverage_in_the_shadows_colour`
+    (вес тени равен весу глифа на альфу тени), `only_a_glyph_whose_colour_paint_reads_the_foreground_is_keyed_with_it`;
+  - штрих меньше своего размера идёт фильтром площади, больший билинейно (`AxisTaps` в
+    `glyphs/bitmap.rs`) → `a_strike_drawn_smaller_averages_the_texels_each_pixel_covers` (16 и
+    20 px из 136 ppem в пределах 2/255 от эталона), `a_strike_drawn_larger_interpolates_between_its_texels`
+    (13 и 24 px из 10 ppem);
+  - рост страницы переносит строки тени CPU и ставит старый квадрат в грязные прямоугольники,
+    которые `flush_uploads` пишет в новую текстуру до рисования кадра; тень ограничена
+    `MAX_GLYPH_PAGE_DIMENSION`; повтор растеризации при росте удалён
+    → `a_grow_to_4096_copies_every_slot_and_rasterizes_no_glyph` (на устройстве меньше 4096
+    пропускается с причиной), `glyphs_placed_before_a_page_grows_draw_after_it` (страница масок
+    и цветная страница, глифы, поставленные до роста, рисуются после него как без роста);
+  - размер ключа даёт `GlyphKey::rounded_size` (шаг `GlyphKey::SIZE_STEP`, 1/4 px; размер меньше
+    половины шага даёт 0, который растеризатор не рисует, как и прежде глиф такого размера не
+    давал чернил) → `a_font_size_animation_rasterizes_one_glyph_per_size_step` (без корзины 60
+    глифов на 33 шага), `a_key_rounds_its_size_to_the_step_and_a_size_under_half_a_step_draws_nothing`;
+    тесты, читавшие размер ключа нарисованного глифа (`text_layout_pipeline.rs`,
+    `owner_delivery.rs`, `text_frame.rs`, иконка в `flui-widgets/tests/text.rs`), сверяют его с
+    `GlyphKey::rounded_size` размера прогона.
+  Записи: состав ключа (шаг размера, передний план) в ADR-0416 §5 и ADR-0305; правило переднего
+  плана и выборка штриха в ADR-0413 §2; рост атласа в ADR-0067 и ADR-0122. Принятая ADR-0471
+  §2 ссылается на ADR-0413 §2. Каждый тест падает, когда строка его пункта возвращена к прежней.
+
+### T44. 3D в 2D-кадре: удержанная сцена, точное составление
+
+- **Статус:** сделана.
+- **Что:** код ADR-0473: `Scene3d::content_hash`, ключ `SceneImageKey` (содержимое, логический и
+  пиксельный размер, формат), поиск в `prepare_scene3d`, приём на втором рендере подряд, кэш
+  образов у слота окна держателем `MemoryHolderKind::SceneImages` в классе кэша книги ADR-0461;
+  осевая сцена на сетке устройства (в покое или при движении чистым сдвигом) на целых пикселях
+  с `FilterMode::Nearest`, при движущемся масштабе, повороте или сдвиге осей линейно; поле
+  `SpatialOp::opacity` удалено; все три места зажима (вьюпорт сцены, поверхность карточки,
+  живая поверхность материала) считаются в `scene3d_viewports_clamped`.
+- **До кода:** ловушки чтения ADR-0473; каждая держится названным тестом или комментарием:
+  - частичный кадр, чьё повреждение не достаёт сцены, её не обходит; образ не освобождается
+    в таком кадре → `a_still_scene_runs_no_pass_under_overlapping_damage`;
+  - отпечаток `DrawOp::Texture` хэширует один id, поэтому сцена с внешней текстурой или 2D-списком
+    не участвует → `a_scene_with_a_display_list_surface_is_never_kept`;
+  - ключ без логического размера отдаёт образ со старым аспектом камеры →
+    `a_new_logical_size_renders_again`;
+  - пейнтер общий у окон, поэтому кэш у слота → `two_windows_keep_their_own_images`;
+  - ключ ставится после удачной отправки, не при подготовке → `a_failed_frame_keys_nothing`;
+  - текстура образа принадлежит кэшу, а не пулу: путь ошибки не возвращает её в пул, пока ключ
+    на неё указывает → комментарий у выдачи образа в `scene3d/kept.rs`;
+  - XOR равных отпечатков даёт ноль: свёрток отпечатков нет, ключ хранит хэш содержимого и
+    сравнение `PartialEq` при попадании → `an_equal_rebuilt_scene_hits`;
+  - после кадра с ошибкой GPU или раскруткой пейнтера нет, а образы у слотов остаются: книга,
+    оставленная пейнтером, читает кэши слотов на месте, и `Critical` их освобождает →
+    `a_torn_painter_leaves_the_kept_images_counted_and_reclaimable`.
+- **Проверка:** тесты раздела подтверждения ADR-0473; строка `design.md` направления 24 о прямом
+  пути переписана на эту запись.
+- **Доказательство:** модуль `gpu_context/scene_image_tests.rs`:
+  `a_still_scene_runs_no_pass_on_a_track_frame`,
+  `a_still_scene_runs_no_pass_under_overlapping_damage`, `an_equal_rebuilt_scene_hits`,
+  `a_changed_camera_renders_again`, `a_new_logical_size_renders_again`,
+  `an_orbiting_scene_is_never_admitted`, `a_failed_frame_keys_nothing`,
+  `an_unwound_frame_keys_nothing`, `an_incomplete_render_is_never_kept`,
+  `a_scene_with_a_display_list_surface_is_never_kept`, `two_windows_keep_their_own_images`,
+  `the_ledger_counts_the_kept_images_under_their_holder`,
+  `a_budget_eviction_renders_the_scene_again`,
+  `eviction_takes_the_image_used_longest_ago_across_slots`,
+  `an_idle_image_ages_out_and_one_in_use_stays`,
+  `a_torn_painter_leaves_the_kept_images_counted_and_reclaimable`,
+  `a_detached_slots_images_retire_through_the_ledger`, `a_new_device_drops_the_kept_images`,
+  `a_clamped_scene_is_counted_each_frame_and_warned_once`; модуль `scene3d/kept/tests.rs`:
+  `a_key_collision_misses`, `a_scene_drawn_twice_in_a_frame_renders_once`; считывание
+  `tests/scene3d_composite_readback.rs`: `an_axis_aligned_scene_composites_pixel_exact_at_rest`,
+  `a_scene_under_a_device_scale_composites_pixel_exact_at_rest`,
+  `a_sliding_scene_composites_pixel_exact`, `a_scene_under_a_moving_scale_composites_linear`,
+  `a_scene_past_the_size_limit_composites_linear`, `a_kept_image_composites_what_its_render_drew`;
+  строка `content_hash_follows_equality_and_every_builder` в
+  `flui-painting/tests/scene3d_contract.rs`. Каждый тест падает, когда его строка возвращена к
+  прежней. Комментарий у выдачи образа: `SceneImageCache::look_up` и `ResolvedImage::give_back`.
+
+### T45. Одно покрытие полупрозрачного штриха
+
+- **Что:** полупрозрачный штрих, пересекающий себя (петля пути, кривая с петлёй, пересекающиеся
+  отрезки одного `PointMode::Lines`), смешивается в пересечении дважды: треугольники lyon
+  перекрываются (тело 128, пересечение 192 из 255 при альфе 0,5; направление 14). Skia строит
+  из штриха заливку по ненулевому правилу, Impeller рисует штрих с `kPreventOverdraw`. Варианты
+  для записи: глубина на рисунок в проходе ADR-0454 (повтор глубины Impeller, триангуляция
+  прежняя); трафарет на рисунок; штрих в заливку на CPU (lyon#982, не выпущен). Запись решает
+  вместе с T1, так как проход и его вложения у T1.
+- **Проверка:** readback петли пути, пересекающихся отрезков `Lines` и петли кубической кривой с
+  альфой 0,5: пересечение равно телу в пределах 2/255, непрозрачный штрих без изменения числа
+  проходов.
+
+### T46. Тень формы по свёртке
+
+- **Что:** тень прямоугольника, скругления и суперэллипса (`shaders/effects/shadow.wgsl`)
+  есть свёртка формы с гауссианом. Острый угол даёт произведение двух краёв, а не 0,5.
+  Формула и предел ошибки по замеру в ADR-0479.
+- **Проверка:** readback тени прямоугольника, скругления и суперэллипса против свёртки на CPU:
+  - карточка 40×40 при σ = 12;
+  - плашка 10×10 при σ = 8;
+  - острый угол;
+  - поворот на 90° даёт ту же тень (flutter#192189).
+  Допуск называет тест.
+- **Сделано:** `blurredBoxCoverage` в `shadow.wgsl`: острый прямоугольник точно (произведение
+  краёв), любой скруглённый угол интегрируется по восьми строкам (Уоллес) вдоль длинной стороны,
+  их среднее умножено на точную массу протяжённости. Тень вставки освещает отверстие той же
+  свёрткой. Варианты, источники по коммитам, ошибки и замер цены в ADR-0479.
+  - Тесты `shape_shadow_readback.rs` сверяют readback со свёрткой в тесте; случаи, допуски и
+    поломки, на которых каждый тест падает, названы в их документации.
+  - `a_rectangle_spelled_as_lines_shadows_like_the_analytic_rectangle` сверяет аналитический
+    прямоугольник с тенью контура на всех пикселях, углы включены.
+  - Цена: группа `shadow_fill` в `benches/render_throughput.rs`.
+  - Ловушка: сдвиг приближён (ADR-0479 §3) → `a_sheared_shape_blurs_within_its_bound`.
+
+### T47. Покрытие формы уже пикселя
+
+- **Что:** прямоугольник уже пикселя по оси (`fit_edges` даёт `Thin`) и круг или овал меньше
+  пикселя покрываются своей площадью, а не полосой `sdfToAlpha`, которая стремится к 0,5.
+- **Проверка:** readback сумм покрытия против площади:
+  - прямоугольник шириной 0,1, 0,3 и 0,7 пикселя под 0° и 17°;
+  - круг радиуса 0,25 и 0,5 пикселя.
+  Допуск 1/16.
+- **Сделано.** Ось уже пикселя рисуется шириной в пиксель, покрытие умножается на долю площади;
+  форма меньше двух пикселей по обеим осям смешивается с точкой: площадь, разложенная поровну
+  по рамке формы на устройстве, не меньше пикселя на сторону (`spanInPixel`); полоса уже
+  пикселя рисуется пиксель шириной около средней линии. `tests/thin_shape_coverage.rs` сверяет
+  каждый пиксель с точной площадью в нём при четырёх фазах, прямо, в масштабе 0,5, под 17° и
+  под 17° с масштабом 1,5 на 0,75. Цели:
+  - сумма покрытия равна площади в пределах 1/16 и полууровня на задетый пиксель (не меньше
+    четырёх);
+  - пиксель отходит от своей площади не больше 8/27 пикселя (75,6 уровня): столько
+    сглаживание в пиксель уже даёт острому углу формы шире пикселя;
+  - форма от одного до трёх пикселей по длинной оси: сумма в пределах 1/3
+    (`BLEND_SUM_TOLERANCE`): ступень smoothstep, взятая в центрах пикселей, отходит от точной
+    площади на десятую пикселя в каждой строке, которую пересекает край, как у формы любого
+    размера;
+  - полоса в рамке уже `2 + ширина` пикселей идёт мозаикой: сумма в пределах 2/5, пиксель
+    5/8 (`FOLDED_SUM_TOLERANCE`), потому что расширенный до пикселя штрих складывается и его
+    треугольники смешиваются дважды (ADR-0454 §5).
+  Формы: прямоугольники 0,02–0,7, линии 0,05 и 0,3, квадрат 0,3, скругления 0,7 и 0,6 с
+  четырьмя разными круговыми и эллиптическими углами, суперэллипсы 0,6 на 24 и 0,8 на 0,8, штрихи 0,05–0,7
+  скругления с четырьмя разными углами, штрихи и кольца рамок 0,6–3, круги 0,1–0,75, овалы 0,6
+  на 0,2 и 1,4 на 0,4, прямоугольник 1,5 на 0,3, скругление и суперэллипс 1,6 на 0,6, тонкое
+  скругление и круг через линейный, радиальный и угловой градиенты, картинку и программу
+  фрагмента. Худшее на Direct3D 12: тонкие формы сумма −5,9 %…+5,1 % (крошечные формы
+  дальше, в пределах полууровня на пиксель), пиксель 72,1 уровня; формы 1–3 пикселя
+  +27,6 %; полосы мозаики −26,3 %…+28,8 %, пиксель 138,5 уровня. `main` до правки:
+  прямоугольник 0,3 +143 %, круг 0,25 +284 %, круг 0,1 +1822 %, штрих 0,3 +32 %.
+  Цена шейдера не измерена: перф-сценария с метками времени нет до T14 (T48).
+- **Ловушки:**
+  - новые имена `include/sdf.wgsl` видны программе фрагмента → `is_host_reserved_ident`
+    в `flui-painting` и `a_program_declaring_any_host_name_is_refused_at_construction`;
+  - круг в ранней глубине идёт `circle_compact_z.wgsl`, не `circle_instanced.wgsl` →
+    `a_thin_circle_beside_a_square_takes_the_compact_circle_shader`;
+  - тонкая скруглённая рамка в ранней глубине идёт `rect_rounded_z.wgsl` только с началом в
+    (0, 0) устройства → `a_thin_rounded_box_at_the_origin_draws_alike_in_the_compact_rounded_shader`;
+  - каждая сторона полосы, выросшей до пикселя, достаёт на пиксель в обе стороны, и поле видит
+    только ближнюю → `band_sides_stay_apart` в `bands.rs` и
+    `a_thin_band_is_an_instance_only_where_its_sides_stay_two_pixels_apart`;
+  - без адаптера readback пропускается → шаг «GPU readbacks on Vulkan» в `ci.yml` запускает
+    `engine_it` с `FLUI_REQUIRE_GPU`;
+  - кольцо на сетке ADR-0425 §4 привязывается к целым пикселям и тонким не бывает → комментарий
+    к размещениям в `a_band_thinner_than_a_pixel_covers_its_area`;
+  - заливка без сглаживания сохраняет свой размер → `aliased` в `rect_instanced.wgsl`.
+- **Не входит:** клип уже пикселя (`include/clip.wgsl`), дуги (`arc_instanced.wgsl`), тени
+  (`effects/shadow.wgsl`, T46).
+
+### T48. Цена SDF-шейдера
+
+- **Что:** замер времени на GPU шейдера прямоугольника: обе ветки `select` скругления и
+  суперэллипса в `rect_instanced.wgsl:167-179`, и три поля `clipAlpha` при `clip_id = 0`. По
+  замеру суперэллипс и клип получают свои ключи конвейера, как эллиптический вариант.
+- **Проверка:** перф-сценарий с метками времени до и после; производные остаются в однородном
+  потоке (AGENTS.md).
+- **Зависит от:** T14 (кольцо меток).
+
+### T49. Аналитический штрих с эллиптическими углами
+
+- **Что:** штрих скругления с эллиптическими углами и `draw_drrect` с эллиптическим внешним
+  контуром рисуются аналитическим экземпляром, а не тесселяцией (`record/batches/shapes.rs`,
+  `bands.rs`), как обещает ADR-0427. Суперэллипс с эллиптическими углами берёт тот же путь или
+  остаётся контуром с записью в `docs/gaps.md`. Запись ADR-0427 §1 в `docs/gaps.md` перестаёт
+  называть эти случаи.
+- **Проверка:** readback штриха и рамки с четырьмя независимыми эллиптическими углами под
+  поворотом и неравным масштабом против эталона контура (AGENTS.md, «Review guidelines»).
+- **Сделано:** `EllipticalRectInstance` (148 байт) рисует заливку, штрих по центру контура и
+  вложенное кольцо как покрытие ближнего края минус покрытие дальнего; поле эллиптического угла
+  стало евклидовым расстоянием по обе стороны контура (`ellipseNearestPoint`, касательная к дуге
+  рядом с узким углом). Маршрут в `record/batches/elliptical_rings.rs`; решение в ADR-0427 §1.
+  - Тесты `elliptical_stroke_readback.rs` сверяют каждый пиксель с точным контуром в `f64` при
+    четырёх фазах, прямо, под неравным масштабом сетки, под поворотом и под поворотом с неравным
+    масштабом: `an_elliptical_stroke_covers_the_points_within_half_its_width_of_the_contour`,
+    `an_elliptical_border_is_the_outer_box_less_the_inner_one`,
+    `a_ring_with_unequal_sides_and_corners_is_the_outer_box_less_the_inner_one`,
+    `a_hard_edged_stroke_and_ring_cover_the_pixels_whose_centres_are_ink`,
+    `an_elliptical_fill_covers_its_box`, `an_elliptical_clip_cuts_at_its_box` (`clip.wgsl`),
+    `an_elliptical_gradient_fill_covers_its_box`,
+    `an_eccentric_stroke_covers_the_points_within_half_its_width_of_the_contour` (углы до 31:1),
+    `a_clipped_elliptical_stroke_covers_the_clip_less_the_rest` и
+    `a_clipped_elliptical_ring_covers_the_clip_less_the_rest` (ножницы и скруглённый клип);
+    `thin_elliptical_borders_land_where_the_grid_fits_their_edges` держит рамки шириной 1, 2 и 0,4
+    пикселя на сетке с правилом пикселя внутрь из `fit_ring`. Допуски и их вывод названы в тесте.
+  - `elliptical_strokes_and_nested_rings_draw_as_one_instance` держит, что уходит с тесселяции:
+    штрих со всеми скруглёнными углами или с круглым стыком, вложенное кольцо; квадратный угол
+    под митрой и невложенное кольцо остаются контуром.
+  - Суперэллипс с эллиптическими углами остаётся контуром: запись ADR-0427 §1 в `docs/gaps.md`.
+  - Ловушка: окрестность острого угла (квадратный угол кольца, угол отверстия штриха) покрыта
+    одной дистанцией, а не площадью → `SHARP_TOLERANCE` в `elliptical_stroke_readback.rs`.
+  - Ловушка: штрих уже пикселя рисуется полосой `bandCoverage`, чьи стороны сливаются в малом
+    боксе → `band_sides_stay_apart` в `try_record_elliptical_stroke`, случай `turned_stroke` в
+    `elliptical_strokes_and_nested_rings_draw_as_one_instance`.
+  - Ловушка: `rrect_strictly_nests` консервативна, и кольцо, которое она не признаёт
+    вложенным, уходит в тесселяцию → `elliptical_strokes_and_nested_rings_draw_as_one_instance`.
+  - Ловушка: вывернутый или нечисловой бокс записал бы ошибку геометрии, а ширина, которую сетка
+    или приведение к `f32` обнулили, рисовалась бы заливкой → проверки в
+    `try_record_elliptical_stroke`, тесты `draws_an_elliptical_instance_cannot_draw_keep_their_routes`
+    и `a_stroke_too_thin_for_the_instance_does_not_fill_its_box`.
+  - Ловушка: поле угла ветвится по фрагменту, а Tint допускает производную только в однородном
+    потоке → `ScreenDerivatives` в `include/sdf.wgsl`: каждый шейдер берёт производные до первой
+    такой ветви и до клипа.

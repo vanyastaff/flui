@@ -464,6 +464,11 @@ pub struct WindowState {
     /// ([`WindowCommand::SetLevel`]). [`WindowLevel::Normal`] where the window
     /// system has no levels.
     pub level: WindowLevel,
+    /// Whether the window system draws a backdrop behind the window's
+    /// content: a material applied ([`WindowCommand::SetMaterial`]), one the
+    /// window opened on, or one an extension set. A window whose frames clear
+    /// to transparent shows it (ADR-0469 §1). `false` where the host draws none.
+    pub backdrop: bool,
     /// Which commands the window honours. A change in what it honours (a
     /// compositor revising what it allows) is a state change like any other.
     pub capabilities: WindowCapabilities,
@@ -473,7 +478,8 @@ impl WindowState {
     /// A visible, unoccluded, inactive, unhovered, running, resizable,
     /// system-framed window in normal mode at revision zero, with no title, limits, display,
     /// metrics or insets, a light theme, an interaction the host cannot
-    /// tell, no grab, the normal level, and capabilities that honour nothing.
+    /// tell, no grab, the normal level, no backdrop, and capabilities that
+    /// honour nothing.
     #[must_use]
     pub fn new(outer: WindowGeometry, content_size: WindowExtent) -> Self {
         Self {
@@ -498,6 +504,7 @@ impl WindowState {
             interaction: WindowInteraction::Unknown,
             cursor_grab: CursorGrab::None,
             level: WindowLevel::Normal,
+            backdrop: false,
             capabilities: WindowCapabilities::NONE,
         }
     }
@@ -627,6 +634,13 @@ impl WindowState {
     #[must_use]
     pub fn with_level(mut self, level: WindowLevel) -> Self {
         self.level = level;
+        self
+    }
+
+    /// Set whether the window system draws a backdrop behind the content.
+    #[must_use]
+    pub fn with_backdrop(mut self, backdrop: bool) -> Self {
+        self.backdrop = backdrop;
         self
     }
 
@@ -767,8 +781,10 @@ pub enum WindowCommand {
     /// drew (ADR-0254 §3). It shows through the window's frame and wherever
     /// the content is transparent; a window opens with the material its host
     /// gives a new window, which the host's documentation names. The
-    /// material is not a fact of the snapshot: the command is the request,
-    /// and a refusal of the window system is [`ApplyError::Platform`].
+    /// snapshot reports whether a material is drawn, not which one
+    /// ([`backdrop`](WindowState::backdrop)): the command is the request,
+    /// and a refusal of the window system is [`ApplyError::Platform`], which
+    /// leaves `backdrop` as it was.
     SetMaterial(crate::WindowMaterial),
     /// Hold the pointer inside the window, hold it in place, or let it go
     /// ([`CursorGrab`]). Only a window with the keyboard focus takes a grab: a
@@ -1182,6 +1198,8 @@ pub struct WindowStateParts {
     pub cursor_grab: CursorGrab,
     /// [`WindowState::level`].
     pub level: WindowLevel,
+    /// [`WindowState::backdrop`].
+    pub backdrop: bool,
     /// [`WindowState::capabilities`], taken apart.
     pub capabilities: CapabilityParts,
 }
@@ -1212,6 +1230,7 @@ impl WindowState {
             interaction,
             cursor_grab,
             level,
+            backdrop,
             capabilities,
         } = self;
         WindowStateParts {
@@ -1235,6 +1254,7 @@ impl WindowState {
             interaction,
             cursor_grab,
             level,
+            backdrop,
             capabilities: capabilities.into_parts(),
         }
     }
@@ -1267,6 +1287,7 @@ impl WindowStateParts {
             interaction,
             cursor_grab,
             level,
+            backdrop,
             capabilities,
         } = self;
         WindowState {
@@ -1291,6 +1312,7 @@ impl WindowStateParts {
             interaction,
             cursor_grab,
             level,
+            backdrop,
             capabilities: capabilities.into_capabilities(),
         }
     }

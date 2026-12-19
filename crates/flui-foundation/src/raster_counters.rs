@@ -123,6 +123,46 @@ impl core::ops::AddAssign for GpuWork {
     }
 }
 
+/// Why a display list, or an effect layer with the subtree under it, was left
+/// out of its frame (ADR-0463 §2): a fault of that list or that layer's own
+/// input, which costs it and not the rest of the scene.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LayerFault {
+    /// Geometry the engine refuses: a non-finite or unrepresentable value, an
+    /// invalid extent or radius, a transform that cannot be inverted.
+    Geometry,
+    /// An image filter the engine refuses or has no lowering for.
+    ImageFilter,
+    /// A backdrop filter the adapter cannot draw.
+    Backdrop,
+    /// An external texture that is not registered or cannot be sampled.
+    External,
+}
+
+/// The first region a frame left out ([`RasterCounters::first_left_out`]).
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct LeftOut {
+    /// What the region's list or layer met.
+    pub kind: LayerFault,
+    /// The whole device pixels of the frame left undrawn, cut by the clip in
+    /// force and the surface: the clip or the surface alone where the
+    /// region's extent is not known or not mapped affinely onto the frame (a
+    /// perspective transform, a projective group, a mesh surface), and the
+    /// union of every damage rect's share in a partial frame. Empty where no
+    /// pixel of it is inside the clip.
+    pub bounds: crate::geometry::Rect<i32>,
+}
+
+impl LeftOut {
+    /// A region of `bounds` left out for `kind`.
+    #[must_use]
+    pub const fn new(kind: LayerFault, bounds: crate::geometry::Rect<i32>) -> Self {
+        Self { kind, bounds }
+    }
+}
+
 /// The raster side's work and queue timing for one frame (ADR-0304 §9).
 ///
 /// Carried by settled frames into [`FrameSnapshot`](https://docs.rs/flui-scheduler),
@@ -141,8 +181,8 @@ pub struct RasterCounters {
     pub nodes_entered: u64,
     /// The reaches the walk's cull tested (`flui_layer::SubtreeCull`): one per
     /// attached slot asked about, and one per block of chunks and per chunk a
-    /// run of chunks was tested by, the chunk a run stopped at counted once;
-    /// `0` for a full frame and for a tree, which are walked whole.
+    /// run of chunks was tested by, the chunk a run stopped at counted once.
+    /// A full frame is culled by its surface and counts its tests too.
     pub cull_tests: u64,
     /// The chunks of a version whose commands the frame recorded into the
     /// painter's IR; `0` for a tree, whose pictures are layers, not chunks.
@@ -154,17 +194,17 @@ pub struct RasterCounters {
     /// them (ADR-0304 §9); a chunk counts here or in [`Self::chunks_recorded`],
     /// never both.
     pub recording_cache_hits: u64,
-    /// The recordings that left the painter's cache (evicted over its budget,
-    /// replaced, dropped with their node or chunk slot, or dropped with a
-    /// resource epoch): context-wide work since the previous report the
+    /// The recordings that left the painter's cache (evicted under the memory
+    /// budget, replaced, dropped with their node or chunk slot, or dropped with
+    /// a resource epoch): context-wide work since the previous report the
     /// executor delivered on a settlement of this GPU context, from any
     /// window. A frame that fails, is skipped or is not shown, and a scene
     /// drawn outside a frame, add to the next report; a settlement its window
     /// never reads (the window closed first) loses the work it carried.
     pub recording_cache_evictions: u64,
-    /// The bytes the cache held once the frame's recording settled: a level,
-    /// not a count, so adding two counts keeps the larger.
-    pub recording_cache_bytes: u64,
+    /// The engine's memory once the frame's maintenance pass ran: a snapshot,
+    /// so adding two counters keeps the later one.
+    pub memory: EngineMemory,
     /// Render pipelines compiled synchronously on the frame path (`0` when
     /// every pipeline was warmed ahead): context-wide work since the previous
     /// report the executor delivered on a settlement of this GPU context,
@@ -172,6 +212,32 @@ pub struct RasterCounters {
     /// scene drawn outside a frame, add to the next report; a settlement its
     /// window never reads (the window closed first) loses the work it carried.
     pub pipeline_builds: u32,
+    /// `KTX 2.0` levels decoded to RGBA8 on the CPU for an upload to a device
+    /// without their format (ADR-0474): context-wide work since the previous
+    /// report, counted as [`Self::pipeline_builds`] is. `0` while every
+    /// `KTX 2.0` image drawn uploads its blocks as they are.
+    pub ktx2_levels_decoded: u64,
+    /// `KTX 2.0` images refused at their upload because a level did not
+    /// decode, each once while it stays among the refusals the texture cache
+    /// keeps, whichever slot of the context draws it: context-wide work since
+    /// the previous report, counted as [`Self::pipeline_builds`] is.
+    pub ktx2_images_refused: u64,
+    /// Colour glyphs drawn at rest whose device-size image the glyph atlas
+    /// could not place, each of which drew its distance-field route's image
+    /// instead (ADR-0471 §2); a glyph the atlas placed neither image of is
+    /// drawn nowhere and not counted. Context-wide work since the previous
+    /// report, counted as [`Self::pipeline_builds`] is.
+    pub color_glyphs_unplaced: u64,
+    /// `SVG ` glyphs the subset interpreter refused, each of which draws its
+    /// outline (ADR-0476 §4), each counted once while the conversion cache
+    /// keeps its refusal: context-wide work since the previous report,
+    /// counted as [`Self::pipeline_builds`] is.
+    pub svg_glyphs_drawn_as_fallback: u64,
+    /// 3D viewports recorded at a side above the device's texture limit (at
+    /// most 4096), each drawn smaller and magnified: a scene's viewport or a
+    /// card's surface. Context-wide work since the previous report, counted
+    /// as [`Self::pipeline_builds`] is.
+    pub scene3d_viewports_clamped: u64,
     /// Peak page occupancy of the glyph atlas at frame end, in permille
     /// (`0..=1000`).
     pub glyph_atlas_occupancy_permille: u16,
@@ -186,6 +252,14 @@ pub struct RasterCounters {
     pub raster_cpu_us: u64,
     /// What the frame's encoding asked of the GPU.
     pub gpu: GpuWork,
+    /// The display lists and effect layers the frame left out, each for a
+    /// fault of its own (ADR-0463 §4): the rest of the scene drew. Unlike
+    /// the walk's counts, one counts once however many damage rects of a
+    /// partial frame reach it; a re-present after a suboptimal present
+    /// records the frame again and counts it again, as every count does.
+    pub chunks_left_out: u64,
+    /// The first of [`Self::chunks_left_out`]; a sum keeps the earlier one.
+    pub first_left_out: Option<LeftOut>,
 }
 
 impl core::ops::AddAssign for RasterCounters {
@@ -200,8 +274,28 @@ impl core::ops::AddAssign for RasterCounters {
         self.recording_cache_evictions = self
             .recording_cache_evictions
             .saturating_add(rhs.recording_cache_evictions);
-        self.recording_cache_bytes = self.recording_cache_bytes.max(rhs.recording_cache_bytes);
+        // A snapshot, not a count: the later one, unless that report took
+        // none (a ledger always reports its budget, so an empty snapshot is
+        // no snapshot).
+        if rhs.memory != EngineMemory::default() {
+            self.memory = rhs.memory;
+        }
         self.pipeline_builds = self.pipeline_builds.saturating_add(rhs.pipeline_builds);
+        self.ktx2_levels_decoded = self
+            .ktx2_levels_decoded
+            .saturating_add(rhs.ktx2_levels_decoded);
+        self.ktx2_images_refused = self
+            .ktx2_images_refused
+            .saturating_add(rhs.ktx2_images_refused);
+        self.color_glyphs_unplaced = self
+            .color_glyphs_unplaced
+            .saturating_add(rhs.color_glyphs_unplaced);
+        self.svg_glyphs_drawn_as_fallback = self
+            .svg_glyphs_drawn_as_fallback
+            .saturating_add(rhs.svg_glyphs_drawn_as_fallback);
+        self.scene3d_viewports_clamped = self
+            .scene3d_viewports_clamped
+            .saturating_add(rhs.scene3d_viewports_clamped);
         self.glyph_atlas_occupancy_permille = self
             .glyph_atlas_occupancy_permille
             .max(rhs.glyph_atlas_occupancy_permille);
@@ -211,5 +305,170 @@ impl core::ops::AddAssign for RasterCounters {
         self.inbox_wait_us = self.inbox_wait_us.saturating_add(rhs.inbox_wait_us);
         self.raster_cpu_us = self.raster_cpu_us.saturating_add(rhs.raster_cpu_us);
         self.gpu += rhs.gpu;
+        self.chunks_left_out = self.chunks_left_out.saturating_add(rhs.chunks_left_out);
+        self.first_left_out = self.first_left_out.or(rhs.first_left_out);
+    }
+}
+
+/// Who holds a part of the engine's memory (ADR-0461 §5): each names one
+/// holder of `flui-engine`, which charges what it makes to its ledger.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MemoryHolderKind {
+    /// Each window's committed image and its spare, the retained class.
+    RetainedImages,
+    /// The offscreen textures of layers, filters and clip masks: lent to the
+    /// open frame (pinned) or kept idle for reuse (transient).
+    LayerTextures,
+    /// The vertex and index buffers kept for reuse.
+    Buffers,
+    /// The uniform buffers kept for reuse.
+    Uniforms,
+    /// The early-Z depth attachments kept for reuse.
+    DepthAttachments,
+    /// The 3D scenes' attachments and shadow map kept for reuse.
+    SceneAttachments,
+    /// The recordings of chunks kept for replay.
+    Recordings,
+    /// The tessellated paths kept for reuse.
+    Paths,
+    /// The textures and atlas pages of decoded images.
+    Images,
+    /// The glyph atlas's pages.
+    Glyphs,
+    /// The colour lookup tables' textures.
+    ColorLuts,
+    /// The 3D scenes' mesh buffers.
+    SceneMeshes,
+    /// The target textures of offscreen slots, the retained class.
+    OffscreenTargets,
+    /// The resolved images of still 3D scenes each window keeps between
+    /// frames, the cache class.
+    SceneImages,
+    /// The four-sample attachments of the 2D passes that draw a tessellated
+    /// edge: pinned while the open frame's passes hold them, transient when
+    /// idle.
+    MultisampleAttachments,
+}
+
+impl MemoryHolderKind {
+    /// How many holders there are.
+    pub const COUNT: usize = 15;
+
+    /// Every holder, in the order [`EngineMemory::holder`] stores them.
+    pub const ALL: [Self; Self::COUNT] = [
+        Self::RetainedImages,
+        Self::LayerTextures,
+        Self::Buffers,
+        Self::Uniforms,
+        Self::DepthAttachments,
+        Self::SceneAttachments,
+        Self::Recordings,
+        Self::Paths,
+        Self::Images,
+        Self::Glyphs,
+        Self::ColorLuts,
+        Self::SceneMeshes,
+        Self::OffscreenTargets,
+        Self::SceneImages,
+        Self::MultisampleAttachments,
+    ];
+
+    const fn index(self) -> usize {
+        match self {
+            Self::RetainedImages => 0,
+            Self::LayerTextures => 1,
+            Self::Buffers => 2,
+            Self::Uniforms => 3,
+            Self::DepthAttachments => 4,
+            Self::SceneAttachments => 5,
+            Self::Recordings => 6,
+            Self::Paths => 7,
+            Self::Images => 8,
+            Self::Glyphs => 9,
+            Self::ColorLuts => 10,
+            Self::SceneMeshes => 11,
+            Self::OffscreenTargets => 12,
+            Self::SceneImages => 13,
+            Self::MultisampleAttachments => 14,
+        }
+    }
+
+    /// The holder's name in the frame's telemetry fields and trace args,
+    /// `memory_<name>_bytes`.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::RetainedImages => "retained_images",
+            Self::LayerTextures => "layer_textures",
+            Self::Buffers => "buffers",
+            Self::Uniforms => "uniforms",
+            Self::DepthAttachments => "depth_attachments",
+            Self::SceneAttachments => "scene_attachments",
+            Self::Recordings => "recordings",
+            Self::Paths => "paths",
+            Self::Images => "images",
+            Self::Glyphs => "glyphs",
+            Self::ColorLuts => "color_luts",
+            Self::SceneMeshes => "scene_meshes",
+            Self::OffscreenTargets => "offscreen_targets",
+            Self::SceneImages => "scene_images",
+            Self::MultisampleAttachments => "multisample_attachments",
+        }
+    }
+}
+
+/// One snapshot of the engine's memory ledger (ADR-0461 §5), in bytes the
+/// engine asked for, not what the driver holds.
+///
+/// The budget bounds every class: the ledger evicts cache and transient
+/// bytes until the whole fits, so pinned and retained bytes leave the caches
+/// less room. What cannot be evicted is never refused below the ledger's
+/// hard limit, and [`Self::overrun`] reports a frame that ran past the
+/// budget.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct EngineMemory {
+    /// What the open frame reads, the layer textures lent to it, and what
+    /// every frame binds, the glyph atlas's pages at their first size.
+    pub pinned: u64,
+    /// What a later frame reuses and could rebuild: recordings, paths,
+    /// images, glyph pages past their first size, colour tables, 3D meshes.
+    pub cache: u64,
+    /// What only saves an allocation: pooled buffers and uniform rings, idle
+    /// layer textures, depth and 3D attachments.
+    pub transient: u64,
+    /// The windows' committed images and their spares, and the offscreen
+    /// slots' targets.
+    pub retained: u64,
+    /// The bound on the four classes together.
+    pub budget: u64,
+    /// The most bytes past [`Self::budget`] the draw held, because what was
+    /// over could be evicted only by taking what the draw itself uses.
+    pub overrun: u64,
+    holders: [u64; MemoryHolderKind::COUNT],
+}
+
+impl EngineMemory {
+    /// The bytes `kind` holds, whatever their class.
+    #[must_use]
+    pub const fn holder(&self, kind: MemoryHolderKind) -> u64 {
+        self.holders[kind.index()]
+    }
+
+    /// Sets the bytes `kind` holds.
+    #[must_use]
+    pub const fn with_holder(mut self, kind: MemoryHolderKind, bytes: u64) -> Self {
+        self.holders[kind.index()] = bytes;
+        self
+    }
+
+    /// The bytes of the four classes, which the budget bounds.
+    #[must_use]
+    pub const fn total(&self) -> u64 {
+        self.pinned
+            .saturating_add(self.cache)
+            .saturating_add(self.transient)
+            .saturating_add(self.retained)
     }
 }

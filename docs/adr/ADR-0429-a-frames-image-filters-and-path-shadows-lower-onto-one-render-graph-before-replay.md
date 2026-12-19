@@ -25,7 +25,7 @@
 
 ADR-0414 gave `flui-engine` a `RenderGraph` that culls, folds clears, synthesizes `StoreOp` and
 aliases transients. Its users each built a graph of their own: every blur ran a two-pass or Kawase
-graph inside `apply_blur`, every path shadow a three-pass graph, and the other filter stages
+graph of its own, every path shadow a three-pass graph, and the other filter stages
 (dilation, erosion, colour matrix, LUT, resample) took textures from the layer pool by hand. A
 graph that sees one blur cannot alias that blur's intermediates with the next stage's, so a chain
 of input, blur, dilation and colour matrix held three textures of its size at its peak (the input,
@@ -76,16 +76,16 @@ the op's `stage` field (`FilterOp`, `PathShadowOp`, `PendingOpacityLayer`, `Adva
 
 | Stage | Passes declared | Last pass |
 |---|---|---|
-| Filter | the input (`Render2d`, clears), one `Filter` pass per target of each `ImageFilterPass` (`blur_target_sizes` for a blur, two for a morphology, one for a matrix, LUT or resample) | `Composite` reading the last target, writing the context's attachment |
+| Filter | the input (`Render2d`, clears), one `Filter` pass per target of each `ImageFilterPass` (`pass_target_sizes`: a blur's passes, two for a morphology, one for a matrix, LUT or resample) | `Composite` reading the last target, writing the context's attachment |
 | Path shadow | the `R8Unorm` mask (`Render2d`), the blur across (`Filter`, `R8Unorm`), the blur down (`Filter`, frame format) | `Composite` reading the tile, writing the context's attachment |
 | Layer (`OpacityLayer`) | the content cut to the layer's bounds (`Render2d`, clears), one `Filter` pass per `LayerFilter` (`ColorMatrix`, `Mode`, gamma) | `Composite` reading the last texture, writing the context's attachment |
 | Advanced shape | the foreground cut to the shape's bounds (`Render2d`, clears) | `Composite` reading it, writing the context's attachment |
-| Backdrop | the group snapshot (`Copy` of the attachment, by the group's first read in the attachment), the copy of the rect it samples (`Copy` of the snapshot or the attachment), one `Filter` pass per blur target or the resample's output | `Composite` reading the last target, writing the context's attachment |
+| Backdrop | the group snapshot (`Copy` of the attachment, by the group's first read in the attachment), the copy of the rect it samples (`Copy` of the snapshot or the attachment), one `Filter` pass per target of each step of its chain (`pass_target_sizes`, ADR-0468) | `Composite` reading the last target, writing the context's attachment |
 
 A stage that writes its context keeps its nested inputs live and orders them before their reader.
 A filter whose frame is empty or above `max_texture_dimension_2d`, and a layer or advanced shape
 whose bounds miss the attachment, declare nothing, since replay refuses or skips them before it
-reads a stage. A backdrop's sizes and its capture point come from `BackdropGeometry::plan`, which
+reads a stage. A backdrop's sizes and its capture point come from `backdrop::Geometry::plan`, which
 the lowering and `replay_backdrop` both call; a read the plan skips or refuses declares nothing.
 Group snapshots are keyed by group and region pass and scoped to the attachment being lowered, as
 replay scopes them: a group inside a layer captures the layer's content afresh.
@@ -124,7 +124,7 @@ from is culled, and replay captures it only when `FrameGraph::is_scheduled` says
 
 `GpuReplay::replay_filter`, `render_path_shadow`, `flush_opacity_layer`, `flush_advanced_shape`
 and `replay_backdrop` read their plan by `StageId` and encode each pass into
-`FrameGraph::target`, whose `ops` come from the compiler. The encoders (`apply_blur`,
+`FrameGraph::target`, whose `ops` come from the compiler. The encoders (`apply_blur_with_terminal`,
 `apply_morphology`, `apply_color_matrix`, `apply_lut`, `apply_resample`, `apply_mode`,
 `apply_gamma`) take a source view and `PassTarget`s and acquire nothing. A path shadow whose
 replayed frame differs from the lowered one is a `BUG:` assertion. `release_frame_graph` returns

@@ -63,7 +63,7 @@ fn path_edges_match_the_coverage_oracle() {
             Rect::from_xywh(0.0, 0.0, 128.0, 128.0),
             &Paint::fill(Color::BLACK),
         );
-        // 6x6 fractional fill.
+        // A 6x6 fractional fill.
         let mut small = Path::new();
         small.move_to(Point::new(10.5, 10.5));
         small.line_to(Point::new(16.5, 11.2));

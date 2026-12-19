@@ -52,6 +52,9 @@ impl PipelineOwner {
         // before it wakes, so one of them that panics leaves nothing undone and keeps
         // nothing later from running; the first panic is raised at the end.
         let mut first = FirstPanic::new();
+        // The reload may have replaced the code whose paint panicked, and every node is
+        // marked for paint below, so each one paints again (ADR-0478 §3).
+        self.paint_poison.clear();
 
         for &id in &ids {
             let depth = self

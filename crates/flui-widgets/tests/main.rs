@@ -373,6 +373,8 @@ mod visibility_observer;
 mod widgets_app;
 #[path = "widgets_app_router.rs"]
 mod widgets_app_router;
+#[path = "window_background.rs"]
+mod window_background;
 #[path = "window_chrome.rs"]
 mod window_chrome;
 #[path = "wrap.rs"]

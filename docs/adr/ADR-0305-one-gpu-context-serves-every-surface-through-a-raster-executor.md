@@ -30,6 +30,12 @@
   for §1's warm-up and cache-save clauses only (which pipelines the worker builds, who builds a
   second format and the keyed variants, where a worker's panic lands, what a device rebuild
   orders, and when the pipeline cache is saved).
+  [ADR-0480](ADR-0480-a-full-glyph-page-grows-before-it-evicts-and-evicts-only-at-the-device-limit.md)
+  for §1's clause "An atlas entry ages by queue submission" for the glyph atlas only (how a full
+  glyph page makes room, and which glyphs a frame may evict).
+  [ADR-0461](ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md)
+  for the same clause for the image cache (an image entry ages by the ledger's draw tick, and
+  only an entry the current turn used is immune from the budget).
 - **Amends:** [ADR-0091](ADR-0091-one-owner-thread-isolated-realms-raster-thread.md) §3, §4 and §7
   (their shape: the executor owns the context, and a slot per presentation holds what §4 calls
   its raster owner state and §7's external textures);
@@ -137,8 +143,9 @@ pub struct GpuContext {
 - **What is keyed by content is shared; what is keyed by the presentation is the slot's.** The
   context holds pipelines, rasterised glyphs, decoded images and tessellated paths. Their keys
   hold everything the value depends on: a `GlyphKey` names the face by a font blob id, the glyph,
-  the exact size bits, the variation, the subpixel bin, hinting and synthesis
-  (`crates/flui-painting/src/glyphs/key.rs:154-162`), blob ids come from a process-wide counter
+  the size rounded to a quarter pixel, the variation, the subpixel bin, hinting, the MSDF flag,
+  synthesis and a `COLR` glyph's foreground
+  (`crates/flui-painting/src/glyphs/key.rs:213-223`), blob ids come from a process-wide counter
   that never repeats (`linebender_resource_handle`, its src/blob.rs line 90), and the atlas's registry
   holds each blob while an entry names it (`crates/flui-engine/src/resources/glyph_atlas.rs:7-11`); a
   `TextureKey` holds the image handle, so its address cannot be reused while cached
@@ -154,7 +161,8 @@ pub struct GpuContext {
   glyph atlas, the image cache, the path caches and the chunk recordings derived from them
   (`crates/flui-engine/src/record/cache.rs`). A frame takes the painter, is lent its slot's
   external textures, and puts it back. Holding the caches and the recordings in one owner is
-  what keeps a recording from outliving the texels it names: whatever moves those texels
+  what keeps a recording from outliving the texels it names: a recording holds the generation of
+  each glyph and image it names and misses once one moved (ADR-0461 §3), a new glyph atlas
   advances the recording cache's `ResourceEpoch` (ADR-0304 §9), and a painter that is dropped
   takes its recordings with it. The headless renderer and the benches draw with a
   `FramePainter` of their own, so the caches keep one owning form.
@@ -201,12 +209,17 @@ pub struct GpuContext {
   lost device's data is not saved, and a rebuild starts a cold cache on the new device. This is
   what a driver without a disk cache of its own (Android's Vulkan drivers) needs between
   launches; lavapipe stores only a header in it.
-- **An atlas entry ages by queue submission.** The glyph atlas and the image cache stamp an entry
-  with the submission that last used it; the counter advances once per `queue.submit`, and an
-  entry used at or after the start of the oldest shown slot's latest frame is immune from
-  eviction. Work recorded and not yet submitted therefore never loses an entry, every shown
-  window keeps its working set, and an upload into an evicted region reaches the GPU after every
-  submission that read it, in queue order. The growth rule of ADR-0067 is unchanged.
+- **An atlas entry ages by the memory ledger's clock.** The glyph atlas follows
+  [ADR-0480](ADR-0480-a-full-glyph-page-grows-before-it-evicts-and-evicts-only-at-the-device-limit.md):
+  a full glyph page grows before it evicts, and only at the device limit evicts the least
+  recently used glyphs an earlier frame drew. The image cache follows
+  [ADR-0461](ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md)
+  §2 and §3: an entry records the draw tick of its last use, the tick advances once per executor
+  turn, and the budget's order never takes an entry the current turn used. Work recorded and not
+  yet submitted therefore never loses an entry; a window that drew on an earlier turn can lose
+  entries to another window's turn when their working sets together pass the budget. An upload
+  into an evicted region reaches the GPU after every submission that read it, in queue order. The
+  growth rule of ADR-0067 is unchanged.
 
 §2. **The owner makes surfaces through a factory over the context's instance, and the instance's
 display is the platform's connection.**
@@ -292,6 +305,7 @@ pub enum RasterCommand {
 pub enum SlotTarget { Window(PendingSurface), Offscreen { size: DeviceSize, format: wgpu::TextureFormat } }
 pub enum SlotChange {
     Size(DeviceSize), Visibility(SlotVisibility), DisplayColor(DisplayColor), FrameLatency(FrameLatency),
+    SwapMode(SwapMode),                               // ADR-0462
 }
 pub enum RasterSendError { Full(RasterCommand), StaleSlot(RasterCommand), Gone(RasterCommand) }
 ```

@@ -146,6 +146,12 @@ pub(super) fn filtered_image_matrix_range() {
     }
 }
 
+/// The prepared objects a frame of one filtered image needs for its target
+/// bindings and its image, short of the filter's uniform and binding.
+/// The same frame without the filter draws under this limit and asks for
+/// two objects more with it.
+const FILTER_REFUSING_OBJECTS: usize = 2;
+
 pub(super) fn filtered_image_preparation_failure_recovers() {
     use crate::device::domain::{DeviceDomain, PreparedCost, PreparedIrLimits};
     use flui_painting::paint::ColorFilter;
@@ -156,10 +162,7 @@ pub(super) fn filtered_image_preparation_failure_recovers() {
         Arc::clone(&device),
         Arc::clone(&queue),
         PreparedIrLimits {
-            cost: PreparedCost {
-                gpu_bytes: 64,
-                ..PreparedIrLimits::default().cost
-            },
+            cost: PreparedCost::objects(FILTER_REFUSING_OBJECTS),
             ..Default::default()
         },
     );
@@ -186,15 +189,16 @@ pub(super) fn filtered_image_preparation_failure_recovers() {
         }),
         None,
     );
+    let refused = painter.render_to_texture(&target, &mut rejected);
     assert!(
         matches!(
-            painter.render_to_texture(&target, &mut rejected),
+            refused,
             Err(crate::Error::PreparedResourceLimit {
-                resource: "GPU payload bytes",
+                resource: "prepared objects",
                 ..
             })
         ),
-        "filter preparation must fail through the resource contract"
+        "filter preparation must fail through the resource contract: {refused:?}"
     );
     drop(rejected);
     painter.finish_frame();

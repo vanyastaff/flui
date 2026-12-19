@@ -125,6 +125,11 @@ pub struct FrameSettlement {
     /// Raster counters recorded while rendering the frame, when the backend
     /// produces them.
     pub counters: Option<flui_foundation::RasterCounters>,
+    /// What the GPU refused of the frame's work, when it refused any: the
+    /// runtime reports it as
+    /// [`FrameFailureKind::GpuFault`](crate::frame_failure::FrameFailureKind::GpuFault)
+    /// beside what the verdict asks for (ADR-0460 §2).
+    pub fault: Option<flui_foundation::GpuFault>,
 }
 
 impl FrameSettlement {
@@ -140,6 +145,7 @@ impl FrameSettlement {
             epoch,
             verdict,
             counters: None,
+            fault: None,
         }
     }
 
@@ -147,6 +153,13 @@ impl FrameSettlement {
     #[must_use]
     pub const fn counters(mut self, counters: Option<flui_foundation::RasterCounters>) -> Self {
         self.counters = counters;
+        self
+    }
+
+    /// Attaches what the GPU refused of the frame's work.
+    #[must_use]
+    pub const fn fault(mut self, fault: Option<flui_foundation::GpuFault>) -> Self {
+        self.fault = fault;
         self
     }
 }
@@ -229,6 +242,14 @@ pub trait FrameSink {
     /// backend that records them. Queued frames carry their counters on their
     /// [`FrameSettlement`] instead.
     fn take_raster_counters(&mut self) -> Option<flui_foundation::RasterCounters> {
+        None
+    }
+
+    /// Take what the GPU refused of the frame this sink just answered inline
+    /// in [`Self::submit`], when it refused any. Queued frames carry it on
+    /// their [`FrameSettlement`] instead. A sink that reaches no GPU keeps the
+    /// default.
+    fn take_gpu_fault(&mut self) -> Option<flui_foundation::GpuFault> {
         None
     }
 }

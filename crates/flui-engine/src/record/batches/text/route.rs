@@ -1,16 +1,18 @@
 //! Which path a run's glyphs take to the target (ADR-0430).
 //!
 //! A glyph is drawn one of two ways. On the device grid of a frame at rest
-//! and uniformly scaled, it is a hinted coverage mask rasterized at its device
-//! size, placed in whole pixels and a quarter-pixel bin. Anywhere else (a
-//! moving scale or rotation, a rotation, skew or non-uniform scale at rest, a
-//! projection, a device size above [`MASK_MAX_DEVICE_SIZE`]) it is the glyph's
-//! canonical distance field, one slot per glyph at
-//! [`GlyphContent::MSDF_CANONICAL_SIZE`] whatever the transform, placed by the
-//! transform's linear part at exact coordinates. The router reads the grid
-//! from the transform's [`Ctm`](crate::record::ctm::Ctm), which carries each
-//! matrix's motion (ADR-0425 §3), so a zoom or a spin asks the atlas for the
-//! same keys on every frame of its motion.
+//! up to a translation carried in whole pixels and uniformly scaled, it is a
+//! hinted coverage mask rasterized at its device size, placed in whole pixels
+//! and a quarter-pixel bin. Anywhere else (a moving scale or rotation, a
+//! rotation, skew or non-uniform scale at rest, a projection, a device size
+//! above [`MASK_MAX_DEVICE_SIZE`]) it is the glyph's canonical distance field,
+//! one slot per glyph at [`GlyphContent::MSDF_CANONICAL_SIZE`] whatever the
+//! transform, placed by the transform's linear part at exact coordinates; a
+//! colour glyph of such a run on the device grid is drawn at its device size
+//! instead (ADR-0471 §2). The router reads the grid from the transform's
+//! [`Ctm`](crate::record::ctm::Ctm), which carries each matrix's motion
+//! (ADR-0425 §3), so a zoom or a spin asks the atlas for the same keys on
+//! every frame of its motion.
 //!
 //! [`GlyphContent::MSDF_CANONICAL_SIZE`]: flui_painting::glyphs::GlyphContent::MSDF_CANONICAL_SIZE
 
@@ -26,28 +28,33 @@ pub(super) const MASK_MAX_DEVICE_SIZE: f32 = 64.0;
 /// The path one run's glyphs take.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum GlyphRoute {
-    /// Hinted masks at `font_size × scale` on the device grid. The
-    /// paragraph's top-left lands on `whole + offset` device pixels:
-    /// `whole` the frame's whole pixels, `offset` the rest frame's fraction
-    /// plus the scaled position, the same bits in every frame of a carried
-    /// translation (ADR-0425 §3).
-    Grid {
-        scale: f32,
-        whole: (f64, f64),
-        offset: (f64, f64),
-    },
+    /// Hinted masks at `font_size × scale`, rounded to
+    /// `GlyphKey::SIZE_STEP`, on the device grid.
+    Grid(DeviceGrid),
     /// Canonical distance fields, each quad mapped by `linear` (the
     /// transform's 2x2 linear part, column-major) about `origin`, the
     /// paragraph's top-left in device pixels.
     Field { linear: [f32; 4], origin: [f32; 2] },
 }
 
+/// The device grid of a frame at rest up to whole-pixel carriage and
+/// uniformly scaled by `scale`, a paragraph's top-left landing on
+/// `whole + offset` device pixels: `whole` the frame's whole pixels,
+/// `offset` the rest frame's fraction plus the scaled position, the same
+/// bits in every frame of a carried translation (ADR-0425 §3).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct DeviceGrid {
+    pub(super) scale: f32,
+    pub(super) whole: (f64, f64),
+    pub(super) offset: (f64, f64),
+}
+
 /// A paragraph's placement under the transform it is drawn with: the grid
 /// route where one exists, and the field route every run can take.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct ParagraphRoute {
-    /// A [`GlyphRoute::Grid`], or `None` off the grid.
-    grid: Option<GlyphRoute>,
+    /// The device grid, or `None` off it.
+    grid: Option<DeviceGrid>,
     /// A [`GlyphRoute::Field`].
     field: GlyphRoute,
 }
@@ -70,7 +77,7 @@ impl ParagraphRoute {
             let uniform = (sx - sy).abs() <= 1e-4 * sx.max(1.0);
             uniform.then(|| {
                 let [fraction_x, fraction_y] = frame.fraction();
-                GlyphRoute::Grid {
+                DeviceGrid {
                     scale: sx as f32,
                     whole: <(f64, f64)>::from(frame.whole()),
                     offset: (sx * position.x + fraction_x, sy * position.y + fraction_y),
@@ -80,16 +87,22 @@ impl ParagraphRoute {
         Self { grid, field }
     }
 
+    /// The device grid, whatever a run's size: where a colour glyph of a run
+    /// on the field route draws at its device size (ADR-0471 §2). A frame
+    /// whose translation moves keeps its grid, since it carries the moving
+    /// part in whole pixels; under a moving scale or rotation, and under a
+    /// rotation, skew or non-uniform scale, there is none, and a colour
+    /// glyph keeps its field image.
+    pub(super) fn device_grid(&self) -> Option<DeviceGrid> {
+        self.grid
+    }
+
     /// The route of a run set at `font_size` logical pixels: the grid while
     /// its device size is at most [`MASK_MAX_DEVICE_SIZE`], the field
     /// otherwise.
     pub(super) fn for_run(&self, font_size: f32) -> GlyphRoute {
         match self.grid {
-            Some(grid @ GlyphRoute::Grid { scale, .. })
-                if font_size * scale <= MASK_MAX_DEVICE_SIZE =>
-            {
-                grid
-            }
+            Some(grid) if font_size * grid.scale <= MASK_MAX_DEVICE_SIZE => GlyphRoute::Grid(grid),
             _ => self.field,
         }
     }

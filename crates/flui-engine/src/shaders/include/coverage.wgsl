@@ -2,15 +2,15 @@
 //
 // This file is not a standalone shader: it is prepended to every shader whose
 // fragment stage ends in one of `include/fragment_folded.wgsl` or
-// `include/fragment_second_source.wgsl` (see `shaders/mod.rs` and
-// `effects_pipeline`), because WGSL has no include directive and module-scope
+// `include/fragment_second_source.wgsl` (see the assemblies in `shaders.rs`),
+// because WGSL has no include directive and module-scope
 // declarations are order-independent.
 //
 // `clipAlpha` reports how much of the pixel the clip admits, and an instanced
 // primitive's own SDF reports how much of the pixel its geometry covers;
 // `color.a` is how opaque the paint is. Handing the blender their product as
 // one number is exact only for a blend mode whose destination factor absorbs
-// `1 - coverage` — see `pipeline_cache::destination_alpha_scale_for` for which modes
+// `1 - coverage` — see `destination_alpha_scale_for` (`pipelines/variants.rs`) for which modes
 // those are and what the others need instead.
 //
 // This file defines only the shared vocabulary — `ShadedFragment` and
@@ -58,8 +58,8 @@ fn gradientStopCount(word: u32) -> u32 {
 }
 
 /// The primitive's own edge coverage: the rounded box's for a quad, full for
-/// a mesh. `box_alpha` is evaluated by the caller in uniform control flow,
-/// because `sdfToAlpha` takes derivatives.
+/// a mesh. The caller evaluates `box_alpha` from screen derivatives it took
+/// in uniform control flow (`ScreenDerivatives`).
 fn gradientEdgeCoverage(word: u32, box_alpha: f32) -> f32 {
     return select(box_alpha, 1.0, (word & GRADIENT_MESH_BIT) != 0u);
 }

@@ -592,19 +592,21 @@ fn a_view_only_target_asked_to_load_draws_at_one_sample() {
     assert_eq!(work.multisample_passes, 0);
 }
 
-/// A target whose attachment is past the cache's 192 MiB draws at one sample
-/// and counts a downgrade, and so does its next pass, with no attachment
-/// created for either.
+/// A target whose attachment is past the memory ledger's hard limit draws at
+/// one sample and counts a downgrade, and so does its next pass, with no
+/// attachment created for either.
 #[test]
 fn a_refused_attachment_draws_at_one_sample() {
     let Some(mut opener) = opener("a refused attachment") else {
         return;
     };
-    // 4096 x 4096 x 4 B x 4 samples = 268,435,456 B, past 201,326,592 B.
-    let side = 4096;
-    if opener.device.limits().max_texture_dimension_2d < side {
-        return;
-    }
+    // 1024 x 1024 x 4 B x 4 samples = 16,777,216 B, past the hard limit of
+    // four 2 MiB budgets, 8,388,608 B.
+    let side = 1024;
+    opener
+        .resources
+        .memory
+        .set_explicit_budget(Some(2 * 1024 * 1024));
     let (texture, view) = crate::tests::support::create_sampleable_target(
         &opener.device,
         "large target",
@@ -632,44 +634,22 @@ fn a_refused_attachment_draws_at_one_sample() {
     }
 }
 
-/// A loading pass whose attachment the cache refuses draws at one sample
-/// before its seed scratch is reserved, so a budget that cannot hold the
-/// scratch does not refuse the frame: the scratch is reserved only once the
+/// A loading pass whose attachment the ledger refuses draws at one sample
+/// before its seed scratch is admitted, so a limit that cannot hold the
+/// scratch does not refuse the frame: the scratch is admitted only once the
 /// attachment is granted.
 #[test]
 fn a_refused_attachment_reserves_no_seed_scratch() {
-    let Some((device, queue)) =
-        crate::tests::support::try_test_device_and_queue("a refused attachment that loads")
-    else {
+    let Some(mut opener) = opener("a refused attachment that loads") else {
         return;
     };
-    // 4096 x 4096 x 4 B x 4 samples is past the cache's 201,326,592 B, and
-    // the 67,108,864 B seed scratch is past the budget.
-    let side = 4096;
-    if device.limits().max_texture_dimension_2d < side {
-        return;
-    }
-    let domain = crate::device::domain::DeviceDomain::with_limits(
-        Arc::clone(&device),
-        Arc::clone(&queue),
-        crate::device::domain::PreparedIrLimits {
-            cost: crate::device::domain::PreparedCost {
-                gpu_bytes: 1024 * 1024,
-                cpu_bytes: 64 * 1024 * 1024,
-                objects: 65_536,
-            },
-            ..Default::default()
-        },
-    );
-    let mut opener = Opener {
-        pipelines: crate::pipelines::set::PipelineSet::new(
-            crate::pipelines::PipelineDevice::uncached(&device),
-            FORMAT,
-        ),
-        resources: crate::resources::GpuResources::new(domain),
-        device,
-        queue,
-    };
+    // The 16,777,216 B attachment of a 1024 px side and its 4,194,304 B seed
+    // scratch are both past the hard limit of four 512 KiB budgets.
+    let side = 1024;
+    opener
+        .resources
+        .memory
+        .set_explicit_budget(Some(512 * 1024));
     let (texture, view) = crate::tests::support::create_sampleable_target(
         &opener.device,
         "large loading target",
@@ -742,26 +722,22 @@ fn a_format_without_four_samples_draws_at_one_sample() {
     ));
 }
 
-/// A painter on the test device whose prepared budget holds `gpu_bytes`.
+/// A painter on the test device whose memory ledger's budget is `budget`
+/// bytes, so its hard limit is four times that.
 fn painter_with_budget(
     device: &Arc<wgpu::Device>,
     queue: &Arc<wgpu::Queue>,
-    gpu_bytes: usize,
+    budget: u64,
     size: u32,
 ) -> FramePainter {
-    let domain = crate::device::domain::DeviceDomain::with_limits(
+    let mut painter = FramePainter::with_shared_device(
         Arc::clone(device),
         Arc::clone(queue),
-        crate::device::domain::PreparedIrLimits {
-            cost: crate::device::domain::PreparedCost {
-                gpu_bytes,
-                cpu_bytes: 64 * 1024 * 1024,
-                objects: 65_536,
-            },
-            ..Default::default()
-        },
+        FORMAT,
+        (size, size),
     );
-    FramePainter::with_domain(domain, FORMAT, (size, size))
+    painter.memory_mut().set_explicit_budget(Some(budget));
+    painter
 }
 
 /// A 16 px wedge at `x`, in `color`.
@@ -945,9 +921,9 @@ fn a_loaded_root_keeps_its_pixels() {
     outside_kept(&pixels, "one sample");
 }
 
-/// The seed scratch of a frame's loading passes is reserved against the
-/// prepared budget once, for the one scratch the pool creates: three seeded
-/// passes fit a budget that holds one scratch.
+/// The seed scratch of a frame's loading passes is admitted to the memory
+/// ledger once, for the one scratch the pool creates: three seeded passes
+/// fit a hard limit that holds the attachment and one scratch, and not two.
 #[test]
 fn the_seed_scratch_is_reserved_once_per_scratch_the_pool_creates() {
     let Some((device, queue)) =
@@ -955,9 +931,10 @@ fn the_seed_scratch_is_reserved_once_per_scratch_the_pool_creates() {
     else {
         return;
     };
-    let side = 256;
-    let scratch = 256 * 256 * 4;
-    let mut painter = painter_with_budget(&device, &queue, 2 * scratch - 1, side);
+    const MIB: u64 = 1024 * 1024;
+    // A 16 MiB attachment and a 4 MiB scratch under a 22 MiB hard limit.
+    let side = 1024;
+    let mut painter = painter_with_budget(&device, &queue, 22 * MIB / 4, side);
     let (texture, _view) = crate::tests::support::create_sampleable_target(
         &device,
         "seeded passes",
@@ -980,8 +957,9 @@ fn the_seed_scratch_is_reserved_once_per_scratch_the_pool_creates() {
     assert_eq!(work.sample_downgrades, 0);
 }
 
-/// A budget that refuses the seed scratch refuses the frame, as every other
-/// prepared resource does, rather than drawing its paths at one sample.
+/// A hard limit that grants the attachment and refuses the seed scratch
+/// refuses the frame, as every other admitted resource does, rather than
+/// drawing its paths at one sample.
 #[test]
 fn a_refused_seed_scratch_refuses_the_frame() {
     let Some((device, queue)) =
@@ -989,8 +967,11 @@ fn a_refused_seed_scratch_refuses_the_frame() {
     else {
         return;
     };
-    let side = 256;
-    let mut painter = painter_with_budget(&device, &queue, 128 * 1024, side);
+    const MIB: u64 = 1024 * 1024;
+    // A 16 MiB attachment fits an 18 MiB hard limit; its 4 MiB scratch
+    // does not fit beside it.
+    let side = 1024;
+    let mut painter = painter_with_budget(&device, &queue, 18 * MIB / 4, side);
     let (texture, _view) = crate::tests::support::create_sampleable_target(
         &device,
         "refused seed",
@@ -1005,7 +986,7 @@ fn a_refused_seed_scratch_refuses_the_frame() {
         matches!(
             result,
             Err(crate::error::Error::PreparedResourceLimit {
-                resource: "GPU payload bytes",
+                resource: "multisample seed scratch bytes",
                 ..
             })
         ),
@@ -1039,9 +1020,7 @@ fn an_unwound_frames_texture_creations_reach_no_later_frame() {
     // The loading root's seed scratch is the pool's first creation, and the
     // subscriber unwinds the frame at the pool's event for it.
     let unwound = tracing::subscriber::with_default(
-        crate::tests::support::PanicAtEvent {
-            prefix: "Created new texture",
-        },
+        crate::tests::support::PanicAtEvent::new("Created new texture"),
         || {
             flui_foundation::panic::catch(|| {
                 painter.begin_frame().expect("the frame begins");
@@ -1077,7 +1056,7 @@ fn an_unwound_frames_texture_creations_reach_no_later_frame() {
 }
 
 /// A frame reports the multisample attachment it creates, the next frame of
-/// the same size reuses it, and after `IDLE_EVICTION_FRAMES` frames that take
+/// the same size reuses it, and after `IDLE_EVICTION_DRAWS` frames that take
 /// none it is dropped, so a path frame creates it again.
 #[test]
 fn a_frame_reports_the_attachment_it_creates_and_the_cache_ages_it_out() {
@@ -1112,7 +1091,7 @@ fn a_frame_reports_the_attachment_it_creates_and_the_cache_ages_it_out() {
         0,
         "the next one takes it from the cache"
     );
-    for _ in 0..crate::resources::sample_attachments::IDLE_EVICTION_FRAMES {
+    for _ in 0..crate::resources::sample_attachments::IDLE_EVICTION_DRAWS {
         painter.begin_frame().expect("an idle frame begins");
         painter.finish_frame();
     }

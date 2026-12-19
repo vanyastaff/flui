@@ -184,6 +184,18 @@ fn warm_rect_gradient_text_record_allocates_nothing() {
     let _ = device.poll(wgpu::PollType::wait_indefinitely());
     painter.finish_frame();
 
+    // A frame's scope opens the device's error window and closes it: two
+    // uncontended locks, no allocation on a frame without a fault.
+    let window = flui_engine::testing::measure_frame_error_window(&painter, |step| {
+        let before = HeapCounts::now();
+        step();
+        HeapCounts::now().since(before)
+    });
+    assert_eq!(
+        window.allocations, 0,
+        "a frame's error window allocates nothing when no fault is raised: {window:?}"
+    );
+
     let rg_spent = flui_engine::testing::measure_warm_render_graph(&device, |step| {
         let before = HeapCounts::now();
         step();
@@ -795,6 +807,131 @@ fn a_warm_frame_that_overflows_the_clip_table_records_without_allocating() {
         (spent.allocations, spent.reallocations),
         (0, 0),
         "a warm frame whose clips overflow one segment's table asked the heap for {spent:?}"
+    );
+
+    let mut encoder = FrameEncoder::new(&device, Some("measured"));
+    painter
+        .render_to_view(&view, &mut encoder)
+        .expect("measured encode");
+    queue.submit(encoder.finish());
+    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    painter.finish_frame();
+}
+
+/// A warm walk of nested offsets, clips and transforms keeps its scopes on
+/// the painter's one stack, whose capacity outlives the frame, and records
+/// each list inside a scope that asks the heap for nothing (ADR-0463 §1, §5).
+///
+/// Red-check: give `LayerDispatcher::new` a `Vec` of scopes of its own and the
+/// measured walk allocates.
+#[test]
+fn a_warm_walk_of_nested_clips_and_transforms_allocates_nothing() {
+    let _guard = HEAP_LOCK.lock();
+    use std::sync::Arc;
+
+    use flui_engine::{
+        testing::{FrameEncoder, FramePainter, record_scene_version},
+        wgpu,
+    };
+    use flui_foundation::geometry::{Matrix4, Offset, Rect};
+    use flui_layer::{SceneBuilder, TransformLayer};
+    use flui_painting::{
+        Canvas,
+        paint::{Clip, Paint},
+        styling::Color,
+    };
+
+    /// How deep the walk nests: each level opens three scopes, so a stack
+    /// the walk owned per frame would ask the heap at the first push.
+    const DEPTH: u32 = 2;
+
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
+    let adapter = match pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        apply_limit_buckets: false,
+        ..Default::default()
+    })) {
+        Ok(adapter) => adapter,
+        Err(error) => {
+            assert!(
+                std::env::var_os("FLUI_REQUIRE_GPU").is_none(),
+                "FLUI_REQUIRE_GPU is set, but no GPU adapter was available: {error}"
+            );
+            eprintln!("warm walk allocation test skipped: no GPU adapter ({error})");
+            return;
+        }
+    };
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some("Warm walk allocation test"),
+        ..Default::default()
+    }))
+    .expect("allocation test device");
+    let device = Arc::new(device);
+    let queue = Arc::new(queue);
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let target = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("Warm walk target"),
+        size: wgpu::Extent3d {
+            width: 256,
+            height: 256,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+    let mut painter = FramePainter::with_shared_device(
+        Arc::clone(&device),
+        Arc::clone(&queue),
+        format,
+        (256, 256),
+    );
+
+    let mut builder = SceneBuilder::new();
+    for level in 0..DEPTH {
+        builder.push_offset(Offset::new(2.0, 2.0));
+        builder.push_clip_rect(
+            Rect::from_xywh(0.0, 0.0, 240.0 - f64::from(level), 240.0),
+            Clip::HardEdge,
+        );
+        builder.push_transform(TransformLayer::at_rest(Matrix4::translation(1.0, 0.0, 0.0)));
+        let mut canvas = Canvas::new();
+        canvas.draw_rect(
+            Rect::from_xywh(0.0, 0.0, 8.0, 8.0),
+            &Paint::fill(Color::rgb(40, 80, 120)),
+        );
+        builder.add_picture(canvas.finish());
+    }
+    for _ in 0..DEPTH * 3 {
+        builder.pop();
+    }
+    let scene = builder.build();
+
+    for _ in 0..3 {
+        painter.begin_frame().expect("warmup begin");
+        record_scene_version(&mut painter, scene.version()).expect("warmup record");
+        let mut encoder = FrameEncoder::new(&device, Some("warmup"));
+        painter
+            .render_to_view(&view, &mut encoder)
+            .expect("warmup encode");
+        queue.submit(encoder.finish());
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        painter.finish_frame();
+    }
+
+    painter.begin_frame().expect("measured begin");
+    let (spent, recorded) =
+        HeapCounts::during(|| record_scene_version(&mut painter, scene.version()));
+    recorded.expect("measured record");
+    assert_eq!(
+        (spent.allocations, spent.reallocations),
+        (0, 0),
+        "a warm walk of {DEPTH} nested offsets, clips and transforms asked the heap for {spent:?}"
     );
 
     let mut encoder = FrameEncoder::new(&device, Some("measured"));

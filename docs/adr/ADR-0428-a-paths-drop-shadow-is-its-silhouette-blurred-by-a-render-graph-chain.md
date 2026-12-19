@@ -64,7 +64,9 @@ pub(crate) struct PathShadowOp {
     pub(crate) vertices: BudgetVec<Vertex>,   // the silhouette's triangles, device pixels
     pub(crate) indices: BudgetVec<u32>,
     pub(crate) device_bounds: Rect<f64>,
-    pub(crate) sigma: f32,                    // elevation × the transform's largest basis scale
+    pub(crate) sigma: [f32; 2],               // along device x and y: a shadow's elevation × the
+                                              // largest basis scale on both; a mask blur's sigma ×
+                                              // each row norm of the linear part (ADR-0455 §2)
     pub(crate) offset: [f32; 2],              // (0, sigma / 2)
     pub(crate) color: [f32; 4],               // the colour at 32% of its alpha
     pub(crate) scissor: ScissorRect,
@@ -82,11 +84,14 @@ the recording cache, as no chunk that opens a draw item of its own is.
 
 ### §2 Replay
 
-`GpuReplay::render_path_shadow` plans a `ShadowTile`: the shadow's bounds grown by its reach
+`GpuReplay::render_path_shadow` plans a `ShadowTile`, each of whose reach, texel, sigma in texels
+and tap radius is per axis: the shadow's bounds grown along each axis by its reach
 (`ceil(3 sigma) + 1`) and cut by the attachment and the scissor, moved back to the silhouette and
 padded by the reach again, so every tap of a visible pixel lies in the tile and a texel past it is
-zero. A sigma above `MAX_SIGMA_TEXELS` (8) runs at a coarser texel, a whole number of device
-pixels, as does a tile past the device's texture limit, so a pass takes at most 49 taps. On the
+zero. An axis whose sigma is above `MAX_SIGMA_TEXELS` (8) runs at a coarser texel, a whole number
+of device pixels, as does a tile past the device's texture limit, so a pass takes at most 49 taps.
+The pass across blurs at the x sigma and texel, the pass down at the y ones
+(`each_axis_takes_its_own_sigma`, `a_wide_path_blur_samples_each_axis_at_its_own_texel`). On the
 filter `RenderGraph`:
 
 | Pass | Kind | Reads | Writes |
@@ -118,9 +123,10 @@ outruns the worker builds it through `PipelineDevice::on_frame` and counts it.
   its chunk is recorded again each frame. No frame time has been measured on any device.
 - Bad, because the mask is rasterized without anti-aliasing: below a sigma of about half a pixel
   its edge shows the pixel grid.
-- Neutral, because within three sigma of a convex corner the analytic instance, which blurs by the
-  distance to the shape, is darker than this separable Gaussian by up to six levels of 255; the
-  separable result is the exact convolution.
+- Neutral, because the analytic instance blurs a shape by its convolution too
+  ([ADR-0479](ADR-0479-a-shapes-blur-is-its-convolution-with-the-gaussian-integrated-row-by-row.md)):
+  a rectangle is the exact separable product on both routes, and a rounded corner differs by
+  the bound that record measures.
 
 ### Confirmation
 
@@ -128,7 +134,7 @@ outruns the worker builds it through `PipelineDevice::on_frame` and counts it.
   a ten-point star's shadow, read back, is within 3 levels of a convolution computed in the test in
   each quadrant, with a penumbra in each; the shifted copies fail it above and left of the star.
 - `tests::path_shadow_readback::a_rectangle_spelled_as_lines_shadows_like_the_analytic_rectangle`:
-  beside each side, the blurred rectangle matches the analytic one within 3 levels.
+  at every pixel, corners included, the blurred rectangle matches the analytic one within 3 levels.
 - `replay::path_shadow::tests`: the tile's padding, cut, refusal of non-finite input and coarser
   texel.
 - `warm_frame_allocations` records a path shadow and asserts no allocation and no pipeline build;

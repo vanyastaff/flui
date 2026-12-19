@@ -13,7 +13,10 @@ use std::sync::Arc;
 use flui_platform::{DisplayConnection, SurfaceTarget};
 
 use crate::{
-    device::backend::{Attempt, GpuBackend},
+    device::{
+        backend::{Attempt, BackendRefusal, GpuBackend, Refused},
+        report::DeviceReport,
+    },
     error::{Error, Result},
     gpu_context::{DeviceRecipe, GpuContext},
     surface::factory::{PendingSurface, SurfaceFactory, checked_target, instance_descriptor},
@@ -38,6 +41,16 @@ impl std::fmt::Debug for GpuDevice {
             .debug_struct("GpuDevice")
             .field("adapter", &self.adapter.get_info().name)
             .finish_non_exhaustive()
+    }
+}
+
+impl GpuDevice {
+    /// The device this is: its backend, its adapter and the limits the
+    /// adapter lowered. `None` for a device no backend attempt chose (the
+    /// testing kit's no-op probe).
+    #[must_use]
+    pub fn report(&self) -> Option<DeviceReport> {
+        self.recipe.report(&self.adapter)
     }
 }
 
@@ -108,14 +121,12 @@ impl GpuContext {
         );
         let leased = first.as_ref().map(|(leased, _)| leased);
         let display_ref = &display;
-        let answered = crate::device::backend::first_answering(&attempts, |attempt| async move {
+        let answered = crate::device::backend::first_answering(&attempts, |attempt| {
             answer(attempt, display_ref, leased)
-                .await
-                .map_err(|error| error.to_string())
         })
         .await;
         let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
-        let (backend, answered) = answered.map_err(|tried| {
+        let (_, answered) = answered.map_err(|tried| {
             tracing::warn!(
                 target: "flui.gpu",
                 event = "gpu_probe",
@@ -124,14 +135,6 @@ impl GpuContext {
             );
             Error::NoSupportedGpu { tried }
         })?;
-        tracing::info!(
-            target: "flui.gpu",
-            event = "gpu_probe",
-            %backend,
-            adapter = %answered.adapter.get_info().name,
-            elapsed_ms,
-            "GPU backend selected"
-        );
         let Answered {
             instance,
             adapter,
@@ -147,14 +150,29 @@ impl GpuContext {
             _ => None,
         };
         let factory = SurfaceFactory::new(instance.clone(), display);
+        let device = GpuDevice {
+            instance,
+            adapter,
+            device,
+            queue,
+            recipe: DeviceRecipe::Probed(attempt),
+        };
+        // The report of the device handed on, so the log and the host read
+        // one answer.
+        if let Some(report) = device.report() {
+            tracing::info!(
+                target: "flui.gpu",
+                event = "gpu_probe",
+                backend = %report.backend,
+                adapter = %report.adapter,
+                kind = %report.kind,
+                reduced_limits = ?report.reduced_limits,
+                elapsed_ms,
+                "GPU backend selected"
+            );
+        }
         Ok(DeviceProbe {
-            device: GpuDevice {
-                instance,
-                adapter,
-                device,
-                queue,
-                recipe: DeviceRecipe::Probed(attempt),
-            },
+            device,
             factory,
             first_surface,
         })
@@ -163,12 +181,12 @@ impl GpuContext {
 
 /// One backend attempt: an instance over `display` for `attempt` alone, the
 /// first window's surface on it, an adapter that presents to it, and its
-/// device.
+/// device; or the step that refused it.
 async fn answer(
     attempt: Attempt,
     display: &Arc<dyn DisplayConnection>,
     first: Option<&Arc<dyn crate::surface::target::WindowTarget>>,
-) -> Result<Answered> {
+) -> std::result::Result<Answered, Refused> {
     #[cfg(test)]
     crate::gpu_context::INSTANCES_CREATED.with(|created| created.set(created.get() + 1));
     let instance = wgpu::Instance::new(instance_descriptor(
@@ -184,7 +202,7 @@ async fn answer(
             .map(|target| {
                 instance
                     .create_surface(Arc::clone(target))
-                    .map_err(Error::surface_creation)
+                    .map_err(|error| Refused::new(BackendRefusal::SurfaceUnsupported, error))
             })
             .transpose()
     };
@@ -192,8 +210,7 @@ async fn answer(
     // device before it claims the canvas: a browser that exposes WebGPU but
     // refuses the adapter or device leaves the canvas free for WebGL2.
     if attempt.backend == GpuBackend::WebGpu {
-        let (adapter, _, device, queue) =
-            crate::device::adapter::adapter_and_device(&instance, attempt, None).await?;
+        let (adapter, device, queue) = adapter_and_device(&instance, attempt, None).await?;
         let first = surface(&instance)?;
         return Ok(Answered {
             instance,
@@ -205,8 +222,7 @@ async fn answer(
         });
     }
     let first = surface(&instance)?;
-    let (adapter, _, device, queue) =
-        crate::device::adapter::adapter_and_device(&instance, attempt, first.as_ref()).await?;
+    let (adapter, device, queue) = adapter_and_device(&instance, attempt, first.as_ref()).await?;
     Ok(Answered {
         instance,
         adapter,
@@ -215,4 +231,151 @@ async fn answer(
         first,
         attempt,
     })
+}
+
+/// The adapter `attempt` asks `instance` for, one that presents to `surface`
+/// when one is given, and its device; or the step that refused it.
+async fn adapter_and_device(
+    instance: &wgpu::Instance,
+    attempt: Attempt,
+    surface: Option<&wgpu::Surface<'static>>,
+) -> std::result::Result<(wgpu::Adapter, wgpu::Device, wgpu::Queue), Refused> {
+    let adapter = crate::device::adapter::adapter_for(instance, attempt, surface)
+        .await
+        .map_err(|error| Refused::new(BackendRefusal::NoAdapter, error))?;
+    let (_, device, queue) = crate::device::adapter::device_on(&adapter)
+        .await
+        .map_err(|error| Refused::new(BackendRefusal::DeviceRefused, error))?;
+    Ok((adapter, device, queue))
+}
+
+#[cfg(all(test, feature = "testing"))]
+mod tests {
+    use std::sync::Arc;
+
+    use flui_platform::{DisplayConnection, SurfaceTarget};
+
+    use super::answer;
+    use crate::{
+        device::backend::{Attempt, BackendRefusal, GpuBackend},
+        surface::factory::checked_target,
+        testing::{FakeDisplay, FakeWindow},
+    };
+
+    /// A backend is refused at the step that failed, with wgpu's words: one
+    /// that offers no adapter as `NoAdapter`, and one that cannot make the
+    /// first window's surface as `SurfaceUnsupported`, before any adapter
+    /// is asked for.
+    #[test]
+    fn a_backend_is_refused_at_the_step_that_failed() {
+        let display: Arc<dyn DisplayConnection> = Arc::new(FakeDisplay);
+        // An instance over no backend: it has no adapter and makes no surface.
+        let nothing = Attempt {
+            backend: GpuBackend::Vulkan,
+            backends: wgpu::Backends::empty(),
+            software: false,
+        };
+        let window: Arc<dyn SurfaceTarget> = Arc::new(FakeWindow::new(7));
+        let leased = checked_target(&*display, &window).expect("the fake window is on its display");
+        for (first, refusal) in [
+            (None, BackendRefusal::NoAdapter),
+            (Some(&leased), BackendRefusal::SurfaceUnsupported),
+        ] {
+            match pollster::block_on(answer(nothing, &display, first)) {
+                Ok(_) => panic!("{refusal:?}: an instance over no backend gave a device"),
+                Err(refused) => {
+                    assert_eq!(refused.reason, refusal, "{}", refused.detail);
+                    assert!(!refused.detail.is_empty(), "{refusal:?}");
+                }
+            }
+        }
+    }
+
+    /// WARP, which Windows asks for after hardware Direct3D 12, reports a
+    /// software adapter.
+    #[cfg(windows)]
+    #[test]
+    fn warp_reports_a_software_adapter() {
+        let warp = crate::device::backend::Family::Windows.order()[1];
+        assert_eq!(warp.backend, GpuBackend::Dx12Warp);
+        let display: Arc<dyn DisplayConnection> = Arc::new(crate::testing::NoDisplay);
+        let answered = match pollster::block_on(answer(warp, &display, None)) {
+            Ok(answered) => answered,
+            Err(refused) => panic!("WARP ships with Windows: {refused:?}"),
+        };
+        let report = crate::device::report::DeviceReport::from_adapter(warp, &answered.adapter);
+        assert_eq!(report.backend, GpuBackend::Dx12Warp);
+        assert_eq!(
+            report.kind,
+            crate::device::AdapterKind::Software,
+            "{report}"
+        );
+    }
+
+    /// What drivers name a rasterizer that runs on the CPU: Mesa's lavapipe
+    /// (Vulkan, named after its llvmpipe core) and llvmpipe (GL), Google's
+    /// SwiftShader, and WARP.
+    const CPU_RASTERIZERS: [&str; 4] = [
+        "llvmpipe",
+        "lavapipe",
+        "SwiftShader",
+        "Microsoft Basic Render Driver",
+    ];
+
+    /// The device the probe hands on reports what it is: a backend of the
+    /// host's order, software exactly when the adapter is a CPU rasterizer
+    /// (CI's lavapipe, WARP) and on WARP's backend whenever it is WARP, and
+    /// the limits the created device was granted below what the engine asks
+    /// for. Without a GPU it fails under `FLUI_REQUIRE_GPU`, which CI's GPU
+    /// step sets over lavapipe, and is skipped otherwise.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn the_probed_device_reports_the_adapter_and_limits_it_was_granted() {
+        use crate::device::{
+            AdapterKind,
+            adapter::{GpuCapabilities, negotiated_limits},
+            backend::Family,
+        };
+
+        let display: Arc<dyn DisplayConnection> = Arc::new(crate::testing::NoDisplay);
+        let probe = match pollster::block_on(crate::GpuContext::probe(display, None)) {
+            Ok(probe) => probe,
+            Err(error) => {
+                assert!(
+                    std::env::var_os("FLUI_REQUIRE_GPU").is_none(),
+                    "FLUI_REQUIRE_GPU is set, but the probe gave no device: {error}"
+                );
+                eprintln!("skipped: no GPU device ({error})");
+                return;
+            }
+        };
+        let device = probe.device;
+        let report = device.report().expect("a device the probe chose reports");
+        assert!(
+            Family::CURRENT
+                .order()
+                .iter()
+                .any(|attempt| attempt.backend == report.backend),
+            "{report}"
+        );
+        assert_eq!(report.adapter, device.adapter.get_info().name);
+        let on_the_cpu = CPU_RASTERIZERS
+            .iter()
+            .any(|name| report.adapter.contains(name));
+        assert_eq!(report.kind == AdapterKind::Software, on_the_cpu, "{report}");
+        if report.adapter.contains("Microsoft Basic Render Driver") {
+            assert_eq!(report.backend, GpuBackend::Dx12Warp, "{report}");
+        }
+        // The device holds the limits it was asked for: what the engine
+        // wants of it falls short exactly where the report says.
+        let granted = GpuCapabilities {
+            features: device.device.features(),
+            limits: device.device.limits(),
+        };
+        assert_eq!(
+            report.reduced_limits,
+            negotiated_limits(&granted).reduced,
+            "{report}"
+        );
+    }
 }

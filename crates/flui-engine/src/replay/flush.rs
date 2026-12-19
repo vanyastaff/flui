@@ -15,10 +15,15 @@ use super::GpuReplay;
 use crate::{
     pipelines::effects::GradientKind,
     pipelines::set::PipelineSet,
+    pipelines::textures::texture_bind_group,
     pipelines::variants::PipelineKey,
     pixel_space::{AttachmentOrigin, TexelRect},
     record::command_ir::{DrawRun, DrawSegment, ScissorRect},
-    resources::GpuResources,
+    resources::{
+        GpuResources,
+        generation::{Generation, PageGeneration},
+        image_range::ImageRangeBinding,
+    },
 };
 
 /// Target, sampling, blend mode, and scissor for a texture-batch flush.
@@ -27,8 +32,33 @@ pub(crate) struct TextureBatchDraw<'a> {
     pub mode: flui_painting::paint::BlendMode,
     pub target: crate::frame::RenderTarget<'a>,
     pub texture_view: &'a wgpu::TextureView,
-    pub sampling: wgpu::FilterMode,
+    /// The range of the image `texture_view` holds; `None` for a texture that
+    /// is not an image with a range, which binds the cache's SDR range.
+    pub range: Option<&'a ImageRangeBinding>,
+    pub sampling: BatchSampling,
     pub scissor: ScissorRect,
+}
+
+/// The sampler a batch of textured quads binds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BatchSampling {
+    /// The nearest texel.
+    Nearest,
+    /// Bilinear and trilinear without anisotropy: a composited layer.
+    Linear,
+    /// A decoded image's trilinear sampler, with anisotropy
+    /// ([`crate::pipelines::samplers::TRILINEAR_IMAGE`]).
+    Image,
+}
+
+impl BatchSampling {
+    /// The sampling of a composite whose foreground is read by `filter`.
+    pub(crate) const fn composite(filter: wgpu::FilterMode) -> Self {
+        match filter {
+            wgpu::FilterMode::Nearest => Self::Nearest,
+            wgpu::FilterMode::Linear => Self::Linear,
+        }
+    }
 }
 
 struct PreparedTess {
@@ -38,104 +68,116 @@ struct PreparedTess {
     batch_clip_slots: smallvec::SmallVec<[u32; 8]>,
 }
 
+/// What an image's texture binds through: the bind group of the atlas page of
+/// that generation, or one of its own.
 #[derive(Clone)]
 enum CachedImageBinding {
-    Atlas(usize),
+    Atlas(PageGeneration),
     Standalone(wgpu::BindGroup),
 }
 
-/// Epoch-synchronized cache of shared-atlas and standalone `wgpu::BindGroup`s
-/// for decoded images in [`super::GpuReplay`].
+/// The `wgpu::BindGroup`s [`super::GpuReplay`] keeps for decoded images, each
+/// under the generation of the texture it binds (ADR-0461 §3): a binding is
+/// taken only for the placement it was made for, and
+/// [`Self::retain_placed`] drops the ones whose texture the cache evicted, so
+/// none keeps an evicted texture alive.
 pub(crate) struct ImageBindGroupCache {
-    epoch: u64,
-    atlas_pages: Vec<Option<wgpu::BindGroup>>,
-    entries: rustc_hash::FxHashMap<crate::resources::texture_cache::TextureKey, CachedImageBinding>,
+    /// The shared bind group of each atlas page, by the page's generation.
+    atlas_pages: rustc_hash::FxHashMap<PageGeneration, wgpu::BindGroup>,
+    /// Each image's binding and the generation of the entry it was made for.
+    entries: rustc_hash::FxHashMap<
+        crate::resources::texture_cache::TextureKey,
+        (Generation, CachedImageBinding),
+    >,
 }
 
 impl ImageBindGroupCache {
     pub(crate) fn new() -> Self {
         Self {
-            epoch: u64::MAX,
-            atlas_pages: Vec::new(),
+            atlas_pages: rustc_hash::FxHashMap::default(),
             entries: rustc_hash::FxHashMap::default(),
         }
     }
 
-    pub(crate) fn sync_epoch(&mut self, cache_epoch: u64) {
-        if self.epoch != cache_epoch {
-            self.epoch = cache_epoch;
-            self.atlas_pages.clear();
-            self.entries.clear();
-        }
+    /// Drops every binding whose texture `cache` no longer holds at the
+    /// generation it was made for, and every page binding of a page it
+    /// dropped.
+    pub(crate) fn retain_placed(&mut self, cache: &crate::resources::texture_cache::TextureCache) {
+        self.entries
+            .retain(|key, (generation, _)| cache.is_placed(key, *generation));
+        self.atlas_pages.retain(|page, _| cache.holds_page(*page));
     }
 
-    pub(crate) fn reclaim(&mut self, level: flui_foundation::memory::MemoryPressureLevel) {
+    pub(crate) fn reclaim(&mut self) {
         self.entries.clear();
-        if level == flui_foundation::memory::MemoryPressureLevel::Critical {
-            self.entries.shrink_to_fit();
-            self.atlas_pages.clear();
-            self.atlas_pages.shrink_to_fit();
-        }
+        self.entries.shrink_to_fit();
+        self.atlas_pages.clear();
+        self.atlas_pages.shrink_to_fit();
     }
 
+    /// The binding of `key`'s texture at `generation`; `None` when none was
+    /// made for that placement.
+    fn binding(
+        &self,
+        key: &crate::resources::texture_cache::TextureKey,
+        generation: Generation,
+    ) -> Option<&CachedImageBinding> {
+        self.entries
+            .get(key)
+            .filter(|(made_for, _)| *made_for == generation)
+            .map(|(_, binding)| binding)
+    }
+
+    /// Binds `source`, a sampler and the texture's view, under `key` at
+    /// `generation` with its image's `range`, replacing a binding made for
+    /// another placement: an atlas entry shares the bind group of its page,
+    /// named by the page's generation, and no image with a range other than
+    /// SDR is packed, so a page binds the `range` of its first entry, an SDR
+    /// one.
     fn ensure_entry(
         &mut self,
-        key: &crate::resources::texture_cache::TextureKey,
-        atlas_page: Option<usize>,
-        view: &wgpu::TextureView,
+        (key, generation): (&crate::resources::texture_cache::TextureKey, Generation),
+        atlas_page: Option<PageGeneration>,
+        source: (&wgpu::Sampler, &wgpu::TextureView),
+        range: &ImageRangeBinding,
         device: &wgpu::Device,
         layout: &wgpu::BindGroupLayout,
-        sampler: &wgpu::Sampler,
     ) {
-        if self.entries.contains_key(key) {
+        if self.binding(key, generation).is_some() {
             return;
         }
-        if let Some(page_idx) = atlas_page {
-            if self.atlas_pages.len() <= page_idx {
-                self.atlas_pages.resize_with(page_idx + 1, || None);
-            }
-            if self.atlas_pages[page_idx].is_none() {
-                self.atlas_pages[page_idx] =
-                    Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
-                        label: Some("Shared Atlas Texture Bind Group"),
-                        layout,
-                        entries: &[
-                            wgpu::BindGroupEntry {
-                                binding: 0,
-                                resource: wgpu::BindingResource::Sampler(sampler),
-                            },
-                            wgpu::BindGroupEntry {
-                                binding: 1,
-                                resource: wgpu::BindingResource::TextureView(view),
-                            },
-                        ],
-                    }));
-            }
-            self.entries
-                .insert(key.clone(), CachedImageBinding::Atlas(page_idx));
-        } else {
-            let binding = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("Cached Texture Bind Group"),
-                layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::Sampler(sampler),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(view),
-                    },
-                ],
+        let binding = if let Some(page) = atlas_page {
+            self.atlas_pages.entry(page).or_insert_with(|| {
+                texture_bind_group(
+                    device,
+                    layout,
+                    "Shared Atlas Texture Bind Group",
+                    source,
+                    range,
+                )
             });
-            self.entries
-                .insert(key.clone(), CachedImageBinding::Standalone(binding));
-        }
+            CachedImageBinding::Atlas(page)
+        } else {
+            CachedImageBinding::Standalone(texture_bind_group(
+                device,
+                layout,
+                "Cached Texture Bind Group",
+                source,
+                range,
+            ))
+        };
+        self.entries.insert(key.clone(), (generation, binding));
     }
 
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn entry_count(&self) -> usize {
         self.entries.len()
+    }
+
+    /// How many atlas pages have a shared bind group.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn atlas_page_count(&self) -> usize {
+        self.atlas_pages.len()
     }
 }
 
@@ -253,20 +295,6 @@ impl GpuReplay {
             return Ok(None);
         }
 
-        let slots_cpu_bytes = segment
-            .tess_batches
-            .len()
-            .checked_mul(std::mem::size_of::<u32>())
-            .ok_or(crate::error::Error::PreparedResourceLimit {
-                resource: "tessellated clip slot bytes",
-                requested: usize::MAX,
-                limit: usize::MAX - 1,
-            })?;
-        resources.reserve_prepared(crate::device::domain::PreparedCost {
-            gpu_bytes: 0,
-            cpu_bytes: slots_cpu_bytes,
-            objects: 0,
-        })?;
         let mut batch_clip_slots: smallvec::SmallVec<[u32; 8]> = smallvec::SmallVec::new();
         batch_clip_slots
             .try_reserve_exact(segment.tess_batches.len())
@@ -307,22 +335,11 @@ impl GpuReplay {
                         limit: u32::MAX as usize,
                     }
                 })?;
-                let next_unique = unique_uniforms.len() + 1;
-                let map_entry_bytes = std::mem::size_of::<([u8; CLIP_BYTES], u32)>() + 16;
-                let extra_map_bytes = match next_unique.cmp(&(CLIP_INDEX_THRESHOLD + 1)) {
-                    std::cmp::Ordering::Equal => next_unique * 2 * map_entry_bytes,
-                    std::cmp::Ordering::Greater => map_entry_bytes,
-                    std::cmp::Ordering::Less => 0,
-                };
                 let reused_identity =
                     bytes == unclipped_bytes && self.identity_tess_clip_bind_group.is_some();
-                resources.reserve_prepared(crate::device::domain::PreparedCost {
-                    gpu_bytes: if reused_identity { 0 } else { CLIP_BYTES },
-                    cpu_bytes: std::mem::size_of::<wgpu::BindGroup>()
-                        + CLIP_BYTES
-                        + extra_map_bytes,
-                    objects: if reused_identity { 0 } else { 2 },
-                })?;
+                if !reused_identity {
+                    resources.reserve_prepared(crate::device::domain::PreparedCost::objects(2))?;
+                }
                 unique_uniforms.push(bytes);
                 if let Some(map) = &mut uniform_slots {
                     map.insert(bytes, idx);
@@ -476,8 +493,9 @@ impl GpuReplay {
         // exactly the requested viewport extent, regardless of the wgpu attachment
         // size.  Without this explicit set, wgpu's default viewport equals the
         // attachment dimensions — which diverges from full_w/full_h when rendering
-        // into an oversized pool-bucket texture. Setting it explicitly is a no-op
-        // where the attachment matches the viewport.
+        // into a pooled texture whose bucket is larger than the viewport.
+        // Setting it explicitly is a no-op for the normal case where attachment ==
+        // viewport, but is load-bearing for an oversized bucket.
         render_pass.set_viewport(0.0, 0.0, full_w as f32, full_h as f32, 0.0, 1.0);
 
         let mut active_key: Option<PipelineKey> = None;
@@ -520,8 +538,13 @@ impl GpuReplay {
     // Segment-cached images
     // =========================================================================
 
-    pub(crate) fn sync_texture_bind_group_epoch(&mut self, cache_epoch: u64) {
-        self.image_bindings.sync_epoch(cache_epoch);
+    /// Drops the image bindings whose texture `cache` evicted or placed
+    /// again, so no binding keeps an evicted texture alive.
+    pub(crate) fn retain_placed_image_bindings(
+        &mut self,
+        cache: &crate::resources::texture_cache::TextureCache,
+    ) {
+        self.image_bindings.retain_placed(cache);
     }
 
     pub(super) fn prepare_segment_cached_images(
@@ -532,12 +555,12 @@ impl GpuReplay {
         pipelines: &mut PipelineSet,
         resources: &mut GpuResources,
     ) -> Option<PreparedCachedImages> {
-        self.sync_texture_bind_group_epoch(resources.texture_cache().bind_group_epoch());
         if segment.cached_images.is_empty() {
             return None;
         }
         self.texture_batch.clear();
 
+        let sdr = resources.texture_cache().sdr_range().clone();
         for draw in &segment.cached_images {
             if draw.filter.is_none() {
                 pipelines.ensure_texture_composite(
@@ -546,14 +569,20 @@ impl GpuReplay {
                     crate::pipelines::variants::Samples::One,
                 );
             }
-            if let Some(cached) = resources.texture_cache_mut().get(&draw.key) {
+            // A draw recorded against another placement of its image binds
+            // nothing: its UV rectangle names texels the entry no longer holds.
+            if let Some(cached) = resources
+                .texture_cache_mut()
+                .get_at(&draw.key, draw.generation)
+                && let Some(view) = cached.tile_view(draw.key.tile())
+            {
                 self.image_bindings.ensure_entry(
-                    &draw.key,
-                    cached.atlas_page(),
-                    &cached.view,
+                    (&draw.key, draw.generation),
+                    cached.atlas_page_generation(),
+                    (self.image_sampler.bind(), view),
+                    cached.range.as_ref().unwrap_or(&sdr),
                     device,
                     &pipelines.texture_bind_group_layout,
-                    &self.default_sampler,
                 );
             }
             let _ = self.texture_batch.add(draw.instance);
@@ -588,7 +617,7 @@ impl GpuReplay {
     ) {
         enum BoundTexture<'a> {
             None,
-            Atlas(usize),
+            Atlas(PageGeneration),
             Standalone(&'a crate::resources::texture_cache::TextureKey),
         }
 
@@ -600,7 +629,8 @@ impl GpuReplay {
         let mut idx = range.start;
         while idx < range.end {
             let first = &segment.cached_images[idx];
-            let Some(first_binding) = self.image_bindings.entries.get(&first.key) else {
+            let Some(first_binding) = self.image_bindings.binding(&first.key, first.generation)
+            else {
                 idx += 1;
                 continue;
             };
@@ -609,11 +639,13 @@ impl GpuReplay {
             while end < range.end {
                 let next = &segment.cached_images[end];
                 let same_source = match first_binding {
-                    CachedImageBinding::Atlas(page_idx) => matches!(
-                        self.image_bindings.entries.get(&next.key),
-                        Some(CachedImageBinding::Atlas(p)) if p == page_idx
+                    CachedImageBinding::Atlas(page) => matches!(
+                        self.image_bindings.binding(&next.key, next.generation),
+                        Some(CachedImageBinding::Atlas(p)) if p == page
                     ),
-                    CachedImageBinding::Standalone(_) => next.key == first.key,
+                    CachedImageBinding::Standalone(_) => {
+                        next.key == first.key && next.generation == first.generation
+                    }
                 };
                 if same_source
                     && next.scissor == first.scissor
@@ -635,13 +667,12 @@ impl GpuReplay {
                     active_mode = Some(first.mode);
                 }
                 match *first_binding {
-                    CachedImageBinding::Atlas(page_idx) => {
-                        if !matches!(bound_texture, BoundTexture::Atlas(p) if p == page_idx)
-                            && let Some(Some(atlas_bg)) =
-                                self.image_bindings.atlas_pages.get(page_idx)
+                    CachedImageBinding::Atlas(page) => {
+                        if !matches!(bound_texture, BoundTexture::Atlas(p) if p == page)
+                            && let Some(atlas_bg) = self.image_bindings.atlas_pages.get(&page)
                         {
                             render_pass.set_bind_group(1, atlas_bg, &[]);
-                            bound_texture = BoundTexture::Atlas(page_idx);
+                            bound_texture = BoundTexture::Atlas(page);
                         }
                     }
                     CachedImageBinding::Standalone(ref binding) => {
@@ -678,7 +709,7 @@ impl GpuReplay {
         }
 
         let mut active_texture_id: Option<crate::resources::texture_cache::TextureKey> = None;
-        let mut active_texture_view: Option<wgpu::TextureView> = None;
+        let mut active_texture: Option<(wgpu::TextureView, Option<ImageRangeBinding>)> = None;
         let mut active_scissor: ScissorRect = None;
         let mut active_mode = flui_painting::paint::BlendMode::SrcOver;
         let mut active_filter = None;
@@ -686,6 +717,7 @@ impl GpuReplay {
         for draw in pending_images {
             let crate::record::command_ir::CachedImageDraw {
                 key: texture_id,
+                generation,
                 instance,
                 scissor,
                 mode,
@@ -696,13 +728,14 @@ impl GpuReplay {
                 || active_mode != *mode
                 || active_filter != *filter
             {
-                if let Some(texture_view) = active_texture_view.as_ref() {
+                if let Some((texture_view, range)) = active_texture.as_ref() {
                     self.flush_cached_texture_batch(
                         TextureBatchDraw {
                             mode: active_mode,
                             target,
                             texture_view,
-                            sampling: wgpu::FilterMode::Linear,
+                            range: range.as_ref(),
+                            sampling: BatchSampling::Image,
                             scissor: active_scissor,
                         },
                         active_filter,
@@ -711,17 +744,20 @@ impl GpuReplay {
                     )?;
                 }
                 active_texture_id = Some(texture_id.clone());
-                active_texture_view = ctx
+                active_texture = ctx
                     .resources
                     .texture_cache_mut()
-                    .get(texture_id)
-                    .map(|cached| cached.view.clone());
+                    .get_at(texture_id, *generation)
+                    .and_then(|cached| {
+                        let view = cached.tile_view(texture_id.tile())?.clone();
+                        Some((view, cached.range.clone()))
+                    });
             }
 
             active_scissor = *scissor;
             active_mode = *mode;
             active_filter = *filter;
-            if let Some(texture_view) = active_texture_view.as_ref()
+            if let Some((texture_view, range)) = active_texture.as_ref()
                 && self.texture_batch.add(*instance)
             {
                 self.flush_cached_texture_batch(
@@ -729,7 +765,8 @@ impl GpuReplay {
                         mode: active_mode,
                         target,
                         texture_view,
-                        sampling: wgpu::FilterMode::Linear,
+                        range: range.as_ref(),
+                        sampling: BatchSampling::Image,
                         scissor: active_scissor,
                     },
                     active_filter,
@@ -739,13 +776,14 @@ impl GpuReplay {
             }
         }
 
-        if let Some(texture_view) = active_texture_view.as_ref() {
+        if let Some((texture_view, range)) = active_texture.as_ref() {
             self.flush_cached_texture_batch(
                 TextureBatchDraw {
                     mode: active_mode,
                     target,
                     texture_view,
-                    sampling: wgpu::FilterMode::Linear,
+                    range: range.as_ref(),
+                    sampling: BatchSampling::Image,
                     scissor: active_scissor,
                 },
                 active_filter,
@@ -788,16 +826,8 @@ impl GpuReplay {
             let key = (lease.allocation_key(), *sampling);
             if !self.external_bindings.contains_key(&key) {
                 resources.retain_external_lease(lease.clone())?;
-                let requested = std::mem::size_of::<(
-                    super::CapturedExternalBinding,
-                    (usize, crate::resources::external_textures::ExternalSampling),
-                )>();
-                let charge =
-                    resources.reserve_external_binding(crate::device::domain::PreparedCost {
-                        gpu_bytes: 0,
-                        cpu_bytes: requested,
-                        objects: 1,
-                    })?;
+                let charge = resources
+                    .reserve_external_binding(crate::device::domain::PreparedCost::objects(1))?;
                 self.external_bindings.try_reserve(1).map_err(|source| {
                     crate::error::Error::PreparedResourceAllocation {
                         resource: "external binding cache",
@@ -806,27 +836,20 @@ impl GpuReplay {
                 })?;
                 let sampler = match sampling {
                     crate::resources::external_textures::ExternalSampling::Nearest => {
-                        &self.nearest_sampler
+                        self.nearest_sampler.bind()
                     }
                     crate::resources::external_textures::ExternalSampling::Linear => {
                         &self.external_linear_sampler
                     }
                 };
                 let binding = match lease.chroma() {
-                    None => device.create_bind_group(&wgpu::BindGroupDescriptor {
-                        label: Some("Captured External Texture Binding"),
-                        layout: &pipelines.texture_bind_group_layout,
-                        entries: &[
-                            wgpu::BindGroupEntry {
-                                binding: 0,
-                                resource: wgpu::BindingResource::Sampler(sampler),
-                            },
-                            wgpu::BindGroupEntry {
-                                binding: 1,
-                                resource: wgpu::BindingResource::TextureView(lease.view()),
-                            },
-                        ],
-                    }),
+                    None => texture_bind_group(
+                        device,
+                        &pipelines.texture_bind_group_layout,
+                        "Captured External Texture Binding",
+                        (sampler, lease.view()),
+                        resources.texture_cache().sdr_range(),
+                    ),
                     Some((chroma, yuv_key)) => {
                         // Filled where it is created and kept for the
                         // replay's life: a frame of video writes no
@@ -1053,6 +1076,7 @@ impl GpuReplay {
             mode,
             target,
             texture_view,
+            range,
             sampling,
             scissor,
         } = draw;
@@ -1090,24 +1114,18 @@ impl GpuReplay {
         }
 
         let sampler = match sampling {
-            wgpu::FilterMode::Nearest => &self.nearest_sampler,
-            wgpu::FilterMode::Linear => &self.default_sampler,
+            BatchSampling::Nearest => self.nearest_sampler.bind(),
+            BatchSampling::Linear => self.default_sampler.bind(),
+            BatchSampling::Image => self.image_sampler.bind(),
         };
         // Both of these are now `&pipelines` (shared) borrows — no conflict.
-        let texture_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Texture Composite Bind Group"),
-            layout: &pipelines.texture_bind_group_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::Sampler(sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(texture_view),
-                },
-            ],
-        });
+        let texture_bind_group = texture_bind_group(
+            device,
+            &pipelines.texture_bind_group_layout,
+            "Texture Composite Bind Group",
+            (sampler, texture_view),
+            range.unwrap_or_else(|| resources.texture_cache().sdr_range()),
+        );
 
         let instance_buffer = resources
             .buffer_pool_mut()
@@ -1167,15 +1185,19 @@ pub(super) mod ordered;
 
 #[cfg(all(test, feature = "testing"))]
 mod image_cache_tests {
-    use flui_foundation::memory::MemoryPressureLevel;
     use flui_painting::paint::Image;
 
     use super::{CachedImageBinding, ImageBindGroupCache};
-    use crate::resources::texture_cache::TextureKey;
+    use crate::resources::{
+        generation::GenerationMint, image_range::ImageRangeBinding, texture_cache::TextureKey,
+    };
 
+    /// Two atlas entries of one page share the page's binding, a binding is
+    /// taken only for the generation it was made for, a later placement
+    /// replaces it, and a reclaim lets every binding and its room go.
     #[test]
-    fn image_bind_group_cache_shares_atlas_pages_and_respects_epoch_and_reclaim() {
-        let device = crate::tests::support::noop_device();
+    fn image_bind_group_cache_shares_atlas_pages_and_keys_each_binding_by_generation() {
+        let (device, queue) = crate::tests::support::noop_device_and_queue();
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Image Cache Test Layout"),
             entries: &[
@@ -1195,8 +1217,11 @@ mod image_cache_tests {
                     },
                     count: None,
                 },
+                ImageRangeBinding::layout_entries()[0],
+                ImageRangeBinding::layout_entries()[1],
             ],
         });
+        let sdr = ImageRangeBinding::sdr(&device, &queue);
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor::default());
         let tex = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("Image Cache Test Texture"),
@@ -1219,45 +1244,68 @@ mod image_cache_tests {
         let key_b = TextureKey::from_image(&Image::from_rgba8(1, 1, vec![0, 255, 0, 255]));
         let key_standalone = TextureKey::from_image(&Image::from_rgba8(2, 2, vec![0; 16]));
 
+        let mint = GenerationMint::default();
+        let [page, page_again] = std::array::from_fn(|_| mint.next_page().expect("a fresh mint"));
+        let [a, b, standalone, a_again] =
+            std::array::from_fn(|_| mint.next().expect("a fresh mint"));
+
         let mut cache = ImageBindGroupCache::new();
-        cache.sync_epoch(1);
-        cache.ensure_entry(&key_a, Some(0), &view, &device, &layout, &sampler);
-        cache.ensure_entry(&key_b, Some(0), &view, &device, &layout, &sampler);
-        cache.ensure_entry(&key_standalone, None, &view, &device, &layout, &sampler);
-
-        assert_eq!(cache.entry_count(), 3);
-        assert_eq!(cache.atlas_pages.len(), 1);
-        assert!(matches!(
-            cache.entries.get(&key_a),
-            Some(CachedImageBinding::Atlas(0))
-        ));
-        assert!(matches!(
-            cache.entries.get(&key_b),
-            Some(CachedImageBinding::Atlas(0))
-        ));
-        assert!(matches!(
-            cache.entries.get(&key_standalone),
-            Some(CachedImageBinding::Standalone(_))
-        ));
-
-        let page_bg_before = cache.atlas_pages[0].clone().expect("page 0 populated");
-        cache.reclaim(MemoryPressureLevel::Moderate);
-        assert_eq!(cache.entry_count(), 0);
-        assert_eq!(
-            cache.atlas_pages[0].as_ref(),
-            Some(&page_bg_before),
-            "moderate reclaim retains shared atlas page bind groups"
+        let source = (&sampler, &view);
+        cache.ensure_entry((&key_a, a), Some(page), source, &sdr, &device, &layout);
+        cache.ensure_entry((&key_b, b), Some(page), source, &sdr, &device, &layout);
+        cache.ensure_entry(
+            (&key_standalone, standalone),
+            None,
+            source,
+            &sdr,
+            &device,
+            &layout,
         );
 
-        cache.ensure_entry(&key_a, Some(0), &view, &device, &layout, &sampler);
-        assert_eq!(cache.entry_count(), 1);
+        assert_eq!(cache.entry_count(), 3);
+        assert_eq!(cache.atlas_pages.len(), 1, "one binding for the page");
+        assert!(matches!(
+            cache.binding(&key_a, a),
+            Some(CachedImageBinding::Atlas(p)) if *p == page
+        ));
+        assert!(matches!(
+            cache.binding(&key_b, b),
+            Some(CachedImageBinding::Atlas(p)) if *p == page
+        ));
+        assert!(matches!(
+            cache.binding(&key_standalone, standalone),
+            Some(CachedImageBinding::Standalone(_))
+        ));
+        assert!(
+            cache.binding(&key_a, a_again).is_none(),
+            "a binding serves only the placement it was made for"
+        );
 
-        cache.sync_epoch(2);
-        assert_eq!(cache.entry_count(), 0);
-        assert_eq!(cache.atlas_pages.len(), 0);
+        // `a` placed again, on a page made after the first went.
+        cache.ensure_entry(
+            (&key_a, a_again),
+            Some(page_again),
+            source,
+            &sdr,
+            &device,
+            &layout,
+        );
+        assert!(
+            cache.binding(&key_a, a).is_none(),
+            "the old placement's went"
+        );
+        assert!(matches!(
+            cache.binding(&key_a, a_again),
+            Some(CachedImageBinding::Atlas(p)) if *p == page_again
+        ));
+        assert_eq!(cache.entry_count(), 3);
+        assert_eq!(
+            cache.atlas_pages.len(),
+            2,
+            "the new page binds its own texture"
+        );
 
-        cache.ensure_entry(&key_standalone, None, &view, &device, &layout, &sampler);
-        cache.reclaim(MemoryPressureLevel::Critical);
+        cache.reclaim();
         assert_eq!(cache.entry_count(), 0);
         assert_eq!(cache.entries.capacity(), 0);
         assert_eq!(cache.atlas_pages.capacity(), 0);

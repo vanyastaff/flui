@@ -263,7 +263,7 @@ fn top_level_scenes_record_on_the_worker_and_draw_what_one_encoder_draws() {
     );
     let mut inline = painter(&gpu);
     inline.set_parallel_encoding(false);
-    let mut parallel = painter(&gpu);
+    let mut parallel = FramePainter::beside(&inline, FORMAT, SIZE);
 
     // Two frames each: the second is warm, as an animating scene's are.
     for frame in 0..2 {
@@ -326,7 +326,7 @@ fn a_heavy_hybrid_frames_encode_time_with_and_without_the_worker() {
     let scene = hybrid(&[scene3d(MESHES, Color::rgb(40, 180, 240))], 4096, CARDS);
     let mut inline = painter(&gpu);
     inline.set_parallel_encoding(false);
-    let mut parallel = painter(&gpu);
+    let mut parallel = FramePainter::beside(&inline, FORMAT, SIZE);
     let median = |painter: &mut FramePainter| {
         let mut times = Vec::with_capacity(24);
         for frame in 0..28 {

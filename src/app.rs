@@ -8,9 +8,10 @@
 
 pub use flui_app::DevReload;
 pub use flui_app::{
-    AppConfig, AppId, AppIdError, AppIdentity, BackendFailure, DiagnosticsProfile, EXIT_CODE_HUNG,
-    FontRegistrationError, FrameLatency, GpuBackend, PointerResampling, UnsupportedSystem,
-    register_font,
+    AdapterKind, AppConfig, AppId, AppIdError, AppIdentity, BackendFailure, BackendRefusal,
+    DeviceReport, DiagnosticsProfile, EXIT_CODE_HUNG, FontRegistrationError, FrameLatency,
+    GpuBackend, LimitReduction, PointerResampling, PresentGrant, PresentedMode, SwapMode,
+    UnsupportedSystem, register_font,
 };
 
 /// The entry macro's seam: `#[flui::main]` expands to calls into it.
@@ -33,8 +34,9 @@ pub use flui_app::{
 // A frame that fails, and the hooks around the application's lifecycle.
 pub use flui_app::{
     DeviceRecovery, FailureDisposition, FrameFailureDetail, FrameFailureHandler,
-    FrameFailureHandlerFactory, FrameFailureKind, FrameFailureReport, LifecycleHook, PanicText,
-    RecoveredAt, SamplingFailure, SamplingFailureOrigin, SamplingStage, SegmentPhase,
+    FrameFailureHandlerFactory, FrameFailureKind, FrameFailureReport, LifecycleHook,
+    PaintPanicSite, PanicText, RecoveredAt, SamplingFailure, SamplingFailureOrigin, SamplingStage,
+    SegmentPhase,
 };
 
 // Closing windows and ending the application.

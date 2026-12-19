@@ -1,6 +1,7 @@
 //! 1D (`256x1`) and 3D (`dimension^3`) RGBA8 color lookup table filter passes.
 
 use bytemuck::{Pod, Zeroable, cast_slice};
+use flui_foundation::MemoryHolderKind;
 use flui_painting::paint::{ColorLut, ColorLutKind};
 
 use crate::{
@@ -8,6 +9,7 @@ use crate::{
     graph::PassTarget,
     pipelines::PipelineDevice,
     resources::GpuResources,
+    resources::memory::{DrawTick, DroppedBytes, Evicted, HolderReport, MemoryClass, MemoryHolder},
 };
 
 #[repr(C)]
@@ -35,13 +37,29 @@ pub(crate) struct CachedLutGpu {
     last_used_frame: u64,
 }
 
+impl CachedLutGpu {
+    /// The bytes of the lookup texture: 256 `Rgba8` texels, or a cube of them.
+    fn bytes(&self) -> u64 {
+        if self.is_3d {
+            u64::from(self.dimension).pow(3) * 4
+        } else {
+            256 * 4
+        }
+    }
+}
+
 const MAX_CACHED_LUTS: usize = 32;
 
 /// Bounded LRU cache (`32` entries) of uploaded 1D and 3D GPU color lookup
-/// textures keyed by `ColorLut::id()`.
+/// textures keyed by `ColorLut::id()`: a cache-class holder of the memory
+/// ledger (ADR-0461).
 pub(crate) struct LutCache {
     entries: rustc_hash::FxHashMap<std::num::NonZeroU64, CachedLutGpu>,
+    /// The ledger's draw tick now being drawn.
     frame: u64,
+    /// The tables dropped since the last report, which work already
+    /// submitted may still sample.
+    dropped: DroppedBytes,
 }
 
 impl LutCache {
@@ -49,6 +67,7 @@ impl LutCache {
         Self {
             entries: rustc_hash::FxHashMap::default(),
             frame: 0,
+            dropped: DroppedBytes::default(),
         }
     }
 
@@ -66,8 +85,9 @@ impl LutCache {
                 .iter()
                 .min_by_key(|(_, entry)| entry.last_used_frame)
                 .map(|(&k, _)| k)
+            && let Some(removed) = self.entries.remove(&oldest_key)
         {
-            self.entries.remove(&oldest_key);
+            self.dropped.add(MemoryClass::Cache, removed.bytes());
         }
         let frame = self.frame;
         let cached = self
@@ -78,19 +98,47 @@ impl LutCache {
         cached
     }
 
-    pub(crate) fn end_frame(&mut self) {
-        self.frame = self.frame.saturating_add(1);
+    fn bytes(&self) -> u64 {
+        self.entries.values().map(CachedLutGpu::bytes).sum()
+    }
+}
+
+impl MemoryHolder for LutCache {
+    fn report(&mut self, report: &mut HolderReport<'_>) {
+        let bytes = self.bytes();
+        report.held(MemoryHolderKind::ColorLuts, MemoryClass::Cache, bytes);
+        report.dropped(MemoryHolderKind::ColorLuts, &mut self.dropped);
     }
 
-    pub(crate) fn reclaim(&mut self, level: flui_foundation::memory::MemoryPressureLevel) {
-        if level == flui_foundation::memory::MemoryPressureLevel::Moderate {
-            let cutoff = self.frame.saturating_sub(2);
-            self.entries
-                .retain(|_, entry| entry.last_used_frame >= cutoff);
-        } else {
-            self.entries.clear();
+    fn begin_draw(&mut self, now: DrawTick) {
+        self.frame = now.count();
+    }
+
+    fn oldest(&self, class: MemoryClass, now: DrawTick) -> Option<DrawTick> {
+        if class != MemoryClass::Cache {
+            return None;
+        }
+        self.entries
+            .values()
+            .map(|entry| DrawTick::from_count(entry.last_used_frame))
+            .filter(|tick| *tick < now)
+            .min()
+    }
+
+    fn evict_oldest(&mut self, class: MemoryClass, before: DrawTick, _need: u64) -> Evicted {
+        if class != MemoryClass::Cache {
+            return Evicted::default();
+        }
+        // At most 32 entries: every one older than `before` goes at once.
+        let held = self.bytes();
+        self.entries
+            .retain(|_, entry| entry.last_used_frame >= before.count());
+        if self.entries.is_empty() {
             self.entries.shrink_to_fit();
         }
+        let bytes = held - self.bytes();
+        self.dropped.add(MemoryClass::Cache, bytes);
+        Evicted { bytes }
     }
 }
 
@@ -412,10 +460,13 @@ pub(crate) fn apply_lut(
 
 #[cfg(all(test, feature = "testing"))]
 mod tests {
-    use flui_foundation::memory::MemoryPressureLevel;
     use flui_painting::paint::ColorLut;
 
     use super::{LutCache, MAX_CACHED_LUTS};
+    use crate::{
+        device::domain::SubmissionSerial,
+        resources::memory::{DrawTick, MemoryClass, MemoryHolder, MemoryLedger},
+    };
 
     fn make_lut() -> ColorLut {
         ColorLut::try_from_1d_rgba8([0_u8; 1024]).expect("valid 1D LUT")
@@ -424,13 +475,14 @@ mod tests {
     #[test]
     fn lut_cache_evicts_oldest_over_capacity_and_reclaims_by_recency() {
         let (device, queue) = crate::tests::support::noop_device_and_queue();
+        let mut ledger = MemoryLedger::default();
         let mut cache = LutCache::new();
 
         let promoted = make_lut();
         let promoted_key = promoted.id();
         let _ = cache.get_or_upload(&device, &queue, &promoted);
 
-        cache.end_frame();
+        next_draw(&mut ledger, &mut cache);
         let mut warm = Vec::with_capacity(MAX_CACHED_LUTS);
         for _ in 0..(MAX_CACHED_LUTS - 1) {
             let lut = make_lut();
@@ -441,7 +493,7 @@ mod tests {
 
         // Frame 2: re-touch `promoted` at full capacity; must not evict on a hit,
         // and must promote `promoted` ahead of untouched frame-1 `warm` entries.
-        cache.end_frame();
+        next_draw(&mut ledger, &mut cache);
         let _ = cache.get_or_upload(&device, &queue, &promoted);
         assert_eq!(
             cache.entries.len(),
@@ -467,28 +519,47 @@ mod tests {
         );
 
         // Advance to frame 4 (`cutoff = 4 - 2 = 2`) and touch `extra` at frame 4:
-        // `promoted` sits right on `cutoff` (`last_used_frame == 2`) while the
-        // remaining `warm` entries sit one frame below (`last_used_frame == 1`).
-        cache.end_frame();
-        cache.end_frame();
+        // `promoted` sits at draw 2 while the remaining `warm` entries sit one
+        // draw below.
+        next_draw(&mut ledger, &mut cache);
+        next_draw(&mut ledger, &mut cache);
         let _ = cache.get_or_upload(&device, &queue, &extra);
         assert_eq!(cache.entries.len(), MAX_CACHED_LUTS);
 
-        cache.reclaim(MemoryPressureLevel::Moderate);
+        let done = SubmissionSerial::default();
+        ledger.sweep(done, done);
+        assert_eq!(
+            ledger.measure(&mut [&mut cache]).cache,
+            MAX_CACHED_LUTS as u64 * 1024
+        );
+        let before = DrawTick::from_count(2);
+        let _ = cache.evict_oldest(MemoryClass::Cache, before, u64::MAX);
         assert_eq!(cache.entries.len(), 2);
         assert!(
             cache.entries.contains_key(&promoted_key),
-            "entry used at frame - 2 boundary survives Moderate reclaim"
+            "an entry used at the cut survives"
         );
         assert!(cache.entries.contains_key(&extra_key));
         assert!(
             warm.iter()
                 .all(|lut| !cache.entries.contains_key(&lut.id())),
-            "stale frame-1 LUTs below frame - 2 are evicted by Moderate reclaim"
+            "the LUTs used before the cut are evicted"
         );
+        let _ = ledger.measure(&mut [&mut cache]);
+        ledger.sweep(done, done);
+        assert_eq!(ledger.measure(&mut [&mut cache]).cache, 2 * 1024);
 
-        cache.reclaim(MemoryPressureLevel::Critical);
+        let after = DrawTick::from_count(u64::MAX);
+        let _ = cache.evict_oldest(MemoryClass::Cache, after, u64::MAX);
         assert_eq!(cache.entries.len(), 0);
         assert_eq!(cache.entries.capacity(), 0);
+        let _ = ledger.measure(&mut [&mut cache]);
+        ledger.sweep(done, done);
+        assert_eq!(ledger.measure(&mut [&mut cache]).cache, 0);
+    }
+
+    fn next_draw(ledger: &mut MemoryLedger, cache: &mut LutCache) {
+        ledger.advance_tick();
+        cache.begin_draw(ledger.tick());
     }
 }

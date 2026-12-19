@@ -18,7 +18,8 @@ use super::{
 /// blur, in device pixels.
 #[derive(Clone, Copy)]
 struct PathShadowStyle {
-    sigma: f32,
+    /// The Gaussian's standard deviation along device x and y.
+    sigma: [f32; 2],
     offset: [f32; 2],
     color: [f32; 4],
     blur_style: flui_painting::paint::BlurStyle,
@@ -61,8 +62,7 @@ impl DrawBatcher {
 
         if let Some(filter) = paint.mask_filter {
             self.prime_tessellator_scale(state);
-            let sigma = (filter.sigma() as f32) * state.max_scale();
-            if sigma.is_finite() && sigma > 0.0 {
+            if let Some(sigma) = device_mask_sigma(state, filter) {
                 match self.tessellator.tessellate_line(p1, p2, paint) {
                     Ok((vertices, indices)) => Self::divert_path_shadow(
                         target,
@@ -158,11 +158,10 @@ impl DrawBatcher {
             return;
         }
 
-        // Rounded-rectangle shadows (Material Card / FAB / Dialog / Chip, …)
-        // Unedited rectangles, ovals, rounded rectangles, and rounded superellipses
-        // take the analytical single-pass Gaussian path (`shadow.wgsl`): one instance
-        // with per-corner elliptical radii and exact `n = 2` / `n = 4` distance under
-        // the full 2D affine CTM.
+        // Unedited rectangles, ovals, rounded rectangles and rounded superellipses take
+        // one analytic instance (`shadow.wgsl`) with per-corner elliptical radii under
+        // the full 2D affine CTM, which convolves the shape with the Gaussian
+        // (ADR-0479).
         let orient_rect = |rect: flui_foundation::geometry::Rect<f64>| {
             flui_foundation::geometry::Rect::from_ltrb(
                 rect.left().min(rect.right()),
@@ -240,7 +239,7 @@ impl DrawBatcher {
                 vertices.iter().copied(),
                 indices,
                 PathShadowStyle {
-                    sigma,
+                    sigma: [sigma; 2],
                     offset,
                     color: shadow_color,
                     blur_style: flui_painting::paint::BlurStyle::Normal,
@@ -289,7 +288,8 @@ impl DrawBatcher {
         );
         shadow_indices.extend_from_slice(&mut target.segment.budget, indices);
         let device_bounds = super::vertices_aabb(&shadow_vertices);
-        if !(device_bounds.is_finite()
+        if !(shadow_vertices.iter().all(Vertex::has_finite_position)
+            && device_bounds.is_finite()
             && device_bounds.width() > 0.0
             && device_bounds.height() > 0.0)
         {
@@ -975,6 +975,9 @@ impl DrawBatcher {
         let max_scale = state.max_scale();
         self.tessellator.set_max_scale(max_scale);
 
+        // The blurred coverage takes `paint.color`: a shader paint with a mask
+        // filter reaches here as its coverage in white, from the painter's
+        // `draw_mask_blurred_shader`, which draws the shader through it.
         if let Some(filter) = paint.mask_filter {
             if paint.style == PaintStyle::Fill
                 && paint.blend_mode == BlendMode::SrcOver
@@ -1038,8 +1041,7 @@ impl DrawBatcher {
                 }
             }
 
-            let sigma = (filter.sigma() as f32) * max_scale;
-            if sigma.is_finite() && sigma > 0.0 {
+            if let Some(sigma) = device_mask_sigma(state, filter) {
                 let result = if paint.style == PaintStyle::Fill {
                     self.tessellator.tessellate_flui_path_fill(path, paint)
                 } else if let Some(ref dash) = paint.dash_pattern {
@@ -1267,52 +1269,41 @@ impl DrawBatcher {
         );
     }
 
-    /// Draw indexed triangle geometry with per-vertex color + uv.
+    /// Draws a vertex mesh (ADR-0457 §2), as Flutter's `Canvas.drawVertices` does.
     ///
-    /// # Validation
+    /// A strip or a fan is expanded here to the triangle list it stands for, so the
+    /// GPU draws one topology. A paint with an image shader samples it at each
+    /// vertex's texture coordinate (its position where the mesh has none) and
+    /// combines the sample with the vertex colour by `blend_mode`, through the image
+    /// shader's textured-mesh pipeline; any other paint draws the vertex colours, or
+    /// its own colour where the mesh has none.
     ///
-    /// Returns early (silently) on empty input or a color-count mismatch in
-    /// debug builds (the mismatch is logged via `tracing::error!`).
+    /// # Refusals
     ///
-    /// # `tex_coords` parameter
-    ///
-    /// The per-vertex uv extraction IS implemented (the `tex_coords` slice is
-    /// consumed at the per-vertex loop, copied into `Vertex::tex_coord`, and
-    /// baked into the GPU vertex buffer).  What is NOT yet wired is the
-    /// **texture-binding pipeline path**: `PipelineKey::from_paint(paint)`
-    /// returns a solid-color pipeline today, so the uv values reach the vertex
-    /// shader but the fragment shader has no texture to sample.  A textured
-    /// pipeline-key variant is a follow-up audit item; until then `tex_coords`
-    /// callers pre-populate the vertex stream for forward-compat.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the batcher, its record target and its state are disjoint FramePainter borrows; \
-                  the positions, colours, uvs, indices and paint each feed the mesh"
-    )]
+    /// An index past the vertex count is a `GeometryError::VertexIndexOutOfRange`
+    /// fault of the list being recorded, which leaves that list out of the frame
+    /// (ADR-0463 §2), and a triangle list the recording
+    /// budget cannot hold fails it with a `Limit` before the list is built. A
+    /// colour or texture-coordinate count that differs from the vertex count, or a
+    /// coordinate that is not finite, draws nothing; so does a mesh of fewer than
+    /// three indices.
     pub(crate) fn draw_vertices(
         &mut self,
         target: &mut RecordTarget<'_>,
         state: &GpuStateStack,
-        vertices: &[Point<f64>],
-        colors: Option<&[Color]>,
-        tex_coords: Option<&[Point<f64>]>,
-        indices: &[u16],
+        mesh: &flui_painting::VertexMesh,
+        blend_mode: flui_painting::paint::VertexBlendMode,
         paint: &Paint,
     ) {
         if target.segment.recording_result().is_err() {
             return;
         }
+        let vertices = mesh.vertices.as_slice();
+        let colors = mesh.colors.as_deref();
+        let tex_coords = mesh.tex_coords.as_deref();
+        let indices = mesh.indices.as_slice();
 
-        #[cfg(debug_assertions)]
-        tracing::trace!(
-            "DrawBatcher::draw_vertices: vertices={}, indices={}",
-            vertices.len(),
-            indices.len()
-        );
-
-        // Validate input: non-empty, matching color/tex_coord lengths, finite
-        // coordinates, and every index within `0..vertices.len()`.
-        if vertices.is_empty() || indices.is_empty() {
+        if vertices.is_empty() || indices.len() < 3 {
             return;
         }
 
@@ -1343,12 +1334,67 @@ impl DrawBatcher {
         }
 
         let vertex_count = vertices.len();
-        if !indices.iter().all(|&i| usize::from(i) < vertex_count) {
-            #[cfg(debug_assertions)]
-            tracing::error!(
-                "DrawVertices: index out of bounds for vertex count ({})",
-                vertex_count
-            );
+        if let Some(&index) = indices
+            .iter()
+            .find(|&&index| usize::try_from(index).map_or(true, |index| index >= vertex_count))
+        {
+            target
+                .segment
+                .budget
+                .record_error(crate::record::command_ir::RecordError::Geometry(
+                    crate::error::GeometryError::VertexIndexOutOfRange {
+                        index,
+                        vertex_count,
+                    },
+                ));
+            return;
+        }
+
+        // The triangle list's length, checked against the budget before it is built:
+        // a strip or a fan of `n` indices is `3(n − 2)`.
+        let list_len = match mesh.mode {
+            flui_painting::paint::VertexMode::Triangles => indices.len() - indices.len() % 3,
+            flui_painting::paint::VertexMode::TriangleStrip
+            | flui_painting::paint::VertexMode::TriangleFan => {
+                (indices.len() - 2).saturating_mul(3)
+            }
+        };
+        if list_len == 0
+            || !target.segment.budget.admits_elements(
+                "vertex mesh triangle list",
+                vertex_count.saturating_add(list_len),
+            )
+        {
+            return;
+        }
+        if u32::try_from(list_len).is_err() {
+            target
+                .segment
+                .budget
+                .record_error(crate::record::command_ir::RecordError::Limit {
+                    resource: "vertex mesh triangle list",
+                    requested: list_len,
+                    limit: u32::MAX as usize,
+                });
+            return;
+        }
+        self.scratch_indices.clear();
+        expand_triangle_list(mesh.mode, indices, &mut self.scratch_indices);
+
+        if let Some(flui_painting::paint::Shader::Image(image_shader)) = paint
+            .shader
+            .as_ref()
+            .map(|shader| shader.unwrap_color_space().0)
+            && image_shader.image.is_some()
+        {
+            let mesh = TexturedMesh {
+                vertices,
+                colors,
+                shader_points: tex_coords.unwrap_or(vertices),
+                indices: &self.scratch_indices,
+                blend_mode,
+            };
+            Self::draw_textured_vertices(target, state, mesh, paint, image_shader);
             return;
         }
 
@@ -1370,10 +1416,6 @@ impl DrawBatcher {
             }
         });
 
-        self.scratch_indices.clear();
-        self.scratch_indices
-            .extend(indices.iter().map(|&i| u32::from(i)));
-
         let pipeline_key = if paint.blend_mode == BlendMode::SrcOver {
             PipelineKey::alpha_blend()
         } else {
@@ -1388,9 +1430,146 @@ impl DrawBatcher {
             pipeline_key,
         );
     }
+
+    /// Records a mesh whose paint is an image shader as a shader fill over the
+    /// mesh's bounds: each vertex carries its unit position in the bounds, the point
+    /// `shader_points` names for it relative to the bounds' origin, and its colour
+    /// premultiplied, which `blend_mode` combines with the sample.
+    fn draw_textured_vertices(
+        target: &mut RecordTarget<'_>,
+        state: &GpuStateStack,
+        mesh: TexturedMesh<'_>,
+        paint: &Paint,
+        image_shader: &flui_painting::paint::ImageShader,
+    ) {
+        let TexturedMesh {
+            vertices,
+            colors,
+            shader_points,
+            indices,
+            blend_mode,
+        } = mesh;
+        let [mut left, mut top, mut right, mut bottom] = [
+            f64::INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NEG_INFINITY,
+        ];
+        for point in vertices {
+            left = left.min(point.x);
+            top = top.min(point.y);
+            right = right.max(point.x);
+            bottom = bottom.max(point.y);
+        }
+        // Each sample point is published as an `f32` offset from the bounds' origin:
+        // a finite `f64` past `f32::MAX` there is dropped as a non-finite one is.
+        let narrows = |offset: f64| (offset as f32).is_finite();
+        if !shader_points
+            .iter()
+            .all(|point| narrows(point.x - left) && narrows(point.y - top))
+        {
+            return;
+        }
+        let bounds = Rect::from_ltrb(left, top, right, bottom);
+        let payload = crate::record::command_ir::ShaderFillPayload::Image(image_shader.clone());
+        Self::push_shader_fill(target, state, bounds, paint, payload, |target, bounds| {
+            use crate::record::command_ir::{ShaderFillMesh, TexturedMeshVertex};
+            let bytes = vertices
+                .len()
+                .saturating_mul(std::mem::size_of::<TexturedMeshVertex>())
+                .saturating_add(indices.len().saturating_mul(std::mem::size_of::<u32>()));
+            if !target
+                .segment
+                .budget
+                .charge(bytes, vertices.len().saturating_add(indices.len()))
+            {
+                return None;
+            }
+            let (width, height) = (bounds.width(), bounds.height());
+            let mesh_vertices = vertices
+                .iter()
+                .zip(shader_points)
+                .enumerate()
+                .map(|(index, (position, shader_point))| {
+                    let color =
+                        colors
+                            .and_then(|colors| colors.get(index))
+                            .map_or([1.0; 4], |color| {
+                                let [r, g, b, a] = color.to_rgba_f32_array();
+                                [r * a, g * a, b * a, a]
+                            });
+                    TexturedMeshVertex {
+                        unit: [
+                            ((position.x - bounds.left()) / width) as f32,
+                            ((position.y - bounds.top()) / height) as f32,
+                        ],
+                        shader_point: [
+                            (shader_point.x - bounds.left()) as f32,
+                            (shader_point.y - bounds.top()) as f32,
+                        ],
+                        color,
+                    }
+                })
+                .collect::<Vec<TexturedMeshVertex>>();
+            Some((
+                [0.0; 4],
+                [0.0; 4],
+                Some(ShaderFillMesh::Textured {
+                    vertices: mesh_vertices,
+                    indices: indices.to_vec(),
+                    blend: colors.map(|_| blend_mode),
+                }),
+            ))
+        });
+    }
 }
 
 // ─── Module-level helpers ─────────────────────────────────────────────────────
+
+/// The validated streams of a mesh an image shader paints: its positions, its
+/// colours if any, the point each vertex samples, its triangle list and how a
+/// colour combines with the sample.
+#[derive(Clone, Copy)]
+struct TexturedMesh<'a> {
+    vertices: &'a [Point<f64>],
+    colors: Option<&'a [Color]>,
+    shader_points: &'a [Point<f64>],
+    indices: &'a [u32],
+    blend_mode: flui_painting::paint::VertexBlendMode,
+}
+
+/// Appends to `list` the triangle list `indices` stand for under `mode`: a list
+/// keeps its whole triangles, a strip's `k`-th triangle is `(i[k], i[k+1], i[k+2])`
+/// with every odd one wound back to `(i[k+1], i[k], i[k+2])`, and a fan's turns
+/// about `i[0]`.
+fn expand_triangle_list(
+    mode: flui_painting::paint::VertexMode,
+    indices: &[u32],
+    list: &mut Vec<u32>,
+) {
+    use flui_painting::paint::VertexMode;
+    match mode {
+        VertexMode::Triangles => {
+            list.extend_from_slice(&indices[..indices.len() - indices.len() % 3]);
+        }
+        VertexMode::TriangleStrip => {
+            list.reserve(3 * (indices.len() - 2));
+            for (k, triangle) in indices.windows(3).enumerate() {
+                if k % 2 == 0 {
+                    list.extend_from_slice(triangle);
+                } else {
+                    list.extend_from_slice(&[triangle[1], triangle[0], triangle[2]]);
+                }
+            }
+        }
+        VertexMode::TriangleFan => {
+            list.reserve(3 * (indices.len() - 2));
+            for pair in indices[1..].windows(2) {
+                list.extend_from_slice(&[indices[0], pair[0], pair[1]]);
+            }
+        }
+    }
+}
 
 /// The local-space bounding box of tessellated positions; empty at the origin
 /// for no positions.
@@ -1404,6 +1583,24 @@ fn positions_bounds(positions: &[[f32; 2]]) -> Rect<f64> {
         [l.min(x), t.min(y), r.max(x), b.max(y)]
     });
     Rect::from_ltrb(left, top, right, bottom)
+}
+
+/// The device standard deviations, along x and y, of `filter`'s blur under
+/// the CTM: its logical sigma times each device axis's scale
+/// ([`GpuStateStack::device_blur_scales`]), so a scale of `(2, 0.5)` blurs
+/// four times wider across than down. `None` when either is not finite and
+/// positive.
+fn device_mask_sigma(
+    state: &GpuStateStack,
+    filter: flui_painting::paint::MaskFilter,
+) -> Option<[f32; 2]> {
+    let sigma = state
+        .device_blur_scales()
+        .map(|scale| (filter.sigma() * scale) as f32);
+    sigma
+        .iter()
+        .all(|sigma| sigma.is_finite() && *sigma > 0.0)
+        .then_some(sigma)
 }
 
 /// The paint a tessellated stroke thinner than a pixel draws with
@@ -1483,8 +1680,37 @@ mod tests {
     use super::super::SegmentPool;
     use super::*;
 
+    use flui_painting::paint::{VertexBlendMode, VertexMode};
+
+    fn mesh(
+        mode: VertexMode,
+        vertices: &[Point<f64>],
+        tex_coords: Option<&[Point<f64>]>,
+        indices: &[u32],
+    ) -> flui_painting::VertexMesh {
+        flui_painting::VertexMesh::new(
+            mode,
+            vertices.to_vec(),
+            None,
+            tex_coords.map(<[Point<f64>]>::to_vec),
+            indices.to_vec(),
+        )
+    }
+
+    const TRIANGLE: [Point<f64>; 3] = [
+        Point::new(0.0, 0.0),
+        Point::new(10.0, 0.0),
+        Point::new(0.0, 10.0),
+    ];
+
+    /// An index past the vertex count is recorded as a typed geometry error, and
+    /// nothing of the mesh is recorded. With no scope open, as here, the error is
+    /// the frame's; inside a list's scope it is the list's fault (ADR-0463 §2).
+    ///
+    /// Red-check: drop the `record_error` of the index check in `draw_vertices` (or
+    /// return before it) and the result stays `Ok`.
     #[test]
-    fn draw_vertices_rejects_out_of_bounds_indices_and_non_finite_coords() {
+    fn a_vertex_index_past_the_vertex_count_is_refused_at_recording() {
         let mut batcher = DrawBatcher::new();
         let mut segment = Box::new(DrawSegment::new());
         let mut draw_order = Vec::new();
@@ -1497,17 +1723,114 @@ mod tests {
         let state = GpuStateStack::new();
         let paint = Paint::fill(Color::RED);
 
-        // Out-of-bounds index (99 >= 3) must be rejected without emitting geometry.
-        let tri = [
-            Point::new(0.0, 0.0),
-            Point::new(10.0, 0.0),
-            Point::new(0.0, 10.0),
-        ];
-        batcher.draw_vertices(&mut target, &state, &tri, None, None, &[0, 1, 99], &paint);
+        batcher.draw_vertices(
+            &mut target,
+            &state,
+            &mesh(VertexMode::Triangles, &TRIANGLE, None, &[0, 1, 99]),
+            VertexBlendMode::Modulate,
+            &paint,
+        );
         assert!(
             target.segment.vertices.is_empty() && target.segment.tess_batches.is_empty(),
-            "out-of-bounds vertex index must be rejected"
+            "an index past the vertex count records no geometry"
         );
+        assert!(
+            matches!(
+                target.segment.budget.error(),
+                Some(crate::record::command_ir::RecordError::Geometry(
+                    crate::error::GeometryError::VertexIndexOutOfRange {
+                        index: 99,
+                        vertex_count: 3,
+                    }
+                ))
+            ),
+            "{:?}",
+            target.segment.budget.error()
+        );
+        assert!(target.segment.recording_result().is_err());
+    }
+
+    /// A strip whose triangle list the budget cannot hold fails the frame with a
+    /// `Limit` before the list is built: its `n` indices fit, its `3(n − 2)` do not.
+    ///
+    /// Red-check: replace the `admits_elements` check with `true` and the scratch list
+    /// grows to the expansion before the arena refuses it.
+    #[test]
+    fn a_strip_expansion_past_the_index_limit_is_refused_before_it_is_built() {
+        const STRIP: usize = 1000;
+        let mut batcher = DrawBatcher::new();
+        let mut segment = Box::new(DrawSegment::new());
+        // The strip's own vertices and indices fit; its expansion does not.
+        segment.budget = crate::record::budget::RecordingBudget::new(usize::MAX, 2 * STRIP);
+        let mut draw_order = Vec::new();
+        let mut pool = SegmentPool::new();
+        let mut target = RecordTarget {
+            segment: &mut segment,
+            order: &mut draw_order,
+            pool: &mut pool,
+        };
+        let state = GpuStateStack::new();
+        let vertices: Vec<Point<f64>> = (0..STRIP)
+            .map(|i| Point::new((i / 2) as f64, (i % 2) as f64))
+            .collect();
+        let indices: Vec<u32> = (0..STRIP as u32).collect();
+
+        batcher.draw_vertices(
+            &mut target,
+            &state,
+            &mesh(VertexMode::TriangleStrip, &vertices, None, &indices),
+            VertexBlendMode::Modulate,
+            &Paint::fill(Color::RED),
+        );
+        assert!(
+            matches!(
+                target.segment.budget.error(),
+                Some(crate::record::command_ir::RecordError::Limit {
+                    resource: "vertex mesh triangle list",
+                    requested,
+                    limit,
+                }) if requested == STRIP + 3 * (STRIP - 2) && limit == 2 * STRIP
+            ),
+            "{:?}",
+            target.segment.budget.error()
+        );
+        assert_eq!(
+            batcher.scratch_indices.capacity(),
+            0,
+            "the triangle list is not built"
+        );
+        assert!(target.segment.vertices.is_empty());
+    }
+
+    /// The triangle list a strip and a fan expand to, both windings of a strip
+    /// included.
+    #[test]
+    fn vertex_modes_expand_to_their_triangle_lists() {
+        let mut list = Vec::new();
+        expand_triangle_list(VertexMode::TriangleStrip, &[0, 1, 2, 3, 4], &mut list);
+        assert_eq!(list, [0, 1, 2, 2, 1, 3, 2, 3, 4]);
+        list.clear();
+        expand_triangle_list(VertexMode::TriangleFan, &[0, 1, 2, 3, 4], &mut list);
+        assert_eq!(list, [0, 1, 2, 0, 2, 3, 0, 3, 4]);
+        list.clear();
+        expand_triangle_list(VertexMode::Triangles, &[0, 1, 2, 3, 4], &mut list);
+        assert_eq!(list, [0, 1, 2], "a trailing partial triangle is dropped");
+    }
+
+    #[test]
+    fn draw_vertices_rejects_non_finite_coords_and_mismatched_streams() {
+        let mut batcher = DrawBatcher::new();
+        let mut segment = Box::new(DrawSegment::new());
+        let mut draw_order = Vec::new();
+        let mut pool = SegmentPool::new();
+        let mut target = RecordTarget {
+            segment: &mut segment,
+            order: &mut draw_order,
+            pool: &mut pool,
+        };
+        let state = GpuStateStack::new();
+        let paint = Paint::fill(Color::RED);
+        let tri = TRIANGLE;
 
         // Non-finite vertex position must be rejected.
         let nan_tri = [
@@ -1518,10 +1841,8 @@ mod tests {
         batcher.draw_vertices(
             &mut target,
             &state,
-            &nan_tri,
-            None,
-            None,
-            &[0, 1, 2],
+            &mesh(VertexMode::Triangles, &nan_tri, None, &[0, 1, 2]),
+            VertexBlendMode::Modulate,
             &paint,
         );
         assert!(
@@ -1538,10 +1859,8 @@ mod tests {
         batcher.draw_vertices(
             &mut target,
             &state,
-            &tri,
-            None,
-            Some(&bad_uv),
-            &[0, 1, 2],
+            &mesh(VertexMode::Triangles, &tri, Some(&bad_uv), &[0, 1, 2]),
+            VertexBlendMode::Modulate,
             &paint,
         );
         assert!(
@@ -1556,10 +1875,8 @@ mod tests {
         batcher.draw_vertices(
             &mut target,
             &state,
-            &tri,
-            None,
-            Some(&short_uv),
-            &[0, 1, 2],
+            &mesh(VertexMode::Triangles, &tri, Some(&short_uv), &[0, 1, 2]),
+            VertexBlendMode::Modulate,
             &paint,
         );
         assert!(
@@ -1616,5 +1933,51 @@ mod tests {
                 && target.order.is_empty(),
             "non-finite line endpoints or stroke_width must emit no geometry"
         );
+    }
+
+    /// Records `path` under a uniform `scale` and tells whether a mesh reached the segment
+    /// or an advanced-blend shape.
+    fn records_a_mesh(path: &Path, paint: &Paint, scale: f32) -> bool {
+        let mut batcher = DrawBatcher::new();
+        let mut segment = Box::new(DrawSegment::new());
+        let mut draw_order = Vec::new();
+        let mut pool = SegmentPool::new();
+        let mut target = RecordTarget {
+            segment: &mut segment,
+            order: &mut draw_order,
+            pool: &mut pool,
+        };
+        let mut state = GpuStateStack::new();
+        state.scale(scale, scale);
+        batcher.draw_path(&mut target, &state, path, paint);
+        !target.segment.vertices.is_empty()
+            || target
+                .order
+                .iter()
+                .any(|item| matches!(item, crate::record::command_ir::DrawItem::AdvancedShape(_)))
+    }
+
+    /// The tessellator keeps a mesh finite in local space, and a transform can still carry a
+    /// vertex past the `f32` range: such a mesh draws nothing rather than reach the GPU, on the
+    /// Porter-Duff route and on the advanced-blend one.
+    #[test]
+    fn a_mesh_the_transform_carries_past_f32_draws_nothing() {
+        let mut path = Path::new();
+        path.move_to(Point::new(0.0, 0.0));
+        path.line_to(Point::new(3.0e38, 0.0));
+        path.line_to(Point::new(20.0, 20.0));
+        path.close();
+        for blend_mode in [BlendMode::SrcOver, BlendMode::Multiply] {
+            let mut paint = Paint::fill(Color::RED);
+            paint.blend_mode = blend_mode;
+            assert!(
+                records_a_mesh(&path, &paint, 1.0),
+                "{blend_mode:?}: a path reaching 3e38 draws at scale 1"
+            );
+            assert!(
+                !records_a_mesh(&path, &paint, 2.0),
+                "{blend_mode:?}: a scale of 2 carries 3e38 past f32, and the mesh draws nothing"
+            );
+        }
     }
 }

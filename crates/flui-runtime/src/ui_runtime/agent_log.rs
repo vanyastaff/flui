@@ -101,6 +101,19 @@ fn entry_of(seq: u64, report: &FrameFailureReport, detail: FrameFailureDetail) -
             kept(&detail.context_text(context)).filter(|path| !path.is_empty()),
             *internal_invariant,
         ),
+        FrameFailureKind::PaintPanic {
+            site,
+            message,
+            internal_invariant,
+            context,
+            ..
+        } => (
+            LogEntryKind::PaintPanic,
+            kept(message),
+            Some(site.to_string()),
+            kept(&detail.context_text(context)).filter(|path| !path.is_empty()),
+            *internal_invariant,
+        ),
         FrameFailureKind::CallbackPanic {
             message,
             internal_invariant,
@@ -142,6 +155,13 @@ fn entry_of(seq: u64, report: &FrameFailureReport, detail: FrameFailureDetail) -
             false,
         ),
         FrameFailureKind::DeviceLost { .. } => (LogEntryKind::DeviceLost, None, None, None, false),
+        FrameFailureKind::GpuFault { fault } => (
+            LogEntryKind::GpuFault,
+            None,
+            Some(fault.name().to_owned()),
+            None,
+            false,
+        ),
     };
     let mut entry = LogEntry::new(seq, kind, frame_dropped)
         .internal_invariant(internal_invariant)
@@ -237,8 +257,8 @@ mod tests {
     use super::ENTRIES_HELD;
     use crate::frame_failure::{
         DeviceRecovery, FailureDisposition, FrameFailureDetail, FrameFailureHandler,
-        FrameFailureKind, FrameFailureReport, PanicText, SamplingFailure, SamplingFailureOrigin,
-        SamplingStage, SegmentPhase,
+        FrameFailureKind, FrameFailureReport, PaintPanicSite, PanicText, SamplingFailure,
+        SamplingFailureOrigin, SamplingStage, SegmentPhase,
     };
     use crate::ui_runtime::UiRuntime;
 
@@ -493,6 +513,13 @@ mod tests {
                 FrameFailureDetail::Verbatim,
                 (LogEntryKind::DeviceLost, None, None, false),
             ),
+            (
+                FrameFailureKind::GpuFault {
+                    fault: flui_foundation::GpuFault::OutOfMemory,
+                },
+                FrameFailureDetail::Verbatim,
+                (LogEntryKind::GpuFault, Some("out_of_memory"), None, false),
+            ),
         ];
         for (seq, (kind, detail, (entry_kind, site, message, invariant))) in (1_u64..).zip(cases) {
             let dropped = !matches!(
@@ -517,6 +544,70 @@ mod tests {
                     entry.path.as_deref(),
                 ),
                 (seq, entry_kind, site, message, invariant, dropped, 3, None),
+            );
+        }
+
+        // A render object's paint panic is contained in its node: the entry names its site and
+        // its path, and keeps its text only where the runtime keeps text.
+        let render_id = flui_foundation::RenderId::new(5);
+        let context = TreeContext::new(
+            [flui_foundation::PathEntry::new(
+                "RenderTrip",
+                render_id.into(),
+            )],
+            flui_foundation::CreationSite::here(),
+        );
+        let path = context.to_string();
+        let paint_panic = |site, context: &TreeContext| FrameFailureKind::PaintPanic {
+            render_object: "RenderTrip",
+            render_id,
+            site,
+            message: PanicText::Verbatim("BUG: the trip failed".into()),
+            internal_invariant: true,
+            context: context.clone(),
+            unreported: 0,
+        };
+        let paint_cases = [
+            (
+                paint_panic(PaintPanicSite::Paint, &context),
+                FrameFailureDetail::Verbatim,
+                (
+                    Some("paint"),
+                    Some("BUG: the trip failed"),
+                    Some(path.as_str()),
+                ),
+            ),
+            (
+                paint_panic(PaintPanicSite::LayerUpdate, &context),
+                FrameFailureDetail::Verbatim,
+                (
+                    Some("layer_update"),
+                    Some("BUG: the trip failed"),
+                    Some(path.as_str()),
+                ),
+            ),
+            (
+                paint_panic(PaintPanicSite::Paint, &TreeContext::default()),
+                FrameFailureDetail::Verbatim,
+                (Some("paint"), Some("BUG: the trip failed"), None),
+            ),
+        ];
+        for (seq, (kind, detail, (site, message, path))) in (1_u64..).zip(paint_cases) {
+            let entry = super::entry_of(
+                seq,
+                &report(address, kind, FailureDisposition::Contained, 0),
+                detail,
+            );
+            assert_eq!(
+                (
+                    entry.kind,
+                    entry.site.as_deref(),
+                    entry.message.as_deref(),
+                    entry.internal_invariant,
+                    entry.frame_dropped,
+                    entry.path.as_deref(),
+                ),
+                (LogEntryKind::PaintPanic, site, message, true, false, path),
             );
         }
     }

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use flui_foundation::panic::contain_os_entry;
 
 use crate::{
-    device::{backend::Attempt, domain::DeviceDomain, probe::GpuDevice},
+    device::{backend::Attempt, domain::DeviceDomain, probe::GpuDevice, report::DeviceReport},
     error::{Error, Result},
     executor::{DeviceRequestId, DeviceWaker, SlotId},
     frame::painter_reports::PainterReports,
@@ -26,6 +26,15 @@ pub(crate) enum DeviceRecipe {
 }
 
 impl DeviceRecipe {
+    /// The report of a device this recipe asked `adapter` for: `None` for an
+    /// offscreen device, which no backend attempt chose.
+    pub(crate) fn report(self, adapter: &wgpu::Adapter) -> Option<DeviceReport> {
+        match self {
+            Self::Probed(attempt) => Some(DeviceReport::from_adapter(attempt, adapter)),
+            Self::Offscreen(_) => None,
+        }
+    }
+
     /// An adapter on `instance` that presents to `surface` when one is named,
     /// and its device.
     pub(super) async fn request(
@@ -109,12 +118,13 @@ fn block_on<T>(request: impl std::future::Future<Output = Result<T>>) -> Result<
     Err(Error::GpuUnavailable)
 }
 
-/// Route the device's faults through `tracing`, and mark the domain lost when
-/// the driver reports the device gone, so the next window frame answers
-/// [`Error::DeviceLost`] instead of failing blind.
+/// Mark the domain lost when the driver reports the device gone, so the next
+/// window frame answers [`Error::DeviceLost`] instead of failing blind. The
+/// device's other errors go to the record the domain installed when it was
+/// made (`device::frame_errors`, ADR-0460 §1).
 ///
-/// wgpu calls both closures from inside its own calls (a submit, a poll,
-/// `Device::destroy`), so each is an entry from outside the crate: the log (a
+/// wgpu calls the closure from inside its own calls (a submit, a poll,
+/// `Device::destroy`), so it is an entry from outside the crate: the log (a
 /// subscriber is user code), the owner's `loss_wake` and the release of the
 /// domain run contained, and the domain is marked lost before any
 /// of them, so a panic in one still leaves the loss recorded and never unwinds
@@ -125,14 +135,6 @@ pub(super) fn install_device_diagnostics(
     loss_wake: Option<Arc<dyn Fn() + Send + Sync>>,
 ) {
     let device = domain.device();
-    device.on_uncaptured_error(Arc::new(|error: wgpu::Error| {
-        contain_os_entry("wgpu uncaptured error", || {
-            tracing::error!(
-                %error,
-                "wgpu uncaptured error (validation / out-of-memory / internal)",
-            );
-        });
-    }));
     let lost = Arc::downgrade(domain);
     device.set_device_lost_callback(move |reason, message| {
         let domain = lost.upgrade();
@@ -301,6 +303,9 @@ impl GpuContext {
         }
         self.blit = None;
         self.painter_reports = PainterReports::default();
+        // The ledger counted the old device's objects; the windows forget
+        // their charges with it. The application's budget stays.
+        self.kept_memory = None;
         for (_, record) in self.slots.iter_mut() {
             record.leave_device();
         }
@@ -349,7 +354,20 @@ impl GpuContext {
             self.warm_slot(id);
         }
         let slots = &self.slots;
-        self.refusals.take(|id| slots.get(id).is_some())
+        let refused = self.refusals.take(|id| slots.get(id).is_some());
+        // Logged once the install is committed: a subscriber is code the
+        // context does not own, and one that panics here leaves a context
+        // that renders. A rebuild asks the same backend again, which may
+        // answer with another adapter than the lost device's.
+        if let Some(report) = self.device_report() {
+            tracing::info!(
+                target: "flui.gpu",
+                event = "gpu_device_installed",
+                %report,
+                "GPU device installed"
+            );
+        }
+        refused
     }
 }
 

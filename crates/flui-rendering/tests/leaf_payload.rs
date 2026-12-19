@@ -5,7 +5,7 @@ use flui_rendering::{
     TextContextHandle,
     constraints::BoxConstraints,
     context::{BoxHitTestContext, BoxLayoutContext},
-    error::{PoisonPhase, RenderError},
+    error::RenderError,
     parent_data::BoxParentData,
     protocol::BoxProtocol,
     storage::RenderEntry,
@@ -53,13 +53,7 @@ fn failure_then_replacement(failure: u8) {
         .layout_leaf_only(constraints, text.source(), false)
         .expect_err("source must refuse layout");
     assert!(
-        matches!(
-            error,
-            RenderError::Poisoned {
-                phase: PoisonPhase::Layout,
-                ..
-            }
-        ),
+        matches!(error, RenderError::Poisoned { .. }),
         "original layout failure must remain authoritative: {error:?}"
     );
     entry = RenderEntry::<BoxProtocol>::new(Box::new(Source { failure: 0 }));
@@ -199,13 +193,7 @@ fn nonleaf_failure_then_replacement(sliver: bool, failure: u8) {
         );
     } else {
         assert!(
-            matches!(
-                result,
-                Err(RenderError::Poisoned {
-                    phase: PoisonPhase::Layout,
-                    ..
-                })
-            ),
+            matches!(result, Err(RenderError::Poisoned { .. })),
             "original nonleaf layout failure remains authoritative: {result:?}"
         );
     }

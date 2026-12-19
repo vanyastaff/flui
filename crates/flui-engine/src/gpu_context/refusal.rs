@@ -1,0 +1,155 @@
+//! What a context does with a frame whose work the device refused
+//! (ADR-0460 §2): the objects such a frame made may be invalid, and they live
+//! only in what the painter and the slot's external textures hold, so both
+//! are let go before the frame returns its [`Error::Gpu`].
+
+use flui_foundation::{GpuFault, memory::MemoryPressureLevel, panic::FirstPanic};
+
+use crate::{
+    blit::SurfaceBlitter,
+    error::{Error, Result},
+    executor::SlotId,
+    gpu_context::GpuContext,
+    painter::FramePainter,
+    pipelines::WarmupScope,
+};
+
+/// What a slot's frame made ready before its frame protocol opens the
+/// frame's window ([`GpuContext::prepare_frame`]).
+pub(super) struct PreparedFrame {
+    /// Whether the slot's uploads wrote to the queue.
+    pub(super) wrote: bool,
+    pub(super) painter: Box<FramePainter>,
+    pub(super) blit: SurfaceBlitter,
+}
+
+impl GpuContext {
+    /// Makes a frame of `slot` ready under an error window of its own: the
+    /// slot's external textures are put on the device, and the painter, its
+    /// pipelines warmed as `warmup` orders, and the blitter checked out,
+    /// built when none is kept. All of it runs before the frame protocol
+    /// opens the frame's window, so an allocation the device refused here
+    /// would otherwise be logged and fail a later frame as a stranger's
+    /// `Validation`.
+    ///
+    /// A panic of the steps is resumed after the slot's textures left the
+    /// device when the window caught a fault, which is kept for the executor
+    /// (`RasterBackend::take_unwound_fault`).
+    ///
+    /// # Errors
+    /// [`Error::Gpu`] with the first fault the steps raised: the painter,
+    /// its pipelines and the blitter are dropped, since what they made may
+    /// be what the device refused, and the slot's textures leave the device,
+    /// so the next frame builds and uploads them again.
+    pub(super) fn prepare_frame(
+        &mut self,
+        slot: SlotId,
+        format: wgpu::TextureFormat,
+        size: (u32, u32),
+        warmup: WarmupScope,
+    ) -> Result<PreparedFrame> {
+        let window = self.domain.frame_errors().open();
+        let mut caught = FirstPanic::new();
+        let prepared = caught.contain(|| {
+            let wrote = self.prepare_textures(slot);
+            let (painter, blit) = self.after_uploads(wrote, |this| {
+                // The blitter first: once the painter is out of `self`, a
+                // panic here would drop it with the ledger it holds.
+                let blit = this.blit.take().unwrap_or_else(|| {
+                    let cache = this.driver_cache().cloned();
+                    SurfaceBlitter::with_domain(std::sync::Arc::clone(&this.domain), cache)
+                });
+                let painter = this.take_painter(format, size, warmup);
+                (painter, blit)
+            });
+            PreparedFrame {
+                wrote,
+                painter,
+                blit,
+            }
+        });
+        let Some(prepared) = prepared else {
+            window.close_unwound();
+            self.after_unwound_fault(slot, &mut caught);
+            caught.resume();
+            unreachable!("BUG: a contained call that did not return holds its panic")
+        };
+        let Some(captured) = window.close() else {
+            return Ok(prepared);
+        };
+        let PreparedFrame {
+            wrote,
+            mut painter,
+            blit,
+        } = prepared;
+        if wrote {
+            let _flushed = caught.contain(|| self.flush_texture_writes());
+        }
+        self.painter_reports.gather(&mut painter);
+        // The windows' retained images stay, counted by the ledger kept here;
+        // what the painter's holders held retires with them.
+        self.kept_memory = Some(painter.take_surviving_ledger());
+        let _dropped = caught.contain(move || drop((painter, blit)));
+        let _settled = caught.contain(|| self.after_fault(slot, captured.fault));
+        self.resume_refused(caught, captured.fault);
+        Err(Error::from(captured))
+    }
+
+    /// Lets go of `painter`, whose frame the device refused, as of a painter
+    /// whose frame unwound: its caches, atlas and recordings go and its
+    /// pipelines stay for the next painter (ADR-0305 §7). A panic in the drop
+    /// joins `caught`.
+    pub(super) fn reset_faulted_painter(
+        &mut self,
+        slot: SlotId,
+        painter: Box<FramePainter>,
+        caught: &mut FirstPanic,
+        fault: GpuFault,
+    ) {
+        self.keep_pipelines(painter, caught);
+        let _settled = caught.contain(|| self.after_fault(slot, fault));
+    }
+
+    /// Resumes the panic `caught` holds from the cleanup of a frame the
+    /// device refused with `fault`, if any, with `fault` kept for the
+    /// executor (`RasterBackend::take_unwound_fault`): the fault, not the
+    /// cleanup's panic, decides the frame's status.
+    pub(super) fn resume_refused(&self, caught: FirstPanic, fault: GpuFault) {
+        if caught.is_held() {
+            self.domain.frame_errors().keep_unwound(fault);
+        }
+        caught.resume();
+    }
+
+    /// The fault of a frame of `slot` that unwound, when one was captured,
+    /// answered as [`Self::reset_faulted_painter`] answers a refused frame.
+    /// The painter is already let go by the unwind; the fault stays for the
+    /// executor to take (`RasterBackend::take_unwound_fault`).
+    pub(super) fn after_unwound_fault(&mut self, slot: SlotId, caught: &mut FirstPanic) {
+        if let Some(fault) = self.domain.frame_errors().unwound() {
+            let _settled = caught.contain(|| self.after_fault(slot, fault));
+        }
+    }
+
+    /// Runs once the painter is let go, on every exit of a refused frame:
+    /// `slot`'s external textures leave the device, since an upload of
+    /// theirs may be what the device refused, and a frame out of memory also
+    /// gives back what the ledger's order takes under `Critical` pressure
+    /// (`GpuContext::give_back_memory`): the windows' spares, the blitter's
+    /// pipelines and sampler, and what the device holds for work it
+    /// finished. A fault is one frame's, so the windows go on keeping a
+    /// spare; only a notice of the OS holds them back.
+    fn after_fault(&mut self, slot: SlotId, fault: GpuFault) {
+        if let Some(kept) = self
+            .slots
+            .get_mut(slot)
+            .and_then(|record| record.textures.as_mut())
+        {
+            kept.leave_device();
+        }
+        if fault == GpuFault::OutOfMemory {
+            self.release_spares();
+            self.give_back_memory(MemoryPressureLevel::Critical);
+        }
+    }
+}

@@ -359,8 +359,10 @@ pub(crate) enum ShaderGeometry<'a> {
         radii_x: [f32; 4],
         radii_y: [f32; 4],
     },
-    /// Triangles in the local space of the draw, inside its bounds. The
-    /// triangles are the coverage; the gradient is evaluated where they land.
+    /// Triangles in the local space of the draw, inside its bounds, except
+    /// a fragment program's fill past its box ([`DrawBatcher::fill_past_box`]).
+    /// The triangles are the coverage; the gradient is evaluated where they
+    /// land.
     Mesh {
         positions: &'a [[f32; 2]],
         indices: &'a [u32],
@@ -669,6 +671,65 @@ impl DrawBatcher {
             blend,
             mesh,
         );
+    }
+
+    /// Fills `cover` with `paint`'s shader, whose local coordinates are those
+    /// of a draw over `uv_box`; `false` when the shader is not a fragment
+    /// program or `uv_box` has no area, and nothing is recorded.
+    ///
+    /// A fragment program's `uv` spans the box it fills, and past the box's
+    /// edges its fringe takes the edge's `uv`. A fill of `cover` alone would
+    /// stretch `uv` across `cover`; this one is a mesh of the nine cells the
+    /// box's edges cut `cover` into, so a vertex on the box carries its exact
+    /// `uv` and one past it the edge's, which `vs_mesh` clamps to. A
+    /// gradient or an image shader reads local coordinates and needs none of
+    /// this.
+    pub(crate) fn fill_past_box(
+        target: &mut RecordTarget<'_>,
+        state: &GpuStateStack,
+        uv_box: Rect<f64>,
+        cover: Rect<f64>,
+        paint: &Paint,
+    ) -> bool {
+        let is_program = paint
+            .shader
+            .as_ref()
+            .is_some_and(|shader| matches!(shader.unwrap_color_space().0, Shader::Fragment(_)));
+        if !is_program || uv_box.width() <= 0.0 || uv_box.height() <= 0.0 {
+            return false;
+        }
+        let edges = |cover_low: f64, low: f64, high: f64, cover_high: f64| {
+            [cover_low.min(low), low, high, cover_high.max(high)].map(|edge| edge as f32)
+        };
+        let xs = edges(cover.left(), uv_box.left(), uv_box.right(), cover.right());
+        let ys = edges(cover.top(), uv_box.top(), uv_box.bottom(), cover.bottom());
+        let positions: Vec<[f32; 2]> = ys
+            .iter()
+            .flat_map(|&y| xs.iter().map(move |&x| [x, y]))
+            .collect();
+        let indices: Vec<u32> = (0..3_u32)
+            .flat_map(|row| (0..3_u32).map(move |column| row * 4 + column))
+            .flat_map(|corner| {
+                [
+                    corner,
+                    corner + 1,
+                    corner + 4,
+                    corner + 1,
+                    corner + 5,
+                    corner + 4,
+                ]
+            })
+            .collect();
+        Self::dispatch_shader(
+            target,
+            state,
+            uv_box,
+            paint,
+            ShaderGeometry::Mesh {
+                positions: &positions,
+                indices: &indices,
+            },
+        )
     }
 
     /// Dispatch a shader paint over `geometry` — a filled rect/rrect/circle's
@@ -1010,6 +1071,64 @@ impl DrawBatcher {
         geometry: ShaderGeometry<'_>,
         payload: crate::record::command_ir::ShaderFillPayload,
     ) -> bool {
+        Self::push_shader_fill(target, state, bounds, paint, payload, |target, bounds| {
+            match geometry {
+                ShaderGeometry::RoundedBox { radii_x, radii_y } => Some((radii_x, radii_y, None)),
+                ShaderGeometry::Mesh { positions, indices } => {
+                    if indices.is_empty() {
+                        return None;
+                    }
+                    let mesh_bytes = positions
+                        .len()
+                        .saturating_mul(std::mem::size_of::<[f32; 2]>())
+                        .saturating_add(indices.len().saturating_mul(std::mem::size_of::<u32>()));
+                    let mesh_elements = positions.len().saturating_add(indices.len());
+                    if !target.segment.budget.charge(mesh_bytes, mesh_elements) {
+                        return None;
+                    }
+                    let (left, top) = (bounds.left(), bounds.top());
+                    let (width, height) = (bounds.width(), bounds.height());
+                    let unit_positions: Vec<[f32; 2]> = positions
+                        .iter()
+                        .map(|&[x, y]| {
+                            [
+                                ((f64::from(x) - left) / width) as f32,
+                                ((f64::from(y) - top) / height) as f32,
+                            ]
+                        })
+                        .collect();
+                    Some((
+                        [0.0; 4],
+                        [0.0; 4],
+                        Some(crate::record::command_ir::ShaderFillMesh::Positions {
+                            positions: unit_positions,
+                            indices: indices.to_vec(),
+                        }),
+                    ))
+                }
+            }
+        })
+    }
+
+    /// Seals the open segment and places a [`crate::record::command_ir::ShaderFillOp`]
+    /// over `bounds` in the draw order. `shape` gives the op's corner radii and mesh once
+    /// the bounds and the transform are known to be representable, charging the budget
+    /// for what it builds; `None` draws nothing. `true`: the paint is handled.
+    pub(super) fn push_shader_fill(
+        target: &mut RecordTarget<'_>,
+        state: &GpuStateStack,
+        bounds: Rect<f64>,
+        paint: &Paint,
+        payload: crate::record::command_ir::ShaderFillPayload,
+        shape: impl FnOnce(
+            &mut RecordTarget<'_>,
+            Rect<f64>,
+        ) -> Option<(
+            [f32; 4],
+            [f32; 4],
+            Option<crate::record::command_ir::ShaderFillMesh>,
+        )>,
+    ) -> bool {
         if !bounds.left().is_finite()
             || !bounds.top().is_finite()
             || !bounds.width().is_finite()
@@ -1054,33 +1173,8 @@ impl DrawBatcher {
                 return true;
             }
         }
-        let (corner_radii, corner_radii_y, mesh) = match geometry {
-            ShaderGeometry::RoundedBox { radii_x, radii_y } => (radii_x, radii_y, None),
-            ShaderGeometry::Mesh { positions, indices } => {
-                if indices.is_empty() {
-                    return true;
-                }
-                let mesh_bytes = positions
-                    .len()
-                    .saturating_mul(std::mem::size_of::<[f32; 2]>())
-                    .saturating_add(indices.len().saturating_mul(std::mem::size_of::<u32>()));
-                let mesh_elements = positions.len().saturating_add(indices.len());
-                if !target.segment.budget.charge(mesh_bytes, mesh_elements) {
-                    return true;
-                }
-                let (left, top) = (bounds.left(), bounds.top());
-                let (width, height) = (bounds.width(), bounds.height());
-                let unit_positions: Vec<[f32; 2]> = positions
-                    .iter()
-                    .map(|&[x, y]| {
-                        [
-                            ((f64::from(x) - left) / width) as f32,
-                            ((f64::from(y) - top) / height) as f32,
-                        ]
-                    })
-                    .collect();
-                ([0.0; 4], [0.0; 4], Some((unit_positions, indices.to_vec())))
-            }
+        let Some((corner_radii, corner_radii_y, mesh)) = shape(target, bounds) else {
+            return true;
         };
         let attachment_to_root = target.segment.attachment_to_root;
         let clip = state.clip_chain();

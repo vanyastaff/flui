@@ -36,10 +36,6 @@ fn sdr_surface_selection_rejects_incompatible_pairs() {
     ] {
         let error = crate::surface::color::select_sdr(&surface_caps(&pairs))
             .expect_err("unsupported color contract");
-        assert_eq!(
-            error.recoverability(),
-            crate::error::Recoverability::Unrecoverable
-        );
         assert!(
             matches!(error, Error::UnsupportedSurfaceColorConfiguration { supported } if supported.len() == pairs.len())
         );
@@ -634,10 +630,14 @@ fn optimized_fxc_tessellated_clip_readback() {
         };
         // A mesh reaches the Specialized Shape Pipeline directly.
         canvas.draw_vertices(
-            vertices.clone(),
-            None,
-            None,
-            vec![0, 1, 2],
+            flui_painting::VertexMesh::new(
+                flui_painting::paint::VertexMode::Triangles,
+                vertices.clone(),
+                None,
+                None,
+                vec![0, 1, 2],
+            ),
+            flui_painting::paint::VertexBlendMode::Modulate,
             &Paint::fill(color).with_blend_mode(mode),
         );
         let mut builder = SceneBuilder::new();
@@ -650,6 +650,7 @@ fn optimized_fxc_tessellated_clip_readback() {
                 &scene,
                 None,
                 crate::record::cache::CachePolicy::Enabled,
+                crate::frame::clear::ClearColor::default(),
             )
             .expect("optimized FXC scene records through the window frame path");
         let mut encoder =
@@ -751,13 +752,18 @@ fn shader_mask_external_texture_registrations_follow_parent() {
         }
         assert_eq!(pixel(8, 8), &[255, 255, 255, 255], "outside mask unchanged");
     }
-    let error = capture
+    // A missing external ID is a fault of the list that samples it, which
+    // is left out of its frame (ADR-0463 §1).
+    capture
         .render_unmanaged(&scene(48.0, TextureId::new(74)))
-        .expect_err("missing external ID fails");
-    assert!(matches!(
-        error,
-        crate::Error::ExternalTexture(crate::ExternalTextureError::Unknown { id: 74 })
-    ));
+        .expect("a list sampling a missing external ID is left out");
+    let left_out = capture.read_rgba().expect("left-out readback");
+    let offset = (28 * 128 + 28) * 4;
+    assert_eq!(
+        &left_out[offset..offset + 4],
+        &[255, 255, 255, 255],
+        "nothing of the left-out list is drawn"
+    );
     capture
         .render_unmanaged(&scene(48.0, texture))
         .expect("mask painter recovers after failed lookup");

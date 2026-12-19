@@ -5,6 +5,9 @@
 - **Superseded-by:** [ADR-0333](ADR-0333-a-display-list-keeps-large-payloads-beside-its-commands.md) for
   how §3's large payloads are held (beside the op, not boxed, and `Path` not one pointer); §3 below
   states the current rule
+  [ADR-0465](ADR-0465-a-canvas-op-recorded-under-a-perspective-row-is-refused-at-recording-and-perspective-is-drawn-by-a-transform-layer.md)
+  for §4's count type and accessor (`RefusedOps`, `DisplayList::refused`, with a third reason for
+  an op under a perspective row); §4 below states the current rule
   [ADR-0371](ADR-0371-before-the-first-release-no-xtask-gate-holds-a-rule-about-the-sources.md)
   for the `xtask panic-messages` gate only (Confirmation): the rule stands and its reader confirms
   it.
@@ -44,7 +47,7 @@ and the readers of it in `flui-rendering` and `flui-engine`. At `e5ba8fe8f`:
 | Render objects already draw in local coordinates: the paint recorder translates each fresh canvas to the render object's origin in its layer, so the origin reaches every command through that command's own copy of the CTM | `crates/flui-rendering/src/context/paint.rs:300-308`; `crates/flui-rendering/src/pipeline/owner/paint.rs:771-772`, `:874-882` |
 | The runs of inline render objects merge into one picture per boundary, so nothing holds a render object's position once | `paint.rs:804`, `:1501-1503` |
 | The engine reinstalls the CTM unless the matrix equals the previous command's (16 comparisons per command); it composes in `f64` and narrows to `f32` after composing | `crates/flui-engine/src/layers/dispatcher.rs:134-161`; `crates/flui-engine/src/record/batches/shapes.rs:35`, `:60`, `:69`; `crates/flui-engine/src/record/batches/text.rs:67-83` |
-| A non-finite rectangle is recorded as given; the engine refuses it with `GeometryError::NonFinite`, and the layer walk returns that error, so the frame is not drawn | `drawing.rs:42-46`; `crates/flui-engine/src/record/clip_geometry.rs:257-275`; `crates/flui-engine/src/layers/walk.rs:105-108`, `:186` |
+| A non-finite rectangle is recorded as given; the engine refuses it with `GeometryError::NonFinite`, a fault of the list that holds it, which ADR-0463 leaves out of its frame while the rest of the scene draws | `drawing.rs:42-46`; `crates/flui-engine/src/record/clip_geometry.rs:257-275`; `crates/flui-engine/src/painter/chunk_scope.rs` |
 | `Canvas::draw_picture` has no production caller: one bench and one engine readback test | `drawing.rs:358-380`; `crates/flui-painting/benches/display_list_record.rs:82-95`; `crates/flui-engine/src/tests/clip_layer_readback.rs` |
 
 How is a recorded command represented so that its size is a checked bound, a render object's
@@ -99,7 +102,7 @@ pub struct DisplayList {
     bounds: Option<Rect<f64>>,
     damage: Option<DamageExtent>,
     volatile: Option<DamageExtent>,
-    non_finite: NonFiniteOps,               // §4
+    refused: RefusedOps,                    // §4
 }
 
 impl DisplayList {
@@ -194,11 +197,13 @@ The largest inline payloads are then `RRect`, `ClipRRect`, `ClipRSuperellipse`, 
 ```rust
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
-pub struct NonFiniteOps {
+pub struct RefusedOps {
     pub transform: usize,                   // ops recorded under a CTM with a non-finite element
     pub geometry: usize,                    // ops holding a non-finite value
+    pub perspective: usize,                 // ops under a CTM with a perspective row (ADR-0465)
+    pub dropped_mask_filters: usize,        // draws kept whole, drawn without their mask filter (ADR-0455 §2)
 }
-impl DisplayList { pub fn non_finite(&self) -> NonFiniteOps; }
+impl DisplayList { pub fn refused(&self) -> RefusedOps; }
 impl DrawOp { fn is_finite(&self) -> bool; }    // exhaustive, no wildcard
 ```
 
@@ -218,7 +223,11 @@ interns it. A refused op is handled by its kind, in a match with no wildcard:
 | `SaveLayer` | recorded with `bounds: None`, so the layer opens and its `RestoreLayer` stays paired |
 | `Save`, `Restore`, `RestoreLayer` | recorded under the identity: they hold no geometry, and every scope stays balanced |
 
-Each refusal counts in `NonFiniteOps` (saturating), `append` sums the counts, `Canvas::finish` emits
+Each refusal counts in `RefusedOps` (saturating). A draw of an image, an atlas, a vertex mesh, an
+arc or a double rounded rectangle whose paint holds a mask filter, which no engine route blurs
+(ADR-0455 §2), is no refusal: the list records it whole, it draws sharp, and it counts in
+`dropped_mask_filters` (`DrawOp::drops_mask_filter`, exhaustive like `is_finite`). `append` sums
+the counts, `Canvas::finish` emits
 one `tracing::warn!` when a count is not zero, and `Inspect` prints them. The canvas's finiteness
 `debug_assert!`s (`crates/flui-painting/src/canvas/transform.rs:12-13`, `:21-22`, `:30`, `:42-43`,
 and the NaN half of `drawing.rs:60-64`) are removed, so a release build and the dev profile CI runs
@@ -310,7 +319,7 @@ code, after the list is complete.
   `ptr::eq` transforms, a translation yields another, and the values are the CTMs),
   `appended_commands_keep_their_transforms`, `a_non_finite_op_is_refused_by_kind` (one row per
   variant and one for a non-finite CTM: a draw is absent, a clip is empty, a save-layer is
-  unbounded, the markers remain, `bounds()` and `damage_extent()` stay finite, and `non_finite()`
+  unbounded, the markers remain, `bounds()` and `damage_extent()` stay finite, and `refused()`
   counts the reason), `a_destructor_that_panics_during_reset_leaves_the_canvas_empty` and
   `a_destructor_that_panics_during_clear_leaves_the_list_empty`.
 - In `flui-engine`: `inline_picture_replay_owns_its_root_clips`

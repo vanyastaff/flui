@@ -205,8 +205,8 @@ impl HeadlessRenderer {
     /// The surface is cleared to opaque white before the scene is drawn, so
     /// any area the scene does not paint reads as white rather than
     /// uninitialized GPU memory. A capture returns once the work it submitted
-    /// has retired, refused or not, so the next one starts with the whole
-    /// prepared budget. A capture that failed or unwound costs the
+    /// has retired, refused or not, so the next one starts with no submission
+    /// pending and nothing retiring in the memory ledger. A capture that failed or unwound costs the
     /// next one a fresh painter, not a failure.
     ///
     /// # Errors
@@ -217,7 +217,7 @@ impl HeadlessRenderer {
     /// when the readback's copy does not finish in time; otherwise [`Error`]
     /// when the render pass fails.
     pub fn render_scene(&self, scene: &flui_layer::Scene, size: (u32, u32)) -> Result<Vec<u8>> {
-        self.render_content(scene.version(), size)
+        self.render_content(scene, size)
     }
 
     /// [`render_scene`](Self::render_scene) for a tree the caller keeps, made
@@ -226,7 +226,20 @@ impl HeadlessRenderer {
     /// # Errors
     /// As [`render_scene`](Self::render_scene).
     pub fn render_layer_tree(&self, tree: &LayerTree, size: (u32, u32)) -> Result<Vec<u8>> {
-        self.render_content(&flui_layer::SceneVersion::from_tree(tree), size)
+        self.render_content(
+            &flui_layer::Scene::from_version(flui_layer::SceneVersion::from_tree(tree)),
+            size,
+        )
+    }
+
+    /// What the last SDR capture's walk and recording did: zero before the
+    /// first capture and after one that failed.
+    #[cfg(test)]
+    pub(crate) fn last_counters(&self) -> crate::frame::protocol::RasterCounters {
+        let capture = self.capture.borrow();
+        capture
+            .slot
+            .map_or_else(Default::default, |slot| capture.context.slot_counters(slot))
     }
 
     /// The adapter this renderer draws on, as wgpu reports it: its name and
@@ -268,6 +281,52 @@ impl HeadlessRenderer {
             .try_borrow_mut()
             .map_err(|_busy| Error::FrameAlreadyActive)?;
         capture.context.set_pass_profiling(enabled);
+        Ok(())
+    }
+
+    /// Bounds the renderer's cache and transient GPU memory at `budget`
+    /// bytes from the next capture on; `None` derives it, at least 256 MiB
+    /// (ADR-0461). See [`GpuContext::set_memory_budget`].
+    ///
+    /// # Errors
+    /// [`Error::FrameAlreadyActive`] if a capture is active.
+    pub fn set_memory_budget(&self, budget: Option<u64>) -> Result<()> {
+        let mut capture = self
+            .capture
+            .try_borrow_mut()
+            .map_err(|_busy| Error::FrameAlreadyActive)?;
+        capture.context.set_memory_budget(budget);
+        Ok(())
+    }
+
+    /// What the renderer's GPU memory holds now, by class and holder, read
+    /// from the engine's ledger: between captures it shows what a
+    /// memory-pressure release left, which the next capture's report would
+    /// not (ADR-0461).
+    ///
+    /// # Errors
+    /// [`Error::FrameAlreadyActive`] if a capture is active.
+    pub fn memory(&self) -> Result<flui_foundation::EngineMemory> {
+        let mut capture = self
+            .capture
+            .try_borrow_mut()
+            .map_err(|_busy| Error::FrameAlreadyActive)?;
+        Ok(capture.context.memory())
+    }
+
+    /// Releases memory as the application's executor does under `level` of
+    /// memory pressure, between captures. A headless renderer has no
+    /// operating system notice of its own: its host passes one here, and
+    /// without one the ledger's budget alone bounds it.
+    ///
+    /// # Errors
+    /// [`Error::FrameAlreadyActive`] if a capture is active.
+    pub fn reclaim(&self, level: flui_foundation::memory::MemoryPressureLevel) -> Result<()> {
+        let mut capture = self
+            .capture
+            .try_borrow_mut()
+            .map_err(|_busy| Error::FrameAlreadyActive)?;
+        crate::executor::RasterBackend::reclaim(&mut capture.context, level);
         Ok(())
     }
 
@@ -315,12 +374,7 @@ impl HeadlessRenderer {
                 context.attach_offscreen(id, size, wgpu::TextureFormat::Rgba16Float)?;
                 *hdr_slot.insert(id)
             };
-            context.render_slot(
-                slot,
-                scene.version(),
-                crate::record::cache::CachePolicy::Enabled,
-                None,
-            )?;
+            context.render_slot(slot, scene)?;
             let raw = context.read_slot_bytes(slot, 8)?;
             let mut out = Vec::with_capacity(raw.len() / 8);
             for px in raw.as_chunks::<8>().0 {
@@ -339,11 +393,7 @@ impl HeadlessRenderer {
         Ok(pixels)
     }
 
-    fn render_content(
-        &self,
-        content: &flui_layer::SceneVersion,
-        size: (u32, u32),
-    ) -> Result<Vec<u8>> {
+    fn render_content(&self, content: &flui_layer::Scene, size: (u32, u32)) -> Result<Vec<u8>> {
         let mut capture = self
             .capture
             .try_borrow_mut()
@@ -365,12 +415,7 @@ impl HeadlessRenderer {
                 context.attach_offscreen(id, size, CAPTURE_FORMAT)?;
                 *slot.insert(id)
             };
-            context.render_slot(
-                slot,
-                content,
-                crate::record::cache::CachePolicy::Enabled,
-                None,
-            )?;
+            context.render_slot(slot, content)?;
             context.read_slot(slot)
         })();
         // A capture is synchronous, so it returns once its work has retired,
@@ -403,15 +448,9 @@ impl HeadlessRenderer {
         size: (u32, u32),
         limits: crate::device::domain::PreparedIrLimits,
     ) -> Result<RetainedCapture> {
-        let domain = Arc::clone(self.context().domain());
-        self.retained_capture_in_domain(
-            size,
-            crate::device::domain::DeviceDomain::with_limits(
-                Arc::clone(domain.device()),
-                Arc::clone(domain.queue()),
-                limits,
-            ),
-        )
+        let domain =
+            crate::device::domain::DeviceDomain::sharing_errors(self.context().domain(), limits);
+        self.retained_capture_in_domain(size, domain)
     }
 
     #[cfg(test)]
@@ -443,6 +482,7 @@ impl HeadlessRenderer {
             fail_after_begin: false,
             panic_after_record: false,
             fail_after_record: false,
+            refused_call: None,
             last_plan: None,
             last_ir: None,
             keep_ir: false,
@@ -602,7 +642,7 @@ pub(crate) fn readback_texels(
 }
 
 /// Converts an IEEE-754 binary16 bit pattern (`f16`) to `f32`.
-fn f16_to_f32(bits: u16) -> f32 {
+pub(crate) fn f16_to_f32(bits: u16) -> f32 {
     let sign = u32::from(bits >> 15) << 31;
     let exp = u32::from((bits >> 10) & 0x1F);
     let mant = u32::from(bits & 0x03FF);
@@ -670,6 +710,8 @@ pub(crate) struct RetainedCapture {
     /// When set, the next frame fails once its content is recorded, before
     /// it is submitted, and the flag clears itself.
     fail_after_record: bool,
+    /// A call wgpu refuses that the next frame's content makes, once.
+    refused_call: Option<RefusedCall>,
     last_plan: Option<crate::frame::damage::FramePlan>,
     /// The IR the last frame that recorded content recorded.
     last_ir: Option<Vec<u8>>,
@@ -703,8 +745,29 @@ pub(crate) enum SecondPass {
     NotShown,
 }
 
+/// A call wgpu refuses that a capture's frame makes in its content step
+/// ([`RetainedCapture::refuse_next_frame_call`]).
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RefusedCall {
+    /// A copy past the target's bounds, encoded on the frame's thread: the
+    /// frame's own work.
+    CopyOutOfBounds,
+    /// A texture of no size, created on another thread while the frame's
+    /// window is open: not the frame's work.
+    TextureOnAnotherThread,
+    /// [`Self::CopyOutOfBounds`] encoded and finished on another thread, as
+    /// the encode worker records, and submitted with the frame's commands.
+    CopyEncodedOnAnotherThread,
+}
+
 #[cfg(test)]
 impl RetainedCapture {
+    /// The next frame's content makes `call`, which wgpu refuses.
+    pub(crate) fn refuse_next_frame_call(&mut self, call: RefusedCall) {
+        self.refused_call = Some(call);
+    }
+
     /// The surface's pixels as tight RGBA8 rows, top row first.
     ///
     /// # Errors
@@ -911,9 +974,16 @@ impl RetainedCapture {
         self.painter.recording_cache_work()
     }
 
-    /// Holds the painter's recording cache to `budget` bytes.
-    pub(crate) fn set_recording_cache_budget(&mut self, budget: usize) {
-        self.painter.set_recording_cache_budget(budget);
+    /// Bounds the painter's cache and transient memory at `budget` bytes.
+    pub(crate) fn set_memory_budget(&mut self, budget: u64) {
+        self.painter.memory_mut().set_explicit_budget(Some(budget));
+    }
+
+    /// The capture's painter, for a test that reads or changes its caches
+    /// between frames.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn painter_mut(&mut self) -> &mut FramePainter {
+        &mut self.painter
     }
 
     /// Renders `scene` as a window slot renders a lent scene: a frame no
@@ -929,7 +999,7 @@ impl RetainedCapture {
         let result =
             self.render_with_fonts(scene, crate::frame::protocol::FontSource::Ordinary, false);
         self.frame.end_unmanaged();
-        self.report_frame(crate::frame::painter_reports::WindowFrame::Lent, &result);
+        self.report_frame(crate::frame::painter_reports::SlotFrame::Lent, &result);
         result
     }
 
@@ -947,7 +1017,7 @@ impl RetainedCapture {
             reset_fonts,
         );
         self.frame.end_unmanaged();
-        self.report_frame(crate::frame::painter_reports::WindowFrame::Lent, &result);
+        self.report_frame(crate::frame::painter_reports::SlotFrame::Lent, &result);
         result
     }
 
@@ -962,10 +1032,7 @@ impl RetainedCapture {
             crate::frame::protocol::FontSource::Plugin,
             reset_fonts,
         );
-        self.report_frame(
-            crate::frame::painter_reports::WindowFrame::Managed,
-            &rendered,
-        );
+        self.report_frame(crate::frame::painter_reports::SlotFrame::Managed, &rendered);
         rendered
     }
 
@@ -983,12 +1050,12 @@ impl RetainedCapture {
         self.render_frame_inner(scene)
     }
 
-    /// The report of the frame just run, decided as `GpuContext::draw_window`
-    /// decides a window frame's (`WindowReport::of`); a frame that failed, a
+    /// The report of the frame just run, decided as `GpuContext::draw_slot`
+    /// decides a slot's (`SlotReport::of`); a frame that failed, a
     /// withheld report included, shows zero.
     fn report_frame(
         &mut self,
-        drawn: crate::frame::painter_reports::WindowFrame,
+        drawn: crate::frame::painter_reports::SlotFrame,
         rendered: &Result<crate::executor::PresentOutcome, Error>,
     ) {
         let counters = self.frame.counters();
@@ -996,9 +1063,12 @@ impl RetainedCapture {
             .as_ref()
             .ok()
             .and_then(|&outcome| {
-                let decided =
-                    crate::frame::painter_reports::WindowReport::of(drawn, outcome, counters);
-                self.reports.deliver(&mut self.painter, decided)
+                let decided = crate::frame::painter_reports::SlotReport::of(
+                    drawn,
+                    outcome,
+                    counters.as_ref(),
+                );
+                self.reports.deliver(&mut self.painter, &decided)
             })
             .unwrap_or_default();
     }
@@ -1020,6 +1090,7 @@ struct CaptureFrame<'a> {
     fail: &'a mut bool,
     panic: &'a mut bool,
     fail_recorded: &'a mut bool,
+    refused_call: Option<RefusedCall>,
     /// The IR the frame recorded, read before it is replayed.
     ir: Option<&'a mut Option<Vec<u8>>>,
 }
@@ -1038,8 +1109,16 @@ impl crate::frame::protocol::FrameSteps for CaptureFrame<'_> {
         if std::mem::take(self.fail) {
             return Err(Error::Timeout);
         }
-        let recorded =
-            crate::frame::protocol::record_frame_content(self.painter, self.scene, partial, reads)?;
+        // The capture's texture keeps alpha, so a transparent background
+        // reads as alpha 0 (ADR-0469 §2).
+        let clear = crate::frame::clear::ClearColor::offscreen(self.scene.version().background());
+        let recorded = crate::frame::protocol::record_frame_content(
+            self.painter,
+            self.scene,
+            partial,
+            reads,
+            clear,
+        )?;
         if let Some(ir) = self.ir.as_deref_mut() {
             *ir = Some(self.painter.recorded_ir());
         }
@@ -1051,12 +1130,70 @@ impl crate::frame::protocol::FrameSteps for CaptureFrame<'_> {
             return Err(Error::Timeout);
         }
         let initial_load = if partial.is_none() {
-            wgpu::LoadOp::Clear(crate::frame::protocol::background_clear_value())
+            wgpu::LoadOp::Clear(clear.wgpu())
         } else {
             wgpu::LoadOp::Load
         };
         self.painter
             .render_to_texture_with_load(texture, initial_load, encoder)?;
+        let copy_out_of_bounds = |encoder: &mut crate::frame::encoder::FrameEncoder| {
+            let size = texture.size();
+            encoder.copy_texture_to_texture(
+                texture.as_image_copy(),
+                wgpu::TexelCopyTextureInfo {
+                    origin: wgpu::Origin3d {
+                        x: size.width,
+                        y: 0,
+                        z: 0,
+                    },
+                    ..texture.as_image_copy()
+                },
+                size,
+            );
+        };
+        match self.refused_call {
+            Some(RefusedCall::CopyOutOfBounds) => copy_out_of_bounds(encoder),
+            Some(RefusedCall::CopyEncodedOnAnotherThread) => {
+                let device = self.painter.domain().device();
+                let commands = std::thread::scope(|scope| {
+                    scope
+                        .spawn(|| {
+                            let mut worker =
+                                crate::frame::encoder::FrameEncoder::new(device, Some("worker"));
+                            copy_out_of_bounds(&mut worker);
+                            worker.finish()
+                        })
+                        .join()
+                        .expect("the worker encodes")
+                });
+                let at = encoder.split();
+                let _after =
+                    encoder.insert(at, commands, crate::frame::encoder::GpuWork::default());
+            }
+            Some(RefusedCall::TextureOnAnotherThread) => {
+                let device = self.painter.domain().device();
+                std::thread::scope(|scope| {
+                    let _refused = scope.spawn(|| {
+                        device.create_texture(&wgpu::TextureDescriptor {
+                            label: Some("refused on another thread"),
+                            size: wgpu::Extent3d {
+                                width: 0,
+                                height: 0,
+                                depth_or_array_layers: 1,
+                            },
+                            mip_level_count: 1,
+                            sample_count: 1,
+                            dimension: wgpu::TextureDimension::D2,
+                            format: CAPTURE_FORMAT,
+                            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                            view_formats: &[],
+                            texture_binding_view_dimension: None,
+                        })
+                    });
+                });
+            }
+            None => {}
+        }
         Ok(recorded)
     }
 
@@ -1071,7 +1208,10 @@ impl crate::frame::protocol::FrameSteps for CaptureFrame<'_> {
             retained,
             surface,
             view,
-            crate::surface::color::OutputEncoding::Identity,
+            (
+                crate::surface::color::OutputEncoding::Identity,
+                crate::frame::clear::ClearColor::offscreen(self.scene.version().background()),
+            ),
             encoder,
         )
     }
@@ -1086,12 +1226,20 @@ impl crate::frame::protocol::FrameSteps for CaptureFrame<'_> {
             .map(|_| ())
     }
 
+    fn committed(&mut self) {
+        self.painter.commit_scene_images();
+    }
+
     fn unwound(&mut self) {
         self.painter.drop_recordings();
     }
 
     fn finish(&mut self) {
         self.painter.finish_frame();
+    }
+
+    fn ledger(&mut self) -> &mut crate::resources::memory::MemoryLedger {
+        self.painter.memory_mut()
     }
 }
 
@@ -1104,6 +1252,9 @@ impl RetainedCapture {
         use crate::executor::PresentOutcome;
         use crate::frame::damage::FramePlan;
 
+        // The capture is driven frame by frame: each frame is a draw.
+        self.frame.settle_memory(self.painter.memory_mut());
+        self.painter.begin_draw();
         let plan = self.frame.plan_scene(
             &mut self.painter,
             &mut self.lineage,
@@ -1113,6 +1264,8 @@ impl RetainedCapture {
         );
         self.last_plan = Some(plan);
         if plan == FramePlan::Skip {
+            // A frame with no damage still ages the entries, as a window's.
+            self.painter.end_frame_memory();
             return Ok(PresentOutcome::NoDamage);
         }
         let mut steps = CaptureFrame {
@@ -1122,6 +1275,7 @@ impl RetainedCapture {
             fail: &mut self.fail_after_begin,
             panic: &mut self.panic_after_record,
             fail_recorded: &mut self.fail_after_record,
+            refused_call: self.refused_call.take(),
             ir: self.keep_ir.then_some(&mut self.last_ir),
         };
         self.epoch = self.epoch.next();
@@ -1141,8 +1295,8 @@ impl RetainedCapture {
         if let Some(timer) = self.timer.as_mut() {
             timer.collect();
         }
-        ran?;
-        self.frame.presented();
+        let (_, owed) = ran?;
+        owed.paid();
         // As a window slot after a suboptimal present: the reconfigure owes
         // a full repaint, and the same scene is presented again as a second
         // pass of this frame, which a surface that hands out no texture ends
@@ -1171,10 +1325,7 @@ impl RetainedCapture {
     ) -> Result<crate::executor::PresentOutcome, Error> {
         let rendered =
             self.render_with_fonts(scene, crate::frame::protocol::FontSource::Ordinary, false);
-        self.report_frame(
-            crate::frame::painter_reports::WindowFrame::Managed,
-            &rendered,
-        );
+        self.report_frame(crate::frame::painter_reports::SlotFrame::Managed, &rendered);
         rendered
     }
 
@@ -1204,6 +1355,27 @@ impl RetainedCapture {
 
     pub(crate) fn mark_full_repaint(&mut self) {
         self.frame.mark_full_repaint();
+    }
+
+    /// The next frame's error window records `fault` as it opens, as the
+    /// device's handler records an error of the frame's work.
+    pub(crate) fn fault_next_frame(&self, fault: flui_foundation::GpuFault) {
+        self.domain.frame_errors().arm(fault);
+    }
+
+    /// The fault of a frame that unwound, as its owner takes it.
+    pub(crate) fn take_unwound_fault(&self) -> Option<flui_foundation::GpuFault> {
+        self.domain.frame_errors().take_unwound()
+    }
+
+    /// Whether the frame protocol holds a retained target.
+    pub(crate) fn holds_retained_target(&self) -> bool {
+        self.frame.retained_texture().is_some()
+    }
+
+    /// Why the next frame repaints in full, when it does.
+    pub(crate) fn owed_full(&self) -> Option<flui_layer::FullReason> {
+        self.frame.owed_full()
     }
 
     /// The calls the capture's painter made into a lyon tessellator since it
@@ -1325,8 +1497,7 @@ mod target_size_tests {
     /// are reached even where `HeadlessRenderer::try_new` would fail.
     pub(super) fn zero_sized_capture_is_a_typed_error() {
         let Ok(renderer) = pollster::block_on(HeadlessRenderer::try_new()) else {
-            // No adapter on this host: the guard is still reachable through
-            // the error variant's own classification test in `error.rs`.
+            // No adapter on this host, so no renderer to ask.
             return;
         };
         let tree = LayerTree::default();
@@ -1437,7 +1608,8 @@ mod twin_readback_tests {
         let picture = |size: u32, invalid: bool, clipped: bool| {
             let mut canvas = Canvas::new();
             if invalid {
-                // Finite but inverted: the engine refuses it at the frame.
+                // Finite but inverted: the engine refuses it as a fault of
+                // the list.
                 canvas.clip_rect(Rect::from_xywh(1.0, 0.0, -1.0, 1.0));
             } else if clipped {
                 canvas.clip_rect(Rect::from_xywh(
@@ -1487,13 +1659,22 @@ mod twin_readback_tests {
                 );
             }
         }
-        assert!(matches!(
-            renderer.render_layer_tree(&picture(8, true, false), (8, 8)),
-            Err(super::Error::InvalidGeometry(_))
-        ));
+        // The inverted clip is a fault of its list, which is left out
+        // (ADR-0463 §1): the capture presents without it.
+        let pixels = renderer
+            .render_layer_tree(&picture(8, true, false), (8, 8))
+            .expect("a list with an inverted clip is left out of its capture");
+        assert!(
+            pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|pixel| *pixel == [255, 255, 255, 255]),
+            "nothing of the left-out list is drawn"
+        );
         let pixels = renderer
             .render_layer_tree(&picture(8, false, false), (8, 8))
-            .expect("failed cached capture discards its painter and recovers");
+            .expect("the capture after a left-out list draws");
         assert!(
             pixels
                 .as_chunks::<4>()
@@ -1508,47 +1689,51 @@ mod twin_readback_tests {
     /// frame that does not fit is refused for good, as when nothing came
     /// before it, not held back with `GpuBackpressure`.
     ///
-    /// A capture of a frame past the budget, then the whole budget reserved
+    /// A capture of a frame refused partway, then the whole budget reserved
     /// at once.
     ///
     /// Red-check: drop the drain after the capture in `render_content` and
     /// the reserve answers `Backpressure`.
     fn a_refused_capture_returns_with_its_work_retired() {
         use crate::error::Error;
-        use flui_foundation::geometry::{Point, Rect};
+        use flui_foundation::geometry::Rect;
         use flui_layer::{BackdropFilterLayer, Layer, PictureLayer};
-        use flui_painting::paint::{BlendMode, ImageFilter};
+        use flui_painting::paint::{BlendMode, ImageFilter, ImageSampling, ImageTransform};
 
         let Some(renderer) = crate::tests::support::renderer_or_skip() else {
             return;
         };
-        let side = 4096_u32;
-        let span = f64::from(side);
+        // On a target as wide as the device allows, a shifted backdrop's
+        // halo takes its copy past the texture limit, after the picture
+        // under it was prepared.
+        let widest = renderer.max_texture_dimension();
+        let span = f64::from(widest);
         let mut canvas = flui_painting::Canvas::new();
         canvas.draw_rect(
-            Rect::from_xywh(0.0, 0.0, span, span),
+            Rect::from_xywh(0.0, 0.0, span, 4.0),
             &flui_painting::paint::Paint::fill(flui_painting::styling::Color::WHITE),
         );
         let mut tree = LayerTree::new(Layer::from(PictureLayer::new(canvas.finish())));
-        for _ in 0..3 {
-            tree.push_child(
-                tree.root(),
-                Layer::from(BackdropFilterLayer::new(
-                    ImageFilter::try_magnify(Point::new(span / 2.0, span / 2.0), 1024.0)
-                        .expect("a valid scale"),
-                    BlendMode::Multiply,
-                    Rect::from_xywh(0.0, 0.0, span, span),
-                )),
-            );
-        }
-        // Refused partway, at the prepared budget: its encoder is discarded
-        // unsubmitted, and the frame's permits wait for the next poll.
-        let outcome = renderer.render_layer_tree(&tree, (side, side));
+        tree.push_child(
+            tree.root(),
+            Layer::from(BackdropFilterLayer::new(
+                ImageFilter::Transform {
+                    transform: ImageTransform::try_new(1.0, 0.0, 0.0, 1.0, 0.25, 0.0)
+                        .expect("a translation"),
+                    sampling: ImageSampling::Linear,
+                },
+                BlendMode::Src,
+                Rect::from_xywh(0.0, 0.0, span, 4.0),
+            )),
+        );
+        // Refused partway: its encoder is discarded unsubmitted, and the
+        // frame's permits wait for the next poll.
+        let outcome = renderer.render_layer_tree(&tree, (widest, 4));
         assert!(
             matches!(
                 outcome,
                 Err(Error::PreparedResourceLimit {
-                    resource: "GPU payload bytes",
+                    resource: "backdrop copy dimension",
                     ..
                 })
             ),

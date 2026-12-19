@@ -172,7 +172,7 @@ reconfigure, a surface recreation, a device recovery or a surface release. A par
 hands its present the rects it redrew through wgpu's `Queue::present_with_damage`, and a full
 frame the whole image; wgpu 31 passes them to `VK_KHR_incremental_present` and EGL's damage
 extension and drops them on DX12 and Metal
-([gaps](../gaps.md#no-present-mode-queue-depth-vrr-or-tearing-control)).
+([gaps](../gaps.md#present-mode-and-tearing-control-has-run-on-no-device)).
 Measured on one desktop adapter at 1920×1080: the retained target is 8.3 MB per window and the
 blit alone 144 µs; see `flui-engine`'s `ARCHITECTURE.md`, "Damage and the retained target".
 

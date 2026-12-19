@@ -10,8 +10,6 @@
 
 use std::sync::Arc;
 
-use flui_foundation::memory::MemoryPressureLevel;
-
 use crate::{
     layers::compositor::LayerCompositor,
     pipelines::library::PipelineLibrary,
@@ -100,6 +98,9 @@ pub struct FramePainter {
     /// The namespace of font blob ids the atlas's rasterizer serves
     /// ([`Self::select_font_source`]).
     font_source: crate::frame::protocol::FontSource,
+    /// `SVG ` glyphs a replaced atlas's rasterizer drew as their outline and
+    /// no report has read yet ([`Self::take_svg_glyphs_drawn_as_fallback`]).
+    svg_glyphs_drawn_as_fallback: u64,
 
     // ===== GPU Draw-State Stack =====
     /// Owns the four parallel transform/scissor/SDF-clip stacks and their
@@ -124,6 +125,15 @@ pub struct FramePainter {
     /// track at rest, until the frame names one.
     track_time: flui_layer::TrackTime,
 
+    /// Whether the memory pass waits for the end of the executor's turn
+    /// rather than running at each frame's end (ADR-0461).
+    memory_pass_deferred: bool,
+
+    /// Whether a frame of the current draw ran its frame-end memory work
+    /// (`end_frame_memory`): a draw that ended before its content still owes
+    /// it, and one whose frame ran it owes nothing more.
+    draw_memory_closed: bool,
+
     // ===== Segmented Draw Order =====
     /// Current draw segment accumulating batched commands
     current_segment: Box<DrawSegment>,
@@ -131,8 +141,13 @@ pub struct FramePainter {
     /// Ordered list of completed draw items (segments and offscreen textures)
     draw_order: Vec<DrawItem>,
 
+    /// The clears the passes of a partial frame open with, in pass order and
+    /// at most one per rect of its region: drawn in the pass that seeds the
+    /// 4x target, before any item (`clear_background`).
+    background_clears: Vec<crate::record::command_ir::BackgroundClearOp>,
+
     /// Recycled `DrawSegment` arenas a seal takes the next segment from, and
-    /// path shadow buffers. Beside `current_segment` rather than in the
+    /// `PathShadowOp` buffers. Beside `current_segment` rather than in the
     /// batcher, so a [`RecordTarget`] borrows it while the batcher is borrowed.
     segment_pool: SegmentPool,
 
@@ -144,7 +159,7 @@ pub struct FramePainter {
     /// glyphs are then recorded whole, unculled by the scissor it is entered
     /// under, since the recording is spliced under other scissors and culled
     /// there (ADR-0306 §2). Set by `begin_chunk`, cleared by the next
-    /// `begin_chunk`, `end_chunk` and `finish_frame`.
+    /// `begin_chunk`, the chunk's `ChunkScope::finish` and `finish_frame`.
     capturing: bool,
     /// The mesh surfaces the frame's walk is inside and the ones it recorded for the scenes
     /// that sample them (ADR-0438).
@@ -154,6 +169,51 @@ pub struct FramePainter {
     /// largest recording a culling splice met, which the cache's budget
     /// bounds.
     splice_glyph_counts: Vec<usize>,
+    /// The scopes the layer walk opened, innermost last (ADR-0463 §5): what
+    /// each pop that takes no argument closes. Kept here so its capacity
+    /// outlives the dispatcher of one pass, and cleared when a frame begins,
+    /// so a frame that failed or unwound leaves nothing for the next.
+    walk_scopes: Vec<walk_scope::WalkScope>,
+    /// The faults a test armed for the next submissions, lent by the context
+    /// for the frame it draws.
+    #[cfg(test)]
+    submit_faults: SubmitFaults,
+}
+
+/// A fault a test injects into a frame at its submission, after the frame
+/// recorded and encoded its content.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SubmitFault {
+    /// The frame panics.
+    Panic,
+    /// The frame fails, as a refused submission does.
+    Error,
+}
+
+/// The submission faults a test armed: the context keeps them between
+/// frames and lends them to the painter for each frame it draws, and only a
+/// submission consumes one, so a frame that ends before it submits leaves
+/// them armed for the next.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SubmitFaults {
+    /// Submissions ahead that panic, met before `fail_next`.
+    pub(crate) panics_ahead: u32,
+    /// Whether the submission after them fails.
+    pub(crate) fail_next: bool,
+}
+
+#[cfg(test)]
+impl SubmitFaults {
+    /// The fault the next submission meets, consumed.
+    pub(crate) fn take(&mut self) -> Option<SubmitFault> {
+        if self.panics_ahead > 0 {
+            self.panics_ahead -= 1;
+            return Some(SubmitFault::Panic);
+        }
+        std::mem::take(&mut self.fail_next).then_some(SubmitFault::Error)
+    }
 }
 
 impl std::fmt::Debug for FramePainter {
@@ -163,30 +223,6 @@ impl std::fmt::Debug for FramePainter {
             .field("size", &self.size)
             .finish_non_exhaustive()
     }
-}
-
-/// What [`FramePainter::begin_chunk`] did with a chunk.
-#[expect(
-    clippy::large_enum_variant,
-    reason = "a short-lived per-frame value dominated by one variant; boxing it would add an allocation on the frame path"
-)]
-pub(crate) enum ChunkStart {
-    /// Its kept recording was spliced into the segment: nothing to record.
-    Replayed,
-    /// Its commands are to be recorded; with an entry, the recording is kept
-    /// once [`FramePainter::end_chunk`] finds it complete.
-    Record(Option<ChunkEntry>),
-}
-
-/// A chunk being recorded for the cache: its key and where its recording
-/// began.
-pub(crate) struct ChunkEntry {
-    key: crate::record::cache::RecordingKey,
-    mark: crate::record::cache::SegmentMark,
-    items: usize,
-    layer_depth: usize,
-    clip: crate::record::state_stack::ResolvedClip,
-    origin: crate::record::pixel_shift::PixelOrigin,
 }
 
 // GPU rendering routinely converts between numeric types for pixel coordinates,
@@ -202,7 +238,10 @@ impl FramePainter {
     /// Start a caller-owned frame before recording any drawing commands.
     ///
     /// After success, record draws, encode them with [`Self::render_to_view`],
-    /// submit with `submit_encoder`, then call [`Self::finish_frame`].
+    /// submit the encoder, then call [`Self::finish_frame`]. Inside the crate
+    /// a frame submits through the painter's managed submission
+    /// (`submit_frame_encoder`); a caller outside it submits to the queue
+    /// itself, outside the admission and quota below.
     /// Intermediate flushes and submissions share the same cumulative frame quota.
     /// If encoding or submission fails, discard any unsubmitted encoders and
     /// still finish the frame. A failed begin does not start a frame; do not finish
@@ -214,6 +253,9 @@ impl FramePainter {
     pub fn begin_frame(&mut self) -> crate::error::Result<()> {
         let scope = self.domain.begin_frame_scope()?;
         self.frame_scope = Some(scope);
+        // A caller's painter draws one frame at a time: each is a draw of
+        // the memory ledger's clock (ADR-0461).
+        self.begin_draw();
         self.reset_frame_state();
         Ok(())
     }
@@ -234,6 +276,25 @@ impl FramePainter {
         self.track_time
     }
 
+    /// Samples the images of what is drawn from here on for a window whose
+    /// headroom over SDR white is `headroom` (ADR-0477 §2): the value its
+    /// presentation blit maps to. Every frame that takes the painter starts at
+    /// `1` (`GpuContext::take_painter`) and a window frame sets its window's, so
+    /// no frame reads the headroom of the window drawn before it.
+    pub(crate) fn sample_images_for(&mut self, headroom: f32) {
+        self.replay.output_headroom = if headroom.is_finite() {
+            headroom.max(1.0)
+        } else {
+            1.0
+        };
+    }
+
+    /// The headroom the frame's images are sampled for.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn sampled_image_headroom(&self) -> f32 {
+        self.replay.output_headroom
+    }
+
     /// Records what follows as pass `pass` of a partial frame. A grouped
     /// backdrop filter shares its group's snapshot only within its pass:
     /// each pass clears and redraws its own rect, so a snapshot an earlier
@@ -242,18 +303,49 @@ impl FramePainter {
         self.region_pass = pass;
     }
 
+    /// The memory ledger of this painter's holders (ADR-0461).
+    pub(crate) fn memory_mut(&mut self) -> &mut crate::resources::memory::MemoryLedger {
+        &mut self.resources.memory
+    }
+
+    /// The scene image caches the painter draws and ages with: the slots'
+    /// ones the GPU context lends, and its own (ADR-0473).
+    pub(crate) fn scene_images_mut(&mut self) -> &mut crate::scene3d::SceneImageHolder {
+        self.resources.scene_images_mut()
+    }
+
+    /// The frame's last submission succeeded and no fault was captured: the
+    /// scene images it admitted are kept.
+    pub(crate) fn commit_scene_images(&mut self) {
+        self.resources.scene_images_mut().drawing_mut().commit();
+    }
+
     /// Finish a caller-owned frame after submitting its final encoder.
     ///
     /// Call once, including when rendering failed and the encoder was discarded.
-    /// Advances resource reclamation and releases frame-local uniform allocations.
-    /// Do not call between flushes of one frame: later passes can still reference
-    /// resources used by earlier passes.
+    /// Rewinds the frame's pools and runs the memory ledger's one pass
+    /// (ADR-0461). Do not call between flushes of one frame: `render` runs
+    /// once per pass (backdrop-filter flushes invoke it mid-frame), and later
+    /// passes can still reference resources used by earlier passes.
     pub fn finish_frame(&mut self) {
         self.resources.pass_profiler_mut().abort_frame();
+        // A frame that did not commit keys nothing (ADR-0473 §2).
+        self.resources.scene_images_mut().drawing_mut().discard();
         self.retire_prepared_after_external_submit();
         self.replay
             .finish_external_frame(self.resources.layer_texture_pool_mut());
-        self.end_frame_maintenance();
+        // Every encoded flush in this frame must retain distinct writable buffers
+        // until the final submission. Resetting after a render aliases encoders.
+        self.resources.buffer_pool_mut().reset();
+        self.state.recycle_frame_clips();
+        // Rewinding per `render` would alias a backdrop-flush uniform with a
+        // final-render uniform in the same frame (`UniformPool::reset_frame`).
+        self.resources.uniform_pool_mut().reset_frame();
+        self.resources.end_frame_loans();
+        // After the final submit every pooled buffer is free, and an object a
+        // holder drops stays counted until the submissions that read it
+        // finish, so the pass never frees memory the frame in flight reads.
+        self.end_frame_memory();
         // A frame that unwound or failed before its replay read the texture
         // creations leaves them here; they are this frame's, so the next
         // frame must not report them as its own.
@@ -266,6 +358,7 @@ impl FramePainter {
         }
         self.current_segment.clear_for_new_frame();
         self.draw_order.clear();
+        self.background_clears.clear();
         self.state.reset();
         self.compositor.reset();
         self.suppressed_layer_depth = 0;
@@ -273,11 +366,43 @@ impl FramePainter {
         self.replay.update_viewport(self.size.0, self.size.1);
         self.frame_scope = None;
         self.region_pass = 0;
+        self.report_unsampled_images();
     }
-    /// Create a FramePainter with shared device and queue.
-    ///
-    /// Use this when the device/queue are already wrapped in Arc
-    /// (e.g., shared with another painter on the same device).
+
+    /// Logs the images this frame's whole-image readers did not draw. Last in
+    /// [`Self::finish_frame`], once the frame's state is reset: a subscriber is
+    /// user code, and the first one that panics is resumed after every event
+    /// is written, with nothing of the frame left half done.
+    fn report_unsampled_images(&mut self) {
+        use crate::resources::texture_cache::{UnsampledImage, WholeImageReader};
+
+        let unsampled = self.resources.texture_cache_mut().take_unsampled();
+        if unsampled.is_empty() {
+            return;
+        }
+        let mut first = flui_foundation::panic::FirstPanic::new();
+        for UnsampledImage { reader, error } in unsampled {
+            first.contain(|| match reader {
+                WholeImageReader::ImageShader => tracing::error!(
+                    target: "flui.gpu",
+                    event = "image_shader_image_not_loaded",
+                    "an image shader's image is not drawn: {error}"
+                ),
+                WholeImageReader::Material => tracing::error!(
+                    target: "flui.gpu",
+                    event = "material_image_not_loaded",
+                    "a material's image is not drawn: {error}"
+                ),
+            });
+        }
+        first.resume();
+    }
+    /// A painter on `device` and `queue`, which no other painter or
+    /// blitter draws on: its device domain takes the device's error
+    /// handler, so a painter built earlier on the device has every frame
+    /// refused with [`Error::GpuErrorHandlerReplaced`](crate::error::Error::GpuErrorHandlerReplaced)
+    /// (ADR-0460 §1). A second painter on the device is built with
+    /// [`Self::beside`].
     #[must_use]
     #[cfg(feature = "testing")]
     pub fn with_shared_device(
@@ -291,6 +416,14 @@ impl FramePainter {
             surface_format,
             size,
         )
+    }
+
+    /// A painter on `other`'s device, sharing its device domain and the
+    /// record of the device's errors.
+    #[must_use]
+    #[cfg(feature = "testing")]
+    pub fn beside(other: &Self, surface_format: wgpu::TextureFormat, size: (u32, u32)) -> Self {
+        Self::with_domain(Arc::clone(&other.domain), surface_format, size)
     }
 
     #[cfg(any(test, feature = "testing"))]
@@ -378,18 +511,25 @@ impl FramePainter {
             batcher: crate::record::batches::DrawBatcher::new(),
             glyph_atlas,
             font_source,
+            svg_glyphs_drawn_as_fallback: 0,
             state: GpuStateStack::new(),
             compositor: LayerCompositor::new(),
             suppressed_layer_depth: 0,
             region_pass: 0,
             track_time: flui_layer::TrackTime::REST,
+            memory_pass_deferred: false,
+            draw_memory_closed: false,
             current_segment: Box::new(DrawSegment::new()),
             draw_order: Vec::new(),
+            background_clears: Vec::new(),
             segment_pool: SegmentPool::new(),
             recording_cache: crate::record::cache::RecordingCache::new(),
             capturing: false,
             splice_glyph_counts: Vec::new(),
             mesh_surfaces: mesh_surface::MeshSurfaces::default(),
+            walk_scopes: Vec::new(),
+            #[cfg(test)]
+            submit_faults: SubmitFaults::default(),
         }
     }
 
@@ -413,16 +553,31 @@ impl FramePainter {
         if self.font_source == source && !reset_fonts {
             return;
         }
+        // The count is the painter's work since its last report, which the
+        // replaced atlas must not take with it.
+        let unplaced = self.glyph_atlas.take_color_glyphs_unplaced();
+        self.svg_glyphs_drawn_as_fallback = self.svg_glyphs_drawn_as_fallback.saturating_add(
+            self.glyph_atlas
+                .rasterizer_mut()
+                .take_svg_glyphs_drawn_as_fallback(),
+        );
         self.glyph_atlas = GlyphAtlas::new(
             Arc::clone(&self.device),
             Arc::clone(&self.queue),
             &self.pipelines.current().glyph_atlas_bind_group_layout,
             source.rasterizer(),
         );
+        self.glyph_atlas.count_color_glyphs_unplaced(unplaced);
         self.font_source = source;
         // A new atlas packs from its first texel: a kept recording names
         // texels of the old one.
         self.recording_cache.advance_epoch();
+    }
+
+    /// The namespace of font blob ids the painter serves now.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn font_source(&self) -> crate::frame::protocol::FontSource {
+        self.font_source
     }
 
     /// Draw the next frames into targets of `format`.
@@ -460,48 +615,6 @@ impl FramePainter {
     #[cfg(test)]
     pub(crate) fn pipeline_sets_built(&self) -> usize {
         self.pipelines.sets_built()
-    }
-
-    /// Give back GPU and CPU cache memory the next frames can rebuild, for `level`.
-    ///
-    /// [`Moderate`](MemoryPressureLevel::Moderate) trims free vertex/index
-    /// buffers, offscreen pool targets, cached paths, oversized uniform rings,
-    /// and image textures not drawn in the last frame.
-    /// [`Critical`](MemoryPressureLevel::Critical) empties every pool and cache,
-    /// resets the glyph atlas and releases the image atlas texture.
-    /// Call between frames, after the last submit, when every pooled buffer is
-    /// free.
-    pub(crate) fn reclaim(&mut self, level: MemoryPressureLevel) {
-        let replay = &mut self.replay;
-        self.resources
-            .reclaim(crate::resources::ReclaimMode::Pressure(level), |pool| {
-                replay.reclaim(level, pool);
-            });
-        self.batcher.reclaim(level);
-        if level != MemoryPressureLevel::Moderate {
-            self.segment_pool.clear();
-            self.pipelines.reclaim_fragment_programs();
-            self.glyph_atlas.reset();
-            self.state.clear_clip_pool();
-        }
-        // Images and, at Critical, glyphs are placed anew: no kept recording
-        // names their texels any more, and the memory goes with them.
-        self.recording_cache.advance_epoch();
-    }
-
-    /// Reclaim transient GPU and CPU scratch pools, while preserving warm
-    /// `GlyphAtlas`, `PipelineLibrary` and `RecordingCache` state, so the next
-    /// frame refills the pools and re-records nothing: called when no slot is
-    /// shown and when the executor stands idle.
-    pub(crate) fn reclaim_transient_pools(&mut self) {
-        let replay = &mut self.replay;
-        self.resources
-            .reclaim(crate::resources::ReclaimMode::Transient, |pool| {
-                replay.reclaim(MemoryPressureLevel::Critical, pool);
-            });
-        self.state.clear_clip_pool();
-        self.batcher.reclaim_scratch();
-        self.segment_pool.clear();
     }
 
     #[cfg(all(test, feature = "testing"))]
@@ -546,6 +659,21 @@ impl FramePainter {
     #[cfg(test)]
     pub(crate) fn mark_image_atlas_full(&mut self) {
         self.resources.texture_cache_mut().mark_atlas_full();
+    }
+
+    /// Gives back every glyph, as a `Critical` reclaim or the budget's order
+    /// does, and keeps the recordings: a kept recording over a glyph finds
+    /// it gone, or placed again under a new generation, at its splice.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn reset_glyph_atlas(&mut self) {
+        self.glyph_atlas.reset();
+    }
+
+    /// How many atlas pages the replay keeps a shared bind group for.
+    #[cfg(all(test, feature = "testing"))]
+    #[must_use]
+    pub(crate) fn cached_atlas_page_bind_group_count(&self) -> usize {
+        self.replay.cached_atlas_page_bind_group_count()
     }
 
     /// The glyph atlas's misses and evictions since it was made.
@@ -599,8 +727,11 @@ impl FramePainter {
         self.state.reset();
         self.compositor.reset();
         self.suppressed_layer_depth = 0;
-        // A chunk whose recording unwound left its glyph log open.
+        self.walk_scopes.clear();
+        // A chunk whose recording unwound left its glyph log open, and its
+        // fault slot.
         drop(self.glyph_atlas.take_slot_log());
+        let _ = self.current_segment.budget.close_faults();
 
         // A contained replay panic can bypass a nested attachment restore.
         self.replay.update_viewport(self.size.0, self.size.1);
@@ -648,8 +779,6 @@ impl FramePainter {
         encoder: &mut crate::frame::encoder::FrameEncoder,
     ) -> crate::error::Result<()> {
         self.current_segment.recording_result()?;
-        // Advance batcher cache frame counters and evict stale entries.
-        self.batcher.path_cache.advance_frame();
 
         // Log rendering stats before finalising (so counts reflect pre-drain state).
         let glyph_count = self.current_segment.glyph_batch.len();
@@ -673,6 +802,23 @@ impl FramePainter {
         let mut items: Vec<DrawItem> = std::mem::take(&mut self.draw_order);
 
         self.resources.uniform_pool_mut().begin_batch();
+        // A partial frame's clears go into the image before any item, in a
+        // one-sample pass of their own: no pass of the frame keeps its
+        // samples past its end (ADR-0454 §3), so a pass that reads the
+        // destination inside a cleared rect reads the background, not the
+        // retained pixels. A cleared target already holds the background.
+        if matches!(initial_load, wgpu::LoadOp::Load) && !self.background_clears.is_empty() {
+            self.replay.draw_background_clears(
+                &self.device,
+                self.pipelines.current_mut(),
+                &mut self.resources,
+                self.size,
+                encoder,
+                target,
+                &self.background_clears,
+            );
+        }
+        self.background_clears.clear();
         let result = encoder.with_debug_group("FLUI Frame", |encoder| {
             self.replay.submit(
                 &mut items,
@@ -708,7 +854,8 @@ impl FramePainter {
     ///
     /// This encodes work; it neither submits nor finishes the frame. Begin with
     /// [`Self::begin_frame`] before recording, submit every encoder containing
-    /// prepared draws through `submit_encoder`, then finish with
+    /// prepared draws (inside the crate through the managed
+    /// `submit_frame_encoder`), then finish with
     /// [`Self::finish_frame`]. Multiple flushes may share one encoder. On error,
     /// discard that encoder and finish the frame; do not submit its partial work.
     /// Direct queue submission bypasses the painter's submission admission and
@@ -806,59 +953,6 @@ impl FramePainter {
             initial_load,
             encoder,
         )
-    }
-
-    /// Run end-of-frame maintenance: close the glyph atlas' frame, evict over-budget
-    /// textures, reclaim a full atlas that holds stale entries, then reset
-    /// use-counters.
-    ///
-    /// Call EXACTLY ONCE per frame, after the final `FramePainter::render` flush.
-    /// `render` must not do this itself: it runs once per pass (backdrop-filter
-    /// flushes invoke it mid-frame), so per-call maintenance would reset
-    /// use-counters between passes and drop textures still in use this frame.
-    pub(crate) fn end_frame_maintenance(&mut self) {
-        // Every encoded flush in this frame must retain distinct writable buffers
-        // until the final submission. Resetting after a render aliases encoders.
-        self.resources.buffer_pool_mut().reset();
-        self.state.recycle_frame_clips();
-        // Close the glyph atlas' frame: slots this frame did not touch become
-        // reclaimable. Must run here (the once-per-frame seam), not per
-        // `render` pass: advancing mid-frame would let an earlier
-        // backdrop-filter pass's glyphs be evicted under a later pass.
-        self.glyph_atlas.end_frame();
-
-        // Rewind the filter/composite uniform pool for next-frame reuse. Same
-        // once-per-frame seam: rewinding per `render` would alias a backdrop-
-        // flush uniform with a final-render uniform in the same frame. See
-        // `UniformPool::reset_frame`.
-        self.resources.uniform_pool_mut().reset_frame();
-
-        // Reclaim over-budget vertex/index buffers (LRU-first). Must run here,
-        // after the final submit, where every pooled buffer is free: dropping a
-        // `wgpu::Buffer` only schedules the GPU free once submissions finish, so
-        // this never reclaims memory the in-flight frame still reads. See
-        // `BufferPool::evict_over_budget`.
-        self.resources
-            .buffer_pool_mut()
-            .evict_over_budget(crate::resources::buffer_pool::DEFAULT_BUDGET_BYTES);
-
-        let maint = self.resources.texture_cache_mut().end_frame_maintenance();
-        if maint.evicted > 0 || maint.atlas_reset {
-            // A kept recording may name an evicted image or its old atlas
-            // rectangle.
-            self.recording_cache.advance_epoch();
-            tracing::debug!(
-                evicted = maint.evicted,
-                atlas_reset = maint.atlas_reset,
-                memory_bytes = self.resources.texture_cache().memory_bytes(),
-                "Texture cache maintenance"
-            );
-        }
-        self.replay
-            .sync_texture_bind_group_epoch(self.resources.texture_cache().bind_group_epoch());
-        self.sync_resource_epoch();
-        self.resources.end_frame_caches();
-        self.recording_cache.end_frame();
     }
 
     /// Resize the viewport.
@@ -978,6 +1072,24 @@ impl FramePainter {
         }
     }
 
+    /// Writes `clear` over every texel the current scissor admits, whatever
+    /// the target holds there: the clear a pass of a partial frame opens with
+    /// (`damage::begin_partial`). It is drawn with blending off, so a
+    /// transparent clear writes alpha 0 over retained content and needs no
+    /// dual-source blending (ADR-0469 §2), and it is drawn in the pass that
+    /// seeds the 4x target from the retained image, so a partial frame opens
+    /// no pass for it. Every clear of the frame is drawn there, before any
+    /// content: the region's rects are pairwise disjoint
+    /// ([`flui_layer::Region`]), so no pass's content falls under another
+    /// pass's clear.
+    pub(crate) fn clear_background(&mut self, clear: crate::frame::clear::ClearColor) {
+        self.background_clears
+            .push(crate::record::command_ir::BackgroundClearOp {
+                scissor: self.state.current_scissor(),
+                color: clear.rgba(),
+            });
+    }
+
     pub(crate) fn emit_spatial_op(&mut self, mut op: crate::scene3d::SpatialOp) {
         let attachment_to_root = self.current_segment.attachment_to_root;
         self.finish_current_segment();
@@ -1064,6 +1176,12 @@ impl FramePainter {
         self.replay.cached_standalone_bind_group_count()
     }
 
+    /// The painter's pools and caches, for a test that puts an entry in one.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn resources_mut(&mut self) -> &mut GpuResources {
+        &mut self.resources
+    }
+
     pub(crate) fn take_pass_timings(&mut self) -> Vec<crate::device::PassTiming> {
         self.resources.pass_profiler_mut().take_timings()
     }
@@ -1071,14 +1189,6 @@ impl FramePainter {
 
 // ===== Recording cache =====
 impl FramePainter {
-    /// Advances the resource epoch when the glyph atlas freed a slot since
-    /// the last look: a key placed again may sit at other texels.
-    fn sync_resource_epoch(&mut self) {
-        if self.glyph_atlas.take_slots_lost() {
-            self.recording_cache.advance_epoch();
-        }
-    }
-
     /// Whether a paragraph recorded now leaves out the glyphs outside the
     /// active scissor: not while a chunk is captured, whose recording holds
     /// every glyph and is culled at each splice (ADR-0306 §2).
@@ -1087,126 +1197,6 @@ impl FramePainter {
             crate::record::batches::GlyphCull::None
         } else {
             crate::record::batches::GlyphCull::Scissor
-        }
-    }
-
-    /// Opens `chunk` at the current state: splices its kept recording when
-    /// one matches and `reads` allows it, and otherwise answers that its
-    /// commands are to be recorded, with the entry [`Self::end_chunk`] keeps
-    /// the recording under when the chunk can be kept at all: no external
-    /// texture, a finite planar transform in range, a live resource epoch,
-    /// and a key drawn on enough frames to be admitted ([`Admission`]), outside
-    /// a mesh surface, whose subtree records anew each time it is walked. The
-    /// scissor and SDF clip it is entered under are not in the key: a
-    /// recording takes the entry's at the splice (ADR-0306 §2).
-    ///
-    /// [`Admission`]: crate::record::cache::Admission
-    pub(crate) fn begin_chunk(
-        &mut self,
-        chunk: &flui_layer::Chunk,
-        policy: crate::record::cache::CachePolicy,
-    ) -> ChunkStart {
-        use crate::record::cache::{Admission, AmbientKey, CachePolicy, RasterKey, RecordingKey};
-        self.capturing = false;
-        if policy == CachePolicy::Bypass
-            || !chunk.textures().is_empty()
-            || self.suppressed_layer_depth != 0
-            || self.mesh_surfaces.is_recording()
-        {
-            return ChunkStart::Record(None);
-        }
-        self.sync_resource_epoch();
-        let ctm = self.state.ctm();
-        let (Some(epoch), Some((raster, origin))) =
-            (self.recording_cache.epoch(), RasterKey::from_ctm(&ctm))
-        else {
-            return ChunkStart::Record(None);
-        };
-        let key = RecordingKey {
-            content: chunk.version(),
-            raster,
-            ambient: AmbientKey::new(self.size),
-            epoch,
-        };
-        if let Some(recording) = self.recording_cache.get(&key) {
-            // Its glyphs stay placed for the rest of the frame, as drawing
-            // them would keep them; one evicted since means a miss.
-            if self.glyph_atlas.retain(recording.glyph_keys()) {
-                let active_clip = self.state.active_clip();
-                if active_clip.kind[0] != 0 && !self.current_segment.clip_table.has_room_for(1) {
-                    // `recording` borrows the cache, so the target is built
-                    // from the fields it names rather than by `Self::recording`.
-                    RecordTarget {
-                        segment: &mut self.current_segment,
-                        order: &mut self.draw_order,
-                        pool: &mut self.segment_pool,
-                    }
-                    .seal();
-                }
-                let chain = self.state.clip_chain();
-                self.current_segment.splice(
-                    recording,
-                    &crate::record::cache::SpliceAmbient {
-                        scissor: self.state.current_scissor(),
-                        clip: active_clip,
-                        chain: &chain,
-                        origin,
-                    },
-                    &mut self.splice_glyph_counts,
-                );
-                return ChunkStart::Replayed;
-            }
-            self.recording_cache.remove(&key);
-        }
-        if self.recording_cache.admission(key) == Admission::RecordOnly {
-            return ChunkStart::Record(None);
-        }
-        let _ = self.state.take_clip_opened();
-        self.glyph_atlas.log_slots();
-        self.capturing = true;
-        ChunkStart::Record(Some(ChunkEntry {
-            key,
-            mark: self.current_segment.mark(),
-            items: self.draw_order.len(),
-            layer_depth: self.compositor.depth(),
-            clip: self.state.active_clip(),
-            origin,
-        }))
-    }
-
-    /// Closes the chunk `entry` opened once its commands are recorded, and
-    /// keeps the recording when it completed and stayed one fragment of the
-    /// segment: no clip of its own, no draw item or layer, no refusal, every
-    /// glyph it asked for placed, and the resources it names unchanged since
-    /// it began. `origin` is where the chunk was drawn, which files the
-    /// recording under its slot and node.
-    pub(crate) fn end_chunk(
-        &mut self,
-        entry: &ChunkEntry,
-        origin: Option<crate::record::cache::ChunkOrigin<'_>>,
-    ) {
-        self.capturing = false;
-        let glyph_keys = self.glyph_atlas.take_slot_log();
-        let clip_opened = self.state.take_clip_opened();
-        let Some(glyph_keys) = glyph_keys else {
-            return;
-        };
-        if clip_opened
-            || self.draw_order.len() != entry.items
-            || self.compositor.depth() != entry.layer_depth
-            || self.current_segment.recording_result().is_err()
-        {
-            return;
-        }
-        self.sync_resource_epoch();
-        if self.recording_cache.epoch() != Some(entry.key.epoch) {
-            return;
-        }
-        if let Some(recording) =
-            self.current_segment
-                .capture_since(&entry.mark, entry.clip, entry.origin, glyph_keys)
-        {
-            self.recording_cache.insert_at(entry.key, origin, recording);
         }
     }
 
@@ -1222,12 +1212,6 @@ impl FramePainter {
         content: &std::sync::Arc<flui_layer::BoundaryContent>,
     ) {
         self.recording_cache.sync_node(node, content);
-    }
-
-    /// Evicts kept recordings over the cache's budget, least recently
-    /// rastered first.
-    pub(crate) fn settle_recording_cache(&mut self) {
-        self.recording_cache.settle();
     }
 
     /// Take the count of the pipelines compiled on the frame path, for any
@@ -1312,17 +1296,51 @@ impl FramePainter {
         )
     }
 
-    /// Holds the recording cache to `budget` bytes from now on, the
-    /// recordings it keeps already among them.
-    #[cfg(test)]
-    pub(crate) fn set_recording_cache_budget(&mut self, budget: usize) {
-        self.recording_cache.set_budget(budget);
-    }
-
     /// How many kept recordings left the cache since this was last asked,
     /// and the bytes it holds now.
-    pub(crate) fn take_recording_cache_counts(&mut self) -> (u64, u64) {
-        self.recording_cache.take_counts()
+    pub(crate) fn take_recording_cache_evictions(&mut self) -> u64 {
+        self.recording_cache.take_evictions()
+    }
+
+    /// The `KTX2` levels the texture cache decoded and the images it refused
+    /// since this was last asked.
+    pub(crate) fn take_ktx2_work(&mut self) -> crate::resources::texture_cache::Ktx2Work {
+        self.resources.texture_cache_mut().take_ktx2_work()
+    }
+
+    /// The colour glyphs drawn at rest whose device-size image the glyph
+    /// atlas could not place since the last call (ADR-0471 §2).
+    pub(crate) fn take_color_glyphs_unplaced(&mut self) -> u64 {
+        self.glyph_atlas.take_color_glyphs_unplaced()
+    }
+
+    /// The `SVG ` glyphs drawn as their outline since the last call, each
+    /// counted once per entry of the conversion cache (ADR-0476 §4), those
+    /// of a replaced atlas's rasterizer included.
+    pub(crate) fn take_svg_glyphs_drawn_as_fallback(&mut self) -> u64 {
+        std::mem::take(&mut self.svg_glyphs_drawn_as_fallback).saturating_add(
+            self.glyph_atlas
+                .rasterizer_mut()
+                .take_svg_glyphs_drawn_as_fallback(),
+        )
+    }
+
+    /// The 3D viewports and card surfaces recorded above the size limit
+    /// since the last call (ADR-0473 §4).
+    pub(crate) fn take_scene3d_viewports_clamped(&mut self) -> u64 {
+        self.resources.scene3d_mut().take_viewports_clamped()
+    }
+
+    /// `rect`'s edges on whole device pixels, when the drawing transform is
+    /// at rest on the device grid (ADR-0425).
+    pub(crate) fn fit_device_edges(
+        &self,
+        rect: flui_foundation::geometry::Rect<f64>,
+    ) -> Option<flui_foundation::geometry::Rect<f64>> {
+        self.state
+            .fit_edges(rect)
+            .ok()
+            .map(|fitted| fitted.device())
     }
 
     /// The IR recorded so far this frame, as bytes a test compares.
@@ -1348,6 +1366,24 @@ impl FramePainter {
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn draw_order_len(&self) -> usize {
         self.draw_order.len()
+    }
+
+    /// The input and output supports of each filter recorded so far this
+    /// frame, in recording order.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn filter_supports(
+        &self,
+    ) -> Vec<(
+        flui_foundation::geometry::Rect<f64>,
+        flui_foundation::geometry::Rect<f64>,
+    )> {
+        self.draw_order
+            .iter()
+            .filter_map(|item| match item {
+                DrawItem::Filter(op) => Some((op.input_support, op.output_support)),
+                _ => None,
+            })
+            .collect()
     }
 
     #[cfg(all(test, feature = "testing"))]
@@ -1400,6 +1436,7 @@ impl FramePainter {
     }
 
     /// Submit the encoder containing this painter's prepared draws.
+    #[cfg(all(test, feature = "testing"))]
     pub(crate) fn submit_encoder(
         &mut self,
         encoder: crate::frame::encoder::FrameEncoder,
@@ -1407,11 +1444,32 @@ impl FramePainter {
         self.submit_frame_encoder(encoder, crate::device::domain::SubmissionPermits::new())
     }
 
+    /// Lends the painter the submission faults a test armed, for the frame
+    /// it draws next.
+    #[cfg(test)]
+    pub(crate) fn lend_submit_faults(&mut self, faults: SubmitFaults) {
+        self.submit_faults = faults;
+    }
+
+    /// The submission faults the painter's frames have not met, given back.
+    #[cfg(test)]
+    pub(crate) fn take_submit_faults(&mut self) -> SubmitFaults {
+        std::mem::take(&mut self.submit_faults)
+    }
+
     pub(crate) fn submit_frame_encoder(
         &mut self,
         mut encoder: crate::frame::encoder::FrameEncoder,
         mut permits: crate::device::domain::SubmissionPermits,
     ) -> crate::error::Result<Option<wgpu::SubmissionIndex>> {
+        #[cfg(test)]
+        match self.submit_faults.take() {
+            Some(SubmitFault::Panic) => {
+                panic!("injected panic between a slot's encoding and its submission")
+            }
+            Some(SubmitFault::Error) => return Err(crate::error::Error::Timeout),
+            None => {}
+        }
         self.domain.poll()?;
         self.resources
             .pass_profiler_mut()
@@ -1451,16 +1509,22 @@ impl FramePainter {
 }
 
 // ===== Submodule declarations =====
-mod backdrop;
-pub(crate) use backdrop::{BackdropGeometry, BackdropPlan, backdrop_backing};
+pub(crate) mod backdrop;
+pub(crate) use backdrop::backdrop_backing;
 mod bounds;
+mod chunk_scope;
+pub(crate) use chunk_scope::{ChunkScope, ChunkStart};
+mod walk_scope;
+pub(crate) use walk_scope::{ClipFrame, WalkScope};
 mod draw;
 mod image_filter;
 mod layer;
+mod mask_blur;
 mod mesh_surface;
 mod opacity_elision;
 mod projective;
 pub(crate) use projective::TransformScope;
+mod memory;
 mod shader_mask;
 mod transform_clip;
 

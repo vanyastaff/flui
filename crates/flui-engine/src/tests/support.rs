@@ -11,11 +11,41 @@
 //! - [`try_test_device_and_queue`] returns `None` instead — for suites whose
 //!   tests self-skip on hosts without a usable adapter.
 //!
-//! Not served here: `profiler.rs`'s acquisition (it negotiates timestamp-query
-//! features and inspects the adapter, a genuinely different contract).
+//! A test that needs tighter limits (a device with fewer uniform buffers, say)
+//! takes [`try_test_device_with_limits`]; one that needs features the shared
+//! device lacks requests its own from wgpu.
 
 #[cfg(feature = "testing")]
 use std::sync::Arc;
+
+#[cfg(feature = "testing")]
+use flui_painting::{FontCollection, ShapedParagraph, typography::TextSpan};
+
+/// `text` laid out left to right without a width limit over `fonts` and
+/// shaped as the public paint records it: the paragraph a scene hands the
+/// engine.
+#[cfg(feature = "testing")]
+pub(crate) fn shaped_paragraph(fonts: &FontCollection, text: TextSpan) -> Arc<ShapedParagraph> {
+    use flui_foundation::{TextDirection, geometry::Offset};
+    use flui_painting::{Canvas, DrawOp, TextContext, TextPainter};
+
+    let mut painter = TextPainter::new()
+        .with_text(text)
+        .with_text_direction(TextDirection::Ltr);
+    painter
+        .layout(&mut TextContext::new(fonts), 0.0, f64::INFINITY)
+        .expect("a text fixture has valid text geometry");
+    let mut canvas = Canvas::new();
+    painter.paint(&mut canvas, Offset::ZERO);
+    canvas
+        .finish()
+        .iter()
+        .find_map(|command| match &command.op {
+            DrawOp::Paragraph { paragraph, .. } => Some(Arc::clone(paragraph)),
+            _ => None,
+        })
+        .expect("public paint records the paragraph")
+}
 
 /// Requests the low-power test adapter every GPU suite uses.
 ///
@@ -48,6 +78,16 @@ fn request_device(adapter: &wgpu::Adapter, label: &str) -> (wgpu::Device, wgpu::
 /// resource-pool and render-graph invariants without touching hardware GPUs.
 #[cfg(feature = "testing")]
 pub(crate) fn noop_device_and_queue() -> (Arc<wgpu::Device>, Arc<wgpu::Queue>) {
+    noop_device_and_queue_with(wgpu::Features::empty())
+}
+
+/// A `Backends::NOOP` device and queue with `features`, which the noop adapter
+/// offers all of: a device with or without a texture compression family, for
+/// a test of what an upload does on each.
+#[cfg(feature = "testing")]
+pub(crate) fn noop_device_and_queue_with(
+    features: wgpu::Features,
+) -> (Arc<wgpu::Device>, Arc<wgpu::Queue>) {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
         backends: wgpu::Backends::NOOP,
         backend_options: wgpu::BackendOptions {
@@ -59,11 +99,34 @@ pub(crate) fn noop_device_and_queue() -> (Arc<wgpu::Device>, Arc<wgpu::Queue>) {
     let adapter =
         pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
             .expect("noop adapter");
-    let (device, queue) =
-        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
-            .expect("noop device");
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        required_features: features,
+        ..Default::default()
+    }))
+    .expect("noop device");
     (Arc::new(device), Arc::new(queue))
 }
+
+/// An 8 by 8 `KTX2` image of `format` with two levels, every block of each
+/// `block`.
+#[cfg(feature = "testing")]
+pub(crate) fn two_level_ktx2(
+    format: flui_painting::paint::Ktx2Format,
+    block: &[u8],
+) -> flui_painting::paint::Image {
+    use flui_painting::paint::{Image, Ktx2Image};
+
+    let (block_width, block_height) = format.block_dimensions();
+    let level = |side: u32| block.repeat((side / block_width * (side / block_height)) as usize);
+    let encoded = Ktx2Image::encode(format, 8, 8, &[level(8), level(4)]).expect("encodes");
+    Image::from_ktx2_bytes(&encoded).expect("parses")
+}
+
+/// A `BC1` block in 3-colour mode whose texels all select index 3: a `BC1`
+/// RGB image of it decodes on the CPU on every device
+/// ([`ktx2_native_format`](crate::resources::texture_cache::ktx2_native_format)).
+#[cfg(feature = "testing")]
+pub(crate) const BC1_BLACK: [u8; 8] = [0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF];
 
 /// Creates a wgpu `Backends::NOOP` device for unit tests that do not need a queue.
 #[cfg(feature = "testing")]
@@ -88,11 +151,22 @@ pub(crate) fn test_device_and_queue(label: &str) -> (Arc<wgpu::Device>, Arc<wgpu
 pub(crate) fn try_test_device_and_queue(
     label: &str,
 ) -> Option<(Arc<wgpu::Device>, Arc<wgpu::Queue>)> {
+    try_test_device_with_limits(label, wgpu::Limits::default())
+}
+
+/// [`try_test_device_and_queue`] for a device held to `limits`, such as one that
+/// binds two uniform buffers a shader stage.
+#[cfg(feature = "testing")]
+pub(crate) fn try_test_device_with_limits(
+    label: &str,
+    limits: wgpu::Limits,
+) -> Option<(Arc<wgpu::Device>, Arc<wgpu::Queue>)> {
     let device_and_queue = request_test_adapter()
         .map_err(|error| error.to_string())
         .and_then(|adapter| {
             pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
                 label: Some(label),
+                required_limits: limits,
                 ..Default::default()
             }))
             .map_err(|error| error.to_string())
@@ -450,12 +524,32 @@ impl tracing::Subscriber for PanickingSubscriber {
     fn exit(&self, _span: &tracing::span::Id) {}
 }
 
-/// A `tracing` subscriber that panics on the first event whose message starts
-/// with `prefix`, so a test unwinds a frame at a chosen point of its work.
+/// What [`PanicAtEvent`] panics with, so a test can tell its payload from
+/// another panic's.
+#[cfg(feature = "testing")]
+pub(crate) const INJECTED_AT_EVENT: &str = "injected panic at a tracing event";
+
+/// A `tracing` subscriber that panics once, at the first event whose message
+/// holds `marker`, so a test unwinds the engine at a chosen point of its
+/// work: a subscriber is code the engine does not own.
+#[cfg(feature = "testing")]
 pub(crate) struct PanicAtEvent {
-    pub(crate) prefix: &'static str,
+    marker: &'static str,
+    armed: std::sync::atomic::AtomicBool,
 }
 
+#[cfg(feature = "testing")]
+impl PanicAtEvent {
+    /// Panics at the first event whose message holds `marker`.
+    pub(crate) fn new(marker: &'static str) -> Self {
+        Self {
+            marker,
+            armed: std::sync::atomic::AtomicBool::new(true),
+        }
+    }
+}
+
+#[cfg(feature = "testing")]
 impl tracing::Subscriber for PanicAtEvent {
     fn enabled(&self, _metadata: &tracing::Metadata<'_>) -> bool {
         true
@@ -480,11 +574,100 @@ impl tracing::Subscriber for PanicAtEvent {
         }
         let mut message = Message(String::new());
         event.record(&mut message);
-        assert!(
-            !message.0.starts_with(self.prefix),
-            "the subscriber fails at {:?} on purpose",
-            self.prefix
-        );
+        if message.0.contains(self.marker)
+            && self.armed.swap(false, std::sync::atomic::Ordering::Relaxed)
+        {
+            std::panic::panic_any(INJECTED_AT_EVENT);
+        }
+    }
+
+    fn enter(&self, _span: &tracing::span::Id) {}
+
+    fn exit(&self, _span: &tracing::span::Id) {}
+}
+
+/// A `tracing` subscriber that counts the events whose `event` field is one
+/// of its names, each into a count the test reads after the subscriber is
+/// gone.
+pub(crate) struct EventCounter {
+    counted: Vec<(&'static str, std::sync::Arc<std::sync::atomic::AtomicUsize>)>,
+    /// Whether a counted event then panics, as a subscriber that is user code
+    /// may, where every other event passes.
+    panics: bool,
+}
+
+impl EventCounter {
+    /// Counts the events named `name` into `count`.
+    pub(crate) fn new(
+        name: &'static str,
+        count: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    ) -> Self {
+        Self {
+            counted: vec![(name, count)],
+            panics: false,
+        }
+    }
+
+    /// Panics at each counted event, once it is counted.
+    #[cfg(feature = "testing")]
+    pub(crate) fn then_panics(mut self) -> Self {
+        self.panics = true;
+        self
+    }
+
+    /// Also counts the events named `name`, into `count`.
+    #[cfg(feature = "testing")]
+    pub(crate) fn and(
+        mut self,
+        name: &'static str,
+        count: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    ) -> Self {
+        self.counted.push((name, count));
+        self
+    }
+}
+
+impl tracing::Subscriber for EventCounter {
+    fn enabled(&self, _metadata: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+
+    fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+
+    fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+
+    fn event(&self, event: &tracing::Event<'_>) {
+        /// The event's `event` field, when it is a string.
+        struct Named(Option<String>);
+        impl tracing::field::Visit for Named {
+            fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+                if field.name() == "event" {
+                    self.0 = Some(value.to_owned());
+                }
+            }
+
+            fn record_debug(
+                &mut self,
+                _field: &tracing::field::Field,
+                _value: &dyn std::fmt::Debug,
+            ) {
+            }
+        }
+        let mut named = Named(None);
+        event.record(&mut named);
+        let Some(name) = named.0 else {
+            return;
+        };
+        for (counted, count) in &self.counted {
+            if *counted == name {
+                count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                assert!(!self.panics, "the subscriber fails at {name} on purpose");
+            }
+        }
     }
 
     fn enter(&self, _span: &tracing::span::Id) {}

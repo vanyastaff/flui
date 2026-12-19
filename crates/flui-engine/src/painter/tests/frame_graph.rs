@@ -56,7 +56,7 @@ fn chain() -> ImageFilterSpec {
             tile_mode: flui_painting::paint::TileMode::Decal,
         },
         ImageFilterPass::Morph {
-            radius: 2.0,
+            radius: [2.0; 2],
             op: MorphOp::Dilate,
         },
         ImageFilterPass::ColorMatrix(identity_matrix()),

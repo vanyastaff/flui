@@ -157,6 +157,144 @@ fn caret_contract() {
         ],
     );
 }
+#[path = "bitmap_strike.rs"]
+mod bitmap_strike;
+#[path = "blur_kernel.rs"]
+mod blur_kernel;
+#[path = "glyph_key.rs"]
+mod glyph_key;
+
+/// What a glyph key holds and how the rasterizer draws it: a key's size
+/// step and `COLR` foreground, and a bitmap strike drawn at another size
+/// than its own (ADR-0413 §2, ADR-0416 §5).
+#[test]
+fn glyph_raster_contract() {
+    run_cases(
+        "glyph_raster",
+        &[
+            (
+                "a_strike_drawn_smaller_averages_the_texels_each_pixel_covers",
+                bitmap_strike::a_strike_drawn_smaller_averages_the_texels_each_pixel_covers,
+            ),
+            (
+                "a_strike_drawn_larger_interpolates_between_its_texels",
+                bitmap_strike::a_strike_drawn_larger_interpolates_between_its_texels,
+            ),
+            (
+                "a_key_rounds_its_size_to_the_step_and_a_size_under_half_a_step_draws_nothing",
+                glyph_key::a_key_rounds_its_size_to_the_step_and_a_size_under_half_a_step_draws_nothing,
+            ),
+            (
+                "only_a_glyph_whose_colour_paint_reads_the_foreground_is_keyed_with_it",
+                glyph_key::only_a_glyph_whose_colour_paint_reads_the_foreground_is_keyed_with_it,
+            ),
+            (
+                "the_face_names_its_color_glyphs",
+                glyph_key::the_face_names_its_color_glyphs,
+            ),
+            (
+                "a_color_image_lies_where_its_raster_lies",
+                glyph_key::a_color_image_lies_where_its_raster_lies,
+            ),
+        ],
+    );
+}
+#[path = "svg_glyph.rs"]
+mod svg_glyph;
+#[path = "svg_glyph_bounds.rs"]
+mod svg_glyph_bounds;
+#[path = "svg_glyph_cache.rs"]
+mod svg_glyph_cache;
+#[path = "svg_glyph_paint.rs"]
+mod svg_glyph_paint;
+
+/// An `SVG ` glyph is read by the bounded subset interpreter into the
+/// colour-glyph canvas, its colour resolved at the raster, and draws its
+/// outline where it uses more (ADR-0476).
+#[test]
+fn svg_glyph_contract() {
+    use svg_glyph as sg;
+    run_cases(
+        "svg_glyph",
+        &[
+            (
+                "an_svg_glyph_matches_its_reference",
+                sg::an_svg_glyph_matches_its_reference,
+            ),
+            (
+                "each_branch_of_the_subset_draws_what_svg_specifies",
+                svg_glyph_paint::each_branch_of_the_subset_draws_what_svg_specifies,
+            ),
+            (
+                "current_color_follows_the_run",
+                sg::current_color_follows_the_run,
+            ),
+            (
+                "a_colr_paint_too_large_gives_way_to_the_svg_glyph_in_the_runs_colour",
+                sg::a_colr_paint_too_large_gives_way_to_the_svg_glyph_in_the_runs_colour,
+            ),
+            (
+                "a_palette_variable_takes_its_entry_or_fallback",
+                sg::a_palette_variable_takes_its_entry_or_fallback,
+            ),
+            (
+                "each_bound_draws_at_its_limit_and_refuses_past_it",
+                svg_glyph_bounds::each_bound_draws_at_its_limit_and_refuses_past_it,
+            ),
+            (
+                "svg_bounds_refuse_before_their_work",
+                svg_glyph_bounds::svg_bounds_refuse_before_their_work,
+            ),
+            (
+                "a_gzip_document_is_read_by_its_header",
+                svg_glyph_bounds::a_gzip_document_is_read_by_its_header,
+            ),
+            (
+                "a_glyph_of_more_passes_has_a_smaller_image_side",
+                svg_glyph_bounds::a_glyph_of_more_passes_has_a_smaller_image_side,
+            ),
+            (
+                "the_glyph_cache_keeps_512_entries",
+                svg_glyph_cache::the_glyph_cache_keeps_512_entries,
+            ),
+            (
+                "the_glyph_cache_drops_the_least_recent_past_its_bytes",
+                svg_glyph_cache::the_glyph_cache_drops_the_least_recent_past_its_bytes,
+            ),
+            (
+                "a_document_is_inflated_once_for_its_glyphs",
+                svg_glyph_cache::a_document_is_inflated_once_for_its_glyphs,
+            ),
+            (
+                "records_at_one_offset_read_the_bytes_their_lengths_name",
+                svg_glyph_cache::records_at_one_offset_read_the_bytes_their_lengths_name,
+            ),
+            (
+                "a_refusal_is_kept_before_its_event",
+                svg_glyph_cache::a_refusal_is_kept_before_its_event,
+            ),
+            (
+                "one_glyphs_refusal_leaves_its_neighbours",
+                sg::one_glyphs_refusal_leaves_its_neighbours,
+            ),
+            (
+                "a_refused_svg_glyph_is_read_once",
+                sg::a_refused_svg_glyph_is_read_once,
+            ),
+            (
+                "a_vector_colour_glyph_keeps_its_subpixel_offset",
+                sg::a_vector_colour_glyph_keeps_its_subpixel_offset,
+            ),
+        ],
+    );
+}
+
+/// A glyph of 1 000 paths converts within its budget (ADR-0476): its own
+/// test, so the timing runs alone in its process under nextest.
+#[test]
+fn an_svg_glyph_converts_within_its_budget() {
+    svg_glyph::an_svg_glyph_converts_within_its_budget();
+}
 #[path = "support/cases.rs"]
 mod cases;
 #[path = "color_blend.rs"]
@@ -188,22 +326,68 @@ mod host_faces_oracle;
 mod hue_lerp;
 #[path = "image_decode.rs"]
 mod image_decode;
+#[path = "image_gain_map.rs"]
+mod image_gain_map;
+#[path = "image_hdr.rs"]
+mod image_hdr;
 #[path = "image_placement.rs"]
 mod image_placement;
+#[path = "image_profile.rs"]
+mod image_profile;
 #[path = "ktx2_decode.rs"]
 mod ktx2_decode;
+#[path = "support/painting_warnings.rs"]
+mod painting_warnings;
 #[path = "parley_metrics_oracle.rs"]
 mod parley_metrics_oracle;
 #[path = "parley_oracle.rs"]
 mod parley_oracle;
 #[path = "path_geometry.rs"]
 mod path_geometry;
+#[path = "perspective_refusal.rs"]
+mod perspective_refusal;
+#[path = "support/png_chunks.rs"]
+mod png_chunks;
 #[path = "recording.rs"]
 mod recording;
 #[path = "rich_text_example.rs"]
 mod rich_text_example;
 #[path = "scene3d_contract.rs"]
 mod scene3d_contract;
+
+#[test]
+fn scene3d_contract() {
+    use scene3d_contract as s3d;
+    run_cases(
+        "scene3d",
+        &[
+            (
+                "glb_roundtrip_and_malformed_chunk_rejection",
+                s3d::glb_roundtrip_and_malformed_chunk_rejection,
+            ),
+            (
+                "bvh_sah_split_and_watertight_raycast",
+                s3d::bvh_sah_split_and_watertight_raycast,
+            ),
+            (
+                "scene3d_draw_ops_bounds_finiteness_and_fingerprint",
+                s3d::scene3d_draw_ops_bounds_finiteness_and_fingerprint,
+            ),
+            (
+                "punctual_lights_and_radiance_reach_equality_and_fingerprint",
+                s3d::punctual_lights_and_radiance_reach_equality_and_fingerprint,
+            ),
+            (
+                "security_and_validator_hardening",
+                s3d::security_and_validator_hardening,
+            ),
+            (
+                "content_hash_follows_equality_and_every_builder",
+                s3d::content_hash_follows_equality_and_every_builder,
+            ),
+        ],
+    );
+}
 #[path = "shape_cache.rs"]
 mod shape_cache;
 #[path = "shapes_contract.rs"]
@@ -375,6 +559,10 @@ fn color_contract() {
             (
                 "normalized_admission_and_hashing_are_canonical",
                 color_property::normalized_admission_and_hashing_are_canonical,
+            ),
+            (
+                "color_extended_range_is_finite_and_hashable",
+                color_property::color_extended_range_is_finite_and_hashable,
             ),
             #[cfg(feature = "serde")]
             (
@@ -616,8 +804,65 @@ fn value_contract() {
             ),
             #[cfg(feature = "serde")]
             (
+                "a_ktx2_image_round_trips_through_serde",
+                values::a_ktx2_image_round_trips_through_serde,
+            ),
+            #[cfg(feature = "serde")]
+            (
                 "a_lerp_serializes_its_gradient_fallback_but_not_its_image_blend",
                 values::a_lerp_serializes_its_gradient_fallback_but_not_its_image_blend,
+            ),
+        ],
+    );
+}
+
+/// An op recorded under a transform with a perspective row is refused by its
+/// kind and counted, and the refusal follows the matrix (ADR-0465 §2).
+#[test]
+fn perspective_refusal_contract() {
+    use perspective_refusal as pr;
+    run_cases(
+        "perspective_refusal",
+        &[
+            (
+                "a_canvas_op_under_a_perspective_row_is_refused_by_its_kind",
+                pr::a_canvas_op_under_a_perspective_row_is_refused_by_its_kind,
+            ),
+            (
+                "every_transform_operation_that_leaves_a_perspective_row_refuses_the_next_op",
+                pr::every_transform_operation_that_leaves_a_perspective_row_refuses_the_next_op,
+            ),
+            (
+                "a_non_finite_op_under_a_perspective_row_counts_under_perspective",
+                pr::a_non_finite_op_under_a_perspective_row_counts_under_perspective,
+            ),
+            (
+                "a_perspective_flag_follows_the_matrix_through_save_restore_and_cancellation",
+                pr::a_perspective_flag_follows_the_matrix_through_save_restore_and_cancellation,
+            ),
+            (
+                "refused_ops_under_a_perspective_row_are_recorded_under_the_identity",
+                pr::refused_ops_under_a_perspective_row_are_recorded_under_the_identity,
+            ),
+            (
+                "a_save_layer_under_a_perspective_row_composites_nothing",
+                pr::a_save_layer_under_a_perspective_row_composites_nothing,
+            ),
+            (
+                "a_difference_clip_under_a_perspective_row_hides_what_follows_until_restore",
+                pr::a_difference_clip_under_a_perspective_row_hides_what_follows_until_restore,
+            ),
+            (
+                "a_color_fill_under_a_perspective_row_is_refused_by_its_kind",
+                pr::a_color_fill_under_a_perspective_row_is_refused_by_its_kind,
+            ),
+            (
+                "a_decoration_refused_under_a_perspective_row_counts_one_refusal",
+                pr::a_decoration_refused_under_a_perspective_row_counts_one_refusal,
+            ),
+            (
+                "refused_ops_count_a_perspective_refusal_in_every_reader",
+                pr::refused_ops_count_a_perspective_refusal_in_every_reader,
             ),
         ],
     );
@@ -702,6 +947,10 @@ fn recording_contract() {
                 recording::a_fingerprint_reads_what_the_commands_draw,
             ),
             (
+                "paint_fingerprint_distinguishes_extended_colours",
+                recording::paint_fingerprint_distinguishes_extended_colours,
+            ),
+            (
                 "a_canvas_reports_that_its_placement_was_used_until_its_recording_ends",
                 recording::a_canvas_reports_that_its_placement_was_used_until_its_recording_ends,
             ),
@@ -737,6 +986,40 @@ fn recording_contract() {
     );
 }
 
+/// A blur draws the sigma it is given on each route the renderer takes.
+#[test]
+fn blur_kernel_contract() {
+    run_cases(
+        "blur_kernel",
+        &[
+            (
+                "a_gaussian_pass_draws_the_sigma_it_is_given",
+                blur_kernel::a_gaussian_pass_draws_the_sigma_it_is_given,
+            ),
+            (
+                "a_sigma_that_is_not_positive_has_no_kernel",
+                blur_kernel::a_sigma_that_is_not_positive_has_no_kernel,
+            ),
+            (
+                "a_near_isotropic_sigma_past_12_takes_the_shallowest_pyramid_that_draws_it",
+                blur_kernel::a_near_isotropic_sigma_past_12_takes_the_shallowest_pyramid_that_draws_it,
+            ),
+            (
+                "a_kawase_tap_offset_solves_the_pyramid_variance_within_its_bounds",
+                blur_kernel::a_kawase_tap_offset_solves_the_pyramid_variance_within_its_bounds,
+            ),
+            (
+                "a_halved_input_takes_the_variance_its_resampling_adds",
+                blur_kernel::a_halved_input_takes_the_variance_its_resampling_adds,
+            ),
+            (
+                "a_blur_halves_its_input_the_fewest_times_its_kernel_needs",
+                blur_kernel::a_blur_halves_its_input_the_fewest_times_its_kernel_needs,
+            ),
+        ],
+    );
+}
+
 #[test]
 fn damage_extent_contract() {
     run_cases(
@@ -759,8 +1042,20 @@ fn damage_extent_contract() {
                 damage_extent::shadow_extent_spreads_by_the_largest_scale_on_both_axes,
             ),
             (
+                "a_mask_filter_extent_spreads_by_its_blur",
+                damage_extent::a_mask_filter_extent_spreads_by_its_blur,
+            ),
+            (
                 "fill_style_lines_and_points_reach_their_stroke_width",
                 damage_extent::fill_style_lines_and_points_reach_their_stroke_width,
+            ),
+            (
+                "a_mitred_join_extent_reaches_its_miter_limit",
+                damage_extent::a_mitred_join_extent_reaches_its_miter_limit,
+            ),
+            (
+                "an_extent_past_the_f64_range_is_unbounded",
+                damage_extent::an_extent_past_the_f64_range_is_unbounded,
             ),
             (
                 "atlas_extent_covers_the_sprite_destination",
@@ -1194,6 +1489,10 @@ fn image_decode_contract() {
                 image_decode::each_format_decodes_to_its_pixels,
             ),
             (
+                "each_png_form_decodes_to_its_pixels",
+                image_decode::each_png_form_decodes_to_its_pixels,
+            ),
+            (
                 "a_header_past_the_limit_is_refused_before_decoding",
                 image_decode::a_header_past_the_limit_is_refused_before_decoding,
             ),
@@ -1248,6 +1547,104 @@ fn image_decode_contract() {
             (
                 "a_request_size_stays_within_the_source",
                 image_decode::a_request_size_stays_within_the_source,
+            ),
+        ],
+    );
+}
+
+/// An image's ICC profile converts into the working encoding at decode, and a
+/// refused one decodes as sRGB (ADR-0470 §3).
+#[test]
+fn image_profile_contract() {
+    run_cases(
+        "image_profile",
+        &[
+            (
+                "an_icc_tagged_png_converts_at_decode",
+                image_profile::an_icc_tagged_png_converts_at_decode,
+            ),
+            (
+                "a_refused_profile_decodes_as_srgb",
+                image_profile::a_refused_profile_decodes_as_srgb,
+            ),
+            (
+                "a_float_image_is_bounded_at_its_stored_depth",
+                image_profile::a_float_image_is_bounded_at_its_stored_depth,
+            ),
+            (
+                "a_float_image_refuses_a_channel_that_is_not_finite",
+                image_profile::a_float_image_refuses_a_channel_that_is_not_finite,
+            ),
+            (
+                "a_reduced_icc_tagged_png_converts_at_its_size",
+                image_profile::a_reduced_icc_tagged_png_converts_at_its_size,
+            ),
+            (
+                "a_grey_profile_converts_at_decode",
+                image_profile::a_grey_profile_converts_at_decode,
+            ),
+            (
+                "a_float_sky_projects_its_own_radiance",
+                image_profile::a_float_sky_projects_its_own_radiance,
+            ),
+            #[cfg(feature = "serde")]
+            (
+                "an_image_serde_form_carries_its_pixels",
+                image_profile::an_image_serde_form_carries_its_pixels,
+            ),
+        ],
+    );
+}
+
+/// A PQ or HLG image decodes scene-referred relative to 203-nit white, and a PNG's
+/// `cICP` names its colour before its profile does (ADR-0477 §1).
+#[test]
+fn image_hdr_contract() {
+    run_cases(
+        "image_hdr",
+        &[
+            (
+                "a_pq_image_decodes_relative_to_203_nits",
+                image_hdr::a_pq_image_decodes_relative_to_203_nits,
+            ),
+            (
+                "an_hlg_image_applies_its_ootf",
+                image_hdr::an_hlg_image_applies_its_ootf,
+            ),
+            (
+                "a_cicp_tagged_png_converts_at_decode",
+                image_hdr::a_cicp_tagged_png_converts_at_decode,
+            ),
+            (
+                "pq_and_hlg_convert_from_each_primaries",
+                image_hdr::pq_and_hlg_convert_from_each_primaries,
+            ),
+        ],
+    );
+}
+
+/// A JPEG's gain map is kept beside its base, and a refused one keeps the base
+/// (ADR-0477 §1).
+#[test]
+fn image_gain_map_contract() {
+    run_cases(
+        "image_gain_map",
+        &[
+            (
+                "a_gain_mapped_jpeg_keeps_its_map_and_metadata",
+                image_gain_map::a_gain_mapped_jpeg_keeps_its_map_and_metadata,
+            ),
+            (
+                "a_refused_gain_map_keeps_its_base",
+                image_gain_map::a_refused_gain_map_keeps_its_base,
+            ),
+            (
+                "a_gain_map_outside_its_ranges_is_refused",
+                image_gain_map::a_gain_map_outside_its_ranges_is_refused,
+            ),
+            (
+                "an_image_with_a_range_is_a_new_image_of_pixels",
+                image_gain_map::an_image_with_a_range_is_a_new_image_of_pixels,
             ),
         ],
     );
@@ -1341,36 +1738,6 @@ fn shape_cache_contract() {
             (
                 "oversized_offer_does_not_evict_live_entries",
                 sc::oversized_offer_does_not_evict_live_entries,
-            ),
-        ],
-    );
-}
-
-#[test]
-fn scene3d_contract() {
-    use scene3d_contract as s3d;
-    run_cases(
-        "scene3d",
-        &[
-            (
-                "glb_roundtrip_and_malformed_chunk_rejection",
-                s3d::glb_roundtrip_and_malformed_chunk_rejection,
-            ),
-            (
-                "bvh_sah_split_and_watertight_raycast",
-                s3d::bvh_sah_split_and_watertight_raycast,
-            ),
-            (
-                "scene3d_draw_ops_bounds_finiteness_and_fingerprint",
-                s3d::scene3d_draw_ops_bounds_finiteness_and_fingerprint,
-            ),
-            (
-                "punctual_lights_and_radiance_reach_equality_and_fingerprint",
-                s3d::punctual_lights_and_radiance_reach_equality_and_fingerprint,
-            ),
-            (
-                "security_and_validator_hardening",
-                s3d::security_and_validator_hardening,
             ),
         ],
     );

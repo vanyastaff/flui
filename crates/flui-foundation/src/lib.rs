@@ -175,6 +175,7 @@ mod epoch;
 // the raster boundary — see the module doc for why it exists as its own
 // builder-constructed type instead of positional constructor arguments.
 mod frame_stamp;
+mod gpu_fault;
 mod gpu_frame_time;
 mod raster_counters;
 // A slot's typed generation, and the one generation bookkeeping (`GenSlots`)
@@ -187,6 +188,8 @@ pub mod geometry;
 mod id;
 mod key;
 pub mod memory;
+// What an application asks of a window's presentation and what it was granted (ADR-0462).
+mod present;
 mod text;
 // Input sequence identity and its owner-local mint (ADR-0207 §4)
 mod sequence;
@@ -248,6 +251,7 @@ pub use clock::{ManualClock, MonotonicClock, SystemClock, event_epoch};
 pub use creation_site::CreationSite;
 pub use epoch::{FrameEpoch, SurfaceGeneration};
 pub use frame_stamp::FrameStamp;
+pub use gpu_fault::GpuFault;
 pub use gpu_frame_time::GpuFrameTime;
 pub use id::{
     DataTransferId, ElementId, GenId, Id, Identifier, LayerId, Marker, PresentationAddress,
@@ -258,7 +262,10 @@ pub use notifier::{
     ChangeNotifier, Hosted, Listenable, ListenerCallback, ListenerObserver, NotificationCallback,
     Notifier, NotifierCallback, RecoveryCallback, Subscription, ValueListenable, ValueNotifier,
 };
-pub use raster_counters::{GpuWork, RasterCounters};
+pub use present::{PresentGrant, PresentedMode, SwapMode};
+pub use raster_counters::{
+    EngineMemory, GpuWork, LayerFault, LeftOut, MemoryHolderKind, RasterCounters,
+};
 pub use rebuild_reason::{RebuildReason, RebuildReasons};
 pub use sequence::{
     AtomicIdMint, DragSessionId, FrameCallbackId, IdExhausted, IdMint, InputSequenceId, ListenerId,

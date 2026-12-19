@@ -15,6 +15,7 @@ use flui_painting::{
     styling::Color,
 };
 
+mod backdrop_chain;
 mod backdrop_rotation;
 mod backdrop_transform;
 mod radial_circles;
@@ -316,11 +317,14 @@ fn anisotropic_backdrop_halo(renderer: &HeadlessRenderer) {
         )),
     );
     let bytes = capture(renderer, &tree);
-    // The shipped Gaussian is normalized over ceil(sqrt(3)*sigma) integer
-    // taps. At the first texel only offsets 0..3 read white; negative offsets
-    // read transparent decal. Clamping would also count every negative tap.
-    let weight = |i: i32| (-0.5 * f64::from(i * i) / 16.0).exp();
-    let total: f64 = (-7..=7).map(weight).sum();
+    // The shipped Gaussian weighs its taps by the kernel sigma and is
+    // normalized over `kernel_radius` integer taps. At the first texel only
+    // offsets 0..3 read white; negative offsets read transparent decal.
+    // Clamping would also count every negative tap.
+    let kernel_sigma = ImageFilter::blur_kernel_sigma(4.0);
+    let weight = |i: i32| (-0.5 * f64::from(i * i) / (kernel_sigma * kernel_sigma)).exp();
+    let radius = i32::try_from(crate::record::effects::kernel_radius(4.0)).expect("a small radius");
+    let total: f64 = (-radius..=radius).map(weight).sum();
     let included: f64 = (0..=3).map(weight).sum();
     let expected = (255.0 * included / total).round() as u8;
     expect_pixel(&bytes, (0, 32), [expected, expected, expected, 255]);
@@ -470,16 +474,18 @@ fn nested_mask_failure_recovers(renderer: &HeadlessRenderer) {
         1.0,
     );
     tree.push_child(mask, Layer::from(PictureLayer::new(canvas.finish())));
-    let error = renderer
-        .render_layer_tree(&tree, (SIDE, SIDE))
-        .expect_err("missing masked texture is not silently ignored");
-    assert!(
-        matches!(
-            error,
-            crate::Error::ExternalTexture(crate::ExternalTextureError::Unknown { id: 99999 })
-        ),
-        "first record error remains authoritative: {error:?}"
+    tree.push_child(
+        tree.root(),
+        picture(Rect::from_xywh(40.0, 40.0, 16.0, 16.0), Color::GREEN),
     );
+    // The missing texture is the masked list's own fault: the list is left
+    // out, the mask composites nothing, and the sibling after the mask draws
+    // (ADR-0463 §1).
+    let frame = renderer
+        .render_layer_tree(&tree, (SIDE, SIDE))
+        .expect("a masked list that faults leaves the frame drawn");
+    expect_pixel(&frame, (16, 16), [255; 4]);
+    expect_pixel(&frame, (48, 48), [0, 255, 0, 255]);
     let next = LayerTree::new(picture(Rect::from_xywh(0.0, 0.0, 64.0, 64.0), Color::GREEN));
     expect_pixel(&capture(renderer, &next), (16, 16), [0, 255, 0, 255]);
 }
@@ -558,7 +564,7 @@ fn competing_effect_errors_and_limits_recover(renderer: &HeadlessRenderer) {
         )
     };
     let cases = [
-        ("unsupported backdrop", None),
+        ("non-finite backdrop sigma", None),
         (
             "image mask",
             Some(Shader::Image(flui_painting::paint::ImageShader::new(
@@ -636,8 +642,10 @@ fn competing_effect_errors_and_limits_recover(renderer: &HeadlessRenderer) {
                     Rect::from_xywh(8.0, 8.0, 8.0, 8.0),
                 ))
             } else {
+                // Every image filter runs as a backdrop (ADR-0468); one whose
+                // length is not finite stays refused.
                 Layer::from(BackdropFilterLayer::new(
-                    ImageFilter::Dilate { radius: 2.0 },
+                    ImageFilter::blur(f64::NAN),
                     BlendMode::SrcOver,
                     Rect::from_xywh(8.0, 8.0, 8.0, 8.0),
                 ))
@@ -650,25 +658,22 @@ fn competing_effect_errors_and_limits_recover(renderer: &HeadlessRenderer) {
             for layer in pair {
                 tree.push_child(tree.root(), layer);
             }
-            let error = renderer
-                .render_layer_tree(&tree, (SIDE, SIDE))
-                .expect_err("competing errors refuse frame");
-            let correct = if missing_first {
-                matches!(
-                    error,
-                    crate::Error::ExternalTexture(crate::ExternalTextureError::Unknown {
-                        id: 99999
-                    })
-                )
-            } else if shader_error {
-                matches!(error, crate::Error::UnsupportedMaskShader)
+            // The missing texture and the refused backdrop are their layers'
+            // own faults, left out in either order; a mask shader the engine
+            // cannot lower is the frame's (ADR-0463 §2), whichever came first.
+            let result = renderer.render_layer_tree(&tree, (SIDE, SIDE));
+            if shader_error {
+                assert!(
+                    matches!(result, Err(crate::Error::UnsupportedMaskShader)),
+                    "the mask fails the frame, case={case}, missing_first={missing_first}: {:?}",
+                    result.as_ref().map(Vec::len)
+                );
             } else {
-                matches!(error, crate::Error::UnsupportedBackdropFilter { .. })
-            };
-            assert!(
-                correct,
-                "chronological first error, case={case}, missing_first={missing_first}: {error:?}"
-            );
+                let frame = result.unwrap_or_else(|error| {
+                    panic!("both layers are left out, missing_first={missing_first}: {error:?}")
+                });
+                expect_pixel(&frame, (12, 12), [255; 4]);
+            }
             expect_pixel(&capture(renderer, &valid), (16, 16), [0, 255, 0, 255]);
         }
     }
@@ -783,6 +788,8 @@ fn competing_effect_errors_and_limits_recover(renderer: &HeadlessRenderer) {
             Rect::from_xywh(0.0, 0.0, 4e-39, 4e-39),
         )),
     );
+    // The mask's gradient is packed when the mask closes, after its subtree
+    // recorded: an error raised there stays the frame's (ADR-0463 §2).
     assert!(
         matches!(
             renderer.render_layer_tree(&enormous, (SIDE, SIDE)),
@@ -827,17 +834,60 @@ fn competing_effect_errors_and_limits_recover(renderer: &HeadlessRenderer) {
             Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
         )),
     );
-    assert!(
-        matches!(
-            renderer.render_layer_tree(&huge, (SIDE, SIDE)),
-            Err(crate::Error::PreparedResourceLimit {
-                resource: "cumulative effect sampling work",
-                ..
-            })
-        ),
-        "huge sigma is rejected before filter encoding"
-    );
+    // A huge sigma halves its input until its pass reads a bounded kernel,
+    // so it draws inside the frame's sampling budget.
+    let drawn = renderer
+        .render_layer_tree(&huge, (SIDE, SIDE))
+        .expect("a huge sigma draws through its halvings");
+    expect_pixel(&drawn, (32, 32), [0, 0, 0, 255]);
     expect_pixel(&capture(renderer, &valid), (16, 16), [0, 255, 0, 255]);
+    // A Clamp sigma of 80 is past what the pyramid draws, so it blurs over a
+    // halved input and ends reduced, and the composite reads that smaller
+    // output at its scale: over a black half and a white half it draws
+    // the clamped Gaussian the CPU sums, within two levels but for four
+    // pixels at each edge, where a bilinear read of the halved output holds
+    // its edge texel. A read of its nearest texel would step by eight pixels.
+    assert_eq!(
+        ImageFilter::desired_kawase_levels(80.0, 80.0, TileMode::Clamp),
+        None,
+        "precondition: sigma 80 takes the halved Gaussian"
+    );
+    let shade = |column: i32| if column >= 32 { 255.0 } else { 0.0 };
+    let mut canvas = Canvas::new();
+    canvas.draw_rect(
+        Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
+        &Paint::fill(Color::BLACK).with_anti_alias(false),
+    );
+    canvas.draw_rect(
+        Rect::from_xywh(32.0, 0.0, 32.0, 64.0),
+        &Paint::fill(Color::WHITE).with_anti_alias(false),
+    );
+    let mut halves = LayerTree::new(Layer::from(PictureLayer::new(canvas.finish())));
+    halves.push_child(
+        halves.root(),
+        Layer::from(BackdropFilterLayer::new(
+            ImageFilter::blur_with_tile_mode(80.0, 80.0, TileMode::Clamp),
+            BlendMode::SrcOver,
+            Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
+        )),
+    );
+    let drawn = capture(renderer, &halves);
+    let kernel_sigma = ImageFilter::blur_kernel_sigma(80.0);
+    let reach = 3 * 82;
+    for x in 0..64 {
+        let (mut sum, mut weights) = (0.0, 0.0);
+        for k in -reach..=reach {
+            let weight = (-0.5 * f64::from(k * k) / (kernel_sigma * kernel_sigma)).exp();
+            sum += weight * shade((x + k).clamp(0, 63));
+            weights += weight;
+        }
+        let expected = sum / weights;
+        let actual = pixel(&drawn, x.unsigned_abs(), 32);
+        assert!(
+            (f64::from(actual[0]) - expected).abs() <= if (4..60).contains(&x) { 2.0 } else { 6.0 },
+            "column {x}: the halved backdrop blur draws {actual:?} where the clamped Gaussian is {expected:.1}"
+        );
+    }
 }
 fn arbitrary_affine_terminal_shader_matches_direct_paint(renderer: &HeadlessRenderer) {
     let colors = vec![Color::RED, Color::BLUE];
@@ -1205,14 +1255,14 @@ fn ordinary_and_advanced_gradient_numeric_refusals_recover(renderer: &HeadlessRe
             &Paint::fill(Color::GREEN),
         );
         let list = canvas.finish();
-        assert_eq!(list.non_finite().geometry, 1, "{name}: counted at record");
+        assert_eq!(list.refused().geometry, 1, "{name}: counted at record");
         let tree = LayerTree::new(Layer::from(PictureLayer::new(list)));
         let frame = capture(renderer, &tree);
         expect_pixel(&frame, (48, 48), [0, 255, 0, 255]);
         expect_pixel(&frame, (16, 16), [255; 4]);
     }
     // Finite but unrepresentable or inconsistent values are the engine's
-    // typed refusal.
+    // typed refusal, a geometry fault of the list that holds them.
     let invalid = [
         (
             "unrepresentable radius",
@@ -1250,13 +1300,19 @@ fn ordinary_and_advanced_gradient_numeric_refusals_recover(renderer: &HeadlessRe
                     .with_blend_mode(mode);
                 paint.shader = Some(shader.clone());
                 canvas.draw_rect(Rect::from_xywh(0.0, 0.0, 32.0, 32.0), &paint);
-                let tree = LayerTree::new(Layer::from(PictureLayer::new(canvas.finish())));
-                let result = renderer.render_layer_tree(&tree, (SIDE, SIDE));
-                assert!(
-                    matches!(result, Err(crate::Error::InvalidGeometry(_))),
-                    "{name}, {mode:?}: invalid shader returns geometry error, got {:?}",
-                    result.as_ref().map(Vec::len)
+                // The list is refused and left out alone; the next sibling
+                // draws (ADR-0463 §1).
+                let mut tree = LayerTree::new(Layer::from(OffsetLayer::zero()));
+                tree.push_child(tree.root(), Layer::from(PictureLayer::new(canvas.finish())));
+                tree.push_child(
+                    tree.root(),
+                    picture(Rect::from_xywh(32.0, 32.0, 32.0, 32.0), Color::GREEN),
                 );
+                let frame = renderer
+                    .render_layer_tree(&tree, (SIDE, SIDE))
+                    .unwrap_or_else(|error| panic!("{name}, {mode:?}: frame refused: {error:?}"));
+                expect_pixel(&frame, (16, 16), [255; 4]);
+                expect_pixel(&frame, (48, 48), [0, 255, 0, 255]);
                 expect_pixel(&capture(renderer, &valid), (16, 16), [0, 255, 0, 255]);
             }));
             if outcome.is_err() {
@@ -1393,14 +1449,32 @@ fn backdrop_resize_attachment_coordinates(_renderer: &HeadlessRenderer) {
     use std::sync::Arc;
     let (device, queue) =
         crate::tests::support::test_device_and_queue("backdrop resize attachment");
-    for (extent, mode) in [
-        (32_u32, BlendMode::Src),
-        (96, BlendMode::Src),
-        (32, BlendMode::Multiply),
-        (96, BlendMode::Multiply),
-        (32, BlendMode::Plus),
-        (96, BlendMode::Plus),
-    ] {
+    // One blur, and a two-step chain whose second step reads what the first
+    // wrote: neither copies a texel past the backing (ADR-0468 §2).
+    let swap_red_and_blue = flui_painting::paint::ColorMatrix::new([
+        0.0, 0.0, 1.0, 0.0, 0.0, //
+        0.0, 1.0, 0.0, 0.0, 0.0, //
+        1.0, 0.0, 0.0, 0.0, 0.0, //
+        0.0, 0.0, 0.0, 1.0, 0.0,
+    ]);
+    let chains = [
+        ImageFilter::blur_directional(2.0, 0.0),
+        ImageFilter::Compose(vec![
+            ImageFilter::Matrix(swap_red_and_blue),
+            ImageFilter::blur_directional(2.0, 0.0),
+        ]),
+    ];
+    for (filter, (extent, mode)) in chains.iter().flat_map(|filter| {
+        [
+            (32_u32, BlendMode::Src),
+            (96, BlendMode::Src),
+            (32, BlendMode::Multiply),
+            (96, BlendMode::Multiply),
+            (32, BlendMode::Plus),
+            (96, BlendMode::Plus),
+        ]
+        .map(|case| (filter, case))
+    }) {
         let target = || {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("backdrop resize target"),
@@ -1460,12 +1534,7 @@ fn backdrop_resize_attachment_coordinates(_renderer: &HeadlessRenderer) {
             );
             painter.begin_frame().expect("begin resized backdrop");
             painter
-                .record_backdrop_filter(
-                    bounds,
-                    &ImageFilter::blur_directional(2.0, 0.0),
-                    mode,
-                    None,
-                )
+                .record_backdrop_filter(bounds, filter, mode, None)
                 .expect("record resized backdrop");
             let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
             let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
@@ -1483,9 +1552,8 @@ fn backdrop_resize_attachment_coordinates(_renderer: &HeadlessRenderer) {
         };
         let output = Rect::from_xywh(8.0, 8.0, 32.0, 32.0);
         let actual = render(&mut painter, &target(), output);
-        let mut reference = crate::painter::FramePainter::with_shared_device(
-            Arc::clone(&device),
-            Arc::clone(&queue),
+        let mut reference = crate::painter::FramePainter::beside(
+            &painter,
             wgpu::TextureFormat::Rgba8Unorm,
             (extent, extent),
         );
@@ -1493,9 +1561,35 @@ fn backdrop_resize_attachment_coordinates(_renderer: &HeadlessRenderer) {
         let mismatch = actual.iter().zip(&expected).position(|(a, b)| a != b);
         assert!(
             mismatch.is_none(),
-            "attachment {extent}, {mode:?}: first mismatched channel {mismatch:?}"
+            "{filter:?} over attachment {extent}, {mode:?}: first mismatched channel {mismatch:?}"
         );
         assert_ne!(actual, seed, "blur fixture must change stripe pixels");
+        if mode == BlendMode::Src {
+            // Row 12 of the output: past the blur's reach of a stripe edge it
+            // shows the seed through the chain's colour step alone, and
+            // beside the edge the blur mixes the two colours, which no colour
+            // step does on its own.
+            let texel = |bytes: &[u8], x: usize| {
+                let at = (12 * extent as usize + x) * 4;
+                [bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]
+            };
+            let coloured = |[r, g, b, a]: [u8; 4]| match filter {
+                ImageFilter::Compose(_) => [b, g, r, a],
+                _ => [r, g, b, a],
+            };
+            // Column 24 is past the reach of the stripe and of a 32-texel
+            // backing's edge.
+            assert_eq!(
+                texel(&actual, 24),
+                coloured(texel(&seed, 24)),
+                "{filter:?} over attachment {extent}: the colour step alone far from an edge"
+            );
+            let mixed = texel(&actual, 10);
+            assert!(
+                mixed[0] > 16 && mixed[2] > 16,
+                "{filter:?} over attachment {extent}: the blur mixes the stripes at {mixed:?}"
+            );
+        }
         if extent == 32 {
             assert_eq!(
                 render(
@@ -1514,10 +1608,12 @@ fn backdrop_resize_attachment_coordinates(_renderer: &HeadlessRenderer) {
                 Rect::from_xywh(56.0, 8.0, 16.0, 16.0),
             );
             let at = |x: usize| (12 * extent as usize + x) * 4;
-            assert_ne!(
-                &edge[at(63)..at(63) + 4],
-                &seed[at(63)..at(63) + 4],
-                "viewport edge supplies transparent blur halo"
+            // The seed is opaque and a colour step keeps alpha: only the
+            // transparent texels past the viewport lower it.
+            assert!(
+                edge[at(63) + 3] < 250,
+                "{filter:?}: viewport edge supplies transparent blur halo, alpha {}",
+                edge[at(63) + 3]
             );
             assert_eq!(
                 &edge[at(64)..at(64) + 4],
@@ -1527,7 +1623,7 @@ fn backdrop_resize_attachment_coordinates(_renderer: &HeadlessRenderer) {
         }
         painter.begin_frame().expect("begin view-only refusal");
         painter
-            .record_backdrop_filter(output, &ImageFilter::blur_directional(2.0, 0.0), mode, None)
+            .record_backdrop_filter(output, filter, mode, None)
             .expect("record refusal");
         let texture = target();
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -1682,6 +1778,38 @@ fn layer_effects_capture_as_specified() {
         (
             "quarter-turn backdrop axes",
             backdrop_rotation::quarter_turn_backdrops_match_baked_axes,
+        ),
+        (
+            "backdrop chain equals layer chain",
+            backdrop_chain::a_backdrop_chain_equals_the_layer_chain,
+        ),
+        (
+            "blur after a magnifier",
+            backdrop_chain::a_blur_after_a_magnifier_blurs_by_the_magnified_sigma,
+        ),
+        (
+            "backdrop morphology under a turn",
+            backdrop_chain::a_backdrop_morphology_under_a_turn_is_refused_like_a_blur,
+        ),
+        (
+            "backdrop chain past its limits",
+            backdrop_chain::a_backdrop_compose_past_the_step_limit_is_refused_before_planning,
+        ),
+        (
+            "backdrop chain reads past the frame range",
+            backdrop_chain::a_backdrop_chain_whose_reads_sum_past_the_frame_range_is_refused,
+        ),
+        (
+            "backdrop chain reduces only its last blur",
+            backdrop_chain::a_backdrop_chain_reduces_only_its_last_blur,
+        ),
+        (
+            "moving steps on the backdrop",
+            backdrop_chain::moving_steps_draw_on_the_backdrop_as_on_the_layer,
+        ),
+        (
+            "flooding step after an empty transform",
+            backdrop_chain::a_flooding_step_after_an_empty_transform_still_draws,
         ),
         (
             "magnified backdrop",

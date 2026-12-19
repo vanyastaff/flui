@@ -87,7 +87,8 @@ what exists?
 - Identity is a typed ID with a generation; no counter wraps.
 - No non-finite geometry is published; a rectangle that cannot be computed widens damage, never
   narrows it.
-- A panic in paint changes no published state (ADR-0062).
+- A paint pass that unwinds changes no published state (ADR-0062); a render object's paint panic
+  is contained in its node, and the pass commits with its box filled (ADR-0478).
 - The full comparison stays available as an oracle for the incremental one.
 
 ## Considered options
@@ -553,15 +554,19 @@ as the captures are dropped today (`paint.rs:116-120`), and changes the root pla
 `Full(SurfaceChanged)`.
 
 A frame whose paint emits nothing applies no patch and publishes nothing: the version the raster
-side holds is what the window shows, so an idle frame costs no submit. Two frames publish the
+side holds is what the window shows, so an idle frame costs no submit. These frames publish the
 current version again with nothing painted, its damage still counted from the acknowledged base:
-the retry of a version the surface withheld (§7), and a frame of an external texture. A texture
+the retry of a version the surface withheld (§7), a frame of an external texture, the frame a
+window that lost what it showed is owed, and the frame a window whose background changed is owed,
+which publishes a version of its own with the new background and full damage (ADR-0469 §1). The
+last three are one answer, `PresentationState::owes_publication`, which every frame gate reads
+beside tree work. A texture
 frame or retirement waits in the presentation's `TextureRegistry` and wakes the runtime, as
 Flutter's `markTextureFrameAvailable` schedules a frame. The held version owes a publication for
 it when it was applied for the target the pipeline now lays out for, the window has not refused
 it, and a retirement waits or an attached entry of the version draws a texture with a pending
 frame (`PresentationScene::owes_texture_frame` over `TextureRegistry::has_updates_for` and
-`SceneVersion::draws_texture`). That one answer is what the runner's gate counts as tree work
+`SceneVersion::draws_texture`). That answer, through `owes_publication`, is what the runner's gate counts as tree work
 (`UiRuntime::has_pending_tree_work`, under the holds tree work has: not hidden, no dropped-frame
 backoff, not saturated, device not given up), what admits the presentation's segment and what the
 frame republishes for. So a frame fed while the previous one renders, after the host took the
@@ -653,8 +658,10 @@ opacity it is entered at is not in it, since a translucent layer records into a 
 and is composited at replay. The scissor, the SDF clip and the clip chain it is entered under are
 not in it either: ADR-0306 §2 records a chunk with none of them and applies the entry's where the recording
 is spliced, so a chunk scrolled by whole pixels under a fixed clip replays. A chunk under a
-projective transform is not cached. `ResourceEpoch` advances when texels a recording names move: a
-glyph-atlas or image-atlas reset or eviction, device recovery and a font-source switch. No kept recording reads the surface
+projective transform is not cached. `ResourceEpoch` advances when every recording goes at once: a
+font-source switch, whose new glyph atlas packs from its first texel, and a raster panic (§10). A
+rebuilt device brings a new painter, whose recording cache starts empty. A glyph or image evicted or placed again leaves it: a recording holds the generation of
+each glyph and image it names, and its splice misses when one changed (ADR-0461 §3). No kept recording reads the surface
 format (a backdrop, which does, is a draw item and is never kept), so a format change keeps them.
 A chunk's recording is captured only when the chunk is drawn under one key on a second frame:
 capture copies every arena the chunk appended, and a chunk drawn once (every chunk of a first
@@ -676,9 +683,12 @@ the candidates with the recordings. Flutter's second rule, which
 skips a picture too simple to be worth caching, is not taken: the measured frames capture nothing
 once admission waits for a second draw, so it has nothing left to save there. An admitted entry
 is inserted only after its recording completed and placed every glyph it asked for; a refused
-capture starts its key over as a candidate. Eviction is least recently rastered first under a byte budget (a hypothesis), and a presentation's
-entries go when its slot detaches. Counters: `recording_cache_bytes`, `recording_cache_hits`,
-`recording_cache_evictions`. A chunk has one parent entry, so it never straddles an effect scope,
+capture starts its key over as a candidate. Eviction is least recently rastered first, by the
+engine's memory ledger and its one budget
+([ADR-0461](ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md)),
+and a presentation's entries go when its slot detaches. Counters: `recording_cache_hits` and
+`recording_cache_evictions`; the cache's bytes are the `Recordings` holder of
+`RasterCounters::memory`. A chunk has one parent entry, so it never straddles an effect scope,
 and a destination-reading chunk across a pass's rect is redrawn whole because the damage is
 closed over it (§6): the renderer keeps no straddle self-heal. The raster side draws one form. A
 scene authored by hand is a `LayerTree` that `Scene::new` converts into a version
@@ -706,7 +716,7 @@ a frame whose numbers hold still damages nothing.
 
 | Point | What holds after it |
 |-------|---------------------|
-| A panic in one boundary's paint | The pass commits nothing (ADR-0062): no patch is applied, the version and log are unchanged, the paint queue keeps the boundary, and the next publication's damage still starts at `acked`. Ids and content versions minted for the failed pass stay spent and are never reissued. |
+| A paint pass that unwinds (a render object's own paint panic is contained in its node, ADR-0478) | The pass commits nothing (ADR-0062): no patch is applied, the version and log are unchanged, the paint queue keeps the boundary, and the next publication's damage still starts at `acked`. Ids and content versions minted for the failed pass stay spent and are never reissued. |
 | A refused patch (`SceneError`) | A defect in the producer: a debug build panics with `BUG:`. A release build calls `renew(Rebuilt)`, the pipeline owner drops its boundary records and marks the root for a full paint, the frame is not presented, and a frame is requested; that frame publishes `Full(Resync(Rebuilt))`. A second refusal in a row is a defect the rebuild did not cure: that frame fails without asking for a retry, and the next frame waits for a change (`a_second_refusal_in_a_row_asks_for_no_retry`). |
 | `seq` exhausted | `IdMint` refuses with `IdExhausted` (it never wraps), `apply` returns `VersionsExhausted`, and the refused-patch path renews the lineage, so `seq` starts over where no old version can equal a new one; a renewal with sequence left runs it on. |
 | Owner retirement | Published versions stay valid on the raster side until the presentation's slot detaches; a new owner has a new lineage, so its first publication is `Full(FirstFrame)` and no recording of the old lineage is replayed for it. |
@@ -772,7 +782,7 @@ consecutive versions. The patch damage must cover the diff damage.
   `union_table` and `bounds_round_outward_with_aa_margin` (`scene_snapshot.rs:213`, `:227`) are
   rewritten for `Region`.
 - `flui-rendering` (to be added): `a_clean_boundary_emits_no_operation`,
-  `a_paint_panic_applies_no_patch_and_keeps_the_presented_version`,
+  `a_paint_pass_that_unwinds_applies_no_patch_and_keeps_the_presented_version`,
   `a_boundary_holding_a_leader_is_retained`,
   `a_boundary_painted_alone_reads_the_anchor_its_parent_gave_it`. The existing
   `retained_frames_match_a_full_repaint_over_random_trees_and_marks`
@@ -818,7 +828,7 @@ consecutive versions. The patch damage must cover the diff damage.
   `the_candidate_table_stays_bounded`, `stable_keys_are_admitted_under_churn`,
   `a_cached_chunk_replays_the_command_stream_it_recorded`
   (ADR-0006 §6), `a_chunk_moved_by_whole_pixels_hits_the_recording_cache`,
-  `an_atlas_reset_misses_every_cached_recording`, `the_renderer_kernel_stays_inside_read_closure`,
+  `an_atlas_reset_misses_the_recordings_that_name_its_texels`, `the_renderer_kernel_stays_inside_read_closure`,
   `a_base_mismatch_renders_full`,
   `a_raster_panic_renders_the_next_frame_in_full`, and the readback row
   `region_frames_match_a_full_frame`, whose two damaged rects sit in opposite corners with

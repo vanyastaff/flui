@@ -1,8 +1,9 @@
 //! Separable morphological filter: dilate (per-channel max) or erode (per-channel min).
 //!
-//! The only public entry point is `apply_morphology`, called by
-//! `apply_image_filter_passes` when an `ImageFilterPass::Morph` is in the
-//! pass chain.
+//! The only entry point is `apply_morphology`, which `filters::chain::apply`
+//! calls for an `ImageFilterPass::Morph` step of a layer filter's chain or a
+//! backdrop's. Its radius is per axis: the H pass takes `radius[0]`, the V
+//! pass `radius[1]`.
 //!
 //! ## Two-sub-pass design
 //!
@@ -31,6 +32,7 @@ use crate::pixel_space::AttachmentOrigin;
 
 use bytemuck::cast_slice;
 use flui_foundation::geometry::Rect;
+use flui_painting::paint::MAX_MORPHOLOGY_RADIUS;
 
 pub(crate) use pipeline::MorphologyPipeline;
 
@@ -50,8 +52,10 @@ use generated::morphology;
 /// separable sub-passes (H then V) into `targets`; the second holds the
 /// result.
 ///
-/// - `radius` — kernel half-radius in physical pixels; the shader samples
-///   `[-ceil(radius) ..= ceil(radius)]` texels in each direction.
+/// - `radius`: kernel half-radius in physical pixels, across then down, each
+///   cut at [`MAX_MORPHOLOGY_RADIUS`]; the H pass samples
+///   `[-ceil(radius[0]) ..= ceil(radius[0])]` texels and the V pass
+///   `[-ceil(radius[1]) ..= ceil(radius[1])]`.
 /// - `content_bounds` — the AABB of the actual content in **full-frame** physical pixels;
 ///   rebased to fb-local UV by subtracting `fb_origin` before dividing by `fb_dim`.
 /// - `fb_dim`: integer dimensions `(width, height)` of the source texture and both
@@ -61,7 +65,7 @@ use generated::morphology;
     reason = "GPU pass functions require device/encoder/pipeline/resources plus the operation inputs"
 )]
 pub(crate) fn apply_morphology(
-    radius: f32,
+    radius: [f32; 2],
     morph_op: MorphOp,
     source: &wgpu::TextureView,
     content_bounds: Rect<f64>,
@@ -104,10 +108,18 @@ pub(crate) fn apply_morphology(
         MorphOp::Erode => 1.0_f32,
     };
 
+    // The plan of the filter's input and its damage read the same limit
+    // (`ImageFilterPass::support_radius`, `flui-layer`'s closure).
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "MAX_MORPHOLOGY_RADIUS is a small whole number"
+    )]
+    let radius = radius.map(|radius| radius.clamp(0.0, MAX_MORPHOLOGY_RADIUS as f32));
     let [h_target, v_target] = targets;
     let passes = [
         (
             0.0,
+            radius[0],
             content_rect_uv_h.map(|v| v as f32),
             source,
             h_target,
@@ -115,13 +127,14 @@ pub(crate) fn apply_morphology(
         ),
         (
             1.0,
+            radius[1],
             content_rect_uv_v,
             &h_target.view,
             v_target,
             "Morphology V Pass",
         ),
     ];
-    for (direction, content_rect_uv, src_view, dst, label) in passes {
+    for (direction, radius, content_rect_uv, src_view, dst, label) in passes {
         let uniform = morphology::MorphUniforms::new(
             [fb_w as f32, fb_h as f32],
             radius,

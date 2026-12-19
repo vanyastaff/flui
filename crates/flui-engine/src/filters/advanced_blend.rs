@@ -21,7 +21,6 @@ use flui_foundation::geometry::Rect;
 use flui_painting::paint::BlendMode;
 
 pub(crate) use pipeline::AdvancedBlendPipeline;
-pub(crate) use pipeline::mode_to_u32;
 
 use generated::advanced_blend;
 
@@ -258,7 +257,7 @@ pub(crate) fn flush_advanced_layer(
         [copy_extent_w as f32, copy_extent_h as f32],
         op.opacity,
         op.tint,
-        mode_to_u32(op.mode),
+        crate::shaders::blend_mode_number(op.mode),
         op.src_uv_min,
         op.src_uv_max,
         clip_rect,

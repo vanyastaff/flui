@@ -16,7 +16,9 @@
 //! [`TexelRect::try_new`], and answers itself for the crop lying inside its
 //! attachment.
 //!
-//! Root is the target a segment replays into, at [`AttachmentOrigin::ROOT`].
+//! Root is the target a segment replays into. A segment replayed into an
+//! offscreen attachment of its own has that attachment as its root, at
+//! [`AttachmentOrigin::ROOT`].
 
 use flui_foundation::geometry::Rect;
 

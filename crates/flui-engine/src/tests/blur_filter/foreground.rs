@@ -111,11 +111,11 @@ impl Filter {
                     tile_mode: TileMode::Decal,
                 },
                 ImageFilterPass::Morph {
-                    radius: 2.0,
+                    radius: [2.0; 2],
                     op: MorphOp::Dilate
                 },
                 ImageFilterPass::Morph {
-                    radius: 1.0,
+                    radius: [1.0; 2],
                     op: MorphOp::Erode
                 },
                 ImageFilterPass::Blur {
@@ -962,12 +962,15 @@ fn foreground_filter_invalid_parameters_refuse_and_recover() {
                 primitive: Primitive::Rect,
                 visible: true,
             };
-            let recorded_error = renderer
+            // Through the walk the filter layer is refused where it is
+            // entered and left out with its subtree (ADR-0463 §2).
+            let left_out = renderer
                 .render_scene(&scene(c, 0.0, true), (32, 32))
-                .expect_err("invalid filter must be refused through replay");
-            assert!(
-                matches!(recorded_error, crate::Error::InvalidGeometry(_)),
-                "{name}: unexpected replay error {recorded_error}"
+                .unwrap_or_else(|error| panic!("{name}: the frame presents: {error}"));
+            assert_eq!(
+                &left_out[(10 * 32 + 10) * 4..(10 * 32 + 10) * 4 + 4],
+                &[255, 255, 255, 255],
+                "{name}: nothing under the refused filter is drawn"
             );
             if !matches!(filter, Filter::PublicSigma(_)) {
                 painter.begin_frame().expect("invalid direct frame begins");
@@ -1017,6 +1020,10 @@ fn foreground_filter_invalid_parameters_refuse_and_recover() {
     );
 }
 
+/// Prepared objects that admit the frame's targets but not a wide blur's
+/// passes.
+const FILTER_REFUSING_OBJECTS: usize = 24;
+
 #[test]
 fn foreground_filter_prepared_quota_refusal_keeps_next_frame_deliverable() {
     use crate::device::domain::{DeviceDomain, PreparedCost, PreparedIrLimits};
@@ -1025,10 +1032,7 @@ fn foreground_filter_prepared_quota_refusal_keeps_next_frame_deliverable() {
         Arc::clone(&device),
         Arc::clone(&queue),
         PreparedIrLimits {
-            cost: PreparedCost {
-                gpu_bytes: 256 * 1024,
-                ..PreparedIrLimits::default().cost
-            },
+            cost: PreparedCost::objects(FILTER_REFUSING_OBJECTS),
             ..Default::default()
         },
     );
@@ -1076,7 +1080,7 @@ fn foreground_filter_prepared_quota_refusal_keeps_next_frame_deliverable() {
                 matches!(
                     result,
                     Err(crate::Error::PreparedResourceLimit {
-                        resource: "GPU payload bytes",
+                        resource: "prepared objects",
                         ..
                     })
                 ),
@@ -1118,7 +1122,7 @@ fn foreground_filter_prepared_quota_refusal_keeps_next_frame_deliverable() {
     let costly = Case {
         name: "cumulative sampling work",
         rect: Rect::from_xywh(-1000.0, -1000.0, 2032.0, 2032.0),
-        filter: Filter::Blur(1000.0, 1000.0),
+        filter: Filter::MorphRadius(512.0),
         scale: (1.0, 1.0),
         scope: Scope::Plain,
         primitive: Primitive::Rect,

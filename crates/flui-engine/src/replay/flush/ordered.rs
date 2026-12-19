@@ -446,11 +446,7 @@ impl super::GpuReplay {
                     limit: max_rows as usize * crate::pipelines::effects::GRADIENT_STOP_ROW_BYTES,
                 });
             };
-            resources.reserve_prepared(crate::device::domain::PreparedCost {
-                gpu_bytes: rows as usize * crate::pipelines::effects::GRADIENT_STOP_ROW_BYTES,
-                cpu_bytes: stops.len(),
-                objects: 2,
-            })?;
+            resources.reserve_prepared(crate::device::domain::PreparedCost::objects(2))?;
             Some(self.prepare_pooled_gradient_bind_group(device, queue, pipelines, stops, rows))
         };
         // Upload each typed arena once. Runs address the complete arena, so
@@ -498,39 +494,6 @@ impl super::GpuReplay {
         let mut reused_bindings = std::mem::take(&mut self.clips.segment_bindings);
         reused_bindings.clear();
         if !all_unclipped {
-            let bucket_count = segment
-                .runs
-                .len()
-                .checked_mul(8)
-                .and_then(|v| v.checked_add(6))
-                .map(|v| v / 7)
-                .and_then(|v| v.max(4).checked_next_power_of_two());
-            let metadata_bytes = bucket_count
-                .and_then(|buckets| {
-                    buckets
-                        .checked_mul(
-                            std::mem::size_of::<(crate::record::clip_chain::ClipChain, bool)>()
-                                + std::mem::size_of::<ClipUse>()
-                                + 32,
-                        )
-                        .and_then(|table| {
-                            segment
-                                .runs
-                                .len()
-                                .checked_mul(std::mem::size_of::<wgpu::BindGroup>())
-                                .and_then(|bindings| table.checked_add(bindings))
-                        })
-                })
-                .ok_or(crate::error::Error::PreparedResourceLimit {
-                    resource: "clip binding metadata bytes",
-                    requested: usize::MAX,
-                    limit: usize::MAX - 1,
-                })?;
-            resources.reserve_prepared(crate::device::domain::PreparedCost {
-                gpu_bytes: 0,
-                cpu_bytes: metadata_bytes,
-                objects: 0,
-            })?;
             #[expect(
                 clippy::mutable_key_type,
                 reason = "Hash and equality use immutable Arc identity; budget atomics are not key state"

@@ -25,6 +25,9 @@ struct VertexOutput {
     @location(3) @interpolate(flat) clip_id: u32,
     @location(4) @interpolate(flat) source_mode: u32,
     @location(5) @interpolate(flat) original_image_uv: vec4<f32>,
+    // The viewport's headroom, handed on so the fragment stage binds no uniform
+    // buffer for it: a device may allow only two per stage.
+    @location(6) @interpolate(flat) headroom: f32,
 }
 
 // =============================================================================
@@ -73,6 +76,9 @@ override replaces_destination: bool = false;
 struct Viewport {
     size: vec2<f32>,      // Viewport size in pixels
     root_origin: vec2<f32>,
+    // The window's headroom over SDR white, `1` with no presentation blit
+    // (`GpuReplay::output_headroom`), read by `image_sample`.
+    headroom: f32,
 }
 
 @group(0) @binding(0)
@@ -119,62 +125,108 @@ fn vertexStage(
     out.clip_id = instance.clip_and_mode.x;
     out.source_mode = instance.clip_and_mode.y;
     out.original_image_uv = instance.original_image_uv;
+    out.headroom = viewport.headroom;
 
     return out;
 }
 
 // Straight-alpha coverage must be premultiplied BEFORE filtering; multiplying
 // the hardware-filtered RGB by its filtered alpha compounds edge attenuation.
-fn load_filtered_premultiplied_texel(coord: vec2<i32>, size: vec2<i32>, bounds: vec4<f32>) -> vec4<f32> {
+fn load_filtered_premultiplied_texel(
+    coord: vec2<i32>,
+    size: vec2<i32>,
+    bounds: vec4<f32>,
+    headroom: f32,
+) -> vec4<f32> {
     let first = vec2<i32>(round(bounds.xy * vec2<f32>(size)));
     let last = vec2<i32>(round(bounds.zw * vec2<f32>(size))) - vec2<i32>(1);
     let clamped = clamp(coord, first, last);
     let texel = textureLoad(texture_view, clamped, 0);
-    return filterSourceTexel(texel);
+    let uv = (vec2<f32>(clamped) + vec2<f32>(0.5)) / vec2<f32>(size);
+    return filterSourceTexel(image_sample(texel, uv, texture_sampler, headroom));
 }
 
-fn filter_straight_coverage(uv: vec2<f32>, bounds: vec4<f32>) -> vec4<f32> {
+fn filter_straight_coverage(uv: vec2<f32>, bounds: vec4<f32>, headroom: f32) -> vec4<f32> {
     let size = vec2<i32>(textureDimensions(texture_view, 0));
     let position = uv * vec2<f32>(size) - vec2<f32>(0.5);
     let base = vec2<i32>(floor(position));
     let weight = fract(position);
-    let tl = load_filtered_premultiplied_texel(base, size, bounds);
-    let tr = load_filtered_premultiplied_texel(base + vec2<i32>(1, 0), size, bounds);
-    let bl = load_filtered_premultiplied_texel(base + vec2<i32>(0, 1), size, bounds);
-    let br = load_filtered_premultiplied_texel(base + vec2<i32>(1, 1), size, bounds);
+    let tl = load_filtered_premultiplied_texel(base, size, bounds, headroom);
+    let tr = load_filtered_premultiplied_texel(base + vec2<i32>(1, 0), size, bounds, headroom);
+    let bl = load_filtered_premultiplied_texel(base + vec2<i32>(0, 1), size, bounds, headroom);
+    let br = load_filtered_premultiplied_texel(base + vec2<i32>(1, 1), size, bounds, headroom);
     return mix(mix(tl, tr, weight.x), mix(bl, br, weight.x), weight.y);
 }
 
+// Bit 3 of a straight source's mode: `FilterQuality::High`, which reads the
+// Mitchell cubic of level zero where the draw magnifies along both axes. The
+// low three bits keep the mode of every other footprint (`2` or `3`).
+const SOURCE_BICUBIC: u32 = 8u;
+const SOURCE_MODE_MASK: u32 = 7u;
+
+// The 4x4 Mitchell-Netravali taps (`cubic.wgsl`) of level zero around `uv`.
+// Each tap goes through `load_filtered_premultiplied_texel`, as the bilinear
+// taps do: it clamps the tap to `bounds`, the image's texels in an atlas page
+// or a tile, and runs the image's colour filter on it before it is weighed.
+fn filter_bicubic_coverage(uv: vec2<f32>, bounds: vec4<f32>, headroom: f32) -> vec4<f32> {
+    let size = vec2<i32>(textureDimensions(texture_view, 0));
+    let position = uv * vec2<f32>(size) - vec2<f32>(0.5);
+    let cell = floor(position);
+    let base = vec2<i32>(cell);
+    let t = position - cell;
+    let wx = mitchell_weights(t.x, MITCHELL_B, MITCHELL_C);
+    let wy = mitchell_weights(t.y, MITCHELL_B, MITCHELL_C);
+    var sum = vec4<f32>(0.0);
+    for (var j = 0; j < 4; j = j + 1) {
+        var row = vec4<f32>(0.0);
+        for (var i = 0; i < 4; i = i + 1) {
+            let tap = base + vec2<i32>(i - 1, j - 1);
+            row = row + load_filtered_premultiplied_texel(tap, size, bounds, headroom) * wx[i];
+        }
+        sum = sum + row * wy[j];
+    }
+    return clamp_premultiplied(sum);
+}
+
 fn sampledImage(in: VertexOutput) -> vec4<f32> {
-    // Derivatives are computed in uniform control flow; source mode is per
-    // instance and does not justify implicit derivatives inside either branch.
+    // wgsl-uniformity: the derivatives are taken here, before the first
+    // branch on the per-instance source mode, which is not uniform; Tint
+    // refuses a derivative under it even where naga accepts one.
     let uv_dx = dpdx(in.uv);
     let uv_dy = dpdy(in.uv);
+    let mode = in.source_mode & SOURCE_MODE_MASK;
+    let texels = vec2<f32>(textureDimensions(texture_view, 0));
+    let bicubic = (in.source_mode & SOURCE_BICUBIC) != 0u
+        && magnifies_for_cubic(uv_dx * texels, uv_dy * texels);
     var tex_color: vec4<f32>;
-    if (in.source_mode == 2u) {
-        tex_color = filter_straight_coverage(in.uv, in.original_image_uv);
-    } else if (in.source_mode == 3u) {
+    if (bicubic) {
+        tex_color = filter_bicubic_coverage(in.uv, in.original_image_uv, in.headroom);
+    } else if (mode == 2u) {
+        tex_color = filter_straight_coverage(in.uv, in.original_image_uv, in.headroom);
+    } else if (mode == 3u) {
         // A footprint of at most one texel reads level zero through the
         // premultiplied taps: the sampler interpolates straight texels, which
         // darkens an opaque texel beside a transparent one. A wider footprint
         // reads the chain, whose levels the generator averaged premultiplied.
-        let texels = vec2<f32>(textureDimensions(texture_view, 0));
         let footprint = max(length(uv_dx * texels), length(uv_dy * texels));
         if (footprint <= 1.0) {
-            tex_color = filter_straight_coverage(in.uv, in.original_image_uv);
+            tex_color = filter_straight_coverage(in.uv, in.original_image_uv, in.headroom);
         } else {
-            tex_color = filterSourceTexel(
+            tex_color = filterSourceTexel(image_sample(
                 textureSampleGrad(texture_view, texture_sampler, in.uv, uv_dx, uv_dy),
-            );
+                in.uv,
+                texture_sampler,
+                in.headroom,
+            ));
         }
-    } else if (in.source_mode == 4u) {
+    } else if (mode == 4u) {
         let size = vec2<i32>(textureDimensions(texture_view, 0));
         let texel = vec2<i32>(floor(in.uv * vec2<f32>(size)));
-        tex_color = load_filtered_premultiplied_texel(texel, size, in.original_image_uv);
+        tex_color = load_filtered_premultiplied_texel(texel, size, in.original_image_uv, in.headroom);
     } else {
         // Preserve hardware sampling and LOD for premultiplied and external image paths.
         tex_color = textureSampleGrad(texture_view, texture_sampler, in.uv, uv_dx, uv_dy);
-        if (in.source_mode == 1u) {
+        if (mode == 1u) {
             tex_color.a = 1.0;
         }
     }

@@ -74,6 +74,8 @@ mod boundary_contents;
 mod paint_before_layout;
 #[path = "paint_fragment_snapshot.rs"]
 mod paint_fragment_snapshot;
+#[path = "paint_panic.rs"]
+mod paint_panic;
 #[path = "paint_reach.rs"]
 mod paint_reach;
 #[path = "pipeline_scenarios.rs"]

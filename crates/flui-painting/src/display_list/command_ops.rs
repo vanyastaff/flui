@@ -29,8 +29,9 @@ pub enum DamageExtent {
         /// Ink that reaches equally far in every direction of the target,
         /// however the mapping stretches each axis: a shadow's blur, whose
         /// sigma the renderer takes from the transform's largest scale and
-        /// applies isotropically. Growing `rect` in its own space instead
-        /// falls short along an axis the transform compresses.
+        /// applies isotropically, and a mask filter's blur. Growing `rect`
+        /// in its own space instead falls short along an axis the transform
+        /// compresses.
         spread: f64,
     },
     /// The content can change any pixel its clip allows.
@@ -71,25 +72,32 @@ impl DamageExtent {
     /// The extent in the space `matrix` maps into: the rect mapped as a
     /// rect, the spread multiplied by the largest factor `matrix` stretches
     /// a length by. `Unbounded` under a projective `matrix`, whose image of
-    /// a rect this crate does not bound.
+    /// a rect this crate does not bound, and when the mapped rect or spread
+    /// leaves the `f64` range, so no damage is published non-finite.
     #[must_use]
     pub fn transformed(self, matrix: &Matrix4) -> Self {
         match self {
             Self::Bounded { .. } if is_projective(matrix) => Self::Unbounded,
-            Self::Bounded { rect, spread } => Self::Bounded {
-                rect: matrix.transform_rect(&rect),
-                spread: spread * stretch(matrix),
-            },
+            Self::Bounded { rect, spread } => {
+                let rect = matrix.transform_rect(&rect);
+                let spread = spread * stretch(matrix);
+                if rect.is_finite() && spread.is_finite() {
+                    Self::Bounded { rect, spread }
+                } else {
+                    Self::Unbounded
+                }
+            }
             Self::Unbounded => Self::Unbounded,
         }
     }
 
     /// The rect covering every pixel of a bounded extent in its own space:
-    /// the rect grown by the spread. `None` for `Unbounded`.
+    /// the rect grown by the spread. `None` for `Unbounded` and for a rect
+    /// grown past the `f64` range.
     #[must_use]
     pub fn covering_rect(self) -> Option<Rect<f64>> {
         match self {
-            Self::Bounded { rect, spread } => Some(rect.expand(spread)),
+            Self::Bounded { rect, spread } => Some(rect.expand(spread)).filter(Rect::is_finite),
             Self::Unbounded => None,
         }
     }
@@ -167,6 +175,42 @@ fn line_width(paint: &crate::paint::Paint) -> f64 {
     paint.stroke_width.max(1.0)
 }
 
+/// How far a stroke `width` wide reaches past a geometry that may turn a
+/// corner: two widths (a square cap on top of a corner), or `limit / 2`
+/// widths when the joins are mitred under a larger limit, the length of a
+/// miter just before it is bevelled (ADR-0455 §3).
+fn cornered_stroke_reach(paint: &crate::paint::Paint, width: f64) -> f64 {
+    let miter = match paint.stroke_join {
+        crate::paint::StrokeJoin::Miter => paint.stroke_miter_limit * 0.5,
+        crate::paint::StrokeJoin::Round | crate::paint::StrokeJoin::Bevel => 0.0,
+    };
+    width * miter.max(2.0)
+}
+
+/// `rect` grown by a stroke's `reach`. A reach or a grown edge past the `f64`
+/// range leaves an infinite edge, which [`DamageExtent::transformed`] turns
+/// into `Unbounded` before the extent leaves the command.
+fn stroked_extent(rect: Rect<f64>, reach: f64) -> DamageExtent {
+    DamageExtent::rect(rect.expand(reach))
+}
+
+/// `extent` spread by the blur of `paint`'s mask filter, for a draw an engine
+/// route blurs (ADR-0455 §2): three sigma and a pixel past the ink. The
+/// renderer's device sigma is `sigma` times at most the transform's largest
+/// stretch (a path's per axis, a shape's at the longest basis column), so the
+/// reach is a [`DamageExtent::Bounded`] spread, which the stretch scales.
+fn mask_blurred(extent: Option<DamageExtent>, paint: &crate::paint::Paint) -> Option<DamageExtent> {
+    match (extent, paint.mask_filter) {
+        (Some(DamageExtent::Bounded { rect, spread }), Some(filter)) => {
+            Some(DamageExtent::Bounded {
+                rect,
+                spread: spread + 3.0 * filter.sigma() + 1.0,
+            })
+        }
+        (extent, _) => extent,
+    }
+}
+
 /// How many elevations a shadow's ink reaches past its path. The GPU's
 /// shadow, the analytic instance (`flui-engine`'s
 /// `try_draw_analytic_box_shadow`) and the blurred path alike (ADR-0428),
@@ -225,12 +269,14 @@ impl DrawOp {
     /// Starts from `local_bounds` and widens it wherever that box is
     /// the layout answer rather than the ink:
     ///
-    /// - a stroke reaches a full stroke width past its geometry (a miter
-    ///   join's point), and twice that on open paths, lines and points (a
-    ///   square cap on top of a miter), not the half width `local_bounds`
-    ///   adds; a line or a point is stroked whatever the paint's style (the
-    ///   renderer reads `stroke_width` as is, at least one pixel), so a
-    ///   fill-style line reaches as far as a stroked one;
+    /// - a stroke reaches past its geometry farther than the half width
+    ///   `local_bounds` adds: a full width around a rectangle, an oval or a
+    ///   rounded box, and around a path, an arc or a polygon of points,
+    ///   which turn corners, two widths (a square cap on top of a corner)
+    ///   or `limit / 2` widths for joins mitred under a larger limit
+    ///   (`cornered_stroke_reach`); a line or a point is stroked whatever
+    ///   the paint's style (the renderer reads `stroke_width` as is, at least
+    ///   one pixel), so a fill-style line reaches as far as a stroked one;
     /// - an atlas sprite lands where the renderer places it: the sprite's
     ///   size at its transform's translation, joined with the sprite's size
     ///   mapped by the whole transform, not the source rect's position in
@@ -241,6 +287,9 @@ impl DrawOp {
     ///   unbounded when a face gives no bounds to take them from;
     /// - a shadow reaches [`SHADOW_REACH`] elevations past its path in every
     ///   direction of the target, a spread;
+    /// - a rectangle, an oval, a rounded rectangle or superellipse, a circle,
+    ///   a line or a path whose paint holds a mask filter reaches three sigma
+    ///   of its blur and a pixel past its ink, a spread (`mask_blurred`);
     /// - a paragraph's shadow covers what the paragraph would at its offset,
     ///   spread by three sigmas of its blur plus one pixel for the
     ///   renderer's whole-pixel kernel;
@@ -252,21 +301,30 @@ impl DrawOp {
         let bounded = |rect: Rect<f64>| Some(DamageExtent::rect(rect));
         match self {
             DrawOp::Rect { rect, paint } | DrawOp::Oval { rect, paint } => {
-                bounded(rect.expand(stroke(paint)))
+                mask_blurred(bounded(rect.expand(stroke(paint))), paint)
             }
-            DrawOp::Arc { rect, paint, .. } => bounded(rect.expand(stroke(paint) * 2.0)),
-            DrawOp::RRect { rrect, paint } => bounded(
-                resolve(payloads, *rrect)
-                    .bounding_rect()
-                    .expand(stroke(paint)),
+            DrawOp::Arc { rect, paint, .. } => Some(stroked_extent(
+                *rect,
+                cornered_stroke_reach(paint, stroke(paint)),
+            )),
+            DrawOp::RRect { rrect, paint } => mask_blurred(
+                bounded(
+                    resolve(payloads, *rrect)
+                        .bounding_rect()
+                        .expand(stroke(paint)),
+                ),
+                paint,
             ),
             DrawOp::RSuperellipse {
                 rsuperellipse,
                 paint,
-            } => bounded(
-                resolve(payloads, *rsuperellipse)
-                    .outer_rect()
-                    .expand(stroke(paint)),
+            } => mask_blurred(
+                bounded(
+                    resolve(payloads, *rsuperellipse)
+                        .outer_rect()
+                        .expand(stroke(paint)),
+                ),
+                paint,
             ),
             DrawOp::DRRect { rrects, paint } => bounded(
                 resolve(payloads, *rrects)
@@ -280,20 +338,40 @@ impl DrawOp {
                 paint,
             } => {
                 let reach = *radius + stroke(paint);
-                bounded(Rect::from_center_size(
-                    *center,
-                    Size::new(reach * 2.0, reach * 2.0),
-                ))
+                mask_blurred(
+                    bounded(Rect::from_center_size(
+                        *center,
+                        Size::new(reach * 2.0, reach * 2.0),
+                    )),
+                    paint,
+                )
             }
-            DrawOp::Line { p1, p2, paint } => point_bounds([p1, p2].into_iter())
-                .and_then(|b| bounded(b.expand(line_width(paint) * 2.0))),
-            DrawOp::Path { path, paint } => bounded(
-                resolve(payloads, *path)
-                    .compute_bounds()
-                    .expand(stroke(paint) * 2.0),
+            DrawOp::Line { p1, p2, paint } => mask_blurred(
+                point_bounds([p1, p2].into_iter())
+                    .and_then(|b| bounded(b.expand(line_width(paint) * 2.0))),
+                paint,
             ),
-            DrawOp::Points { points, paint, .. } => {
-                point_bounds(points.iter()).and_then(|b| bounded(b.expand(line_width(paint) * 2.0)))
+            DrawOp::Path { path, paint } => mask_blurred(
+                Some(stroked_extent(
+                    resolve(payloads, *path).compute_bounds(),
+                    cornered_stroke_reach(paint, stroke(paint)),
+                )),
+                paint,
+            ),
+            DrawOp::Points {
+                mode,
+                points,
+                paint,
+            } => {
+                let reach = match mode {
+                    crate::paint::PointMode::Polygon => {
+                        cornered_stroke_reach(paint, line_width(paint))
+                    }
+                    crate::paint::PointMode::Points | crate::paint::PointMode::Lines => {
+                        line_width(paint) * 2.0
+                    }
+                };
+                point_bounds(points.iter()).map(|b| stroked_extent(b, reach))
             }
             DrawOp::Shadow {
                 path, elevation, ..

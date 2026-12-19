@@ -14,7 +14,7 @@ use crate::{
     pixel_space::AttachmentOrigin,
     record::clip_chain::{ClipChain, ClipTape},
     record::command_ir::{DrawRun, DrawSegment, ScissorRect},
-    replay::clip_mask::{ClipMaskPipeline, MaskEdge, MaskInterior, MaskMapping, MaskNode},
+    replay::clip_mask::{ClipMaskPipeline, MaskInterior, MaskMapping, MaskNode},
     resources::{
         GpuResources,
         small_lru::SmallLru,
@@ -22,6 +22,29 @@ use crate::{
     },
 };
 use flui_foundation::geometry::Rect;
+
+/// Group 0, binding 0, of every quad pipeline: the `Viewport` block of the
+/// shaders, `[width, height, origin x, origin y, headroom, 0, 0, 0]`. A shader
+/// that reads no headroom declares the first 16 bytes; the vertex stages of
+/// `texture_instanced.wgsl` and `image_shader.wgsl` read the headroom and hand it
+/// to their fragment stage as a flat varying, since the uniform is bound to the
+/// vertex stage alone (ADR-0477 §2).
+pub(super) fn viewport_uniform(
+    (width, height): (u32, u32),
+    origin: AttachmentOrigin,
+    headroom: f32,
+) -> [f32; 8] {
+    [
+        width as f32,
+        height as f32,
+        origin.x as f32,
+        origin.y as f32,
+        headroom,
+        0.0,
+        0.0,
+        0.0,
+    ]
+}
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct ClipBindingKey {
@@ -38,7 +61,9 @@ struct ClipBindingKey {
 pub(crate) struct ClipReplayState {
     dummy_mask_view: wgpu::TextureView,
     disabled_clip_buffer: wgpu::Buffer,
-    unclipped_bindings: SmallLru<((u32, u32), AttachmentOrigin), wgpu::BindGroup, 8>,
+    /// Keyed by the uniform size, the attachment origin and the bits of the
+    /// output headroom: every input of [`viewport_uniform`].
+    unclipped_bindings: SmallLru<((u32, u32), AttachmentOrigin, u32), wgpu::BindGroup, 8>,
     // Every cached mask is produced earlier in the same submit encoder. One
     // clip can hold masks over different crops, and crops its interior holds
     // whole; a request reuses any whose crop contains its own and answers it
@@ -61,12 +86,8 @@ impl ClipReplayState {
     ) -> (Self, wgpu::BindGroup) {
         use wgpu::util::DeviceExt as _;
 
-        let viewport_data = [
-            initial_width as f32,
-            initial_height as f32,
-            0.0_f32,
-            0.0_f32,
-        ];
+        let viewport_data =
+            viewport_uniform((initial_width, initial_height), AttachmentOrigin::ROOT, 1.0);
         let viewport_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Viewport Uniform Buffer"),
             contents: bytemuck::cast_slice(&viewport_data),
@@ -140,25 +161,19 @@ impl ClipReplayState {
         }
     }
 
-    pub(super) fn reclaim(
-        &mut self,
-        level: flui_foundation::memory::MemoryPressureLevel,
-        pool: &mut TexturePool,
-    ) {
+    pub(super) fn reclaim(&mut self, pool: &mut TexturePool) {
         for mask in self.frame_masks.drain(..) {
             pool.release(mask);
         }
         self.bindings.clear();
+        self.bindings.shrink_to_fit();
         self.segment_bindings.clear();
+        self.segment_bindings.shrink_to_fit();
         self.segment_uses.clear();
-        if level == flui_foundation::memory::MemoryPressureLevel::Critical {
-            self.bindings.shrink_to_fit();
-            self.segment_bindings.shrink_to_fit();
-            self.segment_uses.shrink_to_fit();
-            self.frame_masks.shrink_to_fit();
-            self.unclipped_bindings.clear();
-            self.tape = ClipTape::default();
-        }
+        self.segment_uses.shrink_to_fit();
+        self.frame_masks.shrink_to_fit();
+        self.unclipped_bindings.clear();
+        self.tape = ClipTape::default();
     }
 
     #[cfg(all(test, feature = "testing"))]
@@ -363,7 +378,11 @@ impl GpuReplay {
         pipelines: &PipelineSet,
         resources: &mut GpuResources,
     ) -> Result<wgpu::BindGroup> {
-        let key = (self.uniform_size, self.attachment_origin);
+        let key = (
+            self.uniform_size,
+            self.attachment_origin,
+            self.output_headroom.to_bits(),
+        );
         let dummy_mask_view = &self.clips.dummy_mask_view;
         let disabled_clip_buffer = &self.clips.disabled_clip_buffer;
         self.clips
@@ -372,17 +391,8 @@ impl GpuReplay {
                 &key,
                 || key,
                 || -> Result<wgpu::BindGroup> {
-                    resources.reserve_prepared(PreparedCost {
-                        gpu_bytes: 16,
-                        cpu_bytes: 32,
-                        objects: 2,
-                    })?;
-                    let viewport = [
-                        key.0.0 as f32,
-                        key.0.1 as f32,
-                        key.1.x as f32,
-                        key.1.y as f32,
-                    ];
+                    resources.reserve_prepared(PreparedCost::objects(2))?;
+                    let viewport = viewport_uniform(key.0, key.1, f32::from_bits(key.2));
                     let viewport_buffer = {
                         use wgpu::util::DeviceExt as _;
                         device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -423,17 +433,12 @@ impl GpuReplay {
         origin: (i32, i32),
         enabled: bool,
     ) -> Result<wgpu::BindGroup> {
-        resources.reserve_prepared(PreparedCost {
-            gpu_bytes: 32,
-            cpu_bytes: 32,
-            objects: 3,
-        })?;
-        let viewport = [
-            self.uniform_size.0 as f32,
-            self.uniform_size.1 as f32,
-            self.attachment_origin.x as f32,
-            self.attachment_origin.y as f32,
-        ];
+        resources.reserve_prepared(PreparedCost::objects(3))?;
+        let viewport = viewport_uniform(
+            self.uniform_size,
+            self.attachment_origin,
+            self.output_headroom,
+        );
         let viewport_slice = resources
             .uniform_pool_mut()
             .alloc(bytemuck::cast_slice(&viewport));
@@ -565,14 +570,7 @@ impl GpuReplay {
                 (false, (origin.0 as i32, origin.1 as i32), extent)
             }
         };
-        let scratch = 64 * std::mem::size_of::<MaskNode>()
-            + 512 * std::mem::size_of::<MaskEdge>()
-            + (2 * 512 + 1) * std::mem::size_of::<lyon::path::PathEvent>();
-        resources.reserve_prepared(PreparedCost {
-            gpu_bytes: 0,
-            cpu_bytes: scratch,
-            objects: 3,
-        })?;
+        resources.reserve_prepared(PreparedCost::objects(3))?;
         clip.lower_into(&mut self.clips.tape)?;
         if empty {
             self.clips.tape.nodes.clear();
@@ -595,18 +593,6 @@ impl GpuReplay {
         };
         let (work, interior) =
             crate::replay::clip_mask::membership_work(&self.clips.tape.nodes, &mapping)?;
-        // Bound table growth, control bytes and bucket alignment before growth.
-        // Eight buckets per admitted entry conservatively cover capacity slack,
-        // and four slots per held crop cover a crop list's doubling.
-        resources.reserve_prepared(PreparedCost {
-            gpu_bytes: 0,
-            cpu_bytes: 8
-                * (std::mem::size_of::<ClipBindingKey>()
-                    + std::mem::size_of::<Vec<(MaskCrop, CropBinding)>>()
-                    + 32)
-                + 4 * std::mem::size_of::<(MaskCrop, CropBinding)>(),
-            objects: 0,
-        })?;
         let reserve_failed = |source| crate::error::Error::PreparedResourceAllocation {
             resource: "attachment clip bindings",
             source,
@@ -808,7 +794,7 @@ mod tests {
                 region((0, 4), (12, 12)),
             ),
             (
-                "an attachment at half-pixel scale, translated",
+                "an attachment at half the pixel scale, translated",
                 Some(Rect::from_ltrb(110.0, 210.0, 130.0, 230.0)),
                 [0.5, 0.0, 0.0, 0.5, 100.0, 200.0],
                 damage(0, 0, 40, 80, (80, 80), (0, 0)),
@@ -1077,8 +1063,6 @@ mod tests {
 mod clip_state_tests {
     use std::sync::Arc;
 
-    use flui_foundation::memory::MemoryPressureLevel;
-
     use crate::{
         device::domain::DeviceDomain,
         pipelines::{PipelineDevice, set::PipelineSet},
@@ -1139,14 +1123,14 @@ mod clip_state_tests {
         );
 
         let mask = pool.acquire(16, 16, wgpu::TextureFormat::R8Unorm);
-        let mask_bytes = (mask.width() as usize) * (mask.height() as usize);
+        let mask_bytes = u64::from(mask.width()) * u64::from(mask.height());
         replay.hold_clip_mask(mask);
         assert_eq!(pool.idle_bytes(), 0);
         replay.finish_external_frame(&mut pool);
         assert_eq!(pool.idle_bytes(), mask_bytes);
 
         let reclaim_mask = pool.acquire(32, 32, wgpu::TextureFormat::R8Unorm);
-        let reclaim_mask_bytes = (reclaim_mask.width() as usize) * (reclaim_mask.height() as usize);
+        let reclaim_mask_bytes = u64::from(reclaim_mask.width()) * u64::from(reclaim_mask.height());
         replay.hold_clip_mask(reclaim_mask);
         assert_eq!(pool.idle_bytes(), mask_bytes);
 
@@ -1155,23 +1139,12 @@ mod clip_state_tests {
         replay.clips.segment_bindings.reserve(16);
         assert!(replay.retained_scratch_capacity() >= 176);
 
-        replay.reclaim(MemoryPressureLevel::Moderate, &mut pool);
+        replay.reclaim(&mut pool);
         assert_eq!(
             pool.idle_bytes(),
             mask_bytes + reclaim_mask_bytes,
             "reclaim must release held frame masks back to the texture pool"
         );
-        assert!(
-            replay.retained_scratch_capacity() >= 176,
-            "Moderate reclaim preserves warm clip scratch capacity"
-        );
-        assert_eq!(
-            replay.clips.unclipped_bindings.len(),
-            8,
-            "Moderate reclaim preserves cached unclipped bindings"
-        );
-
-        replay.reclaim(MemoryPressureLevel::Critical, &mut pool);
         assert_eq!(replay.retained_scratch_capacity(), 0);
         assert_eq!(replay.clips.unclipped_bindings.len(), 0);
     }

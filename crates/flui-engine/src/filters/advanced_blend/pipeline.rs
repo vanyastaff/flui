@@ -1,13 +1,10 @@
-//! Pipeline and mode-discriminant mapping for the advanced-blend composite pass.
+//! Pipeline for the advanced-blend composite pass.
 //!
 //! [`AdvancedBlendPipeline`] owns the single `wgpu::RenderPipeline` used by
 //! [`super::flush_advanced_layer`].  It is format-parametric so the same pipeline
 //! serves both the windowed surface format and any offscreen target format.
 //!
-//! [`mode_to_u32`] maps every [`BlendMode`] to the WGSL switch. The shader
-//! computes the full composite before applying geometric clip coverage.
-
-use flui_painting::paint::BlendMode;
+//! The shader computes the full composite before applying geometric clip coverage.
 
 use super::generated::advanced_blend;
 
@@ -63,54 +60,6 @@ const _GENERATED_BLEND_FIELD_OFFSET_CHECKS: () = {
     assert!(std::mem::offset_of!(advanced_blend::BlendUniforms, clip_inv) == 96);
     assert!(std::mem::offset_of!(advanced_blend::BlendUniforms, clip_origin) == 112);
 };
-
-// ── Mode discriminant mapping ─────────────────────────────────────────────────
-
-/// Map every blend mode to its composite shader discriminant.
-///
-/// The discriminant assignment (0–14) is an engine-internal contract shared
-/// only between this function and `advanced_blend.wgsl`.  It is NOT derived
-/// from `BlendMode`'s Rust enum discriminant.
-pub(crate) fn mode_to_u32(mode: BlendMode) -> u32 {
-    match mode {
-        // ── Separable modes (0–10) ────────────────────────────────────────
-        BlendMode::Multiply => 0,
-        BlendMode::Screen => 1,
-        BlendMode::Overlay => 2,
-        BlendMode::Darken => 3,
-        BlendMode::Lighten => 4,
-        BlendMode::ColorDodge => 5,
-        BlendMode::ColorBurn => 6,
-        BlendMode::HardLight => 7,
-        BlendMode::SoftLight => 8,
-        BlendMode::Difference => 9,
-        BlendMode::Exclusion => 10,
-        // ── Non-separable modes (11–14) ───────────────────────────────────
-        BlendMode::Hue => 11,
-        BlendMode::Saturation => 12,
-        BlendMode::Color => 13,
-        BlendMode::Luminosity => 14,
-        // Porter-Duff and Modulate share the masked destination-reading path.
-        //
-        // Listed exhaustively so adding a new BlendMode variant is a *compile error*,
-        // not a silent runtime panic.  A wildcard arm would compile fine and only
-        // panic at runtime — that defeats the static-exhaustiveness guarantee.
-        BlendMode::Clear => 15,
-        BlendMode::Src => 16,
-        BlendMode::Dst => 17,
-        BlendMode::SrcOver => 18,
-        BlendMode::DstOver => 19,
-        BlendMode::SrcIn => 20,
-        BlendMode::DstIn => 21,
-        BlendMode::SrcOut => 22,
-        BlendMode::DstOut => 23,
-        BlendMode::SrcAtop => 24,
-        BlendMode::DstAtop => 25,
-        BlendMode::Xor => 26,
-        BlendMode::Plus => 27,
-        BlendMode::Modulate => 28,
-    }
-}
 
 // ── Pipeline ──────────────────────────────────────────────────────────────────
 

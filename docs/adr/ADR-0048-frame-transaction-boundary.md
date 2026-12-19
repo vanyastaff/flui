@@ -37,11 +37,12 @@ The failure model has two narrower containment layers below the frame seam:
    broken widget is replaced by an `ErrorView`
    (`crates/flui-view/src/element/behavior_commons.rs`; Flutter's
    `ComponentElement.performRebuild` → `ErrorWidget.builder`).
-2. **Layout/paint:** the pipeline wraps `perform_layout_raw`/`paint` in
-   `catch_unwind` and surfaces panics as `RenderError::Poisoned`; geometry is
-   validated **before** it is committed to node state, and a failed node keeps
-   its `NEEDS_LAYOUT` mark for the next frame
-   (`crates/flui-rendering/src/error.rs`, `pipeline/owner/subtree_arena.rs`).
+2. **Layout/paint:** the pipeline catches `perform_layout_raw` and `paint` panics. A layout
+   panic surfaces as `RenderError::Poisoned`; geometry is validated **before** it is committed to
+   node state, and a failed node keeps its `NEEDS_LAYOUT` mark for the next frame
+   (`crates/flui-rendering/src/error.rs`, `pipeline/owner/subtree_arena.rs`). A paint panic
+   leaves the node out of a frame that is still presented, and is reported as a `PaintPanic`
+   (ADR-0478).
 
 Two outer-layer holes require the frame seam:
 

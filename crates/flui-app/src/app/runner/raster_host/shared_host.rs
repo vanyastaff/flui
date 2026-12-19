@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 #[cfg(not(target_arch = "wasm32"))]
 use super::thread_link::ThreadLink;
-use super::{RasterFactory, RasterHost};
+use super::{DeviceReports, RasterFactory, RasterHost};
 
 use flui_engine::RasterPlacement;
 use flui_foundation::PresentationAddress;
@@ -46,6 +46,9 @@ pub(crate) struct SharedRasterHost {
     /// the window goes.
     #[cfg(not(target_arch = "wasm32"))]
     link: Rc<RefCell<ThreadLink>>,
+    /// The report of the device the host's executor draws on, shared with
+    /// the host, which places and retires the executor.
+    device_reports: DeviceReports,
 }
 
 impl Default for SharedRasterHost {
@@ -119,11 +122,25 @@ impl SharedRasterHost {
         Self::placed_on(factory, placement)
     }
 
+    /// Where the application's handle reads the device this host's executor
+    /// draws on, for as long as the host serves the loop.
+    #[cfg_attr(
+        any(target_os = "android", target_os = "ios", target_arch = "wasm32"),
+        expect(
+            dead_code,
+            reason = "only the desktop loop has an application handle to ask"
+        )
+    )]
+    pub(crate) fn device_reports(&self) -> DeviceReports {
+        self.device_reports.clone()
+    }
+
     fn placed_on(factory: RasterFactory, placement: RasterPlacement) -> Self {
         let host = RasterHost::new(factory, placement);
         Self {
             #[cfg(not(target_arch = "wasm32"))]
             link: Rc::clone(&host.link),
+            device_reports: host.device_reports.clone(),
             host: Rc::new(RefCell::new(host)),
             deferred: Rc::default(),
             placement,
@@ -225,6 +242,28 @@ impl SharedRasterHost {
     pub(crate) fn floor_owed(&self, address: PresentationAddress) -> bool {
         self.try_read(|host| host.floor_owed(address))
             .unwrap_or(true)
+    }
+
+    /// What `address`'s last presented frame was presented with (ADR-0462
+    /// §3); `None` while the host is turning, which a platform's frame
+    /// request does not reach.
+    pub(crate) fn present_grant(
+        &self,
+        address: PresentationAddress,
+    ) -> Option<flui_engine::PresentGrant> {
+        self.try_read(|host| host.present_grant(address)).flatten()
+    }
+
+    /// Whether the host paces `address`'s frames by the refresh period
+    /// ([`RasterHost::paces_by_refresh`]); `false` while the host is turning.
+    #[cfg(all(
+        not(target_os = "android"),
+        not(target_os = "ios"),
+        not(target_arch = "wasm32")
+    ))]
+    pub(crate) fn paces_by_refresh(&self, address: PresentationAddress) -> bool {
+        self.try_read(|host| host.paces_by_refresh(address))
+            .unwrap_or(false)
     }
 
     /// Release `address`'s slot now, or when the turn that holds the host

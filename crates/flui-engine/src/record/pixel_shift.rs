@@ -168,6 +168,10 @@ impl Shift for EllipticalRectInstance {
             transform_translate,
             clip_id: _,
             shape_flags: _,
+            inner_insets: _,
+            inner_radii_x: _,
+            inner_radii_y: _,
+            stroke_width: _,
         } = &mut self;
         place(bounds, *transform, transform_translate, by);
         self

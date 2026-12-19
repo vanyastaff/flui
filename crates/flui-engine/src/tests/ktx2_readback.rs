@@ -1,13 +1,19 @@
 //! GPU readback and container validation tests for `KTX2` block-compressed textures,
-//! BC1 RGB vs RGBA 1-bit punchthrough alpha semantics, and ZLIB supercompression (`3`).
+//! BC1 RGB vs RGBA 1-bit punchthrough alpha semantics, and ZLIB supercompression (`3`); and
+//! what the texture cache decodes and refuses of a `KTX2` image on a device with and without
+//! its format (ADR-0474).
 
 use flui_foundation::geometry::Rect;
 use flui_layer::SceneBuilder;
 use flui_painting::{
     Canvas,
-    paint::{Image, Ktx2Error, Ktx2Format, Ktx2Image, Paint},
+    paint::{Image, Ktx2DecodeError, Ktx2Error, Ktx2Format, Ktx2Image, Paint},
     styling::Color,
 };
+
+use crate::resources::memory::{MemoryHolder, MemoryLedger, evict_to};
+use crate::resources::texture_cache::{Ktx2Work, TextureCache, TextureLoadError};
+use crate::tests::support::{BC1_BLACK, two_level_ktx2};
 
 fn pixel_at(bytes: &[u8], width: u32, x: u32, y: u32) -> [u8; 4] {
     let idx = ((y * width + x) * 4) as usize;
@@ -362,4 +368,285 @@ fn ktx2_block_formats_show_where_the_adapter_or_the_cpu_decodes_them() {
             .all(|(shown, expected)| shown.abs_diff(expected) <= 1);
         assert!(close, "{case} (native: {native}): {shown:?} for {texel:?}");
     }
+}
+
+/// A texture cache on a noop device with `features`: what an upload decodes and refuses
+/// shows in its counts, with no GPU.
+fn cache_with(features: wgpu::Features) -> TextureCache {
+    let (device, queue) = crate::tests::support::noop_device_and_queue_with(features);
+    let mipmaps = crate::resources::mipmap::GpuMipmapGenerator::new(
+        crate::pipelines::PipelineDevice::uncached(&device),
+    );
+    TextureCache::new(device, queue, mipmaps)
+}
+
+/// Whether this build refuses an `ASTC` image on a device without `ASTC`: the CPU decoder is
+/// switched by `flui-painting`'s `ktx2-software-decode`, which an application may turn on
+/// without `flui-engine`'s, so a test asks the format rather than this crate's feature.
+fn astc_is_refused() -> bool {
+    !Ktx2Format::Astc4x4RgbaUnorm.supports_cpu_decode()
+}
+
+/// An image of [`two_level_ktx2`] in `ASTC 4x4`, a fresh allocation and so a key of its own.
+fn astc_image() -> Image {
+    two_level_ktx2(Ktx2Format::Astc4x4RgbaUnorm, &[0_u8; 16])
+}
+
+/// The levels `image` loads with, or why the cache refused it.
+fn load(cache: &mut TextureCache, image: &Image) -> Result<u32, TextureLoadError> {
+    cache.load_image(image).map(|cached| cached.mip_count)
+}
+
+/// What a load of an `ASTC` image answers on a device without `ASTC`.
+fn astc_load() -> Result<u32, TextureLoadError> {
+    if astc_is_refused() {
+        Err(TextureLoadError::Refused(Ktx2DecodeError::NoDecoder {
+            format: Ktx2Format::Astc4x4RgbaUnorm,
+        }))
+    } else {
+        Ok(2)
+    }
+}
+
+/// Ends a frame of `cache` as the painter's draw clock does: the next draw is one tick newer,
+/// and the memory ledger's order evicts what the budget does not hold.
+fn end_frame(cache: &mut TextureCache, ledger: &mut MemoryLedger) {
+    ledger.advance_tick();
+    MemoryHolder::begin_draw(cache, ledger.tick());
+    let budget = ledger.budget();
+    let _ = evict_to(ledger, &mut [cache], budget);
+}
+
+/// `count` where this build refuses `ASTC`, else zero.
+fn if_refused(count: usize) -> usize {
+    if astc_is_refused() { count } else { 0 }
+}
+
+/// On a device with their format, `BC7` and `RGBA8` images upload their blocks over several
+/// frames at every quality and no level is decoded.
+#[test]
+fn a_ktx2_image_on_a_device_with_its_format_is_never_decoded() {
+    let mut cache = cache_with(wgpu::Features::TEXTURE_COMPRESSION_BC);
+    let mut ledger = MemoryLedger::default();
+    let images = [
+        two_level_ktx2(Ktx2Format::Bc7RgbaUnorm, &bc7_red_block()),
+        two_level_ktx2(Ktx2Format::Rgba8Unorm, &[255, 0, 0, 255]),
+    ];
+    for _frame in 0..3 {
+        for image in &images {
+            for mip_chain in [false, true] {
+                let cached = cache
+                    .load_image_with_options(image, mip_chain)
+                    .expect("the blocks upload");
+                assert_eq!(cached.mip_count, 2, "the image's own levels");
+            }
+        }
+        end_frame(&mut cache, &mut ledger);
+    }
+    assert_eq!(cache.take_ktx2_work(), Ktx2Work::default());
+}
+
+/// On a device without their format, an upload decodes each level once, at any quality, and a
+/// later frame draws the texture it made.
+#[test]
+fn a_fallback_upload_decodes_each_level_once() {
+    let mut cache = cache_with(wgpu::Features::empty());
+    let mut ledger = MemoryLedger::default();
+    let images = [
+        two_level_ktx2(Ktx2Format::Bc1RgbUnorm, &BC1_BLACK),
+        two_level_ktx2(Ktx2Format::Bc1RgbaSrgb, &BC1_BLACK),
+    ];
+    for frame in 0..4 {
+        for image in &images {
+            for mip_chain in [false, true] {
+                let cached = cache
+                    .load_image_with_options(image, mip_chain)
+                    .expect("the decoded levels upload");
+                assert_eq!(cached.mip_count, 2, "frame {frame}: the image's own levels");
+            }
+        }
+        end_frame(&mut cache, &mut ledger);
+        let decoded = if frame == 0 { 2 * 2 } else { 0 };
+        assert_eq!(
+            cache.take_ktx2_work(),
+            Ktx2Work {
+                levels_decoded: decoded,
+                images_refused: 0
+            },
+            "frame {frame}"
+        );
+    }
+}
+
+/// A `BC7` image on a device without `BC` decodes on the CPU only with `flui-painting`'s
+/// `ktx2-software-decode`; without it the cache answers why, as `Ktx2DecodeError`, the load
+/// error of an encoded image being `ImageDecodeError`, and makes no texture.
+#[test]
+fn a_ktx2_without_a_cpu_decoder_is_refused_no_decoder() {
+    use crate::resources::texture_cache::TextureKey;
+
+    let mut cache = cache_with(wgpu::Features::empty());
+    let image = two_level_ktx2(Ktx2Format::Bc7RgbaUnorm, &bc7_red_block());
+    let loaded = load(&mut cache, &image);
+    if Ktx2Format::Bc7RgbaUnorm.supports_cpu_decode() {
+        assert_eq!(loaded, Ok(2));
+        assert_eq!(cache.take_ktx2_work().levels_decoded, 2);
+    } else {
+        assert_eq!(
+            loaded,
+            Err(TextureLoadError::Refused(Ktx2DecodeError::NoDecoder {
+                format: Ktx2Format::Bc7RgbaUnorm
+            }))
+        );
+        assert!(!cache.textures_contains_test(&TextureKey::from_image(&image)));
+        assert_eq!(
+            cache.take_ktx2_work(),
+            Ktx2Work {
+                levels_decoded: 0,
+                images_refused: 1
+            }
+        );
+    }
+}
+
+/// An image whose levels do not decode is refused once while frames keep drawing it, at any
+/// quality: one refusal counted and warned over 100 frames, and frames that do not draw it
+/// leave the refusal standing. A build that decodes `ASTC` decodes its two levels once.
+///
+/// Red-check: drop the store's `insert` from `TextureCache::load_image_with_options` and
+/// every frame warns; clear the store at a frame end and the draw after the undrawn frames
+/// warns again.
+#[test]
+fn a_broken_ktx2_image_is_refused_once() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let warnings = Arc::new(AtomicUsize::new(0));
+    let subscriber =
+        crate::tests::support::EventCounter::new("ktx2_image_refused", Arc::clone(&warnings));
+    tracing::subscriber::with_default(subscriber, || {
+        let mut cache = cache_with(wgpu::Features::empty());
+        let mut ledger = MemoryLedger::default();
+        let image = astc_image();
+        for frame in 0..100 {
+            for mip_chain in [false, true] {
+                assert_eq!(
+                    cache
+                        .load_image_with_options(&image, mip_chain)
+                        .map(|cached| cached.mip_count),
+                    astc_load(),
+                    "frame {frame}"
+                );
+            }
+            end_frame(&mut cache, &mut ledger);
+        }
+        for _undrawn in 0..3 {
+            end_frame(&mut cache, &mut ledger);
+        }
+        assert_eq!(load(&mut cache, &image), astc_load());
+        assert_eq!(
+            cache.take_ktx2_work(),
+            Ktx2Work {
+                levels_decoded: if astc_is_refused() { 0 } else { 2 },
+                images_refused: if_refused(1) as u64,
+            }
+        );
+        assert_eq!(warnings.load(Ordering::Relaxed), if_refused(1));
+    });
+}
+
+/// The cache keeps the refusals of the [`MAX_REFUSALS`] images most recently drawn: a new
+/// refusal past them evicts the least recently drawn, whose next draw is tried and warned
+/// about again, and a draw of a kept one keeps it.
+///
+/// Red-check: evict the oldest refusal rather than the least recently drawn (an insert that
+/// never promotes on a hit) and the redrawn first image is the one tried again.
+#[test]
+fn the_refusals_keep_the_most_recently_drawn_up_to_their_cap() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use crate::resources::texture_cache::MAX_REFUSALS;
+
+    let warnings = Arc::new(AtomicUsize::new(0));
+    let subscriber =
+        crate::tests::support::EventCounter::new("ktx2_image_refused", Arc::clone(&warnings));
+    tracing::subscriber::with_default(subscriber, || {
+        let mut cache = cache_with(wgpu::Features::empty());
+        let images: Vec<Image> = (0..=MAX_REFUSALS).map(|_| astc_image()).collect();
+        for image in &images[..MAX_REFUSALS] {
+            assert_eq!(load(&mut cache, image), astc_load());
+        }
+        assert_eq!(cache.refusals_kept(), if_refused(MAX_REFUSALS));
+        // Drawn again, the first is the most recently drawn and the second the least.
+        assert_eq!(load(&mut cache, &images[0]), astc_load());
+        assert_eq!(load(&mut cache, &images[MAX_REFUSALS]), astc_load());
+        assert_eq!(cache.refusals_kept(), if_refused(MAX_REFUSALS));
+        assert_eq!(
+            warnings.load(Ordering::Relaxed),
+            if_refused(MAX_REFUSALS + 1)
+        );
+
+        assert_eq!(load(&mut cache, &images[0]), astc_load());
+        for image in &images[2..] {
+            assert_eq!(load(&mut cache, image), astc_load());
+        }
+        assert_eq!(
+            warnings.load(Ordering::Relaxed),
+            if_refused(MAX_REFUSALS + 1),
+            "every kept refusal answers its draw"
+        );
+        assert_eq!(load(&mut cache, &images[1]), astc_load());
+        assert_eq!(
+            warnings.load(Ordering::Relaxed),
+            if_refused(MAX_REFUSALS + 2),
+            "the evicted refusal's image is tried again"
+        );
+        assert_eq!(
+            cache.take_ktx2_work().images_refused,
+            if_refused(MAX_REFUSALS + 2) as u64
+        );
+    });
+}
+
+/// A `Critical` reclaim drops every refusal, whose key holds its image's blocks, and the next
+/// draw of the image is tried and warned about again; the ledger's eviction of the cache,
+/// which a `Moderate` reclaim runs, keeps them.
+///
+/// Red-check: empty `TextureCache::release_refusals`, which `FramePainter::reclaim` calls under
+/// `Critical`, and the store keeps the image, and its next draw warns nothing.
+#[test]
+fn a_critical_reclaim_drops_the_refusals_and_a_moderate_one_keeps_them() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use crate::resources::memory::{MemoryClass, evict_class};
+
+    let warnings = Arc::new(AtomicUsize::new(0));
+    let subscriber =
+        crate::tests::support::EventCounter::new("ktx2_image_refused", Arc::clone(&warnings));
+    tracing::subscriber::with_default(subscriber, || {
+        let mut cache = cache_with(wgpu::Features::empty());
+        let ledger = MemoryLedger::default();
+        let image = astc_image();
+        assert_eq!(load(&mut cache, &image), astc_load());
+        let _ = evict_class(&ledger, &mut [&mut cache], MemoryClass::Cache);
+        assert_eq!(cache.refusals_kept(), if_refused(1));
+        assert_eq!(load(&mut cache, &image), astc_load());
+        assert_eq!(warnings.load(Ordering::Relaxed), if_refused(1));
+
+        let _ = evict_class(&ledger, &mut [&mut cache], MemoryClass::Cache);
+        cache.release_refusals();
+        assert_eq!(cache.refusals_kept(), 0);
+        assert_eq!(load(&mut cache, &image), astc_load());
+        assert_eq!(warnings.load(Ordering::Relaxed), if_refused(2));
+        assert_eq!(
+            cache.take_ktx2_work(),
+            Ktx2Work {
+                // A build that decodes `ASTC` decodes again what each eviction dropped.
+                levels_decoded: if astc_is_refused() { 0 } else { 6 },
+                images_refused: if_refused(2) as u64,
+            }
+        );
+    });
 }

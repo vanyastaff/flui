@@ -10,12 +10,12 @@ use smallvec::SmallVec;
 
 use crate::{
     context::{FragmentOp, FragmentScope, PaintAnchor},
-    error::PoisonPhase,
     pipeline::scheduler::PhaseKind,
 };
 
-use super::{PipelineOwner, subtree_arena::ensure_stack};
+use super::{PaintPanicSite, PipelineOwner, subtree_arena::ensure_stack};
 
+mod caught;
 mod child_order;
 mod composer;
 mod effect_layers;
@@ -25,6 +25,7 @@ mod records;
 mod scratch;
 mod settled_tracks;
 
+use caught::PassPaint;
 pub(super) use child_order::ChildPaintOrder;
 use child_order::{PaintedChild, PaintedChildren};
 use composer::{FragmentComposer, PaintOutcome};
@@ -132,17 +133,22 @@ impl PipelineOwner {
 
         self.scheduler.enter_phase(PhaseKind::Paint);
         self.local_dirty.begin_paint();
-        // A panic that unwinds out of the pass (a `tracing` subscriber, a
-        // visual-update callback) leaves the paint queue as the error arm
-        // does, for the retry to run on; the phase is left before it resumes,
-        // so the next frame does not route its marks as mid-paint ones.
+        // A render object's paint that panics is caught at its node and fills
+        // its box (ADR-0478), so nothing in the walk fails. A panic outside
+        // every node's catch (a `tracing` subscriber, a visual-update callback)
+        // unwinds out of the pass. One out of the walk, or out of the report
+        // of the staged patch, commits nothing and leaves the paint queue for
+        // the retry to run on (ADR-0304 §10); one after the commit leaves
+        // what committed in step. Either way the phase is left before the
+        // panic resumes, so the next frame does not route its marks as
+        // mid-paint ones.
         #[expect(
             clippy::disallowed_methods,
             reason = "ADR-0287: the paint pass leaves its phase and keeps the queue on a panic"
         )]
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.paint_in_phase(writer)))
         {
-            Ok(result) => result,
+            Ok(()) => Ok(()),
             Err(payload) => {
                 let _ = self.local_dirty.end_paint();
                 let _ = self.scheduler.exit_phase(PhaseKind::Paint);
@@ -153,7 +159,7 @@ impl PipelineOwner {
 
     /// The paint pass proper, between entering and leaving the phase: see
     /// [`FramePass::run_paint`](super::FramePass::run_paint).
-    fn paint_in_phase(&mut self, writer: &mut SceneWriter<'_>) -> crate::error::RenderResult<()> {
+    fn paint_in_phase(&mut self, writer: &mut SceneWriter<'_>) {
         let lineage = writer.current().id().lineage();
         // The records name nodes of the version `writer` patches only while the
         // last staged patch was applied (`scene_applied`) and the owner kept
@@ -213,6 +219,9 @@ impl PipelineOwner {
         // The contents to paint again next frame, which placed a boundary by a
         // reach it no longer has (ADR-0442 §3).
         let mut repaint_next: SmallVec<[RenderId; 2]> = SmallVec::new();
+        // Whether the commit of the paint-poison table marked a node for
+        // semantics, which wakes the host once the pass ran its own code.
+        let mut semantics_wake = false;
         if let Some(root_id) = self.root_id
             && let Some(root) = self.render_tree.get(root_id)
         {
@@ -253,67 +262,65 @@ impl PipelineOwner {
                 frame_dirty,
             };
             let mut composer = FragmentComposer::new(writer, work, keep_chunks);
-            let painted = self.paint_owed(&mut composer, root_id, root_is_boundary, &inputs);
-            match painted {
-                Ok(()) => {
-                    let PaintOutcome { staged, counts } = composer.finish(self, lineage);
-                    self.counters.nodes_painted += counts.nodes_painted;
-                    self.counters.layers_produced += counts.layers_produced;
-                    self.counters.layers_reused += counts.layers_reused;
-                    self.counters.scene_ops += staged.ops;
-                    tracing::debug!(ops = staged.ops, "run_paint: patch staged");
-                    let mut staged = staged;
-                    while let Some(id) = work.reach_moved.pop() {
-                        // The reaches kept over it hold the old one: a row
-                        // that holds it is walked again to learn where it
-                        // reaches now (ADR-0442 §3).
-                        let mut at = Some(id);
-                        while let Some(node) = at {
-                            work.reach.forget(node);
-                            at = self.render_tree.parent(node);
-                        }
-                        self.settle_reach(&mut staged, id, root_id, &mut repaint_next);
-                    }
-                    self.staged_scene = Some(staged);
-
-                    // The requests the patch serves are satisfied once the frame
-                    // commits. An error above returned before this point, leaving
-                    // the flags set so the retry re-derives them; a mark refuses
-                    // itself while its flag is set, so a flag never cleared would
-                    // stop the boundary being re-queued.
-                    for render_id in work.consumed_updates.drain(..) {
-                        if let Some(node) = self.render_tree.get(render_id) {
-                            node.clear_needs_composited_layer_update();
-                        }
-                    }
-                    // Child paint orders: a node repainted this pass replaces what it
-                    // recorded before; one left clean keeps it. A node that left the
-                    // tree takes its entry with it.
-                    for (render_id, order) in work.child_paint_orders.drain(..) {
-                        match order {
-                            Some(order) => {
-                                self.last_child_paint_orders.insert(render_id, order);
-                            }
-                            None => {
-                                self.last_child_paint_orders.remove(&render_id);
-                            }
-                        }
-                    }
-                    // The orders the hit-test walk skips unpainted children by, and whatever
-                    // a render object's paint left for its hit test, changed.
-                    self.hit_records_revision += 1;
-                    walked = true;
+            self.paint_owed(&mut composer, root_id, root_is_boundary, &inputs);
+            let PaintOutcome { staged, counts } = composer.finish(self, lineage);
+            self.counters.nodes_painted += counts.nodes_painted;
+            self.counters.layers_produced += counts.layers_produced;
+            self.counters.layers_reused += counts.layers_reused;
+            self.counters.scene_ops += staged.ops;
+            tracing::debug!(ops = staged.ops, "run_paint: patch staged");
+            let mut staged = staged;
+            while let Some(id) = work.reach_moved.pop() {
+                // The reaches kept over it hold the old one: a row
+                // that holds it is walked again to learn where it
+                // reaches now (ADR-0442 §3).
+                let mut at = Some(id);
+                while let Some(node) = at {
+                    work.reach.forget(node);
+                    at = self.render_tree.parent(node);
                 }
-                Err(e) => {
-                    // Nothing of the pass is kept: the patch buffered in
-                    // `writer` is never applied (ADR-0304 §10), and the queue
-                    // stays for the retry. Restore the debug invariant before
-                    // propagating so the owner stays consistent.
-                    let _ = self.local_dirty.end_paint();
-                    let _ = self.scheduler.exit_phase(PhaseKind::Paint);
-                    return Err(e);
+                self.settle_reach(&mut staged, id, root_id, &mut repaint_next);
+            }
+            self.staged_scene = Some(staged);
+
+            // The requests the patch serves are satisfied once the frame
+            // commits. A pass that unwinds returns before this point, leaving
+            // the flags set so the retry re-derives them; a mark refuses
+            // itself while its flag is set, so a flag never cleared would
+            // stop the boundary being re-queued.
+            for render_id in work.consumed_updates.drain(..) {
+                if let Some(node) = self.render_tree.get(render_id) {
+                    node.clear_needs_composited_layer_update();
                 }
             }
+            // Child paint orders: a node repainted this pass replaces what it
+            // recorded before; one left clean keeps it. A node that left the
+            // tree takes its entry with it.
+            for (render_id, order) in work.child_paint_orders.drain(..) {
+                match order {
+                    Some(order) => {
+                        self.last_child_paint_orders.insert(render_id, order);
+                    }
+                    None => {
+                        self.last_child_paint_orders.remove(&render_id);
+                    }
+                }
+            }
+            // The paints the pass caught enter the poison table and their
+            // reports the queue, the poisoned nodes that painted leave it, and
+            // each node that entered or left is marked for semantics, since it
+            // shows or hides its subtree (ADR-0478 §3, §4). One step, which
+            // runs no code the owner does not own, and the walk's own state
+            // commits beside it: a later panic in the code below (a `tracing`
+            // subscriber, a visual-update callback) leaves the table, the
+            // queue and the semantics marks in step.
+            if !work.caught.is_empty() {
+                semantics_wake = self.commit_paint_poison(&mut work.caught);
+            }
+            // The orders the hit-test walk skips unpainted children by, and whatever
+            // a render object's paint left for its hit test, changed.
+            self.hit_records_revision += 1;
+            walked = true;
         }
 
         // Dirty-list residue scan: any queued node the paint did not REACH
@@ -322,20 +329,30 @@ impl PipelineOwner {
         // accumulate across frames.
         //
         // Keyed on what the walk recorded, not on the node still being flagged
-        // needs-paint. That flag is cleared by the walk itself while
-        // `run_paint`'s error arm keeps the queue for a retry, so after a pass
-        // that failed partway the flag test skips exactly the entries this scan
-        // exists to catch.
+        // needs-paint. That flag is cleared by the walk itself while a pass
+        // that unwinds keeps the queue for a retry, so after such a pass the
+        // flag test skips exactly the entries this scan exists to catch.
         for dirty_node in self.scheduler.nodes_needing_paint() {
             let reached = walked && scratch.composer.visited.contains(&dirty_node.id);
             if !reached && let Some(render_node) = self.render_tree.get(dirty_node.id) {
-                tracing::warn!(
-                    id = dirty_node.id.as_u64(),
-                    depth = dirty_node.depth,
-                    "run_paint: dirty node not reached by root descent (multi-root, \
-                     detached subtree, or a child its parent stopped laying out); \
-                     paint dropped, flag cleared, boundary record dropped"
-                );
+                // The walk leaves a poisoned node's subtree out on purpose
+                // (ADR-0478 §4): an entry inside the hole is no bug.
+                if self.under_paint_poison(dirty_node.id) {
+                    tracing::debug!(
+                        id = dirty_node.id.as_u64(),
+                        depth = dirty_node.depth,
+                        "run_paint: a dirty node under a render object whose paint panicked \
+                         is left out; flag cleared, boundary record dropped"
+                    );
+                } else {
+                    tracing::warn!(
+                        id = dirty_node.id.as_u64(),
+                        depth = dirty_node.depth,
+                        "run_paint: dirty node not reached by root descent (multi-root, \
+                         detached subtree, or a child its parent stopped laying out); \
+                         paint dropped, flag cleared, boundary record dropped"
+                    );
+                }
                 render_node.clear_needs_paint();
                 // Dropping the invalidation must drop the recorded output with
                 // it: the next frame that reaches this boundary would otherwise
@@ -366,7 +383,47 @@ impl PipelineOwner {
         for id in repaint_next {
             self.mark_needs_paint(id);
         }
-        Ok(())
+        if semantics_wake {
+            self.scheduler.notify_visual_update();
+        }
+    }
+
+    /// Commits what the pass's paints of panicking and poisoned nodes came to
+    /// into the poison table and the report queue, and marks each node that
+    /// entered or left the table for semantics without waking the host.
+    /// Returns whether a mark was new, so that the host is woken once the pass
+    /// has run the rest of its code.
+    fn commit_paint_poison(&mut self, caught: &mut caught::CaughtPaints) -> bool {
+        let mut changed: SmallVec<[RenderId; 4]> = SmallVec::new();
+        caught.commit(self, &mut changed);
+        if !self.semantics_enabled() {
+            return false;
+        }
+        let mut wake = false;
+        for id in changed {
+            if let Some(node) = self.render_tree.get(id) {
+                wake |= self
+                    .scheduler
+                    .commit_node_needing_semantics(id, usize::from(node.depth()));
+            }
+        }
+        wake
+    }
+
+    /// Whether `id` or one of its ancestors is in the paint-poison table, so
+    /// the walk left it out of the frame on purpose.
+    fn under_paint_poison(&self, id: RenderId) -> bool {
+        if self.paint_poison.is_empty() {
+            return false;
+        }
+        let mut at = Some(id);
+        while let Some(node) = at {
+            if self.paint_poison.contains(node) {
+                return true;
+            }
+            at = self.render_tree.parent(node);
+        }
+        false
     }
 
     /// Paints what the queue owes (ADR-0304 §8): each queued boundary with a
@@ -384,7 +441,7 @@ impl PipelineOwner {
         root_id: RenderId,
         root_is_boundary: bool,
         inputs: &PaintInputs<'_>,
-    ) -> crate::error::RenderResult<()> {
+    ) {
         // Served once every repaint above has staged the placements it may
         // move them by.
         let mut settled_later: SmallVec<[RenderId; 4]> = SmallVec::new();
@@ -401,17 +458,16 @@ impl PipelineOwner {
                 settled_later.push(id);
                 continue;
             }
-            self.serve_alone(composer, id, inputs)?;
+            self.serve_alone(composer, id, inputs);
         }
         if inputs.frame_dirty {
-            self.paint_frame(composer, root_id, root_is_boundary, inputs)?;
+            self.paint_frame(composer, root_id, root_is_boundary, inputs);
         }
         // Shallowest first, so a deferred boundary's placement is staged
         // before one nested in it reads it.
         for &id in settled_later.iter().rev() {
-            self.serve_alone(composer, id, inputs)?;
+            self.serve_alone(composer, id, inputs);
         }
-        Ok(())
     }
 
     /// Settles what the boundary `id`, served alone, changed by reaching elsewhere
@@ -485,7 +541,7 @@ impl PipelineOwner {
         root_id: RenderId,
         root_is_boundary: bool,
         inputs: &PaintInputs<'_>,
-    ) -> crate::error::RenderResult<()> {
+    ) {
         composer.begin_boundary(None, self.scene_frame.as_ref().map(|frame| &frame.content));
         let root_layer =
             if self.device_pixel_ratio() == flui_foundation::geometry::DevicePixelRatio::ONE {
@@ -503,7 +559,7 @@ impl PipelineOwner {
         // pushed it, so it is filed under the root, after the root's effects
         // in ordinal space because they live in another content.
         composer.push_layer(root_id, root_layer);
-        let painted = if root_is_boundary {
+        if root_is_boundary {
             // The root sits at the frame's origin whatever its own offset says,
             // as it always has: its record carries a zero override.
             self.place_boundary(
@@ -514,21 +570,17 @@ impl PipelineOwner {
                 None,
                 (Cull::Open, Edge::at(self.device_pixel_ratio())),
                 inputs,
-            )
-            .map(drop)
+            );
         } else {
             self.paint_subtree(
                 composer,
                 root_id,
                 PaintSite::root(None, Edge::at(self.device_pixel_ratio())),
                 inputs,
-            )
-            .map(drop)
-        };
+            );
+        }
         composer.pop_layer();
-        painted?;
         composer.finish_frame(self, root_id, root_is_boundary);
-        Ok(())
     }
 
     /// Whether the walk of another content reaches the boundary `id` this
@@ -627,20 +679,20 @@ impl PipelineOwner {
         composer: &mut FragmentComposer<'_, '_, '_>,
         id: RenderId,
         inputs: &PaintInputs<'_>,
-    ) -> crate::error::RenderResult<()> {
+    ) {
         // A boundary a repaint above left out for a clip has no slot to be
         // served into.
         if composer.served(id) || composer.was_left_out(id) {
-            return Ok(());
+            return;
         }
         let Some(record) = self.boundary_records.get(&id) else {
-            return Ok(());
+            return;
         };
         let Some(node) = self.render_tree.get(id) else {
-            return Ok(());
+            return;
         };
         if !node.is_repaint_boundary() {
-            return Ok(());
+            return;
         }
         let placement = self
             .placed_of(composer, id)
@@ -648,8 +700,7 @@ impl PipelineOwner {
         let region_anchor = self
             .inherited_anchor(composer, id)
             .map(|anchor| anchor.rebased(placement));
-        let fresh =
-            self.refresh_boundary(composer, id, Some(record), region_anchor, false, inputs)?;
+        let fresh = self.refresh_boundary(composer, id, Some(record), region_anchor, false, inputs);
         if let Some(fresh) = fresh {
             // The content that slots it placed it by the reach its record kept, and keeps
             // that placement until it is painted again (ADR-0442 §3).
@@ -660,7 +711,6 @@ impl PipelineOwner {
             }
             composer.stage_record(id, fresh);
         }
-        Ok(())
     }
 
     /// Records one node's paint fragment and replays it into the
@@ -680,20 +730,20 @@ impl PipelineOwner {
         node_id: RenderId,
         site: PaintSite,
         inputs: &PaintInputs<'_>,
-    ) -> crate::error::RenderResult<Reach> {
+    ) -> Reach {
         ensure_stack(|| self.paint_subtree_impl(composer, node_id, site, inputs))
     }
 
     /// Fills `patches` with the effect-layer replacements `record`'s content
     /// needs this frame and returns the nodes whose requests they serve, or
-    /// `Ok(None)` when one of them cannot be expressed as a patch.
+    /// `None` when one of them cannot be expressed as a patch.
     ///
     /// Walks the nodes whose own effect layers this content holds and rebuilds
     /// those of them that asked for a composited-layer update, through the
     /// same [`own_effect_layers`] the paint walk uses. Everything else in the
     /// content is kept untouched.
     ///
-    /// Returns `Ok(None)` — meaning "repaint instead" — when a node's effect
+    /// Returns `None`, meaning "repaint instead", when a node's effect
     /// layers no longer have the same SHAPE they were recorded with: a
     /// different count, or a different layer kind at the same position. Both
     /// are structural changes a patch cannot express (an alpha crossing out of
@@ -708,29 +758,29 @@ impl PipelineOwner {
     /// returns no transform without one. An empty patch reported as `Some`
     /// would keep the stale content and strand the node's own flag.
     ///
-    /// # Errors
-    ///
-    /// `Poisoned` with phase [`PoisonPhase::LayerUpdate`] when a target's
-    /// `paint_effects` — or the resolution of a `PaintClip::PathTarget` it
-    /// reports — panics while the patch is built; the frame is discarded and
-    /// the queued update survives for the retry.
+    /// A target whose `paint_effects`, or the resolution of a
+    /// `PaintClip::PathTarget` it reports, panics is caught into `caught`
+    /// and answers `None` too (ADR-0478 §2): the repaint of the boundary finds
+    /// it caught and fills its box without calling its paint again, and paints
+    /// every other target with its current effects.
     fn layer_patches_for(
         &self,
         record: &BoundaryRecord,
         targets: &[RenderId],
         patches: &mut Vec<(EntryIndex, Effect)>,
-    ) -> crate::error::RenderResult<Option<SmallVec<[RenderId; 2]>>> {
+        caught: &mut caught::CaughtPaints,
+    ) -> Option<SmallVec<[RenderId; 2]>> {
         if targets.iter().any(|target| {
             !record
                 .effect_slots()
                 .iter()
                 .any(|(owner, _)| owner == target)
         }) {
-            return Ok(None);
+            return None;
         }
         patches.clear();
         // Nodes whose request this patch serves, cleared by `run_paint` only
-        // once the frame commits: the walk can still fail after this point.
+        // once the frame commits: the walk can still unwind after this point.
         let mut consumed: SmallVec<[RenderId; 2]> = SmallVec::new();
         // In record order, so a target resolves in the sequence a full
         // repaint's paint walk would visit it in.
@@ -745,45 +795,46 @@ impl PipelineOwner {
             if !node.needs_composited_layer_update() {
                 continue;
             }
-            // A panic here poisons once rather than falling back to a repaint,
-            // which would call the same `paint_effects` and panic again; the
-            // return comes before `consumed` reaches the caller, so the request
-            // stays queued for the retry.
+            // A node the pass caught already is not asked again: the repaint
+            // fills it.
+            if caught.caught(render_id) {
+                return None;
+            }
             let mut fresh = SmallVec::<[Effect; 3]>::new();
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "ADR-0287: paint_effects runs contained; a panic poisons without a retry loop"
-            )]
-            let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let built = flui_foundation::panic::catch(|| {
                 own_effect_layers(node.paint_effects(), slots.origin, &mut fresh);
-            }));
-            if let Err(payload) = built {
-                drop(fresh);
-                flui_foundation::panic::discard_payload(payload);
-                return Err(crate::error::RenderError::poisoned(
+            });
+            if let Err(panic) = built {
+                // Recorded first: what the build left drops contained after.
+                caught.catch(
+                    self,
+                    render_id,
                     node.kind(),
-                    PoisonPhase::LayerUpdate,
-                ));
+                    PaintPanicSite::LayerUpdate,
+                    panic,
+                );
+                flui_foundation::panic::drop_contained(fresh);
+                return None;
             }
             if fresh.len() != slots.indices.len() {
-                return Ok(None);
+                return None;
             }
             for (&index, layer) in slots.indices.iter().zip(fresh) {
                 let Some(recorded) = record.content.effect_layer(index) else {
                     debug_assert!(false, "BUG: an effect slot names no effect of its content");
-                    return Ok(None);
+                    return None;
                 };
                 // Under the fixed order `own_effect_layers` emits (opacity,
                 // clip, transform), the count check plus this per-position
                 // kind compare is a complete shape check.
                 if std::mem::discriminant(layer.as_layer()) != std::mem::discriminant(recorded) {
-                    return Ok(None);
+                    return None;
                 }
                 patches.push((index, layer));
             }
             consumed.push(render_id);
         }
-        Ok(Some(consumed))
+        Some(consumed)
     }
 
     /// Body of [`Self::paint_subtree`]; split out so every recursion
@@ -794,7 +845,7 @@ impl PipelineOwner {
         node_id: RenderId,
         site: PaintSite,
         inputs: &PaintInputs<'_>,
-    ) -> crate::error::RenderResult<Reach> {
+    ) -> Reach {
         let PaintSite {
             origin,
             anchor,
@@ -803,7 +854,7 @@ impl PipelineOwner {
             edge,
         } = site;
         let Some(render_node) = self.render_tree.get(node_id) else {
-            return Ok(Reach::Nothing);
+            return Reach::Nothing;
         };
         // Reached, whatever happens below: the early returns for skip-paint,
         // pending layout and invisible slivers are all decisions the descent
@@ -873,11 +924,13 @@ impl PipelineOwner {
             || paint_changed
             || render_node.needs_paint()
             || render_node.needs_composited_layer_update();
+        // What changed of the node itself since its last paint, not below it:
+        // a layout of it, a paint mark of it, a composited-layer update of it.
         // An update of the node's own effects can bring or take a transform,
         // which opens or closes the cull below it (ADR-0411 §2) and with that
         // where a parent of several children cuts its runs: the paints below
         // are not clean, as below a node that moved its children.
-        let may_have_moved_children =
+        let own_invalidation =
             laid_out || paint_changed || render_node.needs_composited_layer_update();
 
         // Clear BEFORE paint so the post-paint check catches a paint
@@ -886,14 +939,15 @@ impl PipelineOwner {
         // A repaint rebuilds this node's effect layers from current properties
         // anyway, so it subsumes any pending layer-property update. RECORDED
         // rather than cleared, and cleared by `run_paint` only once the frame
-        // commits: a later sibling can still poison the pass, and that path
-        // keeps both the dirty queue and the recorded update targets for the
-        // retry. Clearing here would leave the retry with a boundary that no
-        // longer needs paint — reclassified as update-only — whose target is no
-        // longer flagged, so it would graft the pre-error capture unpatched.
+        // commits: the pass can still unwind (a `tracing` subscriber), and that
+        // path keeps both the dirty queue and the recorded update targets for
+        // the retry. Clearing here would leave the retry with a boundary that
+        // no longer needs paint, reclassified as update-only, whose target is
+        // no longer flagged, so it would graft the pre-error capture unpatched.
         //
-        // Recorded before the early returns below: a node skipped for layout
-        // must not strand the request either.
+        // Recorded before the early returns below: a node skipped for layout,
+        // or filled for a paint that panicked, must not strand the request
+        // either.
         if render_node.needs_composited_layer_update() {
             composer.work.consumed_updates.push(node_id);
         }
@@ -909,14 +963,14 @@ impl PipelineOwner {
         // composited-layer update, which marks nothing above it: the subtree
         // is never left out for a clip.
         if render_node.skip_paint() {
-            return Ok(Reach::Pinned);
+            return Reach::Pinned;
         }
 
         // A node that still needs layout must not paint stale geometry.
         // Layout runs before paint in the pipeline, so this guards descendant-error and partial-frame
         // paths where a poisoned layout left the flag set.
         if render_node.needs_layout() {
-            return Ok(Reach::Pinned);
+            return Reach::Pinned;
         }
 
         // Sliver visibility cull: a sliver with zero paint extent
@@ -929,15 +983,43 @@ impl PipelineOwner {
         // A sliver becomes visible only through a layout, which the walk
         // reads from its flags.
         if render_node.geometry_sliver().is_some_and(|g| !g.visible) {
-            return Ok(Reach::Nothing);
+            return Reach::Nothing;
+        }
+
+        // A node whose paint panicked is painted again only for an
+        // invalidation of its own (ADR-0478 §3): a paint mark of it
+        // (`commit_needs_paint` sets `PAINT_CHANGED` on the node it marks), a
+        // layout of it, or a composited-layer update of it. `needs_paint` alone
+        // does not retry: a descendant's mark sets it on every node up to the
+        // boundary, and a sibling's repaint walks every inline node of its
+        // boundary. The decision stands here, after the node's flags were taken
+        // and cleared and a pending layer update was recorded as consumed above:
+        // a node skipped with `NEEDS_PAINT` still set would refuse its own next
+        // mark by the scheduler's idempotence rule, and never be painted again.
+        // A later reach of the same pass follows what the first came to, since
+        // the first spent the node's flags: a node the pass caught is filled
+        // and its paint is not called again, and a poisoned node that painted
+        // is painted again, though the table still holds it until the commit.
+        // After a pass that unwound, which spent the flags of the nodes it
+        // reached and committed nothing, a poisoned node is painted again: its
+        // own invalidation may have been spent there.
+        let hole = match composer.work.caught.status(node_id) {
+            Some(PassPaint::Caught) => true,
+            Some(PassPaint::Recovered) => false,
+            None => {
+                self.paint_poison.contains(node_id) && !own_invalidation && composer.after_commit()
+            }
+        };
+        if hole {
+            return self.paint_hole(composer, node_id, render_node, origin, child_ids.len());
         }
 
         // Record the node's fragment. paint_raw sees ONLY the recorder and
         // the node's text source (sans-IO): no tree access, no layer access,
         // no recursion.
         //
-        // `paint_effects()` is read HERE, inside this same `catch_unwind`,
-        // behind the same three gates as `paint_raw` itself:
+        // `paint_effects()` is read HERE, inside the same containment, behind
+        // the same three gates as `paint_raw` itself:
         //
         // (a) a gated-out node (fully transparent, still needing layout, or
         //     a culled sliver) never builds a descriptor it will not use.
@@ -948,19 +1030,15 @@ impl PipelineOwner {
         //     pass never computed;
         // (b) a panic in `paint_effects` -- or in the walk's
         //     `PaintClip::PathTarget` resolution inside `own_effect_layers`'s
-        //     clip arm -- surfaces as `RenderError::poisoned(name,
-        //     PoisonPhase::Paint)` instead of an unwind through `run_paint`
-        //     that leaves the phase never exited. Building the own-effect
-        //     layers in the SAME closure as `paint_raw` keeps a single
-        //     poison point per node rather than two.
+        //     clip arm -- is caught as one in `paint_raw` is, and the node's
+        //     box is filled (ADR-0478 §1). Building the own-effect layers in
+        //     the SAME closure as `paint_raw` keeps one catch per node.
         //
-        // `AssertUnwindSafe` is sound here because the closure only borrows
-        // `render_node` (a view over the `dyn RenderObject` state) and
-        // writes into the local `recorder`; a panic mid-closure can leave
-        // only the node's own interior-mutable state (if it has any) torn,
-        // which this poisoned-frame design accepts rather than repairs --
-        // see `layer_patches_for`'s identical wrapper, above, for why that
-        // is fine.
+        // A panic mid-closure can leave only the node's own interior-mutable
+        // state (if it has any) torn: the closure borrows `render_node` (a
+        // view over the `dyn RenderObject` state) and writes into the pass's
+        // recorder, which `abandon` returns to where the node began. The node
+        // is poisoned and not painted again until its own state changes.
         // The anchor this node and its subtree measure from: itself when it is
         // one, otherwise the one its parent passed down.
         let anchor = if render_node.is_paint_anchor() {
@@ -998,31 +1076,34 @@ impl PipelineOwner {
             crate::pipeline::RatioLender::new(self.device_pixel_ratio.get(), &self.ratio_readers),
         )
         .source(node_id);
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "ADR-0287: a render object's paint runs contained; a panic poisons the node"
-        )]
-        let painted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let painted = flui_foundation::panic::catch(|| {
             render_node.paint_raw(recorder, text, child_ids.len());
             let effects = render_node.paint_effects();
             let transforms = effects.transform.is_some() || effects.track.is_some();
             own_effect_layers(effects, origin, own_effects);
             transforms
-        }));
+        });
         // Whether the node draws under a transform of its own, which a
         // composited-layer update replaces without a paint.
         let own_transform = match painted {
             Ok(transforms) => transforms,
-            Err(payload) => {
-                composer.work.own_effects.clear();
-                composer.work.recorder.0.abandon();
-                flui_foundation::panic::discard_payload(payload);
-                return Err(crate::error::RenderError::poisoned(
-                    kind,
-                    PoisonPhase::Paint,
-                ));
+            Err(panic) => {
+                // The panic is recorded before what the node left drops: a
+                // destructor is user code, and one that panics is discarded
+                // under containment rather than replacing the paint's panic.
+                let effects = std::mem::take(&mut composer.work.own_effects);
+                let recording = composer.work.recorder.0.abandon();
+                composer
+                    .work
+                    .caught
+                    .catch(self, node_id, kind, PaintPanicSite::Paint, panic);
+                flui_foundation::panic::drop_contained((effects, recording));
+                return self.paint_hole(composer, node_id, render_node, origin, child_ids.len());
             }
         };
+        if self.paint_poison.contains(node_id) {
+            composer.work.caught.recover(node_id);
+        }
         let start = composer.work.recorder.0.end();
         let end = composer.work.recorder.0.ops_mut().len();
         composer.note_painted();
@@ -1031,8 +1112,7 @@ impl PipelineOwner {
         // Read before the replay below, where each child's paint begins anew.
         let read_anchor = composer.work.recorder.0.anchor_read();
         let visit = composer.begin_visit(node_id, !owes_paint && placed_as_before && !read_anchor);
-        let children_placed_as_before =
-            placed_as_before && !may_have_moved_children && !read_anchor;
+        let children_placed_as_before = placed_as_before && !own_invalidation && !read_anchor;
 
         debug_assert!(
             !render_node.needs_paint(),
@@ -1218,7 +1298,7 @@ impl PipelineOwner {
                         anchor,
                         (cull, edge),
                         inputs,
-                    )?);
+                    ));
                 } else {
                     let child_origin = origin + child_offset;
                     // What a clip open here hides whole is left out of
@@ -1257,7 +1337,7 @@ impl PipelineOwner {
                             edge,
                         },
                         inputs,
-                    )?;
+                    );
                     let painted = match mark {
                         Some(mark) => {
                             let kept = composer.work.reach.keep(child_id, child_origin, painted);
@@ -1281,7 +1361,7 @@ impl PipelineOwner {
             }
         }
         // Every child returned to `end`; what is left is this node's
-        // replayed operations. A pass that fails above leaves the rest for
+        // replayed operations. A pass that unwinds above leaves the rest for
         // the next pass's `clear`.
         let work = &mut *composer.work;
         painted_slots.release(&mut work.painted_slots);
@@ -1320,7 +1400,49 @@ impl PipelineOwner {
         if read_anchor {
             reach.add(Reach::Pinned);
         }
-        Ok(reach)
+        reach
+    }
+
+    /// Draws the box of `node_id`, whose paint panicked this pass or is
+    /// poisoned, filled with [`error_fill`](crate::error::error_fill) at
+    /// `origin` and without its own effects, and paints none of its
+    /// `children` (ADR-0478 §1). Its child order is the empty one, so hit
+    /// testing, input regions and the presented walk leave its subtree out
+    /// with the frame (§4). Returns how far the fill reaches.
+    fn paint_hole(
+        &self,
+        composer: &mut FragmentComposer<'_, '_, '_>,
+        node_id: RenderId,
+        render_node: &crate::storage::RenderNode,
+        origin: Offset,
+        children: usize,
+    ) -> Reach {
+        let recorder = &mut composer.work.recorder.0;
+        recorder.begin(origin, self.device_pixel_ratio(), None);
+        if let Some(rect) = hole_rect(render_node) {
+            recorder.fill_rect(rect, crate::error::error_fill());
+        }
+        let start = recorder.end();
+        // The fill is compared with the run the node's last paint left, never
+        // kept by flags alone: a chunk of the fill is not one of the node's
+        // own paint, nor the other way round.
+        let visit = composer.begin_visit(node_id, false);
+        let fill: SmallVec<[FragmentOp; 1]> =
+            composer.work.recorder.0.ops_mut().drain(start..).collect();
+        let mut reach = Reach::Nothing;
+        for op in fill {
+            if let FragmentOp::Run(list) = op {
+                reach.add(Reach::of_run(list.damage_extent()));
+                composer.append_run(&visit, list);
+            }
+        }
+        if children > 0 {
+            composer
+                .work
+                .child_paint_orders
+                .push((node_id, Some(ChildPaintOrder::new())));
+        }
+        reach
     }
 
     /// Places the repaint boundary `child_id` in the content the composer is
@@ -1346,7 +1468,7 @@ impl PipelineOwner {
         anchor: Option<AnchorFrame>,
         clips: (Cull, Edge),
         inputs: &PaintInputs<'_>,
-    ) -> crate::error::RenderResult<Reach> {
+    ) -> Reach {
         ensure_stack(|| {
             self.place_boundary_impl(
                 composer,
@@ -1373,9 +1495,9 @@ impl PipelineOwner {
         anchor: Option<AnchorFrame>,
         (cull, edge): (Cull, Edge),
         inputs: &PaintInputs<'_>,
-    ) -> crate::error::RenderResult<Reach> {
+    ) -> Reach {
         let Some(child_node) = self.render_tree.get(child_id) else {
-            return Ok(Reach::Nothing);
+            return Reach::Nothing;
         };
         let computed = origin + offset_override.unwrap_or_else(|| child_node.offset());
         let committed = self.boundary_records.get(&child_id);
@@ -1430,7 +1552,7 @@ impl PipelineOwner {
                 region_anchor,
                 unsettled,
                 inputs,
-            )?;
+            );
             let node = match &refreshed {
                 Some(Refreshed::Repainted(fresh)) => Some(fresh.node),
                 Some(Refreshed::Patched { .. }) | None => committed.map(|record| record.node),
@@ -1443,12 +1565,12 @@ impl PipelineOwner {
         let reach = reach_at(composer.boundary_reach(self, child_id));
         if reach.hidden_by(cull, edge) {
             composer.take_back(self, served);
-            return Ok(reach);
+            return reach;
         }
         let Some(node) = node else {
             // Every serve stages a record or keeps a committed one, so a
             // served boundary has a node; one without stays out of the scene.
-            return Ok(reach);
+            return reach;
         };
         let placed = Placed {
             origin,
@@ -1469,7 +1591,7 @@ impl PipelineOwner {
         if before.is_none_or(|record| record.placed != placed) {
             composer.stage_placed(child_id, placed);
         }
-        Ok(reach)
+        reach
     }
 
     /// What `id`'s content becomes this frame: a fresh record when it is
@@ -1488,7 +1610,7 @@ impl PipelineOwner {
         region_anchor: Option<AnchorFrame>,
         repaint: bool,
         inputs: &PaintInputs<'_>,
-    ) -> crate::error::RenderResult<Option<Refreshed>> {
+    ) -> Option<Refreshed> {
         composer.mark_served(id);
         if inputs.dirty_set.contains(&id) {
             composer.work.visited.insert(id);
@@ -1498,13 +1620,12 @@ impl PipelineOwner {
             !(repaint || record.stale || update_targets.is_none() && inputs.dirty_set.contains(&id))
         });
         if let Some(record) = kept {
-            let Some(targets) = update_targets else {
-                return Ok(None);
-            };
-            // Lent out of the composer while the patch is built; an error
+            let targets = update_targets?;
+            // Lent out of the composer while the patch is built; an unwind
             // leaves the composer a fresh one.
             let mut patches = std::mem::take(&mut composer.work.layer_patches);
-            let served = self.layer_patches_for(record, targets, &mut patches)?;
+            let served =
+                self.layer_patches_for(record, targets, &mut patches, &mut composer.work.caught);
             let fresh = served.map(|consumed| {
                 composer.work.consumed_updates.extend(consumed);
                 if patches.is_empty() {
@@ -1537,7 +1658,7 @@ impl PipelineOwner {
             patches.clear();
             composer.work.layer_patches = patches;
             if let Some(fresh) = fresh {
-                return Ok(fresh);
+                return fresh;
             }
         }
         // A stale record's paint was owed and never made: the residue scan
@@ -1549,14 +1670,13 @@ impl PipelineOwner {
             .filter(|record| !record.stale && !composer.retaken(id))
             .map(|record| &record.content);
         composer.begin_boundary(Some(id), previous);
-        let painted = self.paint_subtree(
+        let reach = self.paint_subtree(
             composer,
             id,
             PaintSite::root(region_anchor, Edge::at(self.device_pixel_ratio())),
             inputs,
         );
         let build = composer.end_boundary();
-        let reach = painted?;
         let node = match committed {
             Some(record) => record.node,
             None => composer.mint_node(),
@@ -1568,7 +1688,7 @@ impl PipelineOwner {
             composer.effect_slot_pool(),
         );
         composer.publish(node, Arc::clone(&fresh.content));
-        Ok(Some(Refreshed::Repainted(fresh)))
+        Some(Refreshed::Repainted(fresh))
     }
 }
 
@@ -1658,4 +1778,28 @@ impl PaintInputs<'_> {
     fn repaints(&self, id: RenderId) -> bool {
         self.dirty_set.contains(&id) && !self.layer_updates.contains_key(&id)
     }
+}
+
+/// The box a node whose paint panicked fills, in its own space: a box node's
+/// committed size, or a sliver's paint extent along its axis across its
+/// cross-axis extent. A sliver's paint space runs from its origin over its
+/// paint extent in either axis direction: a reversed sliver flips its content
+/// inside that extent. `None` when the box is empty or not finite, which no
+/// frame publishes (ADR-0054).
+fn hole_rect(node: &crate::storage::RenderNode) -> Option<flui_foundation::geometry::Rect> {
+    use flui_foundation::geometry::{Axis, Point, Rect};
+    let rect = if let Some(entry) = node.as_sliver() {
+        let geometry = entry.state().geometry()?;
+        let constraints = entry.state().constraints()?;
+        let cross = geometry
+            .cross_axis_extent
+            .unwrap_or(constraints.cross_axis_extent);
+        match constraints.axis() {
+            Axis::Horizontal => Rect::from_ltwh(0.0, 0.0, geometry.paint_extent, cross),
+            Axis::Vertical => Rect::from_ltwh(0.0, 0.0, cross, geometry.paint_extent),
+        }
+    } else {
+        Rect::from_origin_size(Point::ZERO, node.geometry_box()?)
+    };
+    (rect.is_finite() && !rect.is_empty()).then_some(rect)
 }

@@ -11,6 +11,9 @@ use skrifa::{
 };
 use zeno::{Angle, Format, Mask, Origin, PathData, Point, Scratch, Style, Transform, Vector, Verb};
 
+use rustc_hash::FxHashMap;
+
+use super::color_glyph::ColorImage;
 use super::key::{GlyphKey, Synthesis};
 use super::registry::FontRegistry;
 use super::{GlyphContent, GlyphImage, GlyphRasterizer};
@@ -298,6 +301,24 @@ pub struct FontRasterizer {
     coords: Vec<NormalizedCoord>,
     scratch: Scratch,
     mask_buf: Vec<u8>,
+    /// [`Self::color_image`]'s answers, emptied when it reaches
+    /// [`MAX_CACHED_COLOR_IMAGES`] keys.
+    color_images: FxHashMap<GlyphKey, Option<ColorImage>>,
+}
+
+/// The most keys [`FontRasterizer::color_image`] keeps answers for: a frame
+/// of emoji asks for one per glyph and size, and a full cache starts again.
+const MAX_CACHED_COLOR_IMAGES: usize = 1024;
+
+/// What a key asks the rasterizer for, read once by [`FontRasterizer::admit`]
+/// for a raster and for the box of its colour image alike.
+struct Admitted {
+    size: f32,
+    skew: Option<Transform>,
+    offset: Vector,
+    has_colr: bool,
+    has_svg: bool,
+    has_bitmaps: bool,
 }
 
 impl FontRasterizer {
@@ -328,6 +349,148 @@ impl FontRasterizer {
         &self.fonts
     }
 
+    /// The colour image [`GlyphRasterizer::rasterize`] draws for `key`, found
+    /// without drawing it: where its image lies, from the same strike, paint,
+    /// variation location, synthetic skew and subpixel offset the raster
+    /// uses, or that its colour paint is larger than the compositor draws, in
+    /// which case the raster is the glyph's outline. `None` for a glyph the
+    /// key draws from its outline alone and for a key the rasterizer refuses.
+    pub fn color_image(&mut self, key: GlyphKey) -> Option<ColorImage> {
+        if let Some(answer) = self.color_images.get(&key) {
+            return *answer;
+        }
+        let answer = self.find_color_image(key);
+        if self.color_images.len() >= MAX_CACHED_COLOR_IMAGES {
+            self.color_images.clear();
+        }
+        self.color_images.insert(key, answer);
+        answer
+    }
+
+    fn find_color_image(&mut self, key: GlyphKey) -> Option<ColorImage> {
+        let Admitted {
+            size,
+            skew,
+            offset,
+            has_colr,
+            has_svg,
+            has_bitmaps,
+        } = self.admit(key)?;
+        let glyph_id = GlyphId::from(key.glyph_id());
+        // The order `rasterize` tries: the `COLR` paint, an `SVG ` glyph,
+        // then a bitmap.
+        let mut oversized = None;
+        if has_colr {
+            let font = self.fonts.face(key.face())?.font_ref()?;
+            let location = LocationRef::new(&self.coords);
+            if let Some(colr) = super::colr::color_glyph_box(
+                &font,
+                glyph_id,
+                size,
+                location,
+                offset,
+                skew,
+                &mut self.outline,
+            ) {
+                if colr.fits() {
+                    return Some(ColorImage::Image {
+                        left: colr.left,
+                        top: colr.top,
+                        width: colr.width,
+                        height: colr.height,
+                    });
+                }
+                oversized = Some(ColorImage::Oversized {
+                    width: colr.width,
+                    height: colr.height,
+                    max_axis: super::colr::ColrBox::MAX_AXIS,
+                });
+            }
+        }
+        if has_svg && let Some(Ok(svg)) = self.fonts.svg_glyph(key.face(), key.glyph_id()) {
+            let font = self.fonts.face(key.face())?.font_ref()?;
+            if let Some(image) = super::svg::svg_glyph_box(&svg, &font, size, offset, skew) {
+                let bounds = image.bounds;
+                if image.fits() {
+                    return Some(ColorImage::Image {
+                        left: bounds.left,
+                        top: bounds.top,
+                        width: bounds.width,
+                        height: bounds.height,
+                    });
+                }
+                oversized = oversized.or(Some(ColorImage::Oversized {
+                    width: bounds.width,
+                    height: bounds.height,
+                    max_axis: image.max_axis,
+                }));
+            }
+        }
+        let font = self.fonts.face(key.face())?.font_ref()?;
+        if has_bitmaps
+            && let Some(bitmap) =
+                super::bitmap::color_bitmap_box(&font, glyph_id, Size::new(size), size)
+        {
+            return Some(ColorImage::Image {
+                left: bitmap.left,
+                top: bitmap.top,
+                width: bitmap.width,
+                height: bitmap.height,
+            });
+        }
+        oversized
+    }
+
+    /// Reads what `key` asks for and loads its variation location into
+    /// `self.coords`; `None` for a key the rasterizer refuses: a size that is
+    /// not positive, synthesis past its limits, a face it does not hold, or a
+    /// variation id its registry did not mint, which is not drawn as the
+    /// default instance since that would cache a wrong bitmap under the key.
+    fn admit(&mut self, key: GlyphKey) -> Option<Admitted> {
+        let size = key.size();
+        if !size.is_finite() || size <= 0.0 {
+            return None;
+        }
+        let synthesis = key.synthesis();
+        if synthesis.skew_degrees.unsigned_abs() > Synthesis::MAX_SKEW_DEGREES
+            || synthesis.embolden_weight > Synthesis::MAX_EMBOLDEN_WEIGHT
+        {
+            return None;
+        }
+        let face = self.fonts.face(key.face())?;
+        let raw_coords: &[i16] = match key.variation() {
+            None => &[],
+            Some(id) => self.fonts.variation(id)?,
+        };
+        let has_colr = face.has_colr();
+        let has_svg = face.has_svg();
+        let has_bitmaps = face.has_bitmaps();
+        self.coords.clear();
+        self.coords
+            .extend(raw_coords.iter().copied().map(NormalizedCoord::from_bits));
+        let skew = (synthesis.skew_degrees != 0).then(|| {
+            Transform::skew(
+                Angle::from_degrees(f32::from(synthesis.skew_degrees)),
+                Angle::from_degrees(0.0),
+            )
+        });
+        Some(Admitted {
+            size,
+            skew,
+            offset: Vector::new(key.x_bin().offset(), 0.0),
+            has_colr,
+            has_svg,
+            has_bitmaps,
+        })
+    }
+
+    /// The `SVG ` glyphs drawn as their outline since the last call, each
+    /// counted once per entry of the conversion cache: a frame report's
+    /// `svg_glyphs_drawn_as_fallback` (ADR-0476 §4).
+    pub fn take_svg_glyphs_drawn_as_fallback(&mut self) -> u64 {
+        self.fonts.take_svg_glyphs_drawn_as_fallback()
+    }
+
     /// The registry, to add faces and intern variation instances.
     pub fn fonts_mut(&mut self) -> &mut FontRegistry {
         &mut self.fonts
@@ -346,68 +509,71 @@ impl GlyphRasterizer for FontRasterizer {
     type Key = GlyphKey;
 
     fn rasterize(&mut self, key: GlyphKey) -> Option<GlyphImage> {
-        let size = key.size();
-        if !size.is_finite() || size <= 0.0 {
-            return None;
-        }
+        let Admitted {
+            size,
+            skew,
+            offset,
+            has_colr,
+            has_svg,
+            has_bitmaps,
+        } = self.admit(key)?;
         let synthesis = key.synthesis();
-        if synthesis.skew_degrees.unsigned_abs() > Synthesis::MAX_SKEW_DEGREES
-            || synthesis.embolden_weight > Synthesis::MAX_EMBOLDEN_WEIGHT
-        {
-            return None;
-        }
-        let face = self.fonts.face(key.face())?;
-        let raw_coords: &[i16] = match key.variation() {
-            None => &[],
-            // An id this registry did not mint is not drawn as the default
-            // instance: that would cache a wrong bitmap under the key.
-            Some(id) => self.fonts.variation(id)?,
-        };
-        let font = face.font_ref()?;
-        let cache_id = face.cache_id();
-        let has_colr = face.has_colr();
-        let has_bitmaps = face.has_bitmaps();
-
-        self.coords.clear();
-        self.coords
-            .extend(raw_coords.iter().copied().map(NormalizedCoord::from_bits));
-        let location = LocationRef::new(&self.coords);
         let glyph_id = GlyphId::from(key.glyph_id());
         let skrifa_size = Size::new(size);
-
         let embolden = synthesis.embolden_width(size) / 2.0;
-        let skew = (synthesis.skew_degrees != 0).then(|| {
-            Transform::skew(
-                Angle::from_degrees(f32::from(synthesis.skew_degrees)),
-                Angle::from_degrees(0.0),
-            )
-        });
-        let offset = Vector::new(key.x_bin().offset(), 0.0);
+        let foreground = key
+            .foreground()
+            .unwrap_or(super::colr::DEFAULT_FOREGROUND_RGBA);
 
         // 1. Colour vector glyphs (`COLRv1` preferred, then `COLRv0`) always draw
         //    in full RGBA colour, even when a transformed paragraph asked for MSDF.
-        if has_colr
-            && let Some(colr_image) = super::colr::rasterize_color_glyph(
+        if has_colr {
+            let font = self.fonts.face(key.face())?.font_ref()?;
+            if let Some(colr_image) = super::colr::rasterize_color_glyph(
                 &font,
                 glyph_id,
                 size,
-                location,
+                LocationRef::new(&self.coords),
                 offset,
                 skew,
                 super::colr::ColrScratch {
-                    foreground: key
-                        .foreground()
-                        .unwrap_or(super::colr::DEFAULT_FOREGROUND_RGBA),
+                    foreground,
                     outline: &mut self.outline,
                     scratch: &mut self.scratch,
                     mask_buf: &mut self.mask_buf,
                 },
-            )
-        {
-            return Some(colr_image);
+            ) {
+                return Some(colr_image);
+            }
         }
 
-        // 2. Embedded colour bitmaps (`CBDT`, `sbix`, `EBDT` 32-bit strikes).
+        // 2. `SVG ` glyphs the subset reads, in colour as `COLR` draws; a
+        //    refused one is drawn from its outline below.
+        if has_svg && let Some(Ok(svg)) = self.fonts.svg_glyph(key.face(), key.glyph_id()) {
+            let font = self.fonts.face(key.face())?.font_ref()?;
+            if let Some(svg_image) = super::svg::rasterize_svg_glyph(
+                &svg,
+                &font,
+                size,
+                offset,
+                skew,
+                super::colr::ColrScratch {
+                    foreground,
+                    outline: &mut self.outline,
+                    scratch: &mut self.scratch,
+                    mask_buf: &mut self.mask_buf,
+                },
+            ) {
+                return Some(svg_image);
+            }
+        }
+
+        let face = self.fonts.face(key.face())?;
+        let font = face.font_ref()?;
+        let cache_id = face.cache_id();
+        let location = LocationRef::new(&self.coords);
+
+        // 3. Embedded colour bitmaps (`CBDT`, `sbix`, `EBDT` 32-bit strikes).
         if has_bitmaps
             && let Some(bitmap_image) =
                 super::bitmap::rasterize_color_bitmap(&font, glyph_id, skrifa_size, size)
@@ -415,7 +581,7 @@ impl GlyphRasterizer for FontRasterizer {
             return Some(bitmap_image);
         }
 
-        // 3. Scalable vector outline (`glyf`, `CFF`, `CFF2`, `VARC`).
+        // 4. Scalable vector outline (`glyf`, `CFF`, `CFF2`, `VARC`).
         let outlines = font.outline_glyphs();
         let outline_glyph = outlines.get(glyph_id)?;
         self.outline.clear();
@@ -444,7 +610,7 @@ impl GlyphRasterizer for FontRasterizer {
             self.outline.transform(transform);
         }
 
-        // 4. Reject non-finite or oversized outlines before either MSDF or
+        // 5. Reject non-finite or oversized outlines before either MSDF or
         //    analytic coverage rasterization.
         const MAX_MASK_AXIS: u32 = 2048;
         if !self.outline.points.is_empty() {
@@ -472,12 +638,12 @@ impl GlyphRasterizer for FontRasterizer {
             }
         }
 
-        // 5. Multi-channel signed distance field (`MSDF`) for transformed / 3D text.
+        // 6. Multi-channel signed distance field (`MSDF`) for transformed / 3D text.
         if key.msdf() {
             return super::msdf::generate_msdf(&self.outline, GlyphContent::MSDF_PX_RANGE);
         }
 
-        // 6. Crisp 2D analytic scanline coverage mask (`Format::Alpha`).
+        // 7. Crisp 2D analytic scanline coverage mask (`Format::Alpha`).
         let mut data = Vec::new();
         let placement = Mask::with_scratch(self.outline.path(), &mut self.scratch)
             .format(Format::Alpha)

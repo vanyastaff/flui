@@ -1,22 +1,115 @@
 //! Image handling types for painting.
 
+use std::mem;
 use std::sync::Arc;
 
 use crate::{
     paint::{
         BlendMode,
         effects::ColorMatrix,
+        image_range::{ImageRange, InvalidGainMap},
         ktx2::{Ktx2Error, Ktx2Image},
     },
     styling::Color,
 };
 use flui_foundation::geometry::Size;
 
-#[derive(Clone, Debug)]
-struct ImageInner {
-    data: Vec<u8>,
-    ktx2: Option<Arc<Ktx2Image>>,
+/// What an [`Image`]'s allocation holds: one form or the other, never both
+/// (ADR-0474).
+#[derive(Debug)]
+enum ImageInner {
+    /// Pixels in `format`, `width * height * format.bytes_per_pixel()` bytes, and
+    /// what they mean above SDR white, a gain map included: part of the image's
+    /// identity, since it lives in the allocation [`Image::data_ptr`] names. Only
+    /// decoded pixels carry a range (ADR-0477 §1).
+    Pixels {
+        data: Vec<u8>,
+        format: ImagePixels,
+        range: ImageRange,
+    },
+    /// A `KTX 2.0` container's blocks and levels, decoded only for an upload
+    /// to a device without their format.
+    Ktx2(Ktx2Image),
 }
+
+/// What an [`Image`] holds, as [`Image::content`] answers it: decoded pixels,
+/// or the blocks of a `KTX 2.0` container that no one has decoded (ADR-0474).
+///
+/// # Examples
+///
+/// ```
+/// use flui_painting::{paint::{Image, ImageContent}, styling::Color};
+///
+/// let image = Image::solid_color(2, 1, Color::RED);
+/// let ImageContent::Pixels { bytes, .. } = image.content() else {
+///     unreachable!("a solid colour is pixels");
+/// };
+/// assert_eq!(bytes, [255, 0, 0, 255, 255, 0, 0, 255]);
+/// ```
+#[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
+pub enum ImageContent<'a> {
+    /// Decoded pixels, row-major, in the format [`Image::pixels`] names.
+    #[non_exhaustive]
+    Pixels {
+        /// `width * height` times [`ImagePixels::bytes_per_pixel`] bytes.
+        bytes: &'a [u8],
+    },
+    /// The blocks and levels of a `KTX 2.0` container. A reader that needs
+    /// pixels decodes the levels it reads with
+    /// [`Ktx2Image::decode_level_rgba8`] and keeps them no longer than it reads them.
+    Ktx2(&'a Ktx2Image),
+}
+
+impl<'a> ImageContent<'a> {
+    /// The pixel bytes in the format [`Image::pixels`] names, or `None` for
+    /// `KTX 2.0` blocks.
+    #[inline]
+    #[must_use]
+    pub const fn pixel_bytes(self) -> Option<&'a [u8]> {
+        match self {
+            Self::Pixels { bytes } => Some(bytes),
+            Self::Ktx2(_) => None,
+        }
+    }
+}
+
+/// How an [`Image`] stores its pixels (ADR-0470 §3): both straight-alpha, row-major,
+/// in the working encoding (extended-range sRGB).
+///
+/// # Examples
+///
+/// ```
+/// use flui_painting::{paint::{Image, ImagePixels}, styling::Color};
+///
+/// assert_eq!(Image::solid_color(2, 2, Color::RED).pixels(), ImagePixels::Rgba8);
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
+pub enum ImagePixels {
+    /// Four bytes a pixel, each channel in `0..=255`: an image inside sRGB.
+    #[default]
+    Rgba8,
+    /// Eight bytes a pixel, each channel an IEEE 754 half float, little-endian: an
+    /// image wider than sRGB, whose channels leave `0.0..=1.0`.
+    Rgba16Float,
+}
+
+impl ImagePixels {
+    /// The bytes one pixel takes.
+    #[inline]
+    #[must_use]
+    pub const fn bytes_per_pixel(self) -> usize {
+        match self {
+            Self::Rgba8 => 4,
+            Self::Rgba16Float => 8,
+        }
+    }
+}
+
+/// The range of an image that carries none of its own: a `KTX 2.0` container.
+static SDR_RANGE: ImageRange = ImageRange::Sdr;
 
 /// A handle to an image resource.
 ///
@@ -40,18 +133,48 @@ pub struct Image {
     /// The height of the image in pixels.
     height: u32,
 
-    /// Shared pixel buffer and optional `KTX2` payload (`16` bytes total for `Image`).
+    /// Shared pixels or `KTX2` blocks (`16` bytes total for `Image`).
     inner: Arc<ImageInner>,
 }
 
+/// An image serializes as its size and either its pixels (`data`, in the
+/// format `pixels` names) or its `KTX 2.0` container (`ktx2`), written without
+/// supercompression.
 #[cfg(feature = "serde")]
 impl serde::Serialize for Image {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
-        let mut s = serializer.serialize_struct("Image", 3)?;
+        // The size, and `pixels`, `data` and `range` or `ktx2`: a format that
+        // writes the count (a CBOR map) takes the true one for each form.
+        let fields = match &*self.inner {
+            ImageInner::Pixels { .. } => 5,
+            ImageInner::Ktx2(_) => 3,
+        };
+        let mut s = serializer.serialize_struct("Image", fields)?;
         s.serialize_field("width", &self.width)?;
         s.serialize_field("height", &self.height)?;
-        s.serialize_field("data", &self.inner.data)?;
+        match &*self.inner {
+            ImageInner::Pixels {
+                data,
+                format,
+                range,
+            } => {
+                s.serialize_field("pixels", format)?;
+                s.serialize_field("data", data)?;
+                s.serialize_field("range", range)?;
+            }
+            ImageInner::Ktx2(ktx2) => {
+                let levels: Vec<&[u8]> = ktx2
+                    .levels()
+                    .iter()
+                    .map(crate::paint::Ktx2MipLevel::bytes)
+                    .collect();
+                let container =
+                    Ktx2Image::encode(ktx2.format(), ktx2.width(), ktx2.height(), &levels)
+                        .map_err(serde::ser::Error::custom)?;
+                s.serialize_field("ktx2", &container)?;
+            }
+        }
         s.end()
     }
 }
@@ -63,11 +186,39 @@ impl<'de> serde::Deserialize<'de> for Image {
         struct ImageRepr {
             width: u32,
             height: u32,
-            data: Vec<u8>,
+            #[serde(default)]
+            pixels: Option<ImagePixels>,
+            #[serde(default)]
+            data: Option<Vec<u8>>,
+            #[serde(default)]
+            range: Option<ImageRange>,
+            #[serde(default)]
+            ktx2: Option<Vec<u8>>,
         }
 
         let repr = <ImageRepr as serde::Deserialize>::deserialize(deserializer)?;
-        Self::try_from_rgba8(repr.width, repr.height, repr.data).map_err(serde::de::Error::custom)
+        match (repr.data, repr.ktx2, repr.pixels, repr.range) {
+            (Some(data), None, pixels, range) => {
+                Self::try_from_pixels(repr.width, repr.height, data, pixels.unwrap_or_default())
+                    .map_err(serde::de::Error::custom)?
+                    .try_with_range(range.unwrap_or_default())
+                    .map_err(serde::de::Error::custom)
+            }
+            (None, Some(container), None, None) => {
+                let image = Self::from_ktx2_bytes(&container).map_err(serde::de::Error::custom)?;
+                if (image.width, image.height) != (repr.width, repr.height) {
+                    return Err(serde::de::Error::custom(format_args!(
+                        "a {}x{} image holds a {}x{} KTX2 container",
+                        repr.width, repr.height, image.width, image.height
+                    )));
+                }
+                Ok(image)
+            }
+            _ => Err(serde::de::Error::custom(
+                "an image holds exactly one of `data` and `ktx2`, and `pixels` and `range` \
+                 only beside `data`",
+            )),
+        }
     }
 }
 
@@ -75,38 +226,45 @@ impl<'de> serde::Deserialize<'de> for Image {
 /// response body: 256 MiB. A longer one is refused before it is buffered.
 pub const MAX_ENCODED_IMAGE_BYTES: u64 = 256 * 1024 * 1024;
 
-/// Why RGBA8 pixel data was rejected by [`Image::try_from_rgba8`].
+/// Why pixel data was rejected by [`Image::try_from_rgba8`] or [`Image::try_from_pixels`].
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum ImageDataError {
-    /// `width * height * 4` doesn't fit in `usize`.
-    #[error("{width}x{height} RGBA8 byte count overflows usize")]
+    /// `width * height` times the bytes a pixel takes doesn't fit in `usize`.
+    #[error("{width}x{height} pixels' byte count overflows usize")]
     SizeOverflow {
         /// Requested width in pixels.
         width: u32,
         /// Requested height in pixels.
         height: u32,
     },
-    /// The buffer length isn't `width * height * 4`.
-    #[error("{width}x{height} RGBA8 needs {expected} bytes, got {actual}")]
+    /// The buffer length isn't `width * height` times the bytes a pixel takes.
+    #[error("{width}x{height} pixels need {expected} bytes, got {actual}")]
     LengthMismatch {
         /// Requested width in pixels.
         width: u32,
         /// Requested height in pixels.
         height: u32,
-        /// `width * height * 4`.
+        /// `width * height` times [`ImagePixels::bytes_per_pixel`].
         expected: usize,
         /// `data.len()`.
         actual: usize,
     },
+    /// A `Rgba16Float` channel is not a finite number, or an alpha lies outside
+    /// `0.0..=1.0`.
+    #[error("pixel {pixel} holds a channel that is not finite, or an alpha outside 0..=1")]
+    ChannelOutOfRange {
+        /// The index of the first such pixel, in row-major order.
+        pixel: usize,
+    },
 }
 
-/// `width * height * 4` in `usize`, or `None` on overflow.
-fn rgba8_byte_len(width: u32, height: u32) -> Option<usize> {
+/// `width * height * bytes_per_pixel` in `usize`, or `None` on overflow.
+fn pixel_byte_len(width: u32, height: u32, pixels: ImagePixels) -> Option<usize> {
     usize::try_from(width)
         .ok()?
         .checked_mul(usize::try_from(height).ok()?)?
-        .checked_mul(4)
+        .checked_mul(pixels.bytes_per_pixel())
 }
 
 impl Default for Image {
@@ -115,9 +273,10 @@ impl Default for Image {
         Self {
             width: 0,
             height: 0,
-            inner: Arc::new(ImageInner {
+            inner: Arc::new(ImageInner::Pixels {
                 data: Vec::new(),
-                ktx2: None,
+                format: ImagePixels::Rgba8,
+                range: ImageRange::Sdr,
             }),
         }
     }
@@ -164,8 +323,38 @@ impl Image {
     /// `usize`; [`ImageDataError::LengthMismatch`] if it does but differs from
     /// `data.len()`.
     pub fn try_from_rgba8(width: u32, height: u32, data: Vec<u8>) -> Result<Self, ImageDataError> {
-        let expected =
-            rgba8_byte_len(width, height).ok_or(ImageDataError::SizeOverflow { width, height })?;
+        Self::try_from_pixels(width, height, data, ImagePixels::Rgba8)
+    }
+
+    /// Creates an image of `pixels` stored as `data` in the working encoding
+    /// (extended-range sRGB, straight alpha, ADR-0470 §3). A decode wider than sRGB
+    /// builds its `Rgba16Float` image here, and so can an image provider.
+    ///
+    /// ```
+    /// use flui_painting::paint::{Image, ImagePixels};
+    ///
+    /// // One pixel of extended-range red (1.25, -0.25, 0.0) at full alpha, as half floats.
+    /// let bits: [u16; 4] = [0x3D00, 0xB400, 0x0000, 0x3C00];
+    /// let data: Vec<u8> = bits.iter().flat_map(|channel| channel.to_le_bytes()).collect();
+    /// let image = Image::try_from_pixels(1, 1, data, ImagePixels::Rgba16Float)
+    ///     .expect("eight bytes of finite channels");
+    /// assert_eq!(image.pixels(), ImagePixels::Rgba16Float);
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`ImageDataError::SizeOverflow`] if `width * height` times the bytes a pixel
+    /// takes doesn't fit in `usize`; [`ImageDataError::LengthMismatch`] if it does but
+    /// differs from `data.len()`; [`ImageDataError::ChannelOutOfRange`] for a
+    /// `Rgba16Float` channel that is not finite or an alpha outside `0.0..=1.0`.
+    pub fn try_from_pixels(
+        width: u32,
+        height: u32,
+        data: Vec<u8>,
+        pixels: ImagePixels,
+    ) -> Result<Self, ImageDataError> {
+        let expected = pixel_byte_len(width, height, pixels)
+            .ok_or(ImageDataError::SizeOverflow { width, height })?;
         if data.len() != expected {
             return Err(ImageDataError::LengthMismatch {
                 width,
@@ -174,36 +363,182 @@ impl Image {
                 actual: data.len(),
             });
         }
+        if pixels == ImagePixels::Rgba16Float
+            && let Some(pixel) = data.as_chunks::<8>().0.iter().position(|pixel| {
+                let channel = |at: usize| {
+                    super::half_float::decode(u16::from_le_bytes([pixel[at], pixel[at + 1]]))
+                };
+                !(0..3).all(|index| channel(index * 2).is_finite())
+                    || !(0.0..=1.0).contains(&channel(6))
+            })
+        {
+            return Err(ImageDataError::ChannelOutOfRange { pixel });
+        }
         Ok(Self {
             width,
             height,
-            inner: Arc::new(ImageInner { data, ktx2: None }),
+            inner: Arc::new(ImageInner::Pixels {
+                data,
+                format: pixels,
+                range: ImageRange::Sdr,
+            }),
         })
     }
 
-    /// Creates an [`Image`] backed by a parsed [`Ktx2Image`] (`BCn`, `ETC2`,
-    /// `ASTC 4x4`, or uncompressed `RGBA8` with optional mipmap pyramid).
+    /// This image's pixels read as `range` (ADR-0477): a decode of an HDR image or
+    /// a gain-mapped one builds its image here, and so can an image provider.
     ///
-    /// Decodes mip 0 on the CPU once so `Image::data()` remains populated for
-    /// software fallbacks, while retaining the `KTX2` blocks and mip pyramid for
-    /// zero-copy GPU upload on adapters with matching compression support. A
-    /// decoded image has no levels of its own: the engine builds its chain when
-    /// a paint asks for [`FilterQuality::Medium`](crate::paint::FilterQuality::Medium)
-    /// or higher.
+    /// The result is a new image, whose identity ([`data_ptr`](Self::data_ptr))
+    /// differs from this one's, even when this was the only handle; the pixels move
+    /// into it when no other handle shares them, and are copied otherwise.
+    ///
+    /// ```
+    /// use flui_painting::paint::{
+    ///     GainMap, GainMapChannels, GainMapMetadata, GainMapPixels, Image, ImageRange,
+    /// };
+    /// use flui_painting::styling::Color;
+    ///
+    /// let map = GainMapPixels::try_new(1, 1, GainMapChannels::One, vec![255])
+    ///     .expect("one sample");
+    /// let gain_map = GainMap::try_new(map, GainMapMetadata::new(0.0, 1.0))
+    ///     .expect("metadata in range");
+    /// let image = Image::solid_color(2, 2, Color::WHITE)
+    ///     .try_with_range(ImageRange::GainMapped(gain_map))
+    ///     .expect("the map is no larger than its base");
+    /// assert!(matches!(image.range(), ImageRange::GainMapped(_)));
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`InvalidGainMap::LargerThanBase`] for a gain map wider or taller than this
+    /// image; [`InvalidGainMap::NotPixels`] for an image that holds a `KTX 2.0`
+    /// container, whose blocks carry no range.
+    pub fn try_with_range(self, range: ImageRange) -> Result<Self, InvalidGainMap> {
+        self.fits_range(&range)?;
+        Ok(self.with_fitting_range(range))
+    }
+
+    /// Why `range` cannot describe this image: the image is a `KTX 2.0`
+    /// container, or `range` holds a gain map wider or taller than it.
+    pub(super) fn fits_range(&self, range: &ImageRange) -> Result<(), InvalidGainMap> {
+        if let ImageInner::Ktx2(_) = &*self.inner {
+            return Err(InvalidGainMap::NotPixels);
+        }
+        if let ImageRange::GainMapped(gain_map) = range {
+            let map = gain_map.pixels();
+            if map.width() > self.width || map.height() > self.height {
+                return Err(InvalidGainMap::LargerThanBase {
+                    map_width: map.width(),
+                    map_height: map.height(),
+                    width: self.width,
+                    height: self.height,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// [`try_with_range`](Self::try_with_range) for a `range` that
+    /// [`fits_range`](Self::fits_range) accepted; a `KTX 2.0` image, which it
+    /// refuses, comes back as it is.
+    pub(super) fn with_fitting_range(self, range: ImageRange) -> Self {
+        let mut source = self.inner;
+        let (data, format) = match Arc::get_mut(&mut source) {
+            Some(ImageInner::Pixels { data, format, .. }) => (mem::take(data), *format),
+            _ => match &*source {
+                ImageInner::Pixels { data, format, .. } => (data.clone(), *format),
+                ImageInner::Ktx2(_) => {
+                    return Self {
+                        width: self.width,
+                        height: self.height,
+                        inner: source,
+                    };
+                }
+            },
+        };
+        // The new allocation is made while the source's is still held, so the
+        // allocator cannot hand the freed block back and `data_ptr` names a new
+        // identity even when the pixels moved.
+        let inner = Arc::new(ImageInner::Pixels {
+            data,
+            format,
+            range,
+        });
+        drop(source);
+        Self {
+            width: self.width,
+            height: self.height,
+            inner,
+        }
+    }
+
+    /// What the pixels mean above SDR white (ADR-0477): [`ImageRange::Sdr`] unless a
+    /// decode or [`try_with_range`](Self::try_with_range) made the image HDR or gave
+    /// it a gain map, and always for a `KTX 2.0` image.
+    /// [`ImageContent::Pixels`] holds the base's pixels either way.
+    #[inline]
+    #[must_use]
+    pub fn range(&self) -> &ImageRange {
+        match &*self.inner {
+            ImageInner::Pixels { range, .. } => range,
+            ImageInner::Ktx2(_) => &SDR_RANGE,
+        }
+    }
+
+    /// The bytes this image holds: its pixels and, for a gain-mapped image, its
+    /// map's samples, or a `KTX 2.0` image's blocks of every level. What a cache of
+    /// decoded images charges for it.
+    ///
+    /// ```
+    /// use flui_painting::paint::{
+    ///     GainMap, GainMapChannels, GainMapMetadata, GainMapPixels, Image, ImageRange,
+    /// };
+    /// use flui_painting::styling::Color;
+    ///
+    /// let map = GainMapPixels::try_new(1, 1, GainMapChannels::Three, vec![255; 4])
+    ///     .expect("one sample");
+    /// let gain_map = GainMap::try_new(map, GainMapMetadata::new(0.0, 1.0))
+    ///     .expect("metadata in range");
+    /// let image = Image::solid_color(2, 2, Color::WHITE);
+    /// assert_eq!(image.held_bytes(), 16);
+    /// let image = image
+    ///     .try_with_range(ImageRange::GainMapped(gain_map))
+    ///     .expect("the map is no larger than its base");
+    /// assert_eq!(image.held_bytes(), 20);
+    /// ```
+    #[must_use]
+    pub fn held_bytes(&self) -> usize {
+        match &*self.inner {
+            ImageInner::Pixels { data, range, .. } => {
+                let map = match range {
+                    ImageRange::GainMapped(gain_map) => gain_map.pixels().data().len(),
+                    ImageRange::Sdr | ImageRange::Hdr => 0,
+                };
+                data.len().saturating_add(map)
+            }
+            ImageInner::Ktx2(ktx2) => ktx2
+                .levels()
+                .iter()
+                .map(|level| level.bytes().len())
+                .fold(0, usize::saturating_add),
+        }
+    }
+
+    /// Creates an [`Image`] that holds a parsed [`Ktx2Image`] (`BCn`, `ETC2`,
+    /// `ASTC 4x4`, or uncompressed `RGBA8`, with the levels it carries).
+    ///
+    /// Nothing is decoded here: the image holds the blocks alone
+    /// ([`ImageContent::Ktx2`]). The engine uploads them as they are where the
+    /// device has their format, and decodes each level for the upload where
+    /// it has not (ADR-0474). The image draws the levels it carries and no
+    /// others: unlike a decoded image, it gets no chain at
+    /// [`FilterQuality::Medium`](crate::paint::FilterQuality::Medium).
     #[must_use]
     pub fn from_ktx2(ktx2: Ktx2Image) -> Self {
-        let width = ktx2.width();
-        let height = ktx2.height();
-        let rgba0 = ktx2
-            .decode_level_rgba8(0)
-            .unwrap_or_else(|| vec![0u8; (width as usize) * (height as usize) * 4]);
         Self {
-            width,
-            height,
-            inner: Arc::new(ImageInner {
-                data: rgba0,
-                ktx2: Some(Arc::new(ktx2)),
-            }),
+            width: ktx2.width(),
+            height: ktx2.height(),
+            inner: Arc::new(ImageInner::Ktx2(ktx2)),
         }
     }
 
@@ -215,11 +550,15 @@ impl Image {
         Ok(Self::from_ktx2(Ktx2Image::parse(bytes)?))
     }
 
-    /// The `KTX 2.0` compressed / pre-mipmapped payload, when constructed from one.
-    #[must_use]
+    /// What the image holds: decoded pixels, or the blocks of a `KTX 2.0`
+    /// container that decode only where a reader asks for them.
     #[inline]
-    pub fn ktx2(&self) -> Option<&Ktx2Image> {
-        self.inner.ktx2.as_deref()
+    #[must_use]
+    pub fn content(&self) -> ImageContent<'_> {
+        match &*self.inner {
+            ImageInner::Pixels { data, .. } => ImageContent::Pixels { bytes: data },
+            ImageInner::Ktx2(ktx2) => ImageContent::Ktx2(ktx2),
+        }
     }
 
     /// Returns the width of the image in pixels.
@@ -243,13 +582,17 @@ impl Image {
         Size::new(f64::from(self.width), f64::from(self.height))
     }
 
-    /// Returns a reference to the pixel data.
-    ///
-    /// The data is in RGBA8 format (4 bytes per pixel, row-major order).
+    /// The format of the image's pixels: those [`ImageContent::Pixels`] holds,
+    /// [`ImagePixels::Rgba8`] for an image inside sRGB and
+    /// [`ImagePixels::Rgba16Float`] for a decode wider than it (ADR-0470 §3); a
+    /// `KTX 2.0` image's levels decode to [`ImagePixels::Rgba8`].
     #[inline]
     #[must_use]
-    pub fn data(&self) -> &[u8] {
-        &self.inner.data[..]
+    pub fn pixels(&self) -> ImagePixels {
+        match &*self.inner {
+            ImageInner::Pixels { format, .. } => *format,
+            ImageInner::Ktx2(_) => ImagePixels::Rgba8,
+        }
     }
 
     /// Returns a stable pointer-based identity for this image.
@@ -281,8 +624,8 @@ impl Image {
     /// in `usize`.
     #[inline]
     pub fn try_solid_color(width: u32, height: u32, color: Color) -> Result<Self, ImageDataError> {
-        let byte_len =
-            rgba8_byte_len(width, height).ok_or(ImageDataError::SizeOverflow { width, height })?;
+        let byte_len = pixel_byte_len(width, height, ImagePixels::Rgba8)
+            .ok_or(ImageDataError::SizeOverflow { width, height })?;
         let pixel = color.to_rgba8();
         let data: Vec<u8> = pixel.iter().copied().cycle().take(byte_len).collect();
 

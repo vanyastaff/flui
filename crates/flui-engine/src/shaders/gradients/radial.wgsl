@@ -140,7 +140,6 @@ fn radialParameter(p: vec2<f32>, center: vec2<f32>, radius: f32, focal: vec4<f32
 fn shadeFragment(in: VertexOutput) -> ShadedFragment {
     // Check if inside rounded corners
     let centered_pos = in.local_pos - in.rect_size * 0.5;
-    let field = ellipticalRoundedBoxField(centered_pos, in.rect_size * 0.5, in.corner_radii, in.corner_radii_y);
 
     // Local distance is not device distance under affine scaling. Evaluate
     // derivatives unconditionally; coverage, rather than a local-unit cutoff,
@@ -148,17 +147,23 @@ fn shadeFragment(in: VertexOutput) -> ShadedFragment {
 
     // The gradient's own rounded-box edge and the clip's edge are both partial
     // coverage, and both belong on the coverage channel rather than folded into
-    // the paint's alpha — see `include/coverage.wgsl`.
-    // (`sdfToAlpha` takes derivatives, so it must be reached from uniform
-    // control flow.)
-    let edge_alpha = gradientEdgeCoverage(
-        in.stop_count,
-        sdfToAlpha(field.x, centered_pos, field.yz),
-    );
+    // the paint's alpha — see `include/coverage.wgsl`. The box's derivatives
+    // are taken before the clip and the box's field, which branch per fragment.
+    let box_derivatives = screenDerivatives(centered_pos);
     let clip_alpha = clipAlphaFromTable(
         in.clip_position.xy,
         in.world_pos,
         in.clip_and_flags.x,
+    );
+    let edge_alpha = gradientEdgeCoverage(
+        in.stop_count,
+        ellipticalRoundedBoxCoverage(
+            centered_pos,
+            box_derivatives,
+            in.rect_size * 0.5,
+            in.corner_radii,
+            in.corner_radii_y,
+        ),
     );
 
     let parameter = radialParameter(in.local_pos, in.center, in.radius, in.focal);
@@ -179,6 +184,7 @@ fn shadeFragment(in: VertexOutput) -> ShadedFragment {
         gradientStopCount(in.stop_count),
         in.stop_offset,
         color_space,
+        in.clip_position.xy,
     );
 
     var shaded: ShadedFragment;

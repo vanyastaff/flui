@@ -5,39 +5,17 @@
 //! the slot's state, indexed by the [`SlotId`] minted by its owner.
 
 use crate::device::timer::FrameGpuTimer;
-use crate::error::{Error, Result};
+use crate::error::Error;
 use crate::executor::SlotId;
 use crate::frame::protocol::RasterCounters;
+use crate::gpu_context::offscreen::OffscreenSlot;
 use crate::resources::external_textures::KeptTextures;
+use crate::scene3d::SceneImageCache;
 use crate::surface::slot::WindowSlot;
-
-/// An offscreen slot: a texture the executor reads back.
-pub(crate) struct OffscreenSlot {
-    /// `None` after a device rebuild that could not make it at the slot's
-    /// size: the slot renders nothing until a resize makes one.
-    pub(crate) texture: Option<wgpu::Texture>,
-    pub(crate) format: wgpu::TextureFormat,
-    pub(crate) size: (u32, u32),
-    pub(crate) shown: bool,
-}
-
-impl OffscreenSlot {
-    /// The slot's target.
-    ///
-    /// # Errors
-    /// [`Error::InvalidTargetSize`] while the device has no target of
-    /// the slot's size (a rebuilt device with a smaller limit).
-    pub(crate) fn target(&self) -> Result<&wgpu::Texture> {
-        self.texture.as_ref().ok_or(Error::InvalidTargetSize {
-            width: self.size.0,
-            height: self.size.1,
-        })
-    }
-}
 
 /// What one slot renders into.
 pub(crate) enum ContextSlot {
-    Offscreen(OffscreenSlot),
+    Offscreen(Box<OffscreenSlot>),
     Window(Box<WindowSlot>),
 }
 
@@ -53,6 +31,23 @@ impl ContextSlot {
         match self {
             Self::Offscreen(slot) => slot.shown = shown,
             Self::Window(slot) => slot.set_shown(shown),
+        }
+    }
+
+    /// What the passes of the slot's last frame that committed any did,
+    /// summed; `None` when none committed.
+    pub(crate) fn counters(&self) -> Option<RasterCounters> {
+        match self {
+            Self::Offscreen(slot) => slot.counters(),
+            Self::Window(slot) => slot.counters(),
+        }
+    }
+
+    /// The window the slot shows, if it is one.
+    pub(crate) fn window_mut(&mut self) -> Option<&mut WindowSlot> {
+        match self {
+            Self::Offscreen(_) => None,
+            Self::Window(slot) => Some(slot),
         }
     }
 }
@@ -71,6 +66,10 @@ pub(crate) struct SlotRecord {
     pub(crate) gpu_timer: Option<FrameGpuTimer>,
     /// What the slot's last frame did, until the executor takes it.
     pub(crate) unread_counters: Option<RasterCounters>,
+    /// The still 3D scenes' images the slot keeps between frames, lent to
+    /// the painter the windows share for each draw and memory pass
+    /// (ADR-0473).
+    pub(crate) scene_images: SceneImageCache,
 }
 
 impl SlotRecord {
@@ -80,15 +79,21 @@ impl SlotRecord {
             textures: None,
             gpu_timer: None,
             unread_counters: None,
+            scene_images: SceneImageCache::default(),
         }
     }
 
-    /// Let go of what the slot holds on a device being replaced: its timer
-    /// and unread counters, and its textures' allocations. The images stay
-    /// for the next device, and the target is made again by the rebuild.
+    /// Let go of what the slot holds on a device being replaced: its timer,
+    /// unread counters and scene images, and its textures' allocations. The
+    /// images stay for the next device, and the target is made again by the
+    /// rebuild.
     pub(crate) fn leave_device(&mut self) {
         self.gpu_timer = None;
         self.unread_counters = None;
+        self.scene_images = SceneImageCache::default();
+        if let Some(window) = self.target.window_mut() {
+            window.forget_memory();
+        }
         if let Some(kept) = self.textures.as_mut() {
             kept.leave_device();
         }

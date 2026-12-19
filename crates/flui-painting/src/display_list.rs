@@ -27,10 +27,10 @@ pub use blur::BlurSigma;
 pub use command::{DrawCommand, DrawCommandBuf, DrawOp};
 pub use command_ops::DamageExtent;
 pub use fingerprint::CommandValues;
-pub use finite::NonFiniteOps;
-use finite::{NonFinite, Refused, payload_finite};
-pub(crate) use finite::{matrix_finite, paint_finite};
-pub use paragraph::{FontBlob, FontFace, ShapedGlyph, ShapedParagraph, ShapedRun};
+pub use finite::RefusedOps;
+use finite::{RefusalReason, Replacement, payload_finite};
+pub(crate) use finite::{TransformRefusal, paint_finite};
+pub use paragraph::{FontBlob, FontFace, GridPlacement, ShapedGlyph, ShapedParagraph, ShapedRun};
 pub(crate) use paragraph::{GenericFamily, RunData, ShapedFamily, SpanDescription};
 pub(crate) use paragraph::{
     INLINE_COORDS, INLINE_FACES, INLINE_GLYPHS, INLINE_LINES, INLINE_RUNS, INLINE_SPANS,
@@ -146,9 +146,8 @@ pub struct DisplayList {
     /// [`Self::volatile_extent`].
     pub(crate) volatile: Option<DamageExtent>,
 
-    /// The ops refused at record because they were not finite — see
-    /// [`Self::non_finite`].
-    pub(crate) non_finite: NonFiniteOps,
+    /// The ops refused at record, which [`Self::refused`] reports.
+    pub(crate) refused: RefusedOps,
 }
 
 /// Folds one command's bounds into an accumulating union: the one place that
@@ -178,10 +177,13 @@ impl Inspect for DisplayList {
     fn inspect(&self, out: &mut Fields<'_>) {
         out.field("commands", &self.commands.len());
         out.field("bounds", &self.bounds).unit(Unit::LogicalPx);
-        // Printed only when something was refused, so a clean list reads as before.
-        if !self.non_finite.is_empty() {
-            out.field("non_finite_transform", &self.non_finite.transform);
-            out.field("non_finite_geometry", &self.non_finite.geometry);
+        // Printed only when something was refused or dropped, so a clean list
+        // reads as before.
+        if !self.refused.is_empty() {
+            out.field("refused_transform", &self.refused.transform);
+            out.field("refused_geometry", &self.refused.geometry);
+            out.field("refused_perspective", &self.refused.perspective);
+            out.field("dropped_mask_filters", &self.refused.dropped_mask_filters);
         }
     }
 }
@@ -197,7 +199,7 @@ impl DisplayList {
             bounds: None,
             damage: None,
             volatile: None,
-            non_finite: NonFiniteOps::default(),
+            refused: RefusedOps::default(),
         }
     }
 
@@ -212,7 +214,7 @@ impl DisplayList {
         self.bounds = None;
         self.damage = None;
         self.volatile = None;
-        self.non_finite = NonFiniteOps::default();
+        self.refused = RefusedOps::default();
         self.transforms.clear();
         self.payloads.clear();
         let mut commands = std::mem::take(&mut self.commands);
@@ -226,16 +228,21 @@ impl DisplayList {
         self.commands.capacity()
     }
 
-    /// The ops refused at record because they were not finite, by reason
-    /// (ADR-0306 §4).
+    /// The ops refused at record, by reason: a value that is not finite
+    /// (ADR-0306 §4) or a transform with a perspective row (ADR-0465 §2);
+    /// and the draws kept whole whose paint's mask filter no engine route
+    /// draws: an image, an atlas, a vertex mesh, an arc or a double rounded
+    /// rectangle (ADR-0455 §2).
     ///
     /// A refused draw is absent from the list, a refused clip clips
-    /// everything, a refused save-layer opens unbounded, and the list's
-    /// [`bounds`](Self::bounds) and [`damage_extent`](Self::damage_extent)
-    /// hold only finite values. [`Self::append`] sums the counts.
+    /// everything until its scope's restore, a refused save-layer opens
+    /// unbounded, and no command of the list holds a non-finite matrix or a
+    /// perspective row, so its [`bounds`](Self::bounds) and
+    /// [`damage_extent`](Self::damage_extent) hold only finite values.
+    /// [`Self::append`] sums the counts.
     #[must_use]
-    pub fn non_finite(&self) -> NonFiniteOps {
-        self.non_finite
+    pub fn refused(&self) -> RefusedOps {
+        self.refused
     }
 
     /// The commands, in recording order.
@@ -330,17 +337,19 @@ impl DisplayList {
 
     /// Records `op` under `ctm`: the canvas's one way in.
     ///
-    /// An op under a non-finite `ctm`, or holding a non-finite value, is
-    /// refused by its kind and counted in [`Self::non_finite`] (ADR-0306 §4);
-    /// `paint_finite` answers for the op's paint. Nothing here runs user code.
+    /// An op under a `ctm` the canvas refuses (`transform_refusal`, which it keeps
+    /// equal to [`TransformRefusal::of`] of `ctm`), or holding a non-finite value,
+    /// is refused by its kind and counted in [`Self::refused`] (ADR-0306 §4,
+    /// ADR-0465 §2); `paint_finite` answers for the op's paint. Nothing here
+    /// runs user code.
     pub(crate) fn record(
         &mut self,
         ctm: &Matrix4,
-        ctm_finite: bool,
+        transform_refusal: Option<TransformRefusal>,
         op: DrawOp,
         paint_finite: impl Fn(&Arc<Paint>) -> bool,
     ) {
-        self.record_parts(ctm, ctm_finite, op, None, paint_finite);
+        self.record_parts(ctm, transform_refusal, op, None, paint_finite);
     }
 
     /// Records the op `op` builds around `payload`'s id under `ctm`, as
@@ -350,7 +359,7 @@ impl DisplayList {
     pub(crate) fn record_with<T: Payload>(
         &mut self,
         ctm: &Matrix4,
-        ctm_finite: bool,
+        transform_refusal: Option<TransformRefusal>,
         payload: T,
         op: impl FnOnce(PayloadId<T>) -> DrawOp,
         paint_finite: impl Fn(&Arc<Paint>) -> bool,
@@ -360,11 +369,11 @@ impl DisplayList {
             // The stored entry passed the finite check when its op was kept.
             Some(last) if last.known_equal(&stored) => {
                 let op = op(PayloadId::at(self.payloads.len() - 1));
-                self.record_parts(ctm, ctm_finite, op, None, paint_finite);
+                self.record_parts(ctm, transform_refusal, op, None, paint_finite);
             }
             _ => {
                 let op = op(PayloadId::at(self.payloads.len()));
-                self.record_parts(ctm, ctm_finite, op, Some(stored), paint_finite);
+                self.record_parts(ctm, transform_refusal, op, Some(stored), paint_finite);
             }
         }
     }
@@ -374,48 +383,52 @@ impl DisplayList {
     fn record_parts(
         &mut self,
         ctm: &Matrix4,
-        ctm_finite: bool,
+        transform_refusal: Option<TransformRefusal>,
         op: DrawOp,
         payload: Option<StoredPayload>,
         paint_finite: impl Fn(&Arc<Paint>) -> bool,
     ) {
-        debug_assert_eq!(ctm_finite, matrix_finite(ctm));
-        let reason = if !ctm_finite {
-            NonFinite::Transform
+        debug_assert_eq!(transform_refusal, TransformRefusal::of(ctm));
+        // The transform is answered before the op's values, so an op under a
+        // refused transform counts under the transform's reason whatever it
+        // holds, as `refuse_non_finite_draw` counts it.
+        let reason = if let Some(refusal) = transform_refusal {
+            refusal.reason()
         } else if !op.is_finite(paint_finite) || !payload.as_ref().is_none_or(payload_finite) {
-            NonFinite::Geometry
+            RefusalReason::Geometry
         } else {
+            if op.drops_mask_filter() {
+                self.refused.count_dropped_mask_filter();
+            }
             self.payloads.extend(payload);
             self.push(ctm, op);
             return;
         };
-        // A replacement keeps a finite CTM; under a non-finite one it is
+        // A replacement for a value keeps the CTM; under a refused CTM it is
         // recorded under the identity, which only the replaced op's own
-        // geometry would have needed. No replacement names a payload, so the
-        // refused op's is dropped.
+        // geometry would have needed, so no command of the list holds a
+        // non-finite matrix or a perspective row. No replacement names a
+        // payload, so the refused op's is dropped.
         let transform = match reason {
-            NonFinite::Transform => IDENTITY,
-            NonFinite::Geometry => ctm,
+            RefusalReason::Transform | RefusalReason::Perspective => IDENTITY,
+            RefusalReason::Geometry => ctm,
         };
-        match finite::refusal(op) {
-            Refused::Omitted => self.non_finite.count(reason),
-            Refused::Replaced(op) => {
-                self.non_finite.count(reason);
+        match finite::replacement(op, reason) {
+            Replacement::Omitted => self.refused.count(reason),
+            Replacement::Replaced(op) => {
+                self.refused.count(reason);
                 self.push(transform, op);
             }
-            Refused::Marker(op) => self.push(transform, op),
+            Replacement::Marker(op) => self.push(transform, op),
         }
     }
 
     /// Counts a draw refused before constructing its op (for instance, a shadow
-    /// whose blur radius is not finite).
-    pub(crate) fn refuse_non_finite_draw(&mut self, ctm_finite: bool) {
-        let reason = if ctm_finite {
-            NonFinite::Geometry
-        } else {
-            NonFinite::Transform
-        };
-        self.non_finite.count(reason);
+    /// whose blur radius is not finite), under the reason `record_parts` would
+    /// count it under: the transform's refusal first, then the value.
+    pub(crate) fn refuse_non_finite_draw(&mut self, transform_refusal: Option<TransformRefusal>) {
+        self.refused
+            .count(transform_refusal.map_or(RefusalReason::Geometry, TransformRefusal::reason));
     }
 
     /// Stores `op` under `ctm`, which is finite: the identity takes no
@@ -457,15 +470,14 @@ impl DisplayList {
     }
 
     /// Moves every command of `other` onto the end of this list, unioning
-    /// the cached bounds and summing the [`non_finite`](Self::non_finite)
-    /// counts.
+    /// the cached bounds and summing the [`refused`](Self::refused) counts.
     ///
     /// Concatenates replay state too: a root clip in this list affects `other`,
     /// even when both lists have balanced save/restore pairs. Use
     /// [`Self::append_isolated`] for each independently recorded paint run
     /// when building an accumulator.
     pub fn append(&mut self, mut other: DisplayList) {
-        self.non_finite = self.non_finite.saturating_add(other.non_finite);
+        self.refused = self.refused.saturating_add(other.refused);
         if self.commands.is_empty() {
             std::mem::swap(&mut self.transforms, &mut other.transforms);
             std::mem::swap(&mut self.commands, &mut other.commands);
@@ -509,12 +521,12 @@ impl DisplayList {
     /// subsequent commands. A run that changes no replay state (no clip, save,
     /// restore or layer scope) is appended as it stands, since a scope around
     /// it would change nothing. An empty run records no command but still adds
-    /// its [`non_finite`](Self::non_finite) counts: a run whose every op was
+    /// its [`refused`](Self::refused) counts: a run whose every op was
     /// refused is empty. The caller must provide balanced save/restore
     /// commands within the run.
     pub fn append_isolated(&mut self, mut other: DisplayList) {
         if other.is_empty() {
-            self.non_finite = self.non_finite.saturating_add(other.non_finite);
+            self.refused = self.refused.saturating_add(other.refused);
             return;
         }
         if !other
@@ -539,7 +551,7 @@ impl DisplayList {
                 },
             );
             other.push(IDENTITY, DrawOp::Restore);
-            other.non_finite = other.non_finite.saturating_add(self.non_finite);
+            other.refused = other.refused.saturating_add(self.refused);
             *self = other;
             return;
         }
