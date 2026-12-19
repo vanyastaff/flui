@@ -656,7 +656,7 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 
 > **Environments:** iOS · **Who it hurts:** Agents and tests that drive a FLUI app on iOS · **Parity:** none yet (the driver agent has no row)
 
-- `flui run --device <simulator>` builds the app, installs it and launches it once through `simctl`, and hands it no agent endpoint or launch token, so `flui run --agent` on a Simulator is refused, naming this entry. The nightly iOS run of the counter scenario (`an_agent_presses_the_counter_on_a_live_device`) fails as this entry.
+- `flui run --device <simulator>` builds the app, installs it and launches it once through `simctl`, and hands it no agent endpoint or launch token, so `flui run --agent` on a Simulator is refused, naming this entry. The nightly iOS run of the counter scenario (`an_agent_presses_the_counter_on_a_live_device`) fails as this entry, then runs the counter without the agent: `flui run` builds it, installs it and launches it, and the scenario fails unless the process `run.ios.start` names is still running after the scenario's `STAYS_UP`.
 - `flui-driver`'s iOS Simulator lane takes that shape (`lane::ios_simulator::launch`): the Simulator shares the Mac's file system, so the lane hands the app a Unix socket in a private directory of the host and its token as `SIMCTL_CHILD_` values of `simctl launch`, and the iOS runner serves the agent from them (`install_from_launch`). No Simulator has run it yet ([its own entry](#the-drivers-ios-simulator-lane-sends-no-input-and-has-not-read-a-simulator)), and the CLI starts no app through it. A device needs a transport of its own (a forwarded port, as on Android).
 - The check is the counter scenario passing on a Simulator, then on a device.
 

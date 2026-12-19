@@ -17,7 +17,9 @@ name: Nightly platforms
 #             acceptance scenarios on the desktop.
 #   linux  — the counter and acceptance scenarios on the native X11 host
 #             under Xvfb.
-#   ios     — the counter scenario on a booted iOS Simulator.
+#   ios     — the counter scenario on a booted iOS Simulator: the agent is
+#             refused there, and the counter is built, launched and has to
+#             stay up.
 #   android — the counter scenario on an Android emulator (x86_64, KVM).
 #
 # The counter scenario is one test, `an_agent_presses_the_counter_on_a_live_device`

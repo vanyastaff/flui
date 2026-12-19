@@ -9,6 +9,9 @@
 //! nightly platform workflow sets it on each runner. Where FLUI cannot yet
 //! drive the device, the scenario fails as that device's entry of
 //! `docs/gaps.md` ([`KNOWN_GAPS`]), and fails outright once the entry closes.
+//! On an iOS Simulator it then runs the counter without the agent: `flui run`
+//! builds it, installs it, launches it and closes its run, and the app has to
+//! be running still a while later.
 //!
 //! On Linux, macOS and Windows a second scenario saves two edits of the counter while it runs and
 //! reads the count kept across both reloads.
@@ -17,11 +20,11 @@
 //! (`tests/fixtures/acceptance_app/`) the same way: from its home page to
 //! Settings and back, through `flui mcp` alone.
 use std::ffi::OsStr;
-use std::io::{BufRead as _, BufReader, Write as _};
+use std::io::{BufRead as _, BufReader, Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -41,6 +44,17 @@ const LAUNCH: Duration = Duration::from_mins(45);
 /// How long the app may take to show a window with content once it answers,
 /// and the count to change after the press.
 const SETTLE: Duration = Duration::from_secs(120);
+
+/// How long the counter is watched after its launch on an iOS Simulator: a host that refuses
+/// the system, finds no GPU or panics in its first frame ends within it.
+const STAYS_UP: Duration = Duration::from_secs(20);
+
+/// How much of a command's output, and of a crash report, a failure of the Simulator run keeps:
+/// the end of the first, the beginning of the second.
+const REPORT_BYTES: u64 = 16 * 1024;
+
+/// How many crash reports a failure of the Simulator run prints.
+const CRASH_REPORTS: usize = 3;
 
 fn flui() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_flui"));
@@ -425,6 +439,195 @@ fn button(tree: &Value, name: &str) -> Option<String> {
         .and_then(|node| node["id"].as_str().map(str::to_owned))
 }
 
+/// Runs `command` to its end or for `within`, whichever is shorter, and returns the end of what
+/// it wrote to both streams. A command still running at its deadline is killed, and what is
+/// returned says so: a CoreSimulator tool can outlive its work.
+fn output_within(command: &mut Command, within: Duration) -> String {
+    written_within(command, within).unwrap_or_else(|error| format!("(not run: {error})"))
+}
+
+/// [`output_within`], or why the command did not start or its output was not read.
+fn written_within(command: &mut Command, within: Duration) -> std::io::Result<String> {
+    let mut written = tempfile::tempfile()?;
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(written.try_clone()?)
+        .stderr(written.try_clone()?)
+        .spawn()?;
+    let deadline = Instant::now() + within;
+    let mut note = "";
+    while matches!(child.try_wait(), Ok(None)) {
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            note = "\n(still running at its deadline, killed)";
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let _ = child.wait();
+    let length = written.metadata()?.len();
+    written.seek(SeekFrom::Start(length.saturating_sub(REPORT_BYTES)))?;
+    let mut end = Vec::new();
+    written.take(REPORT_BYTES).read_to_end(&mut end)?;
+    Ok(format!("{}{note}", String::from_utf8_lossy(&end)))
+}
+
+/// Ends the app `flui run` launches on a Simulator, on every exit of the scenario. It is built
+/// before the run: a run that fails after its launch leaves the app up.
+struct LaunchedOnSimulator<'a> {
+    udid: &'a str,
+    bundle: &'a str,
+}
+
+impl Drop for LaunchedOnSimulator<'_> {
+    fn drop(&mut self) {
+        // `simctl terminate` answers at once, also for an app that is not running.
+        let _ = output_within(
+            Command::new("xcrun").args(["simctl", "terminate", self.udid, self.bundle]),
+            Duration::from_secs(15),
+        );
+    }
+}
+
+/// The crash reports written to `directory` since `since`, the newest [`CRASH_REPORTS`] of
+/// them, each cut to its beginning: where a report names the exception, the termination and
+/// the thread that crashed.
+fn crash_reports(directory: &Path, since: SystemTime) -> String {
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return format!("(no {})", directory.display());
+    };
+    let mut written = entries
+        .flatten()
+        .filter_map(|entry| {
+            let modified = entry.metadata().ok()?.modified().ok()?;
+            (modified >= since).then(|| (modified, entry.path()))
+        })
+        .collect::<Vec<(SystemTime, PathBuf)>>();
+    written.sort();
+    let reports = written
+        .iter()
+        .rev()
+        .take(CRASH_REPORTS)
+        .map(|(_, path)| {
+            let mut beginning = Vec::new();
+            let read = std::fs::File::open(path)
+                .and_then(|report| report.take(REPORT_BYTES).read_to_end(&mut beginning));
+            match read {
+                Ok(_) => format!(
+                    "{}:\n{}\n",
+                    path.display(),
+                    String::from_utf8_lossy(&beginning)
+                ),
+                Err(error) => format!("{}: not read: {error}\n", path.display()),
+            }
+        })
+        .collect::<String>();
+    if reports.is_empty() {
+        return format!("(none in {})", directory.display());
+    }
+    reports
+}
+
+/// What a Simulator tells of the process `pid` of `bundle` that ended: the device's log of it
+/// and of its bundle, what the app writes when `simctl` launches it once more with its console
+/// attached, and the crash reports the host wrote since `since`.
+fn why_the_app_ended(udid: &str, bundle: &str, pid: u64, since: SystemTime) -> String {
+    // Read first, so that its end is the first process's and not the second launch's.
+    let log = output_within(
+        Command::new("xcrun")
+            .args(["simctl", "spawn", udid, "log", "show", "--last", "5m"])
+            .args(["--style", "compact", "--predicate"])
+            .arg(format!(
+                "processID == {pid} OR eventMessage CONTAINS \"{bundle}\""
+            )),
+        Duration::from_secs(90),
+    );
+    let console = output_within(
+        Command::new("xcrun")
+            .args(["simctl", "launch", "--console"])
+            .args(["--terminate-running-process", udid, bundle]),
+        STAYS_UP + Duration::from_secs(10),
+    );
+    // Last: a report is written some seconds after its process ends. macOS writes the report
+    // of a Simulator's process where it writes those of the host's own.
+    let reports = std::env::var_os("HOME").map_or_else(
+        || "(HOME is not set)".to_owned(),
+        |home| {
+            crash_reports(
+                &Path::new(&home).join("Library/Logs/DiagnosticReports"),
+                since,
+            )
+        },
+    );
+    format!(
+        "the device's log of process {pid} and of {bundle}:\n{log}\n\n\
+         launched once more under `simctl launch --console`:\n{console}\n\n\
+         crash reports of the host since the run began:\n{reports}"
+    )
+}
+
+/// What the open gap leaves of the scenario on an iOS Simulator: `flui run` without the agent
+/// builds the counter, installs it and launches it as `bundle`, closes its run, and the app is
+/// still running [`STAYS_UP`] later. An app that ended fails the scenario with what the
+/// Simulator tells of it ([`why_the_app_ended`]).
+fn the_counter_stays_up_on_the_simulator(project: &Path, udid: &str, bundle: &str) {
+    let began = SystemTime::now();
+    let _launched = LaunchedOnSimulator { udid, bundle };
+    let output = flui()
+        .current_dir(project)
+        .env("CARGO_NET_OFFLINE", "true")
+        .args(["--json", "run", "--no-hot-reload", "--device", udid])
+        .stdin(Stdio::null())
+        .stderr(Stdio::inherit())
+        .output()
+        .expect("run flui run");
+    let ran = Instant::now();
+    let printed = String::from_utf8_lossy(&output.stdout);
+    eprintln!("flui run: {printed}");
+    assert!(
+        output.status.success(),
+        "flui run failed on the Simulator {udid}"
+    );
+    let events = printed
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .collect::<Vec<Value>>();
+    let launched_at = events
+        .iter()
+        .position(|event| event["event"] == "run.ios.start")
+        .expect("flui run reports run.ios.start once the app is launched");
+    let started = &events[launched_at];
+    assert_eq!(started["device"], udid, "the device launched on: {started}");
+    assert_eq!(started["bundle"], bundle, "the app launched: {started}");
+    let pid = started["pid"]
+        .as_u64()
+        .filter(|pid| *pid != 0)
+        .unwrap_or_else(|| panic!("run.ios.start names no process: {started}"));
+    let stop = events[launched_at..]
+        .iter()
+        .find(|event| event["event"] == "run.stop")
+        .expect("run.stop closes the run after its launch");
+    assert_eq!(stop["interrupted"], false, "{stop}");
+    loop {
+        // A Simulator's app is a process of this Mac, which signal 0 finds while it runs.
+        let running = Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .stderr(Stdio::null())
+            .status()
+            .expect("run kill -0");
+        let watched = ran.elapsed();
+        assert!(
+            running.success(),
+            "the counter (process {pid}) ended within {watched:?} of its run on {udid}, before \
+             its {STAYS_UP:?}\n{}",
+            why_the_app_ended(udid, bundle, pid, began)
+        );
+        if watched >= STAYS_UP {
+            break;
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
+}
 #[test]
 fn an_agent_presses_the_counter_on_a_live_device() {
     let Ok(device) = std::env::var("FLUI_CLI_LIVE_DEVICE") else {
@@ -449,6 +652,16 @@ fn an_agent_presses_the_counter_on_a_live_device() {
         match started {
             Err(message) if message.contains(&format!("docs/gaps.md#{gap}")) => {
                 eprintln!("expected failure: docs/gaps.md#{gap} is open on {platform}");
+                // The refusal comes before any build, so the rest of what the device does is
+                // run without the agent.
+                if platform == "ios" {
+                    // `com.test` and the project's name, as an Apple bundle identifier.
+                    the_counter_stays_up_on_the_simulator(
+                        &project,
+                        &device,
+                        "com.test.flui-live-agent",
+                    );
+                }
                 return;
             }
             Err(message) => panic!("the scenario failed as {message}, expected docs/gaps.md#{gap}"),
@@ -1432,4 +1645,75 @@ impl Drop for RunDocuments {
             let _ = std::fs::remove_dir_all(dir);
         }
     }
+}
+
+/// The report a failed Simulator run prints is read from commands and files this host has too.
+#[cfg(unix)]
+#[test]
+fn a_failure_report_keeps_the_end_of_a_command_and_the_newest_crash_reports() {
+    let sh = |script: &str, within: Duration| {
+        output_within(Command::new("sh").args(["-c", script]), within)
+    };
+    assert_eq!(
+        sh("echo out; echo err >&2", Duration::from_secs(30)),
+        "out\nerr\n"
+    );
+    assert_eq!(
+        sh("echo first; exec sleep 60", Duration::from_millis(500)),
+        "first\n\n(still running at its deadline, killed)"
+    );
+    let long = sh(
+        "head -c 40000 /dev/zero | tr '\\0' a; echo end",
+        Duration::from_secs(30),
+    );
+    assert_eq!(u64::try_from(long.len()), Ok(REPORT_BYTES));
+    assert!(long.starts_with('a') && long.ends_with("aend\n"), "{long}");
+    let missing = output_within(
+        &mut Command::new("/nonexistent/flui-no-such-tool"),
+        Duration::from_secs(1),
+    );
+    assert!(missing.starts_with("(not run: "), "{missing}");
+
+    let reports = TempDir::new().expect("a directory of reports");
+    let before = SystemTime::now() - Duration::from_secs(3600);
+    assert_eq!(
+        crash_reports(&reports.path().join("absent"), before),
+        format!("(no {})", reports.path().join("absent").display())
+    );
+    assert_eq!(
+        crash_reports(reports.path(), before),
+        format!("(none in {})", reports.path().display())
+    );
+    let old = std::fs::File::create(reports.path().join("old.ips")).expect("an old report");
+    old.set_modified(before - Duration::from_secs(60))
+        .expect("date the old report");
+    for (name, age) in [("a.ips", 40), ("b.ips", 30), ("c.ips", 20), ("d.ips", 10)] {
+        let path = reports.path().join(name);
+        std::fs::write(&path, format!("report {name}")).expect("write a report");
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .and_then(|report| report.set_modified(SystemTime::now() - Duration::from_secs(age)))
+            .expect("date a report");
+    }
+    std::fs::write(
+        reports.path().join("d.ips"),
+        "x".repeat(usize::try_from(REPORT_BYTES).expect("fits") + 100),
+    )
+    .expect("a report longer than what is kept");
+    let read = crash_reports(reports.path(), before);
+    let named = |name: &str| read.contains(&reports.path().join(name).display().to_string());
+    assert!(
+        named("d.ips") && named("c.ips") && named("b.ips") && !named("a.ips") && !named("old.ips"),
+        "the newest {CRASH_REPORTS} since the run began: {read}"
+    );
+    assert!(
+        read.contains("report c.ips") && read.contains("report b.ips"),
+        "{read}"
+    );
+    assert_eq!(
+        u64::try_from(read.matches('x').count()),
+        Ok(REPORT_BYTES),
+        "a long report is cut to its beginning"
+    );
 }
