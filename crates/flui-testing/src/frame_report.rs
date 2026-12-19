@@ -520,6 +520,7 @@ mod tests {
             counters.ktx2_images_refused = base + 20;
             counters.color_glyphs_unplaced = base + 21;
             counters.scene3d_viewports_clamped = base + 22;
+            counters.svg_glyphs_drawn_as_fallback = base + 23;
             counters
         };
 
@@ -570,6 +571,7 @@ mod tests {
         expected.ktx2_images_refused = 120 + 20;
         expected.color_glyphs_unplaced = 121 + 21;
         expected.scene3d_viewports_clamped = 122 + 22;
+        expected.svg_glyphs_drawn_as_fallback = 123 + 23;
         assert_eq!(first.raster, Some(expected));
         assert_eq!(first.gpu_time, Some(Duration::from_micros(425)));
 

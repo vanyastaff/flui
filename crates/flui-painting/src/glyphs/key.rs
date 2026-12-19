@@ -303,15 +303,17 @@ impl GlyphKey {
         self
     }
 
-    /// Sets the caller foreground RGBA colour for `COLR` glyphs that reference
-    /// `CPAL` index `0xFFFF` (foreground).
+    /// Sets the caller foreground RGBA colour of a colour glyph: what a
+    /// `COLR` paint of `CPAL` index `0xFFFF` and an `SVG ` glyph's
+    /// `currentColor` draw in.
     #[must_use]
     pub const fn with_foreground(mut self, rgba: [u8; 4]) -> Self {
         self.foreground = Some(rgba);
         self
     }
 
-    /// The caller foreground RGBA colour for `COLR` `0xFFFF` lookups, if set.
+    /// The caller foreground RGBA colour a colour glyph's `COLR` `0xFFFF`
+    /// and `SVG ` `currentColor` read, if set.
     #[must_use]
     pub const fn foreground(self) -> Option<[u8; 4]> {
         self.foreground

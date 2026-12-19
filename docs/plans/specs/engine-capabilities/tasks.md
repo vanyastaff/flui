@@ -51,7 +51,7 @@
 | T19. Режим показа от приложения и растровый поток хостов | EC18 | [ADR-0462](../../../adr/ADR-0462-an-application-chooses-a-swap-mode-and-the-engine-resolves-it-against-the-surface-and-reports-what-it-got.md), выполнен | код сделан на ветке `engine/swap-mode` (`surface::pacing::SwapChoice`, `swap_mode_tests`, `a_presented_frames_grant_is_the_windows_and_decides_its_refresh_pacing`); прогоны на устройствах открыты (строки `swap-mode-*` в `platform-parity.toml`); перевод хостов на растровый поток не начат | нет |
 | T20. Гамма и контраст текста, маршрут цветных глифов | EC19 | [ADR-0471](../../../adr/ADR-0471-glyph-coverage-follows-skias-correcting-table-and-a-resting-colour-glyph-draws-at-its-device-size.md), принят | сделана (`resources::glyph_coverage::tests`, `painter::tests::glyph_coverage`, `painter::tests::colour_glyph_route`, `tests::colour_glyph_readback`, `text_zoom_readback` с эмодзи; строка паритета `text-weight-against-the-platforms-text`; золотые кадры текста ниже) | T10, T43 |
 | T21. LCD-сглаживание текста | EC19 | [ADR-0475](../../../adr/ADR-0475-text-stays-grayscale-and-lcd-coverage-waits-on-an-opaque-target-known-at-record-time-and-an-unmixed-presentation.md), предложен: LCD нет | закрыта записью | T20 |
-| T22. SVG-глифы | EC19 | [ADR-0476](../../../adr/ADR-0476-an-svg-glyph-is-read-by-a-bounded-subset-interpreter-into-the-colour-glyph-canvas-and-draws-its-outline-where-it-uses-more.md), предложен | не начата | T20, T43 |
+| T22. SVG-глифы | EC19 | [ADR-0476](../../../adr/ADR-0476-an-svg-glyph-is-read-by-a-bounded-subset-interpreter-into-the-colour-glyph-canvas-and-draws-its-outline-where-it-uses-more.md), построен | сделана на ветке `engine/svg-glyphs`: `glyphs::svg` (документ, преобразование, растр), порядок COLR, SVG, страйк, контур, `has_svg`, счётчик `svg_glyphs_drawn_as_fallback`; проверка в разделе задачи | T20, T43 |
 | T23. Записи против кода | нет (дефекты записей) | не нужен | сделана (`two_windows_whose_glyphs_overflow_a_page_together_grow_it_once_and_rasterize_each_glyph_once`, ниже) | нет |
 | T24. Ошибки GPU кадра в его исходе, одна классификация, один владелец долга | EC20 | [ADR-0460](../../../adr/ADR-0460-a-frames-gpu-errors-reach-its-outcome-and-one-classification-and-one-owner-of-owed-damage-decide-the-retry.md), принят | сделана на native (ветка `engine/frame-gpu-errors`); половина wasm32 §1 открыта в `docs/gaps.md` | T1 (те же файлы) |
 | T25. Одна последовательность кадра | EC23 | не нужен | сделана (`GpuContext::draw_slot`, `OffscreenSlot::render`; `every_exit_of_a_slot_frame_leaves_the_same_state_on_each_path`) | T24 |
@@ -115,7 +115,7 @@
 | 18 | Фильтры | 11 | M16–M18 | T16, T29, T40 | E: запись принята, T16 и T29 сделаны | IMPROVE | [ADR-0468](../../../adr/ADR-0468-a-backdrop-filter-runs-any-image-filter-chain-planned-against-the-live-attachment.md) |
 | 19 | Текстуры и изображения | 12 | M22–M24, M26 | T8, T30, T41 | G: ADR-0457 принят, код T8 на ветке `engine/image-sampling` (PR #4155); T41 сделана на ветке `engine/texture-cache-generations`; T30 не начата | IMPROVE | [ADR-0457](../../../adr/ADR-0457-high-quality-images-use-mitchell-bicubic-textured-meshes-use-u32-indices-and-oversized-images-tile.md) |
 | 20 | Цвет, HDR, источники | 19 | M13, M25, M40–M42 | T10, T42 | E: записи предложены | IMPROVE | [ADR-0469](../../../adr/ADR-0469-a-windows-frame-clears-to-the-windows-background-and-a-material-window-clears-to-transparent.md), [ADR-0470](../../../adr/ADR-0470-a-colour-and-an-image-carry-wide-gamut-into-the-working-encoding-and-gradients-dither.md), [ADR-0477](../../../adr/ADR-0477-an-hdr-image-is-scene-referred-in-the-working-target-and-a-gain-map-is-weighted-by-its-windows-headroom-where-the-image-is-sampled.md) |
-| 21 | Текст | 20 | M28–M33 | T20, T21, T22, T43, T23 | E: ADR-0471 принята, T20 сделана; T21 закрыта записью (LCD нет); остальные записи предложены | IMPROVE | [ADR-0471](../../../adr/ADR-0471-glyph-coverage-follows-skias-correcting-table-and-a-resting-colour-glyph-draws-at-its-device-size.md), [ADR-0475](../../../adr/ADR-0475-text-stays-grayscale-and-lcd-coverage-waits-on-an-opaque-target-known-at-record-time-and-an-unmixed-presentation.md), [ADR-0476](../../../adr/ADR-0476-an-svg-glyph-is-read-by-a-bounded-subset-interpreter-into-the-colour-glyph-canvas-and-draws-its-outline-where-it-uses-more.md) |
+| 21 | Текст | 20 | M28–M33 | T20, T21, T22, T43, T23 | E: ADR-0471 принята, T20 сделана; T21 закрыта записью (LCD нет); ADR-0476 построена, T22 сделана; остальные записи предложены | IMPROVE | [ADR-0471](../../../adr/ADR-0471-glyph-coverage-follows-skias-correcting-table-and-a-resting-colour-glyph-draws-at-its-device-size.md), [ADR-0475](../../../adr/ADR-0475-text-stays-grayscale-and-lcd-coverage-waits-on-an-opaque-target-known-at-record-time-and-an-unmixed-presentation.md), [ADR-0476](../../../adr/ADR-0476-an-svg-glyph-is-read-by-a-bounded-subset-interpreter-into-the-colour-glyph-canvas-and-draws-its-outline-where-it-uses-more.md) |
 | 22 | Внешние поверхности | 12 | M27 | T11, T10 | D: новая запись не нужна, цвет YUV в T10 | IMPROVE | нет |
 | 23 | Снимки слоя и сцены | нет | M38 | T12 | E: запись предложена | REPLACE (путь приложения) | [ADR-0472](../../../adr/ADR-0472-a-window-snapshot-is-a-ticketed-copy-of-its-retained-image-answered-once-on-the-owners-thread.md) |
 | 24 | 3D внутри 2D-кадра | нет | M55 | T44 | G: код и тесты на ветке `engine/kept-scene3d` | IMPROVE | [ADR-0473](../../../adr/ADR-0473-a-still-3d-scene-keeps-its-resolved-image-in-its-windows-cache-and-composites-pixel-exact-at-rest.md) |
@@ -1082,7 +1082,7 @@
 - **Что:** код ADR-0471: таблица Skia `CoverageTable` (8 строк яркости по 256 покрытий), текстура
   `R8Unorm` 256 на 8, функция `glyph_coverage` в одном файле WGSL для обоих конвейеров глифов;
   цветной глиф в покое рисуется на сетке своего размера до 256 px. После T43: передний план в
-  ключе цветного глифа ставит `FontRegistry::colr_foreground` на обоих маршрутах, штрих берётся фильтром
+  ключе цветного глифа ставит `FontRegistry::color_glyph_foreground` на обоих маршрутах, штрих берётся фильтром
   площади.
 - **До кода:** ловушки чтения ADR-0471; каждая держится названным тестом или комментарием:
   - `glyph_compact_z.wgsl` рисует маски тем же `in.color.a * coverage`: поправка в одном
@@ -1144,22 +1144,50 @@
 
 - **Что:** код ADR-0476: порядок COLR, SVG, растровый шрифт, контур; `has_svg` у грани и правила
   «цветная грань» по трём флагам; документ ищется по записи, ограничен до и во время распаковки
-  через `yazi` в ограниченный писатель `decompress_zlib_exact`, разбирается `roxmltree` с
-  `nodes_limit`; поддерево `id="glyphN"` с
-  `use` глубиной до 8; подмножество элементов и атрибутов §2; `SvgPaint` с `CurrentColor` и
-  `Palette`; клип по контуру, группа с прозрачностью и градиент без предумножения в
-  `ColrCanvas`; кэши глифов (512) и документов (8 МиБ); отказ под `panic::catch`; счётчик
-  `svg_glyphs_drawn_as_fallback` в отчёте кадра; шрифт-образец с эталонами; `svgtypes` в
-  `deny.toml`, если `cargo deny` попросит.
+  через `yazi` в ограниченный писатель `decompress_zlib_exact`, проверяется по числу `<` и `=`
+  до того, как `roxmltree` под них резервирует, разбирается с `nodes_limit`; поддерево
+  `id="glyphN"` с `use` глубиной до 8, обход ограничен числом посещённых узлов и глубиной;
+  подмножество элементов и атрибутов §2; `SvgPaint` с `CurrentColor` и `Palette`; клип по
+  контуру с пределом фигур, группа с прозрачностью и градиент без предумножения в
+  `ColorGlyphCanvas`; сторона изображения уменьшается с числом проходов растра; кэши глифов (512
+  и 8 МиБ) и документов (8 МиБ, ключ грань, смещение и длина); отказ под `panic::catch`,
+  сохранённый до счёта и записи в журнал; счётчик `svg_glyphs_drawn_as_fallback` в отчёте кадра;
+  передний план в ключе, если его читает COLR или SVG глифа; шрифт-образец с эталонами;
+  `svgtypes` в `deny.toml`, если `cargo deny` попросит.
 - **До кода:** ловушки чтения ADR-0476; каждая держится названным тестом или комментарием:
-  - шрифт с глифом в обеих таблицах уходит в COLR и не доходит до SVG, поэтому образец держит
-    глифы только в `SVG ` → `an_svg_glyph_matches_its_reference`;
+  - COLR, слишком большой при размере, уступает SVG того же глифа, и ключ тогда несёт цвет
+    прогона → `a_colr_paint_too_large_gives_way_to_the_svg_glyph_in_the_runs_colour`;
   - холст молча отбрасывает слой и клип сверх пределов; для SVG это отказ `TooComplex` →
-    `svg_bounds_refuse_before_their_work`;
+    `each_bound_draws_at_its_limit_and_refuses_past_it`;
   - ключ цветного глифа несёт передний план, а кэш операций нет: краска разрешается при растре →
     `current_color_follows_the_run`;
   - отказ одного глифа документа не трогает соседей → `one_glyphs_refusal_leaves_its_neighbours`.
-- **Проверка:** тесты раздела подтверждения ADR-0476.
+- **Проверка:** сделано. `an_svg_glyph_matches_its_reference` (эталон градиента это растр
+  `COLRv1` той же краски, клип и группа сверяются с точными цветами),
+  `each_branch_of_the_subset_draws_what_svg_specifies` (20 рядов),
+  `current_color_follows_the_run`,
+  `a_colr_paint_too_large_gives_way_to_the_svg_glyph_in_the_runs_colour`,
+  `a_palette_variable_takes_its_entry_or_fallback`,
+  `each_bound_draws_at_its_limit_and_refuses_past_it` (15 пар),
+  `svg_bounds_refuse_before_their_work` (14 рядов, не больше 12 МиБ за раз),
+  `a_gzip_document_is_read_by_its_header` (13 рядов),
+  `a_glyph_of_more_passes_has_a_smaller_image_side`, `the_glyph_cache_keeps_512_entries`,
+  `the_glyph_cache_drops_the_least_recent_past_its_bytes`,
+  `a_document_is_inflated_once_for_its_glyphs`,
+  `records_at_one_offset_read_the_bytes_their_lengths_name`,
+  `a_refusal_is_kept_before_its_event`, `one_glyphs_refusal_leaves_its_neighbours`,
+  `a_refused_svg_glyph_is_read_once`, `a_vector_colour_glyph_keeps_its_subpixel_offset`,
+  `an_svg_glyph_converts_within_its_budget` (`crates/flui-painting/tests/svg_glyph*.rs`);
+  `a_conversion_that_panics_is_refused_as_malformed`; ряды SVG в
+  `the_face_names_its_color_glyphs`,
+  `only_a_glyph_whose_colour_paint_reads_the_foreground_is_keyed_with_it` и
+  `a_color_image_lies_where_its_raster_lies`; `a_colour_face_in_a_text_list_moves_to_the_emoji_generic`
+  с таблицей `SVG `; `an_svg_glyph_draws_in_colour_and_its_current_color_in_the_runs` и
+  `a_refused_svg_glyph_draws_its_outline_and_is_reported_once`
+  (`crates/flui-engine/src/tests/svg_glyph_readback.rs`); бенчмарк `svg_glyph_convert` (1,1 мс
+  в release). Шрифты-образцы генерирует `flui_painting::testing::svg_glyph_font`,
+  `svg_glyph_font_over_strike`, `svg_glyph_font_over_colr` и `svg_paths_font`, а не файлы
+  репозитория. `svgtypes` 0.16 (Apache-2.0 OR MIT) не просит строки в `deny.toml`.
 
 ### T23. Записи против кода
 
@@ -2113,7 +2141,7 @@
   из штриха 136 ppem против эталона с фильтром площади; рост атласа 2048 → 4096 растеризует 0
   глифов; анимация размера 60 кадров растеризует не больше глифов, чем корзин.
 - **Сделано:**
-  - ключ цвета переднего плана ставит `FontRegistry::colr_foreground` на обоих маршрутах и
+  - ключ цвета переднего плана ставит `FontRegistry::color_glyph_foreground` на обоих маршрутах и
     только глифу, чья раскраска COLR читает индекс 0xFFFF (обход графа раскраски, ответ хранится
     у грани); цвет в ключе непрозрачный, альфу прогона несёт экземпляр; тень ключа цвета не
     берёт → `a_colr_foreground_glyph_paints_in_its_runs_colour` (сетка и поле, цвет спана и

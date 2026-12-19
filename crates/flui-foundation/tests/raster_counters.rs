@@ -53,6 +53,7 @@ fn counters(base: u64) -> RasterCounters {
     counters.first_left_out = Some(left_out(base));
     counters.color_glyphs_unplaced = base + 22;
     counters.scene3d_viewports_clamped = base + 23;
+    counters.svg_glyphs_drawn_as_fallback = base + 24;
     counters
 }
 
@@ -98,6 +99,7 @@ fn a_sum_adds_each_count_and_keeps_the_higher_level() {
     expected.first_left_out = Some(left_out(100));
     expected.color_glyphs_unplaced = 122 + 22;
     expected.scene3d_viewports_clamped = 123 + 23;
+    expected.svg_glyphs_drawn_as_fallback = 124 + 24;
     assert_eq!(sum, expected);
 
     // A side with none takes the other's first.
@@ -136,6 +138,7 @@ fn a_sum_saturates_every_count() {
     full.ktx2_levels_decoded = u64::MAX;
     full.ktx2_images_refused = u64::MAX;
     full.color_glyphs_unplaced = u64::MAX;
+    full.svg_glyphs_drawn_as_fallback = u64::MAX;
     full.inbox_wait_us = u64::MAX;
     full.raster_cpu_us = u64::MAX;
     full.chunks_left_out = u64::MAX;
@@ -158,6 +161,7 @@ fn a_sum_saturates_every_count() {
     assert_eq!(sum.ktx2_levels_decoded, u64::MAX);
     assert_eq!(sum.ktx2_images_refused, u64::MAX);
     assert_eq!(sum.color_glyphs_unplaced, u64::MAX);
+    assert_eq!(sum.svg_glyphs_drawn_as_fallback, u64::MAX);
     assert_eq!(sum.inbox_wait_us, u64::MAX);
     assert_eq!(sum.raster_cpu_us, u64::MAX);
     assert_eq!(sum.chunks_left_out, u64::MAX);

@@ -15,7 +15,8 @@ use flui_painting::glyphs::{GlyphContent, GlyphKey};
 use flui_painting::paint::Clip;
 use flui_painting::styling::Color;
 use flui_painting::testing::{
-    SbixStrike, colrv1_gradient_font, colrv1_large_font, colrv1_variable_font, sbix_strikes_font,
+    SbixStrike, SvgDocument, colrv1_gradient_font, colrv1_large_font, colrv1_variable_font,
+    sbix_strikes_font, svg_glyph_font,
 };
 use flui_painting::typography::{FontStyle, FontVariation, OpenTypeTag, TextSpan, TextStyle};
 use flui_painting::{FontCollection, ShapedParagraph};
@@ -518,4 +519,34 @@ fn an_unplaced_count_outlives_the_atlas_a_font_source_replaces() {
     let (kept, carried) = counts.expect("the frame draws");
     assert_eq!(kept, 1, "precondition: the unplaced glyph is counted");
     assert_eq!(carried, 1, "the count survives the atlas's replacement");
+}
+
+/// The `SVG ` glyphs the atlas's rasterizer refused are counted by the
+/// painter once read: replacing the atlas for another font namespace keeps a
+/// refusal no report read yet (ADR-0476 §4).
+#[test]
+fn an_svg_refusal_count_outlives_the_atlas_a_font_source_replaces() {
+    let refused = r#"<svg xmlns="http://www.w3.org/2000/svg"><g id="glyph1"><filter id="f"/><rect width="10" height="10"/></g></svg>"#;
+    let paragraph = colour_paragraph(
+        svg_glyph_font(&[SvgDocument::plain(1..=1, refused)], &[]),
+        TextStyle::new()
+            .with_font_size(32.0)
+            .with_font_family("SvgTest"),
+        "A",
+    );
+    let (device, queue) = test_device_and_queue();
+    let mut counts = None;
+    render_to_rgba(&device, &queue, 64, wgpu::Color::WHITE, |painter| {
+        painter.draw_paragraph(&paragraph, Point::new(0.0, 0.0), Color::BLACK);
+        painter.draw_paragraph(&paragraph, Point::new(0.0, 0.0), Color::BLACK);
+        painter.select_font_source(crate::frame::protocol::FontSource::Ordinary, true);
+        let carried = painter.take_svg_glyphs_drawn_as_fallback();
+        let taken = painter.take_svg_glyphs_drawn_as_fallback();
+        counts = Some((carried, taken));
+    });
+    assert_eq!(
+        counts,
+        Some((1, 0)),
+        "(the refusal carried past the replacement, a second read)"
+    );
 }

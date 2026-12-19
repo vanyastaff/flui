@@ -370,10 +370,10 @@ impl<'a> ShapedRun<'a> {
     /// `dy × scale`; both then add the whole pixels of `whole` and `offset`.
     /// Its bitmap is rasterized at `font_size × scale` rounded to
     /// [`GlyphKey::SIZE_STEP`] ([`GlyphKey::rounded_size`]). The key carries
-    /// no `COLR` foreground: the colour a glyph is drawn in is the
+    /// no colour-glyph foreground: the colour a glyph is drawn in is the
     /// renderer's to resolve (the span's, or the paragraph's), and it keys
     /// the glyph with it through
-    /// [`FontRegistry::colr_foreground`](crate::glyphs::FontRegistry::colr_foreground).
+    /// [`FontRegistry::color_glyph_foreground`](crate::glyphs::FontRegistry::color_glyph_foreground).
     ///
     /// A glyph's column, row and bin thus depend on the bits of `offset`
     /// alone: two calls with the same `offset` and `whole`s that differ by
@@ -465,9 +465,10 @@ impl GridPlacement {
         let (column, raw_bin) = SubpixelBin::split(horizontal);
         // Embedded bitmap strikes (`CBDT`/`sbix`/`EBDT`) ignore subpixel X
         // offsets during rasterization, so collapsing them to `Zero` avoids
-        // 4x duplicate entries on the RGBA8 color atlas page. COLR vector
-        // glyphs apply `x_bin` in their root CTM and keep subpixel binning.
-        let bin = if !self.key.has_colr && self.key.has_bitmaps {
+        // 4x duplicate entries on the RGBA8 color atlas page. COLR and SVG
+        // vector glyphs apply `x_bin` in their root CTM and keep subpixel
+        // binning.
+        let bin = if !self.key.has_vector_color() && self.key.has_bitmaps {
             SubpixelBin::Zero
         } else {
             raw_bin

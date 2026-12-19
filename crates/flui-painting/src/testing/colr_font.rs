@@ -79,6 +79,12 @@ pub fn colrv1_foreground_font() -> Vec<u8> {
 /// glyph too large to composite.
 #[must_use]
 pub fn colrv1_large_font() -> Vec<u8> {
+    square_glyph_font("ColrLarge", large_red_square_tables())
+}
+
+/// The `COLR` and `CPAL` tables of [`colrv1_large_font`]: `'A'` a red square
+/// scaled by 1.99 twice about the origin.
+pub(super) fn large_red_square_tables() -> Vec<([u8; 4], Vec<u8>)> {
     let mut colr = colrv1_base_glyph_list();
     // Two PaintScale (Format 16, 8 bytes) at offsets 44 and 52.
     for _ in 0..2 {
@@ -97,10 +103,7 @@ pub fn colrv1_large_font() -> Vec<u8> {
     be_u16(&mut colr, 0); // paletteIndex 0: red
     be_i16(&mut colr, 0x4000); // alpha 1.0
 
-    square_glyph_font(
-        "ColrLarge",
-        vec![(*b"COLR", colr), (*b"CPAL", red_palette())],
-    )
+    vec![(*b"COLR", colr), (*b"CPAL", red_palette())]
 }
 
 /// Builds a minimal spec-valid variable OpenType font with one axis,

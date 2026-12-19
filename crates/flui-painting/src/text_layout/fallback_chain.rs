@@ -127,7 +127,7 @@ impl HostOrder {
 /// canonicalised, so a path through a symlink still matches), a
 /// [`FaceRef::Family`] by the collection's family name. A face the
 /// collection does not hold is left out. A face with colour glyph tables
-/// (`COLR`, `CBDT`, `sbix`) is left out of the script and common lists: in a
+/// (`COLR`, `SVG `, `CBDT`, `sbix`) is left out of the script and common lists: in a
 /// text list it would shape the spaces and digits of ordinary text (the
 /// defect `font_resolve` exists for). It goes to the emoji list instead,
 /// after the faces the host named there, so a host that does not tell its
@@ -280,7 +280,7 @@ fn has_colour_tables(font: &parley::fontique::FontInfo) -> bool {
         return false;
     };
     skrifa::FontRef::from_index(blob.as_ref(), font.index()).is_ok_and(|face| {
-        [b"COLR", b"CBDT", b"sbix"]
+        [b"COLR", b"SVG ", b"CBDT", b"sbix"]
             .into_iter()
             .any(|tag| face.table_data(skrifa::Tag::new(tag)).is_some())
     })
@@ -624,12 +624,17 @@ mod tests {
     }
 
     /// `bytes` with its first table renamed `COLR`: a face that reads as
-    /// one with colour glyph tables. The directory stays sorted only when
-    /// that first table sorts after `COLR` (here `OS/2`).
+    /// one with colour glyph tables.
     fn with_colour_table(bytes: &[u8]) -> Vec<u8> {
+        with_first_table_named(bytes, *b"COLR")
+    }
+
+    /// `bytes` with its first table, `OS/2`, renamed `tag`. The directory
+    /// stays sorted while `tag` sorts before the lowercase tag that follows.
+    fn with_first_table_named(bytes: &[u8], tag: [u8; 4]) -> Vec<u8> {
         let mut out = bytes.to_vec();
         assert_eq!(&out[12..16], b"OS/2", "the fixture's first table");
-        out[12..16].copy_from_slice(b"COLR");
+        out[12..16].copy_from_slice(&tag);
         out
     }
 
@@ -709,15 +714,25 @@ mod tests {
 
     /// A colour face the host names only in a text list, as Android 6 does
     /// with its untagged emoji family, leads the emoji generic and stays out
-    /// of every text list. Fails if the face is dropped instead of moved.
+    /// of every text list, whichever colour table it carries. Fails if the
+    /// face is dropped instead of moved, or if a table is not read as colour.
     #[test]
     fn a_colour_face_in_a_text_list_moves_to_the_emoji_generic() {
+        for tag in [*b"COLR", *b"SVG "] {
+            a_colour_face_moves_to_the_emoji_generic(tag);
+        }
+    }
+
+    fn a_colour_face_moves_to_the_emoji_generic(tag: [u8; 4]) {
         use super::super::system_fallback::{FaceRef, ScriptCode, SystemFallback};
         use super::resolve;
 
         const DECOY: &[u8] = include_bytes!("../../assets/fonts/decoy-wide-space.ttf");
         let mut collection = fixture_collection();
-        collection.register_fonts(Blob::new(Arc::new(with_colour_table(DECOY))), None);
+        collection.register_fonts(
+            Blob::new(Arc::new(with_first_table_named(DECOY, tag))),
+            None,
+        );
 
         let family = |name: &str| FaceRef::Family(name.to_owned());
         let system = SystemFallback::none("en-US")
@@ -739,7 +754,8 @@ mod tests {
         );
         let decoy = ids(&mut collection, &["FLUI Decoy Emoji"]);
 
-        assert!(!hani.contains(&decoy[0]), "Hani: {hani:?}");
-        assert_eq!(emoji, [decoy, common].concat());
+        let tag = String::from_utf8_lossy(&tag);
+        assert!(!hani.contains(&decoy[0]), "{tag}: Hani: {hani:?}");
+        assert_eq!(emoji, [decoy, common].concat(), "{tag}");
     }
 }

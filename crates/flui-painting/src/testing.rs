@@ -20,6 +20,7 @@ mod colr_font;
 mod font_file;
 #[cfg(feature = "decode")]
 mod gain_map_jpeg;
+mod svg_font;
 
 pub use bitmap_font::{SbixStrike, sbix_strike_font, sbix_strikes_font};
 pub use colr_font::{
@@ -27,6 +28,10 @@ pub use colr_font::{
 };
 #[cfg(feature = "decode")]
 pub use gain_map_jpeg::{GainMapForm, gain_mapped_jpeg};
+pub use svg_font::{
+    SvgDocument, gzip_member, svg_glyph_font, svg_glyph_font_over_colr, svg_glyph_font_over_strike,
+    svg_paths_font,
+};
 
 use crate::paint::BlendMode;
 use crate::{Canvas, DisplayList, FontCollection, HostFontFeed, HostFonts, TextContext};

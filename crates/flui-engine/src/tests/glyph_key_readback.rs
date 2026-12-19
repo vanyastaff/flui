@@ -1,8 +1,8 @@
 //! A glyph's atlas key holds what its bitmap depends on: a text colour
-//! reaches the key only of a `COLR` glyph whose paint reads the foreground,
-//! made opaque, and a text shadow keys no colour at all
-//! (`FontRegistry::colr_foreground`). A colour animation of any other glyph
-//! rasterizes it once.
+//! reaches the key only of a colour glyph a form of which reads the
+//! foreground, made opaque, and a text shadow keys no colour at all
+//! (`FontRegistry::color_glyph_foreground`). A colour animation of any other
+//! glyph rasterizes it once.
 
 use std::sync::Arc;
 

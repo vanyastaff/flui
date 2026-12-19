@@ -878,17 +878,35 @@ fn decode_bc5(width: u32, height: u32, blocks: &[u8]) -> Vec<u8> {
     out
 }
 
-pub(crate) fn decompress_zlib_exact(compressed: &[u8], expected: usize) -> Option<Vec<u8>> {
+/// Why [`inflate_within`] returned no bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum InflateFailure {
+    /// The stream inflates past the limit; the inflate stopped there.
+    PastLimit,
+    /// The stream is not one of its format, or ends early.
+    Malformed,
+}
+
+/// `compressed`, a `format` stream, inflated into a writer that refuses the
+/// write that would take it past `limit` bytes, which stops the inflate
+/// there: the inflated bytes and the stream's checksum (zlib's Adler-32).
+pub(crate) fn inflate_within(
+    compressed: &[u8],
+    format: yazi::Format,
+    limit: usize,
+) -> Result<(Vec<u8>, Option<u32>), InflateFailure> {
     struct BoundedVecWriter<'a> {
         out: &'a mut Vec<u8>,
         limit: usize,
+        past_limit: bool,
     }
     impl std::io::Write for BoundedVecWriter<'_> {
         fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
             if self.out.len().saturating_add(buf.len()) > self.limit {
+                self.past_limit = true;
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::WriteZero,
-                    "zlib stream exceeds declared uncompressed byte length",
+                    "the stream inflates past its byte limit",
                 ));
             }
             self.out.extend_from_slice(buf);
@@ -899,19 +917,32 @@ pub(crate) fn decompress_zlib_exact(compressed: &[u8], expected: usize) -> Optio
         }
     }
 
-    let mut out = Vec::with_capacity(expected.min(65_536));
+    let mut out = Vec::with_capacity(limit.min(65_536));
     let mut decoder = yazi::Decoder::new();
-    decoder.set_format(yazi::Format::Zlib);
-    let checksum = {
-        let mut writer = BoundedVecWriter {
-            out: &mut out,
-            limit: expected,
-        };
-        let mut stream = decoder.stream(&mut writer);
-        stream.write(compressed).ok()?;
-        let (_, checksum) = stream.finish().ok()?;
-        checksum
+    decoder.set_format(format);
+    let mut writer = BoundedVecWriter {
+        out: &mut out,
+        limit,
+        past_limit: false,
     };
+    let mut stream = decoder.stream(&mut writer);
+    let inflated = match stream.write(compressed) {
+        Ok(()) => stream.finish(),
+        Err(error) => {
+            drop(stream);
+            Err(error)
+        }
+    };
+    let checksum = match inflated {
+        Ok((_, checksum)) => checksum,
+        Err(_) if writer.past_limit => return Err(InflateFailure::PastLimit),
+        Err(_) => return Err(InflateFailure::Malformed),
+    };
+    Ok((out, checksum))
+}
+
+pub(crate) fn decompress_zlib_exact(compressed: &[u8], expected: usize) -> Option<Vec<u8>> {
+    let (out, checksum) = inflate_within(compressed, yazi::Format::Zlib, expected).ok()?;
     if out.len() != expected {
         return None;
     }

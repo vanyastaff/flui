@@ -390,6 +390,10 @@ impl Visit for TelemetryFields {
                 self.has_raster = true;
                 self.raster.color_glyphs_unplaced = value;
             }
+            "svg_glyphs_drawn_as_fallback" => {
+                self.has_raster = true;
+                self.raster.svg_glyphs_drawn_as_fallback = value;
+            }
             "scene3d_viewports_clamped" => {
                 self.has_raster = true;
                 self.raster.scene3d_viewports_clamped = value;

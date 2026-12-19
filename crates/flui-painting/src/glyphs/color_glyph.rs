@@ -24,9 +24,12 @@ pub enum ColorImage {
         /// The image's height in pixels.
         height: u32,
     },
-    /// The glyph's `COLR` paint at this size is `width × height` pixels,
-    /// more than `max_axis` on a side, which the compositor does not draw:
-    /// the raster is the glyph's outline instead.
+    /// The glyph's colour paint at this size (its `COLR` paint, or its `SVG `
+    /// glyph where no `COLR` paint fits) is `width × height` pixels, more
+    /// than `max_axis` on a side, which the compositor does not draw: the
+    /// raster is the glyph's outline instead. A paint whose layers or passes
+    /// would cover more pixels than their bounds has a smaller `max_axis`
+    /// than the canvas's own.
     Oversized {
         /// The paint's width in pixels.
         width: u32,
@@ -37,9 +40,10 @@ pub enum ColorImage {
     },
 }
 
-/// Whether `glyph_id` of `font` draws as a colour image at some size: it has
-/// a `COLR` paint, or an embedded colour bitmap, in the order
-/// `FontRasterizer` tries them.
+/// Whether `glyph_id` of `font` draws as a colour image at some size from a
+/// `COLR` paint or an embedded colour bitmap. The registry asks it beside
+/// the `SVG ` glyph the subset reads, which `FontRasterizer` tries between
+/// the two.
 pub(super) fn is_color_glyph(
     font: &FontRef<'_>,
     glyph_id: u16,

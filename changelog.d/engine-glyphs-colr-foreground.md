@@ -1,6 +1,6 @@
 ### Added
 
-- **`flui-painting`**: `FontRegistry::colr_foreground` keys a `COLR` glyph whose paint reads the
+- **`flui-painting`**: `FontRegistry::color_glyph_foreground` keys a `COLR` glyph whose paint reads the
   foreground (`CPAL` index `0xFFFF`) with the text's colour, made opaque, and leaves every other
   key as it was; `GlyphKey::rounded_size` and `GlyphKey::SIZE_STEP` give the quarter pixel a key's
   size is rounded to. The `testing` kit adds `colrv1_foreground_font` and `sbix_strike_font`.
@@ -8,7 +8,7 @@
 ### Changed
 
 - **`flui-painting`**: `ShapedRun::placed_glyphs` keys no `COLR` foreground; the renderer keys it
-  through `FontRegistry::colr_foreground`. A glyph smaller than an eighth of a device pixel keys
+  through `FontRegistry::color_glyph_foreground`. A glyph smaller than an eighth of a device pixel keys
   size zero and draws nothing.
 
 ### Fixed

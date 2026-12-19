@@ -1,6 +1,7 @@
 //! What a glyph key holds of the size and the colour it is drawn at: the
 //! size rounded to `GlyphKey::SIZE_STEP` (ADR-0416 §5), and a foreground
-//! only for a `COLR` glyph whose paint reads one (ADR-0413 §2).
+//! only for a colour glyph a `COLR` paint or `SVG ` glyph of which reads one
+//! (ADR-0413 §2, ADR-0476 §3).
 
 use std::sync::Arc;
 
@@ -10,14 +11,31 @@ use flui_painting::glyphs::{
 };
 use flui_painting::styling::Color;
 use flui_painting::testing::{
-    SbixStrike, colrv1_foreground_font, colrv1_gradient_font, colrv1_large_font,
-    colrv1_variable_font, sbix_strike_font, sbix_strikes_font,
+    SbixStrike, SvgDocument, colrv1_foreground_font, colrv1_gradient_font, colrv1_large_font,
+    colrv1_variable_font, sbix_strike_font, sbix_strikes_font, svg_glyph_font,
+    svg_glyph_font_over_colr,
 };
 
 const FACE: FaceKey = FaceKey {
     blob_id: 7,
     index: 0,
 };
+
+/// A face whose `SVG ` table draws glyph 1, the square, in `currentColor`,
+/// and refuses glyph 2 for its filter.
+fn svg_font() -> Vec<u8> {
+    let text = r#"<svg xmlns="http://www.w3.org/2000/svg"><rect id="glyph1" x="50" y="-800" width="800" height="800" fill="currentColor"/><g id="glyph2"><filter id="f"/><rect width="10" height="10"/></g></svg>"#;
+    svg_glyph_font(&[SvgDocument::plain(1..=2, text)], &[])
+}
+
+/// A face whose glyph 1 is both `colrv1_large_font`'s red square of 3.2 em
+/// and an `SVG ` square of one em filled with `fill`.
+fn svg_over_colr(fill: &str) -> Vec<u8> {
+    let text = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg"><rect id="glyph1" x="50" y="-800" width="800" height="800" fill="{fill}"/></svg>"#
+    );
+    svg_glyph_font_over_colr(&[SvgDocument::plain(1..=1, &text)])
+}
 
 /// A key's size is the nearest quarter pixel, a half step away from zero;
 /// a size under half a step, of either sign, is `0.0`, which the rasterizer
@@ -77,16 +95,23 @@ pub(crate) fn a_key_rounds_its_size_to_the_step_and_a_size_under_half_a_step_dra
     );
 }
 
-/// `FontRegistry::colr_foreground` keys the text's colour, made opaque, on a
-/// `COLR` glyph whose paint reads `CPAL` index `0xFFFF`, and leaves every
-/// other key as it was: a face without `COLR`, a `COLR` glyph painting
-/// palette colours only, a glyph of a `COLR` face that has no colour paint,
-/// a face the registry does not hold.
+/// `FontRegistry::color_glyph_foreground` keys the text's colour, made
+/// opaque, on a glyph a colour form of which reads it: a `COLR` paint of
+/// `CPAL` index `0xFFFF`, an `SVG ` glyph painting `currentColor`, the
+/// latter also under a `COLR` paint of palette colours, which the rasterizer
+/// gives way to where it draws nothing. It leaves every other key as it was:
+/// a face without either table, a `COLR` glyph painting palette colours
+/// only, with or without an `SVG ` glyph of fixed colours, a glyph of a
+/// `COLR` face that has no colour paint, an `SVG ` glyph drawn as its
+/// outline, a face the registry does not hold.
 pub(crate) fn only_a_glyph_whose_colour_paint_reads_the_foreground_is_keyed_with_it() {
     let faces = [
         (1, colrv1_foreground_font()),
         (2, colrv1_gradient_font()),
         (3, sbix_strike_font(8, 1, 1, &[255, 0, 0, 255])),
+        (5, svg_font()),
+        (6, svg_over_colr("currentColor")),
+        (7, svg_over_colr("#00f")),
     ]
     .map(|(blob_id, bytes)| (FaceKey { blob_id, index: 0 }, bytes));
     let mut registry = FontRegistry::new();
@@ -95,14 +120,40 @@ pub(crate) fn only_a_glyph_whose_colour_paint_reads_the_foreground_is_keyed_with
             .register_face(*face, Arc::new(bytes.clone()) as FontBytes)
             .expect("the generated font is a face");
     }
-    let [foreground, gradient, strike] = faces.map(|(face, _)| face);
+    let [
+        foreground,
+        gradient,
+        strike,
+        svg,
+        current_over_colr,
+        fixed_over_colr,
+    ] = faces.map(|(face, _)| face);
     let unheld = FaceKey {
         blob_id: 4,
         index: 0,
     };
     let translucent = Color::rgba(10, 20, 30, 128);
     // (row, face, glyph, foreground the key holds)
-    let rows: [(&str, FaceKey, u16, Option<[u8; 4]>); 5] = [
+    let rows: [(&str, FaceKey, u16, Option<[u8; 4]>); 9] = [
+        (
+            "an SVG glyph painting currentColor",
+            svg,
+            1,
+            Some([10, 20, 30, 255]),
+        ),
+        ("an SVG glyph drawn as its outline", svg, 2, None),
+        (
+            "an SVG glyph painting currentColor under a COLR paint of the palette",
+            current_over_colr,
+            1,
+            Some([10, 20, 30, 255]),
+        ),
+        (
+            "an SVG glyph of a fixed colour under a COLR paint of the palette",
+            fixed_over_colr,
+            1,
+            None,
+        ),
         (
             "a COLR glyph painting the foreground",
             foreground,
@@ -129,7 +180,7 @@ pub(crate) fn only_a_glyph_whose_colour_paint_reads_the_foreground_is_keyed_with
         let key = GlyphKey::new(face, glyph, 32.0, SubpixelBin::Zero);
         // Twice: the second answer comes from what the first found.
         for pass in ["first", "second"] {
-            let keyed = registry.colr_foreground(key, translucent);
+            let keyed = registry.color_glyph_foreground(key, translucent);
             if keyed.foreground() != want
                 || keyed.with_foreground([0; 4]) != key.with_foreground([0; 4])
             {
@@ -144,8 +195,9 @@ pub(crate) fn only_a_glyph_whose_colour_paint_reads_the_foreground_is_keyed_with
 }
 
 /// `FontRegistry::is_color_glyph` names the glyphs the rasterizer draws in
-/// colour: a `COLR` glyph and a colour bitmap glyph, not an outline glyph of
-/// a `COLR` face nor a glyph of a face the registry does not hold.
+/// colour: a `COLR` glyph, an `SVG ` glyph the subset reads and a colour
+/// bitmap glyph, not an outline glyph of a `COLR` face, an `SVG ` glyph the
+/// subset refuses, nor a glyph of a face the registry does not hold.
 pub(crate) fn the_face_names_its_color_glyphs() {
     let faces = [
         (1, colrv1_gradient_font()),
@@ -153,6 +205,7 @@ pub(crate) fn the_face_names_its_color_glyphs() {
             2,
             sbix_strike_font(8, 16, 16, &[255, 0, 0, 255].repeat(256)),
         ),
+        (4, svg_font()),
     ]
     .map(|(blob_id, bytes)| (FaceKey { blob_id, index: 0 }, bytes));
     let mut registry = FontRegistry::new();
@@ -161,15 +214,17 @@ pub(crate) fn the_face_names_its_color_glyphs() {
             .register_face(*face, Arc::new(bytes.clone()) as FontBytes)
             .expect("the generated font is a face");
     }
-    let [colr, strike] = faces.map(|(face, _)| face);
+    let [colr, strike, svg] = faces.map(|(face, _)| face);
     let unheld = FaceKey {
         blob_id: 3,
         index: 0,
     };
     // (row, face, glyph, whether it draws in colour)
-    let rows: [(&str, FaceKey, u16, bool); 4] = [
+    let rows: [(&str, FaceKey, u16, bool); 6] = [
         ("a COLR glyph", colr, 1, true),
         ("a COLR face's outline glyph", colr, 2, false),
+        ("an SVG glyph", svg, 1, true),
+        ("an SVG glyph the subset refuses", svg, 2, false),
         ("a bitmap glyph", strike, 1, true),
         ("a face the registry does not hold", unheld, 1, false),
     ];
@@ -215,6 +270,7 @@ pub(crate) fn a_color_image_lies_where_its_raster_lies() {
         (2, sbix_strikes_font(&strikes)),
         (3, colrv1_variable_font()),
         (4, colrv1_large_font()),
+        (5, svg_font()),
     ]
     .map(|(blob_id, bytes)| (FaceKey { blob_id, index: 0 }, bytes));
     let mut raster = FontRasterizer::new();
@@ -224,7 +280,7 @@ pub(crate) fn a_color_image_lies_where_its_raster_lies() {
             .register_face(*face, Arc::new(bytes.clone()) as FontBytes)
             .expect("the generated font is a face");
     }
-    let [colr, strikes, variable, large] = faces.map(|(face, _)| face);
+    let [colr, strikes, variable, large, svg] = faces.map(|(face, _)| face);
     let variable_glyph = 1;
     let heavy = raster
         .fonts_mut()
@@ -235,7 +291,13 @@ pub(crate) fn a_color_image_lies_where_its_raster_lies() {
         skew_degrees: 14,
     };
     let key = |face, glyph, size, bin| GlyphKey::new(face, glyph, size, bin);
-    let rows: [(&str, GlyphKey); 12] = [
+    let rows: [(&str, GlyphKey); 15] = [
+        ("SVG at 32 px", key(svg, 1, 32.0, SubpixelBin::Zero)),
+        ("SVG at 128 px", key(svg, 1, 128.0, SubpixelBin::Two)),
+        (
+            "SVG at 128 px, synthetic italic",
+            key(svg, 1, 128.0, SubpixelBin::One).with_synthesis(italic),
+        ),
         ("COLR at 32 px", key(colr, 1, 32.0, SubpixelBin::Zero)),
         ("COLR at 128 px", key(colr, 1, 128.0, SubpixelBin::Two)),
         (
@@ -305,6 +367,7 @@ pub(crate) fn a_color_image_lies_where_its_raster_lies() {
             .and_then(|(_, found)| *found)
     };
     for (one, other) in [
+        ("SVG at 128 px", "SVG at 128 px, synthetic italic"),
         ("COLR at 128 px", "COLR at 128 px, synthetic italic"),
         ("strikes at 24 px", "strikes at 40 px"),
         (
