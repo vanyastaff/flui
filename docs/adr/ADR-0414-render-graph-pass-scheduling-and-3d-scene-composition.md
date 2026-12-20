@@ -15,7 +15,7 @@ How do `flui-painting`, `flui-layer` and `flui-engine` represent 3D scenes and s
 ## Decision drivers
 
 - Zero heap allocations when compiling and materializing a warmed pass graph (`warm_frame_allocations`).
-- Automatic RAW, WAW and WAR dependency ordering, dead-pass culling from live outputs, `StoreOp::Discard` after a transient attachment's final read, and pooled texture aliasing across non-overlapping `[first_pass, last_pass]` lifetimes.
+- Declaration-order scheduling over forward RAW and WAW dependencies, dead-pass culling from live outputs, `StoreOp::Discard` after a transient attachment's final touch, and pooled texture aliasing across non-overlapping `[first_pass, last_pass]` lifetimes.
 - Seam-enforced recursion and untrusted-asset bounds in `flui-painting` (`SurfacePicture`, `MAX_SURFACE_DEPTH = 8`, `.glb` primitive and vertex budgets) so `flui-layer` and `flui-engine` never disagree on what a scene contains.
 - Synchronous, single-device execution inside `FramePainter` with no second GPU context or external 3D engine runtime.
 
@@ -41,7 +41,7 @@ Chosen option: 1, because a small retained-scratch DAG inside `flui-engine` give
 
 ### Confirmation
 
-- `culls_unread_transient_writes`, `rejects_transient_read_without_preceding_writer`, `orders_reader_before_later_writer_via_war_dependency`, and `synthesizes_tbdr_discard_and_aliases_disjoint_transients` (`crates/flui-engine/src/graph.rs`) pin declaration-order graph compilation, dead-pass culling, fail-closed transient reads, and transient aliasing.
+- `culls_unread_transient_writes`, `rejects_transient_read_without_preceding_writer`, `keeps_declaration_order_between_reader_and_later_overwriter`, and `synthesizes_tbdr_discard_and_aliases_disjoint_transients` (`crates/flui-engine/src/graph.rs`) pin declaration-order graph compilation, dead-pass culling, fail-closed transient reads, and transient aliasing.
 - `warm_rect_gradient_text_record_allocates_nothing` and `warm_frame_graph_with_200_transients_allocates_nothing` (`crates/flui-engine/tests/warm_frame_allocations.rs`) pin zero heap allocations across warm `RenderGraph` and `FrameGraph` build, compile and `TransientBindings::materialize`.
 - `scene3d_contract` (`crates/flui-painting/tests/scene3d_contract.rs`), `scene3d_readback` (`crates/flui-engine/src/tests/scene3d_readback.rs`) and `card_scene_readback` (`crates/flui-engine/src/tests/card_scene_readback.rs`) pin `.glb` bounds, `SurfaceDepthError`, SAH BVH raycasting, PBR readback, 260-mesh single-frame residency and order-independent `WBOIT`.
 

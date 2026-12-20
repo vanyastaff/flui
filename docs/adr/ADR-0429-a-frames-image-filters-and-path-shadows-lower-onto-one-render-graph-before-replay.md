@@ -111,10 +111,12 @@ impl FrameGraph {
 
 ### §2 Schedule
 
-Edges are built from each texture's last earlier writer and readers, so they all point forward,
-and the compiled schedule is the declaration order with dead passes removed. Liveness intervals
-and first-fit aliasing (exact descriptor) run in that order, which is the order replay encodes.
-The one cycle left, a pass that reads a texture it writes, is still `CompileError::CycleDetected`.
+Edges (`RAW` and `WAW`) are built from each texture's last earlier writer, so they all point
+forward, and the compiled schedule is the declaration order with dead passes removed. Liveness
+intervals and first-fit aliasing (exact descriptor) run in that order, which is the order replay
+encodes. A pass that reads a transient texture with no earlier writer is rejected with
+`CompileError::UnwrittenTransient`, and the one cycle left, a pass that reads a texture it
+writes, is `CompileError::CycleDetected`.
 A `PassKind::Copy` pass writes its texture by `copy_texture_to_texture`; the compiler gives it a
 load and a store like any write, and replay clears the copy's target first only where the copy
 leaves texels unwritten (a resample's transparent halo). A group snapshot no later read copies

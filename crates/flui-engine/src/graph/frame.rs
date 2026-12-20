@@ -219,6 +219,7 @@ impl FrameGraph {
         self.plans.clear();
         self.steps.clear();
         self.chain.clear();
+        self.pass_slots.clear();
         self.snapshots.clear();
         self.snapshot_scope = 0;
         self.format = Some(format);
@@ -914,4 +915,62 @@ pub(crate) fn transient_bytes(graph: &RenderGraph) -> (u64, u64) {
         }
     }
     (declared, slots.iter().map(|(_, bytes)| bytes).sum())
+}
+
+#[cfg(all(test, feature = "testing"))]
+mod tests {
+    use super::*;
+
+    /// A failed `finish` after a scheduled frame must leave no stale
+    /// `pass_slots` behind from the earlier frame.
+    ///
+    /// Red-check: remove `self.pass_slots.clear()` from `FrameGraph::begin`,
+    /// and `frame.is_scheduled(scheduled_step)` reads frame 1's slot `0` and
+    /// returns `true`.
+    #[test]
+    fn failed_finish_clears_previous_frames_scheduled_pass_slots() {
+        let device = crate::tests::support::noop_device();
+        let mut pool = TexturePool::with_capacity(device, 8);
+        let mut frame = FrameGraph::default();
+
+        let scheduled_step = {
+            let mut builder = frame.begin(wgpu::TextureFormat::Rgba8Unorm, 8192, &mut pool);
+            let target = builder.import_attachment("target");
+            let input = builder.filter_input((64, 64));
+            let _ = builder.filter_chain(input, &[], &[], (64, 64), target);
+            input
+        };
+        frame.finish(&mut pool).expect("frame 1 compiles");
+        assert!(frame.is_scheduled(scheduled_step));
+
+        let unwritten = {
+            let builder = frame.begin(wgpu::TextureFormat::Rgba8Unorm, 8192, &mut pool);
+            let target = builder.frame.graph.import_texture("target", true);
+            let stale = builder.frame.graph.create_transient(
+                "unwritten",
+                TransientTextureDesc {
+                    width: 64,
+                    height: 64,
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    sample_count: 1,
+                },
+            );
+            let pass = builder
+                .frame
+                .graph
+                .add_pass("bad_pass", PassKind::Composite, |p| {
+                    p.read(stale).write_color(target, None);
+                });
+            assert_eq!(pass, scheduled_step.pass);
+            stale
+        };
+        assert_eq!(
+            frame.finish(&mut pool),
+            Err(CompileError::UnwrittenTransient(unwritten))
+        );
+        assert!(
+            !frame.is_scheduled(scheduled_step),
+            "unscheduled PassId(0) of a failed frame must not inherit frame 1's slot"
+        );
+    }
 }

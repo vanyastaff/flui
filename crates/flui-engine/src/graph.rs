@@ -398,7 +398,7 @@ mod tests {
     }
 
     #[test]
-    fn orders_reader_before_later_writer_via_war_dependency() {
+    fn keeps_declaration_order_between_reader_and_later_overwriter() {
         let mut graph = RenderGraph::new();
         let imported_src = graph.import_texture("imported_src", false);
         let surface = graph.import_texture("surface", true);
@@ -424,14 +424,14 @@ mod tests {
                 .write_color(surface, Some(wgpu::Color::BLACK));
         });
 
-        let schedule = graph.compile().expect("WAR DAG compiles");
+        let schedule = graph.compile().expect("declaration-order DAG compiles");
         let order: Vec<PassId> = schedule.passes.iter().map(|p| p.id).collect();
         let reader_pos = order.iter().position(|&id| id == reader).unwrap();
         let writer_pos = order.iter().position(|&id| id == overwriter).unwrap();
         let combine_pos = order.iter().position(|&id| id == combine).unwrap();
         assert!(
             reader_pos < writer_pos && writer_pos < combine_pos,
-            "WAR edge must keep reader ({reader_pos}) before overwriter ({writer_pos}): {order:?}"
+            "declaration order must keep reader ({reader_pos}) before overwriter ({writer_pos}): {order:?}"
         );
     }
 
