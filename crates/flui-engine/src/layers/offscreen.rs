@@ -140,6 +140,7 @@ impl GpuReplay {
             src_uv_min: [0.0, 0.0],
             src_uv_max: [1.0, 1.0],
             clip: None,
+            foreground_is_coverage: false,
         };
         let prepared = fg_result.and_then(|()| {
             self.prepare_viewport_binding(device, pipelines, resources)

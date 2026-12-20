@@ -906,6 +906,7 @@ impl GpuReplay {
                     clip: group_clip.as_ref(),
                     attachment_to_root: op.attachment_to_root,
                     scissor: op.scissor,
+                    foreground_is_coverage: false,
                 },
                 &mut ReplayContext {
                     viewport_size,

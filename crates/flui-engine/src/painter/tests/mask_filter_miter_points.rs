@@ -645,3 +645,283 @@ fn a_hairline_point_draws_one_device_pixel() {
         }
     }
 }
+
+/// Every SDF shape (`draw_rect`, `draw_rrect`, `draw_rsuperellipse`,
+/// `draw_circle`, `draw_oval`) with `Paint::mask_filter` and no shader blurs
+/// when stroked across all four `BlurStyle` variants, and blurs when filled
+/// across all 29 `BlendMode` variants without wiping pixels outside its blur
+/// halo (ADR-0455 §2).
+///
+/// Red-check: drop the `draw_path` fallback in `shapes.rs` and unshaded
+/// stroked shapes or non-`SrcOver` filled shapes draw sharp; drop
+/// `FOREGROUND_IS_COVERAGE` in `advanced_blend.wgsl` and `Clear`, `Src`,
+/// `SrcIn`, `SrcOut`, `DstIn`, `DstAtop`, `Modulate`, and `Plus` fail on the
+/// blurred fringe or wipe the tile's corners outside the halo.
+#[test]
+fn mask_filter_shapes_blur_strokes_and_every_blend_mode() {
+    use flui_foundation::geometry::RSuperellipse;
+
+    let (device, queue) = test_device_and_queue();
+    let render_texture_rgba = |clear: wgpu::Color, draw: &mut dyn FnMut(&mut FramePainter)| {
+        let (target, _) = crate::tests::support::create_target(
+            &device,
+            "mask filter blend target",
+            SIZE,
+            SIZE,
+            READBACK_FORMAT,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        );
+        let mut painter = FramePainter::with_shared_device(
+            Arc::clone(&device),
+            Arc::clone(&queue),
+            READBACK_FORMAT,
+            (SIZE, SIZE),
+        );
+        let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+        painter.begin_frame().expect("frame begins");
+        draw(&mut painter);
+        painter
+            .render_to_texture_with_load(&target, wgpu::LoadOp::Clear(clear), &mut encoder)
+            .expect("render_to_texture_with_load succeeds");
+        painter.submit_encoder(encoder).expect("submit");
+        painter.finish_frame();
+        crate::tests::support::readback_bytes(&device, &queue, &target, SIZE, SIZE)
+    };
+    let box_rect = Rect::from_ltrb(36.0, 36.0, 92.0, 92.0);
+    let rrect = RRect::from_rect_circular(box_rect, 8.0);
+    let rse = RSuperellipse::from_rect_circular(box_rect, 8.0);
+    let oval_rect = Rect::from_ltrb(32.0, 36.0, 96.0, 92.0);
+
+    // 1. All 5 shapes stroked (width 8, outer ink edge at y = 32, inner ink
+    //    edge at y = 40 along x = 64) across all 4 `BlurStyle`s.
+    type DrawShape = fn(&mut FramePainter, &Paint);
+    let draw_rect_fn: DrawShape = |p, paint| {
+        p.draw_rect(Rect::from_ltrb(36.0, 36.0, 92.0, 92.0), paint);
+    };
+    let draw_rrect_fn: DrawShape = |p, paint| {
+        p.draw_rrect(
+            RRect::from_rect_circular(Rect::from_ltrb(36.0, 36.0, 92.0, 92.0), 8.0),
+            paint,
+        );
+    };
+    let draw_rse_fn: DrawShape = |p, paint| {
+        p.draw_rsuperellipse(
+            RSuperellipse::from_rect_circular(Rect::from_ltrb(36.0, 36.0, 92.0, 92.0), 8.0),
+            paint,
+        );
+    };
+    let draw_circle_fn: DrawShape = |p, paint| {
+        p.draw_circle(Point::new(64.0, 64.0), 28.0, paint);
+    };
+    let draw_oval_fn: DrawShape = |p, paint| {
+        p.draw_oval(Rect::from_ltrb(32.0, 36.0, 96.0, 92.0), paint);
+    };
+    let shape_draws: [(&str, DrawShape); 5] = [
+        ("rect", draw_rect_fn),
+        ("rrect", draw_rrect_fn),
+        ("rsuperellipse", draw_rse_fn),
+        ("circle", draw_circle_fn),
+        ("oval", draw_oval_fn),
+    ];
+
+    for (shape_name, draw_shape) in shape_draws {
+        let render_stroke = |style: BlurStyle| {
+            let filter = MaskFilter::blur(style, 4.0).expect("positive sigma");
+            let paint = Paint::stroke(Color::RED, 8.0).with_mask_filter(filter);
+            render_to_rgba(&device, &queue, SIZE, wgpu::Color::BLACK, |painter| {
+                draw_shape(painter, &paint);
+            })
+        };
+        let normal = render_stroke(BlurStyle::Normal);
+        let solid = render_stroke(BlurStyle::Solid);
+        let outer = render_stroke(BlurStyle::Outer);
+        let inner = render_stroke(BlurStyle::Inner);
+        let sample = |rgba: &[u8], x: u32, y: u32| pixel_at(rgba, SIZE, x, y)[0];
+
+        // Along x = 64: stroke band spans y in [32, 40] (mid-band y = 36),
+        // exterior halo at y = 29, interior hole halo at y = 43, deep centre y = 64.
+        assert!(
+            (40..235).contains(&sample(&normal, 64, 36)),
+            "{shape_name} Normal stroke mid-band should be softened by blur, got {}",
+            sample(&normal, 64, 36)
+        );
+        assert!(
+            (15..180).contains(&sample(&normal, 64, 29)),
+            "{shape_name} Normal stroke should glow outside at (64, 29), got {}",
+            sample(&normal, 64, 29)
+        );
+        assert_eq!(
+            sample(&normal, 64, 64),
+            0,
+            "{shape_name} Normal stroke deep hole centre stays empty"
+        );
+
+        assert_eq!(
+            sample(&solid, 64, 36),
+            255,
+            "{shape_name} Solid stroke mid-band must remain opaque"
+        );
+        assert!(
+            (15..180).contains(&sample(&solid, 64, 29)),
+            "{shape_name} Solid stroke must glow outside"
+        );
+
+        assert_eq!(
+            sample(&outer, 64, 36),
+            0,
+            "{shape_name} Outer stroke band must be empty"
+        );
+        assert!(
+            (15..180).contains(&sample(&outer, 64, 29)),
+            "{shape_name} Outer stroke must glow outside"
+        );
+        assert!(
+            (15..180).contains(&sample(&outer, 64, 43)),
+            "{shape_name} Outer stroke must glow into inner hole"
+        );
+
+        assert!(
+            (40..235).contains(&sample(&inner, 64, 36)),
+            "{shape_name} Inner stroke mid-band must be lit"
+        );
+        assert_eq!(
+            sample(&inner, 64, 29),
+            0,
+            "{shape_name} Inner stroke outside must be empty"
+        );
+    }
+
+    // 2. All 29 `BlendMode`s on a blurred circle of radius 22 at (64, 64) with
+    //    `sigma = 4.0` (blur reach ~13 px, so `tile.output` covers roughly
+    //    [29, 99] x [29, 99]; pixel (31, 31) lies inside `tile.output`'s
+    //    top-left corner at distance 46.7 > 22 + 13 = 35 from the centre, so
+    //    its blurred coverage is 0 and destination-replacing modes must leave
+    //    the destination untouched there!).
+    let destination = Color::rgba(200, 120, 60, 255);
+    let source = Color::rgba(40, 220, 100, 180);
+    let filter = MaskFilter::blur(BlurStyle::Normal, 4.0).expect("positive sigma");
+    let premul = |c: Color| {
+        let [r, g, b, a] = c.to_rgba_f32_array();
+        [r * a, g * a, b * a, a]
+    };
+
+    // Measure exact tile coverage from white-over-black `SrcOver` at centre
+    // (64, 64), fringe (42, 64) on the circle's left edge r = 22, tile corner
+    // (31, 31), and far corner (4, 4).
+    let mask_rgba = render_to_rgba(&device, &queue, SIZE, wgpu::Color::BLACK, |painter| {
+        painter.draw_circle(
+            Point::new(64.0, 64.0),
+            22.0,
+            &Paint::fill(Color::WHITE).with_mask_filter(filter),
+        );
+    });
+    let cov_at = |x: u32, y: u32| f32::from(pixel_at(&mask_rgba, SIZE, x, y)[0]) / 255.0;
+    let cov_center = cov_at(64, 64);
+    let cov_fringe = cov_at(42, 64);
+    let cov_tile_corner = cov_at(31, 31);
+    assert!(
+        cov_center > 0.98,
+        "precondition: centre is covered ({cov_center})"
+    );
+    assert!(
+        (0.35..0.65).contains(&cov_fringe),
+        "precondition: edge is half-covered ({cov_fringe})"
+    );
+    assert_eq!(
+        cov_tile_corner, 0.0,
+        "precondition: tile corner (31, 31) has zero coverage"
+    );
+
+    let dst_pm = premul(destination);
+    let dst_u8 = destination.to_rgba8();
+    for mode in crate::shaders::ALL_BLEND_MODES {
+        let blended_pm = premul(source.blend(destination, mode));
+        let expected_at = |cov: f32| -> [u8; 4] {
+            std::array::from_fn(|ch| {
+                ((dst_pm[ch] + cov * (blended_pm[ch] - dst_pm[ch])).clamp(0.0, 1.0) * 255.0).round()
+                    as u8
+            })
+        };
+        let rgba = render_texture_rgba(wgpu::Color::BLACK, &mut |painter| {
+            painter.draw_rect(
+                Rect::from_xywh(0.0, 0.0, f64::from(SIZE), f64::from(SIZE)),
+                &Paint::fill(destination),
+            );
+            painter.draw_circle(
+                Point::new(64.0, 64.0),
+                22.0,
+                &Paint::fill(source)
+                    .with_blend_mode(mode)
+                    .with_mask_filter(filter),
+            );
+        });
+        for (label, (x, y), want) in [
+            ("centre", (64, 64), expected_at(cov_center)),
+            ("fringe", (42, 64), expected_at(cov_fringe)),
+            ("tile corner", (31, 31), dst_u8),
+            ("far corner", (4, 4), dst_u8),
+        ] {
+            let got = pixel_at(&rgba, SIZE, x, y);
+            let ok = got.iter().zip(want).all(|(&g, w)| g.abs_diff(w) <= 4);
+            assert!(
+                ok,
+                "circle {mode:?} at {label} ({x}, {y}): expected {want:?} (+/-4), got {got:?}"
+            );
+        }
+    }
+
+    // 3. Verify the remaining 4 shapes (`rect`, `rrect`, `rsuperellipse`,
+    //    `oval`) also blur and preserve exterior destination under `Clear`,
+    //    `Src`, `Plus`, and `Multiply`.
+    for mode in [
+        flui_painting::paint::BlendMode::Clear,
+        flui_painting::paint::BlendMode::Src,
+        flui_painting::paint::BlendMode::Plus,
+        flui_painting::paint::BlendMode::Multiply,
+    ] {
+        let full_blend = premul(source.blend(destination, mode));
+        let full_u8: [u8; 4] =
+            std::array::from_fn(|ch| (full_blend[ch].clamp(0.0, 1.0) * 255.0).round() as u8);
+        for (shape_name, draw_shape, fringe_pt) in [
+            ("rect", draw_rect_fn, (36_u32, 64_u32)),
+            ("rrect", draw_rrect_fn, (36, 64)),
+            ("rsuperellipse", draw_rse_fn, (36, 64)),
+            ("oval", draw_oval_fn, (32, 64)),
+        ] {
+            let _ = (rrect, rse, oval_rect, box_rect);
+            let rgba = render_texture_rgba(wgpu::Color::BLACK, &mut |painter| {
+                painter.draw_rect(
+                    Rect::from_xywh(0.0, 0.0, f64::from(SIZE), f64::from(SIZE)),
+                    &Paint::fill(destination),
+                );
+                draw_shape(
+                    painter,
+                    &Paint::fill(source)
+                        .with_blend_mode(mode)
+                        .with_mask_filter(filter),
+                );
+            });
+            let centre_px = pixel_at(&rgba, SIZE, 64, 64);
+            let fringe_px = pixel_at(&rgba, SIZE, fringe_pt.0, fringe_pt.1);
+            let far_px = pixel_at(&rgba, SIZE, 4, 4);
+            assert!(
+                centre_px
+                    .iter()
+                    .zip(full_u8)
+                    .all(|(&g, w)| g.abs_diff(w) <= 4),
+                "{shape_name} {mode:?} centre: expected {full_u8:?}, got {centre_px:?}"
+            );
+            assert_eq!(
+                far_px, dst_u8,
+                "{shape_name} {mode:?} outside halo must stay {dst_u8:?}"
+            );
+            // On the edge (`cov ~= 0.5`), the blurred pixel lies strictly
+            // between `dst_u8` and `full_u8` on at least one channel.
+            assert!(
+                fringe_px != dst_u8 && fringe_px != full_u8,
+                "{shape_name} {mode:?} fringe {fringe_pt:?} must be feathered, got {fringe_px:?} \
+                 (dst {dst_u8:?}, full {full_u8:?})"
+            );
+        }
+    }
+}

@@ -259,27 +259,27 @@ pub(crate) fn shadow_extent_spreads_by_the_largest_scale_on_both_axes() {
 
 /// A draw an engine route blurs through its paint's mask filter (a
 /// rectangle, an oval, a rounded rectangle and superellipse, a circle, a line,
-/// a path) covers three sigma of the blur and a pixel past its ink, spread on
-/// both axes of the target: under `scale(4, 0.25)` the compressed axis gets
-/// the full reach times four. An image, whose mask filter is dropped
-/// (ADR-0455 §2), and the same rectangle without a mask filter, spread
-/// nothing.
+/// a set of points, a path) covers three sigma of the blur and a pixel past
+/// its ink, spread on both axes of the target: under `scale(4, 0.25)` the
+/// compressed axis gets the full reach times four. An image, whose mask filter
+/// is dropped (ADR-0455 §2), and the same rectangle without a mask filter,
+/// spread nothing.
 ///
 /// Red-check: return `extent` unchanged from `mask_blurred` and every blurred
 /// row covers its bare ink only.
 pub(crate) fn a_mask_filter_extent_spreads_by_its_blur() {
     use flui_foundation::geometry::{Point, RRect, RSuperellipse};
     use flui_painting::DamageExtent;
-    use flui_painting::paint::{BlurStyle, Image, MaskFilter, Path};
+    use flui_painting::paint::{BlurStyle, Image, MaskFilter, Path, PointMode, StrokeJoin};
 
     let rect = Rect::from_xywh(10.0, 20.0, 30.0, 40.0);
     let sigma = 4.0;
     // Three sigma and a pixel.
     let reach = 13.0;
-    let blurred = Paint::fill(Color::RED)
-        .with_mask_filter(MaskFilter::blur(BlurStyle::Normal, sigma).expect("a positive sigma"));
+    let filter = MaskFilter::blur(BlurStyle::Normal, sigma).expect("a positive sigma");
+    let blurred = Paint::fill(Color::RED).with_mask_filter(filter);
     type Draw<'a> = &'a dyn Fn(&mut flui_painting::Canvas, &Paint);
-    let draws: [(&str, Draw<'_>, Rect<f64>); 7] = [
+    let draws: [(&str, Draw<'_>, Rect<f64>); 10] = [
         ("rectangle", &|c, p| c.draw_rect(rect, p), rect),
         ("oval", &|c, p| c.draw_oval(rect, p), rect),
         (
@@ -302,6 +302,37 @@ pub(crate) fn a_mask_filter_extent_spreads_by_its_blur() {
             &|c, p| c.draw_line(Point::new(10.0, 20.0), Point::new(40.0, 20.0), p),
             // A fill-style line reaches two stroke widths of at least one pixel.
             Rect::from_ltrb(8.0, 18.0, 42.0, 22.0),
+        ),
+        (
+            "points (width 0 hairline)",
+            &|c, p| c.draw_points_with_mode(PointMode::Points, vec![Point::new(10.0, 20.0)], p),
+            Rect::from_ltrb(8.0, 18.0, 12.0, 22.0),
+        ),
+        (
+            "points (lines)",
+            &|c, p| {
+                c.draw_points_with_mode(
+                    PointMode::Lines,
+                    vec![Point::new(10.0, 20.0), Point::new(40.0, 20.0)],
+                    p,
+                );
+            },
+            Rect::from_ltrb(8.0, 18.0, 42.0, 22.0),
+        ),
+        (
+            "points (polygon)",
+            &|c, p| {
+                c.draw_points_with_mode(
+                    PointMode::Polygon,
+                    vec![
+                        Point::new(10.0, 20.0),
+                        Point::new(40.0, 20.0),
+                        Point::new(40.0, 50.0),
+                    ],
+                    p,
+                );
+            },
+            Rect::from_ltrb(8.0, 18.0, 42.0, 52.0),
         ),
         ("path", &|c, p| c.draw_path(&Path::rectangle(rect), p), rect),
     ];
@@ -332,6 +363,61 @@ pub(crate) fn a_mask_filter_extent_spreads_by_its_blur() {
         canvas.draw_image(Image::from_rgba8(1, 1, vec![255; 4]), rect, Some(&blurred));
     });
     assert_eq!(sharp.damage_extent(), Some(DamageExtent::rect(rect)));
+
+    // Stroked points of positive width and mitred polylines combine their
+    // stroke reach in `rect` with the `3 * sigma + 1` blur spread.
+    let stroked_point = flui_painting::testing::record(|canvas| {
+        canvas.draw_points_with_mode(
+            PointMode::Points,
+            vec![Point::new(50.0, 60.0)],
+            &Paint::stroke(Color::RED, 6.0).with_mask_filter(filter),
+        );
+    });
+    assert_eq!(
+        stroked_point.damage_extent(),
+        Some(DamageExtent::Bounded {
+            rect: Rect::from_ltrb(38.0, 48.0, 62.0, 72.0),
+            spread: reach,
+        }),
+        "stroked point width 6"
+    );
+    let stroked_lines = flui_painting::testing::record(|canvas| {
+        canvas.draw_points_with_mode(
+            PointMode::Lines,
+            vec![Point::new(10.0, 20.0), Point::new(40.0, 20.0)],
+            &Paint::stroke(Color::RED, 6.0).with_mask_filter(filter),
+        );
+    });
+    assert_eq!(
+        stroked_lines.damage_extent(),
+        Some(DamageExtent::Bounded {
+            rect: Rect::from_ltrb(-2.0, 8.0, 52.0, 32.0),
+            spread: reach,
+        }),
+        "stroked lines width 6"
+    );
+    let mitred_poly = flui_painting::testing::record(|canvas| {
+        canvas.draw_points_with_mode(
+            PointMode::Polygon,
+            vec![
+                Point::new(16.0, 56.0),
+                Point::new(60.0, 64.0),
+                Point::new(16.0, 72.0),
+            ],
+            &Paint::stroke(Color::RED, 12.0)
+                .with_stroke_join(StrokeJoin::Miter)
+                .with_stroke_miter_limit(8.0)
+                .with_mask_filter(filter),
+        );
+    });
+    assert_eq!(
+        mitred_poly.damage_extent(),
+        Some(DamageExtent::Bounded {
+            rect: Rect::from_ltrb(16.0, 56.0, 60.0, 72.0).expand(48.0),
+            spread: reach,
+        }),
+        "mitred polygon width 12 limit 8"
+    );
 }
 
 /// A line and a point are stroked whatever the paint's style: the renderer

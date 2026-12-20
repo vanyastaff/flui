@@ -26,6 +26,7 @@ pub(crate) struct GroupCompositeSpec<'a> {
     pub clip: Option<&'a GroupClip>,
     pub attachment_to_root: [f64; 6],
     pub scissor: crate::record::command_ir::ScissorRect,
+    pub foreground_is_coverage: bool,
 }
 
 impl GpuReplay {
@@ -65,6 +66,7 @@ impl GpuReplay {
                 clip,
                 attachment_to_root: context.attachment_to_root,
                 scissor,
+                foreground_is_coverage: false,
             },
             &mut crate::replay::ReplayContext {
                 viewport_size,
@@ -96,6 +98,7 @@ impl GpuReplay {
             clip,
             attachment_to_root,
             scissor,
+            foreground_is_coverage,
         } = spec;
         let viewport_size = ctx.viewport_size;
         let surface_format = ctx.surface_format;
@@ -166,7 +169,8 @@ impl GpuReplay {
         // coverage into source alpha. Binary masks instead discard the outside
         // and use fixed-function blending, including on view-only targets.
         let reads_destination = mode.is_advanced()
-            || (chain.has_antialias() && crate::pipelines::variants::coverage_must_not_fold(mode));
+            || ((foreground_is_coverage || chain.has_antialias())
+                && crate::pipelines::variants::coverage_must_not_fold(mode));
         let composite_result = if reads_destination {
             (|| -> Result<()> {
                 let Some(destination) = target.texture else {
@@ -186,6 +190,7 @@ impl GpuReplay {
                     src_uv_min: [uv[0], uv[1]],
                     src_uv_max: [uv[2], uv[3]],
                     clip: None,
+                    foreground_is_coverage,
                 };
                 pipelines.ensure_filters(device);
                 flush_advanced_layer(

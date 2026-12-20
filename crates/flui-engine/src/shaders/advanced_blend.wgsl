@@ -32,7 +32,13 @@
 
 // ── Uniforms ─────────────────────────────────────────────────────────────────
 
-import package::blend_math::blend_composite;
+import package::blend_math::{BLEND_MODULATE, blend_composite, blend_porter_duff_covered};
+
+// Bit 8 of `BlendUniforms.mode`: the foreground texture is a coverage mask
+// `(c, c, c, c)` rather than a saved layer, so Porter-Duff modes feather by `c`
+// (`mix(dst, blend(src, dst), c)`) instead of replacing transparent texels
+// across the tile's whole box.
+const FOREGROUND_IS_COVERAGE: u32 = 256u;
 
 override clamp_plus: bool = true;
 
@@ -190,7 +196,13 @@ fn fs_main(in: VsOutput) -> @location(0) vec4<f32> {
     let bd_uv = (in.frag_pos.xy - blend.copy_origin) / blend.copy_extent;
     let bd_pm = textureSample(backdrop_tex, blend_sampler, bd_uv);
 
-    let result = blend_composite(blend.mode, fg_pm_adjusted, bd_pm, clamp_plus);
+    let mode = blend.mode & 255u;
+    var result: vec4<f32>;
+    if (blend.mode & FOREGROUND_IS_COVERAGE) != 0u && mode <= BLEND_MODULATE {
+        result = blend_porter_duff_covered(mode, fg_pm_adjusted, fg_pm.a, bd_pm, clamp_plus);
+    } else {
+        result = blend_composite(mode, fg_pm_adjusted, bd_pm, clamp_plus);
+    }
 
     // ── Hard clip ──────────────────────────────────────────────────────────
     //
