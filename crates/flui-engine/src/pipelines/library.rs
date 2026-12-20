@@ -237,4 +237,54 @@ mod tests {
         discard_payload(caught.into_payload().expect("the unwind was caught"));
         assert_eq!(set.take_pipeline_builds(), 3);
     }
+
+    /// Adopting a warmed set for a format the library does not yet hold stamps
+    /// the library's current registered programs onto it, dropping any program
+    /// the set carried from an earlier order.
+    ///
+    /// Red-check: push `set` in `PipelineLibrary::adopt` without calling
+    /// `adopt_programs` and `bgra` keeps `stale`'s registered pipeline.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn adopt_stamps_the_librarys_registered_programs_onto_a_new_formats_set() {
+        let Some((device, _queue)) =
+            crate::tests::support::try_test_device_and_queue("library adopt programs")
+        else {
+            return;
+        };
+        let mut library =
+            super::PipelineLibrary::on_frame(&device, None, wgpu::TextureFormat::Rgba8Unorm);
+        let program = flui_painting::paint::FragmentProgram::try_new(
+            "stale",
+            "fn flui_fragment(_c: vec2<f32>, _uv: vec2<f32>) -> vec4<f32> {
+                return vec4<f32>(0.0, 0.5, 0.0, 1.0);
+            }",
+            0,
+        )
+        .expect("valid program");
+        let stale = crate::pipelines::registered::Programs::default()
+            .with(crate::ProgramDraws::new(program))
+            .expect("list takes program");
+        let mut bgra = PipelineSet::on_frame(&device, None, wgpu::TextureFormat::Bgra8Unorm);
+        bgra.adopt_programs(&stale);
+        bgra.build_programs(&device).expect("program builds");
+        assert_eq!(
+            bgra.fragment_programs
+                .as_ref()
+                .map_or(0, |cache| cache.registered_pipelines().len()),
+            1,
+        );
+
+        library.adopt(wgpu::TextureFormat::Bgra8Unorm, bgra);
+        let held = library
+            .set(wgpu::TextureFormat::Bgra8Unorm)
+            .expect("library adopted bgra");
+        assert_eq!(
+            held.fragment_programs
+                .as_ref()
+                .map_or(0, |cache| cache.registered_pipelines().len()),
+            0,
+            "the adopted set dropped the unregistered program"
+        );
+    }
 }

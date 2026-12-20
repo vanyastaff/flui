@@ -1104,17 +1104,20 @@ fn a_registration_past_the_bound_is_refused_and_an_unregistration_waits_for_noth
 /// `give_back_memory` and the draw after the fault and trim builds `0`.
 #[test]
 fn step_warmup_adopts_queued_sets_with_current_programs_and_trim_reclaims_kept_library() {
-    let Some((mut context, rgba, mut mint)) = context_and_slot() else {
+    let Some(mut context) = context_or_skip() else {
         return;
     };
+    let mut mint = SlotMint::default();
     let registered = program();
+    // Register before any slot attaches so `self.pipelines` stays `None` while
+    // the worker builds `rgba`'s `Warmed::Library` and `bgra`'s `Warmed::Set`.
     context
         .register_fragment_program(ProgramDraws::new(registered.clone()))
         .expect("the program compiles");
-    // `register_fragment_program` took `rgba`'s first set; order a second
-    // format with `registered` on the list, let the worker build it, then
-    // unregister `registered` and panic the worker on a third order before any
-    // frame adopts `bgra`.
+    let rgba = mint.mint().expect("a slot id");
+    context
+        .attach_offscreen(rgba, (SIDE, SIDE), FORMAT)
+        .expect("the first slot attaches");
     let bgra = mint.mint().expect("a slot id");
     context
         .attach_offscreen(bgra, (SIDE, SIDE), wgpu::TextureFormat::Bgra8Unorm)
@@ -1127,12 +1130,12 @@ fn step_warmup_adopts_queued_sets_with_current_programs_and_trim_reclaims_kept_l
 
     assert!(
         context.step_warmup(web_time::Duration::ZERO),
-        "step_warmup adopts the queued sets and builds the next slice"
+        "step_warmup adopts the queued library and set when `self.pipelines` is `None`"
     );
     assert_eq!(
         context.registered_program_pipelines(),
         0,
-        "adopting `bgra`'s queued set stamped the empty registered list onto it"
+        "adopting the queued library and set stamped the empty registered list onto both"
     );
 
     // Draw an unregistered program, fault a frame so the painter is torn and
