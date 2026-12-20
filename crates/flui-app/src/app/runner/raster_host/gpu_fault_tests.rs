@@ -146,7 +146,7 @@ fn a_panic_in_settle_late_faults_is_kept_when_follow_up_work_also_panics() {
     let arm_wake_panic = Arc::new(AtomicBool::new(false));
     let panic_on_wake = Arc::clone(&arm_wake_panic);
     let mut ui_runtime = UiRuntime::try_new(
-        crate::app::window_test_support::headless_test_window(),
+        Rc::new(flui_platform::testing::MockWindow::new()) as Rc<dyn flui_platform::PlatformWindow>,
         1.0,
         RuntimeHostServices::new(
             Arc::new(move || {
