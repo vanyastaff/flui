@@ -789,6 +789,10 @@ fn value_contract() {
                 "rsuperellipse_paths_preserve_split_bounds_and_degenerate_corners",
                 values::rsuperellipse_paths_preserve_split_bounds_and_degenerate_corners,
             ),
+            (
+                "dash_pattern_is_valid_checks_odd_cycle_overflow_and_zero_dashes",
+                values::dash_pattern_is_valid_checks_odd_cycle_overflow_and_zero_dashes,
+            ),
             #[cfg(feature = "serde")]
             (
                 "deserialized_paths_keep_geometry_authoritative",

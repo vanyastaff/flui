@@ -2053,3 +2053,31 @@ pub(crate) fn spoken_text_compares_without_being_built() {
     assert!(equal);
     assert_eq!(allocations, 0, "comparing spoken text built it");
 }
+
+pub(crate) fn dash_pattern_is_valid_checks_odd_cycle_overflow_and_zero_dashes() {
+    use flui_painting::paint::DashPattern;
+
+    assert!(DashPattern::new(vec![10.0, 5.0], 0.0).is_valid());
+    assert!(DashPattern::new(vec![0.0, 10.0], 0.0).is_valid());
+    assert!(DashPattern::new(vec![5.0, 0.0], 0.0).is_valid());
+    assert_eq!(
+        DashPattern::new(vec![5.0, 3.0, 2.0], 0.0).cycle_length(),
+        20.0
+    );
+
+    for invalid in [
+        vec![],
+        vec![0.0, 0.0],
+        vec![-5.0, 10.0],
+        vec![f64::NAN, 10.0],
+        vec![f64::INFINITY, 10.0],
+        vec![f64::MAX, f64::MAX],
+        // Sum is finite (1.2e308), doubled odd cycle overflows f64.
+        vec![6e307, 3e307, 3e307],
+    ] {
+        assert!(
+            !DashPattern::new(invalid.clone(), 0.0).is_valid(),
+            "{invalid:?} must not be valid"
+        );
+    }
+}

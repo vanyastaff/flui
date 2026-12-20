@@ -712,7 +712,8 @@ impl GpuReplay {
                         standalone: is_standalone,
                         mesh: is_mesh,
                         bicubic: img_shader.filter_quality == Some(FilterQuality::High),
-                        vertex_blend: vertex_blend.map(crate::shaders::blend_mode_number),
+                        vertex_blend: vertex_blend
+                            .map(|blend| crate::shaders::blend_mode_number(blend.blend_mode())),
                     }
                     .bits();
                     let (inv_row0, inv_row1) = invert_3x3_affine(img_shader.transform);

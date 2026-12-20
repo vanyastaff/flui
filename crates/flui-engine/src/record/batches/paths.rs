@@ -1319,7 +1319,7 @@ impl DrawBatcher {
                 colors,
                 shader_points: tex_coords.unwrap_or(vertices),
                 indices: &self.scratch_indices,
-                blend_mode: blend_mode.blend_mode(),
+                blend_mode,
             };
             Self::draw_textured_vertices(target, state, mesh, paint, image_shader);
             return;
@@ -1362,7 +1362,7 @@ impl DrawBatcher {
     /// mesh's bounds: each vertex carries its unit position in the bounds, the point
     /// `shader_points` names for it relative to the bounds' origin, and its colour
     /// premultiplied, which `blend_mode` combines with the sample.
-    pub(super) fn draw_textured_vertices(
+    fn draw_textured_vertices(
         target: &mut RecordTarget<'_>,
         state: &GpuStateStack,
         mesh: TexturedMesh<'_>,
@@ -1457,12 +1457,12 @@ impl DrawBatcher {
 /// colours if any, the point each vertex samples, its triangle list and how a
 /// colour (the destination) combines with the sample (the source).
 #[derive(Clone, Copy)]
-pub(super) struct TexturedMesh<'a> {
-    pub(super) vertices: &'a [Point<f64>],
-    pub(super) colors: Option<&'a [Color]>,
-    pub(super) shader_points: &'a [Point<f64>],
-    pub(super) indices: &'a [u32],
-    pub(super) blend_mode: BlendMode,
+struct TexturedMesh<'a> {
+    vertices: &'a [Point<f64>],
+    colors: Option<&'a [Color]>,
+    shader_points: &'a [Point<f64>],
+    indices: &'a [u32],
+    blend_mode: flui_painting::paint::VertexBlendMode,
 }
 
 /// Appends to `list` the triangle list `indices` stand for under `mode`: a list
@@ -2037,6 +2037,61 @@ mod tests {
             assert!(error.is_none(), "{error:?}");
             assert_eq!(lyon_calls, 1, "{:?}", paint.dash_pattern);
         }
+
+        // Non-finite path coordinates (`NaN` and `INFINITY`) fault with
+        // `GeometryError::NonFinite` before lyon reads them, and `draw_shadow`
+        // shares the same pre-lyon finiteness and `f32::MAX` guard.
+        let record_shadow = |path: &Path| {
+            let mut batcher = DrawBatcher::new();
+            let mut segment = Box::new(DrawSegment::new());
+            let mut draw_order = Vec::new();
+            let mut pool = SegmentPool::new();
+            let mut target = RecordTarget {
+                segment: &mut segment,
+                order: &mut draw_order,
+                pool: &mut pool,
+            };
+            batcher.draw_shadow(&mut target, &state, path, Color::BLACK, 4.0);
+            (
+                target.segment.budget.error(),
+                batcher.tessellator.lyon_calls(),
+            )
+        };
+        for non_finite in [f64::NAN, f64::INFINITY] {
+            let bad = path_through(non_finite);
+            for (error, calls) in [
+                record_path(
+                    &bad,
+                    &Paint::fill(Color::RED),
+                    crate::record::budget::RecordingBudget::default_frame(),
+                    &state,
+                ),
+                record_shadow(&bad),
+            ] {
+                assert!(
+                    matches!(
+                        error,
+                        Some(crate::record::command_ir::RecordError::Geometry(
+                            crate::error::GeometryError::NonFinite {
+                                context: "path coordinate"
+                            }
+                        ))
+                    ),
+                    "{non_finite}: {error:?}"
+                );
+                assert_eq!(calls, 0);
+            }
+        }
+        let (shadow_far, shadow_calls) = record_shadow(&path_through(1.0e39));
+        assert!(matches!(
+            shadow_far,
+            Some(crate::record::command_ir::RecordError::Geometry(
+                crate::error::GeometryError::Unrepresentable {
+                    context: "path coordinate past f32"
+                }
+            ))
+        ));
+        assert_eq!(shadow_calls, 0);
     }
 
     /// A path with more commands than the frame's element budget has left is
@@ -2073,6 +2128,27 @@ mod tests {
         let (error, lyon_calls) = record_path(&path, &paint, budget, &state);
         assert!(error.is_none(), "{error:?}");
         assert_eq!(lyon_calls, 1);
+
+        // `draw_shadow` enforces the same pre-lyon element budget.
+        let mut batcher = DrawBatcher::new();
+        let mut segment = Box::new(DrawSegment::new());
+        segment.budget = crate::record::budget::RecordingBudget::new(usize::MAX, commands - 1);
+        let mut draw_order = Vec::new();
+        let mut pool = SegmentPool::new();
+        let mut target = RecordTarget {
+            segment: &mut segment,
+            order: &mut draw_order,
+            pool: &mut pool,
+        };
+        batcher.draw_shadow(&mut target, &state, &path, Color::BLACK, 4.0);
+        assert!(matches!(
+            target.segment.budget.error(),
+            Some(crate::record::command_ir::RecordError::Limit {
+                resource: "tessellated path commands",
+                ..
+            })
+        ));
+        assert_eq!(batcher.tessellator.lyon_calls(), 0);
     }
 
     /// A dashed stroke is cached under its pattern: the same dashes again are

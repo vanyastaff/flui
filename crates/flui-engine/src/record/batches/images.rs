@@ -1024,10 +1024,10 @@ impl DrawBatcher {
     ///
     /// Every mode takes the same quad route (`LoadedImage::append`, tiled
     /// images included): without colours, and under `Src`, a sprite is its
-    /// image; under `Modulate` its image tinted by its colour, both scaled by
-    /// the paint's colour; every other mode combines the interpolated sample
-    /// with the sprite's colour through `ImageSourceFilter::sprite_blend` and
-    /// scales the result by the paint's alpha.
+    /// image; under `Modulate` its image tinted by its colour; every other mode
+    /// combines the interpolated sample with the sprite's colour through
+    /// `ImageSourceFilter::sprite_blend`, and in every case the paint's colour
+    /// tints the result.
     #[expect(
         clippy::too_many_arguments,
         reason = "Sprites share one source cache and complete per-sprite affine transforms"
@@ -1092,9 +1092,7 @@ impl DrawBatcher {
                 }
                 (Some(colors), blend) => {
                     let color = colors.get(index).copied().unwrap_or(Color::WHITE);
-                    let tint = paint.map_or(Color::WHITE, |p| {
-                        Color::WHITE.with_opacity(f64::from(p.color.alpha_f32()))
-                    });
+                    let tint = paint.map_or(Color::WHITE, |p| p.color);
                     ImageInk {
                         tint,
                         clip_id,

@@ -240,4 +240,37 @@ fn the_paint_blend_mode_composites_the_atlas() {
         });
         assert_near(mode, centre(&renderer, mode, Some(&plus)), want);
     }
+
+    // `paint.color` RGB tints uniformly across `Modulate` and non-`Modulate`
+    // sprite blends (`Multiply`): opaque white sprite + opaque white colour
+    // under half-alpha green paint reads `[0, 128, 0]` over black in both.
+    let green_tint = Paint::fill(Color::rgba(0, 255, 0, 128));
+    let white_sprite = Image::solid_color(16, 16, Color::WHITE);
+    for mode in [BlendMode::Modulate, BlendMode::Multiply] {
+        let mut canvas = Canvas::new();
+        canvas.draw_rect(
+            Rect::from_xywh(0.0, 0.0, 96.0, 96.0),
+            &Paint::fill(Color::BLACK),
+        );
+        canvas.draw_atlas(
+            white_sprite.clone(),
+            vec![Rect::from_xywh(0.0, 0.0, 16.0, 16.0)],
+            vec![placement()],
+            Some(vec![Color::WHITE]),
+            mode,
+            Some(&green_tint),
+        );
+        let mut builder = SceneBuilder::new();
+        builder.add_picture(canvas.finish());
+        let rgba = renderer
+            .render_scene(&builder.build(), SIZE)
+            .expect("green-tinted atlas renders");
+        let (x, y) = placement().transform_point(8.0, 8.0);
+        let offset = ((y as u32 * SIZE.0 + x as u32) * 4) as usize;
+        assert_near(
+            mode,
+            [rgba[offset], rgba[offset + 1], rgba[offset + 2]],
+            [0.0, 128.0, 0.0],
+        );
+    }
 }
