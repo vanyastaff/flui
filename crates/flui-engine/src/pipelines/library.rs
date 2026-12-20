@@ -246,7 +246,7 @@ mod tests {
     /// `adopt_programs` and `bgra` keeps `stale`'s registered pipeline.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn adopt_stamps_the_librarys_registered_programs_onto_a_new_formats_set() {
+    fn adopt_stamps_current_registered_programs_onto_a_new_format_set() {
         let Some((device, _queue)) =
             crate::tests::support::try_test_device_and_queue("library adopt programs")
         else {
