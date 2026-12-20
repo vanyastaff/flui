@@ -69,58 +69,54 @@ fn clipAlpha(
     device_to_local: vec4<f32>,
     local_origin: vec4<f32>,
 ) -> f32 {
-    if final_clip_consumer.origin_enabled.z != 0 {
-        let mask_coverage = finalClipCoverage(attachment_pos);
-        if mask_coverage <= 0.0 {
-            discard;
-        }
-        return mask_coverage;
-    }
-
+    // Keep a single return and a single discard at exit: mixing early returns
+    // with `discard` triggers FXC D3DCompile error 0x80004005 (`warning X4000`
+    // / "argument pulled into unrelated predicate") on Direct3D 12.
+    var coverage = 1.0;
     let clip_kind = clip_kind_packed & CLIP_KIND_MASK;
-    if clip_kind == 0u || clip_bounds.z <= 0.0 || clip_bounds.w <= 0.0 {
-        return 1.0;
-    }
-    let clip_hard = (clip_kind_packed & CLIP_HARD_BIT) != 0u;
+    if final_clip_consumer.origin_enabled.z != 0 {
+        coverage = finalClipCoverage(attachment_pos);
+    } else if clip_kind != 0u && clip_bounds.z > 0.0 && clip_bounds.w > 0.0 {
+        let clip_hard = (clip_kind_packed & CLIP_HARD_BIT) != 0u;
 
-    // `world_derivatives` was taken in uniform control flow at entry, and
-    // `sdfToAlpha` takes no derivatives of its own, so inactive clips return
-    // above and active clips evaluate only their own `clip_kind` field.
-    let to_local = mat2x2<f32>(device_to_local.xy, device_to_local.zw);
-    let local = to_local * world_pos + local_origin.xy;
-    let clip_half = clip_bounds.zw * 0.5;
-    let clip_p = local - (clip_bounds.xy + clip_half);
+        // `world_derivatives` was taken in uniform control flow at entry, and
+        // `sdfToAlpha` takes no derivatives of its own, so inactive clips skip
+        // this branch and active clips evaluate only their own `clip_kind` field.
+        let to_local = mat2x2<f32>(device_to_local.xy, device_to_local.zw);
+        let local = to_local * world_pos + local_origin.xy;
+        let clip_half = clip_bounds.zw * 0.5;
+        let clip_p = local - (clip_bounds.xy + clip_half);
 
-    var clip_dist = 0.0;
-    var clip_normal = vec2<f32>(0.0);
-    if clip_kind == 1u {
-        clip_dist = sdRoundedBox(clip_p, clip_half, clip_radii);
-        if !clip_hard {
-            clip_normal = sdRoundedBoxNormal(clip_p, clip_half, clip_radii);
+        var clip_dist = 0.0;
+        var clip_normal = vec2<f32>(0.0);
+        if clip_kind == 1u {
+            clip_dist = sdRoundedBox(clip_p, clip_half, clip_radii);
+            if !clip_hard {
+                clip_normal = sdRoundedBoxNormal(clip_p, clip_half, clip_radii);
+            }
+        } else if clip_kind == 2u {
+            clip_dist = sdRoundedSuperellipse(clip_p, clip_half, clip_radii);
+            if !clip_hard {
+                clip_normal = sdRoundedSuperellipseNormal(clip_p, clip_half, clip_radii);
+            }
+        } else {
+            let elliptical_field = ellipticalRoundedBoxField(clip_p, clip_half, clip_radii, clip_radii_y);
+            clip_dist = elliptical_field.x;
+            clip_normal = elliptical_field.yz;
         }
-    } else if clip_kind == 2u {
-        clip_dist = sdRoundedSuperellipse(clip_p, clip_half, clip_radii);
-        if !clip_hard {
-            clip_normal = sdRoundedSuperellipseNormal(clip_p, clip_half, clip_radii);
-        }
-    } else {
-        let elliptical_field = ellipticalRoundedBoxField(clip_p, clip_half, clip_radii, clip_radii_y);
-        clip_dist = elliptical_field.x;
-        clip_normal = elliptical_field.yz;
-    }
 
-    // `Clip::HardEdge`: inside or out, no partial coverage. The half-open
-    // rule matches the SDF's own sign convention: a fragment on the boundary
-    // is inside. `Clip::AntiAlias` feathers the boundary.
-    var coverage = 0.0;
-    if clip_hard {
-        coverage = select(0.0, 1.0, clip_dist <= 0.0);
-    } else {
-        let clip_derivatives = ScreenDerivatives(
-            to_local * world_derivatives.dx,
-            to_local * world_derivatives.dy,
-        );
-        coverage = sdfToAlpha(clip_dist, clip_derivatives, clip_normal);
+        // `Clip::HardEdge`: inside or out, no partial coverage. The half-open
+        // rule matches the SDF's own sign convention: a fragment on the boundary
+        // is inside. `Clip::AntiAlias` feathers the boundary.
+        if clip_hard {
+            coverage = select(0.0, 1.0, clip_dist <= 0.0);
+        } else {
+            let clip_derivatives = ScreenDerivatives(
+                to_local * world_derivatives.dx,
+                to_local * world_derivatives.dy,
+            );
+            coverage = sdfToAlpha(clip_dist, clip_derivatives, clip_normal);
+        }
     }
 
     // Fully clipped-out fragments are DISCARDED, not merely made
