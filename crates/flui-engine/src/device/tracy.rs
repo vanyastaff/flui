@@ -70,7 +70,18 @@ pub(crate) fn kept_zones(
         }
     }
     ordered[..count].sort_unstable_by_key(|zone| (zone.begin, zone.end));
-    Some((frame_zone, ordered.into_iter().take(count)))
+    let mut cursor = frame.begin;
+    let mut monotonic = 0_usize;
+    for index in 0..count {
+        let mut zone = ordered[index];
+        zone.begin = zone.begin.max(cursor);
+        if kept_pair(zone.begin, zone.end).is_some() {
+            cursor = zone.end;
+            ordered[monotonic] = zone;
+            monotonic += 1;
+        }
+    }
+    Some((frame_zone, ordered.into_iter().take(monotonic)))
 }
 
 /// The Tracy context type of `backend`; `None` where Tracy gets no context.
@@ -225,6 +236,8 @@ mod tests {
         let passes = [
             ("second", 400, 450),
             ("kept", 200, 300),
+            ("overlapping", 250, 350),
+            ("subsumed", 310, 340),
             ("unwritten", 0, 400),
             ("reversed", 500, 450),
             ("empty", 600, 600),
@@ -247,6 +260,11 @@ mod tests {
                     label: "kept",
                     begin: 200,
                     end: 300
+                },
+                Zone {
+                    label: "overlapping",
+                    begin: 300,
+                    end: 350
                 },
                 Zone {
                     label: "second",
