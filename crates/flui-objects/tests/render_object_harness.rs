@@ -6470,7 +6470,6 @@ fn harness_skeleton_band_spans_its_paint_anchor() {
 /// draws under an opaque paint, whose alpha would scale the band a second
 /// time: the band reads at the base's alpha, not its square.
 fn harness_skeleton_band_draws_at_the_base_alpha_once() {
-    use flui_layer::Layer;
     use flui_painting::DrawOp;
     let translucent = Color::rgba(200, 200, 200, 128);
     let run = RenderTester::mount(box_node(RenderPaintAnchor::new()).child(box_node(
@@ -6478,24 +6477,13 @@ fn harness_skeleton_band_draws_at_the_base_alpha_once() {
     )))
     .with_size(Size::new(200.0, 20.0))
     .run_frame();
-    let tree = run.layer_tree().expect("a painted frame");
-    let paints: Vec<_> = tree
-        .iter()
-        .filter_map(|(_, node)| match node.layer() {
-            Layer::Picture(picture) => {
-                Some(
-                    picture
-                        .picture()
-                        .iter()
-                        .filter_map(|command| match &command.op {
-                            DrawOp::RRect { paint, .. } => Some(paint.clone()),
-                            _ => None,
-                        }),
-                )
-            }
+    let commands = run.draw_list();
+    let paints: Vec<_> = (&commands)
+        .into_iter()
+        .filter_map(|command| match &command.op {
+            DrawOp::RRect { paint, .. } => Some(paint.clone()),
             _ => None,
         })
-        .flatten()
         .collect();
     assert_eq!(paints.len(), 1, "{paints:?}");
     let Some(Shader::LinearGradient { colors, .. }) = &paints[0].shader else {

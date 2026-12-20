@@ -770,8 +770,11 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
 
 ### Gradients
 
-- **One lowering.** A gradient is `Paint::shader` on a fill; `DrawBatcher::dispatch_shader`
-  carries the paint's blend mode, `anti_alias`, the transform and the four corner radii
+- **One lowering.** A gradient is `Paint::shader` on a fill or stroke; `DrawBatcher::dispatch_shader`
+  carries the paint's blend mode, `anti_alias`, the transform and the four corner radii, and scales
+  each gradient stop's alpha by `Paint::color`'s alpha (`a_gradient_paint_draws_at_its_paint_alpha`;
+  `Shader::Solid` keeps its own RGBA). Every gradient passes `gradient_rule` (`Shader::check_stops`,
+  finite stops, valid radial circles and sweep angles) before any route draws it
   ([ADR-0066](../../docs/adr/ADR-0066-display-list-command-representation.md);
   `gradient_rrect_keeps_per_corner_radii`). A shader on a path, and on every closed form the
   rounded box cannot express (stroked shapes, ovals, arcs, `draw_drrect` rings, `draw_line`),
@@ -788,7 +791,9 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   colour.
 - **Stops are bounded.** Stops live in an `Rgba32Float` texture (GLES 3.0 and WebGL2 have no
   fragment storage buffers), searched by a bounded binary search (`stops.wgsl`). A draw takes at
-  most `MAX_GRADIENT_STOPS`; more is `PreparedResourceLimit`, never truncation.
+  most `MAX_GRADIENT_STOPS`; more is `PreparedResourceLimit`, never truncation, and a segment
+  seals before its stop table exceeds `GRADIENT_STOPS_PER_SEGMENT` (`GRADIENT_STOP_TABLE_ROWS` =
+  2048 rows, the WebGL2 floor).
 - **A gradient dithers** ([ADR-0470](../../docs/adr/ADR-0470-a-colour-and-an-image-carry-wide-gamut-into-the-working-encoding-and-gradients-dither.md)
   §4). `ditherGradientColor` (`stops.wgsl`) adds an 8x8 ordered (Bayer) offset of at most
   `±0.5/255` to the straight encoded colour at the fragment's pixel, whatever the target's
@@ -806,8 +811,8 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
 - **A radial gradient interpolates two circles**
   ([ADR-0116](../../docs/adr/ADR-0116-two-circle-radial-gradients.md)), through one validated
   admission for ordinary and advanced recording.
-- **A mask shader** admits solid and `Clamp` linear, radial and sweep gradients without focal
-  parameters; anything else is a typed error.
+- **A mask shader** admits solid colours and any linear, radial or sweep gradient that meets
+  `gradient_rule` within `MAX_GRADIENT_STOPS`; anything else is `UnsupportedMaskShader`.
 
 ### Shapes and paths
 

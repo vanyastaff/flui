@@ -118,6 +118,11 @@ impl ChunkRecording {
             .iter()
             .map(|draw| (&draw.key, draw.generation))
     }
+
+    /// The gradient stops this recording splices into a segment's stop table.
+    pub(crate) fn gradient_stop_count(&self) -> usize {
+        self.stops.len()
+    }
 }
 
 /// Where each arena a run's range indexes begins: the segment's lengths at a

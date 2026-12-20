@@ -192,7 +192,7 @@ The largest inline payloads are then `RRect`, `ClipRRect`, `ClipRSuperellipse`, 
 `Atlas`, 104 bytes each, and the assertions make a variant that grows past them a build failure.
 `Vertices` and `Atlas` stay inline: moving them out saves nothing while `RRect` is 104 bytes inline.
 
-§4. **Non-finite input is refused at record, by kind, and counted.**
+§4. **Non-finite geometry, perspective transforms and invalid gradients are refused at record, by kind, and counted.**
 
 ```rust
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -221,11 +221,11 @@ decrease. The gradient's fields are public and deserialize, so no constructor ho
 op whose values are finite and whose gradient breaks it counts under `gradients`. A refused op is
 handled by its kind, in a match with no wildcard:
 
-| Op | Under a non-finite CTM or holding a non-finite value |
+| Op | Replacement when refused |
 |---|---|
 | a draw (every painting variant, `Color` and `Paint` included) | omitted |
 | a clip | recorded as an intersection with an empty rectangle: what it would have clipped draws nothing |
-| `SaveLayer` | recorded with `bounds: None`, so the layer opens and its `RestoreLayer` stays paired |
+| `SaveLayer` | recorded with `bounds: None` on a transform, geometry or perspective refusal (and with its finite `bounds` kept when refused only for `gradients`, its broken shader stripped from `paint`), so the layer opens and its `RestoreLayer` stays paired |
 | `Save`, `Restore`, `RestoreLayer` | recorded under the identity: they hold no geometry, and every scope stays balanced |
 
 Each refusal counts in `RefusedOps` (saturating). A draw of an image, an atlas, a vertex mesh, an

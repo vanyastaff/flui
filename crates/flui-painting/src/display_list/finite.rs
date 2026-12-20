@@ -24,7 +24,9 @@ use crate::styling::Color;
 /// draws.
 ///
 /// A refused draw is left out, a refused clip clips everything until its
-/// scope's restore, a refused save-layer opens unbounded, and a scope marker
+/// scope's restore, a save-layer refused for its transform or geometry opens
+/// unbounded (while one refused only for its paint's gradient keeps its finite
+/// bounds with the shader stripped), and a scope marker
 /// under a refused transform is kept under the identity (ADR-0306 §4,
 /// ADR-0465 §2). A draw counted in
 /// [`dropped_mask_filters`](Self::dropped_mask_filters) is not refused: it is
@@ -217,7 +219,12 @@ pub(crate) fn replacement(op: DrawOp, reason: RefusalReason) -> Replacement {
                 paint: Arc::new(Paint::fill(Color::TRANSPARENT)),
             })
         }
-        DrawOp::SaveLayer { paint, .. } => {
+        DrawOp::SaveLayer { bounds, paint } => {
+            let bounds = if reason == RefusalReason::Gradient {
+                bounds
+            } else {
+                None
+            };
             let paint = if PaintVerdict::of(&paint).admits() {
                 paint
             } else {
@@ -227,10 +234,7 @@ pub(crate) fn replacement(op: DrawOp, reason: RefusalReason) -> Replacement {
                         .with_anti_alias(paint.anti_alias),
                 )
             };
-            Replacement::Replaced(DrawOp::SaveLayer {
-                bounds: None,
-                paint,
-            })
+            Replacement::Replaced(DrawOp::SaveLayer { bounds, paint })
         }
         DrawOp::Save => Replacement::Marker(DrawOp::Save),
         DrawOp::Restore => Replacement::Marker(DrawOp::Restore),
@@ -453,6 +457,9 @@ fn stops_finite(stops: Option<&Vec<f64>>) -> bool {
 }
 
 fn shader_finite(shader: &Shader) -> bool {
+    let Some((shader, _)) = shader.try_unwrap_color_space() else {
+        return false;
+    };
     match shader {
         Shader::LinearGradient {
             from, to, stops, ..
@@ -487,7 +494,7 @@ fn shader_finite(shader: &Shader) -> bool {
         Shader::Image(ImageShader { transform, .. }) => transform
             .as_ref()
             .is_none_or(|rows| rows.iter().flatten().all(|value| value.is_finite())),
-        Shader::InColorSpace { shader, .. } => shader_finite(shader),
+        Shader::InColorSpace { .. } => false,
         Shader::Fragment(fragment) => fragment
             .uniform_bytes()
             .as_chunks::<4>()

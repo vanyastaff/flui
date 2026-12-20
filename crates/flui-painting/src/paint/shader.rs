@@ -295,23 +295,28 @@ impl Shader {
     #[inline]
     #[must_use]
     pub fn color_count(&self) -> usize {
-        match self {
+        match self.unwrap_color_space().0 {
             Shader::LinearGradient { colors, .. }
             | Shader::RadialGradient { colors, .. }
             | Shader::SweepGradient { colors, .. } => colors.len(),
             Shader::Solid { .. } => 1,
-            Shader::Image(_) | Shader::Fragment(_) => 0,
-            Shader::InColorSpace { shader, .. } => shader.color_count(),
+            Shader::Image(_) | Shader::Fragment(_) | Shader::InColorSpace { .. } => 0,
         }
     }
 
     /// Evaluate a gradient's color stops in `color_space` (`Srgb`, `LinearSrgb`, or `Oklab`).
     #[must_use]
     pub fn with_color_space(self, color_space: GradientColorSpace) -> Self {
-        let base = match self {
-            Shader::InColorSpace { shader, .. } => *shader,
-            other => other,
-        };
+        let mut base = self;
+        for _ in 0..MAX_COLOR_SPACE_WRAPPERS {
+            match base {
+                Shader::InColorSpace { shader, .. } => base = *shader,
+                other => {
+                    base = other;
+                    break;
+                }
+            }
+        }
         if color_space == GradientColorSpace::Srgb {
             return base;
         }
@@ -326,16 +331,34 @@ impl Shader {
         }
     }
 
-    /// Unwrap an optional [`Shader::InColorSpace`] wrapper into `(inner_shader, color_space)`.
+    /// Unwrap [`Shader::InColorSpace`] wrappers (up to 16 levels, outermost
+    /// colour space kept) into `(inner_shader, color_space)`.
     #[must_use]
     pub fn unwrap_color_space(&self) -> (&Self, GradientColorSpace) {
-        match self {
-            Shader::InColorSpace {
-                shader,
-                color_space,
-            } => (shader.as_ref(), *color_space),
-            other => (other, GradientColorSpace::Srgb),
+        let Shader::InColorSpace {
+            shader,
+            color_space,
+        } = self
+        else {
+            return (self, GradientColorSpace::Srgb);
+        };
+        let outer = *color_space;
+        let mut current = shader.as_ref();
+        for _ in 1..MAX_COLOR_SPACE_WRAPPERS {
+            match current {
+                Shader::InColorSpace { shader: inner, .. } => current = inner.as_ref(),
+                _ => break,
+            }
         }
+        (current, outer)
+    }
+
+    /// Unwraps at most [`MAX_COLOR_SPACE_WRAPPERS`] [`Shader::InColorSpace`]
+    /// wrappers; returns `None` when a deserialized or constructed tree nests
+    /// deeper than the bound.
+    pub(crate) fn try_unwrap_color_space(&self) -> Option<(&Self, GradientColorSpace)> {
+        let (base, space) = self.unwrap_color_space();
+        (!matches!(base, Shader::InColorSpace { .. })).then_some((base, space))
     }
 
     /// Creates a custom WGSL fragment shader.
@@ -347,7 +370,7 @@ impl Shader {
 
     /// Checks the rule a gradient's colours and stops follow: at least one
     /// colour, and `stops`, when given, one position per colour, none below
-    /// the one before it. A shader that is not a gradient passes.
+    /// any finite position before it. A shader that is not a gradient passes.
     ///
     /// The fields are public and deserialize, so no constructor can hold the
     /// rule; a canvas checks it when it records a draw, and the engine when
@@ -359,12 +382,17 @@ impl Shader {
     ///
     /// The first way the gradient breaks the rule.
     pub fn check_stops(&self) -> Result<(), GradientStopsError> {
-        let (colors, stops) = match self {
+        let Some((base, _)) = self.try_unwrap_color_space() else {
+            return Err(GradientStopsError::NestedColorSpace {
+                limit: MAX_COLOR_SPACE_WRAPPERS,
+            });
+        };
+        let (colors, stops) = match base {
             Shader::LinearGradient { colors, stops, .. }
             | Shader::RadialGradient { colors, stops, .. }
             | Shader::SweepGradient { colors, stops, .. } => (colors, stops.as_deref()),
-            Shader::InColorSpace { shader, .. } => return shader.check_stops(),
             Shader::Solid { .. } | Shader::Image(_) | Shader::Fragment(_) => return Ok(()),
+            Shader::InColorSpace { .. } => unreachable!("unwrapped above"),
         };
         if colors.is_empty() {
             return Err(GradientStopsError::NoColors);
@@ -378,12 +406,21 @@ impl Shader {
                 stops: stops.len(),
             });
         }
-        match stops.windows(2).position(|pair| pair[1] < pair[0]) {
-            Some(before) => Err(GradientStopsError::OutOfOrder { index: before + 1 }),
-            None => Ok(()),
+        let mut highest: Option<f64> = None;
+        for (index, &position) in stops.iter().enumerate() {
+            if highest.is_some_and(|before| position < before) {
+                return Err(GradientStopsError::OutOfOrder { index });
+            }
+            if position.is_finite() {
+                highest = Some(position);
+            }
         }
+        Ok(())
     }
 }
+
+/// Maximum number of nested [`Shader::InColorSpace`] wrappers admitted.
+pub(crate) const MAX_COLOR_SPACE_WRAPPERS: usize = 16;
 
 /// How a gradient breaks the rule [`Shader::check_stops`] states.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -400,11 +437,17 @@ pub enum GradientStopsError {
         /// The positions `stops` names.
         stops: usize,
     },
-    /// A position lies below the one before it.
-    #[error("gradient stop {index} lies below the stop before it")]
+    /// A position lies below a stop before it.
+    #[error("gradient stop {index} lies below a stop before it")]
     OutOfOrder {
         /// The index of the stop that decreases.
         index: usize,
+    },
+    /// [`Shader::InColorSpace`] nests deeper than the bound.
+    #[error("a shader nests more than {limit} colour spaces")]
+    NestedColorSpace {
+        /// The maximum wrapper depth admitted.
+        limit: usize,
     },
 }
 

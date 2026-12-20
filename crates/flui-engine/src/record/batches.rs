@@ -52,7 +52,9 @@ pub(crate) mod corners;
 mod elliptical_rings;
 mod gradients;
 use gradients::ShaderGeometry;
-pub(crate) use gradients::{MAX_GRADIENT_STOPS, validate_gradient_payload};
+pub(crate) use gradients::{
+    GRADIENT_STOPS_PER_SEGMENT, MAX_GRADIENT_STOPS, gradient_rule, validate_gradient_payload,
+};
 #[cfg(all(test, feature = "testing"))]
 pub(crate) use text::COLOR_MAX_DEVICE_SIZE;
 pub(crate) use text::{GlyphCull, GlyphInk, field_quad_bounds, outside_scissor};
@@ -507,7 +509,7 @@ impl DrawBatcher {
                 colors
                     .iter()
                     .zip(stops)
-                    .map(|(&color, &position)| stop(color, position as f32)),
+                    .map(|(&color, &position)| stop(color, position.clamp(0.0, 1.0) as f32)),
             ),
             None => values.extend(
                 colors

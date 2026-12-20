@@ -89,6 +89,11 @@ pub(crate) fn check_stops_states_the_gradient_rule() {
             Some(vec![0.8, 0.2]),
             GradientStopsError::OutOfOrder { index: 1 },
         ),
+        Refused(
+            &[Color::RED, Color::GREEN, Color::BLUE],
+            Some(vec![1.0, f64::NAN, 0.0]),
+            GradientStopsError::OutOfOrder { index: 2 },
+        ),
     ];
     for Refused(colors, stops, error) in refused {
         for (kind, shader) in every_kind(colors, stops.clone()) {
@@ -107,6 +112,38 @@ pub(crate) fn check_stops_states_the_gradient_rule() {
         }
     }
     assert_eq!(Shader::solid(Color::RED).check_stops(), Ok(()));
+
+    let double_wrapped = Shader::InColorSpace {
+        shader: Box::new(Shader::InColorSpace {
+            shader: Box::new(linear(two.to_vec(), Some(vec![0.0, 1.0]))),
+            color_space: GradientColorSpace::LinearSrgb,
+        }),
+        color_space: GradientColorSpace::Oklab,
+    };
+    assert_eq!(
+        double_wrapped.unwrap_color_space().1,
+        GradientColorSpace::Oklab,
+        "outermost colour space wins across nested wrappers"
+    );
+    assert_eq!(double_wrapped.color_count(), 2);
+    assert_eq!(double_wrapped.check_stops(), Ok(()));
+
+    let mut deep = linear(two.to_vec(), Some(vec![0.0, 1.0]));
+    for _ in 0..17 {
+        deep = Shader::InColorSpace {
+            shader: Box::new(deep),
+            color_space: GradientColorSpace::Oklab,
+        };
+    }
+    assert_eq!(
+        deep.check_stops(),
+        Err(GradientStopsError::NestedColorSpace { limit: 16 })
+    );
+    let deep_list = flui_painting::testing::record(|canvas| {
+        canvas.draw_rect(rect(), &Paint::fill(Color::WHITE).with_shader(deep));
+    });
+    assert!(deep_list.is_empty());
+    assert_eq!(deep_list.refused().geometry, 1);
 }
 
 /// A rect, a path and a paint fill whose gradient's stops are out of order,
@@ -176,10 +213,10 @@ pub(crate) fn a_save_layer_whose_gradient_breaks_the_rule_still_opens() {
         matches!(
             ops.as_slice(),
             [
-                DrawOp::SaveLayer { paint, .. },
+                DrawOp::SaveLayer { bounds, paint },
                 DrawOp::Rect { .. },
                 DrawOp::RestoreLayer
-            ] if paint.shader.is_none()
+            ] if *bounds == Some(rect()) && paint.shader.is_none()
         ),
         "{ops:?}"
     );

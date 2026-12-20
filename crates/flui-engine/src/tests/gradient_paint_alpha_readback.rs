@@ -138,4 +138,84 @@ fn a_gradient_paint_draws_at_its_paint_alpha() {
             }
         }
     }
+
+    // Multi-stop gradient with distinct per-stop alphas: at t = 0.0 (`x = -20`)
+    // and t = 1.0 (`x = 20`) each stop's own alpha scales by the paint's alpha.
+    let start_stop = Color::rgba(0, 0, 255, 200);
+    let end_stop = Color::rgba(0, 180, 0, 120);
+    let multi_alpha = Paint::fill(HALF_ALPHA)
+        .with_shader(Shader::linear_gradient(
+            Offset::new(-16.0, 0.0),
+            Offset::new(16.0, 0.0),
+            vec![start_stop, end_stop],
+            Some(vec![0.0, 1.0]),
+            TileMode::Clamp,
+        ))
+        .with_anti_alias(false);
+    let mut canvas = Canvas::new();
+    canvas.translate(f64::from(SIDE) / 2.0, f64::from(SIDE) / 2.0);
+    canvas.draw_rect(square, &multi_alpha);
+    let mut builder = SceneBuilder::new();
+    builder.add_picture(canvas.finish());
+    let multi_pixels = renderer
+        .render_scene(&builder.build(), (SIDE, SIDE))
+        .expect("multi-stop alpha gradient renders");
+    let pixel_at = |pixels: &[u8], x: u32, y: u32| -> [u8; 4] {
+        let index = ((y * SIDE + x) * 4) as usize;
+        [
+            pixels[index],
+            pixels[index + 1],
+            pixels[index + 2],
+            pixels[index + 3],
+        ]
+    };
+    let mid = SIDE / 2;
+    assert_pixel(
+        pixel_at(&multi_pixels, mid - 18, mid),
+        blend(
+            flui_painting::paint::BlendMode::SrcOver,
+            premultiplied(
+                Color::rgb(0, 0, 255),
+                start_stop.alpha_f32() * HALF_ALPHA.alpha_f32(),
+            ),
+            premultiplied(Color::WHITE, 1.0),
+        ),
+        "first stop alpha multiplies by the paint's alpha",
+    );
+    assert_pixel(
+        pixel_at(&multi_pixels, mid + 18, mid),
+        blend(
+            flui_painting::paint::BlendMode::SrcOver,
+            premultiplied(
+                Color::rgb(0, 180, 0),
+                end_stop.alpha_f32() * HALF_ALPHA.alpha_f32(),
+            ),
+            premultiplied(Color::WHITE, 1.0),
+        ),
+        "last stop alpha multiplies by the paint's alpha",
+    );
+
+    // Thin stroke (< 1 px): thin-stroke coverage folds into `paint.color`
+    // alpha, so at width 0.5 and HALF_ALPHA the effective alpha at the stroke
+    // centre is half of HALF_ALPHA (not HALF_ALPHA and not 0.5 alone).
+    let thin_stroke = Paint::stroke(HALF_ALPHA, 0.5).with_shader(constant("linear"));
+    let mut thin_canvas = Canvas::new();
+    thin_canvas.translate(f64::from(SIDE) / 2.0, f64::from(SIDE) / 2.0 + 0.5);
+    thin_canvas.draw_line(
+        flui_foundation::geometry::Point::new(-20.0, 0.0),
+        flui_foundation::geometry::Point::new(20.0, 0.0),
+        &thin_stroke,
+    );
+    let mut thin_builder = SceneBuilder::new();
+    thin_builder.add_picture(thin_canvas.finish());
+    let thin_pixels = renderer
+        .render_scene(&thin_builder.build(), (SIDE, SIDE))
+        .expect("thin gradient stroke renders");
+    let thin_sample = centre(&thin_pixels);
+    // Red and green channels over white at effective alpha ~ 0.5 * (128/255) = 0.251
+    // read ~191 (between white 255 and HALF_ALPHA alone ~127).
+    assert!(
+        (175..=207).contains(&thin_sample[0]) && thin_sample[2] == 255,
+        "thin gradient stroke folds sub-pixel width into paint alpha: {thin_sample:?}"
+    );
 }
