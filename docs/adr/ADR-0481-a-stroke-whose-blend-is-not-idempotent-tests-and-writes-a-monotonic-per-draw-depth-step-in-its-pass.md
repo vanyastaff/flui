@@ -206,8 +206,10 @@ double-downgrade (§3) opens a pass at `(Samples::One, StrokeDepth::Absent)`, `p
 answers `Absent` and replay binds depth-free pipelines (`depth_stencil: None`) instead of faulting
 `wgpu` validation.
 
-Inside a pass where `pass.stroke_depth() == StrokeDepth::Present` (with attachment pixel dimensions
-`(pass_w, pass_h)`), replay keeps `stroke_step: u16 = 0`:
+Inside a pass where `pass.stroke_depth() == StrokeDepth::Present` (with the pass's viewport extent
+`(pass_w, pass_h)` within its attachment's pixel dimensions: `viewport_size` on content passes,
+`pass_vp` in `replay_shader_fill`, `crop.region` in `isolation_pass`), replay keeps
+`stroke_step: u16 = 0`:
 
 - Before encoding a `SingleCoverage::Required` batch, replay advances `stroke_step += 1` (in
   `1..=65_535`), computes `z = f32::from(stroke_step) / 65535.0`, calls
@@ -266,8 +268,9 @@ Why `set_viewport(0.0, 0.0, pass_w as f32, pass_h as f32, z, z)` is exact on all
   mechanisms never share a pass.
 - **Shader-fill strokes (`replay_shader_fill`, `replay.rs:766-865`):** when
   `op.single_coverage == SingleCoverage::Required`, `replay_shader_fill` opens its one-sample pass
-  on `pass_target` requesting `(Samples::One, StrokeDepth::Present)` at `pass_vp` dimensions from
-  `SampleAttachments`; when `pass.stroke_depth() == StrokeDepth::Present`, it sets
+  on `pass_target` requesting `(Samples::One, StrokeDepth::Present)` at `pass_target`'s backing
+  texture dimensions (`pass_target.view.texture().width(), height()`) from `SampleAttachments`; when
+  `pass.stroke_depth() == StrokeDepth::Present`, it sets
   `pass.set_viewport(0.0, 0.0, pass_vp.0 as f32, pass_vp.1 as f32, z, z)` at `stroke_step = 1`
   (`z = 1.0 / 65535.0`).
 - **Portable coverage isolation (`isolation_pass`, `replay/flush/coverage.rs:202-231`):** when an
@@ -302,8 +305,10 @@ A pass with `pass.stroke_depth() == StrokeDepth::Present` binds pipelines carryi
   - `PipelineVariants` shape and `GradientPipelines` mesh at `Samples::Four` (and at `Samples::One`
     on demand when a pass downgrades, alongside `ADR-0454`'s `DOWNGRADED_SHAPES`);
   - `ShapeIsolation` and `GradientIsolation` at `Samples::One` (`isolation_pass`);
-  - `ImageShader` with `ShaderGeometryKind::Positions` at `Samples::One` under `[SrcOver, Src, Plus]`
-    (`FragmentProgramPipelines`);
+  - `ImageShader` with `ShaderGeometryKind::Mesh` at `Samples::One` for every `mode` in
+    `PORTER_DUFF_MODES` where `!coverage_must_not_fold(mode)` (`SrcOver`, `Dst`, `DstOver`,
+    `DstOut`, `SrcAtop`, `Xor`; modes diverted by `shader_fill_draw_mode` draw into an isolated
+    `BlendMode::SrcOver` offscreen pass, `FragmentProgramPipelines`, `pipelines/deferred.rs:172-181`);
   - `FragmentProgram` stroked-mesh draws at `Samples::One`: `ProgramPipelineKey` and
     `ProgramDraws` (`pipelines/registered.rs:25`, gaining `ProgramDraws::stroked_mesh(self, stroked: bool) -> Self`)
     distinguish a stroked mesh (`StrokeDepth::Present`) from a filled mesh (`StrokeDepth::Absent`).
