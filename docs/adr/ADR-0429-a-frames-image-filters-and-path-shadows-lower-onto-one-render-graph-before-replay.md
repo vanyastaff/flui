@@ -1,7 +1,11 @@
 # ADR-0429: A frame's image filters and path shadows lower onto one render graph before replay
 
 - **Status:** Accepted (2026-12-10)
-- **Superseded-by:** [ADR-0454](ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md) for the SSAA tile it counts among the pool paths and the targets the graph needs: the tile is deleted, and the multisample attachments are held by a cache of their own, outside the graph (ADR-0454 §3)
+- **Revised:** 2026-12-20: §1 and §3 state `replay::ReplayResources` on `FramePainter` beside
+  `GpuResources` as the owner of `FrameGraph` (ADR-0458 §3 M12)
+- **Superseded-by:**
+  - [ADR-0454](ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md) for the SSAA tile it counts among the pool paths and the targets the graph needs: the tile is deleted, and the multisample attachments are held by a cache of their own, outside the graph (ADR-0454 §3)
+  - [ADR-0458](ADR-0458-flui-engines-top-level-modules-form-layers-and-import-only-downward.md) for §1's owner of `FrameGraph` only: `replay::ReplayResources`, owned by `FramePainter` beside `GpuResources`, replaces `GpuResources` (ADR-0458 §3 M12)
 - **Date:** 2026-12-10
 - **Supersedes:** [ADR-0414](ADR-0414-render-graph-pass-scheduling-and-3d-scene-composition.md)
   §3 for the order of the schedule and for where a 2D filter builds its graph;
@@ -65,7 +69,8 @@ for the MSAA and depth passes still off the graph.
 
 ### §1 Lowering
 
-`FrameGraph` (`graph/frame.rs`), owned by `GpuResources`, lowers `draw_order` once per submit,
+`FrameGraph` (`graph/frame.rs`), owned by `replay::ReplayResources` on `FramePainter` beside
+`GpuResources` (ADR-0458 §3 M12), lowers `draw_order` once per submit,
 before replay. `FrameGraphBuilder::items` walks every `DrawItem` with no wildcard arm, carrying a
 `LowerContext { origin, size, attachment, backing }`: the frame's imported attachment at the root
 (`FrameAttachment`, whose `backing` is the size of the target texture a backdrop can copy from,
@@ -127,8 +132,9 @@ and `replay_backdrop` read their plan by `StageId` and encode each pass into
 `FrameGraph::target`, whose `ops` come from the compiler. The encoders (`apply_blur_with_terminal`,
 `apply_morphology`, `apply_color_matrix`, `apply_lut`, `apply_resample`, `apply_mode`,
 `apply_gamma`) take a source view and `PassTarget`s and acquire nothing. A path shadow whose
-replayed frame differs from the lowered one is a `BUG:` assertion. `release_frame_graph` returns
-the slots to the pool once the frame's replay returns, on every exit.
+replayed frame differs from the lowered one is a `BUG:` assertion. `ReplayResources` returns the
+frame graph's slots (`release_frame_graph`) to `GpuResources`' texture pool once the frame's replay
+returns, on every exit.
 
 ### Consequences
 

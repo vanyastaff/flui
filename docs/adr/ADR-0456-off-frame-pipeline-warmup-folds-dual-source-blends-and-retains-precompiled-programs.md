@@ -2,6 +2,14 @@
 
 - **Status:** Implemented (2026-12-19)
 - **Date:** 2026-12-16
+- **Superseded-by:**
+  - [ADR-0467](ADR-0467-a-fragment-program-reads-up-to-four-images-and-draws-as-a-filter-with-a-declared-reach.md)
+    for §1's `ProgramDraws` fields and per-program twelve-pipeline cap only: `ProgramDraws` and
+    `ProgramPipelineKey` gain the program's uses (`Paint`, `Filter`, `Mask`).
+  - [ADR-0481](ADR-0481-a-stroke-whose-blend-is-not-idempotent-tests-and-writes-a-monotonic-per-draw-depth-step-in-its-pass.md)
+    for §1's `ProgramDraws` mesh form and §6's deferred list and pipeline count only:
+    `ProgramDraws` gains single-coverage stroked mesh draws, and `PipelineSet::deferred` warms the
+    closed built-in `Depth16Unorm` `StrokeDepth::Present` variants.
 - **Supersedes:** [ADR-0420](ADR-0420-a-contexts-worker-builds-every-keyed-pipeline-ahead-of-the-frames.md)
   in full: its creation seam is §5 here, its worker §6, and its first set, wasm32 clause and
   program rule are replaced by §1, §3 and §4;

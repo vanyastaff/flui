@@ -2,11 +2,14 @@
 
 - **Status:** Accepted (2026-12-17)
 - **Date:** 2026-12-16
+- **Superseded-by:** [ADR-0464](ADR-0464-a-retained-frame-draws-into-its-retained-image-in-place-inside-its-one-submission.md)
+  for a window's candidate and spare in §1 and §4 only: a shown window holds one retained image
+  (ADR-0464 §1), with no spare to drop or hold under pressure.
 - **Supersedes:**
   - [ADR-0100](ADR-0100-prepared-gpu-work-and-retained-frame-commit.md) for its byte quotas only:
     the GPU bytes of the listed prepared resources, the 128 MiB of CPU bookkeeping bytes and the
-    committed-plus-candidate footprint check. Its object and submission counts, the candidate and
-    its commit stand.
+    committed-plus-candidate footprint check. Its object and submission counts stand; ADR-0464
+    supersedes the candidate and its commit.
   - [ADR-0454](ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md)
     §3 for the attachment cache's own byte bound and its refusal by that bound only: the cache is a
     holder of this ledger, and the hard limit of §3 here is what refuses an attachment.
@@ -24,8 +27,7 @@
   (an out-of-memory frame gives back memory through §4's order; the slot's `DamageTracker` owns
   owed damage),
   [ADR-0464](ADR-0464-a-retained-frame-draws-into-its-retained-image-in-place-inside-its-one-submission.md)
-  (a slot's one retained image; until it is built a window keeps a committed target and a spare,
-  both of the retained class),
+  (a slot's one retained image, replacing the candidate and spare in §1 and §4),
   [ADR-0323](ADR-0323-a-value-stays-on-the-owner-thread-unless-its-signature-names-what-crosses.md)
   §2 (the crossings a shared value may make)
 - **Sources:** `gfx-rs/wgpu@v31.0.1`; Skia `chrome/m161`; `flutter/flutter@3.50.1`;
@@ -124,8 +126,7 @@ Each charge has one class:
 - **Transient:** what only saves an allocation: the buffer and uniform pools, the layer texture
   pool's idle textures, the early-Z depth attachments, the 3D scenes' attachments.
 - **Retained:** a window's committed target and its spare, charged by the slot's `RetainedTarget`
-  through the painter's ledger when it makes them, and the offscreen slots' targets. ADR-0464's
-  single retained image is not built yet; when it is, it is the one image of this class.
+  through the painter's ledger when it makes them, and the offscreen slots' targets.
 
 `flui_foundation::MemoryHolderKind` names the fifteen holders, and each count and charge names
 one. The device domain counts prepared objects and admits submissions; it counts no bytes, so a

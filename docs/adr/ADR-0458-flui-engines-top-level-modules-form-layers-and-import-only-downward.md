@@ -1,15 +1,17 @@
 # ADR-0458: flui-engine's top-level modules form layers and import only downward
 
-- **Status:** Proposed (2026-12-16)
+- **Status:** Accepted (2026-12-20)
 - **Date:** 2026-12-16
+- **Supersedes:** [ADR-0429](ADR-0429-a-frames-image-filters-and-path-shadows-lower-onto-one-render-graph-before-replay.md)
+  §1 for the owner of `FrameGraph` only: `replay::ReplayResources`, owned by `FramePainter` beside
+  `GpuResources`, replaces `GpuResources` (§3 M12)
 - **Related:** [ADR-0006](ADR-0006-c-ir-record-replay-seam.md) (the record/replay seam this order
   makes a module boundary), [ADR-0217](ADR-0217-interaction-module-layers-and-pointer-assembly.md)
   (the same rule for `flui-interaction`'s modules), [ADR-0303](ADR-0303-a-rule-takes-the-first-rung-that-states-it-and-an-xtask-gate-is-the-last.md)
   and [ADR-0371](ADR-0371-before-the-first-release-no-xtask-gate-holds-a-rule-about-the-sources.md)
   (which rung holds a rule about one crate's sources), [ADR-0456](ADR-0456-off-frame-pipeline-warmup-folds-dual-source-blends-and-retains-precompiled-programs.md)
   (§5, one creation seam for pipelines), [ADR-0429](ADR-0429-a-frames-image-filters-and-path-shadows-lower-onto-one-render-graph-before-replay.md)
-  (whose owner of `FrameGraph` §3 M12 changes: the change that accepts this record supersedes
-  that statement, rewrites ADR-0429's line, and lists M12 in `docs/gaps.md` until the graph moves)
+  (whose `FrameGraph` moves from `GpuResources` to `replay::ReplayResources` under §3 M12)
 - **Sources:** `google/skia@7888148c779c`, `flutter/flutter@3.50.3`, `linebender/vello@237b71a3e096`,
   `bevyengine/bevy@v0.17.0`, cited inline
 
@@ -30,7 +32,7 @@ bodies, crate-root re-exports and inherent impls included):
 | `PipelineSet` holds one typed field per pass, so `pipelines` names the pipeline types `filters`, `replay` and `scene3d` define, while those passes build through `pipelines` | `pipelines/set.rs:99-105`, `filters/pass.rs:146-156` |
 | The Command IR names data that other modules define: `graph::frame::StageId`, `scene3d::SpatialOp`, `replay::clip_mask::{MaskNode, MaskEdge}`, `filters::image_source::ImageSourceFilter`, `filters::resample::{ResampleFilter, Homography}`, `layers::compositor::LayerCompositor` | `record/command_ir.rs:246,1013,1089`, `record/clip_chain.rs:4`, `record/batches.rs:224` |
 | The frame lowering computes stage geometry with functions that replay also calls, defined in `painter`, `replay`, `layers` and `filters`, and asserts that the two agree | `graph/frame.rs:26-32,251,313-316,686` |
-| `GpuResources` owns replay's state across frames: `FrameGraph`, `Scene3dResources`, `LutCache` | `resources.rs:115-121` |
+| `GpuResources` owns replay's state across frames: `FrameGraph`, `LutCache`, `Scene3dResources`, `SceneImageHolder` | `resources.rs:113-123` |
 | `FramePainter` holds record state and replay state in one struct (24 fields) | `painter.rs` |
 
 The cause is one shape: modules are grouped by feature (filters, scene3d, frame), and a feature
@@ -78,13 +80,13 @@ each other. The crate root (`lib.rs`) sits above every row.
 | Row | Modules | What lives there |
 |---|---|---|
 | 0 | `error`, `pixel_space` | the error type and `BackendFailure`, pixel spaces |
-| 1 | `shaders`, `device` | WGSL sources and the shader variant keys (`PipelineKey`, `Samples`, `CoverageShaderSources`); the device, queue, domain, adapter and backend choice, instance policy, GPU timers, device health and requests, and the encoding primitives (`FrameEncoder`, `CountedPass`, `DebugGroups`, `RenderTarget`, `EncodeWorker`, readback) |
+| 1 | `shaders`, `device` | WGSL sources and the shader variant keys (`PipelineKey`, `CoverageShaderSources`); the device, queue, domain, adapter and backend choice, instance policy, GPU timers, phase clock (`Phase`, `PhaseClock`, `ContentPhases`), `ClearColor`, `Samples` (and `StrokeDepth` when added), device health and requests, and the encoding primitives (`FrameEncoder`, `CountedPass`, `DebugGroups`, `RenderTarget`, `EncodeWorker`, readback) |
 | 2 | `resources` | pools, the image texture cache and atlas, mipmaps, KTX2, external textures, the glyph atlas, memory admission |
 | 3 | `record` | the Command IR and every datum it names (stage ids, spatial ops, clip-chain masks, filter descriptors, the layer compositor), the state stack, batches, tessellation, the recording and path caches, and the stage geometry the lowering and replay share |
-| 4 | `pipelines` | the creation seam of ADR-0456 §5 (store, cache, worker queue, counters), the shared library, and the variant builders over `record`'s vertex formats |
+| 4 | `pipelines` | the creation seam of ADR-0456 §5 (`PipelineStore`, `PIPELINE_CACHE`, `WarmupScope`, counters), program registration (`ProgramDraws`, `Programs`), and the variant, run, effect, texture and fragment-program builders over `record`'s vertex formats |
 | 5 | `graph` | the frame graph and the lowering of a recording onto it |
-| 6 | `filters` | the filter passes and their pipeline types |
-| 7 | `replay` | `GpuReplay` with every method it has, `ReplayContext`, `PipelineSet`, the warmup list, the replay passes, 3D replay with its resources and pipelines, and `ReplayResources`, the replay state kept across frames |
+| 6 | `filters` | the filter passes and their pipeline types (`PassSet` included) |
+| 7 | `replay` | `GpuReplay` with every method it has, `ReplayContext`, `PipelineSet`, `PipelineLibrary`, `PipelineWarmup`, the deferred warmup list, the replay passes, 3D replay with its resources and pipelines, and `ReplayResources`, the replay state kept across frames |
 | 8 | `painter` | `FramePainter` and its recording API, 3D recording included |
 | 9 | `layers` | the scene walk, the dispatcher, the entry that runs a display list through a painter |
 | 10 | `frame`, `blit` | the damage protocol, the retained target, the frame plan, `PresentOutcome`; the presentation blit and the output colour transform |
@@ -125,19 +127,19 @@ module of that row the table of §1 names for it.
 
 | Move | What moves | Pairs it removes |
 |---|---|---|
-| M1 | `frame::encoder` with `frame::debug_group` (`DebugGroups`, `GroupDepth`, which the encoder holds), `frame::RenderTarget` (its pass opener, the `impl` block of `frame::sample_pass` with `begin_pass` and `PassGpu`, names `PipelineSet` and `GpuResources` and goes to `replay` with M11, since an inherent impl may sit in any module of the crate), `frame::encode_worker` and `headless::{readback_rgba, readback_texels}` to `device`; `GpuWork` and `RasterCounters` named at `flui_foundation`, not through `frame`'s re-export | blit, device, filters, layers, replay, resources, scene3d → frame; gpu_context → headless |
-| M2 | `frame::protocol::FontSource` to `painter` | painter → frame |
+| M1 | `frame::encoder` with `frame::debug_group` (`DebugGroups`, `GroupDepth`, which the encoder holds), `frame::phases` (`Phase`, `PhaseClock`, `ContentPhases`), `frame::clear::ClearColor`, `frame::RenderTarget` (its pass opener, the `impl` block of `frame::sample_pass` with `begin_pass` and `PassGpu`, names `PipelineSet` and `GpuResources` and goes to `replay` with M11, since an inherent impl may sit in any module of the crate), `frame::encode_worker` and `headless::{readback_rgba, readback_texels, map_for_read}` to `device`; `GpuWork` and `RasterCounters` named at `flui_foundation`, not through `frame`'s re-export | blit, device, filters, layers, replay, resources, scene3d → frame; gpu_context, resources → headless |
+| M2 | `frame::protocol::FontSource` to `painter` (with M1's `ContentPhases` and `ClearColor`) | painter → frame |
 | M3 | `DeviceRequestId`, `DeviceWaker`, `DeviceHealth`, `DeviceRetryStats`, `DeviceSnapshot`, `GpuFrameTime` from `executor` to `device` | device → executor |
 | M4 | the probe procedure and `DeviceProbe` to `gpu_context` beside `GpuContext::bootstrap`; `DeviceRecipe` to `device`; `surface::factory::instance_descriptor` and `surface::present::dx12_options` to `device` | device → surface, device → gpu_context |
 | M5 | the domain holds submitted external textures through a keep-alive type of its own that `resources`' lease converts into | device → resources |
 | M6 | `BackendFailure` to `error`; `impl From<DomainError> for Error` to `device` | error → device |
-| M7 | `PipelineKey`, `Samples` and `CoverageShaderSources` to `shaders`; `PipelineDevice` to `device`; `YuvConversionKey` to `resources` | shaders → pipelines, record → pipelines, resources → pipelines |
-| M8 | `PipelineSet`, the warmup list (`pipelines/deferred.rs`) and the pass calls of `pipelines/effects.rs` to `replay`; `Scene3dPipelines` to `replay`; the device-limit checks of `PortableCoveragePipeline` and `clip_mask` to `pipelines`; filter pipeline types stay in `filters` | pipelines → filters, replay, scene3d |
+| M7 | `PipelineKey` and `CoverageShaderSources` to `shaders`; `Samples` (and `StrokeDepth` when added) and `PipelineDevice` to `device`; `YuvConversionKey` to `resources` | shaders → pipelines, record → pipelines, resources → pipelines |
+| M8 | `PipelineSet`, `PipelineLibrary`, `PipelineWarmup`, the warmup list (`pipelines/deferred.rs`) and the pass calls of `pipelines/effects.rs` to `replay`; `pipelines/filters.rs` (`PassSet`) to `filters`; `Scene3dPipelines` to `replay`; the device-limit checks of `PortableCoveragePipeline` and `clip_mask` to `pipelines`; filter pipeline types stay in `filters` | pipelines → filters, replay, scene3d |
 | M9 | `StageId`, `SpatialOp` with `SpatialPayload` and `IsolatedSurface`, `MaskNode`, `MaskEdge`, `filters::image_source`, the descriptor half of `filters::resample` (`ResampleFilter`, `Homography`, `mapped_bounds`), `MAX_RECYCLED_SEGMENTS`, and `layers::compositor` to `record` | record → graph, scene3d, replay, filters, painter, layers; graph → scene3d |
 | M10 | the stage geometry the lowering and replay share to `record`, one copy: `backdrop::Plan`, `backdrop::Geometry`, `ShadowTile`, `tight_attachment_bounds` as a function over the op, `pass_target_sizes` with `blur_target_sizes_with_terminal`, `chain_cost` with `blur_sampling_work_with_terminal` | graph → painter, replay, filters |
-| M11 | every `impl GpuReplay` block and the `impl RenderTarget` block of `frame::sample_pass` to `replay`, with `backdrop_backing`; the rest of `scene3d` (`Scene3dResources`, cards, PBR, the scenes ahead) to `replay`, and `scene3d/record.rs` to `painter` | replay → layers, painter, scene3d; scene3d → replay, painter |
-| M12 | `FrameGraph`, `Scene3dResources` and `LutCache` from `GpuResources` to `replay::ReplayResources`, an instance `FramePainter` owns beside its `GpuResources`; `lower_frame` moves with the graph; `admit_foreground_filter` stays in `resources` and takes the sizes it charges, not IR passes | resources → graph, scene3d, filters, record |
-| M13 | the display-list entry at `painter.rs:1088-1089` to `layers` | painter → layers |
+| M11 | every `impl GpuReplay` block and the `impl RenderTarget` block of `frame::sample_pass` to `replay`, with `backdrop_backing`; the rest of `scene3d` (`Scene3dResources`, `kept` with `SceneImageHolder<Id>` generic over its slot key as `record::cache::DrawnLineages<Id>` is, cards, PBR, the scenes ahead) to `replay`, and `scene3d/record.rs` to `painter` | replay → layers, painter, scene3d; scene3d → executor, replay, painter |
+| M12 | `FrameGraph`, `Scene3dResources`, `SceneImageHolder` and `LutCache` from `GpuResources` to `replay::ReplayResources`, an instance `FramePainter` owns beside its `GpuResources`; `lower_frame` moves with the graph; `admit_foreground_filter` stays in `resources` and takes the sizes it charges, not IR passes | resources → graph, scene3d, filters, record |
+| M13 | `FramePainter::record_isolated_2d_surface` (`painter.rs:1112-1164`) to `layers` | painter → layers |
 | M14 | `surface::color` (`OutputEncoding`, `OutputParams`, `OutputTransform`) to `blit` | blit → surface |
 | M15 | `PresentOutcome` to `frame`, `FontReset` to `surface` | frame → executor, surface → executor |
 | M16 | `RasterExecutor`'s default type parameter to the crate root: `executor::RasterExecutor<B>` has none, and `lib.rs` exports `type RasterExecutor<B = GpuContext>` | executor → gpu_context |
@@ -173,8 +175,8 @@ so every use moves with it. The change that removes the last entry deletes the l
 - Good, because a new pass edits `record` for its IR and its own module for its GPU code; no
   lower row names it.
 - Good, because the record/replay seam is held by the module order.
-- Bad, because the moves touch most engine files; each lands between the open engine branches,
-  after T1 (ADR-0454), whose session edits the same files.
+- Bad, because the moves touch most engine files; each lands on its own between the open engine
+  branches.
 - Bad, because a feature spans modules by design: 3D is `record`'s IR, `replay`'s GPU code and
   `painter`'s recording API, and a filter is `record`'s descriptor and `filters`' pass.
 - Bad, because a test resolves names itself, following re-exports and aliases as §2 says, where

@@ -6,11 +6,20 @@
   built at `045982d477`) to four samples on each pass that draws tessellated geometry, whose
   samples end with the pass (option 9). A pass without such geometry keeps one sample, no
   multisample attachment outlives its pass, and the attachments live in a cache that the engine's
-  memory ledger bounds. The sections the code does not follow yet are a bullet of `docs/gaps.md`
-- **Superseded-by:** [ADR-0461](ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md)
-  for §3's byte bound of the attachment cache and its refusal by that bound only: the ledger's
-  budget and hard limit bound the attachments, and a refusal by the hard limit is what downgrades
-  a pass for memory.
+  memory ledger bounds.
+- **Superseded-by:**
+  - [ADR-0461](ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md)
+    for §3's byte bound of the attachment cache and its refusal by that bound only: the ledger's
+    budget and hard limit bound the attachments, and a refusal by the hard limit is what downgrades
+    a pass for memory.
+  - [ADR-0464](ADR-0464-a-retained-frame-draws-into-its-retained-image-in-place-inside-its-one-submission.md)
+    for §2 and §3's candidate target only: a retained frame draws into its single retained image in
+    place, and a partial frame's rect-sized pass copies its resolve scratch into that retained
+    image (seeding from it only on a later `Four` pass after a break).
+  - [ADR-0481](ADR-0481-a-stroke-whose-blend-is-not-idempotent-tests-and-writes-a-monotonic-per-draw-depth-step-in-its-pass.md)
+    for double-blended stroke overlaps only: §1's "no other variant" clause gains the `Depth16Unorm`
+    pass pipelines, §3's `RenderTarget::begin_pass`, `CountedPass` and `SampleAttachments` gain the
+    pass's `StrokeDepth` and `Samples`, and the Consequence on overlapping stroke triangles goes.
 - **Supersedes:** [ADR-0103](ADR-0103-portable-independent-primitive-coverage.md), its sentences
   on the SSAA tile only (SSAA `Plus` resolving an independent geometry plane, the tile skipped
   before admission, SSAA destinations carrying their backing textures); the portable isolation of

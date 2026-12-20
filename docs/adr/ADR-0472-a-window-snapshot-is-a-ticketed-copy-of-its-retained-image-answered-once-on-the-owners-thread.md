@@ -1,6 +1,6 @@
 # ADR-0472: A window snapshot is a ticketed copy of its retained image, answered once on the owner's thread
 
-- **Status:** Proposed (2026-12-17)
+- **Status:** Accepted (2026-12-20)
 - **Date:** 2026-12-17
 - **Related:** [ADR-0305](ADR-0305-one-gpu-context-serves-every-surface-through-a-raster-executor.md)
   (the executor, its slots, their queues and settlements),
@@ -17,14 +17,14 @@ At `origin/main`:
 
 | Fact | Evidence |
 |---|---|
-| Pixels come only from `HeadlessRenderer`, on a device of its own, with a blocking wait of up to 60 s that fails on WebGPU | `crates/flui-engine/src/headless.rs:1221,1275-1279,1288-1311` |
+| Pixels come only from `HeadlessRenderer`, on a device of its own, with a blocking wait of up to 60 s that fails on WebGPU | `crates/flui-engine/src/headless.rs:609-687,1529-1551` |
 | The runtime answers `window.screenshot` and `window.rendered_screenshot` with `NotSupported` | `crates/flui-runtime/src/ui_runtime/agent_serve.rs:502` |
-| A window's retained image has `COPY_SRC` and holds the working pixels of the last frame drawn into it | `crates/flui-engine/src/frame/retained_target.rs:188-196` |
-| The retained image is invalidated by a surface change, a direct frame and an unmanaged frame | `crates/flui-engine/src/frame/protocol.rs:294-297,474-476,598-601` |
+| A window's retained image has `COPY_SRC` and holds the working pixels of the last frame drawn into it | `crates/flui-engine/src/frame/retained_target.rs:250-268` |
+| The retained image is invalidated by a surface change, a direct frame and an unmanaged frame | `crates/flui-engine/src/frame/protocol.rs:311-313,598-601,717-719` |
 | A hidden, minimised or occluded slot renders no frame | `crates/flui-engine/src/executor/command.rs:246-266` |
-| A slot's inbox keeps only the latest command of each kind; its lifecycle queue keeps each, and a full queue hands the command back | `crates/flui-engine/src/executor.rs:8-10`, `executor/sender.rs:192-220` |
-| wgpu drops a `map_async` callback during `Surface::configure` and leaves the buffer mapped | `crates/flui-engine/src/device/timestamps.rs:59-63` (`MapCallbackGuard`) |
-| The flui-driver spec arms a capture on the next present, and answers `timeout` for a window that presents nothing | `docs/plans/specs/flui-driver/design.md`, "Presented-frame capture" |
+| A slot's inbox keeps only the latest command of each kind; its lifecycle queue keeps each, and a full queue hands the command back | `crates/flui-engine/src/executor.rs:8-10`, `executor/sender.rs:223-259` |
+| wgpu drops a `map_async` callback during `Surface::configure` and leaves the buffer mapped | `crates/flui-engine/src/device/timestamps.rs:63-90` (`MapCallbackGuard`) |
+| The flui-driver spec's "Presented-frame capture" specifies `window.screenshot` as a copy of the window's retained image without drawing a frame, waiting on the engine's snapshot API | `docs/plans/specs/flui-driver/design.md:352-360` |
 
 Waiting for the next frame leaves a hidden window's request unanswered, which is the defect
 eframe records on Wayland (emilk/egui#8776). A snapshot taken where no onscreen surface is
@@ -46,7 +46,7 @@ device and without waiting, with every request answered?
 1. Keep `HeadlessRenderer` as the only source.
 2. Copy the window's retained image as it stands, in a submission of its own, at the executor's
    next turn.
-3. Arm the next present to copy its surface texture (the flui-driver spec's design).
+3. Arm the next present to copy its surface texture.
 4. Render the committed scene again into an offscreen target on the window's device.
 5. The operating system's capture of the window.
 
@@ -54,7 +54,8 @@ device and without waiting, with every request answered?
 
 Chosen option: 2. The retained image survives while the window is hidden and holds what the last
 frame drew, so a copy answers without a frame.
-- Option 3 owes a frame, so a hidden window never answers.
+- Option 3 owes a frame, so a hidden window never answers (the earlier present-armed capture the
+  flui-driver spec replaced).
 - Option 4 draws twice and can differ from what was shown.
 - Option 5 needs a permission on several systems, and is a driver lane already (`os.screenshot`).
 
@@ -210,4 +211,5 @@ extended channel as ADR-0470 does for a narrow target, and answers with
 
 ## More information
 
-The flui-driver spec's "Presented-frame capture" is rewritten to this record in the same change.
+`docs/plans/specs/flui-driver/design.md:352-360` ("Presented-frame capture") specifies the protocol
+half against this record.
