@@ -23,7 +23,7 @@ At `origin/main`:
 | The retained image is invalidated by a surface change, a direct frame and an unmanaged frame | `crates/flui-engine/src/frame/protocol.rs:294-297,474-476,598-601` |
 | A hidden, minimised or occluded slot renders no frame | `crates/flui-engine/src/executor/command.rs:246-266` |
 | A slot's inbox keeps only the latest command of each kind; its lifecycle queue keeps each, and a full queue hands the command back | `crates/flui-engine/src/executor.rs:8-10`, `executor/sender.rs:192-220` |
-| wgpu drops a `map_async` callback during `Surface::configure` and leaves the buffer mapped | `crates/flui-engine/src/device/timer.rs:46-49` (`MapCallbackGuard`) |
+| wgpu drops a `map_async` callback during `Surface::configure` and leaves the buffer mapped | `crates/flui-engine/src/device/timestamps.rs:59-63` (`MapCallbackGuard`) |
 | The flui-driver spec arms a capture on the next present, and answers `timeout` for a window that presents nothing | `docs/plans/specs/flui-driver/design.md`, "Presented-frame capture" |
 
 Waiting for the next frame leaves a hidden window's request unanswered, which is the defect

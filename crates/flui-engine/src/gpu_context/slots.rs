@@ -4,7 +4,7 @@
 //! [`WindowSlot`], and its [`SlotRecord`] keeps that target with the rest of
 //! the slot's state, indexed by the [`SlotId`] minted by its owner.
 
-use crate::device::timer::FrameGpuTimer;
+use crate::device::timestamps::GpuTimestamps;
 use crate::error::Error;
 use crate::executor::SlotId;
 use crate::frame::protocol::RasterCounters;
@@ -61,9 +61,9 @@ pub(crate) struct SlotRecord {
     /// [`KeptTextures`] owes its device a registry, which each frame would
     /// then make and lend.
     pub(crate) textures: Option<KeptTextures>,
-    /// Made by the slot's first timed frame; `None` while the device offers
-    /// no timestamp queries.
-    pub(crate) gpu_timer: Option<FrameGpuTimer>,
+    /// The slot's timestamp ring (ADR-0459 §1), made by its first timed
+    /// frame; `None` while the device offers no timestamp queries.
+    pub(crate) timestamps: Option<Box<GpuTimestamps>>,
     /// What the slot's last frame did, until the executor takes it.
     pub(crate) unread_counters: Option<RasterCounters>,
     /// The still 3D scenes' images the slot keeps between frames, lent to
@@ -77,7 +77,7 @@ impl SlotRecord {
         Self {
             target,
             textures: None,
-            gpu_timer: None,
+            timestamps: None,
             unread_counters: None,
             scene_images: SceneImageCache::default(),
         }
@@ -88,7 +88,7 @@ impl SlotRecord {
     /// images stay for the next device, and the target is made again by the
     /// rebuild.
     pub(crate) fn leave_device(&mut self) {
-        self.gpu_timer = None;
+        self.timestamps = None;
         self.unread_counters = None;
         self.scene_images = SceneImageCache::default();
         if let Some(window) = self.target.window_mut() {

@@ -459,7 +459,7 @@ fn every_slot_shares_one_device_one_glyph_atlas_and_one_pipeline_per_format() {
 /// epoch. A device without timestamp queries times no frame, and that is
 /// no error (ADR-0388).
 ///
-/// Red-check: skip `FrameGpuTimer::collect` in the offscreen frame arm of
+/// Red-check: skip `GpuTimestamps::collect` in the offscreen frame arm of
 /// `GpuContext::draw_slot` and no time
 /// arrives; publish the time under the frame being drawn instead of the
 /// entry's epoch and the epochs are off by one.
@@ -544,6 +544,80 @@ fn a_slot_frame_is_timed_on_the_gpu_under_its_epoch() {
     } else {
         assert!(
             times.is_empty(),
+            "a device without timestamps times nothing"
+        );
+    }
+}
+
+/// Two slots armed at once each read their own frame's passes: a slot whose
+/// frame blurs reads its blur passes, and a slot drawn after it whose frame
+/// opens no timed pass reads none, from the same painter. A device without
+/// timestamps arms nothing and reads nothing.
+///
+/// Red-check: lend one context-wide seat of pass scopes instead of the
+/// slot's own (`GpuTimestamps::begin` handing back scopes of the first ring
+/// armed) and the plain slot reads the blurred slot's passes.
+#[cfg(feature = "testing")]
+#[test]
+fn two_armed_slots_each_read_only_their_own_passes() {
+    use flui_painting::{Canvas, paint::ImageFilter, paint::Paint, styling::Color};
+
+    let Some(context) = context_or_skip() else {
+        return;
+    };
+    let timed = context
+        .domain
+        .device()
+        .features()
+        .contains(wgpu::Features::TIMESTAMP_QUERY);
+    let (mut executor, sender) = RasterExecutor::new(
+        context,
+        std::rc::Rc::new(flui_foundation::SystemClock),
+        || {},
+        || {},
+    );
+    executor.backend_mut().arm_pass_scopes(true);
+    let blurred_slot = attach_rgba(&sender);
+    let plain_slot = attach_rgba(&sender);
+    let blurred = || {
+        let mut canvas = Canvas::new();
+        canvas.draw_rect(
+            flui_foundation::geometry::Rect::from_xywh(4.0, 4.0, 12.0, 8.0),
+            &Paint::fill(Color::rgb(255, 0, 0)),
+        );
+        let mut builder = flui_layer::SceneBuilder::new();
+        builder.push_image_filter(ImageFilter::blur(2.0));
+        builder.add_picture(canvas.finish());
+        builder.pop();
+        builder.build()
+    };
+    for (slot, scene) in [(blurred_slot, blurred()), (plain_slot, square_and_glyph())] {
+        let settled = draw_settled(&mut executor, &sender, slot, scene);
+        assert_eq!(settled.status, FrameStatus::Presented);
+    }
+    executor
+        .backend()
+        .domain
+        .device()
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("both frames complete");
+    let (_, blurred_passes) = executor.backend_mut().take_pass_times(blurred_slot.0);
+    let (_, plain_passes) = executor.backend_mut().take_pass_times(plain_slot.0);
+    assert!(
+        plain_passes.is_empty(),
+        "the plain slot opened no timed pass: {plain_passes:?}"
+    );
+    if timed {
+        assert!(
+            !blurred_passes.is_empty()
+                && blurred_passes
+                    .iter()
+                    .all(|pass| pass.label.starts_with("Blur")),
+            "the blurred slot reads its blur passes: {blurred_passes:?}"
+        );
+    } else {
+        assert!(
+            blurred_passes.is_empty(),
             "a device without timestamps times nothing"
         );
     }
@@ -2138,6 +2212,123 @@ pub(super) fn window_frame(
     (answered, counters)
 }
 
+/// The names of the steps `phases` reports as run, in frame order.
+#[cfg(feature = "testing")]
+pub(super) fn ran_phases(phases: flui_foundation::RasterPhases) -> Vec<&'static str> {
+    const NAMES: [&str; 8] = [
+        "plan", "record", "lower", "replay", "blit", "overlay", "submit", "present",
+    ];
+    NAMES
+        .into_iter()
+        .zip(phases.steps())
+        .filter(|(_, step)| step.micros().is_some())
+        .map(|(name, _)| name)
+        .collect()
+}
+
+/// A window frame reports each step it ran, and only those: a frame drawn
+/// into the retained target and blitted to the surface plans, records,
+/// lowers, replays, blits, submits and presents, draws no overlay, and its
+/// steps add up to no more than the render call.
+///
+/// Red-check: drop the `Phase::Blit` time in `encode_frame` and the frame
+/// reports no blit.
+#[cfg(feature = "testing")]
+#[test]
+fn a_window_frame_reports_the_phases_it_ran() {
+    use crate::testing::ScriptedAcquire;
+
+    let (mut context, slot, _shown, _refused) =
+        noop_context_with_a_scripted_window(ScriptedAcquire::Success);
+    let started = std::time::Instant::now();
+    let (answered, counters) = window_frame(
+        &mut context,
+        slot,
+        drawn_frame(),
+        &square_and_glyph(),
+        DamageRegion::Full(flui_layer::FullReason::FirstFrame),
+    );
+    let wall = started.elapsed();
+    answered.expect("the frame presents");
+    let phases = counters.expect("a presented frame reports").phases;
+    assert_eq!(
+        ran_phases(phases),
+        [
+            "plan", "record", "lower", "replay", "blit", "submit", "present"
+        ],
+        "{phases:?}"
+    );
+    assert!(
+        u128::from(phases.total_micros()) <= wall.as_micros(),
+        "the steps ran inside the render call: {phases:?} against {wall:?}"
+    );
+}
+
+/// A frame the owner lent leaves nothing in the next frame's record: the
+/// window's frame after a lent one far heavier than it, which records again
+/// since a lent frame owes it a full repaint, reports steps that fit inside
+/// its own render call, shorter than the lent one.
+///
+/// Red-check: keep one `PhaseClock` across draws in `GpuContext::draw_slot`
+/// and the frame after the lent one reports the lent frame's steps too.
+#[cfg(feature = "testing")]
+#[test]
+fn a_lent_frames_phases_do_not_reach_the_next_report() {
+    use crate::{executor::RasterBackend, testing::ScriptedAcquire};
+
+    let (mut context, slot, _shown, _refused) =
+        noop_context_with_a_scripted_window(ScriptedAcquire::Success);
+    let scene = square_and_glyph();
+    let first = drawn_frame();
+    let (answered, _) = window_frame(
+        &mut context,
+        slot,
+        first,
+        &scene,
+        DamageRegion::Full(flui_layer::FullReason::FirstFrame),
+    );
+    answered.expect("the first frame presents");
+    let heavy = {
+        let mut canvas = flui_painting::Canvas::new();
+        for i in 0..20_000_u32 {
+            canvas.draw_rect(
+                flui_foundation::geometry::Rect::from_xywh(f64::from(i % 32), 0.0, 1.0, 1.0),
+                &flui_painting::paint::Paint::fill(flui_painting::styling::Color::rgb(
+                    0,
+                    u8::try_from(i % 255).expect("below 255"),
+                    0,
+                )),
+            );
+        }
+        let mut builder = flui_layer::SceneBuilder::new();
+        builder.add_picture(canvas.finish());
+        builder.build()
+    };
+    let mut stamp = first;
+    for _ in 0..5 {
+        let lent_started = std::time::Instant::now();
+        context
+            .render_immediate(slot, &heavy, crate::executor::FontReset::Keep)
+            .expect("the lent frame draws");
+        let lent_wall = lent_started.elapsed();
+        stamp = frame_after(stamp);
+        let started = std::time::Instant::now();
+        let (answered, counters) =
+            window_frame(&mut context, slot, stamp, &scene, DamageRegion::Unchanged);
+        let wall = started.elapsed();
+        answered.expect("the frame after the lent one answers");
+        let phases = counters.expect("the frame reports").phases;
+        assert!(
+            u128::from(phases.total_micros()) <= wall.as_micros(),
+            "the lent frame's steps are not this frame's: {phases:?} against {wall:?}"
+        );
+        if wall < lent_wall {
+            return;
+        }
+    }
+    panic!("no attempt of 5 ran the window's frame faster than the 20 000-rect lent frame");
+}
+
 /// A window frame whose acquisition hands out a texture walks and draws the
 /// scene in one full pass, tells its window once that a present follows,
 /// naming the frame, and pays the damage it covered: the next frame, owing
@@ -2203,8 +2394,15 @@ fn a_window_frame_with_a_texture_presents_once_and_pays_its_damage() {
         flui_foundation::EngineMemory::default(),
         "it carries what the ledger holds"
     );
+    assert_eq!(
+        ran_phases(counters.phases),
+        ["plan"],
+        "it planned and ran no other step: {:?}",
+        counters.phases
+    );
     let mut drew = counters;
     drew.memory = flui_foundation::EngineMemory::default();
+    drew.phases = flui_foundation::RasterPhases::default();
     assert_eq!(
         drew,
         crate::frame::protocol::RasterCounters::default(),
@@ -4148,7 +4346,7 @@ fn a_stale_slot_id_reaches_no_record() {
 
 #[cfg(feature = "testing")]
 #[test]
-fn executor_frames_carry_queue_wait_and_raster_time_with_the_profiler_off() {
+fn executor_frames_carry_queue_wait_raster_time_and_their_phases() {
     use std::rc::Rc;
 
     use flui_foundation::geometry::{DeviceSize, Matrix4, Rect};
@@ -4234,12 +4432,6 @@ fn executor_frames_carry_queue_wait_and_raster_time_with_the_profiler_off() {
     std::thread::sleep(std::time::Duration::from_micros(50));
     let _ = executor.step();
 
-    assert_eq!(
-        executor.backend().pass_profiler_map_async_calls(),
-        0,
-        "an executor never arms the pass profiler, so it maps no readback"
-    );
-
     let mut outcomes: Vec<FrameOutcome> = Vec::new();
     assert_eq!(sender.drain_outcomes(slot, &mut outcomes), 1);
     assert_eq!(outcomes[0].status, FrameStatus::Presented);
@@ -4248,6 +4440,35 @@ fn executor_frames_carry_queue_wait_and_raster_time_with_the_profiler_off() {
     assert!(counters.gpu.render_passes > 0);
     assert!(counters.inbox_wait_us > 0, "{counters:?}");
     assert!(counters.raster_cpu_us > 0, "{counters:?}");
+
+    // An offscreen frame records, lowers, replays and submits; it plans,
+    // blits and presents nothing, and draws no overlay (ADR-0459 §2).
+    let phases = counters.phases;
+    for (name, step) in [
+        ("record", phases.record),
+        ("lower", phases.lower),
+        ("replay", phases.replay),
+        ("submit", phases.submit),
+    ] {
+        assert!(step.micros().is_some(), "{name} ran: {phases:?}");
+    }
+    for (name, step) in [
+        ("plan", phases.plan),
+        ("blit", phases.blit),
+        ("overlay", phases.overlay),
+        ("present", phases.present),
+    ] {
+        assert_eq!(
+            step,
+            flui_foundation::PhaseTime::NotRun,
+            "{name} did not run: {phases:?}"
+        );
+    }
+    assert!(
+        phases.total_micros() <= counters.raster_cpu_us,
+        "the steps ran inside the render call: {phases:?} against {}",
+        counters.raster_cpu_us
+    );
 }
 
 /// A quad drawn with a fragment program no frame drew before, whose

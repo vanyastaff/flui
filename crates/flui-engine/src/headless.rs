@@ -69,6 +69,9 @@ struct Capture {
     slot: Option<SlotId>,
     /// Attached on first `Rgba16Float` linear/HDR capture.
     hdr_slot: Option<SlotId>,
+    /// Which slot (`slot` or `hdr_slot`) ran the most recent capture.
+    #[cfg(feature = "testing")]
+    last_slot: Option<SlotId>,
     mint: SlotMint,
 }
 
@@ -114,6 +117,8 @@ impl HeadlessRenderer {
                 context,
                 slot: None,
                 hdr_slot: None,
+                #[cfg(feature = "testing")]
+                last_slot: None,
                 mint: SlotMint::default(),
             }),
             #[cfg(feature = "testing")]
@@ -183,6 +188,10 @@ impl HeadlessRenderer {
         }
         if let Some(hdr) = hdr_slot.take() {
             assert!(context.detach(hdr), "the HDR slot was attached");
+        }
+        #[cfg(feature = "testing")]
+        {
+            capture.last_slot = None;
         }
     }
 
@@ -286,19 +295,20 @@ impl HeadlessRenderer {
         Ok(())
     }
 
-    /// Enables or disables per-pass `RenderGraph` GPU timestamp profiling.
-    ///
-    /// Pass profiling is disabled by default so ordinary frames allocate no
-    /// timestamp query rings and schedule no `map_async` readbacks.
+    /// Arms or disarms the pass scopes of the renderer's captures: the
+    /// `testing` kit's reader of pass scopes (ADR-0459 §1). A capture is
+    /// timed only while they are armed, and only on a device that writes
+    /// timestamps.
     ///
     /// # Errors
     /// [`Error::FrameAlreadyActive`] if a capture is active.
-    pub fn set_pass_profiling(&self, enabled: bool) -> Result<()> {
+    #[cfg(feature = "testing")]
+    pub(crate) fn arm_pass_scopes(&self, armed: bool) -> Result<()> {
         let mut capture = self
             .capture
             .try_borrow_mut()
             .map_err(|_busy| Error::FrameAlreadyActive)?;
-        capture.context.set_pass_profiling(enabled);
+        capture.context.arm_pass_scopes(armed);
         Ok(())
     }
 
@@ -348,17 +358,21 @@ impl HeadlessRenderer {
         Ok(())
     }
 
-    /// Drains resolved per-pass GPU [`PassTiming`](crate::device::PassTiming) records
-    /// from the most recent profiled `RenderGraph` execution.
+    /// The pass times the last capture read back under the current arm; none
+    /// before a capture, while disarmed, or on a device without timestamps.
     ///
     /// # Errors
     /// [`Error::FrameAlreadyActive`] if a capture is active.
-    pub fn take_pass_timings(&self) -> Result<Vec<crate::device::PassTiming>> {
+    #[cfg(feature = "testing")]
+    pub(crate) fn take_pass_times(&self) -> Result<Vec<crate::device::timestamps::PassTime>> {
         let mut capture = self
             .capture
             .try_borrow_mut()
             .map_err(|_busy| Error::FrameAlreadyActive)?;
-        Ok(capture.context.take_pass_timings())
+        let Some(slot) = capture.last_slot else {
+            return Ok(Vec::new());
+        };
+        Ok(capture.context.take_pass_times(slot).1)
     }
 
     /// Rasterizes `scene` into a 16-bit floating-point (`Rgba16Float`) offscreen
@@ -379,6 +393,8 @@ impl HeadlessRenderer {
         let Capture {
             context,
             hdr_slot,
+            #[cfg(feature = "testing")]
+            last_slot,
             mint,
             ..
         } = &mut *capture;
@@ -392,6 +408,10 @@ impl HeadlessRenderer {
                 context.attach_offscreen(id, size, wgpu::TextureFormat::Rgba16Float)?;
                 *hdr_slot.insert(id)
             };
+            #[cfg(feature = "testing")]
+            {
+                *last_slot = Some(slot);
+            }
             context.render_slot(slot, scene)?;
             let raw = context.read_slot_bytes(slot, 8)?;
             let mut out = Vec::with_capacity(raw.len() / 8);
@@ -419,6 +439,8 @@ impl HeadlessRenderer {
         let Capture {
             context,
             slot,
+            #[cfg(feature = "testing")]
+            last_slot,
             mint,
             ..
         } = &mut *capture;
@@ -433,6 +455,10 @@ impl HeadlessRenderer {
                 context.attach_offscreen(id, size, CAPTURE_FORMAT)?;
                 *slot.insert(id)
             };
+            #[cfg(feature = "testing")]
+            {
+                *last_slot = Some(slot);
+            }
             context.render_slot(slot, content)?;
             context.read_slot(slot)
         })();
@@ -485,7 +511,8 @@ impl HeadlessRenderer {
         let device = Arc::clone(domain.device());
         let surface = create_capture_texture(&device, width, height);
         let surface_view = surface.create_view(&wgpu::TextureViewDescriptor::default());
-        let timer = crate::device::timer::FrameGpuTimer::try_new(domain.device(), domain.queue());
+        let timestamps =
+            crate::device::timestamps::GpuTimestamps::try_new(domain.device(), domain.queue());
         Ok(RetainedCapture {
             domain: Arc::clone(&domain),
             queue: Arc::clone(domain.queue()),
@@ -505,7 +532,7 @@ impl HeadlessRenderer {
             last_ir: None,
             keep_ir: false,
             lineage: crate::record::cache::DrawnLineages::new(),
-            timer,
+            timestamps,
             epoch: flui_foundation::FrameEpoch::ZERO,
             reports: crate::frame::painter_reports::PainterReports::default(),
             report: crate::frame::protocol::RasterCounters::default(),
@@ -738,9 +765,9 @@ pub(crate) struct RetainedCapture {
     /// The lineage of the version the capture last drew, as the context
     /// keeps each slot's.
     lineage: crate::record::cache::DrawnLineages<()>,
-    /// Times each frame on the GPU, as a window slot's timer does, where the
+    /// Times each frame on the GPU, as a window slot's ring does, where the
     /// device writes timestamps; each frame takes the next epoch.
-    timer: Option<crate::device::timer::FrameGpuTimer>,
+    timestamps: Option<Box<crate::device::timestamps::GpuTimestamps>>,
     epoch: flui_foundation::FrameEpoch,
     /// The capture's painter work and what its reports counted, as a
     /// `GpuContext` keeps them for its painter.
@@ -856,15 +883,32 @@ impl RetainedCapture {
         self.fail_after_record = true;
     }
 
+    /// Makes the next frame's submission fail, as a submission the device
+    /// domain refuses does.
+    pub(crate) fn refuse_next_submission(&mut self) {
+        self.painter
+            .lend_submit_faults(crate::painter::SubmitFaults {
+                panics_ahead: 0,
+                fail_next: true,
+            });
+    }
+
     /// The oldest GPU frame time read back and not taken yet (ADR-0388).
     pub(crate) fn take_gpu_time(&mut self) -> Option<crate::executor::GpuFrameTime> {
-        self.timer.as_mut()?.take()
+        self.timestamps.as_mut()?.take()
     }
 
     /// Whether the capture's device writes timestamps, so its frames are
     /// timed.
     pub(crate) const fn has_frame_timer(&self) -> bool {
-        self.timer.is_some()
+        self.timestamps.is_some()
+    }
+
+    /// The capture's timestamp ring, where its device writes timestamps.
+    pub(crate) fn timestamps_mut(
+        &mut self,
+    ) -> Option<&mut crate::device::timestamps::GpuTimestamps> {
+        self.timestamps.as_deref_mut()
     }
 
     /// Registers a one-texel external texture of `rgba` under `id`, or, when
@@ -1259,6 +1303,10 @@ impl crate::frame::protocol::FrameSteps for CaptureFrame<'_> {
     fn ledger(&mut self) -> &mut crate::resources::memory::MemoryLedger {
         self.painter.memory_mut()
     }
+
+    fn painter(&mut self) -> &mut FramePainter {
+        self.painter
+    }
 }
 
 #[cfg(test)]
@@ -1308,10 +1356,13 @@ impl RetainedCapture {
                 format: CAPTURE_FORMAT,
             },
             &mut steps,
-            self.timer.as_mut().map(|timer| (timer, epoch)),
+            crate::frame::protocol::FrameMeasure {
+                timestamps: self.timestamps.as_deref_mut().map(|ring| (ring, epoch)),
+                clock: &mut crate::frame::phases::PhaseClock::default(),
+            },
         );
-        if let Some(timer) = self.timer.as_mut() {
-            timer.collect();
+        if let Some(ring) = self.timestamps.as_mut() {
+            ring.collect();
         }
         let (_, owed) = ran?;
         owed.paid();

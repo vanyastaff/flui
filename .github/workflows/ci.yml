@@ -576,6 +576,12 @@ jobs:
       - name: cargo clippy flui-engine --features testing
         run: cargo clippy -p flui-engine --all-targets --locked --features testing -- -D warnings
 
+      # The `tracy` feature gates the GPU zones of each slot's timestamp ring
+      # (ADR-0459 §3), here beside `testing`, whose suites read the pass
+      # scopes the zones share; no other pass turns it on.
+      - name: cargo clippy flui-engine --features testing,tracy
+        run: cargo clippy -p flui-engine --all-targets --locked --features testing,tracy -- -D warnings
+
       # Each flui-native backend alone, default features off: the workspace
       # pass above builds it with `desktop` (Wayland and X11 together), which
       # hides a `cfg` gap in any one backend. Libs and bins as a downstream
@@ -2041,8 +2047,9 @@ jobs:
           packages: clang llvm
           commands: clang clang-cl llvm-ar llvm-lib
 
-      # The C compiler is the NDK's wrapper for the API floor
-      # platform-support.toml states, the level an APK declares as minSdk.
+      # The C and C++ compilers are the NDK's wrappers for the API floor
+      # platform-support.toml states, the level an APK declares as minSdk;
+      # `--all-features` builds the C++ Tracy client (flui-engine's `tracy`).
       # armv7's wrapper names its triple `armv7a-…androideabi`, not the
       # Rust triple.
       - name: Configure bundled Android NDK
@@ -2052,10 +2059,14 @@ jobs:
           [ -n "$api" ] || { echo "::error::no [android] api in platform-support.toml"; exit 1; }
           tools="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
           test -x "$tools/$NDK_CLANG$api-clang"
+          test -x "$tools/$NDK_CLANG$api-clang++"
           test -x "$tools/llvm-ar"
           triple=${NATIVE_TARGET//-/_}
-          echo "CC_$triple=$tools/$NDK_CLANG$api-clang" >> "$GITHUB_ENV"
-          echo "AR_$triple=$tools/llvm-ar" >> "$GITHUB_ENV"
+          {
+            echo "CC_$triple=$tools/$NDK_CLANG$api-clang"
+            echo "CXX_$triple=$tools/$NDK_CLANG$api-clang++"
+            echo "AR_$triple=$tools/llvm-ar"
+          } >> "$GITHUB_ENV"
         env:
           NDK_CLANG: ${{ matrix.ndk-clang }}
           NATIVE_TARGET: ${{ matrix.target }}

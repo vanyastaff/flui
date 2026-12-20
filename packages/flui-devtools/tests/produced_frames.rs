@@ -464,7 +464,7 @@ fn raster_executor_gpu_telemetry_flows_into_runtime_frame_report_and_devtools() 
 /// Every raster counter an inline sink reports for the frame it presented rides the frame's
 /// `frame_telemetry` event, the captured [`ProducedFrame`] and the Chrome trace args under its
 /// own key. Every counter is distinct, so a key read into another field, or one the trace leaves
-/// out, shows.
+/// out, shows; a phase the frame did not run reaches neither as a time.
 ///
 /// Fails when the runtime does not take the inline sink's counters
 /// (`FrameSink::take_raster_counters`) before it records the frame, and when the capture or the
@@ -472,7 +472,7 @@ fn raster_executor_gpu_telemetry_flows_into_runtime_frame_report_and_devtools() 
 #[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
 #[test]
 fn every_raster_counter_an_inline_sink_reports_reaches_the_produced_frame_and_the_trace() {
-    use flui_sdk::foundation::{GpuWork, MemoryHolderKind, RasterCounters};
+    use flui_sdk::foundation::{GpuWork, MemoryHolderKind, PhaseTime, RasterCounters};
 
     let mut counters = RasterCounters::default();
     counters.nodes_entered = 1;
@@ -511,6 +511,12 @@ fn every_raster_counter_an_inline_sink_reports_reaches_the_produced_frame_and_th
     counters.color_glyphs_unplaced = 99;
     counters.svg_glyphs_drawn_as_fallback = 97;
     counters.scene3d_viewports_clamped = 98;
+    // An offscreen frame's steps: it plans, blits, draws no overlay and
+    // presents nothing, so those four stay unrun.
+    counters.phases.record = PhaseTime::Micros(91);
+    counters.phases.lower = PhaseTime::Micros(92);
+    counters.phases.replay = PhaseTime::Micros(93);
+    counters.phases.submit = PhaseTime::Micros(94);
 
     let mut host = HeadlessHost::new(HeadlessWindow::new(64, 64));
     host.attach(&SizedBox::new(32.0, 32.0))
@@ -583,5 +589,24 @@ fn every_raster_counter_an_inline_sink_reports_reaches_the_produced_frame_and_th
     for (value, kind) in (29_u64..).zip(MemoryHolderKind::ALL) {
         let key = format!("memory_{}_bytes", kind.name());
         assert_eq!(args[key.as_str()].as_u64(), Some(value), "{key}: {args}");
+    }
+    for (key, value) in [
+        ("raster_record_us", 91),
+        ("raster_lower_us", 92),
+        ("raster_replay_us", 93),
+        ("raster_submit_us", 94),
+    ] {
+        assert_eq!(args[key].as_u64(), Some(value), "{key}: {args}");
+    }
+    for key in [
+        "raster_plan_us",
+        "raster_blit_us",
+        "raster_overlay_us",
+        "raster_present_us",
+    ] {
+        assert!(
+            args.get(key).is_none(),
+            "a step not run has no {key}: {args}"
+        );
     }
 }

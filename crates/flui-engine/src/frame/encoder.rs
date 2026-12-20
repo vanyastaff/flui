@@ -144,8 +144,11 @@ impl FrameEncoder {
     /// How many command buffers [`Self::finish`] would return now: one per
     /// split or insert, and the live encoder.
     #[cfg_attr(
-        not(feature = "testing"),
-        expect(dead_code, reason = "read by the integration suite under `testing`")
+        not(any(test, feature = "testing")),
+        expect(
+            dead_code,
+            reason = "read by the integration suite under `testing` and the timestamp ring's tests"
+        )
     )]
     #[must_use]
     pub fn command_buffers(&self) -> usize {

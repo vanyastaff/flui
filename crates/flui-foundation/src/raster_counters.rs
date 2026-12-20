@@ -250,6 +250,10 @@ pub struct RasterCounters {
     /// Microseconds the raster executor spent on the CPU inside the backend's
     /// render call; `0` outside the executor.
     pub raster_cpu_us: u64,
+    /// The CPU time of each step of the frame on the raster side, every step
+    /// timed inside the render call [`Self::raster_cpu_us`] measures (ADR-0459
+    /// §2): timings, as `raster_cpu_us` is, which no perf baseline holds.
+    pub phases: crate::RasterPhases,
     /// What the frame's encoding asked of the GPU.
     pub gpu: GpuWork,
     /// The display lists and effect layers the frame left out, each for a
@@ -304,6 +308,7 @@ impl core::ops::AddAssign for RasterCounters {
             .max(rhs.texture_atlas_occupancy_permille);
         self.inbox_wait_us = self.inbox_wait_us.saturating_add(rhs.inbox_wait_us);
         self.raster_cpu_us = self.raster_cpu_us.saturating_add(rhs.raster_cpu_us);
+        self.phases += rhs.phases;
         self.gpu += rhs.gpu;
         self.chunks_left_out = self.chunks_left_out.saturating_add(rhs.chunks_left_out);
         self.first_left_out = self.first_left_out.or(rhs.first_left_out);

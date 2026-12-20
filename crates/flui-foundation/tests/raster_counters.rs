@@ -4,7 +4,8 @@
 
 use flui_foundation::geometry::{Point, Rect};
 use flui_foundation::{
-    EngineMemory, GpuWork, LayerFault, LeftOut, MemoryHolderKind, RasterCounters,
+    EngineMemory, GpuWork, LayerFault, LeftOut, MemoryHolderKind, PhaseTime, RasterCounters,
+    RasterPhases,
 };
 
 /// A snapshot whose every field and holder differs from `base`'s neighbours.
@@ -57,7 +58,22 @@ fn counters(base: u64) -> RasterCounters {
     counters.color_glyphs_unplaced = base + 22;
     counters.scene3d_viewports_clamped = base + 23;
     counters.svg_glyphs_drawn_as_fallback = base + 24;
+    counters.phases = phases(base);
     counters
+}
+
+/// Every step timed and distinct from every other.
+fn phases(base: u64) -> RasterPhases {
+    let mut phases = RasterPhases::default();
+    phases.plan = PhaseTime::Micros(base + 30);
+    phases.record = PhaseTime::Micros(base + 31);
+    phases.lower = PhaseTime::Micros(base + 32);
+    phases.replay = PhaseTime::Micros(base + 33);
+    phases.blit = PhaseTime::Micros(base + 34);
+    phases.overlay = PhaseTime::Micros(base + 35);
+    phases.submit = PhaseTime::Micros(base + 36);
+    phases.present = PhaseTime::Micros(base + 37);
+    phases
 }
 
 /// A left-out region told apart by `base`.
@@ -106,6 +122,16 @@ fn a_sum_adds_each_count_and_keeps_the_higher_level() {
     expected.color_glyphs_unplaced = 122 + 22;
     expected.scene3d_viewports_clamped = 123 + 23;
     expected.svg_glyphs_drawn_as_fallback = 124 + 24;
+    let mut expected_phases = RasterPhases::default();
+    expected_phases.plan = PhaseTime::Micros(130 + 30);
+    expected_phases.record = PhaseTime::Micros(131 + 31);
+    expected_phases.lower = PhaseTime::Micros(132 + 32);
+    expected_phases.replay = PhaseTime::Micros(133 + 33);
+    expected_phases.blit = PhaseTime::Micros(134 + 34);
+    expected_phases.overlay = PhaseTime::Micros(135 + 35);
+    expected_phases.submit = PhaseTime::Micros(136 + 36);
+    expected_phases.present = PhaseTime::Micros(137 + 37);
+    expected.phases = expected_phases;
     assert_eq!(sum, expected);
 
     // A side with none takes the other's first.
@@ -175,4 +201,57 @@ fn a_sum_saturates_every_count() {
     assert_eq!(sum.raster_cpu_us, u64::MAX);
     assert_eq!(sum.chunks_left_out, u64::MAX);
     assert_eq!(sum.gpu, full.gpu);
+
+    let mut full_phase = PhaseTime::Micros(u64::MAX);
+    full_phase += PhaseTime::Micros(1);
+    assert_eq!(full_phase, PhaseTime::Micros(u64::MAX));
+}
+
+/// A step neither side ran stays not run in the sum: two passes of a frame
+/// that both skipped the blit report no blit, not a blit of zero
+/// microseconds. A step one side ran keeps that side's time, and a step of
+/// zero microseconds is a time, kept apart from one not run.
+#[test]
+fn raster_phases_add_keeps_not_run_distinct_from_zero() {
+    let cases = [
+        (PhaseTime::NotRun, PhaseTime::NotRun, PhaseTime::NotRun),
+        (
+            PhaseTime::NotRun,
+            PhaseTime::Micros(7),
+            PhaseTime::Micros(7),
+        ),
+        (
+            PhaseTime::Micros(7),
+            PhaseTime::NotRun,
+            PhaseTime::Micros(7),
+        ),
+        (
+            PhaseTime::Micros(0),
+            PhaseTime::NotRun,
+            PhaseTime::Micros(0),
+        ),
+        (
+            PhaseTime::Micros(3),
+            PhaseTime::Micros(4),
+            PhaseTime::Micros(7),
+        ),
+    ];
+    for (left, right, sum) in cases {
+        let mut summed = left;
+        summed += right;
+        assert_eq!(summed, sum, "{left:?} + {right:?}");
+    }
+    assert_ne!(PhaseTime::Micros(0), PhaseTime::NotRun);
+    assert_eq!(PhaseTime::NotRun.micros(), None);
+    assert_eq!(PhaseTime::Micros(0).micros(), Some(0));
+
+    // An offscreen frame's record, summed with another's.
+    let mut offscreen = RasterPhases::default();
+    offscreen.record = PhaseTime::Micros(5);
+    let mut sum = offscreen;
+    sum += offscreen;
+    assert_eq!(sum.record, PhaseTime::Micros(10));
+    assert_eq!(sum.plan, PhaseTime::NotRun);
+    assert_eq!(sum.present, PhaseTime::NotRun);
+    assert_eq!(sum.total_micros(), 10);
 }

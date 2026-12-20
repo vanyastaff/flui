@@ -43,6 +43,7 @@ use crate::{
     executor::PresentOutcome,
     executor::{DeviceRequestId, DeviceWaker, RasterBackend, SlotConfig, SlotId, SlotTarget},
     frame::painter_reports::{PainterReports, SlotFrame, SlotReport},
+    frame::protocol::FrameMeasure,
     painter::FramePainter,
     pipelines::WarmupScope,
     pipelines::library::PipelineLibrary,
@@ -116,7 +117,10 @@ pub struct GpuContext {
     lineages: crate::record::cache::DrawnLineages<SlotId>,
     loss_wake: Option<Arc<dyn Fn() + Send + Sync>>,
     painter_reports: PainterReports,
-    pass_profiling: bool,
+    /// Whether every slot's timestamp ring writes pass scopes, captures
+    /// included: the `testing` kit's arm (ADR-0459 §1).
+    #[cfg(feature = "testing")]
+    pass_scopes_armed: bool,
     /// The application's bound on cache and transient bytes; `None` derives
     /// it from the shown windows (ADR-0461). Every painter this context
     /// builds, a rebuilt device's included, takes it.
@@ -280,7 +284,8 @@ impl GpuContext {
             lineages: crate::record::cache::DrawnLineages::new(),
             loss_wake: None,
             painter_reports: PainterReports::default(),
-            pass_profiling: false,
+            #[cfg(feature = "testing")]
+            pass_scopes_armed: false,
             memory_budget: None,
             kept_memory: None,
             draw_clock: DrawClock::PerFrame,
@@ -418,7 +423,7 @@ impl GpuContext {
         let SlotRecord {
             mut target,
             textures,
-            gpu_timer,
+            timestamps,
             unread_counters,
             scene_images,
         } = record;
@@ -447,7 +452,7 @@ impl GpuContext {
                 !self.faults.take_detach_panic(),
                 "injected panic in a detach after the slot's target is released"
             );
-            drop((textures, gpu_timer, unread_counters));
+            drop((textures, timestamps, unread_counters));
         });
         if let Some(dead) = self.lineages.draws(slot, None)
             && let Some(painter) = self.painter.as_mut()
@@ -655,6 +660,10 @@ impl GpuContext {
         };
         #[cfg(test)]
         self.lend_submit_faults(&mut painter);
+        #[cfg(feature = "testing")]
+        let armed = self.pass_scopes_armed;
+        #[cfg(not(feature = "testing"))]
+        let armed = false;
         let Self {
             adapter,
             domain,
@@ -663,26 +672,43 @@ impl GpuContext {
             ..
         } = self;
         let Some(SlotRecord {
-            target, gpu_timer, ..
+            target, timestamps, ..
         }) = slots.get_mut(slot)
         else {
             unreachable!("BUG: the slot was found above and nothing removed it");
         };
+        // One clock for this draw alone (ADR-0459 §2): a lent frame, or a
+        // frame that was not shown, keeps its steps out of the report of the
+        // frame after it.
+        let mut clock = crate::frame::phases::PhaseClock::default();
         let rendered = caught.contain(|| {
+            let _frame = match draw {
+                SlotDraw::Frame { frame, .. } => tracing::info_span!(
+                    target: "flui.raster",
+                    "frame",
+                    %slot,
+                    epoch = frame.epoch.get()
+                ),
+                SlotDraw::Lent { .. } | SlotDraw::Capture => {
+                    tracing::info_span!(target: "flui.raster", "frame", %slot)
+                }
+            }
+            .entered();
             painter.resize(size.0, size.1);
             let (drawn, rendered) = match (&mut *target, draw) {
                 (ContextSlot::Window(window), SlotDraw::Frame { damage, frame, .. }) => {
-                    let mut timer = frame_timer(gpu_timer, domain);
+                    let mut ring = slot_timestamps(timestamps, domain, armed, true);
                     let rendered = window.render(
                         &slot_device(adapter, domain),
                         (&mut painter, &mut blit),
                         scene,
                         damage,
                         frame,
-                        timer.as_deref_mut(),
+                        ring.as_deref_mut(),
+                        &mut clock,
                     );
-                    if let Some(timer) = timer {
-                        timer.collect();
+                    if let Some(ring) = ring {
+                        ring.collect();
                     }
                     (SlotFrame::Managed, rendered)
                 }
@@ -694,34 +720,48 @@ impl GpuContext {
                         &mut blit,
                         scene,
                         font_reset,
+                        &mut clock,
                     ),
                 ),
                 (ContextSlot::Offscreen(entry), SlotDraw::Frame { damage, frame, .. }) => {
-                    let mut timer = frame_timer(gpu_timer, domain);
+                    let mut ring = slot_timestamps(timestamps, domain, armed, true);
                     let rendered = entry.render(
                         domain,
                         &mut painter,
                         scene,
                         damage,
-                        timer.as_deref_mut().map(|timer| (timer, frame.epoch)),
+                        FrameMeasure {
+                            timestamps: ring.as_deref_mut().map(|ring| (ring, frame.epoch)),
+                            clock: &mut clock,
+                        },
                     );
-                    if let Some(timer) = timer {
-                        timer.collect();
+                    if let Some(ring) = ring {
+                        ring.collect();
                     }
                     (SlotFrame::Managed, rendered)
                 }
-                (ContextSlot::Offscreen(entry), SlotDraw::Capture) => (
-                    SlotFrame::Managed,
-                    // A capture owes its whole target, untimed, and may
-                    // replay what the painter keeps.
-                    entry.render(
+                (ContextSlot::Offscreen(entry), SlotDraw::Capture) => {
+                    // A capture owes its whole target and may replay what the
+                    // painter keeps. It is timed only while the pass scopes
+                    // are armed, under no epoch of the owner's.
+                    let mut ring = slot_timestamps(timestamps, domain, armed, false);
+                    let rendered = entry.render(
                         domain,
                         &mut painter,
                         scene,
                         DamageRegion::Full(flui_layer::FullReason::FirstFrame),
-                        None,
-                    ),
-                ),
+                        FrameMeasure {
+                            timestamps: ring
+                                .as_deref_mut()
+                                .map(|ring| (ring, flui_foundation::FrameEpoch::ZERO)),
+                            clock: &mut clock,
+                        },
+                    );
+                    if let Some(ring) = ring {
+                        ring.collect();
+                    }
+                    (SlotFrame::Managed, rendered)
+                }
                 (ContextSlot::Window(_), SlotDraw::Capture)
                 | (ContextSlot::Offscreen(_), SlotDraw::Lent { .. }) => {
                     unreachable!("BUG: a draw the slot does not take was refused above")
@@ -764,21 +804,48 @@ impl GpuContext {
             self.flush_texture_writes();
         }
         let (outcome, counters) = rendered?;
-        if let Some(counters) = counters
+        if let Some(mut counters) = counters
             && let Some(record) = self.slots.get_mut(slot)
         {
+            // Written after the present, which `FrameProtocol::run` has
+            // folded no counters for: the draw's clock covers it.
+            counters.phases = clock.phases();
             record.unread_counters = Some(counters);
         }
         Ok(outcome)
     }
 
-    /// Arms or disarms per-pass GPU [`PassTiming`](crate::device::PassTiming) capture
-    /// on this context's painter and every painter it builds later.
-    pub(crate) fn set_pass_profiling(&mut self, enabled: bool) {
-        self.pass_profiling = enabled;
-        if let Some(painter) = self.painter.as_mut() {
-            painter.set_pass_profiling(enabled);
+    /// Arms or disarms the pass scopes of every slot's timestamp ring from
+    /// its next frame on, captures included: the `testing` kit's reader of
+    /// pass scopes (ADR-0459 §1).
+    #[cfg(feature = "testing")]
+    pub(crate) fn arm_pass_scopes(&mut self, armed: bool) {
+        self.pass_scopes_armed = armed;
+        for (_, record) in self.slots.iter_mut() {
+            if let Some(ring) = record.timestamps.as_mut() {
+                ring.arm_pass_scopes(armed);
+            }
         }
+    }
+
+    /// The pass times `slot`'s ring read back last under the current arm,
+    /// with that frame's epoch; none for a slot without a ring.
+    #[cfg(feature = "testing")]
+    pub(crate) fn take_pass_times(
+        &mut self,
+        slot: SlotId,
+    ) -> (
+        Option<flui_foundation::FrameEpoch>,
+        Vec<crate::device::timestamps::PassTime>,
+    ) {
+        let _ = self.domain.poll();
+        self.slots
+            .get_mut(slot)
+            .and_then(|record| record.timestamps.as_mut())
+            .map_or((None, Vec::new()), |ring| {
+                ring.collect();
+                ring.take_pass_times()
+            })
     }
 
     /// Bounds the engine's cache and transient GPU memory at `budget` bytes;
@@ -954,23 +1021,6 @@ impl GpuContext {
         painter.begin_draw_at(advance);
     }
 
-    #[cfg(all(test, feature = "testing"))]
-    pub(crate) fn pass_profiler_map_async_calls(&self) -> u64 {
-        self.painter
-            .as_deref()
-            .map_or(0, FramePainter::pass_profiler_map_async_calls)
-    }
-
-    /// Drains the latest resolved per-pass GPU [`PassTiming`](crate::device::PassTiming)
-    /// records from `RenderGraph` execution.
-    pub(crate) fn take_pass_timings(&mut self) -> Vec<crate::device::PassTiming> {
-        let _ = self.domain.poll();
-        let Some(painter) = self.painter.as_mut() else {
-            return Vec::new();
-        };
-        painter.take_pass_timings()
-    }
-
     /// The pixels offscreen `slot` holds, tightly packed, top row first,
     /// four bytes a pixel in the slot format's channel order.
     pub(crate) fn read_slot(&self, slot: SlotId) -> Result<Vec<u8>> {
@@ -1045,16 +1095,27 @@ pub(super) fn slot_device<'a>(
     }
 }
 
-/// The slot's frame timer, made on its first timed frame; `None` while the
-/// device offers no timestamp queries, and asked again on the next frame.
-fn frame_timer<'t>(
-    timer: &'t mut Option<crate::device::timer::FrameGpuTimer>,
+/// The slot's timestamp ring, made on its first timed frame and armed as the
+/// context's pass scopes are; `None` while the device offers no timestamp
+/// queries, and asked again on the next frame. A draw that is not timed of
+/// itself (`timed` false, a capture) has a ring only while the pass scopes
+/// are armed.
+fn slot_timestamps<'t>(
+    ring: &'t mut Option<Box<crate::device::timestamps::GpuTimestamps>>,
     domain: &DeviceDomain,
-) -> Option<&'t mut crate::device::timer::FrameGpuTimer> {
-    if timer.is_none() {
-        *timer = crate::device::timer::FrameGpuTimer::try_new(domain.device(), domain.queue());
+    armed: bool,
+    timed: bool,
+) -> Option<&'t mut crate::device::timestamps::GpuTimestamps> {
+    if !(timed || armed) {
+        return None;
     }
-    timer.as_mut()
+    if ring.is_none() {
+        *ring = crate::device::timestamps::GpuTimestamps::try_new(domain.device(), domain.queue());
+    }
+    let ring = ring.as_deref_mut()?;
+    #[cfg(feature = "testing")]
+    ring.arm_pass_scopes(armed);
+    Some(ring)
 }
 
 pub(super) fn not_attached() -> Error {
@@ -1325,7 +1386,7 @@ impl RasterBackend for GpuContext {
     }
 
     fn take_gpu_time(&mut self, slot: SlotId) -> Option<crate::executor::GpuFrameTime> {
-        self.slots.get_mut(slot)?.gpu_timer.as_mut()?.take()
+        self.slots.get_mut(slot)?.timestamps.as_mut()?.take()
     }
 
     fn take_last_counters(

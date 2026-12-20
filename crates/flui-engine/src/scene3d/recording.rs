@@ -43,7 +43,7 @@ pub(super) struct MeshBatch {
     pub(super) instances: Range<u32>,
 }
 
-/// The timestamp slots the pass profiler gave a pass.
+/// The timestamp slots the pass scopes gave a pass.
 pub(super) struct TimestampSlots {
     pub(super) query_set: wgpu::QuerySet,
     pub(super) beginning: Option<u32>,

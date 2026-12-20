@@ -590,10 +590,15 @@ impl WindowSlot {
 
     /// Render `scene`, the frame `frame` stamps, with `painter` (retargeted
     /// to [`Self::target_format`]) and present it, repainting at least
-    /// `damage`; `timer` times the frame on the GPU (ADR-0388).
+    /// `damage`; `timestamps` times the frame on the GPU and `clock` its
+    /// steps (ADR-0459).
     ///
     /// # Errors
     /// The frame's acquire, render or submission error.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "a frame's borrows: the slot's device, the context's painter, the scene, its damage and stamp, and what measures it"
+    )]
     pub(crate) fn render(
         &mut self,
         gpu: &SlotDevice<'_>,
@@ -601,13 +606,22 @@ impl WindowSlot {
         scene: &Scene,
         damage: DamageRegion,
         frame: FrameStamp,
-        timer: Option<&mut crate::device::timer::FrameGpuTimer>,
+        timestamps: Option<&mut crate::device::timestamps::GpuTimestamps>,
+        clock: &mut crate::frame::phases::PhaseClock,
     ) -> Result<PresentOutcome> {
         self.frame.begin_frame();
         self.frame.apply_damage(damage);
         self.frame
             .select_font_source(painter, FontSource::Ordinary, false);
-        self.present(gpu, painter, offscreen, scene, Some(frame), timer)
+        self.present(
+            gpu,
+            painter,
+            offscreen,
+            scene,
+            Some(frame),
+            timestamps,
+            clock,
+        )
     }
 
     /// Render `scene`, lent outside the slot's frames, in full with the fonts
@@ -624,6 +638,7 @@ impl WindowSlot {
         offscreen: &mut SurfaceBlitter,
         scene: &Scene,
         font_reset: crate::executor::FontReset,
+        clock: &mut crate::frame::phases::PhaseClock,
     ) -> Result<PresentOutcome> {
         struct UnmanagedGuard<'a>(&'a mut WindowSlot);
         impl Drop for UnmanagedGuard<'_> {
@@ -637,13 +652,20 @@ impl WindowSlot {
         self.frame.begin_frame();
         self.frame.begin_unmanaged();
         let guard = UnmanagedGuard(self);
-        guard.0.present(gpu, painter, offscreen, scene, None, None)
+        guard
+            .0
+            .present(gpu, painter, offscreen, scene, None, None, clock)
     }
 
     /// Present `scene`, the frame `frame` names (`None` for a scene lent
     /// outside the frames, which no report carries), handing the frame to the
     /// surface target with the present so the window's presentation report
-    /// names it.
+    /// names it. `clock` times its steps; the acquisition is timed with the
+    /// present, as the step that waits on the surface.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "a frame's borrows: the slot's device, the context's painter, the scene, its stamp, and what measures it"
+    )]
     fn present(
         &mut self,
         gpu: &SlotDevice<'_>,
@@ -651,8 +673,11 @@ impl WindowSlot {
         offscreen: &mut SurfaceBlitter,
         scene: &Scene,
         frame: Option<FrameStamp>,
-        timer: Option<&mut crate::device::timer::FrameGpuTimer>,
+        timestamps: Option<&mut crate::device::timestamps::GpuTimestamps>,
+        clock: &mut crate::frame::phases::PhaseClock,
     ) -> Result<PresentOutcome> {
+        use crate::frame::phases::Phase;
+
         // A frame draws only to a surface the slot holds configured. The
         // acquisition below borrows both, so it is never asked of a slot that
         // lacks either.
@@ -662,12 +687,19 @@ impl WindowSlot {
         };
         let (working_format, size) = configured.target();
         let needs_intermediate = configured.needs_intermediate();
+        let plan_phase = Phase::Plan.span().entered();
+        let plan_started = web_time::Instant::now();
         if self.frame.can_be_partial() {
             self.frame.include_backdrop_dependencies(scene, size);
         }
-        if self.frame.plan(needs_intermediate) == crate::frame::damage::FramePlan::Skip {
+        let skipped = self.frame.plan(needs_intermediate) == crate::frame::damage::FramePlan::Skip;
+        clock.since(Phase::Plan, plan_started);
+        drop(plan_phase);
+        if skipped {
             return Ok(PresentOutcome::NoDamage);
         }
+        let acquire_phase = Phase::Present.span().entered();
+        let acquire_started = web_time::Instant::now();
         // The frame owes the screen its damage from here on: an occluded
         // window's frame is `NotShown`, never `NoDamage`, so the caller keeps
         // the frame owed (ADR-0068 §1).
@@ -686,19 +718,27 @@ impl WindowSlot {
             },
             &mut configured.suboptimal,
         );
+        clock.since(Phase::Present, acquire_started);
         let (output, after_present) = match acquired {
-            Ok(Acquired::Texture(output, after_present)) => (output, after_present),
-            Ok(Acquired::Occluded) => return Ok(PresentOutcome::NotShown),
+            Ok(Acquired::Texture(output, after_present)) => {
+                drop(acquire_phase);
+                (output, after_present)
+            }
+            Ok(Acquired::Occluded) => {
+                drop(acquire_phase);
+                return Ok(PresentOutcome::NotShown);
+            }
             Err(error) => {
-                // A surface still lost after its reconfigure is dropped, and
-                // the slot makes none: a surface is made on the thread the
-                // window system serves, which the executor may not be on
-                // (Apple and Android hosts answer `Unavailable` elsewhere),
-                // so the owner makes the replacement with its factory and
-                // sends it in a `Restore` (ADR-0305 §2, §8).
+                // Release the dead surface before closing the tracing span
+                // (user subscriber code) so an unwind leaves no stale lease.
+                // A surface is made on the thread the window system serves,
+                // which the executor may not be on, so the owner makes the
+                // replacement with its factory and sends it in a `Restore`
+                // (ADR-0305 §2, §8).
                 if matches!(error, Error::SurfaceReplacementNeeded) {
                     self.release();
                 }
+                drop(acquire_phase);
                 return Err(error);
             }
         };
@@ -733,11 +773,16 @@ impl WindowSlot {
                 format: working_format,
             },
             &mut steps,
-            timer.zip(frame.map(|frame| frame.epoch)),
+            crate::frame::protocol::FrameMeasure {
+                timestamps: timestamps.zip(frame.map(|frame| frame.epoch)),
+                clock,
+            },
         )?;
         let SwapchainFrame {
             painter, offscreen, ..
         } = steps;
+        let present_phase = Phase::Present.span().entered();
+        let present_started = web_time::Instant::now();
         // The platform's frame-pacing signal, strictly before the present and
         // only for a frame that presents.
         self.target.pre_present_notify(
@@ -755,6 +800,10 @@ impl WindowSlot {
         // holds, so it is never a refusal of the mode (ADR-0462 §1): it takes
         // the path a `Fifo` present's failure takes.
         output.present(gpu.queue, &damage);
+        clock.since(Phase::Present, present_started);
+        drop(present_phase);
+        #[cfg(all(feature = "tracy", not(target_arch = "wasm32")))]
+        crate::device::tracy::mark_presented_frame();
         tracing::trace!(
             target: "flui.gpu",
             event = "present_submitted",
@@ -778,7 +827,9 @@ impl WindowSlot {
             configure_script: self.configure_script.as_ref(),
         });
         if configured_again {
-            return self.present(gpu, painter, offscreen, scene, frame, None);
+            // The second pass is timed on this draw's clock: the render call
+            // the executor times holds both passes.
+            return self.present(gpu, painter, offscreen, scene, frame, None, clock);
         }
         Ok(PresentOutcome::Presented)
     }

@@ -1,13 +1,11 @@
 # ADR-0459: flui-engine measures a frame through one timestamp ring, one phase record, and overlays drawn after composition
 
-- **Status:** Proposed (2026-12-16)
+- **Status:** Accepted (2026-12-19); §4 is not built yet
+  ([gaps](../gaps.md#accepted-adr-sections-not-built-yet))
 - **Date:** 2026-12-16
-- **Related:** [ADR-0388](ADR-0388-a-slot-frames-gpu-time-is-read-from-two-timestamp-passes.md)
-  (the frame's GPU time: on acceptance this record supersedes its mechanism, items 2 to 7 and 9,
-  and keeps items 1, 8 and 10; the change that accepts it rewrites ADR-0388, the
-  `gpu-frame-time` row of `crates/flui-native/platform-parity.toml`, and the `changelog.d`
-  fragments that announce `set_pass_profiling`, `take_pass_timings` and `PassTiming`),
-  [ADR-0242](ADR-0242-typed-inspect-and-tracing-conventions.md) (span names and targets),
+- **Supersedes:** [ADR-0388](ADR-0388-a-slot-frames-gpu-time-is-read-from-two-timestamp-passes.md)
+  items 2 to 7 and 9 (its mechanism); its items 1, 8 and 10 stand
+- **Related:** [ADR-0242](ADR-0242-typed-inspect-and-tracing-conventions.md) (span names and targets),
   [ADR-0328](ADR-0328-a-frame-s-scratch-memory-comes-from-the-owner-s-frame-arena.md) (no
   allocation on an idle frame), [ADR-0395](ADR-0395-a-rebuild-is-shown-over-the-app-it-will-replace.md)
   (the build banner, a scene node like the statistics readout),
@@ -63,8 +61,10 @@ Chosen option: 3.
 ### §1. One timestamp ring per slot
 
 `device::timestamps::GpuTimestamps` (row 1) replaces `FrameGpuTimer` and `GpuPassProfiler`. A
-slot creates one at its first frame where the device has `TIMESTAMP_QUERY`; the slot lends it to
-the painter for each of its frames, so pass scopes of slot A never land in slot B's ring.
+window or offscreen slot creates one at its first frame where the device has `TIMESTAMP_QUERY`;
+a headless capture slot creates one only while pass scopes are armed. The slot's ring lends the
+frame's pass scopes to the shared painter for that frame alone (`PassScopeSeat`), and takes them
+back before the frame's submission, so pass scopes of slot A never land in slot B's ring.
 
 - **Layout, fixed at creation.** One query set of `RING × (2 + 2 × PASS_SCOPES)` queries
   (`RING = 3`, `PASS_SCOPES = 64`, 390 queries) with its resolve and readback buffers, about 3 KiB
@@ -83,9 +83,11 @@ the painter for each of its frames, so pass scopes of slot A never land in slot 
 - **Discard.** A pair with `end <= begin`, or with either stamp 0, publishes nothing. On a host
   whose timestamps are quantized (browser WebGPU), a frame shorter than the quantum reads
   `end == begin` and is absent from the record, so the published times there lean long.
-- **Readers of pass scopes:** §3 and the `testing` kit's `arm_pass_scopes`, through which the
-  engine's tests reach the armed path. `PassTiming`, `HeadlessRenderer::set_pass_profiling` and
-  `take_pass_timings` leave the public API.
+- **Readers of pass scopes:** §3 and the `testing` kit's `arm_pass_scopes` and
+  `take_pass_times` over a `HeadlessRenderer`, through which the engine's tests reach the armed
+  path. `PassTiming`, `HeadlessRenderer::set_pass_profiling` and `take_pass_timings` left the
+  public API. The arm is checked as each frame claims its entry, so a frame encoded before an
+  arm or a disarm keeps the generation it was encoded under.
 
 ### §2. One phase clock per frame
 
@@ -94,29 +96,37 @@ the painter for each of its frames, so pass scopes of slot A never land in slot 
 `present`. A `PhaseTime` is microseconds or `NotRun`, so a path that has no such step says so
 instead of reporting 0.
 
-The executor creates a `PhaseClock` (row 1, `web_time::Instant`) before `RasterBackend::render`
-and reads it after, beside `raster_cpu_us`; the frame's code marks each boundary on it, the
-present included. The clock belongs to the frame, not to `FramePainter`, so a lent frame's
-phases never carry into the next report. An offscreen slot's frame runs the same sequence with a
-direct plan it is handed, not one `plan_frame` computes, and nothing to blit or present, so it
-reports `plan`, `blit` and `present` as `NotRun`.
+`GpuContext::draw_slot` creates a `PhaseClock` (`frame/phases.rs`, `web_time::Instant`) for
+each draw it makes, managed, lent or a capture, and writes it into the counters it delivers
+(`RasterCounters::phases`) once the draw returns; the executor's `raster_cpu_us` brackets the
+same call. The frame's code adds each step to it: the plan (the backdrop included), the content
+step split into `record` and `lower` by their own spans and `replay` as the rest, the blit, the
+submission with the ring's closing work, and the present with the surface's acquisition. The
+clock belongs to the draw, not to `FramePainter`, so a lent frame's phases never carry into the
+next report, and a re-present after a suboptimal present adds to the same draw's clock. An
+offscreen slot's frame runs the same sequence with a direct plan it is handed, not one
+`plan_frame` computes, and nothing to blit or present, so it reports `plan`, `blit` and
+`present` as `NotRun`; `overlay` is `NotRun` on every frame until §4 is built.
 
 At the same seams the engine opens `info`-level spans on `flui.raster`, one per phase and one per
-frame carrying the slot and epoch, so a release build (ADR-0398's `release-max-level-info`) keeps
-them; a subscriber that does not enable `flui.raster` pays each callsite's cached interest check.
-The phases reach every reader of `RasterCounters`: the runtime's frame record, the devtools
-capture, `flui_testing`'s `FrameReport`.
+draw carrying the slot and, for a managed frame, the epoch, so a release build (ADR-0398's
+`release-max-level-info`) keeps them; a subscriber that does not enable `flui.raster` pays each
+callsite's cached interest check. The phases reach every reader of `RasterCounters`: the
+runtime's frame record and its `frame_telemetry` event (`raster_plan_us` to
+`raster_present_us`, absent for a step not run), the devtools capture and its timeline, and
+`flui_testing`'s `FrameReport`, whose perf baseline keys hold none of them.
 
 ### §3. Tracy behind a feature
 
-`flui-engine`'s `tracy` feature, on targets other than wasm32, depends on `tracy-client` with
-`default-features = false` and `enable` only; whether the process streams on demand is the
-application's choice. With it:
+`flui-engine`'s `tracy` feature depends on `tracy-client` with `default-features = false` and
+`enable` only; whether the process streams on demand is the application's choice. Every use is
+under `cfg(all(feature = "tracy", not(target_arch = "wasm32")))` (`device/tracy.rs`,
+`SlotZones`), so the feature turned on for wasm32 compiles no client. With it:
 
-- each slot has its own Tracy GPU context, created when a viewer is first connected
-  (`Client::is_connected`) and kept across device rebuilds; a slot's frames are submitted and read
-  back in order, so its context receives timestamps in increasing order, as `tracy-client`
-  requires;
+- each slot's ring has its own Tracy GPU context, created at the first frame read back while a
+  viewer is connected (`Client::is_connected`) and dropped with the ring, so a device rebuild
+  starts a new context; a slot's frames are submitted and read back in order, so its context
+  receives timestamps in increasing order, as `tracy-client` requires;
 - GPU contexts exist only on Vulkan, Direct3D 12 and native OpenGL: Metal timestamps are the ones
   wgpu 9414 and 11237 report wrong, `wgpu-profiler` issue 107 hangs Tracy's calibration there, and
   `tracy-client` 0.19.1 has no Metal or WebGPU context type;
@@ -125,7 +135,8 @@ application's choice. With it:
   draws after more than 100 ms without a frame, since GPU clocks reset in low-power states
   (`GpuContext::sync_gpu_time`); the error is the idle queue's submit-to-start latency;
 - spans are created at readback, only for pairs that pass §1's discard, and their two stamps
-  uploaded at once, so no zone is left open and no discarded pair reaches Tracy;
+  uploaded at once, so no zone is left open and no discarded pair reaches Tracy; a frame whose own
+  pair is discarded uploads none of its passes;
 - pass scopes are armed while a viewer is connected, and each presented frame is marked;
 - `tracy-client` refuses a 256th GPU context in a process (`TooManyContextsCreated`): the slot
   logs it once and sends no GPU zones.
@@ -136,6 +147,8 @@ Cargo resolves one client. wgpu's own `profiling` scopes reach Tracy when the ap
 enables `profiling`'s `profile-with-tracy`.
 
 ### §4. Overlays drawn after the bracket closes
+
+Not built yet ([gaps](../gaps.md#accepted-adr-sections-not-built-yet)).
 
 `DebugOverlays` (row 11, a slot's configuration) names three overlays, each for what it shows:
 
@@ -181,19 +194,32 @@ describe the frame itself, so they stay out of it.
 ### Confirmation
 
 - **Ring.** `a_slot_frame_is_timed_on_the_gpu_under_its_epoch` and
-  `frames_that_never_submit_give_their_entries_back` on the new ring. New tests: a submission the
-  domain refuses returns the entry; a submission carries the frame's command buffer, then the
-  resolve, then the copy, and the frame's holds no resolve (the testing kit's submission record);
-  a readback with `begin = 0, end > 0` publishes nothing; a readback encoded under an older arm
-  generation delivers no pass scopes; two slots armed at once each read only their own passes.
-- **Allocation.** `warm_frame_allocations` holds 0 allocations per warm frame with pass scopes
-  disarmed and armed; a device without `TIMESTAMP_QUERY` creates no query set.
-- **Phases.** A test at the executor holds that every phase a window frame runs is set, the
-  others `NotRun`, and that their sum is at most `raster_cpu_us`; an offscreen frame reports
-  `plan`, `blit` and `present` as `NotRun`.
-- **Tracy.** CI's `clippy` builds `flui-engine` with `--features tracy` on Linux; a test with the
-  feature holds that a discarded pair creates no span. A run with a viewer on Vulkan and Direct3D
-  12 is a row of `platform-parity.toml`.
+  `frames_that_never_submit_give_their_entries_back` on the ring;
+  `a_submission_the_domain_refuses_returns_its_entry`;
+  `a_frames_resolve_and_copy_follow_its_work_in_buffers_of_their_own` (the frame's last command
+  buffer, then the resolve's, then the copy's); `the_ticks_are_the_second_stamp_less_the_first`
+  and `a_readback_with_an_unwritten_first_stamp_publishes_nothing` (the discard);
+  `a_readback_of_an_earlier_arm_delivers_no_pass_scopes`;
+  `two_armed_slots_each_read_only_their_own_passes`;
+  `a_renderer_armed_before_its_first_frame_times_that_frame`.
+- **Allocation.** `a_warm_slot_frame_with_the_ring_armed_allocates_nothing_of_its_own`
+  (`tests/warm_frame_allocations.rs`) holds 0 allocations of the ring's own per frame read back,
+  disarmed and with 64 pass scopes armed; the encoding and the mapping are wgpu's, which ADR-0388
+  item 7 counted as a constant per frame. `a_device_without_timestamp_queries_builds_no_ring`
+  holds that such a device creates no query set.
+- **Phases.** `a_window_frame_reports_the_phases_it_ran` holds that a window frame sets every
+  step it runs, leaves `overlay` `NotRun` and sums to at most its render call, and
+  `a_lent_frames_phases_do_not_reach_the_next_report` that a lent frame before it adds nothing;
+  at the executor,
+  `executor_frames_carry_queue_wait_raster_time_and_their_phases` holds that an offscreen frame
+  reports `plan`, `blit` and `present` as `NotRun` and sums to at most `raster_cpu_us`;
+  `perf_baselines_ignore_phase_times` (`flui-testing`) holds that no baseline key reads them;
+  `every_raster_counter_an_inline_sink_reports_reaches_the_produced_frame_and_the_trace`
+  (`flui-devtools`) carries them through the telemetry event to the capture and the timeline.
+- **Tracy.** CI's `clippy` builds `flui-engine` with `--features tracy` on Linux;
+  `a_discarded_pair_creates_no_zone` holds that a discarded pair makes no zone. A run with a
+  viewer on Vulkan and Direct3D 12 is owed in the `gpu-frame-time` row of
+  `platform-parity.toml`.
 - **Overlays.** A golden per overlay. With `Damage` set, a test holds that the frame's damage,
   `GpuWork` and retained texture equal those of the same frame without it; that a partial frame
   after it presents the overlay's rectangles; that clearing the flags on an idle window owes a

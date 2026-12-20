@@ -453,28 +453,35 @@ impl GpuReplay {
             crate::scene3d::join_scenes_ahead(ahead, encoder, resources);
             return Err(error);
         }
-        let loop_res = self.replay_items(
-            items,
-            None,
-            &mut ReplayContext {
-                viewport_size,
-                surface_format,
-                device,
-                queue,
-                pipelines,
-                resources,
-                encoder,
-            },
-            items::ItemRun {
-                target,
-                first_load: initial_load,
-                pool: Some(segment_pool),
-                ahead: Some(&mut ahead),
-            },
-        );
+        let mut caught = flui_foundation::panic::FirstPanic::new();
+        let loop_res = caught.contain(|| {
+            let _replay_phase = crate::frame::phases::Phase::Replay.span().entered();
+            self.replay_items(
+                items,
+                None,
+                &mut ReplayContext {
+                    viewport_size,
+                    surface_format,
+                    device,
+                    queue,
+                    pipelines,
+                    resources,
+                    encoder,
+                },
+                items::ItemRun {
+                    target,
+                    first_load: initial_load,
+                    pool: Some(segment_pool),
+                    ahead: Some(&mut ahead),
+                },
+            )
+        });
         resources.release_frame_graph();
-        crate::scene3d::join_scenes_ahead(ahead, encoder, resources);
-        loop_res
+        let mut joined = flui_foundation::panic::FirstPanic::new();
+        joined.contain(|| crate::scene3d::join_scenes_ahead(ahead, encoder, resources));
+        joined.absorb(caught);
+        joined.resume();
+        loop_res.expect("BUG: a contained call that did not return holds its panic")
     }
 
     pub(crate) fn replay_shader_fill(

@@ -675,9 +675,7 @@ impl GpuReplay {
 
         for compiled_pass in &scheduled_passes {
             let timestamps = TimestampSlots::from_writes(
-                resources
-                    .pass_profiler_mut()
-                    .pass_writes(compiled_pass.label),
+                resources.pass_scopes_mut().pass_writes(compiled_pass.label),
             );
             let depth_target = || {
                 let decl = compiled_pass

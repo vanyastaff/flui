@@ -1,7 +1,10 @@
 # ADR-0388: A slot frame's GPU time is read from two timestamp passes
 
-- **Status:** Accepted (2026-11-19)
+- **Status:** Accepted (2026-11-19); items 2 to 7 and 9, the mechanism, superseded by
+  [ADR-0459](ADR-0459-flui-engine-measures-a-frame-through-one-timestamp-ring-one-phase-record-and-overlays-drawn-after-composition.md)
+  §1
 - **Date:** 2026-11-19
+- **Superseded-by:** ADR-0459 (items 2 to 7 and 9)
 - **Related:** [ADR-0305](ADR-0305-one-gpu-context-serves-every-surface-through-a-raster-executor.md) (the raster executor, its
   slots and `RasterBackend`), [ADR-0328](ADR-0328-a-frame-s-scratch-memory-comes-from-the-owner-s-frame-arena.md) (no allocation on an idle
   frame), [ADR-0242](ADR-0242-typed-inspect-and-tracing-conventions.md) (the span stream the profiler
@@ -92,40 +95,18 @@ impl FrameClock {
 1. **The device asks for timestamps where offered.** The window device (`request_flui_device`)
    and `GpuContext`'s offscreen device add `TIMESTAMP_QUERY` when the adapter has it. Without it, no slot builds a timer and every
    frame's time is `None`.
-2. **One timer per slot.** `GpuContext` builds a slot's `FrameGpuTimer` at its first timed
-   frame, drops it with the slot, and drops every timer when the device is rebuilt, since the
-   query set was the old device's. Frames lent outside the slot's frames are not timed.
-3. **The frame is bracketed in its own encoder.** The first timestamp pass comes after the
-   encoder is created and before the frame's clear. The second comes after the frame's last
-   pass, before submission. Resolve, copy and `map_buffer_on_submit` are recorded in the same
-   encoder, so a frame that never submits takes its mapping with it.
-4. **A ring of three, nothing waits.** An entry is free, encoded into a frame, or submitted
-   with one. A frame that finds every entry in flight goes untimed. An entry still encoded when
-   the slot's next frame begins belonged to a frame that failed or unwound before submission,
-   and gets a new readback, since a panic after the queue took the frame may have left its
-   mapping live. A readback that fails to map (the device was lost) frees its entry with no
-   time, and a map callback dropped without running (as wgpu 30.0.x does during
-   `Surface::configure`) reclaims its entry with a fresh readback buffer.
-5. **Collected at the slot's next frame.** After each frame the timer reads back every entry
-   whose mapping completed and publishes its time under its epoch, oldest first, three at
-   most. So the last frame before an idle period has its time only once the slot renders
-   again. Two equal stamps, or two never written, are no time.
-6. **Bounded on the way to the owner.** After each frame it renders, the executor takes the
-   backend's times for the slot outside the inbox lock, contained as every backend call is,
-   and holds them in the slot's inbox. It takes at most 32 per frame, and the inbox keeps the
-   eight newest undrained times and drops the oldest. The owner drains them with
-   `drain_gpu_times` into a buffer it keeps.
-7. **Allocation.** A slot allocates its ring and its inbox capacity once. A frame the plan
-   skips is not timed and allocates nothing. A timed frame adds two passes, a resolve, a copy
-   and a mapping to its encoder, whose callback wgpu boxes: a constant per frame, which grows
-   with nothing. An entry reclaimed from a frame that never submitted allocates a new readback.
+2. to 7. **The mechanism** that brackets, resolves, rings and reads back the two timestamps, and
+   bounds the times on their way to the owner, is ADR-0459 §1's: one timestamp ring per slot,
+   its resolve and copy in command buffers of their own in the frame's submission, read back at
+   the slot's next frame.
 8. **Tile GPUs give an approximation.** On a tile-based GPU (Apple, Mali) the passes between
    the two timestamps are not guaranteed to execute between them, so the time is an estimate
    of the frame's GPU work, not a bound. A run on such a device (the `gpu-frame-time` row of
    `crates/flui-native/platform-parity.toml`) is owed before the number is
    used as a gate.
 9. **The profiler is gone.** The `gpu-profiler` feature, the `wgpu-profiler` dependency,
-   `Renderer::latest_gpu_frame_profile`, `GpuFrameProfile` and `PassTiming` are removed.
+   `Renderer::latest_gpu_frame_profile` and `GpuFrameProfile` are removed; the per-pass times
+   are ADR-0459 §1's pass scopes.
 10. **The time joins its frame's record.** Every frame a presentation submits is stamped with
     its epoch, inline or queued, and its `FrameSnapshot` carries that epoch and a `gpu_time`
     of `None`. After each frame it sends, the UI runtime takes the sink's times
@@ -163,7 +144,7 @@ impl FrameClock {
   (`tests/executor.rs`) checks that the owner drains a backend's times under their
   epochs and that an undrained record keeps the eight newest.
 - `the_ticks_are_the_second_stamp_less_the_first` checks the byte order, and that equal,
-  unwritten or wrapped stamps are no time.
+  unwritten, half-written or wrapped stamps are no time.
 - `a_backend_that_panics_handing_out_a_gpu_time_leaves_its_frame_settled` checks that a
   backend's panic while its times are taken is held and its frame still settles.
 - `a_device_rebuild_keeps_the_surfaces_and_redraws_every_slot_in_full` draws timed frames
@@ -183,7 +164,7 @@ impl FrameClock {
 - `a_timed_frame_carries_its_gpu_time_into_the_trace` (`flui-devtools`) checks that a
   `frame_gpu_time` joins the produced frame its runtime, presentation and number name, which
   carries `gpu_us` in the trace, and that no other frame carries one.
-- An idle frame's plan is a skip, which returns before the timer's `begin`;
+- An idle frame's plan is a skip, which returns before the ring's `begin`;
   `perf_an_idle_frame_leaves_the_retained_scene_alone` keeps asserting zero allocations on the
   retained scene's idle frame.
 
