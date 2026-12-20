@@ -1159,7 +1159,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
             restoring,
             visibility,
             color,
-            (latency, swap_mode),
+            (latency, swap_mode, debug_overlays),
             frame,
             queued_at,
         ) = {
@@ -1181,7 +1181,11 @@ impl<B: RasterBackend> RasterExecutor<B> {
                 restoring,
                 state.visibility.take(),
                 state.color.take(),
-                (state.latency.take(), state.swap_mode.take()),
+                (
+                    state.latency.take(),
+                    state.swap_mode.take(),
+                    state.debug_overlays.take(),
+                ),
                 frame,
                 queued_at,
             )
@@ -1224,6 +1228,19 @@ impl<B: RasterBackend> RasterExecutor<B> {
                 .is_none()
             {
                 hold_panic(&slot.inbox, caught, first);
+            }
+        }
+        if let Some(overlays) = debug_overlays
+            && !died()
+        {
+            let mut caught = FirstPanic::new();
+            match caught.contain(|| backend.set_debug_overlays(slot.id, overlays)) {
+                Some(Ok(())) => {}
+                Some(Err(error)) => {
+                    let extra = slot.inbox.lock().hold_failure(SlotFailure::Refused(error));
+                    retire(None, extra, first);
+                }
+                None => hold_panic(&slot.inbox, caught, first),
             }
         }
         if let Some(color) = color

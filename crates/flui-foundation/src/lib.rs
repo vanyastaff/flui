@@ -174,6 +174,7 @@ mod epoch;
 // The frame-identity group (address/epoch/surface_generation) bundled for
 // the raster boundary — see the module doc for why it exists as its own
 // builder-constructed type instead of positional constructor arguments.
+mod debug_overlays;
 mod frame_stamp;
 mod gpu_fault;
 mod gpu_frame_time;
@@ -250,6 +251,7 @@ pub use child_slot::IndexedSlot;
 pub use claim::{ClaimHandle, ClaimOutcome, ClaimSlot, claim_slot};
 pub use clock::{ManualClock, MonotonicClock, SystemClock, event_epoch};
 pub use creation_site::CreationSite;
+pub use debug_overlays::DebugOverlays;
 pub use epoch::{FrameEpoch, SurfaceGeneration};
 pub use frame_stamp::FrameStamp;
 pub use gpu_fault::GpuFault;

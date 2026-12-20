@@ -38,6 +38,7 @@ pub(super) fn status_of(error: &Error) -> (FrameStatus, SurfaceLoss) {
             }
         },
         Error::UnsupportedMaskShader
+        | Error::Unsupported { .. }
         | Error::InvalidFragmentShader { .. }
         | Error::RegisteredProgramLimit { .. }
         | Error::UnsupportedBackdropFilter { .. }
@@ -209,6 +210,7 @@ mod tests {
                 Kept,
             ),
             (Error::UnsupportedMaskShader, Failed, Kept),
+            (Error::Unsupported { feature: "" }, Failed, Kept),
             (
                 Error::InvalidFragmentShader {
                     label: String::new(),

@@ -201,5 +201,6 @@ pub use pipelines::registered::{MAX_REGISTERED_PROGRAMS, ProgramDraws};
 pub use pipelines::store::PIPELINE_CACHE;
 pub use surface::{FrameLatency, PendingSurface, SurfaceColor, SurfaceFactory};
 // What a window slot's surface is asked to present with and what it granted
-// (ADR-0462); the types are foundation's, below the platform's frame request.
-pub use flui_foundation::{PresentGrant, PresentedMode, SwapMode};
+// (ADR-0462), and the post-composition debug overlays (ADR-0459 §4); the types
+// are foundation's, below the platform's frame request.
+pub use flui_foundation::{DebugOverlays, PresentGrant, PresentedMode, SwapMode};

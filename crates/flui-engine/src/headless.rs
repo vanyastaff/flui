@@ -375,6 +375,21 @@ impl HeadlessRenderer {
         Ok(capture.context.take_pass_times(slot).1)
     }
 
+    /// Borrows the underlying [`GpuContext`] and [`SlotMint`] for
+    /// `flui_engine::testing` harnesses.
+    #[cfg(feature = "testing")]
+    pub(crate) fn with_testing_context<R>(
+        &self,
+        run: impl FnOnce(&mut GpuContext, &mut SlotMint) -> Result<R>,
+    ) -> Result<R> {
+        let mut capture = self
+            .capture
+            .try_borrow_mut()
+            .map_err(|_busy| Error::FrameAlreadyActive)?;
+        let Capture { context, mint, .. } = &mut *capture;
+        run(context, mint)
+    }
+
     /// Rasterizes `scene` into a 16-bit floating-point (`Rgba16Float`) offscreen
     /// target and returns tightly-packed `[r, g, b, a]` `f32` pixels, preserving
     /// sub-LSB linear precision and extended-range HDR / wide-gamut values.
@@ -911,6 +926,11 @@ impl RetainedCapture {
         self.timestamps.as_deref_mut()
     }
 
+    /// Sets the debug overlays drawn on this capture's frames (ADR-0459 §4).
+    pub(crate) fn set_debug_overlays(&mut self, overlays: flui_foundation::DebugOverlays) {
+        self.frame.set_debug_overlays(overlays);
+    }
+
     /// Registers a one-texel external texture of `rgba` under `id`, or, when
     /// `id` is registered already, replaces its content through
     /// `ExternalTextureRegistry::update`, as a video decoder hands over its
@@ -1302,6 +1322,31 @@ impl crate::frame::protocol::FrameSteps for CaptureFrame<'_> {
 
     fn ledger(&mut self) -> &mut crate::resources::memory::MemoryLedger {
         self.painter.memory_mut()
+    }
+
+    fn inspect_overlays(&mut self) -> Result<()> {
+        crate::frame::protocol::inspect_scene_overlay_marks(self.painter, self.scene)
+    }
+
+    fn overlay(
+        &mut self,
+        overlays: flui_foundation::DebugOverlays,
+        recorded_tint_phase: u8,
+        damage: crate::blit::overlay::OverlayDamage<'_>,
+        target: crate::frame::protocol::FrameTarget<'_>,
+        encoder: &mut crate::frame::encoder::FrameEncoder,
+    ) -> crate::blit::overlay::OverlayEncoded {
+        crate::frame::protocol::encode_frame_overlays(
+            (
+                self.painter,
+                self.offscreen,
+                crate::surface::color::OutputEncoding::Identity,
+            ),
+            (overlays, recorded_tint_phase),
+            damage,
+            target,
+            encoder,
+        )
     }
 
     fn painter(&mut self) -> &mut FramePainter {

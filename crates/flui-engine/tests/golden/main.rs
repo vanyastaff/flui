@@ -37,7 +37,7 @@ use flui_painting::{
 
 mod holder;
 
-use holder::{hold, renderer_or_skip};
+use holder::{hold, hold_rgba, renderer_or_skip};
 
 fn scene_of(picture: flui_painting::DisplayList) -> Scene {
     let mut builder = SceneBuilder::new();
@@ -976,6 +976,400 @@ fn damaged_partial_repaint() {
         .render_scene(&frame1, (128, 128))
         .expect("initial retained frame renders");
     hold(&renderer, "damaged_partial_repaint", (128, 128), &frame2);
+}
+
+fn pixel_at(rgba: &[u8], width: u32, x: u32, y: u32) -> [u8; 4] {
+    let idx = ((y * width + x) * 4) as usize;
+    [rgba[idx], rgba[idx + 1], rgba[idx + 2], rgba[idx + 3]]
+}
+
+fn damage_overlay_frames() -> (Scene, Scene, flui_layer::DamageRegion) {
+    const SIDE: u32 = 64;
+    let mut owner = SceneOwner::new();
+    let surface = SurfaceKey {
+        size: (SIDE, SIDE),
+        generation: SurfaceGeneration::ZERO,
+    };
+
+    let make_rect_chunk = |owner_id: usize,
+                           writer: &mut flui_layer::SceneWriter<'_>,
+                           rect: Rect<f64>,
+                           color: Color| {
+        let mut c = Canvas::new();
+        c.draw_rect(rect, &Paint::fill(color));
+        Arc::new(Chunk::new(
+            RenderId::new(owner_id),
+            0,
+            writer.next_content_version().expect("a content version"),
+            c.finish(),
+        ))
+    };
+
+    let tiles = {
+        let mut writer = owner.writer();
+        let root = writer.current().root();
+        let tiles: [_; 4] = std::array::from_fn(|_| writer.mint_node());
+        let specs = [
+            (Offset::new(8.0, 8.0), Color::rgb(225, 78, 78)),
+            (Offset::new(36.0, 8.0), Color::rgb(78, 180, 99)),
+            (Offset::new(8.0, 36.0), Color::rgb(78, 129, 225)),
+            (Offset::new(36.0, 36.0), Color::rgb(234, 189, 60)),
+        ];
+        let mut root_content = BoundaryContent::builder();
+        root_content.chunk(make_rect_chunk(
+            1,
+            &mut writer,
+            Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
+            Color::rgb(24, 30, 36),
+        ));
+        for (i, (&node, (pos, color))) in tiles.iter().zip(specs).enumerate() {
+            let mut tile = BoundaryContent::builder();
+            tile.chunk(make_rect_chunk(
+                10 + i,
+                &mut writer,
+                Rect::from_xywh(0.0, 0.0, 20.0, 20.0),
+                color,
+            ));
+            writer.push(SceneOp::Publish {
+                node,
+                content: Arc::new(tile.finish()),
+            });
+            writer.push(SceneOp::Place {
+                node,
+                placement: Placement::try_new(pos).expect("finite tile offset"),
+            });
+            root_content.slot(node);
+        }
+        writer.push(SceneOp::Publish {
+            node: root,
+            content: Arc::new(root_content.finish()),
+        });
+        tiles
+    };
+    owner.apply(surface).expect("frame 1 applies");
+    let _ = owner.completed(Some(owner.current().id()));
+    let frame1 = Scene::from_version(owner.current().clone());
+
+    {
+        let mut writer = owner.writer();
+        let mut c = Canvas::new();
+        c.draw_rect(
+            Rect::from_xywh(0.0, 0.0, 20.0, 20.0),
+            &Paint::fill(Color::rgb(150, 84, 225)),
+        );
+        c.draw_rect(
+            Rect::from_xywh(6.0, 6.0, 8.0, 8.0),
+            &Paint::fill(Color::WHITE),
+        );
+        let mut tile = BoundaryContent::builder();
+        tile.chunk(Arc::new(Chunk::new(
+            RenderId::new(11),
+            0,
+            writer.next_content_version().expect("a content version"),
+            c.finish(),
+        )));
+        writer.push(SceneOp::Publish {
+            node: tiles[1],
+            content: Arc::new(tile.finish()),
+        });
+    }
+    owner.apply(surface).expect("frame 2 patch applies");
+    let publication = owner.publication();
+    let damage = publication.damage;
+    let frame2 = Scene::from_version(publication.scene);
+    (frame1, frame2, damage)
+}
+
+/// `DebugOverlays::DAMAGE` golden on a scripted window slot (ADR-0459 §4):
+/// outlines only the second frame's partial damage rect `(36, 8, 20, 20)` on
+/// the presented swapchain texture while `RetainedTarget` stays clean.
+#[test]
+fn damage_overlay_golden_runs_on_a_scripted_window_slot() {
+    let Some(renderer) = renderer_or_skip() else {
+        return;
+    };
+    let (frame1, frame2, damage2) = damage_overlay_frames();
+    let mut slot = flui_engine::testing::ScriptedWindowSlot::srgb8(&renderer, (64, 64))
+        .expect("scripted window slot attaches");
+    assert_eq!(
+        slot.render(
+            &frame1,
+            flui_layer::DamageRegion::Full(flui_layer::FullReason::FirstFrame),
+        )
+        .expect("frame 1 presents"),
+        flui_engine::executor::PresentOutcome::Presented
+    );
+    let _ = slot.take_presented_damage();
+
+    slot.set_debug_overlays(flui_engine::DebugOverlays::DAMAGE)
+        .expect("enable DAMAGE overlay");
+    assert_eq!(
+        slot.render(&frame2, damage2).expect("frame 2 presents"),
+        flui_engine::executor::PresentOutcome::Presented
+    );
+    assert_eq!(
+        slot.take_presented_damage(),
+        vec![vec![flui_engine::wgpu::Rect {
+            x: 35,
+            y: 7,
+            w: 22,
+            h: 22,
+        }]],
+        "partial damage rect reported to present_with_damage"
+    );
+
+    let presented = slot.read_presented_bytes().expect("presented readback");
+    let retained = slot
+        .read_retained_rgba()
+        .expect("retained readback")
+        .expect("retained target exists");
+
+    // 2px red outline on the damaged boundary's 1px-padded footprint
+    // (35, 7, 22, 22), absent in RetainedTarget.
+    assert_eq!(pixel_at(&presented, 64, 35, 7), [255, 56, 56, 255]);
+    assert_eq!(pixel_at(&presented, 64, 36, 8), [255, 56, 56, 255]);
+    assert_eq!(pixel_at(&presented, 64, 56, 28), [255, 56, 56, 255]);
+    assert_eq!(pixel_at(&presented, 64, 37, 9), [150, 84, 225, 255]);
+    assert_eq!(pixel_at(&presented, 64, 46, 18), [255, 255, 255, 255]);
+    assert_eq!(pixel_at(&presented, 64, 12, 12), [225, 78, 78, 255]);
+    assert_eq!(pixel_at(&retained, 64, 36, 8), [150, 84, 225, 255]);
+
+    hold_rgba(&renderer, "damage_overlay", (64, 64), &presented);
+}
+
+/// `DebugOverlays::RECORDED` golden on a scripted window slot (ADR-0459 §4):
+/// tints only the chunk recorded this frame (with a colour that rotates on the
+/// next recorded frame) and leaves the cached chunk untinted.
+#[test]
+fn recorded_overlay() {
+    let Some(renderer) = renderer_or_skip() else {
+        return;
+    };
+    const SIDE: u32 = 64;
+    let mut owner = SceneOwner::new();
+    let surface = SurfaceKey {
+        size: (SIDE, SIDE),
+        generation: SurfaceGeneration::ZERO,
+    };
+
+    let (left_tile, right_tile) = {
+        let mut writer = owner.writer();
+        let root = writer.current().root();
+        let left_tile = writer.mint_node();
+        let right_tile = writer.mint_node();
+
+        let mut bg = Canvas::new();
+        bg.draw_rect(
+            Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
+            &Paint::fill(Color::rgb(24, 30, 36)),
+        );
+        let mut root_content = BoundaryContent::builder();
+        root_content.chunk(Arc::new(Chunk::new(
+            RenderId::new(1),
+            0,
+            writer.next_content_version().expect("version"),
+            bg.finish(),
+        )));
+
+        for (id, node, pos, color) in [
+            (
+                20,
+                left_tile,
+                Offset::new(8.0, 16.0),
+                Color::rgb(60, 120, 210),
+            ),
+            (
+                21,
+                right_tile,
+                Offset::new(36.0, 16.0),
+                Color::rgb(90, 180, 90),
+            ),
+        ] {
+            let mut c = Canvas::new();
+            c.draw_rect(Rect::from_xywh(0.0, 0.0, 20.0, 32.0), &Paint::fill(color));
+            let mut tile = BoundaryContent::builder();
+            tile.chunk(Arc::new(Chunk::new(
+                RenderId::new(id),
+                0,
+                writer.next_content_version().expect("version"),
+                c.finish(),
+            )));
+            writer.push(SceneOp::Publish {
+                node,
+                content: Arc::new(tile.finish()),
+            });
+            writer.push(SceneOp::Place {
+                node,
+                placement: Placement::try_new(pos).expect("finite"),
+            });
+            root_content.slot(node);
+        }
+        writer.push(SceneOp::Publish {
+            node: root,
+            content: Arc::new(root_content.finish()),
+        });
+        (left_tile, right_tile)
+    };
+    let _ = left_tile;
+    owner.apply(surface).expect("frame 1 applies");
+    let _ = owner.completed(Some(owner.current().id()));
+    let frame1 = Scene::from_version(owner.current().clone());
+
+    let mut slot = flui_engine::testing::ScriptedWindowSlot::srgb8(&renderer, (64, 64))
+        .expect("scripted window slot attaches");
+    // Two draws admit the unchanged `bg` and `left_tile` chunks into
+    // `RecordingCache` (`DRAWS_TO_ADMIT == 2`).
+    for _ in 0..2 {
+        slot.render(
+            &frame1,
+            flui_layer::DamageRegion::Full(flui_layer::FullReason::FirstFrame),
+        )
+        .expect("cache warm frame presents");
+    }
+
+    // Patch only right_tile to (210, 150, 60); bg replays from cache inside
+    // the partial damage region and left_tile is culled.
+    {
+        let mut writer = owner.writer();
+        let mut c = Canvas::new();
+        c.draw_rect(
+            Rect::from_xywh(0.0, 0.0, 20.0, 32.0),
+            &Paint::fill(Color::rgb(210, 150, 60)),
+        );
+        let mut tile = BoundaryContent::builder();
+        tile.chunk(Arc::new(Chunk::new(
+            RenderId::new(21),
+            0,
+            writer.next_content_version().expect("version"),
+            c.finish(),
+        )));
+        writer.push(SceneOp::Publish {
+            node: right_tile,
+            content: Arc::new(tile.finish()),
+        });
+    }
+    owner.apply(surface).expect("frame 2 applies");
+    let pub2 = owner.publication();
+    let _ = owner.completed(Some(owner.current().id()));
+    let frame2 = Scene::from_version(pub2.scene);
+
+    slot.set_debug_overlays(flui_engine::DebugOverlays::RECORDED)
+        .expect("enable RECORDED overlay");
+    slot.render(&frame2, pub2.damage).expect("frame 2 presents");
+    let counters2 = slot.take_last_counters().expect("frame 2 counters");
+    assert_eq!(counters2.recording_cache_hits, 1);
+    assert_eq!(counters2.chunks_recorded, 1);
+    let presented2 = slot.read_presented_bytes().expect("frame 2 readback");
+    let retained2 = slot
+        .read_retained_rgba()
+        .expect("retained readback")
+        .expect("retained exists");
+
+    // Replayed bg inside the 1px damage pad and cached left tile stay untinted;
+    // re-recorded right tile gets palette[0]
+    // (premul [0, 70, 63, 85] over [210, 150, 60] * 2/3 = [140, 170, 103]).
+    assert_eq!(pixel_at(&presented2, 64, 35, 15), [24, 30, 36, 255]);
+    assert_eq!(pixel_at(&presented2, 64, 16, 32), [60, 120, 210, 255]);
+    assert_eq!(pixel_at(&presented2, 64, 44, 32), [140, 170, 103, 255]);
+    assert_eq!(pixel_at(&retained2, 64, 44, 32), [210, 150, 60, 255]);
+
+    hold_rgba(&renderer, "recorded_overlay", (64, 64), &presented2);
+
+    // A full-walk frame after patching right_tile again replays both bg and
+    // left_tile from cache (`recording_cache_hits == 2`) and rotates right_tile
+    // to palette[1] (premul [85, 60, 0, 85] over [210, 150, 60] * 2/3 = [225, 160, 40]).
+    {
+        let mut writer = owner.writer();
+        let mut c = Canvas::new();
+        c.draw_rect(
+            Rect::from_xywh(0.0, 0.0, 20.0, 32.0),
+            &Paint::fill(Color::rgb(210, 150, 60)),
+        );
+        let mut tile = BoundaryContent::builder();
+        tile.chunk(Arc::new(Chunk::new(
+            RenderId::new(21),
+            0,
+            writer.next_content_version().expect("version"),
+            c.finish(),
+        )));
+        writer.push(SceneOp::Publish {
+            node: right_tile,
+            content: Arc::new(tile.finish()),
+        });
+    }
+    owner.apply(surface).expect("frame 3 applies");
+    let pub3 = owner.publication();
+    let frame3 = Scene::from_version(pub3.scene);
+    slot.render(
+        &frame3,
+        flui_layer::DamageRegion::Full(flui_layer::FullReason::FirstFrame),
+    )
+    .expect("frame 3 presents");
+    let counters3 = slot.take_last_counters().expect("frame 3 counters");
+    assert_eq!(counters3.recording_cache_hits, 2);
+    assert_eq!(counters3.chunks_recorded, 1);
+    let presented3 = slot.read_presented_bytes().expect("frame 3 readback");
+    assert_eq!(pixel_at(&presented3, 64, 16, 32), [60, 120, 210, 255]);
+    assert_eq!(pixel_at(&presented3, 64, 44, 32), [225, 160, 40, 255]);
+}
+
+/// `DebugOverlays::LAYER_BOUNDS` golden on a scripted window slot
+/// (ADR-0459 §4): outlines the composited offscreen `Opacity(0.5)` layer and
+/// omits elided identity layers.
+#[test]
+fn layer_bounds_overlay() {
+    let Some(renderer) = renderer_or_skip() else {
+        return;
+    };
+    let mut bg = Canvas::new();
+    bg.draw_rect(
+        Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
+        &Paint::fill(Color::rgb(24, 32, 40)),
+    );
+
+    let mut elided = Canvas::new();
+    elided.draw_rect(
+        Rect::from_xywh(4.0, 4.0, 6.0, 6.0),
+        &Paint::fill(Color::rgb(90, 180, 120)),
+    );
+
+    let layer_rect = Rect::from_xywh(16.0, 16.0, 32.0, 32.0);
+    let mut offscreen = Canvas::new();
+    offscreen.draw_rect(layer_rect, &Paint::fill(Color::rgb(212, 92, 124)));
+    offscreen.draw_rect(layer_rect, &Paint::fill(Color::rgb(212, 92, 124)));
+
+    let mut builder = SceneBuilder::new();
+    builder.add_picture(bg.finish());
+    builder.push_opacity(0.5);
+    builder.add_picture(elided.finish());
+    builder.pop();
+    builder.push_clip_rect(layer_rect, Clip::HardEdge);
+    builder.push_opacity(0.5);
+    builder.add_picture(offscreen.finish());
+    builder.pop();
+    builder.pop();
+    let scene = builder.build();
+
+    let mut slot = flui_engine::testing::ScriptedWindowSlot::srgb8(&renderer, (64, 64))
+        .expect("scripted window slot attaches");
+    slot.set_debug_overlays(flui_engine::DebugOverlays::LAYER_BOUNDS)
+        .expect("enable LAYER_BOUNDS overlay");
+    slot.render(
+        &scene,
+        flui_layer::DamageRegion::Full(flui_layer::FullReason::FirstFrame),
+    )
+    .expect("frame presents");
+
+    let presented = slot.read_presented_bytes().expect("presented readback");
+    // Sky-blue 2px outline on the composited offscreen layer (16, 16, 32, 32),
+    // none on the elided disjoint-opacity layer (4, 4, 6, 6).
+    assert_eq!(pixel_at(&presented, 64, 16, 16), [32, 200, 255, 255]);
+    assert_eq!(pixel_at(&presented, 64, 17, 17), [32, 200, 255, 255]);
+    assert_eq!(pixel_at(&presented, 64, 47, 47), [32, 200, 255, 255]);
+    assert_eq!(pixel_at(&presented, 64, 24, 24), [118, 62, 82, 255]);
+    assert_eq!(pixel_at(&presented, 64, 4, 4), [57, 106, 80, 255]);
+
+    hold_rgba(&renderer, "layer_bounds_overlay", (64, 64), &presented);
 }
 
 /// Names every variant of an enum once: `$all` lists their names and `$tag`

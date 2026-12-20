@@ -488,7 +488,10 @@ impl FramePainter {
             }))
         })();
         match planned {
-            Ok(Some(op)) => self.draw_order.push(DrawItem::Filter(Box::new(op))),
+            Ok(Some(op)) => {
+                self.note_composited_layer_bounds(op.output_support);
+                self.draw_order.push(DrawItem::Filter(Box::new(op)));
+            }
             Ok(None) => {}
             Err(error) => self.current_segment.budget.record_error(error),
         }

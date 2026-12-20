@@ -15,7 +15,7 @@ use flui_foundation::{PresentGrant, SwapMode};
 use flui_layer::{DamageRegion, Scene};
 use flui_platform::{DisplayColor, FramePacing, SurfaceTarget};
 
-#[cfg(all(test, feature = "testing"))]
+#[cfg(feature = "testing")]
 use crate::testing::{AcquireScript, ScriptedAcquire};
 use crate::{
     blit::SurfaceBlitter,
@@ -130,18 +130,27 @@ pub(crate) struct WindowSlot {
     background_downgrade_warned: bool,
     /// What each acquire answers instead of the surface, in a test of a
     /// surface no GPU presents to.
-    #[cfg(all(test, feature = "testing"))]
+    #[cfg(feature = "testing")]
     pub(crate) acquire_answers: Option<AcquireScript>,
     /// The damage each present was handed, in order, kept for a test.
-    #[cfg(all(test, feature = "testing"))]
+    #[cfg(feature = "testing")]
     presented_damage: Vec<PresentDamage>,
+    /// The last scripted swapchain texture presented by this slot, kept for
+    /// readback in `flui_engine::testing`.
+    #[cfg(feature = "testing")]
+    last_presented: Option<wgpu::Texture>,
+    /// Whether `lease` is a placeholder from another `wgpu::Instance` (the
+    /// no-op factory paired with a hardware `HeadlessRenderer` device), so
+    /// reconfigures skip `wgpu::Surface::configure`.
+    #[cfg(feature = "testing")]
+    scripted_only_surface: bool,
     /// What each frame drawn to the surface cleared to, in order, kept for a
     /// test.
     #[cfg(all(test, feature = "testing"))]
     presented_clears: Vec<crate::frame::clear::ClearColor>,
     /// What the surface offers instead of what the adapter reports, in a test
     /// of a configuration the no-op adapter cannot offer (an HDR pair).
-    #[cfg(all(test, feature = "testing"))]
+    #[cfg(feature = "testing")]
     pub(crate) offered: Option<Arc<SurfaceOffer>>,
     /// Make the next configure of a configured surface panic, in a test.
     #[cfg(all(test, feature = "testing"))]
@@ -184,13 +193,17 @@ impl WindowSlot {
             shown: true,
             may_show_material,
             background_downgrade_warned: false,
-            #[cfg(all(test, feature = "testing"))]
+            #[cfg(feature = "testing")]
             acquire_answers: None,
-            #[cfg(all(test, feature = "testing"))]
+            #[cfg(feature = "testing")]
             presented_damage: Vec::new(),
+            #[cfg(feature = "testing")]
+            last_presented: None,
+            #[cfg(feature = "testing")]
+            scripted_only_surface: false,
             #[cfg(all(test, feature = "testing"))]
             presented_clears: Vec::new(),
-            #[cfg(all(test, feature = "testing"))]
+            #[cfg(feature = "testing")]
             offered: None,
             #[cfg(all(test, feature = "testing"))]
             panic_in_next_configure: false,
@@ -261,19 +274,75 @@ impl WindowSlot {
             shown: true,
             may_show_material: false,
             background_downgrade_warned: false,
-            #[cfg(all(test, feature = "testing"))]
             acquire_answers: Some(answers),
-            #[cfg(all(test, feature = "testing"))]
             presented_damage: Vec::new(),
+            last_presented: None,
+            scripted_only_surface: false,
             #[cfg(all(test, feature = "testing"))]
             presented_clears: Vec::new(),
-            #[cfg(all(test, feature = "testing"))]
             offered: None,
             #[cfg(all(test, feature = "testing"))]
             panic_in_next_configure: false,
             #[cfg(all(test, feature = "testing"))]
             configure_script: None,
         }
+    }
+
+    /// A scripted window slot configured against `offer` and `request`, with a
+    /// placeholder surface that never calls `wgpu::Surface::configure` so it
+    /// runs on a real GPU context (`HeadlessRenderer`) without a window.
+    #[cfg(feature = "testing")]
+    pub(crate) fn scripted_with_offer(
+        surface: PendingSurface,
+        size: (u32, u32),
+        request: ColorRequest,
+        offer: Arc<SurfaceOffer>,
+        answers: impl Into<AcquireScript>,
+    ) -> Result<Self> {
+        let answers: AcquireScript = answers.into();
+        let (config, supports_copy_src, color) = derive_surface_config(
+            &offer,
+            wgpu::PresentMode::Fifo,
+            size.0,
+            size.1,
+            FrameLatency::default(),
+            request,
+            false,
+        )?;
+        let PendingSurface { lease, target } = surface;
+        Ok(Self {
+            lease,
+            target,
+            size: Some(size),
+            configured: Some(Configured {
+                config,
+                color,
+                supports_copy_src,
+                suboptimal: SuboptimalEpisode::default(),
+                modes: ModeOffer {
+                    pacing: FramePacing::Display,
+                    offered: vec![wgpu::PresentMode::Fifo],
+                },
+            }),
+            color: request,
+            latency: FrameLatency::default(),
+            swap: SwapChoice::default(),
+            frame: FrameProtocol::new(),
+            shown: true,
+            may_show_material: false,
+            background_downgrade_warned: false,
+            acquire_answers: Some(answers),
+            presented_damage: Vec::new(),
+            last_presented: None,
+            scripted_only_surface: true,
+            #[cfg(all(test, feature = "testing"))]
+            presented_clears: Vec::new(),
+            offered: Some(offer),
+            #[cfg(all(test, feature = "testing"))]
+            panic_in_next_configure: false,
+            #[cfg(all(test, feature = "testing"))]
+            configure_script: None,
+        })
     }
 
     /// The slot as if its surface also offered `COPY_SRC`: with the identity
@@ -345,6 +414,10 @@ impl WindowSlot {
             !std::mem::take(&mut self.panic_in_next_configure),
             "injected panic in a surface configure"
         );
+        #[cfg(feature = "testing")]
+        if self.scripted_only_surface {
+            return (config, swap);
+        }
         let (Some(surface), Some(configured)) = (self.lease.surface(), self.configured.as_ref())
         else {
             return (config, swap);
@@ -415,7 +488,7 @@ impl WindowSlot {
     }
 
     /// The retained image the window shows, when one is allocated.
-    #[cfg(all(test, feature = "testing"))]
+    #[cfg(feature = "testing")]
     pub(crate) fn retained_texture(&self) -> Option<&wgpu::Texture> {
         self.frame.retained_texture()
     }
@@ -581,6 +654,17 @@ impl WindowSlot {
         self.commit(config, swap);
     }
 
+    /// Draw `overlays` after composition on this window slot from now on
+    /// (ADR-0459 §4).
+    pub(crate) fn set_debug_overlays(&mut self, overlays: flui_foundation::DebugOverlays) {
+        self.frame.set_debug_overlays(overlays);
+    }
+
+    /// The post-composition debug overlays enabled on this window slot.
+    pub(crate) const fn debug_overlays(&self) -> flui_foundation::DebugOverlays {
+        self.frame.debug_overlays()
+    }
+
     /// What the slot's frames present with now: the mode asked for and the
     /// mode the held surface is configured with (ADR-0462 §3); `None` while the
     /// slot holds no configured surface.
@@ -732,8 +816,10 @@ impl WindowSlot {
                 modes: &configured.modes,
                 frame: &mut self.frame,
                 gpu,
-                #[cfg(all(test, feature = "testing"))]
+                #[cfg(feature = "testing")]
                 answers: self.acquire_answers.as_mut(),
+                #[cfg(feature = "testing")]
+                scripted_only_surface: self.scripted_only_surface,
                 #[cfg(all(test, feature = "testing"))]
                 configure_script: self.configure_script.as_ref(),
             },
@@ -816,11 +902,16 @@ impl WindowSlot {
             event = "pre_present_notified",
             "platform notified before present"
         );
-        #[cfg(all(test, feature = "testing"))]
+        #[cfg(feature = "testing")]
         self.presented_damage.push(damage);
         // A present's failure names no present mode, whatever mode the surface
         // holds, so it is never a refusal of the mode (ADR-0462 §1): it takes
         // the path a `Fifo` present's failure takes.
+        #[cfg(feature = "testing")]
+        {
+            self.last_presented = output.present(gpu.queue, &damage);
+        }
+        #[cfg(not(feature = "testing"))]
         output.present(gpu.queue, &damage);
         clock.since(Phase::Present, present_started);
         drop(present_phase);
@@ -843,8 +934,10 @@ impl WindowSlot {
             modes: &configured.modes,
             frame: &mut self.frame,
             gpu,
-            #[cfg(all(test, feature = "testing"))]
+            #[cfg(feature = "testing")]
             answers: self.acquire_answers.as_mut(),
+            #[cfg(feature = "testing")]
+            scripted_only_surface: self.scripted_only_surface,
             #[cfg(all(test, feature = "testing"))]
             configure_script: self.configure_script.as_ref(),
         });
@@ -890,14 +983,14 @@ impl WindowSlot {
 
     /// What `surface` offers on `adapter`.
     #[cfg_attr(
-        not(all(test, feature = "testing")),
+        not(feature = "testing"),
         expect(
             clippy::unused_self,
             reason = "only a test's `offered` replaces what the adapter reports"
         )
     )]
     fn offer(&self, surface: &wgpu::Surface<'_>, adapter: &wgpu::Adapter) -> Arc<SurfaceOffer> {
-        #[cfg(all(test, feature = "testing"))]
+        #[cfg(feature = "testing")]
         if let Some(offered) = &self.offered {
             return Arc::clone(offered);
         }
@@ -939,15 +1032,23 @@ impl WindowSlot {
             self.color,
             self.may_show_material,
         )?;
-        let (config, swap) = configure_falling(
-            surface,
-            gpu.device,
-            config,
-            self.swap.clone(),
-            &modes,
-            #[cfg(all(test, feature = "testing"))]
-            self.configure_script.as_ref(),
-        );
+        #[cfg(feature = "testing")]
+        let skip_configure = self.scripted_only_surface;
+        #[cfg(not(feature = "testing"))]
+        let skip_configure = false;
+        let (config, swap) = if skip_configure {
+            (config, self.swap.clone())
+        } else {
+            configure_falling(
+                surface,
+                gpu.device,
+                config,
+                self.swap.clone(),
+                &modes,
+                #[cfg(all(test, feature = "testing"))]
+                self.configure_script.as_ref(),
+            )
+        };
         self.swap = swap;
         self.configured = Some(Configured {
             config,
@@ -1201,7 +1302,7 @@ enum SwapchainTexture {
     /// What a test's scripted acquisition hands out in its place: wgpu's
     /// no-op surface hands out no texture, and no test can make a
     /// `wgpu::SurfaceTexture`.
-    #[cfg(all(test, feature = "testing"))]
+    #[cfg(feature = "testing")]
     Scripted(wgpu::Texture),
 }
 
@@ -1209,7 +1310,7 @@ impl SwapchainTexture {
     fn texture(&self) -> &wgpu::Texture {
         match self {
             Self::Surface(output) => &output.texture,
-            #[cfg(all(test, feature = "testing"))]
+            #[cfg(feature = "testing")]
             Self::Scripted(texture) => texture,
         }
     }
@@ -1218,12 +1319,21 @@ impl SwapchainTexture {
     /// compositor what changed since the surface's last present. The texture
     /// holds the whole frame, as wgpu asks: the frame drew all of it or
     /// blitted the retained target over all of it.
+    #[cfg(feature = "testing")]
+    fn present(self, queue: &wgpu::Queue, damage: &PresentDamage) -> Option<wgpu::Texture> {
+        match self {
+            Self::Surface(output) => {
+                queue.present_with_damage(output, damage.rects());
+                None
+            }
+            Self::Scripted(texture) => Some(texture),
+        }
+    }
+
+    #[cfg(not(feature = "testing"))]
     fn present(self, queue: &wgpu::Queue, damage: &PresentDamage) {
         match self {
             Self::Surface(output) => queue.present_with_damage(output, damage.rects()),
-            // No surface shows a scripted texture.
-            #[cfg(all(test, feature = "testing"))]
-            Self::Scripted(_) => {}
         }
     }
 }
@@ -1241,8 +1351,10 @@ struct Acquire<'a, 'g> {
     gpu: &'a SlotDevice<'g>,
     /// What each acquire answers instead of the surface, in a test of a
     /// surface no GPU presents to.
-    #[cfg(all(test, feature = "testing"))]
+    #[cfg(feature = "testing")]
     answers: Option<&'a mut AcquireScript>,
+    #[cfg(feature = "testing")]
+    scripted_only_surface: bool,
     /// What each configure answers instead of the device, in a test.
     #[cfg(all(test, feature = "testing"))]
     configure_script: Option<&'a crate::testing::ScriptedConfigure>,
@@ -1252,12 +1364,18 @@ impl SurfaceAcquireBackend for Acquire<'_, '_> {
     type Frame = SwapchainTexture;
 
     fn acquire(&mut self) -> SurfaceAcquireOutcome<Self::Frame> {
-        #[cfg(all(test, feature = "testing"))]
+        #[cfg(feature = "testing")]
         if let Some(answer) = self.answers.as_deref_mut().map(AcquireScript::answer) {
+            let extra_usage = if self.scripted_only_surface {
+                wgpu::TextureUsages::COPY_SRC
+            } else {
+                wgpu::TextureUsages::empty()
+            };
             let texture = || {
                 SwapchainTexture::Scripted(crate::testing::scripted_surface_texture(
                     self.gpu.device,
                     &*self.config,
+                    extra_usage,
                 ))
             };
             return match answer {
@@ -1275,6 +1393,11 @@ impl SurfaceAcquireBackend for Acquire<'_, '_> {
     }
 
     fn reconfigure(&mut self) {
+        #[cfg(feature = "testing")]
+        if self.scripted_only_surface {
+            self.frame.surface_changed();
+            return;
+        }
         // Committed once the surface took it, as a resize is.
         let (config, swap) = configure_falling(
             self.surface,
@@ -1291,7 +1414,7 @@ impl SurfaceAcquireBackend for Acquire<'_, '_> {
     }
 }
 
-#[cfg(all(test, feature = "testing"))]
+#[cfg(feature = "testing")]
 impl WindowSlot {
     /// Whether the held configuration's frames render into the retained
     /// target; an unconfigured slot's do not.
@@ -1306,6 +1429,24 @@ impl WindowSlot {
         std::mem::take(&mut self.presented_damage)
     }
 
+    /// Replaces the scripted acquisition sequence.
+    pub(crate) fn set_acquire_script(&mut self, answers: impl Into<AcquireScript>) {
+        self.acquire_answers = Some(answers.into());
+    }
+
+    /// The last scripted swapchain texture presented by this slot.
+    pub(crate) fn last_presented(&self) -> Option<&wgpu::Texture> {
+        self.last_presented.as_ref()
+    }
+
+    /// Whether the next frame of an unchanged scene would render.
+    pub(crate) fn needs_frame(&self) -> bool {
+        self.frame.plan(self.needs_intermediate()) != crate::frame::damage::FramePlan::Skip
+    }
+}
+
+#[cfg(all(test, feature = "testing"))]
+impl WindowSlot {
     /// What each frame drawn to the surface since the last call cleared to,
     /// in order.
     pub(crate) fn take_presented_clears(&mut self) -> Vec<crate::frame::clear::ClearColor> {
@@ -1374,11 +1515,6 @@ impl WindowSlot {
         self.configured
             .as_ref()
             .map(|configured| configured.config.present_mode)
-    }
-
-    /// Whether the next frame of an unchanged scene would render.
-    pub(crate) fn needs_frame(&self) -> bool {
-        self.frame.plan(self.needs_intermediate()) != crate::frame::damage::FramePlan::Skip
     }
 }
 

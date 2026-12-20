@@ -1109,10 +1109,11 @@ the lease has a job queued or playing (`AgentInput::has_work_of`) or an act held
 (`HeldActs::holds_for`). A panic while it reads is answered `platform` before it continues.
 `run_window_method` does what every method shares: the presentation lookup, panic containment,
 the record of issued handles and the conversion of an `AgentError` to the protocol's
-`ErrorObject` with its handle. A row whose effect is `Annotates` (`overlay.show_build_status`) takes another
-route: the dispatch sends it to its `Annotate` impl through `run_annotation`, whose handler is
-handed the presentation's `BuildBanner` and its parameters and nothing else (no `ServeContext`,
-runtime or presentation), under the same lookup, containment and error conversion, and the frame
+`ErrorObject` with its handle. A row whose effect is `Annotates` (`overlay.show_build_status`,
+`overlay.set_debug_overlays`) takes another route: the dispatch sends it to its `Annotate` impl
+through `run_annotation`, whose handler is handed the presentation's `Annotations` (its
+`BuildBanner` and the debug overlays asked for) and its parameters and nothing else (no
+`ServeContext`, runtime or presentation), under the same lookup, containment and error conversion, and the frame
 a change owes is requested once the answer is sent. `run_window_method` asserts at compile time
 that its method does not annotate (a post-monomorphization error, so a build reports it and
 `cargo check` does not). A table method this runtime does not serve answers

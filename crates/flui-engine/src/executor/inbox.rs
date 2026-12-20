@@ -130,6 +130,8 @@ pub(crate) struct InboxState {
     pub(crate) latency: Option<FrameLatency>,
     /// The latest swap mode asked for and not applied yet.
     pub(crate) swap_mode: Option<flui_foundation::SwapMode>,
+    /// The latest post-composition debug overlays asked for and not applied yet.
+    pub(crate) debug_overlays: Option<flui_foundation::DebugOverlays>,
     /// The slot's one surface-generation counter (ADR-0305 §6): a resize
     /// mints here, and so does the executor when the surface is lost.
     pub(crate) generation: SurfaceGeneration,
@@ -187,6 +189,7 @@ impl SlotInbox {
                 color: None,
                 latency: None,
                 swap_mode: None,
+                debug_overlays: None,
                 generation,
                 in_flight: 0,
                 settlements: VecDeque::with_capacity(depth),

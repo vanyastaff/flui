@@ -55,6 +55,31 @@ impl RasterHost {
         }
     }
 
+    /// Forward `overlays` to `address`'s slot whenever they change, without
+    /// forcing a full scene repaint (ADR-0459 §4).
+    pub(crate) fn follow_debug_overlays(
+        &mut self,
+        address: PresentationAddress,
+        overlays: flui_engine::DebugOverlays,
+    ) {
+        let Some(placed) = self.placed.as_mut() else {
+            return;
+        };
+        let Some(slot) = placed.slots.get_mut(&address) else {
+            return;
+        };
+        if slot.debug_overlays == overlays {
+            return;
+        }
+        slot.debug_overlays = overlays;
+        if let Err(error) = placed.sender.send(RasterCommand::Configure {
+            slot: slot.slot,
+            change: SlotChange::DebugOverlays(overlays),
+        }) {
+            tracing::warn!(%error, "raster host: a debug overlay change was refused");
+        }
+    }
+
     /// Tell the executor whether `address`'s window can be seen: a slot
     /// that cannot is not drawn, and draws in full when it shows again.
     ///

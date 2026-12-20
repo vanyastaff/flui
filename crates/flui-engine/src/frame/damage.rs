@@ -34,6 +34,73 @@ use flui_layer::{DamageRect, FullReason, Region, ResyncReason};
 /// was drawing in full for, or a reset of what the raster side held.
 const UNCOMMITTED: FullReason = FullReason::Resync(ResyncReason::RasterReset);
 
+/// The rectangles a frame's debug overlays drew onto the presented image, owed
+/// to the screen until a shown present covers them (ADR-0459 §4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum OverlayCover {
+    /// No overlay pixels sit on the presented image.
+    #[default]
+    None,
+    /// Up to [`Region::MAX`] distinct overlay rectangles.
+    Rects {
+        rects: [Option<DamageRect>; Region::MAX],
+        len: u8,
+    },
+    /// More than [`Region::MAX`] overlay rectangles, expanded to the whole
+    /// surface.
+    Full,
+}
+
+impl OverlayCover {
+    /// Records `rect` among the overlay pixels drawn onto the target,
+    /// expanding to [`Self::Full`] past [`Region::MAX`] distinct rectangles.
+    pub(crate) fn push(&mut self, rect: DamageRect) {
+        match self {
+            Self::Full => {}
+            Self::None => {
+                let mut rects = [None; Region::MAX];
+                rects[0] = Some(rect);
+                *self = Self::Rects { rects, len: 1 };
+            }
+            Self::Rects { rects, len } => {
+                let used = usize::from(*len);
+                if rects[..used].contains(&Some(rect)) {
+                    return;
+                }
+                if let Some(slot) = rects.get_mut(used) {
+                    *slot = Some(rect);
+                    *len += 1;
+                } else {
+                    *self = Self::Full;
+                }
+            }
+        }
+    }
+
+    /// Folds `other`'s rectangles into `self`.
+    pub(crate) fn merge(&mut self, other: Self) {
+        match other {
+            Self::None => {}
+            Self::Full => *self = Self::Full,
+            Self::Rects { rects, len } => {
+                for rect in rects[..usize::from(len)].iter().flatten() {
+                    self.push(*rect);
+                }
+            }
+        }
+    }
+
+    /// Iterates the tracked rectangles when bounded; empty for [`Self::None`]
+    /// and [`Self::Full`].
+    pub(crate) fn rects(&self) -> impl Iterator<Item = DamageRect> + '_ {
+        let (slice, len) = match self {
+            Self::Rects { rects, len } => (rects.as_slice(), usize::from(*len)),
+            Self::None | Self::Full => (&[][..], 0),
+        };
+        slice[..len].iter().copied().flatten()
+    }
+}
+
 /// What a presentation's next frames must draw (ADR-0460 §3): the one owner
 /// of the raster side's debt.
 ///
@@ -48,6 +115,12 @@ pub(crate) struct DamageTracker {
     /// Whether damage was switched off (`Full(DamageOff)`) since the last
     /// frame shown: the next frame records every chunk.
     damage_off: bool,
+    /// Overlay pixels drawn onto the presented image by the last shown frame,
+    /// which the retained target does not hold (ADR-0459 §4).
+    overlay_on_screen: OverlayCover,
+    /// Whether the slot's [`flui_foundation::DebugOverlays`] flags changed
+    /// since the last shown frame.
+    overlays_changed: bool,
 }
 
 impl DamageTracker {
@@ -58,6 +131,8 @@ impl DamageTracker {
             region: None,
             full: Some(FullReason::FirstFrame),
             damage_off: false,
+            overlay_on_screen: OverlayCover::None,
+            overlays_changed: false,
         }
     }
 
@@ -67,17 +142,41 @@ impl DamageTracker {
     /// (a fault, a refusal, an unwind) drops it, and its `Drop` gives it
     /// back as a full repaint, with the damage switched off if it was.
     pub(crate) fn take_owed(&mut self) -> OwedDamage<'_> {
+        let had_scene_damage = self.has_scene_damage();
         // The region was read by the frame's plan; given back, the debt is
         // full and needs it no more.
         self.region = None;
         let owed = Owed {
             full: self.full.take(),
             damage_off: std::mem::take(&mut self.damage_off),
+            had_scene_damage,
+            old_overlay: std::mem::take(&mut self.overlay_on_screen),
+            overlays_changed: std::mem::take(&mut self.overlays_changed),
+            drawn_overlay: OverlayCover::None,
         };
         OwedDamage {
             tracker: self,
             owed: Some(owed),
         }
+    }
+
+    /// Notes that the slot's debug overlay flags changed, so an idle scene
+    /// still owes one frame to draw or clear them (ADR-0459 §4).
+    pub(crate) fn note_overlays_changed(&mut self) {
+        self.overlays_changed = true;
+    }
+
+    /// Clears owed overlay screen rects when the surface itself is replaced or
+    /// reconfigured (which already owes a full scene repaint).
+    pub(crate) fn clear_overlay_cover(&mut self) {
+        self.overlay_on_screen = OverlayCover::None;
+    }
+
+    /// Whether the slot's debug overlay flags changed since the last shown
+    /// frame.
+    #[must_use]
+    pub(crate) const fn overlays_changed(&self) -> bool {
+        self.overlays_changed
     }
 
     /// Damage was switched off: every frame up to the next one shown records
@@ -137,9 +236,9 @@ impl DamageTracker {
         self.region
     }
 
-    /// Whether anything needs painting.
+    /// Whether the scene itself owes pixels.
     #[must_use]
-    pub(crate) fn has_damage(&self) -> bool {
+    pub(crate) fn has_scene_damage(&self) -> bool {
         self.full.is_some() || self.region.is_some()
     }
 }
@@ -149,6 +248,10 @@ impl DamageTracker {
 struct Owed {
     full: Option<FullReason>,
     damage_off: bool,
+    had_scene_damage: bool,
+    old_overlay: OverlayCover,
+    overlays_changed: bool,
+    drawn_overlay: OverlayCover,
 }
 
 /// What one frame draws, taken out of its presentation's tracker by
@@ -178,18 +281,47 @@ impl OwedDamage<'_> {
         }
     }
 
+    /// Whether this frame entered with scene damage of its own, rather than an
+    /// overlay-only toggle on an idle window.
+    pub(crate) fn had_scene_damage(&self) -> bool {
+        self.owed.is_some_and(|owed| owed.had_scene_damage)
+    }
+
+    /// The overlay rectangles the last shown frame left on the surface.
+    pub(crate) fn old_overlay(&self) -> OverlayCover {
+        self.owed
+            .map_or(OverlayCover::None, |owed| owed.old_overlay)
+    }
+
+    /// Records the overlay rectangles this frame drew onto the presented
+    /// target, which become the next frame's owed overlay cover once shown.
+    pub(crate) fn set_drawn_overlay(&mut self, drawn: OverlayCover) {
+        if let Some(owed) = self.owed.as_mut() {
+            owed.drawn_overlay = drawn;
+        }
+    }
+
     /// The frame was shown: the debt is paid. A mark made while the frame
-    /// ran stays in the tracker, owed to the next frame.
+    /// ran stays in the tracker, owed to the next frame, and any overlay
+    /// rectangles this frame drew stay owed until a later shown frame covers
+    /// them.
     pub(crate) fn paid(mut self) {
-        self.owed = None;
+        if let Some(owed) = self.owed.take() {
+            self.tracker.overlay_on_screen.merge(owed.drawn_overlay);
+        }
     }
 }
 
 impl Drop for OwedDamage<'_> {
     fn drop(&mut self) {
         if let Some(owed) = self.owed.take() {
-            self.tracker.mark_full(owed.full.unwrap_or(UNCOMMITTED));
+            if owed.had_scene_damage {
+                self.tracker.mark_full(owed.full.unwrap_or(UNCOMMITTED));
+            } else if owed.overlays_changed {
+                self.tracker.overlays_changed = true;
+            }
             self.tracker.damage_off |= owed.damage_off;
+            self.tracker.overlay_on_screen.merge(owed.old_overlay);
         }
     }
 }
@@ -219,6 +351,10 @@ pub(crate) enum FramePlan {
     /// its bounding box where that was predicted cheaper
     /// (`FrameProtocol::include_backdrop_dependencies`, ADR-0304 §9).
     RetainedPartial(Region),
+    /// The scene itself is unchanged and the retained target is valid, while
+    /// the slot's debug overlays changed (ADR-0459 §4): blit the clean
+    /// retained target to the surface and draw or clear the overlays over it.
+    RetainedOverlay,
 }
 
 /// The plan for the next frame, from the damage owed, whether the retained
@@ -233,8 +369,17 @@ pub(crate) fn plan_frame(
     retained_valid: bool,
     intermediate_required: bool,
 ) -> FramePlan {
-    if !tracker.has_damage() {
-        return FramePlan::Skip;
+    if !tracker.has_scene_damage() {
+        if !tracker.overlays_changed() {
+            return FramePlan::Skip;
+        }
+        return if retained_valid {
+            FramePlan::RetainedOverlay
+        } else if intermediate_required {
+            FramePlan::RetainedFull
+        } else {
+            FramePlan::Direct
+        };
     }
     match tracker.region() {
         Some(region) if retained_valid => FramePlan::RetainedPartial(region),

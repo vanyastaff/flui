@@ -201,6 +201,7 @@ impl RasterHost {
         let mut caught = FirstPanic::new();
         let _sent = Self::sync_programs(placed, &self.programs, None, &mut caught);
         let slot = placed.sender.mint_slot()?;
+        let initial_debug_overlays = slot_config.debug_overlays;
         placed
             .sender
             .send(RasterCommand::Attach {
@@ -286,6 +287,7 @@ impl RasterHost {
                 textures,
                 carried,
                 display,
+                debug_overlays: initial_debug_overlays,
                 visibility: SlotVisibility::Shown,
                 wanted: None,
                 stale_panic: None,
@@ -659,6 +661,7 @@ pub(crate) struct SurfaceRequest {
     pub(crate) color: flui_engine::SurfaceColor,
     pub(crate) latency: flui_engine::FrameLatency,
     pub(crate) swap_mode: flui_engine::SwapMode,
+    pub(crate) debug_overlays: flui_engine::DebugOverlays,
 }
 
 impl SurfaceRequest {
@@ -668,6 +671,7 @@ impl SurfaceRequest {
             color: config.surface_color,
             latency: config.frame_latency,
             swap_mode: config.swap_mode,
+            debug_overlays: config.debug_overlays,
         }
     }
 }
@@ -691,6 +695,7 @@ fn surface_config(request: SurfaceRequest, display: Option<DisplayColor>) -> Slo
         .display_color(display)
         .frame_latency(request.latency)
         .swap_mode(request.swap_mode)
+        .debug_overlays(request.debug_overlays)
 }
 
 /// Whether `window` can draw a material behind its content: its material

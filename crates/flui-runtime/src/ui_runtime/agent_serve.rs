@@ -16,8 +16,8 @@
 //! A method whose effect is [`MethodEffect::Annotates`] changes only what the development tools
 //! draw over the window, and an observer may call it (ADR-0395), so it must reach nothing
 //! else. Its row is dispatched to [`Annotate`], whose handler is given the presentation's
-//! [`BuildBanner`] and its parameters, never a [`ServeContext`], the runtime or the
-//! presentation; and `run_window_method` does not build for an annotating method (an assertion
+//! [`Annotations`] (the build status and the debug overlays asked for) and its parameters, never
+//! a [`ServeContext`], the runtime or the presentation; and `run_window_method` does not build for an annotating method (an assertion
 //! evaluated when it is instantiated, so `cargo build` reports it and `cargo check` does not), so
 //! a [`Serve`] impl of one is never run. The answer is sent before the frame the change owes is
 //! requested, under the same containment and stale-presentation rules as every other method.
@@ -26,8 +26,8 @@ use flui_foundation::panic::catch;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use flui_foundation::PresentationId;
 use flui_foundation::panic::FirstPanic;
+use flui_foundation::{DebugOverlays, PresentationId};
 use flui_protocol::method::{self, Method, MethodEffect, WindowMethod};
 use flui_protocol::{
     act::ActOutcome, act::ActParams, act::ActionRequest, act::ActionabilityParams,
@@ -35,10 +35,11 @@ use flui_protocol::{
     events::AnnouncementsParams, geometry::LogicalInsets, geometry::LogicalSize,
     input::InputParams, input::InputPath, input::Journal, input::JournalParams, input::Released,
     inspect::InspectParams, inspect::InspectReading, locator::LocateParams, locator::Locator,
-    locator::Matches, locator::Target, log::LogJournal, log::LogParams, overlay::BuildStatusParams,
-    session::ClientRole, session::Empty, session::Placement, session::Platform,
-    session::WindowHolds, session::WindowParams, tree::ReadParams, tree::Tree, tree::WindowId,
-    wait::Condition, wait::FramesParams, wait::SettledParams, wait::WaitOutcome, wait::WaitParams,
+    locator::Matches, locator::Target, log::LogJournal, log::LogParams, overlay::BuildState,
+    overlay::BuildStatusParams, overlay::DebugOverlaysParams, session::ClientRole, session::Empty,
+    session::Placement, session::Platform, session::WindowHolds, session::WindowParams,
+    tree::ReadParams, tree::Tree, tree::WindowId, wait::Condition, wait::FramesParams,
+    wait::SettledParams, wait::WaitOutcome, wait::WaitParams,
 };
 use flui_view::__runtime::{LeaseId, Reply, WindowCall};
 
@@ -178,26 +179,83 @@ macro_rules! answers_row {
 /// ([`MethodEffect::Annotates`]): from the presentation's annotations alone (module docs,
 /// "Annotations").
 pub(super) trait Annotate: WindowMethod {
-    /// Applies `params` to `banner`: the answer, and whether what the window draws changed.
+    /// Whether a successful call writes the build status, which the lease that wrote it clears
+    /// when it ends (ADR-0421 §1).
+    const SETS_BUILD_STATUS: bool = false;
+
+    /// Applies `params` to `annotations`: the answer, and whether what the window draws
+    /// changed.
     fn annotate(
-        banner: &BuildBanner,
+        annotations: Annotations<'_>,
         params: Self::Params,
     ) -> Result<(Self::Output, bool), AgentError>;
 }
 
+/// What the development tools draw over one window, and nothing else of it.
+pub(super) struct Annotations<'a> {
+    banner: &'a BuildBanner,
+    presentation: &'a PresentationState,
+}
+
+impl<'a> Annotations<'a> {
+    fn of(presentation: &'a PresentationState) -> Self {
+        Self {
+            banner: &presentation.build_banner,
+            presentation,
+        }
+    }
+
+    /// Shows `state` as the build status; whether what the window draws changed.
+    fn report(&self, state: BuildState) -> Result<bool, UnknownBuildState> {
+        self.banner.report(state)
+    }
+
+    /// Asks the raster side for `overlays` over the window's frames; whether they changed.
+    fn set_debug_overlays(&self, overlays: DebugOverlays) -> bool {
+        let changed = self.presentation.debug_overlays() != overlays;
+        if changed {
+            self.presentation.set_debug_overlays(overlays);
+        }
+        changed
+    }
+}
+
 impl Annotate for method::OverlayShowBuildStatus {
+    const SETS_BUILD_STATUS: bool = true;
+
     /// Shows the report; `Succeeded` clears what is shown. A report the window refuses changes
     /// nothing.
     fn annotate(
-        banner: &BuildBanner,
+        annotations: Annotations<'_>,
         params: BuildStatusParams,
     ) -> Result<(Empty, bool), AgentError> {
-        match banner.report(params.state) {
+        match annotations.report(params.state) {
             Ok(changed) => Ok((Empty::default(), changed)),
             Err(UnknownBuildState) => Err(AgentError::InvalidArgument {
                 reason: "this app's windows do not know that build state",
             }),
         }
+    }
+}
+
+impl Annotate for method::OverlaySetDebugOverlays {
+    /// Draws exactly the overlays whose flag is set, and none of the others.
+    fn annotate(
+        annotations: Annotations<'_>,
+        params: DebugOverlaysParams,
+    ) -> Result<(Empty, bool), AgentError> {
+        let flags = [
+            (params.damage, DebugOverlays::DAMAGE),
+            (params.recorded, DebugOverlays::RECORDED),
+            (params.layer_bounds, DebugOverlays::LAYER_BOUNDS),
+        ];
+        let overlays = flags
+            .into_iter()
+            .filter(|(wanted, _)| *wanted)
+            .fold(DebugOverlays::NONE, |shown, (_, overlay)| {
+                shown.union(overlay)
+            });
+        Ok((Empty::default(), annotations.set_debug_overlays(overlays)))
     }
 }
 
@@ -228,12 +286,12 @@ impl UiRuntime {
         };
         // An annotation reports no element handle.
         let reply = ReplySender::new(reply, window, super::agent::issued_of(state), |_, _| {});
-        let annotated = catch(|| M::annotate(&state.build_banner, params));
+        let annotated = catch(|| M::annotate(Annotations::of(state), params));
         match annotated {
             Ok(result) => {
                 report.invoked += 1;
                 let changed = matches!(result, Ok((_, true)));
-                if result.is_ok() {
+                if M::SETS_BUILD_STATUS && result.is_ok() {
                     // The window draws the latest report, and the lease whose report it is
                     // clears it when it ends (ADR-0421 §1).
                     let shown = state.build_banner.is_shown();

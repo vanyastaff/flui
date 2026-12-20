@@ -357,7 +357,8 @@ impl FramePainter {
                 saved_segment,
                 saved_draw_order,
             } => {
-                self.current_segment = saved_segment;
+                let replaced = std::mem::replace(&mut self.current_segment, saved_segment);
+                self.segment_pool.park_segment(replaced);
                 self.draw_order = saved_draw_order;
                 self.finish_current_segment();
                 self.queue_image_filter(
@@ -379,10 +380,12 @@ impl FramePainter {
                 saved_segment,
                 saved_draw_order,
             } => {
-                self.current_segment = saved_segment;
+                let replaced = std::mem::replace(&mut self.current_segment, saved_segment);
+                self.segment_pool.park_segment(replaced);
                 self.draw_order = saved_draw_order;
 
                 if composite_bounds.width() <= 0.0 || composite_bounds.height() <= 0.0 {
+                    self.segment_pool.recycle_draw_items(offscreen_items);
                     self.segment_pool.park_segment(offscreen_final_segment);
                     tracing::trace!(
                         bounds = ?composite_bounds,
@@ -406,6 +409,7 @@ impl FramePainter {
                         self.finish_current_segment();
                         self.splice_layer_content(offscreen_final_segment, offscreen_items);
                     } else {
+                        self.segment_pool.recycle_draw_items(offscreen_items);
                         self.segment_pool.park_segment(offscreen_final_segment);
                     }
                     tracing::trace!(
@@ -436,6 +440,7 @@ impl FramePainter {
                             layer_filter,
                             bounds
                         );
+                        self.note_composited_layer_bounds(composite_bounds);
                         self.draw_order
                             .push(DrawItem::OpacityLayer(PendingOpacityLayer {
                                 items: offscreen_items,
@@ -456,7 +461,8 @@ impl FramePainter {
                 saved_segment,
                 saved_draw_order,
             } => {
-                self.current_segment = saved_segment;
+                let replaced = std::mem::replace(&mut self.current_segment, saved_segment);
+                self.segment_pool.park_segment(replaced);
                 self.draw_order = saved_draw_order;
                 self.finish_current_segment();
                 self.splice_layer_content(offscreen_final_segment, offscreen_items);
@@ -465,14 +471,16 @@ impl FramePainter {
                 saved_segment,
                 saved_draw_order,
             } => {
-                self.current_segment = saved_segment;
+                let replaced = std::mem::replace(&mut self.current_segment, saved_segment);
+                self.segment_pool.park_segment(replaced);
                 self.draw_order = saved_draw_order;
             }
             RestoreOutcome::Underflow {
                 current_segment,
                 draw_order,
             } => {
-                self.current_segment = current_segment;
+                let replaced = std::mem::replace(&mut self.current_segment, current_segment);
+                self.segment_pool.park_segment(replaced);
                 self.draw_order = draw_order;
             }
         }
@@ -483,7 +491,9 @@ impl FramePainter {
     /// that composites nothing of its own: its items, then its last segment.
     fn splice_layer_content(&mut self, final_segment: Box<DrawSegment>, items: Vec<DrawItem>) {
         self.draw_order.extend(items);
-        if !final_segment.is_empty() {
+        if final_segment.is_empty() {
+            self.segment_pool.park_segment(final_segment);
+        } else {
             self.draw_order
                 .push(DrawItem::Segment(final_segment.seal_boxed()));
         }

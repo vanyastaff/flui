@@ -4313,3 +4313,213 @@ fn stopped_threaded_executor_schedules_no_program_retry_or_owner_wake() {
         "stopped/gone sender latches sender_closed"
     );
 }
+
+/// Changing `DebugOverlays` on an idle window (both through `UiRuntime` and
+/// through the development agent's `overlay.set_debug_overlays` command)
+/// asks the host for a frame, republishes the held scene with
+/// `DamageRegion::Unchanged`, forwards `SlotChange::DebugOverlays` ahead of
+/// the frame, and returns the window to idle once shown (ADR-0459 §4).
+///
+/// Red-check: omit `owes_debug_overlays` from `PresentationState::owes_publication`
+/// or `FrameSink::set_debug_overlays` from `SlotFrame`, and an idle window
+/// either skips the frame or renders without updating the slot's overlays.
+#[test]
+fn setting_debug_overlays_on_an_idle_window_requests_a_frame() {
+    use flui_engine::DebugOverlays;
+    use flui_protocol::{method, overlay::DebugOverlaysParams, session::ClientRole};
+    use flui_runtime::dev_agent::{AgentWindowSource, DevAgentHost};
+    use flui_view::dev_agent::{AgentWindow, DevAgentHook};
+
+    struct ServingHook;
+    impl DevAgentHook for ServingHook {
+        fn attach(&mut self) -> bool {
+            true
+        }
+        fn window_opened(&mut self, _window: AgentWindow) {}
+    }
+
+    let (mut ui_runtime, mut slot, slots) = window_shown();
+    let presentation_id = ui_runtime.presentation_id();
+    let slot_id = slots.attach_configs().first().expect("window attached").0;
+
+    // Open an observer lease on the window's development agent handle and
+    // settle any lease-open work so the window starts completely idle.
+    let agent_host = DevAgentHost::attach(
+        AgentWindowSource::dev_agent(),
+        [Box::new(ServingHook) as Box<dyn DevAgentHook>],
+    );
+    let agent_window = agent_host
+        .vend(&ui_runtime, presentation_id)
+        .expect("primary presentation has an agent window");
+    let mut lease_ticket = agent_window
+        .lease(ClientRole::Observer)
+        .expect("inbox room");
+    let _ = ui_runtime.drain_owner_inbox();
+    let lease = lease_ticket
+        .try_take()
+        .expect("lease answered")
+        .expect("observer lease granted");
+    let _ = slot.pump(&mut ui_runtime, web_time::Instant::now(), None);
+    assert!(
+        !slot.pump(&mut ui_runtime, web_time::Instant::now(), None),
+        "window is idle before debug overlays change"
+    );
+    assert!(!ui_runtime.needs_redraw());
+    assert!(!ui_runtime.has_pending_work());
+    let baseline_calls = slots.calls().len();
+
+    // 1. Turn overlays ON while idle: draining the agent command requests a
+    // redraw and marks pending publication debt without dirtying widget build/paint.
+    let wanted = DebugOverlays::DAMAGE | DebugOverlays::LAYER_BOUNDS;
+    let mut set_on = lease
+        .call::<method::OverlaySetDebugOverlays>(DebugOverlaysParams::new(
+            agent_window.id(),
+            true,
+            false,
+            true,
+        ))
+        .expect("inbox room");
+    let _ = ui_runtime.drain_owner_inbox();
+    set_on
+        .try_take()
+        .expect("call answered")
+        .expect("observer may set debug overlays");
+    assert!(
+        ui_runtime.needs_redraw(),
+        "setting debug overlays on an idle window requests a redraw"
+    );
+    assert!(
+        ui_runtime.has_pending_work(),
+        "the presentation owes a republication frame for the overlay change"
+    );
+
+    assert!(
+        slot.pump(&mut ui_runtime, web_time::Instant::now(), None),
+        "pumping the idle window presents the overlay update"
+    );
+    let delta_on = &slots.calls()[baseline_calls..];
+    assert_eq!(
+        delta_on,
+        &[
+            SlotCall::DebugOverlays(slot_id, wanted),
+            SlotCall::Render(slot_id, DamageRegion::Unchanged),
+        ],
+        "slot receives DebugOverlays ahead of an Unchanged republication render"
+    );
+    assert!(!ui_runtime.needs_redraw());
+    assert!(!ui_runtime.has_pending_work());
+    assert!(
+        !slot.pump(&mut ui_runtime, web_time::Instant::now(), None),
+        "window returns to idle once the overlay frame is shown"
+    );
+
+    // 2. Clear overlays via an undrained agent command right before `slot.pump`
+    // (exercising `drain_commands` inside `UiRuntime::pump` -> `FrameSink::set_debug_overlays`).
+    let before_off = slots.calls().len();
+    let mut set_off = lease
+        .call::<method::OverlaySetDebugOverlays>(DebugOverlaysParams::new(
+            agent_window.id(),
+            false,
+            false,
+            false,
+        ))
+        .expect("inbox room");
+    assert!(
+        slot.pump(&mut ui_runtime, web_time::Instant::now(), None),
+        "clearing overlays inside pump presents the clearing frame"
+    );
+    set_off
+        .try_take()
+        .expect("call answered inside pump")
+        .expect("observer may clear debug overlays");
+    assert_eq!(
+        &slots.calls()[before_off..],
+        &[
+            SlotCall::DebugOverlays(slot_id, DebugOverlays::NONE),
+            SlotCall::Render(slot_id, DamageRegion::Unchanged),
+        ],
+        "clearing flags forwards DebugOverlays::NONE and presents the clearing frame"
+    );
+    assert!(
+        !slot.pump(&mut ui_runtime, web_time::Instant::now(), None),
+        "window is idle again after clearing overlays"
+    );
+}
+
+/// `AppConfig::debug_overlays` reaches both the desktop slot's attach config
+/// and the `SurfaceRequest` the web runner keeps, while `StandInBackend`
+/// answers `Error::Unsupported` to `set_debug_overlays` without dropping the
+/// headless run's frames (ADR-0459 §4).
+#[test]
+fn app_debug_overlays_reach_the_slot_and_stand_in_refuses_without_dropping_the_frame() {
+    use flui_engine::{DebugOverlays, executor::RasterBackend as _};
+    use flui_platform::{PlatformWindow, WindowOptions};
+
+    use super::slot_lifecycle::{SurfaceRequest, slot_config};
+    use crate::app::runner::window_routes::OpenRouted as _;
+
+    let wanted = DebugOverlays::DAMAGE | DebugOverlays::RECORDED;
+    let config = crate::app::AppConfig::default().debug_overlays(wanted);
+    let window: std::rc::Rc<dyn flui_native::HostWindow> =
+        flui_native::testing::HeadlessPlatform::new()
+            .open_routed(WindowOptions::default())
+            .expect("a headless window opens");
+    let window: std::rc::Rc<dyn PlatformWindow> = window;
+
+    let slots = ScriptedSlots::new();
+    let mut host = RasterHost::new(
+        RasterFactory::Scripted(slots.clone()),
+        RasterPlacement::Inline,
+    );
+    host.attach(window.as_ref(), address(), &config, None, None)
+        .expect("the scripted backend attaches any window");
+    assert_eq!(
+        slots
+            .attach_configs()
+            .iter()
+            .map(|(_, attached)| attached.debug_overlays)
+            .collect::<Vec<DebugOverlays>>(),
+        [wanted],
+        "the desktop attach carries AppConfig::debug_overlays"
+    );
+
+    // Clearing overlays to `NONE` before frame 1 forwards `SlotChange::DebugOverlays(NONE)`
+    // ahead of frame 1 because `HostSlot.debug_overlays` mirrors `slot_config.debug_overlays`
+    // from attach.
+    let attached_slot = slots.attach_configs()[0].0;
+    let before_frame1 = slots.calls().len();
+    host.follow_debug_overlays(address(), DebugOverlays::NONE);
+    let mut scene = TestScene::new(AT);
+    assert_eq!(scene.submit(&mut host), SubmitVerdict::Presented);
+    assert!(
+        matches!(
+            &slots.calls()[before_frame1..],
+            [
+                SlotCall::DebugOverlays(slot, DebugOverlays::NONE),
+                SlotCall::Resize(..),
+                SlotCall::Render(..),
+            ] | [
+                SlotCall::DebugOverlays(slot, DebugOverlays::NONE),
+                SlotCall::Render(..),
+            ] if *slot == attached_slot
+        ),
+        "clearing initial AppConfig::debug_overlays before frame 1 updates the slot: {:?}",
+        &slots.calls()[before_frame1..]
+    );
+
+    let kept = SurfaceRequest::of(&config);
+    assert_eq!(
+        slot_config(window.as_ref(), kept, None).debug_overlays,
+        wanted,
+        "the web runner's SurfaceRequest carries AppConfig::debug_overlays"
+    );
+
+    // StandInBackend explicitly refuses `set_debug_overlays` with `Error::Unsupported`.
+    let stand_in = crate::app::runner::stand_in_renderer::StandInRenderers::default();
+    let mut backend = stand_in.backend();
+    let fake_slot = slots.attach_configs()[0].0;
+    assert!(matches!(
+        backend.set_debug_overlays(fake_slot, DebugOverlays::DAMAGE),
+        Err(EngineError::Unsupported { .. })
+    ));
+}

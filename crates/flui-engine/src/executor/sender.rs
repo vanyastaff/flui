@@ -825,6 +825,10 @@ impl RasterSender {
                 state.swap_mode = Some(mode);
                 SendOutcome::Accepted
             }
+            SlotChange::DebugOverlays(overlays) => {
+                state.debug_overlays = Some(overlays);
+                SendOutcome::Accepted
+            }
             SlotChange::Visibility(visibility) => {
                 state.visibility = Some(visibility);
                 SendOutcome::Accepted

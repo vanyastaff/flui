@@ -47,6 +47,7 @@ mod accessibility;
 mod assembly;
 mod background;
 mod close;
+mod debug_overlays;
 mod embedded_surfaces;
 mod frame_demand;
 mod frame_failure;
@@ -667,9 +668,17 @@ pub struct PresentationState {
     /// Whether the performance overlay is drawn. Its numbers come from the
     /// clock's frame history, which is kept either way.
     performance_overlay: Cell<bool>,
+    /// The overlays the raster side draws over this presentation's frames
+    /// (ADR-0459 §4). The host forwards them to the window's slot before each
+    /// frame; nothing of the scene reads them.
+    debug_overlays: Cell<flui_foundation::DebugOverlays>,
+    /// Whether changing [`Self::debug_overlays`] owes the window a frame
+    /// ([`DebugOverlayDebt`](debug_overlays::DebugOverlayDebt)).
+    debug_overlay_debt: Cell<debug_overlays::DebugOverlayDebt>,
     /// The build a development tool reported last, drawn over the scene
-    /// (`overlay.show_build_status`): the one state of the presentation an annotating
-    /// agent method reaches. Owner thread only.
+    /// (`overlay.show_build_status`): reached alongside [`Self::debug_overlays`]
+    /// through the presentation's [`Annotations`](crate::ui_runtime::agent_serve::Annotations).
+    /// Owner thread only.
     pub(crate) build_banner: crate::build_overlay::BuildBanner,
     /// This presentation's own wake-only redraw mark (ADR-0043 §3's pump
     /// segment). Set alongside the UI runtime's own coalesced `needs_redraw` flag

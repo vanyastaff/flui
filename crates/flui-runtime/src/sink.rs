@@ -216,6 +216,13 @@ pub trait FrameSink {
         NonZeroUsize::MIN
     }
 
+    /// Configures the post-composition debug overlays for this presentation's
+    /// slot ahead of [`Self::submit`] (ADR-0459 §4). A sink without a raster
+    /// slot keeps the default.
+    fn set_debug_overlays(&mut self, overlays: flui_foundation::DebugOverlays) {
+        let _ = overlays;
+    }
+
     /// Submit one composited scene for rasterization and classify what
     /// happened.
     ///

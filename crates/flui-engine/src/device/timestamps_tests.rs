@@ -256,6 +256,33 @@ fn a_frames_resolve_and_copy_follow_its_work_in_buffers_of_their_own() {
     assert_eq!(placement.copy, placement.resolve + 1, "{placement:?}");
 }
 
+/// A timed frame with a trailing debug overlay pass still records `resolve`
+/// directly after `frame` and `copy` directly after `resolve` (ADR-0459 §4).
+///
+/// Red-check: derive `frame` from `encoder.command_buffers() - 1` before
+/// `encoder.split()` in `GpuTimestamps::resolve_and_copy` and the trailing
+/// overlay buffer shifts `frame` onto `resolve`.
+#[test]
+fn a_timed_frame_with_a_debug_overlay_keeps_resolve_after_frame() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let mut capture = renderer.retained_capture((16, 16)).expect("capture");
+    capture.set_debug_overlays(flui_foundation::DebugOverlays::DAMAGE);
+    let scene = frame_tests::square();
+    capture.apply_damage(flui_layer::DamageRegion::Full(
+        flui_layer::FullReason::FirstFrame,
+    ));
+    capture.render_scene(&scene).expect("the frame draws");
+    let Some(ring) = capture.timestamps_mut() else {
+        eprintln!("skipping: the device writes no timestamps");
+        return;
+    };
+    let placement = ring.placement().expect("the frame was timed");
+    assert_eq!(placement.resolve, placement.frame + 1, "{placement:?}");
+    assert_eq!(placement.copy, placement.resolve + 1, "{placement:?}");
+}
+
 /// A submission the domain refuses gives its entry back at once: the ring
 /// holds no entry encoded for a frame that will never be submitted.
 ///

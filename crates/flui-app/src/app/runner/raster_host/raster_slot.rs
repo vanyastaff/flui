@@ -63,6 +63,13 @@ impl FrameSink for SlotFrame {
             .unwrap_or(SubmitVerdict::Retry)
     }
 
+    fn set_debug_overlays(&mut self, overlays: flui_foundation::DebugOverlays) {
+        let address = self.address;
+        let _synced = self
+            .host
+            .try_with(|host| host.follow_debug_overlays(address, overlays));
+    }
+
     fn take_gpu_times(&mut self, into: &mut Vec<flui_foundation::GpuFrameTime>) {
         // A host that is turning keeps them: the executor holds the times
         // until a later frame of the window takes them.

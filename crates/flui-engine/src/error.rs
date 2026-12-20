@@ -193,6 +193,13 @@ pub enum Error {
     /// The mask shader has no admitted shader lowering.
     #[error("unsupported shader mask shader")]
     UnsupportedMaskShader,
+    /// The backend does not implement this operation (for example, a GPU-free
+    /// stand-in backend asked to draw debug overlays, ADR-0459 §4).
+    #[error("unsupported backend operation: {feature}")]
+    Unsupported {
+        /// Name of the unsupported feature or operation.
+        feature: &'static str,
+    },
     /// A custom `FragmentProgram` failed `naga` WGSL parsing or validation.
     #[error("invalid fragment shader `{label}`: {reason}")]
     InvalidFragmentShader {

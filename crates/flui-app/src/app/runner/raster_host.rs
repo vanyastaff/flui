@@ -288,6 +288,7 @@ struct HostSlot {
     /// kept, given to the slot with its first frame.
     carried: flui_layer::TextureUpdates,
     display: Option<DisplayColor>,
+    debug_overlays: flui_engine::DebugOverlays,
     visibility: SlotVisibility,
     /// The size the window's frames last asked for: a surface owed at a
     /// size the device refused waits for the window's next size, not its

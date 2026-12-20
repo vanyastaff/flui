@@ -362,6 +362,53 @@ pub fn record_fill_past_box(
     painter.record_fill_past_box(uv_box, cover, paint)
 }
 
+/// Records `scene` into `painter` with `overlays` armed on `surface` (bypassing
+/// `RecordingCache` so every chunk records), returning `(recorded_marks,
+/// layer_bounds_marks)` for warm-frame allocation gates (ADR-0459 §4).
+///
+/// # Errors
+/// Forwards any recording limit error reported by `FramePainter`.
+pub fn record_scene_version_with_overlays(
+    painter: &mut FramePainter,
+    scene: &flui_layer::SceneVersion,
+    overlays: flui_foundation::DebugOverlays,
+    surface: (u32, u32),
+    extra_layer_bounds: &[flui_foundation::geometry::Rect<f64>],
+) -> crate::error::Result<(usize, usize)> {
+    if !overlays.is_empty() {
+        painter.arm_overlay_marks(overlays, surface);
+    }
+    let mut dispatcher = crate::layers::dispatcher::LayerDispatcher::new(painter);
+    let _ = crate::layers::walk::record_scene(
+        scene,
+        None,
+        crate::record::cache::CachePolicy::Bypass,
+        &mut dispatcher,
+    )?;
+    drop(dispatcher);
+    for &bounds in extra_layer_bounds {
+        painter.note_composited_layer_bounds(bounds);
+    }
+    let marks = painter.overlay_marks();
+    Ok((marks.recorded().len(), marks.layer_bounds().len()))
+}
+
+/// Runs the dry `RetainedOverlay` `LAYER_BOUNDS` inspection walk on `scene`
+/// (without replaying into a render target), returning how many layer-bounds
+/// marks were collected (ADR-0459 §4).
+///
+/// # Errors
+/// Forwards any recording limit or GPU error reported by the inspection walk.
+pub fn inspect_scene_overlay_marks(
+    painter: &mut FramePainter,
+    scene: &flui_layer::Scene,
+    surface: (u32, u32),
+) -> crate::error::Result<usize> {
+    painter.arm_overlay_marks(flui_foundation::DebugOverlays::LAYER_BOUNDS, surface);
+    crate::frame::protocol::inspect_scene_overlay_marks(painter, scene)?;
+    Ok(painter.overlay_marks().layer_bounds().len())
+}
+
 use std::{collections::VecDeque, sync::Arc, time::Duration};
 
 use parking_lot::Mutex;
@@ -424,6 +471,8 @@ pub enum SlotCall {
     FrameLatency(SlotId, FrameLatency),
     /// `set_swap_mode`.
     SwapMode(SlotId, flui_foundation::SwapMode),
+    /// `set_debug_overlays`.
+    DebugOverlays(SlotId, flui_foundation::DebugOverlays),
     /// `apply_textures`; [`ScriptedSlots::textures`] holds what it applied.
     Textures(SlotId),
     /// `render`, with the damage it was asked to repaint.
@@ -475,6 +524,7 @@ struct Script {
     resizes: VecDeque<ScriptedAnswer>,
     restores: VecDeque<ScriptedAnswer>,
     renders: VecDeque<ScriptedAnswer>,
+    debug_overlay_answers: VecDeque<ScriptedAnswer>,
     texture_answers: VecDeque<ScriptedAnswer>,
     textures: Vec<AppliedTextures>,
     /// The newest image of each texture each slot was given, until it
@@ -657,6 +707,11 @@ impl ScriptedSlots {
     /// Answer the next unanswered `apply_textures` with `answer`.
     pub fn script_textures(&self, answer: ScriptedAnswer) {
         self.script.lock().texture_answers.push_back(answer);
+    }
+
+    /// Answer the next unanswered `set_debug_overlays` with `answer`.
+    pub fn script_debug_overlays(&self, answer: ScriptedAnswer) {
+        self.script.lock().debug_overlay_answers.push_back(answer);
     }
 
     /// The texture updates applied so far, oldest first.
@@ -989,6 +1044,7 @@ impl ScriptedSlots {
             | SlotCall::SwapMode(..)
             | SlotCall::NotPresented(_)
             | SlotCall::LateFault(..) => None,
+            SlotCall::DebugOverlays(..) => script.debug_overlay_answers.pop_front(),
             SlotCall::Detach(_) => script.detaches.pop_front(),
             SlotCall::Reclaim(_) | SlotCall::ReclaimTransient => script.reclaims.pop_front(),
             SlotCall::RebuildDevice | SlotCall::AdoptDevice => script.rebuilds.pop_front(),
@@ -1059,6 +1115,17 @@ impl RasterBackend for ScriptedSlots {
 
     fn set_swap_mode(&mut self, slot: SlotId, mode: flui_foundation::SwapMode) {
         let _none = self.answer(SlotCall::SwapMode(slot, mode));
+    }
+
+    fn set_debug_overlays(
+        &mut self,
+        slot: SlotId,
+        overlays: flui_foundation::DebugOverlays,
+    ) -> Result<()> {
+        self.succeed(
+            SlotCall::DebugOverlays(slot, overlays),
+            "set_debug_overlays",
+        )
     }
 
     fn present_grant(&self, _slot: SlotId) -> Option<flui_foundation::PresentGrant> {
@@ -1830,9 +1897,9 @@ impl flui_platform::SurfaceTarget for FakeWindow {
 
 /// What one acquisition of a test's window slot answers instead of its
 /// surface, which on wgpu's no-op backend hands out no texture.
-#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ScriptedAcquire {
+#[non_exhaustive]
+pub enum ScriptedAcquire {
     /// The surface hands out a texture that matches its configuration.
     Success,
     /// The surface hands out a texture and reports it suboptimal.
@@ -1853,20 +1920,16 @@ pub(crate) enum ScriptedAcquire {
 /// What the acquisitions of a test's window slot answer, one answer each:
 /// the first ones in order, then one answer for every acquisition after
 /// them, a reconfigure changing none.
-#[cfg(test)]
 #[derive(Debug, Clone)]
-pub(crate) struct AcquireScript {
+pub struct AcquireScript {
     first: VecDeque<ScriptedAcquire>,
     rest: ScriptedAcquire,
 }
 
-#[cfg(test)]
 impl AcquireScript {
     /// `first`, in order, then `rest` for every later acquisition.
-    pub(crate) fn new(
-        first: impl IntoIterator<Item = ScriptedAcquire>,
-        rest: ScriptedAcquire,
-    ) -> Self {
+    #[must_use]
+    pub fn new(first: impl IntoIterator<Item = ScriptedAcquire>, rest: ScriptedAcquire) -> Self {
         Self {
             first: first.into_iter().collect::<VecDeque<ScriptedAcquire>>(),
             rest,
@@ -1880,7 +1943,6 @@ impl AcquireScript {
 }
 
 /// Every acquisition answers the same.
-#[cfg(test)]
 impl From<ScriptedAcquire> for AcquireScript {
     fn from(every: ScriptedAcquire) -> Self {
         Self::new([], every)
@@ -1942,10 +2004,10 @@ impl ScriptedConfigure {
 /// The texture a scripted acquisition hands a window slot in place of its
 /// surface's: an offscreen one of the size, format, usage and view formats
 /// of `config`, the slot's surface configuration. No surface shows it.
-#[cfg(test)]
 pub(crate) fn scripted_surface_texture(
     device: &wgpu::Device,
     config: &wgpu::SurfaceConfiguration,
+    extra_usage: wgpu::TextureUsages,
 ) -> wgpu::Texture {
     device.create_texture(&wgpu::TextureDescriptor {
         label: Some("scripted surface texture"),
@@ -1958,10 +2020,488 @@ pub(crate) fn scripted_surface_texture(
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: config.format,
-        usage: config.usage,
+        usage: config.usage | extra_usage,
         view_formats: &config.view_formats,
         texture_binding_view_dimension: None,
     })
+}
+
+/// A real [`WindowSlot`](crate::surface::slot::WindowSlot) attached to a
+/// [`HeadlessRenderer`](crate::HeadlessRenderer)'s GPU context with scripted
+/// swapchain acquisition, so integration and golden tests exercise the exact
+/// window-slot frame protocol, damage planning, post-timestamp debug overlays
+/// and `present_with_damage` rects without an OS window.
+pub struct ScriptedWindowSlot<'a> {
+    renderer: &'a crate::HeadlessRenderer,
+    slot: SlotId,
+    size: (u32, u32),
+    next_epoch: u64,
+}
+
+impl std::fmt::Debug for ScriptedWindowSlot<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ScriptedWindowSlot")
+            .field("slot", &self.slot)
+            .field("size", &self.size)
+            .field("next_epoch", &self.next_epoch)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<'a> ScriptedWindowSlot<'a> {
+    /// An 8-bit `Rgba8Unorm` sRGB window slot at `size` device pixels.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if `size` is invalid or `renderer` is busy.
+    pub fn srgb8(renderer: &'a crate::HeadlessRenderer, size: (u32, u32)) -> Result<Self> {
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let offer = Arc::new(crate::surface::slot::SurfaceOffer {
+            capabilities: wgpu::SurfaceCapabilities {
+                formats: vec![format],
+                format_capabilities: vec![wgpu::SurfaceFormatCapabilities {
+                    format,
+                    color_spaces: wgpu::SurfaceColorSpaces::SRGB,
+                }],
+                present_modes: vec![wgpu::PresentMode::Fifo],
+                alpha_modes: vec![wgpu::CompositeAlphaMode::Opaque],
+                usages: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            },
+            hdr: wgpu::DisplayHdrInfo::default(),
+            working_renderable: true,
+        });
+        Self::attach_with_offer(
+            renderer,
+            size,
+            crate::surface::color::ColorRequest {
+                requested: crate::SurfaceColor::Srgb8,
+                display: None,
+            },
+            offer,
+        )
+    }
+
+    /// A hardware-sRGB (`Bgra8UnormSrgb`) window slot whose presented format
+    /// differs from the painter's `Rgba8Unorm` working format and uses linear
+    /// presentation output encoding.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if `size` is invalid or `renderer` is busy.
+    pub fn non_working_srgb(
+        renderer: &'a crate::HeadlessRenderer,
+        size: (u32, u32),
+    ) -> Result<Self> {
+        let format = wgpu::TextureFormat::Bgra8UnormSrgb;
+        let offer = Arc::new(crate::surface::slot::SurfaceOffer {
+            capabilities: wgpu::SurfaceCapabilities {
+                formats: vec![format],
+                format_capabilities: vec![wgpu::SurfaceFormatCapabilities {
+                    format,
+                    color_spaces: wgpu::SurfaceColorSpaces::SRGB,
+                }],
+                present_modes: vec![wgpu::PresentMode::Fifo],
+                alpha_modes: vec![wgpu::CompositeAlphaMode::Opaque],
+                usages: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            },
+            hdr: wgpu::DisplayHdrInfo::default(),
+            working_renderable: true,
+        });
+        Self::attach_with_offer(
+            renderer,
+            size,
+            crate::surface::color::ColorRequest {
+                requested: crate::SurfaceColor::Srgb8,
+                display: None,
+            },
+            offer,
+        )
+    }
+
+    /// An HDR `Rgba16Float` (`ExtendedSrgbLinear`) window slot with `headroom`
+    /// over SDR white (`headroom > 1.0`).
+    ///
+    /// # Errors
+    /// Returns [`Error`] if `size` is invalid, `headroom` is not valid HDR
+    /// headroom, or `renderer` is busy.
+    pub fn hdr_rgba16f(
+        renderer: &'a crate::HeadlessRenderer,
+        size: (u32, u32),
+        headroom: f32,
+    ) -> Result<Self> {
+        let sdr = wgpu::TextureFormat::Rgba8Unorm;
+        let hdr_fmt = wgpu::TextureFormat::Rgba16Float;
+        let offer = Arc::new(crate::surface::slot::SurfaceOffer {
+            capabilities: wgpu::SurfaceCapabilities {
+                formats: vec![hdr_fmt, sdr],
+                format_capabilities: vec![
+                    wgpu::SurfaceFormatCapabilities {
+                        format: hdr_fmt,
+                        color_spaces: wgpu::SurfaceColorSpaces::EXTENDED_SRGB_LINEAR,
+                    },
+                    wgpu::SurfaceFormatCapabilities {
+                        format: sdr,
+                        color_spaces: wgpu::SurfaceColorSpaces::SRGB,
+                    },
+                ],
+                present_modes: vec![wgpu::PresentMode::Fifo],
+                alpha_modes: vec![wgpu::CompositeAlphaMode::Opaque],
+                usages: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            },
+            hdr: wgpu::DisplayHdrInfo::default(),
+            working_renderable: true,
+        });
+        let head =
+            flui_platform::Headroom::try_new(headroom).map_err(|_| Error::InvalidRenderTarget {
+                reason: "scripted HDR headroom must be finite and above 1.0",
+            })?;
+        Self::attach_with_offer(
+            renderer,
+            size,
+            crate::surface::color::ColorRequest {
+                requested: crate::SurfaceColor::Hdr,
+                display: Some(flui_platform::DisplayColor::High(
+                    flui_platform::ColorGamut::Srgb,
+                    Ok(head),
+                )),
+            },
+            offer,
+        )
+    }
+
+    /// An HDR10 `Rgb10a2Unorm` (`Bt2100Pq`) window slot with `headroom` over
+    /// SDR white (`headroom > 1.0`).
+    ///
+    /// # Errors
+    /// Returns [`Error`] if `size` is invalid, `headroom` is not valid HDR
+    /// headroom, or `renderer` is busy.
+    pub fn hdr_pq10(
+        renderer: &'a crate::HeadlessRenderer,
+        size: (u32, u32),
+        headroom: f32,
+    ) -> Result<Self> {
+        let sdr = wgpu::TextureFormat::Rgba8Unorm;
+        let pq_fmt = wgpu::TextureFormat::Rgb10a2Unorm;
+        let offer = Arc::new(crate::surface::slot::SurfaceOffer {
+            capabilities: wgpu::SurfaceCapabilities {
+                formats: vec![pq_fmt, sdr],
+                format_capabilities: vec![
+                    wgpu::SurfaceFormatCapabilities {
+                        format: pq_fmt,
+                        color_spaces: wgpu::SurfaceColorSpaces::BT2100_PQ,
+                    },
+                    wgpu::SurfaceFormatCapabilities {
+                        format: sdr,
+                        color_spaces: wgpu::SurfaceColorSpaces::SRGB,
+                    },
+                ],
+                present_modes: vec![wgpu::PresentMode::Fifo],
+                alpha_modes: vec![wgpu::CompositeAlphaMode::Opaque],
+                usages: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            },
+            hdr: wgpu::DisplayHdrInfo::default(),
+            working_renderable: true,
+        });
+        let head =
+            flui_platform::Headroom::try_new(headroom).map_err(|_| Error::InvalidRenderTarget {
+                reason: "scripted HDR headroom must be finite and above 1.0",
+            })?;
+        Self::attach_with_offer(
+            renderer,
+            size,
+            crate::surface::color::ColorRequest {
+                requested: crate::SurfaceColor::Hdr,
+                display: Some(flui_platform::DisplayColor::High(
+                    flui_platform::ColorGamut::DisplayP3,
+                    Ok(head),
+                )),
+            },
+            offer,
+        )
+    }
+
+    fn attach_with_offer(
+        renderer: &'a crate::HeadlessRenderer,
+        size: (u32, u32),
+        request: crate::surface::color::ColorRequest,
+        offer: Arc<crate::surface::slot::SurfaceOffer>,
+    ) -> Result<Self> {
+        let factory = noop_surface_factory(Arc::new(FakeDisplay));
+        let surface = factory.create(Arc::new(FakeWindow::new(1)))?;
+        let slot = renderer.with_testing_context(|context, mint| {
+            let max = context.max_texture_dimension();
+            if size.0 == 0 || size.1 == 0 || size.0 > max || size.1 > max {
+                return Err(Error::InvalidTargetSize {
+                    width: size.0,
+                    height: size.1,
+                });
+            }
+            let slot = mint.mint()?;
+            let window = crate::surface::slot::WindowSlot::scripted_with_offer(
+                surface,
+                size,
+                request,
+                offer,
+                ScriptedAcquire::Success,
+            )?;
+            context.insert_scripted_window(slot, window)?;
+            Ok(slot)
+        })?;
+        Ok(Self {
+            renderer,
+            slot,
+            size,
+            next_epoch: 1,
+        })
+    }
+
+    /// Configures `overlays` on this window slot through [`RasterBackend::set_debug_overlays`].
+    ///
+    /// # Errors
+    /// Returns [`Error`] if `renderer` is busy or the slot is detached.
+    pub fn set_debug_overlays(&mut self, overlays: flui_foundation::DebugOverlays) -> Result<()> {
+        let slot = self.slot;
+        self.renderer
+            .with_testing_context(|context, _| context.set_debug_overlays(slot, overlays))
+    }
+
+    /// Replaces the scripted swapchain acquisition answers.
+    ///
+    /// # Panics
+    /// Panics if `renderer` is currently busy.
+    pub fn set_acquire_script(&mut self, script: impl Into<AcquireScript>) {
+        let slot = self.slot;
+        let script = script.into();
+        self.renderer
+            .with_testing_context(|context, _| {
+                if let Some(window) = context.scripted_window_mut(slot) {
+                    window.set_acquire_script(script);
+                }
+                Ok(())
+            })
+            .expect("scripted window slot is idle");
+    }
+
+    /// Arms a one-shot pipeline failure on the next debug-overlay draw.
+    ///
+    /// # Panics
+    /// Panics if `renderer` is currently busy.
+    pub fn refuse_next_overlay_pipeline(&mut self) {
+        self.renderer
+            .with_testing_context(|context, _| {
+                context.refuse_next_overlay_pipeline();
+                Ok(())
+            })
+            .expect("scripted window slot is idle");
+    }
+
+    /// Whether an unchanged scene would render on the next frame (instead of
+    /// skipping before acquisition).
+    ///
+    /// # Panics
+    /// Panics if `renderer` is currently busy.
+    #[must_use]
+    pub fn needs_frame(&self) -> bool {
+        let slot = self.slot;
+        self.renderer
+            .with_testing_context(|context, _| {
+                Ok(context
+                    .scripted_window_mut(slot)
+                    .is_some_and(|window| window.needs_frame()))
+            })
+            .expect("scripted window slot is idle")
+    }
+
+    /// Renders one frame of `scene` with `damage` into this window slot.
+    ///
+    /// # Errors
+    /// Forwards any frame or acquisition [`Error`].
+    pub fn render(&mut self, scene: &Scene, damage: DamageRegion) -> Result<PresentOutcome> {
+        let slot = self.slot;
+        let epoch = flui_foundation::FrameEpoch::from_raw(self.next_epoch);
+        self.next_epoch = self.next_epoch.saturating_add(1);
+        let stamp = flui_foundation::FrameStamp::new(
+            flui_foundation::PresentationAddress {
+                ui_runtime_id: flui_foundation::UiRuntimeId::new(1),
+                presentation_id: flui_foundation::PresentationId::new(1),
+            },
+            epoch,
+            flui_foundation::SurfaceGeneration::ZERO.next(),
+        );
+        self.renderer.with_testing_context(|context, _| {
+            let outcome =
+                context.render(slot, stamp, scene, damage, flui_layer::TrackTime::REST)?;
+            context.collect_slot_timestamps(slot)?;
+            Ok(outcome)
+        })
+    }
+
+    /// Drains the `present_with_damage` rect lists handed to each present since
+    /// the last call (an empty inner `Vec` denotes full-surface damage).
+    ///
+    /// # Panics
+    /// Panics if `renderer` is currently busy.
+    #[must_use]
+    pub fn take_presented_damage(&mut self) -> Vec<Vec<wgpu::Rect<u32>>> {
+        let slot = self.slot;
+        self.renderer
+            .with_testing_context(|context, _| {
+                Ok(context
+                    .scripted_window_mut(slot)
+                    .map_or_else(Vec::new, |window| {
+                        window
+                            .take_presented_damage()
+                            .into_iter()
+                            .map(|damage| damage.rects().to_vec())
+                            .collect()
+                    }))
+            })
+            .expect("scripted window slot is idle")
+    }
+
+    /// Takes the [`RasterCounters`](crate::frame::protocol::RasterCounters) of
+    /// the last frame rendered on this slot.
+    ///
+    /// # Panics
+    /// Panics if `renderer` is currently busy.
+    #[must_use]
+    pub fn take_last_counters(&mut self) -> Option<flui_foundation::RasterCounters> {
+        let slot = self.slot;
+        self.renderer
+            .with_testing_context(|context, _| Ok(context.take_last_counters(slot)))
+            .expect("scripted window slot is idle")
+    }
+
+    /// Takes the oldest unread [`GpuFrameTime`](crate::executor::GpuFrameTime)
+    /// recorded on this slot's timestamp ring.
+    ///
+    /// # Panics
+    /// Panics if `renderer` is currently busy.
+    #[must_use]
+    pub fn take_gpu_time(&mut self) -> Option<crate::executor::GpuFrameTime> {
+        let slot = self.slot;
+        self.renderer
+            .with_testing_context(|context, _| {
+                context.collect_slot_timestamps(slot)?;
+                Ok(context.take_gpu_time(slot))
+            })
+            .expect("scripted window slot is idle")
+    }
+
+    /// Takes the pass scopes read back under the current arm on this slot.
+    ///
+    /// # Panics
+    /// Panics if `renderer` is currently busy.
+    #[must_use]
+    pub fn take_pass_times(&mut self) -> Vec<PassTime> {
+        let slot = self.slot;
+        self.renderer
+            .with_testing_context(|context, _| Ok(context.take_pass_times(slot).1))
+            .expect("scripted window slot is idle")
+    }
+
+    /// Reads back the 4-byte-per-pixel bytes of the last presented swapchain
+    /// texture (RGBA8 on `Rgba8Unorm`, BGRA8 on `Bgra8UnormSrgb`).
+    ///
+    /// # Errors
+    /// Returns [`Error`] if no frame has presented yet or readback fails.
+    pub fn read_presented_bytes(&self) -> Result<Vec<u8>> {
+        let slot = self.slot;
+        let (width, height) = self.size;
+        self.renderer.with_testing_context(|context, _| {
+            let domain = Arc::clone(context.domain());
+            let texture = context
+                .scripted_window_mut(slot)
+                .and_then(|window| window.last_presented().cloned())
+                .ok_or(Error::InvalidRenderTarget {
+                    reason: "no presented texture is available on the scripted window slot",
+                })?;
+            crate::headless::readback_rgba(&domain, &texture, width, height)
+        })
+    }
+
+    /// Reads back the `Rgba16Float` pixels of the last presented swapchain
+    /// texture as `[r, g, b, a]` `f32` values.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if no frame has presented yet or readback fails.
+    pub fn read_presented_rgba16f(&self) -> Result<Vec<[f32; 4]>> {
+        let slot = self.slot;
+        let (width, height) = self.size;
+        self.renderer.with_testing_context(|context, _| {
+            let domain = Arc::clone(context.domain());
+            let texture = context
+                .scripted_window_mut(slot)
+                .and_then(|window| window.last_presented().cloned())
+                .ok_or(Error::InvalidRenderTarget {
+                    reason: "no presented texture is available on the scripted window slot",
+                })?;
+            let raw = crate::headless::readback_texels(&domain, &texture, width, height, 8)?;
+            Ok(decode_rgba16f_bytes(&raw))
+        })
+    }
+
+    /// Reads back the 4-byte-per-pixel RGBA8 bytes of the slot's committed
+    /// `RetainedTarget`, or `None` when no retained target is allocated.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if readback fails.
+    pub fn read_retained_rgba(&self) -> Result<Option<Vec<u8>>> {
+        let slot = self.slot;
+        let (width, height) = self.size;
+        self.renderer.with_testing_context(|context, _| {
+            let domain = Arc::clone(context.domain());
+            let Some(texture) = context
+                .scripted_window_mut(slot)
+                .and_then(|window| window.retained_texture().cloned())
+            else {
+                return Ok(None);
+            };
+            crate::headless::readback_rgba(&domain, &texture, width, height).map(Some)
+        })
+    }
+
+    /// Reads back the `Rgba16Float` pixels of the slot's committed
+    /// `RetainedTarget`, or `None` when no retained target is allocated.
+    ///
+    /// # Errors
+    /// Returns [`Error`] if readback fails.
+    pub fn read_retained_rgba16f(&self) -> Result<Option<Vec<[f32; 4]>>> {
+        let slot = self.slot;
+        let (width, height) = self.size;
+        self.renderer.with_testing_context(|context, _| {
+            let domain = Arc::clone(context.domain());
+            let Some(texture) = context
+                .scripted_window_mut(slot)
+                .and_then(|window| window.retained_texture().cloned())
+            else {
+                return Ok(None);
+            };
+            let raw = crate::headless::readback_texels(&domain, &texture, width, height, 8)?;
+            Ok(Some(decode_rgba16f_bytes(&raw)))
+        })
+    }
+}
+
+impl Drop for ScriptedWindowSlot<'_> {
+    fn drop(&mut self) {
+        let slot = self.slot;
+        let _ = self.renderer.with_testing_context(|context, _| {
+            let _ = context.detach(slot);
+            Ok(())
+        });
+    }
+}
+
+fn decode_rgba16f_bytes(raw: &[u8]) -> Vec<[f32; 4]> {
+    let mut out = Vec::with_capacity(raw.len() / 8);
+    for px in raw.as_chunks::<8>().0 {
+        out.push([
+            crate::headless::f16_to_f32(u16::from_le_bytes([px[0], px[1]])),
+            crate::headless::f16_to_f32(u16::from_le_bytes([px[2], px[3]])),
+            crate::headless::f16_to_f32(u16::from_le_bytes([px[4], px[5]])),
+            crate::headless::f16_to_f32(u16::from_le_bytes([px[6], px[7]])),
+        ]);
+    }
+    out
 }
 
 /// The calls wgpu refused on a domain's device, as the text of each error,

@@ -84,6 +84,7 @@ pub(crate) fn error_scope(error: &Error) -> ErrorScope {
         Error::UnsupportedBackdropFilter { .. } => ErrorScope::Layer(LayerFault::Backdrop),
         Error::UnsupportedImageFilter { .. } => ErrorScope::Layer(LayerFault::ImageFilter),
         Error::UnsupportedMaskShader
+        | Error::Unsupported { .. }
         | Error::InvalidFragmentShader { .. }
         | Error::RegisteredProgramLimit { .. }
         | Error::UnsupportedCoverageBlend { .. }

@@ -2326,6 +2326,14 @@ impl flui_engine::executor::RasterBackend for PanicsAtAttach {
 
     fn set_swap_mode(&mut self, _: SlotId, _: flui_engine::SwapMode) {}
 
+    fn set_debug_overlays(
+        &mut self,
+        _: SlotId,
+        _: flui_foundation::DebugOverlays,
+    ) -> flui_engine::Result<()> {
+        Ok(())
+    }
+
     fn apply_textures(
         &mut self,
         _: SlotId,

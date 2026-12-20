@@ -343,6 +343,16 @@ impl RasterBackend for StandInBackend {
 
     fn set_swap_mode(&mut self, _slot: SlotId, _mode: flui_engine::SwapMode) {}
 
+    fn set_debug_overlays(
+        &mut self,
+        _slot: SlotId,
+        _overlays: flui_foundation::DebugOverlays,
+    ) -> EngineResult<()> {
+        Err(EngineError::Unsupported {
+            feature: "debug overlays",
+        })
+    }
+
     fn apply_textures(&mut self, _slot: SlotId, _updates: TextureUpdates) -> EngineResult<()> {
         Ok(())
     }

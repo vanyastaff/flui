@@ -1,7 +1,7 @@
 //! Application configuration.
 
 pub use flui_animation::MotionOverride;
-use flui_engine::{FrameLatency, SwapMode};
+use flui_engine::{DebugOverlays, FrameLatency, SwapMode};
 use flui_foundation::AppId;
 use flui_foundation::geometry::{Point, Size};
 use flui_log::identity::AppIdentity;
@@ -121,6 +121,9 @@ pub struct AppConfig {
 
     /// Whether to draw the performance overlay; see [`Self::performance_overlay`].
     pub(crate) show_performance_overlay: bool,
+
+    /// Post-composition debug overlays drawn on every window; see [`Self::debug_overlays`].
+    pub(crate) debug_overlays: DebugOverlays,
 
     /// Swapchain depth of every window; see [`Self::frame_latency`].
     pub(crate) frame_latency: FrameLatency,
@@ -242,6 +245,7 @@ impl Default for AppConfig {
             frame: flui_platform::WindowFrame::System,
             os_options: flui_platform::window::os_options::OsWindowOptions::default(),
             show_performance_overlay: false,
+            debug_overlays: DebugOverlays::NONE,
             frame_latency: FrameLatency::Balanced,
             swap_mode: SwapMode::Paced,
             input_latency: flui_platform::InputLatency::Balanced,
@@ -594,6 +598,24 @@ impl AppConfig {
     #[must_use = "the builder returns the updated configuration; assign or chain it"]
     pub fn performance_overlay(mut self, show: bool) -> Self {
         self.show_performance_overlay = show;
+        self
+    }
+
+    /// Draw post-composition debug overlays (`DAMAGE`, `RECORDED`,
+    /// `LAYER_BOUNDS`) on every window's presented image without altering
+    /// `RetainedTarget`, `GpuWork` or GPU frame time (ADR-0459 §4).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use flui_app::{AppConfig, DebugOverlays};
+    ///
+    /// let _config = AppConfig::new()
+    ///     .debug_overlays(DebugOverlays::DAMAGE | DebugOverlays::RECORDED);
+    /// ```
+    #[must_use = "the builder returns the updated configuration; assign or chain it"]
+    pub fn debug_overlays(mut self, overlays: DebugOverlays) -> Self {
+        self.debug_overlays = overlays;
         self
     }
 

@@ -86,7 +86,7 @@ points, `painter.rs`, `error.rs`, `pixel_space.rs`, `testing.rs` and `tests.rs` 
 | Replay | `replay.rs`, `replay/`, `pixel_space.rs`, `pipelines.rs`, `pipelines/`, `shaders.rs`, `shaders/` | Command IR to wgpu encoding; the root and attachment pixel spaces; pipeline variants, the one creation seam, the warm-up worker, the stored pipeline cache, the folded blend pipelines, registered programs and the stepped warm-up (ADR-0456); WGSL |
 | Offscreen effects | `filters/`, `pipelines/effects.rs`, `pipelines/fragment_program.rs`, `replay/path_shadow.rs`, `record/plane_map.rs`, `painter/projective.rs`, `painter/backdrop.rs` | Blur, morphology, resample (`filters/resample/homography.rs` for a projective map, ADR-0437), colour matrices and LUTs, fragment programs, destination-reading blends, path shadows (ADR-0428) |
 | Render graph and 3D | `graph.rs`, `graph/`, `scene3d.rs`, `scene3d/`, `painter/mesh_surface.rs` | `RenderGraph` (ADR-0414) and `FrameGraph` (`graph/frame.rs`, ADR-0429); `Scene3d` and `CardScene3d`, recorded ahead on the encode worker (ADR-0432), batched and lit (ADR-0434, ADR-0435), with live mesh surfaces (ADR-0438); a still scene's resolved image kept in its window slot's cache, lent to the shared painter per draw (`scene3d/kept.rs`, `gpu_context/scene_images.rs`, ADR-0473) |
-| Presentation blit | `blit.rs`, `blit/` | The intermediate-to-surface copy and the colour transform of a wide-gamut or HDR surface |
+| Presentation blit | `blit.rs`, `blit/` | The intermediate-to-surface copy, the colour transform of a wide-gamut or HDR surface, and the post-composition `DebugOverlays` pass (`blit/overlay.rs`, ADR-0459 §4) |
 | GPU resources | `resources.rs`, `resources/` | Texture, buffer and uniform pools; the image texture cache, its atlas and mipmaps; KTX2 uploads; external textures and imported producer surfaces (`resources/external_textures/import.rs`); the glyph atlas |
 | Frame measurement and GPU work | `device/timestamps.rs`, `device/tracy.rs`, `frame/phases.rs`, `frame/encoder.rs`, `frame/debug_group.rs`, `frame/encode_worker.rs` | `GpuTimestamps`, a slot's ring of frame and pass stamps (ADR-0459 §1); Tracy's GPU zones under the `tracy` feature (§3); `PhaseClock`, a draw's phase record (§2); `FrameEncoder` and `CountedPass`, which tally a frame's `GpuWork`; `DebugGroups`; `EncodeWorker` |
 | Damage | `frame/damage.rs`, `frame/region_cost.rs`, `frame/retained_target.rs`, `frame/protocol.rs`, `frame/painter_reports.rs` | The damage tracker and `plan_frame`; the region's shape by predicted cost; the retained target; `FrameProtocol`, the plan-to-GPU sequence every frame of a window or offscreen slot runs; `PainterReports` |
@@ -313,15 +313,28 @@ worker records 3D scenes (ADR-0432).
   readback delivers them only under the arm it was encoded in
   (`a_readback_of_an_earlier_arm_delivers_no_pass_scopes`).
 - **Phases.** `GpuContext::draw_slot` makes a `PhaseClock` for each draw, the frame's steps add
-  to it (`plan`, `record`, `lower`, `replay`, `blit`, `submit`, `present`), and the delivered
+  to it (`plan`, `record`, `lower`, `replay`, `blit`, `overlay`, `submit`, `present`), and the delivered
   counters take it as `RasterCounters::phases`, where a step a frame did not run is `NotRun`
   (ADR-0459 §2; `a_window_frame_reports_the_phases_it_ran`,
   `a_lent_frames_phases_do_not_reach_the_next_report`). Each step
   is an `info` span on `flui.raster` inside a `frame` span naming the slot.
+- **Debug overlays.** When a slot's `DebugOverlays` (`DAMAGE`, `RECORDED`, `LAYER_BOUNDS`) is
+  non-empty, `FramePainter` collects the recorded chunk footprints and composited offscreen layer
+  bounds during the walk, and `SurfaceBlitter::encode_debug_overlay` draws the active marks in one
+  isolated untallied pass (`FrameEncoder::encode_isolated_untallied_pass` and
+  `FrameEncoder::push_trailing_untallied`) after `GpuTimestamps::close_frame`
+  into the presented or read-back image in its `OutputEncoding`, never into `RetainedTarget`
+  (ADR-0459 §4; `debug_overlays_leave_frame_damage_gpu_work_retained_target_and_pass_scopes_unchanged`,
+  `overlay_draws_on_an_hdr_and_a_non_working_format_target`). Any failure in the overlay pass logs
+  `debug_overlay_dropped` on `flui.gpu` and drops only the overlay
+  (`an_overlay_that_fails_to_draw_drops_the_overlay_not_the_frame`), and `DamageTracker` holds the
+  rectangles drawn onto the surface as owed until a shown present covers them
+  (`owed_overlay_rectangles_persist_across_not_shown_and_expand_past_region_max`).
 - **GPU work is counted at one seam.** Every render pass, bind, draw, copy and clip mask is
   tallied into `GpuWork` through `FrameEncoder` and `CountedPass`; `begin_render_pass` and
-  `copy_texture_to_texture` are disallowed methods (`clippy.toml`), and the timestamp ring's passes go
-  through `FrameEncoder::untallied`. A pass that resolves a four-sample attachment ends with
+  `copy_texture_to_texture` are disallowed methods (`clippy.toml`), and the timestamp ring's passes
+  and post-composition debug overlays go through `FrameEncoder::untallied` and
+  `FrameEncoder::encode_isolated_untallied_pass`. A pass that resolves a four-sample attachment ends with
   its scissor over the whole attachment (`CountedPass`'s `Drop`): wgpu's GLES backend resolves
   with a blit under the pass's last scissor, so a pass whose last draw was clipped would
   resolve only the clip (`a_resolving_pass_ends_with_its_scissor_over_the_attachment`).

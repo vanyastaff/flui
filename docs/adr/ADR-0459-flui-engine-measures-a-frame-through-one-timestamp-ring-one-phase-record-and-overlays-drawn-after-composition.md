@@ -1,7 +1,6 @@
 # ADR-0459: flui-engine measures a frame through one timestamp ring, one phase record, and overlays drawn after composition
 
-- **Status:** Accepted (2026-12-19); §4 is not built yet
-  ([gaps](../gaps.md#accepted-adr-sections-not-built-yet))
+- **Status:** Implemented (2026-12-20)
 - **Date:** 2026-12-16
 - **Supersedes:** [ADR-0388](ADR-0388-a-slot-frames-gpu-time-is-read-from-two-timestamp-passes.md)
   items 2 to 7 and 9 (its mechanism); its items 1, 8 and 10 stand
@@ -106,7 +105,8 @@ clock belongs to the draw, not to `FramePainter`, so a lent frame's phases never
 next report, and a re-present after a suboptimal present adds to the same draw's clock. An
 offscreen slot's frame runs the same sequence with a direct plan it is handed, not one
 `plan_frame` computes, and nothing to blit or present, so it reports `plan`, `blit` and
-`present` as `NotRun`; `overlay` is `NotRun` on every frame until §4 is built.
+`present` as `NotRun`; `overlay` is `NotRun` while `DebugOverlays` is empty, and holds the
+overlay step's CPU time otherwise.
 
 At the same seams the engine opens `info`-level spans on `flui.raster`, one per phase and one per
 draw carrying the slot and, for a managed frame, the epoch, so a release build (ADR-0398's
@@ -148,8 +148,6 @@ enables `profiling`'s `profile-with-tracy`.
 
 ### §4. Overlays drawn after the bracket closes
 
-Not built yet ([gaps](../gaps.md#accepted-adr-sections-not-built-yet)).
-
 `DebugOverlays` (row 11, a slot's configuration) names three overlays, each for what it shows:
 
 - **Damage:** the frame's damage rectangles, outlined.
@@ -160,7 +158,7 @@ Not built yet ([gaps](../gaps.md#accepted-adr-sections-not-built-yet)).
 The painter collects the marks while it walks and replays (row 8); the blit (row 10) draws them in
 one pass after the frame's closing timestamp, into the image it presents or reads back, never into
 the retained target, in the colour encoding of that image (the blit's output transform). The pass
-goes through `FrameEncoder::untallied`, so `GpuWork` and the GPU time exclude it, and its CPU time
+goes through `FrameEncoder::encode_isolated_untallied_pass`, so `GpuWork` and the GPU time exclude it, and its CPU time
 is the `overlay` phase. A failure to draw an overlay is logged on `flui.gpu` and drops the overlay,
 never the frame.
 
@@ -220,10 +218,22 @@ describe the frame itself, so they stay out of it.
   `a_discarded_pair_creates_no_zone` holds that a discarded pair makes no zone. A run with a
   viewer on Vulkan and Direct3D 12 is owed in the `gpu-frame-time` row of
   `platform-parity.toml`.
-- **Overlays.** A golden per overlay. With `Damage` set, a test holds that the frame's damage,
-  `GpuWork` and retained texture equal those of the same frame without it; that a partial frame
-  after it presents the overlay's rectangles; that clearing the flags on an idle window owes a
-  frame which presents them; and that a `NotShown` frame keeps them owed.
+- **Overlays.** `damage_overlay_golden_runs_on_a_scripted_window_slot`, `recorded_overlay` and
+  `layer_bounds_overlay` (`tests/golden/main.rs`) hold a golden per overlay.
+  `debug_overlays_leave_frame_damage_gpu_work_retained_target_and_pass_scopes_unchanged` holds
+  that the frame's damage, `GpuWork`, `RetainedTarget` and pass scopes equal those of the same
+  frame without overlays while `RasterPhases::overlay` moves from `NotRun` to `Micros`;
+  `owed_overlay_rectangles_persist_across_not_shown_and_expand_past_region_max` holds that a
+  partial or clearing frame after an overlay presents the overlay's rectangles, a `NotShown`
+  frame keeps them owed, and more than `Region::MAX` rectangles expand to the full surface;
+  `an_overlay_that_fails_to_draw_drops_the_overlay_not_the_frame`,
+  `idle_overlay_toggle_runs_in_overlay_phase_without_tinting_uncached_chunks` and
+  `overlay_draws_on_an_hdr_and_a_non_working_format_target` pin containment, idle inspection and
+  colour encoding;
+  `warm_debug_overlay_mark_collection_allocates_nothing` (`tests/warm_frame_allocations.rs`) holds
+  0 heap allocations disarmed and on a warm armed walk;
+  `setting_debug_overlays_on_an_idle_window_requests_a_frame` (`flui-app`) holds that changing or
+  clearing the flags on an idle window requests and presents a frame.
 - **Placement.** The ordering in one submission is option 3's bet; a run on Apple silicon and on
   the Vulkan driver of wgpu 6406 holds that no published time is discarded there, and is a row of
   `platform-parity.toml`. If it fails, the resolve moves to a later submit (option 4).
