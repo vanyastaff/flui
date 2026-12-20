@@ -1,15 +1,24 @@
-//! The frame's one `RenderGraph` (ADR-0429).
+//! The frame's 2D offscreen [`RenderGraph`] (ADR-0429).
 //!
 //! Before replay encodes anything, [`FrameGraph::lower`] walks the recorded
-//! draw order, nested layers, filter inputs and live 3D surfaces included, and
-//! declares the offscreen stages of every `DrawItem::Filter`,
+//! draw order, nested layers, filter inputs and live 3D surfaces' 2D items
+//! included, and declares the offscreen stages of every `DrawItem::Backdrop`
+//! (its group snapshot, sampled copy and effect chain), `DrawItem::Filter`,
 //! `DrawItem::PathShadow`, `DrawItem::OpacityLayer` (its content and its
 //! layer filter chain) and `DrawItem::AdvancedShape` (its foreground) on one
-//! graph: each stage's transients, the passes
-//! that write and read them, and the composite that writes the attachment the
-//! item draws into. One compile then gives every transient its interval in the
-//! frame's pass order and packs them onto pool slots, so the textures of one
-//! item reuse those of an earlier item, and one materialize acquires the slots.
+//! graph: each stage's transients, the passes that write and read them, and
+//! the composite that writes the attachment the item draws into. One compile
+//! then gives every transient its interval in the frame's pass order and packs
+//! them onto [`TexturePool`] slots, so the textures of one item reuse those of
+//! an earlier item, and one materialize acquires the slots.
+//!
+//! Outside this graph: four-sample multisample attachments live in
+//! [`SampleAttachments`](crate::resources::sample_attachments::SampleAttachments)
+//! (ADR-0454 §3); clip masks ([`clip_mask`](crate::replay::clip_mask)),
+//! isolated coverage scratch and an advanced blend's backdrop copy take
+//! [`TexturePool`] textures directly; and 3D targets (`Scene3d` and
+//! `CardScene3d`, plus their resolved and live-surface textures) schedule
+//! through `Scene3dResources`'s own [`RenderGraph`] and attachments.
 //!
 //! The lowering writes a [`StageId`] into each op it lowered; replay finds the
 //! op's textures and attachment operations through it and encodes the passes
@@ -243,7 +252,7 @@ impl FrameGraph {
     }
 
     /// The compiled graph, for tests that read its schedule and aliasing.
-    #[cfg(all(test, feature = "testing"))]
+    #[cfg(feature = "testing")]
     pub(crate) fn graph(&self) -> &RenderGraph {
         &self.graph
     }

@@ -78,6 +78,157 @@ pub fn measure_warm_render_graph<R>(
     measure(&mut step)
 }
 
+/// Warms a [`FrameGraph`](crate::graph::FrameGraph) and a `TexturePool` over
+/// **one** frame of exactly 200 transient textures (30 three-pass filter stages
+/// of 6 transients each, 5 nested path-shadow tiles of 3 transients each, and
+/// 1 four-filter layer stage of 5 transients), then invokes `measure` with a
+/// step that lowers, compiles, materializes and releases the next 200-transient
+/// frame.
+///
+/// Also warms a 200-transient `RenderGraph` whose texture handles are touched in
+/// permuted step order (`(step * 73) % 200`, breaking ascending/descending run
+/// order so any allocating merge sort shows up on the warm step) over **one**
+/// frame and invokes the step inside `measure`.
+///
+/// # Panics
+/// Panics if either 200-transient graph fails to compile, declares a transient
+/// count other than `200`, or creates a GPU texture on the warm step.
+pub fn measure_warm_frame_graph_200_transients<R>(
+    device: &Arc<wgpu::Device>,
+    measure: impl FnOnce(&mut dyn FnMut()) -> R,
+) -> R {
+    const TRANSIENT_COUNT: usize = 200;
+
+    use crate::graph::{
+        FrameGraph, PassKind, RenderGraph, TextureHandle, TransientBindings, TransientTextureDesc,
+    };
+    use crate::pixel_space::AttachmentOrigin;
+    use crate::record::command_ir::{GammaDirection, ImageFilterPass, LayerFilter, MorphOp};
+    use crate::replay::path_shadow::ShadowTile;
+    use crate::resources::texture_pool::TexturePool;
+    use flui_foundation::geometry::Rect;
+
+    let mut frame = FrameGraph::default();
+    let mut frame_pool = TexturePool::with_capacity(Arc::clone(device), 16);
+    let passes = [
+        ImageFilterPass::Blur {
+            sigma_x: 4.0,
+            sigma_y: 4.0,
+            tile_mode: flui_painting::paint::TileMode::Decal,
+        },
+        ImageFilterPass::Morph {
+            radius: [2.0; 2],
+            op: MorphOp::Dilate,
+        },
+        ImageFilterPass::ColorMatrix([0.0; 20]),
+    ];
+    let layer_filters: crate::record::command_ir::LayerFilterChain = smallvec::smallvec![
+        LayerFilter::ColorMatrix([0.0; 20]),
+        LayerFilter::Gamma(GammaDirection::SrgbToLinear),
+        LayerFilter::ColorMatrix([0.0; 20]),
+        LayerFilter::Gamma(GammaDirection::LinearToSrgb),
+    ];
+    let attachment = (AttachmentOrigin::ROOT, (256, 256));
+    let tile = ShadowTile::plan(
+        Rect::from_ltrb(20.0, 20.0, 60.0, 60.0),
+        [4.0, 4.0],
+        [0.0, 2.0],
+        Rect::from_ltrb(0.0, 0.0, 256.0, 256.0),
+        8192,
+    );
+
+    let mut permuted_graph = RenderGraph::default();
+    let mut permuted_bindings = TransientBindings::default();
+    let mut permuted_pool = TexturePool::with_capacity(Arc::clone(device), 4);
+    let desc = TransientTextureDesc {
+        width: 64,
+        height: 64,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        sample_count: 1,
+    };
+
+    let mut warmed = false;
+    let mut step = || {
+        // 1. FrameGraph lowering + compile + materialize + release of 200 transients:
+        //    30 * 6 (filter input + 2 blur + 2 morph + 1 matrix)
+        //  +  5 * 3 (nested path-shadow mask + across + down)
+        //  +  1 * 5 (layer content + 4 layer filters) = 200 transients.
+        let mut builder = frame.begin(wgpu::TextureFormat::Rgba8Unorm, 8192, &mut frame_pool);
+        let target = builder.import_attachment("target");
+        for idx in 0..30 {
+            let input = builder.filter_input((128, 128));
+            if idx < 5 {
+                let _ = builder.shadow_tile(tile, attachment, input.texture());
+            }
+            let _ = builder.filter_chain(input, &passes, &[], (128, 128), target);
+        }
+        let content = builder.filter_input((96, 96));
+        let _ = builder.layer_chain(content, &layer_filters, (96, 96), target);
+        frame
+            .finish(&mut frame_pool)
+            .expect("valid 200-transient frame graph");
+        assert_eq!(
+            frame.graph().textures_and_schedule().1.transients.len(),
+            TRANSIENT_COUNT,
+            "FrameGraph must schedule all 200 transient textures"
+        );
+        frame.release(&mut frame_pool);
+
+        // 2. Permuted 200-transient RenderGraph: `gcd(73, 200) == 1` visits all
+        //    200 handles in non-monotonic order so `LivenessInterval::first_step`
+        //    requires multi-run sorting in `compile_graph`.
+        permuted_graph.reset();
+        let surface = permuted_graph.import_texture("surface", true);
+        let mut handles = [TextureHandle(0); TRANSIENT_COUNT];
+        for slot in &mut handles {
+            *slot = permuted_graph.create_transient("permuted_stage", desc);
+        }
+        let mut prev = handles[0];
+        permuted_graph.add_pass("seed", PassKind::Render2d, |b| {
+            b.write_color(prev, Some(wgpu::Color::TRANSPARENT));
+        });
+        for step_idx in 1..TRANSIENT_COUNT {
+            let next = handles[(step_idx * 73) % TRANSIENT_COUNT];
+            permuted_graph.add_pass("stage", PassKind::Filter, |b| {
+                b.read(prev).write_color(next, None);
+            });
+            prev = next;
+        }
+        permuted_graph.add_pass("present", PassKind::Composite, |b| {
+            b.read(prev).write_color(surface, None);
+        });
+        let _ = permuted_graph
+            .compile()
+            .expect("valid permuted 200-transient DAG");
+        let (textures, schedule) = permuted_graph.textures_and_schedule();
+        assert_eq!(schedule.transients.len(), TRANSIENT_COUNT);
+        permuted_bindings.materialize(textures, schedule, &mut permuted_pool);
+        assert_eq!(permuted_bindings.physical_count(), 2);
+        permuted_bindings.release(&mut permuted_pool);
+
+        if warmed {
+            assert_eq!(
+                frame_pool.take_creations(),
+                0,
+                "warm 200-transient FrameGraph must create 0 GPU textures"
+            );
+            assert_eq!(
+                permuted_pool.take_creations(),
+                0,
+                "warm 200-transient permuted RenderGraph must create 0 GPU textures"
+            );
+        } else {
+            let _ = frame_pool.take_creations();
+            let _ = permuted_pool.take_creations();
+            warmed = true;
+        }
+    };
+
+    // Exactly 1 warm-up frame settles all graph, scratch, schedule, and pool capacities.
+    step();
+    measure(&mut step)
+}
+
 /// Arms or disarms the pass scopes of `renderer`'s captures (ADR-0459 §1):
 /// while armed, each capture on a device that writes timestamps times the
 /// frame-graph passes that ask for a scope, and [`take_pass_times`] reads

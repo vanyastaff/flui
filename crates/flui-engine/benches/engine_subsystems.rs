@@ -112,8 +112,8 @@ fn submit_and_wait(
     let _ = device.poll(wgpu::PollType::wait_indefinitely());
 }
 
-/// Pure-CPU `RenderGraph` lowering, DAG compilation, dead-pass culling, clear
-/// folding, transient aliasing, and `TexturePool` materialize/release on NOOP.
+/// Pure-CPU `RenderGraph` lowering, DAG compilation, dead-pass culling,
+/// transient aliasing, and `TexturePool` materialize/release on NOOP.
 fn bench_render_graph(c: &mut Criterion) {
     let device = noop_device();
     let mut group = c.benchmark_group("render_graph");

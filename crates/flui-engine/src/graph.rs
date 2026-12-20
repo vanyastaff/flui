@@ -1,12 +1,11 @@
-//! Declarative `RenderGraph` DAG for the frame's offscreen passes (ADR-0429,
-//! ADR-0414).
+//! Declarative `RenderGraph` DAG for offscreen passes (ADR-0429, ADR-0414).
 //!
-//! Schedules passes in declaration order (RAW, WAR, and WAW edges only point
-//! forward), culls dead passes, folds standalone clear passes into the first
-//! geometry pass, synthesizes `StoreOp::Discard` for transient TBDR attachments
-//! after their final consumer, and aliases non-overlapping transient textures
-//! onto shared physical [`crate::resources::texture_pool::PooledTexture`]
-//! slots. [`FrameGraph`] lowers a frame's draw order onto one such graph.
+//! Keeps passes in declaration order (RAW and WAW edges only point forward),
+//! culls dead passes, rejects reads of unwritten transient textures, synthesizes
+//! `StoreOp::Discard` for transient TBDR attachments after their final touch,
+//! and aliases non-overlapping transient textures onto shared physical
+//! [`crate::resources::texture_pool::PooledTexture`] slots. [`FrameGraph`]
+//! lowers a frame's 2D offscreen stages onto one such graph.
 
 pub(crate) mod compile;
 pub(crate) mod frame;
@@ -91,7 +90,6 @@ impl RenderGraph {
             reads: SmallVec::new(),
             color_writes: SmallVec::new(),
             depth_write: None,
-            has_side_effects: false,
         };
         let mut builder = PassBuilder { node: &mut node };
         build(&mut builder);
@@ -99,7 +97,7 @@ impl RenderGraph {
         id
     }
 
-    /// Compile the recorded DAG into a culled, clear-folded schedule in declaration order.
+    /// Compile the recorded DAG into a culled schedule in declaration order.
     pub(crate) fn compile(&mut self) -> Result<&Schedule, compile::CompileError> {
         compile::compile_graph(
             &self.textures,
@@ -183,13 +181,6 @@ impl PassBuilder<'_> {
         });
         self
     }
-
-    /// Mark this pass as having observable side effects so dead-pass culling retains it.
-    #[cfg(test)]
-    pub(crate) fn side_effect(&mut self) -> &mut Self {
-        self.node.has_side_effects = true;
-        self
-    }
 }
 
 #[cfg(test)]
@@ -198,37 +189,51 @@ mod tests {
     #[cfg(feature = "testing")]
     use crate::resources::texture_pool::TexturePool;
 
+    const TRANSIENT_256: TransientTextureDesc = TransientTextureDesc {
+        width: 256,
+        height: 256,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        sample_count: 1,
+    };
+
     #[test]
-    fn culls_dead_passes_and_folds_clear_into_first_geometry_pass() {
+    fn culls_unread_transient_writes() {
         let mut graph = RenderGraph::new();
         let surface = graph.import_texture("surface", true);
-        let unused = graph.create_transient(
-            "dead_offscreen",
-            TransientTextureDesc {
-                width: 256,
-                height: 256,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                sample_count: 1,
-            },
-        );
+        let unused = graph.create_transient("dead_offscreen", TRANSIENT_256);
+        let dead_chain_src = graph.create_transient("dead_chain_src", TRANSIENT_256);
+        let dead_chain_dst = graph.create_transient("dead_chain_dst", TRANSIENT_256);
+        let dead_snapshot = graph.create_transient("dead_snapshot", TRANSIENT_256);
+        let live_stage = graph.create_transient("live_stage", TRANSIENT_256);
 
-        let _clear = graph.add_pass("frame_clear", PassKind::ClearOnly, |b| {
+        let bg = graph.add_pass("background", PassKind::Render2d, |b| {
             b.write_color(surface, Some(wgpu::Color::BLACK));
         });
-        let _dead = graph.add_pass("dead_blur", PassKind::Filter, |b| {
+        let _dead_single = graph.add_pass("dead_blur", PassKind::Filter, |b| {
             b.write_color(unused, Some(wgpu::Color::TRANSPARENT));
         });
-        let geom = graph.add_pass("ordered_geometry", PassKind::Render2d, |b| {
-            b.write_color(surface, None);
+        let _dead_first = graph.add_pass("dead_chain_0", PassKind::Render2d, |b| {
+            b.write_color(dead_chain_src, Some(wgpu::Color::TRANSPARENT));
+        });
+        let _dead_second = graph.add_pass("dead_chain_1", PassKind::Filter, |b| {
+            b.read(dead_chain_src).write_color(dead_chain_dst, None);
+        });
+        // Reading a live attachment into an unread transient (like an unused
+        // backdrop group snapshot) must still be culled even when a later pass
+        // writes the attachment.
+        let _dead_copy = graph.add_pass("dead_backdrop_snapshot", PassKind::Copy, |b| {
+            b.read(surface).write_color(dead_snapshot, None);
+        });
+        let live_produce = graph.add_pass("live_produce", PassKind::Render2d, |b| {
+            b.write_color(live_stage, Some(wgpu::Color::TRANSPARENT));
+        });
+        let live_composite = graph.add_pass("live_composite", PassKind::Composite, |b| {
+            b.read(live_stage).write_color(surface, None);
         });
 
         let schedule = graph.compile().expect("valid DAG");
-        assert_eq!(
-            schedule.passes.len(),
-            1,
-            "clear folded and dead pass culled"
-        );
-        assert_eq!(schedule.passes[0].id, geom);
+        let scheduled_ids: Vec<PassId> = schedule.passes.iter().map(|p| p.id).collect();
+        assert_eq!(scheduled_ids, vec![bg, live_produce, live_composite]);
         assert_eq!(
             schedule.passes[0].color_attachments[0].load,
             wgpu::LoadOp::Clear(wgpu::Color::BLACK)
@@ -237,18 +242,127 @@ mod tests {
             schedule.passes[0].color_attachments[0].store,
             wgpu::StoreOp::Store
         );
+        assert_eq!(
+            schedule.passes[2].color_attachments[0].load,
+            wgpu::LoadOp::Load
+        );
+        assert_eq!(
+            schedule.transients.len(),
+            1,
+            "unread transient writes must produce no liveness interval: {:?}",
+            schedule.transients
+        );
+        assert_eq!(schedule.transients[0].texture, live_stage);
 
-        let mut probe_graph = RenderGraph::new();
-        let probe = probe_graph.add_pass("timestamp_probe", PassKind::Filter, |b| {
-            b.side_effect();
-        });
-        let probe_schedule = probe_graph.compile().expect("valid side-effect DAG");
-        assert_eq!(probe_schedule.passes.len(), 1);
-        assert_eq!(probe_schedule.passes[0].id, probe);
+        #[cfg(feature = "testing")]
+        {
+            let device = crate::tests::support::noop_device();
+            let mut pool = TexturePool::with_capacity(device, 8);
+            let mut bindings = TransientBindings::default();
+            bindings.materialize(&graph.textures, &graph.schedule, &mut pool);
+            assert_eq!(bindings.physical_count(), 1);
+            assert!(bindings.get(unused).is_none());
+            assert!(bindings.get(dead_chain_src).is_none());
+            assert!(bindings.get(dead_chain_dst).is_none());
+            assert!(bindings.get(dead_snapshot).is_none());
+            assert!(bindings.get(live_stage).is_some());
+            bindings.release(&mut pool);
+        }
     }
 
     #[test]
-    fn preserves_clear_pass_when_next_consumer_reads_destination() {
+    fn rejects_transient_read_without_preceding_writer() {
+        // 1. Transient texture that no pass ever writes.
+        let mut unwritten_graph = RenderGraph::new();
+        let surface = unwritten_graph.import_texture("surface", true);
+        let stale = unwritten_graph.create_transient("unwritten_transient", TRANSIENT_256);
+        unwritten_graph.add_pass("sample_unwritten", PassKind::Composite, |b| {
+            b.read(stale).write_color(surface, None);
+        });
+        assert_eq!(
+            unwritten_graph.compile(),
+            Err(CompileError::UnwrittenTransient(stale))
+        );
+        assert_eq!(unwritten_graph.schedule, Schedule::default());
+
+        #[cfg(feature = "testing")]
+        {
+            let device = crate::tests::support::noop_device();
+            let mut pool = TexturePool::with_capacity(device, 8);
+            let mut bindings = TransientBindings::default();
+            bindings.materialize(
+                &unwritten_graph.textures,
+                &unwritten_graph.schedule,
+                &mut pool,
+            );
+            assert_eq!(bindings.physical_count(), 0);
+            assert!(bindings.get(stale).is_none());
+        }
+
+        // 2. Transient texture read before its first writer in declaration order.
+        let mut late_writer_graph = RenderGraph::new();
+        let surface = late_writer_graph.import_texture("surface", true);
+        let late = late_writer_graph.create_transient("late_transient", TRANSIENT_256);
+        late_writer_graph.add_pass("read_before_write", PassKind::Composite, |b| {
+            b.read(late).write_color(surface, None);
+        });
+        late_writer_graph.add_pass("write_too_late", PassKind::Render2d, |b| {
+            b.write_color(late, Some(wgpu::Color::TRANSPARENT));
+        });
+        assert_eq!(
+            late_writer_graph.compile(),
+            Err(CompileError::UnwrittenTransient(late))
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_texture_handles() {
+        let bogus = TextureHandle(7);
+
+        let mut bad_read = RenderGraph::new();
+        let s = bad_read.import_texture("surface", true);
+        bad_read.add_pass("bad_read", PassKind::Composite, |b| {
+            b.read(bogus).write_color(s, None);
+        });
+        assert_eq!(bad_read.compile(), Err(CompileError::InvalidTexture(bogus)));
+
+        let mut bad_color = RenderGraph::new();
+        bad_color.add_pass("bad_color", PassKind::Render2d, |b| {
+            b.write_color(bogus, None);
+        });
+        assert_eq!(
+            bad_color.compile(),
+            Err(CompileError::InvalidTexture(bogus))
+        );
+
+        let mut bad_resolve = RenderGraph::new();
+        let msaa = bad_resolve.create_transient(
+            "msaa",
+            TransientTextureDesc {
+                sample_count: 4,
+                ..TRANSIENT_256
+            },
+        );
+        bad_resolve.add_pass("bad_resolve", PassKind::Render3d, |b| {
+            b.write_msaa_color(msaa, bogus, None);
+        });
+        assert_eq!(
+            bad_resolve.compile(),
+            Err(CompileError::InvalidTexture(bogus))
+        );
+
+        let mut bad_depth = RenderGraph::new();
+        bad_depth.add_pass("bad_depth", PassKind::Render3d, |b| {
+            b.write_depth(bogus, Some(1.0));
+        });
+        assert_eq!(
+            bad_depth.compile(),
+            Err(CompileError::InvalidTexture(bogus))
+        );
+    }
+
+    #[test]
+    fn preserves_declaration_order_across_destination_reads_and_writes() {
         let mut graph = RenderGraph::new();
         let surface = graph.import_texture("surface", true);
         let snapshot = graph.create_transient(
@@ -261,10 +375,10 @@ mod tests {
             },
         );
 
-        let clear = graph.add_pass("frame_clear", PassKind::ClearOnly, |b| {
+        let clear = graph.add_pass("frame_clear", PassKind::Render2d, |b| {
             b.write_color(surface, Some(wgpu::Color::WHITE));
         });
-        let copy = graph.add_pass("backdrop_copy", PassKind::Filter, |b| {
+        let copy = graph.add_pass("backdrop_copy", PassKind::Copy, |b| {
             b.read(surface).write_color(snapshot, None);
         });
         let composite = graph.add_pass("backdrop_composite", PassKind::Composite, |b| {
@@ -276,6 +390,11 @@ mod tests {
         assert_eq!(schedule.passes[0].id, clear);
         assert_eq!(schedule.passes[1].id, copy);
         assert_eq!(schedule.passes[2].id, composite);
+        assert_eq!(
+            schedule.passes[1].color_attachments[0].load,
+            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+            "first write to transient without explicit clear color clears to transparent"
+        );
     }
 
     #[test]
@@ -398,6 +517,27 @@ mod tests {
             b.read(a).write_color(a, None);
         });
         assert_eq!(graph.compile(), Err(CompileError::CycleDetected));
+
+        let mut resolve_loop = RenderGraph::new();
+        let out = resolve_loop.import_texture("out", true);
+        let msaa = resolve_loop.create_transient(
+            "msaa",
+            TransientTextureDesc {
+                sample_count: 4,
+                ..TRANSIENT_256
+            },
+        );
+        resolve_loop.add_pass("resolve_loop", PassKind::Render3d, |b| {
+            b.read(out).write_msaa_color(msaa, out, None);
+        });
+        assert_eq!(resolve_loop.compile(), Err(CompileError::CycleDetected));
+
+        let mut depth_loop = RenderGraph::new();
+        let depth = depth_loop.import_texture("depth", true);
+        depth_loop.add_pass("depth_loop", PassKind::Render3d, |b| {
+            b.read(depth).write_depth(depth, None);
+        });
+        assert_eq!(depth_loop.compile(), Err(CompileError::CycleDetected));
     }
 
     #[cfg(feature = "testing")]
@@ -438,28 +578,36 @@ mod tests {
     }
 
     #[test]
-    fn clear_fold_does_not_skip_msaa_resolve_target() {
+    fn msaa_resolve_initializes_transient_target_for_later_load() {
         let mut graph = RenderGraph::new();
-        let target = graph.import_texture("target", true);
-        let msaa_desc = TransientTextureDesc {
-            width: 64,
-            height: 64,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            sample_count: 4,
-        };
-        let msaa = graph.create_transient("msaa", msaa_desc);
+        let surface = graph.import_texture("surface", true);
+        let resolved = graph.create_transient(
+            "resolved_offscreen",
+            TransientTextureDesc {
+                width: 64,
+                height: 64,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                sample_count: 1,
+            },
+        );
+        let msaa = graph.create_transient(
+            "msaa",
+            TransientTextureDesc {
+                width: 64,
+                height: 64,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                sample_count: 4,
+            },
+        );
 
-        // Pass 0 clears `target`; Pass 1 resolves MSAA into `target`; Pass 2
-        // draws onto `target` with LoadOp::Load. Folding Pass 0 into Pass 2
-        // would wipe out Pass 1's resolved pixels.
-        graph.add_pass("clear", PassKind::ClearOnly, |p| {
-            p.write_color(target, Some(wgpu::Color::BLACK));
-        });
         graph.add_pass("msaa_draw", PassKind::Render3d, |p| {
-            p.write_msaa_color(msaa, target, Some(wgpu::Color::TRANSPARENT));
+            p.write_msaa_color(msaa, resolved, Some(wgpu::Color::TRANSPARENT));
         });
         graph.add_pass("overlay", PassKind::Render2d, |p| {
-            p.write_color(target, None);
+            p.write_color(resolved, None);
+        });
+        graph.add_pass("present", PassKind::Composite, |p| {
+            p.read(resolved).write_color(surface, None);
         });
 
         let schedule = graph.compile().expect("compiles");
@@ -468,10 +616,45 @@ mod tests {
             .iter()
             .find(|p| p.label == "overlay")
             .expect("overlay pass present");
-        assert!(
-            matches!(overlay.color_attachments[0].load, wgpu::LoadOp::Load),
-            "overlay pass must load MSAA-resolved pixels, not clear them"
+        assert_eq!(
+            overlay.color_attachments[0].load,
+            wgpu::LoadOp::Load,
+            "overlay pass must load MSAA-resolved transient pixels, not clear them"
         );
+        assert_eq!(overlay.color_attachments[0].store, wgpu::StoreOp::Store);
+    }
+
+    #[test]
+    fn depth_attachment_loads_after_first_pass_and_discards_on_last_touch() {
+        let mut graph = RenderGraph::new();
+        let surface = graph.import_texture("surface", true);
+        let depth = graph.create_transient(
+            "depth",
+            TransientTextureDesc {
+                width: 64,
+                height: 64,
+                format: wgpu::TextureFormat::Depth32Float,
+                sample_count: 1,
+            },
+        );
+
+        graph.add_pass("opaque", PassKind::Render3d, |p| {
+            p.write_color(surface, Some(wgpu::Color::BLACK))
+                .write_depth(depth, None);
+        });
+        graph.add_pass("translucent", PassKind::Render3d, |p| {
+            p.write_color(surface, None).write_depth(depth, None);
+        });
+
+        let schedule = graph.compile().expect("compiles");
+        let d0 = schedule.passes[0].depth_attachment.expect("opaque depth");
+        assert_eq!(d0.load, wgpu::LoadOp::Clear(1.0));
+        assert_eq!(d0.store, wgpu::StoreOp::Store);
+        let d1 = schedule.passes[1]
+            .depth_attachment
+            .expect("translucent depth");
+        assert_eq!(d1.load, wgpu::LoadOp::Load);
+        assert_eq!(d1.store, wgpu::StoreOp::Discard);
     }
 
     #[test]
