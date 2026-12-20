@@ -3679,6 +3679,7 @@ fn a_presented_frames_grant_is_the_windows_and_decides_its_refresh_pacing() {
     }
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
 fn test_fragment_program(label: &str) -> flui_painting::paint::FragmentProgram {
     flui_painting::paint::FragmentProgram::try_new(
         label,

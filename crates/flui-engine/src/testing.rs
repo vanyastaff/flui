@@ -78,7 +78,7 @@ pub fn measure_warm_render_graph<R>(
     measure(&mut step)
 }
 
-/// Warms a [`FrameGraph`](crate::graph::FrameGraph) and a `TexturePool` over
+/// Warms a `FrameGraph` and a `TexturePool` over
 /// **one** frame of exactly 200 transient textures (30 three-pass filter stages
 /// of 6 transients each, 6 nested path-shadow tiles of 3 transients each, and
 /// 1 fused four-filter layer stage of 2 transients), then invokes `measure`
