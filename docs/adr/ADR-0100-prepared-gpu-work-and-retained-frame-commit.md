@@ -4,10 +4,15 @@
 - **Date:** 2026-10-01
 - **Supersedes:** ADR-0087 §4 only where it permits rendering into and invalidating
   the previous retained image before a replacement frame is prepared and submitted.
-- **Superseded-by:** [ADR-0461](ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md)
-  for the byte quotas only: the GPU bytes of the listed prepared resources, the CPU
-  bookkeeping bytes and the committed-plus-candidate footprint check. The domain's
-  object and submission counts, the candidate and its commit stand.
+- **Superseded-by:**
+  - [ADR-0461](ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md)
+    for the byte quotas only: the GPU bytes of the listed prepared resources, the CPU
+    bookkeeping bytes and the committed-plus-candidate footprint check.
+  - [ADR-0464](ADR-0464-a-retained-frame-draws-into-its-retained-image-in-place-inside-its-one-submission.md)
+    for Decision paragraph 2's distinct candidate seeded from the committed image and promoted on
+    commit only: a retained frame draws into its one retained image in place inside its single
+    submission. The domain's object and submission counts, device-loss invalidation and the
+    distinction between GPU completion and surface present stand.
 - **Related:** ADR-0006 (record/replay), ADR-0068 (presentation disposition),
   ADR-0091 (UI runtime and GPU ownership).
 

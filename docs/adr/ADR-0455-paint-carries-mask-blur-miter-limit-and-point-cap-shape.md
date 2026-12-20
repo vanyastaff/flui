@@ -6,6 +6,10 @@
   negative included, bevels every join instead of failing the stroke; the damage of a mitred
   stroke reaches its miter. §4: a point of width 0 is a hairline point; `Polygon` is one open
   polyline stroked as one path)
+- **Superseded-by:** [ADR-0481](ADR-0481-a-stroke-whose-blend-is-not-idempotent-tests-and-writes-a-monotonic-per-draw-depth-step-in-its-pass.md)
+  for §4's `PointMode::Lines` segment-by-segment dispatch when `points.len() >= 4` and the paint
+  classifies as `SingleCoverage::Required` only: those pairs fold into one multi-subpath stroked
+  `Path` so crossing segments share one depth step and blend once.
 - **Related:** [ADR-0427](ADR-0427-a-rounded-box-and-its-concentric-border-are-one-analytic-instance-and-early-z-reorders-runs-that-do-not-overlap.md)
   (analytic SDF instances),
   [ADR-0429](ADR-0429-a-frames-image-filters-and-path-shadows-lower-onto-one-render-graph-before-replay.md)

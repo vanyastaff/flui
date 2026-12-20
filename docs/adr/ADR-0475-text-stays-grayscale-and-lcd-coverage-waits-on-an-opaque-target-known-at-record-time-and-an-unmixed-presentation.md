@@ -1,6 +1,6 @@
 # ADR-0475: Text stays grayscale, and LCD coverage waits on an opaque target known at record time and an unmixed presentation
 
-- **Status:** Proposed (2026-12-17)
+- **Status:** Accepted (2026-12-20)
 - **Date:** 2026-12-17
 - **Related:** [ADR-0430](ADR-0430-a-glyph-is-a-hinted-mask-on-the-resting-device-grid-and-a-canonical-distance-field-under-motion.md)
   (the grid route),
@@ -16,11 +16,11 @@ At `origin/main`:
 
 | Fact | Evidence |
 |---|---|
-| The rasteriser hints for a horizontal LCD layout and produces a one-channel mask | `crates/flui-painting/src/glyphs/rasterizer.rs:20-23` |
-| A Win32 window on build 22621 or later opens on Mica, so its frame background is transparent | ADR-0469, context and §1; `crates/flui-native/src/window/windows/window.rs:857-883` |
+| The rasteriser hints for a horizontal LCD layout and produces a one-channel mask | `crates/flui-painting/src/glyphs/rasterizer.rs:22-25,646-650` |
+| A Win32 window on build 22621 or later opens on Mica, so its frame background is transparent | ADR-0469, context and §1; `crates/flui-native/src/window/windows/backdrop.rs:198-235`, `window.rs:882-890` |
 | A wide-gamut or HDR window's present blit multiplies each pixel by a primaries matrix and may apply PQ | `crates/flui-engine/src/surface/color.rs:458-520`, `blit/transform.rs` |
 | A run's glyph keys and recording are chosen before the compositor decides whether the run lands in the window's target or in an offscreen layer, a filter input or an opacity group | ADR-0425 §3 (kept recordings), `crates/flui-engine/src/record/` |
-| Dual-source blending is an optimisation, never a switch on the picture | ADR-0103; `crates/flui-engine/src/pipelines/variants.rs:286-299` |
+| Dual-source blending is an optimisation, never a switch on the picture | ADR-0103; `crates/flui-engine/src/pipelines/variants.rs:380-405` |
 | `DisplayDescription` has no subpixel order, and Chromium reads it from the user's font settings (`SPI_GETFONTSMOOTHING`, ClearType's per-monitor `PixelStructure`, GTK and fontconfig `rgba`), not from the output | `crates/flui-platform/src/display.rs:519-544`; Chromium `ui/gfx/font_render_params_win.cc`, `font_render_params_linux.cc` |
 
 LCD coverage is right only where each subpixel's coverage reaches its own subpixel. That requires
@@ -86,7 +86,8 @@ A later record may choose option 3 once all of these exist, each its own decisio
 - Good, because no fringes are ever wrong, and one mask kind.
 - Bad, because small text on a striped low-density display is softer than in a ClearType
   application.
-- Neutral: T21 closes with this record, and EC19's LCD item is answered by it.
+- Neutral, because no production code changes: only the confirmation test is added to hold the
+  one-channel rule.
 
 ### Confirmation
 

@@ -1,8 +1,10 @@
 # ADR-0460: A frame's GPU errors reach its outcome, and one classification and one owner of owed damage decide the retry
 
-- **Status:** Accepted (2026-12-17); the browser WebGPU half of §1 is not built
-  ([gaps](../gaps.md#accepted-adr-sections-not-built-yet))
+- **Status:** Accepted (2026-12-17)
 - **Date:** 2026-12-16
+- **Superseded-by:** [ADR-0464](ADR-0464-a-retained-frame-draws-into-its-retained-image-in-place-inside-its-one-submission.md)
+  for the retained candidate and spare in §1 and §2 only: a fault leaves the single retained image
+  invalid (ADR-0464 §2), and streak 1 drops that one image.
 - **Related:** [ADR-0267](ADR-0267-a-lost-gpu-device-is-rebuilt-on-a-backoff-and-given-up.md)
   (a lost device is rebuilt: kept, and §2's last escalation uses it),
   [ADR-0334](ADR-0334-a-failed-frame-is-painted-again-after-the-dropped-frame-backoff.md) (a failed
@@ -14,7 +16,7 @@
   (no allocation on a warm frame), [ADR-0323](ADR-0323-a-value-stays-on-the-owner-thread-unless-its-signature-names-what-crosses.md)
   §2 (the `handle` kind), [ADR-0083](ADR-0083-one-frame-transaction-in-flui-runtime.md) (the
   runtime names no GPU type), [ADR-0459](ADR-0459-flui-engine-measures-a-frame-through-one-timestamp-ring-one-phase-record-and-overlays-drawn-after-composition.md)
-  §4 (the slot's owed region, Proposed).
+  §4 (the slot's owed region).
 - **Sources:** `gfx-rs/wgpu@v31.0.1`; `bevyengine/bevy@v0.20.1`; `linebender/vello@v0.12.1`;
   `emilk/egui@0.38.1`; `iced-rs/iced@0.14.0`; `flutter/flutter@3.50.1`; the WebGPU
   specification's error scopes; cited inline

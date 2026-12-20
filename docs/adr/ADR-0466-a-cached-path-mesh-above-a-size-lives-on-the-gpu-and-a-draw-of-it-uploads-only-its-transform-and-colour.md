@@ -1,6 +1,6 @@
 # ADR-0466: A cached path mesh above a size lives on the GPU, and a draw of it uploads only its transform and colour
 
-- **Status:** Proposed (2026-12-16)
+- **Status:** Accepted (2026-12-20)
 - **Date:** 2026-12-16
 - **Related:** [ADR-0454](ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md)
   (a tessellated draw draws at four samples: kept),
@@ -14,11 +14,11 @@ At `origin/main`:
 
 | Fact | Evidence |
 |---|---|
-| The path cache keeps untransformed positions and `u32` indices of a tessellated fill or stroke, keyed by its commands, paint and a scale bucket | `record/path_cache.rs:252-277`, `record/batches/paths.rs:1108-1111` |
-| A cache hit turns every position into a 32-byte `Vertex` with the paint's colour and an unused texture coordinate | `paths.rs:1111-1117`, `record/vertex.rs:40-48` |
-| Every vertex is then multiplied by the current affine transform on the CPU and appended to the segment, because `shape.wgsl` has no model matrix | `record/batches.rs:414-438` |
-| The replay writes the segment's vertices into a pooled buffer on every frame that draws it | `replay/flush.rs:150-175`, `resources/buffer_pool.rs:257-332` |
-| Instanced pipelines already draw with a first-instance range from a vertex buffer stepped per instance | `replay/flush.rs:646,977` |
+| The path cache keeps untransformed positions and `u32` indices of a tessellated fill or stroke, keyed by its commands, paint and a scale bucket | `record/path_cache.rs:285-315`, `record/batches/paths.rs:1076-1116` |
+| A cache hit turns every position into a 32-byte `Vertex` with the paint's colour and an unused texture coordinate | `record/batches/paths.rs:1082-1086`, `record/vertex.rs:40-48` |
+| Every vertex is then multiplied by the current affine transform on the CPU and appended to the segment, because `shape.wgsl` has no model matrix | `record/batches.rs:438-463` |
+| The replay writes the segment's vertices into a pooled buffer on every frame that draws it | `replay/flush.rs:282-307`, `resources/buffer_pool.rs:170-262` |
+| Instanced pipelines already draw with a first-instance range from a vertex buffer stepped per instance | `replay/flush.rs:690,1017` |
 | WebGL2 has no storage buffer in any stage | `wgpu-types-31.0.1/src/limits.rs:693` (`downlevel_webgl2_defaults`) |
 
 A 10 000-vertex path (a map outline, a chart series) drawn on every frame of a scroll therefore
@@ -52,7 +52,7 @@ frame of a scroll.
 
 ### §1. The entry owns its GPU half
 
-A `CachedPath` (`record/path_cache.rs:137-156`) holds, beside its positions and indices,
+A `CachedPath` (`record/path_cache.rs:162-177`) holds, beside its positions and indices,
 `gpu: Option<ResidentMesh>`:
 
 ```rust
@@ -84,9 +84,8 @@ mismatch, as for images (ADR-0461 §3).
 ### §3. Threshold and counter
 
 `RESIDENT_MESH_VERTICES` starts at 256 and is set by a perf scenario, `resident_path_mesh`, in the
-engine perf target `crates/flui-engine/tests/perf.rs` (which ADR-0454 names too and which does
-not exist yet), at 100, 256, 1 000 and 10 000 vertices a mesh, held by `flui_testing::perf::Baselines`
-(ADR-0396). `GpuWork`
+engine perf target `crates/flui-engine/tests/perf.rs`, at 100, 256, 1 000 and 10 000 vertices a
+mesh, held by `flui_testing::perf::Baselines` (ADR-0396). `GpuWork`
 gains `uploaded_bytes`, the bytes the frame writes to buffers.
 
 ### Consequences

@@ -1,7 +1,10 @@
 # ADR-0467: A fragment program reads up to four images, and draws as a filter with a declared reach
 
-- **Status:** Proposed (2026-12-16)
+- **Status:** Accepted (2026-12-20)
 - **Date:** 2026-12-16
+- **Supersedes:** [ADR-0456](ADR-0456-off-frame-pipeline-warmup-folds-dual-source-blends-and-retains-precompiled-programs.md)
+  §1 for `ProgramDraws`' fields and per-program twelve-pipeline cap only: `ProgramDraws` and
+  `ProgramPipelineKey` gain the program's uses (`Paint`, `Filter`, `Mask`)
 - **Related:** [ADR-0456](ADR-0456-off-frame-pipeline-warmup-folds-dual-source-blends-and-retains-precompiled-programs.md)
   (§1, a program registered and built off the frame: its `ProgramDraws` gains the program's use),
   [ADR-0429](ADR-0429-a-frames-image-filters-and-path-shadows-lower-onto-one-render-graph-before-replay.md)
@@ -17,13 +20,13 @@ At `origin/main`:
 
 | Fact | Evidence |
 |---|---|
-| A program is WGSL defining `flui_fragment(frag_coord, uv) -> vec4<f32>` and reading `flui_uniform(i)`; `FragmentProgram::try_new` validates it with naga, and pipelines are cached by `(program id, mode, is_mesh)` at four samples | `crates/flui-painting/src/paint/shader.rs:485-492,550`, `crates/flui-engine/src/pipelines/fragment_program.rs:318-357`, `crates/flui-engine/src/replay.rs:765-835` |
-| The host bind group has one binding, the 4208-byte uniform block; a program cannot sample an image | `pipelines/fragment_program.rs:30-46,180-194` |
-| A program is a paint's shader only; a shader mask refuses it as `UnsupportedMaskShader`, and draws its mask over the whole working viewport | `crates/flui-painting/src/paint/effects.rs:635`, `crates/flui-engine/src/painter/shader_mask.rs:74,106-178` |
-| `FragmentShader` is `{ program, uniforms }`; its `PartialEq` and serde cover both, and the display list compares a paint through them | `paint/shader.rs:898-903` |
-| `FragmentShader::with_f32` and `with_vec4` ignore a non-finite value or an out-of-range offset and return the shader unchanged | `paint/shader.rs:932-958` |
-| An image shader carries `image`, `tile_mode_x`, `tile_mode_y`, `transform` and `filter_quality`, and its WGSL samples with `textureSampleLevel` through the atlas `uv_rect` | `paint/shader.rs:343-358`, `crates/flui-engine/src/shaders/image_shader.wgsl:134` |
-| The layer damage closure matches `ImageFilter` with wildcard arms in several functions, which give an unknown filter no reach | `crates/flui-layer/src/damage/closure.rs:280-287,612-660` |
+| A program is WGSL defining `flui_fragment(frag_coord, uv) -> vec4<f32>` and reading `flui_uniform(i)`; `FragmentProgram::try_new` validates it with naga, and pipelines are cached per target format by `ProgramPipelineKey = (u64, BlendMode, ProgramGeometry)` at one sample | `crates/flui-painting/src/paint/shader.rs:669-775`, `crates/flui-engine/src/pipelines/fragment_program.rs:208,393,425-472`, `crates/flui-engine/src/replay.rs:835-845` |
+| The host bind group has one binding, the 4208-byte uniform block; a program cannot sample an image | `pipelines/fragment_program.rs:32,78-87,314-328` |
+| A program is a paint's shader only; a shader mask refuses it as `Error::UnsupportedMaskShader`, and draws its mask over the whole working viewport | `crates/flui-engine/src/error.rs:195`, `crates/flui-engine/src/painter/shader_mask.rs:22-31,45-47,80,88-113` |
+| `FragmentShader` is `{ program, uniforms }`; its `PartialEq` and serde cover both, and the display list compares a paint through them | `crates/flui-painting/src/paint/shader.rs:1102-1108` |
+| `FragmentShader::with_f32` and `with_vec4` ignore a non-finite value or an out-of-range offset and return the shader unchanged | `crates/flui-painting/src/paint/shader.rs:1136-1160` |
+| An image shader carries `image`, `tile_mode_x`, `tile_mode_y`, `transform` and `filter_quality`, and its WGSL samples with `textureSampleLevel` through the atlas `uv_rect` | `crates/flui-painting/src/paint/shader.rs:526-545`, `crates/flui-engine/src/shaders/image_shader.wgsl:253-254` |
+| The layer damage closure matches `ImageFilter` with wildcard arms in several functions, which give an unknown filter no reach | `crates/flui-layer/src/damage/closure.rs:273-290,328-375,510-530` |
 
 So a custom effect that reads a texture (a displacement map, a noise lookup, a ripple over the
 content below) cannot be written, and the content under a widget cannot be filtered by a program.
@@ -119,10 +122,11 @@ and its `uv` is normalised over those bounds.
 
 ### §3. Pipelines, keys and refusals
 
-A program's pipeline key gains its use (`Paint`, `Filter`, `Mask`) and the target's sample count
-and format, and ADR-0456 §1's `ProgramDraws` gains the same fields, so a program registered
-for a filter is built as a filter pipeline. The bind-group layout stays one for every program
-and use.
+A program's `ProgramPipelineKey` (inside each target format's `FragmentProgramPipelines`) and
+ADR-0456 §1's `ProgramDraws` (`crates/flui-engine/src/pipelines/registered.rs:25`) gain its use
+(`Paint`, `Filter`, `Mask`), all drawn in one-sample passes (ADR-0454 §1), so a program registered
+for a filter is built as a filter pipeline for each warmed target format. The bind-group layout
+stays one for every program and use.
 
 A program refused at replay fails closed:
 - a filter or mask whose pipeline cannot be built, or whose slot image is missing, draws nothing
@@ -163,7 +167,9 @@ change, and the old names go.
   reach of 300 return `FragmentShaderError`; a filter whose slot image is missing draws nothing
   and counts one `shader_images_missing`.
 - A registration test: a program registered for `Filter` draws its first filter frame with the
-  painter's pipeline-build count (`crates/flui-engine/src/frame/painter_reports.rs:65`) at 0.
+  painter's pipeline-build count (`FramePainter::take_pipeline_builds`,
+  `crates/flui-engine/src/painter.rs:1236`, reported through
+  `crates/flui-engine/src/frame/painter_reports.rs:137`) at 0.
 
 ## Pros and cons of the options
 
