@@ -189,6 +189,35 @@ impl DrawBatcher {
             return;
         }
 
+        if let Some(mask_filter) = paint.mask_filter
+            && !paint.has_shader()
+        {
+            if paint.style == PaintStyle::Fill {
+                if rect.is_finite() && !(rect.width() > 0.0 && rect.height() > 0.0) {
+                    return;
+                }
+                if paint.blend_mode == BlendMode::SrcOver
+                    && Self::try_draw_analytic_mask_blur(
+                        target.segment,
+                        state,
+                        &RRect::from_rect_circular(rect, 0.0),
+                        0,
+                        paint.color,
+                        mask_filter,
+                    )
+                {
+                    return;
+                }
+            }
+            self.draw_path(
+                target,
+                state,
+                &flui_painting::paint::Path::rectangle(rect),
+                paint,
+            );
+            return;
+        }
+
         if paint.style == PaintStyle::Fill {
             let color = paint.color;
 
@@ -197,18 +226,6 @@ impl DrawBatcher {
             // through the tessellated path, whose pipeline is selected per
             // `PipelineKey::from_paint` (fixed-function Porter-Duff).
             if paint.blend_mode == BlendMode::SrcOver {
-                if let Some(mask_filter) = paint.mask_filter
-                    && Self::try_draw_analytic_mask_blur(
-                        target.segment,
-                        state,
-                        &RRect::from_rect_circular(rect, 0.0),
-                        0,
-                        color,
-                        mask_filter,
-                    )
-                {
-                    return;
-                }
                 // Every rectangle parallel to the axes goes through the grid
                 // (ADR-0425 §4): its fitted device rectangle is baked under the
                 // identity affine. Anti-aliasing selects the aliased flag only;
@@ -395,6 +412,37 @@ impl DrawBatcher {
             }
         }
 
+        if let Some(mask_filter) = paint.mask_filter
+            && !paint.has_shader()
+        {
+            if paint.style == PaintStyle::Fill {
+                if rrect.rect.is_finite()
+                    && !(rrect.rect.width() > 0.0 && rrect.rect.height() > 0.0)
+                {
+                    return;
+                }
+                if paint.blend_mode == BlendMode::SrcOver
+                    && Self::try_draw_analytic_mask_blur(
+                        target.segment,
+                        state,
+                        &rrect,
+                        0,
+                        paint.color,
+                        mask_filter,
+                    )
+                {
+                    return;
+                }
+            }
+            self.draw_path(
+                target,
+                state,
+                &flui_painting::paint::Path::from_rrect(rrect),
+                paint,
+            );
+            return;
+        }
+
         if paint.style == PaintStyle::Fill {
             let color = paint.color;
 
@@ -426,18 +474,6 @@ impl DrawBatcher {
 
             // SrcOver rrect: preserve local curvature through non-translation
             // transforms, each corner the ellipse it is.
-            if let Some(mask_filter) = paint.mask_filter
-                && Self::try_draw_analytic_mask_blur(
-                    target.segment,
-                    state,
-                    &rrect,
-                    0,
-                    color,
-                    mask_filter,
-                )
-            {
-                return;
-            }
             let corners = BoxCorners::of_normalized(
                 rrect.rect,
                 [
@@ -617,6 +653,35 @@ impl DrawBatcher {
             rsuperellipse.bl_radius(),
         ];
 
+        if let Some(mask_filter) = paint.mask_filter
+            && !paint.has_shader()
+        {
+            if paint.style == PaintStyle::Fill {
+                let outer = rsuperellipse.outer_rect();
+                if outer.is_finite() && !(outer.width() > 0.0 && outer.height() > 0.0) {
+                    return;
+                }
+                let rrect = RRect::from_rect_and_corners(
+                    outer, corners[0], corners[1], corners[2], corners[3],
+                );
+                if paint.blend_mode == BlendMode::SrcOver
+                    && Self::try_draw_analytic_mask_blur(
+                        target.segment,
+                        state,
+                        &rrect,
+                        crate::record::effects::shadow::SHADOW_FLAG_SUPERELLIPSE,
+                        paint.color,
+                        mask_filter,
+                    )
+                {
+                    return;
+                }
+            }
+            let path = flui_painting::paint::Path::from_rsuperellipse(rsuperellipse);
+            self.draw_path(target, state, &path, paint);
+            return;
+        }
+
         if paint.style == PaintStyle::Fill
             && paint.blend_mode == BlendMode::SrcOver
             && !paint.has_shader()
@@ -626,25 +691,6 @@ impl DrawBatcher {
             )
         {
             let color = paint.color;
-            if let Some(mask_filter) = paint.mask_filter {
-                let rrect = RRect::from_rect_and_corners(
-                    rsuperellipse.outer_rect(),
-                    corners[0],
-                    corners[1],
-                    corners[2],
-                    corners[3],
-                );
-                if Self::try_draw_analytic_mask_blur(
-                    target.segment,
-                    state,
-                    &rrect,
-                    crate::record::effects::shadow::SHADOW_FLAG_SUPERELLIPSE,
-                    color,
-                    mask_filter,
-                ) {
-                    return;
-                }
-            }
             let radii = [
                 corners[0].x as f32,
                 corners[1].x as f32,
@@ -717,26 +763,39 @@ impl DrawBatcher {
             }
         }
 
+        if let Some(mask_filter) = paint.mask_filter
+            && !paint.has_shader()
+        {
+            let r = f64::from(radius);
+            let bounds = Rect::from_ltrb(center.x - r, center.y - r, center.x + r, center.y + r);
+            if paint.style == PaintStyle::Fill
+                && paint.blend_mode == BlendMode::SrcOver
+                && Self::try_draw_analytic_mask_blur(
+                    target.segment,
+                    state,
+                    &RRect::from_rect_circular(bounds, r),
+                    0,
+                    paint.color,
+                    mask_filter,
+                )
+            {
+                return;
+            }
+            self.draw_path(
+                target,
+                state,
+                &flui_painting::paint::Path::circle(center, r),
+                paint,
+            );
+            return;
+        }
+
         if paint.style == PaintStyle::Fill {
             let color = paint.color;
 
             // The instanced fast path renders with a hardcoded SrcOver pipeline;
             // non-SrcOver blend modes route through tessellation.
             if paint.blend_mode == BlendMode::SrcOver {
-                if let Some(mask_filter) = paint.mask_filter {
-                    let r = f64::from(radius);
-                    let bounds = Rect::from_xywh(center.x - r, center.y - r, r * 2.0, r * 2.0);
-                    if Self::try_draw_analytic_mask_blur(
-                        target.segment,
-                        state,
-                        &RRect::from_rect_circular(bounds, r),
-                        0,
-                        color,
-                        mask_filter,
-                    ) {
-                        return;
-                    }
-                }
                 let m = glam::DMat4::from_cols_array(&state.current_transform_matrix().m);
                 let affine = match crate::record::clip_geometry::ValidatedAffine::try_new(m) {
                     Ok(affine) => affine,
@@ -982,8 +1041,11 @@ impl DrawBatcher {
 
         let color = paint.color;
 
-        if paint.style == PaintStyle::Fill && paint.blend_mode == BlendMode::SrcOver {
-            if let Some(mask_filter) = paint.mask_filter
+        if let Some(mask_filter) = paint.mask_filter
+            && !paint.has_shader()
+        {
+            if paint.style == PaintStyle::Fill
+                && paint.blend_mode == BlendMode::SrcOver
                 && Self::try_draw_analytic_mask_blur(
                     target.segment,
                     state,
@@ -995,6 +1057,16 @@ impl DrawBatcher {
             {
                 return;
             }
+            self.draw_path(
+                target,
+                state,
+                &flui_painting::paint::Path::oval(rect),
+                paint,
+            );
+            return;
+        }
+
+        if paint.style == PaintStyle::Fill && paint.blend_mode == BlendMode::SrcOver {
             // Instanced affine SDF path: encode the ellipse as a unit circle under
             // M_world * diag(rx, ry) in f64 before f32 packing so extreme opposite
             // scale/extent factors do not prematurely underflow or overflow in f32.

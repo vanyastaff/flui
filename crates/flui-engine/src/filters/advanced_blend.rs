@@ -68,6 +68,11 @@ pub(crate) struct AdvancedBlendOp<'a> {
     /// `FramePainter::composite_clip` builds from a layer's bounds belongs
     /// here. `None` for no clip.
     pub(crate) clip: Option<crate::record::state_stack::ResolvedClip>,
+    /// Whether `foreground` is a coverage mask `(c, c, c, c)` (`PathShadowOp`)
+    /// rather than a layer, so destination-replacing and saturating Porter-Duff
+    /// modes feather by `c` instead of replacing transparent texels across the
+    /// tile's box.
+    pub(crate) foreground_is_coverage: bool,
 }
 
 // ── Backdrop copy ─────────────────────────────────────────────────────────────
@@ -245,6 +250,8 @@ pub(crate) fn flush_advanced_layer(
 
     // The generated `BlendUniforms::new` zero-fills the WGSL alignment padding
     // (`_pad0`); fields are passed in WGSL declaration order minus the pad.
+    let encoded_mode = crate::shaders::blend_mode_number(op.mode)
+        | if op.foreground_is_coverage { 256 } else { 0 };
     let uniforms = advanced_blend::BlendUniforms::new(
         [
             (op.device_bounds.left() as f32),
@@ -257,7 +264,7 @@ pub(crate) fn flush_advanced_layer(
         [copy_extent_w as f32, copy_extent_h as f32],
         op.opacity,
         op.tint,
-        crate::shaders::blend_mode_number(op.mode),
+        encoded_mode,
         op.src_uv_min,
         op.src_uv_max,
         clip_rect,
@@ -752,6 +759,7 @@ mod synthetic_op_tests {
                     src_uv_min: [0.0, 0.0],
                     src_uv_max: [1.0, 1.0],
                     clip: None,
+                    foreground_is_coverage: false,
                 };
 
                 let mut encoder = crate::frame::encoder::FrameEncoder::new(

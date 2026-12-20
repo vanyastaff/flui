@@ -196,8 +196,8 @@ fn stroked_extent(rect: Rect<f64>, reach: f64) -> DamageExtent {
 
 /// `extent` spread by the blur of `paint`'s mask filter, for a draw an engine
 /// route blurs (ADR-0455 §2): three sigma and a pixel past the ink. The
-/// renderer's device sigma is `sigma` times at most the transform's largest
-/// stretch (a path's per axis, a shape's at the longest basis column), so the
+/// renderer scales `sigma` along each device axis by that axis's row norm of
+/// the linear part, which is at most the transform's largest stretch, so the
 /// reach is a [`DamageExtent::Bounded`] spread, which the stretch scales.
 fn mask_blurred(extent: Option<DamageExtent>, paint: &crate::paint::Paint) -> Option<DamageExtent> {
     match (extent, paint.mask_filter) {
@@ -288,8 +288,9 @@ impl DrawOp {
     /// - a shadow reaches [`SHADOW_REACH`] elevations past its path in every
     ///   direction of the target, a spread;
     /// - a rectangle, an oval, a rounded rectangle or superellipse, a circle,
-    ///   a line or a path whose paint holds a mask filter reaches three sigma
-    ///   of its blur and a pixel past its ink, a spread (`mask_blurred`);
+    ///   a line, a set of points or a path whose paint holds a mask filter
+    ///   reaches three sigma of its blur and a pixel past its ink, a spread
+    ///   (`mask_blurred`);
     /// - a paragraph's shadow covers what the paragraph would at its offset,
     ///   spread by three sigmas of its blur plus one pixel for the
     ///   renderer's whole-pixel kernel;
@@ -371,7 +372,10 @@ impl DrawOp {
                         line_width(paint) * 2.0
                     }
                 };
-                point_bounds(points.iter()).map(|b| stroked_extent(b, reach))
+                mask_blurred(
+                    point_bounds(points.iter()).map(|b| stroked_extent(b, reach)),
+                    paint,
+                )
             }
             DrawOp::Shadow {
                 path, elevation, ..

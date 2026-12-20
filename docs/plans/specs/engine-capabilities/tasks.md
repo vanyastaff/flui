@@ -69,7 +69,7 @@
 | T37. Оффскрины слоёв по содержимому и свёртка непрозрачности | нет | не нужен (внутри ADR-0102 §6) | не начата | T1 |
 | T38. Сетки путей на GPU | EC24 | [ADR-0466](../../../adr/ADR-0466-a-cached-path-mesh-above-a-size-lives-on-the-gpu-and-a-draw-of-it-uploads-only-its-transform-and-colour.md), предложен | не начата | T1, T13 |
 | T39. Краска: одно правило градиента, отказы вместо пропусков | EC5 | не нужен | код на ветке `engine/paint-one-gradient-rule` (раздел T39, «Сделано»); счётчик `shader_images_missing` ждёт принятия ADR-0467 | T1, T26 |
-| T40. Размытие маски на заливке шейдером, счёт для текста и изображений | EC15 | ADR-0455 §2, принят | сделана (`draw_mask_blurred_shader`, `device_blur_scales`, `RefusedOps::dropped_mask_filters`; тесты в разделе T40, «Проверка») | T29 |
+| T40. Размытие маски на заливке шейдером, счёт для текста и изображений | EC15 | ADR-0455, реализован | сделана (`draw_mask_blurred_shader`, `device_blur_scales`, `RefusedOps::dropped_mask_filters`, `mask_filter_shapes_blur_strokes_and_every_blend_mode`, `anisotropic_and_sheared_shapes_take_per_axis_mask_sigma`, `a_blurred_point_repaints_its_full_halo_on_partial_damage`; тесты в разделе T40, «Проверка») | T29 |
 | T41. Кэш текстур на учёте ADR-0461 | EC6 | ADR-0461, принят | сделана на ветке `engine/texture-cache-generations`: поколения §3 вместо эпохи при вытеснении, привязки изображений по ключу и поколению | T13 |
 | T42. Цвет фона окна | EC7 | [ADR-0469](../../../adr/ADR-0469-a-windows-frame-clears-to-the-windows-background-and-a-material-window-clears-to-transparent.md), принят | сделана (`SceneBackground`, `frame::clear::ClearColor`, `replay::background_clear`, режим альфы при подключении; тесты раздела подтверждения ADR-0469); прогон окна с материалом за строкой паритета `backdrop-material-transparency-corners` | нет |
 | T43. Глифы: цвет переднего плана COLR, выборка штрихов, рост атласа | EC19 | не нужен (ADR-0413 §2, ADR-0416 §5, ADR-0067, ADR-0122, ADR-0430) | сделана (`a_colr_foreground_glyph_paints_in_its_runs_colour`, `a_colour_animation_rasterizes_again_only_a_glyph_whose_paint_reads_the_foreground`, `a_strike_drawn_smaller_averages_the_texels_each_pixel_covers`, `glyphs_placed_before_a_page_grows_draw_after_it`, `a_font_size_animation_rasterizes_one_glyph_per_size_step`) | нет |
@@ -144,7 +144,7 @@
 | M15 | Цветовые фильтры | есть | 17 |
 | M16 | Фильтры изображения | есть | 18 |
 | M17 | Фильтры в трудных случаях | частично | 18 |
-| M18 | Размытие маски | частично: есть у путей, линий и заливок форм, с шейдером тоже; изображения, атласы, сетки вершин, дуги и двойные скруглённые прямоугольники рисуются без размытия и считаются (`RefusedOps::dropped_mask_filters`); обводка формы без шейдера и заливка формы не в `SrcOver` размытие теряют ([gaps](../../../gaps.md#accepted-adr-sections-not-built-yet)) | 18 |
+| M18 | Размытие маски | есть: аналитическая инстанс-заливка форм при конформном преобразовании и размытие покрытия с сигмой по осям устройства у всех форм (включая обводку, все 29 режимов наложения, неравномерный масштаб и сдвиг), путей, линий, точек и шейдеров; изображения, атласы, сетки вершин, дуги и двойные скруглённые прямоугольники рисуются без размытия и считаются (`RefusedOps::dropped_mask_filters`, ADR-0455 §2) | 18 |
 | M19 | Тени | есть: тень фигуры есть её свёртка с гауссианом (ADR-0479) | 15 |
 | M20 | Фрагментные программы | частично | 17 |
 | M21 | Маска шейдером | частично | 17 |
@@ -2148,11 +2148,10 @@
   (`GpuStateStack::device_blur_scales`, `ShadowTile` с сигмой, текселем и радиусом на ось).
   Изображение, атлас, сетка вершин, дуга и двойной скруглённый прямоугольник с фильтром маски
   сохраняются, рисуются без размытия и считаются в `RefusedOps::dropped_mask_filters`
-  (`DrawOp::drops_mask_filter`). Область повреждения формы, линии и пути с фильтром маски
-  растёт на три сигмы и пиксель (`mask_blurred` в `command_ops.rs`). Обводка формы без шейдера и
-  заливка формы не в `SrcOver` размытие теряют, а аналитическое размытие формы берёт одну сигму
-  по длиннейшему столбцу: запись `docs/gaps.md` «ADR-0455 §2, the shapes past the analytic
-  route».
+  (`DrawOp::drops_mask_filter`). Область повреждения формы, линии, точек и пути с фильтром маски
+  растёт на три сигмы и пиксель (`mask_blurred` в `command_ops.rs`). Обводка формы без шейдера,
+  заливка формы не в `SrcOver` и формы под неконформным преобразованием уходят в размытие покрытия
+  пути с сигмой по осям устройства и композицией покрытия `blend_porter_duff_covered` (ADR-0455 §2).
 
 ### T42. Цвет фона окна
 

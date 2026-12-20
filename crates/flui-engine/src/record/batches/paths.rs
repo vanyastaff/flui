@@ -398,6 +398,12 @@ impl DrawBatcher {
     /// `circle`, `oval`, `rsuperellipse`) through `ShadowInstance` and
     /// `shadow.wgsl` in zero extra render passes and zero new pipelines
     /// (ADR-0455 §2).
+    ///
+    /// Applies only under a conformal 2D transform (orthogonal basis columns
+    /// of equal length), where both device-axis row norms equal `max_scale`
+    /// and the local Gaussian stays isotropic in device pixels; an
+    /// anisotropic scale or a shear falls through to the path coverage blur
+    /// (`device_mask_sigma`).
     pub(super) fn try_draw_analytic_mask_blur(
         segment: &mut DrawSegment,
         state: &GpuStateStack,
@@ -424,8 +430,15 @@ impl DrawBatcher {
         if crate::record::clip_geometry::ValidatedAffine::try_new(matrix).is_err() {
             return false;
         }
-        let scale = f64::from(state.max_scale());
-        if !(scale > 0.0 && scale.is_finite()) {
+        let col0 = matrix.x_axis.x.hypot(matrix.x_axis.y);
+        let col1 = matrix.y_axis.x.hypot(matrix.y_axis.y);
+        let scale = col0.max(col1);
+        if !(col0.is_finite() && col1.is_finite() && scale > 0.0 && scale.is_finite()) {
+            return false;
+        }
+        let (u0x, u0y) = (matrix.x_axis.x / scale, matrix.x_axis.y / scale);
+        let (u1x, u1y) = (matrix.y_axis.x / scale, matrix.y_axis.y / scale);
+        if (col0 - col1).abs() > 1e-5 * scale || (u0x * u1x + u0y * u1y).abs() > 1e-5 {
             return false;
         }
         let Some(fitted) = Self::fit_shadow_rrect(rrect) else {

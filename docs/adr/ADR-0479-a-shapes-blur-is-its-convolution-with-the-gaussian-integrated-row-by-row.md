@@ -8,7 +8,7 @@
   [ADR-0428](ADR-0428-a-paths-drop-shadow-is-its-silhouette-blurred-by-a-render-graph-chain.md)
   (a path's shadow is its silhouette blurred, the same convolution by another route),
   [ADR-0455](ADR-0455-paint-carries-mask-blur-miter-limit-and-point-cap-shape.md) §2 (a
-  `MaskFilter` blur of a shape is this instance),
+  conformal `MaskFilter` blur of a shape is this instance),
   [ADR-0231](ADR-0231-superellipse-hit-testing.md) (the exponent-4 corner curve a rounded
   superellipse draws)
 - **Sources:** Raph Levien, "Blurred rounded rectangles" (2020);
@@ -23,8 +23,9 @@
 ## Context and problem statement
 
 `ShadowInstance` (`crates/flui-engine/src/shaders/effects/shadow.wgsl`) draws a drop shadow, an
-inset shadow's hole and a `MaskFilter` blur of a rectangle, rounded rectangle, oval or rounded
-superellipse, with four elliptical corners under the full affine map, in one instanced pass. The
+inset shadow's hole and, under a conformal map, a `MaskFilter` blur of a rectangle, rounded
+rectangle, oval or rounded superellipse, with four elliptical corners under the full affine map,
+in one instanced pass. The
 blur it computed was `0.5 - 0.5 erf(d / (σ√2))` of the device distance `d` to the shape's edge:
 a straight edge's profile at every point. That gives a sharp corner a half where the convolution
 gives a quarter, and lights a box near σ in size as though it were wide: a 10 by 10 chip at σ 8 is
