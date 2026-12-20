@@ -401,48 +401,48 @@ impl LayerDispatcher<'_> {
         });
     }
 
-    /// Fill the whole viewport with a color.
+    /// Fill the whole active clip or filter demand with a color.
     pub(crate) fn render_color(
         &mut self,
         color: Color,
         blend_mode: BlendMode,
         _transform: &Matrix4,
     ) {
-        let viewport_bounds = self.painter.viewport_bounds();
+        let target_bounds = self.painter.clip_bounds();
         // `DrawOp::Color` fills the entire active clip/viewport regardless
         // of the current transform; carry the command's blend mode so
         // destructive modes (e.g. `Clear`) punch out the full clipped area.
         let paint = Paint::fill(color).with_blend_mode(blend_mode);
         let saved = self.painter.ctm();
         self.painter.set_ctm(crate::record::ctm::Ctm::IDENTITY);
-        self.painter.draw_rect(viewport_bounds, &paint);
+        self.painter.draw_rect(target_bounds, &paint);
         self.painter.set_ctm(saved);
     }
 
-    /// Fill the whole viewport with a paint (shaders, blend modes).
+    /// Fill the whole active clip or filter demand with a paint (shaders, blend modes).
     pub(crate) fn render_paint(&mut self, paint: &Paint, transform: &Matrix4) {
         if paint.shader.is_none() {
-            let viewport_bounds = self.painter.viewport_bounds();
+            let target_bounds = self.painter.clip_bounds();
             let saved = self.painter.ctm();
             self.painter.set_ctm(crate::record::ctm::Ctm::IDENTITY);
-            self.painter.draw_rect(viewport_bounds, paint);
+            self.painter.draw_rect(target_bounds, paint);
             self.painter.set_ctm(saved);
         } else {
             self.with_transform(transform, |painter| {
-                let viewport_bounds = painter.viewport_bounds();
+                let target_bounds = painter.clip_bounds();
                 // Keep the CTM so local-space shaders evaluate at their authored
-                // coordinates while covering the full viewport.
+                // coordinates while covering the full active domain.
                 let ctm = painter.current_transform_matrix();
                 let rect = ctm
                     .try_inverse()
-                    .map(|inv| inv.transform_rect(&viewport_bounds))
+                    .map(|inv| inv.transform_rect(&target_bounds))
                     .filter(|r| {
                         r.left().is_finite()
                             && r.top().is_finite()
                             && r.right().is_finite()
                             && r.bottom().is_finite()
                     })
-                    .unwrap_or(viewport_bounds);
+                    .unwrap_or(target_bounds);
                 painter.draw_rect(rect, paint);
             });
         }

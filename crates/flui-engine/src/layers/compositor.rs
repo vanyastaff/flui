@@ -38,6 +38,8 @@ pub(crate) enum RestoreOutcome {
     /// destination under its empty, transparent offscreen.  The painter
     /// should finalize the parent segment, then queue a `DrawItem::OpacityLayer`.
     Composite {
+        /// Whether the opener asked for an isolated offscreen explicitly.
+        force_isolation: bool,
         /// Offscreen draw items accumulated inside the layer.
         offscreen_items: Vec<DrawItem>,
         /// Final offscreen segment accumulated after the last draw item.
@@ -261,11 +263,9 @@ impl LayerCompositor {
         self.layer_stack.len()
     }
 
-    /// Image filters still enclosing the current recording scope.
-    pub(crate) fn image_filters(&self) -> impl Iterator<Item = &ImageFilterSpec> {
-        self.layer_stack
-            .iter()
-            .filter_map(|layer| layer.image_filter.as_ref())
+    /// Open layers from outermost to innermost.
+    pub(crate) fn layers(&self) -> &[SavedLayer] {
+        &self.layer_stack
     }
 
     /// The whole device pixels, inside the current scope, that the clips the
@@ -422,6 +422,7 @@ impl LayerCompositor {
 
         if needs_composite {
             RestoreOutcome::Composite {
+                force_isolation: saved.force_isolation,
                 offscreen_items,
                 offscreen_final_segment,
                 layer_opacity: saved.layer_opacity,
@@ -465,7 +466,8 @@ pub(crate) fn composites(
     image_filtered: bool,
     clipped: bool,
 ) -> bool {
-    (1.0 - layer_opacity).abs() > f32::EPSILON
+    layer_opacity.is_nan()
+        || layer_opacity < 1.0
         || layer_blend != BlendMode::SrcOver
         || !filters.is_empty()
         || image_filtered

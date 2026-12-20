@@ -266,8 +266,7 @@ impl GpuReplay {
                     .intersect(&frame)
                     .unwrap_or_default()
             };
-            if matches!(pass, ImageFilterPass::ColorMatrix(matrix) if matrix[19] > 0.0)
-                || matches!(pass, ImageFilterPass::Lut(lut) if lut.modifies_transparent_black())
+            if pass.modifies_transparent_black()
                 || matches!(
                     pass,
                     ImageFilterPass::Blur { tile_mode, .. }

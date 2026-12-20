@@ -205,6 +205,77 @@ impl ClipChain {
         }
         Ok(result)
     }
+
+    /// Inward integer device-pixel rectangle inside which every link of `self`
+    /// is an axis-aligned rectangle intersection with unit coverage.
+    ///
+    /// Returns `None` when `self` is unclipped or when any link subtracts
+    /// (`ClipOp::Difference`), rotates or shears off the device axes, or clips
+    /// to a rounded corner, superellipse or path. Both hard-edged and
+    /// anti-aliased rectangular links evaluate to full coverage (`1.0`) at
+    /// every pixel inside `[left.ceil(), top.ceil(), right.floor(), bottom.floor()]`.
+    pub(crate) fn axis_aligned_interior(&self) -> Option<Rect<f64>> {
+        let mut result: Option<Rect<f64>> = None;
+        let mut cursor = self.0.as_deref();
+        while let Some(link) = cursor {
+            if link.op != ClipOp::Intersect {
+                return None;
+            }
+            let local = match &link.shape {
+                ValidatedClip::Rect(rect) => *rect,
+                ValidatedClip::RRect(rrect)
+                    if [
+                        rrect.top_left,
+                        rrect.top_right,
+                        rrect.bottom_right,
+                        rrect.bottom_left,
+                    ]
+                    .into_iter()
+                    .all(|r| r.x == 0.0 && r.y == 0.0) =>
+                {
+                    rrect.rect
+                }
+                _ => return None,
+            };
+            let snapped = if link.affine.is_empty() {
+                Rect::ZERO
+            } else {
+                let matrix = link.affine.matrix();
+                let axis_aligned = (matrix.x_axis.y == 0.0 && matrix.y_axis.x == 0.0)
+                    || (matrix.x_axis.x == 0.0 && matrix.y_axis.y == 0.0);
+                if !axis_aligned {
+                    return None;
+                }
+                match link.affine.map_bounds(local).ok()? {
+                    None => Rect::ZERO,
+                    Some(mapped) => {
+                        let left = mapped.left().ceil();
+                        let top = mapped.top().ceil();
+                        let right = mapped.right().floor();
+                        let bottom = mapped.bottom().floor();
+                        if !left.is_finite()
+                            || !top.is_finite()
+                            || !right.is_finite()
+                            || !bottom.is_finite()
+                            || right <= left
+                            || bottom <= top
+                        {
+                            Rect::ZERO
+                        } else {
+                            Rect::from_ltrb(left, top, right, bottom)
+                        }
+                    }
+                }
+            };
+            result = Some(match result {
+                Some(previous) => previous.intersect(&snapped).unwrap_or(Rect::ZERO),
+                None => snapped,
+            });
+            cursor = link.parent.0.as_deref();
+        }
+        result
+    }
+
     pub(crate) fn has_antialias(&self) -> bool {
         let mut cursor = self.0.as_deref();
         while let Some(link) = cursor {
@@ -605,4 +676,126 @@ fn flatten_path(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use flui_foundation::geometry::{RRect, Rect};
+
+    use super::{ClipChain, ClipOp};
+    use crate::record::{
+        budget::RecordingBudget,
+        clip_geometry::{ValidatedAffine, ValidatedClip},
+    };
+
+    #[test]
+    fn empty_inner_rect_under_difference_or_non_rect_ancestor_returns_none() {
+        let mut budget = RecordingBudget::default_frame();
+        let identity = ValidatedAffine::try_new(glam::DMat4::IDENTITY).expect("identity");
+        let rotated = ValidatedAffine::try_new(glam::DMat4::from_rotation_z(0.4)).expect("rotated");
+        let outer_shape =
+            ValidatedClip::rect(Rect::from_xywh(0.0, 0.0, 100.0, 100.0)).expect("outer");
+        let empty_shape = ValidatedClip::rect(Rect::ZERO).expect("empty");
+        let singular =
+            ValidatedAffine::try_new(glam::DMat4::from_scale(glam::DVec3::new(0.0, 1.0, 1.0)))
+                .expect("singular");
+
+        let diff_parent = ClipChain::default()
+            .append(
+                outer_shape.clone(),
+                identity,
+                ClipOp::Difference,
+                true,
+                &mut budget,
+            )
+            .expect("difference parent");
+        let empty_under_diff = diff_parent
+            .append(
+                empty_shape.clone(),
+                identity,
+                ClipOp::Intersect,
+                true,
+                &mut budget,
+            )
+            .expect("empty under difference");
+        assert_eq!(empty_under_diff.axis_aligned_interior(), None);
+
+        let singular_under_diff = diff_parent
+            .append(
+                outer_shape.clone(),
+                singular,
+                ClipOp::Intersect,
+                true,
+                &mut budget,
+            )
+            .expect("singular under difference");
+        assert_eq!(singular_under_diff.axis_aligned_interior(), None);
+
+        let rotated_parent = ClipChain::default()
+            .append(
+                outer_shape.clone(),
+                rotated,
+                ClipOp::Intersect,
+                true,
+                &mut budget,
+            )
+            .expect("rotated parent");
+        let empty_under_rotated = rotated_parent
+            .append(
+                empty_shape.clone(),
+                identity,
+                ClipOp::Intersect,
+                true,
+                &mut budget,
+            )
+            .expect("empty under rotated");
+        assert_eq!(empty_under_rotated.axis_aligned_interior(), None);
+
+        let rounded_shape = ValidatedClip::rrect(RRect::from_rect_circular(
+            Rect::from_xywh(0.0, 0.0, 100.0, 100.0),
+            8.0,
+        ))
+        .expect("rounded");
+        let rounded_parent = ClipChain::default()
+            .append(
+                rounded_shape,
+                identity,
+                ClipOp::Intersect,
+                false,
+                &mut budget,
+            )
+            .expect("rounded parent");
+        let empty_under_rounded = rounded_parent
+            .append(
+                empty_shape.clone(),
+                identity,
+                ClipOp::Intersect,
+                true,
+                &mut budget,
+            )
+            .expect("empty under rounded");
+        assert_eq!(empty_under_rounded.axis_aligned_interior(), None);
+
+        let rect_parent = ClipChain::default()
+            .append(outer_shape, identity, ClipOp::Intersect, true, &mut budget)
+            .expect("rect parent");
+        let empty_under_rect = rect_parent
+            .append(empty_shape, identity, ClipOp::Intersect, true, &mut budget)
+            .expect("empty under rect");
+        assert_eq!(empty_under_rect.axis_aligned_interior(), Some(Rect::ZERO));
+
+        let fractional = ClipChain::default()
+            .append(
+                ValidatedClip::rect(Rect::from_xywh(13.9, 14.1, 60.0, 60.0)).expect("fractional"),
+                identity,
+                ClipOp::Intersect,
+                true,
+                &mut budget,
+            )
+            .expect("fractional chain");
+        assert_eq!(
+            fractional.axis_aligned_interior(),
+            Some(Rect::from_ltrb(14.0, 15.0, 73.0, 74.0))
+        );
+    }
 }

@@ -1198,24 +1198,6 @@ mod gpu_tests {
             }
         }
     }
-
-    // ── B4: Zero-sigma identity (ABSOLUTE) ───────────────────────────────────
-
-    // ── B5: grown_bounds halo extent ─────────────────────────────────────────
-
-    // ── B6: Off-origin readback — grown-bounds sizing discriminator ─────────
-
-    // ── B7: Intermediate-size producer assertion (sub-viewport, content-AABB) ──
-
-    // ── B8: Clip-detection (content-AABB MUST NOT under-estimate) ──────────────
-
-    // ── B9: Circle content AABB — radius factor must be included ─────────────
-
-    // ── B10: Gradient fallback: segment_content_aabb returns None for gradient kinds ──
-
-    // ── B11: Rect-only layer still fires optimization after gradient gate ─────
-
-    // ── B12: Clipped rect in sub-viewport filter layer — non-identity scissor rebase ──
 }
 
 #[cfg(all(test, feature = "testing"))]

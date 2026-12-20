@@ -101,7 +101,7 @@ impl LayerFilter {
     #[must_use]
     pub(crate) fn modifies_transparent_black(&self) -> bool {
         match self {
-            Self::ColorMatrix(m) => m[19] > 0.0,
+            Self::ColorMatrix(m) => !m.iter().all(|v| v.is_finite()) || m[19] > 0.0,
             Self::Mode { color, blend_mode } => {
                 color[3] > 0.0
                     && !matches!(
@@ -112,6 +112,7 @@ impl LayerFilter {
                             | flui_painting::paint::BlendMode::DstIn
                             | flui_painting::paint::BlendMode::DstOut
                             | flui_painting::paint::BlendMode::SrcAtop
+                            | flui_painting::paint::BlendMode::Modulate
                     )
             }
             Self::Gamma(_) => false,
@@ -340,7 +341,7 @@ impl ImageFilterPass {
     #[must_use]
     pub(crate) fn modifies_transparent_black(&self) -> bool {
         match self {
-            Self::ColorMatrix(m) => m[19] > 0.0,
+            Self::ColorMatrix(m) => !m.iter().all(|v| v.is_finite()) || m[19] > 0.0,
             Self::Lut(lut) => lut.modifies_transparent_black(),
             Self::Identity
             | Self::Morph { .. }
@@ -569,7 +570,7 @@ impl ImageFilterPass {
 impl ImageFilterSpec {
     /// The spec's passes, in execution order, handed to `f` without copying
     /// an owned chain.
-    fn with_passes<R>(&self, f: impl FnOnce(&[ImageFilterPass]) -> R) -> R {
+    pub(crate) fn with_passes<R>(&self, f: impl FnOnce(&[ImageFilterPass]) -> R) -> R {
         match self {
             Self::Chain(passes) => f(passes),
             Self::Blur {
