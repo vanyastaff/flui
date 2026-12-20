@@ -3515,7 +3515,7 @@ fn a_destination_reading_shape_across_a_region_pass_is_redrawn_whole() {
 }
 
 /// A boundary holding a `DrawOp::Points` point with `MaskFilter::blur`
-/// (`stroke_width = 8.0` and `stroke_width = 0.0` hairline) damages its full
+/// (`stroke_width = 3.0` and `stroke_width = 0.0` hairline) damages its full
 /// `3 * sigma + 1` blur halo when moved on a partial frame: the old halo is
 /// cleared, the new halo renders unclipped to match a full frame, and a
 /// sentinel outside the damage stays intact.
@@ -3539,12 +3539,13 @@ fn a_blurred_point_repaints_its_full_halo_on_partial_damage() {
         .map(|i| Point::new(0.5, f64::from(i) + 0.5))
         .collect();
 
-    // Unblurred X reach is `2 * width.max(1)`: 6 for width 3 (stops at x = 38)
-    // and 2 for width 0 (stops at x = 34). `halo_dx` samples strictly past that
-    // unblurred damage box: x = 39 (`dx = 7 > 6`) and x = 35 (`dx = 3 > 2`).
+    // Unblurred X reach is `2 * width.max(1)` plus `DamageRect`'s 1 px AA
+    // margin: `[25, 39)` for width 3 at `x = 32.0` and `[29, 36)` for width 0
+    // at `x = 32.5`. `halo_dx` samples strictly past that unblurred damage box:
+    // `x = 39` (`dx = 7`) and `x = 36` (`dx = 4`).
     for (label, width, sigma, points, halo_dx) in [
         ("width 3", 3.0, 5.0, &wide_points, 7_u32),
-        ("hairline width 0", 0.0, 3.0, &hairline_points, 3_u32),
+        ("hairline width 0", 0.0, 3.0, &hairline_points, 4_u32),
     ] {
         let filter = MaskFilter::blur(BlurStyle::Normal, sigma).expect("positive sigma");
         let mut capture = renderer
