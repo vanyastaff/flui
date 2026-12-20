@@ -102,6 +102,10 @@ pub(crate) struct PipelineSet {
     pub(super) surface_format: wgpu::TextureFormat,
     pub(super) driver_cache: Option<wgpu::PipelineCache>,
     pub(super) mid_frame_builds: Cell<u32>,
+    /// Whether every entry of [`Self::deferred`] has been built for the
+    /// current [`Self::programs`] list, so [`crate::GpuContext::step_warmup`]
+    /// can skip allocating and walking the deferred key space.
+    pub(super) deferred_complete: bool,
 }
 
 /// Whether `device` binds what a fragment program or an image shader draws
@@ -137,6 +141,15 @@ impl PipelineSet {
 
     pub(crate) fn take_pipeline_builds(&self) -> u32 {
         self.mid_frame_builds.replace(0)
+    }
+
+    #[must_use]
+    pub(crate) const fn is_deferred_complete(&self) -> bool {
+        self.deferred_complete
+    }
+
+    pub(crate) fn mark_deferred_complete(&mut self) {
+        self.deferred_complete = true;
     }
 
     pub(crate) fn clip_mask(&self) -> Option<&crate::replay::clip_mask::ClipMaskPipeline> {
@@ -188,6 +201,17 @@ impl PipelineSet {
         if self.programs.is(programs) {
             return;
         }
+        let holds_all = programs.iter().all(|draws| {
+            let id = draws.program().id().get();
+            draws.pipelines().into_iter().all(|(mode, geometry)| {
+                self.fragment_programs
+                    .as_ref()
+                    .is_some_and(|cache| cache.holds_registered(&(id, mode, geometry)))
+            })
+        });
+        if !holds_all {
+            self.deferred_complete = false;
+        }
         self.programs = programs.clone();
         if let Some(cache) = self.fragment_programs.as_mut() {
             cache.keep_registered(self.programs.pipeline_keys());
@@ -202,18 +226,19 @@ impl PipelineSet {
     /// # Errors
     /// [`Error::InvalidFragmentShader`](crate::error::Error::InvalidFragmentShader)
     /// when `naga` rejects a program, which its registration checked first.
-    pub(crate) fn build_programs(&mut self, device: &wgpu::Device) -> crate::error::Result<()> {
+    pub(crate) fn build_programs(&mut self, device: &wgpu::Device) -> crate::error::Result<bool> {
         if self.programs.is_empty() {
-            return Ok(());
+            return Ok(false);
         }
         let programs = self.programs.clone();
         let Some((gpu, cache)) = self.fragment_programs_on(device) else {
-            return Ok(());
+            return Ok(false);
         };
+        let mut added = false;
         for draws in programs.iter() {
-            cache.build_registered(gpu, draws)?;
+            added |= cache.build_registered(gpu, draws)?;
         }
-        Ok(())
+        Ok(added)
     }
 
     pub(crate) fn ensure_scene3d(
@@ -792,6 +817,7 @@ impl PipelineSet {
             surface_format,
             driver_cache: gpu.owned_cache(),
             mid_frame_builds: Cell::new(0),
+            deferred_complete: false,
         }
     }
 }

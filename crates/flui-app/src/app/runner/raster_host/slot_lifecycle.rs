@@ -10,8 +10,8 @@ use super::shared_host::resume_unless_unwinding;
 #[cfg(not(target_arch = "wasm32"))]
 use super::thread_link::{DetachWait, ThreadLink};
 use super::{
-    DeviceReports, Executor, HostSlot, Placed, RasterFactory, RasterHost, Redraws, RestorePace,
-    WindowHandles, damage_mode, in_flight_limit, refused, send_refusal,
+    DeviceReports, Executor, HostPrograms, HostSlot, Placed, RasterFactory, RasterHost, Redraws,
+    RestorePace, WindowHandles, damage_mode, in_flight_limit, refused, send_refusal,
 };
 
 use flui_engine::{
@@ -35,6 +35,8 @@ impl RasterHost {
             placement,
             placed: None,
             device_reports: DeviceReports::default(),
+            programs: HostPrograms::default(),
+            deferred_panic: FirstPanic::new(),
             carried: rustc_hash::FxHashMap::default(),
             #[cfg(not(target_arch = "wasm32"))]
             detaching: Vec::new(),
@@ -66,6 +68,7 @@ impl RasterHost {
         textures: Option<flui_layer::TextureRegistry>,
         display: Option<DisplayColor>,
     ) -> Result<(), EngineError> {
+        self.programs.seed_once(&config.fragment_programs);
         let surface_target = self.surface_target(window);
         // Every window's requester is listed: the raster thread's wake asks
         // for frames through it, and so does a device request's answer on
@@ -97,6 +100,7 @@ impl RasterHost {
         textures: Option<flui_layer::TextureRegistry>,
         display: Option<DisplayColor>,
     ) -> Result<(), EngineError> {
+        self.programs.seed_once(&config.fragment_programs);
         self.attach_on(
             WindowHandles {
                 surface_target,
@@ -194,6 +198,8 @@ impl RasterHost {
             .placed
             .as_mut()
             .expect("BUG: the executor was placed above");
+        let mut caught = FirstPanic::new();
+        let _sent = Self::sync_programs(placed, &self.programs, None, &mut caught);
         let slot = placed.sender.mint_slot()?;
         placed
             .sender
@@ -207,7 +213,6 @@ impl RasterHost {
         // The turn runs code that is not ours; whatever stops the slot from
         // attaching (a refusal, a panic) detaches it before it is answered,
         // so no executor slot outlives its window unnamed.
-        let mut caught = FirstPanic::new();
         let _turned = caught.contain(|| placed.turn_executor());
         // A raster thread attaches on its own turn: the owner waits for its
         // answer, so a window the thread refuses is refused here as it is
@@ -323,42 +328,43 @@ impl RasterHost {
         first: Arc<dyn SurfaceTarget>,
         bootstrap: Option<flui_engine::GpuInit>,
     ) -> Result<(Placed, SlotTarget), EngineError> {
-        let (backend, surfaces, target): (Box<dyn RasterBackend + Send>, _, _) = match &self.factory
-        {
-            RasterFactory::Gpu => {
-                let bootstrap = match bootstrap {
-                    Some(bootstrap) => bootstrap,
-                    None => Self::bootstrap_now(first)?,
-                };
-                let surface = bootstrap.first_surface.ok_or_else(|| {
-                    refused("the GPU context answered without the first window's surface")
-                })?;
-                (
-                    Box::new(bootstrap.context),
-                    bootstrap.factory,
-                    SlotTarget::Window(surface),
-                )
-            }
-            #[cfg(all(
-                feature = "testing",
-                not(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))
-            ))]
-            RasterFactory::StandIn(renderers) => {
-                let surfaces = flui_engine::testing::noop_surface_factory(Arc::new(
-                    flui_engine::testing::FakeDisplay,
-                ));
-                let target = SlotTarget::Window(surfaces.create(first)?);
-                (Box::new(renderers.backend()), surfaces, target)
-            }
-            #[cfg(all(test, feature = "testing"))]
-            RasterFactory::Scripted(slots) => {
-                let surfaces = flui_engine::testing::noop_surface_factory(Arc::new(
-                    flui_engine::testing::FakeDisplay,
-                ));
-                let target = SlotTarget::Window(surfaces.create(first)?);
-                (Box::new(slots.clone()), surfaces, target)
-            }
-        };
+        let (mut backend, surfaces, target): (Box<dyn RasterBackend + Send>, _, _) =
+            match &self.factory {
+                RasterFactory::Gpu => {
+                    let bootstrap = match bootstrap {
+                        Some(bootstrap) => bootstrap,
+                        None => Self::bootstrap_now(first)?,
+                    };
+                    let surface = bootstrap.first_surface.ok_or_else(|| {
+                        refused("the GPU context answered without the first window's surface")
+                    })?;
+                    (
+                        Box::new(bootstrap.context),
+                        bootstrap.factory,
+                        SlotTarget::Window(surface),
+                    )
+                }
+                #[cfg(all(
+                    feature = "testing",
+                    not(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))
+                ))]
+                RasterFactory::StandIn(renderers) => {
+                    let surfaces = flui_engine::testing::noop_surface_factory(Arc::new(
+                        flui_engine::testing::FakeDisplay,
+                    ));
+                    let target = SlotTarget::Window(surfaces.create(first)?);
+                    (Box::new(renderers.backend()), surfaces, target)
+                }
+                #[cfg(all(test, feature = "testing"))]
+                RasterFactory::Scripted(slots) => {
+                    let surfaces = flui_engine::testing::noop_surface_factory(Arc::new(
+                        flui_engine::testing::FakeDisplay,
+                    ));
+                    let target = SlotTarget::Window(surfaces.create(first)?);
+                    (Box::new(slots.clone()), surfaces, target)
+                }
+            };
+        self.programs.seed_backend(&mut *backend);
         let redraws = Redraws::default();
         let (executor, sender) = match self.placement {
             RasterPlacement::Inline => {
@@ -506,6 +512,7 @@ impl RasterHost {
         #[cfg(not(target_arch = "wasm32"))]
         drop(std::mem::take(&mut *self.link.borrow_mut()));
         self.device_reports.clear();
+        self.programs.clear_synced();
         let retired = self.placed.take();
         caught.contain(|| drop(retired));
         resume_unless_unwinding(caught);
@@ -616,8 +623,18 @@ impl RasterHost {
         let Some(placed) = self.placed.as_mut() else {
             return;
         };
-        if let Err(error) = placed.sender.send(RasterCommand::Trim(level)) {
-            tracing::warn!(%error, "raster host: a memory trim was refused");
+        let _sent = Self::sync_programs(placed, &self.programs, None, caught);
+        let sent_trim = match placed.sender.send(RasterCommand::Trim(level)) {
+            Err(RasterSendError::Full(command)) if placed.executor.inline().is_some() => {
+                let _turned = caught.contain(|| placed.turn_executor());
+                placed.sender.send(*command)
+            }
+            other => other,
+        };
+        if let Err(error) = sent_trim {
+            let _logged = caught.contain(move || {
+                tracing::warn!(%error, "raster host: a memory trim was refused");
+            });
         }
         let _turned = caught.contain(|| placed.turn_executor());
     }
@@ -628,14 +645,6 @@ impl RasterHost {
         drop(self.carried.remove(&address));
         let mut caught = FirstPanic::new();
         self.detach_held(address, &mut caught);
-        // Reached from a window's `Drop`, which may run during an unwind.
-        resume_unless_unwinding(caught);
-    }
-
-    /// Trim the GPU memory behind every slot.
-    pub(crate) fn reclaim(&mut self, level: flui_foundation::memory::MemoryPressureLevel) {
-        let mut caught = FirstPanic::new();
-        self.reclaim_held(level, &mut caught);
         // Reached from a window's `Drop`, which may run during an unwind.
         resume_unless_unwinding(caught);
     }

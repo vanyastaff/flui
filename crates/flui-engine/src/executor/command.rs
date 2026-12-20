@@ -92,6 +92,18 @@ pub enum RasterCommand {
         /// The device the probe answered.
         device: crate::device::GpuDevice,
     },
+    /// Register `draws`' fragment program so its pipelines are compiled ahead
+    /// of the frames and retained across critical memory trims and device
+    /// rebuilds (ADR-0456 §1).
+    RegisterFragmentProgram {
+        /// The program and the blend modes and geometries its draws use.
+        draws: crate::ProgramDraws,
+    },
+    /// Drop `program`'s registration and the pipelines it kept (ADR-0456 §1).
+    UnregisterFragmentProgram {
+        /// The program to unregister.
+        program: flui_painting::paint::FragmentProgram,
+    },
 }
 
 impl RasterCommand {
@@ -105,7 +117,10 @@ impl RasterCommand {
             | Self::Detach { slot }
             | Self::Frame { slot, .. }
             | Self::Configure { slot, .. } => Some(*slot),
-            Self::Trim(_) | Self::RetryDevice { .. } => None,
+            Self::Trim(_)
+            | Self::RetryDevice { .. }
+            | Self::RegisterFragmentProgram { .. }
+            | Self::UnregisterFragmentProgram { .. } => None,
         }
     }
 }

@@ -52,6 +52,7 @@ impl RasterHost {
             }
             return SubmitVerdict::NoPresent;
         }
+        Self::flush_programs_for_slot(placed, &self.programs, address, &mut self.deferred_panic);
         let Some(generation) = Self::configure(placed, address, surface) else {
             // Past the device's limit, a retry is refused the same way.
             // Otherwise (a zero size, no surface yet) nothing is drawn until

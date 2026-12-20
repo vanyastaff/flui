@@ -3885,15 +3885,16 @@ fn a_saved_pipeline_cache_seeds_the_next_context() {
     assert_eq!(next.is_pipeline_cache_seeded(), Some(true));
 }
 
-/// A device rebuild leaves the lost device's cache and starts a cold one
-/// on the new device, which the context goes on creating its pipelines
-/// through and saving.
+/// A device rebuild reseeds the new device's pipeline cache from the last
+/// valid payload when the adapter's cache key matches, so the rebuilt
+/// context keeps what earlier runs or warm-ups compiled instead of
+/// overwriting the stored cache with a cold first set.
 ///
-/// Red-check: drop the cache at the rebuild instead of restarting it and
-/// the rebuilt context has none.
+/// Red-check: start `PipelineStore::restart` cold and
+/// `is_pipeline_cache_seeded` is `Some(false)`.
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
-fn a_device_rebuild_restarts_the_pipeline_cache_cold() {
+fn a_device_rebuild_reseeds_the_pipeline_cache_for_the_same_adapter() {
     let storage = flui_platform::testing::MemoryStorage::new();
     let Some((mut first, _)) = cached_context_or_skip(&storage) else {
         return;
@@ -3923,8 +3924,8 @@ fn a_device_rebuild_restarts_the_pipeline_cache_cold() {
     let _ = executor.step();
     assert_eq!(
         executor.backend().is_pipeline_cache_seeded(),
-        Some(false),
-        "the new device's cache starts cold"
+        Some(true),
+        "the new device's cache is reseeded from the retained payload"
     );
     let generation = sender
         .slot_status(slot)

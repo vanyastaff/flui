@@ -1177,3 +1177,100 @@ fn warm_clipped_fragment_program_and_fill_past_box_allocate_nothing() {
     let _ = device.poll(wgpu::PollType::wait_indefinitely());
     painter.finish_frame();
 }
+
+/// Once `GpuContext::step_warmup` has drained every held set's deferred key
+/// space, subsequent calls (such as `end_turn`'s post-frame 2 ms slice on
+/// wasm32) perform zero heap allocations and build zero pipelines; registering
+/// a new fragment program or selecting a new target format wakes `step_warmup`
+/// back up, after which post-completion calls return to zero allocations.
+///
+/// Red-check: omit `deferred_complete` fast-path checking in `step_warmup` and
+/// every post-completion call allocates `Vec`s inside `PipelineSet::deferred`.
+#[test]
+fn step_warmup_after_completion_allocates_nothing_and_wakes_on_new_work() {
+    let _guard = HEAP_LOCK.lock();
+    use flui_engine::{
+        ProgramDraws,
+        testing::{
+            noop_context_for_step_warmup, select_context_format, take_context_pipeline_builds,
+        },
+        wgpu,
+    };
+    use flui_painting::paint::FragmentProgram;
+
+    let mut context = noop_context_for_step_warmup();
+    let mut slices = 0_u32;
+    while context.step_warmup(web_time::Duration::ZERO) {
+        slices += 1;
+        assert!(slices < 1_000, "deferred warmup is bounded");
+    }
+    assert!(slices > 1, "initial warmup spans multiple slices");
+    assert_eq!(take_context_pipeline_builds(&mut context), 0);
+
+    let (spent, more) =
+        HeapCounts::during(|| context.step_warmup(web_time::Duration::from_secs(60)));
+    assert!(!more, "completed warmup reports nothing remaining");
+    assert_eq!(
+        (
+            spent.allocations,
+            spent.reallocations,
+            spent.allocated_bytes
+        ),
+        (0, 0, 0),
+        "completed step_warmup must perform 0 heap allocations, got {spent:?}"
+    );
+    assert_eq!(take_context_pipeline_builds(&mut context), 0);
+
+    // Registering a new fragment program invalidates completion once, wakes
+    // `step_warmup` on a newly selected target format, and returns to 0
+    // allocations once drained.
+    let program = FragmentProgram::try_new(
+        "post_warmup_registered",
+        "fn flui_fragment(_fc: vec2<f32>, _uv: vec2<f32>) -> vec4<f32> {
+            return vec4<f32>(0.2, 0.4, 0.8, 1.0);
+        }",
+        0,
+    )
+    .expect("valid fragment program");
+    context
+        .register_fragment_program(ProgramDraws::new(program))
+        .expect("program registers");
+    // Even immediately after registering a new program on the existing format,
+    // one settling `step_warmup` transitions back to complete and every later
+    // `step_warmup` allocates 0 bytes.
+    assert!(!context.step_warmup(web_time::Duration::from_secs(60)));
+    let (after_reg, more) =
+        HeapCounts::during(|| context.step_warmup(web_time::Duration::from_secs(60)));
+    assert!(!more);
+    assert_eq!(
+        (
+            after_reg.allocations,
+            after_reg.reallocations,
+            after_reg.allocated_bytes
+        ),
+        (0, 0, 0),
+        "step_warmup after settling a newly registered program must allocate 0 bytes, got {after_reg:?}"
+    );
+
+    // Adding a second target format (`Bgra8Unorm`) wakes `step_warmup` to build
+    // the registered program and deferred list for that format, then returns to
+    // 0 allocations again.
+    select_context_format(&mut context, wgpu::TextureFormat::Bgra8Unorm);
+    assert!(
+        context.step_warmup(web_time::Duration::ZERO),
+        "new target format wakes step_warmup back up"
+    );
+    while context.step_warmup(web_time::Duration::ZERO) {}
+    let (after_second_format, more) =
+        HeapCounts::during(|| context.step_warmup(web_time::Duration::from_secs(60)));
+    assert!(!more);
+    assert_eq!(
+        (
+            after_second_format.allocations,
+            after_second_format.reallocations,
+            after_second_format.allocated_bytes
+        ),
+        (0, 0, 0),
+        "step_warmup after completing the second format must allocate 0 bytes, got {after_second_format:?}"
+    );
+}

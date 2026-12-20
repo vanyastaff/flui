@@ -309,6 +309,7 @@ impl GpuContext {
         for (_, record) in self.slots.iter_mut() {
             record.leave_device();
         }
+        self.can_mipmap_wide = crate::resources::mipmap::can_mipmap_wide_images(&adapter);
         self.adapter = adapter;
         self.domain = DeviceDomain::new(Arc::new(device), Arc::new(queue));
         install_device_diagnostics(&self.domain, self.loss_wake.clone());

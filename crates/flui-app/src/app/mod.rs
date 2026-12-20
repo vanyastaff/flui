@@ -109,4 +109,6 @@ pub(crate) mod application_control;
     not(target_os = "ios"),
     not(target_arch = "wasm32")
 ))]
-pub use application_control::{AppControlError, AppHandle, AppWindowError, WindowRequest};
+pub use application_control::{
+    AppControlError, AppHandle, AppWindowError, FragmentProgramError, WindowRequest,
+};

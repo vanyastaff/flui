@@ -3,18 +3,32 @@
 //! One fullscreen downsample pipeline per image texture format, cloned into the
 //! painter's [`TextureCache`](super::texture_cache::TextureCache). It generates mip
 //! levels `1..mip_level_count` on the GPU by averaging `2x2` taps in premultiplied
-//! space and writing straight-alpha texels. The `Rgba8Unorm` pipeline is built with a
-//! context's `PipelineLibrary` through the driver's pipeline cache (ADR-0456 §5); the
-//! `Rgba16Float` one, for an image wider than sRGB (ADR-0470 §3), by the first such
-//! image that takes a mip chain, so an adapter that cannot render that format never
-//! builds it.
+//! space and writing straight-alpha texels. Both pipelines are created through the
+//! context's `PipelineCache` (ADR-0456 §5): `Rgba8Unorm` eagerly with
+//! `PipelineLibrary`, and `Rgba16Float` (for images wider than sRGB, ADR-0470 §3)
+//! during deferred warm-up when the adapter renders and filters `Rgba16Float`, or
+//! lazily on-frame (counted in `pipeline_builds`) if drawn before warm-up reaches it.
 
-use std::sync::{Arc, OnceLock};
+use std::{
+    cell::Cell,
+    sync::{Arc, OnceLock},
+};
 
 use super::texture_cache::{IMAGE_TEXTURE_FORMAT, WIDE_IMAGE_TEXTURE_FORMAT};
 use crate::pipelines::PipelineDevice;
 
-#[derive(Clone)]
+/// Whether `adapter` can render mip levels of [`WIDE_IMAGE_TEXTURE_FORMAT`] and
+/// sample them through a filtering hardware sampler.
+pub(crate) fn can_mipmap_wide_images(adapter: &wgpu::Adapter) -> bool {
+    let features = adapter.get_texture_format_features(WIDE_IMAGE_TEXTURE_FORMAT);
+    features
+        .allowed_usages
+        .contains(wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING)
+        && features
+            .flags
+            .contains(wgpu::TextureFormatFeatureFlags::FILTERABLE)
+}
+
 pub(crate) struct GpuMipmapGenerator {
     layout: wgpu::BindGroupLayout,
     pipeline_layout: wgpu::PipelineLayout,
@@ -22,8 +36,24 @@ pub(crate) struct GpuMipmapGenerator {
     /// The downsample pipeline of [`IMAGE_TEXTURE_FORMAT`].
     narrow: wgpu::RenderPipeline,
     /// The downsample pipeline of [`WIDE_IMAGE_TEXTURE_FORMAT`], shared by every clone
-    /// and built by the first wide image with a mip chain.
+    /// and built by deferred warm-up or by the first wide image with a mip chain.
     wide: Arc<OnceLock<wgpu::RenderPipeline>>,
+    driver_cache: Option<wgpu::PipelineCache>,
+    mid_frame_builds: Cell<u32>,
+}
+
+impl Clone for GpuMipmapGenerator {
+    fn clone(&self) -> Self {
+        Self {
+            layout: self.layout.clone(),
+            pipeline_layout: self.pipeline_layout.clone(),
+            shader: self.shader.clone(),
+            narrow: self.narrow.clone(),
+            wide: Arc::clone(&self.wide),
+            driver_cache: self.driver_cache.clone(),
+            mid_frame_builds: Cell::new(0),
+        }
+    }
 }
 
 impl GpuMipmapGenerator {
@@ -64,6 +94,8 @@ impl GpuMipmapGenerator {
             shader,
             narrow,
             wide: Arc::new(OnceLock::new()),
+            driver_cache: gpu.owned_cache(),
+            mid_frame_builds: Cell::new(0),
         }
     }
 
@@ -102,9 +134,33 @@ impl GpuMipmapGenerator {
     }
 
     /// Whether the `Rgba16Float` pipeline has been built.
-    #[cfg(all(test, feature = "testing"))]
     pub(crate) fn has_wide_pipeline(&self) -> bool {
         self.wide.get().is_some()
+    }
+
+    /// Builds the [`WIDE_IMAGE_TEXTURE_FORMAT`] downsample pipeline ahead of
+    /// the frames through the context's pipeline cache unless already built,
+    /// answering whether this call created it.
+    pub(crate) fn warm_wide(&self, device: &wgpu::Device) -> bool {
+        if self.wide.get().is_some() {
+            return false;
+        }
+        let mut built = false;
+        let _ = self.wide.get_or_init(|| {
+            built = true;
+            Self::pipeline(
+                PipelineDevice::ahead(device, self.driver_cache.as_ref()),
+                &self.pipeline_layout,
+                &self.shader,
+                WIDE_IMAGE_TEXTURE_FORMAT,
+            )
+        });
+        built
+    }
+
+    /// Drains on-frame pipeline builds incurred by lazy [`Self::encode`] calls.
+    pub(crate) fn take_pipeline_builds(&self) -> u32 {
+        self.mid_frame_builds.replace(0)
     }
 
     /// Encodes mip levels `1..mip_level_count` for `texture` onto the frame's
@@ -123,7 +179,11 @@ impl GpuMipmapGenerator {
             IMAGE_TEXTURE_FORMAT => &self.narrow,
             WIDE_IMAGE_TEXTURE_FORMAT => self.wide.get_or_init(|| {
                 Self::pipeline(
-                    PipelineDevice::ahead(device, None),
+                    PipelineDevice::on_frame(
+                        device,
+                        self.driver_cache.as_ref(),
+                        &self.mid_frame_builds,
+                    ),
                     &self.pipeline_layout,
                     &self.shader,
                     WIDE_IMAGE_TEXTURE_FORMAT,

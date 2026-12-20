@@ -269,6 +269,49 @@ pub fn measure_warm_timestamp_readback<R>(
     Some(ring.measure_warm_readback(armed, passes, measure))
 }
 
+/// Builds a [`GpuContext`](crate::GpuContext) on wgpu's no-op backend with no
+/// background warm-up worker and an initial `Rgba8Unorm` pipeline library, so
+/// allocation tests can measure [`GpuContext::step_warmup`](crate::GpuContext::step_warmup)
+/// directly.
+///
+/// # Panics
+/// Panics if the built-in no-op backend fails to provide an adapter or device.
+#[must_use]
+pub fn noop_context_for_step_warmup() -> crate::GpuContext {
+    let display: Arc<dyn flui_platform::DisplayConnection> = Arc::new(FakeDisplay);
+    let instance = noop_instance(&display);
+    let adapter =
+        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+            .expect("the no-op backend has an adapter");
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some("step_warmup allocation test"),
+        ..Default::default()
+    }))
+    .expect("the no-op adapter creates a device");
+    let mut context = crate::GpuContext::from_device(
+        instance,
+        adapter,
+        device,
+        queue,
+        crate::gpu_context::DeviceRecipe::Offscreen(wgpu::Features::empty()),
+    );
+    context.seed_unwarmed_library(wgpu::TextureFormat::Rgba8Unorm);
+    context
+}
+
+/// Selects `format` on `context`'s held pipeline library so allocation tests
+/// can verify [`GpuContext::step_warmup`](crate::GpuContext::step_warmup)
+/// wakes up for a newly added target format.
+pub fn select_context_format(context: &mut crate::GpuContext, format: wgpu::TextureFormat) {
+    context.select_library_format(format);
+}
+
+/// Drains on-frame pipeline builds recorded on `context`'s held pipeline library.
+#[must_use]
+pub fn take_context_pipeline_builds(context: &mut crate::GpuContext) -> u32 {
+    context.take_library_pipeline_builds()
+}
+
 /// Invokes `measure` with a step that opens the error window of a frame on
 /// `painter`'s device and closes it with no fault, as every frame's
 /// submission scope does (ADR-0460 §1), after one warming step.
@@ -477,6 +520,8 @@ struct Script {
     present_grant: Option<flui_foundation::PresentGrant>,
     /// Whether the next `present_grant` panics.
     panic_in_present_grant: bool,
+    /// Fragment programs currently registered on the backend, in order.
+    registered_programs: Vec<crate::ProgramDraws>,
 }
 
 /// The two ends a held call waits on: it tells the test it began, then
@@ -777,6 +822,13 @@ impl ScriptedSlots {
         self.script.lock().attach_configs.clone()
     }
 
+    /// Fragment programs currently registered on this backend, in registration
+    /// order.
+    #[must_use]
+    pub fn registered_programs(&self) -> Vec<crate::ProgramDraws> {
+        self.script.lock().registered_programs.clone()
+    }
+
     /// Answer `grant` to every `present_grant` from now on, as a window
     /// slot's surface configured in its mode would.
     pub fn answer_present_grant(&self, grant: Option<flui_foundation::PresentGrant>) {
@@ -1052,6 +1104,35 @@ impl RasterBackend for ScriptedSlots {
             ),
             "scripted transient reclaim panic"
         );
+    }
+
+    fn register_fragment_program(&mut self, draws: crate::ProgramDraws) -> Result<()> {
+        crate::pipelines::fragment_program::validate_program(draws.program())?;
+        let id = draws.program().id();
+        let mut script = self.script.lock();
+        let others = script
+            .registered_programs
+            .iter()
+            .filter(|held| held.program().id() != id)
+            .count();
+        if others >= crate::MAX_REGISTERED_PROGRAMS {
+            return Err(Error::RegisteredProgramLimit {
+                limit: crate::MAX_REGISTERED_PROGRAMS,
+            });
+        }
+        script
+            .registered_programs
+            .retain(|held| held.program().id() != id);
+        script.registered_programs.push(draws);
+        drop(script);
+        Ok(())
+    }
+
+    fn unregister_fragment_program(&mut self, program: &flui_painting::paint::FragmentProgram) {
+        self.script
+            .lock()
+            .registered_programs
+            .retain(|held| held.program().id() != program.id());
     }
 
     fn is_device_lost(&self) -> bool {

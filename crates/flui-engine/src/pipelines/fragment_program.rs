@@ -511,7 +511,8 @@ impl FragmentProgramPipelines {
 
     /// Builds the pipelines `draws` asks for that this cache does not keep
     /// for its registration, moving one the bounded cache holds instead of
-    /// building it again.
+    /// building it again, and answers whether any pipeline was newly added to
+    /// the registered map.
     ///
     /// # Errors
     /// `Error::InvalidFragmentShader` when `naga` rejects the program.
@@ -519,11 +520,15 @@ impl FragmentProgramPipelines {
         &mut self,
         gpu: PipelineDevice<'_>,
         draws: &crate::pipelines::registered::ProgramDraws,
-    ) -> Result<()> {
+    ) -> Result<bool> {
+        let id = draws.program().id().get();
+        let mut added = false;
         for (mode, geometry) in draws.pipelines() {
+            let was_registered = self.registered.contains_key(&(id, mode, geometry));
             let _pipeline = self.ensure_fragment_program(gpu, draws.program(), mode, geometry)?;
+            added |= !was_registered;
         }
-        Ok(())
+        Ok(added)
     }
 
     /// Takes `wanted` as the pipelines the registered programs ask for,
@@ -533,6 +538,11 @@ impl FragmentProgramPipelines {
     pub(crate) fn keep_registered(&mut self, wanted: FxHashSet<ProgramPipelineKey>) {
         self.registered.retain(|key, _| wanted.contains(key));
         self.wanted = wanted;
+    }
+
+    /// Whether `key` is built and held under the registration.
+    pub(crate) fn holds_registered(&self, key: &ProgramPipelineKey) -> bool {
+        self.registered.contains_key(key)
     }
 
     /// Lets go of the pipelines of the programs nobody registered, the
@@ -613,7 +623,7 @@ fn host_module_source(program: &FragmentProgram) -> String {
 /// compile without `naga`'s validator.
 ///
 /// # Errors
-/// `Error::InvalidFragmentShader` when `naga` rejects the program.
+/// [`crate::Error::InvalidFragmentShader`] when `naga` rejects the program.
 #[cfg_attr(
     target_arch = "wasm32",
     expect(
@@ -621,7 +631,7 @@ fn host_module_source(program: &FragmentProgram) -> String {
         reason = "the native check fails; wasm32 has none and shares the signature"
     )
 )]
-pub(crate) fn validate_program(program: &FragmentProgram) -> Result<()> {
+pub fn validate_program(program: &FragmentProgram) -> Result<()> {
     #[cfg(not(target_arch = "wasm32"))]
     validate_host_module(&host_module_source(program), program.label())?;
     #[cfg(target_arch = "wasm32")]

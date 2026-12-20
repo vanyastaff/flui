@@ -168,8 +168,10 @@ where
         // The canvas is a slot of the loop's raster executor (ADR-0305), placed
         // once the page's GPU context arrives: the owner thread cannot wait for
         // it, so the driver awaits it and attaches then.
+        let host = super::host::APP_RUNTIME.with(|slot| slot.borrow().raster_host.clone());
+        host.programs().seed_once(&config.fragment_programs);
         let raster = RasterSlot {
-            host: super::host::APP_RUNTIME.with(|slot| slot.borrow().raster_host.clone()),
+            host,
             address: installation.dispatcher().address,
             size: (size.width as u32, size.height as u32),
             device: flui_engine::device::DeviceHealth::Healthy,

@@ -131,7 +131,7 @@ pub(crate) struct WindowSlot {
     /// What each acquire answers instead of the surface, in a test of a
     /// surface no GPU presents to.
     #[cfg(all(test, feature = "testing"))]
-    acquire_answers: Option<AcquireScript>,
+    pub(crate) acquire_answers: Option<AcquireScript>,
     /// The damage each present was handed, in order, kept for a test.
     #[cfg(all(test, feature = "testing"))]
     presented_damage: Vec<PresentDamage>,

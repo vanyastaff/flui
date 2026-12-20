@@ -615,6 +615,19 @@ impl FramePainter {
         &mut self.pipelines
     }
 
+    /// Adopts `other`, a library built by the warm-up worker, aligning both the
+    /// pipeline library and the texture cache on `other`'s mipmap generator
+    /// whenever this painter's wide mipmap pipeline has not been built yet.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn adopt_library(&mut self, other: PipelineLibrary) {
+        if !self.pipelines.mipmaps().has_wide_pipeline() {
+            self.resources
+                .texture_cache_mut()
+                .replace_mipmaps(other.mipmaps().clone());
+        }
+        self.pipelines.adopt_library(other);
+    }
+
     /// How many pipeline sets this painter has built, one per target format.
     #[cfg(test)]
     pub(crate) fn pipeline_sets_built(&self) -> usize {
@@ -1249,7 +1262,9 @@ impl FramePainter {
     )]
     #[must_use]
     pub fn take_pipeline_builds(&self) -> u32 {
-        self.pipelines.take_pipeline_builds()
+        self.pipelines
+            .take_pipeline_builds()
+            .saturating_add(self.resources.texture_cache().take_pipeline_builds())
     }
 
     /// Whether top-level 3D scenes are prepared ahead of the walk and

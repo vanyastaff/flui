@@ -191,6 +191,9 @@ pub struct AppConfig {
 
     /// The receivers registered with [`Self::memory_reclaim`].
     pub(crate) memory_reclaimers: MemoryReceivers,
+
+    /// Fragment programs pre-registered with [`Self::fragment_program`].
+    pub(crate) fragment_programs: Vec<flui_engine::ProgramDraws>,
 }
 
 /// The memory receivers an application registered, cloned with the
@@ -260,6 +263,7 @@ impl Default for AppConfig {
             storage_dir: None,
             placement: None,
             memory_reclaimers: MemoryReceivers::default(),
+            fragment_programs: Vec::new(),
         }
     }
 }
@@ -895,6 +899,25 @@ impl AppConfig {
         receiver: impl flui_foundation::memory::ReclaimMemory + 'static,
     ) -> Self {
         self.memory_reclaimers.0.push(std::rc::Rc::new(receiver));
+        self
+    }
+
+    /// Pre-register `draws`' fragment program with the application's GPU
+    /// context so its pipelines are compiled ahead of the frames that draw it
+    /// and retained across critical memory trims and device rebuilds
+    /// (ADR-0456 §1).
+    ///
+    /// Registering the same [`FragmentProgram`](flui_painting::paint::FragmentProgram)
+    /// again replaces its earlier [`ProgramDraws`](flui_engine::ProgramDraws).
+    /// A context retains at most [`MAX_REGISTERED_PROGRAMS`](flui_engine::MAX_REGISTERED_PROGRAMS)
+    /// programs; any entry rejected by shader validation or that bound is
+    /// logged at placement and built on demand if drawn.
+    #[must_use = "the builder returns the updated configuration; assign or chain it"]
+    pub fn fragment_program(mut self, draws: flui_engine::ProgramDraws) -> Self {
+        let id = draws.program().id();
+        self.fragment_programs
+            .retain(|held| held.program().id() != id);
+        self.fragment_programs.push(draws);
         self
     }
 }

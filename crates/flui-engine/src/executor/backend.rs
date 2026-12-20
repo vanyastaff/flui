@@ -267,6 +267,26 @@ pub trait RasterBackend {
     /// drew: the memory ledger's one pass runs now, so no window's frame
     /// evicts what a window drawn later in the same turn uses (ADR-0461).
     fn end_turn(&mut self) {}
+
+    /// Register `draws`' fragment program so its pipelines are compiled ahead
+    /// of the frames and retained across memory trims and device rebuilds
+    /// (ADR-0456 §1).
+    ///
+    /// # Errors
+    /// [`Error::InvalidFragmentShader`] when shader validation or device
+    /// binding limits reject the program, or
+    /// [`Error::RegisteredProgramLimit`] when
+    /// [`MAX_REGISTERED_PROGRAMS`](crate::MAX_REGISTERED_PROGRAMS) other
+    /// programs are already registered.
+    fn register_fragment_program(&mut self, draws: crate::ProgramDraws) -> Result<()> {
+        let _ = draws;
+        Ok(())
+    }
+
+    /// Drop `program`'s registration and the pipelines it kept (ADR-0456 §1).
+    fn unregister_fragment_program(&mut self, program: &flui_painting::paint::FragmentProgram) {
+        let _ = program;
+    }
 }
 
 /// A boxed backend is one, so a host that picks its backend at run time (a
@@ -403,5 +423,13 @@ impl<B: RasterBackend + ?Sized> RasterBackend for Box<B> {
 
     fn end_turn(&mut self) {
         (**self).end_turn();
+    }
+
+    fn register_fragment_program(&mut self, draws: crate::ProgramDraws) -> Result<()> {
+        (**self).register_fragment_program(draws)
+    }
+
+    fn unregister_fragment_program(&mut self, program: &flui_painting::paint::FragmentProgram) {
+        (**self).unregister_fragment_program(program);
     }
 }

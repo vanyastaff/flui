@@ -44,12 +44,17 @@ use crate::{
 pub(crate) enum WarmupStart {
     /// A library holding the format's set, for a context with no library.
     Library,
-    /// The format's set, for a context whose library holds none for it.
-    Set,
+    /// The format's set, for a context whose library holds none for it, sharing
+    /// the library's mipmap generator when one exists.
+    Set(Option<crate::resources::mipmap::GpuMipmapGenerator>),
     /// Nothing: the context holds this set for the format, which a frame
     /// built or an earlier order answered, and the worker builds only what
-    /// it leaves to first use.
-    Held(Box<PipelineSet>),
+    /// it leaves to first use, sharing the library's mipmap generator when
+    /// one exists.
+    Held(
+        Box<PipelineSet>,
+        Option<crate::resources::mipmap::GpuMipmapGenerator>,
+    ),
 }
 
 /// What a context sends its warm-up worker.
@@ -141,12 +146,16 @@ impl PipelineWarmup {
     /// A worker over `domain`'s device, creating through `store`'s pipeline
     /// cache and saving it. `None` when the OS refuses the thread: the
     /// frames then build what they draw with.
-    pub(crate) fn start(domain: Arc<DeviceDomain>, store: Option<PipelineStore>) -> Option<Self> {
+    pub(crate) fn start(
+        domain: Arc<DeviceDomain>,
+        store: Option<PipelineStore>,
+        can_mipmap_wide: bool,
+    ) -> Option<Self> {
         let (orders, taken) = mpsc::channel();
         let (hand_over, built) = mpsc::channel();
         std::thread::Builder::new()
             .name("flui-pipeline-warmup".to_owned())
-            .spawn(move || work(&domain, store.as_ref(), &taken, &hand_over))
+            .spawn(move || work(&domain, store.as_ref(), can_mipmap_wide, &taken, &hand_over))
             .ok()
             .map(|worker| Self {
                 orders: Some(orders),
@@ -212,8 +221,8 @@ impl PipelineWarmup {
             // A library is owed with its format's set, so a frame of
             // another format does not take an older hand-over for it.
             WarmupStart::Library => (true, true),
-            WarmupStart::Set => (false, true),
-            WarmupStart::Held(_) => (false, false),
+            WarmupStart::Set(_) => (false, true),
+            WarmupStart::Held(..) => (false, false),
         };
         let order = Order {
             format,
@@ -424,12 +433,15 @@ fn take_orders(orders: &mpsc::Receiver<Message>, waiting: &mut VecDeque<Message>
 fn work(
     domain: &DeviceDomain,
     store: Option<&PipelineStore>,
+    can_mipmap_wide: bool,
     orders: &mpsc::Receiver<Message>,
     hand_over: &mpsc::Sender<Warmed>,
 ) {
     let device = domain.device();
     let gpu = PipelineDevice::ahead(device, store.map(PipelineStore::cache));
     let mut sets: Vec<(wgpu::TextureFormat, PipelineSet)> = Vec::new();
+    let mut mipmaps: Option<crate::resources::mipmap::GpuMipmapGenerator> = None;
+    let mut warm_wide_pending = false;
     let mut waiting: VecDeque<Message> = VecDeque::new();
     let mut growing: VecDeque<Growing> = VecDeque::new();
     // Whether anything was built or ordered since the last save.
@@ -441,9 +453,9 @@ fn work(
         if !take_orders(orders, &mut waiting) {
             return;
         }
-        let idle = waiting.is_empty() && growing.is_empty();
+        let idle = waiting.is_empty() && !warm_wide_pending && growing.is_empty();
         if idle && std::mem::take(&mut unsaved) {
-            save(domain, store);
+            PipelineStore::save_contained(domain, store);
         }
         if idle {
             if settled < taken {
@@ -481,8 +493,18 @@ fn work(
             let known = sets.iter().position(|(built, _)| *built == order.format);
             let (held, answers_with_library) = match order.start {
                 WarmupStart::Library => (None, Some(true)),
-                WarmupStart::Set => (None, Some(false)),
-                WarmupStart::Held(held) => (Some(held), None),
+                WarmupStart::Set(held_mipmaps) => {
+                    if let Some(held_mipmaps) = held_mipmaps {
+                        mipmaps = Some(held_mipmaps);
+                    }
+                    (None, Some(false))
+                }
+                WarmupStart::Held(held, held_mipmaps) => {
+                    if let Some(held_mipmaps) = held_mipmaps {
+                        mipmaps = Some(held_mipmaps);
+                    }
+                    (Some(held), None)
+                }
             };
             let builds_set = known.is_none() && held.is_none();
             let index = match (known, held) {
@@ -519,7 +541,16 @@ fn work(
             let set = &sets[index].1;
             let answer = answers_with_library.map(|with_library| {
                 if with_library {
-                    Warmed::Library(PipelineLibrary::over(gpu, order.format, set.clone()))
+                    let generator = mipmaps
+                        .get_or_insert_with(|| {
+                            crate::resources::mipmap::GpuMipmapGenerator::new(gpu)
+                        })
+                        .clone();
+                    Warmed::Library(PipelineLibrary::with_mipmaps(
+                        order.format,
+                        set.clone(),
+                        generator,
+                    ))
                 } else {
                     Warmed::Set(order.format, Box::new(set.clone()))
                 }
@@ -533,17 +564,35 @@ fn work(
                 // A set that was just built is saved as soon as it is
                 // handed over: a run that ends after its first frame still
                 // spares the next run that compilation.
-                save(domain, store);
+                PipelineStore::save_contained(domain, store);
                 unsaved = false;
             }
-            if order.scope == WarmupScope::EveryKey
-                && growing.iter().all(|held| held.format != order.format)
-            {
-                growing.push_back(Growing {
-                    format: order.format,
-                    left: VecDeque::from(set.deferred(device)),
-                    unsent: 0,
-                });
+            if order.scope == WarmupScope::EveryKey {
+                if can_mipmap_wide
+                    && !mipmaps.as_ref().is_some_and(
+                        crate::resources::mipmap::GpuMipmapGenerator::has_wide_pipeline,
+                    )
+                {
+                    warm_wide_pending = true;
+                }
+                if growing.iter().all(|held| held.format != order.format) {
+                    growing.push_back(Growing {
+                        format: order.format,
+                        left: VecDeque::from(set.deferred(device)),
+                        unsent: 0,
+                    });
+                }
+            }
+            continue;
+        }
+        if warm_wide_pending {
+            warm_wide_pending = false;
+            if !domain.is_lost() {
+                let generator = mipmaps
+                    .get_or_insert_with(|| crate::resources::mipmap::GpuMipmapGenerator::new(gpu));
+                if generator.warm_wide(device) {
+                    unsaved = true;
+                }
             }
             continue;
         }
@@ -562,9 +611,16 @@ fn work(
                 .unsent
                 .saturating_add(set.build_deferred(device, which));
         }
+        let was_complete = set.is_deferred_complete();
+        if next.is_some() && held.left.is_empty() {
+            set.mark_deferred_complete();
+        }
+        let newly_completed = !was_complete && set.is_deferred_complete();
         let finished = next.is_none() || held.left.is_empty();
         let at_once = next.is_some_and(DeferredPipeline::hands_over_at_once);
-        if held.unsent > 0 && (finished || at_once || held.unsent >= HAND_OVER_EVERY) {
+        if newly_completed
+            || (held.unsent > 0 && (finished || at_once || held.unsent >= HAND_OVER_EVERY))
+        {
             held.unsent = 0;
             let warmed = Warmed::Set(held.format, Box::new(set.clone()));
             if hand_over.send(warmed).is_err() {
@@ -572,7 +628,7 @@ fn work(
             }
             // A run that ends part way through the list keeps what it
             // compiled: the next run's list finds it in the stored cache.
-            save(domain, store);
+            PipelineStore::save_contained(domain, store);
             unsaved = false;
         }
         if finished {
@@ -598,19 +654,6 @@ fn report_idle(orders: u64) {
     }
 }
 
-/// Saves the pipeline cache, off the frame path; a lost device's data is
-/// not saved. A storage that panics costs the save, not the warm-up.
-fn save(domain: &DeviceDomain, store: Option<&PipelineStore>) {
-    let Some(store) = store.filter(|_| !domain.is_lost()) else {
-        return;
-    };
-    let mut caught = FirstPanic::new();
-    caught.contain(|| store.save());
-    if let Some(payload) = caught.into_payload() {
-        discard_logged(payload, "the storage panicked saving the pipeline cache");
-    }
-}
-
 #[cfg(all(test, feature = "testing"))]
 mod tests {
     use std::sync::{Arc, mpsc};
@@ -631,8 +674,8 @@ mod tests {
 
     fn warmup_or_skip(label: &str) -> Option<(PipelineWarmup, Arc<DeviceDomain>)> {
         let domain = domain_or_skip(label)?;
-        let warmup =
-            PipelineWarmup::start(Arc::clone(&domain), None).expect("the worker's thread starts");
+        let warmup = PipelineWarmup::start(Arc::clone(&domain), None, true)
+            .expect("the worker's thread starts");
         Some((warmup, domain))
     }
 
@@ -743,7 +786,7 @@ mod tests {
         assert!(warmup.order(
             FORMAT,
             WarmupScope::EveryKey,
-            WarmupStart::Held(Box::new(first))
+            WarmupStart::Held(Box::new(first), None)
         ));
         assert!(!warmup.owes(FORMAT), "the context holds the format's set");
         let mut grown = 0;
@@ -812,7 +855,10 @@ mod tests {
         let (orders, taken) = mpsc::channel();
         let (hand_over, built) = mpsc::channel();
         let worker = std::thread::spawn(move || {
-            flui_testing::log_capture::capture(|| super::work(&domain, None, &taken, &hand_over)).1
+            flui_testing::log_capture::capture(|| {
+                super::work(&domain, None, false, &taken, &hand_over);
+            })
+            .1
         });
         let settle = |through: u64| loop {
             match built.recv() {
@@ -826,7 +872,7 @@ mod tests {
         };
         for (through, (format, scope, start)) in (1_u64..).zip([
             (FORMAT, WarmupScope::EveryKey, WarmupStart::Library),
-            (SECOND, WarmupScope::FirstFrame, WarmupStart::Set),
+            (SECOND, WarmupScope::FirstFrame, WarmupStart::Set(None)),
         ]) {
             orders
                 .send(Message::Build(Order {
@@ -868,7 +914,7 @@ mod tests {
             return;
         };
         assert!(warmup.order(FORMAT, WarmupScope::EveryKey, WarmupStart::Library));
-        assert!(warmup.order(SECOND, WarmupScope::FirstFrame, WarmupStart::Set));
+        assert!(warmup.order(SECOND, WarmupScope::FirstFrame, WarmupStart::Set(None)));
         assert!(warmup.owes(SECOND));
         let mut crossed = Vec::new();
         loop {
@@ -905,7 +951,10 @@ mod tests {
         };
         let (orders, taken) = mpsc::channel();
         let (hand_over, built) = mpsc::channel();
-        for (format, start) in [(FORMAT, WarmupStart::Library), (SECOND, WarmupStart::Set)] {
+        for (format, start) in [
+            (FORMAT, WarmupStart::Library),
+            (SECOND, WarmupStart::Set(None)),
+        ] {
             orders
                 .send(Message::Build(Order {
                     format,
@@ -918,7 +967,7 @@ mod tests {
                 .expect("the channel is open");
         }
         drop(orders);
-        super::work(&domain, None, &taken, &hand_over);
+        super::work(&domain, None, false, &taken, &hand_over);
         assert!(
             built.try_recv().is_err(),
             "the worker built nothing for a context that had gone"
@@ -951,7 +1000,7 @@ mod tests {
             }))
             .expect("the channel is open");
         drop(orders);
-        super::work(&domain, None, &taken, &hand_over);
+        super::work(&domain, None, false, &taken, &hand_over);
         assert!(
             built.try_recv().is_err(),
             "the set built for a context that had gone is handed to nobody"
@@ -1070,7 +1119,7 @@ mod tests {
             return;
         };
         let device = domain.device();
-        assert!(warmup.order(FORMAT, WarmupScope::FirstFrame, WarmupStart::Set));
+        assert!(warmup.order(FORMAT, WarmupScope::FirstFrame, WarmupStart::Set(None)));
         let mut held = next_set(&mut warmup);
         let program = flui_painting::paint::FragmentProgram::try_new(
             "held",
@@ -1101,7 +1150,7 @@ mod tests {
         assert!(warmup.order(
             FORMAT,
             WarmupScope::EveryKey,
-            WarmupStart::Held(Box::new(held.to_grow())),
+            WarmupStart::Held(Box::new(held.to_grow()), None),
         ));
         let grown = next_set(&mut warmup);
         assert!(
@@ -1122,5 +1171,40 @@ mod tests {
             1,
             "the worker's held set dropped the unregistered program list"
         );
+    }
+
+    /// When a frame-held set already built the tail of its deferred list so the
+    /// worker's final deferred entries create zero new pipelines (`unsent == 0`),
+    /// the worker still hands over the completed set once so the context's set
+    /// receives `deferred_complete == true`.
+    ///
+    /// Red-check: require `held.unsent > 0` for the final hand-over in `work`
+    /// and no `Warmed::Set` crosses for `held`, leaving `!held.is_deferred_complete()`.
+    #[test]
+    fn a_held_set_whose_deferred_entries_were_built_on_frame_still_hands_over_completion() {
+        let Some((mut warmup, domain)) = warmup_or_skip("held tail completion") else {
+            return;
+        };
+        let device = domain.device();
+        let mut held = PipelineSet::new(crate::pipelines::PipelineDevice::uncached(device), FORMAT);
+        for which in held.deferred(device) {
+            held.build_deferred(device, which);
+        }
+        assert!(
+            !held.is_deferred_complete(),
+            "on-frame builds do not mark deferred_complete by themselves"
+        );
+        assert!(warmup.order(
+            FORMAT,
+            WarmupScope::EveryKey,
+            WarmupStart::Held(Box::new(held.to_grow()), None),
+        ));
+        let completed = next_set(&mut warmup);
+        assert!(
+            completed.is_deferred_complete(),
+            "worker hands over the completed set even when unsent == 0"
+        );
+        held.absorb(*completed);
+        assert!(held.is_deferred_complete());
     }
 }

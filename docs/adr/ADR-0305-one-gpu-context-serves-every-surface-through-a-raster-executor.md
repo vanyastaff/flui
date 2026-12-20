@@ -27,10 +27,11 @@
   for the `xtask send-positions` gate only (Confirmation): the rule stands and its reader confirms
   it.
   [ADR-0456](ADR-0456-off-frame-pipeline-warmup-folds-dual-source-blends-and-retains-precompiled-programs.md)
-  for §1's warm-up and cache-save clauses only (which pipelines the worker builds, who builds a
-  second format and the keyed variants, where a worker's panic lands, what a device rebuild
-  orders, and when the pipeline cache is saved; ADR-0420 replaced them first, and ADR-0456
-  supersedes it).
+  for §1's warm-up, cache-save and rebuild-cache clauses only (which pipelines the worker builds,
+  who builds a second format and the keyed variants, where a worker's panic lands, what a device
+  rebuild orders, when the pipeline cache is saved, and whether a device rebuild starts a cold
+  cache or reseeds from the retained verified payload; ADR-0420 replaced the warm-up and
+  cache-save clauses first, and ADR-0456 supersedes it).
   [ADR-0480](ADR-0480-a-full-glyph-page-grows-before-it-evicts-and-evicts-only-at-the-device-limit.md)
   for §1's clause "An atlas entry ages by queue submission" for the glyph atlas only (how a full
   glyph page makes room, and which glyphs a frame may evict).
@@ -207,7 +208,11 @@ pub struct GpuContext {
   time on the owner thread and past it starts a cold cache, which the warm-up still saves, since
   an IO pool may run on that thread (an application whose pool the owner drives never loads
   one). A
-  lost device's data is not saved, and a rebuild starts a cold cache on the new device. This is
+  lost device's data is not saved, and a rebuild reseeds the new device's cache from the last
+  valid payload when the adapter's cache key matches, starting cold only on an adapter change,
+  validation refusal or corruption invalidation
+  ([ADR-0456](ADR-0456-off-frame-pipeline-warmup-folds-dual-source-blends-and-retains-precompiled-programs.md)
+  §6). This is
   what a driver without a disk cache of its own (Android's Vulkan drivers) needs between
   launches; lavapipe stores only a header in it.
 - **An atlas entry ages by the memory ledger's clock.** The glyph atlas follows
@@ -781,7 +786,7 @@ the facade. Every production use of `with_backend` becomes:
     `a_corrupt_stored_pipeline_cache_is_emptied_and_the_context_starts_cold`,
     `a_finished_warm_up_saves_the_pipeline_cache_for_this_adapter`,
     `a_saved_pipeline_cache_seeds_the_next_context`
-    and `a_device_rebuild_restarts_the_pipeline_cache_cold`.
+    and `a_device_rebuild_reseeds_the_pipeline_cache_for_the_same_adapter`.
 - Tests to be added through the public API, without a GPU, in `flui-engine`'s `tests/` against
   the testing backend: `a_full_lifecycle_queue_returns_the_command`,
   `a_stale_slot_id_is_refused_after_detach`,

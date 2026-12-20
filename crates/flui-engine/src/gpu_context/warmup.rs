@@ -119,15 +119,18 @@ impl GpuContext {
                 let refused = self.faults.worker_thread_refused;
                 #[cfg(not(test))]
                 let refused = false;
+                let can_mipmap_wide = self.can_mipmap_wide;
                 self.warmup = (!refused)
                     .then(|| {
                         crate::pipelines::warmup::PipelineWarmup::start(
                             Arc::clone(&self.domain),
                             self.pipeline_store.clone(),
+                            can_mipmap_wide,
                         )
                     })
                     .flatten();
             }
+            let mipmaps = self.library_mut().map(|held| held.mipmaps().clone());
             let held = self
                 .library_mut()
                 .and_then(|held| held.set(format).map(PipelineSet::to_grow));
@@ -139,9 +142,9 @@ impl GpuContext {
                 warmup.panic_in_next_order();
             }
             let start = if let Some(held) = held {
-                WarmupStart::Held(Box::new(held))
+                WarmupStart::Held(Box::new(held), mipmaps)
             } else if has_library || warmup.owes_library() {
-                WarmupStart::Set
+                WarmupStart::Set(mipmaps)
             } else {
                 WarmupStart::Library
             };
@@ -259,9 +262,12 @@ impl GpuContext {
         match warmed {
             Warmed::Library(mut library) => {
                 library.adopt_programs(&programs);
-                match self.library_mut() {
-                    Some(held) => held.adopt_library(library),
-                    None => self.pipelines = Some(library),
+                if let Some(painter) = self.painter.as_mut() {
+                    painter.adopt_library(library);
+                } else if let Some(held) = self.pipelines.as_mut() {
+                    held.adopt_library(library);
+                } else {
+                    self.pipelines = Some(library);
                 }
             }
             Warmed::Set(format, mut set) => {
@@ -289,6 +295,29 @@ impl GpuContext {
             Some(painter) => Some(painter.pipelines_mut()),
             None => self.pipelines.as_mut(),
         }
+    }
+
+    #[cfg(feature = "testing")]
+    pub(crate) fn seed_unwarmed_library(&mut self, format: wgpu::TextureFormat) {
+        let library = PipelineLibrary::on_frame(self.domain.device(), self.driver_cache(), format);
+        let _ = library.take_pipeline_builds();
+        self.pipelines = Some(library);
+    }
+
+    #[cfg(feature = "testing")]
+    pub(crate) fn select_library_format(&mut self, format: wgpu::TextureFormat) {
+        let domain = Arc::clone(&self.domain);
+        if let Some(library) = self.library_mut() {
+            library.select(domain.device(), format);
+            let _ = library.take_pipeline_builds();
+        }
+    }
+
+    #[cfg(feature = "testing")]
+    pub(crate) fn take_library_pipeline_builds(&mut self) -> u32 {
+        self.library_mut()
+            .as_deref()
+            .map_or(0, PipelineLibrary::take_pipeline_builds)
     }
 
     #[inline(never)]
@@ -489,19 +518,65 @@ impl GpuContext {
                 self.take_warmed(warmed);
             }
         }
+        let can_mipmap_wide = self.can_mipmap_wide;
+        let already_complete = match self.library_mut() {
+            Some(library) => {
+                if library.is_deferred_complete(can_mipmap_wide) {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    let needs_save = library.take_unsaved_builds();
+                    #[cfg(target_arch = "wasm32")]
+                    let needs_save = false;
+                    Some(needs_save)
+                } else {
+                    None
+                }
+            }
+            None => return false,
+        };
+        if let Some(needs_save) = already_complete {
+            #[cfg(not(target_arch = "wasm32"))]
+            if needs_save {
+                PipelineStore::save_contained(&self.domain, self.pipeline_store.as_ref());
+            }
+            #[cfg(target_arch = "wasm32")]
+            let _ = needs_save;
+            return false;
+        }
         let started = web_time::Instant::now();
         let domain = Arc::clone(&self.domain);
         let device = domain.device();
-        let Some(library) = self.library_mut() else {
-            return false;
-        };
         let mut built = false;
-        for set in library.sets_mut() {
-            for which in set.deferred(device) {
-                if built && started.elapsed() >= budget {
-                    return true;
+        if let Some(library) = self.library_mut() {
+            if can_mipmap_wide
+                && !library.mipmaps().has_wide_pipeline()
+                && library.mipmaps().warm_wide(device)
+            {
+                built = true;
+                #[cfg(not(target_arch = "wasm32"))]
+                library.mark_unsaved_builds();
+            }
+            for set in library.sets_mut() {
+                if set.is_deferred_complete() {
+                    continue;
                 }
-                built |= set.build_deferred(device, which) > 0;
+                for which in set.deferred(device) {
+                    if built && started.elapsed() >= budget {
+                        return true;
+                    }
+                    if set.build_deferred(device, which) > 0 {
+                        built = true;
+                    }
+                }
+                set.mark_deferred_complete();
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                if built {
+                    library.mark_unsaved_builds();
+                }
+                if library.take_unsaved_builds() {
+                    PipelineStore::save_contained(&domain, self.pipeline_store.as_ref());
+                }
             }
         }
         false

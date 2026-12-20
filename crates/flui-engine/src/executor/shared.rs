@@ -51,6 +51,8 @@ pub(crate) enum Lifecycle {
         inbox: Arc<SlotInbox>,
     },
     RetryDevice(crate::device::GpuDevice),
+    RegisterFragmentProgram(crate::ProgramDraws),
+    UnregisterFragmentProgram(flui_painting::paint::FragmentProgram),
 }
 
 impl Lifecycle {
@@ -72,6 +74,12 @@ impl Lifecycle {
             Self::Restore { slot, surface, .. } => RasterCommand::Restore { slot, surface },
             Self::Detach { slot, .. } => RasterCommand::Detach { slot },
             Self::RetryDevice(device) => RasterCommand::RetryDevice { device },
+            Self::RegisterFragmentProgram(draws) => {
+                RasterCommand::RegisterFragmentProgram { draws }
+            }
+            Self::UnregisterFragmentProgram(program) => {
+                RasterCommand::UnregisterFragmentProgram { program }
+            }
         }
     }
 }
