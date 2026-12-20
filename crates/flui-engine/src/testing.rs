@@ -308,6 +308,17 @@ pub fn record_scene_version(
     Ok(())
 }
 
+/// Records a fragment program's nine-cell past-box mesh fill into `painter`,
+/// exposing `DrawBatcher::fill_past_box` to warm-frame allocation tests.
+pub fn record_fill_past_box(
+    painter: &mut FramePainter,
+    uv_box: flui_foundation::geometry::Rect<f64>,
+    cover: flui_foundation::geometry::Rect<f64>,
+    paint: &flui_painting::paint::Paint,
+) -> bool {
+    painter.record_fill_past_box(uv_box, cover, paint)
+}
+
 use std::{collections::VecDeque, sync::Arc, time::Duration};
 
 use parking_lot::Mutex;

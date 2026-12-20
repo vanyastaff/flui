@@ -81,14 +81,16 @@ fn shadeFragment(in: VertexOutput) -> ShadedFragment {
     user_color.a = user_color.a * flui_host.paint_meta.x;
 
     let clip_alpha = clipAlphaFromTable(in.clip_position.xy, in.world_pos, flui_host.flags.x);
-    let raw_box_alpha = ellipticalRoundedBoxCoverage(
-        centered_pos,
-        box_derivatives,
-        flui_host.bounds.zw * 0.5,
-        flui_host.corner_radii,
-        flui_host.corner_radii_y,
-    );
-    let box_alpha = select(raw_box_alpha, 1.0, flui_host.flags.z != 0u);
+    var box_alpha = 1.0;
+    if (flui_host.flags.z == 0u) {
+        box_alpha = ellipticalRoundedBoxCoverage(
+            centered_pos,
+            box_derivatives,
+            flui_host.bounds.zw * 0.5,
+            flui_host.corner_radii,
+            flui_host.corner_radii_y,
+        );
+    }
 
     var shaded: ShadedFragment;
     shaded.color = user_color;

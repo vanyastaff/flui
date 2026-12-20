@@ -114,13 +114,11 @@ fn shadeFragment(in: VertexOutput) -> ShadedFragment {
     );
     let edge_alpha = gradientEdgeCoverage(
         in.stop_count,
-        ellipticalRoundedBoxCoverage(
-            centered_pos,
-            box_derivatives,
-            in.rect_size * 0.5,
-            in.corner_radii,
-            in.corner_radii_y,
-        ),
+        centered_pos,
+        box_derivatives,
+        in.rect_size * 0.5,
+        in.corner_radii,
+        in.corner_radii_y,
     );
 
     // Compute canonical angle in [0, 2*PI) clockwise from +X.

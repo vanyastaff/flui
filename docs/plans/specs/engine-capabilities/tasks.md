@@ -77,7 +77,7 @@
 | T45. Одно покрытие полупрозрачного штриха | EC25 | новый, внутри ADR-0454 | не начата | T1 |
 | T46. Тень формы по свёртке | EC3 | [ADR-0479](../../../adr/ADR-0479-a-shapes-blur-is-its-convolution-with-the-gaussian-integrated-row-by-row.md), принят | сделана: тесты `shape_shadow_readback.rs` и `a_rectangle_spelled_as_lines_shadows_like_the_analytic_rectangle`, замер `shadow_fill` | нет |
 | T47. Покрытие формы уже пикселя | EC1 | не нужен (внутри ADR-0103) | сделана (`subpixelShape`, `bandCoverage` в `include/sdf.wgsl`, `band_sides_stay_apart` в `bands.rs`; тесты `tests/thin_shape_coverage.rs`, `a_thin_band_is_an_instance_only_where_its_sides_stay_two_pixels_apart`, модуль `painter/tests/thin_early_z.rs`) | нет |
-| T48. Цена SDF-шейдера | EC12 | не нужен | не начата | T14 |
+| T48. Цена SDF-шейдера | EC12 | не нужен | сделана: производные вынесены в однородный поток на входе, ветвления по `clip_id == 0`, `clip_kind`, `is_superellipse`, `point_weight` и биту сетки обходят неактивные поля без добавления конвейеров (24 / 196, от `-46,7%` до `-60,5%` на RTX 3070 Ti), `fill_past_box` и `ShaderFillOp` без кучи; проверка в разделе задачи | T14 |
 | T49. Аналитический штрих с эллиптическими углами | EC3 | не нужен (внутри [ADR-0427](../../../adr/ADR-0427-a-rounded-box-and-its-concentric-border-are-one-analytic-instance-and-early-z-reorders-runs-that-do-not-overlap.md) §1) | сделана: тесты `elliptical_stroke_readback.rs` | нет |
 
 Порядок задач задаёт раздел «Программа по направлениям». Задача, начатая до него (T1 в
@@ -109,7 +109,7 @@
 | 12 | Композиция слоёв | 18 | M35, M39 | T17, T18, T37 | F: код T17 и T18 под принятыми записями; T37 не начата | IMPROVE | [ADR-0465](../../../adr/ADR-0465-a-canvas-op-recorded-under-a-perspective-row-is-refused-at-recording-and-perspective-is-drawn-by-a-transform-layer.md) |
 | 13 | Геометрия | 5 | M3, M6, M7 | T27, T38, T8 | E: ADR-0466 предложен; T8 сделана по принятому ADR-0457 | IMPROVE | [ADR-0466](../../../adr/ADR-0466-a-cached-path-mesh-above-a-size-lives-on-the-gpu-and-a-draw-of-it-uploads-only-its-transform-and-colour.md) |
 | 14 | Тесселяция | 6 | M4, M5 | T7 (митра, точки), T45 | G: код и тесты слиты (#4115); новая запись не нужна, ADR-0455 §3, §4 переписан | IMPROVE (открытая ломаная, охват митры, lyon 1.0.23) | [ADR-0455](../../../adr/ADR-0455-paint-carries-mask-blur-miter-limit-and-point-cap-shape.md) §3, §4 |
-| 15 | SDF | 7 | M1, M2, M19 | T3, T46, T47, T48, T49 | D: тень фигуры получила ADR-0479 (T46) | IMPROVE (тень формы, тонкие формы, цена шейдера) | [ADR-0427](../../../adr/ADR-0427-a-rounded-box-and-its-concentric-border-are-one-analytic-instance-and-early-z-reorders-runs-that-do-not-overlap.md) |
+| 15 | SDF | 7 | M1, M2, M19 | T3, T46, T47, T48, T49 | G: ADR-0479 принят, T3, T46, T47 и T49 на main, T48 на ветке `engine/sdf-shader-cost` | IMPROVE (тень формы, тонкие формы, цена шейдера) | [ADR-0427](../../../adr/ADR-0427-a-rounded-box-and-its-concentric-border-are-one-analytic-instance-and-early-z-reorders-runs-that-do-not-overlap.md) |
 | 16 | Сглаживание | 8 | M8–M11 | T1, T45 | G: код сделан и слит с main в PR #4097, эталоны обновлены; ждёт замера `path_scene` | IMPROVE (решение ADR-0454 строится) | [ADR-0454](../../../adr/ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md) |
 | 17 | Краски и режимы смешивания | 9 | M12–M15, M20, M21 | T9, T39, T26 | E: запись предложена | IMPROVE | [ADR-0467](../../../adr/ADR-0467-a-fragment-program-reads-up-to-four-images-and-draws-as-a-filter-with-a-declared-reach.md) |
 | 18 | Фильтры | 11 | M16–M18 | T16, T29, T40 | E: запись принята, T16 и T29 сделаны | IMPROVE | [ADR-0468](../../../adr/ADR-0468-a-backdrop-filter-runs-any-image-filter-chain-planned-against-the-live-attachment.md) |
@@ -2455,12 +2455,46 @@
 
 ### T48. Цена SDF-шейдера
 
-- **Что:** замер времени на GPU шейдера прямоугольника: обе ветки `select` скругления и
-  суперэллипса в `rect_instanced.wgsl:167-179`, и три поля `clipAlpha` при `clip_id = 0`. По
-  замеру суперэллипс и клип получают свои ключи конвейера, как эллиптический вариант.
-- **Проверка:** перф-сценарий с метками времени до и после; производные остаются в однородном
-  потоке (AGENTS.md).
+- **Что:** замер времени на GPU шейдеров прямоугольника, клипа и сеток градиентов: обе ветки
+  `select` скругления и суперэллипса в `rect_instanced.wgsl`, три поля `clipAlpha` при
+  `clip_id = 0` и `ellipticalRoundedBoxCoverage` на треугольниках сетки. Устранение неактивных
+  веток без нарушения однородности производных и без роста числа конвейеров, плюс запись
+  `fill_past_box` и `ShaderFillOp` без выделений в куче на тёплом кадре.
+- **Проверка:** перф-сценарий с метками времени GPU до и после (`GpuTimestamps`), статическая
+  проверка однородности производных по правилам WebGPU / Tint и тест нулевых выделений тёплого
+  кадра.
 - **Зависит от:** T14 (кольцо меток).
+- **Сделано:**
+  - `clipAlphaFromTable` (`include/clip_table.wgsl`) и `shape.wgsl` берут
+    `screenDerivatives(world_pos)` на первой строке в однородном потоке, обходят чтение
+    `clip_table` и расчёт полей при `clip_id = 0` и вычисляют в `clipAlpha` (`include/clip.wgsl`)
+    только выбранный `clip_kind` (`1` круговое скругление, `2` суперэллипс, `3` эллиптическое
+    скругление) без нормали при `Clip::HardEdge`;
+  - `rect_instanced.wgsl` берёт `screenDerivatives(p)` и `clipAlphaFromTable` до ветвлений по
+    `aliased`, `band` и `is_superellipse`, а `subpixelShape` (`include/sdf.wgsl`) пропускает
+    обращение якобиана 2x2 и `spanInPixel` при `point_weight <= 0` (любая форма от двух пикселей
+    устройства по длинной оси);
+  - `gradientEdgeCoverage` (`include/coverage.wgsl`), `image_shader.wgsl` и
+    `fragment_program_host.wgsl` возвращают `1.0` для сеток до вызова
+    `ellipticalRoundedBoxCoverage`;
+  - замер `GpuFrameTime` на NVIDIA GeForce RTX 3070 Ti (Dx12, `1920x1080`, `2 000` фигур, `30`
+    кадров после `5` кадров прогрева, `sdf_fragment_workloads_publish_gpu_timestamps` с
+    `FLUI_SDF_BENCH_FULL=1`, пресеты в `sdf_workload_presets_match_documented_bars`):
+    - `rect_instanced_clip_id_0`: медиана `162 481,2 мкс` до и `83 716,1 мкс` после (`-48,5%`,
+      `1,94x`);
+    - `rect_instanced_circular_clip`: медиана `179 577,9 мкс` до и `95 693,8 мкс` после (`-46,7%`,
+      `1,88x`);
+    - `linear_gradient_mesh_triangles`: медиана `126 887,9 мкс` до и `50 154,5 мкс` после
+      (`-60,5%`, `2,53x`);
+    отдельные ключи конвейеров для суперэллипса и клипа не понадобились, бюджет конвейеров остался
+    `24` при старте и `196` всего;
+  - тест `every_implicit_derivative_runs_in_tint_uniform_control_flow` (`shaders.rs`) проверяет все
+    собранные фрагментные шейдеры по строгим правилам WebGPU / Chromium Tint (`@interpolate(flat)`
+    неоднороден, `discard` и неоднородный ранний выход делают хвост неоднородным);
+  - `DrawBatcher::fill_past_box`, `ShaderFillMesh::PastBox` и встроенный
+    `DrawItem::ShaderFill(ShaderFillOp)` записываются на стеке без выделений в куче
+    (`warm_clipped_fragment_program_and_fill_past_box_allocate_nothing`: `0` выделений, `0` байт,
+    `0` сборок конвейеров в кадре).
 
 ### T49. Аналитический штрих с эллиптическими углами
 

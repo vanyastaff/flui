@@ -201,14 +201,16 @@ fn shadeFragment(in: VertexOutput) -> ShadedFragment {
     let dpx_dx = dpdx(img_px);
     let dpx_dy = dpdy(img_px);
     let clip_alpha = clipAlphaFromTable(in.clip_position.xy, in.world_pos, img_u.flags.z);
-    let raw_box_alpha = ellipticalRoundedBoxCoverage(
-        centered_pos,
-        box_derivatives,
-        img_u.bounds.zw * 0.5,
-        img_u.corner_radii,
-        img_u.corner_radii_y,
-    );
-    let box_alpha = select(raw_box_alpha, 1.0, (img_u.flags.w & FLAG_MESH) != 0u);
+    var box_alpha = 1.0;
+    if ((img_u.flags.w & FLAG_MESH) == 0u) {
+        box_alpha = ellipticalRoundedBoxCoverage(
+            centered_pos,
+            box_derivatives,
+            img_u.bounds.zw * 0.5,
+            img_u.corner_radii,
+            img_u.corner_radii_y,
+        );
+    }
 
     let use_mip_lod = (img_u.flags.w & FLAG_MIP_LOD) != 0u;
     let is_standalone = (img_u.flags.w & FLAG_STANDALONE) != 0u;
