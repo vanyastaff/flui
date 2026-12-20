@@ -624,13 +624,6 @@ fn host_module_source(program: &FragmentProgram) -> String {
 ///
 /// # Errors
 /// [`crate::Error::InvalidFragmentShader`] when `naga` rejects the program.
-#[cfg_attr(
-    target_arch = "wasm32",
-    expect(
-        clippy::unnecessary_wraps,
-        reason = "the native check fails; wasm32 has none and shares the signature"
-    )
-)]
 pub fn validate_program(program: &FragmentProgram) -> Result<()> {
     #[cfg(not(target_arch = "wasm32"))]
     validate_host_module(&host_module_source(program), program.label())?;
