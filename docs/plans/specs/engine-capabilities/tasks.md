@@ -2020,11 +2020,13 @@
     отказывает рисованию с таким градиентом одной командой и считает его в
     `RefusedOps::gradients` (`PaintVerdict`, `DrawOp::every_paint`; ADR-0306 §4 переписан);
     градиент без цветов тоже отказ, а не заливка цветом краски;
-  - в движке `gradient_rule` (остановки через `check_stops`, их упаковка в `f32`, круги
+  - в движке `gradient_rule` (остановки через `check_stops`, их конечность, круги
     радиального, углы развёртки) и `validate_gradient_payload` (правило и упаковка по границам)
     одни для заливки формы и пути, размытия маски и маски шейдером (`supported_mask_shader`
-    зовёт ту же функцию); `shader_to_gradient_stops` берёт позиции из проверенных остановок и
-    больше их не расставляет;
+    проверяет `gradient_rule`, `end_shader_mask` вызывает `validate_gradient_payload` по
+    `source_bounds`); `Shader::InColorSpace` хранит плоский `ColorSpaceGradient` без вложенности;
+    `shader_to_gradient_stops` зажимает конечные позиции в `[0, 1]` и больше не расставляет
+    отсутствующие;
   - альфа краски масштабирует цвета градиента, как у изображения и программы
     (`shader_to_gradient_stops(_, opacity)`); сплошной шейдер по-прежнему несёт весь свой цвет
     (`painter_solid_shaders_use_effective_colors_for_compositing`); `BoxDecoration` и

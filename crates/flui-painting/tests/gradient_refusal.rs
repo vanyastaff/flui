@@ -124,6 +124,40 @@ pub(crate) fn check_stops_states_the_gradient_rule() {
     assert!(matches!(inner, Shader::LinearGradient { .. }));
     assert_eq!(rewrapped.color_count(), 2);
     assert_eq!(rewrapped.check_stops(), Ok(()));
+
+    #[cfg(feature = "serde")]
+    {
+        let encoded = serde_json::to_value(&rewrapped).expect("serializes");
+        let decoded: Shader = serde_json::from_value(encoded.clone()).expect("round-trips");
+        assert_eq!(decoded, rewrapped);
+
+        let nested = serde_json::json!({
+            "InColorSpace": {
+                "shader": encoded,
+                "color_space": "Oklab"
+            }
+        });
+        assert!(
+            serde_json::from_value::<Shader>(nested).is_err(),
+            "nested InColorSpace must fail deserialization"
+        );
+
+        let solid = serde_json::to_value(Shader::solid(Color::RED)).expect("serializes solid");
+        let wrapped_solid = serde_json::json!({
+            "InColorSpace": {
+                "shader": solid,
+                "color_space": "Oklab"
+            }
+        });
+        assert!(
+            serde_json::from_value::<Shader>(wrapped_solid).is_err(),
+            "InColorSpace over non-gradient must fail deserialization"
+        );
+
+        // Thread-local recursion guard resets on error so later deserializations succeed.
+        let again: Shader = serde_json::from_value(encoded).expect("guard reset after error");
+        assert_eq!(again, rewrapped);
+    }
 }
 
 /// A rect, a path and a paint fill whose gradient's stops are out of order,
