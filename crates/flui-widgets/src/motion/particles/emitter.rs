@@ -435,7 +435,8 @@ impl CustomPainter for ParticlePainter {
             vec![atlas.sprite; transforms.len()],
             transforms,
             Some(colors),
-            BlendMode::SrcOver,
+            // Each particle's colour tints its sprite.
+            BlendMode::Modulate,
             None,
         );
     }

@@ -1281,8 +1281,9 @@ fn dashed_curves_and_phase_follow_contour_length() {
     use flui_painting::{paint::Paint, paint::Path, styling::Color};
 
     let (device, queue) = test_device_and_queue();
-    // The first contour consumes twelve units: phase four then starts the
-    // second contour at phase zero. Spatial distance between contours is free.
+    // Each contour restarts the pattern at `phase`: at phase 4 into `[8, 8]`,
+    // both `(8..20)` and `(32..44)` draw 4 units of dash (`8..12`, `32..36`)
+    // followed by 8 units of gap (`12..20`, `36..44`), so `x = 38` is gap.
     for phase in [4.0, -12.0] {
         let mut path = Path::new();
         for (start, end) in [(8.0, 20.0), (32.0, 44.0)] {
@@ -1295,7 +1296,13 @@ fn dashed_curves_and_phase_follow_contour_length() {
                 &Paint::stroke(Color::RED, 4.0).with_dash(vec![8.0, 8.0], phase),
             );
         });
-        for (x, red) in [(10, true), (16, false), (34, true), (42, false)] {
+        for (x, red) in [
+            (10, true),
+            (16, false),
+            (34, true),
+            (38, false),
+            (42, false),
+        ] {
             assert_eq!(
                 pixel_at(&pixels, 64, x, 16),
                 [if red { 255 } else { 0 }, 0, 0, 255],
@@ -1708,6 +1715,7 @@ fn advanced_sibling_segments_charge_one_frame_budget() {
             &[sprite],
             &[Matrix4::IDENTITY],
             None,
+            BlendMode::Modulate,
             Some(&multiply),
         ),
     };
@@ -1743,6 +1751,7 @@ fn advanced_sibling_segments_charge_one_frame_budget() {
         &[sprite, sprite],
         &[Matrix4::IDENTITY, Matrix4::translation(f64::NAN, 0.0, 0.0)],
         None,
+        BlendMode::Modulate,
         Some(&multiply),
     );
     assert_eq!(
@@ -1774,6 +1783,7 @@ fn advanced_sibling_segments_charge_one_frame_budget() {
         &[Rect::from_xywh(0.0, 0.0, 4.0, 4.0)],
         &[Matrix4::IDENTITY],
         None,
+        BlendMode::Modulate,
         Some(&multiply),
     );
     assert!(

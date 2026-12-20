@@ -58,6 +58,7 @@ fn counters(base: u64) -> RasterCounters {
     counters.color_glyphs_unplaced = base + 22;
     counters.scene3d_viewports_clamped = base + 23;
     counters.svg_glyphs_drawn_as_fallback = base + 24;
+    counters.dashed_strokes_drawn_solid = base + 25;
     counters.phases = phases(base);
     counters
 }
@@ -122,6 +123,7 @@ fn a_sum_adds_each_count_and_keeps_the_higher_level() {
     expected.color_glyphs_unplaced = 122 + 22;
     expected.scene3d_viewports_clamped = 123 + 23;
     expected.svg_glyphs_drawn_as_fallback = 124 + 24;
+    expected.dashed_strokes_drawn_solid = 125 + 25;
     let mut expected_phases = RasterPhases::default();
     expected_phases.plan = PhaseTime::Micros(130 + 30);
     expected_phases.record = PhaseTime::Micros(131 + 31);
@@ -171,6 +173,7 @@ fn a_sum_saturates_every_count() {
     full.ktx2_images_refused = u64::MAX;
     full.color_glyphs_unplaced = u64::MAX;
     full.svg_glyphs_drawn_as_fallback = u64::MAX;
+    full.dashed_strokes_drawn_solid = u64::MAX;
     full.inbox_wait_us = u64::MAX;
     full.raster_cpu_us = u64::MAX;
     full.chunks_left_out = u64::MAX;
@@ -197,6 +200,7 @@ fn a_sum_saturates_every_count() {
     assert_eq!(sum.ktx2_images_refused, u64::MAX);
     assert_eq!(sum.color_glyphs_unplaced, u64::MAX);
     assert_eq!(sum.svg_glyphs_drawn_as_fallback, u64::MAX);
+    assert_eq!(sum.dashed_strokes_drawn_solid, u64::MAX);
     assert_eq!(sum.inbox_wait_us, u64::MAX);
     assert_eq!(sum.raster_cpu_us, u64::MAX);
     assert_eq!(sum.chunks_left_out, u64::MAX);

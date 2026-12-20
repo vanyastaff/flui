@@ -862,16 +862,19 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   iterator for the normal and advanced routes
   (`warm_path_recording_has_no_per_draw_vertex_allocation`,
   `cached_paths_reconstruct_colour_and_transform`).
-- **Dashes follow contours.** Dashing walks Lyon's flattened events: a closed contour includes
-  its closing edge, a dash ends before a disconnected contour, phase continues by travelled
-  length, and one dash through a closed contour's start is joined, not capped
-  (`dashed_closed_contour_has_its_closing_edge`, `dashed_contours_do_not_bridge`,
-  `dashed_curves_and_phase_follow_contour_length`, `uninterrupted_closed_dash_uses_miter_join`,
-  `exact_perimeter_closed_dash_uses_miter_join`, `wrapped_closed_dash_uses_miter_join`,
-  `closed_dash_gap_keeps_seam_open`). A non-finite segment length, or a step that cannot advance
-  the `f64` offset, refuses the whole stroke (`invalid_dashed_contour_recovers`,
-  `dashed_intervals_that_cannot_advance_refuse_the_whole_stroke`); a stroke past
-  `MAX_DASH_SEGMENTS` dash subpaths is drawn solid.
+- **Dashes follow contours.** `DashCut::cut` splits curves at the dash's ends so lyon strokes the
+  curve itself at the stroke's tolerance in one call: a closed contour includes its closing edge,
+  each contour restarts the pattern at `phase`, a zero-length dash draws a dot under a round or
+  square cap, a zero-length gap keeps the subpath continuous, and a dash spanning or meeting a
+  closed contour's start is joined, not capped (`dashed_closed_contour_has_its_closing_edge`,
+  `dashed_contours_do_not_bridge`, `dashed_curves_and_phase_follow_contour_length`,
+  `uninterrupted_closed_dash_uses_miter_join`, `exact_perimeter_closed_dash_uses_miter_join`,
+  `wrapped_closed_dash_uses_miter_join`, `closed_dash_gap_keeps_seam_open`). A non-finite segment
+  length, or a step that cannot advance the `f64` offset, refuses the whole stroke
+  (`invalid_dashed_contour_recovers`,
+  `dashed_intervals_that_cannot_advance_refuse_the_whole_stroke`); an invalid pattern, a stroke
+  past `MAX_DASH_SEGMENTS` (4096) dashes or a walk past `MAX_DASH_INTERVAL_TRANSITIONS` (16384)
+  intervals draws solid and increments `RasterCounters::dashed_strokes_drawn_solid`.
 
 ### Images
 

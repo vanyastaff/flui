@@ -231,6 +231,8 @@ fn sampledImage(in: VertexOutput) -> vec4<f32> {
         }
     }
 
+    tex_color = postFilterSampledImage(tex_color);
+
     // Apply tint (multiply)
     tex_color = tex_color * in.tint;
 

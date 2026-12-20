@@ -229,11 +229,13 @@ impl DrawBatcher {
 
         // Flatten at the transform's scale so curves do not facet on a scaled frame.
         self.prime_tessellator_scale(state);
-        match self
-            .tessellator
-            .tessellate_flui_path_fill(path, &Paint::fill(Color::WHITE))
-        {
-            Ok((vertices, indices)) => Self::divert_path_shadow(
+        if let Some((vertices, indices)) = tessellate_outline(
+            &mut self.tessellator,
+            target.segment,
+            path,
+            &Paint::fill(Color::WHITE),
+        ) {
+            Self::divert_path_shadow(
                 target,
                 state,
                 vertices.iter().copied(),
@@ -245,10 +247,7 @@ impl DrawBatcher {
                     blur_style: flui_painting::paint::BlurStyle::Normal,
                     blend_mode: BlendMode::SrcOver,
                 },
-            ),
-            Err(e) => {
-                tracing::error!("Failed to tessellate shadow path: {}", e);
-            }
+            );
         }
     }
 
@@ -951,13 +950,12 @@ impl DrawBatcher {
     ///
     /// 1. Prime the tessellator flatten-tolerance from the current CTM scale.
     ///    A gradient or solid shader then takes `draw_shaded_path` instead.
-    /// 2. **Dashed-stroke early return** — dashes are not cached (the pattern
-    ///    affects geometry but is not part of the cache key; caching
-    ///    would collide a solid and a dashed stroke of the same path).
-    /// 3. **Cache hit** — reconstruct `Vertex`s from UNTRANSFORMED cached
-    ///    positions with the *current* `paint.color`, then submit.
-    /// 4. **Cache miss** — tessellate fill or stroke, extract untransformed
-    ///    positions, store in cache, then submit.
+    /// 2. **Cache hit**: reconstruct `Vertex`s from UNTRANSFORMED cached
+    ///    positions with the *current* `paint.color`, then submit. A dashed
+    ///    stroke is cached under its pattern.
+    /// 3. **Cache miss**: refuse a path the tessellator cannot take
+    ///    ([`tessellate_outline`]), tessellate the fill, stroke or dashed
+    ///    stroke, store its untransformed positions, then submit.
     pub(crate) fn draw_path(
         &mut self,
         target: &mut RecordTarget<'_>,
@@ -1041,33 +1039,23 @@ impl DrawBatcher {
                 }
             }
 
-            if let Some(sigma) = device_mask_sigma(state, filter) {
-                let result = if paint.style == PaintStyle::Fill {
-                    self.tessellator.tessellate_flui_path_fill(path, paint)
-                } else if let Some(ref dash) = paint.dash_pattern {
-                    self.tessellator
-                        .tessellate_flui_path_dashed_stroke(path, paint, dash)
-                } else {
-                    self.tessellator.tessellate_flui_path_stroke(path, paint)
-                };
-                match result {
-                    Ok((vertices, indices)) => Self::divert_path_shadow(
-                        target,
-                        state,
-                        vertices.iter().copied(),
-                        indices,
-                        PathShadowStyle {
-                            sigma,
-                            offset: [0.0, 0.0],
-                            color: paint.color.to_rgba_f32_array(),
-                            blur_style: filter.style(),
-                            blend_mode: paint.blend_mode,
-                        },
-                    ),
-                    Err(e) => {
-                        tracing::warn!("Failed to tessellate mask-filtered path: {}", e);
-                    }
-                }
+            if let Some(sigma) = device_mask_sigma(state, filter)
+                && let Some((vertices, indices)) =
+                    tessellate_outline(&mut self.tessellator, target.segment, path, paint)
+            {
+                Self::divert_path_shadow(
+                    target,
+                    state,
+                    vertices.iter().copied(),
+                    indices,
+                    PathShadowStyle {
+                        sigma,
+                        offset: [0.0, 0.0],
+                        color: paint.color.to_rgba_f32_array(),
+                        blur_style: filter.style(),
+                        blend_mode: paint.blend_mode,
+                    },
+                );
             }
             return;
         }
@@ -1082,35 +1070,9 @@ impl DrawBatcher {
             return;
         }
 
-        // Dashed strokes cannot use the path cache: the dash pattern affects
-        // geometry but is not part of the cache key, so caching would
-        // collide a solid and a dashed stroke of the same path.
-        if paint.style != PaintStyle::Fill
-            && let Some(ref dash) = paint.dash_pattern
-        {
-            match self
-                .tessellator
-                .tessellate_flui_path_dashed_stroke(path, paint, dash)
-            {
-                Ok((vertices, indices)) => {
-                    Self::submit_transformed_geometry(
-                        target,
-                        state,
-                        vertices.iter().copied(),
-                        indices,
-                        PipelineKey::from_paint(paint),
-                    );
-                }
-                Err(e) => {
-                    tracing::warn!("Failed to tessellate dashed path stroke: {}", e);
-                }
-            }
-            return;
-        }
-
-        // Key from path geometry + paint tessellation parameters + the
-        // quantized world scale (so a scale-1 entry is not reused at a
-        // larger scale with scale-1 chord density).
+        // Key from path geometry, the paint's tessellation parameters and dash
+        // pattern, and the bucketed world scale (so a scale-1 entry is not
+        // reused at a larger scale with scale-1 chord density).
         let key = self.path_cache.key(path, paint, max_scale);
 
         // Check cache for already-tessellated geometry.
@@ -1134,32 +1096,24 @@ impl DrawBatcher {
         }
 
         // Cache miss: tessellate and store.
-        let result = if paint.style == PaintStyle::Fill {
-            self.tessellator.tessellate_flui_path_fill(path, paint)
-        } else {
-            self.tessellator.tessellate_flui_path_stroke(path, paint)
+        let Some((vertices, indices)) =
+            tessellate_outline(&mut self.tessellator, target.segment, path, paint)
+        else {
+            return;
         };
+        self.scratch_positions.clear();
+        self.scratch_positions
+            .extend(vertices.iter().map(|v| v.position));
+        self.path_cache
+            .insert_slices(&key, &self.scratch_positions, indices);
 
-        match result {
-            Ok((vertices, indices)) => {
-                self.scratch_positions.clear();
-                self.scratch_positions
-                    .extend(vertices.iter().map(|v| v.position));
-                self.path_cache
-                    .insert_slices(&key, &self.scratch_positions, indices);
-
-                Self::submit_transformed_geometry(
-                    target,
-                    state,
-                    vertices.iter().copied(),
-                    indices,
-                    PipelineKey::from_paint(paint),
-                );
-            }
-            Err(e) => {
-                tracing::warn!("Failed to tessellate path: {}", e);
-            }
-        }
+        Self::submit_transformed_geometry(
+            target,
+            state,
+            vertices.iter().copied(),
+            indices,
+            PipelineKey::from_paint(paint),
+        );
     }
 
     /// Record a path whose paint carries a gradient shader.
@@ -1170,8 +1124,8 @@ impl DrawBatcher {
     /// exactly as it does for a rounded box. The outline draws in a four-sample
     /// pass, like the solid tessellated route (ADR-0454 §2).
     ///
-    /// Undashed outlines share the solid route's path cache: an entry is
-    /// local geometry, independent of how it is painted.
+    /// Outlines share the solid route's path cache: an entry is local
+    /// geometry, independent of how it is painted.
     fn draw_shaded_path(
         &mut self,
         target: &mut RecordTarget<'_>,
@@ -1180,49 +1134,22 @@ impl DrawBatcher {
         paint: &Paint,
         max_scale: f32,
     ) {
-        if paint.style != PaintStyle::Fill
-            && let Some(dash) = &paint.dash_pattern
-        {
-            match self
-                .tessellator
-                .tessellate_flui_path_dashed_stroke(path, paint, dash)
-            {
-                Ok((vertices, indices)) => {
-                    self.scratch_positions.clear();
-                    self.scratch_positions
-                        .extend(vertices.iter().map(|v| v.position));
-                    Self::draw_shaded_mesh(target, state, &self.scratch_positions, indices, paint);
-                }
-                Err(e) => {
-                    tracing::warn!("Failed to tessellate dashed shaded path stroke: {}", e);
-                }
-            }
-            return;
-        }
-
         let key = self.path_cache.key(path, paint, max_scale);
         if let Some((positions, indices)) = self.path_cache.get(&key) {
             Self::draw_shaded_mesh(target, state, positions, indices, paint);
             return;
         }
-        let result = if paint.style == PaintStyle::Fill {
-            self.tessellator.tessellate_flui_path_fill(path, paint)
-        } else {
-            self.tessellator.tessellate_flui_path_stroke(path, paint)
+        let Some((vertices, indices)) =
+            tessellate_outline(&mut self.tessellator, target.segment, path, paint)
+        else {
+            return;
         };
-        match result {
-            Ok((vertices, indices)) => {
-                self.scratch_positions.clear();
-                self.scratch_positions
-                    .extend(vertices.iter().map(|v| v.position));
-                Self::draw_shaded_mesh(target, state, &self.scratch_positions, indices, paint);
-                self.path_cache
-                    .insert_slices(&key, &self.scratch_positions, indices);
-            }
-            Err(e) => {
-                tracing::warn!("Failed to tessellate shaded path: {}", e);
-            }
-        }
+        self.scratch_positions.clear();
+        self.scratch_positions
+            .extend(vertices.iter().map(|v| v.position));
+        Self::draw_shaded_mesh(target, state, &self.scratch_positions, indices, paint);
+        self.path_cache
+            .insert_slices(&key, &self.scratch_positions, indices);
     }
 
     /// Record a closed-form shape's tessellated fallback in local space through
@@ -1528,7 +1455,7 @@ impl DrawBatcher {
 
 /// The validated streams of a mesh an image shader paints: its positions, its
 /// colours if any, the point each vertex samples, its triangle list and how a
-/// colour combines with the sample.
+/// colour (the destination) combines with the sample (the source).
 #[derive(Clone, Copy)]
 struct TexturedMesh<'a> {
     vertices: &'a [Point<f64>],
@@ -1651,6 +1578,73 @@ pub(super) fn effective_stroke_paint<'a>(
     // A gradient, an image shader and a fragment program read the paint's
     // alpha, so the coverage reaches them through it.
     std::borrow::Cow::Owned(adjusted)
+}
+
+/// Tessellates `path`'s outline under `paint`, a fill, a stroke or a dashed
+/// stroke, once the path is admitted; `None` when it is refused or lyon fails.
+///
+/// A path is refused before lyon reads it:
+/// - with a coordinate past `f32`, as [`GeometryError::Unrepresentable`]: a
+///   finite value too large for the engine's payload is the engine's refusal
+///   at its narrowing (ADR-0306 §4), which would otherwise make it infinite;
+/// - with more commands than the frame's element budget has left, as a
+///   [`RecordError::Limit`]: each command adds a vertex or more, so such a
+///   path cannot fit, and lyon's work on it is bounded by the budget.
+///
+/// [`GeometryError::Unrepresentable`]: crate::error::GeometryError::Unrepresentable
+/// [`RecordError::Limit`]: crate::record::command_ir::RecordError::Limit
+fn tessellate_outline<'t>(
+    tessellator: &'t mut crate::record::tessellator::Tessellator,
+    segment: &mut DrawSegment,
+    path: &Path,
+    paint: &Paint,
+) -> Option<(&'t [Vertex], &'t [u32])> {
+    use flui_painting::paint::PathCommand;
+
+    let commands = path.commands();
+    if !segment
+        .budget
+        .admits_elements("tessellated path commands", commands.len())
+    {
+        return None;
+    }
+    let check_point = |point: Point<f64>| -> Result<(), crate::error::GeometryError> {
+        if !point.x.is_finite() || !point.y.is_finite() {
+            Err(crate::error::GeometryError::NonFinite {
+                context: "path coordinate",
+            })
+        } else if point.x.abs() > f64::from(f32::MAX) || point.y.abs() > f64::from(f32::MAX) {
+            Err(crate::error::GeometryError::Unrepresentable {
+                context: "path coordinate past f32",
+            })
+        } else {
+            Ok(())
+        }
+    };
+    let checked = commands.into_iter().try_for_each(|command| match command {
+        PathCommand::MoveTo(point) | PathCommand::LineTo(point) => check_point(point),
+        PathCommand::QuadraticTo(control, to) => {
+            check_point(control).and_then(|()| check_point(to))
+        }
+        PathCommand::CubicTo(first, second, to) => check_point(first)
+            .and_then(|()| check_point(second))
+            .and_then(|()| check_point(to)),
+        PathCommand::Close => Ok(()),
+    });
+    if let Err(error) = checked {
+        segment
+            .budget
+            .record_error(crate::record::command_ir::RecordError::Geometry(error));
+        return None;
+    }
+    let result = match (&paint.dash_pattern, paint.style) {
+        (_, PaintStyle::Fill) => tessellator.tessellate_flui_path_fill(path, paint),
+        (Some(dash), _) => tessellator.tessellate_flui_path_dashed_stroke(path, paint, dash),
+        (None, _) => tessellator.tessellate_flui_path_stroke(path, paint),
+    };
+    result
+        .inspect_err(|error| tracing::warn!(%error, "failed to tessellate a path"))
+        .ok()
 }
 
 #[cfg(test)]
@@ -1957,5 +1951,251 @@ mod tests {
                 "{blend_mode:?}: a scale of 2 carries 3e38 past f32, and the mesh draws nothing"
             );
         }
+    }
+
+    /// Records `path` with `paint` on a fresh segment of `budget` under
+    /// `state`, and returns the segment's recording error with the calls into
+    /// lyon it took.
+    fn record_path(
+        path: &Path,
+        paint: &Paint,
+        budget: crate::record::budget::RecordingBudget,
+        state: &GpuStateStack,
+    ) -> (Option<crate::record::command_ir::RecordError>, u64) {
+        let mut batcher = DrawBatcher::new();
+        let mut segment = Box::new(DrawSegment::new());
+        segment.budget = budget;
+        let mut draw_order = Vec::new();
+        let mut pool = SegmentPool::new();
+        let mut target = RecordTarget {
+            segment: &mut segment,
+            order: &mut draw_order,
+            pool: &mut pool,
+        };
+        batcher.draw_path(&mut target, state, path, paint);
+        (
+            target.segment.budget.error(),
+            batcher.tessellator.lyon_calls(),
+        )
+    }
+
+    /// A finite coordinate past `f32` is refused at record with a geometry
+    /// error before lyon reads it, on each route that tessellates (fill,
+    /// stroke, dashed stroke, shader, mask blur), under a transform turned and
+    /// stretched unevenly; the same path at an `f32` coordinate draws.
+    #[test]
+    fn a_path_coordinate_past_f32_is_refused_with_a_geometry_error() {
+        use flui_painting::paint::{BlurStyle, DashPattern, MaskFilter, Shader};
+
+        let path_through = |far: f64| {
+            let mut path = Path::new();
+            path.move_to(Point::new(0.0, 0.0));
+            path.cubic_to(
+                Point::new(far, 10.0),
+                Point::new(20.0, 30.0),
+                Point::new(40.0, 0.0),
+            );
+            path.close();
+            path
+        };
+        let mut state = GpuStateStack::new();
+        state.rotate(0.6);
+        state.scale(3.0, 0.5);
+        let stroke = Paint::stroke(Color::RED, 2.0);
+        let mut dashed = stroke.clone();
+        dashed.dash_pattern = Some(DashPattern::new(vec![4.0, 2.0], 0.0));
+        let mut shaded = Paint::fill(Color::RED);
+        shaded.shader = Some(Shader::linear_gradient(
+            Offset::new(0.0, 0.0),
+            Offset::new(40.0, 0.0),
+            vec![Color::RED, Color::BLUE],
+            None,
+            flui_painting::paint::TileMode::Clamp,
+        ));
+        let mut blurred = Paint::fill(Color::RED);
+        blurred.mask_filter = MaskFilter::blur(BlurStyle::Normal, 2.0);
+
+        for paint in [Paint::fill(Color::RED), stroke, dashed, shaded, blurred] {
+            let budget = crate::record::budget::RecordingBudget::default_frame;
+            let (error, lyon_calls) = record_path(&path_through(1.0e39), &paint, budget(), &state);
+            assert!(
+                matches!(
+                    error,
+                    Some(crate::record::command_ir::RecordError::Geometry(
+                        crate::error::GeometryError::Unrepresentable {
+                            context: "path coordinate past f32"
+                        }
+                    ))
+                ),
+                "{:?} {:?}: {error:?}",
+                paint.style,
+                paint.dash_pattern
+            );
+            assert_eq!(lyon_calls, 0, "lyon read a coordinate past f32");
+
+            let (error, lyon_calls) = record_path(&path_through(60.0), &paint, budget(), &state);
+            assert!(error.is_none(), "{error:?}");
+            assert_eq!(lyon_calls, 1, "{:?}", paint.dash_pattern);
+        }
+
+        // Non-finite path coordinates (`NaN` and `INFINITY`) fault with
+        // `GeometryError::NonFinite` before lyon reads them, and `draw_shadow`
+        // shares the same pre-lyon finiteness and `f32::MAX` guard.
+        let record_shadow = |path: &Path| {
+            let mut batcher = DrawBatcher::new();
+            let mut segment = Box::new(DrawSegment::new());
+            let mut draw_order = Vec::new();
+            let mut pool = SegmentPool::new();
+            let mut target = RecordTarget {
+                segment: &mut segment,
+                order: &mut draw_order,
+                pool: &mut pool,
+            };
+            batcher.draw_shadow(&mut target, &state, path, Color::BLACK, 4.0);
+            (
+                target.segment.budget.error(),
+                batcher.tessellator.lyon_calls(),
+            )
+        };
+        for non_finite in [f64::NAN, f64::INFINITY] {
+            let bad = path_through(non_finite);
+            for (error, calls) in [
+                record_path(
+                    &bad,
+                    &Paint::fill(Color::RED),
+                    crate::record::budget::RecordingBudget::default_frame(),
+                    &state,
+                ),
+                record_shadow(&bad),
+            ] {
+                assert!(
+                    matches!(
+                        error,
+                        Some(crate::record::command_ir::RecordError::Geometry(
+                            crate::error::GeometryError::NonFinite {
+                                context: "path coordinate"
+                            }
+                        ))
+                    ),
+                    "{non_finite}: {error:?}"
+                );
+                assert_eq!(calls, 0);
+            }
+        }
+        let (shadow_far, shadow_calls) = record_shadow(&path_through(1.0e39));
+        assert!(matches!(
+            shadow_far,
+            Some(crate::record::command_ir::RecordError::Geometry(
+                crate::error::GeometryError::Unrepresentable {
+                    context: "path coordinate past f32"
+                }
+            ))
+        ));
+        assert_eq!(shadow_calls, 0);
+    }
+
+    /// A path with more commands than the frame's element budget has left is
+    /// refused with a `Limit` before lyon reads it; one that fits draws.
+    #[test]
+    fn a_path_past_the_element_budget_is_refused_before_lyon() {
+        let mut path = Path::new();
+        path.move_to(Point::new(0.0, 0.0));
+        for i in 1..200 {
+            path.line_to(Point::new(f64::from(i), f64::from(i % 7)));
+        }
+        let state = GpuStateStack::new();
+        let paint = Paint::stroke(Color::RED, 1.0);
+        let commands = path.commands().len();
+
+        let budget = crate::record::budget::RecordingBudget::new(usize::MAX, commands - 1);
+        let (error, lyon_calls) = record_path(&path, &paint, budget, &state);
+        assert!(
+            matches!(
+                error,
+                Some(crate::record::command_ir::RecordError::Limit {
+                    resource: "tessellated path commands",
+                    ..
+                })
+            ),
+            "{error:?}"
+        );
+        assert_eq!(
+            lyon_calls, 0,
+            "lyon tessellated a path the budget cannot hold"
+        );
+
+        let budget = crate::record::budget::RecordingBudget::default_frame();
+        let (error, lyon_calls) = record_path(&path, &paint, budget, &state);
+        assert!(error.is_none(), "{error:?}");
+        assert_eq!(lyon_calls, 1);
+
+        // `draw_shadow` enforces the same pre-lyon element budget.
+        let mut batcher = DrawBatcher::new();
+        let mut segment = Box::new(DrawSegment::new());
+        segment.budget = crate::record::budget::RecordingBudget::new(usize::MAX, commands - 1);
+        let mut draw_order = Vec::new();
+        let mut pool = SegmentPool::new();
+        let mut target = RecordTarget {
+            segment: &mut segment,
+            order: &mut draw_order,
+            pool: &mut pool,
+        };
+        batcher.draw_shadow(&mut target, &state, &path, Color::BLACK, 4.0);
+        assert!(matches!(
+            target.segment.budget.error(),
+            Some(crate::record::command_ir::RecordError::Limit {
+                resource: "tessellated path commands",
+                ..
+            })
+        ));
+        assert_eq!(batcher.tessellator.lyon_calls(), 0);
+    }
+
+    /// A dashed stroke is cached under its pattern: the same dashes again are
+    /// a hit, another pattern or the solid stroke of the same path a miss.
+    #[test]
+    fn a_dashed_stroke_is_cached_under_its_pattern() {
+        use flui_painting::paint::DashPattern;
+
+        let mut batcher = DrawBatcher::new();
+        let mut segment = Box::new(DrawSegment::new());
+        let mut draw_order = Vec::new();
+        let mut pool = SegmentPool::new();
+        let mut target = RecordTarget {
+            segment: &mut segment,
+            order: &mut draw_order,
+            pool: &mut pool,
+        };
+        let state = GpuStateStack::new();
+        let mut path = Path::new();
+        path.move_to(Point::new(0.0, 0.0));
+        path.cubic_to(
+            Point::new(30.0, 40.0),
+            Point::new(60.0, -40.0),
+            Point::new(90.0, 0.0),
+        );
+        let solid = Paint::stroke(Color::RED, 3.0);
+        let dashed = |intervals: Vec<f64>| {
+            let mut paint = solid.clone();
+            paint.dash_pattern = Some(DashPattern::new(intervals, 0.0));
+            paint
+        };
+        let mut calls = |paint: &Paint| {
+            let before = batcher.tessellator.lyon_calls();
+            batcher.draw_path(&mut target, &state, &path, paint);
+            batcher.tessellator.lyon_calls() - before
+        };
+        assert_eq!(calls(&dashed(vec![6.0, 4.0])), 1);
+        assert_eq!(
+            calls(&dashed(vec![6.0, 4.0])),
+            0,
+            "the same dashes are a hit"
+        );
+        assert_eq!(
+            calls(&dashed(vec![6.0, 5.0])),
+            1,
+            "another pattern is a miss"
+        );
+        assert_eq!(calls(&solid), 1, "the solid stroke is a miss");
     }
 }

@@ -1016,6 +1016,18 @@ impl DrawBatcher {
             publish(target, content, bounds, mode);
         }
     }
+    /// Records the sprites of `image` at their `transforms`, each sprite's
+    /// colour combined with its image by `color_blend` (the image is the
+    /// source, the colour the destination, as a mesh's `VertexBlendMode`
+    /// takes them, ADR-0457 §2), and the result composited by the paint's
+    /// blend mode.
+    ///
+    /// Every mode takes the same quad route (`LoadedImage::append`, tiled
+    /// images included): without colours, and under `Src`, a sprite is its
+    /// image; under `Modulate` its image tinted by its colour; every other mode
+    /// combines the interpolated sample with the sprite's colour through
+    /// `ImageSourceFilter::sprite_blend`, and in every case the paint's colour
+    /// tints the result.
     #[expect(
         clippy::too_many_arguments,
         reason = "Sprites share one source cache and complete per-sprite affine transforms"
@@ -1028,40 +1040,74 @@ impl DrawBatcher {
         sprites: &[Rect<f64>],
         transforms: &[Matrix4],
         colors: Option<&[Color]>,
-        mode: BlendMode,
+        color_blend: BlendMode,
         paint: Option<&Paint>,
     ) {
         if target.segment.recording_result().is_err()
             || sprites.len() != transforms.len()
             || colors.is_some_and(|c| c.len() != sprites.len())
+            || sprites.is_empty()
         {
             return;
         }
+        let mode = paint.map_or(BlendMode::SrcOver, |paint| paint.blend_mode);
         let Some(loaded) = load_image(cache, image, paint, "atlas image") else {
             return;
         };
         let atlas = loaded.atlas;
-        if !mode.is_advanced() && !sprites.is_empty() {
-            // Validate all sprite quads before mutating the open segment so an invalid
-            // trailing sprite still drops the whole `draw_atlas` op atomically.
-            let mut valid_all = true;
-            for (src, transform) in sprites.iter().zip(transforms) {
-                let matrix = state.current_transform_matrix() * *transform;
-                if ImageQuad::try_new(
-                    matrix,
-                    Rect::from_xywh(0.0, 0.0, src.width(), src.height()),
-                    SPRITE,
-                )
-                .is_none()
-                    || source_uv(*src, image, atlas).is_none()
-                {
-                    valid_all = false;
-                    break;
-                }
-            }
-            if !valid_all {
+        // Validate all sprite quads and source rectangles before mutating the
+        // open segment so an invalid trailing sprite drops the whole
+        // `draw_atlas` op atomically without poisoning the frame.
+        for (src, transform) in sprites.iter().zip(transforms) {
+            let matrix = state.current_transform_matrix() * *transform;
+            if ImageQuad::try_new(
+                matrix,
+                Rect::from_xywh(0.0, 0.0, src.width(), src.height()),
+                SPRITE,
+            )
+            .is_none()
+                || source_uv(*src, image, atlas).is_none()
+            {
                 return;
             }
+        }
+        let sprite_ink = |index: usize, clip_id: u32| -> ImageInk<'_> {
+            match (colors, color_blend) {
+                (None, _) | (Some(_), BlendMode::Src) => ImageInk {
+                    tint: paint.map_or(Color::WHITE, |p| p.color),
+                    clip_id,
+                    state,
+                    mode,
+                    filter: None,
+                },
+                (Some(colors), BlendMode::Modulate) => {
+                    let tint = colors.get(index).copied().unwrap_or(Color::WHITE);
+                    ImageInk {
+                        tint: paint.map_or(tint, |p| tint.multiply(p.color)),
+                        clip_id,
+                        state,
+                        mode,
+                        filter: None,
+                    }
+                }
+                (Some(colors), blend) => {
+                    let color = colors.get(index).copied().unwrap_or(Color::WHITE);
+                    let tint = paint.map_or(Color::WHITE, |p| p.color);
+                    ImageInk {
+                        tint,
+                        clip_id,
+                        state,
+                        mode,
+                        filter: Some(
+                            crate::filters::image_source::ImageSourceFilter::sprite_blend(
+                                color, blend,
+                            ),
+                        ),
+                    }
+                }
+            }
+        };
+        if !mode.is_advanced() {
             let clip_id = Self::intern_state_clip(target, state);
             for (index, (src, transform)) in sprites.iter().zip(transforms).enumerate() {
                 let matrix = state.current_transform_matrix() * *transform;
@@ -1072,18 +1118,13 @@ impl DrawBatcher {
                 ) else {
                     return;
                 };
-                let tint = colors
-                    .and_then(|c| c.get(index))
-                    .copied()
-                    .unwrap_or(Color::WHITE);
-                let ink = ImageInk {
-                    tint: paint.map_or(tint, |p| tint.multiply(p.color)),
-                    clip_id,
-                    state,
-                    mode,
-                    filter: None,
-                };
-                if !loaded.append(target.segment, image, &quad, *src, ink) {
+                if !loaded.append(
+                    target.segment,
+                    image,
+                    &quad,
+                    *src,
+                    sprite_ink(index, clip_id),
+                ) {
                     return;
                 }
             }
@@ -1099,18 +1140,7 @@ impl DrawBatcher {
                     Rect::from_xywh(0.0, 0.0, src.width(), src.height()),
                     SPRITE,
                 )?;
-                source_uv(*src, image, atlas)?;
-                let tint = colors
-                    .and_then(|c| c.get(index))
-                    .copied()
-                    .unwrap_or(Color::WHITE);
-                let ink = ImageInk {
-                    tint: paint.map_or(tint, |p| tint.multiply(p.color)),
-                    clip_id: content_clip_id,
-                    state,
-                    mode,
-                    filter: None,
-                };
+                let ink = sprite_ink(index, content_clip_id);
                 if !loaded.append(content, image, &quad, *src, ink) {
                     return None;
                 }

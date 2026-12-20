@@ -18,60 +18,7 @@ use thiserror::Error;
 use crate::record::state_stack::{Fitted, NotSnapped};
 use crate::record::vertex::Vertex;
 
-/// Finalize a contour without turning its closed on-dash seam into two caps.
-fn finish_dashed_contour(
-    paths: &mut Vec<Path>,
-    current: &mut Option<lyon::path::BuilderWithAttributes>,
-    started: &mut bool,
-    contour_start: usize,
-    join_seam: bool,
-) {
-    if *started && let Some(mut builder) = current.take() {
-        builder.end(false);
-        paths.push(builder.build());
-    }
-    *started = false;
-    if !join_seam || paths.len() == contour_start {
-        return;
-    }
-    let count = paths.len() - contour_start;
-    let last = paths.pop().expect("BUG: a covered seam has a dash");
-    let first = (count > 1).then(|| &paths[contour_start]);
-    let mut builder = Path::builder_with_attributes(0);
-    let mut begun = false;
-    // Walk the final fragment through the seam into the first fragment. With
-    // only one fragment the whole contour is covered and must be closed.
-    for part in std::iter::once(&last).chain(first) {
-        for event in part {
-            match event {
-                lyon::path::PathEvent::Begin { at } if !begun => {
-                    builder.begin(at, &[]);
-                    begun = true;
-                }
-                lyon::path::PathEvent::Line { to, .. } => {
-                    builder.line_to(to, &[]);
-                }
-                _ => {}
-            }
-        }
-    }
-    builder.end(count == 1);
-    let merged = builder.build();
-    if count == 1 {
-        paths.push(merged);
-    } else {
-        paths[contour_start] = merged;
-    }
-}
-
-/// Maximum dash subpaths emitted for a single dashed stroke before falling back
-/// to a solid stroke, bounding `Tessellator::scratch_dash_paths` memory.
-const MAX_DASH_SEGMENTS: usize = 4_096;
-
-/// Maximum on/off dash-interval transitions walked across a path before falling
-/// back to a solid stroke, bounding CPU work even when sub-ULP dashes emit no
-/// `f32` raster subpaths.
-const MAX_DASH_INTERVAL_TRANSITIONS: usize = MAX_DASH_SEGMENTS * 4;
+mod dash;
 
 /// Device-space chord-error budget for curve flattening, in device pixels.
 ///
@@ -80,14 +27,10 @@ const MAX_DASH_INTERVAL_TRANSITIONS: usize = MAX_DASH_SEGMENTS * 4;
 /// true arc by at most this many *device* pixels. FLUI bakes the world
 /// transform into vertices after tessellation (`shape.wgsl` has no model
 /// matrix), so the local-space tolerance handed to lyon must be pre-divided by
-/// the transform's scale to keep the device-space error constant — see
-/// [`Tessellator::set_max_scale`].
+/// the transform's scale to keep the device-space error constant; see
+/// [`Tessellator::set_max_scale`]. A dashed stroke's walk measures its curves
+/// at the same tolerance, and lyon flattens each dash's curve pieces at it.
 const DEVICE_FILL_TOLERANCE: f32 = 0.1;
-
-/// Device-space chord-error budget for the dashed-stroke walker's flattening
-/// pass, in device pixels. Coarser than [`DEVICE_FILL_TOLERANCE`] because dash
-/// placement only needs segment endpoints, not render-quality curvature.
-const DEVICE_DASH_TOLERANCE: f32 = 0.5;
 
 /// Minimum local-space flattening tolerance accepted by `lyon::geom` (`cubic_bezier`
 /// asserts `tolerance >= Scalar::EPSILON * Scalar::EPSILON`; `8x` leaves headroom
@@ -109,6 +52,19 @@ pub(crate) fn clamp_tessellation_scale(max_scale: f32) -> f32 {
         max_scale.min(MAX_TESSELLATION_SCALE)
     } else {
         1.0
+    }
+}
+
+/// The width lyon strokes `stroke_width` at under a world scale of
+/// `max_scale` (already clamped by [`clamp_tessellation_scale`]): a width of 0
+/// or less is a hairline one device pixel wide (ADR-0098 §6), and so depends on
+/// the scale.
+#[inline]
+pub(crate) fn stroke_line_width(stroke_width: f64, max_scale: f32) -> f32 {
+    if stroke_width <= 0.0 {
+        1.0 / max_scale.max(f32::EPSILON)
+    } else {
+        stroke_width as f32
     }
 }
 
@@ -347,11 +303,12 @@ pub(crate) struct Tessellator {
     /// Reusable geometry buffers
     geometry: VertexBuffers<Vertex, u32>,
 
-    /// Reusable scratch storage for normalized dash intervals.
-    scratch_dash_intervals: Vec<f64>,
+    /// Reusable storage for the dashes of a dashed stroke.
+    dash: dash::DashCut,
 
-    /// Reusable scratch storage for dashed stroke sub-paths.
-    scratch_dash_paths: Vec<Path>,
+    /// Dashed strokes drawn solid since the last report
+    /// ([`Self::take_dashed_strokes_drawn_solid`]).
+    dashed_strokes_drawn_solid: u64,
 
     /// Maximum basis length of the world transform's 2D linear part.
     ///
@@ -364,7 +321,7 @@ pub(crate) struct Tessellator {
     max_scale: f32,
 
     /// The calls into a lyon tessellator since the tessellator was made: one
-    /// per filled or stroked path and one per dash of a dashed stroke.
+    /// per filled, stroked or dashed path.
     #[cfg(test)]
     lyon_calls: u64,
 }
@@ -375,8 +332,8 @@ impl Default for Tessellator {
             fill_tessellator: FillTessellator::default(),
             stroke_tessellator: StrokeTessellator::default(),
             geometry: VertexBuffers::default(),
-            scratch_dash_intervals: Vec::new(),
-            scratch_dash_paths: Vec::new(),
+            dash: dash::DashCut::default(),
+            dashed_strokes_drawn_solid: 0,
             max_scale: 1.0,
             #[cfg(test)]
             lyon_calls: 0,
@@ -394,6 +351,13 @@ impl Tessellator {
     /// Create a new tessellator
     pub(crate) fn new() -> Self {
         Self::default()
+    }
+
+    /// The dashed strokes drawn solid since the last call: a pattern that is
+    /// not valid, or one that cut too many dashes or walked too many
+    /// intervals (`dash::SolidDash`).
+    pub(crate) fn take_dashed_strokes_drawn_solid(&mut self) -> u64 {
+        std::mem::take(&mut self.dashed_strokes_drawn_solid)
     }
 
     /// Set the world-transform scale used to derive scale-aware flattening
@@ -414,11 +378,6 @@ impl Tessellator {
     /// [`DEVICE_FILL_TOLERANCE`] device pixels.
     fn fill_tolerance(&self) -> f32 {
         (DEVICE_FILL_TOLERANCE / self.max_scale).max(MIN_FLATTEN_TOLERANCE)
-    }
-
-    /// Local-space tolerance for the dashed-stroke walker at the current scale.
-    fn dash_tolerance(&self) -> f32 {
-        (DEVICE_DASH_TOLERANCE / self.max_scale).max(MIN_FLATTEN_TOLERANCE)
     }
 
     /// The mesh lyon just built, or none when a vertex is not finite.
@@ -525,11 +484,7 @@ impl Tessellator {
                 "stroke_miter_limit must be finite".to_owned(),
             ));
         }
-        let width = if paint.stroke_width <= 0.0 {
-            1.0 / self.max_scale.max(f32::EPSILON)
-        } else {
-            paint.stroke_width as f32
-        };
+        let width = stroke_line_width(paint.stroke_width, self.max_scale);
         let mut options = StrokeOptions::default()
             .with_tolerance(self.fill_tolerance())
             .with_line_width(width)
@@ -972,244 +927,43 @@ impl Tessellator {
         I: Iterator<Item = lyon::path::PathEvent>,
         F: Fn() -> I,
     {
-        use lyon::path::PathEvent;
-        use lyon::path::iterator::PathIterator;
-
         if !paint.stroke_width.is_finite() {
             return Ok((&[], &[]));
         }
-        if !dash_pattern.is_valid() {
+        let cut = self.dash.cut(
+            make_events(),
+            dash_pattern,
+            paint.stroke_cap,
+            self.fill_tolerance(),
+        )?;
+        if let dash::Cut::Solid(reason) = cut {
+            self.dashed_strokes_drawn_solid = self.dashed_strokes_drawn_solid.saturating_add(1);
+            tracing::debug!(
+                ?reason,
+                intervals = dash_pattern.intervals.len(),
+                "a dashed stroke draws solid"
+            );
             return self.tessellate_stroke_events(make_events(), paint);
         }
-
-        let intervals = &dash_pattern.intervals;
-        self.scratch_dash_intervals.clear();
-        if intervals.len().is_multiple_of(2) {
-            self.scratch_dash_intervals.extend_from_slice(intervals);
-        } else {
-            self.scratch_dash_intervals
-                .extend(intervals.iter().chain(intervals.iter()).copied());
-        }
-
-        let cycle_length: f64 = self.scratch_dash_intervals.iter().sum();
-        if !cycle_length.is_finite() || cycle_length <= 0.0 {
-            return self.tessellate_stroke_events(make_events(), paint);
-        }
-
-        let events = make_events();
-        self.scratch_dash_paths.clear();
-        let mut phase = dash_pattern.phase % cycle_length;
-        if phase < 0.0 {
-            phase += cycle_length;
-        }
-        if !phase.is_finite() || phase >= cycle_length {
-            phase = 0.0;
-        }
-
-        let interval_len = self.scratch_dash_intervals.len();
-        let mut interval_idx = 0usize;
-        let mut remaining_in_interval = self.scratch_dash_intervals[0];
-        let mut consumed = 0.0_f64;
-        for _ in 0..interval_len {
-            let next_consumed = consumed + remaining_in_interval;
-            if !next_consumed.is_finite() || next_consumed <= consumed {
-                return Err(TessellationError::StrokeFailed(
-                    "dashed phase interval does not advance at walker precision".to_owned(),
-                ));
-            }
-            if next_consumed > phase {
-                let leftover = remaining_in_interval - (phase - consumed);
-                if leftover > 0.0 {
-                    remaining_in_interval = leftover;
-                } else {
-                    interval_idx = (interval_idx + 1) % interval_len;
-                    remaining_in_interval = self.scratch_dash_intervals[interval_idx];
-                }
-                break;
-            }
-            consumed = next_consumed;
-            interval_idx = (interval_idx + 1) % interval_len;
-            remaining_in_interval = self.scratch_dash_intervals[interval_idx];
-        }
-        let is_drawing = interval_idx.is_multiple_of(2);
-
-        let mut drawing = is_drawing;
-        let mut remaining = remaining_in_interval;
-
-        let mut current_builder = drawing.then(|| Path::builder_with_attributes(0));
-        let mut started_subpath = false;
-        let mut contour_start = 0;
-        let mut starts_on_dash = false;
-        let mut ends_on_dash = false;
-        let mut awaiting_first_contour_step = false;
-        let mut interval_transitions = 0usize;
-        let dash_tol = self.dash_tolerance();
-
-        for event in events.flattened(dash_tol) {
-            let (from, to, closed) = match event {
-                PathEvent::Begin { .. } => {
-                    contour_start = self.scratch_dash_paths.len();
-                    starts_on_dash = false;
-                    ends_on_dash = false;
-                    awaiting_first_contour_step = true;
-                    current_builder = drawing.then(|| Path::builder_with_attributes(0));
-                    continue;
-                }
-                PathEvent::Line { from, to } => (from, to, false),
-                PathEvent::End {
-                    last,
-                    first,
-                    close: true,
-                } => (last, first, true),
-                PathEvent::End { close: false, .. } => {
-                    finish_dashed_contour(
-                        &mut self.scratch_dash_paths,
-                        &mut current_builder,
-                        &mut started_subpath,
-                        contour_start,
-                        false,
-                    );
-                    if self.scratch_dash_paths.len() > MAX_DASH_SEGMENTS {
-                        self.scratch_dash_paths.clear();
-                        return self.tessellate_stroke_events(make_events(), paint);
-                    }
-                    continue;
-                }
-                PathEvent::Quadratic { .. } | PathEvent::Cubic { .. } => continue,
-            };
-            let raster_seg_length = (to.x - from.x).hypot(to.y - from.y);
-            if !raster_seg_length.is_finite() {
-                return Err(TessellationError::StrokeFailed(
-                    "dashed contour has non-finite segment length".to_owned(),
-                ));
-            }
-            let from_x = f64::from(from.x);
-            let from_y = f64::from(from.y);
-            let dx = f64::from(to.x) - from_x;
-            let dy = f64::from(to.y) - from_y;
-            let seg_length = dx.hypot(dy);
-            if !seg_length.is_finite() {
-                return Err(TessellationError::StrokeFailed(
-                    "dashed contour has non-finite segment length".to_owned(),
-                ));
-            }
-            if seg_length >= f64::from(f32::EPSILON) {
-                let dir_x = dx / seg_length;
-                let dir_y = dy / seg_length;
-
-                let mut offset = 0.0_f64;
-
-                while offset < seg_length {
-                    let available = seg_length - offset;
-                    let finished_interval = remaining <= available;
-                    let consume = if finished_interval {
-                        remaining
-                    } else {
-                        available
-                    };
-                    let next_offset = if finished_interval {
-                        offset + remaining
-                    } else {
-                        seg_length
-                    };
-                    if !next_offset.is_finite() || next_offset <= offset {
-                        return Err(TessellationError::StrokeFailed(
-                            "dashed interval does not advance at walker precision".to_owned(),
-                        ));
-                    }
-
-                    let start_x = (from_x + dir_x * offset) as f32;
-                    let start_y = (from_y + dir_y * offset) as f32;
-                    let end_x = (from_x + dir_x * next_offset) as f32;
-                    let end_y = (from_y + dir_y * next_offset) as f32;
-
-                    if !drawing {
-                        awaiting_first_contour_step = false;
-                        ends_on_dash = false;
-                    } else if (start_x != end_x || start_y != end_y)
-                        && let Some(ref mut builder) = current_builder
-                    {
-                        if awaiting_first_contour_step {
-                            starts_on_dash = true;
-                            awaiting_first_contour_step = false;
-                        }
-                        ends_on_dash = true;
-                        if !started_subpath {
-                            builder.begin(lyon::geom::point(start_x, start_y), &[]);
-                            started_subpath = true;
-                        }
-                        builder.line_to(lyon::geom::point(end_x, end_y), &[]);
-                    }
-
-                    offset = next_offset;
-
-                    if finished_interval {
-                        interval_transitions += 1;
-                        if interval_transitions > MAX_DASH_INTERVAL_TRANSITIONS {
-                            self.scratch_dash_paths.clear();
-                            return self.tessellate_stroke_events(make_events(), paint);
-                        }
-                        awaiting_first_contour_step = false;
-                        if drawing && started_subpath {
-                            if self.scratch_dash_paths.len() >= MAX_DASH_SEGMENTS {
-                                self.scratch_dash_paths.clear();
-                                return self.tessellate_stroke_events(make_events(), paint);
-                            }
-                            if let Some(mut builder) = current_builder.take() {
-                                builder.end(false);
-                                self.scratch_dash_paths.push(builder.build());
-                            }
-                            started_subpath = false;
-                        }
-                        interval_idx = (interval_idx + 1) % interval_len;
-                        drawing = interval_idx.is_multiple_of(2);
-                        remaining = self.scratch_dash_intervals[interval_idx];
-                        if drawing {
-                            current_builder = Some(Path::builder_with_attributes(0));
-                        } else {
-                            current_builder = None;
-                        }
-                    } else {
-                        remaining = (remaining - consume).max(0.0);
-                    }
-                }
-            }
-            if closed {
-                finish_dashed_contour(
-                    &mut self.scratch_dash_paths,
-                    &mut current_builder,
-                    &mut started_subpath,
-                    contour_start,
-                    starts_on_dash && ends_on_dash,
-                );
-                if self.scratch_dash_paths.len() > MAX_DASH_SEGMENTS {
-                    self.scratch_dash_paths.clear();
-                    return self.tessellate_stroke_events(make_events(), paint);
-                }
-            }
-        }
-
         let options = self.stroke_options(paint)?;
 
         self.geometry.vertices.clear();
         self.geometry.indices.clear();
-
-        for dash_path in &self.scratch_dash_paths {
-            #[cfg(test)]
-            {
-                self.lyon_calls += 1;
-            }
-            self.stroke_tessellator
-                .tessellate_path(
-                    dash_path,
-                    &options,
-                    &mut BuffersBuilder::new(
-                        &mut self.geometry,
-                        StrokeVertexConstructor { color: paint.color },
-                    ),
-                )
-                .map_err(|e| TessellationError::StrokeFailed(e.to_string()))?;
+        #[cfg(test)]
+        {
+            self.lyon_calls += 1;
         }
+        // Every dash is a subpath of one event stream: one call strokes them.
+        self.stroke_tessellator
+            .tessellate(
+                self.dash.events().iter().copied(),
+                &options,
+                &mut BuffersBuilder::new(
+                    &mut self.geometry,
+                    StrokeVertexConstructor { color: paint.color },
+                ),
+            )
+            .map_err(|e| TessellationError::StrokeFailed(e.to_string()))?;
 
         Ok(self.finite_geometry())
     }
@@ -1401,10 +1155,308 @@ mod tests {
         assert!(!vertices.is_empty());
         assert_ne!(indices, &[] as &[u32]);
         assert!(
-            tessellator.scratch_dash_paths.capacity() <= MAX_DASH_SEGMENTS * 2,
-            "scratch_dash_paths grew past MAX_DASH_SEGMENTS: {}",
-            tessellator.scratch_dash_paths.capacity()
+            tessellator.dash.events().is_empty(),
+            "the cut past MAX_DASH_SEGMENTS keeps no dash"
         );
+        assert_eq!(tessellator.take_dashed_strokes_drawn_solid(), 1);
+    }
+
+    /// A straight path of `length` along x at y = 0.
+    fn straight(length: f64) -> flui_painting::paint::Path {
+        let mut path = flui_painting::paint::Path::new();
+        path.move_to(Point::new(0.0, 0.0));
+        path.line_to(Point::new(length, 0.0));
+        path
+    }
+
+    /// Dashes `path` with `intervals` from phase 0 under `cap` at width 4.
+    fn dashed(
+        tessellator: &mut Tessellator,
+        path: &flui_painting::paint::Path,
+        intervals: Vec<f64>,
+        cap: flui_painting::paint::StrokeCap,
+    ) -> (Vec<Vertex>, Vec<u32>) {
+        let mut paint = Paint::stroke(Color::WHITE, 4.0).with_dash(intervals, 0.0);
+        paint.stroke_cap = cap;
+        let dash = paint.dash_pattern.clone().expect("a dashed paint");
+        let (vertices, indices) = tessellator
+            .tessellate_flui_path_dashed_stroke(path, &paint, &dash)
+            .expect("a dashed stroke tessellates");
+        (vertices.to_vec(), indices.to_vec())
+    }
+
+    /// A pattern with a negative, non-finite or no interval, or one summing
+    /// to zero, draws solid and is counted; a zero interval among positive
+    /// ones is a dot under a round cap and nothing under a butt one, as SVG
+    /// and Skia draw it.
+    #[test]
+    fn a_dash_pattern_with_zero_negative_or_non_finite_entries() {
+        use flui_painting::paint::StrokeCap;
+
+        let mut tessellator = Tessellator::new();
+        let line = straight(40.0);
+        for intervals in [
+            vec![-5.0, 10.0],
+            vec![f64::NAN, 5.0],
+            vec![f64::INFINITY, 5.0],
+            vec![5.0, f64::NEG_INFINITY],
+            vec![0.0, 0.0],
+            vec![],
+            vec![f64::MAX, f64::MAX],
+        ] {
+            let (vertices, indices) =
+                dashed(&mut tessellator, &line, intervals.clone(), StrokeCap::Butt);
+            assert!(
+                mesh_covers_point(&vertices, &indices, [5.0, 0.0])
+                    && mesh_covers_point(&vertices, &indices, [15.0, 0.0])
+                    && mesh_covers_point(&vertices, &indices, [35.0, 0.0]),
+                "{intervals:?} draws solid"
+            );
+            assert_eq!(
+                tessellator.take_dashed_strokes_drawn_solid(),
+                1,
+                "{intervals:?} is counted"
+            );
+        }
+
+        // Dots every 10 under a round cap: one disc of radius 2 at each,
+        // including the trailing endpoint dot at x = 40.0.
+        let (vertices, indices) =
+            dashed(&mut tessellator, &line, vec![0.0, 10.0], StrokeCap::Round);
+        for x in [0.0, 10.0, 20.0, 30.0, 40.0] {
+            assert!(
+                mesh_covers_point(&vertices, &indices, [x + 1.5, 0.0])
+                    && mesh_covers_point(&vertices, &indices, [x, 1.5]),
+                "a round dot at {x}"
+            );
+            if x < 40.0 {
+                assert!(!mesh_covers_point(&vertices, &indices, [x + 5.0, 0.0]));
+            }
+        }
+        // A zero-length contour (`MoveTo(p); LineTo(p)`) draws its cap dot too.
+        let mut point_contour = flui_painting::paint::Path::new();
+        point_contour.move_to(Point::new(12.0, 8.0));
+        point_contour.line_to(Point::new(12.0, 8.0));
+        let (dot_v, dot_i) = dashed(
+            &mut tessellator,
+            &point_contour,
+            vec![10.0, 5.0],
+            StrokeCap::Round,
+        );
+        assert!(
+            mesh_covers_point(&dot_v, &dot_i, [13.5, 8.0]),
+            "zero-length contour draws a round cap dot"
+        );
+        let (_, butt_dot_i) = dashed(
+            &mut tessellator,
+            &point_contour,
+            vec![10.0, 5.0],
+            StrokeCap::Butt,
+        );
+        assert!(
+            butt_dot_i.is_empty(),
+            "a zero-length contour under a butt cap draws nothing"
+        );
+
+        let (_, indices) = dashed(&mut tessellator, &line, vec![0.0, 10.0], StrokeCap::Butt);
+        assert!(
+            indices.is_empty(),
+            "a zero dash under a butt cap is nothing"
+        );
+        // A zero gap keeps the subpath continuous across a corner so the corner
+        // takes its miter join instead of two butt caps.
+        let mut corner = flui_painting::paint::Path::new();
+        corner.move_to(Point::new(0.0, 0.0));
+        corner.line_to(Point::new(5.0, 0.0));
+        corner.line_to(Point::new(5.0, 5.0));
+        let (vertices, indices) =
+            dashed(&mut tessellator, &corner, vec![5.0, 0.0], StrokeCap::Butt);
+        assert!(
+            mesh_covers_point(&vertices, &indices, [6.5, -1.5]),
+            "zero gap keeps the subpath continuous across the miter corner"
+        );
+        assert_eq!(tessellator.take_dashed_strokes_drawn_solid(), 0);
+
+        // Figure-8 closed contour returning to `contour_start` mid-contour and
+        // ending in a gap must not miter-join the start seam.
+        let mut figure_eight = flui_painting::paint::Path::new();
+        figure_eight.move_to(Point::new(0.0, 0.0));
+        figure_eight.line_to(Point::new(10.0, 0.0));
+        figure_eight.line_to(Point::new(10.0, 10.0));
+        figure_eight.line_to(Point::new(0.0, 10.0));
+        figure_eight.line_to(Point::new(0.0, 0.0));
+        figure_eight.line_to(Point::new(-10.0, 0.0));
+        figure_eight.line_to(Point::new(-10.0, -10.0));
+        figure_eight.line_to(Point::new(0.0, -10.0));
+        figure_eight.close();
+        let (fig_v, fig_i) = dashed(
+            &mut tessellator,
+            &figure_eight,
+            vec![40.0, 40.0],
+            StrokeCap::Butt,
+        );
+        assert!(
+            !mesh_covers_point(&fig_v, &fig_i, [-5.0, 0.0]),
+            "second loop is in the 40-unit gap"
+        );
+        assert!(
+            !mesh_covers_point(&fig_v, &fig_i, [-1.5, -1.5]),
+            "start seam stays uncapped/unjoined across a trailing gap"
+        );
+    }
+
+    /// A square dot is turned to the path: on a diagonal it covers the
+    /// corners of its turned square, not those of an axis-aligned one.
+    #[test]
+    fn a_square_dot_is_turned_to_the_path() {
+        use flui_painting::paint::StrokeCap;
+
+        let mut tessellator = Tessellator::new();
+        let mut diagonal = flui_painting::paint::Path::new();
+        diagonal.move_to(Point::new(0.0, 0.0));
+        diagonal.line_to(Point::new(40.0, 40.0));
+        let step = 10.0 * std::f64::consts::SQRT_2;
+        let (vertices, indices) = dashed(
+            &mut tessellator,
+            &diagonal,
+            vec![0.0, step],
+            StrokeCap::Square,
+        );
+        // The dot at (10, 10), a square of side 4 turned 45 degrees.
+        assert!(mesh_covers_point(&vertices, &indices, [12.6, 10.0]));
+        assert!(!mesh_covers_point(&vertices, &indices, [11.8, 11.8]));
+    }
+
+    /// Each contour starts the pattern again, as Skia and the HTML canvas
+    /// do: a contour after one that ended in a gap starts on a dash.
+    #[test]
+    fn each_contour_starts_the_dash_pattern_again() {
+        use flui_painting::paint::StrokeCap;
+
+        let mut tessellator = Tessellator::new();
+        let mut path = straight(15.0);
+        path.move_to(Point::new(0.0, 20.0));
+        path.line_to(Point::new(40.0, 20.0));
+        let (vertices, indices) =
+            dashed(&mut tessellator, &path, vec![10.0, 10.0], StrokeCap::Butt);
+        assert!(
+            mesh_covers_point(&vertices, &indices, [2.0, 20.0]),
+            "the second contour continues the first's gap"
+        );
+        assert!(!mesh_covers_point(&vertices, &indices, [12.0, 0.0]));
+        assert!(!mesh_covers_point(&vertices, &indices, [12.0, 20.0]));
+    }
+
+    /// Every dash of a stroke is one subpath of one lyon call.
+    #[test]
+    fn every_dash_of_a_stroke_is_stroked_in_one_call() {
+        use flui_painting::paint::StrokeCap;
+
+        let mut tessellator = Tessellator::new();
+        let before = tessellator.lyon_calls();
+        let (vertices, indices) = dashed(
+            &mut tessellator,
+            &straight(200.0),
+            vec![5.0, 5.0],
+            StrokeCap::Butt,
+        );
+        assert_eq!(tessellator.lyon_calls() - before, 1);
+        for dash in 0..20 {
+            let x = f32::from(u8::try_from(dash).expect("a small count")) * 10.0;
+            assert!(mesh_covers_point(&vertices, &indices, [x + 2.5, 0.0]));
+            assert!(!mesh_covers_point(&vertices, &indices, [x + 7.5, 0.0]));
+        }
+    }
+
+    /// A dash of a curve lies on the curve: inside each dash, the points a
+    /// quarter unit inside the stroke's two edges are covered and those a
+    /// quarter unit outside are not, on both the convex and the concave side.
+    /// A walk that flattened the curve at half a unit cut its dashes as
+    /// chords, whose edges stand up to that far inside the convex edge and
+    /// outside the concave one.
+    #[test]
+    fn a_dash_of_a_curve_lies_on_the_curve() {
+        use flui_painting::paint::StrokeCap;
+
+        let points = [(0.0, 0.0), (40.0, 60.0), (80.0, -60.0), (120.0, 0.0)];
+        let mut path = flui_painting::paint::Path::new();
+        path.move_to(Point::new(points[0].0, points[0].1));
+        path.cubic_to(
+            Point::new(points[1].0, points[1].1),
+            Point::new(points[2].0, points[2].1),
+            Point::new(points[3].0, points[3].1),
+        );
+        // The curve's point and unit normal at `t`.
+        let at = |t: f64| {
+            let u = 1.0 - t;
+            let weights = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
+            let slopes = [
+                -3.0 * u * u,
+                3.0 * u * (u - 2.0 * t),
+                3.0 * t * (2.0 * u - t),
+                3.0 * t * t,
+            ];
+            let (mut x, mut y, mut dx, mut dy) = (0.0, 0.0, 0.0, 0.0);
+            for (index, (px, py)) in points.into_iter().enumerate() {
+                x += weights[index] * px;
+                y += weights[index] * py;
+                dx += slopes[index] * px;
+                dy += slopes[index] * py;
+            }
+            let length = dx.hypot(dy);
+            ((x, y), (-dy / length, dx / length))
+        };
+        let width = 24.0_f64;
+        let mut tessellator = Tessellator::new();
+        let mut paint = Paint::stroke(Color::WHITE, width).with_dash(vec![9.0, 6.0], 0.0);
+        paint.stroke_cap = StrokeCap::Butt;
+        let dash = paint.dash_pattern.clone().expect("a dashed paint");
+        let (vertices, indices) = tessellator
+            .tessellate_flui_path_dashed_stroke(&path, &paint, &dash)
+            .expect("a dashed cubic tessellates");
+        let (vertices, indices) = (vertices.to_vec(), indices.to_vec());
+
+        let steps = 40_000;
+        let length: f64 = (1..=steps)
+            .map(|index| {
+                let (a, b) = (
+                    at(f64::from(index - 1) / f64::from(steps)).0,
+                    at(f64::from(index) / f64::from(steps)).0,
+                );
+                (b.0 - a.0).hypot(b.1 - a.1)
+            })
+            .sum();
+        let mut arc = 0.0;
+        let mut previous = at(0.0).0;
+        let mut checked = 0;
+        for step in 1..=steps {
+            let ((x, y), (nx, ny)) = at(f64::from(step) / f64::from(steps));
+            arc += (x - previous.0).hypot(y - previous.1);
+            previous = (x, y);
+            // One unit inside each dash and the path, clear of the butt ends,
+            // which lyon cuts across its last chord rather than the tangent.
+            if step % 40 != 0 || !(1.0..8.0).contains(&(arc % 15.0)) || arc > length - 1.0 {
+                continue;
+            }
+            checked += 1;
+            for side in [-1.0, 1.0] {
+                let point = |offset: f64| {
+                    [
+                        (x + side * nx * offset) as f32,
+                        (y + side * ny * offset) as f32,
+                    ]
+                };
+                assert!(
+                    mesh_covers_point(&vertices, &indices, point(width / 2.0 - 0.25)),
+                    "the dash at arc {arc:.2} falls short of its edge on side {side}"
+                );
+                assert!(
+                    !mesh_covers_point(&vertices, &indices, point(width / 2.0 + 0.25)),
+                    "the dash at arc {arc:.2} reaches past its edge on side {side}"
+                );
+            }
+        }
+        assert!(checked > 100, "{checked} points of the dashes checked");
     }
 
     #[test]

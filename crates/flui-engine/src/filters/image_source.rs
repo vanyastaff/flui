@@ -81,6 +81,20 @@ impl ImageSourceFilter {
         Some(Self(value))
     }
 
+    /// Combines an interpolated premultiplied image sample (the source) with
+    /// `color` (the destination) by `blend_mode`, as `Canvas::draw_atlas`
+    /// combines each sprite's colour with its image.
+    pub(crate) fn sprite_blend(
+        color: flui_painting::styling::Color,
+        blend_mode: flui_painting::paint::BlendMode,
+    ) -> Self {
+        let mut value = generated::image_source_filter_layout::ImageSourceFilter::zeroed();
+        value.color = color.to_rgba_f32_array();
+        value.kind = 3;
+        value.mode = crate::shaders::blend_mode_number(blend_mode);
+        Self(value)
+    }
+
     pub(crate) fn prepare_bind_group(
         self,
         device: &wgpu::Device,
