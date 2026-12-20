@@ -28,6 +28,10 @@ pub(crate) struct PipelineLibrary {
     /// The downsampler the image cache generates mip levels with. It draws
     /// into the image format, whatever the target's, so the library holds one.
     mipmaps: GpuMipmapGenerator,
+    /// Whether pipelines were built on the owner thread since the last
+    /// non-worker completion save.
+    #[cfg(not(target_arch = "wasm32"))]
+    unsaved_builds: bool,
 }
 
 impl PipelineLibrary {
@@ -45,10 +49,21 @@ impl PipelineLibrary {
         format: wgpu::TextureFormat,
         set: PipelineSet,
     ) -> Self {
+        Self::with_mipmaps(format, set, GpuMipmapGenerator::new(gpu))
+    }
+
+    /// A library over `set` and an already-constructed `mipmaps` generator.
+    pub(crate) fn with_mipmaps(
+        format: wgpu::TextureFormat,
+        set: PipelineSet,
+        mipmaps: GpuMipmapGenerator,
+    ) -> Self {
         Self {
             sets: vec![(format, set)],
             current: 0,
-            mipmaps: GpuMipmapGenerator::new(gpu),
+            mipmaps,
+            #[cfg(not(target_arch = "wasm32"))]
+            unsaved_builds: true,
         }
     }
 
@@ -101,13 +116,18 @@ impl PipelineLibrary {
         } else {
             set.adopt_programs(&self.sets[0].1.programs);
             self.sets.push((format, set));
+            self.unsaved_builds = true;
         }
     }
 
     /// Takes every set of `other`, a library a warm-up built on the same
-    /// device, as [`Self::adopt`] takes one.
+    /// device, as [`Self::adopt`] takes one, sharing `other`'s mipmap generator
+    /// when this library has not built its wide mipmap pipeline yet.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn adopt_library(&mut self, other: Self) {
+        if !self.mipmaps.has_wide_pipeline() {
+            self.mipmaps = other.mipmaps;
+        }
         for (format, set) in other.sets {
             self.adopt(format, set);
         }
@@ -124,6 +144,10 @@ impl PipelineLibrary {
         set.adopt_programs(&self.sets[0].1.programs);
         self.sets.push((format, set));
         self.current = self.sets.len() - 1;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.unsaved_builds = true;
+        }
     }
 
     /// The set of the selected format.
@@ -146,9 +170,28 @@ impl PipelineLibrary {
     /// last asked, which starts the count again: a set of a format the
     /// painter drew with earlier keeps its count until then.
     pub(crate) fn take_pipeline_builds(&self) -> u32 {
-        self.sets.iter().fold(0, |builds, (_, set)| {
-            builds.saturating_add(set.take_pipeline_builds())
-        })
+        self.sets
+            .iter()
+            .fold(self.mipmaps.take_pipeline_builds(), |builds, (_, set)| {
+                builds.saturating_add(set.take_pipeline_builds())
+            })
+    }
+
+    /// Whether every held set has finished its deferred warm-up and the wide
+    /// mipmap downsampler is built whenever `can_mipmap_wide` holds.
+    pub(crate) fn is_deferred_complete(&self, can_mipmap_wide: bool) -> bool {
+        (!can_mipmap_wide || self.mipmaps.has_wide_pipeline())
+            && self.sets.iter().all(|(_, set)| set.is_deferred_complete())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn mark_unsaved_builds(&mut self) {
+        self.unsaved_builds = true;
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn take_unsaved_builds(&mut self) -> bool {
+        std::mem::take(&mut self.unsaved_builds)
     }
 
     /// How many sets this library has built: one per distinct format selected.
@@ -176,7 +219,13 @@ impl PipelineLibrary {
         for (_, set) in &mut self.sets {
             let counted = set.mid_frame_builds.get();
             let restore = RestoreBuilds(set, counted);
-            restore.0.build_programs(device)?;
+            let added = restore.0.build_programs(device)?;
+            #[cfg(not(target_arch = "wasm32"))]
+            if added || restore.0.mid_frame_builds.get() > counted {
+                self.unsaved_builds = true;
+            }
+            #[cfg(target_arch = "wasm32")]
+            let _ = added;
         }
         Ok(())
     }

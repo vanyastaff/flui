@@ -90,6 +90,7 @@ use slots::{ContextSlot, RebuildRefusals, SlotRecord, SlotTable};
 pub struct GpuContext {
     instance: wgpu::Instance,
     adapter: wgpu::Adapter,
+    can_mipmap_wide: bool,
     recipe: DeviceRecipe,
     domain: Arc<DeviceDomain>,
     rebuilding: bool,
@@ -254,18 +255,20 @@ impl GpuContext {
         Ok(Self::from_device(instance, adapter, device, queue, recipe))
     }
 
-    pub(super) fn from_device(
+    pub(crate) fn from_device(
         instance: wgpu::Instance,
         adapter: wgpu::Adapter,
         device: wgpu::Device,
         queue: wgpu::Queue,
         recipe: DeviceRecipe,
     ) -> Self {
+        let can_mipmap_wide = crate::resources::mipmap::can_mipmap_wide_images(&adapter);
         let domain = DeviceDomain::new(Arc::new(device), Arc::new(queue));
         install_device_diagnostics(&domain, None);
         Self {
             instance,
             adapter,
+            can_mipmap_wide,
             recipe,
             domain,
             rebuilding: false,
@@ -1394,6 +1397,14 @@ impl RasterBackend for GpuContext {
         slot: SlotId,
     ) -> Option<crate::frame::protocol::RasterCounters> {
         self.slots.get_mut(slot)?.unread_counters.take()
+    }
+
+    fn register_fragment_program(&mut self, draws: crate::ProgramDraws) -> Result<()> {
+        Self::register_fragment_program(self, draws)
+    }
+
+    fn unregister_fragment_program(&mut self, program: &flui_painting::paint::FragmentProgram) {
+        Self::unregister_fragment_program(self, program);
     }
 }
 

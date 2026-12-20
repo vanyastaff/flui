@@ -1,6 +1,6 @@
 # ADR-0456: A context builds its pipelines off the frame: one seam counts them, a worker builds each format's key space, a second blend source folds seven modes, registered programs stay, and the Web steps between frames
 
-- **Status:** Implemented (2026-12-19)
+- **Status:** Implemented (2026-12-20)
 - **Date:** 2026-12-16
 - **Superseded-by:**
   - [ADR-0467](ADR-0467-a-fragment-program-reads-up-to-four-images-and-draws-as-a-filter-with-a-declared-reach.md)
@@ -14,9 +14,11 @@
   in full: its creation seam is §5 here, its worker §6, and its first set, wasm32 clause and
   program rule are replaced by §1, §3 and §4;
   [ADR-0305](ADR-0305-one-gpu-context-serves-every-surface-through-a-raster-executor.md) §1's
-  warm-up and cache-save clauses only (which pipelines the worker builds, who builds a second
-  format and the keyed variants, where a worker's panic lands, what a device rebuild orders, and
-  when the pipeline cache is saved), which ADR-0420 superseded before
+  warm-up, cache-save and rebuild-cache clauses only (which pipelines the worker builds, who
+  builds a second format and the keyed variants, where a worker's panic lands, what a device
+  rebuild orders, when the pipeline cache is saved, and whether a device rebuild starts a cold
+  cache or reseeds from the retained verified payload), where ADR-0420 superseded the warm-up and
+  cache-save clauses before
 - **Related:** [ADR-0305](ADR-0305-one-gpu-context-serves-every-surface-through-a-raster-executor.md)
   (the context, its painter and its pipeline cache, which stand);
   [ADR-0323](ADR-0323-a-value-stays-on-the-owner-thread-unless-its-signature-names-what-crosses.md)
@@ -26,8 +28,11 @@
   built at each);
   [ADR-0461](ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md) (the executor's turn and the memory trim),
   [gaps](../gaps.md#a-frame-can-still-build-a-pipeline)
-- **Revised:** 2026-12-19: states the whole rule ADR-0420 and this record held between them, and
-  bounds and keys the registered programs by the pipelines their draws ask for.
+- **Revised:** 2026-12-20: states the whole rule ADR-0420 and this record held between them,
+  bounds and keys the registered programs by the pipelines their draws ask for, exposes
+  registration through the raster executor and `flui-app`, reseeds `PipelineStore` on device
+  rebuild, saves once on `step_warmup` completion with zero post-completion allocations, and warms
+  the `Rgba16Float` mipmap downsampler.
 - **Sources:** `crates/flui-engine/src/pipelines.rs`,
   `crates/flui-engine/src/pipelines/deferred.rs`,
   `crates/flui-engine/src/pipelines/warmup.rs`,
@@ -192,7 +197,12 @@ impl GpuContext {
   to the sets the context holds, which let the program's pipelines go; a set the worker hands
   over later takes the list as the context adopts it.
 - `HeadlessRenderer::register_fragment_program` and `unregister_fragment_program` forward to the
-  context.
+  context. `RasterBackend` and `RasterCommand::{RegisterFragmentProgram, UnregisterFragmentProgram}`
+  carry registrations across the executor seam; `AppConfig::fragment_program` pre-registers
+  programs at startup on every target (desktop, mobile, web and headless), and
+  `AppHandle::register_fragment_program` and `unregister_fragment_program` update the bounded
+  desired set while running on desktop, flushing on idle owner wakes, before memory trims and ahead
+  of frame submission.
 
 ### §2. A second blend source folds seven modes into one pipeline
 
@@ -254,13 +264,18 @@ impl GpuContext {
 
 Where no worker serves the context (wasm32, which has no thread, or a worker the OS refused or
 that ended, whether or not a frame has found that yet: `PipelineWarmup::serves` reads the worker
-thread), each call walks the deferred lists of the sets the context holds and builds entries until
-`budget` has passed, at least one entry that builds anything, and answers whether it stopped
-before the end of the lists. It keeps no list of its own: the sets are the record of what is
-built, so a set replaced by a rebuild or a torn painter is walked as it is. On wasm32 the
-executor's `end_turn` calls it with 2 ms after each turn that drew, and `warm_slot` creates a
-window's two presentation pipelines at its attach, on the only thread. A context a worker serves
-builds nothing here and answers `false`.
+thread), each call warms the `Rgba16Float` mipmap downsampler (when the adapter renders and
+filters `Rgba16Float`) and walks the deferred lists of the uncompleted sets the context holds,
+building entries until `budget` has passed, at least one entry that builds anything, and answers
+whether it stopped before the end of the lists. Each `PipelineSet` marks itself complete once its
+deferred list finishes and clears that flag only when `adopt_programs` introduces a registered
+pipeline key the set does not yet hold; once every held set and the wide mipmap downsampler are
+complete, `step_warmup` returns `false` in `O(1)` with zero heap allocations. On native targets
+where no worker serves the context, `step_warmup` saves `PipelineStore` once when deferred warm-up
+transitions to complete (including when a previously drawn unregistered program is promoted into
+the registered set). On wasm32 the executor's `end_turn` calls it with 2 ms after each turn that
+drew, and `warm_slot` creates a window's two presentation pipelines at its attach, on the only
+thread. A context a worker serves builds nothing here and answers `false`.
 
 ### §5. One seam creates a pipeline and counts it
 
@@ -295,7 +310,9 @@ One cell per `PipelineSet` holds the count of builds its frames asked for
 (`PipelineSet::frame_device`); the shape, gradient, program and clip mask caches take the device
 from the set and keep no cell and no cache of their own. `PipelineSet::on_frame` and
 `PipelineLibrary::on_frame` build a whole set, or a library, as a frame's own work and count every
-pipeline of it, the mipmap downsampler included. The presentation blit states who asks the same
+pipeline of it, the `Rgba8Unorm` mipmap downsampler included; `GpuMipmapGenerator`'s `Rgba16Float`
+downsampler likewise builds through `ahead` during deferred warm-up and through `on_frame` when
+reached lazily before warm-up finishes. The presentation blit states who asks the same
 way: the two pipelines a slot's warm-up builds go through `ahead`, and the ones a frame builds for
 a format no warm-up reached go through `on_frame`. `RasterCounters::pipeline_builds` is their sum
 since the previous report. A worker's or a registration's builds are never a frame's:
@@ -324,7 +341,11 @@ impl PipelineSet {
 }
 
 // crates/flui-engine/src/pipelines/warmup.rs
-pub(crate) enum WarmupStart { Library, Set, Held(Box<PipelineSet>) }
+pub(crate) enum WarmupStart {
+    Library,
+    Set(Option<GpuMipmapGenerator>),
+    Held(Box<PipelineSet>, Option<GpuMipmapGenerator>),
+}
 pub(crate) enum Warmed { Library(PipelineLibrary), Set(wgpu::TextureFormat, Box<PipelineSet>) }
 ```
 
@@ -358,11 +379,14 @@ pub(crate) enum Warmed { Library(PipelineLibrary), Set(wgpu::TextureFormat, Box<
   the context has no library to put it in is dropped, and the frame that draws in its format
   orders it again.
 - **First sets come first.** For an order the worker builds the format's `PipelineSet` unless it
-  holds one, and answers at once. Only with no order waiting does it build deferred pipelines, one
-  `PipelineSet::build_deferred` at a time on its own copy of the set, looking for new orders
-  before each. A copy crosses back after each entry of the list's head (§3), at the end of a later
-  entry once 16 or more pipelines were built since the last one, and when the list is done. Lists
-  are built in the order they were asked for, and none is cancelled.
+  holds one, and answers at once. Only with no order waiting does it warm the `Rgba16Float` mipmap
+  downsampler (for `EveryKey` orders when the adapter renders and filters `Rgba16Float`, sharing
+  the library's `OnceLock`) and build deferred pipelines, one `PipelineSet::build_deferred` at a
+  time on its own copy of the set, looking for new orders before each. A copy crosses back after
+  each entry of the list's head (§3), at the end of a later entry once 16 or more pipelines were
+  built since the last one, and when the list completes (even if the tail entries were already
+  built on-frame, so the context's set receives `deferred_complete`). Lists are built in the order
+  they were asked for, and none is cancelled.
 - **The closed key space is one list.** `PipelineSet::deferred` names every pipeline a frame can
   ask a set for that `new` leaves to first use, narrowed by the rules the frame path draws by: the
   registered programs (§1), the four-sample twins of the first set, which a pass holding a
@@ -404,9 +428,14 @@ pub(crate) enum Warmed { Library(PipelineLibrary), Set(wgpu::TextureFormat, Box<
   as soon as it has handed it over, again after each hand-over of a grown set, and before it
   waits for its next order when anything is unsaved. A run that ends after its first frame, or
   part way through the list, leaves the next run what it compiled.
-- **A device rebuild orders again.** `GpuContext::install` drops the lost device's worker and
-  calls `warm_slot` for every slot of the new device. Those orders cannot unwind the
-  installation, so the slots the new device refused always reach their owners.
+- **A device rebuild reseeds the cache and orders again.** `PipelineStore::restart` reseeds the
+  rebuilt device's `wgpu::PipelineCache` inside a validation error scope from the last verified
+  loaded or saved payload when `wgpu::util::pipeline_cache_key` matches, starting cold only when
+  the adapter changed, wgpu refused the payload, or the cache was invalidated for corruption; a
+  rebuilt device's first-set save therefore preserves the warmed key-space cache on disk.
+  `GpuContext::install` drops the lost device's worker and calls `warm_slot` for every slot of the
+  new device. Those orders cannot unwind the installation, so the slots the new device refused
+  always reach their owners.
 
 Failure paths:
 
@@ -456,8 +485,10 @@ Failure paths:
   with two.
 - Good, because a pipeline built by a frame is counted at the one place it can be created, so
   `pipeline_builds` is a number a perf scenario can hold at zero.
-- Good, because an application's programs are built before the frames that draw them, in every
-  format, stay built through memory pressure and device loss, and are bounded.
+- Good, because an application's programs, configured through `AppConfig::fragment_program` on
+  every target or registered at runtime through `AppHandle::register_fragment_program` on desktop,
+  are built before the frames that draw them, in every format, stay built through memory pressure
+  and device loss, and are bounded.
 - Good, because on Vulkan, where wgpu has a pipeline cache, the saved cache covers the whole key
   space for the next launch. No second launch has been timed, and a create served from the cache
   still validates its descriptor and, on some backends, translates its shader again (option 8).
@@ -486,8 +517,6 @@ Failure paths:
   (`pipeline_cache.rs:1069-1092`). FLUI's worker runs under the nightly's engine suite on Metal
   and D3D12 (`.github/workflows/nightly-platforms.yml`), which shows it works there and times
   nothing (`docs/gaps.md`, `docs/platform-parity.md`).
-- Bad, because a windowed application has no entry to register a program through: `flui-app`
-  hands it no `GpuContext` ([gaps](../gaps.md#a-frame-can-still-build-a-pipeline)).
 - Neutral, because an offscreen context still builds deferred pipelines on first use: its scope
   is `FirstFrame`.
 - Neutral, because a device without `DUAL_SOURCE_BLENDING` draws exactly as before.
@@ -523,7 +552,12 @@ Failure paths:
   `a_narrower_registration_lets_go_of_what_it_no_longer_draws`,
   `a_registration_past_the_bound_is_refused_and_an_unregistration_waits_for_nothing`,
   `step_warmup_drains_deferred_list_in_bounded_slices`,
-  `step_warmup_defers_to_a_serving_worker_and_not_to_one_that_panicked`.
+  `step_warmup_defers_to_a_serving_worker_and_not_to_one_that_panicked`,
+  `device_rebuild_preserves_warmed_pipeline_cache_and_step_warmup_saves_once_on_completion`,
+  `wide_gamut_image_with_mipmaps_builds_no_pipeline_after_warmup_and_counts_when_lazy`,
+  `window_slot_draws_executor_registered_fragment_program_on_first_frame_with_zero_builds`; and in
+  `crates/flui-engine/tests/warm_frame_allocations.rs`:
+  `step_warmup_after_completion_allocates_nothing_and_wakes_on_new_work`.
 - `crates/flui-engine/src/pipelines/deferred.rs`:
   `building_every_deferred_pipeline_leaves_none_to_build` (the first set's count, the list's
   counts and its order), `a_two_source_device_draws_fourteen_modes_with_eight_pipelines`,
@@ -551,7 +585,12 @@ Failure paths:
 - `crates/flui-engine/src/gpu_context/tests.rs`:
   `a_device_rebuild_drops_the_warm_up_under_way_and_orders_the_new_devices`,
   `a_library_lost_with_a_torn_painter_is_ordered_and_answered_again`,
-  `a_saved_pipeline_cache_seeds_the_next_context`, the warm-up tests ADR-0305 names, which stand,
+  `a_saved_pipeline_cache_seeds_the_next_context`,
+  `a_device_rebuild_reseeds_the_pipeline_cache_for_the_same_adapter`,
+  `pipelines::store::tests::restart_reseeds_matching_adapter_and_starts_cold_on_mismatch_or_invalidation`,
+  and in `crates/flui-app/src/app/runner/raster_host/tests.rs`:
+  `fragment_programs_configured_and_registered_via_app_handle_reach_the_backend_ahead_of_frames`;
+  the warm-up tests ADR-0305 names, which stand,
   and over a scripted window on wgpu's no-op backend:
   `a_window_is_ordered_its_working_formats_key_space_and_its_presentation_pipelines`,
   `warming_a_window_decides_no_operations_outcome` (a panic in the warm-up, and a configure

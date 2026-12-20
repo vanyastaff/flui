@@ -13,6 +13,11 @@ use flui_engine::{
 };
 use flui_foundation::PresentationAddress;
 use flui_foundation::panic::FirstPanic;
+use web_time::Instant;
+
+/// Retry interval when a threaded executor's lifecycle queue is full during a
+/// fragment-program sync (`RasterHost::program_retry_at`).
+const PROGRAM_SYNC_RETRY: std::time::Duration = std::time::Duration::from_millis(4);
 
 impl RasterHost {
     /// Turn the executor for `address`'s window with no frame of its own: a
@@ -23,8 +28,171 @@ impl RasterHost {
     /// failure slot empty.
     pub(crate) fn service(&mut self, address: PresentationAddress) {
         if let Some(placed) = self.placed.as_mut() {
+            Self::flush_programs_for_slot(
+                placed,
+                &self.programs,
+                address,
+                &mut self.deferred_panic,
+            );
             let _settled = Self::turn_for(placed, address);
         }
+    }
+
+    /// Sync desired fragment-program registrations and unregistrations before
+    /// `address` services or submits a frame, holding any caught panic for
+    /// report after [`SharedRasterHost::try_with`](super::SharedRasterHost::try_with)
+    /// releases its borrow (ADR-0287).
+    pub(super) fn flush_programs_for_slot(
+        placed: &mut Placed,
+        programs: &super::HostPrograms,
+        address: PresentationAddress,
+        deferred_panic: &mut FirstPanic,
+    ) {
+        let mut caught = FirstPanic::new();
+        let _sent = Self::sync_programs(placed, programs, Some(address), &mut caught);
+        if !caught.is_held() {
+            return;
+        }
+        if let Some(slot) = placed
+            .slots
+            .get_mut(&address)
+            .filter(|_| placed.executor.inline().is_some())
+        {
+            slot.panic.absorb(caught);
+        } else {
+            deferred_panic.absorb(caught);
+        }
+    }
+
+    /// Sync desired fragment-program registrations and unregistrations outside
+    /// any window's frame (before a memory trim or deferred flush), turning an
+    /// inline executor once when commands were sent and holding any panic in
+    /// `caught`.
+    pub(super) fn flush_programs_held(&mut self, caught: &mut FirstPanic) {
+        let now = super::super::run_clock::now();
+        self.flush_programs_at_held(now, false, caught);
+    }
+
+    /// Sync desired fragment-program registrations and unregistrations at `now`.
+    /// When `from_owner_turn` is `true`, skips probing while an armed retry
+    /// deadline is still in the future so pre-deadline wakes never spin.
+    pub(super) fn flush_programs_at_held(
+        &mut self,
+        now: Instant,
+        from_owner_turn: bool,
+        caught: &mut FirstPanic,
+    ) {
+        let Some(placed) = self.placed.as_mut() else {
+            return;
+        };
+        if from_owner_turn && placed.program_retry_at.is_some_and(|at| now < at) {
+            placed.programs_attempted_in_turn = true;
+            return;
+        }
+        let sent =
+            Self::sync_programs_at(placed, &self.programs, None, now, from_owner_turn, caught);
+        if sent && placed.executor.inline().is_some() {
+            let _turned = caught.contain(|| placed.turn_executor());
+        }
+    }
+
+    /// Send bounded desired-vs-synced fragment-program updates onto `placed` at
+    /// the current run clock instant.
+    pub(super) fn sync_programs(
+        placed: &mut Placed,
+        programs: &super::HostPrograms,
+        slot_for_turn: Option<PresentationAddress>,
+        caught: &mut FirstPanic,
+    ) -> bool {
+        let now = super::super::run_clock::now();
+        Self::sync_programs_at(placed, programs, slot_for_turn, now, false, caught)
+    }
+
+    /// Send bounded desired-vs-synced fragment-program updates onto `placed`.
+    /// Unregistrations always precede registrations. Commands refused because a
+    /// threaded lifecycle queue is full remain unsynced and arm a paced
+    /// [`Placed::program_retry_at`] deadline without re-firing `owner_turn_owed`
+    /// while a deadline is already armed; a stopped or dead sender clears retry
+    /// scheduling without repeating warnings.
+    fn sync_programs_at(
+        placed: &mut Placed,
+        programs: &super::HostPrograms,
+        slot_for_turn: Option<PresentationAddress>,
+        now: Instant,
+        from_owner_turn: bool,
+        caught: &mut FirstPanic,
+    ) -> bool {
+        placed.programs_attempted_in_turn = true;
+        if programs.is_synced() {
+            placed.program_retry_at = None;
+            return false;
+        }
+        if placed.sender_closed
+            || placed.sender.health() != flui_engine::executor::ExecutorHealth::Running
+        {
+            placed.sender_closed = true;
+            placed.program_retry_at = None;
+            return false;
+        }
+        let had_retry = placed.program_retry_at.is_some();
+        let max_steps = flui_engine::MAX_REGISTERED_PROGRAMS.saturating_mul(2);
+        let mut sent_any = false;
+        for _ in 0..max_steps {
+            let Some(step) = programs.next_step() else {
+                break;
+            };
+            let (completion, command) = step.into_command();
+            let sent = match placed.sender.send(command) {
+                Ok(outcome) => Ok(outcome),
+                Err(RasterSendError::Full(command)) if placed.executor.inline().is_some() => {
+                    if let Some(address) = slot_for_turn {
+                        let _turned = Self::turn_for(placed, address);
+                    } else {
+                        let _turned = caught.contain(|| placed.turn_executor());
+                    }
+                    placed.sender.send(*command)
+                }
+                Err(full @ RasterSendError::Full(_)) => Err(full),
+                Err(other) => Err(other),
+            };
+            match sent {
+                Ok(_) => {
+                    sent_any = true;
+                    programs.complete_step(completion);
+                }
+                Err(RasterSendError::Full(_)) => {
+                    break;
+                }
+                Err(error) => {
+                    let already_closed = std::mem::replace(&mut placed.sender_closed, true);
+                    placed.program_retry_at = None;
+                    if !already_closed {
+                        let _logged = caught.contain(move || {
+                            tracing::warn!(
+                                %error,
+                                "raster host: fragment program update was refused by the executor"
+                            );
+                        });
+                    }
+                    break;
+                }
+            }
+        }
+        if programs.is_synced()
+            || placed.sender_closed
+            || placed.sender.health() != flui_engine::executor::ExecutorHealth::Running
+        {
+            if placed.sender.health() != flui_engine::executor::ExecutorHealth::Running {
+                placed.sender_closed = true;
+            }
+            placed.program_retry_at = None;
+        } else {
+            let keep_existing = placed.program_retry_at.filter(|at| now < *at);
+            placed.program_retry_at = keep_existing.or_else(|| now.checked_add(PROGRAM_SYNC_RETRY));
+            placed.owner_turn_owed |=
+                !from_owner_turn && !had_retry && placed.program_retry_at.is_some();
+        }
+        sent_any
     }
 
     /// Send `command` for `address`'s window; one the full lifecycle queue

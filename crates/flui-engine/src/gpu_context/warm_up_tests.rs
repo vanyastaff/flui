@@ -1158,3 +1158,401 @@ fn step_warmup_adopts_queued_sets_with_current_programs_and_trim_reclaims_kept_l
         "the critical trim reclaimed the unregistered program while no painter existed"
     );
 }
+
+fn vulkan_cached_context(
+    storage: &flui_platform::testing::MemoryStorage,
+) -> Option<(GpuContext, String)> {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::VULKAN,
+        ..wgpu::InstanceDescriptor::new_without_display_handle()
+    });
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::HighPerformance,
+        force_fallback_adapter: false,
+        compatible_surface: None,
+        apply_limit_buckets: false,
+    }))
+    .ok()?;
+    let key = wgpu::util::pipeline_cache_key(&adapter.get_info())?;
+    if !adapter.features().contains(wgpu::Features::PIPELINE_CACHE) {
+        return None;
+    }
+    let mut context = pollster::block_on(GpuContext::on_adapter(
+        instance,
+        adapter,
+        wgpu::Features::DUAL_SOURCE_BLENDING,
+    ))
+    .ok()?;
+    #[expect(
+        unsafe_code,
+        reason = "the test writes only engine-produced envelopes or a single post-completion sentinel read without loading"
+    )]
+    // SAFETY: `storage` starts empty and is only passed to `load_pipeline_cache`
+    // while empty or holding an engine-written envelope.
+    pollster::block_on(unsafe {
+        context.load_pipeline_cache(std::sync::Arc::new(storage.clone()))
+    });
+    Some((context, key))
+}
+
+/// A device rebuild reseeds the replacement device's `wgpu::PipelineCache` from
+/// the warmed 196-pipeline payload rather than discarding it for a cold cache,
+/// so saving the rebuilt device's 24-pipeline first set never wipes the full
+/// disk cache; and where no worker thread serves the context, `step_warmup`
+/// saves the pipeline cache once on transition to complete (and again only when
+/// a newly registered program adds unbuilt work).
+///
+/// Red-check: start `PipelineStore::restart` cold and `is_pipeline_cache_seeded`
+/// after `install` is `Some(false)` (wiping hardware Vulkan's full cache down to
+/// the first set); omit the save in `GpuContext::step_warmup` and `storage`
+/// stays `None` after `step_warmup` drains.
+#[test]
+fn device_rebuild_preserves_warmed_pipeline_cache_and_step_warmup_saves_once_on_completion() {
+    use crate::pipelines::store::{PIPELINE_CACHE, decode};
+
+    // 1. Non-worker `step_warmup` saves once on transition to complete.
+    let stepped_storage = flui_platform::testing::MemoryStorage::new();
+    let Some((mut stepped, key)) = vulkan_cached_context(&stepped_storage) else {
+        eprintln!("skipping: no Vulkan adapter with PIPELINE_CACHE");
+        return;
+    };
+    stepped.refuse_worker_thread();
+    let slot = SlotMint::default().mint().expect("a slot id");
+    stepped
+        .attach_offscreen(slot, (SIDE, SIDE), FORMAT)
+        .expect("slot attaches");
+    assert!(builds_of(&mut stepped, slot, &plain_scene()) > 0);
+    assert!(
+        stepped_storage.contents(&PIPELINE_CACHE).is_none(),
+        "on-frame builds alone do not write storage"
+    );
+    assert!(
+        stepped.step_warmup(web_time::Duration::ZERO),
+        "first slice stops before completion"
+    );
+    assert!(
+        stepped_storage.contents(&PIPELINE_CACHE).is_none(),
+        "partial step_warmup does not save before completion"
+    );
+    while stepped.step_warmup(web_time::Duration::ZERO) {}
+    let saved = stepped_storage
+        .contents(&PIPELINE_CACHE)
+        .expect("step_warmup saves once all deferred pipelines complete");
+    decode(&key, &saved)
+        .expect("valid envelope for adapter")
+        .expect("non-empty cache payload");
+
+    const SENTINEL: &[u8] = b"no redundant post-completion save";
+    stepped_storage.put(&PIPELINE_CACHE, SENTINEL);
+    assert!(!stepped.step_warmup(web_time::Duration::from_secs(60)));
+    assert_eq!(
+        stepped_storage.contents(&PIPELINE_CACHE).as_deref(),
+        Some(SENTINEL),
+        "idle post-completion step_warmup does not save again"
+    );
+
+    // Registering a new program wakes `step_warmup` to persist the newly
+    // compiled program once, then returns to idle.
+    let extra = program();
+    stepped
+        .register_fragment_program(ProgramDraws::new(extra))
+        .expect("program compiles");
+    assert!(!stepped.step_warmup(web_time::Duration::from_secs(60)));
+    let resaved = stepped_storage
+        .contents(&PIPELINE_CACHE)
+        .expect("storage holds resaved cache");
+    assert_ne!(
+        resaved, SENTINEL,
+        "new program registration triggers one completion save"
+    );
+    decode(&key, &resaved)
+        .expect("valid resaved envelope")
+        .expect("non-empty resaved payload");
+
+    // Drawing an unregistered program compiles it into `fragment_pipelines`
+    // without saving storage; promoting that already-compiled pipeline via
+    // `register_fragment_program` still marks `unsaved_builds` so `step_warmup`
+    // saves once on completion.
+    let promoted = program();
+    assert_eq!(
+        builds_of(&mut stepped, slot, &program_scene(&promoted)),
+        1,
+        "unregistered program compiles on frame"
+    );
+    stepped_storage.put(&PIPELINE_CACHE, SENTINEL);
+    stepped
+        .register_fragment_program(ProgramDraws::new(promoted))
+        .expect("promoting already-compiled program succeeds");
+    assert!(!stepped.step_warmup(web_time::Duration::from_secs(60)));
+    let promoted_saved = stepped_storage
+        .contents(&PIPELINE_CACHE)
+        .expect("storage holds cache after promoted program registration");
+    assert_ne!(
+        promoted_saved, SENTINEL,
+        "promoting an already-compiled program triggers one completion save"
+    );
+    decode(&key, &promoted_saved)
+        .expect("valid promoted envelope")
+        .expect("non-empty promoted payload");
+
+    // 2. Full `EveryKey` warmup survives a device-loss rebuild without being
+    // overwritten by a cold 24-pipeline first set.
+    let rebuild_storage = flui_platform::testing::MemoryStorage::new();
+    let (mut context, rebuild_key) =
+        vulkan_cached_context(&rebuild_storage).expect("same Vulkan adapter");
+    let slot = SlotMint::default().mint().expect("a slot id");
+    context
+        .attach_offscreen(slot, (SIDE, SIDE), FORMAT)
+        .expect("slot attaches");
+    context.warm_every_key(FORMAT);
+    let full_saved = rebuild_storage
+        .contents(&PIPELINE_CACHE)
+        .expect("EveryKey warmup saved full cache");
+    let full_payload_len = decode(&rebuild_key, &full_saved)
+        .expect("valid full envelope")
+        .expect("full payload")
+        .len();
+
+    let adapter = context.adapter.clone();
+    let (new_device, new_queue) =
+        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            required_features: context.domain.device().features(),
+            ..Default::default()
+        }))
+        .expect("rebuilt Vulkan device");
+    assert!(context.install(adapter, new_device, new_queue).is_empty());
+    assert_eq!(
+        context.is_pipeline_cache_seeded(),
+        Some(true),
+        "rebuilt device reseeds its pipeline cache from the warmed payload"
+    );
+    // `install` ordered only `FirstFrame` (24 pipelines) for the offscreen slot;
+    // wait for that worker save and verify the full cache was not shrunk.
+    context.finish_warmup();
+    let after_rebuild = rebuild_storage
+        .contents(&PIPELINE_CACHE)
+        .expect("rebuilt worker saved cache");
+    let after_payload_len = decode(&rebuild_key, &after_rebuild)
+        .expect("valid envelope after rebuild")
+        .expect("payload after rebuild")
+        .len();
+    assert!(
+        after_payload_len >= full_payload_len,
+        "rebuilt FirstFrame save must preserve the {full_payload_len}-byte full cache, got {after_payload_len} bytes"
+    );
+}
+
+fn wide_mipmap_scene() -> Scene {
+    use flui_painting::paint::ImagePixels;
+
+    let wide = Image::try_from_pixels(8, 8, vec![0_u8; 8 * 8 * 8], ImagePixels::Rgba16Float)
+        .expect("8x8 Rgba16Float image");
+    let paint = Paint::fill(Color::WHITE).with_filter_quality(FilterQuality::High);
+    picture(|canvas| {
+        canvas.draw_image(wide, Rect::from_xywh(4.0, 4.0, 2.0, 2.0), Some(&paint));
+    })
+}
+
+/// Uploading and drawing a wide-gamut (`Rgba16Float`) image with generated
+/// mipmaps incurs zero mid-frame pipeline builds once deferred warm-up has
+/// finished (via the background worker or `step_warmup`), and truthfully counts
+/// one `on_frame` build when drawn lazily before deferred warm-up runs
+/// (ADR-0456 §5).
+///
+/// Red-check: build the wide downsampler with `PipelineDevice::ahead` in
+/// `GpuMipmapGenerator::encode` and `cold` reports `0`; omit `warm_wide` from
+/// deferred warm-up and `warmed` and `stepped` report `1`.
+#[test]
+fn wide_gamut_image_with_mipmaps_builds_no_pipeline_after_warmup_and_counts_when_lazy() {
+    let Some((mut warmed, slot, _mint)) = context_and_slot() else {
+        return;
+    };
+    if !warmed.can_mipmap_wide {
+        eprintln!("skipping: adapter does not render and filter Rgba16Float mipmaps");
+        return;
+    }
+    let scene = wide_mipmap_scene();
+
+    warmed.warm_every_key(FORMAT);
+    assert_eq!(
+        builds_of(&mut warmed, slot, &scene),
+        0,
+        "worker deferred warm-up pre-built the Rgba16Float mipmap downsampler"
+    );
+
+    // When a library already exists on-frame for one format (`Rgba8Unorm`) and
+    // a second format (`Bgra8Unorm`) orders `EveryKey` via `WarmupStart::Set`,
+    // the worker still shares the library's mipmap generator and warms `wide`.
+    let mut second_fmt_ctx =
+        context_or_skip().expect("same adapter makes a WarmupStart::Set context");
+    let mut mint = SlotMint::default();
+    second_fmt_ctx.refuse_worker_thread();
+    let first_slot = mint.mint().expect("first slot id");
+    second_fmt_ctx
+        .attach_offscreen(first_slot, (SIDE, SIDE), FORMAT)
+        .expect("first format slot attaches");
+    assert!(builds_of(&mut second_fmt_ctx, first_slot, &plain_scene()) > 0);
+    second_fmt_ctx.faults.worker_thread_refused = false;
+    let bgra_slot = mint.mint().expect("second slot id");
+    second_fmt_ctx
+        .attach_offscreen(bgra_slot, (SIDE, SIDE), wgpu::TextureFormat::Bgra8Unorm)
+        .expect("second format slot attaches");
+    second_fmt_ctx.warm_every_key(wgpu::TextureFormat::Bgra8Unorm);
+    assert_eq!(
+        builds_of(&mut second_fmt_ctx, first_slot, &scene),
+        0,
+        "WarmupStart::Set EveryKey order warmed the shared Rgba16Float mipmap downsampler"
+    );
+
+    let (mut stepped, stepped_slot, _mint) =
+        context_and_slot().expect("same adapter makes a stepped context");
+    stepped.join_warmup();
+    stepped.refuse_worker_thread();
+    assert!(builds_of(&mut stepped, stepped_slot, &plain_scene()) > 0);
+    while stepped.step_warmup(web_time::Duration::ZERO) {}
+    assert_eq!(
+        builds_of(&mut stepped, stepped_slot, &scene),
+        0,
+        "step_warmup pre-built the Rgba16Float mipmap downsampler"
+    );
+
+    let (mut cold, cold_slot, _mint) =
+        context_and_slot().expect("same adapter makes a FirstFrame-only context");
+    assert_eq!(builds_of(&mut cold, cold_slot, &plain_scene()), 0);
+    assert_eq!(
+        builds_of(&mut cold, cold_slot, &scene),
+        1,
+        "lazy wide-format mipmap compilation before deferred warm-up is counted in pipeline_builds"
+    );
+}
+
+/// A fragment program registered through `RasterSender::register_fragment_program`
+/// ahead of a window slot's first frame is compiled off-frame and draws on
+/// frame 1 of the window slot with `pipeline_builds == 0`.
+///
+/// Red-check: drop `Lifecycle::RegisterFragmentProgram` handling in
+/// `RasterExecutor::step` and the window slot's first frame reports `1` build,
+/// matching the unregistered control window below.
+#[test]
+fn window_slot_draws_executor_registered_fragment_program_on_first_frame_with_zero_builds() {
+    use std::sync::Arc;
+
+    use flui_foundation::{
+        FrameEpoch, FrameStamp, PresentationAddress, PresentationId, UiRuntimeId,
+        geometry::DeviceSize,
+    };
+    use flui_layer::SceneSnapshot;
+
+    use crate::{
+        executor::{
+            FrameStatus, RasterCommand, RasterExecutor, SendOutcome, SlotChange, SlotConfig,
+            SlotTarget,
+        },
+        surface::slot::SurfaceOffer,
+        testing::{FakeWindow, ScriptedAcquire, ScriptedConfigure},
+    };
+
+    let run_first_window_frame = |register_ahead: bool| -> u32 {
+        let (mut context, factory) = super::tests::noop_context();
+        context.faults.any_surface = true;
+        let program = program();
+        let scene = program_scene(&program);
+        let (mut executor, sender) = RasterExecutor::new(
+            context,
+            std::rc::Rc::new(flui_foundation::SystemClock),
+            || {},
+            || {},
+        );
+        if register_ahead {
+            assert_eq!(
+                sender
+                    .register_fragment_program(ProgramDraws::new(program))
+                    .expect("registration accepted"),
+                SendOutcome::Accepted
+            );
+        }
+        let slot = sender.mint_slot().expect("slot id");
+        let address = PresentationAddress {
+            ui_runtime_id: UiRuntimeId::new(1),
+            presentation_id: PresentationId::new(1),
+        };
+        let surface = factory
+            .create(Arc::new(FakeWindow::new(1)))
+            .expect("no-op surface");
+        sender
+            .send(RasterCommand::Attach {
+                slot,
+                address,
+                target: SlotTarget::Window(surface),
+                config: SlotConfig::new(),
+            })
+            .expect("window slot attach accepted");
+        let _ = executor.step();
+
+        {
+            let (window, _) = executor
+                .backend_mut()
+                .window_slot(slot)
+                .expect("attached window slot");
+            let format = wgpu::TextureFormat::Bgra8Unorm;
+            window.offered = Some(Arc::new(SurfaceOffer {
+                capabilities: wgpu::SurfaceCapabilities {
+                    formats: vec![format],
+                    format_capabilities: vec![wgpu::SurfaceFormatCapabilities {
+                        format,
+                        color_spaces: wgpu::SurfaceColorSpaces::SRGB,
+                    }],
+                    present_modes: vec![wgpu::PresentMode::Fifo],
+                    alpha_modes: vec![wgpu::CompositeAlphaMode::Opaque],
+                    usages: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                },
+                hdr: wgpu::DisplayHdrInfo::default(),
+                working_renderable: true,
+            }));
+            window.configure_script = Some(ScriptedConfigure::refusing(&[]));
+            window.acquire_answers = Some(ScriptedAcquire::Success.into());
+        }
+        executor.backend_mut().warm_slot(slot);
+        executor.backend_mut().finish_warmup();
+
+        let SendOutcome::Configured(generation) = sender
+            .send(RasterCommand::Configure {
+                slot,
+                change: SlotChange::Size(DeviceSize::new(64, 64)),
+            })
+            .expect("window resize accepted")
+        else {
+            panic!("positive size configures the window slot");
+        };
+        sender
+            .send(RasterCommand::Frame {
+                slot,
+                snapshot: SceneSnapshot::new(
+                    FrameStamp::new(address, FrameEpoch::ZERO.next(), generation),
+                    full(),
+                    scene,
+                ),
+            })
+            .expect("first window frame accepted");
+        let _ = executor.step();
+
+        let mut outcomes = Vec::new();
+        assert_eq!(sender.drain_outcomes(slot, &mut outcomes), 1);
+        assert_eq!(outcomes[0].status, FrameStatus::Presented);
+        outcomes[0]
+            .counters
+            .expect("window frame reports raster counters")
+            .pipeline_builds
+    };
+
+    assert_eq!(
+        run_first_window_frame(true),
+        0,
+        "pre-registered fragment program draws on frame 1 of a window slot with 0 pipeline builds"
+    );
+    assert_eq!(
+        run_first_window_frame(false),
+        1,
+        "unregistered control compiles the fragment program on frame 1"
+    );
+}

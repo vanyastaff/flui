@@ -310,7 +310,7 @@ impl PipelineSet {
             gradients,
             textures,
             fragment_programs,
-            programs: _,
+            programs: other_programs,
             scene3d,
             portable_coverage,
             external_yuv,
@@ -320,6 +320,7 @@ impl PipelineSet {
             filters,
             // The warm-up's builds are no frame's: its count is not taken.
             mid_frame_builds: _,
+            deferred_complete,
             // What `new` built, the same objects in both.
             four_sample,
             runs: _,
@@ -379,6 +380,7 @@ impl PipelineSet {
                 *mine = theirs;
             }
         }
+        self.deferred_complete |= deferred_complete && self.programs.is(&other_programs);
     }
 }
 

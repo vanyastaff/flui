@@ -1333,8 +1333,12 @@ where
     let opens_at_start = !keeps_window && startup == StartupWindow::Open;
     // The loop's raster host is made before the application and kept, so
     // its reports are the ones every window of this application places.
-    let device_reports = APP_RUNTIME.with(|slot| slot.borrow().raster_host.device_reports());
-    let ingress = Ingress::new(proxy, opens_at_start, device_reports);
+    let (device_reports, programs) = APP_RUNTIME.with(|slot| {
+        let host = &slot.borrow().raster_host;
+        (host.device_reports(), host.programs())
+    });
+    programs.install_configured(&config.fragment_programs);
+    let ingress = Ingress::new(proxy, opens_at_start, device_reports, programs);
     let handle = ingress.handle();
     APP_RUNTIME.with(|slot| {
         let mut runtime = slot.borrow_mut();
@@ -1549,8 +1553,11 @@ mod tests {
     ) -> AppHandle {
         let proxy = owner.proxy();
         install_owner_platform(owner);
-        let device_reports = APP_RUNTIME.with(|slot| slot.borrow().raster_host.device_reports());
-        let ingress = Ingress::new(proxy, false, device_reports);
+        let (device_reports, programs) = APP_RUNTIME.with(|slot| {
+            let host = &slot.borrow().raster_host;
+            (host.device_reports(), host.programs())
+        });
+        let ingress = Ingress::new(proxy, false, device_reports, programs);
         let handle = ingress.handle();
         APP_RUNTIME.with(|slot| {
             let mut runtime = slot.borrow_mut();

@@ -112,7 +112,8 @@ pub use app::{
     RootRenderElement, RootRenderView, UnsupportedSystem, run_app,
 };
 pub use flui_engine::{
-    FrameLatency, GpuBackend, PresentGrant, PresentedMode, SwapMode,
+    FrameLatency, GpuBackend, MAX_REGISTERED_PROGRAMS, PresentGrant, PresentedMode, ProgramDraws,
+    SwapMode,
     device::{AdapterKind, BackendFailure, BackendRefusal, DeviceReport, LimitReduction},
 };
 // The recording hook (ADR-0215 §1): `AppConfig::input_tap` installs a tap
@@ -179,7 +180,7 @@ pub use app::DevReload;
     not(target_os = "ios"),
     not(target_arch = "wasm32")
 ))]
-pub use app::{AppControlError, AppHandle, AppWindowError, WindowRequest};
+pub use app::{AppControlError, AppHandle, AppWindowError, FragmentProgramError, WindowRequest};
 /// Marks the function an application starts from, so that one entry runs on
 /// every platform. Re-exported from `flui-macros`; see [`Application::run`].
 pub use flui_macros::main;

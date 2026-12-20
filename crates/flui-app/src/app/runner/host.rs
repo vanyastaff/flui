@@ -910,6 +910,7 @@ pub(crate) fn install_owner_platform(owner: flui_native::OwnerPlatform) {
                 // An expiring clipboard entry's clear is no window's work: it
                 // is served whether or not a UI runtime is installed.
                 commands.contain(serve_clipboard_expiries);
+                commands.contain(serve_raster_programs);
                 commands.contain(serve_raster_idle_release);
                 let host = APP_RUNTIME.with(|slot| slot.borrow().installed_host.clone());
                 super::owner_dispatch::with_owner_callback(|_| {
@@ -1735,6 +1736,16 @@ pub(super) fn serve_clipboard_expiries() {
     if let Some(expiries) = expiries {
         expiries.serve();
     }
+}
+
+/// The owner's turn flushes fragment-program registrations and unregistrations
+/// queued through [`AppHandle`](crate::AppHandle) onto a placed raster
+/// executor even while every window is idle
+/// (`SharedRasterHost::flush_programs_on_owner_turn`).
+#[cfg(all(not(target_os = "android"), not(target_os = "ios")))]
+pub(super) fn serve_raster_programs() {
+    let host = APP_RUNTIME.with(|slot| slot.borrow().raster_host.clone());
+    host.flush_programs_on_owner_turn(super::run_clock::now());
 }
 
 /// The owner's turn turns an inline raster executor whose idle release is

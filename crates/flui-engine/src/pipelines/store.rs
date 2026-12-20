@@ -25,6 +25,7 @@
 
 use std::sync::Arc;
 
+use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::{Storage, StorageError, StorageName, WriteMode};
 use std::hash::Hasher as _;
 
@@ -168,10 +169,20 @@ fn digest(key_len: u32, key: &[u8], payload: &[u8]) -> [u8; DIGEST_BYTES] {
     hasher.finish().to_le_bytes()
 }
 
+/// Cache payload bytes proven to come from `wgpu::PipelineCache::get_data`
+/// on an adapter whose `pipeline_cache_key` is `key`.
+#[derive(Clone)]
+struct VerifiedPayload {
+    key: Arc<str>,
+    bytes: Arc<[u8]>,
+}
+
 /// A context's pipeline cache and the storage its data is saved in.
 ///
 /// Cloned into the warm-up worker, which saves what it has built;
-/// every clone names the same cache.
+/// every clone names the same cache and shares the latest verified payload so
+/// a device rebuild reseeds the replacement device's cache without losing
+/// pipelines built earlier.
 #[derive(Clone)]
 pub(crate) struct PipelineStore {
     cache: wgpu::PipelineCache,
@@ -179,6 +190,7 @@ pub(crate) struct PipelineStore {
     /// device is on.
     key: Arc<str>,
     storage: Arc<dyn Storage>,
+    retained: Arc<CrossThreadMutex<Option<VerifiedPayload>>>,
     /// Whether wgpu took the stored data the cache was created from.
     #[cfg(test)]
     seeded: bool,
@@ -210,7 +222,7 @@ impl PipelineStore {
         adapter: &wgpu::AdapterInfo,
         storage: Arc<dyn Storage>,
     ) -> Option<Self> {
-        let key = cache_key(device, adapter)?;
+        let key: Arc<str> = cache_key(device, adapter)?.into();
         let held = match storage.read(&PIPELINE_CACHE, MAX_ENVELOPE_BYTES).await {
             Ok(stored) => stored.bytes,
             Err(StorageError::TooLarge { len, .. }) => {
@@ -223,8 +235,12 @@ impl PipelineStore {
                 None
             }
         };
-        let payload = match held.as_deref().map(|bytes| decode(&key, bytes)) {
-            Some(Ok(payload)) => payload,
+        let verified = match held.as_deref().map(|bytes| decode(&key, bytes)) {
+            Some(Ok(Some(payload))) => Some(VerifiedPayload {
+                key: Arc::clone(&key),
+                bytes: Arc::from(payload),
+            }),
+            Some(Ok(None)) | None => None,
             Some(Err(refusal)) => {
                 tracing::info!(
                     ?refusal,
@@ -233,32 +249,15 @@ impl PipelineStore {
                 empty(&*storage);
                 None
             }
-            None => None,
         };
-        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-        // SAFETY: `payload` is `None`, or what `decode` returned: it returns
-        // a payload only from an envelope whose key equals this adapter's
-        // (both from `cache_key`) and whose digest over key and payload
-        // matches, and this function's contract says such an envelope
-        // carries bytes `get_data` returned for that key, which is
-        // `create_cache`'s contract.
-        let (cache, seeded) = unsafe { create_cache(device, payload) };
-        let (cache, seeded) = match scope.pop().await {
-            None => (cache, seeded),
-            // wgpu refused data the driver did not make for this device
-            // (`DeviceMismatch`); the cache it answered with is an error
-            // value, so a cold one replaces it.
-            Some(error) => {
-                tracing::info!(%error, "wgpu refused the stored pipeline cache; starting cold");
-                empty(&*storage);
-                (cold_cache(device), false)
-            }
-        };
+        let (cache, retained) = seed_cache(device, verified, &*storage).await;
+        let seeded = retained.is_some();
         tracing::debug!(seeded, "pipeline cache created");
         Some(Self {
             cache,
-            key: key.into(),
+            key,
             storage,
+            retained: Arc::new(CrossThreadMutex::new(retained)),
             #[cfg(test)]
             seeded,
         })
@@ -277,19 +276,49 @@ impl PipelineStore {
             cache: cold_cache(device),
             key: key.into(),
             storage,
+            retained: Arc::new(CrossThreadMutex::new(None)),
             #[cfg(test)]
             seeded: false,
         })
     }
 
-    /// A cold cache on `device`, a rebuilt device on `adapter`, saved to the
-    /// same storage; `None` where that device has no pipeline cache.
+    /// Invalidates the retained cache payload for corruption and empties
+    /// [`PIPELINE_CACHE`] in storage so a subsequent [`Self::restart`] or
+    /// launch starts cold.
+    #[cfg(test)]
+    pub(crate) fn invalidate(&self) {
+        let dropped = self.retained.lock().take();
+        drop(dropped);
+        empty(&*self.storage);
+    }
+
+    /// A pipeline cache on `device`, a rebuilt device on `adapter`, saved to
+    /// the same storage: reseeded from the last valid loaded or saved payload
+    /// when `adapter`'s cache key matches, and cold only when no valid payload
+    /// exists for that adapter or the cache was invalidated for corruption.
+    /// `None` where `device` has no pipeline cache.
     pub(crate) fn restart(
         self,
         device: &wgpu::Device,
         adapter: &wgpu::AdapterInfo,
     ) -> Option<Self> {
-        Self::cold(device, adapter, self.storage)
+        let key: Arc<str> = cache_key(device, adapter)?.into();
+        let retained = self
+            .retained
+            .lock()
+            .clone()
+            .filter(|verified| verified.key == key);
+        let (cache, retained) = pollster::block_on(seed_cache(device, retained, &*self.storage));
+        #[cfg(test)]
+        let seeded = retained.is_some();
+        Some(Self {
+            cache,
+            key,
+            storage: self.storage,
+            retained: Arc::new(CrossThreadMutex::new(retained)),
+            #[cfg(test)]
+            seeded,
+        })
     }
 
     /// The cache every pipeline of the context is created through.
@@ -320,11 +349,35 @@ impl PipelineStore {
             );
             return;
         };
-        drop(payload);
+        let verified = VerifiedPayload {
+            key: Arc::clone(&self.key),
+            bytes: Arc::from(payload),
+        };
+        let replaced = self.retained.lock().replace(verified);
+        drop(replaced);
         drop(
             self.storage
                 .publish(&PIPELINE_CACHE, envelope, WriteMode::Replace),
         );
+    }
+
+    /// Saves `store` off the frame path while `domain` is live, containing and
+    /// logging any panic from the storage implementation.
+    pub(crate) fn save_contained(
+        domain: &crate::device::domain::DeviceDomain,
+        store: Option<&Self>,
+    ) {
+        let Some(store) = store.filter(|_| !domain.is_lost()) else {
+            return;
+        };
+        let mut caught = flui_foundation::panic::FirstPanic::new();
+        caught.contain(|| store.save());
+        if let Some(payload) = caught.into_payload() {
+            crate::pipelines::discard_logged(
+                payload,
+                "the storage panicked saving the pipeline cache",
+            );
+        }
     }
 }
 
@@ -341,6 +394,39 @@ fn cache_key(device: &wgpu::Device, adapter: &wgpu::AdapterInfo) -> Option<Strin
 /// absent.
 fn empty(storage: &dyn Storage) {
     drop(storage.publish(&PIPELINE_CACHE, Vec::new(), WriteMode::Replace));
+}
+
+/// Seeds a pipeline cache on `device` from `verified`, falling back to a cold
+/// cache and emptying `storage` when wgpu refuses the payload.
+#[expect(
+    unsafe_code,
+    reason = "VerifiedPayload holds bytes proven to come from `get_data` for `device`'s adapter key"
+)]
+async fn seed_cache(
+    device: &wgpu::Device,
+    verified: Option<VerifiedPayload>,
+    storage: &dyn Storage,
+) -> (wgpu::PipelineCache, Option<VerifiedPayload>) {
+    let Some(verified) = verified else {
+        return (cold_cache(device), None);
+    };
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    // SAFETY: `VerifiedPayload` is constructed only for `device`'s adapter key
+    // from `PipelineStore::load` (after `decode` verified the envelope under
+    // `load`'s safety contract) or from `wgpu::PipelineCache::get_data` on a
+    // live device of the same adapter key in `PipelineStore::save`.
+    let (cache, _) = unsafe { create_cache(device, Some(&verified.bytes)) };
+    match scope.pop().await {
+        None => (cache, Some(verified)),
+        // wgpu refused data the driver did not make for this device
+        // (`DeviceMismatch`); the cache it answered with is an error
+        // value, so a cold one replaces it.
+        Some(error) => {
+            tracing::info!(%error, "wgpu refused the stored pipeline cache; starting cold");
+            empty(storage);
+            (cold_cache(device), None)
+        }
+    }
 }
 
 /// A pipeline cache on `device`, from `data` when given, and whether it was.
@@ -447,5 +533,138 @@ mod tests {
         let largest = encode(KEY, &over[..fits]).expect("the largest payload that fits");
         assert_eq!(largest.len(), limit);
         assert_eq!(decode(KEY, &largest), Ok(Some(&over[..fits])));
+    }
+
+    fn vulkan_adapter_and_device() -> Option<(wgpu::Adapter, wgpu::Device)> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::VULKAN,
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            force_fallback_adapter: false,
+            compatible_surface: None,
+            apply_limit_buckets: false,
+        }))
+        .ok()?;
+        if !adapter.features().contains(wgpu::Features::PIPELINE_CACHE) {
+            return None;
+        }
+        wgpu::util::pipeline_cache_key(&adapter.get_info())?;
+        let (device, _queue) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                label: Some("PipelineStore test device"),
+                required_features: wgpu::Features::PIPELINE_CACHE,
+                ..Default::default()
+            }))
+            .ok()?;
+        Some((adapter, device))
+    }
+
+    /// A normal device rebuild reseeds the replacement device's cache from the
+    /// last valid loaded or saved payload when `pipeline_cache_key` matches, so
+    /// saving after a rebuild never overwrites a warmed disk cache with a cold
+    /// one; a rebuild onto another adapter key or after corruption invalidation
+    /// starts cold.
+    ///
+    /// Red-check: delegate `PipelineStore::restart` to `PipelineStore::cold`
+    /// and `rebuilt.is_seeded()` is `false`.
+    #[test]
+    #[expect(
+        unsafe_code,
+        reason = "tests `PipelineStore::load`, whose storage holds only what `save` wrote"
+    )]
+    fn restart_reseeds_matching_adapter_and_starts_cold_on_mismatch_or_invalidation() {
+        use std::sync::Arc;
+
+        use super::{PIPELINE_CACHE, PipelineStore};
+
+        let Some((adapter, first_device)) = vulkan_adapter_and_device() else {
+            eprintln!("skipping: no Vulkan adapter with PIPELINE_CACHE");
+            return;
+        };
+        let info = adapter.get_info();
+        let storage = flui_platform::testing::MemoryStorage::new();
+        let shared_storage: Arc<dyn flui_platform::Storage> = Arc::new(storage.clone());
+
+        // Worker clone saves on the first device; restarting the owner's handle
+        // on a rebuilt device of the same adapter reseeds from those saved bytes.
+        let store = PipelineStore::cold(&first_device, &info, Arc::clone(&shared_storage))
+            .expect("Vulkan device creates a pipeline cache");
+        assert!(!store.is_seeded());
+        let worker_clone = store.clone();
+        worker_clone.save();
+        let saved_before = storage
+            .contents(&PIPELINE_CACHE)
+            .expect("save published an envelope");
+
+        let (second_device, _) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                label: Some("PipelineStore rebuilt device"),
+                required_features: wgpu::Features::PIPELINE_CACHE,
+                ..Default::default()
+            }))
+            .expect("adapter creates a second device");
+        let rebuilt = store
+            .restart(&second_device, &info)
+            .expect("rebuilt device keeps a pipeline cache");
+        assert!(
+            rebuilt.is_seeded(),
+            "a rebuild on the same adapter reseeds from the retained payload"
+        );
+
+        // Loaded cache bytes also survive a rebuild before any new save runs.
+        // SAFETY: `shared_storage` holds only the envelope `store.save()` just
+        // wrote for this adapter.
+        let loaded = pollster::block_on(unsafe {
+            PipelineStore::load(&second_device, &info, Arc::clone(&shared_storage))
+        })
+        .expect("loaded cache");
+        assert!(loaded.is_seeded());
+        let (third_device, _) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                label: Some("PipelineStore third device"),
+                required_features: wgpu::Features::PIPELINE_CACHE,
+                ..Default::default()
+            }))
+            .expect("adapter creates a third device");
+        let rebuilt_from_load = loaded
+            .restart(&third_device, &info)
+            .expect("rebuilt from loaded cache");
+        assert!(
+            rebuilt_from_load.is_seeded(),
+            "a loaded cache reseeds across a rebuild before any save"
+        );
+
+        // Another adapter's key starts cold without wiping the stored envelope.
+        let mut other_info = info.clone();
+        other_info.device = info.device.wrapping_add(1);
+        let mismatched = rebuilt_from_load
+            .restart(&third_device, &other_info)
+            .expect("mismatched adapter still gets a cold cache");
+        assert!(
+            !mismatched.is_seeded(),
+            "a rebuild onto a different adapter key starts cold"
+        );
+        assert_eq!(
+            storage.contents(&PIPELINE_CACHE).as_deref(),
+            Some(saved_before.as_slice()),
+            "an adapter switch alone does not empty the stored envelope"
+        );
+
+        // Explicit corruption invalidation empties storage and forces a cold restart.
+        rebuilt.invalidate();
+        assert_eq!(
+            storage.contents(&PIPELINE_CACHE),
+            Some(Vec::new()),
+            "invalidation empties the corrupt stored value"
+        );
+        let cold_after_invalidation = rebuilt
+            .restart(&third_device, &info)
+            .expect("invalidated store restarts cold");
+        assert!(
+            !cold_after_invalidation.is_seeded(),
+            "an invalidated store restarts cold even on the same adapter"
+        );
     }
 }

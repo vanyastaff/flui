@@ -3678,3 +3678,638 @@ fn a_presented_frames_grant_is_the_windows_and_decides_its_refresh_pacing() {
         );
     }
 }
+
+fn test_fragment_program(label: &str) -> flui_painting::paint::FragmentProgram {
+    flui_painting::paint::FragmentProgram::try_new(
+        label,
+        "fn flui_fragment(_fc: vec2<f32>, _uv: vec2<f32>) -> vec4<f32> {
+            return vec4<f32>(0.1, 0.7, 0.3, 1.0);
+        }",
+        0,
+    )
+    .expect("valid fragment program")
+}
+
+/// Fragment programs pre-registered on `AppConfig::fragment_program` reach the
+/// placed backend before the first window slot attaches (and survive executor
+/// retirement and replacement), and runtime `AppHandle::register_fragment_program`
+/// / `unregister_fragment_program` validate shaders, enforce
+/// `MAX_REGISTERED_PROGRAMS`, and flush updates ahead of the next frame.
+///
+/// Red-check: skip `self.programs.seed_backend(&mut *backend)` in
+/// `RasterHost::place` and `slots.registered_programs()` is empty when frame 1
+/// draws; skip `RasterHost::flush_programs_for_slot` in `RasterHost::submit`
+/// and runtime registrations never reach `slots`.
+#[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
+#[test]
+fn fragment_programs_configured_and_registered_via_app_handle_reach_the_backend_ahead_of_frames() {
+    use crate::app::runner::terminal::RunRaising as _;
+
+    use crate::{
+        AppConfig, FragmentProgramError, MAX_REGISTERED_PROGRAMS, ProgramDraws,
+        app::application_control::Ingress,
+    };
+
+    let boot = test_fragment_program("boot_program");
+    let runtime_prog = test_fragment_program("runtime_program");
+    let slots = ScriptedSlots::new();
+    let shared = SharedRasterHost::new(
+        RasterFactory::Scripted(slots.clone()),
+        RasterPlacement::Inline,
+    );
+
+    let saved = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let returned = std::rc::Rc::clone(&saved);
+    Box::new(flui_native::testing::HeadlessPlatform::new())
+        .run_raising(crate::app::runner::app_handler(move |owner| {
+            returned.replace(Some(owner));
+            Ok(())
+        }))
+        .expect("headless owner");
+    let owner = saved.take().expect("owner delivered");
+    let ingress = Ingress::new(
+        owner.proxy(),
+        false,
+        shared.device_reports(),
+        shared.programs(),
+    );
+    let handle = ingress.handle();
+
+    // A program that shadows a WGSL built-in (`clamp`) passes `flui-painting`'s
+    // standalone validator (`FragmentProgram::try_new`), yet fails engine host
+    // module validation because `fragment_program_host.wgsl` calls 3-arg `clamp`.
+    // Both `AppConfig::fragment_program` and `AppHandle::register_fragment_program`
+    // reject it before any backend registration changes.
+    let shadows_clamp = flui_painting::paint::FragmentProgram::try_new(
+        "shadows_clamp",
+        "fn clamp(x: f32) -> f32 { return x; }\n\
+         fn flui_fragment(_fc: vec2<f32>, _uv: vec2<f32>) -> vec4<f32> {\n\
+             return vec4<f32>(clamp(0.5), 0.0, 0.0, 1.0);\n\
+         }",
+        0,
+    )
+    .expect("standalone painting validator accepts shadowing predeclared clamp");
+
+    // Repeated register/unregister churn before placement stays bounded to
+    // desired state and converges without growing an unbounded log.
+    for _ in 0..256 {
+        handle
+            .register_fragment_program(ProgramDraws::new(runtime_prog.clone()))
+            .expect("pre-placement register");
+        handle
+            .unregister_fragment_program(&runtime_prog)
+            .expect("pre-placement unregister");
+    }
+
+    let config = AppConfig::new()
+        .fragment_program(ProgramDraws::new(boot.clone()))
+        .fragment_program(ProgramDraws::new(boot.clone()).mesh(true))
+        .fragment_program(ProgramDraws::new(shadows_clamp.clone()));
+    shared
+        .programs()
+        .install_configured(&config.fragment_programs);
+
+    shared
+        .try_with(|host| {
+            host.attach_target(
+                Arc::new(FakeWindow::new(1)),
+                None,
+                address(),
+                &config,
+                None,
+                None,
+            )
+        })
+        .expect("host idle")
+        .expect("first window attaches");
+
+    let initial = slots.registered_programs();
+    assert_eq!(initial.len(), 1, "duplicate program id replaced in place");
+    assert_eq!(initial[0].program().id(), boot.id());
+
+    // Runtime registration via `AppHandle` flushes on an idle owner wake
+    // (`SharedRasterHost::flush_programs`) without requiring a frame submission.
+    handle
+        .register_fragment_program(ProgramDraws::new(runtime_prog.clone()))
+        .expect("valid runtime program registers");
+    shared.flush_programs();
+    assert_eq!(
+        slots
+            .registered_programs()
+            .iter()
+            .map(|draws| draws.program().id())
+            .collect::<Vec<_>>(),
+        vec![boot.id(), runtime_prog.id()],
+        "idle owner wake flushed runtime registration without a frame"
+    );
+
+    let scene = TestScene::new(Offset::ZERO);
+    let publication = scene.publication();
+    let verdict = shared
+        .try_with(|host| {
+            host.submit(
+                address(),
+                SIZE,
+                flui_foundation::FrameEpoch::ZERO.next(),
+                publication,
+            )
+        })
+        .expect("host idle");
+    assert_eq!(verdict, SubmitVerdict::Presented);
+
+    // `AppHandle::register_fragment_program` returns `FragmentProgramError::InvalidShader`
+    // for a `FragmentProgram` that fails engine host-module validation, leaving
+    // registered state untouched.
+    assert!(matches!(
+        handle.register_fragment_program(ProgramDraws::new(shadows_clamp)),
+        Err(FragmentProgramError::InvalidShader { ref label, .. }) if label == "shadows_clamp"
+    ));
+
+    // Unregistering while idle and running a `Critical` memory trim flushes the
+    // unregistration onto the backend before `ReclaimTransient` executes.
+    let transient_prog = test_fragment_program("transient_before_trim");
+    handle
+        .register_fragment_program(ProgramDraws::new(transient_prog.clone()))
+        .expect("transient program registers");
+    shared.flush_programs();
+    assert!(
+        slots
+            .registered_programs()
+            .iter()
+            .any(|draws| draws.program().id() == transient_prog.id())
+    );
+    handle
+        .unregister_fragment_program(&transient_prog)
+        .expect("transient program unregisters");
+    shared.reclaim(flui_foundation::memory::MemoryPressureLevel::Critical);
+    assert!(
+        !slots
+            .registered_programs()
+            .iter()
+            .any(|draws| draws.program().id() == transient_prog.id()),
+        "Critical trim flushed pending unregistration without waiting for a frame"
+    );
+
+    // Bound of `MAX_REGISTERED_PROGRAMS` is enforced, and unregistration frees room.
+    for index in 2..MAX_REGISTERED_PROGRAMS {
+        let extra = test_fragment_program(&format!("extra_{index}"));
+        handle
+            .register_fragment_program(ProgramDraws::new(extra))
+            .expect("within MAX_REGISTERED_PROGRAMS");
+    }
+    let overflow = test_fragment_program("overflow");
+    assert_eq!(
+        handle.register_fragment_program(ProgramDraws::new(overflow.clone())),
+        Err(FragmentProgramError::LimitReached {
+            limit: MAX_REGISTERED_PROGRAMS,
+        })
+    );
+    handle
+        .unregister_fragment_program(&runtime_prog)
+        .expect("unregistration succeeds");
+    handle
+        .register_fragment_program(ProgramDraws::new(overflow.clone()))
+        .expect("unregistration freed a slot");
+
+    let second_scene = TestScene::new(Offset::new(1.0, 1.0));
+    let second_publication = second_scene.publication();
+    let second_verdict = shared
+        .try_with(|host| {
+            host.submit(
+                address(),
+                SIZE,
+                flui_foundation::FrameEpoch::ZERO.next().next(),
+                second_publication,
+            )
+        })
+        .expect("host idle");
+    assert_eq!(second_verdict, SubmitVerdict::Presented);
+    let flushed_ids: Vec<_> = slots
+        .registered_programs()
+        .into_iter()
+        .map(|draws| draws.program().id())
+        .collect();
+    assert_eq!(flushed_ids.len(), MAX_REGISTERED_PROGRAMS);
+    assert!(!flushed_ids.contains(&runtime_prog.id()));
+    assert_eq!(flushed_ids.last().copied(), Some(overflow.id()));
+
+    // Retiring and replacing the executor re-applies the current registered set
+    // onto a clean backend.
+    shared
+        .try_with(RasterHost::retire_executor)
+        .expect("retired");
+    for held in slots.registered_programs() {
+        flui_engine::executor::RasterBackend::unregister_fragment_program(
+            &mut slots.clone(),
+            held.program(),
+        );
+    }
+    assert!(
+        slots.registered_programs().is_empty(),
+        "cleared from scripted backend before re-placement"
+    );
+    shared
+        .try_with(|host| {
+            host.attach_target(
+                Arc::new(FakeWindow::new(2)),
+                None,
+                address(),
+                &config,
+                None,
+                None,
+            )
+        })
+        .expect("host idle")
+        .expect("re-placed executor attaches");
+    let ids: Vec<_> = slots
+        .registered_programs()
+        .into_iter()
+        .map(|draws| draws.program().id())
+        .collect();
+    assert_eq!(ids.len(), MAX_REGISTERED_PROGRAMS);
+    assert!(!ids.contains(&runtime_prog.id()));
+    assert_eq!(ids.first().copied(), Some(boot.id()));
+    assert_eq!(ids.last().copied(), Some(overflow.id()));
+
+    ingress.close();
+    assert_eq!(
+        handle.register_fragment_program(ProgramDraws::new(boot.clone())),
+        Err(FragmentProgramError::Control(
+            crate::AppControlError::OwnerGone
+        ))
+    );
+    assert_eq!(
+        handle.unregister_fragment_program(&boot),
+        Err(crate::AppControlError::OwnerGone)
+    );
+}
+
+/// On a threaded raster executor whose lifecycle queue is temporarily full
+/// while a render is in flight, `flush_programs` retains unsynced program
+/// registrations in `HostPrograms` instead of dropping them, and delivers them
+/// once the raster thread drains the lifecycle queue.
+///
+/// Red-check: drain pending registrations destructively before sending in
+/// `sync_programs` and `slots.registered_programs()` stays empty after the
+/// blocked render releases.
+#[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
+#[test]
+fn threaded_full_lifecycle_queue_retains_unsynced_programs_until_drained() {
+    use crate::app::runner::terminal::RunRaising as _;
+    use crate::{ProgramDraws, app::application_control::Ingress};
+
+    let (shared, slots, _wakes) = threaded_host();
+    let saved = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let returned = std::rc::Rc::clone(&saved);
+    Box::new(flui_native::testing::HeadlessPlatform::new())
+        .run_raising(crate::app::runner::app_handler(move |owner| {
+            returned.replace(Some(owner));
+            Ok(())
+        }))
+        .expect("headless owner");
+    let owner = saved.take().expect("owner delivered");
+    let ingress = Ingress::new(
+        owner.proxy(),
+        false,
+        shared.device_reports(),
+        shared.programs(),
+    );
+    let handle = ingress.handle();
+
+    let held = slots.hold_next_render();
+    let mut scene = TestScene::new(AT);
+    let (_first_epoch, verdict) = submit_threaded(&shared, &mut scene);
+    assert_eq!(verdict, SubmitVerdict::Queued);
+    assert!(held.has_begun_within(THREAD_WAIT));
+
+    // Fill the placed threaded sender's lifecycle ring completely while the
+    // raster thread is blocked inside `held`.
+    let filler = test_fragment_program("lifecycle_filler");
+    let mut hit_full = false;
+    shared
+        .try_with(|host| {
+            let placed = host.placed.as_mut().expect("placed");
+            for _ in 0..256 {
+                if matches!(
+                    placed.sender.send(
+                        flui_engine::executor::RasterCommand::UnregisterFragmentProgram {
+                            program: filler.clone(),
+                        },
+                    ),
+                    Err(flui_engine::executor::RasterSendError::Full(_))
+                ) {
+                    hit_full = true;
+                    break;
+                }
+            }
+        })
+        .expect("host idle");
+    assert!(hit_full, "lifecycle ring filled to capacity");
+
+    let prog = test_fragment_program("queued_while_lifecycle_full");
+    handle
+        .register_fragment_program(ProgramDraws::new(prog.clone()))
+        .expect("staged in HostPrograms");
+    shared.flush_programs();
+    assert!(
+        !shared.programs().is_synced(),
+        "unsent registration remains unsynced while lifecycle queue is full"
+    );
+
+    held.release();
+    assert_eq!(settle_threaded(&shared, 1).len(), 1);
+
+    // Wait for the raster thread to drain the lifecycle queue, then flush.
+    let started = std::time::Instant::now();
+    while !shared.programs().is_synced() && started.elapsed() < THREAD_WAIT {
+        shared.flush_programs();
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(
+        shared.programs().is_synced(),
+        "registration synced after queue drained"
+    );
+
+    // Submit one more frame and wait for settlement so the raster thread has
+    // definitely processed the `RegisterFragmentProgram` command before reading `slots`.
+    scene.republish_child(AT, 3);
+    let (_second_epoch, second_verdict) = submit_threaded(&shared, &mut scene);
+    assert_eq!(second_verdict, SubmitVerdict::Queued);
+    assert_eq!(settle_threaded(&shared, 1).len(), 1);
+    assert_eq!(
+        slots
+            .registered_programs()
+            .into_iter()
+            .map(|draws| draws.program().id())
+            .collect::<Vec<_>>(),
+        vec![prog.id()]
+    );
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
+struct OwnerTurnWakeGuard {
+    previous: Option<std::rc::Rc<dyn Fn() -> bool>>,
+    wakes: std::rc::Rc<std::cell::Cell<usize>>,
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
+impl OwnerTurnWakeGuard {
+    fn install() -> Self {
+        let wakes = std::rc::Rc::new(std::cell::Cell::new(0usize));
+        let counter = std::rc::Rc::clone(&wakes);
+        let previous = crate::app::runner::host::APP_RUNTIME.with(|slot| {
+            slot.borrow_mut()
+                .owner_turn_wake
+                .replace(std::rc::Rc::new(move || {
+                    counter.set(counter.get() + 1);
+                    true
+                }))
+        });
+        Self { previous, wakes }
+    }
+
+    fn count(&self) -> usize {
+        self.wakes.get()
+    }
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
+impl Drop for OwnerTurnWakeGuard {
+    fn drop(&mut self) {
+        let previous = self.previous.take();
+        crate::app::runner::host::APP_RUNTIME.with(|slot| {
+            slot.borrow_mut().owner_turn_wake = previous;
+        });
+    }
+}
+
+/// A full threaded lifecycle queue arms a paced `turn_deadline` and requests
+/// one owner turn on the initial `None -> Some` transition without re-arming
+/// `owner_turn_owed` on pre-deadline wakes or spinning while still full; once
+/// the deadline arrives and space opens, the pending registration drains and
+/// clears `turn_deadline`.
+///
+/// Red-check: set `placed.owner_turn_owed = true` unconditionally on `Full` and
+/// `wakes.count()` climbs on every pre-deadline `flush_programs_on_owner_turn`.
+#[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
+#[test]
+fn threaded_full_program_sync_paces_retries_without_busy_spin() {
+    use crate::app::runner::terminal::RunRaising as _;
+    use crate::{ProgramDraws, app::application_control::Ingress};
+
+    let wakes = OwnerTurnWakeGuard::install();
+    let (shared, slots, _redraw_wakes) = threaded_host();
+    let saved = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let returned = std::rc::Rc::clone(&saved);
+    Box::new(flui_native::testing::HeadlessPlatform::new())
+        .run_raising(crate::app::runner::app_handler(move |owner| {
+            returned.replace(Some(owner));
+            Ok(())
+        }))
+        .expect("headless owner");
+    let owner = saved.take().expect("owner delivered");
+    let ingress = Ingress::new(
+        owner.proxy(),
+        false,
+        shared.device_reports(),
+        shared.programs(),
+    );
+    let handle = ingress.handle();
+
+    let held = slots.hold_next_render();
+    let mut scene = TestScene::new(AT);
+    let (_first_epoch, verdict) = submit_threaded(&shared, &mut scene);
+    assert_eq!(verdict, SubmitVerdict::Queued);
+    assert!(held.has_begun_within(THREAD_WAIT));
+
+    // Fill the placed threaded sender's lifecycle ring completely while the
+    // raster thread is blocked inside `held`.
+    let filler = test_fragment_program("pace_filler");
+    let mut hit_full = false;
+    shared
+        .try_with(|host| {
+            let placed = host.placed.as_mut().expect("placed");
+            for _ in 0..256 {
+                if matches!(
+                    placed.sender.send(
+                        flui_engine::executor::RasterCommand::UnregisterFragmentProgram {
+                            program: filler.clone(),
+                        },
+                    ),
+                    Err(flui_engine::executor::RasterSendError::Full(_))
+                ) {
+                    hit_full = true;
+                    break;
+                }
+            }
+        })
+        .expect("host idle");
+    assert!(hit_full, "lifecycle ring filled to capacity");
+
+    let prog = test_fragment_program("paced_retry_program");
+    handle
+        .register_fragment_program(ProgramDraws::new(prog.clone()))
+        .expect("staged in HostPrograms");
+
+    let before_wakes = wakes.count();
+    let start = crate::app::runner::run_clock::now();
+    shared.flush_programs();
+    let first_deadline = shared
+        .try_read(RasterHost::turn_deadline)
+        .flatten()
+        .expect("Full arms a paced turn_deadline");
+    assert!(
+        first_deadline > start,
+        "retry deadline must be paced in the future"
+    );
+    assert_eq!(
+        wakes.count(),
+        before_wakes + 1,
+        "initial None -> Some retry transition requests exactly one owner turn"
+    );
+
+    // Pre-deadline owner turns and idle-release checks neither re-arm
+    // `owner_turn_owed` nor shift the armed deadline.
+    for _ in 0..5 {
+        shared.flush_programs_on_owner_turn(start);
+        shared.release_idle(start);
+    }
+    assert_eq!(
+        wakes.count(),
+        before_wakes + 1,
+        "pre-deadline wakes must not re-arm owner_turn_owed"
+    );
+    assert_eq!(
+        shared.try_read(RasterHost::turn_deadline).flatten(),
+        Some(first_deadline),
+        "pre-deadline wakes keep the armed retry deadline"
+    );
+
+    // Reaching the deadline while the queue is still full advances the deadline
+    // without firing an immediate owner-turn wake.
+    shared.flush_programs_on_owner_turn(first_deadline);
+    let second_deadline = shared
+        .try_read(RasterHost::turn_deadline)
+        .flatten()
+        .expect("still-full queue re-arms a later deadline");
+    assert!(second_deadline > first_deadline);
+    assert_eq!(
+        wakes.count(),
+        before_wakes + 1,
+        "owner-turn retry while still full relies on turn_deadline, not ask_owner_turn"
+    );
+
+    // Release the blocked render so the raster thread drains the lifecycle ring,
+    // then run an owner turn at/after the deadline to sync the program.
+    held.release();
+    assert_eq!(settle_threaded(&shared, 1).len(), 1);
+    let started = std::time::Instant::now();
+    let mut probe_at = second_deadline;
+    while !shared.programs().is_synced() && started.elapsed() < THREAD_WAIT {
+        shared.flush_programs_on_owner_turn(probe_at);
+        if let Some(next) = shared.try_read(RasterHost::turn_deadline).flatten() {
+            probe_at = next;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(shared.programs().is_synced());
+    assert_eq!(
+        shared.try_read(RasterHost::turn_deadline).flatten(),
+        None,
+        "synced host clears program_retry_at"
+    );
+
+    scene.republish_child(AT, 3);
+    let (_second_epoch, second_verdict) = submit_threaded(&shared, &mut scene);
+    assert_eq!(second_verdict, SubmitVerdict::Queued);
+    assert_eq!(settle_threaded(&shared, 1).len(), 1);
+    assert_eq!(
+        slots
+            .registered_programs()
+            .into_iter()
+            .map(|draws| draws.program().id())
+            .collect::<Vec<_>>(),
+        vec![prog.id()]
+    );
+}
+
+/// When the placed executor is stopped (`ExecutorHealth::ShutDown` /
+/// `RasterSendError::Gone`), fragment-program sync schedules zero owner-turn
+/// wakes, leaves `turn_deadline` as `None`, and latches `sender_closed` so
+/// subsequent turns neither retry nor repeat warnings.
+///
+/// Red-check: treat `Gone` like `Full` in `sync_programs_at` and
+/// `turn_deadline` becomes `Some(_)` with a non-zero wake count.
+#[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
+#[test]
+fn stopped_threaded_executor_schedules_no_program_retry_or_owner_wake() {
+    use crate::app::runner::terminal::RunRaising as _;
+    use crate::{ProgramDraws, app::application_control::Ingress};
+
+    let wakes = OwnerTurnWakeGuard::install();
+    let (shared, _slots, _redraw_wakes) = threaded_host();
+    let saved = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let returned = std::rc::Rc::clone(&saved);
+    Box::new(flui_native::testing::HeadlessPlatform::new())
+        .run_raising(crate::app::runner::app_handler(move |owner| {
+            returned.replace(Some(owner));
+            Ok(())
+        }))
+        .expect("headless owner");
+    let owner = saved.take().expect("owner delivered");
+    let ingress = Ingress::new(
+        owner.proxy(),
+        false,
+        shared.device_reports(),
+        shared.programs(),
+    );
+    let handle = ingress.handle();
+
+    shared
+        .try_with(|host| {
+            host.link.borrow_mut().thread = None;
+            let placed = host.placed.as_mut().expect("placed");
+            if let super::Executor::Threaded(handle) = &mut placed.executor {
+                std::rc::Rc::get_mut(handle)
+                    .expect("unique handle")
+                    .shutdown(THREAD_WAIT)
+                    .expect("raster thread shut down");
+            }
+            assert_eq!(
+                placed.sender.health(),
+                flui_engine::executor::ExecutorHealth::ShutDown
+            );
+        })
+        .expect("host idle");
+
+    let prog = test_fragment_program("after_shutdown_program");
+    handle
+        .register_fragment_program(ProgramDraws::new(prog))
+        .expect("staged in HostPrograms");
+
+    let before_wakes = wakes.count();
+    let now = crate::app::runner::run_clock::now();
+    shared.flush_programs();
+    shared.flush_programs_on_owner_turn(now);
+    shared.flush_programs_on_owner_turn(now + std::time::Duration::from_secs(1));
+
+    assert_eq!(
+        wakes.count(),
+        before_wakes,
+        "stopped/gone sender must schedule zero owner-turn wakes"
+    );
+    assert_eq!(
+        shared.try_read(RasterHost::turn_deadline).flatten(),
+        None,
+        "stopped/gone sender must leave turn_deadline as None"
+    );
+    assert!(
+        shared
+            .try_read(|host| host
+                .placed
+                .as_ref()
+                .is_some_and(|placed| placed.sender_closed))
+            .unwrap_or(false),
+        "stopped/gone sender latches sender_closed"
+    );
+}

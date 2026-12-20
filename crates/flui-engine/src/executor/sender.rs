@@ -251,11 +251,42 @@ impl RasterSender {
                 .shared
                 .send_lifecycle(Lifecycle::RetryDevice(device))
                 .map(|()| SendOutcome::Accepted),
+            RasterCommand::RegisterFragmentProgram { draws } => self
+                .shared
+                .send_lifecycle(Lifecycle::RegisterFragmentProgram(draws))
+                .map(|()| SendOutcome::Accepted),
+            RasterCommand::UnregisterFragmentProgram { program } => self
+                .shared
+                .send_lifecycle(Lifecycle::UnregisterFragmentProgram(program))
+                .map(|()| SendOutcome::Accepted),
         };
         if sent.is_ok() {
             self.shared.ring();
         }
         sent
+    }
+
+    /// Queue `draws` for pre-compilation and retention on the backend before
+    /// subsequent slot attaches and frames (ADR-0456 §1).
+    ///
+    /// # Errors
+    /// As [`send`](Self::send) for [`RasterCommand::RegisterFragmentProgram`].
+    pub fn register_fragment_program(
+        &self,
+        draws: crate::ProgramDraws,
+    ) -> std::result::Result<SendOutcome, RasterSendError> {
+        self.send(RasterCommand::RegisterFragmentProgram { draws })
+    }
+
+    /// Queue unregistration of `program` on the backend (ADR-0456 §1).
+    ///
+    /// # Errors
+    /// As [`send`](Self::send) for [`RasterCommand::UnregisterFragmentProgram`].
+    pub fn unregister_fragment_program(
+        &self,
+        program: flui_painting::paint::FragmentProgram,
+    ) -> std::result::Result<SendOutcome, RasterSendError> {
+        self.send(RasterCommand::UnregisterFragmentProgram { program })
     }
 
     /// The context's device as the executor's last turn left it, read under

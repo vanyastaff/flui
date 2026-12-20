@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 #[cfg(not(target_arch = "wasm32"))]
 use super::thread_link::ThreadLink;
-use super::{DeviceReports, RasterFactory, RasterHost};
+use super::{DeviceReports, HostPrograms, RasterFactory, RasterHost};
 
 use flui_engine::RasterPlacement;
 use flui_foundation::PresentationAddress;
@@ -49,6 +49,8 @@ pub(crate) struct SharedRasterHost {
     /// The report of the device the host's executor draws on, shared with
     /// the host, which places and retires the executor.
     device_reports: DeviceReports,
+    /// Fragment programs registered for the host's executor.
+    programs: HostPrograms,
 }
 
 impl Default for SharedRasterHost {
@@ -135,12 +137,25 @@ impl SharedRasterHost {
         self.device_reports.clone()
     }
 
+    /// Fragment-program registrations shared with this host.
+    #[cfg_attr(
+        any(target_os = "android", target_os = "ios"),
+        expect(
+            dead_code,
+            reason = "Android and iOS seed programs through `RasterHost::attach`; desktop and web also reach them through `SharedRasterHost`"
+        )
+    )]
+    pub(crate) fn programs(&self) -> HostPrograms {
+        self.programs.clone()
+    }
+
     fn placed_on(factory: RasterFactory, placement: RasterPlacement) -> Self {
         let host = RasterHost::new(factory, placement);
         Self {
             #[cfg(not(target_arch = "wasm32"))]
             link: Rc::clone(&host.link),
             device_reports: host.device_reports.clone(),
+            programs: host.programs.clone(),
             host: Rc::new(RefCell::new(host)),
             deferred: Rc::default(),
             placement,
@@ -155,6 +170,7 @@ impl SharedRasterHost {
         let answer = with(&mut host);
         self.run_deferred(&mut host);
         let owner_turn_owed = host.take_owner_turn_owed();
+        let host_panic = std::mem::take(&mut host.deferred_panic);
         // A raster thread's detaches are waited for with the host released,
         // and so is the wake a death asks of every window; a panic either
         // meets is held as the deferred work's is.
@@ -163,7 +179,7 @@ impl SharedRasterHost {
             let detaching = std::mem::take(&mut host.detaching);
             let death_wake = host.death_wake.take();
             drop(host);
-            let mut caught = FirstPanic::new();
+            let mut caught = host_panic;
             let mut wedged = death_wake.is_some();
             for wait in detaching {
                 wedged |= !wait.wait(&mut caught);
@@ -177,7 +193,10 @@ impl SharedRasterHost {
             self.hold_deferred(caught);
         }
         #[cfg(target_arch = "wasm32")]
-        drop(host);
+        {
+            drop(host);
+            self.hold_deferred(host_panic);
+        }
         if owner_turn_owed {
             // With the host released: the wake is the platform's code.
             let mut caught = FirstPanic::new();
@@ -201,6 +220,55 @@ impl SharedRasterHost {
             let _asked = caught.contain(super::super::host::ask_owner_turn);
         }
         self.hold_deferred(caught);
+    }
+
+    /// Sync desired fragment-program registrations and unregistrations onto the
+    /// placed executor at the current run clock instant.
+    #[cfg(all(
+        test,
+        not(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))
+    ))]
+    pub(crate) fn flush_programs(&self) {
+        self.flush_programs_at(super::super::run_clock::now(), false);
+    }
+
+    /// Sync desired fragment-program registrations and unregistrations onto the
+    /// placed executor during an owner wake (`now`), even when no window draws
+    /// a frame. When the host is currently turning, schedules an owner turn so
+    /// the pending sync runs once the host finishes.
+    #[cfg_attr(
+        any(target_os = "android", target_os = "ios"),
+        expect(
+            dead_code,
+            reason = "mobile platforms have no cross-thread `AppHandle` program registration"
+        )
+    )]
+    pub(crate) fn flush_programs_on_owner_turn(&self, now: web_time::Instant) {
+        self.flush_programs_at(now, true);
+    }
+
+    #[cfg_attr(
+        any(target_os = "android", target_os = "ios"),
+        expect(
+            dead_code,
+            reason = "mobile platforms have no cross-thread `AppHandle` program registration"
+        )
+    )]
+    fn flush_programs_at(&self, now: web_time::Instant, from_owner_turn: bool) {
+        if self.programs.is_synced() {
+            return;
+        }
+        let mut caught = FirstPanic::new();
+        let flushed = self.try_with(|host| {
+            host.flush_programs_at_held(now, from_owner_turn, &mut caught);
+        });
+        if flushed.is_none() {
+            let _asked = caught.contain(super::super::host::ask_owner_turn);
+        }
+        self.hold_deferred(caught);
+        if flushed.is_some() {
+            resume_unless_unwinding(self.take_deferred_panic());
+        }
     }
 
     /// Ask every attached window's host to keep its native window past its
@@ -357,7 +425,11 @@ impl SharedRasterHost {
     /// Trim the GPU memory behind every slot now, or when the turn that
     /// holds the host ends; the strongest of the trims asked meanwhile.
     pub(crate) fn reclaim(&self, level: flui_foundation::memory::MemoryPressureLevel) {
-        if self.try_with(|host| host.reclaim(level)).is_none() {
+        let mut caught = FirstPanic::new();
+        if self
+            .try_with(|host| host.reclaim_held(level, &mut caught))
+            .is_none()
+        {
             let strongest = self
                 .deferred
                 .trim
@@ -366,6 +438,7 @@ impl SharedRasterHost {
             self.deferred.trim.set(Some(strongest));
             return;
         }
+        self.hold_deferred(caught);
         // A trim answers nothing, as a detach does.
         resume_unless_unwinding(self.take_deferred_panic());
     }
@@ -406,6 +479,20 @@ impl SharedRasterHost {
             if let Some(level) = trim {
                 host.reclaim_held(level, &mut caught);
             }
+        }
+        let skip_programs = host.placed.as_mut().is_some_and(|placed| {
+            let attempted = std::mem::take(&mut placed.programs_attempted_in_turn);
+            attempted
+                || placed.sender_closed
+                || placed
+                    .program_retry_at
+                    .is_some_and(|at| super::super::run_clock::now() < at)
+        });
+        if !skip_programs && host.placed.is_some() && !host.programs.is_synced() {
+            host.flush_programs_held(&mut caught);
+        }
+        if let Some(placed) = host.placed.as_mut() {
+            placed.programs_attempted_in_turn = false;
         }
         self.hold_deferred(caught);
     }

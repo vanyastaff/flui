@@ -10,8 +10,8 @@ pub use flui_app::DevReload;
 pub use flui_app::{
     AdapterKind, AppConfig, AppId, AppIdError, AppIdentity, BackendFailure, BackendRefusal,
     DeviceReport, DiagnosticsProfile, EXIT_CODE_HUNG, FontRegistrationError, FrameLatency,
-    GpuBackend, LimitReduction, PointerResampling, PresentGrant, PresentedMode, SwapMode,
-    UnsupportedSystem, register_font,
+    GpuBackend, LimitReduction, MAX_REGISTERED_PROGRAMS, PointerResampling, PresentGrant,
+    PresentedMode, ProgramDraws, SwapMode, UnsupportedSystem, register_font,
 };
 
 /// The entry macro's seam: `#[flui::main]` expands to calls into it.
@@ -55,7 +55,9 @@ pub use flui_app::{
     not(target_os = "ios"),
     not(target_arch = "wasm32")
 ))]
-pub use flui_app::{AppControlError, AppHandle, AppWindowError, WindowRequest};
+pub use flui_app::{
+    AppControlError, AppHandle, AppWindowError, FragmentProgramError, WindowRequest,
+};
 
 // The input tap a development build installs through `AppConfig::input_tap`, and the rows it
 // receives.

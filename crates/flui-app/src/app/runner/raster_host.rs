@@ -82,6 +82,7 @@ mod device_reports;
 mod device_retry;
 mod executor_turn;
 mod frame_submit;
+mod programs;
 mod raster_slot;
 mod shared_host;
 pub(super) mod slot_lifecycle;
@@ -89,6 +90,7 @@ mod slot_surface;
 #[cfg(not(target_arch = "wasm32"))]
 mod thread_link;
 pub(crate) use device_reports::DeviceReports;
+pub(crate) use programs::HostPrograms;
 pub(crate) use raster_slot::RasterSlot;
 #[cfg(all(test, feature = "testing"))]
 use raster_slot::SlotFrame;
@@ -107,6 +109,13 @@ pub(crate) struct RasterHost {
     /// The report of the placed executor's device, which the application's
     /// handle reads, shared with the [`SharedRasterHost`].
     device_reports: DeviceReports,
+    /// Fragment programs registered before or during the run, shared with
+    /// [`SharedRasterHost`] and the application handle.
+    programs: HostPrograms,
+    /// The first panic caught while syncing host-wide state during a turn where
+    /// no inline slot owned it; transferred to [`SharedRasterHost`] once its
+    /// borrow is released.
+    deferred_panic: FirstPanic,
     /// The textures each window's slot kept on an executor its owner
     /// retired, for the slot attached for it next (the web, ADR-0305 §8).
     carried: rustc_hash::FxHashMap<PresentationAddress, flui_layer::TextureUpdates>,
@@ -150,8 +159,18 @@ struct Placed {
     next_tick: Option<flui_layer::TrackTime>,
     /// Whether an inline executor owed its idle release after the last turn.
     idle_owed: bool,
-    /// An idle release became owed since the loop was last asked for an owner turn: a loop
-    /// that reads its turn deadline only after such a turn (AppKit) has not read this one.
+    /// When a full threaded lifecycle queue should next retry syncing desired
+    /// fragment programs (`RasterHost::program_retry_at`).
+    program_retry_at: Option<Instant>,
+    /// Whether `sync_programs` already ran in the current `SharedRasterHost::try_with`
+    /// turn, avoiding a duplicate attempt in `run_deferred`.
+    programs_attempted_in_turn: bool,
+    /// Latched once the placed sender reports `ShutDown`, `Died`, or `Gone`, so
+    /// unsynced fragment programs neither schedule retries nor repeat warnings.
+    sender_closed: bool,
+    /// An idle release or initial program-sync retry became owed since the loop
+    /// was last asked for an owner turn: a loop that reads its turn deadline
+    /// only after such a turn (AppKit) has not read this one.
     owner_turn_owed: bool,
 }
 
@@ -465,6 +484,9 @@ impl Placed {
             texture_damage: flui_layer::TextureDamageScratch::default(),
             next_tick: None,
             idle_owed: false,
+            program_retry_at: None,
+            programs_attempted_in_turn: false,
+            sender_closed: false,
             owner_turn_owed: false,
         }
     }
@@ -513,6 +535,31 @@ impl RasterHost {
             return None;
         }
         self.placed.as_ref()?.executor.inline()?.idle_release_at()
+    }
+
+    /// When a full lifecycle queue should next retry syncing desired fragment
+    /// programs; `None` once synced or once the placed sender is no longer
+    /// `Running`.
+    pub(crate) fn program_retry_at(&self) -> Option<Instant> {
+        if self.programs.is_synced() {
+            return None;
+        }
+        let placed = self.placed.as_ref()?;
+        if placed.sender_closed
+            || placed.sender.health() != flui_engine::executor::ExecutorHealth::Running
+        {
+            return None;
+        }
+        placed.program_retry_at
+    }
+
+    /// Earliest non-frame owner-turn deadline this host owes: an inline
+    /// executor's idle release or a paced fragment-program sync retry.
+    pub(crate) fn turn_deadline(&self) -> Option<Instant> {
+        [self.idle_release_at(), self.program_retry_at()]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     /// Turn an inline executor whose idle release is due by `now`, which

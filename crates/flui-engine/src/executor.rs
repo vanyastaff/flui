@@ -466,6 +466,21 @@ impl<B: RasterBackend> RasterExecutor<B> {
                     adopted |= self.adopt_device(device, &mut first);
                     0
                 }
+                Lifecycle::RegisterFragmentProgram(draws) => {
+                    first.contain(|| {
+                        if let Err(error) = self.backend.register_fragment_program(draws) {
+                            tracing::warn!(
+                                %error,
+                                "raster executor: fragment program registration refused"
+                            );
+                        }
+                    });
+                    0
+                }
+                Lifecycle::UnregisterFragmentProgram(program) => {
+                    first.contain(|| self.backend.unregister_fragment_program(&program));
+                    0
+                }
             };
         }
         let recovered =
@@ -594,6 +609,9 @@ impl<B: RasterBackend> RasterExecutor<B> {
                 Lifecycle::Detach { slot, inbox } => {
                     self.detach(slot, &inbox, &mut first);
                     inbox
+                }
+                Lifecycle::RegisterFragmentProgram(_) | Lifecycle::UnregisterFragmentProgram(_) => {
+                    continue;
                 }
             };
             settled += close(&inbox, &mut first);

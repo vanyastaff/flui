@@ -471,6 +471,21 @@ impl TextureCache {
         }
     }
 
+    /// On-frame pipeline builds incurred by lazy mipmap generation since the
+    /// last take.
+    pub(crate) fn take_pipeline_builds(&self) -> u32 {
+        self.mip_generator
+            .as_ref()
+            .map_or(0, GpuMipmapGenerator::take_pipeline_builds)
+    }
+
+    /// Replaces the mipmap generator so this cache shares the `OnceLock` the
+    /// warm-up worker populates.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn replace_mipmaps(&mut self, mipmaps: GpuMipmapGenerator) {
+        self.mip_generator = Some(mipmaps);
+    }
+
     /// Whether an entry or an atlas page went since the last call, which
     /// clears it: the bindings over what went are then to be dropped.
     pub(crate) fn take_placements_gone(&mut self) -> bool {
