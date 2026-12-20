@@ -128,17 +128,22 @@ locked twice per frame and once per error.
   of §2; the kit's `RefusedCalls` reads the window's log instead of installing a second handler.
 
 `FrameErrors::reach()` answers `Observed` or `Unobserved`: Metal answers `Unobserved` for
-command-buffer execution until wgpu reports it (9545), and the browser's WebGPU until the
-scopes below are built, so a frame without a fault there is not claimed clean. WebGL2 (wgpu's GL
-backend on wasm32) validates in wgpu-core and calls the handler inside the failing call, as on
-native, so it answers `Observed` and its frames run the native window.
+command-buffer execution until wgpu reports it (9545), so a frame without a fault there is not
+claimed clean. WebGL2 (wgpu's GL backend on wasm32) validates in wgpu-core and calls the handler
+inside the failing call, as on native, so it answers `Observed` and its frames run the native
+window; browser WebGPU also answers `Observed` through the three error scopes below.
 
-On browser WebGPU the handler fires from a browser event after the frame has settled, so the
-frame scope pushes the three scopes and keeps their guards in one value whose drop pops them
-innermost first on every exit; a clean exit keeps the three `pop` futures. The slot owns its
-pending answers keyed by its `SlotId` and the frame's epoch, and drops them when the slot
-detaches. An answer with a fault for a settled frame runs §2 for that frame and wakes the executor
-through the slot's frame waker. The scopes allocate one future each per frame there.
+On browser WebGPU the handler fires from a browser event after the frame has settled, so each
+frame's preparation and `FrameProtocol::run` push the three scopes (`Internal`, `Validation`,
+`OutOfMemory`) in `device::error_scopes::ErrorScopes`, whose drop pops them innermost first on
+every exit; a clean exit pops them into three futures driven into the slot's bounded
+`ScopeAnswers` (at most `MAX_PENDING_SCOPE_EPOCHS` in-flight draws and ready events per slot),
+keyed by draw and `FrameEpoch`, and closed when the slot detaches or its device is replaced. An
+answer with a fault for a settled frame wakes the executor through the slot's `SlotFrameWaker`,
+runs §2 (`RasterExecutor::service_scope_events`), marks full-surface damage debt on the slot, and
+delivers a `LateFrameFault` that the host applies through `UiRuntime::correct_settled_frame`. A
+fault-free draw retires as `ScopeEvent::CleanPresented` to reset the slot's fault streak. The
+scopes allocate one future each per frame there.
 
 ### §2. One classification, one escalation
 
@@ -278,9 +283,24 @@ it back. An offscreen slot and a headless capture return `Err(Error::Gpu { .. })
   frame refused by the GPU, which its pump raises (`an_unshown_frame_is_recovered_as_its_reason_says`).
 - **Classification:** a table test over every `Error` variant asserts `status_of`
   (`status_of_answers_each_variants_status`); `Recoverability` and `classify` are gone (`rg`).
-- **Browser WebGPU:** a fault answer for a settled epoch runs §2 and wakes the slot; an answer for
-  a detached slot is dropped. Not built. `FaultReach::of` answers `Unobserved` for it and
-  `Observed` for WebGL2 (`metal_and_browser_webgpu_leave_a_frames_errors_unobserved`).
+- **Browser WebGPU:** the three error scopes pop innermost first on drop and capture real wgpu
+  errors (`error_scopes_pop_innermost_first_on_drop_and_capture_real_wgpu_errors`), the first fault
+  wins and wakes once per epoch (`first_scope_fault_wins_and_wakes_once_per_epoch`), clean draws
+  retire bounded without waking (`clean_epochs_retire_without_unbounded_growth_or_wakes`), stalled
+  promises stay bounded and closed records ignore late answers
+  (`stalled_promises_stay_bounded_and_closed_records_ignore_late_answers`), a forced-scope context
+  resets retained state and damage on a late fault and drops pending scopes on detach
+  (`deferred_error_scopes_deliver_late_fault_and_reset_retained_damage`), a late fault wakes the
+  executor, runs §2 escalation, repaints in full and ignores stale answers after detach or rebuild
+  (`a_late_error_scope_fault_wakes_escalates_and_repaints_in_full`,
+  `a_late_error_scope_answer_for_a_detached_slot_is_dropped`,
+  `a_late_fault_for_an_undrained_settlement_corrects_it_in_place`), the runtime corrects settled
+  epochs once and rejects stale corrections
+  (`a_late_gpu_fault_corrects_a_settled_frame_and_escalates_its_streak`), and the inline host
+  delivers the late fault and repaints in full
+  (`an_inline_late_gpu_fault_wakes_and_corrects_the_settled_frame`). `FaultReach::of` answers
+  `Unobserved` for Metal and `Observed` for WebGL2 and browser WebGPU
+  (`metal_leaves_a_frames_errors_unobserved_and_browser_webgpu_is_observed`).
 
 ## Pros and cons of the options
 

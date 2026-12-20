@@ -52,13 +52,14 @@ use flui_foundation::{
 };
 use flui_layer::{DamageRegion, FullReason, ResyncReason, SceneSnapshot, TrackSettled, TrackTime};
 
+pub use crate::device::error_scopes::{ScopeEvent, SlotFrameWaker};
 pub use crate::frame::{encoder::GpuWork, protocol::RasterCounters};
 pub use backend::RasterBackend;
 pub(crate) use command::GpuFrameTime;
 pub use command::{
     DETACH_DEADLINE, ExecutorFailure, ExecutorHealth, FontReset, FrameOutcome, FrameStatus,
-    LIFECYCLE_CAPACITY, PresentOutcome, RasterCommand, RasterSendError, SendOutcome, SlotChange,
-    SlotConfig, SlotTarget, SlotVisibility,
+    LIFECYCLE_CAPACITY, LateFrameFault, PresentOutcome, RasterCommand, RasterSendError,
+    SendOutcome, SlotChange, SlotConfig, SlotTarget, SlotVisibility,
 };
 pub use device_health::DeviceHealth;
 pub use device_request::{DeviceRequestId, DeviceWaker};
@@ -486,10 +487,15 @@ impl<B: RasterBackend> RasterExecutor<B> {
         let recovered =
             self.shared.health() != ExecutorHealth::Died && self.recover_device(&mut first);
         let mut device_moved = adopted || recovered;
-        // Whether a tick left its slot's record something for the owner to read.
+        // Whether a tick or a late error-scope answer left its slot's record
+        // something for the owner to read.
         let mut told = false;
         // Whether a slot drew a frame or a tick this turn.
         let mut drew = false;
+        // Cleared before polling the slots' scope events so an answer arriving
+        // concurrently during the poll re-marks the obligation for the next
+        // turn rather than being cleared unseen.
+        self.shared.clear_late_answers();
         first.contain(|| self.backend.begin_turn());
         for index in 0..self.slots.len() {
             // An executor that died while a render held a slot renders nothing
@@ -499,6 +505,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
             if self.shared.health() == ExecutorHealth::Died {
                 break;
             }
+            told |= self.service_scope_events(index, &mut first);
             let serviced = self.service(index, &mut first);
             outcome.settled += serviced.settled;
             let ticked = self.tick(index, &mut first);
@@ -654,6 +661,13 @@ impl<B: RasterBackend> RasterExecutor<B> {
             }
         };
         let Some(failure) = failure else {
+            let woken = self.device_answered.clone();
+            let shared = Arc::clone(&self.shared);
+            let waker = SlotFrameWaker::new(Arc::new(move || {
+                shared.note_late_answer();
+                woken.wake();
+            }));
+            first.contain(|| self.backend.set_slot_waker(slot, waker));
             inbox.lock().phase = SlotPhase::Attached;
             let index = slot.index() as usize;
             if self.slots.len() <= index {
@@ -1510,6 +1524,80 @@ impl<B: RasterBackend> RasterExecutor<B> {
             rendered,
         }
     }
+
+    /// Drain and apply `slot`'s resolved asynchronous GPU error-scope events
+    /// (browser WebGPU, ADR-0460 §1, §2); answers whether any late fault
+    /// updated the slot's record for the owner.
+    fn service_scope_events(&mut self, index: usize, first: &mut FirstPanic) -> bool {
+        let Self {
+            backend,
+            slots,
+            shared,
+            fault_rebuilds,
+            ..
+        } = self;
+        let Some(slot) = slots.get_mut(index).and_then(Option::as_mut) else {
+            return false;
+        };
+        let mut told = false;
+        for _ in 0..SCOPE_EVENTS_PER_TURN {
+            if shared.health() == ExecutorHealth::Died {
+                break;
+            }
+            let mut caught = FirstPanic::new();
+            let Some(polled) = caught.contain(|| backend.poll_scope_event(slot.id)) else {
+                hold_panic(&slot.inbox, caught, first);
+                break;
+            };
+            let Some(event) = polled else {
+                break;
+            };
+            match event {
+                ScopeEvent::CleanPresented => {
+                    slot.faults.reset();
+                    fault_rebuilds.presented();
+                }
+                ScopeEvent::Faulted {
+                    epoch,
+                    fault,
+                    message,
+                } => {
+                    let mut caught = FirstPanic::new();
+                    if caught
+                        .contain(|| backend.apply_late_fault(slot.id, fault))
+                        .is_none()
+                    {
+                        hold_panic(&slot.inbox, caught, first);
+                    }
+                    shared.note_painter_reset();
+                    let previous = slot.forget_tracks();
+                    retire(previous, None, first);
+                    slot.owe_full(RESET);
+                    let verdict = draw::escalate(slot, fault_rebuilds, fault);
+                    if verdict == FrameStatus::DeviceLost {
+                        let mut caught = FirstPanic::new();
+                        if caught.contain(|| backend.lose_device()).is_none() {
+                            hold_panic(&slot.inbox, caught, first);
+                        }
+                    }
+                    let address = slot.inbox.address;
+                    slot.inbox
+                        .lock()
+                        .correct_or_hold_late_fault(address, epoch, verdict, fault);
+                    told = true;
+                    report(
+                        Report::FrameFailed {
+                            slot: slot.id,
+                            error: Error::Gpu { fault, message },
+                            verdict,
+                        },
+                        first,
+                    );
+                }
+            }
+        }
+        told
+    }
 }
 
 /// What servicing one slot did ([`RasterExecutor::service`]).
@@ -1562,6 +1650,11 @@ fn over_limit(error: &Error) -> Option<DeviceSize> {
 /// timer publishes at most its ring per frame, so a backend past this bound
 /// is answering without end.
 const GPU_TIMES_PER_FRAME: usize = 4 * inbox::UNDRAINED_GPU_TIMES;
+
+/// How many resolved error-scope events the executor drains from one slot in a
+/// single turn: bounded above the slot's ring so a misbehaving backend cannot
+/// spin a turn without end.
+const SCOPE_EVENTS_PER_TURN: usize = 4 * crate::device::error_scopes::MAX_PENDING_SCOPE_EPOCHS;
 
 /// The full repaint a slot owes after the raster side lost what it showed.
 const RESET: FullReason = FullReason::Resync(ResyncReason::RasterReset);

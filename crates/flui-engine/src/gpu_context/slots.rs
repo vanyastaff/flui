@@ -4,6 +4,9 @@
 //! [`WindowSlot`], and its [`SlotRecord`] keeps that target with the rest of
 //! the slot's state, indexed by the [`SlotId`] minted by its owner.
 
+use std::sync::Arc;
+
+use crate::device::error_scopes::ScopeAnswers;
 use crate::device::timestamps::GpuTimestamps;
 use crate::error::Error;
 use crate::executor::SlotId;
@@ -70,6 +73,9 @@ pub(crate) struct SlotRecord {
     /// the painter the windows share for each draw and memory pass
     /// (ADR-0473).
     pub(crate) scene_images: SceneImageCache,
+    /// Bounded pending browser WebGPU error-scope answers for the current
+    /// device generation (ADR-0460 §1).
+    pub(crate) scope_answers: Arc<ScopeAnswers>,
 }
 
 impl SlotRecord {
@@ -80,17 +86,21 @@ impl SlotRecord {
             timestamps: None,
             unread_counters: None,
             scene_images: SceneImageCache::default(),
+            scope_answers: ScopeAnswers::new(),
         }
     }
 
     /// Let go of what the slot holds on a device being replaced: its timer,
-    /// unread counters and scene images, and its textures' allocations. The
-    /// images stay for the next device, and the target is made again by the
-    /// rebuild.
+    /// unread counters, pending error-scope answers and scene images, and its
+    /// textures' allocations. The images and the slot's frame waker stay for
+    /// the next device, and the target is made again by the rebuild.
     pub(crate) fn leave_device(&mut self) {
         self.timestamps = None;
         self.unread_counters = None;
         self.scene_images = SceneImageCache::default();
+        let waker = self.scope_answers.waker();
+        self.scope_answers.close();
+        self.scope_answers = ScopeAnswers::with_waker(waker);
         if let Some(window) = self.target.window_mut() {
             window.forget_memory();
         }

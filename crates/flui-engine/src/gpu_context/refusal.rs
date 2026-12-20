@@ -47,7 +47,11 @@ impl GpuContext {
         format: wgpu::TextureFormat,
         size: (u32, u32),
         warmup: WarmupScope,
+        error_scopes: Option<&mut crate::device::error_scopes::FrameScopeCollector>,
     ) -> Result<PreparedFrame> {
+        let mut scopes = error_scopes
+            .as_ref()
+            .map(|_| crate::device::error_scopes::ErrorScopes::push(self.domain.device()));
         let window = self.domain.frame_errors().open();
         let mut caught = FirstPanic::new();
         let prepared = caught.contain(|| {
@@ -69,14 +73,19 @@ impl GpuContext {
             }
         });
         let Some(prepared) = prepared else {
+            drop(scopes);
             window.close_unwound();
             self.after_unwound_fault(slot, &mut caught);
             caught.resume();
             unreachable!("BUG: a contained call that did not return holds its panic")
         };
         let Some(captured) = window.close() else {
+            if let (Some(collector), Some(scopes)) = (error_scopes, scopes.take()) {
+                collector.collect(scopes);
+            }
             return Ok(prepared);
         };
+        drop(scopes);
         let PreparedFrame {
             wrote,
             mut painter,
@@ -151,5 +160,43 @@ impl GpuContext {
             self.release_spares();
             self.give_back_memory(MemoryPressureLevel::Critical);
         }
+    }
+
+    /// Resets the context and `slot`'s retained state after a browser WebGPU
+    /// error scope reports `fault` late for an already settled frame
+    /// (ADR-0460 §1, §2): lets the shared painter go while keeping its
+    /// pipelines, drops `slot`'s retained target and spare, marks a full
+    /// repaint owed in `slot`'s damage tracker, lets `slot`'s external textures
+    /// leave the device, and under `OutOfMemory` reclaims as under `Critical`
+    /// pressure.
+    pub(super) fn apply_slot_late_fault(&mut self, slot: SlotId, fault: GpuFault) {
+        let mut caught = FirstPanic::new();
+        if let Some(painter) = self.painter.take() {
+            self.keep_pipelines(painter, &mut caught);
+        }
+        {
+            let Self {
+                slots,
+                painter,
+                kept_memory,
+                ..
+            } = self;
+            let ledger = match (painter.as_mut(), kept_memory.as_mut()) {
+                (Some(painter), _) => Some(painter.memory_mut()),
+                (None, kept) => kept,
+            };
+            if let Some(record) = slots.get_mut(slot) {
+                match &mut record.target {
+                    crate::gpu_context::slots::ContextSlot::Window(window) => {
+                        window.reset_after_late_fault(ledger);
+                    }
+                    crate::gpu_context::slots::ContextSlot::Offscreen(entry) => {
+                        entry.reset_after_late_fault();
+                    }
+                }
+            }
+        }
+        let _settled = caught.contain(|| self.after_fault(slot, fault));
+        caught.resume();
     }
 }

@@ -153,8 +153,17 @@ pub(super) fn draw<B: RasterBackend>(
             outcome: PresentOutcome::Presented,
             ..
         } => {
-            slot.faults.reset();
-            rebuilds.presented();
+            // While asynchronous error scopes are in flight (browser WebGPU,
+            // ADR-0460 §1), an optimistic present has not cleared validation on
+            // the GPU yet: `ScopeEvent::CleanPresented` resets the streak once
+            // all scopes of the draw resolve `None`.
+            let pending_scopes = after
+                .contain(|| backend.has_pending_frame_errors(id))
+                .unwrap_or(false);
+            if !pending_scopes {
+                slot.faults.reset();
+                rebuilds.presented();
+            }
             None
         }
         Drawn::Refused { verdict, .. } | Drawn::Panicked { verdict, .. } => Some(*verdict),
@@ -172,7 +181,11 @@ pub(super) fn draw<B: RasterBackend>(
 /// The status of a draw of `slot` the device refused with `fault`, one more in
 /// the slot's run; the first draw past the context's rebuilds holds why its
 /// frames now fail.
-fn escalate(slot: &mut ExecutorSlot, rebuilds: &mut FaultRebuilds, fault: GpuFault) -> FrameStatus {
+pub(super) fn escalate(
+    slot: &mut ExecutorSlot,
+    rebuilds: &mut FaultRebuilds,
+    fault: GpuFault,
+) -> FrameStatus {
     match slot.faults.escalate(rebuilds) {
         Escalation::Settles(status) => status,
         Escalation::Persists => {

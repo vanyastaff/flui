@@ -53,7 +53,7 @@
 | T21. LCD-сглаживание текста | EC19 | [ADR-0475](../../../adr/ADR-0475-text-stays-grayscale-and-lcd-coverage-waits-on-an-opaque-target-known-at-record-time-and-an-unmixed-presentation.md), реализован: LCD нет | сделана (`glyph_masks_are_one_channel`; запись ADR-0475 удалена из `docs/gaps.md`) | T20 |
 | T22. SVG-глифы | EC19 | [ADR-0476](../../../adr/ADR-0476-an-svg-glyph-is-read-by-a-bounded-subset-interpreter-into-the-colour-glyph-canvas-and-draws-its-outline-where-it-uses-more.md), построен | сделана на ветке `engine/svg-glyphs`: `glyphs::svg` (документ, преобразование, растр), порядок COLR, SVG, страйк, контур, `has_svg`, счётчик `svg_glyphs_drawn_as_fallback`; проверка в разделе задачи | T20, T43 |
 | T23. Записи против кода | нет (дефекты записей) | не нужен | сделана (`two_windows_whose_glyphs_overflow_a_page_together_grow_it_once_and_rasterize_each_glyph_once`, ниже) | нет |
-| T24. Ошибки GPU кадра в его исходе, одна классификация, один владелец долга | EC20 | [ADR-0460](../../../adr/ADR-0460-a-frames-gpu-errors-reach-its-outcome-and-one-classification-and-one-owner-of-owed-damage-decide-the-retry.md), принят | сделана на native (ветка `engine/frame-gpu-errors`); половина wasm32 §1 открыта в `docs/gaps.md` | T1 (те же файлы) |
+| T24. Ошибки GPU кадра в его исходе, одна классификация, один владелец долга | EC20 | [ADR-0460](../../../adr/ADR-0460-a-frames-gpu-errors-reach-its-outcome-and-one-classification-and-one-owner-of-owed-damage-decide-the-retry.md), принят | сделана (native и browser WebGPU §1) | T1 (те же файлы) |
 | T25. Одна последовательность кадра | EC23 | не нужен | сделана (`GpuContext::draw_slot`, `OffscreenSlot::render`; `every_exit_of_a_slot_frame_leaves_the_same_state_on_each_path`) | T24 |
 | T26. Одна таблица режимов смешивания | EC23 | не нужен | сделана (`shaders::blend_mode_number`, константы `BLEND_*` в `blend_math.wgsl`; `every_blend_mode_has_one_number_in_wgsl_and_rust`) | нет |
 | T27. Геометрия контура: пунктир, ключ кэша, пределы, атлас | EC24 | не нужен (внутри ADR-0098, ADR-0454, ADR-0306) | сделана (ветка `engine/path-geometry`; проверка в разделе задачи) | T1 |
@@ -97,7 +97,7 @@
 |---|---|---|---|---|---|---|---|
 | 1 | Архитектура движка: модули, владельцы, направление зависимостей | 1 | нет | T31, T23 | E: запись предложена; код после слияния T1 | REDESIGN (модули) | [ADR-0458](../../../adr/ADR-0458-flui-engines-top-level-modules-form-layers-and-import-only-downward.md) |
 | 2 | Измерение и диагностика | 23 | M50–M54 | T5, T14, T15, T33 | E: запись предложена | IMPROVE | [ADR-0459](../../../adr/ADR-0459-flui-engine-measures-a-frame-through-one-timestamp-ring-one-phase-record-and-overlays-drawn-after-composition.md) |
-| 3 | Ошибки и восстановление устройства | 24 | M47 | T24 | G: запись принята, код и тесты на ветке `engine/frame-gpu-errors`; wasm32 открыт | REDESIGN (исход кадра) | [ADR-0460](../../../adr/ADR-0460-a-frames-gpu-errors-reach-its-outcome-and-one-classification-and-one-owner-of-owed-damage-decide-the-retry.md) |
+| 3 | Ошибки и восстановление устройства | 24 | M47 | T24 | G: запись принята, код и тесты сделаны (native и browser WebGPU) | REDESIGN (исход кадра) | [ADR-0460](../../../adr/ADR-0460-a-frames-gpu-errors-reach-its-outcome-and-one-classification-and-one-owner-of-owed-damage-decide-the-retry.md) |
 | 4 | Ресурсы GPU и память | 13, 15 | M49 | T13 | E: запись предложена; код после слияния T1 | REDESIGN (владелец памяти) | [ADR-0461](../../../adr/ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md) |
 | 5 | Бэкенды | 21 | M46 | T32 | D: запись не нужна, код T32 | KEEP | нет |
 | 6 | Поверхности и показ | 22 | M43–M45 | T19 | G: запись выполнена, код на ветке `engine/swap-mode`; прогоны на устройствах открыты | IMPROVE (выбор режима) | [ADR-0462](../../../adr/ADR-0462-an-application-chooses-a-swap-mode-and-the-engine-resolves-it-against-the-surface-and-reports-what-it-got.md) |
@@ -1405,7 +1405,7 @@
   `the_first_fault_of_a_frame_names_its_cause`,
   `the_handler_keeps_the_first_error_by_its_kind_and_counts_the_rest`,
   `a_second_record_on_a_device_displaces_the_first`,
-  `metal_and_browser_webgpu_leave_a_frames_errors_unobserved`,
+  `metal_leaves_a_frames_errors_unobserved_and_browser_webgpu_is_observed`,
   `a_frame_that_panics_after_a_fault_settles_by_the_fault_and_holds_the_panic`,
   `a_frame_that_unwinds_after_a_fault_keeps_the_fault_for_its_owner`,
   `a_refused_call_fails_the_frame_only_on_the_frames_thread`,
@@ -1422,10 +1422,22 @@
   `a_threaded_frame_the_gpu_refused_reports_its_fault_to_the_runtime` (хост `flui-app`).
   Ожидание `every_render_outcome_settles_its_frame` изменено: кадр `DeviceLost` теперь помечает
   устройство потерянным, следующий ход его перестраивает и слот получает новое поколение.
-- **Не сделано:** половина wasm32 §1 (три области ошибок и ответы, которые исправляют
-  завершённый кадр): будильника кадра слота, через который §1 шлёт поздний ответ, нет; запись
-  в `docs/gaps.md`, «ADR-0460 §1, a frame's GPU errors on wasm32». Прогон окна с отказом GPU на
-  каждом native-хосте за строкой паритета.
+- **Сделано (browser WebGPU §1):** три области ошибок (`device::error_scopes::ErrorScopes`,
+  `ScopeAnswers`, `SlotFrameWaker`) на подготовке и проходе кадра, ограниченное кольцо ожидающих
+  ответов по эпохам, пробуждение исполнителя, эскалация §2 и сброс удержанного состояния и
+  долга повреждения (`LateFrameFault`, `UiRuntime::correct_settled_frame`,
+  `RasterSlot::settle_late_faults`), запись в `docs/gaps.md` закрыта. Тесты Confirmation:
+  `first_scope_fault_wins_and_wakes_once_per_epoch`,
+  `clean_epochs_retire_without_unbounded_growth_or_wakes`,
+  `stalled_promises_stay_bounded_and_closed_records_ignore_late_answers`,
+  `error_scopes_pop_innermost_first_on_drop_and_capture_real_wgpu_errors`,
+  `deferred_error_scopes_deliver_late_fault_and_reset_retained_damage`,
+  `a_late_error_scope_fault_wakes_escalates_and_repaints_in_full`,
+  `a_late_error_scope_answer_for_a_detached_slot_is_dropped`,
+  `a_late_fault_for_an_undrained_settlement_corrects_it_in_place`,
+  `a_late_gpu_fault_corrects_a_settled_frame_and_escalates_its_streak`,
+  `an_inline_late_gpu_fault_wakes_and_corrects_the_settled_frame`. Прогон окна с отказом GPU на
+  каждом хосте за строкой паритета.
 
 ### T25. Одна последовательность кадра
 

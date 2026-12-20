@@ -485,6 +485,9 @@ impl UiRuntime {
             // A frame that commits the current tree is through: the next dropped frame starts a
             // fresh streak. An older frame's commit leaves the streak and the paced retry a newer
             // failed frame armed, which still owes the current tree.
+            if shown_on_screen {
+                producer.record_shown_frame(epoch, streak_before);
+            }
             if shows_current_tree
                 && matches!(
                     render_verdict,

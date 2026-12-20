@@ -1384,6 +1384,221 @@ fn a_fault_every_frame_raises_fails_its_frames_after_two_rebuilds() {
     );
 }
 
+/// On browser WebGPU, a frame settles optimistically as `Presented` while its
+/// three error scopes remain pending (ADR-0460 §1). A late fault wakes the
+/// executor, runs §2's escalation (`Retry`, `Failed`, `DeviceLost`), resets
+/// the painter, marks full-surface damage debt for the next frame, and records
+/// a `LateFrameFault` for the owner. A device rebuild ignores stale late
+/// answers from the replaced device, and a clean scope completion
+/// (`CleanPresented`) resets the streak.
+#[test]
+fn a_late_error_scope_fault_wakes_escalates_and_repaints_in_full() {
+    use flui_engine::executor::RasterBackend;
+    use flui_engine::testing::SlotCall;
+    use flui_foundation::{FrameEpoch, GpuFault};
+
+    let mut rig = rig();
+    rig.backend.set_async_error_scopes(true);
+    let at = attached(&mut rig, 1);
+
+    // Frame 1 presents optimistically with scopes still pending.
+    let first = settle_one(&mut rig, at, 1, None);
+    assert_eq!((first.status, first.fault), (FrameStatus::Presented, None));
+    assert_eq!(rig.backend.pending_error_scope_draws(at.slot), 1);
+    assert!(!rig.sender.has_pending_late_answers());
+
+    // First scope reports OutOfMemory, second reports Validation: first wins.
+    let painter_before = rig.sender.device().painter_epoch;
+    let wakes_before = rig.wakes.load(Ordering::SeqCst);
+    rig.backend.answer_error_scopes(
+        at.slot,
+        FrameEpoch::from_raw(1),
+        [
+            Some(GpuFault::OutOfMemory),
+            Some(GpuFault::Validation),
+            None,
+        ],
+    );
+    assert!(
+        rig.sender.has_pending_late_answers(),
+        "late fault marks pending answers for an inline owner"
+    );
+    let _ = rig.executor.step();
+    assert!(!rig.sender.has_pending_late_answers());
+    assert!(
+        rig.wakes.load(Ordering::SeqCst) > wakes_before,
+        "late fault wakes the owner"
+    );
+    assert_ne!(
+        rig.sender.device().painter_epoch,
+        painter_before,
+        "late fault resets the painter"
+    );
+    assert!(
+        rig.backend
+            .calls()
+            .contains(&SlotCall::LateFault(at.slot, GpuFault::OutOfMemory)),
+        "backend resets retained state for the late fault"
+    );
+    let mut late = Vec::new();
+    assert_eq!(rig.sender.drain_late_faults(at.slot, &mut late), 1);
+    assert_eq!(late[0].address, at.address);
+    assert_eq!(late[0].epoch, FrameEpoch::from_raw(1));
+    assert_eq!(late[0].status, FrameStatus::Retry);
+    assert_eq!(late[0].fault, GpuFault::OutOfMemory);
+
+    // Frame 2 must repaint in full (`RESET`) due to the late fault's damage debt.
+    let second = settle_one(&mut rig, at, 2, None);
+    assert_eq!(second.status, FrameStatus::Presented);
+    assert_eq!(
+        rig.backend.renders().last(),
+        Some(&(at.slot, RESET)),
+        "the frame after a late fault repaints in full"
+    );
+
+    // Frame 2 and Frame 3 fault late: streak escalates to Failed, then DeviceLost.
+    rig.backend.answer_error_scopes(
+        at.slot,
+        FrameEpoch::from_raw(2),
+        [None, Some(GpuFault::Validation), None],
+    );
+    let _ = rig.executor.step();
+    late.clear();
+    assert_eq!(rig.sender.drain_late_faults(at.slot, &mut late), 1);
+    assert_eq!(late[0].status, FrameStatus::Failed);
+    assert_eq!(late[0].fault, GpuFault::Validation);
+
+    let third = settle_one(&mut rig, at, 3, None);
+    assert_eq!(third.status, FrameStatus::Presented);
+    // Queue a 4th draw on the old device whose scope stays unresolved across rebuild.
+    let stale_old = settle_one(&mut rig, at, 4, None);
+    assert_eq!(stale_old.status, FrameStatus::Presented);
+
+    rig.backend.answer_error_scopes(
+        at.slot,
+        FrameEpoch::from_raw(3),
+        [None, None, Some(GpuFault::Internal)],
+    );
+    let _ = rig.executor.step();
+    late.clear();
+    assert_eq!(rig.sender.drain_late_faults(at.slot, &mut late), 1);
+    assert_eq!(late[0].status, FrameStatus::DeviceLost);
+    assert!(
+        RasterBackend::is_device_lost(&rig.backend),
+        "third late fault marks the device lost"
+    );
+
+    // Rebuild the device; resolving epoch 4 from the old device must be ignored.
+    let _ = rig.executor.step();
+    assert_eq!(rebuilds(&rig.backend), 1);
+    assert_eq!(rig.sender.device().health, DeviceHealth::Healthy);
+    rig.backend.answer_error_scopes(
+        at.slot,
+        FrameEpoch::from_raw(4),
+        [Some(GpuFault::Validation), None, None],
+    );
+    assert!(
+        !rig.sender.has_pending_late_answers(),
+        "stale scope from replaced device must not wake"
+    );
+    let _ = rig.executor.step();
+    late.clear();
+    assert_eq!(rig.sender.drain_late_faults(at.slot, &mut late), 0);
+
+    // On the new device, a clean draw resets the fault streak.
+    let at = restamped(&rig, at);
+    let clean = settle_one(&mut rig, at, 5, None);
+    assert_eq!(clean.status, FrameStatus::Presented);
+    rig.backend
+        .answer_error_scopes(at.slot, FrameEpoch::from_raw(5), [None, None, None]);
+    let _ = rig.executor.step();
+    assert_eq!(rig.backend.pending_error_scope_draws(at.slot), 0);
+
+    let after_clean = settle_one(&mut rig, at, 6, None);
+    assert_eq!(after_clean.status, FrameStatus::Presented);
+    rig.backend.answer_error_scopes(
+        at.slot,
+        FrameEpoch::from_raw(6),
+        [Some(GpuFault::Validation), None, None],
+    );
+    let _ = rig.executor.step();
+    late.clear();
+    assert_eq!(rig.sender.drain_late_faults(at.slot, &mut late), 1);
+    assert_eq!(
+        late[0].status,
+        FrameStatus::Retry,
+        "a clean frame on the new device starts a fresh streak"
+    );
+}
+
+/// An asynchronous error-scope answer arriving after its slot detached is
+/// silently dropped and wakes nobody (ADR-0460 §1).
+#[test]
+fn a_late_error_scope_answer_for_a_detached_slot_is_dropped() {
+    use flui_foundation::{FrameEpoch, GpuFault};
+
+    let mut rig = rig();
+    rig.backend.set_async_error_scopes(true);
+    let at = attached(&mut rig, 1);
+    let first = settle_one(&mut rig, at, 1, None);
+    assert_eq!(first.status, FrameStatus::Presented);
+
+    rig.sender
+        .send(RasterCommand::Detach { slot: at.slot })
+        .expect("detach queues");
+    let _ = rig.executor.step();
+
+    let wakes_before = rig.wakes.load(Ordering::SeqCst);
+    rig.backend.answer_error_scopes(
+        at.slot,
+        FrameEpoch::from_raw(1),
+        [Some(GpuFault::Validation), None, None],
+    );
+    assert!(!rig.sender.has_pending_late_answers());
+    assert_eq!(rig.wakes.load(Ordering::SeqCst), wakes_before);
+    let _ = rig.executor.step();
+    let mut late = Vec::new();
+    assert_eq!(rig.sender.drain_late_faults(at.slot, &mut late), 0);
+}
+
+/// When a late error-scope fault arrives before the owner has drained the
+/// frame's initial optimistic settlement, the settlement in the inbox is
+/// corrected in place and no separate `LateFrameFault` is queued.
+#[test]
+fn a_late_fault_for_an_undrained_settlement_corrects_it_in_place() {
+    use flui_foundation::{FrameEpoch, GpuFault};
+
+    let mut rig = rig();
+    rig.backend.set_async_error_scopes(true);
+    let at = attached(&mut rig, 1);
+    let _ = rig
+        .sender
+        .send(RasterCommand::Frame {
+            slot: at.slot,
+            snapshot: snapshot(at, 1, partial(0.0, 0.0, 4.0, 4.0), scene()),
+        })
+        .expect("submit queues");
+    let _ = rig.executor.step();
+
+    rig.backend.answer_error_scopes(
+        at.slot,
+        FrameEpoch::from_raw(1),
+        [None, Some(GpuFault::Validation), None],
+    );
+    let _ = rig.executor.step();
+
+    let mut late = Vec::new();
+    assert_eq!(
+        rig.sender.drain_late_faults(at.slot, &mut late),
+        0,
+        "corrected in place rather than duplicated as a late fault"
+    );
+    let mut outcomes = Vec::new();
+    assert_eq!(rig.sender.drain_outcomes(at.slot, &mut outcomes), 1);
+    assert_eq!(outcomes[0].status, FrameStatus::Retry);
+    assert_eq!(outcomes[0].fault, Some(GpuFault::Validation));
+}
+
 /// A frame that presents nothing (not shown, no damage, hidden) between two
 /// faulted frames neither ends the run nor adds to it: the second fault
 /// settles `Failed`. A presented frame ends it.

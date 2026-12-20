@@ -473,6 +473,23 @@ pub struct FrameOutcome {
     pub grant: Option<PresentGrant>,
 }
 
+/// The late correction of a frame that had already settled optimistically as
+/// shown before its asynchronous GPU error scope reported a fault (browser
+/// WebGPU, ADR-0460 §1, §2).
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct LateFrameFault {
+    /// The presentation the frame was stamped for.
+    pub address: PresentationAddress,
+    /// The frame's epoch.
+    pub epoch: FrameEpoch,
+    /// What §2's escalation made of the frame (`Retry`, `Failed`, or
+    /// `DeviceLost`).
+    pub status: FrameStatus,
+    /// The kind of the first GPU error the frame's work raised.
+    pub fault: flui_foundation::GpuFault,
+}
+
 pub(crate) use flui_foundation::GpuFrameTime;
 
 /// Whether the executor still takes commands (ADR-0305 §9).

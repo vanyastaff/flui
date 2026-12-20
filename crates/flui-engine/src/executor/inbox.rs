@@ -18,7 +18,7 @@ use parking_lot::{Mutex, MutexGuard};
 
 use flui_platform::DisplayColor;
 
-use super::command::{FrameOutcome, FrameStatus, GpuFrameTime, SlotVisibility};
+use super::command::{FrameOutcome, FrameStatus, GpuFrameTime, LateFrameFault, SlotVisibility};
 use super::surface::SlotSurface;
 use crate::{FrameLatency, error::Error};
 
@@ -34,6 +34,10 @@ pub(crate) const THREADED_DEPTH: usize = 2;
 /// How many GPU frame times a slot holds undrained: past it the oldest goes,
 /// so an owner that never reads them holds no more (ADR-0388).
 pub(crate) const UNDRAINED_GPU_TIMES: usize = 8;
+
+/// How many late error-scope corrections a slot holds undrained: past it the
+/// oldest goes, so an owner that never reads them holds no more (ADR-0460 §1).
+pub(crate) const UNDRAINED_LATE_FAULTS: usize = 8;
 
 /// Where a slot is in its life, as its record reports it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -136,6 +140,9 @@ pub(crate) struct InboxState {
     /// GPU frame times not drained yet, oldest first, at most
     /// [`UNDRAINED_GPU_TIMES`].
     pub(crate) gpu_times: VecDeque<GpuFrameTime>,
+    /// Late GPU fault corrections for already-drained frames, oldest first, at
+    /// most [`UNDRAINED_LATE_FAULTS`] (ADR-0460 §1).
+    pub(crate) late_faults: VecDeque<LateFrameFault>,
     /// Settlements written over the slot's life, and how many of them a wake
     /// that returned has announced: those not announced yet are the newest
     /// of `settlements`.
@@ -184,6 +191,7 @@ impl SlotInbox {
                 in_flight: 0,
                 settlements: VecDeque::with_capacity(depth),
                 gpu_times: VecDeque::with_capacity(UNDRAINED_GPU_TIMES),
+                late_faults: VecDeque::with_capacity(UNDRAINED_LATE_FAULTS),
                 written: 0,
                 announced: 0,
                 phase: SlotPhase::Attaching,
@@ -273,6 +281,38 @@ impl InboxState {
             let _oldest = self.gpu_times.pop_front();
         }
         self.gpu_times.push_back(time);
+    }
+
+    /// Correct an undrained optimistic settlement of `epoch` in place, or hold
+    /// a [`LateFrameFault`] when the owner already drained `epoch`'s initial
+    /// settlement (ADR-0460 §1, §2).
+    pub(crate) fn correct_or_hold_late_fault(
+        &mut self,
+        address: PresentationAddress,
+        epoch: flui_foundation::FrameEpoch,
+        status: FrameStatus,
+        fault: flui_foundation::GpuFault,
+    ) {
+        if let Some(undrained) = self
+            .settlements
+            .iter_mut()
+            .find(|settlement| settlement.epoch == epoch && settlement.fault.is_none())
+        {
+            undrained.status = status;
+            undrained.counters = None;
+            undrained.fault = Some(fault);
+            undrained.grant = None;
+            return;
+        }
+        if self.late_faults.len() >= UNDRAINED_LATE_FAULTS {
+            let _oldest = self.late_faults.pop_front();
+        }
+        self.late_faults.push_back(LateFrameFault {
+            address,
+            epoch,
+            status,
+            fault,
+        });
     }
 
     /// Mark every settlement written so far as announced: the wake that

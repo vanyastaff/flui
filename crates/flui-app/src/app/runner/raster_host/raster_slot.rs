@@ -195,9 +195,14 @@ impl RasterSlot {
         &mut self,
         ui_runtime: &mut crate::app::ui_runtime::UiRuntime,
     ) -> (ThreadSettled, FirstPanic) {
-        let mut caught = FirstPanic::new();
+        let (late_settled, mut caught) = self.settle_late_faults(ui_runtime);
         if self.host.placement == RasterPlacement::Inline {
-            return (ThreadSettled::Nothing, caught);
+            let settled = if late_settled {
+                ThreadSettled::NotPresented
+            } else {
+                ThreadSettled::Nothing
+            };
+            return (settled, caught);
         }
         let address = self.address;
         let mut drained = self
@@ -211,7 +216,11 @@ impl RasterSlot {
             .try_with(|host| host.drain_settled(address, &mut drained));
         // Every settlement reaches the runtime whatever an earlier one ran
         // into: a frame left unsettled holds its place for good.
-        let mut settled = ThreadSettled::Nothing;
+        let mut settled = if late_settled {
+            ThreadSettled::NotPresented
+        } else {
+            ThreadSettled::Nothing
+        };
         for settlement in drained.drain(..) {
             let shown = settlement.verdict == SubmitVerdict::Presented;
             let answer = caught.contain(|| ui_runtime.settle_frame(settlement));
@@ -231,6 +240,51 @@ impl RasterSlot {
         // will: the runtime learns of the death once.
         let _dead = caught.contain(|| self.settle_death(ui_runtime));
         (settled, caught)
+    }
+
+    /// Drain late GPU fault answers of the window's already-settled frames
+    /// (browser WebGPU error scopes, ADR-0460 §1, §2) and pass each to
+    /// [`UiRuntime::correct_settled_frame`](flui_runtime::ui_runtime::UiRuntime::correct_settled_frame),
+    /// with no borrow of the host held. Answers whether any late fault
+    /// corrected a frame, and the first panic of the callbacks or wakes it ran.
+    pub(crate) fn settle_late_faults(
+        &mut self,
+        ui_runtime: &mut crate::app::ui_runtime::UiRuntime,
+    ) -> (bool, FirstPanic) {
+        let mut caught = FirstPanic::new();
+        let address = self.address;
+        let mut faults = Vec::new();
+        let _drained = self
+            .host
+            .try_with(|host| host.drain_late_faults(address, &mut faults));
+        if faults.is_empty() {
+            return (false, caught);
+        }
+        let mut any = false;
+        for late in faults {
+            let verdict = match late.status {
+                flui_engine::executor::FrameStatus::Retry => SubmitVerdict::Retry,
+                flui_engine::executor::FrameStatus::SurfaceStale => SubmitVerdict::SurfaceStale,
+                flui_engine::executor::FrameStatus::NotShown => SubmitVerdict::NotShown,
+                flui_engine::executor::FrameStatus::DeviceLost => SubmitVerdict::DeviceLost,
+                flui_engine::executor::FrameStatus::Failed
+                | flui_engine::executor::FrameStatus::Presented
+                | flui_engine::executor::FrameStatus::NoPresent => SubmitVerdict::Failed,
+            };
+            let answer = caught.contain(|| {
+                ui_runtime.correct_settled_frame(address, late.epoch, verdict, late.fault)
+            });
+            if !matches!(answer, Some(flui_runtime::sink::Settled::Stale)) {
+                any = true;
+            }
+        }
+        caught.contain(|| self.report_frame_panic(ui_runtime));
+        caught.contain(|| {
+            if self.settle_device(ui_runtime) {
+                ui_runtime.mark_primary_needs_full_repaint();
+            }
+        });
+        (any, caught)
     }
 
     /// Hand `ui_runtime` the executor's report that the window's scene came to rest
@@ -388,6 +442,7 @@ impl RasterSlot {
         now: Instant,
         display: Option<DisplayColor>,
     ) -> bool {
+        let (_, mut first) = self.settle_late_faults(ui_runtime);
         let address = self.address;
         let retry = self.device_retry_asked(ui_runtime);
         // A host already turning is asked again on the next wake: the
@@ -412,7 +467,6 @@ impl RasterSlot {
         if repaint | self.settle_device(ui_runtime) {
             ui_runtime.mark_primary_needs_full_repaint();
         }
-        let mut first = flui_foundation::panic::FirstPanic::new();
         let presented = first
             .contain(|| {
                 let mut sink = self.frame();

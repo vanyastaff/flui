@@ -427,6 +427,16 @@ impl WindowSlot {
         self.frame.settle_memory(ledger);
     }
 
+    /// Releases the retained target and spare and marks a full repaint owed
+    /// after a late browser WebGPU error-scope answer reports a fault for an
+    /// already settled frame (ADR-0460 §1, §3).
+    pub(crate) fn reset_after_late_fault(
+        &mut self,
+        ledger: Option<&mut crate::resources::memory::MemoryLedger>,
+    ) {
+        self.frame.reset_after_late_fault(ledger);
+    }
+
     /// The configured target's size and bytes per pixel, for the memory
     /// budget's share of a shown window.
     pub(crate) fn budget_share(&self) -> Option<(u32, u32, u32)> {
@@ -607,6 +617,7 @@ impl WindowSlot {
         damage: DamageRegion,
         frame: FrameStamp,
         timestamps: Option<&mut crate::device::timestamps::GpuTimestamps>,
+        error_scopes: Option<&mut crate::device::error_scopes::FrameScopeCollector>,
         clock: &mut crate::frame::phases::PhaseClock,
     ) -> Result<PresentOutcome> {
         self.frame.begin_frame();
@@ -620,6 +631,7 @@ impl WindowSlot {
             scene,
             Some(frame),
             timestamps,
+            error_scopes,
             clock,
         )
     }
@@ -654,7 +666,7 @@ impl WindowSlot {
         let guard = UnmanagedGuard(self);
         guard
             .0
-            .present(gpu, painter, offscreen, scene, None, None, clock)
+            .present(gpu, painter, offscreen, scene, None, None, None, clock)
     }
 
     /// Present `scene`, the frame `frame` names (`None` for a scene lent
@@ -674,6 +686,7 @@ impl WindowSlot {
         scene: &Scene,
         frame: Option<FrameStamp>,
         timestamps: Option<&mut crate::device::timestamps::GpuTimestamps>,
+        mut error_scopes: Option<&mut crate::device::error_scopes::FrameScopeCollector>,
         clock: &mut crate::frame::phases::PhaseClock,
     ) -> Result<PresentOutcome> {
         use crate::frame::phases::Phase;
@@ -775,6 +788,7 @@ impl WindowSlot {
             &mut steps,
             crate::frame::protocol::FrameMeasure {
                 timestamps: timestamps.zip(frame.map(|frame| frame.epoch)),
+                error_scopes: error_scopes.as_deref_mut(),
                 clock,
             },
         )?;
@@ -829,7 +843,16 @@ impl WindowSlot {
         if configured_again {
             // The second pass is timed on this draw's clock: the render call
             // the executor times holds both passes.
-            return self.present(gpu, painter, offscreen, scene, frame, None, clock);
+            return self.present(
+                gpu,
+                painter,
+                offscreen,
+                scene,
+                frame,
+                None,
+                error_scopes,
+                clock,
+            );
         }
         Ok(PresentOutcome::Presented)
     }

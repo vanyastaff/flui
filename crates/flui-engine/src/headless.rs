@@ -1358,6 +1358,7 @@ impl RetainedCapture {
             &mut steps,
             crate::frame::protocol::FrameMeasure {
                 timestamps: self.timestamps.as_deref_mut().map(|ring| (ring, epoch)),
+                error_scopes: None,
                 clock: &mut crate::frame::phases::PhaseClock::default(),
             },
         );
