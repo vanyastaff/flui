@@ -17,11 +17,12 @@ const MAX_IDLE_FRAMES: u64 = 60;
 /// end drops every group that frame did not bind.
 const MAX_CACHED_MATERIALS: usize = 256;
 
-/// The views a material binds; instances that bind the same three views
-/// share one bind group, and their batches one material index.
+/// The views a material binds; instances that bind the same views and image
+/// range share one bind group, and their batches one material index.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(super) struct MaterialBinding {
     pub(super) base: wgpu::TextureView,
+    pub(super) range: crate::resources::image_range::ImageRangeBinding,
     pub(super) metallic_roughness: wgpu::TextureView,
     pub(super) normal: wgpu::TextureView,
 }
@@ -179,6 +180,7 @@ impl BindGroupCache {
             cached.last_used_frame = frame;
             return cached.group.clone();
         }
+        let [range_map, range_params] = material.range.entries();
         let group = self.create(
             device,
             &wgpu::BindGroupDescriptor {
@@ -197,8 +199,10 @@ impl BindGroupCache {
                         binding: 2,
                         resource: wgpu::BindingResource::TextureView(&material.metallic_roughness),
                     },
+                    range_map,
+                    range_params,
                     wgpu::BindGroupEntry {
-                        binding: 3,
+                        binding: 5,
                         resource: wgpu::BindingResource::TextureView(&material.normal),
                     },
                 ],

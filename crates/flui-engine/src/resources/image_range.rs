@@ -76,9 +76,10 @@ impl ImageRangeParams {
     }
 }
 
-/// Group 1, bindings 3 and 4, of a shader that samples an image: the gain map
-/// and the range's parameters.
-#[derive(Debug, Clone)]
+/// Bindings 3 and 4 of a shader that samples an image (group 1 for 2D image
+/// draws, image shaders and 3D PBR materials; group 0 for projective cards):
+/// the gain map and the range's parameters.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct ImageRangeBinding {
     pub(crate) map: wgpu::TextureView,
     pub(crate) params: wgpu::TextureView,

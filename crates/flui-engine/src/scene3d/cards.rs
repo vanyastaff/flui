@@ -18,7 +18,7 @@ use crate::{
 
 use super::{
     DEPTH_FORMAT, IsolatedSurface, SpatialViewport, WBOIT_ACCUM_FORMAT, WBOIT_REVEAL_FORMAT,
-    load_material_image,
+    load_material_color_image,
     resources::{AttachmentKey, Scene3dResources},
     uniforms::ProjectiveCardUniforms,
 };
@@ -122,21 +122,22 @@ impl GpuReplay {
         wboit_cards.clear();
 
         let mut loaded_any_image = false;
+        let sdr_range = resources.texture_cache().sdr_range().clone();
         for (idx, card) in group.cards().iter().enumerate() {
             let rendered_slot = card_surface_indices
                 .get(idx)
                 .and_then(|&s| s)
                 .and_then(|s_idx| rendered_cards.get(usize::from(s_idx)))
                 .and_then(Option::as_ref);
-            let (tex_view, is_premul) = if let Some(pooled) = rendered_slot {
-                (pooled.view().clone(), 1.0_f32)
+            let (tex_view, tex_range, is_premul) = if let Some(pooled) = rendered_slot {
+                (pooled.view().clone(), None, 1.0_f32)
             } else if let SurfaceContent::Image(ref img) = card.content {
                 loaded_any_image = true;
-                let v =
-                    load_material_image(resources, img).unwrap_or_else(|| white_fallback.clone());
-                (v, 0.0_f32)
+                let (v, range) = load_material_color_image(resources, img)
+                    .unwrap_or_else(|| (white_fallback.clone(), None));
+                (v, range, 0.0_f32)
             } else {
-                (white_fallback.clone(), 1.0_f32)
+                (white_fallback.clone(), None, 1.0_f32)
             };
 
             let mvp = vp_mat * card.transform;
@@ -152,8 +153,10 @@ impl GpuReplay {
                     card.opacity,
                     is_premul,
                 ],
+                headroom: [self.output_headroom, 0.0, 0.0, 0.0],
             };
             let slice = resources.uniform_pool_mut().alloc(bytes_of(&card_u));
+            let [range_map, range_params] = tex_range.as_ref().unwrap_or(&sdr_range).entries();
             let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("FLUI Projective Card BG"),
                 layout: &pipes_3d.card_bgl,
@@ -170,6 +173,8 @@ impl GpuReplay {
                         binding: 2,
                         resource: wgpu::BindingResource::TextureView(&tex_view),
                     },
+                    range_map,
+                    range_params,
                 ],
             });
             if group.uses_wboit() && card.opacity < 0.999 {

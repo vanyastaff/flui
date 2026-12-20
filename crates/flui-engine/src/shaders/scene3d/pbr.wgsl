@@ -34,6 +34,8 @@ struct Scene3dUniforms {
     // xyz = linear light color * intensity
     light_colors: array<vec4<f32>, 4>,
     punctual: array<PunctualLight, MAX_PUNCTUAL_LIGHTS>,
+    // x = window headroom over SDR white (`1.0` with no presentation blit), read by `image_sample`.
+    headroom: vec4<f32>,
 }
 
 @group(0) @binding(0)
@@ -54,7 +56,9 @@ var mat_sampler: sampler;
 var base_color_tex: texture_2d<f32>;
 @group(1) @binding(2)
 var mr_tex: texture_2d<f32>;
-@group(1) @binding(3)
+// `@group(1) @binding(3)` and `@binding(4)` are `image_gain_map` and `image_range_params`
+// of `base_color_tex` (`include/image_sample.wgsl`).
+@group(1) @binding(5)
 var normal_tex: texture_2d<f32>;
 
 struct VertexIn {
@@ -91,35 +95,12 @@ struct VertexOut {
     @location(6) @interpolate(flat) emissive: vec4<f32>,
 }
 
-fn srgbChannelToLinear(c: f32) -> f32 {
-    if (c <= 0.04045) {
-        return c / 12.92;
-    }
-    return pow((c + 0.055) / 1.055, 2.4);
-}
-
 fn srgbToLinear(rgb: vec3<f32>) -> vec3<f32> {
-    return vec3<f32>(
-        srgbChannelToLinear(rgb.r),
-        srgbChannelToLinear(rgb.g),
-        srgbChannelToLinear(rgb.b),
-    );
-}
-
-fn linearChannelToSrgb(c: f32) -> f32 {
-    let clamped = max(c, 0.0);
-    if (clamped <= 0.0031308) {
-        return clamped * 12.92;
-    }
-    return 1.055 * pow(clamped, 1.0 / 2.4) - 0.055;
+    return image_srgb_decode(rgb);
 }
 
 fn linearToSrgb(rgb: vec3<f32>) -> vec3<f32> {
-    return vec3<f32>(
-        linearChannelToSrgb(rgb.r),
-        linearChannelToSrgb(rgb.g),
-        linearChannelToSrgb(rgb.b),
-    );
+    return image_srgb_encode(max(rgb, vec3<f32>(0.0)));
 }
 
 fn acesFilmic(x: vec3<f32>) -> vec3<f32> {
@@ -238,9 +219,10 @@ fn vs_main(in: VertexIn, instance: InstanceIn) -> VertexOut {
 // The three texture samples come first, before any branch on a per-fragment
 // value, so their implicit derivatives are taken in uniform control flow.
 fn shadePremultiplied(in: VertexOut, is_front: bool) -> vec4<f32> {
-    let raw_tex = textureSample(base_color_tex, mat_sampler, in.uv);
+    let raw_base = textureSample(base_color_tex, mat_sampler, in.uv);
     let mr_sample = textureSample(mr_tex, mat_sampler, in.uv);
     let nrm_sample = textureSample(normal_tex, mat_sampler, in.uv);
+    let raw_tex = image_sample(raw_base, in.uv, mat_sampler, scene_u.headroom.x);
 
     // `pbr_params.w` encodes base texture format:
     //   0.0 = no base texture (white 1.0 linear)
@@ -335,13 +317,13 @@ fn shadePremultiplied(in: VertexOut, is_front: bool) -> vec4<f32> {
     );
     let env_spec = env_reflected * fr;
     let env_diff = env_irradiance * diffuse_color * (vec3<f32>(1.0) - fr);
-    radiance = max(radiance + env_diff + env_spec, vec3<f32>(0.0));
+    radiance = radiance + env_diff + env_spec;
 
     let out_mode = scene_u.camera_pos.w;
     var encoded: vec3<f32>;
     if (out_mode > 1.5) {
-        // Extended-sRGB HDR (`Rgba16Float`): preserve > 1.0 linear highlights in extended sRGB.
-        encoded = linearToSrgb(radiance);
+        // Extended-sRGB HDR (`Rgba16Float`): preserve > 1.0 highlights and negative wide-gamut channels.
+        encoded = image_srgb_encode(radiance);
     } else if (out_mode > 0.5) {
         // Hardware `*_Srgb` target: tone-map in linear light; hardware encodes sRGB on write.
         encoded = acesFilmic(radiance);

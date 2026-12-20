@@ -538,9 +538,10 @@
     `paint_fingerprint_distinguishes_extended_colours`;
   - обратная кривая до смешения ломает каждую операцию после рисования, поэтому рабочая цель
     хранит значения относительно белого → `a_translucent_gain_mapped_image_blends_scene_referred`;
-  - каждый читатель `Image` в 2D (текстуры, фильтры, шейдер изображения) читает через
-    `image_sample`, материалы 3D и карточки читают основу → комментарий в
-    `shaders/include/image_sample.wgsl` и запись ADR-0477 в `docs/gaps.md`;
+  - каждый читатель `Image` в 2D и 3D (текстуры, фильтры, шейдер изображения,
+    `base_color_texture` PBR и карточки `CardScene3d`) читает через `image_sample`, а карты
+    нормалей и металличности/шероховатости остаются линейными данными →
+    `scene3d_materials_and_projective_cards_weight_gain_maps_and_scale_hdr`;
   - `h` кадра и `h` блита одно значение слота → `a_change_of_headroom_drops_the_slots_copies`;
   - паника декодирования карты оставляет основу →
     `a_refused_gain_map_keeps_its_base_when_its_decode_panics`.
@@ -567,10 +568,20 @@
   `an_hdr_image_keeps_its_hue_on_an_sdr_window`, `a_gain_map_is_weighted_by_the_headroom`,
   `a_translucent_gain_mapped_image_blends_scene_referred` (`tests/image_range_readback.rs`),
   `a_change_of_headroom_drops_the_slots_copies` (`gpu_context/tests.rs`); `iCCP` раздувает сам
-  декодер с пределом 1 МиБ (`a_refused_profile_decodes_as_srgb`). Остаются: заряд изображений и
-  карт в бюджет ADR-0461, который ждёт T13; чтение карты и `Hdr` материалами 3D и карточками; время
-  GPU выборки с картой против простой, которое ни один сценарий не измеряет; строки паритета для
-  HDR- и P3-дисплеев и устройства Android с Ultra HDR. Всё это записано в `docs/gaps.md`.
+  декодер с пределом 1 МиБ (`a_refused_profile_decodes_as_srgb`). Достроены: заряд изображений,
+  карт и параметров в бюджет ADR-0461 (`a_gain_mapped_image_is_charged_its_map`,
+  `an_image_range_is_charged_to_its_texture_entry`); чтение карты и `Hdr` (включая широкий охват
+  и WBOIT) материалами 3D и карточками `CardScene3d` со сбросом кэша 3D при смене запаса и
+  `release`/`restore` (`scene3d_materials_and_projective_cards_weight_gain_maps_and_scale_hdr`,
+  `a_change_of_headroom_drops_kept_scene3d_images`,
+  `release_and_restore_with_new_headroom_drops_kept_scene3d_images`); передача `PQ`/`HLG` и
+  первичные цвета `BT.2020` в `YuvColor`
+  (`p010_bt2020_pq_and_hlg_planes_render_to_hdr_and_sdr_targets`); замер времени GPU 1080p
+  `Rgba16Float` при `h = 4` (`gain_mapped_vs_plain_image_sampling_gpu_time_at_1080p`, NVIDIA
+  GeForce RTX 3070 Ti DX12, медианы по 25 кадрам: 2D 1-tap 560.13 vs 844.80 мкс, +284.67 мкс;
+  2D 4-tap bilinear 681.98 vs 1673.22 / 1675.26 мкс, +991.23 / +993.28 мкс; проход `CardScene3d`
+  47.10 vs 67.58 мкс, +20.48 мкс). Остаются строки паритета для HDR- и P3-дисплеев и устройства
+  Android с Ultra HDR (`docs/gaps.md`).
 
 ### T11. Нативные поверхности на каждой платформе
 
@@ -587,8 +598,9 @@
     (`flui-layer/src/external_surface.rs:414-417`);
   - тест отказа DXGI идёт в ночной полосе Windows (сейчас `#[cfg(windows)]`, и PR на Linux его
     не запускает).
-  Передача и первичные цвета `YuvColor` (P010 обычно PQ и BT.2020, а рисуется как sRGB) входят в
-  запись T10.
+  Передача (`Sdr`, `Pq`, `Hlg`) и первичные цвета (`Bt601`, `Bt709`, `Bt2020`) `YuvColor`
+  построены в `flui-layer` и `texture_yuv.wgsl`
+  (`p010_bt2020_pq_and_hlg_planes_render_to_hdr_and_sdr_targets`).
 - **Проверка:** на CI отказы каждого импорта на устройстве без него, DXGI в ночной полосе Windows;
   импорт DXGI на этой машине readback-ом; повторный кадр того же буфера не открывает его снова;
   остальные импорты строками паритета.

@@ -174,8 +174,7 @@ impl ResolvedSurfaceColor {
     /// How far above SDR white the display can show, as a multiple; `1.0` for
     /// an SDR surface.
     #[must_use]
-    #[cfg(test)]
-    pub(crate) fn headroom(&self) -> f32 {
+    pub(crate) const fn headroom(&self) -> f32 {
         self.output.headroom()
     }
 

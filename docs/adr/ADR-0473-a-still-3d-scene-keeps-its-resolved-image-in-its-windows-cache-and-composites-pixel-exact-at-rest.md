@@ -80,6 +80,7 @@ pub(crate) struct SceneImageKey {
     logical: (u64, u64),         // the logical size's f64 bits: camera aspect
     px: (u32, u32),              // the image in device pixels, after the clamp
     format: wgpu::TextureFormat, // the format the scene resolves into
+    headroom: u32,               // effective headroom bits (`1.0` unless a material is HDR or gain-mapped)
 }
 ```
 
@@ -108,8 +109,9 @@ scene with `PartialEq`, so a hash collision renders again.
   every exit. While no painter exists, after a frame that faulted or unwound, the ledger that
   painter left reads the caches in place: the engine's memory still counts them, and a
   `Critical` notice or an out-of-memory fault still releases them.
-- **Dropped on loss.** A device loss drops them all; a format change leaves them to miss and age
-  out.
+- **Dropped on loss or headroom change.** A device loss or a reconfigure that changes the slot's
+  headroom drops them all, retiring their bytes on the ledger (ADR-0477 §3); a format change leaves
+  them to miss and age out.
 
 ### §3. Pixel-exact at rest
 

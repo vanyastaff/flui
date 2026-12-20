@@ -1,11 +1,13 @@
 // An image's range applied where it is sampled (ADR-0477 §2).
 //
 // Every shader that samples an `Image` passes each straight-alpha texel through
-// `image_sample` before it premultiplies or filters it: `texture_instanced.wgsl`
-// with its filtered and isolation variants, and `image_shader.wgsl`. The 3D
-// materials and projective cards read an image's base alone (`docs/gaps.md`).
-// A shader that samples no `Image` (a layer's composite, an external texture)
-// binds the SDR range, which returns the texel unchanged.
+// `image_sample` before it premultiplies, shades or filters it:
+// `texture_instanced.wgsl` with its filtered and isolation variants,
+// `image_shader.wgsl`, `scene3d/pbr.wgsl` (for `base_color_tex`, while
+// metallic-roughness and normal maps stay linear data) and
+// `scene3d/projective_card.wgsl`. A shader that samples no `Image` (a layer's
+// composite, a live 2D surface, an external texture) binds the SDR range, which
+// returns the texel unchanged.
 //
 // The texel and the result are extended sRGB encoding with SDR white at 1.0,
 // the working target's meaning, so blending, opacity and filters after the
@@ -30,13 +32,10 @@ struct ImageRange {
     offset_alternate: vec3<f32>,
 }
 
-@group(1) @binding(3)
-var image_gain_map: texture_2d<f32>;
-
-// A 6x1 `Rgba32Float` texture, not a uniform buffer: the shaders that sample an
-// image already bind two uniform buffers, as many as a device may allow a stage.
-@group(1) @binding(4)
-var image_range_params: texture_2d<f32>;
+// `shaders.rs` prepends `image_gain_map` (binding 3) and `image_range_params`
+// (binding 4, a 6x1 `Rgba32Float` texture rather than a uniform buffer so the
+// fragment stage stays within two uniform buffers) in the shader's texture
+// group (`@group(1)` or `@group(0)`).
 
 fn image_range() -> ImageRange {
     let head = textureLoad(image_range_params, vec2<i32>(0, 0), 0);

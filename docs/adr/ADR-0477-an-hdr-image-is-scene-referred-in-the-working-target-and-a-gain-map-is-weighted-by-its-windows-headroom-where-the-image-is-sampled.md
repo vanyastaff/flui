@@ -166,14 +166,16 @@ The rule is in `Image::decode_at`, which `Image::decode` calls, so every decode 
 
 ### §2. Sampling
 
-- **One include.** Every 2D shader that samples an `Image` reads it through one WGSL function,
-  `image_sample`, in `shaders/include/image_sample.wgsl`: the texture draws, their image-filter and
-  isolation variants, and the image shader. A texture's bind group carries the image's map at
-  binding 3 and its range's parameters at binding 4, a 6x1 `Rgba32Float` texture: the fragment
-  stage already binds two uniform buffers, and the engine draws on a device that allows two per
-  stage (`limited_fragment_uniforms_clip_refusal_recovers`). A texture that is not an
-  `Image` with a range binds the texture cache's SDR range, whose mode returns the texel. The YUV variant samples no
-  `Image`. The 3D materials and projective cards read the base alone, which `docs/gaps.md` names.
+- **One include.** Every shader that samples an `Image` reads it through one WGSL function,
+  `image_sample`, in `shaders/include/image_sample.wgsl`: the 2D texture draws, their image-filter
+  and isolation variants, the image shader, `scene3d/pbr.wgsl` (for `base_color_tex`, while
+  metallic-roughness and normal maps stay linear data) and `scene3d/projective_card.wgsl`. The
+  shader's texture bind group carries the image's map at binding 3 and its range's parameters at
+  binding 4, a 6x1 `Rgba32Float` texture: the 2D fragment stages already bind two uniform buffers,
+  and the engine draws on a device that allows two per stage
+  (`limited_fragment_uniforms_clip_refusal_recovers`). A texture that is not an `Image` with a
+  range binds the texture cache's SDR range, whose mode returns the texel. The YUV variant samples
+  no `Image`; its own uniform carries the surface's primaries and PQ or HLG transfer function.
 - **`h` is a frame uniform,** carried in the viewport uniform and handed from the vertex stage to
   the fragment stage as a flat varying, for the same limit. It is the value the blit's parameters
   carry: a window slot's configured `OutputEncoding::headroom`
@@ -219,17 +221,20 @@ configure, is ADR-0256 §5's question, and `docs/gaps.md` already names it.
 | ISO one-channel, ISO per-colour and Ultra HDR per-colour JPEGs, whole and reduced | map and metadata kept, the base equal to a plain decode | `a_gain_mapped_jpeg_keeps_its_map_and_metadata` |
 | An MPF offset past the end, a map larger than its base, a gamma of 0, a map in the alternate's space, an HDR Ultra HDR base | base alone, `Sdr`, logged once | `a_refused_gain_map_keeps_its_base` |
 | A panic in the map's decode; a map one byte past the budget | base alone; refused before the decode runs | `a_refused_gain_map_keeps_its_base_when_its_decode_panics`, `a_gain_map_past_the_budget_is_refused_before_its_decode` |
-| A recording drawn at `h` 2, then 4 | one recording, replayed in the full frame the reconfigure owes, sampled for the new `h` | `a_change_of_headroom_drops_the_slots_copies` |
+| A recording drawn at `h` 2, then 4, and a kept 3D scene across a headroom change or `release`/`restore` | one recording, replayed in the full frame the reconfigure owes, sampled for the new `h`, with kept 3D scene images dropped and retired | `a_change_of_headroom_drops_the_slots_copies`, `a_change_of_headroom_drops_kept_scene3d_images`, `release_and_restore_with_new_headroom_drops_kept_scene3d_images` |
 | PQ and HLG in BT.709, Display P3 and BT.2020 primaries | each channel of the BT.2100 conversion within 0.5% | `pq_and_hlg_convert_from_each_primaries` |
 | A per-channel map with asymmetric gains, gammas and offsets, its headrooms in both orders, at `h` 1, 2 and 16, drawn bilinear, nearest, minified through the taps and the sampler, through a rotated image shader, under a rounded clip, in a translucent layer and under `Screen` | each channel within 1% of the metadata's formula | `a_per_channel_gain_map_reads_alike_on_every_sampling_path` |
 | A gain map over an HDR base; one painter at `h` 2, 4, 1, 2, 4; a device with two uniform buffers a fragment stage | the base's linear light gained; each frame at its own `h`; drawn | `a_gain_map_over_an_hdr_base_gains_its_linear_light`, `one_painter_samples_each_frame_for_its_own_headroom`, `a_ranged_image_draws_on_a_device_with_two_fragment_uniforms` |
 | Metadata outside its ranges, an empty or short map, a map larger than its base, a `KTX 2.0` image with a range | `InvalidGainMap` naming the field; `NotPixels` | `a_gain_map_outside_its_ranges_is_refused`, `an_image_with_a_range_is_a_new_image_of_pixels` |
 | An SDR image and the same pixels HDR or gain-mapped, maps that differ in one sample or one metadata field | distinct fingerprints | `a_fingerprint_reads_what_the_commands_draw` |
+| A gain-mapped or HDR image on a 3D PBR material and on a projective card (`CardScene3d`), opaque and WBOIT translucent | base colour weighted by `h` or hue-scaled at `h = 1` within 2%; normal and metallic-roughness maps left as linear data | `scene3d_materials_and_projective_cards_weight_gain_maps_and_scale_hdr` |
 | A gain-mapped image in the image cache and in the texture cache | charged its base and its map, and the range's parameters on the GPU | `a_gain_mapped_image_is_charged_its_map`, `an_image_range_is_charged_to_its_texture_entry` |
 
-The perf scenarios count CPU work; the GPU cost of a gain-mapped sample against a plain one (a
-second fetch and the per-channel arithmetic) is unmeasured until a scenario reads GPU time on a
-device, which `docs/gaps.md` names.
+`gain_mapped_vs_plain_image_sampling_gpu_time_at_1080p` measures the GPU pass cost of a
+gain-mapped sample against a plain one at 1920x1080 `Rgba16Float` (`h = 4`, NVIDIA GeForce RTX
+3070 Ti DX12 medians over 25 frames: 2D 1-tap plain 560.13 us vs 1ch/3ch gain-map 844.80 us,
++284.67 us; 2D 4-tap bilinear plain 681.98 us vs 1ch 1673.22 us / 3ch 1675.26 us, +991.23 /
++993.28 us; `CardScene3d` pass plain 47.10 us vs 3ch gain-map 67.58 us, +20.48 us).
 
 ### Consequences
 

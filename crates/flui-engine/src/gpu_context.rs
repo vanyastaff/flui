@@ -1071,10 +1071,21 @@ impl GpuContext {
             adapter,
             domain,
             slots,
+            #[cfg(test)]
+            faults,
             ..
         } = self;
         match slots.get_mut(slot).map(|record| &mut record.target) {
-            Some(ContextSlot::Window(window)) => Some((window, slot_device(adapter, domain))),
+            Some(ContextSlot::Window(window)) => {
+                #[cfg(test)]
+                let gpu = SlotDevice {
+                    any_surface: faults.any_surface,
+                    ..slot_device(adapter, domain)
+                };
+                #[cfg(not(test))]
+                let gpu = slot_device(adapter, domain);
+                Some((window, gpu))
+            }
             Some(ContextSlot::Offscreen(_)) | None => None,
         }
     }
@@ -1192,8 +1203,11 @@ impl RasterBackend for GpuContext {
     }
 
     fn release(&mut self, slot: SlotId) {
-        if let Some((window, _)) = self.window_slot(slot) {
+        if let Some(record) = self.slots.get_mut(slot)
+            && let ContextSlot::Window(window) = &mut record.target
+        {
             window.release();
+            record.scene_images.clear();
             if let Some(blit) = self.blit.as_mut() {
                 blit.clear_bind_group_cache();
             }
@@ -1207,16 +1221,26 @@ impl RasterBackend for GpuContext {
                 reason: "a surface is restored to an attached window slot",
             });
         };
+        let before = window.headroom();
         let restored = window.restore(&gpu, surface);
+        let headroom_changed = before != window.headroom();
         self.warm_slot(slot);
+        if headroom_changed && let Some(record) = self.slots.get_mut(slot) {
+            record.scene_images.clear();
+        }
         restored
     }
 
     fn set_display_color(&mut self, slot: SlotId, color: DisplayColor) -> Result<()> {
         match self.window_slot(slot) {
             Some((window, gpu)) => {
+                let before = window.headroom();
                 let configured = window.set_display_color(&gpu, color);
+                let headroom_changed = before.is_some_and(|prev| window.headroom() != Some(prev));
                 self.warm_slot(slot);
+                if headroom_changed && let Some(record) = self.slots.get_mut(slot) {
+                    record.scene_images.clear();
+                }
                 configured
             }
             None => Ok(()),

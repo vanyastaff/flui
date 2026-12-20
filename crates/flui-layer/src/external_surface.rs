@@ -54,33 +54,117 @@ impl YuvMatrix {
     }
 }
 
-/// The code range of a Y'CbCr surface's 8-bit samples.
+/// The code range of a Y'CbCr surface's samples.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[expect(
     clippy::exhaustive_enums,
     reason = "a sample uses the studio range or all of its codes"
 )]
 pub enum YuvRange {
-    /// Luma in 16..=235 and chroma in 16..=240, as broadcast video is.
+    /// Studio range: 16..=235 luma and 16..=240 chroma in 8-bit, or 64..=940
+    /// luma and 64..=960 chroma in 10-bit broadcast video.
     Limited,
-    /// Luma and chroma in 0..=255, as JPEG and most cameras are.
+    /// Full range: 0..=255 in 8-bit, or 0..=1023 in 10-bit.
     Full,
 }
 
-/// How a Y'CbCr surface's samples become R'G'B'.
+/// The colour primaries of a Y'CbCr surface's RGB channels.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum YuvPrimaries {
+    /// ITU-R BT.601 525-line (SMPTE 170M, D65), standard-definition NTSC broadcast.
+    Bt601,
+    /// ITU-R BT.709 and sRGB (D65), high-definition video and JPEG.
+    #[default]
+    Bt709,
+    /// ITU-R BT.2020 and BT.2100 (D65), ultra-high-definition and HDR video.
+    Bt2020,
+}
+
+impl YuvPrimaries {
+    /// The linear luminance weights `[Yr, Yg, Yb]` of these primaries under D65.
+    #[must_use]
+    pub const fn luminance(self) -> [f32; 3] {
+        match self {
+            Self::Bt601 => [0.212_395_2, 0.701_049_5, 0.086_555_3],
+            Self::Bt709 => [0.2126, 0.7152, 0.0722],
+            Self::Bt2020 => [0.2627, 0.6780, 0.0593],
+        }
+    }
+
+    /// The 3x3 matrix mapping linear RGB in these primaries to linear BT.709 /
+    /// sRGB primaries (both D65).
+    #[must_use]
+    pub const fn to_bt709_matrix(self) -> [[f32; 3]; 3] {
+        match self {
+            Self::Bt601 => BT601_TO_BT709,
+            Self::Bt709 => [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            Self::Bt2020 => BT2020_TO_BT709,
+        }
+    }
+}
+
+/// The electro-optical transfer function of a Y'CbCr surface.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum YuvTransfer {
+    /// Standard dynamic range (sRGB / ITU-R BT.709, SDR white at `1.0`).
+    #[default]
+    Sdr,
+    /// Perceptual Quantizer (SMPTE ST 2084 / ITU-R BT.2100 PQ), absolute
+    /// `0..=10_000` nits scaled relative to 203-nit HDR reference white (ITU-R BT.2408).
+    Pq,
+    /// Hybrid Log-Gamma (ARIB STD-B67 / ITU-R BT.2100 HLG), inverse OETF and
+    /// 1000-nit OOTF (`gamma = 1.2`) relative to 203-nit HDR reference white.
+    Hlg,
+}
+
+/// How a Y'CbCr surface's samples become working-space colours.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct YuvColor {
     /// The luma coefficients.
     pub matrix: YuvMatrix,
     /// The code range.
     pub range: YuvRange,
+    /// The colour primaries of the decoded RGB channels.
+    pub primaries: YuvPrimaries,
+    /// The electro-optical transfer function of the decoded RGB channels.
+    pub transfer: YuvTransfer,
 }
 
 impl YuvColor {
-    /// The matrix and range of `matrix` and `range`.
+    /// The SDR configuration of `matrix` and `range`: `YuvMatrix::Bt2020`
+    /// defaults to [`YuvPrimaries::Bt2020`], while [`YuvMatrix::Bt601`] (as
+    /// JPEG and camera streams produce) and [`YuvMatrix::Bt709`] default to
+    /// [`YuvPrimaries::Bt709`]. Override either with [`Self::with_primaries`]
+    /// or [`Self::with_transfer`].
     #[must_use]
     pub const fn new(matrix: YuvMatrix, range: YuvRange) -> Self {
-        Self { matrix, range }
+        let primaries = match matrix {
+            YuvMatrix::Bt2020 => YuvPrimaries::Bt2020,
+            YuvMatrix::Bt601 | YuvMatrix::Bt709 => YuvPrimaries::Bt709,
+        };
+        Self {
+            matrix,
+            range,
+            primaries,
+            transfer: YuvTransfer::Sdr,
+        }
+    }
+
+    /// Sets the colour primaries of the surface's RGB channels.
+    #[must_use]
+    pub const fn with_primaries(mut self, primaries: YuvPrimaries) -> Self {
+        self.primaries = primaries;
+        self
+    }
+
+    /// Sets the electro-optical transfer function of the surface's RGB channels.
+    #[must_use]
+    pub const fn with_transfer(mut self, transfer: YuvTransfer) -> Self {
+        self.transfer = transfer;
+        self
     }
 
     /// The rows of the affine map from `(y, cb, cr, 1)`, each sample an 8-bit
@@ -145,6 +229,136 @@ impl YuvColor {
             ]
         };
         [row(0.0, red_cr), row(green_cb, green_cr), row(blue_cb, 0.0)]
+    }
+
+    /// The rows of the 3x3 linear matrix from [`Self::primaries`] to BT.709 /
+    /// sRGB primaries, each padded to four lanes `[r, g, b, 0.0]`.
+    #[must_use]
+    pub const fn primaries_to_srgb_rows(self) -> [[f32; 4]; 3] {
+        let m = self.primaries.to_bt709_matrix();
+        [
+            [m[0][0], m[0][1], m[0][2], 0.0],
+            [m[1][0], m[1][1], m[1][2], 0.0],
+            [m[2][0], m[2][1], m[2][2], 0.0],
+        ]
+    }
+
+    /// Converts nonlinear R'G'B' in `[0.0, 1.0]` (after applying [`Self::rgb_rows`]
+    /// or [`Self::rgb_rows_p010`] and clamping to unit range) into the working
+    /// target's extended-range sRGB encoding for a window of `headroom`
+    /// (`1.0` on an SDR target without a presentation blit).
+    ///
+    /// Matches `shaders/texture_yuv.wgsl`:
+    /// - [`YuvTransfer::Pq`] and [`YuvTransfer::Hlg`] decode relative to the
+    ///   203-nit HDR reference white (ITU-R BT.2408 / ADR-0477 §1), convert
+    ///   from [`Self::primaries`] to linear sRGB primaries, and when
+    ///   `headroom <= 1.0` scale any colour whose brightest channel exceeds
+    ///   `1.0` by that peak so hue holds on an SDR target (ADR-0477 §2).
+    /// - [`YuvTransfer::Sdr`] with [`YuvPrimaries::Bt709`] returns the clamped
+    ///   nonlinear R'G'B' unchanged; with other primaries it linearizes,
+    ///   converts primaries, and re-encodes into extended-range sRGB.
+    #[must_use]
+    pub fn to_working_srgb(self, nonlinear_rgb: [f32; 3], headroom: f32) -> [f32; 3] {
+        let clamped = nonlinear_rgb.map(|c| c.clamp(0.0, 1.0));
+        if matches!(
+            (self.primaries, self.transfer),
+            (YuvPrimaries::Bt709, YuvTransfer::Sdr)
+        ) {
+            return clamped;
+        }
+        let source_linear = match self.transfer {
+            YuvTransfer::Sdr => clamped.map(srgb_decode_channel),
+            YuvTransfer::Pq => clamped.map(|e| pq_nits(e) / HDR_REFERENCE_WHITE_NITS),
+            YuvTransfer::Hlg => {
+                let scene = clamped.map(hlg_scene_linear);
+                let w = self.primaries.luminance();
+                let ys = w[0] * scene[0] + w[1] * scene[1] + w[2] * scene[2];
+                let gain = if ys > 0.0 {
+                    (HLG_NOMINAL_PEAK_NITS / HDR_REFERENCE_WHITE_NITS)
+                        * ys.powf(HLG_SYSTEM_GAMMA - 1.0)
+                } else {
+                    0.0
+                };
+                scene.map(|c| c * gain)
+            }
+        };
+        let m = self.primaries.to_bt709_matrix();
+        let mut linear = m.map(|row| {
+            row[0] * source_linear[0] + row[1] * source_linear[1] + row[2] * source_linear[2]
+        });
+        if !matches!(self.transfer, YuvTransfer::Sdr) && headroom <= 1.0 {
+            let peak = linear[0].max(linear[1]).max(linear[2]);
+            if peak > 1.0 {
+                linear = linear.map(|c| c / peak);
+            }
+        }
+        linear.map(srgb_encode_channel)
+    }
+}
+
+/// HDR reference white in nits (ITU-R BT.2408 / ADR-0477 §1).
+const HDR_REFERENCE_WHITE_NITS: f32 = 203.0;
+/// Nominal peak luminance for HLG's OOTF in nits (ITU-R BT.2100, Table 5).
+const HLG_NOMINAL_PEAK_NITS: f32 = 1000.0;
+/// System gamma of HLG's OOTF at a 1000-nit peak (ITU-R BT.2100, Table 5).
+const HLG_SYSTEM_GAMMA: f32 = 1.2;
+
+/// Linear RGB in SMPTE 170M (BT.601 525-line, H.273 code point 6) to linear
+/// BT.709 / sRGB, both D65 `(0.3127, 0.3290)`.
+const BT601_TO_BT709: [[f32; 3]; 3] = [
+    [0.939_542_06, 0.050_181_27, 0.010_276_68],
+    [0.017_772_22, 0.965_792_83, 0.016_434_95],
+    [-0.001_621_60, -0.004_369_75, 1.005_991_3],
+];
+
+/// Linear RGB in ITU-R BT.2020 to linear BT.709 / sRGB, both D65 (ITU-R BT.2087,
+/// equation 3, matching `flui-painting`'s `BT2020_TO_BT709`).
+const BT2020_TO_BT709: [[f32; 3]; 3] = [
+    [1.660_491, -0.587_641, -0.072_850],
+    [-0.124_550, 1.132_9, -0.008_349],
+    [-0.018_151, -0.100_579, 1.118_73],
+];
+
+fn srgb_decode_channel(v: f32) -> f32 {
+    let a = v.abs();
+    let linear = if a <= 0.04045 {
+        a / 12.92
+    } else {
+        ((a + 0.055) / 1.055).powf(2.4)
+    };
+    linear.copysign(v)
+}
+
+fn srgb_encode_channel(v: f32) -> f32 {
+    let a = v.abs();
+    let encoded = if a <= 0.003_130_8 {
+        a * 12.92
+    } else {
+        1.055 * a.powf(1.0 / 2.4) - 0.055
+    };
+    encoded.copysign(v)
+}
+
+fn pq_nits(encoded: f32) -> f32 {
+    const M1: f32 = 2610.0 / 16384.0;
+    const M2: f32 = 2523.0 / 4096.0 * 128.0;
+    const C1: f32 = 3424.0 / 4096.0;
+    const C2: f32 = 2413.0 / 4096.0 * 32.0;
+    const C3: f32 = 2392.0 / 4096.0 * 32.0;
+    let power = encoded.clamp(0.0, 1.0).powf(1.0 / M2);
+    let normalized = ((power - C1).max(0.0) / (C2 - C3 * power)).powf(1.0 / M1);
+    normalized * 10_000.0
+}
+
+fn hlg_scene_linear(encoded: f32) -> f32 {
+    const A: f32 = 0.178_832_77;
+    const B: f32 = 0.284_668_92;
+    const C: f32 = 0.559_910_7;
+    let encoded = encoded.clamp(0.0, 1.0);
+    if encoded <= 0.5 {
+        encoded * encoded / 3.0
+    } else {
+        (((encoded - C) / A).exp() + B) / 12.0
     }
 }
 
@@ -629,5 +843,161 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn rgb_to_xyz(primaries: [(f64, f64); 3]) -> [[f64; 3]; 3] {
+        let cols = primaries.map(|(x, y)| [x / y, 1.0, (1.0 - x - y) / y]);
+        let c = [
+            [cols[0][0], cols[1][0], cols[2][0]],
+            [cols[0][1], cols[1][1], cols[2][1]],
+            [cols[0][2], cols[1][2], cols[2][2]],
+        ];
+        let inv = inv3(c);
+        let d65 = [0.3127 / 0.3290, 1.0, (1.0 - 0.3127 - 0.3290) / 0.3290];
+        let s: [f64; 3] = inv.map(|row| row[0] * d65[0] + row[1] * d65[1] + row[2] * d65[2]);
+        [
+            [c[0][0] * s[0], c[0][1] * s[1], c[0][2] * s[2]],
+            [c[1][0] * s[0], c[1][1] * s[1], c[1][2] * s[2]],
+            [c[2][0] * s[0], c[2][1] * s[1], c[2][2] * s[2]],
+        ]
+    }
+
+    fn inv3(m: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
+        let c00 = m[1][1] * m[2][2] - m[1][2] * m[2][1];
+        let c01 = -(m[1][0] * m[2][2] - m[1][2] * m[2][0]);
+        let c02 = m[1][0] * m[2][1] - m[1][1] * m[2][0];
+        let c10 = -(m[0][1] * m[2][2] - m[0][2] * m[2][1]);
+        let c11 = m[0][0] * m[2][2] - m[0][2] * m[2][0];
+        let c12 = -(m[0][0] * m[2][1] - m[0][1] * m[2][0]);
+        let c20 = m[0][1] * m[1][2] - m[0][2] * m[1][1];
+        let c21 = -(m[0][0] * m[1][2] - m[0][2] * m[1][0]);
+        let c22 = m[0][0] * m[1][1] - m[0][1] * m[1][0];
+        let det = m[0][0] * c00 + m[0][1] * c01 + m[0][2] * c02;
+        [
+            [c00 / det, c10 / det, c20 / det],
+            [c01 / det, c11 / det, c21 / det],
+            [c02 / det, c12 / det, c22 / det],
+        ]
+    }
+
+    fn mul3(a: [[f64; 3]; 3], b: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
+        std::array::from_fn(|r| {
+            std::array::from_fn(|c| a[r][0] * b[0][c] + a[r][1] * b[1][c] + a[r][2] * b[2][c])
+        })
+    }
+
+    #[test]
+    fn primaries_matrices_and_luminance_match_cie_chromaticities() {
+        let bt709_xyz = rgb_to_xyz([(0.640, 0.330), (0.300, 0.600), (0.150, 0.060)]);
+        let xyz_to_bt709 = inv3(bt709_xyz);
+        for (primaries, xy) in [
+            (
+                YuvPrimaries::Bt601,
+                [(0.630, 0.340), (0.310, 0.595), (0.155, 0.070)],
+            ),
+            (
+                YuvPrimaries::Bt709,
+                [(0.640, 0.330), (0.300, 0.600), (0.150, 0.060)],
+            ),
+            (
+                YuvPrimaries::Bt2020,
+                [(0.708, 0.292), (0.170, 0.797), (0.131, 0.046)],
+            ),
+        ] {
+            let src_xyz = rgb_to_xyz(xy);
+            let expected = mul3(xyz_to_bt709, src_xyz);
+            let actual = primaries.to_bt709_matrix();
+            for r in 0..3 {
+                let row_sum = actual[r][0] + actual[r][1] + actual[r][2];
+                assert!(
+                    (row_sum - 1.0).abs() < 1e-5,
+                    "{primaries:?} row {r} preserves D65 white: {row_sum}"
+                );
+                for c in 0..3 {
+                    assert!(
+                        (f64::from(actual[r][c]) - expected[r][c]).abs() < 5e-6,
+                        "{primaries:?}[{r}][{c}]: got {}, expected {}",
+                        actual[r][c],
+                        expected[r][c]
+                    );
+                }
+            }
+            let lum = primaries.luminance();
+            for c in 0..3 {
+                assert!(
+                    (f64::from(lum[c]) - src_xyz[1][c]).abs() < 1e-4,
+                    "{primaries:?} luminance[{c}]: got {}, expected {}",
+                    lum[c],
+                    src_xyz[1][c]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn pq_and_hlg_working_srgb_follow_bt2100_and_headroom() {
+        fn pq_encode(nits: f32) -> f32 {
+            const M1: f32 = 2610.0 / 16384.0;
+            const M2: f32 = 2523.0 / 4096.0 * 128.0;
+            const C1: f32 = 3424.0 / 4096.0;
+            const C2: f32 = 2413.0 / 4096.0 * 32.0;
+            const C3: f32 = 2392.0 / 4096.0 * 32.0;
+            let p = (nits / 10_000.0).powf(M1);
+            ((C1 + C2 * p) / (1.0 + C3 * p)).powf(M2)
+        }
+
+        let pq = YuvColor::new(YuvMatrix::Bt2020, YuvRange::Limited).with_transfer(YuvTransfer::Pq);
+        let white_203 = pq.to_working_srgb([pq_encode(203.0); 3], 4.0);
+        for channel in white_203 {
+            assert!(
+                (channel - 1.0).abs() < 1e-3,
+                "203-nit PQ white is 1.0: {white_203:?}"
+            );
+        }
+        let bright = [pq_encode(812.0), pq_encode(406.0), pq_encode(203.0)];
+        let hdr = pq
+            .with_primaries(YuvPrimaries::Bt709)
+            .to_working_srgb(bright, 4.0)
+            .map(srgb_decode_channel);
+        assert!(
+            (hdr[0] - 4.0).abs() < 1e-2
+                && (hdr[1] - 2.0).abs() < 1e-2
+                && (hdr[2] - 1.0).abs() < 1e-2,
+            "scene-referred on HDR window: {hdr:?}"
+        );
+        let sdr = pq
+            .with_primaries(YuvPrimaries::Bt709)
+            .to_working_srgb(bright, 1.0)
+            .map(srgb_decode_channel);
+        assert!(
+            (sdr[0] - 1.0).abs() < 2e-3
+                && (sdr[1] - 0.5).abs() < 2e-3
+                && (sdr[2] - 0.25).abs() < 2e-3,
+            "hue-preserving scale on SDR window: {sdr:?}"
+        );
+
+        let hlg =
+            YuvColor::new(YuvMatrix::Bt2020, YuvRange::Limited).with_transfer(YuvTransfer::Hlg);
+        let hlg_75 = hlg.to_working_srgb([0.75; 3], 4.0).map(srgb_decode_channel);
+        for channel in hlg_75 {
+            assert!(
+                (channel - 1.0).abs() < 5e-3,
+                "75% HLG white lands at 203 nits (1.0): {hlg_75:?}"
+            );
+        }
+        let hlg_peak = hlg.to_working_srgb([1.0; 3], 4.0).map(srgb_decode_channel);
+        for channel in hlg_peak {
+            assert!(
+                (channel - 1000.0 / 203.0).abs() < 1e-2,
+                "100% HLG white lands at 1000 / 203: {hlg_peak:?}"
+            );
+        }
+
+        let wide_red = YuvColor::new(YuvMatrix::Bt2020, YuvRange::Limited)
+            .to_working_srgb([1.0, 0.0, 0.0], 4.0);
+        assert!(
+            wide_red[0] > 1.2 && wide_red[1] < -0.3 && wide_red[2] < -0.1,
+            "BT.2020 red leaves sRGB in the working encoding: {wide_red:?}"
+        );
     }
 }

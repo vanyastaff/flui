@@ -111,6 +111,21 @@ macro_rules! clip_unclipped_prelude {
     };
 }
 
+/// Shared `Image` range bindings (`binding(3)` gain map and `binding(4)` 6x1
+/// parameters texture in `$group`) plus `include/image_sample.wgsl` (ADR-0477 §2).
+macro_rules! image_sample_in_group {
+    ($group:literal) => {
+        concat!(
+            "@group(",
+            $group,
+            ") @binding(3) var image_gain_map: texture_2d<f32>;\n@group(",
+            $group,
+            ") @binding(4) var image_range_params: texture_2d<f32>;\n",
+            wgsl_source!("include/image_sample.wgsl")
+        )
+    };
+}
+
 /// Assemble the three stored variants of one coverage-correct shader from the
 /// module's own source, and the line the folded-modes variant reads the draw's
 /// mode with.
@@ -301,7 +316,7 @@ shader_texts! {
     TEXTURE_INSTANCED = concat!(
         clip_prelude!(),
         wgsl_source!("include/clip_table.wgsl"),
-        wgsl_source!("include/image_sample.wgsl"),
+        image_sample_in_group!(1),
         "fn filterSourceTexel(t: vec4<f32>) -> vec4<f32> { return vec4<f32>(t.rgb * t.a, t.a); }\n",
         "fn postFilterSampledImage(t: vec4<f32>) -> vec4<f32> { return t; }\n",
         wgsl_source!("cubic.wgsl"),
@@ -312,7 +327,7 @@ shader_texts! {
     TEXTURE_ISOLATION = concat!(
         clip_prelude!(),
         wgsl_source!("include/clip_table.wgsl"),
-        wgsl_source!("include/image_sample.wgsl"),
+        image_sample_in_group!(1),
         "fn filterSourceTexel(t: vec4<f32>) -> vec4<f32> { return vec4<f32>(t.rgb * t.a, t.a); }\n",
         "fn postFilterSampledImage(t: vec4<f32>) -> vec4<f32> { return t; }\n",
         wgsl_source!("cubic.wgsl"),
@@ -323,7 +338,7 @@ shader_texts! {
     TEXTURE_FILTERED = concat!(
         clip_prelude!(),
         wgsl_source!("include/clip_table.wgsl"),
-        wgsl_source!("include/image_sample.wgsl"),
+        image_sample_in_group!(1),
         composed_wgsl!("image_source_filter"),
         wgsl_source!("cubic.wgsl"),
         wgsl_source!("texture_instanced.wgsl"),
@@ -333,7 +348,7 @@ shader_texts! {
     TEXTURE_FILTERED_ISOLATION = concat!(
         clip_prelude!(),
         wgsl_source!("include/clip_table.wgsl"),
-        wgsl_source!("include/image_sample.wgsl"),
+        image_sample_in_group!(1),
         composed_wgsl!("image_source_filter"),
         wgsl_source!("cubic.wgsl"),
         wgsl_source!("texture_instanced.wgsl"),
@@ -425,7 +440,7 @@ MIPMAP_DOWNSAMPLE = wgsl_source!("effects/mipmap_downsample.wgsl");
         wgsl_source!("include/coverage.wgsl"),
         wgsl_source!("blend_math.wgsl"),
         wgsl_source!("cubic.wgsl"),
-        wgsl_source!("include/image_sample.wgsl"),
+        image_sample_in_group!(1),
         wgsl_source!("image_shader.wgsl"),
         wgsl_source!("include/fragment_folded.wgsl"),
     );
@@ -444,9 +459,15 @@ MIPMAP_DOWNSAMPLE = wgsl_source!("effects/mipmap_downsample.wgsl");
     /// Directional light `Depth32Float` shadow-map pass (`scene3d`).
     SCENE3D_SHADOW_DEPTH = wgsl_source!("scene3d/shadow_depth.wgsl");
     /// Cook-Torrance GGX PBR microfacet shader (`scene3d`).
-    SCENE3D_PBR = wgsl_source!("scene3d/pbr.wgsl");
+    SCENE3D_PBR = concat!(
+        image_sample_in_group!(1),
+        wgsl_source!("scene3d/pbr.wgsl"),
+    );
     /// 2D-in-3D perspective `Mat4` card + `WBOIT` accumulation (`scene3d`).
-    SCENE3D_PROJECTIVE_CARD = wgsl_source!("scene3d/projective_card.wgsl");
+    SCENE3D_PROJECTIVE_CARD = concat!(
+        image_sample_in_group!(0),
+        wgsl_source!("scene3d/projective_card.wgsl"),
+    );
     /// `WBOIT` fullscreen revealage resolve pass (`scene3d`).
     SCENE3D_WBOIT_RESOLVE = wgsl_source!("scene3d/wboit_resolve.wgsl");
 }
