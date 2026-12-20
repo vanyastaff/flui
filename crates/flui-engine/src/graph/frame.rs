@@ -1,15 +1,24 @@
-//! The frame's one `RenderGraph` (ADR-0429).
+//! The frame's 2D offscreen [`RenderGraph`] (ADR-0429).
 //!
 //! Before replay encodes anything, [`FrameGraph::lower`] walks the recorded
-//! draw order, nested layers, filter inputs and live 3D surfaces included, and
-//! declares the offscreen stages of every `DrawItem::Filter`,
+//! draw order, nested layers, filter inputs and live 3D surfaces' 2D items
+//! included, and declares the offscreen stages of every `DrawItem::Backdrop`
+//! (its group snapshot, sampled copy and effect chain), `DrawItem::Filter`,
 //! `DrawItem::PathShadow`, `DrawItem::OpacityLayer` (its content and its
 //! layer filter chain) and `DrawItem::AdvancedShape` (its foreground) on one
-//! graph: each stage's transients, the passes
-//! that write and read them, and the composite that writes the attachment the
-//! item draws into. One compile then gives every transient its interval in the
-//! frame's pass order and packs them onto pool slots, so the textures of one
-//! item reuse those of an earlier item, and one materialize acquires the slots.
+//! graph: each stage's transients, the passes that write and read them, and
+//! the composite that writes the attachment the item draws into. One compile
+//! then gives every transient its interval in the frame's pass order and packs
+//! them onto [`TexturePool`] slots, so the textures of one item reuse those of
+//! an earlier item, and one materialize acquires the slots.
+//!
+//! Outside this graph: four-sample multisample attachments live in
+//! [`SampleAttachments`](crate::resources::sample_attachments::SampleAttachments)
+//! (ADR-0454 §3); clip masks ([`clip_mask`](crate::replay::clip_mask)),
+//! isolated coverage scratch and an advanced blend's backdrop copy take
+//! [`TexturePool`] textures directly; and 3D targets (`Scene3d` and
+//! `CardScene3d`, plus their resolved and live-surface textures) schedule
+//! through `Scene3dResources`'s own [`RenderGraph`] and attachments.
 //!
 //! The lowering writes a [`StageId`] into each op it lowered; replay finds the
 //! op's textures and attachment operations through it and encodes the passes
@@ -210,6 +219,7 @@ impl FrameGraph {
         self.plans.clear();
         self.steps.clear();
         self.chain.clear();
+        self.pass_slots.clear();
         self.snapshots.clear();
         self.snapshot_scope = 0;
         self.format = Some(format);
@@ -243,7 +253,7 @@ impl FrameGraph {
     }
 
     /// The compiled graph, for tests that read its schedule and aliasing.
-    #[cfg(all(test, feature = "testing"))]
+    #[cfg(feature = "testing")]
     pub(crate) fn graph(&self) -> &RenderGraph {
         &self.graph
     }
@@ -905,4 +915,62 @@ pub(crate) fn transient_bytes(graph: &RenderGraph) -> (u64, u64) {
         }
     }
     (declared, slots.iter().map(|(_, bytes)| bytes).sum())
+}
+
+#[cfg(all(test, feature = "testing"))]
+mod tests {
+    use super::*;
+
+    /// A failed `finish` after a scheduled frame must leave no stale
+    /// `pass_slots` behind from the earlier frame.
+    ///
+    /// Red-check: remove `self.pass_slots.clear()` from `FrameGraph::begin`,
+    /// and `frame.is_scheduled(scheduled_step)` reads frame 1's slot `0` and
+    /// returns `true`.
+    #[test]
+    fn failed_finish_clears_previous_frames_scheduled_pass_slots() {
+        let device = crate::tests::support::noop_device();
+        let mut pool = TexturePool::with_capacity(device, 8);
+        let mut frame = FrameGraph::default();
+
+        let scheduled_step = {
+            let mut builder = frame.begin(wgpu::TextureFormat::Rgba8Unorm, 8192, &mut pool);
+            let target = builder.import_attachment("target");
+            let input = builder.filter_input((64, 64));
+            let _ = builder.filter_chain(input, &[], &[], (64, 64), target);
+            input
+        };
+        frame.finish(&mut pool).expect("frame 1 compiles");
+        assert!(frame.is_scheduled(scheduled_step));
+
+        let unwritten = {
+            let builder = frame.begin(wgpu::TextureFormat::Rgba8Unorm, 8192, &mut pool);
+            let target = builder.frame.graph.import_texture("target", true);
+            let stale = builder.frame.graph.create_transient(
+                "unwritten",
+                TransientTextureDesc {
+                    width: 64,
+                    height: 64,
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    sample_count: 1,
+                },
+            );
+            let pass = builder
+                .frame
+                .graph
+                .add_pass("bad_pass", PassKind::Composite, |p| {
+                    p.read(stale).write_color(target, None);
+                });
+            assert_eq!(pass, scheduled_step.pass);
+            stale
+        };
+        assert_eq!(
+            frame.finish(&mut pool),
+            Err(CompileError::UnwrittenTransient(unwritten))
+        );
+        assert!(
+            !frame.is_scheduled(scheduled_step),
+            "unscheduled PassId(0) of a failed frame must not inherit frame 1's slot"
+        );
+    }
 }

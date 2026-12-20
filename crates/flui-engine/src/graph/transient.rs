@@ -38,12 +38,29 @@ impl TransientBindings {
         }
 
         // Retain `slot_descs` across frames so warm materialization allocates zero heap bytes.
+        // `compile_graph` rejects reads of unwritten transients (`CompileError::UnwrittenTransient`),
+        // so every transient materialized here is written and cleared at `interval.first_step`
+        // before any later pass samples its pooled slot.
         self.slot_descs.clear();
         self.slot_descs.resize(slot_count, None);
         for interval in &schedule.transients {
             let TextureBacking::Transient(desc) = textures[interval.texture.0 as usize].kind else {
-                continue;
+                unreachable!("BUG: only transient textures enter schedule.transients");
             };
+            debug_assert!(
+                schedule
+                    .passes
+                    .get(interval.first_step)
+                    .is_some_and(|first_pass| {
+                        first_pass.color_attachments.iter().any(|att| {
+                            att.target == interval.texture
+                                || att.resolve_target == Some(interval.texture)
+                        }) || first_pass
+                            .depth_attachment
+                            .is_some_and(|att| att.target == interval.texture)
+                    }),
+                "BUG: a materialized transient's first scheduled touch writes it"
+            );
             let is_poolable_color =
                 desc.sample_count == 1 && !desc.format.is_depth_stencil_format();
             if is_poolable_color {
@@ -61,7 +78,7 @@ impl TransientBindings {
     }
 
     /// Number of physical `PooledTexture`s acquired for the current schedule.
-    #[cfg(all(test, feature = "testing"))]
+    #[cfg(feature = "testing")]
     pub(crate) fn physical_count(&self) -> usize {
         self.physical.iter().filter(|slot| slot.is_some()).count()
     }

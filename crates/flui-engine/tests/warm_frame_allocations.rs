@@ -991,3 +991,49 @@ fn a_warm_slot_frame_with_the_ring_armed_allocates_nothing_of_its_own() {
         );
     }
 }
+
+/// Lowering, compiling, materializing and releasing a 200-transient frame graph
+/// (and a 200-transient `RenderGraph` with non-monotonic lifetime intervals)
+/// allocates zero heap blocks after one warm-up frame.
+///
+/// Red-check: revert `sort_unstable_by_key` in `graph/compile.rs` to
+/// `sort_by_key`, and the 200 permuted transient intervals allocate merge
+/// scratch on the measured step.
+#[test]
+fn warm_frame_graph_with_200_transients_allocates_nothing() {
+    let _guard = HEAP_LOCK.lock();
+    use std::sync::Arc;
+
+    use flui_engine::wgpu;
+
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::NOOP,
+        backend_options: wgpu::BackendOptions {
+            noop: wgpu::NoopBackendOptions::enabled(),
+            ..Default::default()
+        },
+        ..wgpu::InstanceDescriptor::new_without_display_handle()
+    });
+    let adapter =
+        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+            .expect("the no-op adapter");
+    let (device, _queue) =
+        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+            .expect("a no-op device");
+    let device = Arc::new(device);
+
+    let spent = flui_engine::testing::measure_warm_frame_graph_200_transients(&device, |step| {
+        let before = HeapCounts::now();
+        step();
+        HeapCounts::now().since(before)
+    });
+    assert_eq!(
+        (
+            spent.allocations,
+            spent.reallocations,
+            spent.allocated_bytes
+        ),
+        (0, 0, 0),
+        "warm 200-transient FrameGraph build + compile + materialize + release after 1 warm-up frame must perform 0 heap allocations, got {spent:?}"
+    );
+}
