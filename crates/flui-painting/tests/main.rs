@@ -163,6 +163,15 @@ mod bitmap_strike;
 mod blur_kernel;
 #[path = "glyph_key.rs"]
 mod glyph_key;
+#[path = "glyph_mask.rs"]
+mod glyph_mask;
+
+/// Every non-colour glyph mask the rasterizer draws has one channel
+/// (`GlyphContent::Mask`, `data.len() == width * height`, ADR-0475).
+#[test]
+fn glyph_masks_are_one_channel() {
+    glyph_mask::glyph_masks_are_one_channel();
+}
 
 /// What a glyph key holds and how the rasterizer draws it: a key's size
 /// step and `COLR` foreground, and a bitmap strike drawn at another size

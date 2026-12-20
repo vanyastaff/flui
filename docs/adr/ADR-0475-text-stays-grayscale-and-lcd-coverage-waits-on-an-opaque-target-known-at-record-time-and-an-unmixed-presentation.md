@@ -1,6 +1,6 @@
 # ADR-0475: Text stays grayscale, and LCD coverage waits on an opaque target known at record time and an unmixed presentation
 
-- **Status:** Accepted (2026-12-20)
+- **Status:** Implemented (2026-12-20)
 - **Date:** 2026-12-17
 - **Related:** [ADR-0430](ADR-0430-a-glyph-is-a-hinted-mask-on-the-resting-device-grid-and-a-canonical-distance-field-under-motion.md)
   (the grid route),
