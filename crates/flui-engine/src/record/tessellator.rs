@@ -1219,26 +1219,90 @@ mod tests {
             );
         }
 
-        // Dots every 10 under a round cap: one disc of radius 2 at each.
+        // Dots every 10 under a round cap: one disc of radius 2 at each,
+        // including the trailing endpoint dot at x = 40.0.
         let (vertices, indices) =
             dashed(&mut tessellator, &line, vec![0.0, 10.0], StrokeCap::Round);
-        for x in [0.0, 10.0, 20.0, 30.0] {
+        for x in [0.0, 10.0, 20.0, 30.0, 40.0] {
             assert!(
                 mesh_covers_point(&vertices, &indices, [x + 1.5, 0.0])
                     && mesh_covers_point(&vertices, &indices, [x, 1.5]),
                 "a round dot at {x}"
             );
-            assert!(!mesh_covers_point(&vertices, &indices, [x + 5.0, 0.0]));
+            if x < 40.0 {
+                assert!(!mesh_covers_point(&vertices, &indices, [x + 5.0, 0.0]));
+            }
         }
+        // A zero-length contour (`MoveTo(p); LineTo(p)`) draws its cap dot too.
+        let mut point_contour = flui_painting::paint::Path::new();
+        point_contour.move_to(Point::new(12.0, 8.0));
+        point_contour.line_to(Point::new(12.0, 8.0));
+        let (dot_v, dot_i) = dashed(
+            &mut tessellator,
+            &point_contour,
+            vec![10.0, 5.0],
+            StrokeCap::Round,
+        );
+        assert!(
+            mesh_covers_point(&dot_v, &dot_i, [13.5, 8.0]),
+            "zero-length contour draws a round cap dot"
+        );
+        let (_, butt_dot_i) = dashed(
+            &mut tessellator,
+            &point_contour,
+            vec![10.0, 5.0],
+            StrokeCap::Butt,
+        );
+        assert!(
+            butt_dot_i.is_empty(),
+            "a zero-length contour under a butt cap draws nothing"
+        );
+
         let (_, indices) = dashed(&mut tessellator, &line, vec![0.0, 10.0], StrokeCap::Butt);
         assert!(
             indices.is_empty(),
             "a zero dash under a butt cap is nothing"
         );
-        // A zero gap joins its dashes into one.
-        let (vertices, indices) = dashed(&mut tessellator, &line, vec![5.0, 0.0], StrokeCap::Butt);
-        assert!(mesh_covers_point(&vertices, &indices, [12.5, 0.0]));
+        // A zero gap keeps the subpath continuous across a corner so the corner
+        // takes its miter join instead of two butt caps.
+        let mut corner = flui_painting::paint::Path::new();
+        corner.move_to(Point::new(0.0, 0.0));
+        corner.line_to(Point::new(5.0, 0.0));
+        corner.line_to(Point::new(5.0, 5.0));
+        let (vertices, indices) =
+            dashed(&mut tessellator, &corner, vec![5.0, 0.0], StrokeCap::Butt);
+        assert!(
+            mesh_covers_point(&vertices, &indices, [6.5, -1.5]),
+            "zero gap keeps the subpath continuous across the miter corner"
+        );
         assert_eq!(tessellator.take_dashed_strokes_drawn_solid(), 0);
+
+        // Figure-8 closed contour returning to `contour_start` mid-contour and
+        // ending in a gap must not miter-join the start seam.
+        let mut figure_eight = flui_painting::paint::Path::new();
+        figure_eight.move_to(Point::new(0.0, 0.0));
+        figure_eight.line_to(Point::new(10.0, 0.0));
+        figure_eight.line_to(Point::new(10.0, 10.0));
+        figure_eight.line_to(Point::new(0.0, 10.0));
+        figure_eight.line_to(Point::new(0.0, 0.0));
+        figure_eight.line_to(Point::new(-10.0, 0.0));
+        figure_eight.line_to(Point::new(-10.0, -10.0));
+        figure_eight.line_to(Point::new(0.0, -10.0));
+        figure_eight.close();
+        let (fig_v, fig_i) = dashed(
+            &mut tessellator,
+            &figure_eight,
+            vec![40.0, 40.0],
+            StrokeCap::Butt,
+        );
+        assert!(
+            !mesh_covers_point(&fig_v, &fig_i, [-5.0, 0.0]),
+            "second loop is in the 40-unit gap"
+        );
+        assert!(
+            !mesh_covers_point(&fig_v, &fig_i, [-1.5, -1.5]),
+            "start seam stays uncapped/unjoined across a trailing gap"
+        );
     }
 
     /// A square dot is turned to the path: on a diagonal it covers the

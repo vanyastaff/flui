@@ -55,24 +55,32 @@ impl DashPattern {
         Self { intervals, phase }
     }
 
-    /// Returns the total length of one cycle of the dash pattern.
+    /// Returns the total length of one cycle of the dash pattern: the sum of
+    /// [`Self::intervals`], doubled when the interval count is odd.
     #[must_use]
     pub fn cycle_length(&self) -> f64 {
-        self.intervals.iter().sum()
+        let sum: f64 = self.intervals.iter().sum();
+        if self.intervals.len().is_multiple_of(2) {
+            sum
+        } else {
+            sum + sum
+        }
     }
 
     /// Whether the intervals dash a stroke: at least one, each finite and not
-    /// negative, and a positive finite sum, as SVG's `stroke-dasharray` and
-    /// Skia's dash effect require. A zero-length dash draws a dot under a
-    /// round or square cap and nothing under a butt one. A stroke whose
-    /// pattern is not valid draws solid, and the engine counts it.
+    /// negative, and a positive finite cycle length, as SVG's
+    /// `stroke-dasharray` and Skia's dash effect require. A zero-length dash
+    /// draws a dot under a round or square cap and nothing under a butt one. A
+    /// canvas refuses a draw holding a non-finite pattern at record
+    /// (`RefusedOps::geometry`); a stroke reaching the engine with an invalid
+    /// pattern draws solid and is counted.
     #[must_use]
     pub fn is_valid(&self) -> bool {
-        let sum: f64 = self.intervals.iter().sum();
+        let cycle = self.cycle_length();
         !self.intervals.is_empty()
             && self.intervals.iter().all(|&v| v.is_finite() && v >= 0.0)
-            && sum.is_finite()
-            && sum > 0.0
+            && cycle.is_finite()
+            && cycle > 0.0
     }
 }
 
@@ -550,5 +558,37 @@ impl Default for PaintBuilder {
     #[inline]
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::DashPattern;
+
+    #[test]
+    fn dash_pattern_is_valid_checks_odd_cycle_overflow_and_zero_dashes() {
+        assert!(DashPattern::new(vec![10.0, 5.0], 0.0).is_valid());
+        assert!(DashPattern::new(vec![0.0, 10.0], 0.0).is_valid());
+        assert!(DashPattern::new(vec![5.0, 0.0], 0.0).is_valid());
+        assert_eq!(
+            DashPattern::new(vec![5.0, 3.0, 2.0], 0.0).cycle_length(),
+            20.0
+        );
+
+        for invalid in [
+            vec![],
+            vec![0.0, 0.0],
+            vec![-5.0, 10.0],
+            vec![f64::NAN, 10.0],
+            vec![f64::INFINITY, 10.0],
+            vec![f64::MAX, f64::MAX],
+            // Sum is finite (1.2e308), doubled odd cycle overflows f64.
+            vec![6e307, 3e307, 3e307],
+        ] {
+            assert!(
+                !DashPattern::new(invalid.clone(), 0.0).is_valid(),
+                "{invalid:?} must not be valid"
+            );
+        }
     }
 }

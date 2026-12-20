@@ -121,9 +121,10 @@ fn assert_near(mode: BlendMode, got: [u8; 3], want: [f64; 3]) {
     );
 }
 
-/// `Src` draws the image alone and `Modulate` the image times the colour,
-/// both as quads; `Dst`, `SrcAtop` and `Multiply` combine per texel in the
-/// image shader. The paint's `SrcOver` composites each over the background.
+/// `Src` draws the image alone and `Modulate` the image times the colour;
+/// `Dst`, `SrcAtop` and `Multiply` combine the interpolated sample with the
+/// sprite's colour on the filtered quad route. The paint's `SrcOver`
+/// composites each over the background.
 #[test]
 fn an_atlas_blend_mode_combines_each_colour_with_its_sprite() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -138,6 +139,85 @@ fn an_atlas_blend_mode_combines_each_colour_with_its_sprite() {
     ] {
         assert_near(mode, centre(&renderer, mode, None), expected(mode));
     }
+
+    // Atomic validation parity and cancelling world translation (`1e8 - 1e8`):
+    // a trailing out-of-bounds sprite drops the op without faulting the frame,
+    // and a valid op under a cancelling huge translation draws at full UV
+    // precision.
+    let image = Image::solid_color(
+        16,
+        16,
+        Color::rgba(
+            IMAGE[0] as u8,
+            IMAGE[1] as u8,
+            IMAGE[2] as u8,
+            IMAGE[3] as u8,
+        ),
+    );
+    let color = Color::rgba(
+        COLOR[0] as u8,
+        COLOR[1] as u8,
+        COLOR[2] as u8,
+        COLOR[3] as u8,
+    );
+    let mut canvas = Canvas::new();
+    canvas.draw_rect(
+        Rect::from_xywh(0.0, 0.0, 96.0, 96.0),
+        &Paint::fill(Color::rgb(
+            BACKGROUND[0] as u8,
+            BACKGROUND[1] as u8,
+            BACKGROUND[2] as u8,
+        )),
+    );
+    // Out-of-bounds second sprite: whole draw_atlas op is dropped atomically.
+    canvas.draw_atlas(
+        image.clone(),
+        vec![
+            Rect::from_xywh(0.0, 0.0, 16.0, 16.0),
+            Rect::from_xywh(0.0, 0.0, 32.0, 16.0),
+        ],
+        vec![
+            Matrix4::translation(8.0, 8.0, 0.0),
+            Matrix4::translation(24.0, 8.0, 0.0),
+        ],
+        Some(vec![color, color]),
+        BlendMode::Dst,
+        None,
+    );
+    // Cancelling huge CTM * sprite translation draws normally.
+    canvas.save();
+    canvas.translate(1.0e8, 0.0);
+    canvas.draw_atlas(
+        image,
+        vec![Rect::from_xywh(0.0, 0.0, 16.0, 16.0)],
+        vec![Matrix4::translation(-1.0e8, 0.0, 0.0) * placement()],
+        Some(vec![color]),
+        BlendMode::SrcAtop,
+        None,
+    );
+    canvas.restore();
+    let mut builder = SceneBuilder::new();
+    builder.add_picture(canvas.finish());
+    let rgba = renderer
+        .render_scene(&builder.build(), SIZE)
+        .expect("cancelling translation and dropped invalid sprite render");
+    let bg_offset = ((12 * SIZE.0 + 12) * 4) as usize;
+    assert_eq!(
+        [rgba[bg_offset], rgba[bg_offset + 1], rgba[bg_offset + 2]],
+        [
+            BACKGROUND[0] as u8,
+            BACKGROUND[1] as u8,
+            BACKGROUND[2] as u8
+        ],
+        "trailing out-of-bounds sprite drops the whole draw_atlas op"
+    );
+    let (x, y) = placement().transform_point(8.0, 8.0);
+    let offset = ((y as u32 * SIZE.0 + x as u32) * 4) as usize;
+    assert_near(
+        BlendMode::SrcAtop,
+        [rgba[offset], rgba[offset + 1], rgba[offset + 2]],
+        expected(BlendMode::SrcAtop),
+    );
 }
 
 /// The paint's blend mode composites the combined sprite: under `Plus` it

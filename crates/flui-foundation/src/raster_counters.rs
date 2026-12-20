@@ -233,12 +233,13 @@ pub struct RasterCounters {
     /// keeps its refusal: context-wide work since the previous report,
     /// counted as [`Self::pipeline_builds`] is.
     pub svg_glyphs_drawn_as_fallback: u64,
-    /// Dashed strokes drawn solid: a dash pattern that is not valid (an
-    /// interval negative or not finite, none, or a sum of zero), or one that
-    /// cut more than 4096 dashes or walked more than 16384 intervals, each
-    /// counted when it is tessellated and not on a hit of the path cache.
-    /// Context-wide work since the previous report, counted as
-    /// [`Self::pipeline_builds`] is.
+    /// Dashed strokes drawn solid: a dash pattern reaching the engine that is
+    /// not valid (empty, a negative or non-finite interval, a cycle of zero, or
+    /// a cycle sum that overflows; a canvas refuses non-finite patterns at
+    /// record under `RefusedOps::geometry`), or one that cut more than 4096
+    /// dashes or walked more than 16384 intervals, each counted when it is
+    /// tessellated and not on a hit of the path cache. Context-wide work since
+    /// the previous report, counted as [`Self::pipeline_builds`] is.
     pub dashed_strokes_drawn_solid: u64,
     /// 3D viewports recorded at a side above the device's texture limit (at
     /// most 4096), each drawn smaller and magnified: a scene's viewport or a

@@ -229,11 +229,13 @@ impl DrawBatcher {
 
         // Flatten at the transform's scale so curves do not facet on a scaled frame.
         self.prime_tessellator_scale(state);
-        match self
-            .tessellator
-            .tessellate_flui_path_fill(path, &Paint::fill(Color::WHITE))
-        {
-            Ok((vertices, indices)) => Self::divert_path_shadow(
+        if let Some((vertices, indices)) = tessellate_outline(
+            &mut self.tessellator,
+            target.segment,
+            path,
+            &Paint::fill(Color::WHITE),
+        ) {
+            Self::divert_path_shadow(
                 target,
                 state,
                 vertices.iter().copied(),
@@ -245,10 +247,7 @@ impl DrawBatcher {
                     blur_style: flui_painting::paint::BlurStyle::Normal,
                     blend_mode: BlendMode::SrcOver,
                 },
-            ),
-            Err(e) => {
-                tracing::error!("Failed to tessellate shadow path: {}", e);
-            }
+            );
         }
     }
 
@@ -1609,25 +1608,33 @@ fn tessellate_outline<'t>(
     {
         return None;
     }
-    let past_f32 = |point: Point<f64>| {
-        point.x.abs() > f64::from(f32::MAX) || point.y.abs() > f64::from(f32::MAX)
-    };
-    let unrepresentable = commands.into_iter().any(|command| match command {
-        PathCommand::MoveTo(point) | PathCommand::LineTo(point) => past_f32(point),
-        PathCommand::QuadraticTo(control, to) => past_f32(control) || past_f32(to),
-        PathCommand::CubicTo(first, second, to) => {
-            past_f32(first) || past_f32(second) || past_f32(to)
+    let check_point = |point: Point<f64>| -> Result<(), crate::error::GeometryError> {
+        if !point.x.is_finite() || !point.y.is_finite() {
+            Err(crate::error::GeometryError::NonFinite {
+                context: "path coordinate",
+            })
+        } else if point.x.abs() > f64::from(f32::MAX) || point.y.abs() > f64::from(f32::MAX) {
+            Err(crate::error::GeometryError::Unrepresentable {
+                context: "path coordinate past f32",
+            })
+        } else {
+            Ok(())
         }
-        PathCommand::Close => false,
+    };
+    let checked = commands.into_iter().try_for_each(|command| match command {
+        PathCommand::MoveTo(point) | PathCommand::LineTo(point) => check_point(point),
+        PathCommand::QuadraticTo(control, to) => {
+            check_point(control).and_then(|()| check_point(to))
+        }
+        PathCommand::CubicTo(first, second, to) => check_point(first)
+            .and_then(|()| check_point(second))
+            .and_then(|()| check_point(to)),
+        PathCommand::Close => Ok(()),
     });
-    if unrepresentable {
+    if let Err(error) = checked {
         segment
             .budget
-            .record_error(crate::record::command_ir::RecordError::Geometry(
-                crate::error::GeometryError::Unrepresentable {
-                    context: "path coordinate past f32",
-                },
-            ));
+            .record_error(crate::record::command_ir::RecordError::Geometry(error));
         return None;
     }
     let result = match (&paint.dash_pattern, paint.style) {

@@ -57,3 +57,10 @@ fn filter_mode(src: vec4<f32>, dst: vec4<f32>, mode: u32) -> vec4<f32> {
     let source = vec4<f32>(src.rgb * src.a, src.a);
     return clamp(blend_composite(mode, source, dst, true), vec4<f32>(0.0), vec4<f32>(1.0));
 }
+
+// `Canvas::draw_atlas` sprite colour blend: the interpolated premultiplied
+// image sample `src` combined with the straight sprite colour `dst_straight`.
+fn filter_sprite_mode(src: vec4<f32>, dst_straight: vec4<f32>, mode: u32) -> vec4<f32> {
+    let dst = vec4<f32>(dst_straight.rgb * dst_straight.a, dst_straight.a);
+    return clamp(blend_composite(mode, src, dst, true), vec4<f32>(0.0), vec4<f32>(1.0));
+}

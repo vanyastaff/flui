@@ -39,11 +39,18 @@ use crate::resources::memory::{DrawTick, Evicted, HolderReport, MemoryClass, Mem
 const EVICTION_THRESHOLD: u64 = 120;
 
 #[inline]
-fn geometry_bytes(vertices: &[[f32; 2]], indices: &[u32]) -> usize {
+fn entry_bytes(vertices: &[[f32; 2]], indices: &[u32], dash: Option<&DashPattern>) -> usize {
+    let dash_bytes = dash.map_or(0, |pattern| {
+        pattern
+            .intervals
+            .len()
+            .saturating_mul(std::mem::size_of::<f64>())
+    });
     vertices
         .len()
         .saturating_mul(std::mem::size_of::<[f32; 2]>())
         .saturating_add(indices.len().saturating_mul(std::mem::size_of::<u32>()))
+        .saturating_add(dash_bytes)
 }
 
 /// Cached tessellated path geometry.
@@ -376,9 +383,11 @@ impl<S: BuildHasher> PathCache<S> {
         };
         let removed = removed_node.entry;
         self.free_slots.push(slot);
-        self.bytes = self
-            .bytes
-            .saturating_sub(geometry_bytes(&removed.vertices, &removed.indices));
+        self.bytes = self.bytes.saturating_sub(entry_bytes(
+            &removed.vertices,
+            &removed.indices,
+            removed.dash.as_ref(),
+        ));
         if let Some(ptr) = removed.path.commands_ptr() {
             self.ptr_index
                 .remove(&(ptr, removed.path.fill_type() as u8, removed.params));
@@ -403,7 +412,7 @@ impl<S: BuildHasher> PathCache<S> {
         vertices: Vec<[f32; 2]>,
         indices: Vec<u32>,
     ) {
-        let incoming_bytes = geometry_bytes(&vertices, &indices);
+        let incoming_bytes = entry_bytes(&vertices, &indices, key.dash);
         match self.prepare_insert(key, incoming_bytes) {
             InsertAction::Reject => {}
             InsertAction::ReplaceInPlace(slot, new_bytes) => {
@@ -435,7 +444,7 @@ impl<S: BuildHasher> PathCache<S> {
         vertices: &[[f32; 2]],
         indices: &[u32],
     ) {
-        let incoming_bytes = geometry_bytes(vertices, indices);
+        let incoming_bytes = entry_bytes(vertices, indices, key.dash);
         match self.prepare_insert(key, incoming_bytes) {
             InsertAction::Reject => {}
             InsertAction::ReplaceInPlace(slot, new_bytes) => {
@@ -474,7 +483,11 @@ impl<S: BuildHasher> PathCache<S> {
                 .get(slot as usize)
                 .and_then(Option::as_ref)
                 .map_or(0, |node| {
-                    geometry_bytes(&node.entry.vertices, &node.entry.indices)
+                    entry_bytes(
+                        &node.entry.vertices,
+                        &node.entry.indices,
+                        node.entry.dash.as_ref(),
+                    )
                 });
             let base_bytes = self.bytes.saturating_sub(old_bytes);
             return InsertAction::ReplaceInPlace(slot, base_bytes.saturating_add(incoming_bytes));
@@ -512,7 +525,10 @@ impl<S: BuildHasher> PathCache<S> {
             entry: CachedPath {
                 path: cloned_path,
                 params: key.params,
-                dash: key.dash.cloned(),
+                dash: key.dash.map(|pattern| DashPattern {
+                    intervals: pattern.intervals.as_slice().to_vec(),
+                    phase: pattern.phase,
+                }),
                 hash: key.hash,
                 vertices,
                 indices,

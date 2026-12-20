@@ -94,9 +94,6 @@ pub(super) struct DashCut {
     /// The contour's first dash, begun at its start, without its `End`: a
     /// closed contour that also ends on a dash joins its last dash to it.
     first_dash: Vec<PathEvent>,
-    /// The flattening of the curve being walked, each chord with its range
-    /// of the curve's parameter.
-    chords: Vec<(LineSegment<f32>, Range<f32>)>,
 }
 
 /// The walk over one stroke: the pattern's position and the open dash.
@@ -112,6 +109,12 @@ struct Walk<'a> {
     contour_start: Point,
     /// The events written before the contour began.
     contour_events: usize,
+    /// Whether the contour has at least one segment or close edge.
+    contour_has_segment: bool,
+    /// Whether the contour walked at least one non-zero chord.
+    contour_walked: bool,
+    /// Whether the pattern starts the contour in a dash.
+    contour_began_with_dash: bool,
     /// Whether a dash of the contour has begun.
     contour_has_dash: bool,
     /// The open dash has emitted its `Begin`.
@@ -120,6 +123,11 @@ struct Walk<'a> {
     in_first_dash: bool,
     /// The contour's first dash ended before the contour did.
     first_done: bool,
+    /// Whether the walk sits right where a positive-length dash ended, with no
+    /// positive gap walked after it.
+    dash_at_pen: bool,
+    /// The last non-zero chord walked in the contour.
+    last_chord: Option<LineSegment<f32>>,
     /// Where the open dash began.
     dash_start: Point,
     /// The last point emitted.
@@ -147,11 +155,20 @@ impl DashCut {
         tolerance: f32,
     ) -> Result<Cut, TessellationError> {
         self.events.clear();
+        if self.events.capacity() > MAX_DASH_SEGMENTS * 8 {
+            self.events.shrink_to(MAX_DASH_SEGMENTS * 4);
+        }
         self.first_dash.clear();
+        if self.first_dash.capacity() > MAX_DASH_SEGMENTS {
+            self.first_dash.shrink_to(256);
+        }
         if !pattern.is_valid() {
             return Ok(Cut::Solid(SolidDash::InvalidPattern));
         }
         self.intervals.clear();
+        if self.intervals.capacity() > 1024 {
+            self.intervals.shrink_to(256);
+        }
         if pattern.intervals.len().is_multiple_of(2) {
             self.intervals.extend_from_slice(&pattern.intervals);
         } else {
@@ -170,10 +187,15 @@ impl DashCut {
             dashes: 0,
             contour_start: origin,
             contour_events: 0,
+            contour_has_segment: false,
+            contour_walked: false,
+            contour_began_with_dash: start.index.is_multiple_of(2),
             contour_has_dash: false,
             begun: false,
             in_first_dash: false,
             first_done: false,
+            dash_at_pen: false,
+            last_chord: None,
             dash_start: origin,
             pen: origin,
         };
@@ -245,11 +267,13 @@ impl DashCut {
                     "dashed phase interval does not advance at walker precision".to_owned(),
                 ));
             }
-            // A zero-length interval at the phase is where the walk starts: a
-            // dot drawn at the path's start under a pattern such as `[0, 10]`.
-            if next > phase || (length == 0.0 && next == phase) {
+            // A zero-length dash at the phase is where the walk starts: a dot
+            // drawn at the path's start under a pattern such as `[0, 10]`. A
+            // zero-length gap takes no distance and steps on to the next dash.
+            let zero_dash = length == 0.0 && index.is_multiple_of(2);
+            if next > phase || (zero_dash && next == phase) {
                 let leftover = length - (phase - consumed);
-                if length == 0.0 || leftover > 0.0 {
+                if zero_dash || leftover > 0.0 {
                     return Ok(PatternState {
                         index,
                         remaining: leftover.max(0.0),
@@ -289,10 +313,15 @@ impl Walk<'_> {
         self.pattern = self.start;
         self.contour_start = at;
         self.contour_events = self.cut.events.len();
+        self.contour_has_segment = false;
+        self.contour_walked = false;
+        self.contour_began_with_dash = self.start.index.is_multiple_of(2);
         self.contour_has_dash = false;
         self.begun = false;
         self.in_first_dash = false;
         self.first_done = false;
+        self.dash_at_pen = false;
+        self.last_chord = None;
         self.cut.first_dash.clear();
         self.pen = at;
     }
@@ -368,12 +397,11 @@ impl Walk<'_> {
         self.sink().push(piece);
     }
 
-    /// A zero-length dash at `t` of `segment`: a disc under a round cap, a
-    /// square turned to the path under a square one (a segment a tolerance
-    /// long, which lyon caps as it caps a dash, where its cap of a point is a
-    /// square on the axes), nothing under a butt one.
-    fn dot(&mut self, segment: Segment, t: f64, chord: LineSegment<f32>) -> Option<SolidDash> {
-        let at = segment.sample(t);
+    /// A zero-length dash at `at` oriented along `tangent`: a disc under a
+    /// round cap, a square turned to the path under a square one (a segment a
+    /// tolerance long, which lyon caps as it caps a dash, where its cap of a
+    /// point is a square on the axes), nothing under a butt one.
+    fn dot_at(&mut self, at: Point, tangent: lyon::math::Vector) -> Option<SolidDash> {
         match self.cap {
             StrokeCap::Butt => return None,
             StrokeCap::Round => {
@@ -388,7 +416,7 @@ impl Walk<'_> {
                 });
             }
             StrokeCap::Square => {
-                let direction = (chord.to - chord.from)
+                let direction = tangent
                     .try_normalize()
                     .unwrap_or_else(|| lyon::math::vector(1.0, 0.0));
                 let half = direction * (self.tolerance * 0.5);
@@ -416,6 +444,7 @@ impl Walk<'_> {
         if !begun {
             return None;
         }
+        self.dash_at_pen = true;
         if std::mem::take(&mut self.in_first_dash) {
             self.first_done = true;
             return None;
@@ -429,96 +458,156 @@ impl Walk<'_> {
         self.count_dash()
     }
 
-    /// Walks `segment`, cutting the dashes the pattern lays on it.
+    /// Walks `segment`, cutting the dashes the pattern lays on it without
+    /// materialising a chord buffer.
     fn segment(&mut self, segment: Segment) -> Result<Option<SolidDash>, TessellationError> {
-        let mut chords = std::mem::take(&mut self.cut.chords);
-        chords.clear();
+        self.contour_has_segment = true;
+        let mut dash_from = (self.drawing() && self.pattern.remaining > 0.0).then_some(0.0_f64);
+        let mut outcome: Option<Result<SolidDash, TessellationError>> = None;
         match segment {
-            Segment::Line(line) => chords.push((line, 0.0..1.0)),
+            Segment::Line(line) => {
+                if let Some(reason) = self.walk_chord(segment, &mut dash_from, line, 0.0..1.0)? {
+                    return Ok(Some(reason));
+                }
+            }
             Segment::Quadratic(curve) => {
-                curve.for_each_flattened_with_t(self.tolerance, &mut |chord, range| {
-                    chords.push((*chord, range));
+                let span = (curve.ctrl - curve.from).length() + (curve.to - curve.ctrl).length();
+                if !span.is_finite() {
+                    return Err(TessellationError::StrokeFailed(
+                        "dashed contour has non-finite segment length".to_owned(),
+                    ));
+                }
+                let tol = self.tolerance.max(span / 1_048_576.0);
+                curve.for_each_flattened_with_t(tol, &mut |chord, range| {
+                    if outcome.is_none() {
+                        match self.walk_chord(segment, &mut dash_from, *chord, range) {
+                            Ok(None) => {}
+                            Ok(Some(reason)) => outcome = Some(Ok(reason)),
+                            Err(err) => outcome = Some(Err(err)),
+                        }
+                    }
                 });
             }
             Segment::Cubic(curve) => {
-                curve.for_each_flattened_with_t(self.tolerance, &mut |chord, range| {
-                    chords.push((*chord, range));
+                let span = (curve.ctrl1 - curve.from).length()
+                    + (curve.ctrl2 - curve.ctrl1).length()
+                    + (curve.to - curve.ctrl2).length();
+                if !span.is_finite() {
+                    return Err(TessellationError::StrokeFailed(
+                        "dashed contour has non-finite segment length".to_owned(),
+                    ));
+                }
+                let tol = self.tolerance.max(span / 1_048_576.0);
+                curve.for_each_flattened_with_t(tol, &mut |chord, range| {
+                    if outcome.is_none() {
+                        match self.walk_chord(segment, &mut dash_from, *chord, range) {
+                            Ok(None) => {}
+                            Ok(Some(reason)) => outcome = Some(Ok(reason)),
+                            Err(err) => outcome = Some(Err(err)),
+                        }
+                    }
                 });
             }
         }
-        let outcome = self.walk_chords(segment, &chords);
-        self.cut.chords = chords;
-        outcome
-    }
-
-    fn walk_chords(
-        &mut self,
-        segment: Segment,
-        chords: &[(LineSegment<f32>, Range<f32>)],
-    ) -> Result<Option<SolidDash>, TessellationError> {
-        // The parameter where the dash being drawn entered this segment.
-        let mut dash_from = (self.drawing() && self.pattern.remaining > 0.0).then_some(0.0_f64);
-        for (chord, range) in chords {
-            let (ax, ay) = (f64::from(chord.from.x), f64::from(chord.from.y));
-            let length = (f64::from(chord.to.x) - ax).hypot(f64::from(chord.to.y) - ay);
-            // lyon strokes in `f32`: a segment whose length overflows it there
-            // cannot be stroked, though `f64` measures it.
-            if !length.is_finite() || !(chord.to - chord.from).length().is_finite() {
-                return Err(TessellationError::StrokeFailed(
-                    "dashed contour has non-finite segment length".to_owned(),
-                ));
-            }
-            if length < f64::from(f32::EPSILON) {
-                continue;
-            }
-            let (t0, t1) = (f64::from(range.start), f64::from(range.end));
-            let t_at = |offset: f64| t0 + (t1 - t0) * (offset / length);
-            let mut offset = 0.0_f64;
-            while offset < length {
-                let remaining = self.pattern.remaining;
-                let finished = remaining <= length - offset;
-                let next = if finished { offset + remaining } else { length };
-                if !next.is_finite() || (remaining > 0.0 && next <= offset) {
-                    return Err(TessellationError::StrokeFailed(
-                        "dashed interval does not advance at walker precision".to_owned(),
-                    ));
-                }
-                if self.drawing() {
-                    if remaining == 0.0 {
-                        if let Some(reason) = self.dot(segment, t_at(offset), *chord) {
-                            return Ok(Some(reason));
-                        }
-                    } else if dash_from.is_none() {
-                        dash_from = Some(t_at(offset));
-                    }
-                }
-                let walked = next - offset;
-                offset = next;
-                if finished {
-                    if self.drawing()
-                        && let Some(from) = dash_from.take()
-                    {
-                        self.emit(segment, from, t_at(next));
-                        if let Some(reason) = self.end_dash() {
-                            return Ok(Some(reason));
-                        }
-                    }
-                    self.transitions += 1;
-                    if self.transitions > MAX_DASH_INTERVAL_TRANSITIONS {
-                        return Ok(Some(SolidDash::TooManyIntervals));
-                    }
-                    let index = (self.pattern.index + 1) % self.cut.intervals.len();
-                    self.pattern = PatternState {
-                        index,
-                        remaining: self.cut.intervals[index],
-                    };
-                } else {
-                    self.pattern.remaining = (remaining - walked).max(0.0);
-                }
-            }
+        if let Some(stopped) = outcome {
+            return stopped.map(Some);
         }
         if let Some(from) = dash_from {
             self.emit(segment, from, 1.0);
+        }
+        Ok(None)
+    }
+
+    fn walk_chord(
+        &mut self,
+        segment: Segment,
+        dash_from: &mut Option<f64>,
+        chord: LineSegment<f32>,
+        range: Range<f32>,
+    ) -> Result<Option<SolidDash>, TessellationError> {
+        let (ax, ay) = (f64::from(chord.from.x), f64::from(chord.from.y));
+        let length = (f64::from(chord.to.x) - ax).hypot(f64::from(chord.to.y) - ay);
+        // lyon strokes in `f32`: a segment whose length overflows it there
+        // cannot be stroked, though `f64` measures it.
+        if !length.is_finite() || !(chord.to - chord.from).length().is_finite() {
+            return Err(TessellationError::StrokeFailed(
+                "dashed contour has non-finite segment length".to_owned(),
+            ));
+        }
+        if length < f64::from(f32::EPSILON) {
+            return Ok(None);
+        }
+        self.contour_walked = true;
+        self.last_chord = Some(chord);
+        let (t0, t1) = (f64::from(range.start), f64::from(range.end));
+        let t_at = |offset: f64| t0 + (t1 - t0) * (offset / length);
+        let mut offset = 0.0_f64;
+        while offset < length {
+            let remaining = self.pattern.remaining;
+            let finished = remaining <= length - offset;
+            let next = if finished { offset + remaining } else { length };
+            if !next.is_finite() || (remaining > 0.0 && next <= offset) {
+                return Err(TessellationError::StrokeFailed(
+                    "dashed interval does not advance at walker precision".to_owned(),
+                ));
+            }
+            let walked = next - offset;
+            if self.drawing() {
+                if remaining == 0.0 {
+                    if !self.begun
+                        && let Some(reason) =
+                            self.dot_at(segment.sample(t_at(offset)), chord.to - chord.from)
+                    {
+                        return Ok(Some(reason));
+                    }
+                } else if dash_from.is_none() {
+                    *dash_from = Some(t_at(offset));
+                }
+            } else if walked > 0.0 {
+                self.dash_at_pen = false;
+            }
+            offset = next;
+            if finished {
+                self.transitions += 1;
+                if self.transitions > MAX_DASH_INTERVAL_TRANSITIONS {
+                    return Ok(Some(SolidDash::TooManyIntervals));
+                }
+                let next_index = (self.pattern.index + 1) % self.cut.intervals.len();
+                let next_len = self.cut.intervals[next_index];
+                if self.drawing() {
+                    if let Some(from) = dash_from.take() {
+                        self.emit(segment, from, t_at(next));
+                    }
+                    if next_len == 0.0 {
+                        // A zero-length gap keeps the open dash continuous so
+                        // corners join and the dash count does not split.
+                        self.transitions += 1;
+                        if self.transitions > MAX_DASH_INTERVAL_TRANSITIONS {
+                            return Ok(Some(SolidDash::TooManyIntervals));
+                        }
+                        let resume = (next_index + 1) % self.cut.intervals.len();
+                        self.pattern = PatternState {
+                            index: resume,
+                            remaining: self.cut.intervals[resume],
+                        };
+                    } else {
+                        if let Some(reason) = self.end_dash() {
+                            return Ok(Some(reason));
+                        }
+                        self.pattern = PatternState {
+                            index: next_index,
+                            remaining: next_len,
+                        };
+                    }
+                } else {
+                    self.pattern = PatternState {
+                        index: next_index,
+                        remaining: next_len,
+                    };
+                }
+            } else {
+                self.pattern.remaining = (remaining - walked).max(0.0);
+            }
         }
         Ok(None)
     }
@@ -527,11 +616,35 @@ impl Walk<'_> {
     /// start joins them into one dash, and one a single dash covers whole is
     /// closed.
     fn end_contour(&mut self, closed: bool) -> Option<SolidDash> {
+        if self.contour_has_segment && !self.contour_walked {
+            let outcome = if self.contour_began_with_dash {
+                self.dot_at(self.contour_start, lyon::math::vector(1.0, 0.0))
+            } else {
+                None
+            };
+            self.begun = false;
+            self.in_first_dash = false;
+            self.first_done = false;
+            self.dash_at_pen = false;
+            self.cut.first_dash.clear();
+            return outcome;
+        }
+        if self.contour_walked
+            && !self.begun
+            && self.drawing()
+            && self.pattern.remaining == 0.0
+            && (!closed || !self.contour_began_with_dash)
+            && let Some(chord) = self.last_chord
+            && let Some(reason) = self.dot_at(chord.to, chord.to - chord.from)
+        {
+            self.cut.first_dash.clear();
+            return Some(reason);
+        }
         let open_dash = self.drawing() && self.begun;
-        // A dash that ended exactly at a closed contour's end meets the first
-        // dash at the seam, as one running through it does.
-        let ended_at_seam =
-            closed && !open_dash && self.first_done && self.pen == self.contour_start;
+        // A dash that ended right at a closed contour's end (with no gap
+        // walked after it) meets the first dash at the seam, as one running
+        // through it does.
+        let ended_at_seam = closed && !open_dash && self.first_done && self.dash_at_pen;
         let outcome = if ended_at_seam && self.cut.events.len() == self.contour_events {
             // The first dash ended at the contour's end: it covers the contour.
             let first = std::mem::take(&mut self.cut.first_dash);
