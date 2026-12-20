@@ -746,6 +746,610 @@ mod tests {
         }
     }
 
+    /// Every implicit-derivative operation (`dpdx`, `dpdy`, `fwidth`,
+    /// `textureSample`, `textureSampleBias`) in every fragment entry point runs
+    /// in WebGPU / Chromium Tint uniform control flow: `@fragment` inputs
+    /// (`@interpolate(flat)` included) are non-uniform, and a `discard` or a
+    /// non-uniform early `return` makes control flow after it non-uniform for
+    /// the rest of the entry point.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn every_implicit_derivative_runs_in_tint_uniform_control_flow() {
+        use wgpu::naga::{
+            AddressSpace, Block, Expression, Function, Handle, LocalVariable, Module, SampleLevel,
+            ShaderStage, Statement, StorageAccess, SwitchValue,
+        };
+
+        #[derive(Clone, Copy)]
+        struct BlockFlow {
+            end_cf_uniform: bool,
+            always_exits: bool,
+            always_returns: bool,
+            may_discard: bool,
+            may_non_uniform_return: bool,
+            may_non_uniform_break: bool,
+            may_non_uniform_continue: bool,
+        }
+
+        fn uses_implicit_derivatives(expr: &Expression) -> bool {
+            matches!(
+                expr,
+                Expression::Derivative { .. }
+                    | Expression::ImageSample {
+                        level: SampleLevel::Auto | SampleLevel::Bias(_),
+                        ..
+                    }
+            )
+        }
+
+        fn root_local_var(
+            func: &Function,
+            mut ptr: Handle<Expression>,
+        ) -> Option<(Handle<LocalVariable>, bool)> {
+            let mut indices_uniform = true;
+            loop {
+                match func.expressions[ptr] {
+                    Expression::LocalVariable(lv) => return Some((lv, indices_uniform)),
+                    Expression::AccessIndex { base, .. } => ptr = base,
+                    Expression::Access { base, .. } => {
+                        indices_uniform = false;
+                        ptr = base;
+                    }
+                    _ => return None,
+                }
+            }
+        }
+
+        fn expr_is_uniform(
+            module: &Module,
+            func: &Function,
+            arg_uniform: &[bool],
+            local_uniform: &[bool],
+            handle: Handle<Expression>,
+        ) -> bool {
+            match &func.expressions[handle] {
+                Expression::Literal(_)
+                | Expression::Constant(_)
+                | Expression::Override(_)
+                | Expression::ZeroValue(_) => true,
+                Expression::FunctionArgument(index) => {
+                    arg_uniform.get(*index as usize).copied().unwrap_or(false)
+                }
+                Expression::GlobalVariable(gv) => match module.global_variables[*gv].space {
+                    AddressSpace::Uniform | AddressSpace::Handle | AddressSpace::Immediate => true,
+                    AddressSpace::Storage { access } => !access.contains(StorageAccess::STORE),
+                    _ => false,
+                },
+                Expression::LocalVariable(lv) => {
+                    local_uniform.get(lv.index()).copied().unwrap_or(false)
+                }
+                Expression::Load { pointer } => {
+                    expr_is_uniform(module, func, arg_uniform, local_uniform, *pointer)
+                }
+                Expression::AccessIndex { base, .. }
+                | Expression::Splat { value: base, .. }
+                | Expression::Swizzle { vector: base, .. }
+                | Expression::Unary { expr: base, .. }
+                | Expression::As { expr: base, .. }
+                | Expression::ImageQuery { image: base, .. }
+                | Expression::ArrayLength(base) => {
+                    expr_is_uniform(module, func, arg_uniform, local_uniform, *base)
+                }
+                Expression::Access { base, index } => {
+                    expr_is_uniform(module, func, arg_uniform, local_uniform, *base)
+                        && expr_is_uniform(module, func, arg_uniform, local_uniform, *index)
+                }
+                Expression::Compose { components, .. } => components
+                    .iter()
+                    .all(|c| expr_is_uniform(module, func, arg_uniform, local_uniform, *c)),
+                Expression::Binary { left, right, .. } => {
+                    expr_is_uniform(module, func, arg_uniform, local_uniform, *left)
+                        && expr_is_uniform(module, func, arg_uniform, local_uniform, *right)
+                }
+                Expression::Select {
+                    condition,
+                    accept,
+                    reject,
+                } => {
+                    expr_is_uniform(module, func, arg_uniform, local_uniform, *condition)
+                        && expr_is_uniform(module, func, arg_uniform, local_uniform, *accept)
+                        && expr_is_uniform(module, func, arg_uniform, local_uniform, *reject)
+                }
+                Expression::Math {
+                    arg,
+                    arg1,
+                    arg2,
+                    arg3,
+                    ..
+                } => [Some(*arg), *arg1, *arg2, *arg3]
+                    .into_iter()
+                    .flatten()
+                    .all(|a| expr_is_uniform(module, func, arg_uniform, local_uniform, a)),
+                _ => false,
+            }
+        }
+
+        #[expect(
+            clippy::too_many_arguments,
+            reason = "recursive AST walker threads module, function, uniformity tables and block"
+        )]
+        fn check_block_flow(
+            shader_name: &str,
+            fn_name: &str,
+            module: &Module,
+            func: &Function,
+            arg_uniform: &[bool],
+            local_uniform: &mut [bool],
+            block: &Block,
+            cf_uniform: bool,
+        ) -> Result<BlockFlow, String> {
+            let mut live_cf = cf_uniform;
+            let mut always_exits = false;
+            let mut always_returns = false;
+            let mut may_discard = false;
+            let mut may_non_uniform_return = false;
+            let mut may_non_uniform_break = false;
+            let mut may_non_uniform_continue = false;
+
+            for stmt in block {
+                match stmt {
+                    Statement::Emit(range) => {
+                        for handle in range.clone() {
+                            let expr = &func.expressions[handle];
+                            if uses_implicit_derivatives(expr) && !live_cf {
+                                return Err(format!(
+                                    "{shader_name} ({fn_name}) evaluates implicit-derivative {expr:?} in non-uniform control flow"
+                                ));
+                            }
+                        }
+                    }
+                    Statement::Store { pointer, value } => {
+                        let val_u = live_cf
+                            && expr_is_uniform(module, func, arg_uniform, local_uniform, *value);
+                        if let Some((lv, idx_u)) = root_local_var(func, *pointer)
+                            && (!val_u || !idx_u)
+                        {
+                            local_uniform[lv.index()] = false;
+                        }
+                    }
+                    Statement::Kill => {
+                        may_discard = true;
+                        live_cf = false;
+                    }
+                    Statement::Return { .. } => {
+                        if !live_cf {
+                            may_non_uniform_return = true;
+                        }
+                        always_exits = true;
+                        always_returns = true;
+                        break;
+                    }
+                    Statement::Break => {
+                        if !live_cf {
+                            may_non_uniform_break = true;
+                        }
+                        always_exits = true;
+                        break;
+                    }
+                    Statement::Continue => {
+                        if !live_cf {
+                            may_non_uniform_continue = true;
+                        }
+                        always_exits = true;
+                        break;
+                    }
+                    Statement::Block(inner) => {
+                        let sub = check_block_flow(
+                            shader_name,
+                            fn_name,
+                            module,
+                            func,
+                            arg_uniform,
+                            local_uniform,
+                            inner,
+                            live_cf,
+                        )?;
+                        may_discard |= sub.may_discard;
+                        may_non_uniform_return |= sub.may_non_uniform_return;
+                        may_non_uniform_break |= sub.may_non_uniform_break;
+                        may_non_uniform_continue |= sub.may_non_uniform_continue;
+                        if sub.always_exits {
+                            always_exits = true;
+                            always_returns = sub.always_returns;
+                            break;
+                        }
+                        live_cf = sub.end_cf_uniform;
+                    }
+                    Statement::If {
+                        condition,
+                        accept,
+                        reject,
+                    } => {
+                        let cond_u = live_cf
+                            && expr_is_uniform(
+                                module,
+                                func,
+                                arg_uniform,
+                                local_uniform,
+                                *condition,
+                            );
+                        let sub_a = check_block_flow(
+                            shader_name,
+                            fn_name,
+                            module,
+                            func,
+                            arg_uniform,
+                            local_uniform,
+                            accept,
+                            cond_u,
+                        )?;
+                        let sub_b = check_block_flow(
+                            shader_name,
+                            fn_name,
+                            module,
+                            func,
+                            arg_uniform,
+                            local_uniform,
+                            reject,
+                            cond_u,
+                        )?;
+                        may_discard |= sub_a.may_discard || sub_b.may_discard;
+                        may_non_uniform_return |=
+                            sub_a.may_non_uniform_return || sub_b.may_non_uniform_return;
+                        may_non_uniform_break |=
+                            sub_a.may_non_uniform_break || sub_b.may_non_uniform_break;
+                        may_non_uniform_continue |=
+                            sub_a.may_non_uniform_continue || sub_b.may_non_uniform_continue;
+                        if sub_a.always_returns && sub_b.always_returns {
+                            always_exits = true;
+                            always_returns = true;
+                            break;
+                        }
+                        if sub_a.always_exits && sub_b.always_exits {
+                            always_exits = true;
+                            break;
+                        }
+                        let a_fallthrough_ok = sub_a.always_exits || sub_a.end_cf_uniform;
+                        let b_fallthrough_ok = sub_b.always_exits || sub_b.end_cf_uniform;
+                        if sub_a.may_discard
+                            || sub_b.may_discard
+                            || sub_a.may_non_uniform_return
+                            || sub_b.may_non_uniform_return
+                            || sub_a.may_non_uniform_break
+                            || sub_b.may_non_uniform_break
+                            || sub_a.may_non_uniform_continue
+                            || sub_b.may_non_uniform_continue
+                            || !a_fallthrough_ok
+                            || !b_fallthrough_ok
+                        {
+                            live_cf = false;
+                        }
+                    }
+                    Statement::Switch { selector, cases } => {
+                        let sel_u = live_cf
+                            && expr_is_uniform(module, func, arg_uniform, local_uniform, *selector);
+                        let mut case_entry_cf = sel_u;
+                        let mut switch_disrupted = !live_cf;
+                        let has_default = cases.iter().any(|c| c.value == SwitchValue::Default);
+                        let mut all_chains_return = has_default;
+                        for case in cases {
+                            let sub = check_block_flow(
+                                shader_name,
+                                fn_name,
+                                module,
+                                func,
+                                arg_uniform,
+                                local_uniform,
+                                &case.body,
+                                case_entry_cf,
+                            )?;
+                            may_discard |= sub.may_discard;
+                            may_non_uniform_return |= sub.may_non_uniform_return;
+                            // `continue` targets an enclosing loop, whereas `break`
+                            // targets this `switch`.
+                            may_non_uniform_continue |= sub.may_non_uniform_continue;
+                            if sub.may_discard
+                                || sub.may_non_uniform_return
+                                || sub.may_non_uniform_continue
+                            {
+                                switch_disrupted = true;
+                            }
+                            if case.fall_through {
+                                case_entry_cf = if sub.always_exits {
+                                    sel_u
+                                } else {
+                                    sel_u && sub.end_cf_uniform && !sub.may_non_uniform_break
+                                };
+                            } else {
+                                if !sub.always_returns {
+                                    all_chains_return = false;
+                                }
+                                case_entry_cf = sel_u;
+                            }
+                        }
+                        if all_chains_return {
+                            always_exits = true;
+                            always_returns = true;
+                            break;
+                        }
+                        if switch_disrupted {
+                            live_cf = false;
+                        }
+                    }
+                    Statement::Loop {
+                        body, continuing, ..
+                    } => {
+                        let sub_body = check_block_flow(
+                            shader_name,
+                            fn_name,
+                            module,
+                            func,
+                            arg_uniform,
+                            local_uniform,
+                            body,
+                            false,
+                        )?;
+                        let sub_cont = check_block_flow(
+                            shader_name,
+                            fn_name,
+                            module,
+                            func,
+                            arg_uniform,
+                            local_uniform,
+                            continuing,
+                            false,
+                        )?;
+                        may_discard |= sub_body.may_discard || sub_cont.may_discard;
+                        may_non_uniform_return |=
+                            sub_body.may_non_uniform_return || sub_cont.may_non_uniform_return;
+                        if sub_body.may_discard
+                            || sub_cont.may_discard
+                            || sub_body.may_non_uniform_return
+                            || sub_cont.may_non_uniform_return
+                        {
+                            live_cf = false;
+                        }
+                    }
+                    Statement::Call {
+                        function,
+                        arguments,
+                        ..
+                    } => {
+                        let callee_args: Vec<bool> = arguments
+                            .iter()
+                            .map(|a| {
+                                live_cf
+                                    && expr_is_uniform(module, func, arg_uniform, local_uniform, *a)
+                            })
+                            .collect();
+                        // Any `ptr<function, T>` argument passed to a helper may be
+                        // written under a non-uniform branch inside the callee.
+                        for arg in arguments {
+                            if let Some((lv, _)) = root_local_var(func, *arg) {
+                                local_uniform[lv.index()] = false;
+                            }
+                        }
+                        let callee = &module.functions[*function];
+                        let callee_name = callee.name.as_deref().unwrap_or("<callee>");
+                        let sub = check_function(
+                            shader_name,
+                            callee_name,
+                            module,
+                            callee,
+                            &callee_args,
+                            live_cf,
+                        )?;
+                        if sub.may_discard {
+                            may_discard = true;
+                            live_cf = false;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Ok(BlockFlow {
+                end_cf_uniform: live_cf,
+                always_exits,
+                always_returns,
+                may_discard,
+                may_non_uniform_return,
+                may_non_uniform_break,
+                may_non_uniform_continue,
+            })
+        }
+
+        fn check_function(
+            shader_name: &str,
+            fn_name: &str,
+            module: &Module,
+            func: &Function,
+            arg_uniform: &[bool],
+            cf_uniform: bool,
+        ) -> Result<BlockFlow, String> {
+            let mut local_uniform = vec![true; func.local_variables.len()];
+            for (lv, var) in func.local_variables.iter() {
+                if let Some(init) = var.init
+                    && (!cf_uniform
+                        || !expr_is_uniform(module, func, arg_uniform, &local_uniform, init))
+                {
+                    local_uniform[lv.index()] = false;
+                }
+            }
+            check_block_flow(
+                shader_name,
+                fn_name,
+                module,
+                func,
+                arg_uniform,
+                &mut local_uniform,
+                &func.body,
+                cf_uniform,
+            )
+        }
+
+        fn check_shader_text(name: &str, text: &str) -> Result<(), String> {
+            let module = wgpu::naga::front::wgsl::parse_str(text).expect("valid WGSL");
+            for ep in &module.entry_points {
+                if ep.stage != ShaderStage::Fragment {
+                    continue;
+                }
+                let args = vec![false; ep.function.arguments.len()];
+                let _ = check_function(name, &ep.name, &module, &ep.function, &args, true)?;
+            }
+            Ok(())
+        }
+
+        let mut all_texts = compiled_texts();
+        all_texts.push((
+            "FRAGMENT_PROGRAM.sample".to_owned(),
+            format!(
+                "{}fn flui_fragment(fc: vec2<f32>, uv: vec2<f32>) -> vec4<f32> {{ return vec4<f32>(dpdx(uv), dpdy(fc)); }}\n{}",
+                super::FRAGMENT_PROGRAM_PREFIX,
+                super::FRAGMENT_PROGRAM_SUFFIX,
+            ),
+        ));
+        for (name, text) in &all_texts {
+            if let Err(violation) = check_shader_text(name, text) {
+                panic!("{violation}");
+            }
+        }
+
+        // Self-check: a derivative guarded by an `@interpolate(flat)` fragment
+        // input or following a `discard` helper is refused here even where
+        // native naga accepts the flat branch.
+        let flat_branch_probe = "\
+            struct In { @builtin(position) pos: vec4<f32>, @location(0) @interpolate(flat) flag: u32, @location(1) uv: vec2<f32> }\n\
+            @fragment fn fs_main(in: In) -> @location(0) vec4<f32> {\n\
+                if (in.flag != 0u) { return vec4<f32>(dpdx(in.uv), 0.0, 1.0); }\n\
+                return vec4<f32>(1.0);\n\
+            }\n";
+        assert!(
+            check_shader_text("flat_branch_probe", flat_branch_probe).is_err(),
+            "flat fragment input branch around dpdx must fail Tint uniformity check"
+        );
+        let post_discard_probe = "\
+            fn may_kill(x: f32) { if (x < 0.0) { discard; } }\n\
+            @fragment fn fs_main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {\n\
+                may_kill(uv.x);\n\
+                return vec4<f32>(dpdx(uv), 0.0, 1.0);\n\
+            }\n";
+        assert!(
+            check_shader_text("post_discard_probe", post_discard_probe).is_err(),
+            "dpdx after a helper that may discard must fail Tint uniformity check"
+        );
+        // (A) Uniform outer `if` wrapping a non-uniform early `return` disrupts
+        // control-flow uniformity after the outer `if`.
+        let nested_if_return_probe = "\
+            @group(0) @binding(0) var<uniform> u_flag: u32;\n\
+            struct In { @location(0) @interpolate(flat) flat_flag: u32, @location(1) uv: vec2<f32> }\n\
+            @fragment fn fs_main(in: In) -> @location(0) vec4<f32> {\n\
+                if (u_flag != 0u) {\n\
+                    if (in.flat_flag != 0u) { return vec4<f32>(0.0); }\n\
+                }\n\
+                return vec4<f32>(dpdx(in.uv), 0.0, 1.0);\n\
+            }\n";
+        assert!(
+            check_shader_text("nested_if_return_probe", nested_if_return_probe).is_err(),
+            "uniform outer if wrapping a non-uniform early return must fail Tint uniformity check"
+        );
+        // (B) Uniform `switch` containing a non-uniform early `return` (or a
+        // non-uniform `break` before `fallthrough`) disrupts uniformity.
+        let switch_return_probe = "\
+            @group(0) @binding(0) var<uniform> u_sel: u32;\n\
+            struct In { @location(0) @interpolate(flat) flat_flag: u32, @location(1) uv: vec2<f32> }\n\
+            @fragment fn fs_main(in: In) -> @location(0) vec4<f32> {\n\
+                switch (u_sel) {\n\
+                    case 0u: { if (in.flat_flag != 0u) { return vec4<f32>(0.0); } }\n\
+                    default: {}\n\
+                }\n\
+                return vec4<f32>(dpdx(in.uv), 0.0, 1.0);\n\
+            }\n";
+        assert!(
+            check_shader_text("switch_return_probe", switch_return_probe).is_err(),
+            "uniform switch wrapping a non-uniform early return must fail Tint uniformity check"
+        );
+        let switch_case_break_probe = "\
+            @group(0) @binding(0) var<uniform> u_sel: u32;\n\
+            struct In { @location(0) @interpolate(flat) flat_flag: u32, @location(1) uv: vec2<f32> }\n\
+            @fragment fn fs_main(in: In) -> @location(0) vec4<f32> {\n\
+                switch (u_sel) {\n\
+                    case 0u: {\n\
+                        if (in.flat_flag != 0u) { break; }\n\
+                        return vec4<f32>(dpdx(in.uv), 0.0, 1.0);\n\
+                    }\n\
+                    default: {}\n\
+                }\n\
+                return vec4<f32>(1.0);\n\
+            }\n";
+        assert!(
+            check_shader_text("switch_case_break_probe", switch_case_break_probe).is_err(),
+            "dpdx after a non-uniform break inside a switch case must fail Tint uniformity check"
+        );
+        // Naga IR `SwitchCase::fall_through == true` after a non-uniform `break`
+        // propagates non-uniform entry into the next case.
+        let mut fallthrough_module = wgpu::naga::front::wgsl::parse_str(
+            "\
+            @group(0) @binding(0) var<uniform> u_sel: u32;\n\
+            struct In { @location(0) @interpolate(flat) flat_flag: u32, @location(1) uv: vec2<f32> }\n\
+            @fragment fn fs_main(in: In) -> @location(0) vec4<f32> {\n\
+                switch (u_sel) {\n\
+                    case 0u: { if (in.flat_flag != 0u) { break; } }\n\
+                    default: { return vec4<f32>(dpdx(in.uv), 0.0, 1.0); }\n\
+                }\n\
+                return vec4<f32>(1.0);\n\
+            }\n",
+        )
+        .expect("valid WGSL");
+        let mut marked_fallthrough = false;
+        for stmt in fallthrough_module.entry_points[0].function.body.iter_mut() {
+            if let Statement::Switch { cases, .. } = stmt {
+                cases[0].fall_through = true;
+                marked_fallthrough = true;
+            }
+        }
+        assert!(marked_fallthrough, "switch statement found in probe");
+        let ep = &fallthrough_module.entry_points[0];
+        assert!(
+            check_function(
+                "switch_fallthrough_ir_probe",
+                &ep.name,
+                &fallthrough_module,
+                &ep.function,
+                &vec![false; ep.function.arguments.len()],
+                true,
+            )
+            .is_err(),
+            "switch fallthrough after a non-uniform break must fail Tint uniformity check"
+        );
+        // (C) Inner lexical block containing a non-uniform early `return`
+        // propagates `end_cf_uniform == false` to the enclosing block.
+        let inner_block_return_probe = "\
+            struct In { @location(0) @interpolate(flat) flat_flag: u32, @location(1) uv: vec2<f32> }\n\
+            @fragment fn fs_main(in: In) -> @location(0) vec4<f32> {\n\
+                { if (in.flat_flag != 0u) { return vec4<f32>(0.0); } }\n\
+                return vec4<f32>(dpdx(in.uv), 0.0, 1.0);\n\
+            }\n";
+        assert!(
+            check_shader_text("inner_block_return_probe", inner_block_return_probe).is_err(),
+            "inner block with a non-uniform early return must fail Tint uniformity check"
+        );
+        // (D) Passing `&local_var` (`ptr<function, T>`) to a helper taints
+        // `local_var` as non-uniform.
+        let ptr_out_param_probe = "\
+            fn write_out(dst: ptr<function, u32>, v: u32) { *dst = v; }\n\
+            struct In { @location(0) @interpolate(flat) flat_flag: u32, @location(1) uv: vec2<f32> }\n\
+            @fragment fn fs_main(in: In) -> @location(0) vec4<f32> {\n\
+                var local_flag: u32 = 0u;\n\
+                write_out(&local_flag, in.flat_flag);\n\
+                if (local_flag != 0u) { return vec4<f32>(dpdx(in.uv), 0.0, 1.0); }\n\
+                return vec4<f32>(1.0);\n\
+            }\n";
+        assert!(
+            check_shader_text("ptr_out_param_probe", ptr_out_param_probe).is_err(),
+            "ptr<function, T> out-param write must taint caller local variable uniformity"
+        );
+    }
+
     /// The constants above are the only way to a shader file: a Rust source
     /// outside `shaders` that names one includes it with its comments, past
     /// both tests above.

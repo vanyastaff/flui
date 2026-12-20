@@ -8,6 +8,7 @@ fn finalClipCoverage(attachment_pos: vec2<f32>) -> f32 {
 fn clipAlpha(
     attachment_pos: vec2<f32>,
     world_pos: vec2<f32>,
+    world_derivatives: ScreenDerivatives,
     clip_bounds: vec4<f32>,
     clip_radii: vec4<f32>,
     clip_radii_y: vec4<f32>,

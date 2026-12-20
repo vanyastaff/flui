@@ -63,13 +63,15 @@ fn vertexStage(input: VertexInput) -> VertexOutput {
 // two entry points. All this module owes them is `shadeFragment`.
 
 fn shadeFragment(input: VertexOutput) -> ShadedFragment {
+    let world_derivatives = screenDerivatives(input.world_pos);
     var shaded: ShadedFragment;
     shaded.color = input.color;
     // Tessellated geometry has no SDF of its own, so the clip is the only
-    // source of partial coverage — see `clipAlpha` in `include/clip.wgsl`.
+    // source of partial coverage; see `clipAlpha` in `include/clip.wgsl`.
     shaded.coverage = clipAlpha(
         input.clip_position.xy,
         input.world_pos,
+        world_derivatives,
         clip.bounds,
         clip.radii,
         clip.radii_y,

@@ -1129,7 +1129,7 @@ pub(crate) enum DrawItem {
     /// is on the target before the filter result is composited over it.
     Filter(Box<FilterOp>),
     /// Tiled `Shader::Image` or validated user `Shader::Fragment` draw operation.
-    ShaderFill(Box<ShaderFillOp>),
+    ShaderFill(ShaderFillOp),
     /// `3D-in-2D` PBR viewport (`Scene3d`) or `2D-in-3D` perspective card group (`CardScene3d`).
     Spatial(crate::scene3d::SpatialOp),
 }
@@ -1169,8 +1169,32 @@ pub(crate) struct ShaderFillOp {
     pub(crate) mesh: Option<ShaderFillMesh>,
 }
 
+/// Triangle indices of the 3x3 grid over 4x4 vertices ([`ShaderFillMesh::PastBox`]).
+pub(crate) const PAST_BOX_INDICES: [u32; 54] = {
+    let mut out = [0_u32; 54];
+    let mut cell = 0_usize;
+    while cell < 9 {
+        let row = (cell / 3) as u32;
+        let column = (cell % 3) as u32;
+        let corner = row * 4 + column;
+        let base = cell * 6;
+        out[base] = corner;
+        out[base + 1] = corner + 1;
+        out[base + 2] = corner + 4;
+        out[base + 3] = corner + 1;
+        out[base + 4] = corner + 5;
+        out[base + 5] = corner + 4;
+        cell += 1;
+    }
+    out
+};
+
 /// The triangles a [`ShaderFillOp`] draws in place of its rounded box.
 pub(crate) enum ShaderFillMesh {
+    /// Nine-cell 4x4 grid (`0..=1` inside the box, clamped past it on the
+    /// fringe) for [`crate::record::batches::DrawBatcher::fill_past_box`],
+    /// stored inline without heap allocation.
+    PastBox([[f32; 2]; 16]),
     /// Positions in the op's bounds, `0..=1` on each axis: the triangles are the
     /// coverage and the shader is evaluated where they land.
     Positions {
@@ -1192,6 +1216,7 @@ impl ShaderFillMesh {
     /// The vertex bytes and the indices the GPU reads.
     pub(crate) fn buffers(&self) -> (&[u8], &[u32]) {
         match self {
+            Self::PastBox(positions) => (bytemuck::cast_slice(positions), &PAST_BOX_INDICES),
             Self::Positions { positions, indices } => (bytemuck::cast_slice(positions), indices),
             Self::Textured {
                 vertices, indices, ..
@@ -1202,7 +1227,9 @@ impl ShaderFillMesh {
     /// The pipeline geometry that reads these buffers.
     pub(crate) const fn geometry(&self) -> crate::pipelines::fragment_program::ShaderGeometryKind {
         match self {
-            Self::Positions { .. } => crate::pipelines::fragment_program::ShaderGeometryKind::Mesh,
+            Self::PastBox(_) | Self::Positions { .. } => {
+                crate::pipelines::fragment_program::ShaderGeometryKind::Mesh
+            }
             Self::Textured { .. } => {
                 crate::pipelines::fragment_program::ShaderGeometryKind::TexturedMesh
             }

@@ -91,6 +91,8 @@ mod scene3d_readback;
 #[cfg(feature = "testing")]
 mod sdf_line_readback;
 #[cfg(feature = "testing")]
+mod sdf_shader_cost;
+#[cfg(feature = "testing")]
 mod shape_shadow_readback;
 #[cfg(feature = "testing")]
 mod svg_glyph_readback;

@@ -317,27 +317,32 @@ fn subpixelShape(
     shape.grown = max(half, 0.5 * pixel);
     let ratio = half / max(shape.grown, vec2<f32>(1e-30));
     shape.scale = ratio.x * ratio.y;
-    // `p` is `J * (fragment - centre)` in device pixels, `J`'s columns `jx`
-    // and `jy`: its inverse gives the fragment's device offset from the
-    // centre, and `1 / |det J|` the device area of a unit of `p`'s area.
-    let det = jx.x * jy.y - jy.x * jx.y;
-    let inv_det = 1.0 / select(det, 1e-30, abs(det) < 1e-30);
-    let offset = vec2<f32>(jy.y * p.x - jy.x * p.y, jx.x * p.y - jx.y * p.x) * inv_det;
-    // The same inverse maps the box `|p| <= half` to its device bounding box
-    // of half size `bound`: each row of the inverse summed over the box's
-    // corners, or measured against the inscribed ellipse.
-    let row_x = vec2<f32>(jy.y * half.x, jy.x * half.y) * inv_det;
-    let row_y = vec2<f32>(jx.y * half.x, jx.x * half.y) * inv_det;
-    let bound = select(
-        vec2<f32>(abs(row_x.x) + abs(row_x.y), abs(row_y.x) + abs(row_y.y)),
-        vec2<f32>(length(row_x), length(row_y)),
-        round,
-    );
-    let spread = max(2.0 * bound, vec2<f32>(1.0));
-    shape.point_coverage = area * abs(inv_det) / (spread.x * spread.y)
-        * spanInPixel(offset.x, spread.x) * spanInPixel(offset.y, spread.y);
     let extent = 2.0 * half / max(pixel, vec2<f32>(1e-30));
     shape.point_weight = clamp(2.0 - max(extent.x, extent.y), 0.0, 1.0);
+    shape.point_coverage = 0.0;
+    // Once the longer axis reaches two device pixels (`point_weight == 0`),
+    // `subpixelCoverage` reads `grown` alone and skips `point_coverage`.
+    if (shape.point_weight > 0.0) {
+        // `p` is `J * (fragment - centre)` in device pixels, `J`'s columns `jx`
+        // and `jy`: its inverse gives the fragment's device offset from the
+        // centre, and `1 / |det J|` the device area of a unit of `p`'s area.
+        let det = jx.x * jy.y - jy.x * jx.y;
+        let inv_det = 1.0 / select(det, 1e-30, abs(det) < 1e-30);
+        let offset = vec2<f32>(jy.y * p.x - jy.x * p.y, jx.x * p.y - jx.y * p.x) * inv_det;
+        // The same inverse maps the box `|p| <= half` to its device bounding box
+        // of half size `bound`: each row of the inverse summed over the box's
+        // corners, or measured against the inscribed ellipse.
+        let row_x = vec2<f32>(jy.y * half.x, jy.x * half.y) * inv_det;
+        let row_y = vec2<f32>(jx.y * half.x, jx.x * half.y) * inv_det;
+        let bound = select(
+            vec2<f32>(abs(row_x.x) + abs(row_x.y), abs(row_y.x) + abs(row_y.y)),
+            vec2<f32>(length(row_x), length(row_y)),
+            round,
+        );
+        let spread = max(2.0 * bound, vec2<f32>(1.0));
+        shape.point_coverage = area * abs(inv_det) / (spread.x * spread.y)
+            * spanInPixel(offset.x, spread.x) * spanInPixel(offset.y, spread.y);
+    }
     return shape;
 }
 

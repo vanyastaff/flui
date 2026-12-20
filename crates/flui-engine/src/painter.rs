@@ -1060,6 +1060,21 @@ impl FramePainter {
         self.recording().target.seal();
     }
 
+    /// Records [`DrawBatcher::fill_past_box`] directly for warm-frame allocation
+    /// tests (`flui_engine::testing::record_fill_past_box`).
+    #[cfg(feature = "testing")]
+    pub(crate) fn record_fill_past_box(
+        &mut self,
+        uv_box: flui_foundation::geometry::Rect<f64>,
+        cover: flui_foundation::geometry::Rect<f64>,
+        paint: &flui_painting::paint::Paint,
+    ) -> bool {
+        let RecordBorrows {
+            mut target, state, ..
+        } = self.recording();
+        DrawBatcher::fill_past_box(&mut target, state, uv_box, cover, paint)
+    }
+
     /// The fields a draw records with, borrowed apart.
     fn recording(&mut self) -> RecordBorrows<'_> {
         RecordBorrows {

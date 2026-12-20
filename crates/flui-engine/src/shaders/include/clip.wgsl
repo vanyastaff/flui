@@ -26,30 +26,30 @@ fn finalClipCoverage(attachment_pos: vec2<f32>) -> f32 {
 /// Coverage from the SDF clip; 1.0 when no clip is attached.
 ///
 /// `clip_bounds` is `[x, y, w, h]` and `clip_radii` is `[tl, tr, br, bl]`, both
-/// in CLIP-LOCAL space — the shape the caller asked for, untransformed.
+/// in CLIP-LOCAL space, the shape the caller asked for, untransformed.
 /// `device_to_local` maps a device-space fragment position into that space:
 /// `[a, b, c, d]` columns first, `local_origin.xy` the translation.
 ///
 /// Evaluating in local space is what lets a rotated or non-uniformly scaled
 /// clip be exact. Device-space bounds cannot express a rotation at all, and a
 /// scaled circular corner is an ellipse that one radius per corner cannot
-/// hold — so the old form refused rotations and clamped scaled radii.
+/// hold, so the old form refused rotations and clamped scaled radii.
 ///
-/// AA survives the change: `sdfToAlpha` measures the distance field's rate of
-/// change per SCREEN pixel via `dpdx`/`dpdy`, so it picks up the mapping's
-/// Jacobian automatically and the band stays ~1 device pixel wide.
+/// AA survives the change: the caller takes `world_derivatives`
+/// (`screenDerivatives(world_pos)`) in uniform control flow before branching,
+/// and `device_to_local` maps those derivatives into clip-local space for
+/// `sdfToAlpha` (which takes no derivatives of its own), keeping the band
+/// about one device pixel wide.
 ///
 /// `clip_kind` selects the distance function: 0 = none, 1 = circular rounded
 /// rect, 2 = rounded superellipse, 3 = elliptical rounded rect.
 ///
 /// The layer's `Clip` mode rides in bit 2 of the same value
 /// ([`CLIP_HARD_BIT`]): clear feathers the boundary (`Clip::AntiAlias`), set
-/// thresholds it (`Clip::HardEdge`). Packed rather than carried as its own
-/// varying so no shader has to grow an interpolant, and every existing call
-/// site keeps its arity.
+/// thresholds it (`Clip::HardEdge`).
 ///
-/// It is separate from the instance's own `aliased` lane on purpose — that one
-/// is the *paint's* `anti_alias`, and a shape drawn with a hard edge inside a
+/// It is separate from the instance's own `aliased` lane on purpose: that one
+/// is the paint's `anti_alias`, and a shape drawn with a hard edge inside a
 /// smooth clip must still get the smooth clip. The two are
 /// independent for the same reason: the clip mode belongs to the clip layer,
 /// the anti-alias flag to the paint.
@@ -61,6 +61,7 @@ fn finalClipCoverage(attachment_pos: vec2<f32>) -> f32 {
 fn clipAlpha(
     attachment_pos: vec2<f32>,
     world_pos: vec2<f32>,
+    world_derivatives: ScreenDerivatives,
     clip_bounds: vec4<f32>,
     clip_radii: vec4<f32>,
     clip_radii_y: vec4<f32>,
@@ -68,87 +69,78 @@ fn clipAlpha(
     device_to_local: vec4<f32>,
     local_origin: vec4<f32>,
 ) -> f32 {
+    if final_clip_consumer.origin_enabled.z != 0 {
+        let mask_coverage = finalClipCoverage(attachment_pos);
+        if mask_coverage <= 0.0 {
+            discard;
+        }
+        return mask_coverage;
+    }
+
     let clip_kind = clip_kind_packed & CLIP_KIND_MASK;
+    if clip_kind == 0u || clip_bounds.z <= 0.0 || clip_bounds.w <= 0.0 {
+        return 1.0;
+    }
     let clip_hard = (clip_kind_packed & CLIP_HARD_BIT) != 0u;
-    let clip_active = clip_kind != 0u && clip_bounds.z > 0.0 && clip_bounds.w > 0.0;
 
-    // Everything below runs for EVERY fragment, clipped or not, and the
-    // choice is made afterwards with `select`. `sdfToAlpha` takes
-    // screen-space derivatives, and WebGPU's uniformity analysis (Tint, in
-    // every browser) admits a derivative only in uniform control flow: the
-    // clip kind and mode arrive per instance, so a branch on them is
-    // non-uniform, and a derivative inside it fails module creation — which
-    // is what made every clip-capable pipeline invalid in the browser on
-    // 2026-09-21 while native naga accepted the same source. An inactive
-    // clip evaluates a unit box at the origin so the arithmetic stays finite
-    // (the superellipse divides by its corner radius) and the derivatives a
-    // neighbouring fragment reads are never NaN.
-    let local = vec2<f32>(
-        device_to_local.x * world_pos.x + device_to_local.z * world_pos.y + local_origin.x,
-        device_to_local.y * world_pos.x + device_to_local.w * world_pos.y + local_origin.y,
-    );
-    let clip_center = clip_bounds.xy + clip_bounds.zw * 0.5;
-    let clip_p = select(vec2<f32>(0.0), local - clip_center, clip_active);
-    let clip_half = select(vec2<f32>(1.0), clip_bounds.zw * 0.5, clip_active);
-    let radii = select(vec4<f32>(0.0), clip_radii, clip_active);
-    let radii_y = select(vec4<f32>(0.0), clip_radii_y, clip_active);
-    // Taken before the fields: `ellipticalRoundedBoxField` and
-    // `sdRoundedSuperellipse` branch per fragment.
-    let clip_derivatives = screenDerivatives(clip_p);
+    // `world_derivatives` was taken in uniform control flow at entry, and
+    // `sdfToAlpha` takes no derivatives of its own, so inactive clips return
+    // above and active clips evaluate only their own `clip_kind` field.
+    let to_local = mat2x2<f32>(device_to_local.xy, device_to_local.zw);
+    let local = to_local * world_pos + local_origin.xy;
+    let clip_half = clip_bounds.zw * 0.5;
+    let clip_p = local - (clip_bounds.xy + clip_half);
 
-    let elliptical_field = ellipticalRoundedBoxField(clip_p, clip_half, radii, radii_y);
-    let clip_dist = select(
-        select(
-            sdRoundedBox(clip_p, clip_half, radii),
-            sdRoundedSuperellipse(clip_p, clip_half, radii),
-            clip_kind == 2u,
-        ),
-        elliptical_field.x,
-        clip_kind == 3u,
-    );
+    var clip_dist = 0.0;
+    var clip_normal = vec2<f32>(0.0);
+    if clip_kind == 1u {
+        clip_dist = sdRoundedBox(clip_p, clip_half, clip_radii);
+        if !clip_hard {
+            clip_normal = sdRoundedBoxNormal(clip_p, clip_half, clip_radii);
+        }
+    } else if clip_kind == 2u {
+        clip_dist = sdRoundedSuperellipse(clip_p, clip_half, clip_radii);
+        if !clip_hard {
+            clip_normal = sdRoundedSuperellipseNormal(clip_p, clip_half, clip_radii);
+        }
+    } else {
+        let elliptical_field = ellipticalRoundedBoxField(clip_p, clip_half, clip_radii, clip_radii_y);
+        clip_dist = elliptical_field.x;
+        clip_normal = elliptical_field.yz;
+    }
 
     // `Clip::HardEdge`: inside or out, no partial coverage. The half-open
-    // rule matches the SDF's own sign convention — a fragment exactly on
-    // the boundary is inside. `Clip::AntiAlias` feathers the boundary.
-    let hard_alpha = select(0.0, 1.0, clip_dist <= 0.0);
-    let clip_normal = select(
-        select(
-            sdRoundedBoxNormal(clip_p, clip_half, radii),
-            sdRoundedSuperellipseNormal(clip_p, clip_half, radii),
-            clip_kind == 2u,
-        ),
-        elliptical_field.yz,
-        clip_kind == 3u,
-    );
-    let soft_alpha = sdfToAlpha(clip_dist, clip_derivatives, clip_normal);
-    let alpha = select(1.0, select(soft_alpha, hard_alpha, clip_hard), clip_active);
-    var coverage = alpha;
-    var clipped_out = clip_active && alpha <= 0.0;
-
-    // Resolve derivatives before any mask-dependent discard or early return.
-    if final_clip_consumer.origin_enabled.z != 0 {
-        coverage = finalClipCoverage(attachment_pos);
-        clipped_out = coverage <= 0.0;
+    // rule matches the SDF's own sign convention: a fragment on the boundary
+    // is inside. `Clip::AntiAlias` feathers the boundary.
+    var coverage = 0.0;
+    if clip_hard {
+        coverage = select(0.0, 1.0, clip_dist <= 0.0);
+    } else {
+        let clip_derivatives = ScreenDerivatives(
+            to_local * world_derivatives.dx,
+            to_local * world_derivatives.dy,
+        );
+        coverage = sdfToAlpha(clip_dist, clip_derivatives, clip_normal);
     }
 
     // Fully clipped-out fragments are DISCARDED, not merely made
     // transparent.
     //
-    // Returning zero alpha is enough for `SrcOver` — nothing is
-    // contributed either way — but not for a destination-destructive mode.
+    // Returning zero alpha is enough for `SrcOver` because nothing is
+    // contributed either way, but not for a destination-destructive mode.
     // A TRANSPARENT SOURCE still zeroes or replaces the destination there:
     // `Clear` is `(Zero, Zero)`, `Src` is `(One, Zero)`, `SrcIn` is
-    // `(DstAlpha, Zero)`, and `DstIn` is `(Zero, SrcAlpha)` — which does
-    // read source alpha, and reads it as zero, scaling the destination to
-    // nothing. So `alpha = 0` is not equivalent to being clipped, and a
-    // full-surface `Clear` through a rounded clip wiped the clip's whole
-    // bounding box, corners included.
+    // `(DstAlpha, Zero)`, and `DstIn` is `(Zero, SrcAlpha)`, which reads
+    // source alpha as zero and scales the destination to nothing. So
+    // `alpha = 0` is not equivalent to being clipped, and a full-surface
+    // `Clear` through a rounded clip wiped the clip's whole bounding box,
+    // corners included.
     //
-    // The threshold is exactly zero, not "small". At any partial coverage
+    // The threshold is zero, not "small". At any partial coverage
     // the fragment must still reach the blender: `sdfToAlpha` feathers the
     // edge, and discarding a fringe fragment because its coverage is
     // merely low would harden every anti-aliased clip.
-    if clipped_out {
+    if coverage <= 0.0 {
         discard;
     }
     return coverage;

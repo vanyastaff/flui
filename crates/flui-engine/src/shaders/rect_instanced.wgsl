@@ -165,42 +165,56 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let is_superellipse = (in.shape_flags & RECT_FLAG_SUPERELLIPSE) != 0u;
     let aliased = (in.shape_flags & RECT_FLAG_ALIASED) != 0u;
     let band = in.stroke_width > 0.0;
-    // A box thinner than a device pixel covers its area (`subpixelShape`). An
-    // aliased box keeps its size, so a pixel centre is inside it or not, and
-    // so does a band's box, which the recorder admits only when it is wide
-    // enough for the band's two sides to stay apart
-    // (`bands::band_sides_stay_apart`); a thin band grows in `bandCoverage`.
-    // Every derivative is taken before the superellipse's field, which
-    // branches per fragment, and the clip, which may discard.
+    // Screen derivatives and clip evaluation run first in uniform control flow,
+    // before branching on `aliased`, `band` or `is_superellipse`.
     let derivatives = screenDerivatives(p);
-    let shape = subpixelShape(
-        p,
-        derivatives,
-        in.rect_size * 0.5,
-        roundedBoxArea(in.rect_size * 0.5, in.corner_radii, is_superellipse),
-        false,
-    );
-    let half = select(shape.grown, in.rect_size * 0.5, aliased || band);
     let clip_alpha = clipAlphaFromTable(in.position.xy, in.world_pos, in.clip_id);
 
-    let shape_dist = select(
-        sdRoundedBox(p, half, in.corner_radii),
-        sdRoundedSuperellipse(p, half, in.corner_radii),
-        is_superellipse,
-    );
-    // A positive width draws the band `-w <= d <= 0` (ADR-0427 §1). Its
-    // normal is the shape's up to sign, which `bandCoverage` does not read.
-    let normal = select(
-        sdRoundedBoxNormal(p, half, in.corner_radii),
-        sdRoundedSuperellipseNormal(p, half, in.corner_radii),
-        is_superellipse,
-    );
-    let coverage = bandCoverage(shape_dist, in.stroke_width, derivatives, normal);
-    let alpha = select(
-        select(subpixelCoverage(shape, coverage), coverage, band),
-        step(concentricBand(shape_dist, in.stroke_width), 0.0),
-        aliased,
-    );
+    let half_raw = in.rect_size * 0.5;
+    var alpha = 0.0;
+    if (aliased) {
+        var shape_dist = 0.0;
+        if (is_superellipse) {
+            shape_dist = sdRoundedSuperellipse(p, half_raw, in.corner_radii);
+        } else {
+            shape_dist = sdRoundedBox(p, half_raw, in.corner_radii);
+        }
+        alpha = step(concentricBand(shape_dist, in.stroke_width), 0.0);
+    } else {
+        // A box thinner than a device pixel covers its area (`subpixelShape`).
+        // A band's box is admitted by the recorder only when its two sides stay
+        // apart (`bands::band_sides_stay_apart`); a thin band grows in
+        // `bandCoverage`.
+        var shape: SubpixelShape;
+        var half = half_raw;
+        if (!band) {
+            shape = subpixelShape(
+                p,
+                derivatives,
+                half_raw,
+                roundedBoxArea(half_raw, in.corner_radii, is_superellipse),
+                false,
+            );
+            half = shape.grown;
+        }
+        var shape_dist = 0.0;
+        var normal = vec2<f32>(0.0);
+        if (is_superellipse) {
+            shape_dist = sdRoundedSuperellipse(p, half, in.corner_radii);
+            normal = sdRoundedSuperellipseNormal(p, half, in.corner_radii);
+        } else {
+            shape_dist = sdRoundedBox(p, half, in.corner_radii);
+            normal = sdRoundedBoxNormal(p, half, in.corner_radii);
+        }
+        // A positive width draws the band `-w <= d <= 0` (ADR-0427 §1). Its
+        // normal is the shape's up to sign, which `bandCoverage` does not read.
+        let coverage = bandCoverage(shape_dist, in.stroke_width, derivatives, normal);
+        if (band) {
+            alpha = coverage;
+        } else {
+            alpha = subpixelCoverage(shape, coverage);
+        }
+    }
 
     // Return color with antialiased alpha, modulated by clip alpha
     return vec4<f32>(in.color.rgb, in.color.a * alpha * clip_alpha);

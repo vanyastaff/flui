@@ -1037,3 +1037,143 @@ fn warm_frame_graph_with_200_transients_allocates_nothing() {
         "warm 200-transient FrameGraph build + compile + materialize + release after 1 warm-up frame must perform 0 heap allocations, got {spent:?}"
     );
 }
+
+/// A warm frame that records a `ClipRRect`-clipped `FragmentProgram` quad fill
+/// and a `fill_past_box` nine-cell mesh fill allocates nothing on the heap:
+/// `fill_past_box` builds its 16 unit vertices on the stack, references the
+/// compile-time 54-index grid, and stores `ShaderFillOp` inline in `DrawItem`.
+///
+/// Red-check: build `positions` or `indices` in `DrawBatcher::fill_past_box`
+/// with `Vec`, or box `ShaderFillOp` in `DrawItem::ShaderFill`, and the
+/// measured recording allocates.
+#[test]
+fn warm_clipped_fragment_program_and_fill_past_box_allocate_nothing() {
+    let _guard = HEAP_LOCK.lock();
+    use std::sync::Arc;
+
+    use flui_engine::{
+        testing::{FrameEncoder, FramePainter, record_fill_past_box},
+        wgpu,
+    };
+    use flui_foundation::geometry::{RRect, Radius, Rect};
+    use flui_painting::{
+        paint::{Clip, FragmentProgram, Paint, Shader},
+        styling::Color,
+    };
+
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
+    let adapter = match pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        apply_limit_buckets: false,
+        ..Default::default()
+    })) {
+        Ok(adapter) => adapter,
+        Err(error) => {
+            assert!(
+                std::env::var_os("FLUI_REQUIRE_GPU").is_none(),
+                "FLUI_REQUIRE_GPU is set, but no GPU adapter was available: {error}"
+            );
+            eprintln!("warm fragment program allocation test skipped: no GPU adapter ({error})");
+            return;
+        }
+    };
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some("Warm fragment program allocation test"),
+        ..Default::default()
+    }))
+    .expect("allocation test device");
+    let device = Arc::new(device);
+    let queue = Arc::new(queue);
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let target = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("Warm fragment program target"),
+        size: wgpu::Extent3d {
+            width: 256,
+            height: 256,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+    let mut painter = FramePainter::with_shared_device(
+        Arc::clone(&device),
+        Arc::clone(&queue),
+        format,
+        (256, 256),
+    );
+
+    let program = FragmentProgram::try_new(
+        "warm_past_box",
+        "fn flui_fragment(_fc: vec2<f32>, uv: vec2<f32>) -> vec4<f32> {
+            return vec4<f32>(uv.x, uv.y, 0.5, 1.0);
+        }",
+        0,
+    )
+    .expect("valid fragment program");
+    let paint = Paint::fill(Color::WHITE).with_shader(Shader::fragment(program.shader()));
+    let clip_box = RRect::from_rect_and_radius(
+        Rect::from_xywh(8.0, 8.0, 240.0, 240.0),
+        Radius::circular(16.0),
+    );
+    let uv_box = Rect::from_xywh(32.0, 32.0, 120.0, 96.0);
+    let cover = Rect::from_xywh(16.0, 16.0, 152.0, 128.0);
+
+    let record_once = |painter: &mut FramePainter| {
+        painter.save();
+        painter.clip_rrect(clip_box, Clip::AntiAlias);
+        painter.draw_rect(uv_box, &paint);
+        assert!(
+            record_fill_past_box(painter, uv_box, cover, &paint),
+            "fragment program past-box fill is handled"
+        );
+        painter.restore();
+    };
+
+    for _ in 0..3 {
+        painter.begin_frame().expect("warmup begin");
+        record_once(&mut painter);
+        let mut encoder = FrameEncoder::new(&device, Some("warmup"));
+        painter
+            .render_to_view(&view, &mut encoder)
+            .expect("warmup encode");
+        queue.submit(encoder.finish());
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        painter.finish_frame();
+    }
+    let _ = painter.take_pipeline_builds();
+
+    painter.begin_frame().expect("measured begin");
+    let (spent, ()) = HeapCounts::during(|| record_once(&mut painter));
+    eprintln!(
+        "warm clipped fragment program + fill_past_box recording: {} allocations, {} bytes",
+        spent.allocations, spent.allocated_bytes
+    );
+    assert_eq!(
+        (
+            spent.allocations,
+            spent.reallocations,
+            spent.allocated_bytes
+        ),
+        (0, 0, 0),
+        "warm clipped fragment program and fill_past_box recording allocated: {spent:?}"
+    );
+
+    let mut encoder = FrameEncoder::new(&device, Some("measured"));
+    painter
+        .render_to_view(&view, &mut encoder)
+        .expect("measured encode");
+    assert_eq!(
+        painter.take_pipeline_builds(),
+        0,
+        "warm fragment program replay must compile 0 pipelines mid-frame"
+    );
+    queue.submit(encoder.finish());
+    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    painter.finish_frame();
+}

@@ -69,8 +69,18 @@ fn gradientStopCount(word: u32) -> u32 {
 }
 
 /// The primitive's own edge coverage: the rounded box's for a quad, full for
-/// a mesh. The caller evaluates `box_alpha` from screen derivatives it took
-/// in uniform control flow (`ScreenDerivatives`).
-fn gradientEdgeCoverage(word: u32, box_alpha: f32) -> f32 {
-    return select(box_alpha, 1.0, (word & GRADIENT_MESH_BIT) != 0u);
+/// a mesh. `derivatives` are `p`'s screen derivatives, taken in uniform
+/// control flow (`ScreenDerivatives`) before the clip and this call.
+fn gradientEdgeCoverage(
+    word: u32,
+    p: vec2<f32>,
+    derivatives: ScreenDerivatives,
+    half: vec2<f32>,
+    rx: vec4<f32>,
+    ry: vec4<f32>,
+) -> f32 {
+    if ((word & GRADIENT_MESH_BIT) != 0u) {
+        return 1.0;
+    }
+    return ellipticalRoundedBoxCoverage(p, derivatives, half, rx, ry);
 }
