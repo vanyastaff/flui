@@ -80,7 +80,10 @@ impl FramePainter {
         let Some(output_bounds) = affine.map_bounds(bounds)? else {
             return Ok(());
         };
-        if output_bounds.is_empty() || !output_bounds.intersects(&self.viewport_bounds()) {
+        let domain = self
+            .filter_desired_output()
+            .unwrap_or_else(|_| self.viewport_bounds());
+        if output_bounds.is_empty() || !output_bounds.intersects(&domain) {
             return Ok(());
         }
         if !matches!(

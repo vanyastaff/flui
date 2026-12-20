@@ -66,7 +66,7 @@
 | T34. Обход слоёв: кусок с ошибкой вне кадра, одна стопка состояния | нет | [ADR-0463](../../../adr/ADR-0463-a-layer-that-fails-to-record-is-left-out-of-its-frame-and-the-walk-restores-the-state-it-entered-with.md), принят | сделана, кроме долга внешней текстуры у реестра (§3), освобождения слотов глифов, одного преобразования `ImageFilter`, охранника `offscreen.rs` и теста в поверхности сетки: записи в `docs/gaps.md`; проверка в разделе задачи | нет |
 | T35. Запись и воспроизведение: мёртвое состояние и привязки тёплого кадра | нет | не нужен | не начата | T1, T13 |
 | T36. Граф проходов: мёртвое планирование, корзины размеров | нет | не нужен | не начата | T1 |
-| T37. Оффскрины слоёв по содержимому и свёртка непрозрачности | нет | не нужен (внутри ADR-0102 §6) | не начата | T1 |
+| T37. Оффскрины слоёв по содержимому и свёртка непрозрачности | нет | не нужен (внутри ADR-0102 §6) | код на ветке `engine/layer-offscreen-and-opacity`: `offscreen_layer_bounds` (`2 304 B` на иконке 24×24 в 3840×2160 против `33 177 600 B` у `BlendMode::Src`), прообраз выхода для `Blur`/`Dilate`/`Erode`/`Transform`/`Compose` в частичном кадре и при не-`Decal` размытии, свёртка `alpha == 0.0` и непересекающихся `SrcOver`-примитивов внутри `ClipChain::axis_aligned_interior`, точный порог `>= 1.0` без `f32::EPSILON` (раздел T37, «Проверка сделанного») | T1 |
 | T38. Сетки путей на GPU | EC24 | [ADR-0466](../../../adr/ADR-0466-a-cached-path-mesh-above-a-size-lives-on-the-gpu-and-a-draw-of-it-uploads-only-its-transform-and-colour.md), предложен | не начата | T1, T13 |
 | T39. Краска: одно правило градиента, отказы вместо пропусков | EC5 | не нужен | код на ветке `engine/paint-one-gradient-rule` (раздел T39, «Сделано»); счётчик `shader_images_missing` ждёт принятия ADR-0467 | T1, T26 |
 | T40. Размытие маски на заливке шейдером, счёт для текста и изображений | EC15 | ADR-0455, реализован | сделана (`draw_mask_blurred_shader`, `device_blur_scales`, `RefusedOps::dropped_mask_filters`, `mask_filter_shapes_blur_strokes_and_every_blend_mode`, `anisotropic_and_sheared_shapes_take_per_axis_mask_sigma`, `a_blurred_point_repaints_its_full_halo_on_partial_damage`; тесты в разделе T40, «Проверка») | T29 |
@@ -106,7 +106,7 @@
 | 9 | Запись и воспроизведение | 4 | нет | T35, T13 | D: новая запись не нужна, инвалидация в ADR-0461 | IMPROVE | [ADR-0461](../../../adr/ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md) §3 |
 | 10 | Путь кадра и граф проходов | 2 | нет | T25, T36 | D: новая запись не нужна, правки ADR-0460 и ADR-0461 | IMPROVE (граф без планирования, долг в четырёх записях) | [ADR-0460](../../../adr/ADR-0460-a-frames-gpu-errors-reach-its-outcome-and-one-classification-and-one-owner-of-owed-damage-decide-the-retry.md) §1, §3; [ADR-0461](../../../adr/ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md) §2, §4 |
 | 11 | Повреждения и частичный кадр | 17 | M36, M37 | T6, T28 | E: запись предложена | IMPROVE (рисование на месте в одной отправке) | [ADR-0464](../../../adr/ADR-0464-a-retained-frame-draws-into-its-retained-image-in-place-inside-its-one-submission.md) |
-| 12 | Композиция слоёв | 18 | M35, M39 | T17, T18, T37 | F: код T17 и T18 под принятыми записями; T37 не начата | IMPROVE | [ADR-0465](../../../adr/ADR-0465-a-canvas-op-recorded-under-a-perspective-row-is-refused-at-recording-and-perspective-is-drawn-by-a-transform-layer.md) |
+| 12 | Композиция слоёв | 18 | M35, M39 | T17, T18, T37 | G: T17 и T18 сделаны под принятыми записями; код и тесты T37 на ветке `engine/layer-offscreen-and-opacity` | IMPROVE | [ADR-0465](../../../adr/ADR-0465-a-canvas-op-recorded-under-a-perspective-row-is-refused-at-recording-and-perspective-is-drawn-by-a-transform-layer.md) |
 | 13 | Геометрия | 5 | M3, M6, M7 | T27, T38, T8 | E: ADR-0466 предложен; T8 сделана по принятому ADR-0457 | IMPROVE | [ADR-0466](../../../adr/ADR-0466-a-cached-path-mesh-above-a-size-lives-on-the-gpu-and-a-draw-of-it-uploads-only-its-transform-and-colour.md) |
 | 14 | Тесселяция | 6 | M4, M5 | T7 (митра, точки), T45 | G: код и тесты слиты (#4115); новая запись не нужна, ADR-0455 §3, §4 переписан | IMPROVE (открытая ломаная, охват митры, lyon 1.0.23) | [ADR-0455](../../../adr/ADR-0455-paint-carries-mask-blur-miter-limit-and-point-cap-shape.md) §3, §4 |
 | 15 | SDF | 7 | M1, M2, M19 | T3, T46, T47, T48, T49 | G: ADR-0479 принят, T3, T46, T47 и T49 на main, T48 на ветке `engine/sdf-shader-cost` | IMPROVE (тень формы, тонкие формы, цена шейдера) | [ADR-0427](../../../adr/ADR-0427-a-rounded-box-and-its-concentric-border-are-one-analytic-instance-and-early-z-reorders-runs-that-do-not-overlap.md) |
@@ -2019,6 +2019,38 @@
   непересекающимися прямоугольниками под клипом прокрутки не берёт оффскрина; слой с альфой 0 под
   клипом ничего не записывает; альфа `1.0 - f32::EPSILON / 2` берёт слой; readback каждого
   случая против того же кадра без свёртки.
+- **Сделано:**
+  - единая функция `offscreen_layer_bounds` (`painter/bounds.rs`) сжимает вложение слоя до
+    `layer_content_bounds ∩ region` при `BlendMode::keeps_destination_under_transparent_source` и
+    попиксельных фильтрах без засветки прозрачного чёрного (`Matrix` с конечными весами и
+    `m[19] <= 0.0`, `ColorAdjustment`, `ColorLut`, `Gamma`, `ColorFilter::Mode` с нулевым множителем
+    источника на прозрачном фоне, включая `Modulate`), сохраняя полную область ADR-0102 §6 для
+    разрушающих режимов и фильтров, меняющих прозрачный чёрный; `sdf_box_bounds` и `circle_bounds`
+    учитывают полное расширение вершинного квада SDF под сдвигом и `subpixelShape` под поворотом,
+    а `layer_geometric_bounds` даёт точные геометрические границы без бахромы сглаживания для
+    `u.content_rect_uv` у `TileMode::Clamp`, `Repeat` и `Mirror`;
+  - `save_layer_with_filter` и `save_layer_clipped` (`painter/layer.rs`) проходят через
+    `composite_region` и `composite_clip`; `filter_desired_output` и `queue_image_filter`
+    (`painter/image_filter.rs`) пересекают видимый выход со всеми охватывающими областями и клипами
+    слоёв перед обратным проходом `required_input`, удерживая область источника в кадре эпохи для
+    `Clamp`, `Repeat` и `Mirror` даже при непересекающемся внешнем клипе;
+  - `try_elide_opacity_segment` (`painter/opacity_elision.rs`) первой проверкой отбрасывает
+    `opacity <= 0.0` в режимах, сохраняющих назначение, сворачивает до 64 непересекающихся
+    `SrcOver`-рисунков `Rect`/`Circle`/`Glyph` внутри `ClipChain::axis_aligned_interior`
+    (`record/clip_chain.rs`, обходящего всю цепочку до корня) с пересечением ножниц родителя, а
+    `layers::compositor::composites` убирает допуск `f32::EPSILON` в пользу единого порога `>= 1.0`.
+- **Проверка сделанного:**
+  `fading_24px_icon_in_4k_window_sizes_offscreen_to_content_while_src_keeps_region` (`2 304 B`
+  `ICON_4K_TRANSIENT_BYTES` против `33 177 600 B` `FULL_4K_TRANSIENT_BYTES`),
+  `blur_and_composed_filters_in_partial_frame_size_input_from_output_preimage`,
+  `disjoint_rects_under_scroll_clip_and_damage_scissor_allocate_zero_offscreens` (`0` оффскринов),
+  `zero_alpha_under_clip_records_nothing_and_sub_epsilon_below_one_takes_a_layer`
+  (`SUB_EPSILON_BELOW_ONE`),
+  `content_sized_offscreens_and_clipped_opacity_elision_match_reference_readback`,
+  `scaled_tiled_blurs_keep_unpadded_geometric_domain_without_transparent_gutter`,
+  `tiled_blurs_inside_clipped_opacity_retain_disjoint_source_domain`,
+  `rotated_subpixel_and_sheared_rects_under_clip_keep_group_isolation_and_full_fringe`,
+  `empty_inner_rect_under_difference_or_non_rect_ancestor_returns_none`.
 
 ### T38. Сетки путей на GPU
 

@@ -25,6 +25,10 @@ fn layer_filter_and_clip_mask(painter: &mut FramePainter) {
         Rect::from_xywh(4.0, 4.0, 24.0, 24.0),
         &Paint::fill(Color::RED),
     );
+    painter.draw_rect(
+        Rect::from_xywh(10.0, 10.0, 18.0, 18.0),
+        &Paint::fill(Color::BLUE),
+    );
     painter.restore_layer();
     painter.save_layer_with_image_filter(ImageFilterSpec::Blur {
         sigma_x: 2.0,

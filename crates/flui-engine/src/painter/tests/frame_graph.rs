@@ -688,3 +688,278 @@ fn a_layer_over_a_backdrop_and_an_image_filter_binds_less_than_the_pool_path() {
     );
     painter.resources.release_frame_graph();
 }
+
+const ICON_4K_TRANSIENT_BYTES: u64 = 24 * 24 * 4;
+const FULL_4K_TRANSIENT_BYTES: u64 = 3840 * 2160 * 4;
+
+fn lower_4k_scene(
+    scene: &flui_layer::Scene,
+    partial: Option<Rect<f64>>,
+) -> (FramePainter, Vec<DrawItem>, (u64, u64)) {
+    let (device, queue) = crate::tests::support::noop_device_and_queue();
+    let size = (3840, 2160);
+    let mut painter = FramePainter::with_shared_device(device, queue, FORMAT, size);
+    painter.begin_frame().expect("begin_frame");
+    let region = partial.map(|r| {
+        let rect = flui_layer::DamageRect::try_covering(r, size)
+            .expect("finite damage")
+            .expect("damage inside surface");
+        flui_layer::Region::new(rect)
+    });
+    crate::frame::protocol::record_frame_content(
+        &mut painter,
+        scene,
+        region.as_ref(),
+        crate::record::cache::CachePolicy::Enabled,
+        crate::frame::clear::ClearColor::default(),
+    )
+    .expect("record_frame_content");
+    painter.finish_current_segment();
+    let mut items = std::mem::take(&mut painter.draw_order);
+    painter
+        .resources
+        .lower_frame(
+            &mut items,
+            crate::graph::frame::FrameAttachment {
+                origin: AttachmentOrigin::ROOT,
+                size,
+                backing: Some(size),
+            },
+            FORMAT,
+            8192,
+        )
+        .expect("lower_frame");
+    let bytes = transient_bytes(painter.resources.frame_graph().graph());
+    (painter, items, bytes)
+}
+
+fn overlapping_24px_icon() -> flui_painting::DisplayList {
+    let mut canvas = flui_painting::Canvas::new();
+    canvas.draw_rect(
+        Rect::from_xywh(100.0, 200.0, 16.0, 16.0),
+        &Paint::fill(Color::rgba(220, 50, 50, 255)),
+    );
+    canvas.draw_rect(
+        Rect::from_xywh(108.0, 208.0, 16.0, 16.0),
+        &Paint::fill(Color::rgba(50, 100, 230, 255)),
+    );
+    canvas.finish()
+}
+
+#[test]
+fn fading_24px_icon_in_4k_window_sizes_offscreen_to_content_while_src_keeps_region() {
+    use flui_foundation::geometry::Offset;
+    use flui_layer::{
+        ColorFilterLayer, ImageFilterLayer, Layer, LayerTree, OpacityLayer, PictureLayer, Scene,
+    };
+    use flui_painting::paint::{ColorAdjustment, ColorFilter, ColorLut, ColorMatrix, ImageFilter};
+
+    // 1. 24x24 fading icon in a 3840x2160 window takes a 24x24 offscreen.
+    let mut fading_tree = LayerTree::new(Layer::from(OpacityLayer::new(0.5)));
+    fading_tree.push_child(
+        fading_tree.root(),
+        Layer::from(PictureLayer::new(overlapping_24px_icon())),
+    );
+    let (mut painter, items, (declared, bound)) = lower_4k_scene(&Scene::new(fading_tree), None);
+    let [DrawItem::OpacityLayer(fading)] = items.as_slice() else {
+        panic!("expected one OpacityLayer for overlapping fading icon");
+    };
+    assert_eq!(fading.bounds, Rect::from_xywh(100.0, 200.0, 24.0, 24.0));
+    assert_eq!(
+        (declared, bound),
+        (ICON_4K_TRANSIENT_BYTES, ICON_4K_TRANSIENT_BYTES)
+    );
+    painter.resources.release_frame_graph();
+
+    // 2. BlendMode::Src of the same 24x24 icon keeps the full 3840x2160 region.
+    let mut src_tree = LayerTree::new(Layer::from(OpacityLayer::with_blend(
+        0.5,
+        Offset::ZERO,
+        BlendMode::Src,
+    )));
+    src_tree.push_child(
+        src_tree.root(),
+        Layer::from(PictureLayer::new(overlapping_24px_icon())),
+    );
+    let (mut src_painter, src_items, (src_declared, _)) =
+        lower_4k_scene(&Scene::new(src_tree), None);
+    let [DrawItem::OpacityLayer(src_layer)] = src_items.as_slice() else {
+        panic!("expected one OpacityLayer for BlendMode::Src");
+    };
+    assert_eq!(src_layer.bounds, Rect::from_xywh(0.0, 0.0, 3840.0, 2160.0));
+    assert_eq!(src_declared, FULL_4K_TRANSIENT_BYTES);
+    src_painter.resources.release_frame_graph();
+
+    // 3. Per-pixel filters that keep transparent black transparent size to 24x24.
+    let mut sepia = identity_matrix();
+    sepia[0] = 0.393;
+    sepia[1] = 0.769;
+    sepia[2] = 0.189;
+    for filter in [
+        ColorFilter::Matrix(ColorMatrix { values: sepia }),
+        ColorFilter::Mode {
+            color: Color::rgba(255, 128, 0, 200),
+            blend_mode: BlendMode::SrcIn,
+        },
+        ColorFilter::LinearToSrgbGamma,
+    ] {
+        let mut tree = LayerTree::new(Layer::from(ColorFilterLayer::new(filter)));
+        tree.push_child(
+            tree.root(),
+            Layer::from(PictureLayer::new(overlapping_24px_icon())),
+        );
+        let (mut p, filter_items, (filter_declared, _)) = lower_4k_scene(&Scene::new(tree), None);
+        let [DrawItem::OpacityLayer(layer)] = filter_items.as_slice() else {
+            panic!("expected one filtered OpacityLayer for {filter:?}");
+        };
+        assert_eq!(layer.bounds, Rect::from_xywh(100.0, 200.0, 24.0, 24.0));
+        // Content target (24x24) + filtered target (24x24).
+        assert_eq!(filter_declared, 2 * ICON_4K_TRANSIENT_BYTES);
+        p.resources.release_frame_graph();
+    }
+
+    let mut lut_bytes = [0_u8; 1024];
+    for i in 0..256 {
+        lut_bytes[i * 4] = i as u8;
+        lut_bytes[i * 4 + 1] = i as u8;
+        lut_bytes[i * 4 + 2] = i as u8;
+        lut_bytes[i * 4 + 3] = i as u8;
+    }
+    let transparent_preserving_lut = ColorLut::try_from_1d_rgba8(lut_bytes).expect("valid 1D LUT");
+    for img_filter in [
+        ImageFilter::ColorAdjust(ColorAdjustment::Brightness(0.1)),
+        ImageFilter::ColorLut(transparent_preserving_lut),
+    ] {
+        let mut tree = LayerTree::new(Layer::from(ImageFilterLayer::new(img_filter.clone())));
+        tree.push_child(
+            tree.root(),
+            Layer::from(PictureLayer::new(overlapping_24px_icon())),
+        );
+        let (mut p, _, (img_declared, _)) = lower_4k_scene(&Scene::new(tree), None);
+        assert_eq!(
+            img_declared,
+            2 * ICON_4K_TRANSIENT_BYTES,
+            "transparent-preserving {img_filter:?} must size transients to 24x24"
+        );
+        p.resources.release_frame_graph();
+    }
+
+    // 4. Per-pixel filters that turn transparent black visible keep the full 4K region.
+    let mut alpha_offset = identity_matrix();
+    alpha_offset[19] = 0.25;
+    for modifying in [
+        ColorFilter::Matrix(ColorMatrix {
+            values: alpha_offset,
+        }),
+        ColorFilter::Mode {
+            color: Color::rgba(10, 20, 30, 128),
+            blend_mode: BlendMode::SrcOver,
+        },
+    ] {
+        let mut tree = LayerTree::new(Layer::from(ColorFilterLayer::new(modifying)));
+        tree.push_child(
+            tree.root(),
+            Layer::from(PictureLayer::new(overlapping_24px_icon())),
+        );
+        let (mut p, mod_items, (mod_declared, _)) = lower_4k_scene(&Scene::new(tree), None);
+        let [DrawItem::OpacityLayer(layer)] = mod_items.as_slice() else {
+            panic!("expected one filtered OpacityLayer for {modifying:?}");
+        };
+        assert_eq!(layer.bounds, Rect::from_xywh(0.0, 0.0, 3840.0, 2160.0));
+        assert_eq!(mod_declared, 2 * FULL_4K_TRANSIENT_BYTES);
+        p.resources.release_frame_graph();
+    }
+}
+
+#[test]
+fn blur_and_composed_filters_in_partial_frame_size_input_from_output_preimage() {
+    use flui_layer::{ImageFilterLayer, Layer, LayerTree, PictureLayer, Scene};
+    use flui_painting::{
+        Canvas,
+        paint::{ImageFilter, ImageSampling, ImageTransform},
+    };
+
+    let damage = Rect::from_xywh(100.0, 100.0, 80.0, 80.0);
+
+    // 1. Small 24x24 widget blurred in a partial 4K frame allocates only its
+    // preimage neighborhood, never the 3840x2160 viewport.
+    let mut small = Canvas::new();
+    small.draw_rect(
+        Rect::from_xywh(120.0, 120.0, 24.0, 24.0),
+        &Paint::fill(Color::RED),
+    );
+    let mut blur_tree = LayerTree::new(Layer::from(ImageFilterLayer::new(ImageFilter::blur(4.0))));
+    blur_tree.push_child(
+        blur_tree.root(),
+        Layer::from(PictureLayer::new(small.finish())),
+    );
+    let (mut blur_painter, blur_items, (blur_declared, _)) =
+        lower_4k_scene(&Scene::new(blur_tree), Some(damage));
+    let blur_op = blur_items
+        .iter()
+        .find_map(|item| match item {
+            DrawItem::Filter(op) => Some(op),
+            _ => None,
+        })
+        .expect("FilterOp emitted for partial-frame blur");
+    assert!(
+        blur_op.fb_dim.0 <= 64 && blur_op.fb_dim.1 <= 64,
+        "small widget blur fb_dim {:?} must stay within its local preimage, not 3840x2160",
+        blur_op.fb_dim
+    );
+    assert!(blur_declared < 64 * 64 * 4 * 4);
+    blur_painter.resources.release_frame_graph();
+
+    // 2. Composed `Transform(translate(12, -8))` over `Compose([Dilate(3), Blur(4)])`
+    // over a full-4K child draw in a partial 80x80 damage rect sizes its input
+    // offscreen from the preimage of `damage` under the composed map rather
+    // than allocating 3840x2160.
+    let mut wide = Canvas::new();
+    wide.draw_rect(
+        Rect::from_xywh(0.0, 0.0, 3840.0, 2160.0),
+        &Paint::fill(Color::rgba(40, 120, 240, 255)),
+    );
+    let translate =
+        ImageTransform::try_new(1.0, 0.0, 0.0, 1.0, 12.0, -8.0).expect("finite translation");
+    let composed = ImageFilter::Compose(vec![
+        ImageFilter::Transform {
+            transform: translate,
+            sampling: ImageSampling::Linear,
+        },
+        ImageFilter::Dilate { radius: 3.0 },
+        ImageFilter::blur(4.0),
+    ]);
+    let mut composed_tree = LayerTree::new(Layer::from(ImageFilterLayer::new(composed)));
+    composed_tree.push_child(
+        composed_tree.root(),
+        Layer::from(PictureLayer::new(wide.finish())),
+    );
+    let (mut comp_painter, comp_items, (comp_declared, _)) =
+        lower_4k_scene(&Scene::new(composed_tree), Some(damage));
+    let comp_op = comp_items
+        .iter()
+        .find_map(|item| match item {
+            DrawItem::Filter(op) => Some(op),
+            _ => None,
+        })
+        .expect("FilterOp emitted for partial-frame composed filter");
+    // Damage 82x82 (1-px AA margin) + Dilate(3) + Blur(4) + border <= 132x132.
+    assert!(
+        comp_op.fb_dim.0 <= 132 && comp_op.fb_dim.1 <= 132,
+        "composed partial-frame filter fb_dim {:?} must size to damage preimage, not 3840x2160",
+        comp_op.fb_dim
+    );
+    // Input shifted by inverse of (+12, -8), so fb_origin lies near (99 - 12 - 15, 99 + 8 - 15) = (72, 92).
+    assert!(
+        comp_op.fb_origin.x >= 66 && comp_op.fb_origin.x <= 78,
+        "preimage x-origin {} must reflect inverse translation -12",
+        comp_op.fb_origin.x
+    );
+    assert!(
+        comp_op.fb_origin.y >= 86 && comp_op.fb_origin.y <= 98,
+        "preimage y-origin {} must reflect inverse translation +8",
+        comp_op.fb_origin.y
+    );
+    assert!(comp_declared < FULL_4K_TRANSIENT_BYTES / 100);
+    comp_painter.resources.release_frame_graph();
+}
