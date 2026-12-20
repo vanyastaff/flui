@@ -135,6 +135,9 @@ fn try_blend_through_an_anti_aliased_clip(
         .with_anti_alias(false)
         .with_blend_mode(mode);
     if let Some(shader) = shader {
+        // `Paint::color` alpha scales its gradient stops; an opaque paint
+        // draws the `[SOURCE, SOURCE]` gradient at `SOURCE`.
+        source.color = Color::WHITE;
         source = source.with_shader(shader);
     }
     let full_surface = Rect::from_xywh(0.0, 0.0, f64::from(SIDE as f32), f64::from(SIDE as f32));

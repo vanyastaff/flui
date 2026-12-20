@@ -102,7 +102,8 @@ impl FramePainter {
                 Shader::LinearGradient { .. }
                 | Shader::RadialGradient { .. }
                 | Shader::SweepGradient { .. } => {
-                    validate_gradient_payload(shader, source_bounds)?;
+                    validate_gradient_payload(shader, source_bounds)
+                        .map_err(|_| crate::Error::UnsupportedMaskShader)?;
                     Paint::fill(flui_painting::styling::Color::WHITE).with_shader(shader.clone())
                 }
                 _ => return Err(crate::Error::UnsupportedMaskShader),

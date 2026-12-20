@@ -275,6 +275,13 @@ fn radial_circles(
     if radius < 0.0 || focal_radius < 0.0 {
         return Err(GeometryError::InvalidRadius);
     }
+    if (radius != 0.0 && (radius.recip() as f32 == 0.0))
+        || (focal_radius != 0.0 && (focal_radius.recip() as f32 == 0.0))
+    {
+        return Err(GeometryError::Unrepresentable {
+            context: "radial normalization",
+        });
+    }
     if focal == center && focal_radius == radius && focal_radius != 0.0 {
         return Err(GeometryError::Unrepresentable {
             context: "coincident radial circles",
