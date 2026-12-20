@@ -73,11 +73,55 @@ impl ReplayContext<'_> {
 }
 
 struct CapturedExternalBinding {
-    // Strong identity prevents allocation-pointer ABA while the cache lives.
-    _lease: crate::resources::external_textures::ExternalAllocationLease,
+    // Weak identity avoids keeping an unregistered allocation alive past GPU
+    // completion while preventing allocation-pointer ABA while the cache entry lives.
+    allocation: crate::resources::external_textures::ExternalWeakAllocation,
     binding: wgpu::BindGroup,
-    charge: Arc<crate::device::domain::PreparedPermit>,
+    charge: Option<Arc<crate::device::domain::PreparedPermit>>,
     last_enrolled_epoch: Option<u64>,
+}
+
+fn segment_gradient_stop_rows(
+    segment: &crate::record::command_ir::DrawSegment,
+    max_rows: u32,
+) -> u32 {
+    let stops = bytemuck::cast_slice::<_, u8>(&segment.current_gradient_stops);
+    if stops.is_empty() {
+        return 0;
+    }
+    crate::pipelines::effects::gradient_stop_rows(stops.len(), max_rows).unwrap_or(0)
+}
+
+fn count_gradient_stop_rows(items: &[DrawItem], max_rows: u32) -> u32 {
+    let mut total = 0_u32;
+    for item in items {
+        let added = match item {
+            DrawItem::Segment(segment) => segment_gradient_stop_rows(segment, max_rows),
+            DrawItem::OpacityLayer(layer) => count_gradient_stop_rows(&layer.items, max_rows)
+                .saturating_add(segment_gradient_stop_rows(&layer.final_segment, max_rows)),
+            DrawItem::AdvancedShape(op) => segment_gradient_stop_rows(&op.segment, max_rows),
+            DrawItem::Filter(op) => count_gradient_stop_rows(&op.items, max_rows)
+                .saturating_add(segment_gradient_stop_rows(&op.input, max_rows)),
+            DrawItem::Spatial(op) => {
+                let surfaces = match &op.payload {
+                    crate::scene3d::SpatialPayload::Scene3d { live_surfaces, .. } => live_surfaces,
+                    crate::scene3d::SpatialPayload::CardScene3d { card_surfaces, .. } => {
+                        card_surfaces
+                    }
+                };
+                surfaces.iter().flatten().fold(0_u32, |acc, surface| {
+                    acc.saturating_add(count_gradient_stop_rows(&surface.items, max_rows))
+                        .saturating_add(segment_gradient_stop_rows(
+                            &surface.final_segment,
+                            max_rows,
+                        ))
+                })
+            }
+            DrawItem::Backdrop(_) | DrawItem::PathShadow(_) | DrawItem::ShaderFill(_) => 0,
+        };
+        total = total.saturating_add(added).min(max_rows);
+    }
+    total
 }
 
 /// Owns the five GPU plumbing fields, the per-frame texture-instance scratch
@@ -115,8 +159,8 @@ pub(super) struct GpuReplay {
     pub(super) identity_clip_table_bind_group: wgpu::BindGroup,
     /// Lazily created static bind group for unclipped tessellated draws (`ResolvedClip::NONE`).
     pub(super) identity_tess_clip_bind_group: Option<wgpu::BindGroup>,
-    /// Per-frame monotonic pool of gradient-stop textures and bind groups.
-    pub(super) gradient_stops: flush::ordered::GradientStopPool,
+    /// Transient frame-wide ramp texture of gradient stops.
+    pub(super) gradient_stops: flush::ordered::GradientStopRamp,
     /// Painter's-Order Early-Z depth attachment LRU and compact instance arenas.
     pub(super) early_z: flush::early_z::EarlyZState,
     /// Target clip-binding caches, coverage-mask lowering scratch, and frame mask textures.
@@ -243,7 +287,7 @@ impl GpuReplay {
             viewport_bind_group,
             identity_clip_table_bind_group,
             identity_tess_clip_bind_group: None,
-            gradient_stops: flush::ordered::GradientStopPool::new(),
+            gradient_stops: flush::ordered::GradientStopRamp::new(),
             early_z: flush::early_z::EarlyZState::new(),
             clips,
             image_bindings: flush::ImageBindGroupCache::new(),
@@ -327,7 +371,7 @@ impl GpuReplay {
         self.external_bindings.clear();
         self.external_bindings.shrink_to_fit();
         self.glyph_bind_group = None;
-        self.gradient_stops.reclaim_critical();
+        self.gradient_stops.release_scratch();
         self.early_z.release_scratch();
         self.identity_tess_clip_bind_group = None;
     }
@@ -339,7 +383,15 @@ impl GpuReplay {
         // Release the cloned glyph atlas bind group so a subsequent atlas grow
         // or Critical reset drops the old GPU pages immediately.
         self.glyph_bind_group = None;
-        self.external_bindings.clear();
+        self.external_bindings.retain(|_, captured| {
+            if captured.allocation.is_alive() {
+                captured.charge = None;
+                captured.last_enrolled_epoch = None;
+                true
+            } else {
+                false
+            }
+        });
         self.clips.finish_frame(pool);
         self.gradient_stops.finish_frame();
     }
@@ -405,6 +457,18 @@ impl GpuReplay {
         initial_load: wgpu::LoadOp<wgpu::Color>,
     ) -> Result<()> {
         self.clips.begin_submit();
+        self.external_bindings
+            .retain(|_, captured| captured.allocation.is_alive());
+        let max_rows = device.limits().max_texture_dimension_2d;
+        let total_stop_rows = count_gradient_stop_rows(items, max_rows);
+        self.gradient_stops.reserve_frame_rows(
+            device,
+            &pipelines.gradient_bind_group_layout,
+            resources,
+            encoder,
+            total_stop_rows,
+            max_rows,
+        )?;
         resources
             .texture_cache_mut()
             .encode_pending_mipmaps(encoder);
@@ -556,30 +620,41 @@ impl GpuReplay {
                     img_shader.filter_quality,
                     Some(FilterQuality::Medium | FilterQuality::High)
                 );
-                let (view, atlas_uv, mip_count, is_standalone, range) = match resources
-                    .texture_cache_mut()
-                    .load_image_with_options(image, wants_mips)
-                {
-                    Ok(entry) => (
-                        entry.view.clone(),
-                        entry.uv_rect.unwrap_or([0.0, 0.0, 1.0, 1.0]),
-                        entry.mip_count,
-                        entry.uv_rect.is_none(),
-                        entry.range.clone(),
-                    ),
-                    // The cache warned once when it stored the refusal.
-                    Err(crate::resources::texture_cache::TextureLoadError::Refused(_)) => {
-                        return Ok(());
-                    }
-                    // An image larger than the texture side is tiled only by an
-                    // image draw; the shader samples one texture. Reported when the
-                    // frame is finished.
-                    Err(error) => {
-                        resources.texture_cache_mut().note_unsampled(
-                            crate::resources::texture_cache::WholeImageReader::ImageShader,
-                            error,
-                        );
-                        return Ok(());
+                let (view, atlas_uv, mip_count, is_standalone, range) = {
+                    let (cache, ledger) = resources.texture_cache_and_memory_mut();
+                    match cache.load_image_admitted(image, wants_mips, ledger) {
+                        Ok(entry) => (
+                            entry.view.clone(),
+                            entry.uv_rect.unwrap_or([0.0, 0.0, 1.0, 1.0]),
+                            entry.mip_count,
+                            entry.uv_rect.is_none(),
+                            entry.range.clone(),
+                        ),
+                        // The cache warned once when it stored the refusal.
+                        Err(crate::resources::texture_cache::TextureLoadError::Refused(_)) => {
+                            return Ok(());
+                        }
+                        Err(crate::resources::texture_cache::TextureLoadError::HardLimit {
+                            resource,
+                            requested,
+                            limit,
+                        }) => {
+                            return Err(crate::error::Error::PreparedResourceLimit {
+                                resource,
+                                requested,
+                                limit,
+                            });
+                        }
+                        // An image larger than the texture side is tiled only by an
+                        // image draw; the shader samples one texture. Reported when the
+                        // frame is finished.
+                        Err(error) => {
+                            cache.note_unsampled(
+                                crate::resources::texture_cache::WholeImageReader::ImageShader,
+                                error,
+                            );
+                            return Ok(());
+                        }
                     }
                 };
                 let range = range.unwrap_or_else(|| resources.texture_cache().sdr_range().clone());
@@ -746,6 +821,7 @@ impl GpuReplay {
                         frag_pipes.image_sampler.bind()
                     };
                     let [range_map, range_uniform] = range.entries();
+                    encoder.count_bind_group_creations(1);
                     let bg1 = device.create_bind_group(&wgpu::BindGroupDescriptor {
                         label: Some("FLUI ImageShader BindGroup"),
                         layout: &frag_pipes.image_shader_layout,
@@ -788,7 +864,7 @@ impl GpuReplay {
                     pass.set_pipeline(render_pipe);
                     pass.set_bind_group(0, &self.viewport_bind_group, &[]);
                     pass.set_bind_group(1, &bg1, &[]);
-                    pass.set_bind_group(2, &self.identity_clip_table_bind_group, &[]);
+                    pass.set_bind_group(2, &self.identity_clip_table_bind_group, &[0]);
                     if let Some((ref vb, ref ib, index_count)) = mesh_buffers {
                         pass.set_vertex_buffer(0, vb.slice(..));
                         pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
@@ -822,6 +898,7 @@ impl GpuReplay {
                         dst_bytes[..copy_len].copy_from_slice(&user_bytes[..copy_len]);
                     }
                     let u_slice = resources.uniform_pool_mut().alloc(cast_slice(&[host]));
+                    encoder.count_bind_group_creations(1);
                     let bg1 = device.create_bind_group(&wgpu::BindGroupDescriptor {
                         label: Some("FLUI FragmentProgram BindGroup"),
                         layout: &frag_pipes.host_layout,
@@ -863,7 +940,7 @@ impl GpuReplay {
                     pass.set_pipeline(render_pipe);
                     pass.set_bind_group(0, &self.viewport_bind_group, &[]);
                     pass.set_bind_group(1, &bg1, &[]);
-                    pass.set_bind_group(2, &self.identity_clip_table_bind_group, &[]);
+                    pass.set_bind_group(2, &self.identity_clip_table_bind_group, &[0]);
                     if let Some((ref vb, ref ib, index_count)) = mesh_buffers {
                         pass.set_vertex_buffer(0, vb.slice(..));
                         pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);

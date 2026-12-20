@@ -222,6 +222,7 @@ impl GpuMipmapGenerator {
             .collect();
 
         for dst_mip in 1..(mip_level_count as usize) {
+            encoder.count_bind_group_creations(1);
             let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("FLUI Mipmap Level BindGroup"),
                 layout: &self.layout,

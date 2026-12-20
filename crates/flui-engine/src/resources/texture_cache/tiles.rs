@@ -97,6 +97,50 @@ impl TileGrid {
         self.views.get(usize::try_from(tile).ok()?)
     }
 
+    /// Validates `image` and `data` for tiled upload and returns
+    /// `(total_gpu_bytes, tile_texture_count)` before any GPU object is created.
+    pub(super) fn validate_and_measure(
+        image: &Image,
+        data: &[u8],
+        max_side: u32,
+    ) -> Result<(usize, u64), String> {
+        let (width, height) = (image.width(), image.height());
+        let pixels = image.pixels();
+        if !matches!(pixels, ImagePixels::Rgba8 | ImagePixels::Rgba16Float) {
+            return Err(format!("no texture format uploads {pixels:?} pixels"));
+        }
+        let bytes_per_pixel = pixels.bytes_per_pixel();
+        let expected = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|count| count.checked_mul(bytes_per_pixel))
+            .ok_or_else(|| format!("byte count overflow for {width}x{height}"))?;
+        if data.len() != expected || width == 0 || height == 0 {
+            return Err(format!(
+                "invalid tiled image: {width}x{height} with {} bytes",
+                data.len()
+            ));
+        }
+        let layout = TileLayout::try_new(width, height, max_side)
+            .ok_or_else(|| format!("a texture side of {max_side} holds no tile with its apron"))?;
+        let mut total_bytes = 0usize;
+        for row in 0..layout.rows {
+            for column in 0..layout.columns {
+                let [x0, y0, x1, y1] = layout.texels(column, row);
+                let tile_width = (x1 - x0 + 2 * TILE_APRON) as usize;
+                let tile_height = (y1 - y0 + 2 * TILE_APRON) as usize;
+                let tile_bytes = tile_width
+                    .checked_mul(tile_height)
+                    .and_then(|px| px.checked_mul(bytes_per_pixel))
+                    .ok_or_else(|| format!("tile byte count overflow for {width}x{height}"))?;
+                total_bytes = total_bytes
+                    .checked_add(tile_bytes)
+                    .ok_or_else(|| format!("tiled byte total overflow for {width}x{height}"))?;
+            }
+        }
+        let count = u64::from(layout.columns) * u64::from(layout.rows);
+        Ok((total_bytes, count))
+    }
+
     /// Uploads each tile of `image`'s pixels `data` under textures of at most
     /// `max_side` texels a side, with its apron: an inner edge's apron copies the
     /// neighbouring texels, an image edge's repeats the edge texel, as the clamp of one

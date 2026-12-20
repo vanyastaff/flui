@@ -10,7 +10,7 @@ use std::sync::{
 use crossbeam_channel::{Sender, TrySendError};
 #[cfg(not(target_arch = "wasm32"))]
 use flui_foundation::panic::FirstPanic;
-use flui_foundation::{SurfaceGeneration, memory::MemoryPressureLevel};
+use flui_foundation::{SurfaceGeneration, memory::MemoryPressureLevel, sync::CrossThreadMutex};
 use parking_lot::{Condvar, Mutex, MutexGuard};
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -103,6 +103,13 @@ pub(crate) struct DeviceRecord {
     pub(crate) report: Option<DeviceReport>,
 }
 
+/// Pending memory-budget update coalesced across the owner/executor crossing.
+#[derive(Clone, Copy)]
+pub(crate) enum PendingMemoryBudget {
+    Unchanged,
+    Set(Option<u64>),
+}
+
 /// What the owner and the executor share: the lifecycle queue, the coalesced
 /// trim, the executor's health and the device's. The queue is a bounded
 /// channel and the executor's state atomics; the device's record has a lock,
@@ -113,6 +120,8 @@ pub(crate) struct SharedState {
     /// Lifecycle sends under way: each saw the executor running, and its
     /// message is queued once it leaves.
     sending: AtomicUsize,
+    /// The latest explicit memory budget sent since the last turn, if any.
+    memory_budget: CrossThreadMutex<PendingMemoryBudget>,
     /// The strongest trim asked for since the last turn: 0 for none.
     trim: AtomicU8,
     /// Whether an asynchronous GPU error scope reported a late fault since the
@@ -195,6 +204,7 @@ impl SharedState {
             lifecycle,
             health: AtomicU8::new(RUNNING),
             sending: AtomicUsize::new(0),
+            memory_budget: CrossThreadMutex::new(PendingMemoryBudget::Unchanged),
             trim: AtomicU8::new(0),
             late_answers: AtomicBool::new(false),
             device: Mutex::new(DeviceRecord::default()),
@@ -421,6 +431,17 @@ impl SharedState {
                 RasterSendError::gone(command)
             }
         })
+    }
+
+    pub(crate) fn ask_memory_budget(&self, budget: Option<u64>) {
+        *self.memory_budget.lock() = PendingMemoryBudget::Set(budget);
+    }
+
+    pub(crate) fn take_memory_budget(&self) -> PendingMemoryBudget {
+        std::mem::replace(
+            &mut *self.memory_budget.lock(),
+            PendingMemoryBudget::Unchanged,
+        )
     }
 
     pub(crate) fn ask_trim(&self, level: MemoryPressureLevel) {

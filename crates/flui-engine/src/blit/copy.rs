@@ -280,6 +280,7 @@ impl SurfaceBlitter {
                 || {
                     let intermediate_view =
                         intermediate_texture.create_view(&wgpu::TextureViewDescriptor::default());
+                    encoder.count_bind_group_creations(1);
                     device.create_bind_group(&wgpu::BindGroupDescriptor {
                         label: Some("Blit Bind Group"),
                         layout: bind_group_layout,

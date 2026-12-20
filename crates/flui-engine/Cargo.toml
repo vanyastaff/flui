@@ -47,7 +47,7 @@ webgl2 = ["wgpu/webgl"]
 # `testing::noop_surface_factory` asks for: surfaces without a GPU or a window,
 # and `HeadlessRenderer` implements `flui_layer::testing::Rasterize`, the seam
 # a golden of the test kit draws through (ADR-0400 §6).
-testing = ["wgpu/noop", "flui-layer/testing"]
+testing = ["wgpu/noop", "wgpu/counters", "flui-layer/testing"]
 
 # CPU decode of BC7, ETC2 and ASTC 4x4 KTX2 blocks, for an adapter without the
 # matching block compression (flui-painting, ADR-0431).

@@ -189,6 +189,7 @@ pub(crate) struct SceneImageCache {
     walked: bool,
     now: DrawTick,
     dropped: DroppedBytes,
+    texture_creations: u64,
     /// Whether the slot warned of a clamped viewport.
     clamp_warned: bool,
 }
@@ -239,6 +240,7 @@ impl SceneImageCache {
             return None;
         }
         let image = KeptImage::new(device, key, scene, self.now);
+        self.texture_creations = self.texture_creations.saturating_add(1);
         let view = image.view.clone();
         self.admitted_bytes = self.admitted_bytes.saturating_add(image.bytes);
         self.admitted.push((key, image));
@@ -364,6 +366,14 @@ impl SceneImageHolder {
             Some((_, cache)) => cache,
             None => &mut self.own,
         }
+    }
+
+    pub(crate) fn take_creations(&mut self) -> u64 {
+        let mut total = std::mem::take(&mut self.own.texture_creations);
+        for (_, cache) in &mut self.lent {
+            total = total.saturating_add(std::mem::take(&mut cache.texture_creations));
+        }
+        total
     }
 
     /// Lends `slot`'s cache; `drawing` when its frame is the one drawn.

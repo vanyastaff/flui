@@ -1,6 +1,6 @@
 # ADR-0461: flui-engine's memory has one ledger, one ceiling and one maintenance pass
 
-- **Status:** Accepted (2026-12-17)
+- **Status:** Implemented (2026-12-20)
 - **Date:** 2026-12-16
 - **Superseded-by:** [ADR-0464](ADR-0464-a-retained-frame-draws-into-its-retained-image-in-place-inside-its-one-submission.md)
   for a window's candidate and spare in §1 and §4 only: a shown window holds one retained image
@@ -123,8 +123,9 @@ Each charge has one class:
 - **Cache:** what a later frame reuses and could rebuild: recordings, paths, images, the glyph
   pages' growth past their first size, colour LUTs, 3D meshes, the still 3D scenes' images each
   window keeps (ADR-0473).
-- **Transient:** what only saves an allocation: the buffer and uniform pools, the layer texture
-  pool's idle textures, the early-Z depth attachments, the 3D scenes' attachments.
+- **Transient:** what only saves an allocation: the buffer and uniform pools, the gradient-stop
+  ramp texture, the layer texture pool's idle textures, the early-Z depth attachments, the 3D
+  scenes' attachments.
 - **Retained:** a window's committed target and its spare, charged by the slot's `RetainedTarget`
   through the painter's ledger when it makes them, and the offscreen slots' targets.
 
@@ -187,7 +188,7 @@ budgeted resource in `fBudgetedBytes` at insert and purges purgeable ones while 
 the layer textures a frame is lent, included. The budget is the larger of 256 MiB (Skia's
 default, `GrResourceCache.h:91`, `graphite/ContextOptions.h:130-133`) and `w × h × b × 12` summed
 over the shown windows, `b` the bytes per pixel of each window's target format, unless the
-application sets one through `GpuContext::set_memory_budget` or
+application sets one through `AppConfig::memory_budget`, `GpuContext::set_memory_budget` or
 `HeadlessRenderer::set_memory_budget`. The value lives on the context, so every painter it builds,
 the one after a panicked frame and the one on a rebuilt or adopted device included, takes it. The
 shown windows' share is refreshed whenever a window is shown, hidden, resized, attached or
@@ -198,12 +199,15 @@ needs is not refused below the hard limit, four budgets (`HARD_LIMIT_BUDGETS`), 
 report carries the most it held past the budget (`EngineMemory::overrun`). Past the hard limit
 `MemoryLedger::admit` refuses with `Error::PreparedResourceLimit`, naming the resource, the bytes
 asked for and the limit; `GpuResources::admit_foreground_target` asks it for a frame's foreground
-attachments, the allocation a scene's size decides. Four budgets is 1 GiB at the floor: room for
+attachments, and `TextureCache` asks it before creating an image texture or atlas page. Four
+budgets is 1 GiB at the floor: room for
 a frame's pinned peak over several 4K `Rgba16Float` windows (66 MiB an image), and a bound under
 what a phone's driver gives an application before it fails the device, where a driver's
 out-of-memory is a lost device on some backends (ADR-0460) and a typed refusal fails one frame.
 
-One budget covers CPU-resident bytes (recordings, paths, the glyph shadows) and GPU-resident ones.
+One budget covers CPU-resident caches (recordings and paths) and GPU-resident buffers and textures,
+each in the bytes the engine asked for; CPU staging mirrors such as glyph shadows and uniform
+staging sit outside it.
 Two budgets (option 5), as the device's ledger kept them, were weighed: on the unified memory of
 phones, Apple silicon and integrated GPUs both are the same pool, every host's pressure notice
 names no space, and two budgets would need the order to rank an entry against two totals. The
@@ -327,8 +331,9 @@ frame's report cannot show: it is taken after the next frame filled the caches a
 - Bad, because the ledger counts what the engine asked for, not what the driver holds.
 - Bad, because a kept recording over an evicted image or glyph keeps its bytes until the order
   evicts it in turn: nothing removes it when its image goes, and its splice misses.
-- Bad, because the hard limit refuses only a frame's foreground attachments: a mask, a layer
-  texture or a filter's scratch past it is still made, and the frame runs over and reports it.
+- Bad, because the hard limit refuses foreground attachments and image-cache texture creations,
+  while a mask, a layer texture or a filter's scratch past it is still made, and the frame runs
+  over and reports it.
 - Bad, because a window that draws under `Critical` holds its spare again from the frame after
   the notice: the notice frees the spare's bytes only while the window is idle.
 - Neutral, because a count is an add where an entry is made and a subtract where it goes, and the
@@ -360,8 +365,9 @@ frame's report cannot show: it is taken after the next frame filled the caches a
   `a_turns_memory_pass_runs_once_every_slot_has_drawn` and `an_executor_turn_runs_the_memory_pass`.
 - The budget inside a frame: `the_chunk_hold_evicts_earlier_draws_across_holders_and_keeps_the_frames_paths`
   and `a_frame_of_ten_thousand_distinct_paths_reports_what_it_held_past_the_budget`; across
-  painters: `a_device_rebuild_keeps_the_applications_memory_budget`; the windows' share and the
-  offscreen targets: `the_window_budget_follows_a_hide_a_resize_and_a_detach` and
+  painters: `a_device_rebuild_keeps_the_applications_memory_budget` and
+  `app_memory_budget_reaches_the_raster_backend_and_the_web_runners_request`; the windows' share
+  and the offscreen targets: `the_window_budget_follows_a_hide_a_resize_and_a_detach` and
   `an_offscreen_slots_target_is_charged_until_it_detaches`.
 - Pressure: `critical_is_read_from_the_ledger_not_from_the_next_frames_counters`,
   `moderate_leaves_the_cache_at_most_half_the_budget`,
@@ -387,8 +393,11 @@ frame's report cannot show: it is taken after the next frame filled the caches a
   (`a_text_recording_records_again_once_its_glyphs_were_evicted_or_placed_again`); the image no
   draw used longest goes first (`the_image_not_drawn_longest_is_evicted_first`), and an atlas page
   is charged, and its bind group goes with it
-  (`an_atlas_page_is_in_the_accounting_and_its_binding_goes_with_it`); float images at their own size:
-  `a_float_image_is_charged_at_eight_bytes_a_pixel`.
+  (`an_atlas_page_is_in_the_accounting_and_its_binding_goes_with_it` and
+  `an_emptied_atlas_page_is_released_individually_while_another_page_keeps_live_entries`); image
+  uploads past the hard limit are refused cleanly
+  (`texture_cache_refuses_upload_past_hard_limit_without_corrupting_cache`); float images at their
+  own size: `a_float_image_is_charged_at_eight_bytes_a_pixel`.
 - The report: `a_skipped_frame_leaves_the_painters_work_to_the_next_report` (a skipped frame
   carries the ledger's snapshot) and `flui-devtools`'s produced-frame tests (each holder's bytes
   and the overrun reach the capture and the trace).
@@ -399,9 +408,11 @@ frame's report cannot show: it is taken after the next frame filled the caches a
 - `rg` finds none of `DEFAULT_IDLE_BUDGET_BYTES`, `DEFAULT_BUDGET_BYTES`, `MAX_MESH_CACHE_BYTES`,
   `end_frame_maintenance`, `settle_recording_cache`, `reclaim_transient_pools`, `ReclaimMode` or
   `recording_cache_bytes` in `crates/`.
-- Not confirmed yet: a warm frame's count of texture and bind-group creations, which `GpuWork`
-  does not count, and the ledger's total against wgpu's `counters` feature
-  ([gaps](../gaps.md#accepted-adr-sections-not-built-yet)).
+- Warm-frame creations and hardware counter parity: `GpuWork` counts `texture_creations` and
+  `bind_group_creations`, `warm_frame_creates_no_textures_or_bind_groups` pins zero creations
+  across warm frames with twenty gradient and clip segments and an updated external texture, and
+  `ledger_gpu_bytes_match_wgpu_internal_counters_within_five_percent` checks the ledger's GPU
+  total against `wgpu`'s `counters` feature within 5%.
 
 ## Pros and cons of the options
 

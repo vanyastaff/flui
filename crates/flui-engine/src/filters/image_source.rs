@@ -132,6 +132,7 @@ impl ImageSourceFilter {
         let bytes = bytemuck::bytes_of(&self.0);
         resources.reserve_prepared(crate::device::domain::PreparedCost::objects(2))?;
         let slice = resources.uniform_pool_mut().alloc(bytes);
+        resources.count_bind_group_creation();
         Ok(device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Decoded image source filter"),
             layout,

@@ -24,7 +24,8 @@ pub const LIFECYCLE_CAPACITY: usize = 64;
 ///
 /// `Attach`, `Release`, `Restore`, `Detach` and `RetryDevice` travel in order
 /// on the bounded lifecycle queue; `Frame` and `Configure` coalesce in the
-/// slot's inbox; `Trim` coalesces to the strongest level. A turn drains the lifecycle queue
+/// slot's inbox; `SetMemoryBudget` keeps its latest value; `Trim` coalesces to
+/// the strongest level. A turn drains the lifecycle queue
 /// before any inbox, so a frame never reaches a slot that is not attached yet.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -76,6 +77,9 @@ pub enum RasterCommand {
         /// What changes.
         change: SlotChange,
     },
+    /// Bounds the engine's cache and transient GPU memory at `budget` bytes,
+    /// or restores the window-derived bound when `None` (ADR-0461 §3).
+    SetMemoryBudget(Option<u64>),
     /// Give back GPU memory the next frames can rebuild, before the next frame.
     Trim(MemoryPressureLevel),
     /// Adopt `device` in place of the context's device. The owner sends it
@@ -117,7 +121,8 @@ impl RasterCommand {
             | Self::Detach { slot }
             | Self::Frame { slot, .. }
             | Self::Configure { slot, .. } => Some(*slot),
-            Self::Trim(_)
+            Self::SetMemoryBudget(_)
+            | Self::Trim(_)
             | Self::RetryDevice { .. }
             | Self::RegisterFragmentProgram { .. }
             | Self::UnregisterFragmentProgram { .. } => None,

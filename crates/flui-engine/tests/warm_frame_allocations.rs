@@ -1492,3 +1492,185 @@ fn warm_debug_overlay_mark_collection_allocates_nothing() {
     let _ = device.poll(wgpu::PollType::wait_indefinitely());
     painter.finish_frame();
 }
+
+/// After warm-up, a multi-segment frame with 20 distinct clipped gradient and
+/// tessellated-path segments plus a per-frame same-size external texture update
+/// creates zero GPU textures and zero bind groups, including when alternating
+/// between 20 and 3 segments across warm frames.
+///
+/// Red-check: revert `GradientStopRamp` to the 16-slot `GradientStopPool`,
+/// revert dynamic-offset `clip_table` / `tess_clip` bindings, or recreate the
+/// external texture or its bind group on same-size uploads, and warm frames
+/// report non-zero `texture_creations` or `bind_group_creations`.
+#[test]
+fn warm_frame_creates_no_textures_or_bind_groups() {
+    let _guard = HEAP_LOCK.lock();
+    use std::sync::Arc;
+
+    use flui_engine::{
+        testing::{
+            FrameEncoder, FramePainter, apply_texture_updates_for_testing, draw_image_for_testing,
+            finish_segment_for_testing,
+        },
+        wgpu,
+    };
+    use flui_foundation::geometry::{Offset, Point, RRect, Radius, Rect};
+    use flui_layer::TextureUpdates;
+    use flui_painting::{
+        paint::{Clip, FilterQuality, Image, Paint, Path, Shader, TextureId},
+        styling::Color,
+    };
+
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
+    let (device, queue) =
+        match pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            apply_limit_buckets: false,
+            ..Default::default()
+        })) {
+            Ok(adapter) => pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                label: Some("Warm frame zero GPU creation test"),
+                ..Default::default()
+            }))
+            .expect("GPU test device"),
+            Err(error) => {
+                assert!(
+                    std::env::var_os("FLUI_REQUIRE_GPU").is_none(),
+                    "FLUI_REQUIRE_GPU is set, but no GPU adapter was available: {error}"
+                );
+                let noop = wgpu::Instance::new(wgpu::InstanceDescriptor {
+                    backends: wgpu::Backends::NOOP,
+                    backend_options: wgpu::BackendOptions {
+                        noop: wgpu::NoopBackendOptions::enabled(),
+                        ..Default::default()
+                    },
+                    ..wgpu::InstanceDescriptor::new_without_display_handle()
+                });
+                let adapter = pollster::block_on(
+                    noop.request_adapter(&wgpu::RequestAdapterOptions::default()),
+                )
+                .expect("the no-op adapter");
+                pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+                    .expect("a no-op device")
+            }
+        };
+    let device = Arc::new(device);
+    let queue = Arc::new(queue);
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let target = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("Warm frame zero creation target"),
+        size: wgpu::Extent3d {
+            width: 640,
+            height: 480,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+    let mut painter = FramePainter::with_shared_device(
+        Arc::clone(&device),
+        Arc::clone(&queue),
+        format,
+        (640, 480),
+    );
+    let ext_id = TextureId::new(7);
+    let cached_icon = Image::from_rgba8(16, 16, [40, 160, 220, 255].repeat(16 * 16));
+
+    let mut run_frame = |segments: usize, tick: u8| -> flui_foundation::GpuWork {
+        let pixels = [tick, 255_u8.wrapping_sub(tick), 90, 255].repeat(16 * 16);
+        let frame_img = Image::from_rgba8(16, 16, pixels);
+        apply_texture_updates_for_testing(
+            &mut painter,
+            TextureUpdates::from_frames(vec![(ext_id, frame_img)]),
+        )
+        .expect("external frame upload succeeds");
+
+        painter.begin_frame().expect("frame begins");
+        for idx in 0..segments {
+            let x = (idx % 10) as f64 * 60.0 + 4.0;
+            let y = (idx / 10) as f64 * 200.0 + 4.0;
+            let bounds = Rect::from_xywh(x, y, 52.0, 180.0);
+            let radius = 4.0 + (idx % 4) as f64;
+            let clip = RRect::from_rect_and_radius(bounds, Radius::circular(radius));
+            let c0 = Color::rgb((idx as u8).wrapping_mul(11), 80, 200);
+            let c1 = Color::rgb(220, (idx as u8).wrapping_mul(9), 60);
+            let gradient = Paint::fill(Color::WHITE).with_shader(Shader::simple_linear(
+                Offset::new(x, y),
+                Offset::new(x + 52.0, y + 180.0),
+                vec![c0, c1, Color::WHITE],
+            ));
+
+            let mut tri = Path::new();
+            tri.move_to(Point::new(x + 10.0, y + 28.0));
+            tri.line_to(Point::new(x + 42.0, y + 28.0));
+            tri.line_to(Point::new(x + 26.0, y + 90.0));
+            tri.close();
+
+            painter.save();
+            painter.clip_rrect(clip, Clip::AntiAlias);
+            // Keep the active scissor inside the rounded clip's interior so
+            // `clip_table` and `tess_clip` carry the rounded clip across all 20
+            // segments without triggering per-frame rasterised clip masks.
+            painter.clip_rect(
+                Rect::from_xywh(x + 8.0, y + 8.0, 36.0, 164.0),
+                Clip::HardEdge,
+            );
+            painter.draw_rect(
+                Rect::from_xywh(x + 8.0, y + 8.0, 36.0, 56.0),
+                &Paint::fill(Color::rgba(40, 100, 180, 220)),
+            );
+            painter.draw_path(&tri, &Paint::fill(Color::rgba(240, 180, 70, 210)));
+            painter.draw_rect(Rect::from_xywh(x + 8.0, y + 96.0, 36.0, 72.0), &gradient);
+            if idx == 0 {
+                painter.draw_texture(
+                    ext_id,
+                    Rect::from_xywh(x + 8.0, y + 8.0, 16.0, 16.0),
+                    None,
+                    FilterQuality::Low,
+                    1.0,
+                );
+                draw_image_for_testing(
+                    &mut painter,
+                    &cached_icon,
+                    Rect::from_xywh(x + 26.0, y + 8.0, 16.0, 16.0),
+                );
+            }
+            painter.restore();
+            finish_segment_for_testing(&mut painter);
+        }
+
+        let mut encoder = FrameEncoder::new(&device, Some("warm creation gate"));
+        painter
+            .render_to_view(&view, &mut encoder)
+            .expect("frame encodes");
+        let work = encoder.work();
+        queue.submit(encoder.finish());
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        painter.finish_frame();
+        work
+    };
+
+    let cold = run_frame(20, 1);
+    assert!(
+        cold.texture_creations >= 2 && cold.bind_group_creations >= 3,
+        "cold 20-segment frame must tally its initial texture and bind group creations: {cold:?}"
+    );
+    // Second warm-up frame settles any secondary lazy state.
+    let _ = run_frame(20, 2);
+
+    for (step, segments) in [20_usize, 3, 20, 3, 20].into_iter().enumerate() {
+        let tick = u8::try_from(step + 3).expect("small frame index");
+        let work = run_frame(segments, tick);
+        assert_eq!(
+            (work.texture_creations, work.bind_group_creations),
+            (0, 0),
+            "warm step {step} ({segments} segments) created textures or bind groups: {work:?}"
+        );
+    }
+}

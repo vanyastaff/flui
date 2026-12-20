@@ -12,6 +12,46 @@ pub use crate::resources::external_textures::{
     ExternalTextureEntry, ExternalTextureRegistry,
 };
 
+/// Seals the painter's active segment into its draw list so an integration
+/// test can exercise multi-segment frame replay directly.
+pub fn finish_segment_for_testing(painter: &mut FramePainter) {
+    painter.finish_current_segment();
+}
+
+/// Applies external texture frame uploads and retirements directly to `painter`.
+///
+/// # Errors
+/// Returns the first rejected frame update, while applying all remaining valid updates.
+pub fn apply_texture_updates_for_testing(
+    painter: &mut FramePainter,
+    updates: flui_layer::TextureUpdates,
+) -> crate::error::Result<()> {
+    painter.apply_texture_updates(updates)
+}
+
+/// Records a cached image draw directly on `painter` for integration tests.
+pub fn draw_image_for_testing(
+    painter: &mut FramePainter,
+    image: &flui_painting::paint::Image,
+    dst: flui_foundation::geometry::Rect<f64>,
+) {
+    let src = flui_foundation::geometry::Rect::from_xywh(
+        0.0,
+        0.0,
+        f64::from(image.width()),
+        f64::from(image.height()),
+    );
+    painter.draw_image_region(
+        image,
+        src,
+        dst,
+        None,
+        flui_painting::paint::ImageRepeat::NoRepeat,
+        None,
+        None,
+    );
+}
+
 /// Warms the frame graph and a `TexturePool` over two frames, then invokes
 /// `measure` with a step closure that lowers a frame's stages (an image
 /// filter's input, its blur, morphology and colour matrix, and a path
@@ -569,6 +609,8 @@ struct Script {
     take_unwound_fault_panics: bool,
     /// The configuration each attach was given, oldest first.
     attach_configs: Vec<(SlotId, SlotConfig)>,
+    /// The explicit memory budgets applied to the backend, oldest first.
+    memory_budgets: Vec<Option<u64>>,
     /// What `present_grant` answers for every slot.
     present_grant: Option<flui_foundation::PresentGrant>,
     /// Whether the next `present_grant` panics.
@@ -718,6 +760,12 @@ impl ScriptedSlots {
     #[must_use]
     pub fn textures(&self) -> Vec<AppliedTextures> {
         self.script.lock().textures.clone()
+    }
+
+    /// The explicit memory budgets applied to the backend so far, oldest first.
+    #[must_use]
+    pub fn memory_budgets(&self) -> Vec<Option<u64>> {
+        self.script.lock().memory_budgets.clone()
     }
 
     /// Lose the device: every render fails
@@ -1289,6 +1337,10 @@ impl RasterBackend for ScriptedSlots {
             !matches!(answer, Some(ScriptedAnswer::Panic)),
             "scripted detach panic"
         );
+    }
+
+    fn set_memory_budget(&mut self, budget: Option<u64>) {
+        self.script.lock().memory_budgets.push(budget);
     }
 
     fn kept_textures(&self, slot: SlotId) -> TextureUpdates {

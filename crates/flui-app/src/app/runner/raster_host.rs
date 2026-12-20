@@ -105,6 +105,7 @@ use thread_link::{DetachWait, ThreadLink};
 pub(crate) struct RasterHost {
     factory: RasterFactory,
     placement: RasterPlacement,
+    memory_budget: Option<u64>,
     placed: Option<Placed>,
     /// The report of the placed executor's device, which the application's
     /// handle reads, shared with the [`SharedRasterHost`].

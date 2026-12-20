@@ -129,15 +129,15 @@ struct ImportCacheKey {
 
 #[derive(Debug)]
 struct ImportedPlanes {
-    _texture: wgpu::Texture,
+    texture: wgpu::Texture,
     view: wgpu::TextureView,
     /// The chroma plane of a two-plane allocation and its view; for a single
     /// multi-planar NV12 or P010 resource the texture is `None` and the view
-    /// reads `TextureAspect::Plane1` of `_texture`.
+    /// reads `TextureAspect::Plane1` of `texture`.
     chroma: Option<(Option<wgpu::Texture>, wgpu::TextureView)>,
     size: (u32, u32),
     format: wgpu::TextureFormat,
-    _usage: wgpu::TextureUsages,
+    usage: wgpu::TextureUsages,
 }
 
 #[derive(Debug)]
@@ -155,6 +155,9 @@ struct CachedSurfaceImport {
 struct ExternalAllocation {
     planes: Arc<ImportedPlanes>,
     descriptor: ExternalTextureDescriptor,
+    /// Whether this allocation was created internally by [`ExternalTextureRegistry::upload`]
+    /// and can receive subsequent same-size RGBA8 CPU updates in place.
+    cpu_uploaded: bool,
     _registry_owner: Arc<()>,
     _generation: u64,
     domain: Weak<DeviceDomain>,
@@ -162,13 +165,29 @@ struct ExternalAllocation {
     /// Declared last: the planes above are released first (when uncached), and
     /// the access ends, telling the producer its buffer is free, only after
     /// them.
-    _access: Option<SurfaceAccess>,
+    access: Option<SurfaceAccess>,
 }
 
 /// Engine-only strong allocation snapshot captured at lowering/recording.
 /// Weak owner routing avoids a completion callback/queue/Domain ownership cycle.
 #[derive(Clone, Debug)]
 pub(crate) struct ExternalAllocationLease(Arc<ExternalAllocation>);
+
+/// Weak reference held by replay's cross-frame external bind-group cache so
+/// caching a bind group neither keeps an unregistered allocation alive past
+/// GPU completion nor permits heap-address ABA reuse while the weak block lives.
+#[derive(Clone, Debug)]
+pub(crate) struct ExternalWeakAllocation(Weak<ExternalAllocation>);
+
+impl ExternalWeakAllocation {
+    pub(crate) fn is_alive(&self) -> bool {
+        self.0.strong_count() != 0
+    }
+
+    pub(crate) fn matches(&self, lease: &ExternalAllocationLease) -> bool {
+        std::ptr::eq(self.0.as_ptr(), Arc::as_ptr(&lease.0)) && self.is_alive()
+    }
+}
 
 #[cfg(all(test, feature = "testing", not(target_arch = "wasm32")))]
 #[derive(Clone, Debug)]
@@ -227,6 +246,23 @@ impl ExternalAllocationLease {
     pub(crate) fn is_same_allocation(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
     }
+
+    pub(crate) fn downgrade(&self) -> ExternalWeakAllocation {
+        ExternalWeakAllocation(Arc::downgrade(&self.0))
+    }
+
+    fn can_write_rgba8_in_place(&self, expected_size: (u32, u32)) -> bool {
+        self.0.cpu_uploaded
+            && self.0.access.is_none()
+            && self.0.planes.chroma.is_none()
+            && self.0.planes.size == expected_size
+            && self.0.planes.format == wgpu::TextureFormat::Rgba8Unorm
+            && self
+                .0
+                .planes
+                .usage
+                .contains(wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST)
+    }
 }
 
 /// Immutable registered allocation information. No texture/view mutation or
@@ -272,6 +308,7 @@ pub struct ExternalTextureRegistry {
     cache_hits: usize,
     #[cfg(test)]
     cache_misses: usize,
+    texture_creations: u64,
     /// The fault the next upload raises: a `Validation` one is wgpu's own
     /// refusal of an allocation of no texels; wgpu cannot be made to run out
     /// of memory or fail inside, so those are handed to the device's handler.
@@ -295,9 +332,15 @@ impl ExternalTextureRegistry {
             cache_hits: 0,
             #[cfg(test)]
             cache_misses: 0,
+            texture_creations: 0,
             #[cfg(test)]
             refusal: None,
         }
+    }
+
+    /// Textures [`Self::upload`] created since the last read.
+    pub(crate) fn take_creations(&mut self) -> u64 {
+        std::mem::take(&mut self.texture_creations)
     }
 
     /// Whether this registry's allocations are on `domain`'s device.
@@ -313,7 +356,7 @@ impl ExternalTextureRegistry {
     /// The first frame refused; every other frame and every retirement is
     /// still applied. [`Error::DeviceLost`](crate::error::Error::DeviceLost)
     /// for every frame once the registry's device is gone.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn apply(&mut self, updates: flui_layer::TextureUpdates) -> Result<()> {
         let flui_layer::TextureUpdates {
             frames, retired, ..
@@ -364,6 +407,35 @@ impl ExternalTextureRegistry {
         #[cfg(test)]
         let refusal = self.refusal.take();
         #[cfg(test)]
+        let has_refusal = refusal.is_some();
+        #[cfg(not(test))]
+        let has_refusal = false;
+
+        if !has_refusal
+            && let Some(entry) = self.textures.get(&id.get())
+            && entry
+                .lease
+                .can_write_rgba8_in_place((size.width, size.height))
+        {
+            domain.queue().write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &entry.lease.0.planes.texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                pixels,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(4 * size.width),
+                    rows_per_image: Some(size.height),
+                },
+                size,
+            );
+            return Ok(());
+        }
+
+        #[cfg(test)]
         let allocated = if refusal == Some(flui_foundation::GpuFault::Validation) {
             wgpu::Extent3d {
                 width: 0,
@@ -375,6 +447,7 @@ impl ExternalTextureRegistry {
         };
         #[cfg(not(test))]
         let allocated = size;
+        self.texture_creations = self.texture_creations.saturating_add(1);
         let texture = domain.device().create_texture(&wgpu::TextureDescriptor {
             label: Some("external texture frame"),
             size: allocated,
@@ -410,20 +483,30 @@ impl ExternalTextureRegistry {
             .get(id)
             .is_some_and(|entry| entry.size() == (size.width, size.height));
         if same_size {
-            self.update(id, texture)
+            self.update(id, texture)?;
+            if let Some(entry) = self.textures.get_mut(&id.get()) {
+                Arc::get_mut(&mut entry.lease.0)
+                    .expect("BUG: freshly allocated ExternalAllocation has one strong reference")
+                    .cpu_uploaded = true;
+            }
+            Ok(())
         } else {
             // A refused allocation leaves the previous image registered, as
             // the kept images hold it.
             let previous = self.textures.remove(&id.get());
-            let registered = self.register(
-                id,
-                texture,
-                ExternalTextureDescriptor::new(
-                    ExternalSampling::Linear,
-                    ExternalAlpha::Straight,
-                    ExternalColorEncoding::EncodedSrgb,
-                ),
+            let descriptor = ExternalTextureDescriptor::new(
+                ExternalSampling::Linear,
+                ExternalAlpha::Straight,
+                ExternalColorEncoding::EncodedSrgb,
             );
+            let registered = self.register(id, texture, descriptor);
+            if registered.is_ok()
+                && let Some(entry) = self.textures.get_mut(&id.get())
+            {
+                Arc::get_mut(&mut entry.lease.0)
+                    .expect("BUG: freshly allocated ExternalAllocation has one strong reference")
+                    .cpu_uploaded = true;
+            }
             if registered.is_err()
                 && let Some(previous) = previous
             {
@@ -795,10 +878,11 @@ impl ExternalTextureRegistry {
         let lease = ExternalAllocationLease(Arc::new(ExternalAllocation {
             planes,
             descriptor,
+            cpu_uploaded: false,
             _registry_owner: Arc::clone(&self.owner),
             _generation: generation,
             domain: self.domain.clone(),
-            _access: access,
+            access,
         }));
         self.generation = generation;
         Ok(ExternalTextureEntry { lease })
@@ -990,12 +1074,12 @@ fn build_imported_planes(texture: wgpu::Texture, chroma: Option<wgpu::Texture>) 
         (view, chroma)
     };
     ImportedPlanes {
-        _texture: texture,
+        texture,
         view,
         chroma,
         size,
         format,
-        _usage: usage,
+        usage,
     }
 }
 

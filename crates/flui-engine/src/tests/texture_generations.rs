@@ -433,3 +433,176 @@ fn a_draw_of_another_placement_takes_no_texture() {
     );
     assert!(cache.get_at(&key, again).is_some());
 }
+
+/// An atlas page whose last entry was evicted is released on its own, with its
+/// 16 MiB charge and its shared bind group, even while another atlas page
+/// keeps a live entry.
+///
+/// Red-check: release `atlas_pages` only when no atlas entries remain on any
+/// page, and the emptied first page stays charged at 32 MiB total.
+#[test]
+fn an_emptied_atlas_page_is_released_individually_while_another_page_keeps_live_entries() {
+    const ENTRY_SIDE: u32 = 256;
+    const FIRST_PAGE_SLOTS: usize = 49;
+    const GREEN: [u8; 4] = [0, 255, 0, 255];
+
+    let Some(mut capture) = capture() else {
+        return;
+    };
+    let first_page_images: Vec<Image> = (0..FIRST_PAGE_SLOTS)
+        .map(|idx| solid(ENTRY_SIDE, [(idx as u8).saturating_add(1), 10, 20, 255]))
+        .collect();
+    let second_page_image = solid(ENTRY_SIDE, GREEN);
+
+    let mut owner = SceneOwner::new();
+    let mut first_canvas = Canvas::new();
+    for image in &first_page_images {
+        first_canvas.draw_image(image.clone(), Rect::from_xywh(0.0, 0.0, 8.0, 8.0), None);
+    }
+    let first_chunk = chunk(&mut owner, 0, first_canvas);
+    publish(&mut owner, [first_chunk]);
+    let _ = full_frame(&mut capture, &owner);
+
+    let first_page_gen = capture
+        .painter_mut()
+        .texture_cache_mut()
+        .get(&TextureKey::from_image(&first_page_images[0]))
+        .expect("first page image is cached")
+        .atlas_page_generation()
+        .expect("256x256 image packs into atlas page 0");
+    assert_eq!(
+        capture.painter_mut().texture_cache_mut().memory_bytes(),
+        image_bytes(2048),
+        "precondition: 49 256x256 entries fill one 2048x2048 atlas page"
+    );
+
+    let mut second_canvas = Canvas::new();
+    second_canvas.draw_image(
+        second_page_image.clone(),
+        Rect::from_xywh(0.0, 0.0, 16.0, 16.0),
+        None,
+    );
+    let second_chunk = chunk(&mut owner, 0, second_canvas);
+    publish(&mut owner, [second_chunk]);
+    let _ = full_frame(&mut capture, &owner);
+
+    let second_page_gen = capture
+        .painter_mut()
+        .texture_cache_mut()
+        .get(&TextureKey::from_image(&second_page_image))
+        .expect("second page image is cached")
+        .atlas_page_generation()
+        .expect("50th 256x256 image spills onto atlas page 1");
+    assert_ne!(
+        first_page_gen, second_page_gen,
+        "precondition: two distinct atlas pages"
+    );
+    assert_eq!(
+        capture.painter_mut().texture_cache_mut().memory_bytes(),
+        2 * image_bytes(2048),
+        "precondition: two 2048x2048 atlas pages are charged"
+    );
+    assert_eq!(
+        capture.painter_mut().cached_atlas_page_bind_group_count(),
+        2,
+        "precondition: both atlas pages have cached bind groups"
+    );
+
+    // Lower the budget so one 16 MiB page has to leave; the next frame draws
+    // only the second page's image, making it immune at the current tick while
+    // every entry on the first page is from an older draw.
+    let held = capture.painter_mut().memory_snapshot();
+    capture.set_memory_budget(held.total() - held.transient - image_bytes(2048) / 2);
+    let mut keep_canvas = Canvas::new();
+    keep_canvas.draw_image(
+        second_page_image.clone(),
+        Rect::from_xywh(0.0, 0.0, 16.0, 16.0),
+        None,
+    );
+    let keep_chunk = chunk(&mut owner, 0, keep_canvas);
+    publish(&mut owner, [keep_chunk]);
+    let _ = full_frame(&mut capture, &owner);
+
+    let painter = capture.painter_mut();
+    assert_eq!(
+        painter.texture_cache_mut().memory_bytes(),
+        image_bytes(2048),
+        "the emptied first page went on its own while the second page stayed"
+    );
+    assert_eq!(
+        painter.cached_atlas_page_bind_group_count(),
+        1,
+        "the emptied first page's bind group went with it"
+    );
+    assert_eq!(
+        painter
+            .texture_cache_mut()
+            .get(&TextureKey::from_image(&second_page_image))
+            .expect("the second page's image stays cached")
+            .atlas_page_generation(),
+        Some(second_page_gen),
+        "the second page keeps its placement generation"
+    );
+    let pixels = capture.read_rgba().expect("readback");
+    let at = ((8 * SIDE + 8) * 4) as usize;
+    assert_eq!(pixels[at..at + 4], GREEN);
+}
+
+/// An image upload that would take the ledger past the hard limit is refused
+/// before `create_texture`, leaves the cache clean, and uploads once the
+/// budget rises.
+///
+/// Red-check: skip `ledger.admit` in `TextureCache::load_image_admitted`, and
+/// the frame allocates the texture past the hard limit instead of returning
+/// `Error::PreparedResourceLimit`.
+#[test]
+fn texture_cache_refuses_upload_past_hard_limit_without_corrupting_cache() {
+    let Some(mut capture) = capture() else {
+        return;
+    };
+    // A 64 KiB budget sets a 256 KiB hard limit, smaller than a 300x300 RGBA8
+    // standalone image (360_000 bytes) and larger than the 64x64 target's own
+    // foreground work.
+    capture.set_memory_budget(64 * 1024);
+    let image = solid(300, RED);
+    let key = TextureKey::from_image(&image);
+
+    let mut owner = SceneOwner::new();
+    let mut canvas = Canvas::new();
+    canvas.draw_image(image, Rect::from_xywh(0.0, 0.0, 16.0, 16.0), None);
+    let drawn = chunk(&mut owner, 0, canvas);
+    publish(&mut owner, [drawn]);
+
+    capture.apply_damage(DamageRegion::Full(FullReason::FirstFrame));
+    let refused = capture.render_scene(&Scene::from_version(owner.current().clone()));
+    assert!(
+        matches!(
+            refused,
+            Err(crate::error::Error::PreparedResourceLimit {
+                resource: "image texture bytes",
+                ..
+            })
+        ),
+        "expected hard-limit refusal before create_texture, got {refused:?}"
+    );
+    let cache = capture.painter_mut().texture_cache_mut();
+    assert!(
+        !cache.textures_contains_test(&key),
+        "refused upload leaves no partial entry in the cache"
+    );
+    assert_eq!(cache.memory_bytes(), 0);
+
+    // Raising the budget lets the next frame upload and draw the same image.
+    capture.set_memory_budget(16 * 1024 * 1024);
+    let _ = full_frame(&mut capture, &owner);
+    assert!(
+        capture
+            .painter_mut()
+            .texture_cache_mut()
+            .textures_contains_test(&key),
+        "raising the budget admits and caches the image"
+    );
+    let pixels = capture.read_rgba().expect("readback");
+    let at = ((8 * SIDE + 8) * 4) as usize;
+    assert_eq!(pixels[at..at + 4], RED);
+}

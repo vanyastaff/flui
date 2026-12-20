@@ -392,7 +392,11 @@ impl LoadedImage {
 /// at each draw, and a `KTX2` image the cache refused was warned once, when
 /// the cache stored the refusal.
 fn load_image(
-    cache: &mut TextureCache,
+    segment: &mut DrawSegment,
+    (cache, ledger): (
+        &mut TextureCache,
+        &mut crate::resources::memory::MemoryLedger,
+    ),
     image: &Image,
     paint: Option<&Paint>,
     what: &str,
@@ -402,13 +406,21 @@ fn load_image(
     let tiled = cache.needs_tiles(image);
     let mip_chain = !tiled && matches!(quality, FilterQuality::Medium | FilterQuality::High);
     let loaded = if tiled {
-        cache.load_tiled_image(image)
+        cache.load_tiled_image_admitted(image, ledger)
     } else {
-        cache.load_image_with_options(image, mip_chain)
+        cache.load_image_admitted(image, mip_chain, ledger)
     };
     let cached = match loaded {
         Ok(cached) => cached,
         Err(TextureLoadError::Refused(_)) => return None,
+        Err(TextureLoadError::HardLimit {
+            resource,
+            requested,
+            limit,
+        }) => {
+            segment.record_limit(resource, requested, limit);
+            return None;
+        }
         Err(error) => {
             tracing::error!(
                 event = "image_load_failed",
@@ -555,7 +567,10 @@ impl DrawBatcher {
     pub(crate) fn draw_image_region(
         target: &mut RecordTarget<'_>,
         state: &GpuStateStack,
-        cache: &mut TextureCache,
+        cache: (
+            &mut TextureCache,
+            &mut crate::resources::memory::MemoryLedger,
+        ),
         image: &Image,
         src: Rect<f64>,
         dst: Rect<f64>,
@@ -588,7 +603,7 @@ impl DrawBatcher {
         };
         let mode = paint.map_or(BlendMode::SrcOver, |paint| paint.blend_mode);
         let tint = paint.map_or(Color::WHITE, |paint| paint.color);
-        let Some(loaded) = load_image(cache, image, paint, "image texture") else {
+        let Some(loaded) = load_image(target.segment, cache, image, paint, "image texture") else {
             return;
         };
         let atlas = loaded.atlas;
@@ -855,7 +870,10 @@ impl DrawBatcher {
     pub(crate) fn draw_image(
         target: &mut RecordTarget<'_>,
         state: &GpuStateStack,
-        cache: &mut TextureCache,
+        cache: (
+            &mut TextureCache,
+            &mut crate::resources::memory::MemoryLedger,
+        ),
         image: &Image,
         dst: Rect<f64>,
         mode: BlendMode,
@@ -878,7 +896,10 @@ impl DrawBatcher {
     pub(crate) fn draw_image_repeat(
         target: &mut RecordTarget<'_>,
         state: &GpuStateStack,
-        cache: &mut TextureCache,
+        cache: (
+            &mut TextureCache,
+            &mut crate::resources::memory::MemoryLedger,
+        ),
         image: &Image,
         dst: Rect<f64>,
         repeat: ImageRepeat,
@@ -902,7 +923,10 @@ impl DrawBatcher {
     pub(crate) fn draw_image_filtered(
         target: &mut RecordTarget<'_>,
         state: &GpuStateStack,
-        cache: &mut TextureCache,
+        cache: (
+            &mut TextureCache,
+            &mut crate::resources::memory::MemoryLedger,
+        ),
         image: &Image,
         dst: Rect<f64>,
         filter: ColorFilter,
@@ -925,7 +949,10 @@ impl DrawBatcher {
     pub(crate) fn draw_image_nine_slice_painted(
         target: &mut RecordTarget<'_>,
         state: &GpuStateStack,
-        cache: &mut TextureCache,
+        cache: (
+            &mut TextureCache,
+            &mut crate::resources::memory::MemoryLedger,
+        ),
         image: &Image,
         centre: Rect<f64>,
         dst: Rect<f64>,
@@ -939,7 +966,7 @@ impl DrawBatcher {
         }
         let mode = paint.map_or(BlendMode::SrcOver, |p| p.blend_mode);
         let tint = paint.map_or(Color::WHITE, |p| p.color);
-        let Some(loaded) = load_image(cache, image, paint, "slice texture") else {
+        let Some(loaded) = load_image(target.segment, cache, image, paint, "slice texture") else {
             return;
         };
         let xs = [0.0, centre.left(), centre.right(), f64::from(image.width())];
@@ -1050,7 +1077,10 @@ impl DrawBatcher {
     pub(crate) fn draw_atlas_painted(
         target: &mut RecordTarget<'_>,
         state: &GpuStateStack,
-        cache: &mut TextureCache,
+        cache: (
+            &mut TextureCache,
+            &mut crate::resources::memory::MemoryLedger,
+        ),
         image: &Image,
         sprites: &[Rect<f64>],
         transforms: &[Matrix4],
@@ -1066,7 +1096,7 @@ impl DrawBatcher {
             return;
         }
         let mode = paint.map_or(BlendMode::SrcOver, |paint| paint.blend_mode);
-        let Some(loaded) = load_image(cache, image, paint, "atlas image") else {
+        let Some(loaded) = load_image(target.segment, cache, image, paint, "atlas image") else {
             return;
         };
         let atlas = loaded.atlas;

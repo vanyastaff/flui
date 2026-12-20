@@ -279,6 +279,7 @@ pub(crate) fn flush_advanced_layer(
         wgpu::FilterMode::Linear => &pipeline.linear_sampler,
     };
 
+    encoder.count_bind_group_creations(1);
     let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("Advanced Blend Bind Group"),
         layout: &pipeline.bind_group_layout,

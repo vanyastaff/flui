@@ -474,6 +474,10 @@ impl Visit for TelemetryFields {
                 self.has_raster = true;
                 self.raster.gpu.texture_creations = value;
             }
+            "bind_group_creations" => {
+                self.has_raster = true;
+                self.raster.gpu.bind_group_creations = value;
+            }
             other => {
                 if let Some(kind) = memory_holder_of(other) {
                     self.has_raster = true;

@@ -151,6 +151,7 @@ impl SurfaceBlitter {
                 || working.clone(),
                 || {
                     let working_view = working.create_view(&wgpu::TextureViewDescriptor::default());
+                    encoder.count_bind_group_creations(1);
                     device.create_bind_group(&wgpu::BindGroupDescriptor {
                         label: Some("Present Transform Bind Group"),
                         layout: bind_group_layout,

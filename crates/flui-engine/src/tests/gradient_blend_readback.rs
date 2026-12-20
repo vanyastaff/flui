@@ -1141,6 +1141,11 @@ fn gradients_read_back_as_specified() {
     run_gradient_cases(&[
         #[cfg(feature = "testing")]
         (
+            "twenty_segments_stop_rows",
+            twenty_gradient_segments_sample_their_own_stop_rows_across_ordered_and_early_z,
+        ),
+        #[cfg(feature = "testing")]
+        (
             "large_stop_refusal_recovery",
             excessive_gradient_work_refuses_then_next_frame_renders,
         ),
@@ -1273,4 +1278,116 @@ fn excessive_gradient_work_refuses_then_next_frame_renders() {
         [0, 255, 0, 255],
         "valid frame progresses after gradient work refusal"
     );
+}
+
+#[cfg(feature = "testing")]
+fn twenty_gradient_segments_sample_their_own_stop_rows_across_ordered_and_early_z() {
+    use flui_painting::paint::Clip;
+
+    const SEGMENTS: u32 = 20;
+    const STRIP_W: u32 = 10;
+    const W: u32 = SEGMENTS * STRIP_W;
+    const H: u32 = 40;
+
+    let (device, queue) = crate::tests::support::test_device_and_queue("twenty gradient segments");
+    let (target, view) = crate::tests::support::create_target(
+        &device,
+        "twenty gradient segments",
+        W,
+        H,
+        wgpu::TextureFormat::Rgba8Unorm,
+        wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+    );
+    let mut painter = crate::painter::FramePainter::with_shared_device(
+        std::sync::Arc::clone(&device),
+        std::sync::Arc::clone(&queue),
+        wgpu::TextureFormat::Rgba8Unorm,
+        (W, H),
+    );
+
+    let expected_color = |idx: u32, early_z: bool| -> [u8; 4] {
+        let base = idx as u8;
+        if early_z {
+            [240_u8.saturating_sub(base * 10), 30 + base * 9, 180, 255]
+        } else {
+            [20 + base * 11, 220_u8.saturating_sub(base * 9), 70, 255]
+        }
+    };
+
+    painter
+        .begin_frame()
+        .expect("twenty-segment gradient frame begins");
+
+    // Top band (`y in 0..20`): 20 clipped ordered segments cycling Linear/Radial/Sweep.
+    for idx in 0..SEGMENTS {
+        let [r, g, b, _] = expected_color(idx, false);
+        let x = f64::from(idx * STRIP_W);
+        let bounds = Rect::from_xywh(x, 0.0, f64::from(STRIP_W), 20.0);
+        let kind = GRADIENT_KINDS[(idx as usize) % GRADIENT_KINDS.len()];
+        painter.save();
+        painter.clip_rrect(
+            flui_foundation::geometry::RRect::from_rect_and_radius(
+                bounds,
+                flui_foundation::geometry::Radius::circular(1.0),
+            ),
+            Clip::AntiAlias,
+        );
+        painter.draw_rect(
+            bounds,
+            &shader_paint(
+                constant_gradient(kind, Color::rgb(r, g, b)),
+                BlendMode::SrcOver,
+            ),
+        );
+        painter.restore();
+        painter.finish_current_segment();
+    }
+
+    // Bottom band (`y in 20..40`): 20 unclipped Early-Z segments (4 opaque rects + 1 linear gradient).
+    for idx in 0..SEGMENTS {
+        let [r, g, b, _] = expected_color(idx, true);
+        let x = f64::from(idx * STRIP_W);
+        for sub in 0..4_u32 {
+            painter.draw_rect(
+                Rect::from_xywh(x + f64::from(sub * 2), 20.0, 2.0, 8.0),
+                &Paint::fill(Color::rgb(10, 10, 10)),
+            );
+        }
+        painter.draw_rect(
+            Rect::from_xywh(x, 30.0, f64::from(STRIP_W), 10.0),
+            &shader_paint(
+                constant_gradient(GradientKind::Linear, Color::rgb(r, g, b)),
+                BlendMode::SrcOver,
+            ),
+        );
+        painter.finish_current_segment();
+    }
+
+    let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+    painter
+        .render_to_view_with_load(&view, wgpu::LoadOp::Clear(wgpu::Color::BLACK), &mut encoder)
+        .expect("twenty-segment gradient frame encodes");
+    painter
+        .submit_encoder(encoder)
+        .expect("twenty-segment gradient frame submits");
+    painter.finish_frame();
+
+    let rgba = crate::tests::support::readback_bytes(&device, &queue, &target, W, H);
+    let px = |x: u32, y: u32| -> [u8; 4] {
+        let off = ((y * W + x) * 4) as usize;
+        [rgba[off], rgba[off + 1], rgba[off + 2], rgba[off + 3]]
+    };
+    for idx in 0..SEGMENTS {
+        let cx = idx * STRIP_W + STRIP_W / 2;
+        assert_eq!(
+            px(cx, 10),
+            expected_color(idx, false),
+            "ordered segment {idx} must sample its own stop row"
+        );
+        assert_eq!(
+            px(cx, 35),
+            expected_color(idx, true),
+            "early-z segment {idx} must sample its own stop row"
+        );
+    }
 }

@@ -617,6 +617,8 @@ pub(crate) struct GlyphAtlas<R: GlyphRasterizer> {
     /// not place, which drew their field image instead (ADR-0471 §2), since
     /// [`Self::take_color_glyphs_unplaced`] last read them.
     color_glyphs_unplaced: u64,
+    texture_creations: u64,
+    bind_group_creations: u64,
     /// The frame counter [`Self::end_frame`] advances: a slot the current
     /// frame used is immune to eviction (ADR-0480).
     frame: u64,
@@ -711,6 +713,8 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
             coverage_table,
             coverage_view,
             color_glyphs_unplaced: 0,
+            texture_creations: 0,
+            bind_group_creations: 0,
             device,
             queue,
             rasterizer,
@@ -933,6 +937,8 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
             if page.grow(&self.device) {
                 // The smaller texture goes; work already submitted may read it.
                 self.dropped.add(MemoryClass::Cache, outgrown);
+                self.texture_creations = self.texture_creations.saturating_add(1);
+                self.bind_group_creations = self.bind_group_creations.saturating_add(1);
                 self.bind_group = create_bind_group(
                     &self.device,
                     &self.layout,
@@ -1043,6 +1049,16 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
     /// the last call, which starts the count again.
     pub(crate) fn take_color_glyphs_unplaced(&mut self) -> u64 {
         std::mem::take(&mut self.color_glyphs_unplaced)
+    }
+
+    /// Page textures created by mid-frame atlas growth since the last read.
+    pub(crate) fn take_texture_creations(&mut self) -> u64 {
+        std::mem::take(&mut self.texture_creations)
+    }
+
+    /// Atlas bind groups recreated by mid-frame atlas growth since the last read.
+    pub(crate) fn take_bind_group_creations(&mut self) -> u64 {
+        std::mem::take(&mut self.bind_group_creations)
     }
 
     /// Replaces the coverage table the glyph shaders read, so a test draws

@@ -11,15 +11,6 @@ use crate::record::instancing::GlyphInstance;
 use crate::record::pixel_shift::{GridExtent, PixelOrigin, PixelShift, Shift};
 use crate::record::state_stack::ResolvedClip;
 
-/// Whether two SDF clips are the same bits: the clip a recording carries
-/// and the one it is replayed under.
-fn same_clip(a: &ResolvedClip, b: &ResolvedClip) -> bool {
-    a.kind == b.kind
-        && a.rrect.map(f32::to_bits) == b.rrect.map(f32::to_bits)
-        && a.radii_y.map(f32::to_bits) == b.radii_y.map(f32::to_bits)
-        && a.device_to_local.map(f32::to_bits) == b.device_to_local.map(f32::to_bits)
-}
-
 /// The state a recording is spliced under: the scissor, SDF clip and clip
 /// chain the chunk is entered with.
 pub(crate) struct SpliceAmbient<'a> {
@@ -167,7 +158,6 @@ impl DrawSegment {
             vertex_base,
             index_base,
         ] = offsets;
-        let reclip = !same_clip(clip, &ambient.clip);
         let entry = ambient.clip;
         let bases = ArenaBases {
             rects: self.rect_batch.instances.len(),
@@ -244,7 +234,6 @@ impl DrawSegment {
             shadows,
             shift,
         );
-        let _ = reclip;
         self.linear_gradient_batch.instances.extend(
             &mut self.budget,
             linear_gradients.iter().map(|&instance| {

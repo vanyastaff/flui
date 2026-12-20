@@ -157,6 +157,7 @@ impl GpuReplay {
             };
             let slice = resources.uniform_pool_mut().alloc(bytes_of(&card_u));
             let [range_map, range_params] = tex_range.as_ref().unwrap_or(&sdr_range).entries();
+            resources.count_bind_group_creation();
             let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("FLUI Projective Card BG"),
                 layout: &pipes_3d.card_bgl,

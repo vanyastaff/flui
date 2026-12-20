@@ -158,6 +158,26 @@ impl ImageRangeBinding {
         }
     }
 
+    /// The GPU bytes [`Self::upload`] allocates for `range` (`0` for SDR).
+    pub(crate) fn byte_size(range: &ImageRange) -> usize {
+        match range {
+            ImageRange::Sdr => 0,
+            ImageRange::GainMapped(gain_map) => {
+                gain_map.pixels().data().len() + std::mem::size_of::<ImageRangeParams>()
+            }
+            _ => std::mem::size_of::<ImageRangeParams>(),
+        }
+    }
+
+    /// The GPU textures [`Self::upload`] creates for `range` (`0` for SDR).
+    pub(crate) const fn texture_count(range: &ImageRange) -> u64 {
+        match range {
+            ImageRange::Sdr => 0,
+            ImageRange::GainMapped(_) => 2,
+            _ => 1,
+        }
+    }
+
     /// The binding of `range` with its map uploaded, the bytes the map and the
     /// parameters take on the device, and any multi-level map texture awaiting GPU
     /// mipmap generation; `None` for an SDR image, which binds `sdr`. An HDR image

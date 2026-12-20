@@ -378,10 +378,13 @@ impl FramePainter {
         // holder drops stays counted until the submissions that read it
         // finish, so the pass never frees memory the frame in flight reads.
         self.end_frame_memory();
-        // A frame that unwound or failed before its replay read the texture
+        // A frame that unwound or failed before its replay read the GPU
         // creations leaves them here; they are this frame's, so the next
         // frame must not report them as its own.
-        let _unreported = self.resources.take_texture_creations();
+        let _unreported_textures = self.resources.take_texture_creations();
+        let _unreported_bindings = self.resources.take_bind_group_creations();
+        let _unreported_glyph_textures = self.glyph_atlas.take_texture_creations();
+        let _unreported_glyph_bindings = self.glyph_atlas.take_bind_group_creations();
         self.background_clears.clear();
         self.overlay_marks.clear();
         self.state.reset();
@@ -900,7 +903,16 @@ impl FramePainter {
                 initial_load,
             )
         });
-        encoder.count_texture_creations(self.resources.take_texture_creations());
+        encoder.count_texture_creations(
+            self.resources
+                .take_texture_creations()
+                .saturating_add(self.glyph_atlas.take_texture_creations()),
+        );
+        encoder.count_bind_group_creations(
+            self.resources
+                .take_bind_group_creations()
+                .saturating_add(self.glyph_atlas.take_bind_group_creations()),
+        );
         // Flush staged uniform writes and unmap active StagingBelt chunks
         // before returning control to the submitter.
         self.resources.uniform_pool_mut().end_batch();
@@ -1069,7 +1081,7 @@ impl FramePainter {
     /// The first frame refused: an empty image, one past the device's texture
     /// limit, or one the registry rejects;
     /// every other frame and every retirement is still applied.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn apply_texture_updates(
         &mut self,
         updates: flui_layer::TextureUpdates,

@@ -74,6 +74,7 @@ pub(super) struct AttachmentCache {
     /// out of the full cache or evicted, which work already submitted may
     /// still read.
     dropped: u64,
+    pending_creations: u64,
     #[cfg(all(test, feature = "testing"))]
     creations: u64,
 }
@@ -95,6 +96,7 @@ impl AttachmentCache {
         {
             self.dropped = self.dropped.saturating_add(attachment_bytes(victim));
         }
+        let pending_creations = &mut self.pending_creations;
         #[cfg(all(test, feature = "testing"))]
         let creations = &mut self.creations;
         let entry = self.entries.get_or_insert_with(
@@ -105,6 +107,7 @@ impl AttachmentCache {
                 if bindable {
                     usage |= wgpu::TextureUsages::TEXTURE_BINDING;
                 }
+                *pending_creations = pending_creations.saturating_add(1);
                 let texture = device.create_texture(&wgpu::TextureDescriptor {
                     label: Some(label),
                     size: wgpu::Extent3d {
@@ -251,6 +254,7 @@ pub(crate) struct Scene3dResources {
     /// Viewports and card surfaces recorded at a side above the size limit
     /// since the last report (`RasterCounters::scene3d_viewports_clamped`).
     pub(super) viewports_clamped: u64,
+    texture_creations: u64,
     /// The 3D passes scenes prepared, for a test to read.
     #[cfg(all(test, feature = "testing"))]
     pub(super) passes_prepared: u64,
@@ -317,6 +321,7 @@ impl Scene3dResources {
             mat_views: Vec::new(),
             rendered_cards: Vec::new(),
             viewports_clamped: 0,
+            texture_creations: 0,
             #[cfg(all(test, feature = "testing"))]
             passes_prepared: 0,
         }
@@ -329,6 +334,22 @@ impl Scene3dResources {
     /// The viewports clamped since the last call.
     pub(crate) fn take_viewports_clamped(&mut self) -> u64 {
         std::mem::take(&mut self.viewports_clamped)
+    }
+
+    pub(crate) fn take_texture_creations(&mut self) -> u64 {
+        std::mem::take(&mut self.texture_creations)
+            .saturating_add(std::mem::take(&mut self.msaa_color.pending_creations))
+            .saturating_add(std::mem::take(&mut self.depth_attachment.pending_creations))
+            .saturating_add(std::mem::take(&mut self.wboit_accum.pending_creations))
+            .saturating_add(std::mem::take(&mut self.wboit_reveal.pending_creations))
+            .saturating_add(std::mem::take(&mut self.wboit_accum_msaa.pending_creations))
+            .saturating_add(std::mem::take(
+                &mut self.wboit_reveal_msaa.pending_creations,
+            ))
+    }
+
+    pub(crate) fn take_bind_group_creations(&mut self) -> u64 {
+        self.bind_groups.take_creations()
     }
 
     /// The 3D passes scenes prepared since this resource was made.
@@ -469,7 +490,9 @@ impl Scene3dResources {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
     ) -> &FallbackTextures {
+        let creations = &mut self.texture_creations;
         self.fallbacks.get_or_insert_with(|| {
+            *creations = creations.saturating_add(5);
             let make_1x1 =
                 |label: &'static str, px: [u8; 4]| -> (wgpu::Texture, wgpu::TextureView) {
                     let size = wgpu::Extent3d {
@@ -546,7 +569,9 @@ impl Scene3dResources {
 
     pub(super) fn ensure_shadow_map(&mut self, device: &wgpu::Device) -> wgpu::TextureView {
         let frame = self.current_frame;
+        let creations = &mut self.texture_creations;
         let entry = self.shadow_map.get_or_insert_with(|| {
+            *creations = creations.saturating_add(1);
             let tex = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("FLUI Scene3d Shadow Map"),
                 size: wgpu::Extent3d {

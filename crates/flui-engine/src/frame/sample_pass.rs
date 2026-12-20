@@ -239,6 +239,7 @@ impl RenderTarget<'_> {
                     depth_or_array_layers: 1,
                 },
             );
+            encoder.count_bind_group_creations(1);
             let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("FLUI Sample Seed"),
                 layout: &four.seed.layout,

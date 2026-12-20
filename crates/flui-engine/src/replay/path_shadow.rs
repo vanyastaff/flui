@@ -420,6 +420,7 @@ impl GpuReplay {
                     origin: tile.origin.map(|value| value as f32),
                     ndc_scale: span.map(|value| (2.0 / value) as f32),
                 }));
+                encoder.count_bind_group_creations(1);
                 let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("Path Shadow Mask Bind Group"),
                     layout: &pipeline.mask_layout,
@@ -441,6 +442,7 @@ impl GpuReplay {
                     (&across.0.view, 1, op.blur_style, &pipeline.blur_tile)
                 };
                 let uniform = uniform_pool.alloc(bytemuck::bytes_of(&tile.blur(axis, style)));
+                encoder.count_bind_group_creations(1);
                 let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("Path Shadow Blur Bind Group"),
                     layout: &pipeline.blur_layout,

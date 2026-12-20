@@ -154,6 +154,7 @@ pub(crate) fn encode_single_source_filter(
     encoder: &mut FrameEncoder,
 ) {
     let uniform_slice = uniform_pool.alloc(pass.uniform_bytes);
+    encoder.count_bind_group_creations(1);
     let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some(pass.label),
         layout: pass.bind_group_layout,

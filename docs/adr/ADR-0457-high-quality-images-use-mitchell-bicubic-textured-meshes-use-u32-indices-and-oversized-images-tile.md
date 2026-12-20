@@ -146,7 +146,7 @@ Targets, each held by a test in Confirmation:
 ### §3. Apron-padded tiles for oversized images
 
 - A decoded SDR image wider or taller than the cache's texture side (`max_texture_dimension_2d`,
-  or a lower side a test sets) is uploaded by `TextureCache::load_tiled_image` as a grid of tiles
+  or a lower side a test sets) is uploaded by `TextureCache::load_tiled_image_admitted` as a grid of tiles
   of `side - 4` texels, each with a two-texel apron (`TILE_APRON`, `resources/texture_cache/tiles.rs`):
   an inner edge's apron holds the neighbouring tile's texels, an image edge's repeats the edge
   texel. The tiles carry one level.

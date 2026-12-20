@@ -197,6 +197,10 @@ pub struct AppConfig {
 
     /// Fragment programs pre-registered with [`Self::fragment_program`].
     pub(crate) fragment_programs: Vec<flui_engine::ProgramDraws>,
+
+    /// Explicit byte ceiling for the GPU engine's cache and transient memory,
+    /// set with [`Self::memory_budget`] (ADR-0461 §3).
+    pub(crate) memory_budget: Option<u64>,
 }
 
 /// The memory receivers an application registered, cloned with the
@@ -268,6 +272,7 @@ impl Default for AppConfig {
             placement: None,
             memory_reclaimers: MemoryReceivers::default(),
             fragment_programs: Vec::new(),
+            memory_budget: None,
         }
     }
 }
@@ -940,6 +945,19 @@ impl AppConfig {
         self.fragment_programs
             .retain(|held| held.program().id() != id);
         self.fragment_programs.push(draws);
+        self
+    }
+    /// Bound the GPU engine's cache and transient memory at `bytes` (ADR-0461
+    /// §3).
+    ///
+    /// Without an explicit bound, the engine derives its ceiling from the
+    /// shown windows, at least 256 MiB. The bound holds across every window on
+    /// the application's GPU context and across device rebuilds; a window's
+    /// retained target and what the open frame holds are counted toward it and
+    /// never evicted while live.
+    #[must_use = "the builder returns the updated configuration; assign or chain it"]
+    pub fn memory_budget(mut self, bytes: u64) -> Self {
+        self.memory_budget = Some(bytes);
         self
     }
 }

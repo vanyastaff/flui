@@ -414,6 +414,9 @@ impl<B: RasterBackend> RasterExecutor<B> {
         let mut adopted = false;
         let mut refused_inboxes: smallvec::SmallVec<[Arc<SlotInbox>; 2]> =
             smallvec::SmallVec::new();
+        if let shared::PendingMemoryBudget::Set(budget) = self.shared.take_memory_budget() {
+            first.contain(|| self.backend.set_memory_budget(budget));
+        }
         if let Some(level) = self.shared.take_trim() {
             first.contain(|| self.backend.reclaim(level));
         }
