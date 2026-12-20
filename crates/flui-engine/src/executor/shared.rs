@@ -434,6 +434,8 @@ impl SharedState {
 #[derive(Default)]
 pub(crate) struct Doorbell {
     rung: Mutex<bool>,
+    #[cfg(windows)]
+    signalled: AtomicBool,
     bell: Condvar,
     #[cfg_attr(
         target_arch = "wasm32",
@@ -465,7 +467,11 @@ pub(crate) struct Doorbell {
 
 impl Doorbell {
     fn ring(&self) {
-        *self.rung.lock() = true;
+        let mut rung = self.rung.lock();
+        *rung = true;
+        #[cfg(windows)]
+        self.signalled.store(true, Ordering::Release);
+        drop(rung);
         self.bell.notify_one();
     }
 
@@ -474,13 +480,54 @@ impl Doorbell {
         let mut rung = self.rung.lock();
         if !*rung {
             match timeout {
+                #[cfg(windows)]
+                Some(timeout) => {
+                    // `Condvar::wait_for` on Windows blocks in `WaitOnAddress`,
+                    // whose timeout is quantized to the ~15.6 ms system clock
+                    // tick and overshoots a 120 Hz (8.33 ms) track cadence.
+                    // Wait on the condvar up to one coarse tick before the
+                    // deadline, then finish the sub-tick tail with
+                    // `std::thread::sleep` (`CREATE_WAITABLE_TIMER_HIGH_RESOLUTION`,
+                    // ~0.5 ms) in at most 500 us slices so an intervening
+                    // `ring()` wakes promptly.
+                    const COARSE_TICK: std::time::Duration = std::time::Duration::from_millis(16);
+                    const SLICE: std::time::Duration = std::time::Duration::from_micros(500);
+                    if let Some(deadline) = std::time::Instant::now().checked_add(timeout) {
+                        if let Some(coarse) = timeout.checked_sub(COARSE_TICK)
+                            && !coarse.is_zero()
+                        {
+                            let _timed_out = self.bell.wait_for(&mut rung, coarse);
+                        }
+                        if !*rung {
+                            drop(rung);
+                            while !self.signalled.load(Ordering::Acquire) {
+                                let Some(left) =
+                                    deadline.checked_duration_since(std::time::Instant::now())
+                                else {
+                                    break;
+                                };
+                                if left.is_zero() {
+                                    break;
+                                }
+                                std::thread::sleep(left.min(SLICE));
+                            }
+                            rung = self.rung.lock();
+                        }
+                    } else {
+                        self.bell.wait(&mut rung);
+                    }
+                }
+                #[cfg(not(windows))]
                 Some(timeout) => {
                     let _timed_out = self.bell.wait_for(&mut rung, timeout);
                 }
                 None => self.bell.wait(&mut rung),
             }
         }
+        #[cfg(windows)]
+        self.signalled.store(false, Ordering::Release);
         *rung = false;
+        drop(rung);
     }
 }
 
@@ -570,5 +617,43 @@ mod death_log {
             shared.take_failure(),
             Some(ExecutorFailure::Wedged { waited })
         );
+    }
+
+    #[test]
+    fn doorbell_sub_tick_wait_paces_120hz_and_wakes_on_ring() {
+        use std::sync::Arc;
+        use std::time::Instant;
+
+        let bell = Arc::new(super::Doorbell::default());
+
+        // Nine 8.33 ms waits fit comfortably below the ~140 ms a 15.6 ms
+        // coarse clock tick would take on Windows.
+        let start = Instant::now();
+        for _ in 0..9 {
+            bell.wait(Some(Duration::from_micros(8_333)));
+        }
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed < Duration::from_millis(120),
+            "nine 120 Hz waits must not quantize to 15.6 ms ticks: {elapsed:?}"
+        );
+
+        // An intervening `ring()` interrupts a long wait promptly.
+        let waiter_bell = Arc::clone(&bell);
+        let ring_start = Instant::now();
+        let ringer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(3));
+            waiter_bell.ring();
+        });
+        bell.wait(Some(Duration::from_millis(500)));
+        ringer.join().expect("ringer joins");
+        assert!(
+            ring_start.elapsed() < Duration::from_millis(100),
+            "ring() interrupts a timed wait promptly"
+        );
+
+        // Pre-rung `Duration::MAX` does not overflow `Instant::checked_add`.
+        bell.ring();
+        bell.wait(Some(Duration::MAX));
     }
 }
