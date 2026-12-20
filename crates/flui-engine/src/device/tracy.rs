@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use tracy_client::{Client, GpuContext, GpuContextType};
 
-use super::timestamps::kept_pair;
+use super::timestamps::{PASS_SCOPES, kept_pair};
 
 /// A slot that drew nothing for longer than this is recalibrated at its next
 /// timed frame: GPU clocks reset in low-power states.
@@ -39,10 +39,11 @@ pub(crate) struct Zone {
     pub(crate) end: u64,
 }
 
-/// The zones a frame's readback uploads: the frame's own, then each pass's,
-/// every one a pair the ring's discard keeps. A frame whose own pair is
-/// discarded uploads nothing: its passes have no frame to sit in, and its
-/// stamps cannot calibrate the context.
+/// The zones a frame's readback uploads: the frame's own, then each pass's in
+/// GPU execution order, every one a pair the ring's discard keeps inside the
+/// frame's bracket. A frame whose own pair is discarded uploads nothing: its
+/// passes have no frame to sit in, and its stamps cannot calibrate the
+/// context.
 pub(crate) fn kept_zones(
     frame: FrameStamps,
     passes: impl Iterator<Item = (&'static str, u64, u64)>,
@@ -53,10 +54,23 @@ pub(crate) fn kept_zones(
         begin: frame.begin,
         end: frame.end,
     };
-    let passes = passes
-        .filter(|&(_, begin, end)| kept_pair(begin, end).is_some())
-        .map(|(label, begin, end)| Zone { label, begin, end });
-    Some((frame_zone, passes))
+    let mut ordered = [Zone {
+        label: "",
+        begin: 0,
+        end: 0,
+    }; PASS_SCOPES];
+    let mut count = 0_usize;
+    for (label, begin, end) in passes {
+        if count >= PASS_SCOPES {
+            break;
+        }
+        if kept_pair(begin, end).is_some() && begin >= frame.begin && end <= frame.end {
+            ordered[count] = Zone { label, begin, end };
+            count += 1;
+        }
+    }
+    ordered[..count].sort_unstable_by_key(|zone| (zone.begin, zone.end));
+    Some((frame_zone, ordered.into_iter().take(count)))
 }
 
 /// The Tracy context type of `backend`; `None` where Tracy gets no context.
@@ -209,10 +223,13 @@ mod tests {
             submitted_at: None,
         };
         let passes = [
+            ("second", 400, 450),
             ("kept", 200, 300),
             ("unwritten", 0, 400),
             ("reversed", 500, 450),
             ("empty", 600, 600),
+            ("before_frame", 50, 150),
+            ("after_frame", 850, 950),
         ];
         let (frame_zone, zones) = kept_zones(frame, passes.into_iter()).expect("the frame is kept");
         assert_eq!(
@@ -225,11 +242,18 @@ mod tests {
         );
         assert_eq!(
             zones.collect::<Vec<_>>(),
-            [Zone {
-                label: "kept",
-                begin: 200,
-                end: 300
-            }]
+            [
+                Zone {
+                    label: "kept",
+                    begin: 200,
+                    end: 300
+                },
+                Zone {
+                    label: "second",
+                    begin: 400,
+                    end: 450
+                },
+            ]
         );
 
         let dropped = FrameStamps {

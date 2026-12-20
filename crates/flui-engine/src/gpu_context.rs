@@ -821,6 +821,11 @@ impl GpuContext {
     #[cfg(feature = "testing")]
     pub(crate) fn arm_pass_scopes(&mut self, armed: bool) {
         self.pass_scopes_armed = armed;
+        for (_, record) in self.slots.iter_mut() {
+            if let Some(ring) = record.timestamps.as_mut() {
+                ring.arm_pass_scopes(armed);
+            }
+        }
     }
 
     /// The pass times `slot`'s ring read back last under the current arm,

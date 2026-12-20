@@ -499,23 +499,29 @@ impl FrameProtocol {
         let presented = PresentDamage::of_plan(&plan, target.size);
         let mut scope = domain.begin_frame_scope()?;
         let cleanup = FrameCleanup(steps);
+        let mut measure = measure;
         let drawn = draw_frame(
             &mut self.retained,
             plan,
             domain,
             target,
             &mut *cleanup.0,
-            measure,
+            &mut measure,
             owed.cache_policy(),
         );
         // The verdict precedes the commit, whatever the work answered: the
         // first error in time names the cause.
         if let Some(captured) = scope.fault() {
+            if let Ok((_, Some(timed))) = &drawn
+                && let Some((ring, _)) = measure.timestamps.as_mut()
+            {
+                ring.fault_submitted(*timed);
+            }
             drop(drawn);
             self.retained.release();
             return Err(crate::error::Error::from(captured));
         }
-        let (mut recorded, candidate, gpu) = drawn?;
+        let ((mut recorded, candidate, gpu), _timed) = drawn?;
         if let Some(candidate) = candidate {
             self.retained.commit(candidate);
         }
@@ -624,27 +630,23 @@ fn draw_frame(
     domain: &Arc<DeviceDomain>,
     target: FrameTarget<'_>,
     steps: &mut impl FrameSteps,
-    measure: FrameMeasure<'_>,
+    measure: &mut FrameMeasure<'_>,
     reads: crate::record::cache::CachePolicy,
-) -> Result<FrameWork> {
+) -> Result<(FrameWork, Option<crate::device::timestamps::TimedFrame>)> {
     use crate::frame::phases::Phase;
 
-    let FrameMeasure { timestamps, clock } = measure;
     let mut encoder = crate::frame::encoder::FrameEncoder::new(
         domain.device(),
         Some("FLUI Complete Frame Encoder"),
     );
     // The frame's first timestamp precedes its clear, so the time covers
     // every pass of the frame (ADR-0388).
-    let (mut ring, timed) = match timestamps {
-        Some((ring, epoch)) => {
-            let timed = ring.begin(&mut encoder, epoch).map(|(timed, scopes)| {
-                steps.painter().lend_pass_scopes(scopes);
-                timed
-            });
-            (Some(ring), timed)
-        }
-        None => (None, None),
+    let timed = match measure.timestamps.as_mut() {
+        Some((ring, epoch)) => ring.begin(&mut encoder, *epoch).map(|(timed, scopes)| {
+            steps.painter().lend_pass_scopes(scopes);
+            timed
+        }),
+        None => None,
     };
     let encoded = encode_frame(
         retained,
@@ -652,14 +654,14 @@ fn draw_frame(
         domain,
         target,
         steps,
-        clock,
+        &mut *measure.clock,
         reads,
         &mut encoder,
     );
     let (recorded, candidate, permits) = match encoded {
         Ok(encoded) => encoded,
         Err(error) => {
-            if let (Some(ring), Some(timed)) = (ring, timed) {
+            if let (Some((ring, _)), Some(timed)) = (measure.timestamps.as_mut(), timed) {
                 ring.abandon(timed);
             }
             return Err(error);
@@ -667,24 +669,24 @@ fn draw_frame(
     };
     let submit = Phase::Submit.span().entered();
     let submit_started = web_time::Instant::now();
-    if let (Some(ring), Some(timed)) = (ring.as_deref_mut(), timed) {
+    if let (Some((ring, _)), Some(timed)) = (measure.timestamps.as_mut(), timed) {
         let scopes = steps.painter().take_pass_scopes();
         ring.end(&mut encoder, timed, scopes.as_ref());
     }
     let gpu = encoder.work();
     let submitted = steps.submit(encoder, permits);
-    clock.since(Phase::Submit, submit_started);
-    drop(submit);
-    if let (Some(ring), Some(timed)) = (ring, timed) {
-        // The one point the entry becomes submitted: a refused submission
-        // gives it back.
+    measure.clock.since(Phase::Submit, submit_started);
+    if let (Some((ring, _)), Some(timed)) = (measure.timestamps.as_mut(), timed) {
+        // Commit the entry's state before closing the tracing span (user
+        // subscriber code): a refused submission gives the entry back.
         match submitted {
             Ok(()) => ring.submitted(timed),
             Err(_) => ring.abandon(timed),
         }
     }
+    drop(submit);
     submitted?;
-    Ok((recorded, candidate, gpu))
+    Ok(((recorded, candidate, gpu), timed))
 }
 
 /// [`draw_frame`]'s encoding: the target it picks, the content and the blit

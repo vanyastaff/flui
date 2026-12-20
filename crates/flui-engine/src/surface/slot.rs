@@ -719,20 +719,26 @@ impl WindowSlot {
             &mut configured.suboptimal,
         );
         clock.since(Phase::Present, acquire_started);
-        drop(acquire_phase);
         let (output, after_present) = match acquired {
-            Ok(Acquired::Texture(output, after_present)) => (output, after_present),
-            Ok(Acquired::Occluded) => return Ok(PresentOutcome::NotShown),
+            Ok(Acquired::Texture(output, after_present)) => {
+                drop(acquire_phase);
+                (output, after_present)
+            }
+            Ok(Acquired::Occluded) => {
+                drop(acquire_phase);
+                return Ok(PresentOutcome::NotShown);
+            }
             Err(error) => {
-                // A surface still lost after its reconfigure is dropped, and
-                // the slot makes none: a surface is made on the thread the
-                // window system serves, which the executor may not be on
-                // (Apple and Android hosts answer `Unavailable` elsewhere),
-                // so the owner makes the replacement with its factory and
-                // sends it in a `Restore` (ADR-0305 §2, §8).
+                // Release the dead surface before closing the tracing span
+                // (user subscriber code) so an unwind leaves no stale lease.
+                // A surface is made on the thread the window system serves,
+                // which the executor may not be on, so the owner makes the
+                // replacement with its factory and sends it in a `Restore`
+                // (ADR-0305 §2, §8).
                 if matches!(error, Error::SurfaceReplacementNeeded) {
                     self.release();
                 }
+                drop(acquire_phase);
                 return Err(error);
             }
         };

@@ -98,6 +98,7 @@ fn stamped(epoch: u64, generation: u64, passes: u32) -> Stamped {
         generation,
         passes,
         sequence: 0,
+        faulted: false,
         #[cfg(all(feature = "tracy", not(target_arch = "wasm32")))]
         submitted_at: None,
     }
@@ -156,22 +157,37 @@ fn a_readback_with_an_unwritten_first_stamp_publishes_nothing() {
 fn a_readback_of_an_earlier_arm_delivers_no_pass_scopes() {
     let mut ring = noop_ring();
     ring.arm_pass_scopes(true);
-    ring.rearm();
     let earlier = ring.generation;
-    ring.entries[0].labels[0] = "earlier pass";
+    let frame = (1_000, 9_000);
+    // Collect a pass under `earlier` first so `self.passes` holds it when
+    // disarming and re-arming run.
+    ring.entries[0].labels[0] = "collected before disarm";
+    ring.read(
+        0,
+        stamped(1, earlier, 1),
+        &resolved(frame, &[(2_000, 3_000)]),
+    );
     ring.arm_pass_scopes(false);
-    ring.rearm();
+    assert_eq!(
+        ring.take_pass_times(),
+        (None, Vec::new()),
+        "disarming drops untaken pass scopes at once"
+    );
     ring.arm_pass_scopes(true);
-    ring.rearm();
     assert_ne!(
         ring.generation, earlier,
         "each arm and disarm starts a generation"
     );
+    assert_eq!(
+        ring.take_pass_times(),
+        (None, Vec::new()),
+        "re-arming starts with no earlier arm's pass scopes"
+    );
 
-    let frame = (1_000, 9_000);
+    ring.entries[0].labels[0] = "earlier pass";
     ring.read(
         0,
-        stamped(1, earlier, 1),
+        stamped(2, earlier, 1),
         &resolved(frame, &[(2_000, 3_000)]),
     );
     assert_eq!(
@@ -180,18 +196,37 @@ fn a_readback_of_an_earlier_arm_delivers_no_pass_scopes() {
         "the earlier arm's pass is not read"
     );
 
-    ring.entries[1].labels[0] = "current pass";
+    ring.entries[1].labels[0] = "later pass";
+    ring.entries[1].labels[1] = "earlier in gpu time";
     let current = ring.generation;
     ring.read(
         1,
-        stamped(2, current, 1),
-        &resolved(frame, &[(2_000, 3_000)]),
+        stamped(3, current, 2),
+        &resolved(frame, &[(5_000, 6_000), (2_000, 3_000)]),
     );
     let (epoch, times) = ring.take_pass_times();
-    assert_eq!(epoch.map(FrameEpoch::get), Some(2));
+    assert_eq!(epoch.map(FrameEpoch::get), Some(3));
     assert_eq!(
         times.iter().map(|time| time.label).collect::<Vec<_>>(),
-        ["current pass"]
+        ["earlier in gpu time", "later pass"],
+        "pass times read back in GPU execution order"
+    );
+
+    while ring.take().is_some() {}
+    ring.entries[2].in_use = Use::Encoded(stamped(4, current, 1));
+    ring.entries[2].labels[0] = "faulted pass";
+    ring.submitted(super::TimedFrame(2));
+    ring.fault_submitted(super::TimedFrame(2));
+    let Use::Submitted(faulted) = ring.entries[2].in_use else {
+        panic!("fault_submitted keeps the entry in flight until its readback maps");
+    };
+    assert!(faulted.faulted);
+    ring.read(2, faulted, &resolved(frame, &[(2_000, 3_000)]));
+    assert_eq!(ring.take(), None, "a faulted frame publishes no GPU time");
+    assert_eq!(
+        ring.take_pass_times(),
+        (None, Vec::new()),
+        "a faulted frame publishes no pass times"
     );
 }
 

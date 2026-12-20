@@ -21,9 +21,3 @@
 - **`flui-engine`**: a slot's frame and pass timestamps share one ring, resolved and copied in
   command buffers of their own after the frame's work in the frame's submission (ADR-0459 §1). A
   pair with a stamp of 0, or an end not after its begin, publishes no time.
-
-### Removed
-
-- **`flui-engine`**: `device::PassTiming`, `HeadlessRenderer::set_pass_profiling` and
-  `HeadlessRenderer::take_pass_timings`. Use `testing::arm_pass_scopes` and
-  `testing::take_pass_times`.

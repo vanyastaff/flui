@@ -205,8 +205,9 @@ fn a_renderer_armed_before_its_first_frame_times_that_frame() {
     canvas.draw_scene3d(Rect::from_xywh(4.0, 4.0, 56.0, 56.0), scene3d);
     let mut builder = SceneBuilder::new();
     builder.add_picture(canvas.finish());
+    let scene = builder.build();
     let _pixels = renderer
-        .render_scene(&builder.build(), (64, 64))
+        .render_scene(&scene, (64, 64))
         .expect("the first frame renders");
     let times = crate::testing::take_pass_times(&renderer).expect("take pass times");
     if !timestamps_written(&renderer) {
@@ -219,6 +220,14 @@ fn a_renderer_armed_before_its_first_frame_times_that_frame() {
     assert!(
         !times.is_empty() && times.iter().all(|time| !time.label.is_empty()),
         "the first frame's passes are timed: {times:?}"
+    );
+    let _hdr = renderer
+        .render_scene_rgba16f(&scene, (64, 64))
+        .expect("an rgba16f capture renders");
+    let hdr_times = crate::testing::take_pass_times(&renderer).expect("take rgba16f pass times");
+    assert!(
+        !hdr_times.is_empty() && hdr_times.iter().all(|time| !time.label.is_empty()),
+        "an rgba16f capture's passes are timed from its own slot: {hdr_times:?}"
     );
 }
 #[test]

@@ -69,6 +69,9 @@ struct Capture {
     slot: Option<SlotId>,
     /// Attached on first `Rgba16Float` linear/HDR capture.
     hdr_slot: Option<SlotId>,
+    /// Which slot (`slot` or `hdr_slot`) ran the most recent capture.
+    #[cfg(feature = "testing")]
+    last_slot: Option<SlotId>,
     mint: SlotMint,
 }
 
@@ -114,6 +117,8 @@ impl HeadlessRenderer {
                 context,
                 slot: None,
                 hdr_slot: None,
+                #[cfg(feature = "testing")]
+                last_slot: None,
                 mint: SlotMint::default(),
             }),
             #[cfg(feature = "testing")]
@@ -183,6 +188,10 @@ impl HeadlessRenderer {
         }
         if let Some(hdr) = hdr_slot.take() {
             assert!(context.detach(hdr), "the HDR slot was attached");
+        }
+        #[cfg(feature = "testing")]
+        {
+            capture.last_slot = None;
         }
     }
 
@@ -360,7 +369,7 @@ impl HeadlessRenderer {
             .capture
             .try_borrow_mut()
             .map_err(|_busy| Error::FrameAlreadyActive)?;
-        let Some(slot) = capture.slot else {
+        let Some(slot) = capture.last_slot else {
             return Ok(Vec::new());
         };
         Ok(capture.context.take_pass_times(slot).1)
@@ -384,6 +393,8 @@ impl HeadlessRenderer {
         let Capture {
             context,
             hdr_slot,
+            #[cfg(feature = "testing")]
+            last_slot,
             mint,
             ..
         } = &mut *capture;
@@ -397,6 +408,10 @@ impl HeadlessRenderer {
                 context.attach_offscreen(id, size, wgpu::TextureFormat::Rgba16Float)?;
                 *hdr_slot.insert(id)
             };
+            #[cfg(feature = "testing")]
+            {
+                *last_slot = Some(slot);
+            }
             context.render_slot(slot, scene)?;
             let raw = context.read_slot_bytes(slot, 8)?;
             let mut out = Vec::with_capacity(raw.len() / 8);
@@ -424,6 +439,8 @@ impl HeadlessRenderer {
         let Capture {
             context,
             slot,
+            #[cfg(feature = "testing")]
+            last_slot,
             mint,
             ..
         } = &mut *capture;
@@ -438,6 +455,10 @@ impl HeadlessRenderer {
                 context.attach_offscreen(id, size, CAPTURE_FORMAT)?;
                 *slot.insert(id)
             };
+            #[cfg(feature = "testing")]
+            {
+                *last_slot = Some(slot);
+            }
             context.render_slot(slot, content)?;
             context.read_slot(slot)
         })();
