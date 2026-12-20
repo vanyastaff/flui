@@ -451,12 +451,14 @@ impl RasterSlot {
     ) -> bool {
         let (_, mut first) = self.settle_late_faults(ui_runtime);
         let address = self.address;
+        let swap_mode = ui_runtime.window_swap_mode(address.presentation_id);
+        let frame_latency = ui_runtime.window_frame_latency(address.presentation_id);
         let retry = self.device_retry_asked(ui_runtime);
         // A host already turning is asked again on the next wake: the
         // device stays given up and the runtime's request stands.
-        let before = self
-            .host
-            .try_with(|host| host.before_frame(address, now, display, retry));
+        let before = self.host.try_with(|host| {
+            host.before_frame(address, now, display, swap_mode, frame_latency, retry)
+        });
         if let (
             Some(BeforeFrame {
                 retry_failed: true, ..

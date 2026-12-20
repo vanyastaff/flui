@@ -411,8 +411,39 @@ impl UiRuntime {
         // the frame that publishes it (`PresentationState::owes_background`).
         let request_frame = std::rc::Rc::clone(&presentation.request_frame);
         window.on_background_change(move || request_frame());
+        let request_frame = std::rc::Rc::clone(&presentation.request_frame);
+        window.on_present_change(move || request_frame());
         *presentation.window_control.borrow_mut() = Some(std::rc::Rc::new(window));
         true
+    }
+
+    /// The swap mode set on presentation `id`'s window handle, or `None` while
+    /// it keeps the application's default (ADR-0462 §1).
+    #[must_use]
+    pub fn window_swap_mode(&self, id: PresentationId) -> Option<flui_foundation::SwapMode> {
+        self.presentations.get(id).and_then(|presentation| {
+            presentation
+                .window_control
+                .borrow()
+                .as_ref()
+                .and_then(|w| w.swap_mode())
+        })
+    }
+
+    /// The frame latency set on presentation `id`'s window handle, or `None`
+    /// while it keeps the application's default (ADR-0347).
+    #[must_use]
+    pub fn window_frame_latency(
+        &self,
+        id: PresentationId,
+    ) -> Option<flui_foundation::FrameLatency> {
+        self.presentations.get(id).and_then(|presentation| {
+            presentation
+                .window_control
+                .borrow()
+                .as_ref()
+                .and_then(|w| w.frame_latency())
+        })
     }
 
     /// The window of presentation `id` reported that its state may have

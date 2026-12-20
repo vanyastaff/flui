@@ -80,6 +80,74 @@ impl RasterHost {
         }
     }
 
+    /// Follow the swap mode set on `address`'s window handle (ADR-0462 §1): a
+    /// change sends `SlotChange::SwapMode` before the next frame and answers
+    /// whether the mode changed, so the frame repaints in full and presents
+    /// with the new mode.
+    pub(crate) fn follow_swap_mode(
+        &mut self,
+        address: PresentationAddress,
+        swap_mode: Option<flui_foundation::SwapMode>,
+    ) -> bool {
+        let Some(placed) = self.placed.as_mut() else {
+            return false;
+        };
+        let Some(slot) = placed.slots.get_mut(&address) else {
+            return false;
+        };
+        let Some(mode) = swap_mode else {
+            return false;
+        };
+        if slot.swap_mode == mode {
+            return false;
+        }
+        slot.swap_mode = mode;
+        match placed.sender.send(RasterCommand::Configure {
+            slot: slot.slot,
+            change: SlotChange::SwapMode(mode),
+        }) {
+            Ok(_) => true,
+            Err(error) => {
+                tracing::warn!(%error, "raster host: a swap mode change was refused");
+                false
+            }
+        }
+    }
+
+    /// Follow the swapchain latency set on `address`'s window handle
+    /// (ADR-0347): a change sends `SlotChange::FrameLatency` before the next
+    /// frame and answers whether the latency changed, so the frame repaints in
+    /// full on the reconfigured swapchain.
+    pub(crate) fn follow_frame_latency(
+        &mut self,
+        address: PresentationAddress,
+        frame_latency: Option<flui_foundation::FrameLatency>,
+    ) -> bool {
+        let Some(placed) = self.placed.as_mut() else {
+            return false;
+        };
+        let Some(slot) = placed.slots.get_mut(&address) else {
+            return false;
+        };
+        let Some(latency) = frame_latency else {
+            return false;
+        };
+        if slot.frame_latency == latency {
+            return false;
+        }
+        slot.frame_latency = latency;
+        match placed.sender.send(RasterCommand::Configure {
+            slot: slot.slot,
+            change: SlotChange::FrameLatency(latency),
+        }) {
+            Ok(_) => true,
+            Err(error) => {
+                tracing::warn!(%error, "raster host: a frame latency change was refused");
+                false
+            }
+        }
+    }
+
     /// Tell the executor whether `address`'s window can be seen: a slot
     /// that cannot is not drawn, and draws in full when it shows again.
     ///
@@ -408,11 +476,15 @@ impl RasterHost {
         address: PresentationAddress,
         now: Instant,
         display: Option<DisplayColor>,
+        swap_mode: Option<flui_foundation::SwapMode>,
+        frame_latency: Option<flui_foundation::FrameLatency>,
         retry: bool,
     ) -> BeforeFrame {
         let retry_failed = retry && self.retry_device(address) == device_retry::Retry::Failed;
         let restored = self.restore_due(address, now);
-        let changed = self.follow_display(address, display);
+        let changed = self.follow_display(address, display)
+            | self.follow_swap_mode(address, swap_mode)
+            | self.follow_frame_latency(address, frame_latency);
         self.service(address);
         let painter_reset = self.follow_painter(address);
         BeforeFrame {

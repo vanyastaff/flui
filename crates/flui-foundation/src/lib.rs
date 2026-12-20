@@ -265,7 +265,7 @@ pub use notifier::{
     ChangeNotifier, Hosted, Listenable, ListenerCallback, ListenerObserver, NotificationCallback,
     Notifier, NotifierCallback, RecoveryCallback, Subscription, ValueListenable, ValueNotifier,
 };
-pub use present::{PresentGrant, PresentedMode, SwapMode};
+pub use present::{FrameLatency, PresentGrant, PresentedMode, SwapMode};
 pub use raster_counters::{
     EngineMemory, GpuWork, LayerFault, LeftOut, MemoryHolderKind, RasterCounters,
 };

@@ -1210,6 +1210,14 @@ fn installed_frame_driver_contract() {
                 not(any(target_os = "android", target_os = "ios"))
             ))]
             (
+                "a_window_handle_can_change_swap_mode_and_frame_latency_at_runtime",
+                a_window_handle_can_change_swap_mode_and_frame_latency_at_runtime as fn(),
+            ),
+            #[cfg(all(
+                feature = "testing",
+                not(any(target_os = "android", target_os = "ios"))
+            ))]
+            (
                 "a_present_that_did_not_wait_arms_the_refresh_deadline_only_for_a_wanted_frame",
                 a_present_that_did_not_wait_arms_the_refresh_deadline_only_for_a_wanted_frame
                     as fn(),
@@ -2114,6 +2122,174 @@ fn a_desktop_windows_grant_reaches_the_application_through_its_handle() {
     );
     assert_eq!(before, Ok(None), "the grant rides the next frame request");
     assert_eq!(after, Ok(Some(downgraded)));
+}
+
+/// Calling `WindowHandle::set_swap_mode` and `WindowHandle::set_frame_latency`
+/// after a window opens sends `SlotChange::SwapMode` and
+/// `SlotChange::FrameLatency` to that window's slot on the next frame, updates
+/// `WindowHandle::present_grant` once the frame presents, ignores repeated
+/// identical values, and answers `WindowClosed` after the window closes.
+///
+/// Red-check: drop `follow_swap_mode` or `follow_frame_latency` from
+/// `RasterHost::before_frame` and neither `SlotCall` reaches the backend.
+#[cfg(all(
+    feature = "testing",
+    not(any(target_os = "android", target_os = "ios"))
+))]
+fn a_window_handle_can_change_swap_mode_and_frame_latency_at_runtime() {
+    use flui_engine::{
+        FrameLatency, PresentGrant, PresentedMode, SwapMode,
+        testing::{ScriptedSlots, SlotCall},
+    };
+    use flui_view::WindowClosed;
+
+    use super::super::{
+        desktop::{DesktopFrameDriver, DesktopWakeDeadlines},
+        first_reveal::FirstReveal,
+        frame_pacing::FallbackWake,
+        raster_host::{RasterFactory, RasterSlot, SharedRasterHost, tests::attach_a_window},
+    };
+    use crate::app::hot_reload::CodeReload;
+
+    let initial_grant = PresentGrant::new(SwapMode::Paced, PresentedMode::Fifo, false);
+    let updated_grant = PresentGrant::new(SwapMode::Newest, PresentedMode::Mailbox, false);
+    let _clear = OwnerHostClearGuard::arm();
+    let slots = ScriptedSlots::new();
+    let shared = SharedRasterHost::new(
+        RasterFactory::Scripted(slots.clone()),
+        flui_engine::RasterPlacement::Inline,
+    );
+    let _previous = LoopRasterHost::swap_in(&shared);
+    let runtime = UiRuntime::for_test();
+    let source = flui_view::testing::windows::window_source();
+    let handle = source.handle();
+    assert!(runtime.install_window(runtime.presentation_id(), source));
+    runtime
+        .attach_root_widget(&flui_widgets::SizedBox::new(20.0, 30.0))
+        .expect("the root attaches");
+    let window = crate::app::window_test_support::headless_test_window();
+    let reload =
+        CodeReload::from_config(&crate::app::AppConfig::new()).register_ui_runtime(&runtime);
+    let mut installation =
+        super::super::owner_dispatch::prepare_ui_runtime_alongside(runtime, Rc::clone(&window));
+    let dispatcher = installation.dispatcher();
+    let _target = attach_a_window(&shared, dispatcher.address, 1);
+    let frame = installation
+        .frame_driver(FrameDriver::Desktop(DesktopFrameDriver {
+            deadlines: Rc::new(DesktopWakeDeadlines {
+                fallback: Rc::new(FallbackWake::new()),
+                first_reveal: Rc::new(FirstReveal::new()),
+            }),
+            raster: RasterSlot {
+                host: shared,
+                address: dispatcher.address,
+                size: (20, 30),
+                device: flui_engine::device::DeviceHealth::Healthy,
+                renderer_dead: false,
+            },
+            scene_plugin: reload.scene_plugin(),
+            code_reload: reload,
+            reveal_window: Rc::downgrade(&window),
+            device_retry: None,
+            first_mount: None,
+        }))
+        .expect("the desktop driver");
+    installation
+        .submit()
+        .outcome()
+        .expect("settled")
+        .expect("installed");
+
+    slots.answer_present_grant(Some(initial_grant));
+    let _outcome =
+        dispatch_platform_frame(dispatcher, frame.binding, flui_native::frame_request_now());
+    assert_eq!(slots.renders().len(), 1, "initial frame presented");
+
+    handle
+        .set_swap_mode(SwapMode::Newest)
+        .expect("open window accepts swap mode");
+    handle
+        .set_frame_latency(FrameLatency::Low)
+        .expect("open window accepts frame latency");
+    assert!(
+        !slots.calls().iter().any(|call| matches!(
+            call,
+            SlotCall::SwapMode(_, _) | SlotCall::FrameLatency(_, _)
+        )),
+        "changes apply ahead of the next frame, not synchronously inside the setter"
+    );
+
+    slots.answer_present_grant(Some(updated_grant));
+    let _outcome =
+        dispatch_platform_frame(dispatcher, frame.binding, flui_native::frame_request_now());
+    assert_eq!(
+        slots.renders().len(),
+        2,
+        "changing swap mode and latency repaints and presents a frame"
+    );
+    let swap_calls: Vec<SwapMode> = slots
+        .calls()
+        .iter()
+        .filter_map(|call| {
+            if let SlotCall::SwapMode(_, mode) = *call {
+                Some(mode)
+            } else {
+                None
+            }
+        })
+        .collect();
+    let latency_calls: Vec<FrameLatency> = slots
+        .calls()
+        .iter()
+        .filter_map(|call| {
+            if let SlotCall::FrameLatency(_, latency) = *call {
+                Some(latency)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(swap_calls, [SwapMode::Newest]);
+    assert_eq!(latency_calls, [FrameLatency::Low]);
+
+    // The next frame request delivers the updated present grant to the handle.
+    let _outcome =
+        dispatch_platform_frame(dispatcher, frame.binding, flui_native::frame_request_now());
+    assert_eq!(handle.present_grant(), Ok(Some(updated_grant)));
+
+    // Setting the same values again sends no duplicate slot configuration.
+    handle
+        .set_swap_mode(SwapMode::Newest)
+        .expect("repeated swap mode succeeds");
+    handle
+        .set_frame_latency(FrameLatency::Low)
+        .expect("repeated latency succeeds");
+    let _outcome =
+        dispatch_platform_frame(dispatcher, frame.binding, flui_native::frame_request_now());
+    assert_eq!(
+        slots
+            .calls()
+            .iter()
+            .filter(|call| matches!(call, SlotCall::SwapMode(_, _)))
+            .count(),
+        1
+    );
+    assert_eq!(
+        slots
+            .calls()
+            .iter()
+            .filter(|call| matches!(call, SlotCall::FrameLatency(_, _)))
+            .count(),
+        1
+    );
+
+    close_this_window(dispatcher);
+    assert_eq!(handle.set_swap_mode(SwapMode::Paced), Err(WindowClosed));
+    assert_eq!(
+        handle.set_frame_latency(FrameLatency::Balanced),
+        Err(WindowClosed)
+    );
+    teardown_platform_ui_runtime();
 }
 
 /// A desktop window whose present did not wait for the refresh (`Mailbox` on
