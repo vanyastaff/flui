@@ -13,7 +13,7 @@ struct InstanceInput {
     @location(4) tint: vec4<f32>,          // [r, g, b, a] in 0-1 range
     @location(5) axis_y: vec2<f32>,        // [yx, yy] device quad
     @location(6) clip_and_mode: vec2<u32>, // [clip_id, source_mode]
-    @location(7) original_image_uv: vec4<f32>, // full image in atlas, not crop
+    @location(7) original_image_uv: vec4<f32>, // source sub-rectangle clamp bounds in texture UV
 }
 
 // Vertex output / Fragment input
@@ -132,30 +132,146 @@ fn vertexStage(
 
 // Straight-alpha coverage must be premultiplied BEFORE filtering; multiplying
 // the hardware-filtered RGB by its filtered alpha compounds edge attenuation.
+fn load_filtered_premultiplied_texel_at(
+    coord: vec2<i32>,
+    size: vec2<i32>,
+    first: vec2<i32>,
+    last: vec2<i32>,
+    level: i32,
+    headroom: f32,
+    map_lod: f32,
+) -> vec4<f32> {
+    let clamped = clamp(coord, first, last);
+    let texel = textureLoad(texture_view, clamped, level);
+    let uv = (vec2<f32>(clamped) + vec2<f32>(0.5)) / vec2<f32>(size);
+    return filterSourceTexel(image_sample_lod(texel, uv, texture_sampler, headroom, map_lod));
+}
+
 fn load_filtered_premultiplied_texel(
     coord: vec2<i32>,
     size: vec2<i32>,
     bounds: vec4<f32>,
     headroom: f32,
 ) -> vec4<f32> {
-    let first = vec2<i32>(round(bounds.xy * vec2<f32>(size)));
-    let last = vec2<i32>(round(bounds.zw * vec2<f32>(size))) - vec2<i32>(1);
-    let clamped = clamp(coord, first, last);
-    let texel = textureLoad(texture_view, clamped, 0);
-    let uv = (vec2<f32>(clamped) + vec2<f32>(0.5)) / vec2<f32>(size);
-    return filterSourceTexel(image_sample(texel, uv, texture_sampler, headroom));
+    let max_coord = max(size - vec2<i32>(1), vec2<i32>(0));
+    let first = clamp(vec2<i32>(round(bounds.xy * vec2<f32>(size))), vec2<i32>(0), max_coord);
+    let last = clamp(max(vec2<i32>(round(bounds.zw * vec2<f32>(size))) - vec2<i32>(1), first), first, max_coord);
+    return load_filtered_premultiplied_texel_at(coord, size, first, last, 0, headroom, 0.0);
+}
+
+fn filter_level_coverage(
+    uv: vec2<f32>,
+    level: i32,
+    size: vec2<i32>,
+    first: vec2<i32>,
+    last: vec2<i32>,
+    headroom: f32,
+) -> vec4<f32> {
+    let f_size = vec2<f32>(size);
+    let map_lod = image_gain_map_lod(f_size);
+    let position = uv * f_size - vec2<f32>(0.5);
+    let base = vec2<i32>(floor(position));
+    let weight = fract(position);
+    let tl = load_filtered_premultiplied_texel_at(base, size, first, last, level, headroom, map_lod);
+    let tr = load_filtered_premultiplied_texel_at(base + vec2<i32>(1, 0), size, first, last, level, headroom, map_lod);
+    let bl = load_filtered_premultiplied_texel_at(base + vec2<i32>(0, 1), size, first, last, level, headroom, map_lod);
+    let br = load_filtered_premultiplied_texel_at(base + vec2<i32>(1, 1), size, first, last, level, headroom, map_lod);
+    return mix(mix(tl, tr, weight.x), mix(bl, br, weight.x), weight.y);
 }
 
 fn filter_straight_coverage(uv: vec2<f32>, bounds: vec4<f32>, headroom: f32) -> vec4<f32> {
     let size = vec2<i32>(textureDimensions(texture_view, 0));
-    let position = uv * vec2<f32>(size) - vec2<f32>(0.5);
-    let base = vec2<i32>(floor(position));
-    let weight = fract(position);
-    let tl = load_filtered_premultiplied_texel(base, size, bounds, headroom);
-    let tr = load_filtered_premultiplied_texel(base + vec2<i32>(1, 0), size, bounds, headroom);
-    let bl = load_filtered_premultiplied_texel(base + vec2<i32>(0, 1), size, bounds, headroom);
-    let br = load_filtered_premultiplied_texel(base + vec2<i32>(1, 1), size, bounds, headroom);
-    return mix(mix(tl, tr, weight.x), mix(bl, br, weight.x), weight.y);
+    let max_coord = max(size - vec2<i32>(1), vec2<i32>(0));
+    let first = clamp(vec2<i32>(round(bounds.xy * vec2<f32>(size))), vec2<i32>(0), max_coord);
+    let last = clamp(max(vec2<i32>(round(bounds.zw * vec2<f32>(size))) - vec2<i32>(1), first), first, max_coord);
+    return filter_level_coverage(uv, 0, size, first, last, headroom);
+}
+
+// Inclusive `[first.x, first.y, last.x, last.y]` texel bounds of `level` whose
+// downsampled level-zero support lies completely within `[ix0, ix1)`.
+fn mip_clamp_bounds(
+    level: i32,
+    size_0: vec2<i32>,
+    size_l: vec2<i32>,
+    ix0: vec2<i32>,
+    ix1: vec2<i32>,
+) -> vec4<i32> {
+    if (level <= 0) {
+        return vec4<i32>(ix0, max(ix1 - vec2<i32>(1), ix0));
+    }
+    let shift = vec2<u32>(u32(level));
+    let round_up = vec2<i32>((1 << u32(level)) - 1);
+    let safe_first = select(vec2<i32>(0), (ix0 + round_up) >> shift, ix0 > vec2<i32>(0));
+    let safe_last = select(
+        size_l - vec2<i32>(1),
+        (ix1 * size_l) / size_0 - vec2<i32>(1),
+        ix1 < size_0,
+    );
+    return vec4<i32>(safe_first, safe_last);
+}
+
+// Premultiplied trilinear filtering with up to 4x anisotropy along the major
+// footprint axis, strictly clamped to the uncontaminated mip texels of `bounds`.
+fn filter_trilinear_coverage(
+    uv: vec2<f32>,
+    uv_dx: vec2<f32>,
+    uv_dy: vec2<f32>,
+    bounds: vec4<f32>,
+    headroom: f32,
+) -> vec4<f32> {
+    let size_0 = vec2<i32>(textureDimensions(texture_view, 0));
+    let f_size_0 = vec2<f32>(size_0);
+    let max_coord_0 = max(size_0 - vec2<i32>(1), vec2<i32>(0));
+    let ix0 = clamp(vec2<i32>(round(bounds.xy * f_size_0)), vec2<i32>(0), max_coord_0);
+    let ix1 = clamp(max(vec2<i32>(round(bounds.zw * f_size_0)), ix0 + vec2<i32>(1)), vec2<i32>(1), size_0);
+
+    let texel_dx = uv_dx * f_size_0;
+    let texel_dy = uv_dy * f_size_0;
+    let len_x = length(texel_dx);
+    let len_y = length(texel_dy);
+    let p_max = max(len_x, len_y);
+    let p_min = max(min(len_x, len_y), 1e-6);
+    let aniso = clamp(ceil(p_max / p_min - 0.05), 1.0, 4.0);
+    let n_samples = select(1, i32(aniso), p_max > 1.0);
+    let raw_lod = max(log2(max(p_max / f32(n_samples), 1.0)), 0.0);
+
+    let num_levels = i32(textureNumLevels(texture_view));
+    let cap_level = min(i32(ceil(raw_lod)), num_levels - 1);
+    var max_level = 0;
+    for (var lvl = 1; lvl <= cap_level; lvl = lvl + 1) {
+        let sz = vec2<i32>(textureDimensions(texture_view, lvl));
+        let cb = mip_clamp_bounds(lvl, size_0, sz, ix0, ix1);
+        let kept = vec2<f32>(cb.zw - cb.xy + vec2<i32>(1));
+        let span = vec2<f32>(ix1 - ix0) * vec2<f32>(sz) / f_size_0;
+        if (all(cb.xy <= cb.zw) && all(kept >= min(span * 0.75, vec2<f32>(2.0)))) {
+            max_level = lvl;
+        } else {
+            break;
+        }
+    }
+
+    let lod = clamp(raw_lod, 0.0, f32(max_level));
+    let l0 = i32(floor(lod));
+    let l1 = min(l0 + 1, max_level);
+    let mip_t = lod - f32(l0);
+    let size_l0 = vec2<i32>(textureDimensions(texture_view, l0));
+    let cb0 = mip_clamp_bounds(l0, size_0, size_l0, ix0, ix1);
+    let size_l1 = vec2<i32>(textureDimensions(texture_view, l1));
+    let cb1 = mip_clamp_bounds(l1, size_0, size_l1, ix0, ix1);
+    let major_uv = select(uv_dy, uv_dx, len_x >= len_y);
+
+    var acc = vec4<f32>(0.0);
+    for (var s = 0; s < n_samples; s = s + 1) {
+        let offset = (f32(s) + 0.5) / f32(n_samples) - 0.5;
+        let sample_uv = uv + major_uv * offset;
+        var c = filter_level_coverage(sample_uv, l0, size_l0, cb0.xy, cb0.zw, headroom);
+        if (mip_t > 0.0 && l1 != l0) {
+            let c1 = filter_level_coverage(sample_uv, l1, size_l1, cb1.xy, cb1.zw, headroom);
+            c = mix(c, c1, mip_t);
+        }
+        acc = acc + c;
+    }
+    return acc / f32(n_samples);
 }
 
 // Bit 3 of a straight source's mode: `FilterQuality::High`, which reads the
@@ -166,8 +282,9 @@ const SOURCE_MODE_MASK: u32 = 7u;
 
 // The 4x4 Mitchell-Netravali taps (`cubic.wgsl`) of level zero around `uv`.
 // Each tap goes through `load_filtered_premultiplied_texel`, as the bilinear
-// taps do: it clamps the tap to `bounds`, the image's texels in an atlas page
-// or a tile, and runs the image's colour filter on it before it is weighed.
+// taps do: it clamps the tap to `bounds`, the draw's source sub-rectangle
+// mapped into its atlas page or tile, and runs the image's colour filter on it
+// before it is weighed.
 fn filter_bicubic_coverage(uv: vec2<f32>, bounds: vec4<f32>, headroom: f32) -> vec4<f32> {
     let size = vec2<i32>(textureDimensions(texture_view, 0));
     let position = uv * vec2<f32>(size) - vec2<f32>(0.5);
@@ -204,28 +321,27 @@ fn sampledImage(in: VertexOutput) -> vec4<f32> {
     } else if (mode == 2u) {
         tex_color = filter_straight_coverage(in.uv, in.original_image_uv, in.headroom);
     } else if (mode == 3u) {
-        // A footprint of at most one texel reads level zero through the
-        // premultiplied taps: the sampler interpolates straight texels, which
-        // darkens an opaque texel beside a transparent one. A wider footprint
-        // reads the chain, whose levels the generator averaged premultiplied.
-        let footprint = max(length(uv_dx * texels), length(uv_dy * texels));
-        if (footprint <= 1.0) {
-            tex_color = filter_straight_coverage(in.uv, in.original_image_uv, in.headroom);
-        } else {
-            tex_color = filterSourceTexel(image_sample(
-                textureSampleGrad(texture_view, texture_sampler, in.uv, uv_dx, uv_dy),
-                in.uv,
-                texture_sampler,
-                in.headroom,
-            ));
-        }
+        tex_color = filter_trilinear_coverage(in.uv, uv_dx, uv_dy, in.original_image_uv, in.headroom);
     } else if (mode == 4u) {
         let size = vec2<i32>(textureDimensions(texture_view, 0));
         let texel = vec2<i32>(floor(in.uv * vec2<f32>(size)));
         tex_color = load_filtered_premultiplied_texel(texel, size, in.original_image_uv, in.headroom);
     } else {
-        // Preserve hardware sampling and LOD for premultiplied and external image paths.
-        tex_color = textureSampleGrad(texture_view, texture_sampler, in.uv, uv_dx, uv_dy);
+        // Preserve hardware sampling and LOD for premultiplied and external image paths,
+        // inset by half a texel along any cropped source boundary.
+        let half_texel = vec2<f32>(0.5) / texels;
+        let lo = select(
+            vec2<f32>(0.0),
+            in.original_image_uv.xy + half_texel,
+            in.original_image_uv.xy > vec2<f32>(0.0),
+        );
+        let hi = select(
+            vec2<f32>(1.0),
+            in.original_image_uv.zw - half_texel,
+            in.original_image_uv.zw < vec2<f32>(1.0),
+        );
+        let clamped_uv = clamp(in.uv, min(lo, hi), max(lo, hi));
+        tex_color = textureSampleGrad(texture_view, texture_sampler, clamped_uv, uv_dx, uv_dy);
         if (mode == 1u) {
             tex_color.a = 1.0;
         }

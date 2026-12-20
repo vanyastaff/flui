@@ -1304,3 +1304,81 @@ fn gain_mapped_vs_plain_image_sampling_gpu_time_at_1080p() {
         gain3_card_us - plain_card_us,
     );
 }
+
+/// Minifying a gain-mapped image at `FilterQuality::Medium` or `High` builds and
+/// samples the gain map's own mip pyramid (`R8Unorm` for one channel and
+/// `Rgba8Unorm` for three), averaging high-frequency gain blocks instead of
+/// aliasing mip zero.
+#[test]
+fn minified_gain_mapped_image_downsamples_its_gain_map() {
+    let Some(mut target) = Target::new() else {
+        return;
+    };
+    let side = 128_u32;
+    let base_code = 128_u8;
+    let base_linear = srgb_to_linear(f32::from(base_code) / 255.0);
+    let metadata = GainMapMetadata::new(0.0, 2.0)
+        .gain_min([0.0; 3])
+        .gain_max([2.0; 3]);
+    let full_src = Rect::from_xywh(0.0, 0.0, f64::from(side), f64::from(side));
+
+    for channels in [GainMapChannels::One, GainMapChannels::Three] {
+        // 4x4 gain blocks shifted by 2 texels: at 8x minification (`128 -> 16`),
+        // pixel `(1, 1)`'s centre `(12.0, 12.0)` lands at the middle of a `255`
+        // block on mip 0 (`2^2 = 4x` gain), while mip 3 averages equal counts of
+        // `0` and `255` blocks (`0.5` -> `2^1 = 2x` gain).
+        let mut map_bytes = Vec::with_capacity((side * side) as usize * channels.bytes_per_pixel());
+        for y in 0..side {
+            for x in 0..side {
+                let v = if (((x + 2) / 4) + ((y + 2) / 4)).is_multiple_of(2) {
+                    255_u8
+                } else {
+                    0_u8
+                };
+                match channels {
+                    GainMapChannels::One => map_bytes.push(v),
+                    GainMapChannels::Three => map_bytes.extend_from_slice(&[v, v, v, 255]),
+                    _ => unreachable!(),
+                }
+            }
+        }
+        let map = GainMapPixels::try_new(side, side, channels, map_bytes).expect("valid gain map");
+        let image = Image::solid_color(side, side, Color::rgb(base_code, base_code, base_code))
+            .try_with_range(ImageRange::GainMapped(
+                GainMap::try_new(map, metadata).expect("metadata in range"),
+            ))
+            .expect("the map fits its base");
+
+        let sample_at = |target: &mut Target, filter_quality: FilterQuality| -> f32 {
+            let drawn = target.frame(4.0, |painter| {
+                painter.draw_image_region(
+                    &image,
+                    full_src,
+                    whole(),
+                    None,
+                    ImageRepeat::NoRepeat,
+                    None,
+                    Some(&quality(filter_quality)),
+                );
+            });
+            linear_rgb(drawn[(SIZE + 1) as usize])[0]
+        };
+
+        let low = sample_at(&mut target, FilterQuality::Low);
+        let medium = sample_at(&mut target, FilterQuality::Medium);
+        let high = sample_at(&mut target, FilterQuality::High);
+        let unmipmapped_peak = base_linear * 4.0;
+        let mipmapped_mean = base_linear * 2.0;
+
+        assert!(
+            (low - unmipmapped_peak).abs() <= 0.08 * unmipmapped_peak,
+            "{channels:?}: Low aliases mip 0 of the gain map ({low} vs {unmipmapped_peak})"
+        );
+        for (name, got) in [("Medium", medium), ("High", high)] {
+            assert!(
+                (got - mipmapped_mean).abs() <= 0.08 * mipmapped_mean,
+                "{channels:?} {name}: minified gain map reads mip 3 average ({got} vs {mipmapped_mean})"
+            );
+        }
+    }
+}

@@ -696,3 +696,57 @@ pub(crate) fn inset_shadow_paints_inside_padding_box_below_border() {
     }
     assert!(matches!(cmds[3].op, DrawOp::DRRect { .. }));
 }
+
+pub(crate) fn decoration_image_filter_quality_propagates_to_display_list() {
+    use flui_painting::paint::{FilterQuality, Image};
+    use flui_painting::styling::DecorationImage;
+
+    let image = Image::solid_color(4, 4, Color::BLUE);
+    let default_dec = DecorationImage::new(image.clone());
+    assert_eq!(default_dec.filter_quality, FilterQuality::Low);
+
+    let recorded_quality = |decoration: &BoxDecoration| -> Vec<Option<FilterQuality>> {
+        commands(decoration)
+            .into_iter()
+            .filter_map(|op| match op {
+                DrawOp::ImageRegion { paint, .. } => Some(paint.map(|paint| paint.filter_quality)),
+                _ => None,
+            })
+            .collect()
+    };
+
+    assert_eq!(
+        recorded_quality(&BoxDecoration::with_image(default_dec)),
+        vec![None],
+        "default FilterQuality::Low at full opacity omits an extra Paint allocation"
+    );
+
+    for quality in [
+        FilterQuality::None,
+        FilterQuality::Medium,
+        FilterQuality::High,
+    ] {
+        let dec = BoxDecoration::with_image(
+            DecorationImage::new(image.clone()).with_filter_quality(quality),
+        );
+        assert_eq!(
+            recorded_quality(&dec),
+            vec![Some(quality)],
+            "DecorationImage::with_filter_quality({quality:?}) reaches DrawOp::ImageRegion"
+        );
+    }
+
+    // Two layers with distinct `filter_quality` stay distinct during `BoxDecoration::lerp`.
+    let medium = BoxDecoration::with_image(
+        DecorationImage::new(image.clone()).with_filter_quality(FilterQuality::Medium),
+    );
+    let high = BoxDecoration::with_image(
+        DecorationImage::new(image).with_filter_quality(FilterQuality::High),
+    );
+    let blended = BoxDecoration::lerp(&medium, &high, 0.5);
+    assert_eq!(
+        recorded_quality(&blended),
+        vec![Some(FilterQuality::Medium), Some(FilterQuality::High)],
+        "lerp keeps distinct filter_quality layers apart"
+    );
+}

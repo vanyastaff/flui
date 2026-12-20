@@ -1013,3 +1013,162 @@ fn high_quality_reads_the_cubic_over_a_ktx2_image() {
         &differing[..differing.len().min(8)]
     );
 }
+
+/// An inner 4x4 white-and-blue sprite surrounded with a zero-pixel gutter by neon green
+/// `[0, 255, 0, 255]` texels in a standalone `Image` never bleeds green across crop boundaries
+/// through `draw_image_region`, `draw_atlas` (axis-aligned and under affine rotation and
+/// non-uniform scale), or `draw_image_nine_slice`'s inner patch across `FilterQuality::None`,
+/// `Low`, `Medium` (minified 2x), and `High` (minified 2x and magnified 4x).
+///
+/// White `[255, 255, 255]`, blue `[0, 0, 255]` and the black backdrop `[0, 0, 0]` all have
+/// `G == R`, whereas any bleed from the adjacent `[0, 255, 0]` border raises `G` above `R`.
+#[test]
+fn subregion_sprite_and_nine_slice_clamp_with_zero_neighbor_bleed() {
+    use flui_painting::paint::BlendMode;
+
+    let (device, queue) = test_device_and_queue();
+    // Standalone 1024x8 sprite sheet (bypasses the icon atlas at every quality, and builds a
+    // full mip chain at `Medium`/`High`) plus an 8x8 sheet whose `draw_image_nine_slice`
+    // centre `[2..6) x [2..6)` borders neon green `[0, 255, 0, 255]` with zero gutter.
+    let standalone = Texels::new(1024, 8, |x, y| {
+        if (512..516).contains(&x) && (2..6).contains(&y) {
+            if x < 514 {
+                [255, 255, 255, 255]
+            } else {
+                [0, 0, 255, 255]
+            }
+        } else {
+            [0, 255, 0, 255]
+        }
+    })
+    .image();
+    let nine_sheet = Texels::new(8, 8, |x, y| {
+        if (2..6).contains(&x) && (2..6).contains(&y) {
+            if x < 4 {
+                [255, 255, 255, 255]
+            } else {
+                [0, 0, 255, 255]
+            }
+        } else {
+            [0, 255, 0, 255]
+        }
+    })
+    .image();
+    let sprite_src = Rect::from_xywh(512.0, 2.0, 4.0, 4.0);
+
+    let cases = [
+        ("None magnified 4x", FilterQuality::None, 4.0),
+        ("Low magnified 4x", FilterQuality::Low, 4.0),
+        ("Medium minified 2x", FilterQuality::Medium, 0.5),
+        ("High minified 2x", FilterQuality::High, 0.5),
+        ("High magnified 4x", FilterQuality::High, 4.0),
+    ];
+
+    for (label, quality, scale) in cases {
+        let paint = Paint::fill(Color::WHITE).with_filter_quality(quality);
+        let side = 4.0 * scale;
+
+        // 1. `draw_image_region` on standalone sprite sheet.
+        let region_frame = render(
+            &mut painter(&device, &queue),
+            &device,
+            &queue,
+            wgpu::Color::BLACK,
+            |canvas| {
+                canvas.draw_image_region(
+                    standalone.clone(),
+                    sprite_src,
+                    Rect::from_xywh(16.0, 16.0, side, side),
+                    Some(&paint),
+                );
+            },
+        );
+        let mut lit = 0usize;
+        for (idx, px) in region_frame.pixels.as_chunks::<4>().0.iter().enumerate() {
+            if px[2] > 0 {
+                lit += 1;
+            }
+            assert_eq!(
+                px[1].saturating_sub(px[0]),
+                0,
+                "draw_image_region ({label}): pixel {idx} bled neon green: {px:?}"
+            );
+        }
+        assert!(lit >= 4, "draw_image_region ({label}) painted {lit} pixels");
+
+        // 2. `draw_atlas` under both axis-aligned scale and rotated non-uniform affine scale.
+        let atlas_frame = render(
+            &mut painter(&device, &queue),
+            &device,
+            &queue,
+            wgpu::Color::BLACK,
+            |canvas| {
+                let aligned =
+                    Matrix4::translation(16.0, 16.0, 0.0) * Matrix4::scaling(scale, scale, 1.0);
+                let rotated = Matrix4::translation(64.0, 48.0, 0.0)
+                    * Matrix4::rotation_z(0.42)
+                    * Matrix4::scaling(scale, scale * 1.15, 1.0);
+                canvas.draw_atlas(
+                    standalone.clone(),
+                    vec![sprite_src, sprite_src],
+                    vec![aligned, rotated],
+                    None,
+                    BlendMode::SrcOver,
+                    Some(&paint),
+                );
+            },
+        );
+        let mut atlas_lit = 0usize;
+        for (idx, px) in atlas_frame.pixels.as_chunks::<4>().0.iter().enumerate() {
+            if px[2] > 0 {
+                atlas_lit += 1;
+            }
+            assert_eq!(
+                px[1].saturating_sub(px[0]),
+                0,
+                "draw_atlas ({label}): pixel {idx} bled neon green: {px:?}"
+            );
+        }
+        assert!(
+            atlas_lit >= 8,
+            "draw_atlas ({label}) painted {atlas_lit} pixels"
+        );
+
+        // 3. `draw_image_nine_slice`: outer 2-px neon-green border stays in `[16..18)` and
+        // `[18+side .. 20+side)`, while the inner patch `[18 .. 18+side)` must have 0 green bleed.
+        let nine_dst = Rect::from_xywh(16.0, 16.0, side + 4.0, side + 4.0);
+        let nine_frame = render(
+            &mut painter(&device, &queue),
+            &device,
+            &queue,
+            wgpu::Color::BLACK,
+            |canvas| {
+                canvas.draw_image_nine_slice(
+                    nine_sheet.clone(),
+                    Rect::from_ltrb(2.0, 2.0, 6.0, 6.0),
+                    nine_dst,
+                    Some(&paint),
+                );
+            },
+        );
+        let inner_end = 18 + (side as u32);
+        let mut nine_lit = 0usize;
+        for y in 18..inner_end {
+            for x in 18..inner_end {
+                let px = pixel_at(&nine_frame.pixels, SIZE, x, y);
+                if px[2] > 0 {
+                    nine_lit += 1;
+                }
+                assert_eq!(
+                    px[1].saturating_sub(px[0]),
+                    0,
+                    "draw_image_nine_slice ({label}) inner pixel ({x}, {y}) bled neon green: {px:?}"
+                );
+            }
+        }
+        assert!(
+            nine_lit >= 4,
+            "draw_image_nine_slice ({label}) painted {nine_lit} inner pixels"
+        );
+    }
+}

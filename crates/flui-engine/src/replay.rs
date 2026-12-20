@@ -725,7 +725,12 @@ impl GpuReplay {
                         transform_translate: op.transform_translate,
                         inv_row0,
                         inv_row1,
-                        image_meta: [img_w as f32, img_h as f32, op.opacity, 0.0],
+                        image_meta: [
+                            img_w as f32,
+                            img_h as f32,
+                            op.opacity,
+                            if use_nearest { 1.0 } else { 0.0 },
+                        ],
                         atlas_uv,
                         flags: [
                             encode_tile(img_shader.tile_mode_x),

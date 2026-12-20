@@ -15,7 +15,7 @@ use flui_foundation::Leaf;
 use flui_foundation::geometry::{Rect, Size};
 use flui_foundation::inspect::{Fields, Inspect, Unit};
 use flui_painting::ImagePlacement;
-use flui_painting::paint::{BlendMode, ColorFilter, Image, Paint};
+use flui_painting::paint::{BlendMode, ColorFilter, FilterQuality, Image, Paint};
 use flui_painting::styling::Color;
 
 use flui_rendering::{
@@ -74,6 +74,8 @@ pub struct RenderImage {
     /// Multiplies each pixel's alpha after the colour is blended, in
     /// `0.0..=1.0`.
     opacity: f64,
+    /// How the image is sampled when scaled. Paint-only.
+    filter_quality: FilterQuality,
     /// Where each layout writes the constraints it sized the box under.
     display_demand: Option<DisplayDemand>,
 }
@@ -92,6 +94,7 @@ impl RenderImage {
             color: None,
             color_blend_mode: BlendMode::SrcIn,
             opacity: 1.0,
+            filter_quality: FilterQuality::Low,
             display_demand: None,
         }
     }
@@ -219,6 +222,23 @@ impl RenderImage {
             return flui_rendering::RenderUpdateImpact::NONE;
         }
         self.opacity = opacity;
+        flui_rendering::RenderUpdateImpact::PAINT
+    }
+
+    /// Returns the sampling quality used when scaling the image.
+    pub fn filter_quality(&self) -> FilterQuality {
+        self.filter_quality
+    }
+
+    /// Sets the sampling quality used when scaling the image. Paint-only.
+    pub fn set_filter_quality(
+        &mut self,
+        filter_quality: FilterQuality,
+    ) -> flui_rendering::RenderUpdateImpact {
+        if self.filter_quality == filter_quality {
+            return flui_rendering::RenderUpdateImpact::NONE;
+        }
+        self.filter_quality = filter_quality;
         flui_rendering::RenderUpdateImpact::PAINT
     }
 
@@ -376,6 +396,8 @@ impl Inspect for RenderImage {
         out.field("opacity", &self.opacity)
             .unit(Unit::Fraction)
             .default(&1.0_f64);
+        out.field("filter_quality", &self.filter_quality)
+            .default(&FilterQuality::Low);
     }
 }
 
@@ -421,8 +443,10 @@ impl RenderBox for RenderImage {
             color,
             blend_mode: self.color_blend_mode,
         });
-        let paint =
-            (self.opacity < 1.0).then(|| Paint::fill(Color::WHITE.with_opacity(self.opacity)));
+        let paint = (self.opacity < 1.0 || self.filter_quality != FilterQuality::Low).then(|| {
+            Paint::fill(Color::WHITE.with_opacity(self.opacity))
+                .with_filter_quality(self.filter_quality)
+        });
         self.placement_over(image.size()).paint(
             ctx.canvas(),
             Rect::from_xywh(0.0, 0.0, size.width, size.height),

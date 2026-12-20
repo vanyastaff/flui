@@ -17519,6 +17519,10 @@ fn family_image_paint() {
                 "image_scales_a_slice_centre_only_for_a_reduced_finite_source",
                 image_paint::harness_image_scales_a_slice_centre_only_for_a_reduced_finite_source,
             ),
+            (
+                "image_filter_quality_marks_needs_paint_and_reaches_display_list",
+                image_paint::harness_image_filter_quality_marks_needs_paint_and_reaches_display_list,
+            ),
         ],
     );
 }

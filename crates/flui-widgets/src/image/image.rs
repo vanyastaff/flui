@@ -5,7 +5,7 @@ use std::rc::Rc;
 use flui_foundation::CreationSite;
 use flui_foundation::geometry::{Rect, Size};
 use flui_objects::{DisplayDemand, RenderImage};
-use flui_painting::paint::{BlendMode, ImageRepeat};
+use flui_painting::paint::{BlendMode, FilterQuality, ImageRepeat};
 use flui_painting::paint::{DecodedImage, Image as PixelImage};
 use flui_painting::styling::Color;
 use flui_painting::{Alignment, BoxFit, ImagePlacement};
@@ -134,6 +134,7 @@ pub struct Image {
     color: Option<Color>,
     color_blend_mode: BlendMode,
     opacity: f64,
+    filter_quality: FilterQuality,
     gapless_playback: bool,
     full_resolution: bool,
     #[view(site)]
@@ -160,6 +161,7 @@ impl Image {
             color: None,
             color_blend_mode: BlendMode::SrcIn,
             opacity: 1.0,
+            filter_quality: FilterQuality::Low,
             gapless_playback: false,
             full_resolution: false,
             site: CreationSite::here(),
@@ -357,6 +359,16 @@ impl Image {
         self
     }
 
+    /// Sets the sampling quality used when scaling the image.
+    ///
+    /// Defaults to [`FilterQuality::Low`]. Paint-only: changing it repaints
+    /// without laying out or decoding again.
+    #[must_use]
+    pub fn filter_quality(mut self, filter_quality: FilterQuality) -> Self {
+        self.filter_quality = filter_quality;
+        self
+    }
+
     /// Keeps the previously decoded frame on screen while a new provider
     /// loads, instead of clearing to the placeholder the moment the provider
     /// key changes.
@@ -424,6 +436,7 @@ impl Image {
             color: self.color,
             color_blend_mode: self.color_blend_mode,
             opacity: self.opacity,
+            filter_quality: self.filter_quality,
         }
         .boxed()
     }
@@ -521,6 +534,7 @@ struct RawImage {
     color: Option<Color>,
     color_blend_mode: BlendMode,
     opacity: f64,
+    filter_quality: FilterQuality,
 }
 
 impl RawImage {
@@ -531,6 +545,7 @@ impl RawImage {
             | render.set_color(self.color)
             | render.set_color_blend_mode(self.color_blend_mode)
             | render.set_opacity(self.opacity)
+            | render.set_filter_quality(self.filter_quality)
     }
 
     /// The size of the source shown: the box is sized by it (the smallest

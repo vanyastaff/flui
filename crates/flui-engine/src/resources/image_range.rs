@@ -76,6 +76,14 @@ impl ImageRangeParams {
     }
 }
 
+/// An [`ImageRangeBinding`] uploaded to the device, its byte footprint, and any
+/// multi-level gain-map texture awaiting GPU mipmap generation.
+pub(crate) struct UploadedImageRange {
+    pub(crate) binding: ImageRangeBinding,
+    pub(crate) size_bytes: usize,
+    pub(crate) pending_mipmap: Option<(wgpu::Texture, u32)>,
+}
+
 /// Bindings 3 and 4 of a shader that samples an image (group 1 for 2D image
 /// draws, image shaders and 3D PBR materials; group 0 for projective cards):
 /// the gain map and the range's parameters.
@@ -150,25 +158,31 @@ impl ImageRangeBinding {
         }
     }
 
-    /// The binding of `range` with its map uploaded, and the bytes the map and
-    /// the parameters take on the device; `None` for an SDR image, which binds
-    /// `sdr`. An HDR image has no map and binds `sdr`'s.
+    /// The binding of `range` with its map uploaded, the bytes the map and the
+    /// parameters take on the device, and any multi-level map texture awaiting GPU
+    /// mipmap generation; `None` for an SDR image, which binds `sdr`. An HDR image
+    /// has no map and binds `sdr`'s.
     pub(crate) fn upload(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         range: &ImageRange,
         sdr: &Self,
-    ) -> Option<(Self, usize)> {
-        let (map, map_bytes) = match range {
+        mip_chain: bool,
+    ) -> Option<UploadedImageRange> {
+        let (map, map_bytes, pending_mipmap) = match range {
             ImageRange::Sdr => return None,
-            ImageRange::GainMapped(gain_map) => upload_map(device, queue, gain_map),
-            _ => (sdr.map.clone(), 0),
+            ImageRange::GainMapped(gain_map) => upload_map(device, queue, gain_map, mip_chain),
+            _ => (sdr.map.clone(), 0, None),
         };
         let binding = Self {
             map,
             params: params(device, queue, &ImageRangeParams::of(range)),
         };
-        Some((binding, map_bytes + std::mem::size_of::<ImageRangeParams>()))
+        Some(UploadedImageRange {
+            binding,
+            size_bytes: map_bytes + std::mem::size_of::<ImageRangeParams>(),
+            pending_mipmap,
+        })
     }
 }
 
@@ -202,12 +216,13 @@ fn params(
 }
 
 /// The map of `gain_map` as an `R8Unorm` or `Rgba8Unorm` texture, with its size
-/// in bytes.
+/// in bytes and any multi-level texture awaiting GPU mipmap generation.
 fn upload_map(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     gain_map: &GainMap,
-) -> (wgpu::TextureView, usize) {
+    mip_chain: bool,
+) -> (wgpu::TextureView, usize, Option<(wgpu::Texture, u32)>) {
     let pixels = gain_map.pixels();
     let format = match pixels.channels() {
         GainMapChannels::Three => wgpu::TextureFormat::Rgba8Unorm,
@@ -218,22 +233,51 @@ fn upload_map(
         height: pixels.height(),
         depth_or_array_layers: 1,
     };
+    let mip_count = if mip_chain {
+        pixels.width().max(pixels.height()).ilog2() + 1
+    } else {
+        1
+    };
+    let mut usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
+    if mip_count > 1 {
+        usage |= wgpu::TextureUsages::RENDER_ATTACHMENT;
+    }
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("Gain map"),
         size,
-        mip_level_count: 1,
+        mip_level_count: mip_count,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        usage,
         view_formats: &[],
         texture_binding_view_dimension: None,
     });
     let bytes_per_pixel = u32::try_from(pixels.channels().bytes_per_pixel())
         .expect("BUG: a gain map pixel takes at most four bytes");
+    let padded: Option<Vec<u8>> = (mip_count > 1
+        && matches!(pixels.channels(), GainMapChannels::Three)
+        && pixels
+            .data()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|px| px[3] != 255))
+    .then(|| {
+        let mut copy = pixels.data().to_vec();
+        for px in copy.as_chunks_mut::<4>().0 {
+            px[3] = 255;
+        }
+        copy
+    });
     queue.write_texture(
-        texture.as_image_copy(),
-        pixels.data(),
+        wgpu::TexelCopyTextureInfo {
+            texture: &texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        padded.as_deref().unwrap_or_else(|| pixels.data()),
         wgpu::TexelCopyBufferLayout {
             offset: 0,
             bytes_per_row: Some(bytes_per_pixel * pixels.width()),
@@ -241,8 +285,16 @@ fn upload_map(
         },
         size,
     );
+    let base_bytes = pixels.data().len();
+    let size_bytes = if mip_count > 1 {
+        base_bytes.saturating_add(base_bytes / 3)
+    } else {
+        base_bytes
+    };
+    let pending = (mip_count > 1).then(|| (texture.clone(), mip_count));
     (
         texture.create_view(&wgpu::TextureViewDescriptor::default()),
-        pixels.data().len(),
+        size_bytes,
+        pending,
     )
 }

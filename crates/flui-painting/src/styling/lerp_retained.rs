@@ -113,12 +113,14 @@ impl ImageBlend {
             repeat,
             opacity: _,
             color_filter,
+            filter_quality,
         } = x;
         *image == y.image
             && *fit == y.fit
             && *alignment == y.alignment
             && *repeat == y.repeat
             && *color_filter == y.color_filter
+            && *filter_quality == y.filter_quality
     }
 }
 

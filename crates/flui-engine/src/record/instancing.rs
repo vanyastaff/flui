@@ -711,15 +711,16 @@ pub(crate) struct TextureInstance {
     /// `[clip_id, source_mode]` where `clip_id` indexes `@group(2)` `clip_table`
     /// (`0` = unclipped) and `source_mode` is `0` (premultiplied/default), `1` (opaque),
     /// `2` (premultiply straight mip-0 texels before software bilinear filtering),
-    /// `3` (hardware trilinear/compressed straight-alpha texels premultiplied post-fetch,
-    /// level zero through mode `2` where the draw magnifies) or `4` (the nearest straight
-    /// mip-0 texel, premultiplied). Bit 3 over mode `2` or `3`
-    /// ([`Self::with_bicubic_magnification`]) reads the Mitchell cubic of level zero where
-    /// the draw magnifies along both axes (`FilterQuality::High`, ADR-0457 §1).
+    /// `3` (premultiply straight mip-chain/compressed texels per tap across trilinear and
+    /// anisotropic samples) or `4` (the nearest straight mip-0 texel, premultiplied). Bit 3
+    /// over mode `2` or `3` ([`Self::with_bicubic_magnification`]) reads the Mitchell cubic of
+    /// level zero where the draw magnifies along both axes (`FilterQuality::High`, ADR-0457 §1).
     pub clip_and_mode: [u32; 2],
 
-    /// Original decoded image region in texture UVs, independent of source crop.
-    /// Bilinear taps clamp to this image's texels rather than atlas gutters.
+    /// Source sub-rectangle clamp bounds `[u_min, v_min, u_max, v_max]` in texture UVs.
+    /// Every tap clamps to these texels so crops, sprites, nine-slices and atlas slots never
+    /// bleed across boundaries, while tiled oversized draws map the draw's source bounds into
+    /// each tile so interior seams still read their two-texel apron.
     pub original_image_uv: [f32; 4],
 }
 
@@ -765,10 +766,9 @@ impl TextureInstance {
         self.with_straight_source(2)
     }
 
-    /// Hardware-sampled straight-alpha sources (mipmapped `Rgba8Unorm` pyramids and
-    /// block-compressed `KTX2` textures, drawn at `Medium` or `High`) sample via
-    /// `textureSampleGrad` and convert straight RGBA to premultiplied RGBA through
-    /// `filterSourceTexel`.
+    /// Multi-level straight-alpha sources (mipmapped `Rgba8Unorm`/`Rgba16Float` pyramids and
+    /// block-compressed `KTX2` textures, drawn at `Medium` or `High`) filter premultiplied
+    /// taps trilinearly across uncontaminated mip levels with up to 4x anisotropy.
     #[must_use]
     pub(crate) fn with_hardware_straight_source(self) -> Self {
         self.with_straight_source(3)

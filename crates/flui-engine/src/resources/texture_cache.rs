@@ -170,11 +170,12 @@ pub(crate) struct CachedTexture {
     pub uv_rect: Option<[f32; 4]>,
     pub atlas_slot: Option<AtlasSlotRef>,
     pub mip_count: u32,
-    /// `true` when the texture can be read by the hardware sampler through its levels
-    /// (`textureSampleGrad`, then straight-to-premultiplied conversion, `source_mode = 3`):
-    /// multi-level mip pyramids and block-compressed `KTX2` textures. Only a draw at
-    /// `FilterQuality::Medium` or `High` reads them so; `Low` reads level zero with
-    /// `textureLoad` software bilinear (`source_mode = 2`) and `None` its nearest texel.
+    /// `true` when the texture carries a multi-level mip pyramid or block-compressed `KTX2`
+    /// data read through the mip-chain filter path (`source_mode = 3`): straight-alpha draws
+    /// premultiply each `textureLoad` tap across mip levels before trilinear and anisotropic
+    /// averaging. Only a draw at `FilterQuality::Medium` or `High` reads them so; `Low` reads
+    /// level zero with `textureLoad` software bilinear (`source_mode = 2`) and `None` its
+    /// nearest texel.
     pub hardware_sampled: bool,
     /// The tiles of an image larger than the device's texture side; `view` is then the
     /// first tile's.
@@ -682,7 +683,7 @@ impl TextureCache {
                     .upload_standalone(image, bytes, wants_mipmaps)
                     .map_err(TextureLoadError::Invalid)?;
                 cached.record_use(self.now);
-                let cached = self.with_range(cached, image);
+                let cached = self.with_range(cached, image, wants_mipmaps);
                 Ok(self.textures.entry(key).or_insert(cached))
             }
             ImageContent::Pixels { bytes, .. } => self
@@ -696,13 +697,26 @@ impl TextureCache {
 
     /// `cached` with the range of `image` uploaded beside it: the map is a
     /// second plane of the entry, under its key and charged to its size.
-    fn with_range(&self, mut cached: CachedTexture, image: &Image) -> CachedTexture {
-        if let Some((range, map_bytes)) =
-            ImageRangeBinding::upload(&self.device, &self.queue, image.range(), &self.sdr_range)
-        {
-            let map_bytes = u64::try_from(map_bytes).unwrap_or(u64::MAX);
+    fn with_range(
+        &mut self,
+        mut cached: CachedTexture,
+        image: &Image,
+        mip_chain: bool,
+    ) -> CachedTexture {
+        let map_mips = mip_chain && self.mip_generator.is_some();
+        if let Some(uploaded) = ImageRangeBinding::upload(
+            &self.device,
+            &self.queue,
+            image.range(),
+            &self.sdr_range,
+            map_mips,
+        ) {
+            let map_bytes = u64::try_from(uploaded.size_bytes).unwrap_or(u64::MAX);
             cached.size_bytes = cached.size_bytes.saturating_add(map_bytes);
-            cached.range = Some(range);
+            cached.range = Some(uploaded.binding);
+            if let Some(pending) = uploaded.pending_mipmap {
+                self.pending_mipmaps.push(pending);
+            }
         }
         cached
     }

@@ -40,6 +40,9 @@ pub(crate) struct GpuMipmapGenerator {
     wide: Arc<OnceLock<wgpu::RenderPipeline>>,
     driver_cache: Option<wgpu::PipelineCache>,
     mid_frame_builds: Cell<u32>,
+    /// The downsample pipeline of `R8Unorm`, built by the first single-channel gain map
+    /// drawn with a mip chain.
+    single: Arc<OnceLock<wgpu::RenderPipeline>>,
 }
 
 impl Clone for GpuMipmapGenerator {
@@ -52,6 +55,7 @@ impl Clone for GpuMipmapGenerator {
             wide: Arc::clone(&self.wide),
             driver_cache: self.driver_cache.clone(),
             mid_frame_builds: Cell::new(0),
+            single: Arc::clone(&self.single),
         }
     }
 }
@@ -96,6 +100,7 @@ impl GpuMipmapGenerator {
             wide: Arc::new(OnceLock::new()),
             driver_cache: gpu.owned_cache(),
             mid_frame_builds: Cell::new(0),
+            single: Arc::new(OnceLock::new()),
         }
     }
 
@@ -187,6 +192,14 @@ impl GpuMipmapGenerator {
                     &self.pipeline_layout,
                     &self.shader,
                     WIDE_IMAGE_TEXTURE_FORMAT,
+                )
+            }),
+            wgpu::TextureFormat::R8Unorm => self.single.get_or_init(|| {
+                Self::pipeline(
+                    PipelineDevice::ahead(device, self.driver_cache.as_ref()),
+                    &self.pipeline_layout,
+                    &self.shader,
+                    wgpu::TextureFormat::R8Unorm,
                 )
             }),
             _ => {

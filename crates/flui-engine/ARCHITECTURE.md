@@ -882,17 +882,19 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
 
 - **Sampling** ([ADR-0457](../../docs/adr/ADR-0457-high-quality-images-use-mitchell-bicubic-textured-meshes-use-u32-indices-and-oversized-images-tile.md)).
   `FilterQuality::None` reads the nearest level-zero texel and `Low` filters level zero
-  bilinearly; `Medium` and `High` read a texture that has levels (a generated mip chain or a
-  `KTX2` image's own) through `samplers::TRILINEAR_IMAGE`, anisotropic up to 4x, and bilinearly at
-  level zero otherwise. Where the draw magnifies along both axes, `High` reads the 4x4
+  bilinearly; `Medium` and `High` bind `samplers::TRILINEAR_IMAGE` (anisotropic up to 4x) and,
+  over a texture that has levels (a generated mip chain or a `KTX2` image's own), premultiply
+  each loaded tap before bilinear, mip and up to 4x anisotropic averaging so transparent edges
+  never darken, falling back to level zero bilinearly otherwise. Where the draw magnifies along
+  both axes, `High` reads the 4x4
   Mitchell-Netravali cubic (`B = C = 1/3`, `cubic.wgsl`, shared with the resample pass) of level
   zero in the same fragment: each tap is premultiplied and colour-filtered before it is weighed,
   and the sum is clamped alpha first, then rgb (`SOURCE_BICUBIC`,
   `bicubic_high_quality_matches_mitchell_weights_and_clamps_premul`). An image shader follows the
-  same rule over its tile modes. Straight-alpha linear sampling premultiplies four texel loads
-  before interpolating, nearest reads one texel with `textureLoad`, and opaque and premultiplied
-  sources use the hardware sampler; composited layers, offscreen reads and 3D cards bind
-  `samplers::LINEAR`, without anisotropy (`decoded_image_draws_bind_the_anisotropic_sampler`).
+  same premultiplied rule over its tile modes. Straight-alpha linear sampling premultiplies four
+  texel loads before interpolating, nearest reads one texel with `textureLoad`, and opaque and
+  premultiplied sources use the hardware sampler; composited layers, offscreen reads and 3D cards
+  bind `samplers::LINEAR`, without anisotropy (`decoded_image_draws_bind_the_anisotropic_sampler`).
   The colour contract is extended-range sRGB encoding blended in encoded space: an image wider
   than sRGB is an `Rgba16Float` texture of its own, outside the RGBA8 atlas (ADR-0470 §3,
   `a_wide_image_keeps_its_range_on_a_float_target`). Its mip chain has a downsample pipeline of
@@ -928,8 +930,8 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   headroom changes (`a_change_of_headroom_drops_kept_scene3d_images`). A gain map
   is weighted by the headroom and applied per channel to the straight texel; an HDR image on a
   window without headroom is scaled by its brightest channel. An image with a range is never
-  atlas-packed, and its map and parameters are charged to its texture entry
-  (`an_image_range_is_charged_to_its_texture_entry`).
+  atlas-packed, its map builds a mip chain alongside a mipmapped base texture, and its map and
+  parameters are charged to its texture entry (`an_image_range_is_charged_to_its_texture_entry`).
 - **Decoded image filters** keep the allocation and `f32` parameters in `CachedImageDraw`,
   transform each texel before premultiplication, interpolation and tint, and batch only when
   texture, scissor, blend and filter agree. `color_filter.wgsl` owns the arithmetic layer effects
@@ -938,8 +940,10 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   an unfiltered image next frame.
 - **Image regions** ([ADR-0115](../../docs/adr/ADR-0115-image-source-affine-paint-boundary.md))
   map all four corners through a finite affine matrix; an advanced image operation records
-  `SrcOver` and applies its operator once to the group. Manual straight taps clamp at the original
-  image's texel edge (location 11), not the crop edge. Destination-sensitive modes under
+  `SrcOver` and applies its operator once to the group. Every tap clamps to the draw's source
+  sub-rectangle texel bounds (location 7; mapped into each tile for tiled oversized images so
+  interior tile seams read their apron), and minified reads stop at the highest mip level whose
+  texels inside the sub-rectangle do not mix outside neighbours. Destination-sensitive modes under
   fractional clips take the portable compositor.
 - **Repeated images crop natural tiles.** The last tile crops its UVs. A non-finite, reversed,
   overflowing or non-advancing edge omits the whole draw, not the frame; a non-advanced repeat
