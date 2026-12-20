@@ -7,6 +7,7 @@
 pub(crate) mod adapter;
 pub(crate) mod backend;
 pub(crate) mod domain;
+pub(crate) mod error_scopes;
 pub(crate) mod frame_errors;
 pub(crate) mod probe;
 pub(crate) mod report;

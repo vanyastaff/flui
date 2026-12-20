@@ -506,6 +506,13 @@ pub(crate) struct DeviceDomain {
     /// window is open (ADR-0460 §1). The device's handler holds it, not the
     /// domain, so the handler forms no cycle with the domain.
     errors: Arc<FrameErrors>,
+    /// Whether frames on this device push the three WebGPU error scopes
+    /// (`BrowserWebGpu`, ADR-0460 §1).
+    uses_error_scopes: bool,
+    /// Forces error scopes on a non-WebGPU test device so native CI exercises
+    /// the deferred error-scope pipeline over real wgpu errors.
+    #[cfg(all(test, feature = "testing", not(target_arch = "wasm32")))]
+    force_error_scopes: std::sync::atomic::AtomicBool,
 }
 
 impl DeviceDomain {
@@ -542,6 +549,7 @@ impl DeviceDomain {
         limits: PreparedIrLimits,
         errors: Arc<FrameErrors>,
     ) -> Arc<Self> {
+        let uses_error_scopes = device.adapter_info().backend == wgpu::Backend::BrowserWebGpu;
         Arc::new(Self {
             device,
             queue,
@@ -549,7 +557,29 @@ impl DeviceDomain {
             submit_gate: Mutex::new(()),
             quarantine: Mutex::new(Vec::new()),
             errors,
+            uses_error_scopes,
+            #[cfg(all(test, feature = "testing", not(target_arch = "wasm32")))]
+            force_error_scopes: std::sync::atomic::AtomicBool::new(false),
         })
+    }
+
+    /// Whether managed slot frames on this domain push the three WebGPU error
+    /// scopes (ADR-0460 §1).
+    pub(crate) fn uses_error_scopes(&self) -> bool {
+        #[cfg(all(test, feature = "testing", not(target_arch = "wasm32")))]
+        if self
+            .force_error_scopes
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return true;
+        }
+        self.uses_error_scopes
+    }
+
+    #[cfg(all(test, feature = "testing", not(target_arch = "wasm32")))]
+    pub(crate) fn set_force_error_scopes(&self, enabled: bool) {
+        self.force_error_scopes
+            .store(enabled, std::sync::atomic::Ordering::Release);
     }
 
     /// The record of the device's errors, whose handler this domain

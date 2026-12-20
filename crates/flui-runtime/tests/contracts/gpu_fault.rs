@@ -172,3 +172,206 @@ fn a_refused_frame_without_a_fault_reports_no_gpu_fault() {
     assert_eq!(sink.epochs.len(), 1, "the frame reached the sink");
     assert_eq!(&reports.borrow()[..], []);
 }
+
+/// A late GPU fault answer for an already-settled shown frame restores the
+/// consecutive failure streak across optimistic commits, reports
+/// `FrameFailureKind::GpuFault` (after `DeviceLost` on a lost device), arms a
+/// redraw, and rejects duplicate, unknown, zero-epoch, non-failure, or
+/// cross-runtime corrections as `Settled::Stale` (ADR-0460 §1, §2).
+#[test]
+fn a_late_gpu_fault_corrects_a_settled_frame_and_escalates_its_streak() {
+    let (mut runtime, reports) = runtime_with_reports();
+    let mut sink = Refuses::new(SubmitVerdict::Presented, None);
+    for frame in 0..3 {
+        runtime.mark_primary_needs_full_repaint();
+        pump(&mut runtime, &mut sink, frame);
+    }
+    let [epoch1, epoch2, epoch3] = sink.epochs[..] else {
+        panic!("three frames were submitted, got {:?}", sink.epochs);
+    };
+    let address = PresentationAddress {
+        ui_runtime_id: runtime.id(),
+        presentation_id: runtime.presentation_id(),
+    };
+
+    // Non-failure verdicts, zero epoch, unknown epoch, and another runtime's
+    // address are rejected as stale without delivering reports.
+    assert_eq!(
+        runtime.correct_settled_frame(
+            address,
+            epoch1,
+            SubmitVerdict::Presented,
+            GpuFault::Validation,
+        ),
+        Settled::Stale
+    );
+    assert_eq!(
+        runtime.correct_settled_frame(
+            address,
+            FrameEpoch::ZERO,
+            SubmitVerdict::Retry,
+            GpuFault::Validation,
+        ),
+        Settled::Stale
+    );
+    assert_eq!(
+        runtime.correct_settled_frame(
+            address,
+            FrameEpoch::from_raw(999),
+            SubmitVerdict::Retry,
+            GpuFault::Validation,
+        ),
+        Settled::Stale
+    );
+    let other_runtime = UiRuntime::for_test();
+    assert_eq!(
+        runtime.correct_settled_frame(
+            PresentationAddress {
+                ui_runtime_id: other_runtime.id(),
+                presentation_id: address.presentation_id,
+            },
+            epoch1,
+            SubmitVerdict::Retry,
+            GpuFault::Validation,
+        ),
+        Settled::Stale
+    );
+    assert_eq!(&reports.borrow()[..], []);
+
+    // Correct epoch 1 (Retry), then reject a duplicate correction of epoch 1.
+    assert_eq!(
+        runtime
+            .correct_settled_frame(address, epoch1, SubmitVerdict::Retry, GpuFault::OutOfMemory,),
+        Settled::Applied
+    );
+    assert!(runtime.needs_redraw(), "a late Retry arms a redraw");
+    assert_eq!(
+        runtime
+            .correct_settled_frame(address, epoch1, SubmitVerdict::Retry, GpuFault::OutOfMemory,),
+        Settled::Stale,
+        "an already-corrected epoch is not applied twice"
+    );
+
+    // Correct epoch 2 (Failed) and epoch 3 (DeviceLost): the consecutive
+    // failure run carries across the optimistic commits.
+    assert_eq!(
+        runtime
+            .correct_settled_frame(address, epoch2, SubmitVerdict::Failed, GpuFault::Validation,),
+        Settled::Applied
+    );
+    assert_eq!(
+        runtime.correct_settled_frame(
+            address,
+            epoch3,
+            SubmitVerdict::DeviceLost,
+            GpuFault::Internal,
+        ),
+        Settled::Applied
+    );
+    assert_eq!(
+        &reports.borrow()[..],
+        [
+            Report::Gpu(GpuFault::OutOfMemory, 1),
+            Report::Gpu(GpuFault::Validation, 2),
+            Report::DeviceLost(3),
+            Report::Gpu(GpuFault::Internal, 3),
+        ]
+    );
+}
+
+/// A late GPU fault never erases a live synchronous failure streak, whether or
+/// not a newer shown frame settled between the faulted epoch and the live
+/// failures (ADR-0460 §1, §2).
+///
+/// Red-check: overwrite `frame_failure_streak` with `context.prior_streak` or
+/// reset it to `0` on `later_clean_shown`, and the synchronous `Failed` frame
+/// after the late fault restarts from 1 or 2 instead of continuing the streak.
+#[test]
+fn a_late_gpu_fault_preserves_a_live_synchronous_failure_streak() {
+    // Case 1: no later clean shown frame (`later_clean_shown == false`).
+    {
+        let (mut runtime, reports) = runtime_with_reports();
+        let mut shown = Refuses::new(SubmitVerdict::Presented, None);
+        runtime.mark_primary_needs_full_repaint();
+        pump(&mut runtime, &mut shown, 0);
+        let [epoch1] = shown.epochs[..] else {
+            panic!("one shown frame expected");
+        };
+        let mut failing = Refuses::new(SubmitVerdict::Retry, Some(GpuFault::Internal));
+        runtime.mark_primary_needs_full_repaint();
+        for frame in [1, 2] {
+            pump(&mut runtime, &mut failing, frame);
+        }
+        assert_eq!(failing.epochs.len(), 2, "two live failures ran");
+        let address = PresentationAddress {
+            ui_runtime_id: runtime.id(),
+            presentation_id: runtime.presentation_id(),
+        };
+        assert_eq!(
+            runtime.correct_settled_frame(
+                address,
+                epoch1,
+                SubmitVerdict::Retry,
+                GpuFault::Validation,
+            ),
+            Settled::Applied
+        );
+        pump(&mut runtime, &mut failing, 3);
+        assert_eq!(failing.epochs.len(), 3, "third live failure ran");
+        assert_eq!(
+            &reports.borrow()[..],
+            [
+                Report::Gpu(GpuFault::Internal, 1),
+                Report::Gpu(GpuFault::Internal, 2),
+                Report::Gpu(GpuFault::Validation, 3),
+                Report::Gpu(GpuFault::Internal, 4),
+            ],
+            "later_clean_shown == false preserves and advances the live streak"
+        );
+    }
+
+    // Case 2: a newer clean shown frame settled after epoch 1
+    // (`later_clean_shown == true`), followed by live synchronous failures.
+    {
+        let (mut runtime, reports) = runtime_with_reports();
+        let mut shown = Refuses::new(SubmitVerdict::Presented, None);
+        for frame in 0..2 {
+            runtime.mark_primary_needs_full_repaint();
+            pump(&mut runtime, &mut shown, frame);
+        }
+        let [epoch1, _epoch2] = shown.epochs[..] else {
+            panic!("two shown frames expected");
+        };
+        let mut failing = Refuses::new(SubmitVerdict::Retry, Some(GpuFault::Internal));
+        for frame in [2, 3] {
+            runtime.mark_primary_needs_full_repaint();
+            pump(&mut runtime, &mut failing, frame);
+        }
+        assert_eq!(failing.epochs.len(), 2, "two live failures ran");
+        let address = PresentationAddress {
+            ui_runtime_id: runtime.id(),
+            presentation_id: runtime.presentation_id(),
+        };
+        assert_eq!(
+            runtime.correct_settled_frame(
+                address,
+                epoch1,
+                SubmitVerdict::Retry,
+                GpuFault::OutOfMemory,
+            ),
+            Settled::Applied
+        );
+        pump(&mut runtime, &mut failing, 4);
+        assert_eq!(failing.epochs.len(), 3, "third live failure ran");
+        assert_eq!(
+            &reports.borrow()[..],
+            [
+                Report::Gpu(GpuFault::Internal, 1),
+                Report::Gpu(GpuFault::Internal, 2),
+                Report::Gpu(GpuFault::OutOfMemory, 1),
+                Report::Gpu(GpuFault::Internal, 3),
+            ],
+            "later_clean_shown == true restores the live streak rather than zeroing it"
+        );
+    }
+}

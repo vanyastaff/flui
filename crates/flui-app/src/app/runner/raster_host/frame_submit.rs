@@ -432,6 +432,45 @@ impl RasterHost {
         placed.settlements = settlements;
     }
 
+    /// Drain late GPU fault answers for already-settled frames of `address`'s
+    /// slot into `into` (browser WebGPU error scopes, ADR-0460 §1, §2).
+    ///
+    /// On an inline executor, turns the executor first when late scope answers
+    /// are waiting so ready events move into the slot's record before the
+    /// drain; when a fault drained, forgets the slot's base so the recovery
+    /// frame draws in full.
+    pub(crate) fn drain_late_faults(
+        &mut self,
+        address: PresentationAddress,
+        into: &mut Vec<flui_engine::executor::LateFrameFault>,
+    ) {
+        let Some(placed) = self.placed.as_mut() else {
+            return;
+        };
+        if placed.executor.inline().is_some() && placed.sender.has_pending_late_answers() {
+            let _turned = Self::turn_for(placed, address);
+        }
+        let Some(id) = placed.slots.get(&address).map(|slot| slot.slot) else {
+            return;
+        };
+        let before = into.len();
+        let _drained = placed.sender.drain_late_faults(id, into);
+        if into.len() == before {
+            return;
+        }
+        let is_inline = placed.executor.inline().is_some();
+        let painters = placed.sender.device().painter_epoch;
+        let failure = (!is_inline)
+            .then(|| placed.sender.take_failure(id))
+            .flatten();
+        if let Some(slot) = placed.slots.get_mut(&address) {
+            slot.base.forget();
+            if failure.is_some() {
+                let _turned = Self::hold_slot_failure(slot, failure, FirstPanic::new(), painters);
+            }
+        }
+    }
+
     /// Move the GPU times the executor holds for `address`'s slot into
     /// `into` (ADR-0388); a window with no slot has none.
     pub(super) fn drain_gpu_times(

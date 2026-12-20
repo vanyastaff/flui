@@ -78,6 +78,12 @@ impl OffscreenSlot {
         self.frame.counters()
     }
 
+    /// Marks a full repaint owed after a late browser WebGPU error-scope
+    /// answer reports a fault for an already settled frame (ADR-0460 §1, §3).
+    pub(crate) fn reset_after_late_fault(&mut self) {
+        self.frame.reset_after_late_fault(None);
+    }
+
     /// Draws `scene` over its background into the whole target with
     /// `painter`, which is sized to the slot, owing at least `damage`:
     /// `Full(DamageOff)` keeps this frame, and any frame up to one that

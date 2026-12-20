@@ -2148,6 +2148,7 @@ dependencies = [
  "tracing",
  "tracy-client",
  "trybuild",
+ "wasm-bindgen-futures",
  "wasm-bindgen-test",
  "web-time",
  "wesl",

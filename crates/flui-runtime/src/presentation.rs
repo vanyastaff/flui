@@ -762,6 +762,10 @@ pub struct PresentationState {
     /// commits the current tree (ADR-0334 §2). Presentation-local on
     /// purpose: one window's streak must never color a sibling's reports.
     frame_failure_streak: Cell<u32>,
+    /// Recent frames settled as shown, so a late GPU fault answer (browser
+    /// WebGPU error scopes, ADR-0460 §1) corrects a settled frame once and
+    /// carries consecutive fault runs across optimistic commits.
+    recent_shown_frames: Cell<frame_failure::RecentShownFrames>,
     /// When this presentation may next try a frame it dropped, and whether a
     /// key or button press already tried early in this interval. See
     /// [`FAILURE_RETRY_CAP`](crate::frame_failure::FAILURE_RETRY_CAP).

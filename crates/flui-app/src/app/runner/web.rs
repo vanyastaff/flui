@@ -282,47 +282,60 @@ impl WebFrameDriver {
         ui_runtime: &mut crate::app::ui_runtime::UiRuntime,
         liveness: super::frame_driver::FrameLiveness,
     ) {
+        // Settle late WebGPU error-scope answers first (ADR-0460 §1): a retry
+        // marks the tree dirty before the dirty gate below reads it, and an
+        // escalated `DeviceLost` marks the executor's device lost before
+        // `start_rebuild_if_owed` checks it.
+        let (_, mut caught) = self.raster.settle_late_faults(ui_runtime);
         // Before the dirty gate: a lost device or context needs no animation
         // frame of new content to be acted on.
-        self.start_rebuild_if_owed(&liveness);
+        let _rebuilt = caught.contain(|| self.start_rebuild_if_owed(&liveness));
         let gpu_loss = &self.gpu_loss;
         // A moving scene's next tick is drawn by this animation frame's turn of the executor
         // (ADR-0439 §3), so a tick owed makes the frame run.
-        let tick_owed = self
-            .raster
-            .host
-            .try_read(|host| host.track_tick_at().is_some())
+        let tick_owed = caught
+            .contain(|| {
+                self.raster
+                    .host
+                    .try_read(|host| host.track_tick_at().is_some())
+                    .unwrap_or(false)
+            })
             .unwrap_or(false);
-        let action = ui_runtime.enter(|ui_runtime| {
-            // A rebuilt context draws on a canvas that starts empty.
-            if gpu_loss.take_repaint_owed() {
-                ui_runtime.mark_primary_needs_full_repaint();
-            }
-            // Owner-inbox drain: commands and worker results commit
-            // HERE, at the frame boundary while the scheduler phase
-            // is Idle — never inside the frame transaction below.
-            // Runs before the dirty gate so a command-driven redraw
-            // request is observed by the very frame its wake
-            // produced.
-            let inbox_redraw = ui_runtime.drain_owner_inbox();
+        let Some(action) = caught.contain(|| {
+            ui_runtime.enter(|ui_runtime| {
+                // A rebuilt context draws on a canvas that starts empty.
+                if gpu_loss.take_repaint_owed() {
+                    ui_runtime.mark_primary_needs_full_repaint();
+                }
+                // Owner-inbox drain: commands and worker results commit
+                // HERE, at the frame boundary while the scheduler phase
+                // is Idle, never inside the frame transaction below.
+                // Runs before the dirty gate so a command-driven redraw
+                // request is observed by the very frame its wake
+                // produced.
+                let inbox_redraw = ui_runtime.drain_owner_inbox();
 
-            let has_pending = ui_runtime.has_pending_work();
-            let dirty = inbox_redraw
-                || ui_runtime.needs_redraw()
-                || has_pending
-                || tick_owed
-                || self.raster.frame_deadline().is_some();
-            let scheduler = ui_runtime.scheduler();
-            wake_action(
-                ui_runtime.runs_frames(),
-                dirty,
-                scheduler.is_frame_scheduled(),
-                // No deferral on web: this callback is driven by the
-                // browser's own `requestAnimationFrame` loop, which
-                // already paces at the display's rate.
-                FallbackGate::default(),
-            )
-        });
+                let has_pending = ui_runtime.has_pending_work();
+                let dirty = inbox_redraw
+                    || ui_runtime.needs_redraw()
+                    || has_pending
+                    || tick_owed
+                    || self.raster.frame_deadline().is_some();
+                let scheduler = ui_runtime.scheduler();
+                wake_action(
+                    ui_runtime.runs_frames(),
+                    dirty,
+                    scheduler.is_frame_scheduled(),
+                    // No deferral on web: this callback is driven by the
+                    // browser's own `requestAnimationFrame` loop, which
+                    // already paces at the display's rate.
+                    FallbackGate::default(),
+                )
+            })
+        }) else {
+            caught.resume();
+            return;
+        };
         // The WebGL context is gone: nothing can draw until the browser
         // restores it, and the restoration owes a full repaint. The wake still
         // services commands, tasks and input without a frame.
@@ -349,7 +362,8 @@ impl WebFrameDriver {
                 // no real OS threads, and blocking the single JS
                 // thread with `std::thread::sleep` would hang the
                 // page rather than pace it.
-                ui_runtime.pump_background();
+                caught.contain(|| ui_runtime.pump_background());
+                caught.resume();
                 return;
             }
             WakeAction::Render => {}
@@ -369,7 +383,8 @@ impl WebFrameDriver {
         if !attached {
             // No canvas slot yet: the frame waits for the context, and the
             // owner's due work runs without it.
-            ui_runtime.pump_background();
+            caught.contain(|| ui_runtime.pump_background());
+            caught.resume();
             return;
         }
         if newly_attached {
@@ -387,11 +402,12 @@ impl WebFrameDriver {
             .and_then(|display| display.color);
         let now = crate::app::runner::run_now();
         self.raster.show(true);
-        let mut caught = flui_foundation::panic::FirstPanic::new();
         let _presented = caught.contain(|| self.raster.pump(ui_runtime, now, display));
-        if !self.window.state().is_seen() {
-            self.raster.show(false);
-        }
+        let _hidden = caught.contain(|| {
+            if !self.window.state().is_seen() {
+                self.raster.show(false);
+            }
+        });
         caught.resume();
         // A device lost during the frame is bootstrapped again now rather
         // than at the next wake: the web's executor cannot rebuild it in

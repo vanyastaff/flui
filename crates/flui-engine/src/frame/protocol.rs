@@ -163,14 +163,16 @@ pub(crate) trait FrameSteps {
     fn painter(&mut self) -> &mut crate::painter::FramePainter;
 }
 
-/// What measures one frame (ADR-0459): the slot's timestamp ring with the
-/// epoch it times the frame under, when the slot has one, and the draw's
-/// phase clock.
+/// What measures one frame (ADR-0459) and collects its asynchronous GPU error
+/// scopes on browser WebGPU (ADR-0460 §1): the slot's timestamp ring with the
+/// epoch it times the frame under, when the slot has one, the slot's scope
+/// collector when the device uses error scopes, and the draw's phase clock.
 pub(crate) struct FrameMeasure<'a> {
     pub(crate) timestamps: Option<(
         &'a mut crate::device::timestamps::GpuTimestamps,
         flui_foundation::FrameEpoch,
     )>,
+    pub(crate) error_scopes: Option<&'a mut crate::device::error_scopes::FrameScopeCollector>,
     pub(crate) clock: &'a mut crate::frame::phases::PhaseClock,
 }
 
@@ -316,6 +318,21 @@ impl FrameProtocol {
     /// surface was released and its memory goes with it).
     pub(crate) fn release_target(&mut self) {
         self.retained.release();
+    }
+
+    /// Invalidates and releases any retained target and spare after a late
+    /// browser WebGPU error-scope answer reports a fault for an already
+    /// settled frame, settles their charges into `ledger` when present, and
+    /// marks a full repaint owed (ADR-0460 §1, §3).
+    pub(crate) fn reset_after_late_fault(
+        &mut self,
+        ledger: Option<&mut crate::resources::memory::MemoryLedger>,
+    ) {
+        self.retained.release();
+        if let Some(ledger) = ledger {
+            self.retained.settle(ledger);
+        }
+        self.damage.mark_full(RASTER_RESET);
     }
 
     /// Drops the retained target's spare, keeping the image it shows.
@@ -497,9 +514,11 @@ impl FrameProtocol {
             return Ok((PresentDamage::FULL, owed));
         }
         let presented = PresentDamage::of_plan(&plan, target.size);
-        let mut scope = domain.begin_frame_scope()?;
-        let cleanup = FrameCleanup(steps);
         let mut measure = measure;
+        let mut scope = domain.begin_frame_scope()?;
+        let mut error_scopes = (measure.error_scopes.is_some() && domain.uses_error_scopes())
+            .then(|| crate::device::error_scopes::ErrorScopes::push(domain.device()));
+        let cleanup = FrameCleanup(steps);
         let drawn = draw_frame(
             &mut self.retained,
             plan,
@@ -526,6 +545,10 @@ impl FrameProtocol {
             self.retained.commit(candidate);
         }
         cleanup.0.committed();
+        if let (Some(collector), Some(scopes)) = (measure.error_scopes.take(), error_scopes.take())
+        {
+            collector.collect(scopes);
+        }
         recorded.gpu = gpu;
         tracing::trace!(
             nodes_entered = recorded.nodes_entered,

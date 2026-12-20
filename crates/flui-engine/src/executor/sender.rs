@@ -9,7 +9,7 @@ use web_time::Instant;
 use super::{
     DeviceHealth, SlotId, SurfaceEvent,
     command::{
-        ExecutorFailure, ExecutorHealth, FrameOutcome, GpuFrameTime, RasterCommand,
+        ExecutorFailure, ExecutorHealth, FrameOutcome, GpuFrameTime, LateFrameFault, RasterCommand,
         RasterSendError, SendOutcome, SlotChange, SlotConfig, SlotTarget,
     },
     inbox::{SlotFailure, SlotInbox, SlotPhase, SlotStatus},
@@ -354,6 +354,29 @@ impl RasterSender {
         let mut state = inbox.lock();
         let drained = state.gpu_times.len();
         into.extend(state.gpu_times.drain(..));
+        drained
+    }
+
+    /// Whether an asynchronous GPU error scope reported a late fault since the
+    /// executor last drained its slots' scope events (browser WebGPU,
+    /// ADR-0460 §1): an inline owner turns the executor to settle it before
+    /// deciding whether a window owes a frame.
+    #[must_use]
+    pub fn has_pending_late_answers(&self) -> bool {
+        self.shared.has_late_answers()
+    }
+
+    /// Move `slot`'s undrained late GPU fault corrections, oldest first, into
+    /// `into`, and answer how many moved (ADR-0460 §1, §2). Each names a frame
+    /// that had already settled optimistically as shown before its error scope
+    /// resolved; a slot holds at most eight undrained, dropping the oldest.
+    pub fn drain_late_faults(&self, slot: SlotId, into: &mut Vec<LateFrameFault>) -> usize {
+        let Some(inbox) = self.inbox(slot) else {
+            return 0;
+        };
+        let mut state = inbox.lock();
+        let drained = state.late_faults.len();
+        into.extend(state.late_faults.drain(..));
         drained
     }
 

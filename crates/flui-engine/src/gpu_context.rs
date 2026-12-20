@@ -429,7 +429,9 @@ impl GpuContext {
             timestamps,
             unread_counters,
             scene_images,
+            scope_answers,
         } = record;
+        scope_answers.close();
         // The scene images retire through the ledger, the painter's or the one
         // a torn painter left, after the submissions that may read them.
         match self.painter.as_mut() {
@@ -626,11 +628,36 @@ impl GpuContext {
         {
             self.domain.admits_frame()?;
         }
+        let mut scope_collector = match draw {
+            SlotDraw::Frame { frame, .. } if self.domain.uses_error_scopes() => {
+                self.slots.get(slot).map(|record| {
+                    crate::device::error_scopes::FrameScopeCollector::new(
+                        Arc::clone(&record.scope_answers),
+                        frame.epoch,
+                    )
+                })
+            }
+            _ => None,
+        };
+        let prepared = self.prepare_frame(slot, format, size, warmup, scope_collector.as_mut());
         let refusal::PreparedFrame {
             wrote,
             mut painter,
             mut blit,
-        } = self.prepare_frame(slot, format, size, warmup)?;
+        } = match prepared {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                if let Some(mut collector) = scope_collector {
+                    collector.mark_not_presented();
+                    #[cfg(all(test, not(target_arch = "wasm32")))]
+                    self.faults
+                        .pending_scope_tasks
+                        .extend(collector.take_tasks());
+                    let _ = &mut collector;
+                }
+                return Err(error);
+            }
+        };
         // From here the painter is out of `self`: a panic before its frame
         // returns it through `keep_pipelines`, which keeps its ledger.
         let mut caught = FirstPanic::new();
@@ -652,6 +679,14 @@ impl GpuContext {
         });
         let Some(own_textures) = lent else {
             scene_images::take_back(&mut self.slots, &mut painter);
+            if let Some(mut collector) = scope_collector {
+                collector.mark_not_presented();
+                #[cfg(all(test, not(target_arch = "wasm32")))]
+                self.faults
+                    .pending_scope_tasks
+                    .extend(collector.take_tasks());
+                let _ = &mut collector;
+            }
             self.blit = Some(blit);
             self.keep_pipelines(painter, &mut caught);
             self.after_unwound_fault(slot, &mut caught);
@@ -708,6 +743,7 @@ impl GpuContext {
                         damage,
                         frame,
                         ring.as_deref_mut(),
+                        scope_collector.as_mut(),
                         &mut clock,
                     );
                     if let Some(ring) = ring {
@@ -735,6 +771,7 @@ impl GpuContext {
                         damage,
                         FrameMeasure {
                             timestamps: ring.as_deref_mut().map(|ring| (ring, frame.epoch)),
+                            error_scopes: scope_collector.as_mut(),
                             clock: &mut clock,
                         },
                     );
@@ -757,6 +794,7 @@ impl GpuContext {
                             timestamps: ring
                                 .as_deref_mut()
                                 .map(|ring| (ring, flui_foundation::FrameEpoch::ZERO)),
+                            error_scopes: None,
                             clock: &mut clock,
                         },
                     );
@@ -779,6 +817,16 @@ impl GpuContext {
                 (outcome, painter_reports.deliver(&mut painter, &decided))
             })
         });
+        if let Some(mut collector) = scope_collector {
+            if !matches!(rendered, Some(Ok((PresentOutcome::Presented, _)))) {
+                collector.mark_not_presented();
+            }
+            #[cfg(all(test, not(target_arch = "wasm32")))]
+            self.faults
+                .pending_scope_tasks
+                .extend(collector.take_tasks());
+            let _ = &mut collector;
+        }
         self.blit = Some(blit);
         #[cfg(test)]
         self.take_back_submit_faults(&mut painter);
@@ -1429,6 +1477,26 @@ impl RasterBackend for GpuContext {
 
     fn unregister_fragment_program(&mut self, program: &flui_painting::paint::FragmentProgram) {
         Self::unregister_fragment_program(self, program);
+    }
+
+    fn set_slot_waker(&mut self, slot: SlotId, waker: crate::executor::SlotFrameWaker) {
+        if let Some(record) = self.slots.get(slot) {
+            record.scope_answers.set_waker(waker);
+        }
+    }
+
+    fn has_pending_frame_errors(&self, slot: SlotId) -> bool {
+        self.slots
+            .get(slot)
+            .is_some_and(|record| record.scope_answers.has_pending())
+    }
+
+    fn poll_scope_event(&mut self, slot: SlotId) -> Option<crate::executor::ScopeEvent> {
+        self.slots.get(slot)?.scope_answers.pop_ready()
+    }
+
+    fn apply_late_fault(&mut self, slot: SlotId, fault: flui_foundation::GpuFault) {
+        self.apply_slot_late_fault(slot, fault);
     }
 }
 

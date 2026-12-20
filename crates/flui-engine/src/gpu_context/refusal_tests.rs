@@ -519,3 +519,70 @@ fn a_headless_capture_returns_the_frames_gpu_fault() {
         .render_scene(&square_and_glyph(), (32, 32))
         .expect("the next capture draws");
 }
+
+/// With browser-WebGPU error scopes forced on a native context, a clean frame
+/// defers its three scope futures and retires as `CleanPresented` without
+/// waking; a late fault on a settled frame resets the painter, drops the
+/// slot's retained target and spare, marks full-surface damage debt, and
+/// detaching the slot drops any pending scope answers without waking
+/// (ADR-0460 §1, §3).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn deferred_error_scopes_deliver_late_fault_and_reset_retained_damage() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use crate::executor::{ScopeEvent, SlotFrameWaker};
+
+    let mut rig = Rig::new();
+    let slot = rig.window;
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let woken = Arc::clone(&wakes);
+    rig.context.set_slot_waker(
+        slot,
+        SlotFrameWaker::new(Arc::new(move || {
+            woken.fetch_add(1, Ordering::SeqCst);
+        })),
+    );
+    rig.context.force_error_scopes(true);
+
+    assert_eq!(
+        rig.frame(Path::Window)
+            .expect("clean scoped frame presents optimistically"),
+        PresentOutcome::Presented
+    );
+    assert!(
+        rig.context.has_pending_frame_errors(slot),
+        "scope futures stay pending until driven"
+    );
+    rig.context.resolve_deferred_error_scopes();
+    assert_eq!(wakes.load(Ordering::SeqCst), 0, "clean scopes do not wake");
+    assert_eq!(
+        rig.context.poll_scope_event(slot),
+        Some(ScopeEvent::CleanPresented)
+    );
+    assert!(!rig.context.has_pending_frame_errors(slot));
+
+    // A late fault on the slot resets the shared painter, drops the slot's
+    // retained image, and marks full-surface damage owed for the next draw.
+    assert!(
+        rig.context.painter.is_some(),
+        "warm painter is checked back in"
+    );
+    rig.context.apply_late_fault(slot, GpuFault::OutOfMemory);
+    assert!(
+        rig.context.painter.is_none(),
+        "late fault lets the shared painter go"
+    );
+    assert_eq!(
+        rig.frame(Path::Window)
+            .expect("recovery frame redraws after late fault"),
+        PresentOutcome::Presented
+    );
+    // Detaching the slot closes its pending scope answers so driving the
+    // deferred futures afterward neither wakes nor queues events.
+    assert!(rig.context.has_pending_frame_errors(slot));
+    assert!(rig.context.detach(slot));
+    rig.context.resolve_deferred_error_scopes();
+    assert_eq!(wakes.load(Ordering::SeqCst), 0);
+    assert_eq!(rig.context.poll_scope_event(slot), None);
+}

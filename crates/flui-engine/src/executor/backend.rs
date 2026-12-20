@@ -7,7 +7,7 @@ use flui_layer::{DamageRegion, Scene, TextureUpdates};
 use flui_platform::DisplayColor;
 
 use super::{
-    DeviceRequestId, DeviceWaker, GpuFrameTime, SlotId,
+    DeviceRequestId, DeviceWaker, GpuFrameTime, ScopeEvent, SlotFrameWaker, SlotId,
     command::{SlotConfig, SlotTarget},
 };
 use crate::{
@@ -287,6 +287,37 @@ pub trait RasterBackend {
     fn unregister_fragment_program(&mut self, program: &flui_painting::paint::FragmentProgram) {
         let _ = program;
     }
+
+    /// Install `waker` on `slot`: an asynchronous GPU error scope that
+    /// resolves with a fault after its frame settled calls it so the executor
+    /// turns and applies the fault (browser WebGPU, ADR-0460 §1).
+    fn set_slot_waker(&mut self, slot: SlotId, waker: SlotFrameWaker) {
+        let _ = (slot, waker);
+    }
+
+    /// Whether `slot` has asynchronous GPU error scopes still awaiting
+    /// resolution or ready to drain (ADR-0460 §1): while true, an optimistic
+    /// [`PresentOutcome::Presented`] does not clear the slot's fault streak
+    /// until [`Self::poll_scope_event`] yields [`ScopeEvent::CleanPresented`].
+    fn has_pending_frame_errors(&self, slot: SlotId) -> bool {
+        let _ = slot;
+        false
+    }
+
+    /// The oldest resolved asynchronous error-scope event of `slot`'s frames
+    /// not taken yet (ADR-0460 §1); `None` once none is ready, or for a
+    /// backend whose errors arrive synchronously.
+    fn poll_scope_event(&mut self, slot: SlotId) -> Option<ScopeEvent> {
+        let _ = slot;
+        None
+    }
+
+    /// Reset `slot`'s retained state and the shared painter after a late
+    /// error-scope answer reported `fault` for an already settled frame
+    /// (ADR-0460 §1, §2).
+    fn apply_late_fault(&mut self, slot: SlotId, fault: flui_foundation::GpuFault) {
+        let _ = (slot, fault);
+    }
 }
 
 /// A boxed backend is one, so a host that picks its backend at run time (a
@@ -431,5 +462,21 @@ impl<B: RasterBackend + ?Sized> RasterBackend for Box<B> {
 
     fn unregister_fragment_program(&mut self, program: &flui_painting::paint::FragmentProgram) {
         (**self).unregister_fragment_program(program);
+    }
+
+    fn set_slot_waker(&mut self, slot: SlotId, waker: SlotFrameWaker) {
+        (**self).set_slot_waker(slot, waker);
+    }
+
+    fn has_pending_frame_errors(&self, slot: SlotId) -> bool {
+        (**self).has_pending_frame_errors(slot)
+    }
+
+    fn poll_scope_event(&mut self, slot: SlotId) -> Option<ScopeEvent> {
+        (**self).poll_scope_event(slot)
+    }
+
+    fn apply_late_fault(&mut self, slot: SlotId, fault: flui_foundation::GpuFault) {
+        (**self).apply_late_fault(slot, fault);
     }
 }

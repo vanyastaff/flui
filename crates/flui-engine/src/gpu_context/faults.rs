@@ -52,6 +52,11 @@ pub(super) struct ContextFaults {
     refuse_in_next_setup: bool,
     /// Every surface is one the adapter presents to (`SlotDevice::any_surface`).
     pub(super) any_surface: bool,
+    /// Deferred error-scope futures collected from frames while error scopes
+    /// were forced on a native test device, driven after the frame settles.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) pending_scope_tasks:
+        Vec<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>>,
 }
 
 impl ContextFaults {
@@ -84,6 +89,8 @@ impl ContextFaults {
             panic_after_uploads: false,
             refuse_in_next_setup: false,
             any_surface: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            pending_scope_tasks: Vec::new(),
         }
     }
 
@@ -289,6 +296,24 @@ impl GpuContext {
     #[cfg(feature = "testing")]
     pub(crate) fn fault_next_frame(&self, fault: flui_foundation::GpuFault) {
         self.domain.frame_errors().arm(fault);
+    }
+
+    /// Forces each managed slot frame on this context's device to push and pop
+    /// the three WebGPU error scopes, deferring their resolution until
+    /// [`Self::resolve_deferred_error_scopes`] runs after the frame settled.
+    #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
+    pub(crate) fn force_error_scopes(&self, enabled: bool) {
+        self.domain.set_force_error_scopes(enabled);
+    }
+
+    /// Drives every deferred error-scope future collected since the last call,
+    /// simulating browser WebGPU microtask resolution after a frame settled.
+    #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
+    pub(crate) fn resolve_deferred_error_scopes(&mut self) {
+        let tasks = std::mem::take(&mut self.faults.pending_scope_tasks);
+        for task in tasks {
+            pollster::block_on(task);
+        }
     }
 
     /// The next slot's first waiting image raises `fault` as it is uploaded:

@@ -16,9 +16,9 @@
 //!
 //! On wasm32 the WebGL2 backend is wgpu-core in the page, which raises its
 //! errors in the call as natively, so its frames see them. A browser's
-//! WebGPU answers each error from an event after the frame settled, so no
-//! window sees it and the error is logged; ADR-0460 §1's error scopes for it
-//! are not built yet ([`FaultReach::Unobserved`], `docs/gaps.md`).
+//! WebGPU answers each error from an event after the frame settled, so each
+//! frame there pushes the three WebGPU error scopes (`error_scopes`) and
+//! corrects the settled frame when a scope answers with a fault (ADR-0460 §1).
 
 use std::sync::Arc;
 use std::thread::ThreadId;
@@ -34,6 +34,21 @@ pub(crate) struct CapturedFault {
     pub(crate) message: String,
 }
 
+impl CapturedFault {
+    /// Classifies `error` by its kind and keeps wgpu's message.
+    pub(crate) fn from_wgpu(error: &wgpu::Error) -> Self {
+        let fault = match error {
+            wgpu::Error::OutOfMemory { .. } => GpuFault::OutOfMemory,
+            wgpu::Error::Validation { .. } => GpuFault::Validation,
+            wgpu::Error::Internal { .. } => GpuFault::Internal,
+        };
+        Self {
+            fault,
+            message: error.to_string(),
+        }
+    }
+}
+
 impl From<CapturedFault> for Error {
     fn from(captured: CapturedFault) -> Self {
         Self::Gpu {
@@ -46,22 +61,23 @@ impl From<CapturedFault> for Error {
 /// Whether a frame without a captured fault is known clean.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FaultReach {
-    /// Every error of the frame's work reaches the window.
+    /// Every error of the frame's work reaches the frame's outcome: through
+    /// the error window before commit, or through browser WebGPU's three
+    /// error scopes after it (ADR-0460 §1).
     Observed,
     /// Some do not, so a frame there is not claimed clean: Metal reports no
-    /// command buffer's execution error (wgpu 9545), and a browser's WebGPU
-    /// answers each error from an event after the frame settled, when no
-    /// window is open.
+    /// command buffer's execution error (wgpu 9545).
     Unobserved,
 }
 
 impl FaultReach {
     /// How far a device of `backend` reports its frames' errors. `Gl` is the
     /// same on wasm32, where WebGL2 runs wgpu-core in the page and its errors
-    /// are raised in the call.
+    /// are raised in the call; `BrowserWebGpu` pushes the three error scopes
+    /// around each frame's submission scope.
     pub(crate) const fn of(backend: wgpu::Backend) -> Self {
         match backend {
-            wgpu::Backend::Metal | wgpu::Backend::BrowserWebGpu => Self::Unobserved,
+            wgpu::Backend::Metal => Self::Unobserved,
             _ => Self::Observed,
         }
     }
@@ -134,7 +150,7 @@ impl FrameErrors {
         if errors.reach() == FaultReach::Unobserved {
             tracing::info!(
                 target: "flui.gpu",
-                "this backend reports some GPU errors to no frame (Metal: wgpu 9545; a browser's WebGPU: after the frame): a frame without a fault is not known clean",
+                "this backend reports some GPU errors to no frame (Metal: wgpu 9545): a frame without a fault is not known clean",
             );
         }
         errors
@@ -214,20 +230,12 @@ impl FrameErrors {
     /// its kind, the later ones counted. Answers whether a window took it;
     /// one none took is logged.
     fn keep(&self, error: &wgpu::Error) -> bool {
-        let fault = match error {
-            wgpu::Error::OutOfMemory { .. } => GpuFault::OutOfMemory,
-            wgpu::Error::Validation { .. } => GpuFault::Validation,
-            wgpu::Error::Internal { .. } => GpuFault::Internal,
-        };
         let thread = std::thread::current().id();
         let kept = {
             let mut state = self.state.lock();
             match state.open.as_mut() {
                 Some(window) if window.thread == thread && window.first.is_none() => {
-                    window.first = Some(CapturedFault {
-                        fault,
-                        message: error.to_string(),
-                    });
+                    window.first = Some(CapturedFault::from_wgpu(error));
                     true
                 }
                 Some(window) if window.thread == thread => {
@@ -478,14 +486,14 @@ mod tests {
         );
     }
 
-    /// Metal reports no command buffer's execution error (wgpu 9545) and a
-    /// browser's WebGPU answers after the frame, so their frames are not
-    /// claimed clean; every other backend's are, WebGL2's (`Gl`) included.
+    /// Metal reports no command buffer's execution error (wgpu 9545), so its
+    /// frames are not claimed clean; every other backend's are, WebGL2 (`Gl`)
+    /// and browser WebGPU (`BrowserWebGpu`, through its error scopes) included.
     #[test]
-    fn metal_and_browser_webgpu_leave_a_frames_errors_unobserved() {
+    fn metal_leaves_a_frames_errors_unobserved_and_browser_webgpu_is_observed() {
         for (backend, reach) in [
             (wgpu::Backend::Metal, FaultReach::Unobserved),
-            (wgpu::Backend::BrowserWebGpu, FaultReach::Unobserved),
+            (wgpu::Backend::BrowserWebGpu, FaultReach::Observed),
             (wgpu::Backend::Vulkan, FaultReach::Observed),
             (wgpu::Backend::Dx12, FaultReach::Observed),
             (wgpu::Backend::Gl, FaultReach::Observed),

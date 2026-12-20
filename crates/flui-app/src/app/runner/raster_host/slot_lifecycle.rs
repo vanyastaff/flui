@@ -144,7 +144,7 @@ impl RasterHost {
         let attached = self.attach_on(
             WindowHandles {
                 surface_target,
-                redraw: None,
+                redraw: Some(window.redraw_requester()),
             },
             address,
             slot_config,

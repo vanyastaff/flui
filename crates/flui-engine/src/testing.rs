@@ -375,8 +375,8 @@ use crate::{
     FrameLatency, PendingSurface,
     error::{Error, Result},
     executor::{
-        DeviceRequestId, DeviceWaker, FontReset, PresentOutcome, RasterBackend, SlotConfig, SlotId,
-        SlotTarget,
+        DeviceRequestId, DeviceWaker, FontReset, PresentOutcome, RasterBackend, ScopeEvent,
+        SlotConfig, SlotFrameWaker, SlotId, SlotTarget,
     },
 };
 
@@ -445,6 +445,9 @@ pub enum SlotCall {
     /// `adopt_device`; answered from the same script as a rebuild,
     /// where a failure is ignored, since adoption cannot fail.
     AdoptDevice,
+    /// `apply_late_fault`: an asynchronous error scope answered with a GPU
+    /// fault after its frame settled (ADR-0460 §1).
+    LateFault(SlotId, flui_foundation::GpuFault),
 }
 
 /// The texture ids one `apply_textures` call on a [`ScriptedSlots`] backend
@@ -522,6 +525,21 @@ struct Script {
     panic_in_present_grant: bool,
     /// Fragment programs currently registered on the backend, in order.
     registered_programs: Vec<crate::ProgramDraws>,
+    /// Whether presented renders leave asynchronous WebGPU-style error scopes
+    /// pending until [`ScriptedSlots::answer_error_scopes`].
+    async_error_scopes: bool,
+    /// Active per-slot asynchronous error-scope records for the current device.
+    scope_answers: Vec<(SlotId, Arc<crate::device::error_scopes::ScopeAnswers>)>,
+    /// In-flight scoped draws `(slot, epoch, draw_id, remaining, answers)` in
+    /// render order, kept across detach and device rebuild so tests can resolve
+    /// stale promises against closed records too.
+    scope_draws: VecDeque<(
+        SlotId,
+        flui_foundation::FrameEpoch,
+        u64,
+        u8,
+        Arc<crate::device::error_scopes::ScopeAnswers>,
+    )>,
 }
 
 /// The two ends a held call waits on: it tells the test it began, then
@@ -840,6 +858,79 @@ impl ScriptedSlots {
         self.script.lock().panic_in_present_grant = true;
     }
 
+    /// Leave three asynchronous WebGPU error scopes pending on every presented
+    /// `render` while `enabled` is true, until
+    /// [`answer_error_scopes`](Self::answer_error_scopes) or
+    /// [`answer_one_error_scope`](Self::answer_one_error_scope) resolves them
+    /// (ADR-0460 §1).
+    pub fn set_async_error_scopes(&self, enabled: bool) {
+        self.script.lock().async_error_scopes = enabled;
+    }
+
+    /// Resolve all three asynchronous error scopes of `slot`'s oldest
+    /// unresolved draw stamped `epoch`, in `scopes` order.
+    pub fn answer_error_scopes(
+        &self,
+        slot: SlotId,
+        epoch: flui_foundation::FrameEpoch,
+        scopes: [Option<flui_foundation::GpuFault>; 3],
+    ) {
+        for fault in scopes {
+            self.answer_one_error_scope(slot, epoch, fault);
+        }
+    }
+
+    /// Resolve one asynchronous error scope of `slot`'s oldest unresolved draw
+    /// stamped `epoch`.
+    pub fn answer_one_error_scope(
+        &self,
+        slot: SlotId,
+        epoch: flui_foundation::FrameEpoch,
+        fault: Option<flui_foundation::GpuFault>,
+    ) {
+        let target = {
+            let mut script = self.script.lock();
+            let found = script
+                .scope_draws
+                .iter_mut()
+                .find(|(s, e, _, rem, _)| *s == slot && *e == epoch && *rem > 0)
+                .map(|(_, _, draw_id, rem, answers)| {
+                    *rem -= 1;
+                    (*draw_id, Arc::clone(answers))
+                });
+            while script
+                .scope_draws
+                .front()
+                .is_some_and(|(_, _, _, rem, _)| *rem == 0)
+            {
+                let _done = script.scope_draws.pop_front();
+            }
+            drop(script);
+            found
+        };
+        if let Some((draw_id, answers)) = target {
+            let captured = fault.map(|fault| crate::device::frame_errors::CapturedFault {
+                fault,
+                message: format!("scripted asynchronous {fault} error scope"),
+            });
+            answers.record_answer(draw_id, captured);
+        }
+    }
+
+    /// How many draws of `slot` still have unresolved asynchronous error scopes
+    /// on the current device.
+    #[must_use]
+    pub fn pending_error_scope_draws(&self, slot: SlotId) -> usize {
+        let answers = self
+            .script
+            .lock()
+            .scope_answers
+            .iter()
+            .find(|(s, _)| *s == slot)
+            .map(|(_, answers)| Arc::clone(answers));
+        answers.map_or(0, |answers| answers.in_flight_count())
+    }
+
     /// Every call so far, oldest first.
     #[must_use]
     pub fn calls(&self) -> Vec<SlotCall> {
@@ -896,7 +987,8 @@ impl ScriptedSlots {
             | SlotCall::DisplayColor(..)
             | SlotCall::FrameLatency(..)
             | SlotCall::SwapMode(..)
-            | SlotCall::NotPresented(_) => None,
+            | SlotCall::NotPresented(_)
+            | SlotCall::LateFault(..) => None,
             SlotCall::Detach(_) => script.detaches.pop_front(),
             SlotCall::Reclaim(_) | SlotCall::ReclaimTransient => script.reclaims.pop_front(),
             SlotCall::RebuildDevice | SlotCall::AdoptDevice => script.rebuilds.pop_front(),
@@ -918,7 +1010,20 @@ impl ScriptedSlots {
 
 impl RasterBackend for ScriptedSlots {
     fn attach(&mut self, slot: SlotId, target: SlotTarget, config: SlotConfig) -> Result<()> {
-        self.script.lock().attach_configs.push((slot, config));
+        let retired = {
+            let mut script = self.script.lock();
+            script.attach_configs.push((slot, config));
+            let fresh = crate::device::error_scopes::ScopeAnswers::new();
+            if let Some((_, existing)) = script.scope_answers.iter_mut().find(|(s, _)| *s == slot) {
+                Some(std::mem::replace(existing, fresh))
+            } else {
+                script.scope_answers.push((slot, fresh));
+                None
+            }
+        };
+        if let Some(retired) = retired {
+            retired.close();
+        }
         let attached = match target {
             SlotTarget::Window(_) => AttachedTarget::Window,
             SlotTarget::Offscreen { size, format } => AttachedTarget::Offscreen(size, format),
@@ -1025,7 +1130,7 @@ impl RasterBackend for ScriptedSlots {
                 return Err(Error::DeviceLost);
             }
         }
-        match self.answer(SlotCall::Render(slot, damage)) {
+        let outcome = match self.answer(SlotCall::Render(slot, damage)) {
             None => Ok(PresentOutcome::Presented),
             Some(ScriptedAnswer::Answer(disposition)) => Ok(disposition),
             Some(ScriptedAnswer::Fail(error)) => Err(error),
@@ -1034,7 +1139,44 @@ impl RasterBackend for ScriptedSlots {
                 self.script.lock().unwound_fault = Some(fault);
                 panic!("scripted render panic after a GPU fault")
             }
+        };
+        if matches!(outcome, Ok(PresentOutcome::Presented)) {
+            let answers = {
+                let mut script = self.script.lock();
+                if script.async_error_scopes {
+                    let answers = if let Some((_, existing)) =
+                        script.scope_answers.iter().find(|(s, _)| *s == slot)
+                    {
+                        Arc::clone(existing)
+                    } else {
+                        let fresh = crate::device::error_scopes::ScopeAnswers::new();
+                        script.scope_answers.push((slot, Arc::clone(&fresh)));
+                        fresh
+                    };
+                    drop(script);
+                    Some(answers)
+                } else {
+                    drop(script);
+                    None
+                }
+            };
+            if let Some(answers) = answers
+                && let Some(draw_id) = answers.attach_pass(None, frame.epoch)
+            {
+                let mut script = self.script.lock();
+                if script.scope_draws.len() >= 64 {
+                    let _evicted = script.scope_draws.pop_front();
+                }
+                script.scope_draws.push_back((
+                    slot,
+                    frame.epoch,
+                    draw_id,
+                    crate::device::error_scopes::SCOPES_PER_PASS,
+                    answers,
+                ));
+            }
         }
+        outcome
     }
 
     fn render_immediate(
@@ -1064,10 +1206,18 @@ impl RasterBackend for ScriptedSlots {
 
     fn detach(&mut self, slot: SlotId) {
         let answer = self.answer(SlotCall::Detach(slot));
-        self.script
-            .lock()
-            .kept
-            .retain(|(kept_slot, _, _)| *kept_slot != slot);
+        let retired = {
+            let mut script = self.script.lock();
+            script.kept.retain(|(kept_slot, _, _)| *kept_slot != slot);
+            script
+                .scope_answers
+                .iter()
+                .position(|(s, _)| *s == slot)
+                .map(|at| script.scope_answers.swap_remove(at).1)
+        };
+        if let Some(retired) = retired {
+            retired.close();
+        }
         assert!(
             !matches!(answer, Some(ScriptedAnswer::Panic)),
             "scripted detach panic"
@@ -1209,14 +1359,28 @@ impl RasterBackend for ScriptedSlots {
         }
         Some(match self.answer(SlotCall::RebuildDevice) {
             None | Some(ScriptedAnswer::Answer(_)) => {
-                let mut script = self.script.lock();
-                script.device_lost = false;
-                Ok(std::mem::take(&mut script.rebuild_refusals))
+                let (refusals, retired) = {
+                    let mut script = self.script.lock();
+                    script.device_lost = false;
+                    let retired = rotate_scripted_scopes(&mut script.scope_answers);
+                    (std::mem::take(&mut script.rebuild_refusals), retired)
+                };
+                for answers in retired {
+                    answers.close();
+                }
+                Ok(refusals)
             }
             Some(ScriptedAnswer::Fail(error)) => Err(error),
             Some(ScriptedAnswer::Panic | ScriptedAnswer::PanicAfterFault(_)) => {
                 // The new device is in place when the install unwinds.
-                self.script.lock().device_lost = false;
+                let retired = {
+                    let mut script = self.script.lock();
+                    script.device_lost = false;
+                    rotate_scripted_scopes(&mut script.scope_answers)
+                };
+                for answers in retired {
+                    answers.close();
+                }
                 panic!("scripted device rebuild panic")
             }
         })
@@ -1233,9 +1397,16 @@ impl RasterBackend for ScriptedSlots {
             ),
             "scripted device adoption panic"
         );
-        let mut script = self.script.lock();
-        script.device_lost = false;
-        std::mem::take(&mut script.rebuild_refusals)
+        let (refusals, retired) = {
+            let mut script = self.script.lock();
+            script.device_lost = false;
+            let retired = rotate_scripted_scopes(&mut script.scope_answers);
+            (std::mem::take(&mut script.rebuild_refusals), retired)
+        };
+        for answers in retired {
+            answers.close();
+        }
+        refusals
     }
 
     fn frame_not_presented(&mut self, slot: SlotId) {
@@ -1264,6 +1435,61 @@ impl RasterBackend for ScriptedSlots {
         let _ = slot;
         self.script.lock().counters
     }
+
+    fn set_slot_waker(&mut self, slot: SlotId, waker: SlotFrameWaker) {
+        let answers = {
+            let mut script = self.script.lock();
+            if let Some((_, existing)) = script.scope_answers.iter().find(|(s, _)| *s == slot) {
+                Arc::clone(existing)
+            } else {
+                let fresh = crate::device::error_scopes::ScopeAnswers::new();
+                script.scope_answers.push((slot, Arc::clone(&fresh)));
+                fresh
+            }
+        };
+        answers.set_waker(waker);
+    }
+
+    fn has_pending_frame_errors(&self, slot: SlotId) -> bool {
+        let answers = self
+            .script
+            .lock()
+            .scope_answers
+            .iter()
+            .find(|(s, _)| *s == slot)
+            .map(|(_, answers)| Arc::clone(answers));
+        answers.is_some_and(|answers| answers.has_pending())
+    }
+
+    fn poll_scope_event(&mut self, slot: SlotId) -> Option<ScopeEvent> {
+        let answers = self
+            .script
+            .lock()
+            .scope_answers
+            .iter()
+            .find(|(s, _)| *s == slot)
+            .map(|(_, answers)| Arc::clone(answers))?;
+        answers.pop_ready()
+    }
+
+    fn apply_late_fault(&mut self, slot: SlotId, fault: flui_foundation::GpuFault) {
+        let _none = self.answer(SlotCall::LateFault(slot, fault));
+        let mut script = self.script.lock();
+        script.kept.retain(|(kept_slot, _, _)| *kept_slot != slot);
+    }
+}
+
+fn rotate_scripted_scopes(
+    slots: &mut [(SlotId, Arc<crate::device::error_scopes::ScopeAnswers>)],
+) -> Vec<Arc<crate::device::error_scopes::ScopeAnswers>> {
+    slots
+        .iter_mut()
+        .map(|(_, answers)| {
+            let waker = answers.waker();
+            let fresh = crate::device::error_scopes::ScopeAnswers::with_waker(waker);
+            std::mem::replace(answers, fresh)
+        })
+        .collect()
 }
 
 /// A surface factory over wgpu's no-op backend, on `display`: its surfaces

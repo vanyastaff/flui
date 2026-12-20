@@ -115,6 +115,9 @@ pub(crate) struct SharedState {
     sending: AtomicUsize,
     /// The strongest trim asked for since the last turn: 0 for none.
     trim: AtomicU8,
+    /// Whether an asynchronous GPU error scope reported a late fault since the
+    /// executor last drained its slots' scope events (ADR-0460 §1).
+    late_answers: AtomicBool,
     device: Mutex<DeviceRecord>,
     /// How many settlements a slot holds undrained (ADR-0305 §5).
     depth: usize,
@@ -193,6 +196,7 @@ impl SharedState {
             health: AtomicU8::new(RUNNING),
             sending: AtomicUsize::new(0),
             trim: AtomicU8::new(0),
+            late_answers: AtomicBool::new(false),
             device: Mutex::new(DeviceRecord::default()),
             depth,
             doorbell,
@@ -433,6 +437,18 @@ impl SharedState {
             1 => Some(MemoryPressureLevel::Moderate),
             _ => Some(MemoryPressureLevel::Critical),
         }
+    }
+
+    pub(crate) fn note_late_answer(&self) {
+        self.late_answers.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn has_late_answers(&self) -> bool {
+        self.late_answers.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn clear_late_answers(&self) {
+        self.late_answers.store(false, Ordering::Release);
     }
 }
 
