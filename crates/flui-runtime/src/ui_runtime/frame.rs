@@ -1690,6 +1690,7 @@ impl UiRuntime {
                 raster.map(|raster| raster.svg_glyphs_drawn_as_fallback),
             dashed_strokes_drawn_solid = raster.map(|raster| raster.dashed_strokes_drawn_solid),
             scene3d_viewports_clamped = raster.map(|raster| raster.scene3d_viewports_clamped),
+            shader_images_missing = raster.map(|raster| raster.shader_images_missing),
             glyph_atlas_occupancy_permille =
                 raster.map(|raster| u64::from(raster.glyph_atlas_occupancy_permille)),
             texture_atlas_occupancy_permille =

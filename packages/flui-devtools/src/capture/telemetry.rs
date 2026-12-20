@@ -426,6 +426,10 @@ impl Visit for TelemetryFields {
                 self.has_raster = true;
                 self.raster.scene3d_viewports_clamped = value;
             }
+            "shader_images_missing" => {
+                self.has_raster = true;
+                self.raster.shader_images_missing = value;
+            }
             "glyph_atlas_occupancy_permille" => {
                 self.has_raster = true;
                 self.raster.glyph_atlas_occupancy_permille =

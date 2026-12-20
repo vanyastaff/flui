@@ -817,6 +817,7 @@ fn produced_event(frame: &crate::ProducedFrame) -> TimelineEvent {
         args["svg_glyphs_drawn_as_fallback"] = json!(raster.svg_glyphs_drawn_as_fallback);
         args["dashed_strokes_drawn_solid"] = json!(raster.dashed_strokes_drawn_solid);
         args["scene3d_viewports_clamped"] = json!(raster.scene3d_viewports_clamped);
+        args["shader_images_missing"] = json!(raster.shader_images_missing);
         args["glyph_atlas_occupancy_permille"] = json!(raster.glyph_atlas_occupancy_permille);
         args["texture_atlas_occupancy_permille"] = json!(raster.texture_atlas_occupancy_permille);
         args["inbox_wait_us"] = json!(raster.inbox_wait_us);

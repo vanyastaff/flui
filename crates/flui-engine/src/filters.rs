@@ -15,4 +15,5 @@ pub(crate) mod lut;
 pub(crate) mod mode;
 pub(crate) mod morphology;
 pub(crate) mod pass;
+pub(crate) mod program;
 pub(crate) mod resample;

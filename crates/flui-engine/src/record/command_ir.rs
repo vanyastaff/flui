@@ -29,7 +29,7 @@ mod filter;
 
 pub(crate) use filter::{
     FilterFrame, FilterOp, GammaDirection, ImageFilterPass, ImageFilterSpec, LayerFilter,
-    LayerFilterChain, MorphOp, ProjectivePass,
+    LayerFilterChain, MorphOp, ProgramFilterPass, ProjectivePass,
 };
 
 /// A recorded scissor: `None` for no active clip, which is the whole attachment.
@@ -1290,6 +1290,8 @@ pub(crate) struct BackgroundClearOp {
 pub(crate) enum ShaderFillPayload {
     Image(flui_painting::paint::ImageShader),
     Fragment(flui_painting::paint::FragmentShader),
+    /// Fragment program drawn as a `ShaderMask` (`ProgramUse::Mask`, ADR-0467 §2–§3).
+    FragmentMask(flui_painting::paint::FragmentShader),
 }
 
 /// Ordered draw operation for `Shader::Image` and `Shader::Fragment`.

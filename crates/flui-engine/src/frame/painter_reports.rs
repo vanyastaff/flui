@@ -82,6 +82,7 @@ struct PainterCounts {
     svg_glyphs_drawn_as_fallback: u64,
     dashed_strokes_drawn_solid: u64,
     scene3d_viewports_clamped: u64,
+    shader_images_missing: u64,
 }
 
 impl PainterCounts {
@@ -110,6 +111,9 @@ impl PainterCounts {
             scene3d_viewports_clamped: self
                 .scene3d_viewports_clamped
                 .saturating_sub(earlier.scene3d_viewports_clamped),
+            shader_images_missing: self
+                .shader_images_missing
+                .saturating_sub(earlier.shader_images_missing),
         }
     }
 }
@@ -169,6 +173,10 @@ impl PainterReports {
             .totals
             .scene3d_viewports_clamped
             .saturating_add(painter.take_scene3d_viewports_clamped());
+        self.totals.shader_images_missing = self
+            .totals
+            .shader_images_missing
+            .saturating_add(painter.take_shader_images_missing());
     }
 
     /// Adds `builds` pipelines a frame built outside the painter (the
@@ -200,6 +208,7 @@ impl PainterReports {
         recorded.svg_glyphs_drawn_as_fallback = since.svg_glyphs_drawn_as_fallback;
         recorded.dashed_strokes_drawn_solid = since.dashed_strokes_drawn_solid;
         recorded.scene3d_viewports_clamped = since.scene3d_viewports_clamped;
+        recorded.shader_images_missing = since.shader_images_missing;
         recorded.memory = painter.memory_snapshot();
         let (glyph, texture) = painter.atlas_occupancies_permille();
         recorded.glyph_atlas_occupancy_permille = glyph;

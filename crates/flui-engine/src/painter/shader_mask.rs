@@ -27,6 +27,7 @@ fn supported_mask_shader(shader: &Shader) -> bool {
         | Shader::SweepGradient { .. } => {
             shader.color_count() <= MAX_GRADIENT_STOPS && gradient_rule(shader).is_ok()
         }
+        Shader::Fragment(frag) => frag.is_finite(),
         _ => false,
     }
 }
@@ -71,6 +72,7 @@ impl FramePainter {
 
     pub(crate) fn end_shader_mask(
         &mut self,
+        bounds: Rect<f64>,
         shader: &Shader,
         blend: BlendMode,
     ) -> crate::Result<()> {
@@ -83,6 +85,16 @@ impl FramePainter {
             let affine = ValidatedAffine::try_new(matrix)?;
             if affine.is_empty() {
                 return Ok(());
+            }
+            if let Shader::Fragment(frag) = shader.unwrap_color_space().0 {
+                // A program mask draws over the mask's bounds, not the whole
+                // working viewport, so `uv` is normalised over `bounds`
+                // (ADR-0467 §2).
+                let paint = Paint::fill(flui_painting::styling::Color::WHITE)
+                    .with_anti_alias(false)
+                    .with_blend_mode(blend);
+                self.draw_fragment_mask(bounds, frag, &paint);
+                return self.recording_result();
             }
             let inverse = ValidatedAffine::try_new(matrix.inverse())?;
             let viewport = self.filter_desired_output().map_err(|error| match error {
@@ -116,6 +128,26 @@ impl FramePainter {
         self.restore_layer();
         self.restore();
         result
+    }
+
+    fn draw_fragment_mask(
+        &mut self,
+        bounds: Rect<f64>,
+        shader: &flui_painting::paint::FragmentShader,
+        paint: &Paint,
+    ) {
+        let mut target = crate::record::batches::RecordTarget {
+            segment: &mut self.current_segment,
+            order: &mut self.draw_order,
+            pool: &mut self.segment_pool,
+        };
+        crate::record::batches::DrawBatcher::record_fragment_mask(
+            &mut target,
+            &self.state,
+            bounds,
+            shader,
+            paint,
+        );
     }
 }
 
@@ -256,7 +288,11 @@ mod tests {
             &Paint::fill(Color::WHITE),
         );
         painter
-            .end_shader_mask(&mask_shader, BlendMode::DstIn)
+            .end_shader_mask(
+                Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
+                &mask_shader,
+                BlendMode::DstIn,
+            )
             .expect("end_shader_mask must unwrap InColorSpace gradient");
     }
 }

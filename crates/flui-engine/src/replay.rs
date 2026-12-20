@@ -632,48 +632,54 @@ impl GpuReplay {
         let prepared_image = match &op.payload {
             crate::record::command_ir::ShaderFillPayload::Image(img_shader) => {
                 let Some(image) = &img_shader.image else {
+                    resources.record_shader_image_missing();
+                    tracing::warn!("image shader draw refused: image missing");
                     return Ok(());
                 };
                 let wants_mips = matches!(
                     img_shader.filter_quality,
                     Some(FilterQuality::Medium | FilterQuality::High)
                 );
-                let (view, atlas_uv, mip_count, is_standalone, range) = {
+                let load_result = {
                     let (cache, ledger) = resources.texture_cache_and_memory_mut();
                     match cache.load_image_admitted(image, wants_mips, ledger) {
-                        Ok(entry) => (
+                        Ok(entry) => Ok(Some((
                             entry.view.clone(),
                             entry.uv_rect.unwrap_or([0.0, 0.0, 1.0, 1.0]),
                             entry.mip_count,
                             entry.uv_rect.is_none(),
                             entry.range.clone(),
-                        ),
+                        ))),
                         // The cache warned once when it stored the refusal.
                         Err(crate::resources::texture_cache::TextureLoadError::Refused(_)) => {
-                            return Ok(());
+                            tracing::warn!("image shader draw refused: image could not be loaded");
+                            Ok(None)
                         }
                         Err(crate::resources::texture_cache::TextureLoadError::HardLimit {
                             resource,
                             requested,
                             limit,
-                        }) => {
-                            return Err(crate::error::Error::PreparedResourceLimit {
-                                resource,
-                                requested,
-                                limit,
-                            });
-                        }
+                        }) => Err(crate::error::Error::PreparedResourceLimit {
+                            resource,
+                            requested,
+                            limit,
+                        }),
                         // An image larger than the texture side is tiled only by an
                         // image draw; the shader samples one texture. Reported when the
                         // frame is finished.
                         Err(error) => {
+                            tracing::warn!(?error, "image shader draw refused: image unavailable");
                             cache.note_unsampled(
                                 crate::resources::texture_cache::WholeImageReader::ImageShader,
                                 error,
                             );
-                            return Ok(());
+                            Ok(None)
                         }
                     }
+                }?;
+                let Some((view, atlas_uv, mip_count, is_standalone, range)) = load_result else {
+                    resources.record_shader_image_missing();
+                    return Ok(());
                 };
                 let range = range.unwrap_or_else(|| resources.texture_cache().sdr_range().clone());
                 resources
@@ -689,7 +695,8 @@ impl GpuReplay {
                     img_shader,
                 ))
             }
-            crate::record::command_ir::ShaderFillPayload::Fragment(_) => None,
+            crate::record::command_ir::ShaderFillPayload::Fragment(_)
+            | crate::record::command_ir::ShaderFillPayload::FragmentMask(_) => None,
         };
 
         let draw_mode = crate::pipelines::fragment_program::shader_fill_draw_mode(op.blend);
@@ -764,7 +771,7 @@ impl GpuReplay {
                 )
             };
 
-        let draw_result = (|| -> crate::error::Result<()> {
+        let draw_result = (|| -> crate::error::Result<bool> {
             let Some((gpu_dev, frag_pipes)) = pipelines.fragment_programs_on(device) else {
                 return Err(crate::error::Error::InvalidFragmentShader {
                     label: "fragment_program".to_owned(),
@@ -772,7 +779,7 @@ impl GpuReplay {
                 });
             };
 
-            (|| -> crate::error::Result<()> {
+            (|| -> crate::error::Result<bool> {
                 let pass_target = match &offscreen {
                     Some((tex, _, _)) => RenderTarget::sampleable(tex.view(), tex.texture()),
                     _ => target,
@@ -877,7 +884,7 @@ impl GpuReplay {
                             self.attachment_origin
                         },
                     ) {
-                        return Ok(());
+                        return Ok(false);
                     }
                     pass.set_pipeline(render_pipe);
                     pass.set_bind_group(0, &self.viewport_bind_group, &[]);
@@ -890,9 +897,46 @@ impl GpuReplay {
                     } else {
                         pass.draw(0..6, 0..1);
                     }
-                } else if let crate::record::command_ir::ShaderFillPayload::Fragment(frag) =
+                } else if let crate::record::command_ir::ShaderFillPayload::Fragment(frag)
+                | crate::record::command_ir::ShaderFillPayload::FragmentMask(frag) =
                     &op.payload
                 {
+                    let is_mask = matches!(
+                        op.payload,
+                        crate::record::command_ir::ShaderFillPayload::FragmentMask(_)
+                    );
+                    let program_use = if is_mask {
+                        crate::pipelines::fragment_program::ProgramUse::Mask
+                    } else {
+                        crate::pipelines::fragment_program::ProgramUse::Paint
+                    };
+                    let clear_mask_target = |encoder: &mut crate::frame::encoder::FrameEncoder| {
+                        // A mask whose slot image is missing or whose pipeline
+                        // fails draws nothing for the content it covers: empty
+                        // the isolated mask layer so it is not composited
+                        // unmasked (ADR-0467 §3).
+                        let _ = target.begin_single_sample_pass(
+                            encoder,
+                            "FLUI FragmentMask Refused Clear",
+                            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        );
+                    };
+                    let Some(slots) =
+                        crate::filters::program::resolve_program_slots(frag, resources)
+                    else {
+                        if is_mask {
+                            clear_mask_target(encoder);
+                        }
+                        return Ok(false);
+                    };
+                    // Recording makes a textured mesh for an image shader only.
+                    let Some(program_geometry) = geometry.program() else {
+                        return Err(crate::error::Error::InvalidFragmentShader {
+                            label: frag.program().label().to_owned(),
+                            reason: "a fragment program draws no textured mesh".to_owned(),
+                        });
+                    };
+                    let use_mode = if is_mask { 3 } else { u32::from(is_mesh) };
                     let mut host =
                         crate::pipelines::fragment_program::FragmentProgramHostUniforms {
                             bounds: op.bounds,
@@ -901,12 +945,8 @@ impl GpuReplay {
                             transform: op.transform,
                             transform_translate: op.transform_translate,
                             paint_meta: [op.opacity, 0.0, 0.0, 0.0],
-                            flags: [
-                                0,
-                                (frag.uniform_bytes().len() / 16) as u32,
-                                u32::from(is_mesh),
-                                0,
-                            ],
+                            flags: [0, (frag.uniform_bytes().len() / 16) as u32, use_mode, 0],
+                            slots: slots.uniforms,
                             user_vec4s: [[0.0; 4]; 256],
                         };
                     let user_bytes = frag.uniform_bytes();
@@ -917,27 +957,34 @@ impl GpuReplay {
                     }
                     let u_slice = resources.uniform_pool_mut().alloc(cast_slice(&[host]));
                     encoder.count_bind_group_creations(1);
-                    let bg1 = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                        label: Some("FLUI FragmentProgram BindGroup"),
-                        layout: &frag_pipes.host_layout,
-                        entries: &[wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: u_slice.as_binding_resource(),
-                        }],
-                    });
-                    // Recording makes a textured mesh for an image shader only.
-                    let Some(program_geometry) = geometry.program() else {
-                        return Err(crate::error::Error::InvalidFragmentShader {
-                            label: frag.program().label().to_owned(),
-                            reason: "a fragment program draws no textured mesh".to_owned(),
-                        });
-                    };
-                    let render_pipe = frag_pipes.ensure_fragment_program(
+                    let bg1 = crate::filters::program::build_program_bind_group(
+                        device,
+                        frag_pipes,
+                        u_slice.as_binding_resource(),
+                        &slots,
+                        None,
+                    );
+                    let render_pipe = match frag_pipes.ensure_fragment_program(
                         gpu_dev,
                         frag.program(),
                         draw_mode,
                         program_geometry,
-                    )?;
+                        program_use,
+                    ) {
+                        Ok(pipe) => pipe,
+                        Err(error) => {
+                            tracing::warn!(
+                                program = frag.program().label(),
+                                ?error,
+                                "fragment program pipeline failed to compile"
+                            );
+                            if is_mask {
+                                clear_mask_target(encoder);
+                                return Ok(false);
+                            }
+                            return Err(error);
+                        }
+                    };
                     let mut pass = pass_target.begin_single_sample_pass(
                         encoder,
                         "FLUI FragmentProgram Pass",
@@ -953,7 +1000,7 @@ impl GpuReplay {
                             self.attachment_origin
                         },
                     ) {
-                        return Ok(());
+                        return Ok(false);
                     }
                     pass.set_pipeline(render_pipe);
                     pass.set_bind_group(0, &self.viewport_bind_group, &[]);
@@ -967,7 +1014,7 @@ impl GpuReplay {
                         pass.draw(0..6, 0..1);
                     }
                 }
-                Ok(())
+                Ok(true)
             })()
         })();
 
@@ -976,11 +1023,20 @@ impl GpuReplay {
         if let Ok(unclipped_bg) = self.prepare_unclipped_binding(device, pipelines, resources) {
             self.viewport_bind_group = unclipped_bg;
         }
-        if let Err(err) = draw_result {
+        let drew = match draw_result {
+            Ok(drew) => drew,
+            Err(err) => {
+                if let Some((pooled, _, _)) = offscreen {
+                    resources.layer_texture_pool_mut().release(pooled);
+                }
+                return Err(err);
+            }
+        };
+        if !drew {
             if let Some((pooled, _, _)) = offscreen {
                 resources.layer_texture_pool_mut().release(pooled);
             }
-            return Err(err);
+            return Ok(());
         }
 
         if let Some((pooled, tile_bounds, (tw, th))) = offscreen {
@@ -1063,7 +1119,7 @@ fn shader_fill_device_bounds(
         .filter(|r| !r.is_empty())
 }
 
-fn invert_3x3_affine(matrix: Option<[[f64; 3]; 3]>) -> ([f32; 4], [f32; 4]) {
+pub(crate) fn invert_3x3_affine(matrix: Option<[[f64; 3]; 3]>) -> ([f32; 4], [f32; 4]) {
     let Some(rows) = matrix else {
         return ([1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0]);
     };

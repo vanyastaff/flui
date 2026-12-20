@@ -884,9 +884,6 @@ impl DrawBatcher {
         };
 
         if let Shader::Image(img_shader) = shader {
-            if img_shader.image.is_none() {
-                return false;
-            }
             if empty_mesh {
                 return true;
             }
@@ -1171,6 +1168,25 @@ impl DrawBatcher {
             Shader::Image(img) => img.image.is_some(),
             _ => false,
         }
+    }
+
+    /// Records a [`crate::record::command_ir::ShaderFillPayload::FragmentMask`]
+    /// over `bounds` (the mask's bounds, ADR-0467 §2).
+    pub(crate) fn record_fragment_mask(
+        target: &mut RecordTarget<'_>,
+        state: &GpuStateStack,
+        bounds: Rect<f64>,
+        shader: &flui_painting::paint::FragmentShader,
+        paint: &Paint,
+    ) {
+        let _ = Self::push_shader_fill(
+            target,
+            state,
+            bounds,
+            paint,
+            crate::record::command_ir::ShaderFillPayload::FragmentMask(shader.clone()),
+            |_target, _bounds| Some(([0.0; 4], [0.0; 4], None)),
+        );
     }
 
     fn dispatch_shader_fill(

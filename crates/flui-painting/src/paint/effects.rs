@@ -708,6 +708,18 @@ pub enum ImageFilter {
         sampling: ImageSampling,
     },
 
+    /// Custom WGSL fragment program filtering the node's content (ADR-0467 §2).
+    ///
+    /// Samples its input via `flui_input(offset)` with `offset` clamped to
+    /// `reach` mapped into device pixels, and restricts output to the input's
+    /// content bounds.
+    Program {
+        /// Bound fragment program, uniforms and up to four image slots.
+        shader: super::FragmentShader,
+        /// Per-axis sampling reach in node space (`0.0..=256.0`).
+        reach: Reach,
+    },
+
     /// Overflow indicator with diagonal stripes (debug mode only).
     ///
     /// Displays a warning tape pattern (red/yellow diagonal stripes) on the
@@ -731,6 +743,20 @@ pub enum ImageFilter {
 }
 
 impl ImageFilter {
+    /// Builds an [`ImageFilter::Program`] with per-axis sampling reach in node space (`0.0..=256.0`).
+    ///
+    /// # Errors
+    /// Returns [`super::FragmentShaderError::InvalidReach`] if `reach_x` or `reach_y` is
+    /// non-finite, negative, or exceeds [`MAX_PROGRAM_FILTER_REACH`].
+    pub fn try_program(
+        shader: super::FragmentShader,
+        reach_x: f64,
+        reach_y: f64,
+    ) -> Result<Self, super::FragmentShaderError> {
+        let reach = Reach::try_new(reach_x, reach_y)?;
+        Ok(Self::Program { shader, reach })
+    }
+
     /// The source magnified `scale` times about `focal`, in the filter's
     /// local space, read with linear sampling: a magnifier when used as a
     /// backdrop filter.
@@ -846,7 +872,8 @@ impl ImageFilter {
             Self::Blur { .. }
             | Self::Dilate { .. }
             | Self::Erode { .. }
-            | Self::Transform { .. } => false,
+            | Self::Transform { .. }
+            | Self::Program { .. } => false,
             #[cfg(debug_assertions)]
             Self::OverflowIndicator { .. } => false,
         }
@@ -1343,5 +1370,83 @@ impl ImageSampling {
             Self::Linear => 0.5,
             Self::Cubic(_) => 2.0,
         }
+    }
+}
+
+/// Largest per-axis reach a program image filter may declare, in node units
+/// (ADR-0467 §2).
+pub const MAX_PROGRAM_FILTER_REACH: f64 = 256.0;
+
+/// Per-axis sampling reach of [`ImageFilter::Program`], in node units (`0.0..=256.0`).
+///
+/// Fields stay private so literals and deserialisation cannot bypass the
+/// `0.0..=256.0` bound. `flui-layer`'s damage closure, `flui-engine`'s input
+/// region, and `flui_input`'s shader clamp all map it through
+/// [`Self::mapped_device_reach`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub struct Reach {
+    x: f64,
+    y: f64,
+}
+
+impl Reach {
+    /// Zero reach on both axes.
+    pub const ZERO: Self = Self { x: 0.0, y: 0.0 };
+
+    /// Validates per-axis reach `(x, y)` in `0.0..=256.0`.
+    ///
+    /// # Errors
+    /// Returns [`super::FragmentShaderError::InvalidReach`] if either axis is
+    /// non-finite, negative, or exceeds [`MAX_PROGRAM_FILTER_REACH`].
+    pub fn try_new(x: f64, y: f64) -> Result<Self, super::FragmentShaderError> {
+        if !x.is_finite()
+            || !y.is_finite()
+            || !(0.0..=MAX_PROGRAM_FILTER_REACH).contains(&x)
+            || !(0.0..=MAX_PROGRAM_FILTER_REACH).contains(&y)
+        {
+            return Err(super::FragmentShaderError::InvalidReach { x, y });
+        }
+        Ok(Self { x, y })
+    }
+
+    /// Horizontal reach in node units (`0.0..=256.0`).
+    #[inline]
+    #[must_use]
+    pub const fn x(self) -> f64 {
+        self.x
+    }
+
+    /// Vertical reach in node units (`0.0..=256.0`).
+    #[inline]
+    #[must_use]
+    pub const fn y(self) -> f64 {
+        self.y
+    }
+
+    /// Maps `(self.x, self.y)` to device-pixel half-extents under the 2×2
+    /// linear part `(col_x = (m00, m10), col_y = (m01, m11))` of the node's
+    /// transform (ADR-0447 §5, ADR-0467 §2).
+    ///
+    /// Returns `None` when the mapped extents are not finite.
+    #[inline]
+    #[must_use]
+    pub fn mapped_device_reach(self, m00: f64, m10: f64, m01: f64, m11: f64) -> Option<(f64, f64)> {
+        let across = m00.abs() * self.x + m01.abs() * self.y;
+        let down = m10.abs() * self.x + m11.abs() * self.y;
+        (across.is_finite() && down.is_finite()).then_some((across, down))
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for Reach {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        struct Repr {
+            x: f64,
+            y: f64,
+        }
+        let repr = Repr::deserialize(deserializer)?;
+        Self::try_new(repr.x, repr.y).map_err(serde::de::Error::custom)
     }
 }

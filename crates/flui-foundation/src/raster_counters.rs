@@ -315,6 +315,11 @@ pub struct RasterCounters {
     /// card's surface. Context-wide work since the previous report, counted
     /// as [`Self::pipeline_builds`] is.
     pub scene3d_viewports_clamped: u64,
+    /// Image shader draws and fragment program draws (paint, filter, or mask)
+    /// refused because the texture cache could not load a referenced image
+    /// (ADR-0467 §1, §3). Context-wide work since the previous report, counted
+    /// as [`Self::pipeline_builds`] is.
+    pub shader_images_missing: u64,
     /// Peak page occupancy of the glyph atlas at frame end, in permille
     /// (`0..=1000`).
     pub glyph_atlas_occupancy_permille: u16,
@@ -380,6 +385,9 @@ impl core::ops::AddAssign for RasterCounters {
         self.scene3d_viewports_clamped = self
             .scene3d_viewports_clamped
             .saturating_add(rhs.scene3d_viewports_clamped);
+        self.shader_images_missing = self
+            .shader_images_missing
+            .saturating_add(rhs.shader_images_missing);
         self.glyph_atlas_occupancy_permille = self
             .glyph_atlas_occupancy_permille
             .max(rhs.glyph_atlas_occupancy_permille);

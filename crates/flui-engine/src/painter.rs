@@ -1494,6 +1494,12 @@ impl FramePainter {
             .saturating_add(self.resources.scene3d_mut().take_viewports_clamped())
     }
 
+    /// The image shader and fragment program draws refused because a
+    /// referenced image could not be loaded since the last call (ADR-0467 §1).
+    pub(crate) fn take_shader_images_missing(&mut self) -> u64 {
+        self.resources.take_shader_images_missing()
+    }
+
     /// `rect`'s edges on whole device pixels, when the drawing transform is
     /// at rest on the device grid (ADR-0425).
     pub(crate) fn fit_device_edges(

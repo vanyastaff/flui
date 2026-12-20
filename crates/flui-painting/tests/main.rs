@@ -161,6 +161,8 @@ fn caret_contract() {
 mod bitmap_strike;
 #[path = "blur_kernel.rs"]
 mod blur_kernel;
+#[path = "fragment_program.rs"]
+mod fragment_program;
 #[path = "glyph_key.rs"]
 mod glyph_key;
 #[path = "glyph_mask.rs"]

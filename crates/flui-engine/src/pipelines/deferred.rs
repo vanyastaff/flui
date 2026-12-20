@@ -633,6 +633,7 @@ mod tests {
                 &program,
                 BlendMode::SrcOver,
                 crate::pipelines::fragment_program::ProgramGeometry::Quad,
+                crate::pipelines::fragment_program::ProgramUse::Paint,
             )
             .expect("the program compiles");
         let copy = set.to_grow();
@@ -701,6 +702,7 @@ mod tests {
             program.id().get(),
             BlendMode::SrcOver,
             crate::pipelines::fragment_program::ProgramGeometry::Quad,
+            crate::pipelines::fragment_program::ProgramUse::Paint,
         );
         let mut built = PipelineSet::new(PipelineDevice::uncached(&device), FORMAT);
         built.adopt_programs(&listed);

@@ -656,6 +656,28 @@ pub(super) fn layer_geometric_bounds(
         })
 }
 
+/// Union of unpadded, damage-independent geometric bounds across
+/// `final_segment` and `items`, recursing into nested `OpacityLayer` and
+/// `Filter` subtrees so `ImageFilter::Program`'s `uv` never shifts on partial
+/// frames (ADR-0467 §2).
+pub(super) fn unclipped_geometric_bounds(
+    final_segment: &DrawSegment,
+    items: &[DrawItem],
+) -> ContentBounds {
+    items
+        .iter()
+        .fold(segment_bounds(final_segment, false), |acc, item| {
+            let bounds = match item {
+                DrawItem::OpacityLayer(layer) => {
+                    unclipped_geometric_bounds(&layer.final_segment, &layer.items)
+                }
+                DrawItem::Filter(op) => rect_to_bounds(op.content_bounds),
+                other => item_bounds(other, false),
+            };
+            acc.union(bounds)
+        })
+}
+
 /// Union of conservative rasterized device-pixel bounds (including SDF vertex
 /// quad and subpixel coverage fringes) across `final_segment` and `items`.
 pub(super) fn layer_content_bounds(

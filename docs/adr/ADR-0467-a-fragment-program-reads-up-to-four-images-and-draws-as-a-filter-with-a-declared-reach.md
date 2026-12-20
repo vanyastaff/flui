@@ -1,6 +1,6 @@
 # ADR-0467: A fragment program reads up to four images, and draws as a filter with a declared reach
 
-- **Status:** Accepted (2026-12-20)
+- **Status:** Implemented (2026-12-20)
 - **Date:** 2026-12-16
 - **Supersedes:** [ADR-0456](ADR-0456-off-frame-pipeline-warmup-folds-dual-source-blends-and-retains-precompiled-programs.md)
   §1 for `ProgramDraws`' fields and per-program twelve-pipeline cap only: `ProgramDraws` and
@@ -73,8 +73,8 @@ under it changes. Option 5 gives up the one layout.
 ### §1. Image slots
 
 The host group gains, after the uniform, four `texture_2d<f32>` slots and their samplers, and the
-host block grows by one 32-byte record per slot (its atlas `uv_rect`, the two tile modes and the
-filter quality): 4336 bytes, held by a `const` size assertion. A slot is an `ImageShader`, the
+host block grows by one 64-byte record per slot (its atlas `uv_rect`, its inverse 2×3 transform,
+the two tile modes and the filter quality): 4464 bytes, held by a `const` size assertion. A slot is an `ImageShader`, the
 type an image paint already uses, so a slot has per-axis tile modes, a transform and a filter
 quality, and is placed in the atlas as an image shader is.
 

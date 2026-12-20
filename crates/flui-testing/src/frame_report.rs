@@ -554,6 +554,7 @@ mod tests {
             counters.scene3d_viewports_clamped = base + 22;
             counters.svg_glyphs_drawn_as_fallback = base + 23;
             counters.dashed_strokes_drawn_solid = base + 24;
+            counters.shader_images_missing = base + 25;
             counters
         };
 
@@ -613,6 +614,7 @@ mod tests {
         expected.scene3d_viewports_clamped = 122 + 22;
         expected.svg_glyphs_drawn_as_fallback = 123 + 23;
         expected.dashed_strokes_drawn_solid = 124 + 24;
+        expected.shader_images_missing = 125 + 25;
         assert_eq!(first.raster, Some(expected));
         assert_eq!(first.gpu_time, Some(Duration::from_micros(425)));
 

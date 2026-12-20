@@ -566,11 +566,11 @@ pub(crate) fn record_pass(
                     }
                 }
                 Layer::ShaderMask(layer) => {
-                    if let Err(error) = self
-                        .backend
-                        .painter_mut()
-                        .end_shader_mask(layer.shader(), layer.blend_mode())
-                        && self.error.is_none()
+                    if let Err(error) = self.backend.painter_mut().end_shader_mask(
+                        layer.bounds(),
+                        layer.shader(),
+                        layer.blend_mode(),
+                    ) && self.error.is_none()
                     {
                         self.error = Some(error);
                     }

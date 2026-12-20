@@ -63,15 +63,14 @@ impl GpuReplay {
             segment_pool,
         )?;
         pipelines.ensure_filters(device);
-        let output = Self::apply_image_filter_passes(
-            op,
-            input,
-            pipelines.filters(),
-            resources,
-            device,
-            queue,
-            encoder,
-        )?;
+        let Some(output) = self
+            .apply_image_filter_passes(op, input, pipelines, resources, device, queue, encoder)?
+        else {
+            // A program filter pass failed closed (missing slot image or
+            // pipeline failure): draw nothing for the content it covers
+            // (ADR-0467 §3).
+            return Ok(());
+        };
 
         let out_fb = op.output_fb();
         let dst_rect = op.output_support;
@@ -207,14 +206,15 @@ impl GpuReplay {
     /// Each pass is encoded by `filters::chain::apply`, which a backdrop's
     /// chain shares.
     fn apply_image_filter_passes(
+        &self,
         op: &FilterOp,
         input: PassTarget,
-        pipelines: &crate::pipelines::filters::PassSet,
+        pipelines: &mut PipelineSet,
         resources: &mut GpuResources,
         device: &Arc<wgpu::Device>,
         queue: &Arc<wgpu::Queue>,
         encoder: &mut crate::frame::encoder::FrameEncoder,
-    ) -> Result<PassTarget> {
+    ) -> Result<Option<PassTarget>> {
         let mut cur_origin = op.fb_origin;
         let mut cur_dim = op.fb_dim;
         let mut support = op.input_support;
@@ -232,11 +232,12 @@ impl GpuReplay {
                     .map(|&step| resources.frame_graph().target(step))
                     .collect()
             };
-            chain::apply(
+            if !chain::apply(
                 chain::Step {
                     pass,
                     source: &acc.view,
                     support,
+                    content_bounds: op.content_bounds,
                     input: FilterFrame {
                         origin: cur_origin,
                         dim: cur_dim,
@@ -251,8 +252,12 @@ impl GpuReplay {
                     device,
                     queue,
                     encoder,
+                    viewport_bind_group: &self.viewport_bind_group,
+                    clip_table_bind_group: &self.identity_clip_table_bind_group,
                 },
-            );
+            ) {
+                return Ok(None);
+            }
             if let Some(last) = targets.into_iter().last() {
                 acc = last;
             }
@@ -281,6 +286,6 @@ impl GpuReplay {
                 support = frame;
             }
         }
-        Ok(acc)
+        Ok(Some(acc))
     }
 }
