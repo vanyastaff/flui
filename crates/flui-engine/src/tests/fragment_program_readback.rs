@@ -61,7 +61,7 @@ fn image_shader_and_fragment_program_precompile_and_read_back() {
         FragmentShaderError::InvalidWgsl { .. }
     ));
 
-    // 2. Without `precompile_fragment_program`, drawing a new `FragmentProgram`
+    // 2. Without a registration, drawing a new `FragmentProgram`
     //    increments `take_pipeline_builds()`, proving lazy mid-frame compiles are
     //    tracked by the pipeline build counter.
     let unprecompiled_prog = FragmentProgram::try_new(
@@ -120,7 +120,7 @@ fn image_shader_and_fragment_program_precompile_and_read_back() {
         "bounded `for` loop fragment program accumulates 4 * 0.25 = 1.0 green"
     );
 
-    // 3. With `precompile_fragment_program`, the program's draw builds no pipeline,
+    // 3. With the program registered, the program's draw builds no pipeline,
     //    and both `Shader::Fragment` (top half) and `Shader::Image` (bottom half) read back.
     let custom_prog = FragmentProgram::try_new(
         "uv_tint_shader",
@@ -131,8 +131,13 @@ fn image_shader_and_fragment_program_precompile_and_read_back() {
         16,
     )
     .expect("valid custom fragment program");
+    let registered = crate::pipelines::registered::Programs::default()
+        .with(crate::ProgramDraws::new(custom_prog.clone()))
+        .expect("an empty list takes a program");
+    painter.pipelines_mut().adopt_programs(&registered);
     painter
-        .precompile_fragment_program(&custom_prog)
+        .pipelines_mut()
+        .build_programs(&device)
         .expect("custom fragment program precompiles cleanly");
     let _ = painter.take_pipeline_builds();
 

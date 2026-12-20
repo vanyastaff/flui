@@ -14,7 +14,7 @@
   [ADR-0323](ADR-0323-a-value-stays-on-the-owner-thread-unless-its-signature-names-what-crosses.md)
   §2 and §3 (what crosses a thread),
   [ADR-0082](ADR-0082-platform-api-contract-crate.md) (where OS bindings live),
-  [ADR-0420](ADR-0420-a-contexts-worker-builds-every-keyed-pipeline-ahead-of-the-frames.md) (the
+  [ADR-0456](ADR-0456-off-frame-pipeline-warmup-folds-dual-source-blends-and-retains-precompiled-programs.md) (the
   deferred pipeline list),
   [ADR-0287](ADR-0287-owner-state-is-committed-before-user-code-runs.md) (user code runs after
   state is committed)
@@ -198,7 +198,7 @@ A draw of a two-plane allocation uses `pipelines::external_yuv`: the instanced t
 vertex stage, instance and clip fold (`texture_instanced.wgsl`) with a fragment that samples both
 planes at the draw's coordinates and applies the three rows of `YuvColor::rgb_rows` from a 48-byte
 uniform buffer. The buffer of each matrix and range is created filled and kept for the replay's
-life, so a frame writes nothing for it. The pipeline is an entry of the deferred list (ADR-0420).
+life, so a frame writes nothing for it. The pipeline is an entry of the deferred list (ADR-0456 §6).
 
 The rows undo the range scaling and the luma weighting of BT.601, BT.709 and BT.2020. The result
 is nonlinear R'G'B' in the source's primaries, which the frame treats as encoded sRGB like every

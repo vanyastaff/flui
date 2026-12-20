@@ -39,6 +39,7 @@ pub(super) fn status_of(error: &Error) -> (FrameStatus, SurfaceLoss) {
         },
         Error::UnsupportedMaskShader
         | Error::InvalidFragmentShader { .. }
+        | Error::RegisteredProgramLimit { .. }
         | Error::UnsupportedBackdropFilter { .. }
         | Error::UnsupportedImageFilter { .. }
         | Error::UnsupportedCoverageBlend { .. }

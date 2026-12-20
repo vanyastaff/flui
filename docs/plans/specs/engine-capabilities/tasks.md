@@ -31,7 +31,7 @@
 | Задача | Требование | ADR | Состояние | Зависит от |
 |---|---|---|---|---|
 | T1. Сглаживание контуров | EC1 | [ADR-0454](../../../adr/ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md) | код сделан и слит с main в PR #4097: проход с тесселированной геометрией рисуется при четырёх сэмплах через `RenderTarget::begin_pass` на вложении `SampleAttachments`, держателе книги памяти T13, с засевом при загрузке и понижением до одного сэмпла (`every_run_kind_draws_in_a_four_sample_pass`, `a_cached_chunk_draws_its_paths_at_four_samples`, `sample_attachments_are_shared_aged_and_bounded`, `tests/perf.rs`), эталоны на lavapipe обновлены; вложение по прямоугольнику частичного кадра (§3) строит T28, остаток Confirmation в записи «ADR-0454, four samples per pass» в `docs/gaps.md`, прогоны на устройствах в строке паритета `a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples` | нет |
-| T2. Сборка конвейеров вне кадра | EC2 | [ADR-0456](../../../adr/ADR-0456-off-frame-pipeline-warmup-folds-dual-source-blends-and-retains-precompiled-programs.md), частично заменяет ADR-0420 | запись предложена, код не начат | T1 |
+| T2. Сборка конвейеров вне кадра | EC2 | [ADR-0456](../../../adr/ADR-0456-off-frame-pipeline-warmup-folds-dual-source-blends-and-retains-precompiled-programs.md), целиком заменяет ADR-0420 | код сделан на ветке `engine/pipeline-warmup`, запись `Implemented`: первый набор 24 конвейера вместо 36, семь режимов фигуры и градиентов в одном конвейере второго источника (8 конвейеров на семейство вместо 14), ограниченная регистрация программ (`ProgramDraws`, `MAX_REGISTERED_PROGRAMS`) на контексте с переживанием урезания и пересборки, `GpuContext::step_warmup` без потока воркера; не сделано: perf-сценарий окна и регистрация из `flui-app` (запись «A frame can still build a pipeline» в `docs/gaps.md`) | T1 |
 | T3. Эллиптические углы | EC3 | ADR-0427 | сделана: сплошная заливка (`EllipticalRectInstance`), градиенты, `ImageShader`, `FragmentProgram`, SDF-слот отсечения `clip_rrect` (`RRECT_ELLIPTICAL`, `clip_masks == 0`), обводка и `draw_drrect` проверены в `elliptical_corners.rs`; строка приближения удалена из `docs/gaps.md` | нет |
 | T4. Мип-цепочка декодированного изображения | EC6 | ADR-0422 | сделана (`image_mip_chain.rs`, `mipmap_readback.rs`; запись «Decoded images upload without mipmaps» удалена из `docs/gaps.md`) | нет |
 | T5. Debug-группы | EC12 | не нужен | сделана (`frame::debug_group`, фича `debug-groups`, 4 теста в `painter/tests/debug_groups.rs`) | нет |
@@ -275,6 +275,30 @@
   7), о сборке на вебе между кадрами и о готовности по конвейеру и о варианте 4 ADR-0420 (записанные ключи) для конвейеров четырёх сэмплов; затем код.
 - **Проверка:** perf-сценарий окна держит `pipeline_builds` на нуле с первого кадра; тест
   программы, переживающей урезание памяти и пересборку устройства; замер «после».
+- **Состояние:** код и запись на ветке `engine/pipeline-warmup`. Подтверждение:
+  `a_two_source_device_draws_fourteen_modes_with_eight_pipelines`,
+  `folded_modes_match_the_coverage_correct_definition` (случай
+  `coverage_blend_reads_back_as_specified`), `gradients_read_back_as_specified`,
+  `building_every_deferred_pipeline_leaves_none_to_build`,
+  `registered_fragment_program_survives_trim_and_device_rebuild`,
+  `a_narrower_registration_lets_go_of_what_it_no_longer_draws`,
+  `a_set_made_without_a_worker_keeps_a_registered_program_through_a_trim`,
+  `a_registration_past_the_bound_is_refused_and_an_unregistration_waits_for_nothing`,
+  `step_warmup_drains_deferred_list_in_bounded_slices`,
+  `a_warmed_formats_first_frame_through_every_cache_builds_no_pipeline`. Замер `first_frame`
+  (Windows 11, RTX 3070 Ti, Direct3D 12, пять холодных процессов): первый захват 18,0–29,3 с до,
+  5,8–6,2 с после (ADR-0456, More information). Не сделано: perf-сценарий окна с
+  `pipeline_builds` на нуле, память процесса и
+  разбивка по владельцам, регистрация программ из `flui-app`; всё это в записи «A frame can still
+  build a pipeline» в `docs/gaps.md`.
+- **Ловушки:** режим свёрнутого конвейера приходит с рисованием, у фигуры во втором слове
+  униформы отсечения, у градиента в битах 8..12 флагов экземпляра → `ClipUniform::for_key` и
+  `folded_mode_flags`, их держит `coverage_blend_reads_back_as_specified` и
+  `gradients_read_back_as_specified`; голова отложенного списка уходит контексту по одной записи
+  → `DeferredPipeline::hands_over_at_once`, держит `building_every_deferred_pipeline_leaves_none_to_build`;
+  регистрация ждёт наборы, которые воркер ещё должен, иначе набор, заказанный до неё, придёт без
+  программ → `take_owed` в `register_fragment_program`, держит
+  `registered_fragment_program_survives_trim_and_device_rebuild`.
 
 ### T3. Эллиптические углы
 
@@ -422,7 +446,7 @@
   `Reach` по осям до 256 и вход через `flui_input(offset)`, зажатый по дальности, выход только по
   границам содержимого; проход графа кадра; рост повреждения на дальность и совпадения
   `ImageFilter` в замыкании без подстановочных ветвей; программа как маска по границам маски;
-  ключ конвейера и `ProgramPrecompileSpec` с назначением, сэмплами и форматом; отказ при
+  ключ конвейера и `ProgramDraws` с назначением, сэмплами и форматом; отказ при
   воспроизведении не рисует; `try_f32` и `try_vec4` вместо `with_*`. Фон через ADR-0468 §1.
 - **До кода:** ловушки чтения ADR-0467; каждая держится названным тестом или комментарием:
   - значение `FragmentShader` читают не только `PartialEq` и serde: отпечаток записи
@@ -465,11 +489,11 @@
     `Shader::Image` остаётся и его читает `executor.rs:1080`
     → `a_program_mask_uv_is_normalised_over_the_mask_bounds`;
   - ключ конвейера программы (`replay.rs:765-835`, `pipelines/fragment_program.rs:318-357`) и
-    `ProgramPrecompileSpec` получают использование, число выборок и формат целей; проход фильтра
+    `ProgramDraws` получают использование, число выборок и формат целей; проход фильтра
     не `is_mesh` и идёт при одной выборке, а целевой формат может быть `Rgba16Float` (ADR-0470):
     программа, подготовленная под другой формат, строится на кадре и это видно по счётчику
     сборок конвейера
-    → `a_program_precompiled_for_another_target_format_builds_on_the_frame`;
+    → `a_program_registered_for_another_target_format_builds_on_the_frame`;
   - `ImageFilter::Program` публичен и `ImageFilter` не `non_exhaustive` (`paint/effects.rs:632`):
     `Reach` держит поля закрытыми, строится `try_new`, а serde идёт через `try_from`, иначе
     литерал и `Deserialize` обходят предел 256; `with_f32` и `with_vec4` уходят вместе со всеми
@@ -727,7 +751,7 @@
     `an_overlay_that_fails_to_draw_drops_the_overlay_not_the_frame` (отказ конвейера через
     `testing`)
   - `FrameEncoder::untallied` (`frame/encoder.rs:243`) отдаёт сырой кодировщик, но конвейер
-    оверлея строится не в обход шва ADR-0420 §1: ключ закрыт, а у конвейера есть вариант на
+    оверлея строится не в обход шва ADR-0456 §5: ключ закрыт, а у конвейера есть вариант на
     формат и преобразование показываемого образа (HDR, формат не рабочий, `blit`), без вариантов
     оверлей выходит не того цвета или падает на валидации →
     `overlay_draws_on_an_hdr_and_a_non_working_format_target`

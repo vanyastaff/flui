@@ -7,7 +7,7 @@
 use std::cell::Cell;
 
 use crate::{
-    pipelines::{PipelineDevice, set::PipelineSet},
+    pipelines::{PipelineDevice, registered::Programs, set::PipelineSet},
     resources::mipmap::GpuMipmapGenerator,
 };
 
@@ -91,13 +91,15 @@ impl PipelineLibrary {
     }
 
     /// Takes `set`, which a warm-up built for `format`: the set itself when
-    /// the library holds none for the format, and otherwise the pipelines
-    /// it holds that the library's set does not. The selected format stays.
+    /// the library holds none for the format (adopting this library's
+    /// registered programs), and otherwise the pipelines it holds that the
+    /// library's set does not. The selected format stays.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn adopt(&mut self, format: wgpu::TextureFormat, set: PipelineSet) {
+    pub(crate) fn adopt(&mut self, format: wgpu::TextureFormat, mut set: PipelineSet) {
         if let Some((_, held)) = self.sets.iter_mut().find(|(built, _)| *built == format) {
             held.absorb(set);
         } else {
+            set.adopt_programs(&self.sets[0].1.programs);
             self.sets.push((format, set));
         }
     }
@@ -118,7 +120,8 @@ impl PipelineLibrary {
             self.current = index;
             return;
         }
-        let set = PipelineSet::on_frame(device, self.sets[0].1.driver_cache.as_ref(), format);
+        let mut set = PipelineSet::on_frame(device, self.sets[0].1.driver_cache.as_ref(), format);
+        set.adopt_programs(&self.sets[0].1.programs);
         self.sets.push((format, set));
         self.current = self.sets.len() - 1;
     }
@@ -154,11 +157,134 @@ impl PipelineLibrary {
         self.sets.len()
     }
 
+    /// Gives every set `programs` as the programs the context registered
+    /// (ADR-0456 §1), building nothing.
+    pub(crate) fn adopt_programs(&mut self, programs: &Programs) {
+        for (_, set) in &mut self.sets {
+            set.adopt_programs(programs);
+        }
+    }
+
+    /// Builds in every set the pipelines of the registered programs it does
+    /// not keep, ahead of the frames: a registration's work, not a frame's,
+    /// an unwind included.
+    ///
+    /// # Errors
+    /// [`Error::InvalidFragmentShader`](crate::error::Error::InvalidFragmentShader)
+    /// when `naga` rejects a program.
+    pub(crate) fn build_programs(&mut self, device: &wgpu::Device) -> crate::error::Result<()> {
+        for (_, set) in &mut self.sets {
+            let counted = set.mid_frame_builds.get();
+            let restore = RestoreBuilds(set, counted);
+            restore.0.build_programs(device)?;
+        }
+        Ok(())
+    }
+
+    /// Every set this library holds, to build further.
+    pub(crate) fn sets_mut(&mut self) -> impl Iterator<Item = &mut PipelineSet> {
+        self.sets.iter_mut().map(|(_, set)| set)
+    }
+
     pub(crate) fn reclaim_fragment_programs(&mut self) {
         for (_, set) in &mut self.sets {
             if let Some(fp) = set.fragment_programs.as_mut() {
                 fp.reclaim();
             }
         }
+    }
+}
+
+/// Restores a set's `mid_frame_builds` counter when an off-frame build
+/// returns or unwinds (ADR-0456 §5).
+pub(crate) struct RestoreBuilds<'a>(pub(crate) &'a mut PipelineSet, pub(crate) u32);
+
+impl Drop for RestoreBuilds<'_> {
+    fn drop(&mut self) {
+        self.0.mid_frame_builds.set(self.1);
+    }
+}
+
+#[cfg(all(test, feature = "testing"))]
+mod tests {
+    use flui_foundation::panic::{FirstPanic, discard_payload};
+
+    use super::RestoreBuilds;
+    use crate::pipelines::set::PipelineSet;
+
+    /// An off-frame build that unwinds restores `mid_frame_builds` to the
+    /// count before it began, so the next frame's report carries none of it.
+    ///
+    /// Red-check: set the cell back only after the call returns and the set's
+    /// `take_pipeline_builds` reads `9` after the caught panic.
+    #[test]
+    fn restore_builds_resets_the_count_on_an_unwind() {
+        let Some((device, _queue)) =
+            crate::tests::support::try_test_device_and_queue("restore builds")
+        else {
+            return;
+        };
+        let mut set = PipelineSet::on_frame(&device, None, wgpu::TextureFormat::Rgba8Unorm);
+        let initial = set.take_pipeline_builds();
+        assert!(initial > 0);
+        set.mid_frame_builds.set(3);
+        let mut caught = FirstPanic::new();
+        caught.contain(|| {
+            let restore = RestoreBuilds(&mut set, 3);
+            restore.0.mid_frame_builds.set(9);
+            panic!("off-frame build unwound");
+        });
+        discard_payload(caught.into_payload().expect("the unwind was caught"));
+        assert_eq!(set.take_pipeline_builds(), 3);
+    }
+
+    /// Adopting a warmed set for a format the library does not yet hold stamps
+    /// the library's current registered programs onto it, dropping any program
+    /// the set carried from an earlier order.
+    ///
+    /// Red-check: push `set` in `PipelineLibrary::adopt` without calling
+    /// `adopt_programs` and `bgra` keeps `stale`'s registered pipeline.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn adopt_stamps_current_registered_programs_onto_a_new_format_set() {
+        let Some((device, _queue)) =
+            crate::tests::support::try_test_device_and_queue("library adopt programs")
+        else {
+            return;
+        };
+        let mut library =
+            super::PipelineLibrary::on_frame(&device, None, wgpu::TextureFormat::Rgba8Unorm);
+        let program = flui_painting::paint::FragmentProgram::try_new(
+            "stale",
+            "fn flui_fragment(_c: vec2<f32>, _uv: vec2<f32>) -> vec4<f32> {
+                return vec4<f32>(0.0, 0.5, 0.0, 1.0);
+            }",
+            0,
+        )
+        .expect("valid program");
+        let stale = crate::pipelines::registered::Programs::default()
+            .with(crate::ProgramDraws::new(program))
+            .expect("list takes program");
+        let mut bgra = PipelineSet::on_frame(&device, None, wgpu::TextureFormat::Bgra8Unorm);
+        bgra.adopt_programs(&stale);
+        bgra.build_programs(&device).expect("program builds");
+        assert_eq!(
+            bgra.fragment_programs
+                .as_ref()
+                .map_or(0, |cache| cache.registered_pipelines().len()),
+            1,
+        );
+
+        library.adopt(wgpu::TextureFormat::Bgra8Unorm, bgra);
+        let held = library
+            .set(wgpu::TextureFormat::Bgra8Unorm)
+            .expect("library adopted bgra");
+        assert_eq!(
+            held.fragment_programs
+                .as_ref()
+                .map_or(0, |cache| cache.registered_pipelines().len()),
+            0,
+            "the adopted set dropped the unregistered program"
+        );
     }
 }

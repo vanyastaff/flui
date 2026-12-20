@@ -747,6 +747,8 @@ fn is_host_reserved_ident(ident: &str) -> bool {
             | "ShadedFragment"
             | "premultipliedSource"
             | "GRADIENT_MESH_BIT"
+            | "GRADIENT_FOLDED_MODE_SHIFT"
+            | "gradientFoldedMode"
             | "gradientStopCount"
             | "gradientEdgeCoverage"
             | "Viewport"

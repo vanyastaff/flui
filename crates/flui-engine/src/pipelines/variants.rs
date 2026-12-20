@@ -52,9 +52,10 @@ impl Samples {
 
 /// Pipeline key identifying a specific pipeline variant
 ///
-/// Uses bitflags for blend-enable state plus a
-/// [`BlendMode`] dimension so the tessellated path produces (and caches) one
-/// pipeline per fixed-function Porter-Duff blend mode.
+/// Uses bitflags for blend-enable state plus a [`BlendMode`] dimension. The
+/// tessellated path caches its pipelines by the [`BlendKey`] the key resolves
+/// to on the device (`BlendKey::of_key`): one per fixed-function mode, and
+/// one for the modes a second blend source folds (ADR-0456 §2).
 ///
 /// The `blend_mode` is only meaningful when blending is enabled (the
 /// [`Self::ALPHA_BLEND`] bit). Opaque keys carry `BlendMode::SrcOver` purely as
@@ -115,8 +116,7 @@ impl PipelineKey {
 }
 
 /// Every fixed-function mode [`blend_state_for`] maps: the modes a pipeline
-/// is keyed by, which a warm-up builds each keyed cache for (ADR-0420 §2).
-#[cfg(any(test, not(target_arch = "wasm32")))]
+/// is keyed by, which a warm-up builds each keyed cache for (ADR-0456 §6).
 pub(crate) const PORTER_DUFF_MODES: [BlendMode; 14] = [
     BlendMode::Clear,
     BlendMode::Src,
@@ -133,6 +133,90 @@ pub(crate) const PORTER_DUFF_MODES: [BlendMode; 14] = [
     BlendMode::Plus,
     BlendMode::Modulate,
 ];
+
+/// The Porter-Duff modes whose blend reads no destination alpha, other than
+/// `SrcOver`: on a device with a second blend source one pipeline of a
+/// shape or a gradient draws all seven, its fragment stage choosing the two
+/// sources by the draw's mode (ADR-0456 §2). `SrcOver` keeps a
+/// fixed-function pipeline of its own, built with the set a first frame
+/// draws with, and its fragment stage chooses nothing.
+pub(crate) const FOLDED_MODES: [BlendMode; 7] = [
+    BlendMode::Clear,
+    BlendMode::Src,
+    BlendMode::Dst,
+    BlendMode::DstIn,
+    BlendMode::DstOut,
+    BlendMode::Plus,
+    BlendMode::Modulate,
+];
+
+/// Whether `device` folds the modes of [`FOLDED_MODES`] into one pipeline:
+/// it has a second blend source.
+pub(crate) fn folds_porter_duff(device: &wgpu::Device) -> bool {
+    device
+        .features()
+        .contains(wgpu::Features::DUAL_SOURCE_BLENDING)
+}
+
+/// The blend a coverage-correct pipeline (a shape's or a gradient's) is
+/// built for, and so the key of its cache beside the pass sample count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum BlendKey {
+    /// No blending: an opaque shape.
+    Opaque,
+    /// One mode's fixed-function state.
+    Fixed(BlendMode),
+    /// Every mode of [`FOLDED_MODES`], under [`folded_blend_state`]: the
+    /// fragment stage reads the draw's mode and computes both sources.
+    Folded,
+}
+
+impl BlendKey {
+    /// The pipeline a blended draw under `mode` takes, on a device that
+    /// folds ([`folds_porter_duff`]) or not.
+    pub(crate) fn of_mode(mode: BlendMode, folds: bool) -> Self {
+        if folds && FOLDED_MODES.contains(&mode) {
+            Self::Folded
+        } else {
+            Self::Fixed(mode)
+        }
+    }
+
+    /// The pipeline a shape drawn with `key` takes.
+    pub(crate) fn of_key(key: PipelineKey, folds: bool) -> Self {
+        if key.is_alpha_blended() {
+            Self::of_mode(key.blend_mode(), folds)
+        } else {
+            Self::Opaque
+        }
+    }
+}
+
+/// The number a folded pipeline's fragment stage reads for a draw under
+/// `mode`: its `BLEND_*` constant where `mode` folds, and `0` for any other
+/// mode, whose pipeline reads none.
+pub(crate) fn folded_mode_number(mode: BlendMode) -> u32 {
+    if FOLDED_MODES.contains(&mode) {
+        crate::shaders::blend_mode_number(mode)
+    } else {
+        0
+    }
+}
+
+/// The one blend state of a folded pipeline: the fragment stage hands the
+/// blender `coverage * source` and the destination's weight as its two
+/// sources, so the result is `src0 + dst * src1` (ADR-0456 §2).
+pub(crate) fn folded_blend_state() -> wgpu::BlendState {
+    let component = wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::One,
+        dst_factor: wgpu::BlendFactor::Src1,
+        operation: wgpu::BlendOperation::Add,
+    };
+    wgpu::BlendState {
+        color: component,
+        alpha: component,
+    }
+}
 
 /// Map a fixed-function Porter-Duff [`BlendMode`] to its premultiplied-alpha
 /// [`wgpu::BlendState`].
@@ -337,11 +421,12 @@ pub(crate) fn coverage_blend_state_for(mode: BlendMode) -> wgpu::BlendState {
 /// `override_constant_names_match_their_shaders` pins the two together.
 const DESTINATION_ALPHA_SCALE_OVERRIDE: &str = "destination_alpha_scale";
 
-/// The three assemblies of one coverage-correct shader, from which a pipeline
+/// The four assemblies of one coverage-correct shader, from which a pipeline
 /// cache builds pipelines.
 ///
 /// They differ only in the fragment entry point: one folds clip coverage into
-/// the source alpha, the other emits it as a second blend source. Passed as
+/// the source alpha, one emits it as a second blend source, one isolates it,
+/// and one blends every mode of [`FOLDED_MODES`] by the draw's. Passed as
 /// one value rather than separate `&str` parameters because swapping them compiles
 /// and then fails at pipeline creation with a message about `@blend_src`
 /// rather than about the mix-up.
@@ -357,6 +442,33 @@ pub(crate) struct CoverageShaderSources {
     pub second_source: &'static str,
     /// Source and coverage on independent unblended attachments.
     pub isolation: &'static str,
+    /// The `foldedBlendMode` function the folded-modes assembly reads the
+    /// draw's mode with ([`CoverageShaderSources::folded_modes`]).
+    pub folded_mode_reader: &'static str,
+}
+
+impl CoverageShaderSources {
+    /// The assembly of the two blend sources of every mode of
+    /// [`FOLDED_MODES`], chosen by the draw's mode, for
+    /// [`folded_blend_state`]. Requires
+    /// [`wgpu::Features::DUAL_SOURCE_BLENDING`] on the device that compiles
+    /// it.
+    ///
+    /// It is the second-source assembly with its entry point replaced, put
+    /// together when a folded pipeline is first built, so the binary carries
+    /// the text the two share once (ADR-0456 §2).
+    pub(crate) fn folded_modes(&self) -> String {
+        let shared = self
+            .second_source
+            .strip_suffix(crate::shaders::FRAGMENT_SECOND_SOURCE)
+            .expect("BUG: a second-source assembly ends with its entry point");
+        [
+            shared,
+            self.folded_mode_reader,
+            crate::shaders::FRAGMENT_FOLDED_MODES,
+        ]
+        .concat()
+    }
 }
 
 /// The shader assembly a blend mode must be drawn with, and the blend state and
@@ -410,8 +522,12 @@ pub(crate) fn select_coverage_blend<S>(
 /// painter records it as an advanced shape instead).
 #[derive(Clone)]
 pub(crate) struct PipelineVariants {
-    /// Pipelines created so far, indexed by key
-    cache: FxHashMap<(PipelineKey, Samples), RenderPipeline>,
+    /// Pipelines created so far, by the blend they were built for.
+    cache: FxHashMap<(BlendKey, Samples), RenderPipeline>,
+    /// The assembly of [`BlendKey::Folded`], compiled with the first
+    /// folded pipeline; `None` on a device that does not fold.
+    folded_modes_shader: Option<wgpu::ShaderModule>,
+    shader_sources: CoverageShaderSources,
     // Isolation has no blend state and draws into single-sample scratch.
     isolation: Option<RenderPipeline>,
     isolation_shader: Option<wgpu::ShaderModule>,
@@ -448,7 +564,7 @@ impl PipelineVariants {
     ///
     /// # Arguments
     /// * `gpu` - the device, and the driver cache every pipeline is created through
-    /// * `shader_sources` - the three assemblies of the shape shader
+    /// * `shader_sources` - the four assemblies of the shape shader
     /// * `format` - Surface texture format
     /// * `viewport_bind_group_layout` - Bind group layout for viewport uniform
     ///
@@ -507,6 +623,8 @@ impl PipelineVariants {
 
         let mut variants = Self {
             cache: FxHashMap::with_capacity_and_hasher(16, rustc_hash::FxBuildHasher),
+            folded_modes_shader: None,
+            shader_sources,
             isolation: None,
             isolation_shader,
             isolation_source: shader_sources.isolation,
@@ -520,18 +638,28 @@ impl PipelineVariants {
 
         // Pre-warm the opaque and SrcOver one-sample variants from the
         // pre-compiled ShaderModules. The context's worker builds the other
-        // Porter-Duff modes and the four-sample twins (ADR-0420 §2, ADR-0454
+        // Porter-Duff modes and the four-sample twins (ADR-0456 §6, ADR-0454
         // §1); a painter that no worker served builds one on the frame that
         // first draws with it.
         for key in [
             PipelineKey::opaque(),
             PipelineKey::with_blend(BlendMode::SrcOver),
         ] {
-            let pipeline = variants.create_pipeline(gpu, key, Samples::One);
-            variants.cache.insert((key, Samples::One), pipeline);
+            let _ = variants.get_or_create(gpu, key, Samples::One);
         }
 
         variants
+    }
+
+    /// Whether this cache's device folds [`FOLDED_MODES`] into one pipeline.
+    fn folds(&self) -> bool {
+        self.second_source_shader.is_some()
+    }
+
+    /// How many pipelines this cache holds, the isolation pipeline apart.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn built(&self) -> usize {
+        self.cache.len()
     }
 
     /// The pipeline of `key` for a pass at `samples`, created on a miss.
@@ -553,11 +681,12 @@ impl PipelineVariants {
              divert to DrawItem::AdvancedShape via add_tessellated_with_key",
             key.blend_mode()
         );
-        if !self.cache.contains_key(&(key, samples)) {
-            let pipeline = self.create_pipeline(gpu, key, samples);
-            self.cache.insert((key, samples), pipeline);
+        let blend = BlendKey::of_key(key, self.folds());
+        if !self.cache.contains_key(&(blend, samples)) {
+            let pipeline = self.create_pipeline_inner(gpu, blend, samples, false);
+            self.cache.insert((blend, samples), pipeline);
         }
-        &self.cache[&(key, samples)]
+        &self.cache[&(blend, samples)]
     }
 
     pub(crate) fn isolation_bind_group_layout(&self) -> &wgpu::BindGroupLayout {
@@ -577,7 +706,7 @@ impl PipelineVariants {
         }
         if self.isolation.is_none() {
             self.isolation =
-                Some(self.create_pipeline_inner(gpu, PipelineKey::opaque(), Samples::One, true));
+                Some(self.create_pipeline_inner(gpu, BlendKey::Opaque, Samples::One, true));
         }
     }
 
@@ -588,14 +717,16 @@ impl PipelineVariants {
     }
 
     /// Takes the pipelines `other` built that this cache has not, `other`
-    /// being a clone of this cache a warm-up built further (ADR-0420 §2).
+    /// being a clone of this cache a warm-up built further (ADR-0456 §6).
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn absorb(&mut self, other: Self) {
         let Self {
             cache,
             isolation,
             isolation_shader,
+            folded_modes_shader,
             // What `new` built, the same objects in both.
+            shader_sources: _,
             isolation_source: _,
             isolation_bind_group_layout: _,
             shader: _,
@@ -613,27 +744,30 @@ impl PipelineVariants {
         if self.isolation_shader.is_none() {
             self.isolation_shader = isolation_shader;
         }
-    }
-
-    /// Create a new specialized pipeline
-    fn create_pipeline(
-        &self,
-        gpu: PipelineDevice<'_>,
-        key: PipelineKey,
-        samples: Samples,
-    ) -> RenderPipeline {
-        self.create_pipeline_inner(gpu, key, samples, false)
+        if self.folded_modes_shader.is_none() {
+            self.folded_modes_shader = folded_modes_shader;
+        }
     }
 
     fn create_pipeline_inner(
-        &self,
+        &mut self,
         gpu: PipelineDevice<'_>,
-        key: PipelineKey,
+        blend: BlendKey,
         samples: Samples,
         isolation: bool,
     ) -> RenderPipeline {
         #[cfg(debug_assertions)]
-        tracing::trace!("PipelineVariants::create_pipeline: key={:?}", key);
+        tracing::trace!("PipelineVariants::create_pipeline: blend={:?}", blend);
+        if blend == BlendKey::Folded && self.folded_modes_shader.is_none() {
+            self.folded_modes_shader = Some(gpu.device().create_shader_module(
+                wgpu::ShaderModuleDescriptor {
+                    label: Some("Shape Shader (folded Porter-Duff modes)"),
+                    source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Owned(
+                        self.shader_sources.folded_modes(),
+                    )),
+                },
+            ));
+        }
 
         let mut bind_group_layouts = vec![
             Some(&self.viewport_bind_group_layout),
@@ -679,20 +813,30 @@ impl PipelineVariants {
                 None,
                 &[],
             )
-        } else if key.is_alpha_blended() {
-            let selection = select_coverage_blend(
-                key.blend_mode(),
-                &self.shader,
-                self.second_source_shader.as_ref(),
-            );
-            (
-                selection.shader,
-                Some(selection.blend_state),
-                selection.constants,
-            )
         } else {
-            // Opaque - no blending (faster!)
-            (&self.shader, None, &[])
+            match blend {
+                BlendKey::Fixed(mode) => {
+                    let selection = select_coverage_blend(
+                        mode,
+                        &self.shader,
+                        self.second_source_shader.as_ref(),
+                    );
+                    (
+                        selection.shader,
+                        Some(selection.blend_state),
+                        selection.constants,
+                    )
+                }
+                BlendKey::Folded => (
+                    self.folded_modes_shader
+                        .as_ref()
+                        .expect("BUG: the folded shader is compiled above"),
+                    Some(folded_blend_state()),
+                    &[],
+                ),
+                // Opaque - no blending (faster!)
+                BlendKey::Opaque => (&self.shader, None, &[]),
+            }
         };
 
         let targets = if isolation {

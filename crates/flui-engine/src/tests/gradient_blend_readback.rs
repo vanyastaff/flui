@@ -36,7 +36,7 @@ use crate::{
 /// `SrcAtop`'s source factor is `DstAlpha`, which is `1` against an opaque
 /// destination, leaving it the same `(One, OneMinusSrcAlpha)` pair as
 /// `SrcOver`. Every mode's prediction is its own at this alpha —
-/// `a_linear_gradient_renders_every_porter_duff_mode` asserts exactly that
+/// `every_gradient_kind_renders_every_porter_duff_mode` asserts exactly that
 /// before it compares a pixel.
 const DESTINATION: Color = Color::rgba(200, 120, 60, 160);
 
@@ -270,15 +270,17 @@ fn every_porter_duff_mode_renders_as_itself(kind: GradientKind) {
     }
 }
 
-fn a_linear_gradient_renders_every_porter_duff_mode() {
-    every_porter_duff_mode_renders_as_itself(GradientKind::Linear);
+/// Each kind's own pipeline renders every mode: the modes a two-source
+/// device folds read the mode from the instance's flags, which each kind's
+/// batch writes on its own (ADR-0456 §2). Partial coverage under the folded
+/// modes is read in `coverage_blend_readback`.
+fn every_gradient_kind_renders_every_porter_duff_mode() {
+    for kind in GRADIENT_KINDS {
+        every_porter_duff_mode_renders_as_itself(kind);
+    }
 }
 
-// ── Acceptance 2: partial coverage feathers, or falls back and says so ───────
-
-// ── Acceptance 3: SrcOver must not move ──────────────────────────────────────
-
-// ── Acceptance 3: a rounded gradient keeps each corner's own radius ──────────
+// ── Acceptance 2: a rounded gradient keeps each corner's own radius ──────────
 
 /// A gradient-filled `RRect` reaches the GPU as the same shader-rect dispatch
 /// a colour fill takes, with the rounded rect's real `[tl, tr, br, bl]`.
@@ -545,7 +547,7 @@ fn gradient_stops_past_the_first_texture_row_read_back() {
     }
 }
 
-// ── Acceptance 4: a shader on an arbitrary path paints the path ──────────────
+// ── Acceptance 3: a shader on an arbitrary path paints the path ──────────────
 
 const RAMP_START: Color = Color::rgb(255, 0, 0);
 const RAMP_END: Color = Color::rgb(0, 0, 255);
@@ -901,7 +903,7 @@ fn colorless_gradient_path_paints_its_paint_color() {
     }
 }
 
-// ── Acceptance 5: closed-form shapes off the rounded-box route ───────────────
+// ── Acceptance 4: closed-form shapes off the rounded-box route ───────────────
 
 /// Draws a shape with a ramp of each kind and reads the ramp at `inside`, on
 /// the shape, and the white surface at `outside`, off it.
@@ -1119,7 +1121,7 @@ fn gradients_read_back_as_specified() {
         ),
         (
             "porter_duff_modes",
-            a_linear_gradient_renders_every_porter_duff_mode,
+            every_gradient_kind_renders_every_porter_duff_mode,
         ),
         (
             "gradient_pipeline_kinds",

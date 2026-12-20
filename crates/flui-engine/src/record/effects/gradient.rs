@@ -75,6 +75,17 @@ impl GradientStop {
     }
 }
 
+/// The first bit of the flags word that holds the draw's folded mode:
+/// `GRADIENT_FOLDED_MODE_SHIFT` of `include/coverage.wgsl`.
+pub(crate) const GRADIENT_FOLDED_MODE_SHIFT: u32 = 8;
+
+/// The bits of a gradient's flags word that tell a folded pipeline the
+/// draw's mode (ADR-0456 §2); none for a mode that does not fold.
+#[must_use]
+pub(crate) fn folded_mode_flags(blend: flui_painting::paint::BlendMode) -> u32 {
+    crate::pipelines::variants::folded_mode_number(blend) << GRADIENT_FOLDED_MODE_SHIFT
+}
+
 /// Pack `TileMode` (`bits 0..2`) and `GradientColorSpace` (`bits 2..4`) into `@location(5).w`.
 #[must_use]
 #[inline]
@@ -113,7 +124,8 @@ pub(crate) struct LinearGradientInstance {
     pub stop_offset: u32,
     /// Index into `@group(2)` `clip_table` (`0` = unclipped).
     pub clip_id: u32,
-    /// Packed `tile_mode | (color_space << 2)` flags in `@location(5).w`.
+    /// Packed `tile_mode | (color_space << 2) | (folded_mode << 8)` flags in
+    /// `@location(5).w`: [`pack_gradient_flags`] and [`folded_mode_flags`].
     pub flags: u32,
     /// Local-to-device affine columns.
     pub transform: [f32; 4],
@@ -193,7 +205,8 @@ impl LinearGradientInstance {
         self
     }
 
-    /// Attach packed `tile_mode | (color_space << 2)` flags in `stops_and_clip.w`.
+    /// Attach packed `tile_mode | (color_space << 2) | (folded_mode << 8)`
+    /// flags in `stops_and_clip.w`.
     #[must_use]
     #[inline]
     pub(crate) const fn with_flags(mut self, flags: u32) -> Self {
@@ -222,7 +235,8 @@ pub(crate) struct RadialGradientInstance {
     pub stop_offset: u32,
     /// Index into `@group(2)` `clip_table` (`0` = unclipped).
     pub clip_id: u32,
-    /// Packed `tile_mode | (color_space << 2)` flags in `@location(5).w`.
+    /// Packed `tile_mode | (color_space << 2) | (folded_mode << 8)` flags in
+    /// `@location(5).w`: [`pack_gradient_flags`] and [`folded_mode_flags`].
     pub flags: u32,
     /// Local-to-device affine columns.
     pub transform: [f32; 4],
@@ -314,7 +328,8 @@ impl RadialGradientInstance {
         self
     }
 
-    /// Attach packed `tile_mode | (color_space << 2)` flags in `stops_and_clip.w`.
+    /// Attach packed `tile_mode | (color_space << 2) | (folded_mode << 8)`
+    /// flags in `stops_and_clip.w`.
     #[must_use]
     #[inline]
     pub(crate) const fn with_flags(mut self, flags: u32) -> Self {
@@ -341,7 +356,8 @@ pub(crate) struct SweepGradientInstance {
     pub stop_offset: u32,
     /// Index into `@group(2)` `clip_table` (`0` = unclipped).
     pub clip_id: u32,
-    /// Packed `tile_mode | (color_space << 2)` flags in `@location(5).w`.
+    /// Packed `tile_mode | (color_space << 2) | (folded_mode << 8)` flags in
+    /// `@location(5).w`: [`pack_gradient_flags`] and [`folded_mode_flags`].
     pub flags: u32,
     /// Local-to-device affine columns.
     pub transform: [f32; 4],
@@ -424,7 +440,8 @@ impl SweepGradientInstance {
         self
     }
 
-    /// Attach packed `tile_mode | (color_space << 2)` flags in `stops_and_clip.w`.
+    /// Attach packed `tile_mode | (color_space << 2) | (folded_mode << 8)`
+    /// flags in `stops_and_clip.w`.
     #[must_use]
     #[inline]
     pub(crate) const fn with_flags(mut self, flags: u32) -> Self {

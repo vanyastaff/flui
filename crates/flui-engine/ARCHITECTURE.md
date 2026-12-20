@@ -83,7 +83,7 @@ points, `painter.rs`, `error.rs`, `pixel_space.rs`, `testing.rs` and `tests.rs` 
 | Raster protocol | `executor.rs`, `executor/`, `device/worker.rs` | `RasterExecutor` (ADR-0305 §3–§8): slot ids, closed commands, per-slot inboxes and settlements, the inline step and the raster thread (`ExecutorHandle`), `RasterBackend`, `PresentOutcome`, `RasterCounters`, the device request a worker answers |
 | Frame walk | `layers/walk.rs`, `layers/dispatcher.rs`, `layers/dispatcher/`, `layers/routing.rs`, `layers/offscreen.rs`, `layers/compositor.rs`, `layers/image_filter.rs` | Iterative traversal; per-variant lowering of `Layer`; `DrawCommand` routing to the painter; offscreen layers and their composite |
 | Recording | `painter.rs`, `painter/`, `record/` | `FramePainter`, `DrawBatcher` (`record/batches/`), the Command IR (`record/command_ir.rs`), the state stack and `Ctm`, clip chains, the recording cache, the path cache and tessellator |
-| Replay | `replay.rs`, `replay/`, `pixel_space.rs`, `pipelines.rs`, `pipelines/`, `shaders.rs`, `shaders/` | Command IR to wgpu encoding; the root and attachment pixel spaces; pipeline variants, the one creation seam, the warm-up worker and the stored pipeline cache (ADR-0420); WGSL |
+| Replay | `replay.rs`, `replay/`, `pixel_space.rs`, `pipelines.rs`, `pipelines/`, `shaders.rs`, `shaders/` | Command IR to wgpu encoding; the root and attachment pixel spaces; pipeline variants, the one creation seam, the warm-up worker, the stored pipeline cache, the folded blend pipelines, registered programs and the stepped warm-up (ADR-0456); WGSL |
 | Offscreen effects | `filters/`, `pipelines/effects.rs`, `pipelines/fragment_program.rs`, `replay/path_shadow.rs`, `record/plane_map.rs`, `painter/projective.rs`, `painter/backdrop.rs` | Blur, morphology, resample (`filters/resample/homography.rs` for a projective map, ADR-0437), colour matrices and LUTs, fragment programs, destination-reading blends, path shadows (ADR-0428) |
 | Render graph and 3D | `graph.rs`, `graph/`, `scene3d.rs`, `scene3d/`, `painter/mesh_surface.rs` | `RenderGraph` (ADR-0414) and `FrameGraph` (`graph/frame.rs`, ADR-0429); `Scene3d` and `CardScene3d`, recorded ahead on the encode worker (ADR-0432), batched and lit (ADR-0434, ADR-0435), with live mesh surfaces (ADR-0438); a still scene's resolved image kept in its window slot's cache, lent to the shared painter per draw (`scene3d/kept.rs`, `gpu_context/scene_images.rs`, ADR-0473) |
 | Presentation blit | `blit.rs`, `blit/` | The intermediate-to-surface copy and the colour transform of a wide-gamut or HDR surface |
@@ -188,7 +188,7 @@ present                           the pre-present hook runs only for a frame tha
 ## Ownership and threads
 
 The engine runs on the render thread. One worker builds each format's pipelines ahead of the
-frames (ADR-0420 §2), one asks for a lost device's replacement (ADR-0305 §8), and the encode
+frames (ADR-0456 §6), one asks for a lost device's replacement (ADR-0305 §8), and the encode
 worker records 3D scenes (ADR-0432).
 
 | Site | Type | Ownership |
@@ -201,8 +201,9 @@ worker records 3D scenes (ADR-0432).
 | `GlyphAtlas::_one_mutator` | `PhantomData<Cell<()>>` | Makes the glyph atlas `!Sync` by declaration; `TextAtlas` is pinned `Send` and not `Sync` beside it, and `TextureAtlas` likewise (it is `!Sync` through its `IdMint`), so one thread uses each atlas at a time (ADR-0091 §4) |
 | `TexturePool` | a `Vec` of idle textures | A single-mutator inventory with no lock; a `PooledTexture` returns through `TexturePool::release` |
 | `GpuContext::requested` | `Option<DeviceWorker<…>>` over an `mpsc::Receiver` | The worker hands its device, or its panic, over once and is not joined, so a hung driver holds no owner; dropping the request leaves the worker to drop a device nobody takes |
-| `GpuContext::warmup` | `Option<PipelineWarmup>` | The worker holds its own `Arc<DeviceDomain>`, takes orders (a format, a `WarmupScope`, a `WarmupStart`) and answers with a `PipelineLibrary` or a copy of its `PipelineSet`, which `PipelineSet::absorb` merges. Each frame orders what the context lacks before it takes its painter. Dropping the warm-up closes the channel and joins the worker, which checks for the close before each order and entry, so no build outlives the device. A panicked worker stays ended and takes no order |
-| `GpuContext::pipeline_store` | `Option<PipelineStore>` | Every pipeline is created through `PipelineDevice::create_render_pipeline`, the one caller of wgpu's method (ADR-0420 §1). The worker saves the cache after each set it hands over; a rebuild starts a cold cache on the new device; `Storage::publish` writes on the store's threads, so no save waits on disk on the frame path |
+| `GpuContext::warmup` | `Option<PipelineWarmup>` | The worker holds its own `Arc<DeviceDomain>`, takes orders (a format, a `WarmupScope`, a `WarmupStart`) and answers with a `PipelineLibrary` or a copy of its `PipelineSet`, which `PipelineSet::absorb` merges. Each frame orders what the context lacks before it takes its painter. Dropping the warm-up closes the channel and joins the worker, which checks for the close before each order and entry, so no build outlives the device. A panicked worker stays ended and takes no order, and from the moment its thread has finished it no longer serves: `GpuContext::step_warmup` then builds the sets' deferred lists on the caller's thread, in budgeted calls, as it does on wasm32 and where the OS refused the thread (ADR-0456 §4) |
+| `GpuContext::programs` | `registered::Programs`, an `Arc<[ProgramDraws]>` of at most `MAX_REGISTERED_PROGRAMS` | Owned by the context and replaced whole on each registration or unregistration; every order, the painter's library and each set hold a clone, compared by pointer. A set keeps the pipelines of the keys the list's draws ask for apart from its bounded program cache, through a trim and a device rebuild, and lets go of a key the list no longer asks for (ADR-0456 §1) |
+| `GpuContext::pipeline_store` | `Option<PipelineStore>` | Every pipeline is created through `PipelineDevice::create_render_pipeline`, the one caller of wgpu's method (ADR-0456 §5). The worker saves the cache after each set it hands over; a rebuild starts a cold cache on the new device; `Storage::publish` writes on the store's threads, so no save waits on disk on the frame path |
 | `RasterExecutor` shared state | a mutex per `SlotInbox`; in `SharedState` a mutex for the device record and one for the held failure, a `Doorbell` (two mutexes and a condvar), atomics, and the bounded `crossbeam_channel` lifecycle queue (`LIFECYCLE_CAPACITY`) | The mutexes are held only to swap values and nothing that can run user code runs under them; the executor only `try_recv`s the queue |
 
 - **Three production `unsafe` sites under `deny(unsafe_code)`, each with its own `expect`.**
@@ -411,7 +412,7 @@ of the ledger with a target:
 
 | Trigger | Call | What goes |
 |---------|------|-----------|
-| A memory-pressure notice, coalesced to the strongest level and applied before the next frame (ADR-0305) | `RasterBackend::reclaim(level)` | `Moderate`: the transient class, and the cache class down to half the budget, oldest first, what the last draw used kept. `Critical`: the transient and cache classes whole, the glyph atlas, the fragment programs, batch and segment scratch, clip masks, each shown window's spare once, and the blit's bind groups, pipelines and sampler. The painter's built-in pipelines, the external textures and a shown window's committed target stay; a hidden window released both its images when it was hidden |
+| A memory-pressure notice, coalesced to the strongest level and applied before the next frame (ADR-0305) | `RasterBackend::reclaim(level)` | `Moderate`: the transient class, and the cache class down to half the budget, oldest first, what the last draw used kept. `Critical`: the transient and cache classes whole, the glyph atlas, the pipelines of fragment programs nobody registered, batch and segment scratch, clip masks, each shown window's spare once, and the blit's bind groups, pipelines and sampler. The painter's built-in pipelines, the pipelines of registered programs (ADR-0456 §1), the external textures and a shown window's committed target stay; a hidden window released both its images when it was hidden |
 | No slot is shown | `FramePainter::release_transient`, from `GpuContext::set_visibility` and `detach` | The transient class: pooled buffers and uniform rings, idle layer targets, the idle multisample attachments, early-Z and 3D attachments, the frame graph's and replay's transients, clip masks, batch and segment scratch |
 | No slot drew for `IDLE_RECLAIM_AFTER` on the executor's clock | `RasterBackend::reclaim_transient`, once per idle stretch (`executor/idle.rs`) | The same transient class, and each window's spare while a `Critical` notice holds: until a `Moderate` notice, or until `IDLE_EVICTION_DRAWS` draws pass with no new `Critical`. A window drawing under the notice keeps its one new candidate as the spare at the commit, so the notice costs one allocation, not one a frame |
 
@@ -766,9 +767,14 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   tessellates in local space and draws one instance over the mesh
   (`DrawBatcher::draw_shaded_tessellation`, `GradientRun::mesh`); the `path_*` and `shape_*` rows
   of `gradients_read_back_as_specified` read each.
-- **The blend mode is pipeline state.** `GradientPipelines` caches one pipeline per
-  `(GradientKind, BlendMode)`; a `GradientRun` carries the mode beside the scissor, and the
-  fragment emits premultiplied colour.
+- **The blend mode chooses the pipeline.** `GradientPipelines` caches one pipeline per
+  `(GradientKind, BlendKey, Samples)`, and the shape's `PipelineVariants` one per
+  `(BlendKey, Samples)`. A mode with a fixed-function state of its own is `BlendKey::Fixed`. On
+  a device with `DUAL_SOURCE_BLENDING` the seven `FOLDED_MODES` share `BlendKey::Folded`, whose
+  fragment stage reads the draw's mode: a gradient's from bits 8 to 12 of its instance flags
+  (`folded_mode_flags`), a shape's from the second word of its batch's clip uniform (ADR-0456
+  §2). A `GradientRun` carries the mode beside the scissor, and the fragment emits premultiplied
+  colour.
 - **Stops are bounded.** Stops live in an `Rgba32Float` texture (GLES 3.0 and WebGL2 have no
   fragment storage buffers), searched by a bounded binary search (`stops.wgsl`). A draw takes at
   most `MAX_GRADIENT_STOPS`; more is `PreparedResourceLimit`, never truncation.

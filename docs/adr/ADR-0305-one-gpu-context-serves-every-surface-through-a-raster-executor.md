@@ -26,10 +26,11 @@
   [ADR-0375](ADR-0375-before-the-first-release-a-pull-request-runs-a-fixed-gate-and-no-api-contract-gate.md)
   for the `xtask send-positions` gate only (Confirmation): the rule stands and its reader confirms
   it.
-  [ADR-0420](ADR-0420-a-contexts-worker-builds-every-keyed-pipeline-ahead-of-the-frames.md)
+  [ADR-0456](ADR-0456-off-frame-pipeline-warmup-folds-dual-source-blends-and-retains-precompiled-programs.md)
   for §1's warm-up and cache-save clauses only (which pipelines the worker builds, who builds a
   second format and the keyed variants, where a worker's panic lands, what a device rebuild
-  orders, and when the pipeline cache is saved).
+  orders, and when the pipeline cache is saved; ADR-0420 replaced them first, and ADR-0456
+  supersedes it).
   [ADR-0480](ADR-0480-a-full-glyph-page-grows-before-it-evicts-and-evicts-only-at-the-device-limit.md)
   for §1's clause "An atlas entry ages by queue submission" for the glyph atlas only (how a full
   glyph page makes room, and which glyphs a frame may evict).

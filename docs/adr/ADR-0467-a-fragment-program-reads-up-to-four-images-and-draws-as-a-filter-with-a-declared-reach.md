@@ -3,7 +3,7 @@
 - **Status:** Proposed (2026-12-16)
 - **Date:** 2026-12-16
 - **Related:** [ADR-0456](ADR-0456-off-frame-pipeline-warmup-folds-dual-source-blends-and-retains-precompiled-programs.md)
-  (§1, a program precompiled off the frame: its spec gains the program's use),
+  (§1, a program registered and built off the frame: its `ProgramDraws` gains the program's use),
   [ADR-0429](ADR-0429-a-frames-image-filters-and-path-shadows-lower-onto-one-render-graph-before-replay.md)
   (an image filter lowers onto the frame graph: a program filter is one more pass kind),
   [ADR-0447](ADR-0447-a-subtrees-filter-and-its-group-blend-are-paint-effects.md) (§5, a filter's
@@ -120,8 +120,8 @@ and its `uv` is normalised over those bounds.
 ### §3. Pipelines, keys and refusals
 
 A program's pipeline key gains its use (`Paint`, `Filter`, `Mask`) and the target's sample count
-and format, and ADR-0456 §1's `ProgramPrecompileSpec` gains the same fields, so a program
-precompiled for a filter is a filter pipeline. The bind-group layout stays one for every program
+and format, and ADR-0456 §1's `ProgramDraws` gains the same fields, so a program registered
+for a filter is built as a filter pipeline. The bind-group layout stays one for every program
 and use.
 
 A program refused at replay fails closed:
@@ -162,7 +162,7 @@ change, and the old names go.
 - Refusal tests: `try_f32(_, f32::NAN)`, `try_image` with a slot past 3, and `try_program` with a
   reach of 300 return `FragmentShaderError`; a filter whose slot image is missing draws nothing
   and counts one `shader_images_missing`.
-- A precompile test: a program precompiled for `Filter` draws its first filter frame with the
+- A registration test: a program registered for `Filter` draws its first filter frame with the
   painter's pipeline-build count (`crates/flui-engine/src/frame/painter_reports.rs:65`) at 0.
 
 ## Pros and cons of the options
@@ -191,4 +191,4 @@ change, and the old names go.
 ### 5. Layout per program
 
 - Good, because a program declares any number of images.
-- Bad, because the pipeline cache and the precompile spec gain a layout per program.
+- Bad, because the pipeline cache and `ProgramDraws` gain a layout per program.

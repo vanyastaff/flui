@@ -1,9 +1,10 @@
 //! Pipeline cache persistence, background worker warm-up ordering, and shared
-//! [`FramePainter`] checkout and panic recovery (`ADR-0420 §2`, `ADR-0305 §7`).
+//! [`FramePainter`] checkout and panic recovery (`ADR-0456 §6`, `ADR-0305 §7`).
 
 use std::sync::Arc;
 
 use flui_foundation::panic::FirstPanic;
+use flui_painting::paint::FragmentProgram;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::pipelines::{
@@ -18,13 +19,13 @@ use crate::{
     executor::SlotId,
     gpu_context::{GpuContext, slots::ContextSlot},
     painter::FramePainter,
-    pipelines::{WarmupScope, library::PipelineLibrary},
+    pipelines::{WarmupScope, library::PipelineLibrary, registered::ProgramDraws},
 };
 
 impl GpuContext {
     /// Create the driver's pipeline cache from the data `storage` kept for
     /// this adapter, and save the cache's data there as the pipeline worker
-    /// builds (ADR-0420 §2), off the frame path. A driver without a disk
+    /// builds (ADR-0456 §6), off the frame path. A driver without a disk
     /// cache of its own (Android's Vulkan drivers) then compiles a pipeline
     /// once, not at every launch.
     ///
@@ -86,13 +87,14 @@ impl GpuContext {
     }
 
     /// Orders from the context's worker what it lacks of `format`'s
-    /// pipelines, to `scope` (ADR-0420 §2). wasm32 builds on the frame.
+    /// pipelines, to `scope` (ADR-0456 §6). wasm32 builds between frames
+    /// instead ([`GpuContext::step_warmup`]).
     #[cfg_attr(
         target_arch = "wasm32",
         expect(
             clippy::unused_self,
             clippy::needless_pass_by_ref_mut,
-            reason = "wasm32 has no thread to warm pipelines on; the frame builds them"
+            reason = "wasm32 has no thread to warm pipelines on; `step_warmup` builds them"
         )
     )]
     pub(crate) fn warm_pipelines(&mut self, format: wgpu::TextureFormat, scope: WarmupScope) {
@@ -148,6 +150,7 @@ impl GpuContext {
             } else {
                 scope
             };
+            warmup.set_programs(&self.programs);
             let ordered = warmup.order(format, scope, start);
             #[cfg(test)]
             if ordered && !has_format {
@@ -219,19 +222,57 @@ impl GpuContext {
             let needed =
                 (!has_library && warmup.owes_library()) || (!has_format && warmup.owes(format));
             let warmed = if needed { warmup.wait() } else { warmup.poll() };
-            match warmed {
-                Some(Warmed::Library(library)) => match self.library_mut() {
+            let Some(warmed) = warmed else {
+                return;
+            };
+            self.take_warmed(warmed);
+        }
+    }
+
+    /// Waits for every library and set the worker owes and takes them, so
+    /// the sets a registration builds into are every set an earlier order
+    /// asked for: an answer to an order sent before the registration
+    /// carries the list of that order (ADR-0456 §1). A panic of the worker
+    /// is logged and discarded: the frames build what it had not reached.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn take_owed(&mut self) {
+        let mut caught = FirstPanic::new();
+        caught.contain(|| {
+            while let Some(warmup) = self.warmup.as_mut()
+                && warmup.owes_a_first_set()
+                && let Some(warmed) = warmup.wait()
+            {
+                self.take_warmed(warmed);
+            }
+        });
+        if let Some(payload) = caught.into_payload() {
+            crate::pipelines::discard_logged(
+                payload,
+                "the pipeline warm-up panicked; frames build the pipelines it had not reached",
+            );
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn take_warmed(&mut self, warmed: Warmed) {
+        let programs = self.programs.clone();
+        match warmed {
+            Warmed::Library(mut library) => {
+                library.adopt_programs(&programs);
+                match self.library_mut() {
                     Some(held) => held.adopt_library(library),
                     None => self.pipelines = Some(library),
-                },
-                Some(Warmed::Set(format, set)) => match self.library_mut() {
+                }
+            }
+            Warmed::Set(format, mut set) => {
+                set.adopt_programs(&programs);
+                match self.library_mut() {
                     Some(held) => held.adopt(format, *set),
                     None => drop(set),
-                },
-                #[cfg(test)]
-                Some(Warmed::Settled(_)) => {}
-                None => return,
+                }
             }
+            #[cfg(test)]
+            Warmed::Settled(_) => {}
         }
     }
 
@@ -243,7 +284,6 @@ impl GpuContext {
     )]
     fn adopt_warmed(&mut self, _format: wgpu::TextureFormat) {}
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn library_mut(&mut self) -> Option<&mut PipelineLibrary> {
         match self.painter.as_mut() {
             Some(painter) => Some(painter.pipelines_mut()),
@@ -261,7 +301,7 @@ impl GpuContext {
     }
 
     /// Check out the shared painter retargeted to `format` and `size`,
-    /// ordering and adopting warmed pipelines first (ADR-0420 §1, §2).
+    /// ordering and adopting warmed pipelines first (ADR-0456 §5, §6).
     pub(super) fn take_painter(
         &mut self,
         format: wgpu::TextureFormat,
@@ -311,6 +351,9 @@ impl GpuContext {
         );
         #[cfg(test)]
         let sets_before = painter.pipeline_sets_built();
+        // A set the frame or the worker built before a registration takes
+        // the list here; what it lacks of it, the draw builds.
+        painter.pipelines_mut().adopt_programs(&self.programs);
         painter.set_pass_profiling(self.pass_profiling);
         painter.retarget(format);
         // A window frame sets its window's headroom; any other frame has none.
@@ -345,27 +388,128 @@ impl GpuContext {
         });
     }
 
-    /// Validate and pre-compile `program` into this context's AOT pipeline
-    /// library ahead of frame execution.
+    /// Registers `draws`' program, whose pipelines this context builds ahead
+    /// of the frames that draw it, in every format it draws to, and keeps
+    /// through a memory trim and a device rebuild until
+    /// [`Self::unregister_fragment_program`] (ADR-0456 §1). Draws of a
+    /// program registered before take its place, and the pipelines only
+    /// the earlier draws asked for go.
+    ///
+    /// The sets this context holds build the pipelines now, after the sets
+    /// the pipeline worker still owes them arrive; a panic of the worker
+    /// found while waiting is logged and discarded, and the frames build
+    /// what it had not reached. Every set made later (a new format's, a
+    /// rebuilt device's) carries them when the worker hands it over, or
+    /// keeps each with the registration from the frame that first draws it
+    /// where no worker serves the context.
     ///
     /// # Errors
     /// [`Error::InvalidFragmentShader`](crate::error::Error::InvalidFragmentShader)
-    /// when `naga` validation rejects `program`.
-    pub fn precompile_fragment_program(
-        &mut self,
-        program: &flui_painting::paint::FragmentProgram,
-    ) -> Result<()> {
-        if self.painter.is_none() {
-            let painter = self.take_painter(
-                wgpu::TextureFormat::Rgba8Unorm,
-                (1, 1),
-                WarmupScope::FirstFrame,
-            );
-            self.painter = Some(painter);
+    /// when `naga` rejects the program, or the device binds no fragment
+    /// program, and
+    /// [`Error::RegisteredProgramLimit`](crate::error::Error::RegisteredProgramLimit)
+    /// when the context keeps [`crate::MAX_REGISTERED_PROGRAMS`] other
+    /// programs; nothing is registered then.
+    pub fn register_fragment_program(&mut self, draws: ProgramDraws) -> Result<()> {
+        let program = draws.program();
+        crate::pipelines::fragment_program::validate_program(program)?;
+        if !crate::pipelines::set::draws_fragment_programs(self.domain.device()) {
+            return Err(crate::error::Error::InvalidFragmentShader {
+                label: program.label().to_owned(),
+                reason: "the device binds no fragment program".to_owned(),
+            });
         }
-        let Some(painter) = self.painter.as_mut() else {
-            unreachable!("BUG: painter installed immediately above");
+        self.programs = self.programs.with(draws)?;
+        if self.rebuilding || self.domain.is_lost() {
+            return Ok(());
+        }
+        // The sets an order sent before this registration answers with carry
+        // that order's list: they are taken first, so the build below
+        // reaches them (ADR-0456 §1).
+        #[cfg(not(target_arch = "wasm32"))]
+        self.take_owed();
+        self.hand_programs_on();
+        let domain = Arc::clone(&self.domain);
+        match self.library_mut() {
+            Some(library) => library.build_programs(domain.device()),
+            None => Ok(()),
+        }
+    }
+
+    /// Lets go of `program`'s registration and the pipelines it kept;
+    /// nothing when it is not registered. A frame that draws it again builds
+    /// what it draws with. It waits for nothing: a set the worker hands
+    /// over later takes the list as the context adopts it.
+    pub fn unregister_fragment_program(&mut self, program: &FragmentProgram) {
+        self.programs = self.programs.without(program.id());
+        if self.rebuilding || self.domain.is_lost() {
+            return;
+        }
+        self.hand_programs_on();
+    }
+
+    /// Gives the registered list to the worker's next orders and to every
+    /// set this context holds, building nothing.
+    fn hand_programs_on(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(warmup) = self.warmup.as_mut() {
+            warmup.set_programs(&self.programs);
+        }
+        let programs = self.programs.clone();
+        if let Some(library) = self.library_mut() {
+            library.adopt_programs(&programs);
+        }
+    }
+
+    /// Builds, for about `budget`, what the sets this context holds left to
+    /// first use, where no worker builds it: on wasm32, which has no thread,
+    /// and on a context whose worker the OS refused or that ended
+    /// (ADR-0456 §4). A call builds at least one pipeline when any is left,
+    /// and answers whether it stopped before the end of the lists; a context
+    /// a worker serves builds nothing here and answers `false`.
+    ///
+    /// On wasm32 the executor's turn that drew calls it with a 2 ms budget.
+    pub fn step_warmup(&mut self, budget: web_time::Duration) -> bool {
+        if self.rebuilding || self.domain.is_lost() {
+            return false;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if self
+                .warmup
+                .as_ref()
+                .is_some_and(crate::pipelines::warmup::PipelineWarmup::serves)
+            {
+                return false;
+            }
+            while let Some(warmed) = self
+                .warmup
+                .as_mut()
+                .and_then(crate::pipelines::warmup::PipelineWarmup::poll)
+            {
+                self.take_warmed(warmed);
+            }
+        }
+        let started = web_time::Instant::now();
+        let domain = Arc::clone(&self.domain);
+        let device = domain.device();
+        let Some(library) = self.library_mut() else {
+            return false;
         };
-        painter.precompile_fragment_program(program)
+        let mut built = false;
+        for set in library.sets_mut() {
+            for which in set.deferred(device) {
+                if built && started.elapsed() >= budget {
+                    return true;
+                }
+                built |= set.build_deferred(device, which) > 0;
+            }
+        }
+        false
     }
 }
+
+/// The slice of a frame the web's executor gives [`GpuContext::step_warmup`]
+/// after each turn that drew (ADR-0456 §4): an eighth of a 60 Hz frame.
+#[cfg(target_arch = "wasm32")]
+pub(super) const STEP_AFTER_A_FRAME: web_time::Duration = web_time::Duration::from_millis(2);

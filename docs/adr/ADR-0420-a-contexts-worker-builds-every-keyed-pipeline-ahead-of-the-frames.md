@@ -1,8 +1,14 @@
 # ADR-0420: A context's worker builds every keyed pipeline ahead of the frames, and one seam creates and counts them
 
-- **Status:** Accepted (2026-12-08)
+- **Status:** Superseded (2026-12-19)
 - **Date:** 2026-12-08
-- **Superseded-by:** [ADR-0454](ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md) for the sentence that counts the key space as kinds times blend modes and for its deferred list's contents and counts: the families a segment's runs bind are built at two sample counts, and their four-sample pipelines join the list (ADR-0454 §1)
+- **Superseded-by:** [ADR-0456](ADR-0456-off-frame-pipeline-warmup-folds-dual-source-blends-and-retains-precompiled-programs.md)
+  in full: it states the whole rule, this record's creation seam as its §5 and its worker as its
+  §6, with the first set, the deferred list, the fold of seven blend modes, an application's
+  registered programs and the warm-up without a thread as they are built. Before it,
+  [ADR-0454](ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md)
+  §1 replaced the sentence that counts the key space as kinds times blend modes and the deferred
+  list's contents and counts.
 - **Supersedes:** [ADR-0305](ADR-0305-one-gpu-context-serves-every-surface-through-a-raster-executor.md)
   §1's warm-up and cache-save clauses only (which pipelines the worker builds, who builds a second
   format and the keyed variants, where a worker's panic lands, what a device rebuild orders, and

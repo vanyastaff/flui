@@ -185,6 +185,11 @@ mod tests {
                 assert_numbers_match(shader, text, false);
             }
         }
+        // The folded assemblies switch on the modes the record encodes with
+        // `folded_mode_number` (ADR-0456 §2).
+        for (shader, sources) in shaders::COVERAGE_SHADERS {
+            assert_numbers_match(shader, &sources.folded_modes(), false);
+        }
     }
 
     /// The declaration order `as u32` reads is the order of
@@ -197,6 +202,57 @@ mod tests {
                 u32::try_from(index).expect("29 modes fit in u32"),
                 "{mode:?}"
             );
+        }
+    }
+
+    /// A gradient's folded mode sits in its instance's flags word at the
+    /// shift the WGSL reader takes, above every bit `pack_gradient_flags`
+    /// writes and within the reader's five-bit mask, so the word gives both
+    /// back (ADR-0456 §2).
+    ///
+    /// Red-check: change the shift in either language and the shader's line
+    /// no longer matches; lower it to 2 and the tile and colour-space bits
+    /// read back wrong.
+    #[test]
+    fn a_gradients_folded_mode_reads_back_from_its_own_bits_of_the_flags_word() {
+        use flui_painting::paint::{GradientColorSpace, TileMode};
+
+        use crate::record::effects::gradient::{
+            GRADIENT_FOLDED_MODE_SHIFT, folded_mode_flags, pack_gradient_flags,
+        };
+
+        let coverage = include_str!("include/coverage.wgsl");
+        assert!(coverage.contains(&format!(
+            "const GRADIENT_FOLDED_MODE_SHIFT: u32 = {GRADIENT_FOLDED_MODE_SHIFT}u;"
+        )));
+        assert!(coverage.contains("return (flags >> GRADIENT_FOLDED_MODE_SHIFT) & 31u;"));
+        let below_the_mode = (1_u32 << GRADIENT_FOLDED_MODE_SHIFT) - 1;
+        for tile_mode in [
+            TileMode::Clamp,
+            TileMode::Repeat,
+            TileMode::Mirror,
+            TileMode::Decal,
+        ] {
+            for color_space in [
+                GradientColorSpace::Srgb,
+                GradientColorSpace::LinearSrgb,
+                GradientColorSpace::Oklab,
+            ] {
+                let packed = pack_gradient_flags(tile_mode, color_space);
+                for mode in crate::pipelines::variants::FOLDED_MODES {
+                    let word = packed | folded_mode_flags(mode);
+                    assert_eq!(
+                        word & below_the_mode,
+                        packed,
+                        "{tile_mode:?} {color_space:?}"
+                    );
+                    assert_eq!(
+                        (word >> GRADIENT_FOLDED_MODE_SHIFT) & 31,
+                        blend_mode_number(mode),
+                        "{mode:?}"
+                    );
+                }
+            }
         }
     }
 }

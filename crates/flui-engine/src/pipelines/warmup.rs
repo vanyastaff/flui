@@ -1,5 +1,5 @@
 //! The worker that builds a context's pipelines ahead of its frames
-//! (ADR-0420 §2).
+//! (ADR-0456 §6).
 //!
 //! Driver compilation dominates a cold first frame: the eager set
 //! `PipelineSet::new` builds takes tens of milliseconds to hundreds on a
@@ -9,8 +9,10 @@
 //! device's `Arc`: for each format a slot names, first the set a first frame
 //! draws with, then, for a format that asks for it, every pipeline the set
 //! left to first use ([`PipelineSet::deferred`]), handing a copy of the set
-//! over as it grows. wasm32 has no thread to build on, and there the frame
-//! builds what it draws with.
+//! over as it grows. Each order carries the context's registered programs,
+//! whose pipelines the worker builds into a set before it answers with it.
+//! wasm32 has no thread to build on: there the context builds the same lists
+//! between frames (`GpuContext::step_warmup`).
 //!
 //! Pipelines cross between the two threads by value: orders go down one
 //! channel and what was built comes back on another, so the frame's thread
@@ -34,7 +36,7 @@ use crate::{
     device::domain::DeviceDomain,
     pipelines::{
         PipelineDevice, WarmupScope, deferred::DeferredPipeline, discard_logged,
-        library::PipelineLibrary, set::PipelineSet, store::PipelineStore,
+        library::PipelineLibrary, registered::Programs, set::PipelineSet, store::PipelineStore,
     },
 };
 
@@ -50,17 +52,30 @@ pub(crate) enum WarmupStart {
     Held(Box<PipelineSet>),
 }
 
+/// What a context sends its warm-up worker.
+enum Message {
+    /// Build or grow `format`'s set.
+    Build(Order),
+    /// Replace the registered programs every held set keeps (ADR-0456 §1), so
+    /// unregistered or narrowed-away pipelines leave the worker's sets without
+    /// waiting for another build order.
+    Programs(Programs),
+}
+
 /// What a context asks its warm-up to build.
 struct Order {
     format: wgpu::TextureFormat,
     scope: WarmupScope,
     start: WarmupStart,
+    /// The programs the context registered when it ordered, whose pipelines
+    /// the answer carries (ADR-0456 §1).
+    programs: Programs,
     #[cfg(test)]
     panics: bool,
     /// The last sender of the orders, which the worker drops as it starts
     /// this order's set: the context going while a set is built.
     #[cfg(test)]
-    closes: Option<mpsc::Sender<Order>>,
+    closes: Option<mpsc::Sender<Message>>,
 }
 
 /// What the worker hands back.
@@ -95,7 +110,7 @@ const HAND_OVER_EVERY: u32 = 16;
 /// order, so its device's pipelines are not ordered again and the frames
 /// build what they lack.
 pub(crate) struct PipelineWarmup {
-    orders: Option<mpsc::Sender<Order>>,
+    orders: Option<mpsc::Sender<Message>>,
     built: mpsc::Receiver<Warmed>,
     worker: Option<std::thread::JoinHandle<()>>,
     /// The formats whose set an order asked for (a [`WarmupStart::Set`], or
@@ -107,6 +122,8 @@ pub(crate) struct PipelineWarmup {
     /// The widest scope each format was ordered with: what the worker holds
     /// or is building, whatever the context has kept of it.
     ordered: Vec<(wgpu::TextureFormat, WarmupScope)>,
+    /// The programs the context registered, which each order carries.
+    programs: Programs,
     /// How many orders the worker was given, and how many it has reported
     /// built.
     #[cfg(test)]
@@ -138,6 +155,7 @@ impl PipelineWarmup {
                 owed: Vec::new(),
                 owes_library: false,
                 ordered: Vec::new(),
+                programs: Programs::default(),
                 #[cfg(test)]
                 sent: 0,
                 #[cfg(test)]
@@ -147,6 +165,27 @@ impl PipelineWarmup {
                 #[cfg(test)]
                 panic_in_next_order: false,
             })
+    }
+
+    /// The programs the orders from now on carry, and the programs the
+    /// worker's held sets keep: their pipelines are in every set the worker
+    /// answers with or hands over, and any pipeline a narrowing or
+    /// unregistration dropped leaves the worker's sets (ADR-0456 §1).
+    pub(crate) fn set_programs(&mut self, programs: &Programs) {
+        if self.programs.is(programs) || (self.programs.is_empty() && programs.is_empty()) {
+            return;
+        }
+        self.programs = programs.clone();
+        if let Some(orders) = self.orders.as_ref()
+            && orders
+                .send(Message::Programs(self.programs.clone()))
+                .is_ok()
+        {
+            #[cfg(test)]
+            {
+                self.sent += 1;
+            }
+        }
     }
 
     /// Makes the worker panic in the next order it is given.
@@ -180,12 +219,13 @@ impl PipelineWarmup {
             format,
             scope,
             start,
+            programs: self.programs.clone(),
             #[cfg(test)]
             panics: std::mem::take(&mut self.panic_in_next_order),
             #[cfg(test)]
             closes: None,
         };
-        if orders.send(order).is_err() {
+        if orders.send(Message::Build(order)).is_err() {
             return false;
         }
         #[cfg(test)]
@@ -207,6 +247,17 @@ impl PipelineWarmup {
         true
     }
 
+    /// Whether the worker takes orders: `false` once it has ended, whether
+    /// or not a [`Self::poll`] or [`Self::wait`] has found that yet. Its
+    /// thread finishes only on a panic while this warm-up lives.
+    pub(crate) fn serves(&self) -> bool {
+        self.orders.is_some()
+            && self
+                .worker
+                .as_ref()
+                .is_some_and(|worker| !worker.is_finished())
+    }
+
     /// Whether `format` is already ordered to `scope` or a wider one.
     pub(crate) fn covers(&self, format: wgpu::TextureFormat, scope: WarmupScope) -> bool {
         self.ordered
@@ -225,7 +276,6 @@ impl PipelineWarmup {
     }
 
     /// Whether a library or a set is ordered and not yet received.
-    #[cfg(test)]
     pub(crate) fn owes_a_first_set(&self) -> bool {
         self.owes_library || !self.owed.is_empty()
     }
@@ -278,14 +328,24 @@ impl PipelineWarmup {
 
     /// Waits until the worker has built every order so far and saved the
     /// pipeline cache, keeping what it built for the context to take; a
-    /// panic of the worker is left for the frame that finds it.
+    /// panic of the worker is left for the frame that finds it, once the
+    /// worker's thread has finished unwinding.
     #[cfg(test)]
     pub(crate) fn settle(&mut self) {
         while self.settled < self.sent {
             match self.built.recv() {
                 Ok(Warmed::Settled(through)) => self.settled = through,
                 Ok(warmed) => self.waited.push_back(warmed),
-                Err(mpsc::RecvError) => return,
+                Err(mpsc::RecvError) => {
+                    while self
+                        .worker
+                        .as_ref()
+                        .is_some_and(|worker| !worker.is_finished())
+                    {
+                        std::thread::yield_now();
+                    }
+                    return;
+                }
             }
         }
     }
@@ -340,14 +400,14 @@ struct Growing {
     unsent: u32,
 }
 
-/// Moves every order the context has sent into `waiting`. `false` once the
+/// Moves every message the context has sent into `waiting`. `false` once the
 /// context has closed the channel: the worker ends then, whatever orders it
 /// holds, since std's channel still delivers what was sent before the
 /// close and each of those would be a first set built for nobody.
-fn take_orders(orders: &mpsc::Receiver<Order>, waiting: &mut VecDeque<Order>) -> bool {
+fn take_orders(orders: &mpsc::Receiver<Message>, waiting: &mut VecDeque<Message>) -> bool {
     loop {
         match orders.try_recv() {
-            Ok(order) => waiting.push_back(order),
+            Ok(message) => waiting.push_back(message),
             Err(mpsc::TryRecvError::Empty) => return true,
             Err(mpsc::TryRecvError::Disconnected) => return false,
         }
@@ -364,13 +424,13 @@ fn take_orders(orders: &mpsc::Receiver<Order>, waiting: &mut VecDeque<Order>) ->
 fn work(
     domain: &DeviceDomain,
     store: Option<&PipelineStore>,
-    orders: &mpsc::Receiver<Order>,
+    orders: &mpsc::Receiver<Message>,
     hand_over: &mpsc::Sender<Warmed>,
 ) {
     let device = domain.device();
     let gpu = PipelineDevice::ahead(device, store.map(PipelineStore::cache));
     let mut sets: Vec<(wgpu::TextureFormat, PipelineSet)> = Vec::new();
-    let mut waiting: VecDeque<Order> = VecDeque::new();
+    let mut waiting: VecDeque<Message> = VecDeque::new();
     let mut growing: VecDeque<Growing> = VecDeque::new();
     // Whether anything was built or ordered since the last save.
     let mut unsaved = false;
@@ -395,13 +455,22 @@ fn work(
                 let _ = hand_over.send(Warmed::Settled(settled));
             }
             match orders.recv() {
-                Ok(order) => waiting.push_back(order),
+                Ok(message) => waiting.push_back(message),
                 Err(mpsc::RecvError) => return,
             }
             continue;
         }
-        if let Some(order) = waiting.pop_front() {
+        if let Some(message) = waiting.pop_front() {
             taken += 1;
+            let order = match message {
+                Message::Build(order) => order,
+                Message::Programs(programs) => {
+                    for (_, set) in &mut sets {
+                        set.adopt_programs(&programs);
+                    }
+                    continue;
+                }
+            };
             #[cfg(test)]
             assert!(!order.panics, "injected panic in a pipeline warm-up");
             #[cfg(test)]
@@ -418,7 +487,10 @@ fn work(
             let builds_set = known.is_none() && held.is_none();
             let index = match (known, held) {
                 (Some(index), Some(held)) => {
-                    // What the frames built since is kept, not built again.
+                    // What the frames built since is kept, not built again:
+                    // the order's list first, so the programs the context
+                    // built for it are among what this set takes.
+                    sets[index].1.adopt_programs(&order.programs);
                     sets[index].1.absorb(*held);
                     index
                 }
@@ -438,6 +510,12 @@ fn work(
                     sets.len() - 1
                 }
             };
+            // The registered programs are part of what the answer carries:
+            // a frame after a device rebuild draws them with what the
+            // worker built.
+            let set = &mut sets[index].1;
+            set.adopt_programs(&order.programs);
+            set.build_deferred(device, DeferredPipeline::Programs);
             let set = &sets[index].1;
             let answer = answers_with_library.map(|with_library| {
                 if with_library {
@@ -485,7 +563,8 @@ fn work(
                 .saturating_add(set.build_deferred(device, which));
         }
         let finished = next.is_none() || held.left.is_empty();
-        if held.unsent > 0 && (finished || held.unsent >= HAND_OVER_EVERY) {
+        let at_once = next.is_some_and(DeferredPipeline::hands_over_at_once);
+        if held.unsent > 0 && (finished || at_once || held.unsent >= HAND_OVER_EVERY) {
             held.unsent = 0;
             let warmed = Warmed::Set(held.format, Box::new(set.clone()));
             if hand_over.send(warmed).is_err() {
@@ -536,10 +615,10 @@ fn save(domain: &DeviceDomain, store: Option<&PipelineStore>) {
 mod tests {
     use std::sync::{Arc, mpsc};
 
-    use super::{Order, PipelineWarmup, Warmed, WarmupStart};
+    use super::{Message, Order, PipelineWarmup, Warmed, WarmupStart};
     use crate::{
         device::domain::DeviceDomain,
-        pipelines::{WarmupScope, set::PipelineSet},
+        pipelines::{WarmupScope, registered::Programs, set::PipelineSet},
     };
 
     const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -568,8 +647,9 @@ mod tests {
     }
 
     /// How many times the worker hands a set over while it builds every
-    /// deferred pipeline of `set`: after each [`super::HAND_OVER_EVERY`]
-    /// pipelines, and once more for what is left when the list is done.
+    /// deferred pipeline of `set`: after each entry of the head of the list,
+    /// after each [`super::HAND_OVER_EVERY`] pipelines of the rest, and once
+    /// more for what is left when the list is done.
     fn hand_overs_of_a_key_space(set: &PipelineSet, domain: &DeviceDomain) -> usize {
         let mut set = set.clone();
         let deferred = set.deferred(domain.device());
@@ -577,7 +657,9 @@ mod tests {
         let (mut unsent, mut hand_overs) = (0, 0);
         for (index, which) in deferred.into_iter().enumerate() {
             unsent += set.build_deferred(domain.device(), which);
-            if unsent > 0 && (index == last || unsent >= super::HAND_OVER_EVERY) {
+            if unsent > 0
+                && (index == last || which.hands_over_at_once() || unsent >= super::HAND_OVER_EVERY)
+            {
                 unsent = 0;
                 hand_overs += 1;
             }
@@ -747,13 +829,14 @@ mod tests {
             (SECOND, WarmupScope::FirstFrame, WarmupStart::Set),
         ]) {
             orders
-                .send(Order {
+                .send(Message::Build(Order {
                     format,
                     scope,
                     start,
+                    programs: Programs::default(),
                     panics: false,
                     closes: None,
-                })
+                }))
                 .expect("the worker takes orders");
             settle(through);
         }
@@ -824,13 +907,14 @@ mod tests {
         let (hand_over, built) = mpsc::channel();
         for (format, start) in [(FORMAT, WarmupStart::Library), (SECOND, WarmupStart::Set)] {
             orders
-                .send(Order {
+                .send(Message::Build(Order {
                     format,
                     scope: WarmupScope::EveryKey,
                     start,
+                    programs: Programs::default(),
                     panics: false,
                     closes: None,
-                })
+                }))
                 .expect("the channel is open");
         }
         drop(orders);
@@ -856,14 +940,15 @@ mod tests {
         let (hand_over, built) = mpsc::channel();
         let last = orders.clone();
         orders
-            .send(Order {
+            .send(Message::Build(Order {
                 format: FORMAT,
                 scope: WarmupScope::EveryKey,
                 start: WarmupStart::Library,
+                programs: Programs::default(),
                 panics: false,
                 // The worker drops the last sender as it starts the set.
                 closes: Some(last),
-            })
+            }))
             .expect("the channel is open");
         drop(orders);
         super::work(&domain, None, &taken, &hand_over);
@@ -954,6 +1039,88 @@ mod tests {
             Arc::strong_count(&domain),
             1,
             "the worker ended, and let the device go, before the drop returned"
+        );
+    }
+
+    /// The next set the worker hands over, past its reports of being idle.
+    fn next_set(warmup: &mut PipelineWarmup) -> Box<PipelineSet> {
+        loop {
+            match warmup.wait() {
+                Some(Warmed::Set(format, set)) => {
+                    assert_eq!(format, FORMAT);
+                    return set;
+                }
+                Some(Warmed::Settled(_)) => {}
+                Some(Warmed::Library(_)) => panic!("a set was ordered"),
+                None => panic!("the worker ended"),
+            }
+        }
+    }
+
+    /// A held set whose registered program the frame thread built, ordered
+    /// under the list that registers it, keeps that pipeline in the
+    /// worker's set: the worker takes the order's list before the set, so
+    /// it builds the program no second time.
+    ///
+    /// Red-check: absorb the held set before `adopt_programs` in `work` and
+    /// the set the worker hands over holds a pipeline it built again.
+    #[test]
+    fn a_held_sets_registered_program_is_not_built_again_by_the_worker() {
+        let Some((mut warmup, domain)) = warmup_or_skip("held program") else {
+            return;
+        };
+        let device = domain.device();
+        assert!(warmup.order(FORMAT, WarmupScope::FirstFrame, WarmupStart::Set));
+        let mut held = next_set(&mut warmup);
+        let program = flui_painting::paint::FragmentProgram::try_new(
+            "held",
+            "fn flui_fragment(_fc: vec2<f32>, _uv: vec2<f32>) -> vec4<f32> {
+                return vec4<f32>(0.0, 0.5, 0.0, 1.0);
+            }",
+            0,
+        )
+        .expect("a constant colour is a valid fragment program");
+        let listed = Programs::default()
+            .with(crate::ProgramDraws::new(program.clone()))
+            .expect("an empty list takes a program");
+        held.adopt_programs(&listed);
+        held.build_programs(device).expect("the program compiles");
+        let key = (
+            program.id().get(),
+            flui_painting::paint::BlendMode::SrcOver,
+            crate::pipelines::fragment_program::ProgramGeometry::Quad,
+        );
+        let registered = |set: &PipelineSet| {
+            set.fragment_programs
+                .as_ref()
+                .and_then(|cache| cache.registered_pipelines().get(&key).cloned())
+        };
+        let built = registered(&held).expect("the frame thread built the program");
+
+        warmup.set_programs(&listed);
+        assert!(warmup.order(
+            FORMAT,
+            WarmupScope::EveryKey,
+            WarmupStart::Held(Box::new(held.to_grow())),
+        ));
+        let grown = next_set(&mut warmup);
+        assert!(
+            registered(&grown) == Some(built),
+            "the worker kept the pipeline the frame thread built"
+        );
+
+        // Dropping the registration tells the worker without another build
+        // order, so its held set lets go of the program list and its pipelines
+        // once earlier hand-overs in the channel are drained.
+        drop(held);
+        drop(grown);
+        warmup.set_programs(&Programs::default());
+        warmup.settle();
+        while warmup.poll().is_some() {}
+        assert_eq!(
+            listed.strong_count(),
+            1,
+            "the worker's held set dropped the unregistered program list"
         );
     }
 }

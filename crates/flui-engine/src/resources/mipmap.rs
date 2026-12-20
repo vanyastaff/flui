@@ -4,7 +4,7 @@
 //! painter's [`TextureCache`](super::texture_cache::TextureCache). It generates mip
 //! levels `1..mip_level_count` on the GPU by averaging `2x2` taps in premultiplied
 //! space and writing straight-alpha texels. The `Rgba8Unorm` pipeline is built with a
-//! context's `PipelineLibrary` through the driver's pipeline cache (ADR-0420 §1); the
+//! context's `PipelineLibrary` through the driver's pipeline cache (ADR-0456 §5); the
 //! `Rgba16Float` one, for an image wider than sRGB (ADR-0470 §3), by the first such
 //! image that takes a mip chain, so an adapter that cannot render that format never
 //! builds it.

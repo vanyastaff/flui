@@ -60,8 +60,15 @@ impl GpuReplay {
             encoder,
             segment_pool,
         )?;
+        pipelines.ensure_filters(device);
         let output = Self::apply_image_filter_passes(
-            op, input, pipelines, resources, device, queue, encoder,
+            op,
+            input,
+            pipelines.filters(),
+            resources,
+            device,
+            queue,
+            encoder,
         )?;
 
         let out_fb = op.output_fb();
@@ -197,7 +204,7 @@ impl GpuReplay {
     fn apply_image_filter_passes(
         op: &FilterOp,
         input: PassTarget,
-        pipelines: &PipelineSet,
+        pipelines: &crate::pipelines::filters::PassSet,
         resources: &mut GpuResources,
         device: &Arc<wgpu::Device>,
         queue: &Arc<wgpu::Queue>,

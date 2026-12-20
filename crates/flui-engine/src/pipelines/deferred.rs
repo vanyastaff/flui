@@ -1,5 +1,5 @@
 //! Deferred pipeline enumeration, background warm-up building, and set
-//! absorption for [`PipelineSet`] (ADR-0420 §2).
+//! absorption for [`PipelineSet`] (ADR-0456 §6).
 
 use flui_painting::paint::BlendMode;
 
@@ -7,16 +7,21 @@ use crate::pipelines::{
     effects::GradientKind,
     fragment_program::ShaderGeometryKind,
     set::PipelineSet,
-    variants::{PORTER_DUFF_MODES, PipelineKey, Samples},
+    variants::{BlendKey, PORTER_DUFF_MODES, PipelineKey, Samples, folds_porter_duff},
 };
 
 /// A pipeline, or the few one builder makes together, that
 /// [`PipelineSet::new`] leaves to first use: a warm-up builds each ahead of
-/// the frames ([`PipelineSet::deferred`], ADR-0420 §2).
+/// the frames ([`PipelineSet::deferred`], ADR-0456 §6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DeferredPipeline {
+    /// Every pipeline the programs the context registered ask for
+    /// (ADR-0456 §1).
+    Programs,
     /// The three membership pipelines of the clip mask.
     ClipMasks,
+    /// The filter and advanced blend pipelines (ADR-0456 §3).
+    Filters,
     /// The mask, blur and tile pipelines of a path shadow.
     PathShadow,
     /// The clear a partial frame opens with: first, since every partial
@@ -64,9 +69,32 @@ pub(crate) enum DeferredPipeline {
     Scene3d,
 }
 
+impl DeferredPipeline {
+    /// Whether the warm-up hands its set over as soon as this entry is
+    /// built: the head of the list, which the set a first frame waits for
+    /// leaves to it and which a first frame is likeliest to draw
+    /// (ADR-0456 §3). The rest are handed over in batches.
+    #[cfg_attr(
+        target_arch = "wasm32",
+        expect(dead_code, reason = "wasm32 has no worker to hand a set over")
+    )]
+    pub(crate) fn hands_over_at_once(self) -> bool {
+        matches!(
+            self,
+            Self::Programs
+                | Self::FourSample
+                | Self::BackgroundClear
+                | Self::ClipMasks
+                | Self::Filters
+                | Self::FilteredComposite(BlendMode::SrcOver)
+                | Self::PathShadow
+        )
+    }
+}
+
 impl PipelineSet {
     /// Every pipeline a frame can ask this set for that [`Self::new`] left
-    /// to first use, the likeliest to be drawn first (ADR-0420 §2): the
+    /// to first use, the likeliest to be drawn first (ADR-0456 §6): the
     /// closed key space of the set, narrowed to what `device` can build.
     pub(crate) fn deferred(&self, device: &wgpu::Device) -> Vec<DeferredPipeline> {
         let can_isolate =
@@ -76,15 +104,27 @@ impl PipelineSet {
             )
             .is_ok();
         let can_filter_image = self.textures.can_filter_image();
+        let folds = folds_porter_duff(device);
         // The four-sample twins of the first set come first: a frame that
         // draws a path opens a four-sample pass (ADR-0454 §1).
-        // Then the background clear every partial frame draws.
-        let mut deferred = vec![
+        // Then the background clear every partial frame draws, and the
+        // pipelines the first set leaves to this list (ADR-0456 §3).
+        // The programs the application registered come before them all: it
+        // named them as the ones its frames draw.
+        let mut deferred = Vec::new();
+        if !self.programs.is_empty() {
+            deferred.push(DeferredPipeline::Programs);
+        }
+        deferred.extend([
             DeferredPipeline::FourSample,
             DeferredPipeline::BackgroundClear,
             DeferredPipeline::ClipMasks,
-            DeferredPipeline::PathShadow,
-        ];
+            DeferredPipeline::Filters,
+        ]);
+        if can_filter_image {
+            deferred.push(DeferredPipeline::FilteredComposite(BlendMode::SrcOver));
+        }
+        deferred.push(DeferredPipeline::PathShadow);
         if can_isolate {
             deferred.push(DeferredPipeline::PortableCoverage);
             deferred.push(DeferredPipeline::ShapeIsolation);
@@ -100,14 +140,26 @@ impl PipelineSet {
                     .filter(|mode| !matches!(mode, BlendMode::SrcOver | BlendMode::Plus)),
             )
         };
+        // The shape and the gradients build one pipeline for every mode that
+        // folds into the dual-source state (ADR-0456 §2): the first such
+        // mode names it, and the rest have no entry.
+        let mut shapes: Vec<BlendKey> = Vec::new();
+        let mut gradients: Vec<BlendKey> = Vec::new();
         for mode in modes() {
-            for samples in [Samples::One, Samples::Four] {
-                deferred.push(DeferredPipeline::Shape(mode, samples));
+            let blend = BlendKey::of_mode(mode, folds);
+            if !shapes.contains(&blend) {
+                shapes.push(blend);
+                for samples in [Samples::One, Samples::Four] {
+                    deferred.push(DeferredPipeline::Shape(mode, samples));
+                }
             }
             for samples in [Samples::One, Samples::Four] {
                 deferred.push(DeferredPipeline::TextureComposite(mode, samples));
             }
-            if !crate::pipelines::variants::needs_portable(device, mode) {
+            if !crate::pipelines::variants::needs_portable(device, mode)
+                && !gradients.contains(&blend)
+            {
+                gradients.push(blend);
                 deferred.extend(GradientKind::ALL.into_iter().flat_map(|kind| {
                     [Samples::One, Samples::Four]
                         .map(|samples| DeferredPipeline::Gradient(kind, mode, samples))
@@ -146,18 +198,22 @@ impl PipelineSet {
 
     /// Builds `which` unless this set holds it, through the same builder a
     /// frame that draws with it first would use, and answers how many
-    /// pipelines that created without leaving the build counted on this set.
+    /// pipelines that created without leaving the build counted on this set,
+    /// an unwind included.
     pub(crate) fn build_deferred(&mut self, device: &wgpu::Device, which: DeferredPipeline) -> u32 {
         let counted = self.mid_frame_builds.get();
-        self.build_counted(device, which);
-        self.mid_frame_builds
-            .replace(counted)
-            .saturating_sub(counted)
+        let restore = crate::pipelines::library::RestoreBuilds(self, counted);
+        restore.0.build_counted(device, which);
+        let after = restore.0.mid_frame_builds.get();
+        drop(restore);
+        after.saturating_sub(counted)
     }
 
     /// A copy of this set for a warm-up to build further. It holds none of
-    /// the application's program pipelines, which stay with the frame's set
-    /// so that a memory trim of them lets them go, and no build counted.
+    /// the pipelines of the programs nobody registered, which stay with the
+    /// frame's set so that a memory trim of them lets them go, and no build
+    /// counted; the registered ones it holds (ADR-0456 §1).
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn to_grow(&self) -> Self {
         let mut copy = self.clone();
         if let Some(programs) = copy.fragment_programs.as_mut() {
@@ -169,11 +225,17 @@ impl PipelineSet {
 
     fn build_counted(&mut self, device: &wgpu::Device, which: DeferredPipeline) {
         match which {
+            DeferredPipeline::Programs => {
+                // Registration validated every program: a build that fails
+                // here leaves the draw to report it.
+                let _ = self.build_programs(device);
+            }
             DeferredPipeline::ClipMasks => {
                 if let Some(clip_mask) = &self.clip_mask {
                     clip_mask.build_all(self.frame_device(device));
                 }
             }
+            DeferredPipeline::Filters => self.ensure_filters(device),
             DeferredPipeline::PathShadow => {
                 let _ = self.path_shadow(device);
             }
@@ -234,22 +296,28 @@ impl PipelineSet {
     }
 
     /// Takes every pipeline `other` holds that this set does not, `other`
-    /// being a clone of this set a warm-up built further (ADR-0420 §2).
+    /// being a clone of this set a warm-up built further (ADR-0456 §6).
     ///
     /// The destructuring names every field, so a cache added to the set is
     /// absorbed here or does not compile.
+    ///
+    /// The registered programs stay this set's own list: of the registered
+    /// pipelines `other` built, it takes those this list asks for.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn absorb(&mut self, other: Self) {
         let Self {
             shape_cache,
             gradients,
             textures,
             fragment_programs,
+            programs: _,
             scene3d,
             portable_coverage,
             external_yuv,
             path_shadow,
             background_clear,
             clip_mask,
+            filters,
             // The warm-up's builds are no frame's: its count is not taken.
             mid_frame_builds: _,
             // What `new` built, the same objects in both.
@@ -267,14 +335,6 @@ impl PipelineSet {
             texture_bind_group_layout: _,
             glyph_atlas_bind_group_layout: _,
             gradient_bind_group_layout: _,
-            advanced_blend: _,
-            color_matrix: _,
-            morphology: _,
-            resample: _,
-            mode: _,
-            gamma: _,
-            blur: _,
-            lut: _,
             surface_format: _,
             clip_table_bind_group_layout: _,
             shape_group_one: _,
@@ -288,6 +348,7 @@ impl PipelineSet {
             (Some(mine), Some(theirs)) => mine.absorb(theirs),
             (None, Some(mut theirs)) => {
                 theirs.reclaim();
+                theirs.keep_registered(self.programs.pipeline_keys());
                 self.fragment_programs = Some(theirs);
             }
             (_, None) => {}
@@ -297,6 +358,9 @@ impl PipelineSet {
         }
         if self.scene3d.is_none() {
             self.scene3d = scene3d;
+        }
+        if self.filters.is_none() {
+            self.filters = filters;
         }
         if self.path_shadow.is_none() {
             self.path_shadow = path_shadow;
@@ -323,28 +387,77 @@ mod tests {
     use flui_painting::paint::BlendMode;
 
     use super::DeferredPipeline;
-    use crate::pipelines::{PipelineDevice, library::PipelineLibrary, set::PipelineSet};
+    use crate::pipelines::{
+        PipelineDevice,
+        effects::GradientKind,
+        library::PipelineLibrary,
+        set::PipelineSet,
+        variants::{PORTER_DUFF_MODES, PipelineKey, Samples},
+    };
+
+    /// A device that blends from two sources draws the fourteen Porter-Duff
+    /// modes of the shape and of each gradient kind with eight pipelines at
+    /// a sample count: one for the seven modes that fold into the
+    /// dual-source state, `SrcOver` and the six that read the destination's
+    /// alpha (ADR-0456 §2). A device without the feature builds fourteen.
+    ///
+    /// Red-check: answer `BlendKey::Fixed` from `BlendKey::of_mode`
+    /// for every mode and the two-source device builds fourteen as well.
+    #[test]
+    fn a_two_source_device_draws_fourteen_modes_with_eight_pipelines() {
+        let devices = [
+            (
+                crate::tests::support::try_device_with_features(
+                    "two blend sources",
+                    wgpu::Features::DUAL_SOURCE_BLENDING,
+                ),
+                8,
+            ),
+            (
+                crate::tests::support::try_test_device_and_queue("one blend source"),
+                14,
+            ),
+        ];
+        let mut read = 0;
+        for (device, per_family) in devices {
+            let Some((device, _queue)) = device else {
+                continue;
+            };
+            read += 1;
+            let mut set = PipelineSet::new(PipelineDevice::uncached(&device), FORMAT);
+            for mode in PORTER_DUFF_MODES {
+                let _ = set.shape_pipeline(&device, PipelineKey::with_blend(mode), Samples::One);
+                for kind in GradientKind::ALL {
+                    set.ensure_gradient(&device, kind, mode, Samples::One);
+                }
+            }
+            assert_eq!(
+                set.shape_cache.built(),
+                per_family + 1,
+                "the shape's modes and its opaque pipeline"
+            );
+            for kind in GradientKind::ALL {
+                assert_eq!(set.gradients.built(kind), per_family, "{kind:?}");
+            }
+        }
+        assert!(
+            read > 0 || !crate::tests::support::is_gpu_required(),
+            "a run that requires a GPU reads at least one device"
+        );
+    }
 
     const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
-    const FIRST_SET_PIPELINES: u32 = 36;
-    const DEFERRED_ENTRIES: usize = 170;
-    const DEFERRED_PIPELINES: u32 = 203;
-    const TWO_SOURCE_ENTRIES: usize = 42;
-
-    fn deferred_counts(device: &wgpu::Device) -> (usize, u32) {
-        if device
-            .features()
-            .contains(wgpu::Features::DUAL_SOURCE_BLENDING)
-        {
-            (DEFERRED_ENTRIES, DEFERRED_PIPELINES)
-        } else {
-            (
-                DEFERRED_ENTRIES - TWO_SOURCE_ENTRIES,
-                DEFERRED_PIPELINES - TWO_SOURCE_ENTRIES as u32,
-            )
-        }
-    }
+    /// The set a first frame draws with (ADR-0456 §3).
+    const FIRST_SET_PIPELINES: u32 = 24;
+    /// The list a device that isolates and filters builds, whether it
+    /// blends from one source or two, by two routes (ADR-0456 §2): at each
+    /// sample count the two-source device builds seven shape pipelines where
+    /// the other builds thirteen, folding seven modes into one, and seven
+    /// pipelines of each gradient kind where the other builds five, since it
+    /// isolates the replacing and masking modes the folded one draws.
+    const DEFERRED_ENTRIES: usize = 130;
+    const DEFERRED_PIPELINES: u32 = 173;
 
     fn build_every_deferred(set: &mut PipelineSet, device: &wgpu::Device) -> u32 {
         set.deferred(device)
@@ -374,17 +487,28 @@ mod tests {
                 "{which:?} is deferred twice"
             );
         }
-        let (entries, pipelines) = deferred_counts(&device);
+        let (entries, pipelines) = (DEFERRED_ENTRIES, DEFERRED_PIPELINES);
         assert_eq!(deferred.len(), entries);
         assert_eq!(
-            deferred[..3],
+            deferred[..6],
             [
                 DeferredPipeline::FourSample,
                 DeferredPipeline::BackgroundClear,
-                DeferredPipeline::ClipMasks
+                DeferredPipeline::ClipMasks,
+                DeferredPipeline::Filters,
+                DeferredPipeline::FilteredComposite(BlendMode::SrcOver),
+                DeferredPipeline::PathShadow,
             ],
             "a frame that draws a path opens a four-sample pass (ADR-0454 §1), every partial \
-             frame clears its damage, and a rounded clip is the likeliest of the rest"
+             frame clears its damage, a rounded clip is the likeliest of the rest, and the \
+             filters and the filtered image the first set leaves to the list follow \
+             (ADR-0456 §3)"
+        );
+        assert!(
+            deferred
+                .iter()
+                .all(|which| which.hands_over_at_once() == deferred[..6].contains(which)),
+            "the head of the list is handed over entry by entry, the rest in batches"
         );
         let first_mode = deferred
             .iter()
@@ -425,7 +549,7 @@ mod tests {
         let mut grown = set.to_grow();
         assert_eq!(
             build_every_deferred(&mut grown, &device),
-            deferred_counts(&device).1
+            DEFERRED_PIPELINES
         );
         set.absorb(grown);
         assert_eq!(build_every_deferred(&mut set, &device), 0);
@@ -482,7 +606,16 @@ mod tests {
             0,
         )
         .expect("a constant colour is a valid fragment program");
-        set.precompile(&device, &program)
+        let (gpu, cache) = set
+            .fragment_programs_on(&device)
+            .expect("the test device draws fragment programs");
+        cache
+            .ensure_fragment_program(
+                gpu,
+                &program,
+                BlendMode::SrcOver,
+                crate::pipelines::fragment_program::ProgramGeometry::Quad,
+            )
             .expect("the program compiles");
         let copy = set.to_grow();
         assert_eq!(copy.take_pipeline_builds(), 0);
@@ -498,6 +631,134 @@ mod tests {
                 crate::pipelines::fragment_program::FragmentProgramPipelines::program_pipelines
             ),
             Some(1)
+        );
+    }
+
+    fn constant_program(label: &str) -> flui_painting::paint::FragmentProgram {
+        flui_painting::paint::FragmentProgram::try_new(
+            label,
+            "fn flui_fragment(_fc: vec2<f32>, _uv: vec2<f32>) -> vec4<f32> {
+                return vec4<f32>(0.0, 0.5, 0.0, 1.0);
+            }",
+            0,
+        )
+        .expect("a constant colour is a valid fragment program")
+    }
+
+    fn registered_keys(
+        set: &PipelineSet,
+    ) -> Vec<crate::pipelines::fragment_program::ProgramPipelineKey> {
+        set.fragment_programs
+            .as_ref()
+            .map_or_else(Vec::new, |cache| {
+                cache
+                    .registered_pipelines()
+                    .keys()
+                    .copied()
+                    .collect::<Vec<_>>()
+            })
+    }
+
+    /// A set that absorbs a warm-up's copy takes the registered pipelines
+    /// its own list asks for, as the copy built them, and none of a program
+    /// its list does not name, whether it holds a program cache yet or not
+    /// (ADR-0456 §1).
+    ///
+    /// Red-check: skip `registered` in `FragmentProgramPipelines::absorb` and
+    /// the listing set lacks the pipeline; take every key there, or drop the
+    /// `keep_registered` of the set that held no cache, and a set whose list
+    /// is empty keeps it.
+    #[test]
+    fn absorbing_a_copy_takes_the_registered_pipelines_its_own_list_asks_for() {
+        let Some((device, _queue)) =
+            crate::tests::support::try_test_device_and_queue("absorbed programs")
+        else {
+            return;
+        };
+        let program = constant_program("absorbed");
+        let listed = crate::pipelines::registered::Programs::default()
+            .with(crate::ProgramDraws::new(program.clone()))
+            .expect("an empty list takes a program");
+        let key = (
+            program.id().get(),
+            BlendMode::SrcOver,
+            crate::pipelines::fragment_program::ProgramGeometry::Quad,
+        );
+        let mut built = PipelineSet::new(PipelineDevice::uncached(&device), FORMAT);
+        built.adopt_programs(&listed);
+        built.build_programs(&device).expect("the program compiles");
+        let pipeline = built
+            .fragment_programs
+            .as_ref()
+            .and_then(|cache| cache.registered_pipelines().get(&key).cloned())
+            .expect("the registration built the pipeline");
+
+        let mut listing = PipelineSet::new(PipelineDevice::uncached(&device), FORMAT);
+        listing.adopt_programs(&listed);
+        let _cache = listing.ensure_fragment_programs(&device);
+        listing.absorb(built.clone());
+        assert!(
+            listing
+                .fragment_programs
+                .as_ref()
+                .and_then(|cache| cache.registered_pipelines().get(&key))
+                == Some(&pipeline),
+            "the listing set takes the pipeline the copy built"
+        );
+
+        let mut unlisted = PipelineSet::new(PipelineDevice::uncached(&device), FORMAT);
+        let _cache = unlisted.ensure_fragment_programs(&device);
+        unlisted.absorb(built.clone());
+        assert_eq!(registered_keys(&unlisted), [], "a set with a cache");
+
+        let mut without_cache = PipelineSet::new(PipelineDevice::uncached(&device), FORMAT);
+        without_cache.absorb(built);
+        assert!(without_cache.fragment_programs.is_some());
+        assert_eq!(registered_keys(&without_cache), [], "a set without one");
+    }
+
+    /// A set with registered programs builds them first of all it leaves to
+    /// first use, and a warm-up hands the set over as soon as they are
+    /// built: the application named them as what its frames draw
+    /// (ADR-0456 §1). A set with none lists no entry for them.
+    ///
+    /// Red-check: push `Programs` after the other head entries, or take it
+    /// out of `DeferredPipeline::hands_over_at_once`, and the list's head
+    /// differs.
+    #[test]
+    fn registered_programs_head_the_list_and_are_handed_over_at_once() {
+        let Some((device, _queue)) =
+            crate::tests::support::try_test_device_and_queue("programs first")
+        else {
+            return;
+        };
+        let mut set = PipelineSet::new(PipelineDevice::uncached(&device), FORMAT);
+        assert!(
+            !set.deferred(&device).contains(&DeferredPipeline::Programs),
+            "no program is registered"
+        );
+        let listed = crate::pipelines::registered::Programs::default()
+            .with(crate::ProgramDraws::new(constant_program("first")))
+            .expect("an empty list takes a program");
+        set.adopt_programs(&listed);
+        let head: Vec<(DeferredPipeline, bool)> = set.deferred(&device)[..7]
+            .iter()
+            .map(|which| (*which, which.hands_over_at_once()))
+            .collect();
+        assert_eq!(
+            head,
+            [
+                (DeferredPipeline::Programs, true),
+                (DeferredPipeline::FourSample, true),
+                (DeferredPipeline::BackgroundClear, true),
+                (DeferredPipeline::ClipMasks, true),
+                (DeferredPipeline::Filters, true),
+                (
+                    DeferredPipeline::FilteredComposite(BlendMode::SrcOver),
+                    true
+                ),
+                (DeferredPipeline::PathShadow, true),
+            ]
         );
     }
 }

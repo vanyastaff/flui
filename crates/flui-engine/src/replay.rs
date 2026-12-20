@@ -500,10 +500,10 @@ impl GpuReplay {
         let encoder: &mut crate::frame::encoder::FrameEncoder = encoder;
         use bytemuck::cast_slice;
         use flui_foundation::geometry::Rect;
-        use flui_painting::paint::{BlendMode, FilterQuality, TileMode};
+        use flui_painting::paint::{FilterQuality, TileMode};
 
         let needs_isolated_composite =
-            op.blend.is_advanced() || crate::pipelines::variants::coverage_must_not_fold(op.blend);
+            crate::pipelines::fragment_program::shader_fill_draws_isolated(op.blend);
 
         let mesh_buffers = if let Some(mesh) = &op.mesh {
             let (vertices, indices) = mesh.buffers();
@@ -592,11 +592,7 @@ impl GpuReplay {
             crate::record::command_ir::ShaderFillPayload::Fragment(_) => None,
         };
 
-        let draw_mode = if needs_isolated_composite {
-            BlendMode::SrcOver
-        } else {
-            op.blend
-        };
+        let draw_mode = crate::pipelines::fragment_program::shader_fill_draw_mode(op.blend);
 
         let (offscreen, prev_origin, prev_uniform_size, pass_vp, pass_scissor) =
             if needs_isolated_composite {

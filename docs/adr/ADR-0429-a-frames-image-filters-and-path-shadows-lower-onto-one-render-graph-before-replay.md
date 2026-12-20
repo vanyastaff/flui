@@ -7,7 +7,7 @@
   §3 for the order of the schedule and for where a 2D filter builds its graph;
   [ADR-0428](ADR-0428-a-paths-drop-shadow-is-its-silhouette-blurred-by-a-render-graph-chain.md)
   §2 for the graph a path shadow's passes join and for the tile, now a transient
-- **Related:** [ADR-0420](ADR-0420-a-contexts-worker-builds-every-keyed-pipeline-ahead-of-the-frames.md)
+- **Related:** [ADR-0456](ADR-0456-off-frame-pipeline-warmup-folds-dual-source-blends-and-retains-precompiled-programs.md)
   (no pipeline is built on a warm frame; the lowering builds none)
 - **Sources:** Yuriy O'Donnell, *FrameGraph: Extensible Rendering Architecture in Frostbite*
   (GDC 2017); Hans-Kristian Arntzen, [*Render graphs and Vulkan, a deep

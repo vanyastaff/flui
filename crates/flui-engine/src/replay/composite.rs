@@ -187,13 +187,14 @@ impl GpuReplay {
                     src_uv_max: [uv[2], uv[3]],
                     clip: None,
                 };
+                pipelines.ensure_filters(device);
                 flush_advanced_layer(
                     op,
                     destination,
                     target,
                     surface_format,
                     viewport_size,
-                    &pipelines.advanced_blend,
+                    &pipelines.filters().advanced_blend,
                     resources,
                     device,
                     encoder,

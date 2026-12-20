@@ -4,7 +4,7 @@ use std::num::NonZeroU64;
 
 use bytemuck::{Pod, Zeroable};
 use flui_painting::paint::{BlendMode, FragmentProgram};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{PipelineDevice, variants::blend_state_for};
 #[cfg(not(target_arch = "wasm32"))]
@@ -191,8 +191,39 @@ pub(crate) struct FragmentProgramPipelines {
 
     pub(crate) host_layout: wgpu::BindGroupLayout,
     host_pipe_layout: wgpu::PipelineLayout,
-    fragment_pipelines: FxHashMap<(u64, BlendMode, ProgramGeometry), CachedFragmentPipeline>,
+    fragment_pipelines: FxHashMap<ProgramPipelineKey, CachedFragmentPipeline>,
     access_serial: u64,
+    /// The pipelines the context's registered programs ask for
+    /// (ADR-0456 §1): `registered` holds these and no other.
+    wanted: FxHashSet<ProgramPipelineKey>,
+    /// The pipelines of `wanted` built so far, by a registration, a warm-up
+    /// or the frame that first drew one: neither the bound of
+    /// `fragment_pipelines` nor a memory trim lets one go, only a
+    /// registration that no longer asks for it.
+    registered: FxHashMap<ProgramPipelineKey, wgpu::RenderPipeline>,
+}
+
+/// A fragment program's pipeline: the program's id, the blend mode it is
+/// drawn under and the geometry it fills.
+pub(crate) type ProgramPipelineKey = (u64, BlendMode, ProgramGeometry);
+
+/// The blend mode an image shader's or a fragment program's own pipeline
+/// draws a paint of `mode` under: a mode the frame composites through an
+/// isolated layer ([`shader_fill_draws_isolated`]) draws the fill under
+/// `SrcOver` into that layer.
+pub(crate) fn shader_fill_draw_mode(mode: BlendMode) -> BlendMode {
+    if shader_fill_draws_isolated(mode) {
+        BlendMode::SrcOver
+    } else {
+        mode
+    }
+}
+
+/// Whether a shader fill of `mode` is drawn into an isolated layer and
+/// composited under `mode` from there: an advanced mode, or one whose
+/// partial coverage does not fold into its alpha.
+pub(crate) fn shader_fill_draws_isolated(mode: BlendMode) -> bool {
+    mode.is_advanced() || crate::pipelines::variants::coverage_must_not_fold(mode)
 }
 
 impl FragmentProgramPipelines {
@@ -318,6 +349,8 @@ impl FragmentProgramPipelines {
             host_pipe_layout,
             fragment_pipelines: FxHashMap::default(),
             access_serial: 0,
+            wanted: FxHashSet::default(),
+            registered: FxHashMap::default(),
         }
     }
 
@@ -387,14 +420,6 @@ impl FragmentProgramPipelines {
 
     /// Validate `program` with `naga` and ensure its `RenderPipeline` for
     /// `(mode, geometry)`.
-    #[cfg_attr(
-        target_arch = "wasm32",
-        expect(
-            clippy::unnecessary_wraps,
-            reason = "wasm32 delegates WGSL validation to WebGPU and shares the fallible signature \
-                      with native"
-        )
-    )]
     pub(crate) fn ensure_fragment_program(
         &mut self,
         gpu: PipelineDevice<'_>,
@@ -402,20 +427,23 @@ impl FragmentProgramPipelines {
         mode: BlendMode,
         geometry: ProgramGeometry,
     ) -> Result<&wgpu::RenderPipeline> {
+        let key = (program.id().get(), mode, geometry);
+        if self.wanted.contains(&key) {
+            // A registered program's pipeline stays with the registration
+            // whoever builds it first, this frame included.
+            if !self.registered.contains_key(&key) {
+                let pipeline = match self.fragment_pipelines.remove(&key) {
+                    Some(cached) => cached.pipeline,
+                    None => self.compile(gpu, program, mode, geometry)?,
+                };
+                self.registered.insert(key, pipeline);
+            }
+            return Ok(&self.registered[&key]);
+        }
         self.access_serial = self.access_serial.saturating_add(1);
         let serial = self.access_serial;
-        let key = (program.id().get(), mode, geometry);
 
         if !self.fragment_pipelines.contains_key(&key) {
-            let full_wgsl = format!(
-                "{}\n{}\n{}",
-                crate::shaders::FRAGMENT_PROGRAM_PREFIX,
-                program.wgsl_source(),
-                crate::shaders::FRAGMENT_PROGRAM_SUFFIX,
-            );
-            #[cfg(not(target_arch = "wasm32"))]
-            validate_host_module(&full_wgsl, program.label())?;
-
             if self.fragment_pipelines.len() >= MAX_FRAGMENT_PIPELINES
                 && let Some((&lru_key, _)) = self
                     .fragment_pipelines
@@ -424,21 +452,7 @@ impl FragmentProgramPipelines {
             {
                 self.fragment_pipelines.remove(&lru_key);
             }
-            let shader = gpu
-                .device()
-                .create_shader_module(wgpu::ShaderModuleDescriptor {
-                    label: Some(program.label()),
-                    source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Owned(full_wgsl)),
-                });
-            let pipeline = Self::build_pipeline(
-                gpu,
-                program.label(),
-                &self.host_pipe_layout,
-                &shader,
-                self.surface_format,
-                mode,
-                geometry.kind(),
-            );
+            let pipeline = self.compile(gpu, program, mode, geometry)?;
             self.fragment_pipelines.insert(
                 key,
                 CachedFragmentPipeline {
@@ -456,26 +470,96 @@ impl FragmentProgramPipelines {
         Ok(&entry.pipeline)
     }
 
+    /// Validates `program` and compiles its pipeline for `mode` and
+    /// `geometry`.
+    #[cfg_attr(
+        target_arch = "wasm32",
+        expect(
+            clippy::unnecessary_wraps,
+            reason = "wasm32 delegates WGSL validation to WebGPU and shares the fallible signature \
+                      with native"
+        )
+    )]
+    fn compile(
+        &self,
+        gpu: PipelineDevice<'_>,
+        program: &FragmentProgram,
+        mode: BlendMode,
+        geometry: ProgramGeometry,
+    ) -> Result<wgpu::RenderPipeline> {
+        let full_wgsl = host_module_source(program);
+        #[cfg(not(target_arch = "wasm32"))]
+        validate_host_module(&full_wgsl, program.label())?;
+        let shader = gpu
+            .device()
+            .create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some(program.label()),
+                source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Owned(full_wgsl)),
+            });
+        Ok(Self::build_pipeline(
+            gpu,
+            program.label(),
+            &self.host_pipe_layout,
+            &shader,
+            self.surface_format,
+            mode,
+            geometry.kind(),
+        ))
+    }
+
+    /// Builds the pipelines `draws` asks for that this cache does not keep
+    /// for its registration, moving one the bounded cache holds instead of
+    /// building it again.
+    ///
+    /// # Errors
+    /// `Error::InvalidFragmentShader` when `naga` rejects the program.
+    pub(crate) fn build_registered(
+        &mut self,
+        gpu: PipelineDevice<'_>,
+        draws: &crate::pipelines::registered::ProgramDraws,
+    ) -> Result<()> {
+        for (mode, geometry) in draws.pipelines() {
+            let _pipeline = self.ensure_fragment_program(gpu, draws.program(), mode, geometry)?;
+        }
+        Ok(())
+    }
+
+    /// Takes `wanted` as the pipelines the registered programs ask for,
+    /// letting go of every registered pipeline outside it: an
+    /// unregistered program's, and the modes and geometries a program
+    /// registered again no longer names.
+    pub(crate) fn keep_registered(&mut self, wanted: FxHashSet<ProgramPipelineKey>) {
+        self.registered.retain(|key, _| wanted.contains(key));
+        self.wanted = wanted;
+    }
+
+    /// Lets go of the pipelines of the programs nobody registered, the
+    /// bounded cache a frame fills; the registered ones stay.
     pub(crate) fn reclaim(&mut self) {
         self.fragment_pipelines.clear();
     }
 
     /// Takes the image-shader pipelines `other` built that this cache has
     /// not, `other` being a clone of this cache a warm-up built further
-    /// (ADR-0420 §2).
+    /// (ADR-0456 §6).
     ///
-    /// The pipelines of an application's programs are not taken: this cache
-    /// evicts and reclaims them, and a clone made before that still holds the
-    /// ones it let go.
+    /// The pipelines of the programs nobody registered are not taken: this
+    /// cache evicts and reclaims them, and a clone made before that still
+    /// holds the ones it let go. Of the registered programs' pipelines it
+    /// takes those this cache's registration asks for, so one a program
+    /// left behind when `other` was cloned stays out.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn absorb(&mut self, other: Self) {
         // Every field is named, so a cache added here is absorbed or does
         // not compile.
         let Self {
             image_shader_pipelines,
+            registered,
             // An application's programs: this cache's own to evict.
             fragment_pipelines: _,
             access_serial: _,
+            // This cache's registration is the current one.
+            wanted: _,
             // What `new` built, the same objects in both.
             surface_format: _,
             image_shader_layout: _,
@@ -489,13 +573,58 @@ impl FragmentProgramPipelines {
         for (key, pipeline) in image_shader_pipelines {
             self.image_shader_pipelines.entry(key).or_insert(pipeline);
         }
+        for (key, pipeline) in registered {
+            if self.wanted.contains(&key) {
+                self.registered.entry(key).or_insert(pipeline);
+            }
+        }
     }
 
     /// How many pipelines of an application's programs this cache holds.
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn program_pipelines(&self) -> usize {
-        self.fragment_pipelines.len()
+        self.fragment_pipelines.len() + self.registered.len()
     }
+
+    /// The registered pipelines this cache keeps, by key.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn registered_pipelines(
+        &self,
+    ) -> &FxHashMap<ProgramPipelineKey, wgpu::RenderPipeline> {
+        &self.registered
+    }
+}
+
+/// `program`'s WGSL between the host's prefix and suffix: the module its
+/// pipelines compile.
+fn host_module_source(program: &FragmentProgram) -> String {
+    format!(
+        "{}\n{}\n{}",
+        crate::shaders::FRAGMENT_PROGRAM_PREFIX,
+        program.wgsl_source(),
+        crate::shaders::FRAGMENT_PROGRAM_SUFFIX,
+    )
+}
+
+/// Checks `program` as its pipelines will compile it, so a registration
+/// refuses what no frame could draw. wasm32 checks nothing: its frames
+/// compile without `naga`'s validator.
+///
+/// # Errors
+/// `Error::InvalidFragmentShader` when `naga` rejects the program.
+#[cfg_attr(
+    target_arch = "wasm32",
+    expect(
+        clippy::unnecessary_wraps,
+        reason = "the native check fails; wasm32 has none and shares the signature"
+    )
+)]
+pub(crate) fn validate_program(program: &FragmentProgram) -> Result<()> {
+    #[cfg(not(target_arch = "wasm32"))]
+    validate_host_module(&host_module_source(program), program.label())?;
+    #[cfg(target_arch = "wasm32")]
+    let _ = program;
+    Ok(())
 }
 
 #[cfg(not(target_arch = "wasm32"))]

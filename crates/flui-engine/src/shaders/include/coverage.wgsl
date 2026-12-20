@@ -52,6 +52,17 @@ fn premultipliedSource(shaded: ShadedFragment) -> vec4<f32> {
 /// triangles are its coverage, so the box contributes no edge of its own.
 const GRADIENT_MESH_BIT: u32 = 0x80000000u;
 
+/// The first bit of a gradient instance's flags word that holds the number
+/// of its mode, which the folded-modes entry point reads
+/// (`GRADIENT_FOLDED_MODE_SHIFT`, `record/effects/gradient.rs`); bits 0..4
+/// hold the tile mode and the colour space.
+const GRADIENT_FOLDED_MODE_SHIFT: u32 = 8u;
+
+/// The number of a gradient draw's mode, from its instance's flags word.
+fn gradientFoldedMode(flags: u32) -> u32 {
+    return (flags >> GRADIENT_FOLDED_MODE_SHIFT) & 31u;
+}
+
 /// The stop count a gradient instance's stop-count word carries.
 fn gradientStopCount(word: u32) -> u32 {
     return word & ~GRADIENT_MESH_BIT;

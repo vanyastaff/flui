@@ -1,5 +1,5 @@
 //! The pipelines a context builds ahead of its frames, and the count of the
-//! ones a frame builds itself (ADR-0420).
+//! ones a frame builds itself (ADR-0456).
 //!
 //! Each test draws offscreen slots of one context and reads
 //! `RasterCounters::pipeline_builds` from the frame's report. An offscreen
@@ -23,6 +23,7 @@ use flui_painting::{
 
 use super::GpuContext;
 use super::tests::{context_or_skip, drawn_frame};
+use crate::ProgramDraws;
 use crate::executor::{RasterBackend, SlotId, SlotMint};
 use crate::pipelines::WarmupScope;
 use crate::pipelines::variants::PORTER_DUFF_MODES;
@@ -289,6 +290,12 @@ fn every_cache_scene(program: &FragmentProgram) -> Scene {
         Rect::from_xywh(64.0, 64.0, 16.0, 16.0),
         &Paint::fill(Color::WHITE).with_shader(Shader::fragment(program.shader())),
     );
+    // An advanced blend composites through the filter pipelines, which the
+    // first set leaves to the list (ADR-0456 §3).
+    canvas.draw_rect(
+        Rect::from_xywh(16.0, 64.0, 16.0, 16.0),
+        &Paint::fill(Color::rgba(0, 128, 255, 200)).with_blend_mode(BlendMode::Multiply),
+    );
     // Each kind again beside a path, so its pass draws at four samples
     // (ADR-0454 §1): the four-sample twins of every mode's shape, composite
     // and gradients, and of the Y'CbCr texture.
@@ -365,23 +372,27 @@ fn builds_of(context: &mut GpuContext, slot: SlotId, scene: &Scene) -> u32 {
     context.slot_counters(slot).pipeline_builds
 }
 
-/// What ADR-0420 and `docs/gaps.md` state of a format's pipelines on a
-/// device that can isolate, filter and blend from two sources: the set a
-/// first frame draws with,
-/// the pipelines it leaves to first use, and the twelve of those a 3D scene
-/// draws with.
-const FIRST_SET_PIPELINES: u32 = 36;
-const DEFERRED_PIPELINES: u32 = 202;
+/// What ADR-0456 and `docs/gaps.md` state of a format's pipelines
+/// on a device that can isolate, filter and blend from two sources: the set
+/// a first frame draws with, the pipelines it leaves to first use, and the
+/// twelve of those a 3D scene draws with.
+const FIRST_SET_PIPELINES: u32 = 24;
+const DEFERRED_PIPELINES: u32 = 172;
 const SCENE3D_PIPELINES: u32 = 12;
 /// The pipelines a set leaves to first use on a device that blends from one
-/// source: the 42 gradient pipelines of the seven replacing and masking
-/// modes, at one and four samples, are not built there, since those draws
-/// are isolated.
-const ONE_SOURCE_DEFERRED_PIPELINES: u32 = DEFERRED_PIPELINES - 42;
-/// The shapes of the 13 modes other than `SrcOver` at one sample: a
-/// tessellated shape draws at four samples, so a frame asks for these only
-/// in a pass downgraded to one (ADR-0454 §3), which these frames never are.
-const DOWNGRADED_SHAPES: u32 = 13;
+/// source: the same count by another route. At each of two sample counts it
+/// builds a shape pipeline for each of the seven modes the two-source
+/// device folds into one (twelve more), and five pipelines of each gradient
+/// kind where the two-source device builds seven: it isolates the replacing
+/// and masking modes the folded pipeline draws (twelve fewer).
+const ONE_SOURCE_DEFERRED_PIPELINES: u32 = DEFERRED_PIPELINES;
+/// The shapes other than `SrcOver` at one sample: a tessellated shape draws
+/// at four samples, so a frame asks for these only in a pass downgraded to
+/// one (ADR-0454 §3), which these frames never are. Thirteen modes, seven of
+/// which fold into one pipeline where the device blends from two sources
+/// (ADR-0456 §2).
+const DOWNGRADED_SHAPES: u32 = 7;
+const ONE_SOURCE_DOWNGRADED_SHAPES: u32 = 13;
 
 /// Once a format's whole key space is warmed, the first frame that draws
 /// through every cache of the set builds no pipeline: clips, gradients,
@@ -407,7 +418,7 @@ fn a_warmed_formats_first_frame_through_every_cache_builds_no_pipeline() {
     let program = program();
     warmed.warm_every_key(FORMAT);
     warmed
-        .precompile_fragment_program(&program)
+        .register_fragment_program(ProgramDraws::new(program.clone()))
         .expect("the program compiles");
     assert_eq!(
         builds_of(&mut warmed, slot, &every_cache_scene(&program)),
@@ -449,7 +460,7 @@ fn a_format_a_frame_drew_in_is_warmed_from_the_set_the_context_holds() {
     let program = program();
     assert_eq!(builds_of(&mut context, slot, &plain_scene()), 0);
     context
-        .precompile_fragment_program(&program)
+        .register_fragment_program(ProgramDraws::new(program.clone()))
         .expect("the program compiles");
     assert_eq!(
         builds_of(&mut context, slot, &clipped_scene()),
@@ -690,7 +701,7 @@ fn a_one_source_devices_key_space_is_every_pipeline_its_frames_ask_for() {
     );
     warmed.warm_every_key(FORMAT);
     warmed
-        .precompile_fragment_program(&program)
+        .register_fragment_program(ProgramDraws::new(program.clone()))
         .expect("the program compiles");
     assert_eq!(
         builds_of(&mut warmed, slot, &every_cache_scene(&program)),
@@ -703,7 +714,7 @@ fn a_one_source_devices_key_space_is_every_pipeline_its_frames_ask_for() {
     let cards = builds_of(&mut cold, slot, &card_scene());
     assert_eq!(
         unwarmed + cards,
-        ONE_SOURCE_DEFERRED_PIPELINES - DOWNGRADED_SHAPES + 1,
+        ONE_SOURCE_DEFERRED_PIPELINES - ONE_SOURCE_DOWNGRADED_SHAPES + 1,
         "the unwarmed frames build the one-source list, and the program"
     );
 }
@@ -791,4 +802,359 @@ fn the_worker_saves_the_pipeline_cache_again_once_the_key_space_is_built() {
     decode(&key, &stored)
         .expect("the stored value is an envelope for this adapter")
         .expect("the envelope holds the cache's data");
+}
+
+/// The program alone, over a rectangle under `SrcOver`: the draw a default
+/// [`ProgramDraws`] builds for.
+fn program_scene(program: &FragmentProgram) -> Scene {
+    picture(|canvas| {
+        canvas.draw_rect(
+            Rect::from_xywh(8.0, 8.0, 16.0, 16.0),
+            &Paint::fill(Color::WHITE).with_shader(Shader::fragment(program.shader())),
+        );
+    })
+}
+
+/// A registered program keeps its pipelines through a critical memory trim,
+/// which lets the pipelines of unregistered programs go, and its
+/// registration through a device rebuild: the rebuilt device's worker builds
+/// them into the library the next frame waits for (ADR-0456 §1). Once
+/// unregistered, the program is the frame's to build again.
+///
+/// Red-check: clear the registered pipelines in
+/// `FragmentProgramPipelines::reclaim` and the frame after the trim builds
+/// the program; build nothing for `DeferredPipeline::Programs` in the
+/// worker's answer and the frame after the rebuild does; keep the pipelines
+/// in `FragmentProgramPipelines::keep_registered` and the frame after the
+/// unregistration builds none.
+#[test]
+fn registered_fragment_program_survives_trim_and_device_rebuild() {
+    let Some((mut context, slot, _mint)) = context_and_slot() else {
+        return;
+    };
+    let program = program();
+    let scene = program_scene(&program);
+    context
+        .register_fragment_program(ProgramDraws::new(program.clone()))
+        .expect("the program compiles");
+    assert_eq!(
+        builds_of(&mut context, slot, &scene),
+        0,
+        "the registration built the program ahead of the frame"
+    );
+
+    context.reclaim(flui_foundation::memory::MemoryPressureLevel::Critical);
+    assert_eq!(
+        builds_of(&mut context, slot, &scene),
+        0,
+        "the trim kept the registered program's pipeline"
+    );
+
+    let adapter = context.adapter.clone();
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        required_features: context.domain.device().features(),
+        ..Default::default()
+    }))
+    .expect("the adapter gives a second device");
+    let refused = context.install(adapter, device, queue);
+    assert!(refused.is_empty(), "the slot moves to the new device");
+    assert_eq!(
+        builds_of(&mut context, slot, &scene),
+        0,
+        "the new device's worker built the program into the library"
+    );
+
+    context.unregister_fragment_program(&program);
+    assert_eq!(
+        builds_of(&mut context, slot, &scene),
+        1,
+        "an unregistered program is built by the frame that draws it"
+    );
+}
+
+/// Where no worker builds them, `GpuContext::step_warmup` builds what the
+/// sets left to first use in slices: a call with no time to spare builds one
+/// entry of the list, the calls end with the list, and a frame through every
+/// cache then builds nothing (ADR-0456 §4).
+///
+/// Red-check: build the whole list in one call and the first call answers
+/// `false`; answer before building and the frame builds the key space; skip
+/// the formats after the first in `step_warmup` and the second slot's frame
+/// builds its set's list.
+#[test]
+fn step_warmup_drains_deferred_list_in_bounded_slices() {
+    let Some((mut context, slot, mut mint)) = context_and_slot() else {
+        return;
+    };
+    context.join_warmup();
+    context.refuse_worker_thread();
+    let program = program();
+    context
+        .register_fragment_program(ProgramDraws::new(program.clone()))
+        .expect("the program compiles");
+    assert_eq!(
+        builds_of(&mut context, slot, &plain_scene()),
+        FIRST_SET_PIPELINES + crate::resources::mipmap::GpuMipmapGenerator::PIPELINES,
+        "no worker: the frame builds its library"
+    );
+    let bgra = mint.mint().expect("a slot id");
+    context
+        .attach_offscreen(bgra, (SIDE, SIDE), wgpu::TextureFormat::Bgra8Unorm)
+        .expect("the second slot attaches");
+    lend_nv12_stream(&mut context, bgra);
+    assert_eq!(
+        builds_of(&mut context, bgra, &plain_scene()),
+        FIRST_SET_PIPELINES,
+        "the second format's frame builds its set"
+    );
+
+    let mut slices = 0_u32;
+    while context.step_warmup(web_time::Duration::ZERO) {
+        slices += 1;
+        assert!(slices < 1_000, "the list is bounded");
+    }
+    assert!(slices > 1, "the lists take more than one slice");
+    assert!(
+        !context.step_warmup(web_time::Duration::from_secs(60)),
+        "nothing is left to build"
+    );
+    for slot in [slot, bgra] {
+        assert_eq!(
+            builds_of(&mut context, slot, &every_cache_scene(&program)),
+            0
+        );
+        assert_eq!(builds_of(&mut context, slot, &card_scene()), 0);
+    }
+}
+
+/// While a worker serves the context, `GpuContext::step_warmup` builds
+/// nothing and answers `false`; once the worker has panicked, before any
+/// frame finds that out, it builds what the sets the context holds left
+/// to first use (ADR-0456 §4).
+///
+/// Red-check: drop the `serves` guard in `step_warmup` and the first call
+/// builds; read only the orders channel in `PipelineWarmup::serves` and the
+/// call after the panic builds nothing.
+#[test]
+fn step_warmup_defers_to_a_serving_worker_and_not_to_one_that_panicked() {
+    let Some((mut context, rgba, mut mint)) = context_and_slot() else {
+        return;
+    };
+    assert_eq!(builds_of(&mut context, rgba, &plain_scene()), 0);
+    assert!(
+        !context.step_warmup(web_time::Duration::ZERO),
+        "the worker builds what the set left"
+    );
+    context.panic_in_next_warmup();
+    let bgra = mint.mint().expect("a slot id");
+    context
+        .attach_offscreen(bgra, (SIDE, SIDE), wgpu::TextureFormat::Bgra8Unorm)
+        .expect("the second slot attaches");
+    // The worker has panicked by the time this returns; nothing has polled.
+    context.finish_warmup();
+    assert!(
+        context.step_warmup(web_time::Duration::ZERO),
+        "the frame thread builds what the ended worker had not"
+    );
+}
+
+/// A program registered again with fewer draws keeps only the pipelines
+/// the new draws ask for, through a memory trim: the old draws' modes and
+/// geometries go with the registration that asked for them (ADR-0456 §1).
+///
+/// Red-check: retain the registered pipelines by program in
+/// `FragmentProgramPipelines::keep_registered` and the trim leaves four.
+#[test]
+fn a_narrower_registration_lets_go_of_what_it_no_longer_draws() {
+    let Some((mut context, slot, _mint)) = context_and_slot() else {
+        return;
+    };
+    assert_eq!(builds_of(&mut context, slot, &plain_scene()), 0);
+    let program = program();
+    context
+        .register_fragment_program(
+            ProgramDraws::new(program.clone())
+                .blend_modes([BlendMode::SrcOver, BlendMode::Xor])
+                .mesh(true),
+        )
+        .expect("the program compiles");
+    assert_eq!(
+        context.registered_program_pipelines(),
+        4,
+        "two modes under two geometries"
+    );
+    context
+        .register_fragment_program(ProgramDraws::new(program.clone()))
+        .expect("the program compiles");
+    context.reclaim(flui_foundation::memory::MemoryPressureLevel::Critical);
+    assert_eq!(
+        context.registered_program_pipelines(),
+        1,
+        "the rectangle under SrcOver"
+    );
+    assert_eq!(builds_of(&mut context, slot, &program_scene(&program)), 0);
+}
+
+/// Where no worker serves the context, the set of a format first drawn
+/// after a registration keeps the registered program's pipeline from the
+/// frame that builds it, so a memory trim does not take it (ADR-0456 §1).
+///
+/// Red-check: build a registered key into the bounded cache in
+/// `FragmentProgramPipelines::ensure_fragment_program`, or skip
+/// `keep_registered` where `PipelineSet::ensure_fragment_programs` creates
+/// the cache, and the frame after the trim builds the program again.
+#[test]
+fn a_set_made_without_a_worker_keeps_a_registered_program_through_a_trim() {
+    let Some((mut context, slot, mut mint)) = context_and_slot() else {
+        return;
+    };
+    context.join_warmup();
+    context.refuse_worker_thread();
+    let program = program();
+    context
+        .register_fragment_program(ProgramDraws::new(program.clone()))
+        .expect("the program compiles");
+    assert!(builds_of(&mut context, slot, &plain_scene()) > 0);
+    let bgra = mint.mint().expect("a slot id");
+    context
+        .attach_offscreen(bgra, (SIDE, SIDE), wgpu::TextureFormat::Bgra8Unorm)
+        .expect("the second slot attaches");
+    let scene = program_scene(&program);
+    assert!(
+        builds_of(&mut context, bgra, &scene) > 0,
+        "the new format's frame builds its set and the program"
+    );
+    context.reclaim(flui_foundation::memory::MemoryPressureLevel::Critical);
+    assert_eq!(
+        builds_of(&mut context, bgra, &scene),
+        0,
+        "the trim kept the program the frame built"
+    );
+}
+
+/// A context keeps at most `MAX_REGISTERED_PROGRAMS` programs registered:
+/// the one past the bound is refused with a typed error and registers
+/// nothing, and an unregistration then lets a program in again. An
+/// unregistration waits for no set the worker owes.
+///
+/// Red-check: drop the bound in `Programs::with` and the program past it is
+/// built; wait for the owed sets in `GpuContext::unregister_fragment_program`
+/// and the context owes nothing after it.
+#[test]
+fn a_registration_past_the_bound_is_refused_and_an_unregistration_waits_for_nothing() {
+    let Some((mut context, slot, mut mint)) = context_and_slot() else {
+        return;
+    };
+    assert_eq!(builds_of(&mut context, slot, &plain_scene()), 0);
+    let programs: Vec<FragmentProgram> = (0..crate::MAX_REGISTERED_PROGRAMS)
+        .map(|_| program())
+        .collect();
+    for program in &programs {
+        context
+            .register_fragment_program(ProgramDraws::new(program.clone()))
+            .expect("the list takes programs up to its bound");
+    }
+    let error = context
+        .register_fragment_program(ProgramDraws::new(program()))
+        .expect_err("the program past the bound is refused");
+    assert!(
+        matches!(
+            error,
+            crate::Error::RegisteredProgramLimit { limit }
+                if limit == crate::MAX_REGISTERED_PROGRAMS
+        ),
+        "{error:?}"
+    );
+    assert_eq!(
+        context.registered_program_pipelines(),
+        crate::MAX_REGISTERED_PROGRAMS,
+        "the refused program built nothing"
+    );
+
+    let bgra = mint.mint().expect("a slot id");
+    context
+        .attach_offscreen(bgra, (SIDE, SIDE), wgpu::TextureFormat::Bgra8Unorm)
+        .expect("the second slot attaches");
+    assert!(context.is_warming_up(), "the worker owes the second set");
+    context.unregister_fragment_program(&programs[0]);
+    assert!(
+        context.is_warming_up(),
+        "the unregistration took nothing the worker owes"
+    );
+    assert_eq!(
+        context.registered_program_pipelines(),
+        crate::MAX_REGISTERED_PROGRAMS - 1
+    );
+    context
+        .register_fragment_program(ProgramDraws::new(program()))
+        .expect("an unregistration makes room");
+}
+
+/// After a worker panics with built sets still waiting in its channel and no
+/// frame having checked out a painter yet, `GpuContext::step_warmup` adopts
+/// those sets (stamping the context's current registered programs onto them)
+/// before building what remains, and a critical memory trim while no painter
+/// exists reclaims unregistered fragment-program pipelines from the kept
+/// library.
+///
+/// Red-check: skip draining `PipelineWarmup::poll` in `step_warmup` and the
+/// call with no painter builds nothing (`false`); skip `adopt_programs` in
+/// `take_warmed` and `registered_program_pipelines` stays `1` after
+/// unregistration; skip `reclaim_fragment_programs` on `self.pipelines` in
+/// `give_back_memory` and the draw after the fault and trim builds `0`.
+#[test]
+fn step_warmup_adopts_queued_sets_with_current_programs_and_trim_reclaims_kept_library() {
+    let Some(mut context) = context_or_skip() else {
+        return;
+    };
+    let mut mint = SlotMint::default();
+    let registered = program();
+    // Register before any slot attaches so `self.pipelines` stays `None` while
+    // the worker builds `rgba`'s `Warmed::Library` and `bgra`'s `Warmed::Set`.
+    context
+        .register_fragment_program(ProgramDraws::new(registered.clone()))
+        .expect("the program compiles");
+    let rgba = mint.mint().expect("a slot id");
+    context
+        .attach_offscreen(rgba, (SIDE, SIDE), FORMAT)
+        .expect("the first slot attaches");
+    let bgra = mint.mint().expect("a slot id");
+    context
+        .attach_offscreen(bgra, (SIDE, SIDE), wgpu::TextureFormat::Bgra8Unorm)
+        .expect("the second slot attaches");
+    context.finish_warmup();
+    context.unregister_fragment_program(&registered);
+    context.panic_in_next_warmup();
+    context.warm_pipelines(wgpu::TextureFormat::Rgba16Float, WarmupScope::FirstFrame);
+    context.finish_warmup();
+
+    assert!(
+        context.step_warmup(web_time::Duration::ZERO),
+        "step_warmup adopts the queued library and set when `self.pipelines` is `None`"
+    );
+    assert_eq!(
+        context.registered_program_pipelines(),
+        0,
+        "adopting the queued library and set stamped the empty registered list onto both"
+    );
+
+    // Draw an unregistered program, fault a frame so the painter is torn and
+    // its library rests in `self.pipelines`, then run a critical trim.
+    let unregistered = program();
+    let scene = program_scene(&unregistered);
+    assert!(builds_of(&mut context, rgba, &scene) > 0);
+    assert_eq!(builds_of(&mut context, rgba, &scene), 0);
+    context.fault_next_frame(flui_foundation::GpuFault::Validation);
+    let _faulted = context.render(
+        rgba,
+        drawn_frame(),
+        &plain_scene(),
+        full(),
+        flui_layer::TrackTime::REST,
+    );
+    context.reclaim(flui_foundation::memory::MemoryPressureLevel::Critical);
+    assert!(
+        builds_of(&mut context, rgba, &scene) > 0,
+        "the critical trim reclaimed the unregistered program while no painter existed"
+    );
 }

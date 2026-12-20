@@ -88,7 +88,7 @@ impl DeviceRecipe {
 ///
 /// Uses `wgpu::DeviceDescriptor::default()` limits rather than
 /// `adapter::device_on`'s surface-probed limits, enabling `PIPELINE_CACHE`
-/// (ADR-0420) and `TIMESTAMP_QUERY` (ADR-0388) whenever `adapter` supports
+/// (ADR-0456 §6) and `TIMESTAMP_QUERY` (ADR-0388) whenever `adapter` supports
 /// them alongside `wanted_features`.
 pub(super) async fn offscreen_device(
     adapter: &wgpu::Adapter,

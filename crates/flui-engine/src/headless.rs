@@ -251,13 +251,30 @@ impl HeadlessRenderer {
         &self.adapter
     }
 
-    /// Validate and pre-compile `program` into the renderer's AOT pipeline
-    /// library ahead of frame execution.
+    /// Registers `draws`' program with the renderer's context, which builds
+    /// its pipelines ahead of the captures that draw it and keeps them
+    /// through a memory trim and a device rebuild
+    /// ([`GpuContext::register_fragment_program`](crate::GpuContext::register_fragment_program)).
     ///
     /// # Errors
     /// [`Error::FrameAlreadyActive`] if a capture is active;
-    /// [`Error::InvalidFragmentShader`] when `naga` rejects `program`.
-    pub fn precompile_fragment_program(
+    /// [`Error::InvalidFragmentShader`] when `naga` rejects the program;
+    /// [`Error::RegisteredProgramLimit`] when the context keeps
+    /// [`crate::MAX_REGISTERED_PROGRAMS`] other programs.
+    pub fn register_fragment_program(&self, draws: crate::ProgramDraws) -> Result<()> {
+        let mut capture = self
+            .capture
+            .try_borrow_mut()
+            .map_err(|_busy| Error::FrameAlreadyActive)?;
+        capture.context.register_fragment_program(draws)
+    }
+
+    /// Lets go of `program`'s registration
+    /// ([`GpuContext::unregister_fragment_program`](crate::GpuContext::unregister_fragment_program)).
+    ///
+    /// # Errors
+    /// [`Error::FrameAlreadyActive`] if a capture is active.
+    pub fn unregister_fragment_program(
         &self,
         program: &flui_painting::paint::FragmentProgram,
     ) -> Result<()> {
@@ -265,7 +282,8 @@ impl HeadlessRenderer {
             .capture
             .try_borrow_mut()
             .map_err(|_busy| Error::FrameAlreadyActive)?;
-        capture.context.precompile_fragment_program(program)
+        capture.context.unregister_fragment_program(program);
+        Ok(())
     }
 
     /// Enables or disables per-pass `RenderGraph` GPU timestamp profiling.
@@ -1526,7 +1544,7 @@ mod warmup_readback_tests {
     use flui_layer::LayerTree;
 
     /// A headless renderer starts its capture format's pipelines on a worker
-    /// when it is made, and its first capture takes them (ADR-0420 §2).
+    /// when it is made, and its first capture takes them (ADR-0456 §6).
     ///
     /// Red-check: drop the `warm_pipelines` call from `HeadlessRenderer::over`
     /// and no warm-up is under way before the first capture.

@@ -148,7 +148,7 @@ hashes `mask_filter` by `(style as u8, sigma.to_bits())`.
   `outer_radii_y`), an inverse 2x2 affine (`inv_linear`) and `device_blur_sigma`, from which
   its shader blurs the shape by its convolution
   ([ADR-0479](ADR-0479-a-shapes-blur-is-its-convolution-with-the-gaussian-integrated-row-by-row.md)),
-  analytic `MaskFilter` adds zero new pipelines (keeping ADR-0420's first set unchanged) and
+  analytic `MaskFilter` adds zero new pipelines (keeping ADR-0456's first set unchanged) and
   zero extra render passes:
   - `Normal`: `blur_alpha`
   - `Solid`: `shape_alpha + blur_alpha * (1.0 - shape_alpha)` (exact `SrcOver` of the crisp
@@ -227,7 +227,7 @@ continuous through the corners.
 
 | Target | Bar | Held by |
 |---|---|---|
-| Pipelines built on a frame | 0 new pipelines (`ShadowInstance` flags reuse) | ADR-0420 warm-up tests |
+| Pipelines built on a frame | 0 new pipelines (`ShadowInstance` flags reuse) | ADR-0456 warm-up tests |
 | Extra render passes for SDF shape with `MaskFilter` | 0 | `mask_filter_readback_analytic_sdf` (pass counter) |
 | Extra render passes for path with `MaskFilter` | at most 2 | `mask_filter_readback_arbitrary_path` (pass counter) |
 | All four `BlurStyle` variants on SDF shape and path | exact coverage inside, outside, and on fringe | `mask_filter_readback_analytic_sdf`, `mask_filter_readback_arbitrary_path` |

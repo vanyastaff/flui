@@ -201,6 +201,13 @@ pub enum Error {
         /// `naga` parse or validation diagnostic.
         reason: String,
     },
+    /// A context already keeps as many registered fragment programs as it
+    /// holds; unregister one first (ADR-0456 §1).
+    #[error("a context keeps at most {limit} registered fragment programs")]
+    RegisteredProgramLimit {
+        /// [`crate::MAX_REGISTERED_PROGRAMS`].
+        limit: usize,
+    },
     /// The backdrop operation cannot be represented by this device effect path.
     #[error("unsupported backdrop filter: {reason}")]
     UnsupportedBackdropFilter {
