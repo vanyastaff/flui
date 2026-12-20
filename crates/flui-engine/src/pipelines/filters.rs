@@ -9,7 +9,7 @@
 
 use crate::{
     filters::{
-        advanced_blend::AdvancedBlendPipeline, blur::BlurPipeline,
+        advanced_blend::AdvancedBlendPipeline, blur::BlurPipeline, color_chain::ColorChainPipeline,
         color_matrix::ColorMatrixPipeline, gamma::GammaPipeline, lut::LutPipeline,
         mode::ModePipeline, morphology::MorphologyPipeline, pass::FilterSamplers,
         resample::ResamplePipeline,
@@ -22,6 +22,7 @@ use crate::{
 #[derive(Clone)]
 pub(crate) struct PassSet {
     pub(crate) advanced_blend: AdvancedBlendPipeline,
+    pub(crate) color_chain: ColorChainPipeline,
     pub(crate) color_matrix: ColorMatrixPipeline,
     pub(crate) morphology: MorphologyPipeline,
     pub(crate) resample: ResamplePipeline,
@@ -47,6 +48,7 @@ impl PassSet {
                 viewport_layout,
                 &samplers,
             ),
+            color_chain: ColorChainPipeline::new(gpu, surface_format, &samplers),
             color_matrix: ColorMatrixPipeline::new(gpu, surface_format, &samplers),
             morphology: MorphologyPipeline::new(gpu, surface_format, &samplers),
             resample: ResamplePipeline::new(gpu, surface_format, &samplers),

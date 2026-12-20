@@ -80,10 +80,10 @@ pub fn measure_warm_render_graph<R>(
 
 /// Warms a [`FrameGraph`](crate::graph::FrameGraph) and a `TexturePool` over
 /// **one** frame of exactly 200 transient textures (30 three-pass filter stages
-/// of 6 transients each, 5 nested path-shadow tiles of 3 transients each, and
-/// 1 four-filter layer stage of 5 transients), then invokes `measure` with a
-/// step that lowers, compiles, materializes and releases the next 200-transient
-/// frame.
+/// of 6 transients each, 6 nested path-shadow tiles of 3 transients each, and
+/// 1 fused four-filter layer stage of 2 transients), then invokes `measure`
+/// with a step that lowers, compiles, materializes and releases the next
+/// 200-transient frame.
 ///
 /// Also warms a 200-transient `RenderGraph` whose texture handles are touched in
 /// permuted step order (`(step * 73) % 200`, breaking ascending/descending run
@@ -151,13 +151,13 @@ pub fn measure_warm_frame_graph_200_transients<R>(
     let mut step = || {
         // 1. FrameGraph lowering + compile + materialize + release of 200 transients:
         //    30 * 6 (filter input + 2 blur + 2 morph + 1 matrix)
-        //  +  5 * 3 (nested path-shadow mask + across + down)
-        //  +  1 * 5 (layer content + 4 layer filters) = 200 transients.
+        //  +  6 * 3 (nested path-shadow mask + across + down)
+        //  +  1 * 2 (layer content + 1 fused 4-stage color chain) = 200 transients.
         let mut builder = frame.begin(wgpu::TextureFormat::Rgba8Unorm, 8192, &mut frame_pool);
         let target = builder.import_attachment("target");
         for idx in 0..30 {
             let input = builder.filter_input((128, 128));
-            if idx < 5 {
+            if idx < 6 {
                 let _ = builder.shadow_tile(tile, attachment, input.texture());
             }
             let _ = builder.filter_chain(input, &passes, &[], (128, 128), target);

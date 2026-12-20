@@ -206,6 +206,7 @@ mod tests {
         let pipelines = set.filters();
 
         let nearest = &pipelines.color_matrix.sampler;
+        assert_eq!(nearest, &pipelines.color_chain.sampler);
         assert_eq!(nearest, &pipelines.mode.sampler);
         assert_eq!(nearest, &pipelines.gamma.sampler);
         assert_eq!(nearest, &pipelines.morphology.sampler);
@@ -228,6 +229,7 @@ mod tests {
             ("PRESENT_TRANSFORM", shaders::PRESENT_TRANSFORM),
             ("MIPMAP_DOWNSAMPLE", shaders::MIPMAP_DOWNSAMPLE),
             ("BLUR", shaders::BLUR),
+            ("COLOR_CHAIN", shaders::COLOR_CHAIN),
             ("COLOR_MATRIX", shaders::COLOR_MATRIX),
             ("GAMMA", shaders::GAMMA),
             ("LUT_1D", shaders::LUT_1D),

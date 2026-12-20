@@ -192,6 +192,22 @@ impl FramePainter {
         );
     }
 
+    /// Open a compositing layer routed through a multi-stage
+    /// [`LayerFilterChain`] before compositing.
+    pub(crate) fn save_layer_with_filter_chain(
+        &mut self,
+        bounds: Option<Rect<f64>>,
+        filters: LayerFilterChain,
+    ) {
+        self.save_layer_impl(
+            bounds,
+            1.0,
+            BlendMode::SrcOver,
+            LayerFilters::Color(filters),
+            None,
+        );
+    }
+
     /// Open a bounds-growing image filter layer routed through `DrawItem::Filter`
     /// on [`Self::restore_layer`].
     pub(crate) fn save_layer_with_image_filter(&mut self, spec: ImageFilterSpec) {
@@ -432,17 +448,41 @@ impl FramePainter {
                         );
                     } else {
                         self.finish_current_segment();
-                        tracing::trace!(
-                            "FramePainter::restore_layer: queued OpacityLayer \
-                             (opacity={:.3}, blend={:?}, filters={:?}, bounds={:?})",
-                            layer_opacity,
-                            layer_blend,
-                            layer_filter,
-                            bounds
-                        );
-                        self.note_composited_layer_bounds(composite_bounds);
-                        self.draw_order
-                            .push(DrawItem::OpacityLayer(PendingOpacityLayer {
+                        // Collapse consecutive nested color-filter layers with identical
+                        // bounds and identity SrcOver compositing into one LayerFilterChain
+                        // so `fold_layer_filter_chain` fuses them into a single GPU pass.
+                        let can_collapse = !layer_filter.is_empty()
+                            && offscreen_final_segment.is_empty()
+                            && offscreen_final_segment.recording_result().is_ok()
+                            && offscreen_items.len() == 1
+                            && matches!(
+                                &offscreen_items[0],
+                                DrawItem::OpacityLayer(inner)
+                                    if !inner.filters.is_empty()
+                                        && (1.0 - inner.opacity).abs() <= f32::EPSILON
+                                        && inner.blend == BlendMode::SrcOver
+                                        && inner.composite_clip.is_none()
+                                        && inner.bounds == bounds
+                            );
+                        let pending = if can_collapse {
+                            self.segment_pool.park_segment(offscreen_final_segment);
+                            let mut items = offscreen_items;
+                            let Some(DrawItem::OpacityLayer(mut inner)) = items.pop() else {
+                                unreachable!("matched single DrawItem::OpacityLayer above");
+                            };
+                            inner.filters.extend(layer_filter.iter().copied());
+                            PendingOpacityLayer {
+                                items: inner.items,
+                                final_segment: inner.final_segment,
+                                opacity: layer_opacity,
+                                bounds,
+                                blend: layer_blend,
+                                filters: inner.filters,
+                                composite_clip,
+                                stage: None,
+                            }
+                        } else {
+                            PendingOpacityLayer {
                                 items: offscreen_items,
                                 final_segment: offscreen_final_segment.seal_boxed(),
                                 opacity: layer_opacity,
@@ -451,7 +491,18 @@ impl FramePainter {
                                 filters: layer_filter,
                                 composite_clip,
                                 stage: None,
-                            }));
+                            }
+                        };
+                        tracing::trace!(
+                            "FramePainter::restore_layer: queued OpacityLayer \
+                             (opacity={:.3}, blend={:?}, filters={:?}, bounds={:?})",
+                            pending.opacity,
+                            pending.blend,
+                            pending.filters,
+                            pending.bounds
+                        );
+                        self.note_composited_layer_bounds(composite_bounds);
+                        self.draw_order.push(DrawItem::OpacityLayer(pending));
                     }
                 }
             }

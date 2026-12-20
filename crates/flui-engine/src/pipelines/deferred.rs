@@ -459,7 +459,7 @@ mod tests {
     /// pipelines of each gradient kind where the other builds five, since it
     /// isolates the replacing and masking modes the folded one draws.
     const DEFERRED_ENTRIES: usize = 130;
-    const DEFERRED_PIPELINES: u32 = 173;
+    const DEFERRED_PIPELINES: u32 = 174;
 
     fn build_every_deferred(set: &mut PipelineSet, device: &wgpu::Device) -> u32 {
         set.deferred(device)
