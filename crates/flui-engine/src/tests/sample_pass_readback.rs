@@ -27,7 +27,7 @@ const EXTERNAL: TextureId = TextureId::new(454);
 
 /// Every `DrawRun` kind, one row each. `draw_kind` matches them with no
 /// wildcard arm, so a new kind fails to compile until it has a row.
-const KINDS: [DrawRun; 12] = [
+const KINDS: [DrawRun; 13] = [
     DrawRun::Rect(0..0),
     DrawRun::EllipticalRect(0..0),
     DrawRun::Circle(0..0),
@@ -37,6 +37,7 @@ const KINDS: [DrawRun; 12] = [
     DrawRun::RadialGradient(0..0),
     DrawRun::SweepGradient(0..0),
     DrawRun::Tess(0..0),
+    DrawRun::ResidentMesh(0..0),
     DrawRun::CachedImage(0..0),
     DrawRun::ExternalImage(0..0),
     DrawRun::Glyph(0..0),
@@ -133,6 +134,23 @@ fn draw_kind(painter: &mut FramePainter, kind: &DrawRun) -> (&'static str, Compa
         DrawRun::Tess(_) => {
             painter.draw_path(&wedge(area), &Paint::fill(Color::GREEN));
             ("tess", Compare::Whole)
+        }
+        DrawRun::ResidentMesh(_) => {
+            let mut poly = Path::new();
+            let c = area.center();
+            let r = area.width().min(area.height()) * 0.45;
+            for i in 0..300_usize {
+                let a = std::f64::consts::TAU * (i as f64) / 300.0;
+                let p = Point::new(c.x + r * a.cos(), c.y + r * a.sin());
+                if i == 0 {
+                    poly.move_to(p);
+                } else {
+                    poly.line_to(p);
+                }
+            }
+            poly.close();
+            painter.draw_path(&poly, &Paint::fill(Color::GREEN));
+            ("resident_mesh", Compare::Whole)
         }
         DrawRun::CachedImage(_) => {
             let texels = (0..16 * 16)
@@ -321,7 +339,7 @@ fn every_run_kind_draws_in_a_four_sample_pass() {
             with_path.work.sample_downgrades, 0,
             "{name}: the pass is not downgraded"
         );
-        if matches!(kind, DrawRun::Tess(_)) {
+        if matches!(kind, DrawRun::Tess(_) | DrawRun::ResidentMesh(_)) {
             assert!(
                 alone.work.multisample_passes > 0,
                 "{name}: the kind is a path, so its own pass draws at four samples"

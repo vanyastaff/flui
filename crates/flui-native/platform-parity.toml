@@ -515,6 +515,13 @@ note = "A pass whose runs hold a tessellated edge draws at four samples on a `TR
 evidence = "`every_run_kind_draws_in_a_four_sample_pass`, `crates/flui-engine/src/tests/sample_pass_readback.rs`, `crates/flui-engine/src/tests/path_coverage_readback.rs` and the engine goldens on lavapipe (CI run 50460987992, 2026-12-19) and on a Windows development machine's GPU (2026-12-19)."
 
 [[group.section.row]]
+id = "gpu-resident-cached-path-meshes"
+feature = 'A cached path mesh above 256 vertices lives on the GPU and draws with a 40-byte instance'
+status = { windows = "yes", macos = "partial", wayland = "partial", x11 = "partial", ios = "partial", android = "partial", web = "partial", headless = "yes" }
+note = "A cached path mesh of at least `RESIDENT_MESH_VERTICES` (256) vertices hit on two consecutive draw ticks uploads its untransformed positions and indices once to GPU buffers owned by `CachedPath` (counted in `MemoryLedger`'s `Cache` class) and draws through the instanced shape pipeline (`shape_instanced.wgsl`) with a 40-byte `ResidentMeshDraw` instance (ADR-0466). Owed: a run of the instanced variant on WebGL2 (browser) and GLES (Android/Linux)."
+evidence = "`crates/flui-engine/src/tests/resident_path_readback.rs`, `record::path_cache::tests`, `tests/perf.rs::resident_path_mesh`, and `path_scene/resident_vertices` bench on Direct3D 12 (NVIDIA GeForce RTX 3070 Ti, 2026-12-20)."
+
+[[group.section.row]]
 id = "a-gpu-surface-a-producer-lends-is-sampled-without-a-copy"
 feature = 'A GPU surface a producer lends (a decoded video frame, a camera frame) is sampled without a copy'
 status = { windows = "partial", macos = "partial", wayland = "partial", x11 = "partial", ios = "partial", android = "partial", web = "missing", headless = "na" }

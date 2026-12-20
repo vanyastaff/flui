@@ -115,6 +115,10 @@ pub(crate) struct UniformPool {
     /// The rings dropped since the last report, which work already
     /// submitted may still read.
     dropped: DroppedBytes,
+    /// Bytes written to uniform rings since the last call to
+    /// [`Self::take_uploaded_bytes`], reported as part of
+    /// `GpuWork::uploaded_bytes` (ADR-0466 §3).
+    uploaded_bytes: u64,
     #[cfg(all(test, feature = "testing"))]
     write_buffer_calls: u64,
 }
@@ -145,6 +149,7 @@ impl UniformPool {
             now: DrawTick::default(),
             last_used: DrawTick::default(),
             dropped: DroppedBytes::default(),
+            uploaded_bytes: 0,
             #[cfg(all(test, feature = "testing"))]
             write_buffer_calls: 0,
         }
@@ -191,8 +196,9 @@ impl UniformPool {
         let start = self.flushed_cursor as usize;
         let end = self.ring_cursor as usize;
         if end <= self.cpu_staging.len() {
-            self.queue
-                .write_buffer(buffer, self.flushed_cursor, &self.cpu_staging[start..end]);
+            let slice = &self.cpu_staging[start..end];
+            self.queue.write_buffer(buffer, self.flushed_cursor, slice);
+            self.uploaded_bytes = self.uploaded_bytes.saturating_add(slice.len() as u64);
             #[cfg(all(test, feature = "testing"))]
             {
                 self.write_buffer_calls += 1;
@@ -264,6 +270,7 @@ impl UniformPool {
                 .expect("BUG: uniform ring buffer initialized above");
             if !data.is_empty() {
                 self.queue.write_buffer(buffer, offset, data);
+                self.uploaded_bytes = self.uploaded_bytes.saturating_add(data.len() as u64);
                 #[cfg(all(test, feature = "testing"))]
                 {
                     self.write_buffer_calls += 1;
@@ -280,6 +287,12 @@ impl UniformPool {
             offset,
             size: NonZeroU64::new(total_size),
         }
+    }
+
+    /// Bytes written to uniform rings since the last call, reported as part of
+    /// `GpuWork::uploaded_bytes` (ADR-0466 §3).
+    pub(crate) fn take_uploaded_bytes(&mut self) -> u64 {
+        std::mem::take(&mut self.uploaded_bytes)
     }
 
     /// Allocates a segment clip table in the uniform ring and returns its

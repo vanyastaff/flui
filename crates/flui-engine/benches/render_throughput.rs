@@ -1225,6 +1225,79 @@ fn path_scene(c: &mut Criterion) {
             group.bench_function(name, |b| b.iter(|| frame(&mut painter)));
         }
     }
+    // Resident path mesh threshold measurement (ADR-0466 §3): a single polygon
+    // of 100, 256, 1 000 and 10 000 vertices translated each frame at 1920x1080.
+    let res_tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("resident path bench target"),
+        size: wgpu::Extent3d {
+            width: 1920,
+            height: 1080,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    for sides in [100_usize, 256, 1_000, 10_000] {
+        let mut path = Path::new();
+        for i in 0..sides {
+            let angle = std::f64::consts::TAU * (i as f64) / (sides as f64);
+            let p = Point::new(400.0 + 200.0 * angle.cos(), 400.0 + 200.0 * angle.sin());
+            if i == 0 {
+                path.move_to(p);
+            } else {
+                path.line_to(p);
+            }
+        }
+        path.close();
+        let paint = Paint::fill(Color::rgb(200, 60, 40));
+        let mut painter = FramePainter::with_shared_device(
+            Arc::clone(&device),
+            Arc::clone(&queue),
+            format,
+            (1920, 1080),
+        );
+        let mut step = 0_u32;
+        let mut run = || {
+            step = step.wrapping_add(1);
+            let dx = f64::from(step % 64);
+            let mut canvas = flui_painting::Canvas::new();
+            canvas.save();
+            canvas.translate(dx, 0.0);
+            canvas.draw_path(black_box(&path), &paint);
+            canvas.restore();
+            let mut tree = flui_layer::LayerTree::new(flui_layer::Layer::from(
+                flui_layer::TransformLayer::at_rest(flui_foundation::geometry::Matrix4::IDENTITY),
+            ));
+            let root = tree.root();
+            tree.push_child(
+                root,
+                flui_layer::Layer::from(flui_layer::PictureLayer::new(canvas.finish())),
+            );
+            let scene = flui_layer::Scene::new(tree);
+            painter.begin_frame().expect("benchmark frame begins");
+            flui_engine::testing::record_scene_version(&mut painter, scene.version())
+                .expect("benchmark scene records");
+            let mut enc = FrameEncoder::new(&device, Some("resident path bench"));
+            painter
+                .render_to_texture(&res_tex, &mut enc)
+                .expect("benchmark frame encodes");
+            queue.submit(enc.finish());
+            painter.finish_frame();
+            let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        };
+        // Two warmup frames so meshes >= RESIDENT_MESH_VERTICES are resident.
+        run();
+        run();
+        group.bench_function(format!("resident_vertices/{sides}"), |b| b.iter(&mut run));
+    }
     group.finish();
 }
 

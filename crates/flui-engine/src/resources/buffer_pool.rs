@@ -104,6 +104,10 @@ pub(crate) struct BufferPool {
     // Statistics
     allocations: usize,
     reuses: usize,
+    /// Bytes written to pooled buffers since the last call to
+    /// [`Self::take_uploaded_bytes`], reported as part of
+    /// `GpuWork::uploaded_bytes` (ADR-0466 §3).
+    uploaded_bytes: u64,
 
     /// The draw the pool serves: each acquire stamps its entry with it, and
     /// eviction drops the oldest first.
@@ -126,6 +130,7 @@ impl BufferPool {
             index_buffers: KindPool::default(),
             allocations: 0,
             reuses: 0,
+            uploaded_bytes: 0,
             now: DrawTick::default(),
             dropped: DroppedBytes::default(),
         }
@@ -153,7 +158,11 @@ impl BufferPool {
                 BufferUsages::VERTEX | BufferUsages::COPY_DST,
             ),
             &mut self.vertex_buffers,
-            (&mut self.allocations, &mut self.reuses),
+            (
+                &mut self.allocations,
+                &mut self.reuses,
+                &mut self.uploaded_bytes,
+            ),
             self.now,
         )
     }
@@ -183,7 +192,11 @@ impl BufferPool {
                 BufferUsages::VERTEX | BufferUsages::COPY_DST,
             ),
             &mut self.vertex_buffers,
-            (&mut self.allocations, &mut self.reuses),
+            (
+                &mut self.allocations,
+                &mut self.reuses,
+                &mut self.uploaded_bytes,
+            ),
             now,
         );
         let index_buf = Self::get_buffer_internal_belt(
@@ -196,7 +209,11 @@ impl BufferPool {
                 BufferUsages::INDEX | BufferUsages::COPY_DST,
             ),
             &mut self.index_buffers,
-            (&mut self.allocations, &mut self.reuses),
+            (
+                &mut self.allocations,
+                &mut self.reuses,
+                &mut self.uploaded_bytes,
+            ),
             now,
         );
         (vertex_buf, index_buf)
@@ -207,17 +224,23 @@ impl BufferPool {
         self.staging_belt.finish();
     }
 
+    /// Bytes written to pooled buffers since the last call, reported as part of
+    /// `GpuWork::uploaded_bytes` (ADR-0466 §3).
+    pub(crate) fn take_uploaded_bytes(&mut self) -> u64 {
+        std::mem::take(&mut self.uploaded_bytes)
+    }
+
     fn get_buffer_internal_belt<'a>(
         device: &Device,
         encoder: &mut wgpu::CommandEncoder,
         staging_belt: &mut wgpu::util::StagingBelt,
         payload: (&str, &[u8], BufferUsages),
         pool: &'a mut KindPool,
-        counters: (&mut usize, &mut usize),
+        counters: (&mut usize, &mut usize, &mut u64),
         now: DrawTick,
     ) -> &'a Buffer {
         let (label, contents, usage) = payload;
-        let (allocations, reuses) = counters;
+        let (allocations, reuses, uploaded_bytes) = counters;
         debug_assert!(
             contents.len().is_multiple_of(4),
             "pooled buffer payload length {} must be 4-byte aligned (wgpu COPY_BUFFER_ALIGNMENT)",
@@ -257,6 +280,7 @@ impl BufferPool {
             staging_belt
                 .write_buffer(encoder, target_buffer, 0, size)
                 .copy_from_slice(contents);
+            *uploaded_bytes = uploaded_bytes.saturating_add(size.get());
         }
         target_buffer
     }

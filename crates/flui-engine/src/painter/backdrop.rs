@@ -398,6 +398,7 @@ impl GpuReplay {
                 queue,
                 pipelines,
                 resources,
+                path_cache: None,
                 encoder,
             },
             target,

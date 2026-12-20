@@ -678,6 +678,7 @@ impl FrameProtocol {
             sample_downgrades = recorded.gpu.sample_downgrades,
             texture_creations = recorded.gpu.texture_creations,
             bind_group_creations = recorded.gpu.bind_group_creations,
+            uploaded_bytes = recorded.gpu.uploaded_bytes,
             "frame submitted"
         );
         *self.counters.get_or_insert_default() += recorded;

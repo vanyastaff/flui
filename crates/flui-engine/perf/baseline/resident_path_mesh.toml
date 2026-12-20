@@ -1,0 +1,8 @@
+# Written for ADR-0466 §3 (`resident_path_mesh` perf scenario);
+# counts, not timings.
+
+[resident_path_mesh]
+v100_uploaded_bytes = 4376
+v256_uploaded_bytes = 40
+v1000_uploaded_bytes = 40
+v10000_uploaded_bytes = 40

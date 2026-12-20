@@ -127,6 +127,15 @@ impl Shift for GridExtent {
     }
 }
 
+impl Shift for crate::record::command_ir::ResidentMeshDraw {
+    fn shifted(self, by: PixelShift) -> Self {
+        let Self { mut affine, color } = self;
+        affine[4] += by.dx;
+        affine[5] += by.dy;
+        Self { affine, color }
+    }
+}
+
 const IDENTITY: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
 
 /// Moves the placement of an instance in one of the two layouts: `bounds`

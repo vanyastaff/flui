@@ -186,6 +186,86 @@ pub(crate) struct TessellatedBatch {
     pub(crate) clip: crate::record::state_stack::ResolvedClip,
 }
 
+/// Per-instance GPU data for one draw of a GPU-resident cached path mesh
+/// (ADR-0466 §2): six `f32` affine coefficients (`[m00, m01, m10, m11, tx, ty]`)
+/// and four `f32` straight RGBA channels, 40 bytes.
+///
+/// The entry's slot and generation stay in [`ResidentMeshBatch`] on the CPU
+/// and are never uploaded.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub(crate) struct ResidentMeshDraw {
+    /// Affine transform `[m00, m01, m10, m11, tx, ty]` mapping local mesh
+    /// positions to device pixels: `x' = m00*x + m10*y + tx`,
+    /// `y' = m01*x + m11*y + ty`.
+    pub(crate) affine: [f32; 6],
+    /// Straight RGBA colour `[r, g, b, a]` (premultiplied in the fragment
+    /// stage).
+    pub(crate) color: [f32; 4],
+}
+
+const _: () = assert!(std::mem::size_of::<ResidentMeshDraw>() == 40);
+
+impl ResidentMeshDraw {
+    /// Vertex buffer layout for slot 0 of the instanced shape pipeline:
+    /// untransformed `[f32; 2]` positions stepped per vertex (8 bytes).
+    pub(crate) const fn position_layout() -> wgpu::VertexBufferLayout<'static> {
+        const ATTRIBS: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![0 => Float32x2];
+        wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<[f32; 2]>() as wgpu::BufferAddress,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &ATTRIBS,
+        }
+    }
+
+    /// Vertex buffer layout for slot 1 of the instanced shape pipeline:
+    /// 40-byte [`ResidentMeshDraw`] stepped per instance.
+    pub(crate) const fn instance_layout() -> wgpu::VertexBufferLayout<'static> {
+        const ATTRIBS: [wgpu::VertexAttribute; 3] = [
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 0,
+                shader_location: 1,
+            },
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x2,
+                offset: 16,
+                shader_location: 2,
+            },
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 24,
+                shader_location: 3,
+            },
+        ];
+        wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &ATTRIBS,
+        }
+    }
+}
+
+/// One recorded draw (or consecutive instanced range) of a GPU-resident path
+/// mesh (ADR-0466 §2).
+#[derive(Debug, Clone)]
+pub(crate) struct ResidentMeshBatch {
+    /// Slot index in [`PathCache`](crate::record::path_cache::PathCache).
+    pub(crate) slot: u32,
+    /// Placement generation checked at splice and replay (ADR-0461 §3).
+    pub(crate) generation: Generation,
+    /// Pipeline variant to use for this batch.
+    pub(crate) pipeline_key: PipelineKey,
+    /// Scissor rect active when this batch was recorded.
+    pub(crate) scissor: ScissorRect,
+    /// Per-batch SDF clip active when this batch was recorded.
+    pub(crate) clip: crate::record::state_stack::ResolvedClip,
+    /// First instance index into [`DrawSegment::resident_mesh_instances`].
+    pub(crate) instance_start: u32,
+    /// Number of consecutive instances in this draw call.
+    pub(crate) instance_count: u32,
+}
+
 // ─── Offscreen / layer snapshots ─────────────────────────────────────────────
 
 /// Saved render state for `save_layer`/`restore_layer` offscreen compositing.
@@ -314,6 +394,11 @@ pub(crate) struct DrawSegment {
     pub(crate) indices: crate::record::budget::BudgetVec<u32>,
     /// Recorded tessellated batches for this segment
     pub(crate) tess_batches: crate::record::budget::BudgetVec<TessellatedBatch>,
+    /// Per-instance transforms and colours for GPU-resident path meshes
+    /// (ADR-0466 §2).
+    pub(crate) resident_mesh_instances: crate::record::budget::BudgetVec<ResidentMeshDraw>,
+    /// Recorded resident path mesh draw batches for this segment (ADR-0466 §2).
+    pub(crate) resident_mesh_batches: crate::record::budget::BudgetVec<ResidentMeshBatch>,
     /// Glyph quads, sampled from the painter's glyph atlas. Text is a batch
     /// like any other, so it takes its place in the segment's phase order
     /// and in every offscreen path a segment can replay through.
@@ -436,6 +521,7 @@ pub(crate) enum DrawRun {
     RadialGradient(std::ops::Range<usize>),
     SweepGradient(std::ops::Range<usize>),
     Tess(std::ops::Range<usize>),
+    ResidentMesh(std::ops::Range<usize>),
     CachedImage(std::ops::Range<usize>),
     ExternalImage(std::ops::Range<usize>),
     Glyph(std::ops::Range<usize>),
@@ -462,6 +548,9 @@ impl DrawSegment {
             DrawRun::Tess(range) => self.tess_batches[range.clone()]
                 .iter()
                 .any(|batch| batch.index_count > 0),
+            DrawRun::ResidentMesh(range) => self.resident_mesh_batches[range.clone()]
+                .iter()
+                .any(|batch| batch.instance_count > 0),
             DrawRun::LinearGradient(range) => meshed(&self.linear_gradient_runs, range),
             DrawRun::RadialGradient(range) => meshed(&self.radial_gradient_runs, range),
             DrawRun::SweepGradient(range) => meshed(&self.sweep_gradient_runs, range),
@@ -535,6 +624,8 @@ impl DrawSegment {
             vertices: crate::record::budget::BudgetVec::new(),
             indices: crate::record::budget::BudgetVec::new(),
             tess_batches: crate::record::budget::BudgetVec::new(),
+            resident_mesh_instances: crate::record::budget::BudgetVec::new(),
+            resident_mesh_batches: crate::record::budget::BudgetVec::new(),
             rect_scissors: crate::record::budget::BudgetVec::new(),
             elliptical_rect_scissors: crate::record::budget::BudgetVec::new(),
             circle_scissors: crate::record::budget::BudgetVec::new(),
@@ -567,6 +658,8 @@ impl DrawSegment {
         self.vertices.reset_with_budget(b);
         self.indices.reset_with_budget(b);
         self.tess_batches.reset_with_budget(b);
+        self.resident_mesh_instances.reset_with_budget(b);
+        self.resident_mesh_batches.reset_with_budget(b);
         self.glyph_scissors.reset_with_budget(b);
         self.rect_scissors.reset_with_budget(b);
         self.elliptical_rect_scissors.reset_with_budget(b);
@@ -601,6 +694,8 @@ impl DrawSegment {
             + self.vertices.clear_for_new_frame()
             + self.indices.clear_for_new_frame()
             + self.tess_batches.clear_for_new_frame()
+            + self.resident_mesh_instances.clear_for_new_frame()
+            + self.resident_mesh_batches.clear_for_new_frame()
             + self.glyph_scissors.clear_for_new_frame()
             + self.rect_scissors.clear_for_new_frame()
             + self.elliptical_rect_scissors.clear_for_new_frame()
@@ -712,6 +807,11 @@ impl DrawSegment {
                     visit(batch.scissor);
                 }
             }
+            DrawRun::ResidentMesh(range) => {
+                for batch in &self.resident_mesh_batches[range.clone()] {
+                    visit(batch.scissor);
+                }
+            }
             DrawRun::CachedImage(range) => {
                 for draw in &self.cached_images[range.clone()] {
                     visit(draw.scissor);
@@ -743,6 +843,8 @@ impl DrawSegment {
         add(self.vertices.charged_footprint());
         add(self.indices.charged_footprint());
         add(self.tess_batches.charged_footprint());
+        add(self.resident_mesh_instances.charged_footprint());
+        add(self.resident_mesh_batches.charged_footprint());
         add(self.glyph_scissors.charged_footprint());
         add(self.rect_scissors.charged_footprint());
         add(self.elliptical_rect_scissors.charged_footprint());
@@ -784,7 +886,7 @@ impl DrawSegment {
         }
         use DrawRun::{
             Arc, CachedImage, Circle, EllipticalRect, ExternalImage, Glyph, LinearGradient,
-            RadialGradient, Rect, Shadow, SweepGradient, Tess,
+            RadialGradient, Rect, ResidentMesh, Shadow, SweepGradient, Tess,
         };
         let previous = self
             .runs
@@ -800,6 +902,7 @@ impl DrawSegment {
             | (Some(RadialGradient(a)), RadialGradient(b))
             | (Some(SweepGradient(a)), SweepGradient(b))
             | (Some(Tess(a)), Tess(b))
+            | (Some(ResidentMesh(a)), ResidentMesh(b))
             | (Some(CachedImage(a)), CachedImage(b))
             | (Some(ExternalImage(a)), ExternalImage(b))
             | (Some(Glyph(a)), Glyph(b))
@@ -852,6 +955,42 @@ impl DrawSegment {
         if !merged {
             self.tess_batches.push(&mut self.budget, batch);
             self.record_run(DrawRun::Tess(batch_index..batch_index + 1), chain);
+        }
+    }
+
+    /// Appends a resident mesh draw batch whose instances follow the segment's
+    /// last, extending that batch into one instanced draw call when it is the
+    /// last run under the same clip chain and targets the same cached mesh,
+    /// generation, pipeline key, scissor and SDF clip (ADR-0466 §2).
+    pub(crate) fn push_resident_mesh_batch(
+        &mut self,
+        batch: ResidentMeshBatch,
+        chain: &crate::record::clip_chain::ClipChain,
+    ) {
+        let batch_index = self.resident_mesh_batches.len();
+        let adjacent = self.runs.last().is_some_and(|run| {
+            &run.clip == chain
+                && matches!(&run.kind, DrawRun::ResidentMesh(range) if range.end == batch_index)
+        });
+        let merged = adjacent
+            && self.resident_mesh_batches.last_mut().is_some_and(|last| {
+                if last.slot == batch.slot
+                    && last.generation == batch.generation
+                    && last.pipeline_key == batch.pipeline_key
+                    && last.scissor == batch.scissor
+                    && last.clip == batch.clip
+                    && last.instance_start.checked_add(last.instance_count)
+                        == Some(batch.instance_start)
+                    && let Some(count) = last.instance_count.checked_add(batch.instance_count)
+                {
+                    last.instance_count = count;
+                    return true;
+                }
+                false
+            });
+        if !merged {
+            self.resident_mesh_batches.push(&mut self.budget, batch);
+            self.record_run(DrawRun::ResidentMesh(batch_index..batch_index + 1), chain);
         }
     }
 
@@ -1000,6 +1139,7 @@ impl DrawSegment {
             && self.sweep_gradient_batch.is_empty()
             && self.vertices.is_empty()
             && self.tess_batches.is_empty()
+            && self.resident_mesh_batches.is_empty()
             && self.cached_images.is_empty()
             && self.external_images.is_empty()
             && self.glyph_batch.is_empty()

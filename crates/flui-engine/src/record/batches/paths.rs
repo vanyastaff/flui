@@ -1087,25 +1087,86 @@ impl DrawBatcher {
         // pattern, and the bucketed world scale (so a scale-1 entry is not
         // reused at a larger scale with scale-1 chord density).
         let key = self.path_cache.key(path, paint, max_scale);
+        let pipeline_key = PipelineKey::from_paint(paint);
 
-        // Check cache for already-tessellated geometry.
-        if let Some((positions, cached_indices)) = self.path_cache.get(&key) {
-            // Reconstruct full Vertex data with current paint color.
-            // The cache stores UNTRANSFORMED positions; bake the current transform now.
-            let rgba = paint.color.to_rgba_f32_array();
-            let vertices = positions
-                .iter()
-                .map(|&pos| Vertex::new(pos, rgba, [0.0, 0.0]));
+        // Check cache for already-tessellated geometry. Advanced (dst-read)
+        // blend modes divert to `DrawItem::AdvancedShape` and stay baked
+        // (ADR-0466).
+        if pipeline_key.blend_mode().is_advanced() {
+            if let Some((positions, cached_indices)) = self.path_cache.get(&key) {
+                let rgba = paint.color.to_rgba_f32_array();
+                let vertices = positions
+                    .iter()
+                    .map(|&pos| Vertex::new(pos, rgba, [0.0, 0.0]));
+                Self::submit_transformed_geometry(
+                    target,
+                    state,
+                    vertices,
+                    cached_indices,
+                    pipeline_key,
+                );
+                return;
+            }
+        } else if let Some(hit) = self.path_cache.get_for_solid(&key) {
+            match hit {
+                crate::record::path_cache::SolidPathHit::Resident { slot, generation } => {
+                    let transform = state.current_transform();
+                    let affine = [
+                        transform.x_axis.x,
+                        transform.x_axis.y,
+                        transform.y_axis.x,
+                        transform.y_axis.y,
+                        transform.w_axis.x,
+                        transform.w_axis.y,
+                    ];
+                    if affine.iter().all(|v| v.is_finite())
+                        && let Ok(instance_start) =
+                            u32::try_from(target.segment.resident_mesh_instances.len())
+                    {
+                        target.segment.resident_mesh_instances.push(
+                            &mut target.segment.budget,
+                            crate::record::command_ir::ResidentMeshDraw {
+                                affine,
+                                color: paint.color.to_rgba_f32_array(),
+                            },
+                        );
+                        target.segment.push_resident_mesh_batch(
+                            crate::record::command_ir::ResidentMeshBatch {
+                                slot,
+                                generation,
+                                pipeline_key,
+                                scissor: state.current_scissor(),
+                                clip: state.active_clip(),
+                                instance_start,
+                                instance_count: 1,
+                            },
+                            state.clip_chain_ref(),
+                        );
+                        if pipeline_key.blend_mode() != BlendMode::SrcOver {
+                            target.seal();
+                        }
+                    }
+                    return;
+                }
+                crate::record::path_cache::SolidPathHit::Baked(positions, cached_indices) => {
+                    // Reconstruct full Vertex data with current paint color.
+                    // The cache stores UNTRANSFORMED positions; bake the current transform now.
+                    let rgba = paint.color.to_rgba_f32_array();
+                    let vertices = positions
+                        .iter()
+                        .map(|&pos| Vertex::new(pos, rgba, [0.0, 0.0]));
 
-            // Bake current_transform into vertices: shape.wgsl has no model matrix.
-            Self::submit_transformed_geometry(
-                target,
-                state,
-                vertices,
-                cached_indices,
-                PipelineKey::from_paint(paint),
-            );
-            return;
+                    // Bake current_transform into vertices: shape.wgsl has no model matrix.
+                    Self::submit_transformed_geometry(
+                        target,
+                        state,
+                        vertices,
+                        cached_indices,
+                        pipeline_key,
+                    );
+                    return;
+                }
+            }
         }
 
         // Cache miss: tessellate and store.
@@ -1125,7 +1186,7 @@ impl DrawBatcher {
             state,
             vertices.iter().copied(),
             indices,
-            PipelineKey::from_paint(paint),
+            pipeline_key,
         );
     }
 

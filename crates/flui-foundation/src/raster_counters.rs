@@ -41,6 +41,10 @@ pub struct GpuWork {
     pub texture_creations: u64,
     /// Bind groups created for the frame.
     pub bind_group_creations: u64,
+    /// Bytes the frame wrote to GPU buffers: pooled vertex, index and instance
+    /// buffers, uniform rings, and newly promoted resident path meshes
+    /// (ADR-0466 §3).
+    pub uploaded_bytes: u64,
 }
 
 impl GpuWork {
@@ -113,6 +117,12 @@ impl GpuWork {
         self.bind_group_creations = count;
         self
     }
+    /// Sets [`Self::uploaded_bytes`].
+    #[must_use]
+    pub const fn uploaded_bytes(mut self, bytes: u64) -> Self {
+        self.uploaded_bytes = bytes;
+        self
+    }
 }
 
 impl core::ops::AddAssign for GpuWork {
@@ -131,6 +141,7 @@ impl core::ops::AddAssign for GpuWork {
         self.bind_group_creations = self
             .bind_group_creations
             .saturating_add(rhs.bind_group_creations);
+        self.uploaded_bytes = self.uploaded_bytes.saturating_add(rhs.uploaded_bytes);
     }
 }
 

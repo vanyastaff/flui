@@ -69,6 +69,25 @@ struct PreparedTess {
     batch_clip_slots: smallvec::SmallVec<[u32; 8]>,
 }
 
+/// CPU-baked fallback buffers for any [`ResidentMeshBatch`] whose GPU buffers
+/// were absent at flush (hard-limit refusal or dropped GPU half, ADR-0466).
+struct PreparedResidentFallback {
+    vertex_buffer: wgpu::Buffer,
+    index_buffer: wgpu::Buffer,
+    /// `(index_start, index_count)` per `segment.resident_mesh_batches` entry;
+    /// `None` for batches that draw via their GPU-resident mesh.
+    ranges: Vec<Option<(u32, u32)>>,
+}
+
+pub(super) struct PreparedResidentMeshes {
+    /// Pooled vertex buffer holding `segment.resident_mesh_instances` (40 bytes
+    /// each); `None` when every batch in the segment took the baked fallback.
+    instance_buffer: Option<wgpu::Buffer>,
+    clip_bindings: smallvec::SmallVec<[DynamicUniformBinding; 2]>,
+    batch_clip_slots: smallvec::SmallVec<[u32; 8]>,
+    fallback: Option<PreparedResidentFallback>,
+}
+
 /// What an image's texture binds through: the bind group of the atlas page of
 /// that generation, or one of its own.
 #[derive(Clone)]
@@ -533,6 +552,355 @@ impl GpuReplay {
             let start = batch.index_start;
             let end = start + batch.index_count;
             render_pass.draw_indexed(start..end, 0, 0..1);
+        }
+    }
+
+    /// Prepares clip bind groups, the 40-byte instance buffer, and (only when
+    /// a batch's GPU buffers are absent) baked fallback geometry for
+    /// `segment.resident_mesh_batches` (ADR-0466 §2).
+    fn prepare_resident_meshes(
+        &mut self,
+        segment: &DrawSegment,
+        path_cache: Option<&crate::record::path_cache::PathCache>,
+        device: &Arc<wgpu::Device>,
+        encoder: &mut crate::frame::encoder::FrameEncoder,
+        pipelines: &mut PipelineSet,
+        resources: &mut GpuResources,
+    ) -> crate::error::Result<Option<PreparedResidentMeshes>> {
+        use crate::record::command_ir::ClipUniform;
+        const CLIP_BYTES: usize = std::mem::size_of::<ClipUniform>();
+        const CLIP_INDEX_THRESHOLD: usize = 8;
+
+        let Some(path_cache) = path_cache else {
+            return Ok(None);
+        };
+        if segment.resident_mesh_batches.is_empty() || segment.resident_mesh_instances.is_empty() {
+            return Ok(None);
+        }
+
+        let mut batch_clip_slots: smallvec::SmallVec<[u32; 8]> = smallvec::SmallVec::new();
+        batch_clip_slots
+            .try_reserve_exact(segment.resident_mesh_batches.len())
+            .map_err(|_| crate::error::Error::PreparedResourceLimit {
+                resource: "resident mesh clip slots",
+                requested: segment.resident_mesh_batches.len(),
+                limit: usize::MAX,
+            })?;
+
+        let unclipped_bytes: [u8; CLIP_BYTES] = bytemuck::cast(ClipUniform::from_resolved(
+            crate::record::state_stack::ResolvedClip::NONE,
+        ));
+        let mut unique_uniforms: smallvec::SmallVec<[[u8; CLIP_BYTES]; 2]> =
+            smallvec::SmallVec::new();
+        #[expect(
+            clippy::disallowed_types,
+            reason = "ClipUniform bytes carry application-authored clip bounds, radii and transforms, so large segments hash with a per-process random SipHash seed"
+        )]
+        let mut uniform_slots: Option<std::collections::HashMap<[u8; CLIP_BYTES], u32>> = None;
+        let mut any_resident = false;
+        let mut any_fallback = false;
+        for batch in &segment.resident_mesh_batches {
+            if path_cache
+                .resident_mesh(batch.slot, batch.generation)
+                .is_some()
+            {
+                any_resident = true;
+            } else {
+                any_fallback = true;
+            }
+            let uniform = ClipUniform::from_resolved(batch.clip).for_key(batch.pipeline_key);
+            let bytes: [u8; CLIP_BYTES] = bytemuck::cast(uniform);
+            let found = if let Some(map) = &uniform_slots {
+                map.get(&bytes).copied()
+            } else {
+                unique_uniforms
+                    .iter()
+                    .position(|u| u == &bytes)
+                    .and_then(|idx| u32::try_from(idx).ok())
+            };
+            let slot = if let Some(existing) = found {
+                existing
+            } else {
+                let idx = u32::try_from(unique_uniforms.len()).map_err(|_| {
+                    crate::error::Error::PreparedResourceLimit {
+                        resource: "resident mesh unique clip count",
+                        requested: unique_uniforms.len().saturating_add(1),
+                        limit: u32::MAX as usize,
+                    }
+                })?;
+                let reused_identity =
+                    bytes == unclipped_bytes && self.identity_tess_clip_bind_group.is_some();
+                if !reused_identity {
+                    resources.reserve_prepared(crate::device::domain::PreparedCost::objects(2))?;
+                }
+                unique_uniforms.push(bytes);
+                if let Some(map) = &mut uniform_slots {
+                    map.insert(bytes, idx);
+                } else if unique_uniforms.len() > CLIP_INDEX_THRESHOLD {
+                    #[expect(
+                        clippy::disallowed_types,
+                        reason = "SipHash random seed guards application-authored clip uniforms past linear scan threshold"
+                    )]
+                    let mut map =
+                        std::collections::HashMap::with_capacity(unique_uniforms.len() * 2);
+                    for (i, u) in unique_uniforms.iter().enumerate() {
+                        map.insert(*u, i as u32);
+                    }
+                    uniform_slots = Some(map);
+                }
+                idx
+            };
+            batch_clip_slots.push(slot);
+        }
+
+        let mut clip_bindings: smallvec::SmallVec<[DynamicUniformBinding; 2]> =
+            smallvec::SmallVec::new();
+        clip_bindings
+            .try_reserve_exact(unique_uniforms.len())
+            .map_err(|_| crate::error::Error::PreparedResourceLimit {
+                resource: "resident mesh clip bind groups",
+                requested: unique_uniforms.len(),
+                limit: usize::MAX,
+            })?;
+        for uniform_bytes in &unique_uniforms {
+            if uniform_bytes == &unclipped_bytes {
+                let bg = self
+                    .identity_tess_clip_bind_group
+                    .get_or_insert_with(|| {
+                        use wgpu::util::DeviceExt as _;
+                        let buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                            label: Some("Identity Tessellated Clip Uniform"),
+                            contents: &unclipped_bytes,
+                            usage: wgpu::BufferUsages::UNIFORM,
+                        });
+                        encoder.count_bind_group_creations(1);
+                        device.create_bind_group(&wgpu::BindGroupDescriptor {
+                            label: Some("Identity Tessellated Clip Bind Group"),
+                            layout: pipelines.shape_cache_mut().clip_bind_group_layout(),
+                            entries: &[wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: buf.as_entire_binding(),
+                            }],
+                        })
+                    })
+                    .clone();
+                clip_bindings.push(DynamicUniformBinding::identity(bg));
+            } else {
+                let binding = resources.uniform_pool_mut().alloc_tess_clip(
+                    uniform_bytes,
+                    pipelines.shape_cache_mut().clip_bind_group_layout(),
+                );
+                clip_bindings.push(binding);
+            }
+        }
+
+        let instance_buffer = any_resident.then(|| {
+            resources
+                .buffer_pool_mut()
+                .acquire_vertex_buffer_with_belt(
+                    device,
+                    encoder.untallied(),
+                    "Resident Mesh Instance Buffer",
+                    bytemuck::cast_slice(&segment.resident_mesh_instances),
+                )
+                .clone()
+        });
+
+        let fallback = if any_fallback {
+            let mut fb_vertices: Vec<crate::record::vertex::Vertex> = Vec::new();
+            let mut fb_indices: Vec<u32> = Vec::new();
+            let mut ranges = Vec::with_capacity(segment.resident_mesh_batches.len());
+            for batch in &segment.resident_mesh_batches {
+                if path_cache
+                    .resident_mesh(batch.slot, batch.generation)
+                    .is_some()
+                {
+                    ranges.push(None);
+                    continue;
+                }
+                let Some((positions, indices)) = path_cache.cpu_mesh(batch.slot, batch.generation)
+                else {
+                    ranges.push(None);
+                    continue;
+                };
+                let index_start = fb_indices.len() as u32;
+                let inst_start = batch.instance_start as usize;
+                let inst_end = inst_start.saturating_add(batch.instance_count as usize);
+                for inst in &segment.resident_mesh_instances[inst_start..inst_end] {
+                    let base_vertex = fb_vertices.len() as u32;
+                    let [m00, m01, m10, m11, tx, ty] = inst.affine;
+                    fb_vertices.extend(positions.iter().map(|&[x, y]| {
+                        crate::record::vertex::Vertex::new(
+                            [m00 * x + m10 * y + tx, m01 * x + m11 * y + ty],
+                            inst.color,
+                            [0.0, 0.0],
+                        )
+                    }));
+                    fb_indices.extend(indices.iter().map(|&i| i + base_vertex));
+                }
+                let index_count = (fb_indices.len() as u32).saturating_sub(index_start);
+                ranges.push((index_count > 0).then_some((index_start, index_count)));
+            }
+            if fb_indices.is_empty() {
+                None
+            } else {
+                let (vertex_buffer, index_buffer) = resources
+                    .buffer_pool_mut()
+                    .acquire_vertex_and_index_buffers_with_belt(
+                        device,
+                        encoder.untallied(),
+                        "Resident Mesh Fallback Vertex Buffer",
+                        bytemuck::cast_slice(&fb_vertices),
+                        "Resident Mesh Fallback Index Buffer",
+                        bytemuck::cast_slice(&fb_indices),
+                    );
+                Some(PreparedResidentFallback {
+                    vertex_buffer: vertex_buffer.clone(),
+                    index_buffer: index_buffer.clone(),
+                    ranges,
+                })
+            }
+        } else {
+            None
+        };
+
+        Ok(Some(PreparedResidentMeshes {
+            instance_buffer,
+            clip_bindings,
+            batch_clip_slots,
+            fallback,
+        }))
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "device, pipelines, resources and encoder are independent borrows of the frame's GPU state that the caller holds as separate locals"
+    )]
+    fn flush_resident_meshes(
+        &self,
+        segment: &DrawSegment,
+        range: std::ops::Range<usize>,
+        prepared: Option<&PreparedResidentMeshes>,
+        path_cache: Option<&crate::record::path_cache::PathCache>,
+        viewport_size: (u32, u32),
+        device: &Arc<wgpu::Device>,
+        pipelines: &mut PipelineSet,
+        resources: &mut GpuResources,
+        encoder: &mut crate::frame::encoder::FrameEncoder,
+        target: crate::frame::RenderTarget<'_>,
+        load: wgpu::LoadOp<wgpu::Color>,
+    ) -> crate::error::Result<()> {
+        let Some(prepared) = prepared else {
+            return Ok(());
+        };
+        let edges = crate::frame::TessellatedEdges::from_present(
+            segment.run_draws_tessellated_edges(&DrawRun::ResidentMesh(range.clone())),
+        );
+        let mut render_pass = target.begin_pass(
+            encoder,
+            crate::frame::PassGpu {
+                device,
+                pipelines,
+                resources,
+            },
+            "Resident Mesh Render Pass",
+            edges,
+            load,
+        )?;
+        render_pass.set_bind_group(0, &self.viewport_bind_group, &[]);
+        self.replay_resident_meshes(
+            segment,
+            range,
+            prepared,
+            path_cache,
+            viewport_size,
+            device,
+            pipelines,
+            &mut render_pass,
+        );
+        Ok(())
+    }
+
+    fn replay_resident_meshes(
+        &self,
+        segment: &DrawSegment,
+        range: std::ops::Range<usize>,
+        prepared: &PreparedResidentMeshes,
+        path_cache: Option<&crate::record::path_cache::PathCache>,
+        viewport_size: (u32, u32),
+        device: &Arc<wgpu::Device>,
+        pipelines: &mut PipelineSet,
+        render_pass: &mut crate::frame::encoder::CountedPass<'_>,
+    ) {
+        let Some(path_cache) = path_cache else {
+            return;
+        };
+        let (full_w, full_h) = viewport_size;
+        render_pass.set_viewport(0.0, 0.0, full_w as f32, full_h as f32, 0.0, 1.0);
+
+        let mut active_clip_slot: Option<u32> = None;
+        let mut active_pipeline: Option<(bool, PipelineKey)> = None;
+        let mut instance_slot_bound = false;
+        let mut fallback_buffers_bound = false;
+
+        for (offset, (batch, &clip_slot)) in segment.resident_mesh_batches[range.clone()]
+            .iter()
+            .zip(&prepared.batch_clip_slots[range.clone()])
+            .enumerate()
+        {
+            if !set_clamped_scissor(
+                render_pass,
+                batch.scissor,
+                (full_w, full_h),
+                self.attachment_origin,
+            ) {
+                continue;
+            }
+            if active_clip_slot != Some(clip_slot) {
+                prepared.clip_bindings[clip_slot as usize].bind(1, render_pass);
+                active_clip_slot = Some(clip_slot);
+            }
+            if let Some(mesh) = path_cache.resident_mesh(batch.slot, batch.generation)
+                && let Some(instance_buffer) = prepared.instance_buffer.as_ref()
+            {
+                if active_pipeline != Some((true, batch.pipeline_key)) {
+                    let pipeline = pipelines.resident_shape_pipeline(
+                        device,
+                        batch.pipeline_key,
+                        render_pass.samples(),
+                    );
+                    render_pass.set_pipeline(pipeline);
+                    active_pipeline = Some((true, batch.pipeline_key));
+                }
+                render_pass.set_vertex_buffer(0, mesh.positions.slice(..));
+                if !instance_slot_bound {
+                    render_pass.set_vertex_buffer(1, instance_buffer.slice(..));
+                    instance_slot_bound = true;
+                }
+                fallback_buffers_bound = false;
+                render_pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
+                let start = batch.instance_start;
+                let end = start + batch.instance_count;
+                render_pass.draw_indexed(0..mesh.index_count, 0, start..end);
+            } else if let Some(fallback) = prepared.fallback.as_ref()
+                && let Some((index_start, index_count)) = fallback.ranges[range.start + offset]
+            {
+                if active_pipeline != Some((false, batch.pipeline_key)) {
+                    let pipeline =
+                        pipelines.shape_pipeline(device, batch.pipeline_key, render_pass.samples());
+                    render_pass.set_pipeline(pipeline);
+                    active_pipeline = Some((false, batch.pipeline_key));
+                }
+                if !fallback_buffers_bound {
+                    render_pass.set_vertex_buffer(0, fallback.vertex_buffer.slice(..));
+                    render_pass.set_index_buffer(
+                        fallback.index_buffer.slice(..),
+                        wgpu::IndexFormat::Uint32,
+                    );
+                    fallback_buffers_bound = true;
+                }
+                render_pass.draw_indexed(index_start..index_start + index_count, 0, 0..1);
+            }
         }
     }
 

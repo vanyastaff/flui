@@ -574,6 +574,14 @@ impl GpuResources {
             .saturating_add(self.scene3d.take_bind_group_creations())
     }
 
+    /// Bytes written to the buffer pool and the uniform ring since the last
+    /// call, reported as part of `GpuWork::uploaded_bytes` (ADR-0466 §3).
+    pub(crate) fn take_uploaded_bytes(&mut self) -> u64 {
+        self.buffer_pool
+            .take_uploaded_bytes()
+            .saturating_add(self.uniform_pool.take_uploaded_bytes())
+    }
+
     // -------------------------------------------------------------------------
     // UniformPool accessor
     // -------------------------------------------------------------------------

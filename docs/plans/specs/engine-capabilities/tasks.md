@@ -67,7 +67,7 @@
 | T35. Запись и воспроизведение: мёртвое состояние и привязки тёплого кадра | нет | не нужен | сделана: убраны мёртвые `reclip`/`same_clip`, одна текстура рампы градиентов на кадр (`GradientStopRamp`), привязки `clip_table`, `tess_clip` и `background_clear` с динамическим смещением, обновление внешних текстур на месте и кэш их групп привязок, счётчик `GpuWork::bind_group_creations` (`warm_frame_creates_no_textures_or_bind_groups`, `twenty_gradient_segments_sample_their_own_stop_rows_across_ordered_and_early_z`) | T1, T13 |
 | T36. Граф проходов: мёртвое планирование, корзины размеров | нет | не нужен | не начата | T1 |
 | T37. Оффскрины слоёв по содержимому и свёртка непрозрачности | нет | не нужен (внутри ADR-0102 §6) | код на ветке `engine/layer-offscreen-and-opacity`: `offscreen_layer_bounds` (`2 304 B` на иконке 24×24 в 3840×2160 против `33 177 600 B` у `BlendMode::Src`), прообраз выхода для `Blur`/`Dilate`/`Erode`/`Transform`/`Compose` в частичном кадре и при не-`Decal` размытии, свёртка `alpha == 0.0` и непересекающихся `SrcOver`-примитивов внутри `ClipChain::axis_aligned_interior`, точный порог `>= 1.0` без `f32::EPSILON` (раздел T37, «Проверка сделанного») | T1 |
-| T38. Сетки путей на GPU | EC24 | [ADR-0466](../../../adr/ADR-0466-a-cached-path-mesh-above-a-size-lives-on-the-gpu-and-a-draw-of-it-uploads-only-its-transform-and-colour.md), предложен | не начата | T1, T13 |
+| T38. Сетки путей на GPU | EC24 | [ADR-0466](../../../adr/ADR-0466-a-cached-path-mesh-above-a-size-lives-on-the-gpu-and-a-draw-of-it-uploads-only-its-transform-and-colour.md), реализован | сделана (`ResidentMesh` в `CachedPath`, 40-байтный `ResidentMeshDraw`, экземплярный `shape_instanced.wgsl`, проверка поколения при сращивании, `GpuWork::uploaded_bytes`, `resident_path_mesh` в `tests/perf.rs`, замер `path_scene/resident_vertices` в `design.md`) | T1, T13 |
 | T39. Краска: одно правило градиента, отказы вместо пропусков | EC5 | не нужен | код на ветке `engine/paint-one-gradient-rule` (раздел T39, «Сделано»); счётчик `shader_images_missing` ждёт принятия ADR-0467 | T1, T26 |
 | T40. Размытие маски на заливке шейдером, счёт для текста и изображений | EC15 | ADR-0455, реализован | сделана (`draw_mask_blurred_shader`, `device_blur_scales`, `RefusedOps::dropped_mask_filters`, `mask_filter_shapes_blur_strokes_and_every_blend_mode`, `anisotropic_and_sheared_shapes_take_per_axis_mask_sigma`, `a_blurred_point_repaints_its_full_halo_on_partial_damage`; тесты в разделе T40, «Проверка») | T29 |
 | T41. Кэш текстур на учёте ADR-0461 | EC6 | ADR-0461, принят | сделана на ветке `engine/texture-cache-generations`: поколения §3 вместо эпохи при вытеснении, привязки изображений по ключу и поколению | T13 |
@@ -107,7 +107,7 @@
 | 10 | Путь кадра и граф проходов | 2 | нет | T25, T36 | D: новая запись не нужна, правки ADR-0460 и ADR-0461 | IMPROVE (граф без планирования, долг в четырёх записях) | [ADR-0460](../../../adr/ADR-0460-a-frames-gpu-errors-reach-its-outcome-and-one-classification-and-one-owner-of-owed-damage-decide-the-retry.md) §1, §3; [ADR-0461](../../../adr/ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md) §2, §4 |
 | 11 | Повреждения и частичный кадр | 17 | M36, M37 | T6, T28 | E: запись предложена | IMPROVE (рисование на месте в одной отправке) | [ADR-0464](../../../adr/ADR-0464-a-retained-frame-draws-into-its-retained-image-in-place-inside-its-one-submission.md) |
 | 12 | Композиция слоёв | 18 | M35, M39 | T17, T18, T37 | G: T17 и T18 сделаны под принятыми записями; код и тесты T37 на ветке `engine/layer-offscreen-and-opacity` | IMPROVE | [ADR-0465](../../../adr/ADR-0465-a-canvas-op-recorded-under-a-perspective-row-is-refused-at-recording-and-perspective-is-drawn-by-a-transform-layer.md) |
-| 13 | Геометрия | 5 | M3, M6, M7 | T27, T38, T8 | E: ADR-0466 предложен; T8 сделана по принятому ADR-0457 | IMPROVE | [ADR-0466](../../../adr/ADR-0466-a-cached-path-mesh-above-a-size-lives-on-the-gpu-and-a-draw-of-it-uploads-only-its-transform-and-colour.md) |
+| 13 | Геометрия | 5 | M3, M6, M7 | T27, T38, T8 | G: ADR-0466 реализован (T38 сделана); T8 сделана по принятому ADR-0457 | IMPROVE | [ADR-0466](../../../adr/ADR-0466-a-cached-path-mesh-above-a-size-lives-on-the-gpu-and-a-draw-of-it-uploads-only-its-transform-and-colour.md) |
 | 14 | Тесселяция | 6 | M4, M5 | T7 (митра, точки), T45 | G: код и тесты слиты (#4115); новая запись не нужна, ADR-0455 §3, §4 переписан | IMPROVE (открытая ломаная, охват митры, lyon 1.0.23) | [ADR-0455](../../../adr/ADR-0455-paint-carries-mask-blur-miter-limit-and-point-cap-shape.md) §3, §4 |
 | 15 | SDF | 7 | M1, M2, M19 | T3, T46, T47, T48, T49 | G: ADR-0479 принят, T3, T46, T47 и T49 на main, T48 на ветке `engine/sdf-shader-cost` | IMPROVE (тень формы, тонкие формы, цена шейдера) | [ADR-0427](../../../adr/ADR-0427-a-rounded-box-and-its-concentric-border-are-one-analytic-instance-and-early-z-reorders-runs-that-do-not-overlap.md) |
 | 16 | Сглаживание | 8 | M8–M11 | T1, T45 | G: код сделан и слит с main в PR #4097, эталоны обновлены; ждёт замера `path_scene` | IMPROVE (решение ADR-0454 строится) | [ADR-0454](../../../adr/ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md) |
@@ -2108,6 +2108,28 @@
     Confirmation).
 - **Проверка:** раздел Confirmation ADR-0466; замер `path_scene` при 100, 256, 1 000 и 10 000
   вершин в design.md и базовой линии perf.
+- **Сделано:** `ResidentMesh` в `CachedPath` (`record/path_cache.rs`, порог
+  `RESIDENT_MESH_VERTICES = 256`, два такта `DrawTick` подряд, заряд обеих половин в `MemoryLedger`
+  и `DroppedBytes` при вытеснении/замене/сбросе); 40-байтный `ResidentMeshDraw` и
+  `ResidentMeshBatch` (`record/command_ir.rs`, `DrawRun::ResidentMesh`); экземплярный вариант
+  конвейера фигур (`shaders/shape_instanced.wgsl`, `PipelineSet::resident_shape_cache`, прогрев в
+  `DeferredPipeline::{FourSample, Shape, ShapeIsolation}`); проверка поколения при сращивании
+  (`PathCache::retain`, `painter/chunk_scope.rs`) и запечённый откат в `replay/flush.rs` при
+  отсутствии GPU-буферов; `GpuWork::uploaded_bytes` в `flui-foundation`, `flui-engine`,
+  `flui-runtime`, `flui-testing` и `flui-devtools`; строка паритета для WebGL2 и GLES в
+  `crates/flui-native/platform-parity.toml`.
+  Тесты: `uploaded_bytes_of_a_resident_path_frame_is_the_instance_only`,
+  `resident_and_baked_path_read_back_equal_under_rotation_and_non_uniform_scale`,
+  `an_evicted_resident_mesh_in_a_cached_recording_misses_at_splice`,
+  `a_mesh_retessellated_every_frame_by_a_crossing_scale_stays_baked`,
+  `resident_mesh_keeps_draw_order_between_baked_neighbours`,
+  `consecutive_resident_draws_under_different_scissors_stay_separate_draws`,
+  `a_resident_hairline_stroke_matches_the_baked_one_under_scale`,
+  `a_gradient_filled_path_stays_baked_whatever_its_size`,
+  `a_resident_draw_whose_buffers_are_gone_at_flush_draws_baked`
+  (`tests/resident_path_readback.rs`), `a_mesh_hit_on_non_consecutive_ticks_stays_baked`,
+  `resident_threshold_is_exact`, `replace_in_place_mints_new_generation_and_retires_gpu_bytes`
+  (`record/path_cache.rs`), `resident_path_mesh` (`tests/perf.rs`, `perf/baseline/resident_path_mesh.toml`).
 
 ### T39. Краска: одно правило градиента, отказы вместо пропусков
 
