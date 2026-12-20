@@ -599,6 +599,12 @@ mod performance_overlay;
 mod build_overlay;
 
 // ========================================================================
+// The frame overlays a development tool chooses reach the window it
+// addressed and ask for a frame.
+// ========================================================================
+mod debug_overlays;
+
+// ========================================================================
 // A face registered on the app's collection re-lays out every ui_runtime's text
 // at its next frame (ADR-0416 §2).
 // ========================================================================

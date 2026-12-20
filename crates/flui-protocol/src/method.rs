@@ -291,6 +291,7 @@ macro_rules! addressed_by_window_field {
 addressed_by_window_field!(
     crate::audit::AuditParams,
     crate::overlay::BuildStatusParams,
+    crate::overlay::DebugOverlaysParams,
     crate::window::ScreenshotParams,
     crate::log::LogParams,
     crate::input::JournalParams,
@@ -696,6 +697,10 @@ macro_rules! __method_table {
             /// The widget (element) tree.
             InspectWidgetTree = "inspect.widget_tree", Agent(window), ReadOnly, leaves nothing, Inspect,
                 $crate::inspect::InspectParams => $crate::inspect::InspectReading;
+            /// Choose which overlays a window's frames carry: the damage, what was recorded and
+            /// the layers' bounds.
+            OverlaySetDebugOverlays = "overlay.set_debug_overlays", Agent(window), Annotates, leaves nothing, Control,
+                $crate::overlay::DebugOverlaysParams => $crate::session::Empty;
             /// Show a window where the application's next build is: building, failed with its
             /// diagnostics, or done.
             OverlayShowBuildStatus = "overlay.show_build_status", Agent(window), Annotates, touches overlay, Control,

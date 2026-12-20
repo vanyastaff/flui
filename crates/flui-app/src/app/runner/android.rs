@@ -179,6 +179,7 @@ where
         // Debug overlay: `Some` stats IS the enable flag, so this is the
         // single point that turns the frame path's overlay work on.
         ui_runtime.set_performance_overlay(config.show_performance_overlay);
+        ui_runtime.set_debug_overlays(config.debug_overlays);
         ui_runtime.set_motion_override(config.motion_override);
 
         // Typed frame-failure route — same wiring as the

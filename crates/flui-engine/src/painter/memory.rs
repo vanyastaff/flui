@@ -200,6 +200,7 @@ impl FramePainter {
             self.state.clear_clip_pool();
             self.batcher.reclaim_scratch();
             self.resources.release_scene3d_scratch();
+            self.overlay_marks.shrink();
         }
         self.follow_eviction();
     }
@@ -216,6 +217,7 @@ impl FramePainter {
         self.state.clear_clip_pool();
         self.batcher.reclaim_scratch();
         self.segment_pool.clear();
+        self.overlay_marks.shrink();
         self.follow_eviction();
     }
 

@@ -4,6 +4,7 @@ mod action_span;
 mod activation_class;
 mod build_report;
 mod client;
+mod debug_overlays;
 mod endpoint;
 mod envelope;
 mod framing;

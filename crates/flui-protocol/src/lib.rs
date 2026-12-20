@@ -30,7 +30,7 @@
 //! - [`snapshot`]: what an action reads back, down to a [`SnapshotDelta`](snapshot::SnapshotDelta);
 //! - [`wait`]: the [`Condition`](wait::Condition)s a wait holds out for and its [`WaitOutcome`](wait::WaitOutcome);
 //! - [`events`]: the [`Event`](events::Event)s a subscriber streams;
-//! - [`clock`] and [`overlay`]: `clock.set`'s animation clock and the build status `overlay.show_build_status` draws over a window;
+//! - [`clock`] and [`overlay`]: `clock.set`'s animation clock and the build status `overlay.show_build_status` and the frame overlays `overlay.set_debug_overlays` draw over a window;
 //! - [`log`]: the [`LogEntry`](log::LogEntry)s for the failures a window contained, in its bounded
 //!   journal (`window.log`) and as `window.log_entry_added` events;
 //! - [`inspect`]: the owned snapshot of an inspected tree, [`InspectNode`](inspect::InspectNode), with typed

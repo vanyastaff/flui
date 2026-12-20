@@ -568,6 +568,26 @@ impl UiRuntime {
             .set_performance_overlay(enabled);
     }
 
+    /// Draw `overlays` over the primary presentation's frames (ADR-0459 §4).
+    ///
+    /// The raster side draws them, not the scene: the host hands them to the
+    /// window's slot before its next frame, which a change asks for here, so
+    /// an idle window shows a set overlay and loses a cleared one.
+    pub fn set_debug_overlays(&self, overlays: flui_foundation::DebugOverlays) {
+        let primary = self.presentations.primary();
+        if primary.debug_overlays() != overlays {
+            primary.set_debug_overlays(overlays);
+            self.request_redraw_for(primary);
+        }
+    }
+
+    /// The overlays drawn over the primary presentation's frames.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn debug_overlays(&self) -> flui_foundation::DebugOverlays {
+        self.presentations.primary().debug_overlays()
+    }
+
     /// The primary presentation's haptics handle, as its widgets acquire it
     /// through `LifecycleContext::haptics` outside any `HapticsMode`.
     ///

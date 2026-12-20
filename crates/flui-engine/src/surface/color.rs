@@ -69,6 +69,34 @@ impl OutputEncoding {
             Self::Transform(transform) => transform.headroom,
         }
     }
+
+    /// Converts a premultiplied working-space sRGB colour into this target
+    /// encoding (ADR-0459 §4).
+    pub(crate) fn encode_premultiplied(self, srgb_premul: [f32; 4]) -> [f32; 4] {
+        match self {
+            Self::Identity => srgb_premul,
+            Self::Transform(transform) => convert_pixel(transform, srgb_premul),
+        }
+    }
+
+    /// The output encoding of an offscreen target in `format`: sRGB targets
+    /// encode linear outputs in hardware on store, while plain UNorm and
+    /// `Rgba16Float` working targets store extended-range sRGB directly.
+    pub(crate) const fn for_offscreen_format(format: wgpu::TextureFormat) -> Self {
+        if matches!(
+            format,
+            wgpu::TextureFormat::Rgba8UnormSrgb | wgpu::TextureFormat::Bgra8UnormSrgb
+        ) {
+            Self::Transform(OutputTransform {
+                gamut: Gamut::Srgb,
+                transfer: Transfer::Linear,
+                headroom: 1.0,
+                white_nits: PQ_REFERENCE_WHITE_NITS,
+            })
+        } else {
+            Self::Identity
+        }
+    }
 }
 
 /// The surface colour space a blit converts to.
@@ -507,8 +535,8 @@ const fn gamut_matrix(gamut: Gamut) -> [[f32; 3]; 3] {
 }
 
 /// Reference implementation of the blit's colour conversion, one premultiplied
-/// pixel. The shader mirrors it; the readback test holds the two together.
-#[cfg(test)]
+/// pixel. The shader mirrors it; the readback test holds the two together, and
+/// debug overlays convert their palette colours through it (ADR-0459 §4).
 pub(crate) fn convert_pixel(transform: OutputTransform, pixel: [f32; 4]) -> [f32; 4] {
     let alpha = pixel[3];
     let straight = if alpha > 0.0 {
@@ -534,7 +562,6 @@ pub(crate) fn convert_pixel(transform: OutputTransform, pixel: [f32; 4]) -> [f32
     ]
 }
 
-#[cfg(test)]
 pub(crate) fn srgb_decode(v: f32) -> f32 {
     let a = v.abs();
     let l = if a <= 0.040_45 {
@@ -545,7 +572,6 @@ pub(crate) fn srgb_decode(v: f32) -> f32 {
     l.copysign(v)
 }
 
-#[cfg(test)]
 pub(crate) fn srgb_encode(v: f32) -> f32 {
     let a = v.abs();
     let e = if a <= 0.003_130_8 {
@@ -556,7 +582,6 @@ pub(crate) fn srgb_encode(v: f32) -> f32 {
     e.copysign(v)
 }
 
-#[cfg(test)]
 fn pq_encode(y: f32) -> f32 {
     const M1: f32 = 0.159_301_76;
     const M2: f32 = 78.843_75;
@@ -570,7 +595,6 @@ fn pq_encode(y: f32) -> f32 {
 /// Compress the brightest channel above SDR white toward `headroom`, scaling
 /// all three so hue holds. Identity at or below `1.0`; a `headroom` of `1.0`
 /// clips the peak to white.
-#[cfg(test)]
 pub(crate) fn tone_map(linear: [f32; 3], headroom: f32) -> [f32; 3] {
     let peak = linear[0].max(linear[1]).max(linear[2]);
     if peak <= 1.0 {

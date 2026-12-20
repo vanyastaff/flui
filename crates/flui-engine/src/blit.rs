@@ -4,8 +4,10 @@ use crate::device::domain::{DeviceDomain, PreparedCost};
 use crate::error::Result;
 use std::sync::Arc;
 mod copy;
+pub(crate) mod overlay;
 mod transform;
-/// Cached presentation resources for intermediate-to-surface copies.
+/// Cached presentation resources for intermediate-to-surface copies and
+/// post-composition debug overlays.
 #[cfg_attr(
     not(feature = "testing"),
     expect(
@@ -20,6 +22,11 @@ pub struct SurfaceBlitter {
     /// different formats, and a pipeline bakes its target's.
     blit_pipelines: rustc_hash::FxHashMap<wgpu::TextureFormat, BlitPipeline>,
     transform_pipelines: rustc_hash::FxHashMap<wgpu::TextureFormat, transform::TransformPipeline>,
+    overlay_pipelines: rustc_hash::FxHashMap<wgpu::TextureFormat, overlay::OverlayPipeline>,
+    overlay_buffer: Option<(wgpu::Buffer, u64)>,
+    overlay_scratch: Vec<overlay::OverlayQuad>,
+    #[cfg(feature = "testing")]
+    refuse_next_overlay: bool,
     /// Shared nearest-neighbour sampler reused across all swapchain formats
     /// and both presentation blit pipeline kinds.
     sampler: Option<wgpu::Sampler>,
@@ -76,6 +83,11 @@ impl SurfaceBlitter {
             device,
             blit_pipelines: rustc_hash::FxHashMap::default(),
             transform_pipelines: rustc_hash::FxHashMap::default(),
+            overlay_pipelines: rustc_hash::FxHashMap::default(),
+            overlay_buffer: None,
+            overlay_scratch: Vec::new(),
+            #[cfg(feature = "testing")]
+            refuse_next_overlay: false,
             sampler: None,
             driver_cache,
             demanded: std::cell::Cell::new(0),
@@ -144,6 +156,10 @@ impl SurfaceBlitter {
         if level == flui_foundation::memory::MemoryPressureLevel::Critical {
             self.blit_pipelines.clear();
             self.transform_pipelines.clear();
+            self.overlay_pipelines.clear();
+            self.overlay_buffer = None;
+            self.overlay_scratch.clear();
+            self.overlay_scratch.shrink_to_fit();
             self.sampler = None;
         }
     }

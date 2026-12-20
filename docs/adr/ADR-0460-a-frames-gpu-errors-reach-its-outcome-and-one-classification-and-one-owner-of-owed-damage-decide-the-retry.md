@@ -202,8 +202,9 @@ it back. An offscreen slot and a headless capture return `Err(Error::Gpu { .. })
   the tracker as `Full` with the frame's reason (`Resync(RasterReset)` when the frame owed only
   rectangles).
   A mark made while the frame runs goes into the emptied tracker and is owed to the next frame
-  untouched; the marks ADR-0459 §4, ADR-0461 §4 and ADR-0463 §3 propose and a fault answered late
-  on browser WebGPU take this path when they are built. `FrameProtocol::force_full_next_frame`,
+  untouched: ADR-0459 §4's overlay cover and ADR-0461 §4's eviction marks take this path, and
+  ADR-0463 §3's unregistered-texture bounds and a fault answered late on browser WebGPU take it when
+  they are built. `FrameProtocol::force_full_next_frame`,
   the in-flight mark and `DamageTracker::reset` go; one value, moved, replaces the three.
 - The host's `RasterBase` is not a debt: it records what the screen shows, the base the next
   frame is diffed against.

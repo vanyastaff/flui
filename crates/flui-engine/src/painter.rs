@@ -35,6 +35,19 @@ struct RecordBorrows<'a> {
     resources: &'a mut GpuResources,
 }
 
+/// Context-wide report counts carried across a glyph-atlas replacement or a
+/// dry overlay-inspection walk so `PainterReports` neither loses earlier
+/// ungathered work nor counts dry-walk side effects.
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct PendingReportCounts {
+    ktx2_levels_decoded: u64,
+    ktx2_images_refused: u64,
+    color_glyphs_unplaced: u64,
+    svg_glyphs_drawn_as_fallback: u64,
+    dashed_strokes_drawn_solid: u64,
+    scene3d_viewports_clamped: u64,
+}
+
 /// GPU painter for wgpu-based rendering.
 ///
 /// Manages instanced batching, tessellation, text rendering, and offscreen compositing.
@@ -98,9 +111,9 @@ pub struct FramePainter {
     /// The namespace of font blob ids the atlas's rasterizer serves
     /// ([`Self::select_font_source`]).
     font_source: crate::frame::protocol::FontSource,
-    /// `SVG ` glyphs a replaced atlas's rasterizer drew as their outline and
-    /// no report has read yet ([`Self::take_svg_glyphs_drawn_as_fallback`]).
-    svg_glyphs_drawn_as_fallback: u64,
+    /// Context-wide report counts carried over from a replaced glyph atlas or
+    /// saved around a dry overlay-inspection walk.
+    pending_reports: PendingReportCounts,
 
     // ===== GPU Draw-State Stack =====
     /// Owns the four parallel transform/scissor/SDF-clip stacks and their
@@ -174,6 +187,9 @@ pub struct FramePainter {
     /// outlives the dispatcher of one pass, and cleared when a frame begins,
     /// so a frame that failed or unwound leaves nothing for the next.
     walk_scopes: Vec<walk_scope::WalkScope>,
+    /// Debug-overlay marks collected during the current frame's scene walk
+    /// (ADR-0459 §4); disarmed when no overlay is active.
+    overlay_marks: overlay_marks::OverlayMarks,
     /// The faults a test armed for the next submissions, lent by the context
     /// for the frame it draws.
     #[cfg(test)]
@@ -341,6 +357,18 @@ impl FramePainter {
         // Every encoded flush in this frame must retain distinct writable buffers
         // until the final submission. Resetting after a render aliases encoders.
         self.resources.buffer_pool_mut().reset();
+        // Recycle any un-replayed segments (such as a dry `RetainedOverlay`
+        // inspection walk or an aborted frame) before `recycle_frame_clips` so
+        // their `ClipChain` links drop to strong-count 1 and return to the pool.
+        self.segment_pool
+            .recycle_draw_items(self.draw_order.drain(..));
+        if !self.current_segment.has_retained_capacity()
+            && let Some(recycled) = self.segment_pool.take_warm_segment()
+        {
+            let cold = std::mem::replace(&mut self.current_segment, recycled);
+            self.segment_pool.park_segment(cold);
+        }
+        self.current_segment.clear_for_new_frame();
         self.state.recycle_frame_clips();
         // Rewinding per `render` would alias a backdrop-flush uniform with a
         // final-render uniform in the same frame (`UniformPool::reset_frame`).
@@ -354,15 +382,8 @@ impl FramePainter {
         // creations leaves them here; they are this frame's, so the next
         // frame must not report them as its own.
         let _unreported = self.resources.take_texture_creations();
-        if !self.current_segment.has_retained_capacity()
-            && let Some(recycled) = self.segment_pool.take_warm_segment()
-        {
-            let cold = std::mem::replace(&mut self.current_segment, recycled);
-            self.segment_pool.park_segment(cold);
-        }
-        self.current_segment.clear_for_new_frame();
-        self.draw_order.clear();
         self.background_clears.clear();
+        self.overlay_marks.clear();
         self.state.reset();
         self.compositor.reset();
         self.suppressed_layer_depth = 0;
@@ -371,6 +392,30 @@ impl FramePainter {
         self.frame_scope = None;
         self.region_pass = 0;
         self.report_unsampled_images();
+    }
+
+    /// Takes all context-wide recording report counts before a dry
+    /// overlay-inspection walk so [`Self::discard_dry_walk_reports`] can drop
+    /// anything the walk incremented and restore earlier ungathered counts.
+    pub(crate) fn snapshot_report_counters(&mut self) -> PendingReportCounts {
+        let ktx2 = self.take_ktx2_work();
+        PendingReportCounts {
+            ktx2_levels_decoded: ktx2.levels_decoded,
+            ktx2_images_refused: ktx2.images_refused,
+            color_glyphs_unplaced: self.take_color_glyphs_unplaced(),
+            svg_glyphs_drawn_as_fallback: self.take_svg_glyphs_drawn_as_fallback(),
+            dashed_strokes_drawn_solid: self.take_dashed_strokes_drawn_solid(),
+            scene3d_viewports_clamped: self.take_scene3d_viewports_clamped(),
+        }
+    }
+
+    /// Drops unsampled-image records and every context-wide report counter
+    /// accumulated during a dry overlay-inspection walk that did not replay
+    /// into a target, then restores `saved`.
+    pub(crate) fn discard_dry_walk_reports(&mut self, saved: PendingReportCounts) {
+        let _unsampled = self.resources.texture_cache_mut().take_unsampled();
+        let _discarded = self.snapshot_report_counters();
+        self.pending_reports = saved;
     }
 
     /// Logs the images this frame's whole-image readers did not draw. Last in
@@ -515,7 +560,7 @@ impl FramePainter {
             batcher: crate::record::batches::DrawBatcher::new(),
             glyph_atlas,
             font_source,
-            svg_glyphs_drawn_as_fallback: 0,
+            pending_reports: PendingReportCounts::default(),
             state: GpuStateStack::new(),
             compositor: LayerCompositor::new(),
             suppressed_layer_depth: 0,
@@ -532,6 +577,7 @@ impl FramePainter {
             splice_glyph_counts: Vec::new(),
             mesh_surfaces: mesh_surface::MeshSurfaces::default(),
             walk_scopes: Vec::new(),
+            overlay_marks: overlay_marks::OverlayMarks::default(),
             #[cfg(test)]
             submit_faults: SubmitFaults::default(),
         }
@@ -560,11 +606,14 @@ impl FramePainter {
         // The count is the painter's work since its last report, which the
         // replaced atlas must not take with it.
         let unplaced = self.glyph_atlas.take_color_glyphs_unplaced();
-        self.svg_glyphs_drawn_as_fallback = self.svg_glyphs_drawn_as_fallback.saturating_add(
-            self.glyph_atlas
-                .rasterizer_mut()
-                .take_svg_glyphs_drawn_as_fallback(),
-        );
+        self.pending_reports.svg_glyphs_drawn_as_fallback = self
+            .pending_reports
+            .svg_glyphs_drawn_as_fallback
+            .saturating_add(
+                self.glyph_atlas
+                    .rasterizer_mut()
+                    .take_svg_glyphs_drawn_as_fallback(),
+            );
         self.glyph_atlas = GlyphAtlas::new(
             Arc::clone(&self.device),
             Arc::clone(&self.queue),
@@ -1323,20 +1372,27 @@ impl FramePainter {
     /// The `KTX2` levels the texture cache decoded and the images it refused
     /// since this was last asked.
     pub(crate) fn take_ktx2_work(&mut self) -> crate::resources::texture_cache::Ktx2Work {
-        self.resources.texture_cache_mut().take_ktx2_work()
+        let work = self.resources.texture_cache_mut().take_ktx2_work();
+        crate::resources::texture_cache::Ktx2Work {
+            levels_decoded: std::mem::take(&mut self.pending_reports.ktx2_levels_decoded)
+                .saturating_add(work.levels_decoded),
+            images_refused: std::mem::take(&mut self.pending_reports.ktx2_images_refused)
+                .saturating_add(work.images_refused),
+        }
     }
 
     /// The colour glyphs drawn at rest whose device-size image the glyph
     /// atlas could not place since the last call (ADR-0471 §2).
     pub(crate) fn take_color_glyphs_unplaced(&mut self) -> u64 {
-        self.glyph_atlas.take_color_glyphs_unplaced()
+        std::mem::take(&mut self.pending_reports.color_glyphs_unplaced)
+            .saturating_add(self.glyph_atlas.take_color_glyphs_unplaced())
     }
 
     /// The `SVG ` glyphs drawn as their outline since the last call, each
     /// counted once per entry of the conversion cache (ADR-0476 §4), those
     /// of a replaced atlas's rasterizer included.
     pub(crate) fn take_svg_glyphs_drawn_as_fallback(&mut self) -> u64 {
-        std::mem::take(&mut self.svg_glyphs_drawn_as_fallback).saturating_add(
+        std::mem::take(&mut self.pending_reports.svg_glyphs_drawn_as_fallback).saturating_add(
             self.glyph_atlas
                 .rasterizer_mut()
                 .take_svg_glyphs_drawn_as_fallback(),
@@ -1345,13 +1401,15 @@ impl FramePainter {
 
     /// The dashed strokes the tessellator drew solid since the last call.
     pub(crate) fn take_dashed_strokes_drawn_solid(&mut self) -> u64 {
-        self.batcher.tessellator.take_dashed_strokes_drawn_solid()
+        std::mem::take(&mut self.pending_reports.dashed_strokes_drawn_solid)
+            .saturating_add(self.batcher.tessellator.take_dashed_strokes_drawn_solid())
     }
 
     /// The 3D viewports and card surfaces recorded above the size limit
     /// since the last call (ADR-0473 §4).
     pub(crate) fn take_scene3d_viewports_clamped(&mut self) -> u64 {
-        self.resources.scene3d_mut().take_viewports_clamped()
+        std::mem::take(&mut self.pending_reports.scene3d_viewports_clamped)
+            .saturating_add(self.resources.scene3d_mut().take_viewports_clamped())
     }
 
     /// `rect`'s edges on whole device pixels, when the drawing transform is
@@ -1525,6 +1583,7 @@ mod layer;
 mod mask_blur;
 mod mesh_surface;
 mod opacity_elision;
+pub(crate) mod overlay_marks;
 mod projective;
 pub(crate) use projective::TransformScope;
 mod memory;

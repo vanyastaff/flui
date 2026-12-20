@@ -193,13 +193,18 @@ impl GpuContext {
             self.slots.get(slot).map(|record| &record.target)
         {
             let format = entry.format;
+            let has_overlays = !entry.debug_overlays().is_empty();
             self.warm_pipelines(format, WarmupScope::FirstFrame);
+            if has_overlays {
+                self.warm_overlay_pipeline(format);
+            }
             return;
         }
-        let Some(formats) = self
-            .window_slot(slot)
-            .and_then(|(window, gpu)| window.expected_formats(&gpu))
-        else {
+        let Some((formats, has_overlays)) = self.window_slot(slot).and_then(|(window, gpu)| {
+            window
+                .expected_formats(&gpu)
+                .map(|formats| (formats, !window.debug_overlays().is_empty()))
+        }) else {
             return;
         };
         self.warm_pipelines(formats.working, WarmupScope::EveryKey);
@@ -209,6 +214,22 @@ impl GpuContext {
         }
         if let Some(blit) = self.blit.as_mut() {
             blit.warm_format(formats.presented);
+            if has_overlays {
+                blit.warm_overlay_format(formats.presented);
+            }
+        }
+    }
+
+    pub(super) fn warm_overlay_pipeline(&mut self, format: wgpu::TextureFormat) {
+        if self.rebuilding || self.domain.is_lost() {
+            return;
+        }
+        if self.blit.is_none() {
+            let cache = self.driver_cache().cloned();
+            self.blit = Some(SurfaceBlitter::with_domain(Arc::clone(&self.domain), cache));
+        }
+        if let Some(blit) = self.blit.as_mut() {
+            blit.warm_overlay_format(format);
         }
     }
 
@@ -231,6 +252,14 @@ impl GpuContext {
             self.take_warmed(warmed);
         }
     }
+
+    #[cfg(target_arch = "wasm32")]
+    #[expect(
+        clippy::unused_self,
+        clippy::needless_pass_by_ref_mut,
+        reason = "wasm32 has no thread to warm pipelines on; the frame builds them"
+    )]
+    fn adopt_warmed(&mut self, _format: wgpu::TextureFormat) {}
 
     /// Waits for every library and set the worker owes and takes them, so
     /// the sets a registration builds into are every set an earlier order
@@ -281,14 +310,6 @@ impl GpuContext {
             Warmed::Settled(_) => {}
         }
     }
-
-    #[cfg(target_arch = "wasm32")]
-    #[expect(
-        clippy::unused_self,
-        clippy::needless_pass_by_ref_mut,
-        reason = "wasm32 has no thread to warm pipelines on; the frame builds them"
-    )]
-    fn adopt_warmed(&mut self, _format: wgpu::TextureFormat) {}
 
     fn library_mut(&mut self) -> Option<&mut PipelineLibrary> {
         match self.painter.as_mut() {

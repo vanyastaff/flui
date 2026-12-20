@@ -432,6 +432,27 @@ impl crate::frame::protocol::FrameSteps for SwapchainFrame<'_> {
         self.painter.memory_mut()
     }
 
+    fn inspect_overlays(&mut self) -> Result<()> {
+        crate::frame::protocol::inspect_scene_overlay_marks(self.painter, self.scene)
+    }
+
+    fn overlay(
+        &mut self,
+        overlays: flui_foundation::DebugOverlays,
+        recorded_tint_phase: u8,
+        damage: crate::blit::overlay::OverlayDamage<'_>,
+        target: crate::frame::protocol::FrameTarget<'_>,
+        encoder: &mut crate::frame::encoder::FrameEncoder,
+    ) -> crate::blit::overlay::OverlayEncoded {
+        crate::frame::protocol::encode_frame_overlays(
+            (self.painter, self.offscreen, self.output),
+            (overlays, recorded_tint_phase),
+            damage,
+            target,
+            encoder,
+        )
+    }
+
     fn painter(&mut self) -> &mut crate::painter::FramePainter {
         self.painter
     }

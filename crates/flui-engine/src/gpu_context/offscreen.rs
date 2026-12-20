@@ -84,6 +84,17 @@ impl OffscreenSlot {
         self.frame.reset_after_late_fault(None);
     }
 
+    /// Sets the post-composition debug overlays for this offscreen slot
+    /// (ADR-0459 §4).
+    pub(crate) fn set_debug_overlays(&mut self, overlays: flui_foundation::DebugOverlays) {
+        self.frame.set_debug_overlays(overlays);
+    }
+
+    /// The post-composition debug overlays enabled on this offscreen slot.
+    pub(crate) const fn debug_overlays(&self) -> flui_foundation::DebugOverlays {
+        self.frame.debug_overlays()
+    }
+
     /// Draws `scene` over its background into the whole target with
     /// `painter`, which is sized to the slot, owing at least `damage`:
     /// `Full(DamageOff)` keeps this frame, and any frame up to one that
@@ -99,7 +110,7 @@ impl OffscreenSlot {
     pub(crate) fn render(
         &mut self,
         domain: &Arc<DeviceDomain>,
-        painter: &mut FramePainter,
+        (painter, offscreen): (&mut FramePainter, &mut crate::blit::SurfaceBlitter),
         scene: &flui_layer::Scene,
         damage: flui_layer::DamageRegion,
         measure: FrameMeasure<'_>,
@@ -120,6 +131,8 @@ impl OffscreenSlot {
         });
         let mut steps = OffscreenFrame {
             painter,
+            offscreen,
+            output: crate::surface::color::OutputEncoding::for_offscreen_format(self.format),
             scene,
             // The texture keeps alpha: a transparent background reads as
             // alpha 0 (ADR-0469 §2).
@@ -146,6 +159,8 @@ impl OffscreenSlot {
 /// content, drawn straight into the slot's texture.
 struct OffscreenFrame<'a> {
     painter: &'a mut FramePainter,
+    offscreen: &'a mut crate::blit::SurfaceBlitter,
+    output: crate::surface::color::OutputEncoding,
     scene: &'a flui_layer::Scene,
     /// What the frame clears its target to.
     clear: ClearColor,
@@ -219,6 +234,27 @@ impl FrameSteps for OffscreenFrame<'_> {
     /// an offscreen target when the draw begins.
     fn ledger(&mut self) -> &mut crate::resources::memory::MemoryLedger {
         self.painter.memory_mut()
+    }
+
+    fn inspect_overlays(&mut self) -> Result<()> {
+        crate::frame::protocol::inspect_scene_overlay_marks(self.painter, self.scene)
+    }
+
+    fn overlay(
+        &mut self,
+        overlays: flui_foundation::DebugOverlays,
+        recorded_tint_phase: u8,
+        damage: crate::blit::overlay::OverlayDamage<'_>,
+        target: FrameTarget<'_>,
+        encoder: &mut FrameEncoder,
+    ) -> crate::blit::overlay::OverlayEncoded {
+        crate::frame::protocol::encode_frame_overlays(
+            (self.painter, self.offscreen, self.output),
+            (overlays, recorded_tint_phase),
+            damage,
+            target,
+            encoder,
+        )
     }
 
     fn painter(&mut self) -> &mut FramePainter {

@@ -336,7 +336,6 @@ impl RetainedTarget {
         self.valid = true;
     }
 
-    #[cfg(test)]
     pub(crate) fn texture(&self) -> Option<&wgpu::Texture> {
         self.slot.as_ref().map(|slot| &slot.texture)
     }

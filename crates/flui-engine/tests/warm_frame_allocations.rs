@@ -1274,3 +1274,221 @@ fn step_warmup_after_completion_allocates_nothing_and_wakes_on_new_work() {
         "step_warmup after completing the second format must allocate 0 bytes, got {after_second_format:?}"
     );
 }
+
+/// Disarmed debug-overlay hooks allocate 0 bytes even on a cold painter whose
+/// overlay scratch buffers were never touched, and an armed `DebugOverlays::ALL`
+/// walk allocates 0 bytes once warmed (ADR-0459 §4, ADR-0328).
+///
+/// Red-check: clear `OverlayMarks` by replacing its `Vec`s instead of retaining
+/// capacity in `OverlayMarks::clear`, or allocate when `overlays.is_empty()`.
+#[test]
+fn warm_debug_overlay_mark_collection_allocates_nothing() {
+    use std::sync::Arc;
+
+    use flui_engine::{
+        DebugOverlays,
+        testing::{
+            FrameEncoder, FramePainter, inspect_scene_overlay_marks,
+            record_scene_version_with_overlays,
+        },
+        wgpu,
+    };
+    use flui_foundation::geometry::Rect;
+    use flui_layer::SceneBuilder;
+    use flui_painting::{
+        Canvas,
+        paint::{Clip, Paint},
+        styling::Color,
+    };
+
+    let _guard = HEAP_LOCK.lock();
+
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::NOOP,
+        backend_options: wgpu::BackendOptions {
+            noop: wgpu::NoopBackendOptions::enabled(),
+            ..Default::default()
+        },
+        ..wgpu::InstanceDescriptor::new_without_display_handle()
+    });
+    let adapter =
+        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+            .expect("the no-op adapter");
+    let (device, queue) =
+        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+            .expect("a no-op device");
+    let device = Arc::new(device);
+    let queue = Arc::new(queue);
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let size = (128, 128);
+    let target = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("Warm overlay allocation target"),
+        size: wgpu::Extent3d {
+            width: size.0,
+            height: size.1,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+    let mut painter =
+        FramePainter::with_shared_device(Arc::clone(&device), Arc::clone(&queue), format, size);
+
+    let mut builder = SceneBuilder::new();
+    let mut bg = Canvas::new();
+    bg.draw_rect(
+        Rect::from_xywh(0.0, 0.0, 128.0, 128.0),
+        &Paint::fill(Color::rgb(20, 24, 30)),
+    );
+    builder.add_picture(bg.finish());
+    builder.push_opacity(0.5);
+    builder.push_clip_rect(Rect::from_xywh(16.0, 16.0, 64.0, 64.0), Clip::HardEdge);
+    let mut fg = Canvas::new();
+    fg.draw_rect(
+        Rect::from_xywh(16.0, 16.0, 48.0, 48.0),
+        &Paint::fill(Color::rgb(200, 80, 60)),
+    );
+    fg.draw_rect(
+        Rect::from_xywh(32.0, 32.0, 48.0, 48.0),
+        &Paint::fill(Color::rgb(60, 140, 220)),
+    );
+    builder.add_picture(fg.finish());
+    builder.pop();
+    builder.pop();
+    let scene = builder.build();
+    let layer_rects = [
+        Rect::from_xywh(16.0, 16.0, 64.0, 64.0),
+        Rect::from_xywh(24.0, 24.0, 40.0, 40.0),
+    ];
+
+    // Warm the painter's segment arenas with overlays disarmed (`NONE`) first,
+    // then verify a disarmed walk performs 0 allocations before `OverlayMarks`
+    // has ever allocated capacity.
+    for _ in 0..2 {
+        painter.begin_frame().expect("warmup begin");
+        let counts = record_scene_version_with_overlays(
+            &mut painter,
+            scene.version(),
+            DebugOverlays::NONE,
+            size,
+            &layer_rects,
+        )
+        .expect("disarmed warmup");
+        assert_eq!(counts, (0, 0));
+        let mut enc = FrameEncoder::new(&device, Some("warmup"));
+        painter.render_to_view(&view, &mut enc).expect("encode");
+        queue.submit(enc.finish());
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        painter.finish_frame();
+    }
+
+    painter.begin_frame().expect("disarmed measured begin");
+    let (disarmed_spent, disarmed_counts) = HeapCounts::during(|| {
+        record_scene_version_with_overlays(
+            &mut painter,
+            scene.version(),
+            DebugOverlays::NONE,
+            size,
+            &layer_rects,
+        )
+    });
+    assert_eq!(disarmed_counts.expect("disarmed record"), (0, 0));
+    assert_eq!(
+        (disarmed_spent.allocations, disarmed_spent.reallocations),
+        (0, 0),
+        "disarmed DebugOverlays::NONE must perform 0 allocations: {disarmed_spent:?}"
+    );
+    {
+        let mut enc = FrameEncoder::new(&device, Some("disarmed flush"));
+        painter.render_to_view(&view, &mut enc).expect("encode");
+        queue.submit(enc.finish());
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        painter.finish_frame();
+    }
+
+    // Now warm 2 frames with `DebugOverlays::ALL`, then verify a warm armed
+    // walk collects both recorded and layer-bounds marks with 0 allocations.
+    for _ in 0..2 {
+        painter.begin_frame().expect("armed warmup begin");
+        let (recorded, layers) = record_scene_version_with_overlays(
+            &mut painter,
+            scene.version(),
+            DebugOverlays::ALL,
+            size,
+            &layer_rects,
+        )
+        .expect("armed warmup");
+        assert_eq!((recorded, layers), (2, 3));
+        let mut enc = FrameEncoder::new(&device, Some("armed warmup"));
+        painter.render_to_view(&view, &mut enc).expect("encode");
+        queue.submit(enc.finish());
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        painter.finish_frame();
+    }
+
+    painter.begin_frame().expect("armed measured begin");
+    let (armed_spent, armed_counts) = HeapCounts::during(|| {
+        record_scene_version_with_overlays(
+            &mut painter,
+            scene.version(),
+            DebugOverlays::ALL,
+            size,
+            &layer_rects,
+        )
+    });
+    let (recorded, layers) = armed_counts.expect("armed record");
+    assert_eq!((recorded, layers), (2, 3));
+    assert_eq!(
+        (armed_spent.allocations, armed_spent.reallocations),
+        (0, 0),
+        "warm DebugOverlays::ALL mark collection must perform 0 allocations: {armed_spent:?}"
+    );
+    let mut enc = FrameEncoder::new(&device, Some("armed flush"));
+    painter.render_to_view(&view, &mut enc).expect("encode");
+    queue.submit(enc.finish());
+    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    painter.finish_frame();
+
+    // A dry `RetainedOverlay` `LAYER_BOUNDS` inspection finishes without
+    // replaying `draw_order`; `finish_frame` must recycle every pooled
+    // `DrawSegment` (including nested opacity layers) so the next content frame
+    // still performs 0 heap allocations.
+    painter.begin_frame().expect("dry overlay inspect begin");
+    let inspected_layers =
+        inspect_scene_overlay_marks(&mut painter, &scene, size).expect("dry overlay inspect");
+    assert_eq!(inspected_layers, 1);
+    painter.finish_frame();
+
+    painter
+        .begin_frame()
+        .expect("post-inspect content frame begin");
+    let (post_inspect_spent, post_inspect_counts) = HeapCounts::during(|| {
+        record_scene_version_with_overlays(
+            &mut painter,
+            scene.version(),
+            DebugOverlays::ALL,
+            size,
+            &layer_rects,
+        )
+    });
+    assert_eq!(post_inspect_counts.expect("post-inspect record"), (2, 3));
+    assert_eq!(
+        (
+            post_inspect_spent.allocations,
+            post_inspect_spent.reallocations
+        ),
+        (0, 0),
+        "content frame after RetainedOverlay LAYER_BOUNDS inspection must perform 0 allocations: {post_inspect_spent:?}"
+    );
+    let mut enc = FrameEncoder::new(&device, Some("post-inspect flush"));
+    painter.render_to_view(&view, &mut enc).expect("encode");
+    queue.submit(enc.finish());
+    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    painter.finish_frame();
+}

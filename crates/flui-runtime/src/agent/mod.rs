@@ -58,7 +58,7 @@
 //! (`"role":"observer"`) reads, subscribes and annotates beside the driver: it may call a method
 //! whose effect is `read_only` or `annotates`, and a call of any other effect is answered
 //! `not_driver`; its hello lists only the methods it may call. An annotating method
-//! (`overlay.show_build_status`) changes only what the development tools draw over a window, and the window
+//! (`overlay.show_build_status`, `overlay.set_debug_overlays`) changes only what the development tools draw over a window, and the window
 //! serves it from that drawing alone, so an observer that calls one reaches nothing of the app.
 //!
 //! When the driver's conversation ends (its client closed it, broke it, or it was closed for a

@@ -7,7 +7,7 @@
 use std::fmt;
 
 use flui_foundation::{
-    FrameEpoch, PresentGrant, PresentationAddress, SurfaceGeneration, SwapMode,
+    DebugOverlays, FrameEpoch, PresentGrant, PresentationAddress, SurfaceGeneration, SwapMode,
     geometry::DeviceSize, memory::MemoryPressureLevel,
 };
 use flui_layer::SceneSnapshot;
@@ -194,11 +194,14 @@ pub struct SlotConfig {
     /// attached, so a transparent background shows the material (ADR-0469
     /// §3). An offscreen slot ignores it.
     pub may_show_material: bool,
+    /// Post-composition debug overlays enabled on the slot at attach
+    /// (ADR-0459 §4).
+    pub debug_overlays: DebugOverlays,
 }
 
 impl SlotConfig {
     /// A slot that starts shown, in sRGB, at balanced latency, paced by the
-    /// display, without a material.
+    /// display, without a material or debug overlays.
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -208,7 +211,15 @@ impl SlotConfig {
             frame_latency: FrameLatency::Balanced,
             swap_mode: SwapMode::Paced,
             may_show_material: false,
+            debug_overlays: DebugOverlays::NONE,
         }
+    }
+
+    /// The configuration drawing `debug_overlays` after composition.
+    #[must_use]
+    pub const fn debug_overlays(mut self, debug_overlays: DebugOverlays) -> Self {
+        self.debug_overlays = debug_overlays;
+        self
     }
 
     /// The configuration asking for `swap_mode`.
@@ -274,6 +285,9 @@ pub enum SlotChange {
     /// How the window's frames reach the screen from now on (ADR-0462). An
     /// offscreen slot ignores it.
     SwapMode(SwapMode),
+    /// Post-composition debug overlays drawn on the slot from now on
+    /// (ADR-0459 §4).
+    DebugOverlays(DebugOverlays),
 }
 
 /// Whether a slot's presentation reaches the screen: the window's visible,

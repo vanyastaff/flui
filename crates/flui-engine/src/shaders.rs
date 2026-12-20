@@ -424,6 +424,8 @@ MIPMAP_DOWNSAMPLE = wgsl_source!("effects/mipmap_downsample.wgsl");
     /// Presentation blit with conversion to the surface's gamut and transfer
     /// function (`blit::transform`).
     PRESENT_TRANSFORM = wgsl_source!("effects/present_transform.wgsl");
+    /// Post-composition debug overlay quads (`blit::overlay`, ADR-0459 §4).
+    DEBUG_OVERLAY = wgsl_source!("effects/debug_overlay.wgsl");
     /// A path shadow's silhouette mask, separable Gaussian and tinted tile
     /// (`replay::path_shadow`).
     PATH_SHADOW = wgsl_source!("effects/path_shadow.wgsl");

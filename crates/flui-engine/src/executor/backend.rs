@@ -1,7 +1,8 @@
 //! The executor's GPU-free seam (ADR-0305 §11).
 
 use flui_foundation::{
-    FrameStamp, PresentGrant, SwapMode, geometry::DeviceSize, memory::MemoryPressureLevel,
+    DebugOverlays, FrameStamp, PresentGrant, SwapMode, geometry::DeviceSize,
+    memory::MemoryPressureLevel,
 };
 use flui_layer::{DamageRegion, Scene, TextureUpdates};
 use flui_platform::DisplayColor;
@@ -69,6 +70,14 @@ pub trait RasterBackend {
     /// Window slot `slot`'s frames reach the screen as `mode` asks from now
     /// on, resolved against what its surface offers (ADR-0462 §1).
     fn set_swap_mode(&mut self, slot: SlotId, mode: SwapMode);
+
+    /// Draw `overlays` after composition on `slot` from now on, owing the slot
+    /// a frame when the flags change (ADR-0459 §4).
+    ///
+    /// # Errors
+    /// [`Error::Unsupported`] when the backend draws no pixels;
+    /// [`Error::InvalidRenderTarget`] when `slot` is not attached.
+    fn set_debug_overlays(&mut self, slot: SlotId, overlays: DebugOverlays) -> Result<()>;
 
     /// What window slot `slot`'s frames present with now: the mode asked for
     /// and the mode its surface is configured with (ADR-0462 §3). `None` for
@@ -349,6 +358,10 @@ impl<B: RasterBackend + ?Sized> RasterBackend for Box<B> {
 
     fn set_swap_mode(&mut self, slot: SlotId, mode: SwapMode) {
         (**self).set_swap_mode(slot, mode);
+    }
+
+    fn set_debug_overlays(&mut self, slot: SlotId, overlays: DebugOverlays) -> Result<()> {
+        (**self).set_debug_overlays(slot, overlays)
     }
 
     fn present_grant(&self, slot: SlotId) -> Option<PresentGrant> {

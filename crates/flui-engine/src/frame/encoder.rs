@@ -71,6 +71,9 @@ pub struct FrameEncoder {
     /// The buffers finished by splits, in submission order; the live
     /// `encoder` follows the last of them.
     finished: SmallVec<[wgpu::CommandBuffer; 4]>,
+    /// An isolated post-composition untallied buffer (debug overlays,
+    /// ADR-0459 §4) appended at the end of [`Self::finish`] once validated.
+    trailing: Option<wgpu::CommandBuffer>,
     work: GpuWork,
     /// The debug groups open on the live encoder (`frame::debug_group`).
     groups: DebugGroups,
@@ -94,6 +97,7 @@ impl FrameEncoder {
             device: device.clone(),
             encoder: device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label }),
             finished: SmallVec::new(),
+            trailing: None,
             work: GpuWork::default(),
             groups: DebugGroups::default(),
             #[cfg(test)]
@@ -142,17 +146,14 @@ impl FrameEncoder {
     }
 
     /// How many command buffers [`Self::finish`] would return now: one per
-    /// split or insert, and the live encoder.
+    /// split or insert, the live encoder, and any trailing untallied buffer.
     #[cfg_attr(
-        not(any(test, feature = "testing")),
-        expect(
-            dead_code,
-            reason = "read by the integration suite under `testing` and the timestamp ring's tests"
-        )
+        not(feature = "testing"),
+        expect(dead_code, reason = "read by the integration suite under `testing`")
     )]
     #[must_use]
     pub fn command_buffers(&self) -> usize {
-        self.finished.len() + 1
+        self.finished.len() + 1 + usize::from(self.trailing.is_some())
     }
 
     /// Finishes what has been recorded into the list and continues in a
@@ -298,6 +299,40 @@ impl FrameEncoder {
         &mut self.encoder
     }
 
+    /// Encodes an untallied post-composition render pass into an isolated
+    /// `wgpu::CommandBuffer` (ADR-0459 §4: debug overlays) so any GPU validation
+    /// or resource error inside the pass can be caught and discarded without
+    /// tainting the frame's own command buffer or [`GpuWork`].
+    pub(crate) fn encode_isolated_untallied_pass(
+        &self,
+        label: &'static str,
+        desc: &wgpu::RenderPassDescriptor<'_>,
+        draw: impl FnOnce(&mut wgpu::RenderPass<'_>),
+    ) -> wgpu::CommandBuffer {
+        let mut isolated = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(label) });
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "ADR-0459 §4: debug overlays draw after composition in an untallied pass"
+        )]
+        {
+            let mut pass = isolated.begin_render_pass(desc);
+            draw(&mut pass);
+        }
+        isolated.finish()
+    }
+
+    /// Appends a validated untallied command buffer to execute at the end of
+    /// this frame's submission without modifying [`GpuWork`].
+    pub(crate) fn push_trailing_untallied(&mut self, buffer: wgpu::CommandBuffer) {
+        debug_assert!(
+            self.trailing.is_none(),
+            "BUG: at most one trailing untallied overlay buffer is appended per frame"
+        );
+        self.trailing = Some(buffer);
+    }
+
     /// Finishes the live encoder after the buffers splits and inserts
     /// placed, and answers the frame's buffers in submission order. A debug
     /// group still open (a panic its caller caught left it) closes first.
@@ -306,6 +341,9 @@ impl FrameEncoder {
         let _open = self.groups.close_all(&mut self.encoder);
         let mut buffers = self.finished;
         buffers.push(self.encoder.finish());
+        if let Some(trailing) = self.trailing {
+            buffers.push(trailing);
+        }
         FrameCommands(buffers)
     }
 }

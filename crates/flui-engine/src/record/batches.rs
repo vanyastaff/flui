@@ -160,6 +160,34 @@ impl SegmentPool {
         }
     }
 
+    /// Recycles every pooled segment and path-shadow buffer held by `items`
+    /// (including nested opacity layers and image filters) back into this pool.
+    pub(crate) fn recycle_draw_items(
+        &mut self,
+        items: impl IntoIterator<Item = crate::record::command_ir::DrawItem>,
+    ) {
+        use crate::record::command_ir::DrawItem;
+
+        for item in items {
+            match item {
+                DrawItem::Segment(sealed) => self.park_segment(sealed.into_boxed()),
+                DrawItem::OpacityLayer(layer) => {
+                    self.recycle_draw_items(layer.items);
+                    self.park_segment(layer.final_segment.into_boxed());
+                }
+                DrawItem::AdvancedShape(op) => self.park_segment(op.segment.into_boxed()),
+                DrawItem::PathShadow(op) => {
+                    self.park_path_shadow_buffers(op.vertices, op.indices);
+                }
+                DrawItem::Filter(op) => {
+                    self.recycle_draw_items(op.items);
+                    self.park_segment(op.input.into_boxed());
+                }
+                DrawItem::Backdrop(_) | DrawItem::ShaderFill(_) | DrawItem::Spatial(_) => {}
+            }
+        }
+    }
+
     /// The segment that takes an open segment's place: a parked one cleared
     /// for reuse onto `budget`, or a new one on `budget` when none is parked.
     pub(crate) fn successor(&mut self, budget: RecordingBudget) -> Box<DrawSegment> {

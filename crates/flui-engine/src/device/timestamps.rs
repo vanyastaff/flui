@@ -504,10 +504,16 @@ impl GpuTimestamps {
         scopes.used
     }
 
-    /// Ends the frame `timed` names in `encoder`: its closing stamp last in
-    /// the frame's work, then the resolve in a command buffer of its own and
-    /// the copy to the readback, mapped once submitted, in another.
-    pub(crate) fn end(
+    /// Writes the closing timestamp of the frame `timed` names into `encoder`,
+    /// before any untallied post-composition overlay pass runs (ADR-0459 §4).
+    pub(crate) fn close_frame(&self, encoder: &mut FrameEncoder, timed: TimedFrame) {
+        let base = query_base(timed.0);
+        timestamp_pass(encoder.untallied(), &self.queries, base + 1);
+    }
+
+    /// Appends the resolve command buffer and the readback copy command buffer
+    /// for `timed` after the frame's command buffer has finished its passes.
+    pub(crate) fn resolve_and_copy(
         &mut self,
         encoder: &mut FrameEncoder,
         timed: TimedFrame,
@@ -515,14 +521,13 @@ impl GpuTimestamps {
     ) {
         let index = timed.0;
         let base = query_base(index);
-        timestamp_pass(encoder.untallied(), &self.queries, base + 1);
         let passes = scopes.map_or(0, |scopes| self.keep_scopes(index, scopes));
         let count = FRAME_QUERIES + 2 * passes;
-        #[cfg(test)]
-        let frame = encoder.command_buffers() - 1;
         let entry = &mut self.entries[index];
         // Not in the frame's own buffer (gfx-rs/wgpu#11237).
         let resolve = encoder.split();
+        #[cfg(test)]
+        let frame = resolve - 1;
         encoder
             .untallied()
             .resolve_query_set(&self.queries, base..base + count, &entry.resolve, 0);
@@ -555,6 +560,20 @@ impl GpuTimestamps {
         }
         #[cfg(not(test))]
         let _ = (resolve, copy);
+    }
+
+    /// Ends the frame `timed` names in `encoder`: its closing stamp last in
+    /// the frame's work, then the resolve in a command buffer of its own and
+    /// the copy to the readback, mapped once submitted, in another.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn end(
+        &mut self,
+        encoder: &mut FrameEncoder,
+        timed: TimedFrame,
+        scopes: Option<&PassScopes>,
+    ) {
+        self.close_frame(encoder, timed);
+        self.resolve_and_copy(encoder, timed, scopes);
     }
 
     /// The queue admitted the submission holding `timed`: the one point its

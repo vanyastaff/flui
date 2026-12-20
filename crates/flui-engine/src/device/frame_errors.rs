@@ -97,6 +97,10 @@ pub(crate) struct FrameErrors {
 struct ErrorState {
     /// The frame whose errors are kept, while one is open.
     open: Option<OpenWindow>,
+    /// An isolated substep on the frame's thread (such as post-composition
+    /// debug overlays, ADR-0459 §4) whose GPU errors drop only that substep
+    /// without faulting the enclosing frame's [`ErrorWindow`].
+    diverted: Option<OpenWindow>,
     /// The fault of a window that closed while its frame unwound, for the
     /// owner of the frame to take once (`RasterBackend::take_unwound_fault`).
     unwound: Option<GpuFault>,
@@ -233,16 +237,27 @@ impl FrameErrors {
         let thread = std::thread::current().id();
         let kept = {
             let mut state = self.state.lock();
-            match state.open.as_mut() {
-                Some(window) if window.thread == thread && window.first.is_none() => {
-                    window.first = Some(CapturedFault::from_wgpu(error));
-                    true
+            if let Some(diverted) = state.diverted.as_mut()
+                && diverted.thread == thread
+            {
+                if diverted.first.is_none() {
+                    diverted.first = Some(CapturedFault::from_wgpu(error));
+                } else {
+                    diverted.later = diverted.later.saturating_add(1);
                 }
-                Some(window) if window.thread == thread => {
-                    window.later = window.later.saturating_add(1);
-                    true
+                true
+            } else {
+                match state.open.as_mut() {
+                    Some(window) if window.thread == thread && window.first.is_none() => {
+                        window.first = Some(CapturedFault::from_wgpu(error));
+                        true
+                    }
+                    Some(window) if window.thread == thread => {
+                        window.later = window.later.saturating_add(1);
+                        true
+                    }
+                    Some(_) | None => false,
                 }
-                Some(_) | None => false,
             }
         };
         if !kept {
@@ -289,6 +304,28 @@ impl FrameErrors {
         std::mem::take(&mut self.state.lock().log)
     }
 
+    /// Diverts GPU errors raised on the calling thread while the returned guard
+    /// lives so a non-fatal substep (such as post-composition debug overlays,
+    /// ADR-0459 §4) cannot fault the enclosing frame's [`ErrorWindow`].
+    pub(crate) fn divert(&self) -> DivertedWindow<'_> {
+        let mut state = self.state.lock();
+        debug_assert!(
+            state.diverted.is_none(),
+            "BUG: diverted GPU error scopes do not nest"
+        );
+        state.diverted = Some(OpenWindow {
+            thread: std::thread::current().id(),
+            first: None,
+            later: 0,
+        });
+        drop(state);
+        DivertedWindow { errors: Some(self) }
+    }
+
+    fn close_diverted(&self) -> Option<CapturedFault> {
+        self.state.lock().diverted.take()?.first
+    }
+
     fn close(&self) -> Option<CapturedFault> {
         let window = self.state.lock().open.take()?;
         if window.later > 0
@@ -325,6 +362,27 @@ pub(crate) fn wgpu_error(fault: GpuFault, description: &str) -> wgpu::Error {
 #[must_use = "a window closed unread loses the frame's fault"]
 pub(crate) struct ErrorWindow {
     errors: Option<Arc<FrameErrors>>,
+}
+
+/// An isolated substep's diverted GPU error window ([`FrameErrors::divert`]).
+pub(crate) struct DivertedWindow<'a> {
+    errors: Option<&'a FrameErrors>,
+}
+
+impl DivertedWindow<'_> {
+    /// Closes the diverted window and answers the first GPU error raised on the
+    /// calling thread while it was open.
+    pub(crate) fn close(mut self) -> Option<CapturedFault> {
+        self.errors.take()?.close_diverted()
+    }
+}
+
+impl Drop for DivertedWindow<'_> {
+    fn drop(&mut self) {
+        if let Some(errors) = self.errors.take() {
+            let _ = errors.close_diverted();
+        }
+    }
 }
 
 impl ErrorWindow {

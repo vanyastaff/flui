@@ -435,6 +435,9 @@ impl UiRuntime {
         // one that was not shown leaves the next publication drawing the whole window.
         if shown_on_screen {
             producer.lost_content_shown(epoch);
+            producer.debug_overlays_shown(epoch);
+        } else {
+            producer.debug_overlays_unshown(epoch);
         }
         // A shown version is the raster side's new base: the log before it is let go.
         // What the log held drops at the end of this function, after the replies and the

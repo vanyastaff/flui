@@ -375,6 +375,7 @@ impl GpuContext {
             config.may_show_material,
         )?;
         window.set_shown(config.visibility.is_shown());
+        window.set_debug_overlays(config.debug_overlays);
         self.insert(slot, ContextSlot::Window(Box::new(window)))?;
         self.warm_slot(slot);
         self.refresh_slot_memory();
@@ -766,7 +767,7 @@ impl GpuContext {
                     let mut ring = slot_timestamps(timestamps, domain, armed, true);
                     let rendered = entry.render(
                         domain,
-                        &mut painter,
+                        (&mut painter, &mut blit),
                         scene,
                         damage,
                         FrameMeasure {
@@ -787,7 +788,7 @@ impl GpuContext {
                     let mut ring = slot_timestamps(timestamps, domain, armed, false);
                     let rendered = entry.render(
                         domain,
-                        &mut painter,
+                        (&mut painter, &mut blit),
                         scene,
                         DamageRegion::Full(flui_layer::FullReason::FirstFrame),
                         FrameMeasure {
@@ -1138,6 +1139,52 @@ impl GpuContext {
         }
     }
 
+    /// Attaches a scripted [`WindowSlot`] for `flui_engine::testing` and warms
+    /// its pipelines.
+    #[cfg(feature = "testing")]
+    pub(crate) fn insert_scripted_window(
+        &mut self,
+        slot: SlotId,
+        window: WindowSlot,
+    ) -> Result<()> {
+        self.insert(slot, ContextSlot::Window(Box::new(window)))?;
+        self.warm_slot(slot);
+        self.refresh_slot_memory();
+        Ok(())
+    }
+
+    /// Arms a one-shot pipeline failure on the next debug-overlay draw.
+    #[cfg(feature = "testing")]
+    pub(crate) fn refuse_next_overlay_pipeline(&mut self) {
+        if self.blit.is_none() {
+            let cache = self.driver_cache().cloned();
+            self.blit = Some(SurfaceBlitter::with_domain(Arc::clone(&self.domain), cache));
+        }
+        if let Some(blit) = self.blit.as_mut() {
+            blit.refuse_next_overlay_pipeline();
+        }
+    }
+
+    /// Mutable access to an attached window slot for `flui_engine::testing`.
+    #[cfg(feature = "testing")]
+    pub(crate) fn scripted_window_mut(&mut self, slot: SlotId) -> Option<&mut WindowSlot> {
+        self.slots.get_mut(slot)?.target.window_mut()
+    }
+
+    /// Polls the device and collects any completed GPU timestamps on `slot`.
+    #[cfg(feature = "testing")]
+    pub(crate) fn collect_slot_timestamps(&mut self, slot: SlotId) -> Result<()> {
+        self.domain.poll()?;
+        if let Some(ring) = self
+            .slots
+            .get_mut(slot)
+            .and_then(|record| record.timestamps.as_mut())
+        {
+            ring.collect();
+        }
+        Ok(())
+    }
+
     /// A slot target of `size` in `format`, bounded by the device's limit.
     fn slot_texture(&self, size: (u32, u32), format: wgpu::TextureFormat) -> Result<wgpu::Texture> {
         offscreen_texture(&self.domain, self.max_texture_dimension(), size, format)
@@ -1239,6 +1286,12 @@ impl RasterBackend for GpuContext {
                 self.attach_offscreen(slot, device_extent(size)?, format)?;
                 if let Some(record) = self.slots.get_mut(slot) {
                     record.target.set_shown(config.visibility.is_shown());
+                    if let ContextSlot::Offscreen(entry) = &mut record.target {
+                        entry.set_debug_overlays(config.debug_overlays);
+                    }
+                }
+                if !config.debug_overlays.is_empty() {
+                    self.warm_overlay_pipeline(format);
                 }
                 self.refresh_slot_memory();
                 Ok(())
@@ -1304,6 +1357,31 @@ impl RasterBackend for GpuContext {
     fn set_swap_mode(&mut self, slot: SlotId, mode: flui_foundation::SwapMode) {
         if let Some((window, gpu)) = self.window_slot(slot) {
             window.set_swap_mode(&gpu, mode);
+        }
+    }
+
+    fn set_debug_overlays(
+        &mut self,
+        slot: SlotId,
+        overlays: flui_foundation::DebugOverlays,
+    ) -> Result<()> {
+        match self.slots.get_mut(slot).map(|record| &mut record.target) {
+            Some(ContextSlot::Window(window)) => {
+                window.set_debug_overlays(overlays);
+                if !overlays.is_empty() {
+                    self.warm_slot(slot);
+                }
+                Ok(())
+            }
+            Some(ContextSlot::Offscreen(entry)) => {
+                let format = entry.format;
+                entry.set_debug_overlays(overlays);
+                if !overlays.is_empty() {
+                    self.warm_overlay_pipeline(format);
+                }
+                Ok(())
+            }
+            None => Err(not_attached()),
         }
     }
 

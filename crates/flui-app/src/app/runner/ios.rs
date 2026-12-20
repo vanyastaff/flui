@@ -349,6 +349,7 @@ where
     };
 
     ui_runtime.set_performance_overlay(config.show_performance_overlay);
+    ui_runtime.set_debug_overlays(config.debug_overlays);
     ui_runtime.set_motion_override(config.motion_override);
     config.install_frame_failure_handler(&ui_runtime);
     ui_runtime.set_frame_failure_detail(config.frame_failure_detail);

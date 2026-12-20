@@ -766,6 +766,7 @@ impl UiRuntime {
             if held_retry != crate::presentation_scene::HeldRetry::Republish
                 && !textures_republish
                 && !presentation.owes_lost_content()
+                && !presentation.owes_debug_overlays()
             {
                 return Ok(FramePaintOutcome::Idle);
             }
@@ -1111,16 +1112,20 @@ impl UiRuntime {
             // The verdict is kept apart from the span's teardown: a subscriber that panics when
             // the `submit` span exits must not lose a verdict the sink already returned.
             let mut submitted = None;
+            let mut attempted_epoch = None;
             let span_outcome = catch(|| {
                 let _presentation = presentation_span(producer.id()).entered();
                 let _submit = tracing::debug_span!(target: "flui.frame", "submit").entered();
                 // The stamp the sink settles this frame by, taken only once the sink is
                 // reached: a frame a subscriber stopped first takes no epoch.
                 let epoch = self.next_frame_epoch();
+                attempted_epoch = Some(epoch);
                 let mut publication = publication;
                 // A window that lost what it showed is drawn whole until a frame from the first
                 // one submitted since is shown.
                 producer.carry_lost_content(&mut publication, epoch);
+                producer.carry_debug_overlays(epoch);
+                sink.set_debug_overlays(producer.debug_overlays());
                 // The raster side samples the frame's tracks from the frame's time at the
                 // display's refresh interval, and the events that follow are hit-tested at
                 // the same ticks (ADR-0439 §3).
@@ -1145,6 +1150,9 @@ impl UiRuntime {
                 // is lost after the pipeline consumed its paint work: the repaint and the wake are
                 // owed before the first failure resumes, and a later failure of theirs yields to it.
                 (None, Err(payload)) => {
+                    if let Some(epoch) = attempted_epoch {
+                        producer.debug_overlays_unshown(epoch);
+                    }
                     let mut later = FirstPanic::new();
                     later.contain(|| Self::abandon_pending_frame(producer, pending));
                     later.contain(|| {

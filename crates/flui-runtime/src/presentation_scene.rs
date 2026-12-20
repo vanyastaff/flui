@@ -593,6 +593,8 @@ impl PresentationScene {
 #[derive(Debug)]
 pub(crate) struct SceneSlot {
     scene: RefCell<Option<PresentationScene>>,
+    /// Whether the scene had applied at least one version when it was lent out.
+    lent_had_applied: Cell<bool>,
     /// A renewal asked for while the scene was lent, run when it returns.
     renew_owed: Cell<Option<ResyncReason>>,
     /// The newest version the raster side showed while the scene was lent,
@@ -607,6 +609,7 @@ impl Default for SceneSlot {
     fn default() -> Self {
         Self {
             scene: RefCell::new(Some(PresentationScene::default())),
+            lent_had_applied: Cell::new(false),
             renew_owed: Cell::new(None),
             completed_owed: Cell::new(None),
             refused_owed: Cell::new(None),
@@ -624,6 +627,7 @@ impl SceneSlot {
     /// panic or not. `Err` when a frame already holds it.
     pub(crate) fn lend(&self) -> Result<LentScene<'_>, SceneLent> {
         let scene = self.scene.borrow_mut().take().ok_or(SceneLent)?;
+        self.lent_had_applied.set(scene.target.is_some());
         Ok(LentScene {
             slot: self,
             scene: Some(scene),
@@ -725,6 +729,15 @@ impl SceneSlot {
             .is_some_and(|scene| scene.owner.current().background() != wanted)
     }
 
+    /// Whether at least one version has been applied to the scene, preserved
+    /// across [`Self::lend`] while a frame holds the scene.
+    pub(crate) fn has_applied(&self) -> bool {
+        self.scene.borrow().as_ref().map_or_else(
+            || self.lent_had_applied.get(),
+            |scene| scene.target.is_some(),
+        )
+    }
+
     /// The window refused `version`; see [`PresentationScene::refuse`].
     /// While a frame holds the scene the refusal waits for its return, where
     /// a version that frame applied overrides it.
@@ -809,6 +822,7 @@ impl Drop for LentScene<'_> {
             .renew_owed
             .take()
             .map(|reason| scene.renew_lineage(reason));
+        self.slot.lent_had_applied.set(false);
         *self.slot.scene.borrow_mut() = Some(scene);
         drop(acknowledged);
         drop(released);

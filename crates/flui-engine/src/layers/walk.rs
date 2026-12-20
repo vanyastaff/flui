@@ -452,8 +452,12 @@ pub(crate) fn record_pass(
                 Layer::Picture(picture) => {
                     let scope = self.backend.painter_mut().begin_list();
                     crate::layers::routing::dispatch_commands(picture.picture(), self.backend);
-                    if let Some(kind) = scope.finish(self.backend.painter_mut(), None) {
-                        self.leave_out(site, kind, picture.picture().bounds());
+                    match scope.finish(self.backend.painter_mut(), None) {
+                        None => self
+                            .backend
+                            .painter_mut()
+                            .note_recorded_chunk(picture.picture().bounds()),
+                        Some(kind) => self.leave_out(site, kind, picture.picture().bounds()),
                     }
                     return Step::Descend;
                 }
@@ -592,6 +596,9 @@ pub(crate) fn record_pass(
                                 None => {
                                     self.counters.chunks_recorded =
                                         self.counters.chunks_recorded.saturating_add(1);
+                                    self.backend
+                                        .painter_mut()
+                                        .note_recorded_chunk(chunk.commands().bounds());
                                 }
                                 Some(kind) => {
                                     self.leave_out(site, kind, chunk.commands().bounds());
