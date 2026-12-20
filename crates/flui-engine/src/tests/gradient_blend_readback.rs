@@ -890,7 +890,10 @@ fn colorless_gradient_is_refused_not_filled_solid() {
             Rect::from_xywh(0.0, 0.0, 8.0, 8.0),
             &shader_paint(colorless.clone(), BlendMode::SrcOver),
         );
-        canvas.draw_path(&triangle(), &shader_paint(colorless, BlendMode::SrcOver));
+        canvas.draw_path(
+            &triangle(),
+            &shader_paint(colorless.clone(), BlendMode::SrcOver),
+        );
     });
     assert_pixel(pixel_at(&pixels, (4, 4)), WHITE, "colorless gradient rect");
     for point in TRIANGLE_SAMPLES {
@@ -898,6 +901,32 @@ fn colorless_gradient_is_refused_not_filled_solid() {
             pixel_at(&pixels, point),
             WHITE,
             &format!("colorless gradient path at {point:?} draws nothing"),
+        );
+    }
+
+    // Direct `FramePainter` refusal (bypassing `Canvas`'s pre-filter) for both
+    // the rounded-box route and the path route: neither falls back to solid.
+    let (device, queue) = crate::tests::support::noop_device_and_queue();
+    for use_path in [false, true] {
+        let mut painter = crate::painter::FramePainter::with_shared_device(
+            std::sync::Arc::clone(&device),
+            std::sync::Arc::clone(&queue),
+            wgpu::TextureFormat::Rgba8Unorm,
+            (SIDE, SIDE),
+        );
+        painter.begin_frame().expect("begin_frame");
+        let paint = shader_paint(colorless.clone(), BlendMode::SrcOver);
+        if use_path {
+            painter.draw_path(&triangle(), &paint);
+        } else {
+            painter.draw_rect(Rect::from_xywh(0.0, 0.0, 8.0, 8.0), &paint);
+        }
+        assert!(
+            matches!(
+                painter.recording_result(),
+                Err(crate::Error::InvalidGeometry(_))
+            ),
+            "use_path={use_path}: FramePainter refuses colorless gradient without solid fallback"
         );
     }
 }

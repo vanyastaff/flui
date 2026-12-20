@@ -123,7 +123,7 @@ pub enum Shader {
     /// A gradient evaluated in an explicit perceptual or linear color space.
     InColorSpace {
         /// Underlying linear, radial, or sweep gradient.
-        shader: Box<Shader>,
+        shader: ColorSpaceGradient,
         /// Interpolation space for stop blending.
         color_space: GradientColorSpace,
     },
@@ -300,23 +300,20 @@ impl Shader {
             | Shader::RadialGradient { colors, .. }
             | Shader::SweepGradient { colors, .. } => colors.len(),
             Shader::Solid { .. } => 1,
-            Shader::Image(_) | Shader::Fragment(_) | Shader::InColorSpace { .. } => 0,
+            Shader::Image(_) | Shader::Fragment(_) => 0,
+            Shader::InColorSpace { .. } => {
+                unreachable!("ColorSpaceGradient holds only a flat gradient")
+            }
         }
     }
 
     /// Evaluate a gradient's color stops in `color_space` (`Srgb`, `LinearSrgb`, or `Oklab`).
     #[must_use]
     pub fn with_color_space(self, color_space: GradientColorSpace) -> Self {
-        let mut base = self;
-        for _ in 0..MAX_COLOR_SPACE_WRAPPERS {
-            match base {
-                Shader::InColorSpace { shader, .. } => base = *shader,
-                other => {
-                    base = other;
-                    break;
-                }
-            }
-        }
+        let base = match self {
+            Shader::InColorSpace { shader, .. } => shader.into_shader(),
+            other => other,
+        };
         if color_space == GradientColorSpace::Srgb {
             return base;
         }
@@ -324,41 +321,23 @@ impl Shader {
             Shader::LinearGradient { .. }
             | Shader::RadialGradient { .. }
             | Shader::SweepGradient { .. } => Shader::InColorSpace {
-                shader: Box::new(base),
+                shader: ColorSpaceGradient(Box::new(base)),
                 color_space,
             },
             other => other,
         }
     }
 
-    /// Unwrap [`Shader::InColorSpace`] wrappers (up to 16 levels, outermost
-    /// colour space kept) into `(inner_shader, color_space)`.
+    /// Unwrap an optional [`Shader::InColorSpace`] wrapper into `(inner_shader, color_space)`.
     #[must_use]
     pub fn unwrap_color_space(&self) -> (&Self, GradientColorSpace) {
-        let Shader::InColorSpace {
-            shader,
-            color_space,
-        } = self
-        else {
-            return (self, GradientColorSpace::Srgb);
-        };
-        let outer = *color_space;
-        let mut current = shader.as_ref();
-        for _ in 1..MAX_COLOR_SPACE_WRAPPERS {
-            match current {
-                Shader::InColorSpace { shader: inner, .. } => current = inner.as_ref(),
-                _ => break,
-            }
+        match self {
+            Shader::InColorSpace {
+                shader,
+                color_space,
+            } => (shader.as_shader(), *color_space),
+            other => (other, GradientColorSpace::Srgb),
         }
-        (current, outer)
-    }
-
-    /// Unwraps at most [`MAX_COLOR_SPACE_WRAPPERS`] [`Shader::InColorSpace`]
-    /// wrappers; returns `None` when a deserialized or constructed tree nests
-    /// deeper than the bound.
-    pub(crate) fn try_unwrap_color_space(&self) -> Option<(&Self, GradientColorSpace)> {
-        let (base, space) = self.unwrap_color_space();
-        (!matches!(base, Shader::InColorSpace { .. })).then_some((base, space))
     }
 
     /// Creates a custom WGSL fragment shader.
@@ -382,17 +361,14 @@ impl Shader {
     ///
     /// The first way the gradient breaks the rule.
     pub fn check_stops(&self) -> Result<(), GradientStopsError> {
-        let Some((base, _)) = self.try_unwrap_color_space() else {
-            return Err(GradientStopsError::NestedColorSpace {
-                limit: MAX_COLOR_SPACE_WRAPPERS,
-            });
-        };
-        let (colors, stops) = match base {
+        let (colors, stops) = match self.unwrap_color_space().0 {
             Shader::LinearGradient { colors, stops, .. }
             | Shader::RadialGradient { colors, stops, .. }
             | Shader::SweepGradient { colors, stops, .. } => (colors, stops.as_deref()),
             Shader::Solid { .. } | Shader::Image(_) | Shader::Fragment(_) => return Ok(()),
-            Shader::InColorSpace { .. } => unreachable!("unwrapped above"),
+            Shader::InColorSpace { .. } => {
+                unreachable!("ColorSpaceGradient holds only a flat gradient")
+            }
         };
         if colors.is_empty() {
             return Err(GradientStopsError::NoColors);
@@ -419,8 +395,99 @@ impl Shader {
     }
 }
 
-/// Maximum number of nested [`Shader::InColorSpace`] wrappers admitted.
-pub(crate) const MAX_COLOR_SPACE_WRAPPERS: usize = 16;
+/// A flat linear, radial or sweep gradient carried inside [`Shader::InColorSpace`].
+///
+/// Holds one non-wrapped gradient so [`Shader`] cannot nest `InColorSpace`
+/// wrappers or wrap a non-gradient shader, in Rust or on deserialization.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(feature = "serde", serde(transparent))]
+pub struct ColorSpaceGradient(Box<Shader>);
+
+impl ColorSpaceGradient {
+    /// Wraps `shader` when it is a linear, radial or sweep gradient (unwrapping
+    /// an existing [`Shader::InColorSpace`] first); returns `None` for solid,
+    /// image and fragment shaders.
+    #[must_use]
+    pub fn try_new(shader: Shader) -> Option<Self> {
+        let base = match shader {
+            Shader::InColorSpace { shader, .. } => *shader.0,
+            other => other,
+        };
+        match base {
+            Shader::LinearGradient { .. }
+            | Shader::RadialGradient { .. }
+            | Shader::SweepGradient { .. } => Some(Self(Box::new(base))),
+            Shader::Solid { .. } | Shader::Image(_) | Shader::Fragment(_) => None,
+            Shader::InColorSpace { .. } => {
+                unreachable!("ColorSpaceGradient holds only a flat gradient")
+            }
+        }
+    }
+
+    /// Returns the underlying linear, radial or sweep gradient.
+    #[inline]
+    #[must_use]
+    pub fn as_shader(&self) -> &Shader {
+        &self.0
+    }
+
+    /// Consumes the wrapper and returns the underlying gradient.
+    #[inline]
+    #[must_use]
+    pub fn into_shader(self) -> Shader {
+        *self.0
+    }
+}
+
+impl AsRef<Shader> for ColorSpaceGradient {
+    #[inline]
+    fn as_ref(&self) -> &Shader {
+        &self.0
+    }
+}
+
+impl std::ops::Deref for ColorSpaceGradient {
+    type Target = Shader;
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for ColorSpaceGradient {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        std::thread_local! {
+            static ACTIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        }
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                ACTIVE.with(|active| active.set(false));
+            }
+        }
+        if ACTIVE.with(|active| active.replace(true)) {
+            return Err(serde::de::Error::custom(
+                "nested Shader::InColorSpace is not allowed",
+            ));
+        }
+        let _reset = Reset;
+        let inner = Shader::deserialize(deserializer)?;
+        match inner {
+            Shader::LinearGradient { .. }
+            | Shader::RadialGradient { .. }
+            | Shader::SweepGradient { .. } => Ok(Self(Box::new(inner))),
+            _ => Err(serde::de::Error::custom(
+                "Shader::InColorSpace expects a linear, radial or sweep gradient",
+            )),
+        }
+    }
+}
 
 /// How a gradient breaks the rule [`Shader::check_stops`] states.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -442,12 +509,6 @@ pub enum GradientStopsError {
     OutOfOrder {
         /// The index of the stop that decreases.
         index: usize,
-    },
-    /// [`Shader::InColorSpace`] nests deeper than the bound.
-    #[error("a shader nests more than {limit} colour spaces")]
-    NestedColorSpace {
-        /// The maximum wrapper depth admitted.
-        limit: usize,
     },
 }
 

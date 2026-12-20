@@ -192,17 +192,17 @@ mod tests {
             focal: None,
             focal_radius: None,
         }));
-        assert!(supported_mask_shader(&Shader::InColorSpace {
-            shader: Box::new(Shader::SweepGradient {
+        assert!(supported_mask_shader(
+            &Shader::SweepGradient {
                 center: Offset::new(50.0, 50.0),
                 colors: vec![Color::BLACK, Color::WHITE],
                 stops: Some(vec![0.0, 1.0]),
                 tile_mode: TileMode::Clamp,
                 start_angle: 0.0,
                 end_angle: std::f64::consts::TAU,
-            }),
-            color_space: GradientColorSpace::Oklab,
-        }));
+            }
+            .with_color_space(GradientColorSpace::Oklab)
+        ));
         // Decreasing stops are rejected.
         assert!(!supported_mask_shader(&Shader::LinearGradient {
             from: Offset::ZERO,
@@ -237,16 +237,14 @@ mod tests {
             (128, 128),
         );
         painter.begin_frame().expect("begin_frame");
-        let mask_shader = Shader::InColorSpace {
-            shader: Box::new(Shader::linear_gradient(
-                Offset::ZERO,
-                Offset::new(64.0, 0.0),
-                vec![Color::TRANSPARENT, Color::WHITE],
-                Some(vec![0.0, 1.0]),
-                TileMode::Clamp,
-            )),
-            color_space: GradientColorSpace::Oklab,
-        };
+        let mask_shader = Shader::linear_gradient(
+            Offset::ZERO,
+            Offset::new(64.0, 0.0),
+            vec![Color::TRANSPARENT, Color::WHITE],
+            Some(vec![0.0, 1.0]),
+            TileMode::Clamp,
+        )
+        .with_color_space(GradientColorSpace::Oklab);
         assert!(supported_mask_shader(&mask_shader));
         let opened = painter
             .begin_shader_mask(Rect::from_xywh(0.0, 0.0, 64.0, 64.0), &mask_shader)

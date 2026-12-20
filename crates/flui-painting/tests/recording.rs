@@ -2048,16 +2048,16 @@ pub(crate) fn interning_many_paints_deduplicates_across_signed_zero_and_shaders(
                 ImageShader::from_image(img.clone(), TileMode::Clamp, TileMode::Repeat)
                     .with_transform([[1.0, zero, zero], [zero, 1.0, zero], [zero, zero, 1.0]]),
             )),
-            5 => Some(Shader::InColorSpace {
-                shader: Box::new(Shader::linear_gradient(
+            5 => Some(
+                Shader::linear_gradient(
                     Offset::new(zero, zero),
                     Offset::new(8.0, zero),
                     vec![Color::RED, Color::BLUE],
                     None,
                     TileMode::Clamp,
-                )),
-                color_space: GradientColorSpace::Oklab,
-            }),
+                )
+                .with_color_space(GradientColorSpace::Oklab),
+            ),
             _ => None,
         };
         paint

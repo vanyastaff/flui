@@ -112,38 +112,18 @@ pub(crate) fn check_stops_states_the_gradient_rule() {
         }
     }
     assert_eq!(Shader::solid(Color::RED).check_stops(), Ok(()));
-
-    let double_wrapped = Shader::InColorSpace {
-        shader: Box::new(Shader::InColorSpace {
-            shader: Box::new(linear(two.to_vec(), Some(vec![0.0, 1.0]))),
-            color_space: GradientColorSpace::LinearSrgb,
-        }),
-        color_space: GradientColorSpace::Oklab,
-    };
-    assert_eq!(
-        double_wrapped.unwrap_color_space().1,
-        GradientColorSpace::Oklab,
-        "outermost colour space wins across nested wrappers"
+    assert!(
+        flui_painting::paint::ColorSpaceGradient::try_new(Shader::solid(Color::RED)).is_none(),
+        "ColorSpaceGradient refuses non-gradient shaders at construction"
     );
-    assert_eq!(double_wrapped.color_count(), 2);
-    assert_eq!(double_wrapped.check_stops(), Ok(()));
-
-    let mut deep = linear(two.to_vec(), Some(vec![0.0, 1.0]));
-    for _ in 0..17 {
-        deep = Shader::InColorSpace {
-            shader: Box::new(deep),
-            color_space: GradientColorSpace::Oklab,
-        };
-    }
-    assert_eq!(
-        deep.check_stops(),
-        Err(GradientStopsError::NestedColorSpace { limit: 16 })
-    );
-    let deep_list = flui_painting::testing::record(|canvas| {
-        canvas.draw_rect(rect(), &Paint::fill(Color::WHITE).with_shader(deep));
-    });
-    assert!(deep_list.is_empty());
-    assert_eq!(deep_list.refused().geometry, 1);
+    let rewrapped = linear(two.to_vec(), Some(vec![0.0, 1.0]))
+        .with_color_space(GradientColorSpace::LinearSrgb)
+        .with_color_space(GradientColorSpace::Oklab);
+    let (inner, space) = rewrapped.unwrap_color_space();
+    assert_eq!(space, GradientColorSpace::Oklab);
+    assert!(matches!(inner, Shader::LinearGradient { .. }));
+    assert_eq!(rewrapped.color_count(), 2);
+    assert_eq!(rewrapped.check_stops(), Ok(()));
 }
 
 /// A rect, a path and a paint fill whose gradient's stops are out of order,

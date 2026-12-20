@@ -457,10 +457,7 @@ fn stops_finite(stops: Option<&Vec<f64>>) -> bool {
 }
 
 fn shader_finite(shader: &Shader) -> bool {
-    let Some((shader, _)) = shader.try_unwrap_color_space() else {
-        return false;
-    };
-    match shader {
+    match shader.unwrap_color_space().0 {
         Shader::LinearGradient {
             from, to, stops, ..
         } => offset_finite(from) && offset_finite(to) && stops_finite(stops.as_ref()),
@@ -494,7 +491,9 @@ fn shader_finite(shader: &Shader) -> bool {
         Shader::Image(ImageShader { transform, .. }) => transform
             .as_ref()
             .is_none_or(|rows| rows.iter().flatten().all(|value| value.is_finite())),
-        Shader::InColorSpace { .. } => false,
+        Shader::InColorSpace { .. } => {
+            unreachable!("ColorSpaceGradient holds only a flat gradient")
+        }
         Shader::Fragment(fragment) => fragment
             .uniform_bytes()
             .as_chunks::<4>()
