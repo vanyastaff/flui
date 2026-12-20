@@ -9,9 +9,14 @@
 use crate::device::frame_errors::{CapturedFault, ErrorWindow, FrameErrors};
 use crate::resources::external_textures::ExternalAllocationLease;
 
+use flui_foundation::AtomicIdMint;
 use parking_lot::{Mutex, MutexGuard};
+use std::num::NonZeroU64;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::Arc;
+
+/// Process-wide mint for [`DeviceDomain`] identities (ADR-0313).
+static DEVICE_DOMAIN_IDS: AtomicIdMint<NonZeroU64> = AtomicIdMint::new();
 
 /// The prepared objects a reservation admits: GPU objects a frame makes and
 /// submission metadata. A count, not bytes: the bytes are the ledger's.
@@ -493,6 +498,7 @@ pub(crate) struct PreparedSubmission {
 /// Shared by managed painters for one device generation, never process-global.
 #[derive(Debug)]
 pub(crate) struct DeviceDomain {
+    id: NonZeroU64,
     device: Arc<wgpu::Device>,
     queue: Arc<wgpu::Queue>,
     ledger: Arc<Ledger>,
@@ -551,6 +557,9 @@ impl DeviceDomain {
     ) -> Arc<Self> {
         let uses_error_scopes = device.adapter_info().backend == wgpu::Backend::BrowserWebGpu;
         Arc::new(Self {
+            id: DEVICE_DOMAIN_IDS
+                .next()
+                .expect("BUG: u64 device domain identity space exhausted"),
             device,
             queue,
             ledger: Ledger::new(limits),
@@ -580,6 +589,11 @@ impl DeviceDomain {
     pub(crate) fn set_force_error_scopes(&self, enabled: bool) {
         self.force_error_scopes
             .store(enabled, std::sync::atomic::Ordering::Release);
+    }
+
+    /// The process-unique identity of this device domain.
+    pub(crate) fn id(&self) -> u64 {
+        self.id.get()
     }
 
     /// The record of the device's errors, whose handler this domain

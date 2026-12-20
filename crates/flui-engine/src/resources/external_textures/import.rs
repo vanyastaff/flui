@@ -4,9 +4,10 @@
 //! Each platform's import goes through `wgpu::hal`: the backend wraps the
 //! producer's memory in its own texture object, and wgpu takes that object
 //! as a `wgpu::Texture` the registry validates and samples like any other.
-//! Linux DMA-BUFs on Vulkan and Windows DXGI shared handles on Direct3D 12 are
-//! built; a surface of any other memory, or on a device without the import, is
-//! refused with a typed [`SurfaceRefusal`].
+//! Linux DMA-BUFs on Vulkan, Windows DXGI shared handles on Direct3D 12,
+//! macOS/iOS `IOSurface`s on Metal and Android `AHardwareBuffer`s on Vulkan
+//! are built; a surface of any other memory, or on a device without the
+//! import, is refused with a typed [`SurfaceRefusal`].
 
 use flui_layer::{SurfaceAccess, SurfaceRefusal};
 
@@ -39,6 +40,14 @@ pub(crate) fn import_surface(
         flui_layer::SurfaceMemory::DmaBuf(buffer) => dma_buf::import(device, access, buffer),
         #[cfg(windows)]
         flui_layer::SurfaceMemory::DxgiSharedHandle(shared) => dxgi::import(device, access, shared),
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        flui_layer::SurfaceMemory::IoSurface(surface) => {
+            io_surface::import(device, access, *surface)
+        }
+        #[cfg(target_os = "android")]
+        flui_layer::SurfaceMemory::AndroidHardwareBuffer(buffer) => {
+            android_hardware_buffer::import(device, access, *buffer)
+        }
         _ => {
             let _ = device;
             Err(SurfaceRefusal::Unsupported)
@@ -516,6 +525,836 @@ mod dxgi {
     }
 }
 
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+mod io_surface {
+    use std::ffi::{CStr, c_void};
+    use std::ptr::NonNull;
+
+    use flui_layer::{IoSurface, SurfaceAccess, SurfaceFormat, SurfaceRefusal};
+
+    use super::{IoSurfaceShape, SurfacePlanes};
+
+    const MTL_PIXEL_FORMAT_R8_UNORM: usize = 10;
+    const MTL_PIXEL_FORMAT_R16_UNORM: usize = 20;
+    const MTL_PIXEL_FORMAT_RG8_UNORM: usize = 30;
+    const MTL_PIXEL_FORMAT_RG16_UNORM: usize = 60;
+    const MTL_PIXEL_FORMAT_RGBA8_UNORM: usize = 70;
+    const MTL_PIXEL_FORMAT_BGRA8_UNORM: usize = 80;
+    const MTL_TEXTURE_USAGE_SHADER_READ: usize = 1;
+    const MTL_TEXTURE_TYPE_2D: usize = 2;
+
+    #[expect(
+        unsafe_code,
+        reason = "IOSurface framework C entry points for Mach port lookup and plane metadata"
+    )]
+    #[link(name = "IOSurface", kind = "framework")]
+    unsafe extern "C" {
+        fn IOSurfaceLookupFromMachPort(port: u32) -> *mut c_void;
+        fn IOSurfaceGetWidth(buffer: *mut c_void) -> usize;
+        fn IOSurfaceGetHeight(buffer: *mut c_void) -> usize;
+        fn IOSurfaceGetPlaneCount(buffer: *mut c_void) -> usize;
+        fn IOSurfaceGetWidthOfPlane(buffer: *mut c_void, plane_index: usize) -> usize;
+        fn IOSurfaceGetHeightOfPlane(buffer: *mut c_void, plane_index: usize) -> usize;
+        fn IOSurfaceGetPixelFormat(buffer: *mut c_void) -> u32;
+    }
+
+    #[expect(
+        unsafe_code,
+        reason = "CoreFoundation CFRelease to release the owned IOSurfaceRef"
+    )]
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFRelease(cf: *const c_void);
+    }
+
+    #[expect(
+        unsafe_code,
+        reason = "Objective-C runtime entry points to build MTLTextureDescriptor and call MTLDevice"
+    )]
+    #[link(name = "objc", kind = "dylib")]
+    unsafe extern "C" {
+        fn objc_getClass(name: *const std::ffi::c_char) -> *mut c_void;
+        fn sel_registerName(name: *const std::ffi::c_char) -> *mut c_void;
+        fn objc_release(obj: *mut c_void);
+        fn objc_msgSend();
+    }
+
+    struct ObjcObjectGuard(NonNull<c_void>);
+
+    impl Drop for ObjcObjectGuard {
+        #[expect(
+            unsafe_code,
+            reason = "releasing an owned +1 Objective-C object created via alloc/init"
+        )]
+        fn drop(&mut self) {
+            // SAFETY: `self.0` is an owned +1 Objective-C object created via
+            // `[[MTLTextureDescriptor alloc] init]`.
+            unsafe { objc_release(self.0.as_ptr()) };
+        }
+    }
+
+    struct IoSurfaceGuard(NonNull<c_void>);
+
+    impl Drop for IoSurfaceGuard {
+        #[expect(
+            unsafe_code,
+            reason = "releasing the CoreFoundation IOSurfaceRef acquired from IOSurfaceLookupFromMachPort"
+        )]
+        fn drop(&mut self) {
+            // SAFETY: `self.0` is an owned +1 `IOSurfaceRef` returned by
+            // `IOSurfaceLookupFromMachPort`.
+            unsafe { CFRelease(self.0.as_ptr().cast_const()) };
+        }
+    }
+
+    /// Imports an Apple `IOSurface` Mach port send right on a Metal device
+    /// through `IOSurfaceLookupFromMachPort` and
+    /// `MTLDevice::newTextureWithDescriptor:iosurface:plane:` (ADR-0444 §7).
+    #[expect(
+        unsafe_code,
+        reason = "IOSurface lookup and Metal texture wrapping use CoreFoundation/ObjC FFI and wgpu::hal::metal"
+    )]
+    pub(super) fn import(
+        device: &wgpu::Device,
+        access: &SurfaceAccess,
+        surface: IoSurface,
+    ) -> Result<SurfacePlanes, SurfaceRefusal> {
+        let (width, height) = access.size();
+        let max_dim = device.limits().max_texture_dimension_2d;
+        if width == 0 || height == 0 || width > max_dim || height > max_dim {
+            return Err(SurfaceRefusal::Size);
+        }
+        if matches!(access.format(), SurfaceFormat::P010(_))
+            && !device
+                .features()
+                .contains(wgpu::Features::TEXTURE_FORMAT_16BIT_NORM)
+        {
+            return Err(SurfaceRefusal::Unsupported);
+        }
+        // Check Metal backend before looking up the Mach port.
+        // SAFETY: `as_hal` guard is used only to borrow the raw `MTLDevice`
+        // pointer for texture creation and dropped before any `wgpu::Device` call.
+        let Some(hal_device) = (unsafe { device.as_hal::<wgpu::hal::api::Metal>() }) else {
+            return Err(SurfaceRefusal::Unsupported);
+        };
+        let raw_device_ptr: *mut c_void = {
+            let raw_ref = hal_device.raw_device();
+            // SAFETY: `objc2::rc::Retained<ProtocolObject<dyn MTLDevice>>` is a
+            // `#[repr(transparent)]` wrapper around `NonNull<MTLDevice>`.
+            unsafe { *std::ptr::from_ref(raw_ref).cast::<*mut c_void>() }
+        };
+        drop(hal_device);
+
+        if surface.mach_port() == 0 {
+            return Err(SurfaceRefusal::Driver);
+        }
+        // SAFETY: `IOSurfaceLookupFromMachPort` validates the Mach port and
+        // returns a +1 `IOSurfaceRef` or null.
+        let io_surface = NonNull::new(unsafe { IOSurfaceLookupFromMachPort(surface.mach_port()) })
+            .ok_or(SurfaceRefusal::Driver)?;
+        let _guard = IoSurfaceGuard(io_surface);
+
+        // SAFETY: `io_surface` is a live `IOSurfaceRef` owned by `_guard`.
+        let shape = unsafe {
+            let ptr = io_surface.as_ptr();
+            let plane_count = IOSurfaceGetPlaneCount(ptr);
+            let (plane0_size, plane1_size) = if plane_count >= 2 {
+                (
+                    (
+                        IOSurfaceGetWidthOfPlane(ptr, 0),
+                        IOSurfaceGetHeightOfPlane(ptr, 0),
+                    ),
+                    Some((
+                        IOSurfaceGetWidthOfPlane(ptr, 1),
+                        IOSurfaceGetHeightOfPlane(ptr, 1),
+                    )),
+                )
+            } else {
+                ((IOSurfaceGetWidth(ptr), IOSurfaceGetHeight(ptr)), None)
+            };
+            IoSurfaceShape {
+                width: IOSurfaceGetWidth(ptr),
+                height: IOSurfaceGetHeight(ptr),
+                plane_count,
+                pixel_format: IOSurfaceGetPixelFormat(ptr),
+                plane0_size,
+                plane1_size,
+            }
+        };
+        if !shape.is_sampled_as(access.format(), (width, height)) {
+            return Err(SurfaceRefusal::Layout);
+        }
+
+        let chroma_size = (width.div_ceil(2), height.div_ceil(2));
+        match access.format() {
+            SurfaceFormat::Rgba8(_) => Ok(SurfacePlanes {
+                first: import_plane(
+                    device,
+                    raw_device_ptr,
+                    io_surface.as_ptr(),
+                    0,
+                    (width, height),
+                    MTL_PIXEL_FORMAT_RGBA8_UNORM,
+                    wgpu::TextureFormat::Rgba8Unorm,
+                )?,
+                chroma: None,
+            }),
+            SurfaceFormat::Bgra8(_) => Ok(SurfacePlanes {
+                first: import_plane(
+                    device,
+                    raw_device_ptr,
+                    io_surface.as_ptr(),
+                    0,
+                    (width, height),
+                    MTL_PIXEL_FORMAT_BGRA8_UNORM,
+                    wgpu::TextureFormat::Bgra8Unorm,
+                )?,
+                chroma: None,
+            }),
+            SurfaceFormat::Nv12(_) => Ok(SurfacePlanes {
+                first: import_plane(
+                    device,
+                    raw_device_ptr,
+                    io_surface.as_ptr(),
+                    0,
+                    (width, height),
+                    MTL_PIXEL_FORMAT_R8_UNORM,
+                    wgpu::TextureFormat::R8Unorm,
+                )?,
+                chroma: Some(import_plane(
+                    device,
+                    raw_device_ptr,
+                    io_surface.as_ptr(),
+                    1,
+                    chroma_size,
+                    MTL_PIXEL_FORMAT_RG8_UNORM,
+                    wgpu::TextureFormat::Rg8Unorm,
+                )?),
+            }),
+            SurfaceFormat::P010(_) => Ok(SurfacePlanes {
+                first: import_plane(
+                    device,
+                    raw_device_ptr,
+                    io_surface.as_ptr(),
+                    0,
+                    (width, height),
+                    MTL_PIXEL_FORMAT_R16_UNORM,
+                    wgpu::TextureFormat::R16Unorm,
+                )?,
+                chroma: Some(import_plane(
+                    device,
+                    raw_device_ptr,
+                    io_surface.as_ptr(),
+                    1,
+                    chroma_size,
+                    MTL_PIXEL_FORMAT_RG16_UNORM,
+                    wgpu::TextureFormat::Rg16Unorm,
+                )?),
+            }),
+            _ => Err(SurfaceRefusal::Unsupported),
+        }
+    }
+
+    #[expect(
+        unsafe_code,
+        reason = "wraps a +1 id<MTLTexture> created from IOSurface into wgpu::hal::metal::Texture without adding objc2-metal to Cargo.toml"
+    )]
+    fn import_plane(
+        device: &wgpu::Device,
+        raw_device: *mut c_void,
+        io_surface: *mut c_void,
+        plane: usize,
+        (width, height): (u32, u32),
+        mtl_pixel_format: usize,
+        format: wgpu::TextureFormat,
+    ) -> Result<wgpu::Texture, SurfaceRefusal> {
+        unsafe fn wrap_metal_texture_2d<R, T>(
+            raw_tex: NonNull<c_void>,
+            format: wgpu::TextureFormat,
+            copy_size: wgpu::hal::CopyExtent,
+            ctor: unsafe fn(
+                R,
+                wgpu::TextureFormat,
+                T,
+                u32,
+                u32,
+                wgpu::hal::CopyExtent,
+                Option<wgpu::hal::DropCallback>,
+            ) -> wgpu::hal::metal::Texture,
+        ) -> wgpu::hal::metal::Texture {
+            // SAFETY: `Retained<ProtocolObject<dyn MTLTexture>>` is
+            // `#[repr(transparent)]` around `NonNull<MTLTexture>` and owns the
+            // +1 reference returned by `newTextureWithDescriptor:iosurface:plane:`.
+            let raw: R = unsafe { std::mem::transmute_copy(&raw_tex) };
+            // SAFETY: `MTLTextureType` is `#[repr(transparent)]` around `usize` (`NSUInteger`).
+            let raw_type: T = unsafe { std::mem::transmute_copy(&MTL_TEXTURE_TYPE_2D) };
+            // SAFETY: `raw` is a live +1 2D `MTLTexture` matching `format` and `copy_size`.
+            unsafe { ctor(raw, format, raw_type, 1, 1, copy_size, None) }
+        }
+
+        let sel = |name: &CStr| {
+            // SAFETY: `name` is a valid NUL-terminated C string selector name.
+            unsafe { sel_registerName(name.as_ptr()) }
+        };
+        // SAFETY: `MTLTextureDescriptor` is a valid NUL-terminated class name.
+        let desc_cls = unsafe { objc_getClass(c"MTLTextureDescriptor".as_ptr()) };
+        if desc_cls.is_null() {
+            return Err(SurfaceRefusal::Driver);
+        }
+        // Allocate and initialize an owned (+1) `MTLTextureDescriptor` rather
+        // than an autoreleased convenience object so raster worker threads
+        // without a Cocoa autoreleasepool never leak descriptors.
+        // SAFETY: casting `objc_msgSend` to exact non-variadic selector
+        // signatures follows the Apple Objective-C ABI on arm64 and x86_64.
+        let desc = unsafe {
+            type MsgObj = unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void;
+            let msg_obj = std::mem::transmute::<*const (), MsgObj>(objc_msgSend as *const ());
+            let allocated = msg_obj(desc_cls, sel(c"alloc"));
+            if allocated.is_null() {
+                return Err(SurfaceRefusal::Driver);
+            }
+            msg_obj(allocated, sel(c"init"))
+        };
+        let desc = NonNull::new(desc).ok_or(SurfaceRefusal::Driver)?;
+        let _desc_guard = ObjcObjectGuard(desc);
+
+        // SAFETY: `desc` is a live `MTLTextureDescriptor` owned by `_desc_guard`;
+        // each setter takes a single `NSUInteger` (`usize`) argument.
+        unsafe {
+            type SetUsize = unsafe extern "C" fn(*mut c_void, *mut c_void, usize);
+            let set_usize = std::mem::transmute::<*const (), SetUsize>(objc_msgSend as *const ());
+            let ptr = desc.as_ptr();
+            set_usize(ptr, sel(c"setTextureType:"), MTL_TEXTURE_TYPE_2D);
+            set_usize(ptr, sel(c"setPixelFormat:"), mtl_pixel_format);
+            set_usize(ptr, sel(c"setWidth:"), width as usize);
+            set_usize(ptr, sel(c"setHeight:"), height as usize);
+            set_usize(ptr, sel(c"setMipmapLevelCount:"), 1);
+            set_usize(ptr, sel(c"setUsage:"), MTL_TEXTURE_USAGE_SHADER_READ);
+        }
+        // `newTextureWithDescriptor:iosurface:plane:` returns an owned (+1) `id<MTLTexture>`.
+        // SAFETY: `raw_device`, `desc` and `io_surface` are valid live Metal/CF
+        // objects for the duration of this message send.
+        let raw_tex = unsafe {
+            type NewTex = unsafe extern "C" fn(
+                *mut c_void,
+                *mut c_void,
+                *mut c_void,
+                *mut c_void,
+                usize,
+            ) -> *mut c_void;
+            let new_tex = std::mem::transmute::<*const (), NewTex>(objc_msgSend as *const ());
+            new_tex(
+                raw_device,
+                sel(c"newTextureWithDescriptor:iosurface:plane:"),
+                desc.as_ptr(),
+                io_surface,
+                plane,
+            )
+        };
+        let raw_tex = NonNull::new(raw_tex).ok_or(SurfaceRefusal::Driver)?;
+
+        let copy_size = wgpu::hal::CopyExtent {
+            width,
+            height,
+            depth: 1,
+        };
+        // SAFETY: `raw_tex` is an owned +1 2D `MTLTexture` created on this
+        // device for `plane` of `io_surface` with the exact format and extent.
+        let hal_texture = unsafe {
+            wrap_metal_texture_2d(
+                raw_tex,
+                format,
+                copy_size,
+                wgpu::hal::metal::Device::texture_from_raw,
+            )
+        };
+        let size = wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        };
+        // SAFETY: `hal_texture` wraps the IOSurface plane on this Metal device;
+        // `cleared = true` preserves the producer's texels.
+        let texture = unsafe {
+            device.create_texture_from_hal::<wgpu::hal::api::Metal>(
+                hal_texture,
+                &wgpu::TextureDescriptor {
+                    label: Some("IOSurface external plane"),
+                    size,
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                    texture_binding_view_dimension: Some(wgpu::TextureViewDimension::D2),
+                },
+                wgpu::TextureUses::UNINITIALIZED,
+                true,
+            )
+        };
+        Ok(texture)
+    }
+}
+
+#[cfg(target_os = "android")]
+mod android_hardware_buffer {
+    use std::ffi::c_void;
+    use std::ptr;
+
+    use flui_layer::{AndroidHardwareBuffer, SurfaceAccess, SurfaceFormat, SurfaceRefusal};
+
+    use super::{AndroidBufferShape, SurfacePlanes};
+
+    const VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO: i32 = 14;
+    const VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO: i32 = 5;
+    const VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO: i32 = 1_000_127_001;
+    const VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO: i32 = 1_000_072_001;
+    const VK_STRUCTURE_TYPE_ANDROID_HARDWARE_BUFFER_PROPERTIES_ANDROID: i32 = 1_000_129_001;
+    const VK_STRUCTURE_TYPE_IMPORT_ANDROID_HARDWARE_BUFFER_INFO_ANDROID: i32 = 1_000_129_003;
+    const VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID: u32 = 0x0000_0400;
+    const VK_FORMAT_R8G8B8A8_UNORM: i32 = 37;
+    const VK_FORMAT_B8G8R8A8_UNORM: i32 = 44;
+    const VK_IMAGE_TYPE_2D: i32 = 1;
+    const VK_IMAGE_TILING_OPTIMAL: i32 = 0;
+    const VK_IMAGE_USAGE_SAMPLED_BIT: u32 = 0x0000_0004;
+    const VK_SHARING_MODE_EXCLUSIVE: i32 = 0;
+    const VK_SAMPLE_COUNT_1_BIT: u32 = 1;
+    const VK_IMAGE_LAYOUT_UNDEFINED: i32 = 0;
+
+    #[repr(C)]
+    struct AHardwareBufferDesc {
+        width: u32,
+        height: u32,
+        layers: u32,
+        format: u32,
+        usage: u64,
+        stride: u32,
+        rfu0: u32,
+        rfu1: u64,
+    }
+
+    #[repr(C)]
+    struct VkExtent3D {
+        width: u32,
+        height: u32,
+        depth: u32,
+    }
+
+    #[repr(C)]
+    struct VkExternalMemoryImageCreateInfo {
+        s_type: i32,
+        p_next: *const c_void,
+        handle_types: u32,
+    }
+
+    #[repr(C)]
+    struct VkImageCreateInfo {
+        s_type: i32,
+        p_next: *const c_void,
+        flags: u32,
+        image_type: i32,
+        format: i32,
+        extent: VkExtent3D,
+        mip_levels: u32,
+        array_layers: u32,
+        samples: u32,
+        tiling: i32,
+        usage: u32,
+        sharing_mode: i32,
+        queue_family_index_count: u32,
+        p_queue_family_indices: *const u32,
+        initial_layout: i32,
+    }
+
+    #[repr(C)]
+    struct VkAndroidHardwareBufferProperties {
+        s_type: i32,
+        p_next: *mut c_void,
+        allocation_size: u64,
+        memory_type_bits: u32,
+    }
+
+    #[repr(C)]
+    struct VkImportAndroidHardwareBufferInfo {
+        s_type: i32,
+        p_next: *const c_void,
+        buffer: *mut c_void,
+    }
+
+    #[repr(C)]
+    struct VkMemoryDedicatedAllocateInfo {
+        s_type: i32,
+        p_next: *const c_void,
+        image: u64,
+        buffer: u64,
+    }
+
+    #[repr(C)]
+    struct VkMemoryAllocateInfo {
+        s_type: i32,
+        p_next: *const c_void,
+        allocation_size: u64,
+        memory_type_index: u32,
+    }
+
+    #[expect(
+        unsafe_code,
+        reason = "Android NDK AHardwareBuffer_describe C entry point for buffer metadata validation"
+    )]
+    #[link(name = "android", kind = "dylib")]
+    unsafe extern "C" {
+        fn AHardwareBuffer_describe(buffer: *const c_void, out_desc: *mut AHardwareBufferDesc);
+    }
+
+    /// Imports an Android `AHardwareBuffer` of an RGBA or BGRA format on a
+    /// Vulkan device with `VK_ANDROID_external_memory_android_hardware_buffer`
+    /// enabled (ADR-0444 §7).
+    ///
+    /// Opaque Y'CbCr buffers require `VkSamplerYcbcrConversion`, which wgpu
+    /// does not expose, and are refused with [`SurfaceRefusal::Unsupported`].
+    #[expect(
+        unsafe_code,
+        reason = "AHardwareBuffer import calls NDK AHardwareBuffer_describe, Vulkan external memory FFI and wgpu::hal::vulkan::Device::texture_from_raw"
+    )]
+    #[expect(
+        clippy::default_trait_access,
+        reason = "`vk::Image` and `vk::DeviceMemory` are wgpu-hal's `ash` types, which this crate does not name"
+    )]
+    pub(super) fn import(
+        device: &wgpu::Device,
+        access: &SurfaceAccess,
+        buffer: AndroidHardwareBuffer,
+    ) -> Result<SurfacePlanes, SurfaceRefusal> {
+        let (width, height) = access.size();
+        let max_dim = device.limits().max_texture_dimension_2d;
+        if width == 0 || height == 0 || width > max_dim || height > max_dim {
+            return Err(SurfaceRefusal::Size);
+        }
+        let (format, vk_format) = match access.format() {
+            SurfaceFormat::Rgba8(_) => (wgpu::TextureFormat::Rgba8Unorm, VK_FORMAT_R8G8B8A8_UNORM),
+            SurfaceFormat::Bgra8(_) => (wgpu::TextureFormat::Bgra8Unorm, VK_FORMAT_B8G8R8A8_UNORM),
+            _ => return Err(SurfaceRefusal::Unsupported),
+        };
+
+        // SAFETY: `as_hal` guard is held only for the Vulkan import calls and
+        // dropped before `device.create_texture_from_hal`.
+        let Some(hal_device) = (unsafe { device.as_hal::<wgpu::hal::api::Vulkan>() }) else {
+            return Err(SurfaceRefusal::Unsupported);
+        };
+        if !hal_device
+            .enabled_device_extensions()
+            .contains(&c"VK_ANDROID_external_memory_android_hardware_buffer")
+        {
+            return Err(SurfaceRefusal::Unsupported);
+        }
+
+        let ahb_ptr = buffer.raw_addr().get() as *mut c_void;
+        let mut ahb_desc = AHardwareBufferDesc {
+            width: 0,
+            height: 0,
+            layers: 0,
+            format: 0,
+            usage: 0,
+            stride: 0,
+            rfu0: 0,
+            rfu1: 0,
+        };
+        // SAFETY: `ahb_ptr` is a live `AHardwareBuffer*` whose reference the
+        // producer holds until `ExternalSurface::ended` runs.
+        unsafe { AHardwareBuffer_describe(ahb_ptr.cast_const(), &raw mut ahb_desc) };
+        let shape = AndroidBufferShape {
+            width: ahb_desc.width,
+            height: ahb_desc.height,
+            layers: ahb_desc.layers,
+            format: ahb_desc.format,
+            usage: ahb_desc.usage,
+        };
+        if !shape.is_sampled_as(format, (width, height)) {
+            return Err(SurfaceRefusal::Layout);
+        }
+
+        let raw_device = hal_device.raw_device();
+        let vk_dev = raw_device.handle();
+        let fp = raw_device.fp_v1_0();
+        // SAFETY: queries the extension entry point on `vk_dev` whose extension
+        // was verified enabled above.
+        let get_props_fn = unsafe {
+            hal_device
+                .shared_instance()
+                .raw_instance()
+                .get_device_proc_addr(
+                    vk_dev,
+                    c"vkGetAndroidHardwareBufferPropertiesANDROID".as_ptr(),
+                )
+        };
+        let Some(get_props_fn) = get_props_fn else {
+            return Err(SurfaceRefusal::Unsupported);
+        };
+        type GetAhbPropsFn = unsafe extern "system" fn(
+            usize,
+            *const c_void,
+            *mut VkAndroidHardwareBufferProperties,
+        ) -> i32;
+        // SAFETY: `get_props_fn` is the `PFN_vkGetAndroidHardwareBufferPropertiesANDROID`
+        // function pointer returned by `vkGetDeviceProcAddr`.
+        let get_ahb_props = unsafe {
+            std::mem::transmute::<unsafe extern "system" fn(), GetAhbPropsFn>(get_props_fn)
+        };
+
+        let mut ahb_props = VkAndroidHardwareBufferProperties {
+            s_type: VK_STRUCTURE_TYPE_ANDROID_HARDWARE_BUFFER_PROPERTIES_ANDROID,
+            p_next: ptr::null_mut(),
+            allocation_size: 0,
+            memory_type_bits: 0,
+        };
+        // SAFETY: `vk_dev` is a dispatchable `VkDevice` handle (pointer-sized).
+        let vk_dev_raw: usize = unsafe { std::mem::transmute_copy(&vk_dev) };
+        // SAFETY: `vk_dev_raw` and `ahb_ptr` are valid live Vulkan/AHB handles
+        // and `ahb_props` is initialized with the required `sType`.
+        let res = unsafe { get_ahb_props(vk_dev_raw, ahb_ptr.cast_const(), &raw mut ahb_props) };
+        if res != 0 || ahb_props.memory_type_bits == 0 {
+            return Err(SurfaceRefusal::Driver);
+        }
+        let memory_type_index = ahb_props.memory_type_bits.trailing_zeros();
+
+        let ext_info = VkExternalMemoryImageCreateInfo {
+            s_type: VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO,
+            p_next: ptr::null(),
+            handle_types: VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID,
+        };
+        let img_info = VkImageCreateInfo {
+            s_type: VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+            p_next: (&raw const ext_info).cast(),
+            flags: 0,
+            image_type: VK_IMAGE_TYPE_2D,
+            format: vk_format,
+            extent: VkExtent3D {
+                width,
+                height,
+                depth: 1,
+            },
+            mip_levels: 1,
+            array_layers: 1,
+            samples: VK_SAMPLE_COUNT_1_BIT,
+            tiling: VK_IMAGE_TILING_OPTIMAL,
+            usage: VK_IMAGE_USAGE_SAMPLED_BIT,
+            sharing_mode: VK_SHARING_MODE_EXCLUSIVE,
+            queue_family_index_count: 0,
+            p_queue_family_indices: ptr::null(),
+            initial_layout: VK_IMAGE_LAYOUT_UNDEFINED,
+        };
+
+        let mut vk_image = Default::default();
+        // SAFETY: `img_info` matches the Vulkan C ABI layout of `VkImageCreateInfo`.
+        let created = unsafe {
+            (fp.create_image)(
+                vk_dev,
+                (&raw const img_info).cast(),
+                ptr::null(),
+                &raw mut vk_image,
+            )
+        };
+        if created.as_raw() != 0 {
+            return Err(SurfaceRefusal::Driver);
+        }
+        // SAFETY: `vk::Image` is a `#[repr(transparent)]` non-dispatchable `u64` handle.
+        let vk_image_u64: u64 = unsafe { std::mem::transmute_copy(&vk_image) };
+
+        let import_info = VkImportAndroidHardwareBufferInfo {
+            s_type: VK_STRUCTURE_TYPE_IMPORT_ANDROID_HARDWARE_BUFFER_INFO_ANDROID,
+            p_next: ptr::null(),
+            buffer: ahb_ptr,
+        };
+        let dedicated_info = VkMemoryDedicatedAllocateInfo {
+            s_type: VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO,
+            p_next: (&raw const import_info).cast(),
+            image: vk_image_u64,
+            buffer: 0,
+        };
+        let alloc_info = VkMemoryAllocateInfo {
+            s_type: VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+            p_next: (&raw const dedicated_info).cast(),
+            allocation_size: ahb_props.allocation_size,
+            memory_type_index,
+        };
+
+        let mut vk_memory = Default::default();
+        // SAFETY: `alloc_info` matches `VkMemoryAllocateInfo` with dedicated
+        // AHardwareBuffer import chained via `pNext`.
+        let allocated = unsafe {
+            (fp.allocate_memory)(
+                vk_dev,
+                (&raw const alloc_info).cast(),
+                ptr::null(),
+                &raw mut vk_memory,
+            )
+        };
+        if allocated.as_raw() != 0 {
+            // SAFETY: `vk_image` was created on `vk_dev` above and has not been bound or wrapped.
+            unsafe { (fp.destroy_image)(vk_dev, vk_image, ptr::null()) };
+            return Err(SurfaceRefusal::Driver);
+        }
+
+        // SAFETY: `vk_image` and `vk_memory` were just created on `vk_dev`.
+        let bound = unsafe { (fp.bind_image_memory)(vk_dev, vk_image, vk_memory, 0) };
+        if bound.as_raw() != 0 {
+            // SAFETY: `vk_image` and `vk_memory` were created on `vk_dev` above and have not been wrapped.
+            unsafe {
+                (fp.destroy_image)(vk_dev, vk_image, ptr::null());
+                (fp.free_memory)(vk_dev, vk_memory, ptr::null());
+            }
+            return Err(SurfaceRefusal::Driver);
+        }
+
+        let size = wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        };
+        let hal_descriptor = wgpu::hal::TextureDescriptor {
+            label: Some("AHardwareBuffer external surface"),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUses::RESOURCE,
+            memory_flags: wgpu::hal::MemoryFlags::empty(),
+            texture_binding_view_dimension: Some(wgpu::TextureViewDimension::D2),
+            view_formats: Vec::new(),
+        };
+        // SAFETY: `vk_image` and `vk_memory` were created and bound on this
+        // device matching `hal_descriptor`; wgpu-hal takes ownership of both.
+        let hal_texture = unsafe {
+            hal_device.texture_from_raw(
+                vk_image,
+                &hal_descriptor,
+                None,
+                wgpu::hal::vulkan::TextureMemory::Dedicated(vk_memory),
+            )
+        };
+        drop(hal_device);
+
+        // SAFETY: `hal_texture` wraps the imported `AHardwareBuffer` image on
+        // this Vulkan device; `cleared = true` preserves the producer's texels.
+        let first = unsafe {
+            device.create_texture_from_hal::<wgpu::hal::api::Vulkan>(
+                hal_texture,
+                &wgpu::TextureDescriptor {
+                    label: Some("AHardwareBuffer external surface"),
+                    size,
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                    texture_binding_view_dimension: Some(wgpu::TextureViewDimension::D2),
+                },
+                wgpu::TextureUses::UNINITIALIZED,
+                true,
+            )
+        };
+        Ok(SurfacePlanes {
+            first,
+            chroma: None,
+        })
+    }
+}
+
+/// The fields of an Apple `IOSurface` that decide whether Metal may wrap it
+/// as a surface's planes, tested on every host.
+#[cfg(any(target_os = "macos", target_os = "ios", test))]
+#[derive(Clone, Copy, Debug)]
+struct IoSurfaceShape {
+    width: usize,
+    height: usize,
+    plane_count: usize,
+    pixel_format: u32,
+    plane0_size: (usize, usize),
+    plane1_size: Option<(usize, usize)>,
+}
+
+#[cfg(any(target_os = "macos", target_os = "ios", test))]
+impl IoSurfaceShape {
+    const RGBA: u32 = u32::from_be_bytes(*b"RGBA");
+    const BGRA: u32 = u32::from_be_bytes(*b"BGRA");
+    const NV12_VIDEO: u32 = u32::from_be_bytes(*b"420v");
+    const NV12_FULL: u32 = u32::from_be_bytes(*b"420f");
+    const P010_VIDEO: u32 = u32::from_be_bytes(*b"x420");
+    const P010_FULL: u32 = u32::from_be_bytes(*b"xf20");
+
+    fn is_sampled_as(self, format: flui_layer::SurfaceFormat, (width, height): (u32, u32)) -> bool {
+        let (w, h) = (width as usize, height as usize);
+        if self.width != w || self.height != h || self.plane0_size != (w, h) {
+            return false;
+        }
+        let chroma = (width.div_ceil(2) as usize, height.div_ceil(2) as usize);
+        match format {
+            flui_layer::SurfaceFormat::Rgba8(_) => {
+                self.plane_count <= 1 && self.pixel_format == Self::RGBA
+            }
+            flui_layer::SurfaceFormat::Bgra8(_) => {
+                self.plane_count <= 1 && self.pixel_format == Self::BGRA
+            }
+            flui_layer::SurfaceFormat::Nv12(_) => {
+                self.plane_count == 2
+                    && matches!(self.pixel_format, Self::NV12_VIDEO | Self::NV12_FULL)
+                    && self.plane1_size == Some(chroma)
+            }
+            flui_layer::SurfaceFormat::P010(_) => {
+                self.plane_count == 2
+                    && matches!(self.pixel_format, Self::P010_VIDEO | Self::P010_FULL)
+                    && self.plane1_size == Some(chroma)
+            }
+            _ => false,
+        }
+    }
+}
+
+/// The fields of an Android `AHardwareBuffer_Desc` that decide whether Vulkan
+/// may wrap it as a single-plane sampled RGBA/BGRA texture, tested on every
+/// host.
+#[cfg(any(target_os = "android", test))]
+#[derive(Clone, Copy, Debug)]
+struct AndroidBufferShape {
+    width: u32,
+    height: u32,
+    layers: u32,
+    format: u32,
+    usage: u64,
+}
+
+#[cfg(any(target_os = "android", test))]
+impl AndroidBufferShape {
+    /// `AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM`.
+    const R8G8B8A8_UNORM: u32 = 1;
+    /// `AHARDWAREBUFFER_FORMAT_R8G8B8X8_UNORM`.
+    const R8G8B8X8_UNORM: u32 = 2;
+    /// `AHARDWAREBUFFER_FORMAT_B8G8R8A8_UNORM` (Android HAL `BGRA_8888`).
+    const B8G8R8A8_UNORM: u32 = 5;
+    /// `AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE`.
+    const GPU_SAMPLED_IMAGE: u64 = 1 << 8;
+
+    fn is_sampled_as(self, format: wgpu::TextureFormat, (width, height): (u32, u32)) -> bool {
+        if self.width != width
+            || self.height != height
+            || self.layers != 1
+            || self.usage & Self::GPU_SAMPLED_IMAGE == 0
+        {
+            return false;
+        }
+        match format {
+            wgpu::TextureFormat::Rgba8Unorm => {
+                matches!(self.format, Self::R8G8B8A8_UNORM | Self::R8G8B8X8_UNORM)
+            }
+            wgpu::TextureFormat::Bgra8Unorm => self.format == Self::B8G8R8A8_UNORM,
+            _ => false,
+        }
+    }
+}
+
 /// The fields of a shared resource's `D3D12_RESOURCE_DESC` that decide
 /// whether wgpu may wrap it as a surface's texture, as their raw values so
 /// that the check runs, and is tested, on every host.
@@ -586,7 +1425,110 @@ fn dxgi_formats(format: wgpu::TextureFormat) -> &'static [i32] {
 
 #[cfg(test)]
 mod tests {
-    use super::{SharedResource, dxgi_formats};
+    use super::{AndroidBufferShape, IoSurfaceShape, SharedResource, dxgi_formats};
+
+    /// An Apple `IOSurface` is wrapped only when its extent, plane count,
+    /// chroma dimensions and FourCC pixel format match the declared surface.
+    #[test]
+    fn an_io_surface_of_any_other_shape_is_refused() {
+        use flui_layer::{SurfaceAlpha, SurfaceFormat, YuvColor, YuvMatrix, YuvRange};
+        let nv12 = SurfaceFormat::Nv12(YuvColor::new(YuvMatrix::Bt709, YuvRange::Limited));
+        let p010 = SurfaceFormat::P010(YuvColor::new(YuvMatrix::Bt2020, YuvRange::Limited));
+        let bgra = SurfaceFormat::Bgra8(SurfaceAlpha::Premultiplied);
+        let rgba = SurfaceFormat::Rgba8(SurfaceAlpha::Opaque);
+
+        let fits_nv12 = IoSurfaceShape {
+            width: 64,
+            height: 32,
+            plane_count: 2,
+            pixel_format: IoSurfaceShape::NV12_VIDEO,
+            plane0_size: (64, 32),
+            plane1_size: Some((32, 16)),
+        };
+        assert!(fits_nv12.is_sampled_as(nv12, (64, 32)));
+        assert!(
+            IoSurfaceShape {
+                pixel_format: IoSurfaceShape::NV12_FULL,
+                ..fits_nv12
+            }
+            .is_sampled_as(nv12, (64, 32))
+        );
+        assert!(!fits_nv12.is_sampled_as(p010, (64, 32)));
+        assert!(
+            !IoSurfaceShape {
+                plane_count: 1,
+                ..fits_nv12
+            }
+            .is_sampled_as(nv12, (64, 32))
+        );
+        assert!(
+            !IoSurfaceShape {
+                plane1_size: Some((64, 32)),
+                ..fits_nv12
+            }
+            .is_sampled_as(nv12, (64, 32))
+        );
+        assert!(
+            IoSurfaceShape {
+                pixel_format: IoSurfaceShape::P010_VIDEO,
+                ..fits_nv12
+            }
+            .is_sampled_as(p010, (64, 32))
+        );
+
+        let fits_bgra = IoSurfaceShape {
+            width: 64,
+            height: 32,
+            plane_count: 0,
+            pixel_format: IoSurfaceShape::BGRA,
+            plane0_size: (64, 32),
+            plane1_size: None,
+        };
+        assert!(fits_bgra.is_sampled_as(bgra, (64, 32)));
+        assert!(!fits_bgra.is_sampled_as(rgba, (64, 32)));
+        assert!(
+            IoSurfaceShape {
+                pixel_format: IoSurfaceShape::RGBA,
+                ..fits_bgra
+            }
+            .is_sampled_as(rgba, (64, 32))
+        );
+    }
+
+    /// An Android `AHardwareBuffer` is wrapped only when it is a single-layer
+    /// GPU-sampled RGBA/BGRA buffer of the declared extent.
+    #[test]
+    fn an_android_buffer_of_any_other_shape_is_refused() {
+        let rgba = wgpu::TextureFormat::Rgba8Unorm;
+        let bgra = wgpu::TextureFormat::Bgra8Unorm;
+        let fits = AndroidBufferShape {
+            width: 64,
+            height: 32,
+            layers: 1,
+            format: AndroidBufferShape::R8G8B8A8_UNORM,
+            usage: AndroidBufferShape::GPU_SAMPLED_IMAGE,
+        };
+        assert!(fits.is_sampled_as(rgba, (64, 32)));
+        assert!(
+            AndroidBufferShape {
+                format: AndroidBufferShape::R8G8B8X8_UNORM,
+                ..fits
+            }
+            .is_sampled_as(rgba, (64, 32))
+        );
+        assert!(!fits.is_sampled_as(bgra, (64, 32)));
+        assert!(!AndroidBufferShape { usage: 0, ..fits }.is_sampled_as(rgba, (64, 32)));
+        assert!(!AndroidBufferShape { layers: 2, ..fits }.is_sampled_as(rgba, (64, 32)));
+        assert!(!AndroidBufferShape { width: 63, ..fits }.is_sampled_as(rgba, (64, 32)));
+        assert!(
+            AndroidBufferShape {
+                format: AndroidBufferShape::B8G8R8A8_UNORM,
+                ..fits
+            }
+            .is_sampled_as(bgra, (64, 32))
+        );
+        assert!(!fits.is_sampled_as(wgpu::TextureFormat::NV12, (64, 32)));
+    }
 
     /// Each format a surface declares accepts only the `DXGI_FORMAT` values
     /// whose texels it reads: an `_SRGB` twin, the other byte order, the other

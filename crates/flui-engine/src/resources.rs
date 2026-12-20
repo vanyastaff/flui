@@ -627,7 +627,7 @@ impl GpuResources {
         &mut self,
     ) -> (
         &mut memory::MemoryLedger,
-        [&mut dyn memory::MemoryHolder; 8],
+        [&mut dyn memory::MemoryHolder; 9],
     ) {
         (
             &mut self.memory,
@@ -637,6 +637,7 @@ impl GpuResources {
                 &mut self.buffer_pool,
                 &mut self.uniform_pool,
                 &mut self.texture_cache,
+                &mut self.external_texture_registry,
                 &mut self.luts,
                 &mut self.scene3d,
                 &mut self.scene_images,

@@ -810,3 +810,299 @@ fn p010_bt2020_pq_and_hlg_planes_render_to_hdr_and_sdr_targets() {
         }
     }
 }
+
+/// Real Windows Direct3D 12 DXGI shared handle round-trip: a producer creates
+/// a shared `ID3D12Resource` (`D3D12_HEAP_FLAG_SHARED`), fills its four
+/// quadrants with red, green, blue and white, waits for the GPU write per
+/// ADR-0444 §3, exports a real NT handle via `ID3D12Device::CreateSharedHandle`,
+/// and hands it to `import_surface`. The test verifies:
+/// 1. Real DXGI import + readback matches all four quadrants within 2 codes.
+/// 2. Format and size mismatches on the real handle refuse `Layout`.
+/// 3. Reusing the same `(buffer_id, generation)` caches the import across
+///    frames and still ends every frame `Sampled`.
+#[cfg(windows)]
+#[expect(
+    unsafe_code,
+    reason = "creates a real shared ID3D12Resource and exports its NT handle via wgpu::hal::api::Dx12"
+)]
+#[expect(
+    clippy::default_trait_access,
+    reason = "D3D12_HEAP_PROPERTIES is wgpu-hal's windows type, which this crate does not name"
+)]
+#[test]
+fn a_real_dxgi_shared_handle_is_sampled_and_cached_on_d3d12() {
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
+
+    use flui_layer::{DxgiSharedHandle, SurfaceAlpha, SurfaceBufferKey, SurfaceRefusal};
+
+    let (device, queue) = test_device_and_queue();
+    if device.adapter_info().backend != wgpu::Backend::Dx12 {
+        return;
+    }
+
+    // Build a 4x4 RGBA8 texture whose 2x2 quadrants are red, green, blue, white.
+    let quadrants: [[u8; 4]; 4] = [
+        [255, 0, 0, 255],
+        [0, 255, 0, 255],
+        [0, 0, 255, 255],
+        [255, 255, 255, 255],
+    ];
+    let mut rgba = Vec::with_capacity(4 * 4 * 4);
+    for y in 0..4_usize {
+        for x in 0..4_usize {
+            let q = (y / 2) * 2 + (x / 2);
+            rgba.extend_from_slice(&quadrants[q]);
+        }
+    }
+
+    // Create a template wgpu texture to obtain a valid `D3D12_RESOURCE_DESC`,
+    // then allocate a real shared `ID3D12Resource` with `D3D12_HEAP_FLAG_SHARED`.
+    let extent = wgpu::Extent3d {
+        width: 4,
+        height: 4,
+        depth_or_array_layers: 1,
+    };
+    let template = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("dxgi shared template"),
+        size: extent,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    // SAFETY: `template` is a live DX12 texture; `as_hal` is used only to read
+    // its `D3D12_RESOURCE_DESC` and dropped immediately.
+    let mut desc = unsafe {
+        let hal_tex = template
+            .as_hal::<wgpu::hal::api::Dx12>()
+            .expect("DX12 backend");
+        hal_tex.raw_resource().GetDesc()
+    };
+    // Clear any non-shared flags; keep a plain shader-readable 2D texture.
+    desc.Flags.0 = 0;
+
+    fn constrain_d3d12_resource<R>(
+        _: Option<&R>,
+        _: unsafe fn(
+            R,
+            wgpu::TextureFormat,
+            wgpu::TextureDimension,
+            wgpu::Extent3d,
+            u32,
+            u32,
+            Option<wgpu::hal::DropCallback>,
+        ) -> wgpu::hal::dx12::Texture,
+    ) {
+    }
+
+    let (shared_resource, nt_handle) = {
+        // SAFETY: `as_hal` is used only to create a shared resource and export
+        // its NT handle, and dropped before any `wgpu::Device` call.
+        let hal_device = unsafe {
+            device
+                .as_hal::<wgpu::hal::api::Dx12>()
+                .expect("DX12 backend")
+        };
+        let raw_dev = hal_device.raw_device();
+        unsafe fn write_first_i32<T>(slot: &mut T, value: i32) {
+            let ptr: *mut i32 = std::ptr::from_mut(slot).cast();
+            // SAFETY: `T` is a `#[repr(C)]` D3D12 struct/newtype whose first
+            // field is an `i32` enum value.
+            unsafe { *ptr = value };
+        }
+        let mut heap_props = Default::default();
+        let mut resource = None;
+        constrain_d3d12_resource(resource.as_ref(), wgpu::hal::dx12::Device::texture_from_raw);
+        let mut heap_flags = Default::default();
+        let mut init_state = Default::default();
+        // SAFETY: `D3D12_HEAP_TYPE_DEFAULT = 1`, `D3D12_HEAP_FLAG_SHARED = 1`,
+        // `D3D12_RESOURCE_STATE_COMMON = 0`.
+        unsafe {
+            write_first_i32(&mut heap_props, 1);
+            write_first_i32(&mut heap_flags, 1);
+            write_first_i32(&mut init_state, 0);
+            raw_dev
+                .CreateCommittedResource(
+                    &raw const heap_props,
+                    heap_flags,
+                    &raw const desc,
+                    init_state,
+                    None,
+                    &raw mut resource,
+                )
+                .expect("CreateCommittedResource with D3D12_HEAP_FLAG_SHARED");
+        }
+        let resource = resource.expect("shared ID3D12Resource");
+        // SAFETY: `resource` is a live shared `ID3D12Resource` on `raw_dev`;
+        // `GENERIC_ALL = 0x1000_0000`.
+        let handle = unsafe {
+            raw_dev
+                .CreateSharedHandle(&resource, None, 0x1000_0000, None)
+                .expect("CreateSharedHandle")
+        };
+        drop(hal_device);
+        // SAFETY: `handle` is an owned NT handle returned by `CreateSharedHandle`.
+        let owned = unsafe { OwnedHandle::from_raw_handle(handle.0) };
+        (resource, owned)
+    };
+
+    // Wrap the producer's shared resource to upload the 4 quadrant colours and
+    // wait for GPU completion before lending the handle (ADR-0444 §3).
+    // SAFETY: `shared_resource` was created on this DX12 device with `extent`
+    // and `Rgba8Unorm`; ownership transfers into `producer_tex`.
+    let producer_tex = unsafe {
+        let hal_tex = wgpu::hal::dx12::Device::texture_from_raw(
+            shared_resource,
+            wgpu::TextureFormat::Rgba8Unorm,
+            wgpu::TextureDimension::D2,
+            extent,
+            1,
+            1,
+            None,
+        );
+        device.create_texture_from_hal::<wgpu::hal::api::Dx12>(
+            hal_tex,
+            &wgpu::TextureDescriptor {
+                label: Some("dxgi producer texture"),
+                size: extent,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            },
+            wgpu::TextureUses::UNINITIALIZED,
+            true,
+        )
+    };
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture: &producer_tex,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        &rgba,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(4 * 4),
+            rows_per_image: Some(4),
+        },
+        extent,
+    );
+    let idx = queue.submit([]);
+    device
+        .poll(wgpu::PollType::Wait {
+            submission_index: idx,
+            timeout: Some(std::time::Duration::from_secs(10)),
+        })
+        .expect("producer write completes");
+
+    // 1. Format and size mismatches on the real handle refuse `Layout`.
+    let wrong_format = SurfaceAccess::begin(ExternalSurface::new(
+        (4, 4),
+        SurfaceFormat::Bgra8(SurfaceAlpha::Opaque),
+        SurfaceMemory::DxgiSharedHandle(DxgiSharedHandle::new(
+            nt_handle.try_clone().expect("duplicate NT handle"),
+        )),
+    ));
+    assert_eq!(
+        crate::resources::external_textures::import::import_surface(&device, &wrong_format)
+            .expect_err("RGBA8 resource refused as BGRA8"),
+        SurfaceRefusal::Layout
+    );
+
+    let wrong_size = SurfaceAccess::begin(ExternalSurface::new(
+        (8, 8),
+        SurfaceFormat::Rgba8(SurfaceAlpha::Opaque),
+        SurfaceMemory::DxgiSharedHandle(DxgiSharedHandle::new(
+            nt_handle.try_clone().expect("duplicate NT handle"),
+        )),
+    ));
+    assert_eq!(
+        crate::resources::external_textures::import::import_surface(&device, &wrong_size)
+            .expect_err("4x4 resource refused as 8x8"),
+        SurfaceRefusal::Layout
+    );
+
+    // 2. Real DXGI import + readback matches every quadrant within 2 codes.
+    let ends = Ends::default();
+    let log = Arc::clone(&ends);
+    let access = SurfaceAccess::begin(
+        ExternalSurface::new(
+            (4, 4),
+            SurfaceFormat::Rgba8(SurfaceAlpha::Opaque),
+            SurfaceMemory::DxgiSharedHandle(DxgiSharedHandle::new(
+                nt_handle.try_clone().expect("duplicate NT handle"),
+            )),
+        )
+        .with_buffer_key(SurfaceBufferKey::new(42, 1))
+        .ended(move |end| log.lock().push(end)),
+    );
+    let imported = crate::resources::external_textures::import::import_surface(&device, &access)
+        .expect("real DXGI shared handle imports on D3D12");
+    let id = TextureId::new(49);
+    let pixels = render_to_rgba(&device, &queue, SIZE, wgpu::Color::BLACK, |painter| {
+        painter
+            .external_texture_registry_mut()
+            .install(id, imported, &access)
+            .expect("real DXGI planes install");
+        access.mark_sampled();
+        painter.draw_texture(
+            id,
+            Rect::from_xywh(0.0, 0.0, f64::from(SIZE), f64::from(SIZE)),
+            None,
+            FilterQuality::None,
+            1.0,
+        );
+    });
+    drop(access);
+    assert_eq!(*ends.lock(), [SurfaceEnd::Sampled]);
+    for (quadrant, expected) in quadrants.into_iter().enumerate() {
+        let (x, y) = (
+            8 + 16 * (quadrant as u32 % 2),
+            8 + 16 * (quadrant as u32 / 2),
+        );
+        assert_rgb(
+            pixel_at(&pixels, SIZE, x, y),
+            [expected[0], expected[1], expected[2]],
+            &format!("DXGI shared handle quadrant {quadrant}"),
+        );
+    }
+
+    // 3. Cached reuse of the real DXGI handle through KeptTextures.
+    let domain = crate::device::domain::DeviceDomain::new(Arc::clone(&device), Arc::clone(&queue));
+    let mut kept = crate::resources::external_textures::KeptTextures::default();
+    let cache_ends = Ends::default();
+    for _ in 0..4 {
+        let log = Arc::clone(&cache_ends);
+        let access = SurfaceAccess::begin(
+            ExternalSurface::new(
+                (4, 4),
+                SurfaceFormat::Rgba8(SurfaceAlpha::Opaque),
+                SurfaceMemory::DxgiSharedHandle(DxgiSharedHandle::new(
+                    nt_handle.try_clone().expect("duplicate NT handle"),
+                )),
+            )
+            .with_buffer_key(SurfaceBufferKey::new(42, 1))
+            .ended(move |end| log.lock().push(end)),
+        );
+        let mut updates = flui_layer::TextureUpdates::default();
+        updates.surfaces.push((id, access));
+        kept.apply(&domain, updates).expect("fits");
+        assert!(!kept.prepare(&domain), "zero queue writes");
+    }
+    assert_eq!(
+        *cache_ends.lock(),
+        vec![SurfaceEnd::Sampled; 3],
+        "three replaced cached DXGI frames ended Sampled"
+    );
+    drop(kept);
+    assert_eq!(*cache_ends.lock(), vec![SurfaceEnd::Sampled; 4]);
+    drop(producer_tex);
+}

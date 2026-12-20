@@ -110,15 +110,19 @@ impl TextureRegistration {
 pub struct ExternalSurface { /* size, format, memory, end callback */ }
 impl ExternalSurface {
     pub fn new(size: (u32, u32), format: SurfaceFormat, memory: SurfaceMemory) -> Self;
+    pub const fn with_buffer_key(self, key: SurfaceBufferKey) -> Self;
     pub fn ended(self, ended: impl FnOnce(SurfaceEnd) + Send + 'static) -> Self;
 }
 
+pub struct SurfaceBufferKey { pub buffer_id: u64, pub generation: u64 }
 #[non_exhaustive]
 pub enum SurfaceFormat { Rgba8(SurfaceAlpha), Bgra8(SurfaceAlpha), Nv12(YuvColor), P010(YuvColor) }
 #[non_exhaustive]
 pub enum SurfaceMemory {
     #[cfg(target_os = "linux")] DmaBuf(DmaBuf),
     #[cfg(windows)] DxgiSharedHandle(DxgiSharedHandle),
+    #[cfg(any(target_os = "macos", target_os = "ios"))] IoSurface(IoSurface),
+    #[cfg(target_os = "android")] AndroidHardwareBuffer(AndroidHardwareBuffer),
 }
 #[non_exhaustive]
 pub enum SurfaceEnd { Sampled, Unused, Refused(SurfaceRefusal) }
@@ -211,10 +215,19 @@ texel off horizontally.
 ### §5. A device that cannot take a surface refuses it, and the frame draws
 
 The slot imports a waiting surface when it is about to draw, where it uploads a waiting image
-(`KeptTextures::prepare`). An import that fails is a `SurfaceRefusal` recorded on the access; the
-texture keeps the allocation it had, the frame draws it, and the refusal is a warning of the
-frame, not its error. The producer reads the refusal in its callback and submits frames to that
-texture from then on.
+(`KeptTextures::prepare`). An import that fails is a `SurfaceRefusal` recorded on the access for
+that device; the texture keeps the allocation it had, the frame draws it, and the refusal is logged
+once per `(TextureId, SurfaceRefusal)` on that device (reset when the device is replaced), not on
+every frame. The producer reads the refusal in its callback and submits frames to that texture from
+then on.
+
+When a surface carries a `SurfaceBufferKey` `(buffer_id, generation)`, `ExternalTextureRegistry`
+caches the imported `wgpu::Texture` and views per `(TextureId, SurfaceBufferKey)` on the current
+device without holding the frame's `SurfaceAccess`, so repeated cycles through a fixed decoder
+buffer pool reuse the GPU import with zero re-import calls while still ending each frame's access
+when its submission completes. The cache is bounded (`MAX_CACHED_IMPORTS`), ages out unused entries
+through `MemoryLedger` (`MemoryHolder`), and evicts on texture retirement, slot detach or device
+rebuild.
 
 There is no query before the first surface. The registry belongs to a presentation and knows no
 device, a presentation can be drawn by two contexts, and a device is replaced after a loss: the
@@ -224,8 +237,10 @@ answer of a query would be stale by the time it is used, where a refusal is exac
 
 A slot keeps the access of the surface each texture shows, as it keeps the image of a CPU frame,
 and imports it again on a device that replaces a lost one. An import that consumes its handle is
-given a duplicate (`OwnedFd::try_clone`), so the surface keeps its own. A surface the new device
-refuses leaves the texture without an image until the producer's next frame.
+given a duplicate (`OwnedFd::try_clone`), so the surface keeps its own. `SurfaceAccess` tracks
+`Sampled` and `Refused` outcomes per device (`mark_sampled_on`, `refuse_on`), so a surface the new
+device refuses leaves the texture without an image and reports `SurfaceEnd::Refused` to the
+producer rather than masking the refusal behind the lost device's earlier `Sampled`.
 
 ### §7. The imports
 
@@ -246,26 +261,28 @@ statistics has none (`surface::present`).
   starts from `VK_IMAGE_LAYOUT_UNDEFINED` without a foreign-queue acquire, which Mesa's drivers
   keep the contents across for an image without auxiliary surfaces; a compressed modifier may
   not, and a producer exports a linear or plainly tiled one until a run shows otherwise.
-- **Windows, DX12, built.** A `DxgiSharedHandle` holds the NT handle of
-  `IDXGIResource1::CreateSharedHandle` as an `OwnedHandle`. The import is
-  `ID3D12Device::OpenSharedHandle`, `hal::dx12::Device::texture_from_raw` and
-  `create_texture_from_hal`, with NV12 as one multi-planar resource and two plane views
-  (`Plane0` `R8Unorm`, `Plane1` `Rg8Unorm`). The handle is untrusted: the opened resource
-  refuses `Layout` unless it is a 2D texture of the surface's size with one level, one layer and
-  one sample, in the declared format's `DXGI_FORMAT` (`dxgi_formats`), in the driver's own layout
-  and not denied to shader resources (`SharedResource::is_sampled_as`), since wgpu wraps and
-  tracks it as exactly that. D3D12 has no keyed
-  mutex: a producer on D3D11 shares an `ID3D11Fence` and waits for it, per §3.
-- **macOS and iOS, Metal, not built.** An `IoSurface` holds the send right of
-  `IOSurfaceCreateMachPort`, an integer the raster thread turns back into the surface
-  (`IOSurfaceLookupFromMachPort`), so no reference-counted pointer crosses a thread by assertion.
-  The import is one `MTLTexture` per plane and `hal::metal::Device::texture_from_raw`.
-- **Android, Vulkan, not built and not complete as a design.** An `AHardwareBuffer` of an RGBA
-  format imports as one image (`VK_ANDROID_external_memory_android_hardware_buffer`,
-  `texture_from_raw`). A decoder's or a camera's buffer has a format only the driver knows, which
-  Vulkan samples through a `VkSamplerYcbcrConversion` with an external format; wgpu exposes no
-  such sampler, so its planes cannot be imported as `R8` and `RG8`. That path waits for wgpu or
-  for option 2 (`SurfaceControl`).
+- **Windows, DX12, built and read back.** A `DxgiSharedHandle` holds the NT handle of
+  `IDXGIResource1::CreateSharedHandle` (or `ID3D12Device::CreateSharedHandle`) as an `OwnedHandle`.
+  The import is `ID3D12Device::OpenSharedHandle`, `hal::dx12::Device::texture_from_raw` and
+  `create_texture_from_hal`, with NV12 and P010 as one multi-planar resource and two plane views
+  (`Plane0`, `Plane1`). The handle is untrusted: the opened resource refuses `Layout` unless it is
+  a 2D texture of the surface's size with one level, one layer and one sample, in the declared
+  format's `DXGI_FORMAT` (`dxgi_formats`), in the driver's own layout and not denied to shader
+  resources (`SharedResource::is_sampled_as`), since wgpu wraps and tracks it as exactly that.
+  D3D12 has no keyed mutex: a producer on D3D11 shares an `ID3D11Fence` and waits for it, per §3.
+- **macOS and iOS, Metal, built.** An `IoSurface` holds the send right of
+  `IOSurfaceCreateMachPort` (`u32`), which the raster thread turns back into an `IOSurfaceRef`
+  (`IOSurfaceLookupFromMachPort`), validates (`IoSurfaceShape::is_sampled_as` for extent, plane
+  count, chroma dimensions and FourCC pixel format), wraps as one `MTLTexture` per plane through
+  `MTLDevice::newTextureWithDescriptor:iosurface:plane:` and
+  `hal::metal::Device::texture_from_raw`, and releases the `IOSurfaceRef` via `CFRelease`.
+- **Android, Vulkan, built for RGBA and BGRA.** An `AndroidHardwareBuffer` holds the non-zero
+  `AHardwareBuffer*` address, validates its `AHardwareBuffer_Desc` (`AndroidBufferShape::is_sampled_as`)
+  and imports one image via `VK_ANDROID_external_memory_android_hardware_buffer` and
+  `hal::vulkan::Device::texture_from_raw` (`TextureMemory::Dedicated`). A decoder's or a camera's
+  opaque Y'CbCr buffer has a format only the driver knows, which Vulkan samples through a
+  `VkSamplerYcbcrConversion` with an external format; wgpu exposes no such sampler, so NV12 and
+  P010 refuse `Unsupported` on Android Vulkan and wait for wgpu or for option 2 (`SurfaceControl`).
 
 A shape of this section that its platform's build or first run contradicts is changed by a record
 that supersedes the bullet.
@@ -315,38 +332,48 @@ that supersedes the bullet.
 
 ### Consequences
 
-- Good, because a 4K60 NV12 stream costs the frame two texture imports and no texel copy, against
-  1.99 GB/s of upload after a readback.
+- Good, because a 4K60 NV12 stream whose producer tags its pool buffers with `SurfaceBufferKey`
+  reuses cached GPU imports at sub-millisecond cost per frame with zero re-imports and zero texel
+  copies, against 1.99 GB/s of upload after a readback.
 - Good, because a producer has one rule for every exit: the callback runs once, and then the
   buffer is its own.
 - Good, because the CPU path is untouched: `submit_frame` and its uploads are the fallback of a
   refusal and the only path on the Web.
-- Bad, because an import is made per surface: a decoder that cycles a pool of buffers has each
-  imported again every time it comes round. A cache of imports keyed by the buffer is not built,
-  and its cost is not measured.
-- Bad, because three of the four imports are shapes without a build, and the fourth has not
-  sampled a real DMA-BUF: lavapipe has no `VK_EXT_image_drm_format_modifier`.
-- Bad, because the engine holds a third hand-written `unsafe` site.
+- Bad, because Linux DMA-BUF, Apple `IOSurface` and Android `AHardwareBuffer` have not yet sampled
+  a real producer buffer on physical hardware: lavapipe lacks `VK_EXT_image_drm_format_modifier`,
+  and macOS, iOS and Android device runs are owed.
+- Bad, because the engine holds platform `unsafe` import sites under `external_textures/import.rs`.
 - Neutral, because the deferred pipeline list grows by one entry and one pipeline.
 
 ### Confirmation
 
 - The compiler: an `ExternalSurface` is `Send` by its fields; `SurfaceMemory` has no variant on a
   target without an import; `ExternalAllocation` owns its `SurfaceAccess`.
-- `flui-layer`: `each_matrix_and_range_decodes_its_own_codes` (the rows, six matrix and range
-  pairs); the `external_surface` rows of `layer_it` (one pending frame across kinds, the end
-  reported once on replacement, retirement and release, the callback outside the lock, its panic
-  contained).
-- `flui-engine`: `a_stream_of_surfaces_writes_nothing_to_the_queue` (no upload and no flush owed
-  for a surface, a CPU frame as the control);
-  `nv12_planes_are_drawn_as_the_colours_their_codes_name` (readback of three matrix and range
-  pairs over four quadrants, and a half-opaque draw);
+- `flui-layer`: `each_matrix_and_range_decodes_its_own_codes` and
+  `each_matrix_and_range_decodes_p010_codes`; the `external_surface` rows of `layer_it` (one
+  pending frame across kinds, the end reported once on replacement, retirement and release,
+  per-device refusal on device recovery, `SurfaceBufferKey`, the callback outside the lock, its
+  panic contained).
+- `flui-engine`: `a_stream_of_surfaces_writes_nothing_to_the_queue`;
+  `nv12_planes_are_drawn_as_the_colours_their_codes_name` and
+  `p010_planes_are_drawn_as_the_colours_their_codes_name`;
   `a_sampled_surface_ends_only_after_the_gpu_has_run_its_frame` and
-  `a_failed_frame_lets_its_surface_go` (the end on both exits of a frame);
+  `a_failed_frame_lets_its_surface_go`;
   `a_waiting_surface_replaced_or_retired_ends_unused`;
   `a_surface_the_device_cannot_import_leaves_the_drawn_image`;
   `a_new_device_imports_the_drawn_surface_again`;
+  `cached_imports_reuse_planes_across_buffer_pool_cycles`,
+  `refusal_warning_logs_once_per_texture_and_device_and_resets_on_rebuild`,
+  `cached_4k60_import_hits_stay_sub_millisecond`;
   `planes_that_do_not_fit_their_surface_are_refused`;
-  `a_descriptor_that_is_no_dma_buf_is_refused_by_the_device`.
+  `a_descriptor_that_is_no_dma_buf_is_refused_by_the_device`,
+  `a_handle_that_is_no_dxgi_surface_is_refused_by_the_device`,
+  `a_real_dxgi_shared_handle_is_sampled_and_cached_on_d3d12`,
+  `a_mach_port_that_is_no_io_surface_is_refused_by_the_device`,
+  `a_shared_resource_of_any_other_shape_is_refused`,
+  `an_io_surface_of_any_other_shape_is_refused` and
+  `an_android_buffer_of_any_other_shape_is_refused`.
 - A run on the platform for each import, as its row of `crates/flui-native/platform-parity.toml`
-  states: none has run.
+  states: Windows DXGI RGBA8 readback and caching ran on an RTX 3070 Ti; Linux DMA-BUF, Windows
+  DXGI NV12/P010 with D3D11/Media Foundation, Apple `IOSurface` and Android `AHardwareBuffer`
+  hardware runs remain owed.
