@@ -255,15 +255,22 @@ impl GpuContext {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn take_warmed(&mut self, warmed: Warmed) {
+        let programs = self.programs.clone();
         match warmed {
-            Warmed::Library(library) => match self.library_mut() {
-                Some(held) => held.adopt_library(library),
-                None => self.pipelines = Some(library),
-            },
-            Warmed::Set(format, set) => match self.library_mut() {
-                Some(held) => held.adopt(format, *set),
-                None => drop(set),
-            },
+            Warmed::Library(mut library) => {
+                library.adopt_programs(&programs);
+                match self.library_mut() {
+                    Some(held) => held.adopt_library(library),
+                    None => self.pipelines = Some(library),
+                }
+            }
+            Warmed::Set(format, mut set) => {
+                set.adopt_programs(&programs);
+                match self.library_mut() {
+                    Some(held) => held.adopt(format, *set),
+                    None => drop(set),
+                }
+            }
             #[cfg(test)]
             Warmed::Settled(_) => {}
         }
@@ -463,16 +470,25 @@ impl GpuContext {
     ///
     /// On wasm32 the executor's turn that drew calls it with a 2 ms budget.
     pub fn step_warmup(&mut self, budget: web_time::Duration) -> bool {
-        #[cfg(not(target_arch = "wasm32"))]
-        if self
-            .warmup
-            .as_ref()
-            .is_some_and(crate::pipelines::warmup::PipelineWarmup::serves)
-        {
-            return false;
-        }
         if self.rebuilding || self.domain.is_lost() {
             return false;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if self
+                .warmup
+                .as_ref()
+                .is_some_and(crate::pipelines::warmup::PipelineWarmup::serves)
+            {
+                return false;
+            }
+            while let Some(warmed) = self
+                .warmup
+                .as_mut()
+                .and_then(crate::pipelines::warmup::PipelineWarmup::poll)
+            {
+                self.take_warmed(warmed);
+            }
         }
         let started = web_time::Instant::now();
         let domain = Arc::clone(&self.domain);

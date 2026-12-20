@@ -52,6 +52,16 @@ pub(crate) enum WarmupStart {
     Held(Box<PipelineSet>),
 }
 
+/// What a context sends its warm-up worker.
+enum Message {
+    /// Build or grow `format`'s set.
+    Build(Order),
+    /// Replace the registered programs every held set keeps (ADR-0456 §1), so
+    /// unregistered or narrowed-away pipelines leave the worker's sets without
+    /// waiting for another build order.
+    Programs(Programs),
+}
+
 /// What a context asks its warm-up to build.
 struct Order {
     format: wgpu::TextureFormat,
@@ -65,7 +75,7 @@ struct Order {
     /// The last sender of the orders, which the worker drops as it starts
     /// this order's set: the context going while a set is built.
     #[cfg(test)]
-    closes: Option<mpsc::Sender<Order>>,
+    closes: Option<mpsc::Sender<Message>>,
 }
 
 /// What the worker hands back.
@@ -100,7 +110,7 @@ const HAND_OVER_EVERY: u32 = 16;
 /// order, so its device's pipelines are not ordered again and the frames
 /// build what they lack.
 pub(crate) struct PipelineWarmup {
-    orders: Option<mpsc::Sender<Order>>,
+    orders: Option<mpsc::Sender<Message>>,
     built: mpsc::Receiver<Warmed>,
     worker: Option<std::thread::JoinHandle<()>>,
     /// The formats whose set an order asked for (a [`WarmupStart::Set`], or
@@ -157,10 +167,25 @@ impl PipelineWarmup {
             })
     }
 
-    /// The programs the orders from now on carry: their pipelines are in
-    /// every set the worker answers with or hands over (ADR-0456 §1).
+    /// The programs the orders from now on carry, and the programs the
+    /// worker's held sets keep: their pipelines are in every set the worker
+    /// answers with or hands over, and any pipeline a narrowing or
+    /// unregistration dropped leaves the worker's sets (ADR-0456 §1).
     pub(crate) fn set_programs(&mut self, programs: &Programs) {
+        if self.programs.is(programs) || (self.programs.is_empty() && programs.is_empty()) {
+            return;
+        }
         self.programs = programs.clone();
+        if let Some(orders) = self.orders.as_ref()
+            && orders
+                .send(Message::Programs(self.programs.clone()))
+                .is_ok()
+        {
+            #[cfg(test)]
+            {
+                self.sent += 1;
+            }
+        }
     }
 
     /// Makes the worker panic in the next order it is given.
@@ -200,7 +225,7 @@ impl PipelineWarmup {
             #[cfg(test)]
             closes: None,
         };
-        if orders.send(order).is_err() {
+        if orders.send(Message::Build(order)).is_err() {
             return false;
         }
         #[cfg(test)]
@@ -375,14 +400,14 @@ struct Growing {
     unsent: u32,
 }
 
-/// Moves every order the context has sent into `waiting`. `false` once the
+/// Moves every message the context has sent into `waiting`. `false` once the
 /// context has closed the channel: the worker ends then, whatever orders it
 /// holds, since std's channel still delivers what was sent before the
 /// close and each of those would be a first set built for nobody.
-fn take_orders(orders: &mpsc::Receiver<Order>, waiting: &mut VecDeque<Order>) -> bool {
+fn take_orders(orders: &mpsc::Receiver<Message>, waiting: &mut VecDeque<Message>) -> bool {
     loop {
         match orders.try_recv() {
-            Ok(order) => waiting.push_back(order),
+            Ok(message) => waiting.push_back(message),
             Err(mpsc::TryRecvError::Empty) => return true,
             Err(mpsc::TryRecvError::Disconnected) => return false,
         }
@@ -399,13 +424,13 @@ fn take_orders(orders: &mpsc::Receiver<Order>, waiting: &mut VecDeque<Order>) ->
 fn work(
     domain: &DeviceDomain,
     store: Option<&PipelineStore>,
-    orders: &mpsc::Receiver<Order>,
+    orders: &mpsc::Receiver<Message>,
     hand_over: &mpsc::Sender<Warmed>,
 ) {
     let device = domain.device();
     let gpu = PipelineDevice::ahead(device, store.map(PipelineStore::cache));
     let mut sets: Vec<(wgpu::TextureFormat, PipelineSet)> = Vec::new();
-    let mut waiting: VecDeque<Order> = VecDeque::new();
+    let mut waiting: VecDeque<Message> = VecDeque::new();
     let mut growing: VecDeque<Growing> = VecDeque::new();
     // Whether anything was built or ordered since the last save.
     let mut unsaved = false;
@@ -430,13 +455,22 @@ fn work(
                 let _ = hand_over.send(Warmed::Settled(settled));
             }
             match orders.recv() {
-                Ok(order) => waiting.push_back(order),
+                Ok(message) => waiting.push_back(message),
                 Err(mpsc::RecvError) => return,
             }
             continue;
         }
-        if let Some(order) = waiting.pop_front() {
+        if let Some(message) = waiting.pop_front() {
             taken += 1;
+            let order = match message {
+                Message::Build(order) => order,
+                Message::Programs(programs) => {
+                    for (_, set) in &mut sets {
+                        set.adopt_programs(&programs);
+                    }
+                    continue;
+                }
+            };
             #[cfg(test)]
             assert!(!order.panics, "injected panic in a pipeline warm-up");
             #[cfg(test)]
@@ -581,7 +615,7 @@ fn save(domain: &DeviceDomain, store: Option<&PipelineStore>) {
 mod tests {
     use std::sync::{Arc, mpsc};
 
-    use super::{Order, PipelineWarmup, Warmed, WarmupStart};
+    use super::{Message, Order, PipelineWarmup, Warmed, WarmupStart};
     use crate::{
         device::domain::DeviceDomain,
         pipelines::{WarmupScope, registered::Programs, set::PipelineSet},
@@ -795,14 +829,14 @@ mod tests {
             (SECOND, WarmupScope::FirstFrame, WarmupStart::Set),
         ]) {
             orders
-                .send(Order {
+                .send(Message::Build(Order {
                     format,
                     scope,
                     start,
                     programs: Programs::default(),
                     panics: false,
                     closes: None,
-                })
+                }))
                 .expect("the worker takes orders");
             settle(through);
         }
@@ -873,14 +907,14 @@ mod tests {
         let (hand_over, built) = mpsc::channel();
         for (format, start) in [(FORMAT, WarmupStart::Library), (SECOND, WarmupStart::Set)] {
             orders
-                .send(Order {
+                .send(Message::Build(Order {
                     format,
                     scope: WarmupScope::EveryKey,
                     start,
                     programs: Programs::default(),
                     panics: false,
                     closes: None,
-                })
+                }))
                 .expect("the channel is open");
         }
         drop(orders);
@@ -906,7 +940,7 @@ mod tests {
         let (hand_over, built) = mpsc::channel();
         let last = orders.clone();
         orders
-            .send(Order {
+            .send(Message::Build(Order {
                 format: FORMAT,
                 scope: WarmupScope::EveryKey,
                 start: WarmupStart::Library,
@@ -914,7 +948,7 @@ mod tests {
                 panics: false,
                 // The worker drops the last sender as it starts the set.
                 closes: Some(last),
-            })
+            }))
             .expect("the channel is open");
         drop(orders);
         super::work(&domain, None, &taken, &hand_over);
@@ -1073,6 +1107,20 @@ mod tests {
         assert!(
             registered(&grown) == Some(built),
             "the worker kept the pipeline the frame thread built"
+        );
+
+        // Dropping the registration tells the worker without another build
+        // order, so its held set lets go of the program list and its pipelines
+        // once earlier hand-overs in the channel are drained.
+        drop(held);
+        drop(grown);
+        warmup.set_programs(&Programs::default());
+        warmup.settle();
+        while warmup.poll().is_some() {}
+        assert_eq!(
+            listed.strong_count(),
+            1,
+            "the worker's held set dropped the unregistered program list"
         );
     }
 }

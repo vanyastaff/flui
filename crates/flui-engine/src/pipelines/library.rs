@@ -91,13 +91,15 @@ impl PipelineLibrary {
     }
 
     /// Takes `set`, which a warm-up built for `format`: the set itself when
-    /// the library holds none for the format, and otherwise the pipelines
-    /// it holds that the library's set does not. The selected format stays.
+    /// the library holds none for the format (adopting this library's
+    /// registered programs), and otherwise the pipelines it holds that the
+    /// library's set does not. The selected format stays.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn adopt(&mut self, format: wgpu::TextureFormat, set: PipelineSet) {
+    pub(crate) fn adopt(&mut self, format: wgpu::TextureFormat, mut set: PipelineSet) {
         if let Some((_, held)) = self.sets.iter_mut().find(|(built, _)| *built == format) {
             held.absorb(set);
         } else {
+            set.adopt_programs(&self.sets[0].1.programs);
             self.sets.push((format, set));
         }
     }
@@ -164,7 +166,8 @@ impl PipelineLibrary {
     }
 
     /// Builds in every set the pipelines of the registered programs it does
-    /// not keep, ahead of the frames: a registration's work, not a frame's.
+    /// not keep, ahead of the frames: a registration's work, not a frame's,
+    /// an unwind included.
     ///
     /// # Errors
     /// [`Error::InvalidFragmentShader`](crate::error::Error::InvalidFragmentShader)
@@ -172,9 +175,8 @@ impl PipelineLibrary {
     pub(crate) fn build_programs(&mut self, device: &wgpu::Device) -> crate::error::Result<()> {
         for (_, set) in &mut self.sets {
             let counted = set.mid_frame_builds.get();
-            let built = set.build_programs(device);
-            set.mid_frame_builds.set(counted);
-            built?;
+            let restore = RestoreBuilds(set, counted);
+            restore.0.build_programs(device)?;
         }
         Ok(())
     }
@@ -190,5 +192,49 @@ impl PipelineLibrary {
                 fp.reclaim();
             }
         }
+    }
+}
+
+/// Restores a set's `mid_frame_builds` counter when an off-frame build
+/// returns or unwinds (ADR-0456 §5).
+pub(crate) struct RestoreBuilds<'a>(pub(crate) &'a mut PipelineSet, pub(crate) u32);
+
+impl Drop for RestoreBuilds<'_> {
+    fn drop(&mut self) {
+        self.0.mid_frame_builds.set(self.1);
+    }
+}
+
+#[cfg(all(test, feature = "testing"))]
+mod tests {
+    use flui_foundation::panic::{FirstPanic, discard_payload};
+
+    use super::RestoreBuilds;
+    use crate::pipelines::set::PipelineSet;
+
+    /// An off-frame build that unwinds restores `mid_frame_builds` to the
+    /// count before it began, so the next frame's report carries none of it.
+    ///
+    /// Red-check: set the cell back only after the call returns and the set's
+    /// `take_pipeline_builds` reads `9` after the caught panic.
+    #[test]
+    fn restore_builds_resets_the_count_on_an_unwind() {
+        let Some((device, _queue)) =
+            crate::tests::support::try_test_device_and_queue("restore builds")
+        else {
+            return;
+        };
+        let mut set = PipelineSet::on_frame(&device, None, wgpu::TextureFormat::Rgba8Unorm);
+        let initial = set.take_pipeline_builds();
+        assert!(initial > 0);
+        set.mid_frame_builds.set(3);
+        let mut caught = FirstPanic::new();
+        caught.contain(|| {
+            let restore = RestoreBuilds(&mut set, 3);
+            restore.0.mid_frame_builds.set(9);
+            panic!("off-frame build unwound");
+        });
+        discard_payload(caught.into_payload().expect("the unwind was caught"));
+        assert_eq!(set.take_pipeline_builds(), 3);
     }
 }

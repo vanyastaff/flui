@@ -1089,3 +1089,69 @@ fn a_registration_past_the_bound_is_refused_and_an_unregistration_waits_for_noth
         .register_fragment_program(ProgramDraws::new(program()))
         .expect("an unregistration makes room");
 }
+
+/// After a worker panics with built sets still waiting in its channel and no
+/// frame having checked out a painter yet, `GpuContext::step_warmup` adopts
+/// those sets (stamping the context's current registered programs onto them)
+/// before building what remains, and a critical memory trim while no painter
+/// exists reclaims unregistered fragment-program pipelines from the kept
+/// library.
+///
+/// Red-check: skip draining `PipelineWarmup::poll` in `step_warmup` and the
+/// call with no painter builds nothing (`false`); skip `adopt_programs` in
+/// `take_warmed` and `registered_program_pipelines` stays `1` after
+/// unregistration; skip `reclaim_fragment_programs` on `self.pipelines` in
+/// `give_back_memory` and the draw after the fault and trim builds `0`.
+#[test]
+fn step_warmup_adopts_queued_sets_with_current_programs_and_trim_reclaims_kept_library() {
+    let Some((mut context, rgba, mut mint)) = context_and_slot() else {
+        return;
+    };
+    let registered = program();
+    context
+        .register_fragment_program(ProgramDraws::new(registered.clone()))
+        .expect("the program compiles");
+    // `register_fragment_program` took `rgba`'s first set; order a second
+    // format with `registered` on the list, let the worker build it, then
+    // unregister `registered` and panic the worker on a third order before any
+    // frame adopts `bgra`.
+    let bgra = mint.mint().expect("a slot id");
+    context
+        .attach_offscreen(bgra, (SIDE, SIDE), wgpu::TextureFormat::Bgra8Unorm)
+        .expect("the second slot attaches");
+    context.finish_warmup();
+    context.unregister_fragment_program(&registered);
+    context.panic_in_next_warmup();
+    context.warm_pipelines(wgpu::TextureFormat::Rgba16Float, WarmupScope::FirstFrame);
+    context.finish_warmup();
+
+    assert!(
+        context.step_warmup(web_time::Duration::ZERO),
+        "step_warmup adopts the queued sets and builds the next slice"
+    );
+    assert_eq!(
+        context.registered_program_pipelines(),
+        0,
+        "adopting `bgra`'s queued set stamped the empty registered list onto it"
+    );
+
+    // Draw an unregistered program, fault a frame so the painter is torn and
+    // its library rests in `self.pipelines`, then run a critical trim.
+    let unregistered = program();
+    let scene = program_scene(&unregistered);
+    assert!(builds_of(&mut context, rgba, &scene) > 0);
+    assert_eq!(builds_of(&mut context, rgba, &scene), 0);
+    context.fault_next_frame(flui_foundation::GpuFault::Validation);
+    let _faulted = context.render(
+        rgba,
+        drawn_frame(),
+        &plain_scene(),
+        full(),
+        flui_layer::TrackTime::REST,
+    );
+    context.reclaim(flui_foundation::memory::MemoryPressureLevel::Critical);
+    assert!(
+        builds_of(&mut context, rgba, &scene) > 0,
+        "the critical trim reclaimed the unregistered program while no painter existed"
+    );
+}

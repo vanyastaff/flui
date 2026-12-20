@@ -493,7 +493,7 @@
     не `is_mesh` и идёт при одной выборке, а целевой формат может быть `Rgba16Float` (ADR-0470):
     программа, подготовленная под другой формат, строится на кадре и это видно по счётчику
     сборок конвейера
-    → `a_program_precompiled_for_another_target_format_builds_on_the_frame`;
+    → `a_program_registered_for_another_target_format_builds_on_the_frame`;
   - `ImageFilter::Program` публичен и `ImageFilter` не `non_exhaustive` (`paint/effects.rs:632`):
     `Reach` держит поля закрытыми, строится `try_new`, а serde идёт через `try_from`, иначе
     литерал и `Deserialize` обходят предел 256; `with_f32` и `with_vec4` уходят вместе со всеми
@@ -751,7 +751,7 @@
     `an_overlay_that_fails_to_draw_drops_the_overlay_not_the_frame` (отказ конвейера через
     `testing`)
   - `FrameEncoder::untallied` (`frame/encoder.rs:243`) отдаёт сырой кодировщик, но конвейер
-    оверлея строится не в обход шва ADR-0420 §1: ключ закрыт, а у конвейера есть вариант на
+    оверлея строится не в обход шва ADR-0456 §5: ключ закрыт, а у конвейера есть вариант на
     формат и преобразование показываемого образа (HDR, формат не рабочий, `blit`), без вариантов
     оверлей выходит не того цвета или падает на валидации →
     `overlay_draws_on_an_hdr_and_a_non_working_format_target`

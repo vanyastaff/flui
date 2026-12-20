@@ -889,10 +889,16 @@ impl GpuContext {
 
     /// Gives back the memory `level` takes: the painter's holders and the
     /// slots' scene images through the ledger's order (`FramePainter::reclaim`),
-    /// the scene images alone while no painter exists, the blitter's, and the
-    /// charges whose submissions completed once the device is polled.
+    /// the scene images and unregistered fragment-program pipelines while no
+    /// painter exists, the blitter's, and the charges whose submissions
+    /// completed once the device is polled.
     pub(super) fn give_back_memory(&mut self, level: MemoryPressureLevel) {
         let _reclaimed = self.with_scene_images(|painter| painter.reclaim(level));
+        if level == MemoryPressureLevel::Critical
+            && let Some(pipelines) = self.pipelines.as_mut()
+        {
+            pipelines.reclaim_fragment_programs();
+        }
         self.reclaim_unlent_scene_images(level);
         if let Some(blit) = self.blit.as_mut() {
             blit.reclaim(level);

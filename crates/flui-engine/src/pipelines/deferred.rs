@@ -198,13 +198,15 @@ impl PipelineSet {
 
     /// Builds `which` unless this set holds it, through the same builder a
     /// frame that draws with it first would use, and answers how many
-    /// pipelines that created without leaving the build counted on this set.
+    /// pipelines that created without leaving the build counted on this set,
+    /// an unwind included.
     pub(crate) fn build_deferred(&mut self, device: &wgpu::Device, which: DeferredPipeline) -> u32 {
         let counted = self.mid_frame_builds.get();
-        self.build_counted(device, which);
-        self.mid_frame_builds
-            .replace(counted)
-            .saturating_sub(counted)
+        let restore = crate::pipelines::library::RestoreBuilds(self, counted);
+        restore.0.build_counted(device, which);
+        let after = restore.0.mid_frame_builds.get();
+        drop(restore);
+        after.saturating_sub(counted)
     }
 
     /// A copy of this set for a warm-up to build further. It holds none of
