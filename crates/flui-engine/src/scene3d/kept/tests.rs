@@ -34,6 +34,7 @@ fn shared_key() -> SceneImageKey {
         logical: (16.0_f64.to_bits(), 16.0_f64.to_bits()),
         px: (16, 16),
         format: wgpu::TextureFormat::Rgba8Unorm,
+        headroom: 1.0_f32.to_bits(),
     }
 }
 

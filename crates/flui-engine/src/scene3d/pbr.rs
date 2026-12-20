@@ -26,7 +26,7 @@ use super::{
     bindings::{GroupLayouts, MaterialBinding},
     frame_data::FrameData,
     kept::{ResolvedImage, SceneImageKey},
-    load_material_image,
+    load_material_color_image, load_material_image,
     recording::{
         ColorTarget, DepthTarget, MeshBatch, PbrPass, Scene3dPass, ShadowBatch, ShadowPass,
         TimestampSlots, WboitAccumPass, WboitResolvePass,
@@ -52,7 +52,7 @@ impl GpuReplay {
         mut segment_pool: Option<&mut crate::record::batches::SegmentPool>,
         ctx: &mut crate::replay::ReplayContext<'_>,
     ) -> Result<PreparedScene3d> {
-        let key = SceneImageKey::of(scene, viewport, ctx.surface_format);
+        let key = SceneImageKey::of(scene, viewport, ctx.surface_format, self.output_headroom);
         if let Some(key) = &key
             && let Some(view) = ctx
                 .resources
@@ -328,11 +328,14 @@ impl GpuReplay {
         let mut mat_views = std::mem::take(&mut resources.scene3d_mut().mat_views);
         mat_views.clear();
         for (idx, inst) in instances.iter().enumerate() {
-            let (base_view, is_live_premul) = match &inst.material.base_color_texture {
+            let (base_view, base_range, is_live_premul) = match &inst.material.base_color_texture {
                 Some(SurfaceContent::Image(img)) => {
-                    let view = load_material_image(resources, img);
-                    complete &= view.is_some();
-                    (view, false)
+                    let loaded = load_material_color_image(resources, img);
+                    complete &= loaded.is_some();
+                    match loaded {
+                        Some((view, range)) => (Some(view), range, false),
+                        None => (None, None, false),
+                    }
                 }
                 Some(SurfaceContent::Picture { .. } | SurfaceContent::Layer(_)) => (
                     instance_surfaces
@@ -341,9 +344,10 @@ impl GpuReplay {
                         .and_then(|s_idx| live_textures.get(usize::from(s_idx)))
                         .and_then(Option::as_ref)
                         .map(|t| t.view().clone()),
+                    None,
                     true,
                 ),
-                None | Some(_) => (None, false),
+                None | Some(_) => (None, None, false),
             };
             let mr_view = inst
                 .material
@@ -359,6 +363,7 @@ impl GpuReplay {
             complete &= inst.material.normal_texture.is_none() || nrm_view.is_some();
             mat_views.push(MaterialViews {
                 base: base_view,
+                base_range,
                 is_live_premul,
                 metallic_roughness: mr_view,
                 normal: nrm_view,
@@ -443,9 +448,11 @@ impl GpuReplay {
             light_dirs,
             light_colors,
             punctual,
+            headroom: [self.output_headroom, 0.0, 0.0, 0.0],
         };
         // Step 5: Batch the instances and write the scene's region of the
         // frame buffer: its uniforms, then its instances in batch order.
+        let sdr_range = resources.texture_cache().sdr_range().clone();
         let mut recording = resources
             .scene3d_mut()
             .spare_recordings
@@ -464,6 +471,10 @@ impl GpuReplay {
             }
             let material = batcher.material(MaterialBinding {
                 base: views.base.clone().unwrap_or_else(|| white_fallback.clone()),
+                range: views
+                    .base_range
+                    .clone()
+                    .unwrap_or_else(|| sdr_range.clone()),
                 metallic_roughness: views
                     .metallic_roughness
                     .clone()

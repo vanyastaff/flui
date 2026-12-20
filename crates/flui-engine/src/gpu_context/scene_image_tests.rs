@@ -772,3 +772,254 @@ fn a_new_device_drops_the_kept_images() {
         "the scene renders on the new device"
     );
 }
+
+/// Reconfiguring an HDR window slot to a new display headroom drops its kept
+/// 3D scene images, retires their bytes from the memory ledger, and re-renders
+/// a gain-mapped `Scene3d` for the new headroom on the full frame the
+/// reconfigure owes (ADR-0477 §3).
+///
+/// Red-check: drop `record.scene_images.clear()` from
+/// `GpuContext::set_display_color` and `headroom` from `SceneImageKey::of`,
+/// and the frame after the reconfigure composites the old headroom's image
+/// with zero 3D passes.
+#[test]
+fn a_change_of_headroom_drops_kept_scene3d_images() {
+    use flui_painting::paint::{
+        GainMap, GainMapChannels, GainMapMetadata, GainMapPixels, ImageRange,
+    };
+    use flui_platform::{ColorGamut, DisplayColor, Headroom};
+
+    use crate::{
+        SurfaceColor,
+        surface::slot::{SurfaceOffer, WindowSlot},
+    };
+
+    let pairs = [
+        (
+            wgpu::TextureFormat::Bgra8Unorm,
+            wgpu::SurfaceColorSpaces::SRGB,
+        ),
+        (
+            wgpu::TextureFormat::Rgba16Float,
+            wgpu::SurfaceColorSpaces::EXTENDED_SRGB_LINEAR,
+        ),
+    ];
+    let offered = wgpu::SurfaceCapabilities {
+        formats: pairs.map(|(format, _)| format).to_vec(),
+        format_capabilities: pairs
+            .map(|(format, color_spaces)| wgpu::SurfaceFormatCapabilities {
+                format,
+                color_spaces,
+            })
+            .to_vec(),
+        present_modes: vec![wgpu::PresentMode::Fifo],
+        alpha_modes: vec![wgpu::CompositeAlphaMode::Opaque],
+        usages: wgpu::TextureUsages::RENDER_ATTACHMENT,
+    };
+    let (mut context, slot, _shown, _refused) =
+        super::tests::noop_context_with_a_window(|surface| {
+            let mut window = WindowSlot::configured_without_capabilities(
+                surface,
+                (32, 32),
+                ScriptedAcquire::Success,
+            );
+            window.offered = Some(Arc::new(SurfaceOffer {
+                capabilities: offered,
+                hdr: wgpu::DisplayHdrInfo::default(),
+                working_renderable: true,
+            }));
+            window.set_surface_color(SurfaceColor::Hdr);
+            window
+        });
+    let display = |headroom: f32| {
+        DisplayColor::High(
+            ColorGamut::Rec2020,
+            Ok(Headroom::from_luminance(200.0 * headroom, 200.0).expect("positive headroom")),
+        )
+    };
+
+    let map = GainMapPixels::try_new(8, 8, GainMapChannels::One, vec![200; 64]).expect("a map");
+    let gained = Image::solid_color(16, 16, Color::rgb(100, 150, 200))
+        .try_with_range(ImageRange::GainMapped(
+            GainMap::try_new(map, GainMapMetadata::new(0.0, 2.0)).expect("metadata"),
+        ))
+        .expect("fits base");
+    let scene3d = quad_scene_with(
+        0.0,
+        PbrMaterial::from_color(Color::WHITE, 0.5).base_color_image(gained),
+    );
+    let scene = drawing(&scene3d);
+
+    RasterBackend::set_display_color(&mut context, slot, display(2.0)).expect("HDR pair");
+    let mut frame = drawn_frame();
+    let p1 = draw(&mut context, slot, &mut frame, &scene, FULL);
+    let p2 = draw(&mut context, slot, &mut frame, &scene, FULL);
+    let p3 = draw(&mut context, slot, &mut frame, &scene, FULL);
+    assert!(
+        p1 > 0 && p2 > 0 && p3 == 0,
+        "admitted and hit at h = 2: {:?}",
+        [p1, p2, p3]
+    );
+    assert_eq!(context.kept_scene_images(slot), 1);
+    assert_eq!(context.sampled_image_headroom(), Some(2.0));
+    // 16 x 16 x 8 bytes (`Rgba16Float` working format).
+    assert_eq!(counted_bytes(&mut context), 16 * 16 * 8);
+
+    RasterBackend::set_display_color(&mut context, slot, display(4.0)).expect("HDR pair");
+    assert_eq!(
+        context.kept_scene_images(slot),
+        0,
+        "changing headroom drops the slot's kept 3D images"
+    );
+    assert_eq!(
+        counted_bytes(&mut context),
+        16 * 16 * 8,
+        "dropped scene image bytes stay retiring until the last frame's submission completes"
+    );
+    let _ = context.domain.poll();
+    assert_eq!(
+        counted_bytes(&mut context),
+        0,
+        "dropped scene image bytes retire from the memory ledger once polled"
+    );
+
+    let after_reconfigure = draw(
+        &mut context,
+        slot,
+        &mut frame,
+        &scene,
+        DamageRegion::Unchanged,
+    );
+    assert!(
+        after_reconfigure > 0,
+        "the full frame owed by the reconfigure re-renders the 3D scene for h = 4"
+    );
+    assert_eq!(context.sampled_image_headroom(), Some(4.0));
+    let admitted_at_four = draw(&mut context, slot, &mut frame, &scene, FULL);
+    let hit_at_four = draw(&mut context, slot, &mut frame, &scene, FULL);
+    assert!(admitted_at_four > 0 && hit_at_four == 0);
+    assert_eq!(context.kept_scene_images(slot), 1);
+}
+
+/// Releasing a window slot, updating its display headroom while released, and
+/// restoring the surface drops its kept 3D scene images, retires their bytes
+/// from the memory ledger, and re-renders for the new headroom.
+///
+/// Red-check: leave `record.scene_images` intact on `release` and guard
+/// `restore`'s clear with `before.is_some_and(...)`, and the kept `h = 2`
+/// image survives `release -> set_display_color(4.0) -> restore`.
+#[test]
+fn release_and_restore_with_new_headroom_drops_kept_scene3d_images() {
+    use flui_painting::paint::{
+        GainMap, GainMapChannels, GainMapMetadata, GainMapPixels, ImageRange,
+    };
+    use flui_platform::{ColorGamut, DisplayColor, Headroom};
+
+    use crate::{
+        SurfaceColor,
+        surface::slot::{SurfaceOffer, WindowSlot},
+        testing::FakeWindow,
+    };
+
+    let pairs = [
+        (
+            wgpu::TextureFormat::Bgra8Unorm,
+            wgpu::SurfaceColorSpaces::SRGB,
+        ),
+        (
+            wgpu::TextureFormat::Rgba16Float,
+            wgpu::SurfaceColorSpaces::EXTENDED_SRGB_LINEAR,
+        ),
+    ];
+    let offered = wgpu::SurfaceCapabilities {
+        formats: pairs.map(|(format, _)| format).to_vec(),
+        format_capabilities: pairs
+            .map(|(format, color_spaces)| wgpu::SurfaceFormatCapabilities {
+                format,
+                color_spaces,
+            })
+            .to_vec(),
+        present_modes: vec![wgpu::PresentMode::Fifo],
+        alpha_modes: vec![wgpu::CompositeAlphaMode::Opaque],
+        usages: wgpu::TextureUsages::RENDER_ATTACHMENT,
+    };
+    let (mut context, factory) = noop_context();
+    context.faults.any_surface = true;
+    let shown = Arc::new(FakeWindow::new(9));
+    let surface = factory
+        .create(Arc::<FakeWindow>::clone(&shown))
+        .expect("the no-op backend makes a surface");
+    let slot = SlotMint::default().mint().expect("a slot id");
+    let mut window =
+        WindowSlot::configured_without_capabilities(surface, (32, 32), ScriptedAcquire::Success);
+    window.offered = Some(Arc::new(SurfaceOffer {
+        capabilities: offered,
+        hdr: wgpu::DisplayHdrInfo::default(),
+        working_renderable: true,
+    }));
+    window.set_surface_color(SurfaceColor::Hdr);
+    context
+        .insert(slot, super::ContextSlot::Window(Box::new(window)))
+        .expect("the slot's index is free");
+
+    let display = |headroom: f32| {
+        DisplayColor::High(
+            ColorGamut::Rec2020,
+            Ok(Headroom::from_luminance(200.0 * headroom, 200.0).expect("positive headroom")),
+        )
+    };
+    let map = GainMapPixels::try_new(8, 8, GainMapChannels::One, vec![200; 64]).expect("a map");
+    let gained = Image::solid_color(16, 16, Color::rgb(100, 150, 200))
+        .try_with_range(ImageRange::GainMapped(
+            GainMap::try_new(map, GainMapMetadata::new(0.0, 2.0)).expect("metadata"),
+        ))
+        .expect("fits base");
+    let scene3d = quad_scene_with(
+        0.0,
+        PbrMaterial::from_color(Color::WHITE, 0.5).base_color_image(gained),
+    );
+    let scene = drawing(&scene3d);
+
+    RasterBackend::set_display_color(&mut context, slot, display(2.0)).expect("HDR pair");
+    let mut frame = drawn_frame();
+    let p1 = draw(&mut context, slot, &mut frame, &scene, FULL);
+    let p2 = draw(&mut context, slot, &mut frame, &scene, FULL);
+    let p3 = draw(&mut context, slot, &mut frame, &scene, FULL);
+    assert!(p1 > 0 && p2 > 0 && p3 == 0, "admitted and hit at h = 2");
+    assert_eq!(context.kept_scene_images(slot), 1);
+    assert_eq!(counted_bytes(&mut context), 16 * 16 * 8);
+
+    RasterBackend::release(&mut context, slot);
+    assert_eq!(
+        context.kept_scene_images(slot),
+        0,
+        "releasing the slot drops its kept 3D images"
+    );
+    assert_eq!(
+        counted_bytes(&mut context),
+        0,
+        "released 3D scene image bytes retire from the memory ledger"
+    );
+
+    RasterBackend::set_display_color(&mut context, slot, display(4.0))
+        .expect("display colour stored while released");
+    let restored_surface = factory
+        .create(Arc::<FakeWindow>::clone(&shown))
+        .expect("second surface for restore");
+    RasterBackend::restore(&mut context, slot, restored_surface)
+        .expect("surface restores at h = 4");
+    assert_eq!(context.kept_scene_images(slot), 0);
+
+    let after_restore = draw(
+        &mut context,
+        slot,
+        &mut frame,
+        &scene,
+        DamageRegion::Unchanged,
+    );
+    assert!(
+        after_restore > 0,
+        "the restored slot re-renders the 3D scene for h = 4"
+    );
+    assert_eq!(context.sampled_image_headroom(), Some(4.0));
+}

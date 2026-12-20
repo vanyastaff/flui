@@ -37,9 +37,12 @@ pub(super) struct Scene3dUniforms {
     pub(super) light_dirs: [[f32; 4]; 4],
     pub(super) light_colors: [[f32; 4]; 4],
     pub(super) punctual: [GpuPunctualLight; flui_painting::scene3d::MAX_PUNCTUAL_LIGHTS],
+    /// `x` the window's headroom over SDR white (`1.0` with no presentation blit),
+    /// read by `image_sample` (ADR-0477 §2).
+    pub(super) headroom: [f32; 4],
 }
 
-const _: () = assert!(std::mem::size_of::<Scene3dUniforms>() == 944);
+const _: () = assert!(std::mem::size_of::<Scene3dUniforms>() == 960);
 
 /// One point or spot light: a point light is a spot whose cone passes
 /// everything (`cone = [0, 1]`), so the shader has one path for both.
@@ -95,6 +98,9 @@ pub(super) const MESH_INSTANCE_SIZE: u64 = std::mem::size_of::<MeshInstance>() a
 pub(super) struct ProjectiveCardUniforms {
     pub(super) mvp: [f32; 16],
     pub(super) card_params: [f32; 4],
+    /// `x` the window's headroom over SDR white (`1.0` with no presentation blit),
+    /// read by `image_sample` (ADR-0477 §2).
+    pub(super) headroom: [f32; 4],
 }
 
-const _: () = assert!(std::mem::size_of::<ProjectiveCardUniforms>() == 80);
+const _: () = assert!(std::mem::size_of::<ProjectiveCardUniforms>() == 96);

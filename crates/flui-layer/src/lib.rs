@@ -97,7 +97,7 @@ pub use external_surface::DxgiSharedHandle;
 pub use external_surface::{DmaBuf, DmaBufPlane};
 pub use external_surface::{
     ExternalSurface, SurfaceAccess, SurfaceAlpha, SurfaceEnd, SurfaceFormat, SurfaceMemory,
-    SurfaceRefusal, YuvColor, YuvMatrix, YuvRange,
+    SurfaceRefusal, YuvColor, YuvMatrix, YuvPrimaries, YuvRange, YuvTransfer,
 };
 pub use flui_foundation::LayerId;
 pub use layer::{

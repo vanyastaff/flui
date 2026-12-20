@@ -186,6 +186,7 @@ pub(super) struct FallbackTextures {
 
 pub(super) struct MaterialViews {
     pub(super) base: Option<wgpu::TextureView>,
+    pub(super) base_range: Option<crate::resources::image_range::ImageRangeBinding>,
     pub(super) is_live_premul: bool,
     pub(super) metallic_roughness: Option<wgpu::TextureView>,
     pub(super) normal: Option<wgpu::TextureView>,

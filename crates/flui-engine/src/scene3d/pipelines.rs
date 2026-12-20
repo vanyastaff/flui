@@ -237,6 +237,8 @@ impl Scene3dPipelines {
                 },
             ],
         });
+        let [range_map, range_params] =
+            crate::resources::image_range::ImageRangeBinding::layout_entries();
         let pbr_material_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("FLUI Scene3d Material BGL"),
             entries: &[
@@ -248,7 +250,9 @@ impl Scene3dPipelines {
                 },
                 tex2d_bgl_entry(1, true),
                 tex2d_bgl_entry(2, true),
-                tex2d_bgl_entry(3, true),
+                range_map,
+                range_params,
+                tex2d_bgl_entry(5, true),
             ],
         });
         let pbr_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -339,6 +343,8 @@ impl Scene3dPipelines {
                     count: None,
                 },
                 tex2d_bgl_entry(2, true),
+                range_map,
+                range_params,
             ],
         });
         let card_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {

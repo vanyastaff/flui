@@ -5,6 +5,8 @@ struct ProjectiveCardUniforms {
     mvp: mat4x4<f32>,
     // x = half_width, y = half_height, z = opacity, w = source_is_premul (1.0 or 0.0)
     card_params: vec4<f32>,
+    // x = window headroom over SDR white (`1.0` with no presentation blit), read by `image_sample`.
+    headroom: vec4<f32>,
 }
 
 @group(0) @binding(0)
@@ -13,6 +15,8 @@ var<uniform> card_u: ProjectiveCardUniforms;
 var card_sampler: sampler;
 @group(0) @binding(2)
 var card_tex: texture_2d<f32>;
+// `@group(0) @binding(3)` and `@binding(4)` are `image_gain_map` and `image_range_params`
+// (`include/image_sample.wgsl`).
 
 struct CardVertexOut {
     @builtin(position) clip_pos: vec4<f32>,
@@ -49,7 +53,8 @@ fn vs_main(@builtin(vertex_index) vi: u32) -> CardVertexOut {
 }
 
 fn evalCardPremul(uv: vec2<f32>) -> vec4<f32> {
-    let raw = textureSample(card_tex, card_sampler, uv);
+    let sampled = textureSample(card_tex, card_sampler, uv);
+    let raw = image_sample(sampled, uv, card_sampler, card_u.headroom.x);
     let opacity = card_u.card_params.z;
     if (card_u.card_params.w > 0.5) {
         return raw * opacity;

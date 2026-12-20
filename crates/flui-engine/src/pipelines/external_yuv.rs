@@ -1,7 +1,7 @@
 //! The pipeline that draws a two-plane Y'CbCr external texture, sampling its
 //! planes in place and converting to R'G'B' in the fragment (ADR-0444).
 
-use flui_layer::YuvColor;
+use flui_layer::{YuvColor, YuvPrimaries, YuvTransfer};
 
 use super::{
     PipelineDevice,
@@ -9,8 +9,9 @@ use super::{
     variants::Samples,
 };
 
-/// The byte size of the conversion uniform: three `vec4<f32>` rows.
-const CONVERSION_BYTES: u64 = 48;
+/// The byte size of the conversion uniform: three Y'CbCr rows, three linear
+/// primaries rows, and one `[luminance_r, luminance_g, luminance_b, mode]` row.
+const CONVERSION_BYTES: u64 = 112;
 
 /// One format's Y'CbCr pipeline and the layout of the bind group a draw binds
 /// at group 1: the sampler, the luma plane, the chroma plane and the
@@ -113,7 +114,7 @@ pub(crate) struct YuvConversionKey {
     pub(crate) p010: bool,
 }
 
-/// The conversion rows of `key` in a uniform buffer, filled where it is
+/// The conversion parameters of `key` in a uniform buffer, filled where it is
 /// created, so a draw writes nothing to the queue for them.
 pub(crate) fn conversion_buffer(device: &wgpu::Device, key: YuvConversionKey) -> wgpu::Buffer {
     let buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -122,16 +123,33 @@ pub(crate) fn conversion_buffer(device: &wgpu::Device, key: YuvConversionKey) ->
         usage: wgpu::BufferUsages::UNIFORM,
         mapped_at_creation: true,
     });
-    let rows: [[f32; 4]; 3] = if key.p010 {
+    let yuv_rows: [[f32; 4]; 3] = if key.p010 {
         key.color.rgb_rows_p010()
     } else {
         key.color.rgb_rows()
     };
+    let primaries_rows = key.color.primaries_to_srgb_rows();
+    let lum = key.color.primaries.luminance();
+    let mode = match (key.color.primaries, key.color.transfer) {
+        (YuvPrimaries::Bt709, YuvTransfer::Sdr) => 0.0,
+        (_, YuvTransfer::Pq) => 2.0,
+        (_, YuvTransfer::Hlg) => 3.0,
+        _ => 1.0,
+    };
+    let block: [[f32; 4]; 7] = [
+        yuv_rows[0],
+        yuv_rows[1],
+        yuv_rows[2],
+        primaries_rows[0],
+        primaries_rows[1],
+        primaries_rows[2],
+        [lum[0], lum[1], lum[2], mode],
+    ];
     buffer
         .slice(..)
         .get_mapped_range_mut()
         .expect("BUG: a buffer created mapped is mapped over its whole size")
-        .copy_from_slice(bytemuck::cast_slice(&rows));
+        .copy_from_slice(bytemuck::cast_slice(&block));
     buffer.unmap();
     buffer
 }

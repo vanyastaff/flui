@@ -580,7 +580,9 @@ chunk replays it instead of recording again.
   replaced or refused before a frame drew it. A slot that imports writes nothing to the queue
   (`KeptTextures::prepare` answers `false`). A two-plane Y'CbCr surface draws through one
   pipeline (`pipelines/external_yuv.rs`, `shaders/texture_yuv.wgsl`), a deferred entry of the
-  warm-up list.
+  warm-up list, converting its matrix, primaries (`Bt601`, `Bt709`, `Bt2020`) and transfer
+  function (`Sdr`, `Pq`, `Hlg`) into the extended-range sRGB working space for the frame's
+  headroom (`p010_bt2020_pq_and_hlg_planes_render_to_hdr_and_sdr_targets`).
 - **Shader-mask captures** borrow their parent's registry only while lowering the child subtree
   (`surface_selection_and_layer_compositing_read_back_as_specified`). Imported allocation bytes
   are outside the prepared-resource quotas.
@@ -910,15 +912,20 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   event for it once it is finished (`image_shader_image_not_loaded`,
   `material_image_not_loaded`): a subscriber is user code, and none runs while a pass is
   recorded.
-- **An image's range** (ADR-0477 §2). Every 2D shader that samples an `Image` (the texture draws,
-  their image-filter and isolation variants, and the image shader) reads it through
+- **An image's range** (ADR-0477 §2). Every shader that samples an `Image` (the 2D texture draws,
+  their image-filter and isolation variants, the image shader, 3D PBR materials' `base_color_tex`
+  and `CardScene3d` projective cards) reads it through
   `image_sample` in `shaders/include/image_sample.wgsl`, on every sampling path: nearest,
-  bilinear, minified and hardware. Group 1 binds the image's gain map at binding 3 and its
-  range's parameters at binding 4, a 6x1 `Rgba32Float` texture; the frame's headroom rides in the
-  viewport uniform and reaches the fragment stage as a flat varying, since a device may bind two
-  uniform buffers a stage (`a_ranged_image_draws_on_a_device_with_two_fragment_uniforms`). A
+  bilinear, minified and hardware (`scene3d_materials_and_projective_cards_weight_gain_maps_and_scale_hdr`).
+  The shader's texture group binds the image's gain map at binding 3 and its
+  range's parameters at binding 4, a 6x1 `Rgba32Float` texture; in 2D shaders the frame's headroom
+  rides in the viewport uniform and reaches the fragment stage as a flat varying, since a device may
+  bind two uniform buffers a stage (`a_ranged_image_draws_on_a_device_with_two_fragment_uniforms`),
+  while 3D scenes and projective cards carry it in their scene and card uniforms. A
   window frame sets the headroom its blit maps to (`FramePainter::sample_images_for`), every other
-  frame takes the painter at `1`, and a bind group made at one headroom is keyed by it. A gain map
+  frame takes the painter at `1`, a bind group made at one headroom is keyed by it, and a slot's
+  `SceneImageCache` keys ranged 3D scenes on headroom and drops its kept images when the window's
+  headroom changes (`a_change_of_headroom_drops_kept_scene3d_images`). A gain map
   is weighted by the headroom and applied per channel to the straight texel; an HDR image on a
   window without headroom is scaled by its brightest channel. An image with a range is never
   atlas-packed, and its map and parameters are charged to its texture entry

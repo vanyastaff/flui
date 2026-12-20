@@ -46,11 +46,14 @@ pub(crate) struct SceneImageKey {
     px: (u32, u32),
     /// The format the scene resolves into.
     format: wgpu::TextureFormat,
+    /// The effective headroom bits (`1.0` unless a material samples an HDR or
+    /// gain-mapped image, whose rendition depends on the window's headroom).
+    headroom: u32,
 }
 
 impl SceneImageKey {
-    /// The key of `scene` drawn into `viewport` in `format`; `None` when the scene
-    /// does not take part.
+    /// The key of `scene` drawn into `viewport` in `format` at `headroom`; `None`
+    /// when the scene does not take part.
     ///
     /// A scene takes part when every material draws an image or a solid colour. A 2D
     /// display-list surface may hold an external texture, whose `DrawOp::Texture`
@@ -61,18 +64,33 @@ impl SceneImageKey {
         scene: &Scene3d,
         viewport: SpatialViewport,
         format: wgpu::TextureFormat,
+        headroom: f32,
     ) -> Option<Self> {
-        let takes_part = scene.instances().iter().all(|instance| {
-            matches!(
-                instance.material.base_color_texture,
-                None | Some(SurfaceContent::Image(_))
-            )
-        });
+        let mut samples_headroom = false;
+        let takes_part =
+            scene
+                .instances()
+                .iter()
+                .all(|instance| match &instance.material.base_color_texture {
+                    None => true,
+                    Some(SurfaceContent::Image(image)) => {
+                        samples_headroom |=
+                            !matches!(image.range(), flui_painting::paint::ImageRange::Sdr);
+                        true
+                    }
+                    _ => false,
+                });
+        let effective = if samples_headroom { headroom } else { 1.0 };
         takes_part.then(|| Self {
             content: scene.content_hash(),
             logical: (viewport.logical.0.to_bits(), viewport.logical.1.to_bits()),
             px: viewport.px,
             format,
+            headroom: if effective == 0.0 {
+                0
+            } else {
+                effective.to_bits()
+            },
         })
     }
 
@@ -255,6 +273,17 @@ impl SceneImageCache {
         self.admitted_bytes = 0;
         self.rendered.clear();
         self.walked = false;
+    }
+
+    /// Drops every kept image and resets the admission history when the window
+    /// slot's headroom changes (ADR-0477 §3), retiring their bytes on the next
+    /// ledger report.
+    pub(crate) fn clear(&mut self) {
+        self.discard();
+        let bytes = std::mem::take(&mut self.kept_bytes);
+        self.kept.clear();
+        self.dropped.add(MemoryClass::Cache, bytes);
+        self.previous.clear();
     }
 
     /// Whether this is the slot's first clamped viewport, which it warns of.

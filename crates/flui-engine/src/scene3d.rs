@@ -445,15 +445,18 @@ fn note_clamped(resources: &mut GpuResources, textures: u32) {
     }
 }
 
-pub(super) fn load_material_image(
+pub(super) fn load_material_color_image(
     resources: &mut GpuResources,
     image: &Image,
-) -> Option<wgpu::TextureView> {
+) -> Option<(
+    wgpu::TextureView,
+    Option<crate::resources::image_range::ImageRangeBinding>,
+)> {
     match resources
         .texture_cache_mut()
         .load_image_with_options(image, true)
     {
-        Ok(cached) => Some(cached.view.clone()),
+        Ok(cached) => Some((cached.view.clone(), cached.range.clone())),
         // The cache warned once when it stored the refusal.
         Err(crate::resources::texture_cache::TextureLoadError::Refused(_)) => None,
         // An image larger than the texture side is tiled only by an image
@@ -467,4 +470,11 @@ pub(super) fn load_material_image(
             None
         }
     }
+}
+
+pub(super) fn load_material_image(
+    resources: &mut GpuResources,
+    image: &Image,
+) -> Option<wgpu::TextureView> {
+    load_material_color_image(resources, image).map(|(view, _)| view)
 }

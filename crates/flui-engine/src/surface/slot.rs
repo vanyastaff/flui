@@ -520,6 +520,14 @@ impl WindowSlot {
         self.configure(gpu)
     }
 
+    /// The headroom over SDR white the held configuration samples images and
+    /// tone-maps for; `None` while the slot is unconfigured.
+    pub(crate) fn headroom(&self) -> Option<f32> {
+        self.configured
+            .as_ref()
+            .map(|configured| configured.color.headroom())
+    }
+
     /// Hold `latency` frames ahead of the display from the next configuration,
     /// which happens now for a configured surface.
     pub(crate) fn set_frame_latency(&mut self, gpu: &SlotDevice<'_>, latency: FrameLatency) {

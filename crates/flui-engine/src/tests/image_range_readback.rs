@@ -78,6 +78,7 @@ impl Target {
         self.painter
             .submit_encoder(encoder)
             .expect("the frame submits");
+        self.painter.commit_scene_images();
         self.painter.finish_frame();
         let bytes = crate::tests::support::readback_texels(
             &self.device,
@@ -664,4 +665,642 @@ fn a_ranged_image_draws_on_a_device_with_two_fragment_uniforms() {
         painter.draw_image(&image, whole(), BlendMode::SrcOver);
     });
     assert_centre("an image", &as_image, expected);
+}
+
+/// 3D PBR mesh materials (`base_color_texture`) and `CardScene3d` projective
+/// cards (opaque and WBOIT translucent) read an `Image`'s range through
+/// `image_sample` at the frame's headroom, while `normal_texture` and
+/// `metallic_roughness_texture` stay linear data textures, and a still
+/// `Scene3d` kept in `SceneImageCache` misses when headroom changes.
+///
+/// Red-check: drop `image_sample` from `scene3d/pbr.wgsl` or
+/// `scene3d/projective_card.wgsl`, omit `headroom` from `SceneImageKey::of`,
+/// or pass `normal_tex` / `mr_tex` through `image_sample`, and the matching
+/// assertion fails.
+#[test]
+fn scene3d_materials_and_projective_cards_weight_gain_maps_and_scale_hdr() {
+    use flui_foundation::geometry::Matrix4;
+    use flui_painting::{
+        SpatialPlacement,
+        scene3d::{
+            Camera3d, Card3d, CardScene3d, DirectionalLight3d, EnvironmentLight3d, Mesh3d,
+            MeshInstance3d, PbrMaterial, Projection3d, Scene3d,
+        },
+    };
+
+    let Some(mut target) = Target::new() else {
+        return;
+    };
+    let rect = whole();
+    let side_f = f64::from(SIZE);
+
+    // 1. Projective `CardScene3d` (opaque and translucent WBOIT): Ultra HDR JPEG,
+    //    per-channel 3-channel gain map, and scene-referred `ImageRange::Hdr`.
+    let base_sdr = Image::solid_color(SIZE, SIZE, Color::rgba(100, 150, 200, 255));
+    let map_1ch = GainMapPixels::try_new(SIZE / 2, SIZE / 2, GainMapChannels::One, vec![180; 64])
+        .expect("a whole map");
+    let ultra_meta = GainMapMetadata::new(0.0, 2.0)
+        .gain_min([0.0; 3])
+        .gain_max([2.0; 3])
+        .gamma([1.5; 3])
+        .offsets([1.0 / 64.0; 3], [1.0 / 64.0; 3]);
+    let ultra_jpeg = Image::decode(&gain_mapped_jpeg(
+        &base_sdr,
+        &map_1ch,
+        &ultra_meta,
+        GainMapForm::UltraHdr,
+    ))
+    .expect("Ultra HDR JPEG decodes");
+    let ImageRange::GainMapped(kept_ultra) = ultra_jpeg.range() else {
+        panic!("Ultra HDR JPEG keeps its map");
+    };
+    let ultra_pixels = ultra_jpeg
+        .content()
+        .pixel_bytes()
+        .expect("decoded JPEG pixels");
+    let ultra_base: [u8; 3] =
+        std::array::from_fn(|ch| ultra_pixels[((SIZE / 2 * SIZE + SIZE / 2) * 4) as usize + ch]);
+    let ultra_sample =
+        f32::from(kept_ultra.pixels().data()[(SIZE / 4 * SIZE / 2 + SIZE / 4) as usize]) / 255.0;
+    let ultra_kept_meta = *kept_ultra.metadata();
+
+    let draw_card = |target: &mut Target, headroom: f32, image: &Image, opacity: f32| {
+        let card =
+            Card3d::from_image(image.clone(), side_f, side_f, Matrix4::IDENTITY).opacity(opacity);
+        let group = CardScene3d::new().with_wboit(opacity < 1.0).with_card(card);
+        let placement = SpatialPlacement::CardScene3d(Arc::new(group));
+        target.frame(headroom, |painter| {
+            crate::scene3d::record_spatial_draw(painter, rect, &placement);
+        })
+    };
+
+    for (headroom, weight) in [(1.0_f32, 0.0_f32), (2.0, 0.5), (4.0, 1.0)] {
+        let expected = rendition(ultra_base, [ultra_sample; 3], &ultra_kept_meta, weight);
+        let opaque = draw_card(&mut target, headroom, &ultra_jpeg, 1.0);
+        if weight == 0.0 {
+            let texel = centre(&opaque);
+            for ch in 0..3 {
+                assert!(
+                    (texel[ch] * 255.0 - f32::from(ultra_base[ch])).abs() <= 1.0,
+                    "CardScene3d Ultra HDR h = 1: {texel:?} vs {ultra_base:?}"
+                );
+            }
+        } else {
+            assert_centre(
+                &format!("CardScene3d Ultra HDR, h = {headroom}"),
+                &opaque,
+                expected,
+            );
+        }
+
+        let half = draw_card(&mut target, headroom, &ultra_jpeg, 0.5);
+        let (opaque_px, half_px) = (centre(&opaque), centre(&half));
+        for ch in 0..3 {
+            let want = opaque_px[ch] * 0.5;
+            assert!(
+                (half_px[ch] - want).abs() <= 0.02 * want.abs() + 2e-3,
+                "CardScene3d WBOIT 50% opacity at h = {headroom}: {half_px:?} vs half of {opaque_px:?}"
+            );
+        }
+    }
+    assert!(
+        centre(&draw_card(&mut target, 4.0, &ultra_jpeg, 1.0))[2] > 1.0,
+        "CardScene3d Ultra HDR leaves SDR at h = 4"
+    );
+
+    let per_ch_meta = per_channel_metadata(0.0, 2.0);
+    let per_ch_img = per_channel_image(SIZE, per_ch_meta);
+    let base_lin = BASE.map(|c| srgb_to_linear(f32::from(c) / 255.0));
+    for headroom in [1.0, 2.0, 4.0] {
+        let drawn = draw_card(&mut target, headroom, &per_ch_img, 1.0);
+        assert_centre(
+            &format!("CardScene3d per-channel gain map, h = {headroom}"),
+            &drawn,
+            expected_at(base_lin, &per_ch_meta, headroom),
+        );
+    }
+
+    let hdr_source = [2.0_f32, 1.0, 0.5];
+    let hdr_img = hdr_image(hdr_source)
+        .try_with_range(ImageRange::Hdr)
+        .expect("HDR range");
+    let card_sdr = linear_rgb(centre(&draw_card(&mut target, 1.0, &hdr_img, 1.0)));
+    assert!(
+        (card_sdr[0] - 1.0).abs() < 5e-3 && (hue(card_sdr) - hue(hdr_source)).abs() < 1.0,
+        "CardScene3d Hdr at h = 1 preserves hue and caps at 1.0: {card_sdr:?}"
+    );
+    let card_hdr = linear_rgb(centre(&draw_card(&mut target, 4.0, &hdr_img, 1.0)));
+    assert!(
+        (card_hdr[0] - 2.0).abs() < 2e-2 && (card_hdr[2] - 0.5).abs() < 1e-2,
+        "CardScene3d Hdr at h = 4 preserves scene-referred values: {card_hdr:?}"
+    );
+
+    // Wide-gamut BT.2020 red in extended sRGB (`[1.261, -0.388, -0.165]`):
+    // translucent WBOIT `CardScene3d` preserves negative G and B channels.
+    let bt2020_red_srgb = [1.261_f32, -0.388, -0.165];
+    let bt2020_red_texel: Vec<u8> = bt2020_red_srgb
+        .into_iter()
+        .chain([1.0])
+        .flat_map(|v| f32_to_f16(v).to_le_bytes())
+        .collect();
+    let bt2020_red_img = Image::try_from_pixels(
+        SIZE,
+        SIZE,
+        bt2020_red_texel.repeat((SIZE * SIZE) as usize),
+        ImagePixels::Rgba16Float,
+    )
+    .expect("finite wide-gamut half floats")
+    .try_with_range(ImageRange::Hdr)
+    .expect("HDR range");
+    let card_wide_wboit = centre(&draw_card(&mut target, 4.0, &bt2020_red_img, 0.5));
+    assert!(
+        card_wide_wboit[1] < -0.15 && card_wide_wboit[2] < -0.05,
+        "CardScene3d WBOIT preserves negative wide-gamut channels: {card_wide_wboit:?}"
+    );
+    for ch in 0..3 {
+        let want = bt2020_red_srgb[ch] * 0.5;
+        assert!(
+            (card_wide_wboit[ch] - want).abs() <= 0.02 * want.abs() + 2e-3,
+            "CardScene3d WBOIT BT.2020 red ch {ch}: {card_wide_wboit:?} vs half of {bt2020_red_srgb:?}"
+        );
+    }
+
+    // 2. 3D PBR mesh material (`Scene3d`): dielectric quad facing +Z under an
+    //    angled directional light so diffuse radiance is strictly proportional
+    //    to `base_linear` once the black-albedo specular lobe is subtracted.
+    let camera = Camera3d {
+        eye: [0.0, 0.0, 2.0],
+        target: [0.0, 0.0, 0.0],
+        up: [0.0, 1.0, 0.0],
+        projection: Projection3d::Orthographic {
+            half_height: 0.5,
+            z_near: 0.1,
+            z_far: 10.0,
+        },
+    };
+    let build_mesh_scene = |material: PbrMaterial| {
+        Scene3d::new(camera)
+            .with_msaa_samples(1)
+            .with_environment(EnvironmentLight3d::new([0.0; 3], [0.0; 3], 0.0))
+            .with_lights(vec![DirectionalLight3d::new(
+                [0.0, -0.6, -1.0],
+                [1.0, 1.0, 1.0],
+                4.5,
+            )])
+            .with_instance(MeshInstance3d::new(
+                Mesh3d::quad(2.0, 2.0),
+                material,
+                Matrix4::IDENTITY,
+            ))
+    };
+    let draw_mesh = |target: &mut Target, headroom: f32, scene: &Arc<Scene3d>| {
+        let placement = SpatialPlacement::Scene3d(Arc::clone(scene));
+        target.frame(headroom, |painter| {
+            crate::scene3d::record_spatial_draw(painter, rect, &placement);
+        })
+    };
+
+    let black_scene = Arc::new(build_mesh_scene(
+        PbrMaterial::from_color(Color::BLACK, 0.6).metallic(0.0),
+    ));
+    let white_scene = Arc::new(build_mesh_scene(
+        PbrMaterial::from_color(Color::WHITE, 0.6).metallic(0.0),
+    ));
+    let specular = linear_rgb(centre(&draw_mesh(&mut target, 4.0, &black_scene)));
+    let white_total = linear_rgb(centre(&draw_mesh(&mut target, 4.0, &white_scene)));
+    let diffuse_scale: [f32; 3] = std::array::from_fn(|ch| white_total[ch] - specular[ch]);
+    assert!(
+        diffuse_scale.iter().all(|&d| d > 0.8),
+        "directional light produces strong diffuse scale: {diffuse_scale:?}"
+    );
+
+    let ultra_mesh_scene = Arc::new(build_mesh_scene(
+        PbrMaterial::from_color(Color::WHITE, 0.6)
+            .metallic(0.0)
+            .base_color_image(ultra_jpeg.clone()),
+    ));
+    for (headroom, weight) in [(1.0_f32, 0.0_f32), (2.0, 0.5), (4.0, 1.0)] {
+        let want_albedo = if weight == 0.0 {
+            ultra_base.map(|c| srgb_to_linear(f32::from(c) / 255.0))
+        } else {
+            rendition(ultra_base, [ultra_sample; 3], &ultra_kept_meta, weight)
+        };
+        let drawn = linear_rgb(centre(&draw_mesh(&mut target, headroom, &ultra_mesh_scene)));
+        for ch in 0..3 {
+            let got_diffuse = drawn[ch] - specular[ch];
+            let want_diffuse = diffuse_scale[ch] * want_albedo[ch];
+            assert!(
+                (got_diffuse - want_diffuse).abs() <= 0.02 * want_diffuse.abs() + 2e-3,
+                "Scene3d Ultra HDR h = {headroom} ch {ch}: diffuse {got_diffuse} vs {want_diffuse} (total {drawn:?})"
+            );
+        }
+    }
+    let mesh_at_four = linear_rgb(centre(&draw_mesh(&mut target, 4.0, &ultra_mesh_scene)));
+    assert!(
+        mesh_at_four[2] > 1.5,
+        "Scene3d Ultra HDR radiance exceeds 1.0 on Rgba16Float at h = 4: {mesh_at_four:?}"
+    );
+
+    // Translucent `Scene3d` PBR mesh (`pbr.wgsl::fs_wboit` + `wboit_resolve.wgsl`):
+    // 50% opacity Ultra HDR scales with headroom and matches half the opaque encoded colour.
+    let translucent_ultra_mesh = Arc::new(build_mesh_scene(
+        PbrMaterial::from_color(Color::rgba(255, 255, 255, 128), 0.6)
+            .metallic(0.0)
+            .base_color_image(ultra_jpeg.clone()),
+    ));
+    let alpha_half = 128.0_f32 / 255.0;
+    for headroom in [1.0_f32, 4.0] {
+        let opaque_px = centre(&draw_mesh(&mut target, headroom, &ultra_mesh_scene));
+        let trans_px = centre(&draw_mesh(&mut target, headroom, &translucent_ultra_mesh));
+        for ch in 0..3 {
+            let want = opaque_px[ch] * alpha_half;
+            assert!(
+                (trans_px[ch] - want).abs() <= 0.02 * want.abs() + 2e-3,
+                "Scene3d WBOIT Ultra HDR h = {headroom} ch {ch}: {trans_px:?} vs {alpha_half} * {opaque_px:?}"
+            );
+        }
+    }
+
+    // Wide-gamut BT.2020 red `ImageRange::Hdr` on opaque and WBOIT translucent
+    // `Scene3d` PBR meshes: negative G and B channels survive unclipped on `Rgba16Float`.
+    let wide_opaque_mesh = Arc::new(build_mesh_scene(
+        PbrMaterial::from_color(Color::WHITE, 1.0)
+            .metallic(0.0)
+            .base_color_image(bt2020_red_img.clone()),
+    ));
+    let wide_opaque_px = centre(&draw_mesh(&mut target, 4.0, &wide_opaque_mesh));
+    assert!(
+        wide_opaque_px[0] > 1.0 && wide_opaque_px[1] < -0.1 && wide_opaque_px[2] < -0.01,
+        "Scene3d opaque PBR preserves negative wide-gamut channels on Rgba16Float: {wide_opaque_px:?}"
+    );
+    let wide_wboit_mesh = Arc::new(build_mesh_scene(
+        PbrMaterial::from_color(Color::rgba(255, 255, 255, 128), 1.0)
+            .metallic(0.0)
+            .base_color_image(bt2020_red_img),
+    ));
+    let wide_wboit_px = centre(&draw_mesh(&mut target, 4.0, &wide_wboit_mesh));
+    assert!(
+        wide_wboit_px[1] < -0.05 && wide_wboit_px[2] < -0.005,
+        "Scene3d WBOIT PBR preserves negative wide-gamut channels on Rgba16Float: {wide_wboit_px:?}"
+    );
+    for ch in 0..3 {
+        let want = wide_opaque_px[ch] * alpha_half;
+        assert!(
+            (wide_wboit_px[ch] - want).abs() <= 0.02 * want.abs() + 2e-3,
+            "Scene3d WBOIT BT.2020 red ch {ch}: {wide_wboit_px:?} vs {alpha_half} * {wide_opaque_px:?}"
+        );
+    }
+
+    // Admit `ultra_mesh_scene` into `SceneImageCache` at h = 1 (two consecutive
+    // renders, then a third that hits the kept image), and verify switching to
+    // an unseen headroom (h = 3) misses the h = 1 entry and renders the h = 3
+    // gain-mapped radiance.
+    let before_passes = target.painter.resources_mut().scene3d().passes_prepared();
+    let _f1 = draw_mesh(&mut target, 1.0, &ultra_mesh_scene);
+    let _f2 = draw_mesh(&mut target, 1.0, &ultra_mesh_scene);
+    let after_admit = target.painter.resources_mut().scene3d().passes_prepared();
+    let kept_at_one = linear_rgb(centre(&draw_mesh(&mut target, 1.0, &ultra_mesh_scene)));
+    let after_hit = target.painter.resources_mut().scene3d().passes_prepared();
+    assert!(
+        after_admit > before_passes,
+        "first two renders run 3D passes"
+    );
+    assert_eq!(
+        after_hit, after_admit,
+        "third render at h = 1 hits kept image"
+    );
+    let rerendered_at_three = linear_rgb(centre(&draw_mesh(&mut target, 3.0, &ultra_mesh_scene)));
+    assert!(
+        target.painter.resources_mut().scene3d().passes_prepared() > after_hit,
+        "changing headroom misses the h = 1 kept image and renders again"
+    );
+    assert!(
+        rerendered_at_three[2] > kept_at_one[2] * 2.0,
+        "h = 3 render shows gained highlights, not stale h = 1 image: {rerendered_at_three:?} vs {kept_at_one:?}"
+    );
+
+    // `ImageRange::Hdr` on a 3D mesh: hue-preserved scale at h = 1, full linear at h = 4.
+    let hdr_mesh_scene = Arc::new(build_mesh_scene(
+        PbrMaterial::from_color(Color::WHITE, 0.6)
+            .metallic(0.0)
+            .base_color_image(hdr_img),
+    ));
+    let mesh_hdr_1 = linear_rgb(centre(&draw_mesh(&mut target, 1.0, &hdr_mesh_scene)));
+    let mesh_hdr_4 = linear_rgb(centre(&draw_mesh(&mut target, 4.0, &hdr_mesh_scene)));
+    let diff_1: [f32; 3] =
+        std::array::from_fn(|ch| (mesh_hdr_1[ch] - specular[ch]) / diffuse_scale[ch]);
+    let diff_4: [f32; 3] =
+        std::array::from_fn(|ch| (mesh_hdr_4[ch] - specular[ch]) / diffuse_scale[ch]);
+    assert!(
+        (diff_1[0] - 1.0).abs() < 2e-2 && (hue(diff_1) - hue(hdr_source)).abs() < 1.5,
+        "Scene3d Hdr at h = 1 scales albedo peak to 1.0 and preserves hue: {diff_1:?}"
+    );
+    assert!(
+        (diff_4[0] - 2.0).abs() < 3e-2 && (diff_4[2] - 0.5).abs() < 2e-2,
+        "Scene3d Hdr at h = 4 preserves scene-referred albedo: {diff_4:?}"
+    );
+
+    // 3. Normal and metallic-roughness maps remain linear data textures even if
+    //    their `Image` carries a gain map.
+    let huge_gain = GainMap::try_new(
+        GainMapPixels::try_new(
+            SIZE,
+            SIZE,
+            GainMapChannels::One,
+            vec![255; (SIZE * SIZE) as usize],
+        )
+        .expect("map"),
+        GainMapMetadata::new(0.0, 2.0).gain_max([4.0; 3]),
+    )
+    .expect("metadata");
+    let flat_normal_sdr = Image::solid_color(SIZE, SIZE, Color::rgba(128, 128, 255, 255));
+    let flat_normal_gained = flat_normal_sdr
+        .clone()
+        .try_with_range(ImageRange::GainMapped(huge_gain.clone()))
+        .expect("ranged normal");
+    let mr_sdr = Image::solid_color(SIZE, SIZE, Color::rgba(0, 153, 0, 255));
+    let mr_gained = mr_sdr
+        .clone()
+        .try_with_range(ImageRange::GainMapped(huge_gain))
+        .expect("ranged mr");
+    let data_control = Arc::new(build_mesh_scene(
+        PbrMaterial::from_color(Color::WHITE, 1.0)
+            .normal_map(flat_normal_sdr)
+            .metallic_roughness_map(mr_sdr),
+    ));
+    let data_gained = Arc::new(build_mesh_scene(
+        PbrMaterial::from_color(Color::WHITE, 1.0)
+            .normal_map(flat_normal_gained)
+            .metallic_roughness_map(mr_gained),
+    ));
+    let control_px = linear_rgb(centre(&draw_mesh(&mut target, 4.0, &data_control)));
+    let gained_px = linear_rgb(centre(&draw_mesh(&mut target, 4.0, &data_gained)));
+    for ch in 0..3 {
+        assert!(
+            (control_px[ch] - gained_px[ch]).abs() < 5e-3,
+            "normal and metallic-roughness data textures ignore ImageRange at h = 4: {gained_px:?} vs {control_px:?}"
+        );
+    }
+}
+
+/// Measures GPU fragment pass time at 1920x1080 (`Rgba16Float`, `headroom = 4.0`,
+/// `W = 1.0`) for a plain SDR image against a one-channel and a three-channel
+/// gain-mapped Ultra HDR image, through `GpuTimestamps` (`GpuFrameTime` on the
+/// 2D image pass and `PassTime` on `CardScene3d`'s opaque pass).
+#[test]
+fn gain_mapped_vs_plain_image_sampling_gpu_time_at_1080p() {
+    use flui_foundation::{FrameEpoch, geometry::Matrix4};
+    use flui_painting::{
+        SpatialPlacement,
+        scene3d::{Card3d, CardScene3d},
+    };
+
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let adapter_info = renderer.context().adapter_info();
+    let is_cpu = adapter_info.device_type == wgpu::DeviceType::Cpu;
+    let (w, h, warmup, samples_count) = if is_cpu {
+        (128_u32, 128_u32, 1_usize, 3_usize)
+    } else {
+        (1920_u32, 1080_u32, 8_usize, 25_usize)
+    };
+    let domain = Arc::clone(renderer.context().domain());
+    let device = domain.device();
+    let queue = domain.queue();
+    if device.limits().max_texture_dimension_2d < w {
+        return;
+    }
+    let Some(mut ring) = crate::device::timestamps::GpuTimestamps::try_new(device, queue) else {
+        eprintln!(
+            "skipping GPU timestamp measurement: {} ({:?}) lacks TIMESTAMP_QUERY",
+            adapter_info.name, adapter_info.backend
+        );
+        return;
+    };
+
+    let mut base_bytes = vec![0_u8; (w * h * 4) as usize];
+    for (idx, px) in base_bytes.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let x = (idx as u32) % w;
+        let y = (idx as u32) / w;
+        *px = [
+            ((x * 13 + y * 7) & 0xFF) as u8,
+            ((x * 5 + y * 11) & 0xFF) as u8,
+            ((x * 17 + y * 3) & 0xFF) as u8,
+            255,
+        ];
+    }
+    let plain = Image::try_from_pixels(w, h, base_bytes, ImagePixels::Rgba8).expect("SDR image");
+
+    let (mw, mh) = (w / 2, h / 2);
+    let metadata = per_channel_metadata(0.0, 2.0);
+    let mut map_1ch_bytes = vec![0_u8; (mw * mh) as usize];
+    for (i, b) in map_1ch_bytes.iter_mut().enumerate() {
+        *b = ((i * 29 + 17) & 0xFF) as u8;
+    }
+    let gain_1ch = plain
+        .clone()
+        .try_with_range(ImageRange::GainMapped(
+            GainMap::try_new(
+                GainMapPixels::try_new(mw, mh, GainMapChannels::One, map_1ch_bytes)
+                    .expect("1ch map"),
+                metadata,
+            )
+            .expect("valid metadata"),
+        ))
+        .expect("1ch gain-mapped image");
+
+    let mut map_3ch_bytes = vec![0_u8; (mw * mh * 4) as usize];
+    for (i, px) in map_3ch_bytes.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        *px = [
+            ((i * 19 + 3) & 0xFF) as u8,
+            ((i * 31 + 11) & 0xFF) as u8,
+            ((i * 43 + 23) & 0xFF) as u8,
+            255,
+        ];
+    }
+    let gain_3ch = plain
+        .clone()
+        .try_with_range(ImageRange::GainMapped(
+            GainMap::try_new(
+                GainMapPixels::try_new(mw, mh, GainMapChannels::Three, map_3ch_bytes)
+                    .expect("3ch map"),
+                metadata,
+            )
+            .expect("valid metadata"),
+        ))
+        .expect("3ch gain-mapped image");
+
+    let format = wgpu::TextureFormat::Rgba16Float;
+    let (_target_tex, target_view) = crate::tests::support::create_target(
+        device,
+        "Image Range Timing Target",
+        w,
+        h,
+        format,
+        wgpu::TextureUsages::RENDER_ATTACHMENT,
+    );
+    let mut painter = FramePainter::with_domain(Arc::clone(&domain), format, (w, h));
+    let dst = Rect::from_xywh(0.0, 0.0, f64::from(w), f64::from(h));
+    let mut epoch = FrameEpoch::ZERO;
+
+    let nearest_paint = quality(FilterQuality::None);
+    let mut run_2d = |image: &Image, one_tap: bool| -> std::time::Duration {
+        epoch = epoch.next();
+        painter.begin_frame().expect("begin frame");
+        painter.sample_images_for(4.0);
+        if one_tap {
+            painter.draw_image_region(
+                image,
+                dst,
+                dst,
+                None,
+                ImageRepeat::NoRepeat,
+                None,
+                Some(&nearest_paint),
+            );
+        } else {
+            painter.draw_image(image, dst, BlendMode::SrcOver);
+        }
+        let mut encoder = crate::frame::encoder::FrameEncoder::new(device, None);
+        let (timed, scopes) = ring
+            .begin(&mut encoder, epoch)
+            .expect("timestamp ring entry available after synchronous poll");
+        painter.lend_pass_scopes(scopes);
+        painter
+            .render_to_view_with_load(
+                &target_view,
+                wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                &mut encoder,
+            )
+            .expect("encode draw");
+        let scopes = painter.take_pass_scopes();
+        ring.end(&mut encoder, timed, scopes.as_ref());
+        let sub = painter.submit_encoder(encoder).expect("submit draw");
+        ring.submitted(timed);
+        painter.finish_frame();
+        device
+            .poll(wgpu::PollType::Wait {
+                submission_index: sub,
+                timeout: Some(std::time::Duration::from_secs(10)),
+            })
+            .expect("poll draw");
+        ring.collect();
+        let frame_time = ring.take().expect("GPU frame timestamp collected");
+        assert_eq!(frame_time.epoch, epoch);
+        frame_time.gpu
+    };
+
+    for _ in 0..warmup {
+        let _ = run_2d(&plain, true);
+        let _ = run_2d(&gain_1ch, true);
+        let _ = run_2d(&gain_3ch, true);
+        let _ = run_2d(&plain, false);
+        let _ = run_2d(&gain_1ch, false);
+        let _ = run_2d(&gain_3ch, false);
+    }
+
+    let mut plain_2d_1tap = Vec::with_capacity(samples_count);
+    let mut gain1_2d_1tap = Vec::with_capacity(samples_count);
+    let mut gain3_2d_1tap = Vec::with_capacity(samples_count);
+    let mut plain_2d = Vec::with_capacity(samples_count);
+    let mut gain1_2d = Vec::with_capacity(samples_count);
+    let mut gain3_2d = Vec::with_capacity(samples_count);
+    for _ in 0..samples_count {
+        plain_2d_1tap.push(run_2d(&plain, true));
+        gain1_2d_1tap.push(run_2d(&gain_1ch, true));
+        gain3_2d_1tap.push(run_2d(&gain_3ch, true));
+        plain_2d.push(run_2d(&plain, false));
+        gain1_2d.push(run_2d(&gain_1ch, false));
+        gain3_2d.push(run_2d(&gain_3ch, false));
+    }
+
+    // Also measure `CardScene3d` projective card pass time directly via `PassTime`.
+    ring.arm_pass_scopes(true);
+    let card_placement = |img: &Image| {
+        let card = Card3d::from_image(img.clone(), f64::from(w), f64::from(h), Matrix4::IDENTITY);
+        SpatialPlacement::CardScene3d(Arc::new(CardScene3d::new().with_card(card)))
+    };
+    let plain_card = card_placement(&plain);
+    let gain3_card = card_placement(&gain_3ch);
+    let mut run_card_pass = |placement: &SpatialPlacement| -> std::time::Duration {
+        epoch = epoch.next();
+        painter.begin_frame().expect("begin card frame");
+        painter.sample_images_for(4.0);
+        crate::scene3d::record_spatial_draw(&mut painter, dst, placement);
+        let mut encoder = crate::frame::encoder::FrameEncoder::new(device, None);
+        let (timed, scopes) = ring.begin(&mut encoder, epoch).expect("ring entry");
+        painter.lend_pass_scopes(scopes);
+        painter
+            .render_to_view_with_load(
+                &target_view,
+                wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                &mut encoder,
+            )
+            .expect("encode card draw");
+        let scopes = painter.take_pass_scopes();
+        ring.end(&mut encoder, timed, scopes.as_ref());
+        let sub = painter.submit_encoder(encoder).expect("submit card draw");
+        ring.submitted(timed);
+        painter.finish_frame();
+        device
+            .poll(wgpu::PollType::Wait {
+                submission_index: sub,
+                timeout: Some(std::time::Duration::from_secs(10)),
+            })
+            .expect("poll card draw");
+        ring.collect();
+        let _ = ring.take();
+        let (_, passes) = ring.take_pass_times();
+        passes
+            .into_iter()
+            .find(|p| p.label == "CardScene3d Opaque Depth Pass")
+            .expect("CardScene3d Opaque Depth Pass timed")
+            .gpu
+    };
+
+    for _ in 0..warmup {
+        let _ = run_card_pass(&plain_card);
+        let _ = run_card_pass(&gain3_card);
+    }
+    let mut plain_card_times = Vec::with_capacity(samples_count);
+    let mut gain3_card_times = Vec::with_capacity(samples_count);
+    for _ in 0..samples_count {
+        plain_card_times.push(run_card_pass(&plain_card));
+        gain3_card_times.push(run_card_pass(&gain3_card));
+    }
+
+    let median_us = |samples: &mut [std::time::Duration]| -> f64 {
+        samples.sort_unstable();
+        for s in samples.iter() {
+            assert!(
+                *s > std::time::Duration::ZERO && *s < std::time::Duration::from_secs(5),
+                "non-zero bounded GPU duration: {s:?}"
+            );
+        }
+        samples[samples.len() / 2].as_nanos() as f64 / 1_000.0
+    };
+
+    let plain_1tap_us = median_us(&mut plain_2d_1tap);
+    let gain1_1tap_us = median_us(&mut gain1_2d_1tap);
+    let gain3_1tap_us = median_us(&mut gain3_2d_1tap);
+    let plain_2d_us = median_us(&mut plain_2d);
+    let gain1_2d_us = median_us(&mut gain1_2d);
+    let gain3_2d_us = median_us(&mut gain3_2d);
+    let plain_card_us = median_us(&mut plain_card_times);
+    let gain3_card_us = median_us(&mut gain3_card_times);
+
+    eprintln!(
+        "{w}x{h} Rgba16Float h=4.0 GPU sampling medians on {} ({:?}) over {samples_count} frames (after {warmup} warmup): \
+         2D 1-tap plain SDR = {plain_1tap_us:.2} us, 1ch gain-map = {gain1_1tap_us:.2} us ({:+.2} us), 3ch gain-map = {gain3_1tap_us:.2} us ({:+.2} us); \
+         2D 4-tap bilinear plain SDR = {plain_2d_us:.2} us, 1ch gain-map = {gain1_2d_us:.2} us ({:+.2} us), 3ch gain-map = {gain3_2d_us:.2} us ({:+.2} us); \
+         CardScene3d pass plain SDR = {plain_card_us:.2} us, 3ch gain-map = {gain3_card_us:.2} us ({:+.2} us)",
+        adapter_info.name,
+        adapter_info.backend,
+        gain1_1tap_us - plain_1tap_us,
+        gain3_1tap_us - plain_1tap_us,
+        gain1_2d_us - plain_2d_us,
+        gain3_2d_us - plain_2d_us,
+        gain3_card_us - plain_card_us,
+    );
 }
