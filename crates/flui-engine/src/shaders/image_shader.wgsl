@@ -24,7 +24,7 @@ struct ImageShaderUniforms {
     // Inverse shader matrix mapping local `(x, y)` to image pixel `(img_x, img_y)`.
     inv_row0: vec4<f32>,
     inv_row1: vec4<f32>,
-    // `[img_w, img_h, opacity, 0]`
+    // `[img_w, img_h, opacity, nearest]` where `nearest` is `1.0` at `FilterQuality::None`.
     image_meta: vec4<f32>,
     // `[u0, v0, u1, v1]` in the backing GPU texture (sub-rect for atlas entries).
     atlas_uv: vec4<f32>,
@@ -181,10 +181,97 @@ fn bicubicImage(img_px: vec2<f32>, img_size: vec2<f32>, headroom: f32) -> vec4<f
         sum = sum + row * wy[j];
     }
     let premultiplied = clamp_premultiplied(sum);
-    if (premultiplied.a <= 0.0) {
+    return unpremultiply(premultiplied);
+}
+
+fn unpremultiply(pm: vec4<f32>) -> vec4<f32> {
+    if (pm.a <= 0.0) {
         return vec4<f32>(0.0);
     }
-    return vec4<f32>(premultiplied.rgb / premultiplied.a, premultiplied.a);
+    return vec4<f32>(pm.rgb / pm.a, pm.a);
+}
+
+fn bilinearLevelPremul(
+    level_px: vec2<f32>,
+    level: i32,
+    origin: vec2<i32>,
+    size: vec2<i32>,
+    tex_size: vec2<f32>,
+    headroom: f32,
+) -> vec4<f32> {
+    let map_lod = image_gain_map_lod(vec2<f32>(size));
+    let position = level_px - vec2<f32>(0.5);
+    let cell = floor(position);
+    let base = vec2<i32>(cell);
+    let weight = position - cell;
+    var rows = array<vec4<f32>, 2>(vec4<f32>(0.0), vec4<f32>(0.0));
+    for (var j = 0; j < 2; j = j + 1) {
+        let ty = tileTexel(base.y + j, size.y, img_u.flags.y);
+        var taps = array<vec4<f32>, 2>(vec4<f32>(0.0), vec4<f32>(0.0));
+        if (ty >= 0) {
+            for (var i = 0; i < 2; i = i + 1) {
+                let tx = tileTexel(base.x + i, size.x, img_u.flags.x);
+                if (tx >= 0) {
+                    let coord = origin + vec2<i32>(tx, ty);
+                    let texel = image_sample_lod(
+                        textureLoad(img_tex, coord, level),
+                        (vec2<f32>(coord) + vec2<f32>(0.5)) / tex_size,
+                        img_sampler,
+                        headroom,
+                        map_lod,
+                    );
+                    taps[i] = vec4<f32>(texel.rgb * texel.a, texel.a);
+                }
+            }
+        }
+        rows[j] = mix(taps[0], taps[1], weight.x);
+    }
+    return mix(rows[0], rows[1], weight.y);
+}
+
+fn bilinearImage(img_px: vec2<f32>, img_size: vec2<f32>, headroom: f32) -> vec4<f32> {
+    let tex_size = vec2<f32>(textureDimensions(img_tex, 0));
+    let origin = vec2<i32>(round(img_u.atlas_uv.xy * tex_size));
+    let size = max(vec2<i32>(img_size), vec2<i32>(1));
+    return unpremultiply(bilinearLevelPremul(img_px, 0, origin, size, tex_size, headroom));
+}
+
+fn trilinearImage(
+    raw_uv: vec2<f32>,
+    dpx_dx: vec2<f32>,
+    dpx_dy: vec2<f32>,
+    img_size: vec2<f32>,
+    headroom: f32,
+) -> vec4<f32> {
+    let len_x = length(dpx_dx);
+    let len_y = length(dpx_dy);
+    let p_max = max(len_x, len_y);
+    let p_min = max(min(len_x, len_y), 1e-6);
+    let aniso = clamp(ceil(p_max / p_min - 0.05), 1.0, 4.0);
+    let n_samples = select(1, i32(aniso), p_max > 1.0);
+    let raw_lod = max(log2(max(p_max / f32(n_samples), 1.0)), 0.0);
+    let max_level = max(i32(textureNumLevels(img_tex)) - 1, 0);
+    let lod = clamp(raw_lod, 0.0, f32(max_level));
+    let l0 = i32(floor(lod));
+    let l1 = min(l0 + 1, max_level);
+    let mip_t = lod - f32(l0);
+    let size_l0 = max(vec2<i32>(textureDimensions(img_tex, l0)), vec2<i32>(1));
+    let tex_l0 = vec2<f32>(size_l0);
+    let size_l1 = max(vec2<i32>(textureDimensions(img_tex, l1)), vec2<i32>(1));
+    let tex_l1 = vec2<f32>(size_l1);
+    let major_uv = select(dpx_dy, dpx_dx, len_x >= len_y) / img_size;
+    var acc = vec4<f32>(0.0);
+    for (var s = 0; s < n_samples; s = s + 1) {
+        let offset = (f32(s) + 0.5) / f32(n_samples) - 0.5;
+        let sample_uv = raw_uv + major_uv * offset;
+        var c = bilinearLevelPremul(sample_uv * tex_l0, l0, vec2<i32>(0), size_l0, tex_l0, headroom);
+        if (mip_t > 0.0 && l1 != l0) {
+            let c1 = bilinearLevelPremul(sample_uv * tex_l1, l1, vec2<i32>(0), size_l1, tex_l1, headroom);
+            c = mix(c, c1, mip_t);
+        }
+        acc = acc + c;
+    }
+    return unpremultiply(acc / f32(n_samples));
 }
 
 fn shadeFragment(in: VertexOutput) -> ShadedFragment {
@@ -237,27 +324,24 @@ fn shadeFragment(in: VertexOutput) -> ShadedFragment {
     let clamp_hi = vec2<f32>(1.0) - clamp_lo;
     let mapped_uv = clamp(tiled_uv, clamp_lo, clamp_hi);
     let final_uv = mix(img_u.atlas_uv.xy, img_u.atlas_uv.zw, mapped_uv);
+    let use_nearest = img_u.image_meta.w != 0.0;
     var sampled: vec4<f32>;
-    if ((img_u.flags.w & FLAG_BICUBIC) != 0u && magnifies_for_cubic(dpx_dx, dpx_dy)) {
-        sampled = bicubicImage(img_px, img_size, in.headroom);
-    } else if (use_mip_lod) {
-        // The gradients of the image's pixel before it is tiled, in the
-        // texture's coordinates: a repeat's wrap is no step in the footprint,
-        // and the sampler filters along it anisotropically.
-        let to_texture = (img_u.atlas_uv.zw - img_u.atlas_uv.xy) / img_size;
-        sampled = image_sample(
-            textureSampleGrad(img_tex, img_sampler, final_uv, dpx_dx * to_texture, dpx_dy * to_texture),
-            final_uv,
-            img_sampler,
-            in.headroom,
-        );
-    } else {
+    if (use_nearest) {
         sampled = image_sample(
             textureSampleLevel(img_tex, img_sampler, final_uv, 0.0),
             final_uv,
             img_sampler,
             in.headroom,
         );
+    } else if ((img_u.flags.w & FLAG_BICUBIC) != 0u && magnifies_for_cubic(dpx_dx, dpx_dy)) {
+        sampled = bicubicImage(img_px, img_size, in.headroom);
+    } else if (use_mip_lod) {
+        // The gradients of the image's pixel before it is tiled, so a repeat's
+        // wrap is no step in the footprint, filtered premultiplied with up to 4x
+        // anisotropy along the major axis.
+        sampled = trilinearImage(raw_uv, dpx_dx, dpx_dy, img_size, in.headroom);
+    } else {
+        sampled = bilinearImage(img_px, img_size, in.headroom);
     }
 
     if ((img_u.flags.w & FLAG_VERTEX_COLORS) != 0u) {

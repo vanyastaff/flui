@@ -108,17 +108,19 @@ Targets, each held by a test in Confirmation:
   is added. Both shaders gate it by `magnifies_for_cubic` of `cubic.wgsl`, the larger singular
   value of the pixel-to-texel map below `0.999`, so a draw at one texel per pixel keeps the
   bilinear read. Its sixteen taps go
-  through `load_filtered_premultiplied_texel`, which clamps each to the image's texels in its atlas
-  page or tile and runs the image's colour filter on it; the sum is clamped alpha first, then rgb to
-  `0..=alpha` (`clamp_premultiplied`). The image shader's taps follow its tile modes, a decal tap
-  outside the image reads transparent.
+  through `load_filtered_premultiplied_texel`, which clamps each to the draw's source sub-rectangle
+  (mapped into its atlas page or tile) and runs the image's colour filter on it; the sum is clamped
+  alpha first, then rgb to `0..=alpha` (`clamp_premultiplied`). The image shader's taps follow its
+  tile modes, a decal tap outside the image reads transparent.
 - The derivatives of both shaders are taken before the first branch on a per-instance or
   per-fragment value (the `// wgsl-uniformity` comments of `sampledImage` and `shadeFragment`).
 - A decoded image's draw and the image shader bind `samplers::TRILINEAR_IMAGE`, whose
   `anisotropy_clamp` is `4` over three linear filters; wgpu lowers it to `1` on an adapter without
-  `DownlevelFlags::ANISOTROPIC_FILTERING`. The image shader reads its chain through
-  `textureSampleGrad` with the gradients of the untiled image point, so a repeat's wrap is no step in
-  the footprint and the sampler filters along it. Every other sampler keeps `1`.
+  `DownlevelFlags::ANISOTROPIC_FILTERING`. Straight-alpha mip-chain minification in
+  `texture_instanced.wgsl` (`filter_trilinear_coverage`, `mode == 3u`) and `image_shader.wgsl`
+  (`trilinearImage`) premultiplies each `textureLoad` tap before bilinear, trilinear and up to 4x
+  major-axis anisotropic averaging so transparent straight-alpha texels do not darken opaque edges;
+  gradients are computed on untiled coordinates before wrapping. Every other sampler keeps `1`.
 
 ### §2. `VertexMesh` with `u32` indices, its modes, and textured meshes
 

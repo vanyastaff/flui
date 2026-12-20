@@ -1131,8 +1131,10 @@ The limits of `flui-engine`, each stated where the code holds it:
   samples any shader.
 - The anisotropy of `samplers::TRILINEAR_IMAGE` is held by its descriptor
   (`trilinear_sampler_has_anisotropy_four_and_every_other_sampler_keeps_one`) and its binding by
-  `decoded_image_draws_bind_the_anisotropic_sampler`; no readback holds its pixels, since an
-  anisotropic footprint is the adapter's to choose and has no oracle per pixel.
+  `decoded_image_draws_bind_the_anisotropic_sampler`; straight-alpha minification in
+  `texture_instanced.wgsl` (`mode == 3u`) and `image_shader.wgsl` evaluates up to 4 premultiplied
+  `textureLoad` samples along the major footprint axis, while hardware sampler paths keep
+  `anisotropy_clamp = 4` with no per-pixel oracle across adapters.
 
 ### A glyph page keeps the size it grew to
 

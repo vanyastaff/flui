@@ -214,3 +214,78 @@ fn gpu_mipmap_pyramid_premultiplies_alpha_and_eliminates_dark_halos_at_transpare
         "50%-coverage white mipmap over black backdrop must composite to ~128 grey, got {over_black:?}"
     );
 }
+
+#[test]
+fn minified_white_cutout_adjacent_to_transparent_eliminates_dark_halos() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+
+    // 32x32 cutout whose left half (`x < 16`) is opaque white `[255, 255, 255, 255]` and right
+    // half (`x >= 16`) is transparent `[0, 0, 0, 0]`, so mip levels `0..=4` keep opaque white
+    // texels directly adjacent to `pm.a == 0` straight-zero texels `[0, 0, 0, 0]`. Hardware
+    // straight-alpha interpolation across that boundary yields `(0.5, 0.5)` -> premultiplied
+    // `0.25`, leaving a `~191` grey fringe over a pure white `[255, 255, 255, 255]` backdrop.
+    let mut cutout_rgba = Vec::with_capacity(32 * 32 * 4);
+    for _y in 0..32_u32 {
+        for x in 0..32_u32 {
+            if x < 16 {
+                cutout_rgba.extend_from_slice(&[255, 255, 255, 255]);
+            } else {
+                cutout_rgba.extend_from_slice(&[0, 0, 0, 0]);
+            }
+        }
+    }
+    let cutout = Image::from_rgba8(32, 32, cutout_rgba);
+
+    for quality in [
+        FilterQuality::Low,
+        FilterQuality::Medium,
+        FilterQuality::High,
+    ] {
+        let paint = Paint::fill(Color::WHITE).with_filter_quality(quality);
+        let mut builder = SceneBuilder::new();
+        let mut canvas = Canvas::new();
+        canvas.draw_rect(
+            Rect::from_xywh(0.0, 0.0, 64.0, 32.0),
+            &Paint::fill(Color::WHITE),
+        );
+        // 2x minification shifted so fragment centres straddle the cutout edge, plus 11x11
+        // fractional-LOD trilinear minification (`lod ~ 1.54` between mip 1 and mip 2).
+        canvas.draw_image_region(
+            cutout.clone(),
+            Rect::from_xywh(0.0, 0.0, 32.0, 32.0),
+            Rect::from_xywh(2.0, 4.0, 15.0, 16.0),
+            Some(&paint),
+        );
+        canvas.draw_image_region(
+            cutout.clone(),
+            Rect::from_xywh(0.0, 0.0, 32.0, 32.0),
+            Rect::from_xywh(20.0, 4.0, 11.0, 11.0),
+            Some(&paint),
+        );
+        // Same cutout minified through `Shader::Image` at fractional LOD.
+        let shader = ImageShader::from_image(cutout.clone(), TileMode::Clamp, TileMode::Clamp)
+            .with_filter_quality(quality)
+            .with_transform([
+                [11.0 / 32.0, 0.0, 36.0],
+                [0.0, 11.0 / 32.0, 4.0],
+                [0.0, 0.0, 1.0],
+            ]);
+        canvas.draw_rect(
+            Rect::from_xywh(36.0, 4.0, 11.0, 11.0),
+            &Paint::fill(Color::WHITE).with_shader(Shader::image(shader)),
+        );
+        builder.add_picture(canvas.finish());
+
+        let bytes = renderer
+            .render_scene(&builder.build(), (64, 32))
+            .expect("render white-over-transparent cutout over white backdrop");
+        for (idx, px) in bytes.as_chunks::<4>().0.iter().enumerate() {
+            assert!(
+                px[0] >= 254 && px[1] >= 254 && px[2] >= 254 && px[3] == 255,
+                "{quality:?}: pixel {idx} darkened to {px:?} at white-to-transparent cutout edge"
+            );
+        }
+    }
+}

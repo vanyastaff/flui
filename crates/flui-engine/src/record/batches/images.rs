@@ -296,14 +296,23 @@ impl LoadedImage {
             mode,
             filter,
         } = ink;
+        let texel_src = Rect::from_ltrb(
+            src.left().floor(),
+            src.top().floor(),
+            src.right().ceil(),
+            src.bottom().ceil(),
+        );
         let Some(layout) = self.tiles else {
             let Some(uv) = source_uv(src, image, self.atlas) else {
+                return false;
+            };
+            let Some(clamp_uv) = source_uv(texel_src, image, self.atlas) else {
                 return false;
             };
             return append_image(
                 segment,
                 (self.key.clone(), self.generation),
-                quad.instance(uv, self.atlas, tint, clip_id, self.sampling),
+                quad.instance(uv, clamp_uv, tint, clip_id, self.sampling),
                 state,
                 mode,
                 filter,
@@ -348,13 +357,19 @@ impl LoadedImage {
                     ((part.right() - x0 + apron) / texture_width) as f32,
                     ((part.bottom() - y0 + apron) / texture_height) as f32,
                 ];
+                let clamp_uv = [
+                    (((texel_src.left() - x0 + apron) / texture_width).clamp(0.0, 1.0)) as f32,
+                    (((texel_src.top() - y0 + apron) / texture_height).clamp(0.0, 1.0)) as f32,
+                    (((texel_src.right() - x0 + apron) / texture_width).clamp(0.0, 1.0)) as f32,
+                    (((texel_src.bottom() - y0 + apron) / texture_height).clamp(0.0, 1.0)) as f32,
+                ];
                 if !append_image(
                     segment,
                     (
                         self.key.with_tile(layout.index(column, row)),
                         self.generation,
                     ),
-                    piece.instance(uv, [0.0, 0.0, 1.0, 1.0], tint, clip_id, self.sampling),
+                    piece.instance(uv, clamp_uv, tint, clip_id, self.sampling),
                     state,
                     mode,
                     filter,
@@ -1185,6 +1200,14 @@ impl DrawBatcher {
                 .record_external_error(crate::error::ExternalTextureError::InvalidDestination);
             return;
         };
+        let clamp_uv = src.map_or([0.0, 0.0, 1.0, 1.0], |rect| {
+            [
+                (rect.left().floor() / f64::from(width)) as f32,
+                (rect.top().floor() / f64::from(height)) as f32,
+                (rect.right().ceil() / f64::from(width)) as f32,
+                (rect.bottom().ceil() / f64::from(height)) as f32,
+            ]
+        });
         let clip_id = Self::intern_state_clip(target, state);
         let instance = crate::record::instancing::TextureInstance::with_uv_tint_f32(
             quad.bounds,
@@ -1192,6 +1215,7 @@ impl DrawBatcher {
             tint,
         )
         .with_quad(quad.origin, quad.x, quad.y)
+        .with_original_image_uv(clamp_uv)
         .with_clip_id(clip_id);
         let instance = match (lease.descriptor().alpha, sampling) {
             (crate::resources::external_textures::ExternalAlpha::Opaque, _) => {

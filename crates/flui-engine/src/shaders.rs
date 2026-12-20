@@ -361,6 +361,8 @@ shader_texts! {
     TEXTURE_YUV = concat!(
         clip_prelude!(),
         wgsl_source!("include/clip_table.wgsl"),
+        "fn image_gain_map_lod(s: vec2<f32>) -> f32 { return 0.0; }\n",
+        "fn image_sample_lod(t: vec4<f32>, uv: vec2<f32>, s: sampler, h: f32, l: f32) -> vec4<f32> { return t; }\n",
         "fn image_sample(t: vec4<f32>, uv: vec2<f32>, s: sampler, h: f32) -> vec4<f32> { return t; }\n",
         "fn filterSourceTexel(t: vec4<f32>) -> vec4<f32> { return vec4<f32>(t.rgb * t.a, t.a); }\n",
         "fn postFilterSampledImage(t: vec4<f32>) -> vec4<f32> { return t; }\n",

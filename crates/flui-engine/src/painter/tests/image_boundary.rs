@@ -756,7 +756,7 @@ pub(super) fn standalone_original_edge() {
     original_edge(1024);
 }
 
-pub(super) fn crop_keeps_original_neighbors() {
+pub(super) fn crop_clamps_to_source_bounds() {
     let source = Image::from_rgba8(
         4,
         4,
@@ -775,10 +775,10 @@ pub(super) fn crop_keeps_original_neighbors() {
         );
         replay_canvas(p, canvas);
     });
-    // Fractional taps at each crop boundary still interpolate the original
-    // adjacent red/blue texel instead of clamping the crop to solid green.
-    near(pixel_at(&rgba, 32, 8, 9), [96, 159, 0, 255]);
-    near(pixel_at(&rgba, 32, 11, 9), [0, 159, 96, 255]);
+    // Fractional taps at each crop boundary clamp strictly to the cropped
+    // green column rather than bleeding the adjacent red/blue texels.
+    near(pixel_at(&rgba, 32, 8, 9), [0, 255, 0, 255]);
+    near(pixel_at(&rgba, 32, 11, 9), [0, 255, 0, 255]);
     near(pixel_at(&rgba, 32, 7, 9), [0, 0, 255, 255]);
 }
 

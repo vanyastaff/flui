@@ -1209,6 +1209,10 @@ fn decoration_contract() {
                 "inset_shadow_paints_inside_padding_box_below_border",
                 decoration_unit::inset_shadow_paints_inside_padding_box_below_border,
             ),
+            (
+                "decoration_image_filter_quality_propagates_to_display_list",
+                decoration_unit::decoration_image_filter_quality_propagates_to_display_list,
+            ),
         ],
     );
 }

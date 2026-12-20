@@ -10,7 +10,7 @@ use std::rc::Rc;
 use flui_foundation::geometry::{Rect, Size};
 use flui_objects::{DisplayDemand, RenderImage};
 use flui_painting::DrawOp;
-use flui_painting::paint::{BlendMode, Image};
+use flui_painting::paint::{BlendMode, FilterQuality, Image};
 use flui_painting::styling::Color;
 use flui_painting::{Alignment, BoxFit, ImagePlacement};
 use flui_rendering::RenderUpdateImpact;
@@ -110,7 +110,8 @@ pub(super) fn harness_image_paint_properties_mark_paint_only_on_a_change() {
     let none = RenderUpdateImpact::NONE;
     /// One setter call on the image, returning the impact it marks.
     type Set = fn(&mut RenderImage) -> RenderUpdateImpact;
-    let steps: [(&str, Set, RenderUpdateImpact); 14] = [
+    assert_eq!(image.filter_quality(), FilterQuality::Low);
+    let steps: [(&str, Set, RenderUpdateImpact); 19] = [
         ("no colour, as held", |image| image.set_color(None), none),
         (
             "a colour",
@@ -160,6 +161,31 @@ pub(super) fn harness_image_paint_properties_mark_paint_only_on_a_change() {
             "NaN, which is zero",
             |image| image.set_opacity(f64::NAN),
             none,
+        ),
+        (
+            "default filter quality, as held",
+            |image| image.set_filter_quality(FilterQuality::Low),
+            none,
+        ),
+        (
+            "Medium filter quality",
+            |image| image.set_filter_quality(FilterQuality::Medium),
+            paint,
+        ),
+        (
+            "the same Medium filter quality",
+            |image| image.set_filter_quality(FilterQuality::Medium),
+            none,
+        ),
+        (
+            "High filter quality",
+            |image| image.set_filter_quality(FilterQuality::High),
+            paint,
+        ),
+        (
+            "None filter quality",
+            |image| image.set_filter_quality(FilterQuality::None),
+            paint,
         ),
     ];
     for (step, set, expected) in steps {
@@ -577,5 +603,62 @@ pub(super) fn harness_image_scales_a_slice_centre_only_for_a_reduced_finite_sour
             Some(first),
             "{case}: the first slice drawn samples {first:?}: {regions:#?}"
         );
+    }
+}
+
+/// Changing `filter_quality` on a mounted `RenderImage` marks `needs_paint` without
+/// marking `needs_layout`, repaints on the next frame, and records `FilterQuality::Medium`
+/// and `FilterQuality::High` into the `DisplayList`.
+pub(super) fn harness_image_filter_quality_marks_needs_paint_and_reaches_display_list() {
+    use flui_rendering::testing::update_render_object;
+
+    let mut image = RenderImage::from_image(
+        pixels(8, 8),
+        ImagePlacement::fitted(BoxFit::Fill, Alignment::CENTER),
+    );
+    let demand = DisplayDemand::new();
+    let _ = image.set_display_demand(Some(demand.clone()));
+    let mut run = RenderTester::mount(box_node(image))
+        .with_size(Size::new(32.0, 32.0))
+        .run_frame();
+    let root = run.root();
+
+    let recorded = |run: &flui_rendering::testing::FrameRun| -> Vec<Option<FilterQuality>> {
+        run.draw_list()
+            .iter()
+            .filter_map(|command| match &command.op {
+                DrawOp::ImageRegion { paint, .. } => {
+                    Some(paint.as_deref().map(|paint| paint.filter_quality))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+
+    assert_eq!(recorded(&run), vec![None]);
+    let layout_wakes = Rc::new(Cell::new(0_u32));
+    let counted = Rc::clone(&layout_wakes);
+    demand.set_wake(Some(Rc::new(move || counted.set(counted.get() + 1))));
+
+    for quality in [FilterQuality::Medium, FilterQuality::High] {
+        update_render_object(run.owner_mut(), root, |img: &mut RenderImage| {
+            img.set_filter_quality(quality)
+        });
+        assert!(
+            run.owner().has_dirty_nodes(),
+            "{quality:?} marks the pipeline dirty for repaint"
+        );
+        let report = run.pump();
+        assert!(report.painted, "{quality:?} triggers a repaint");
+        assert_eq!(layout_wakes.get(), 0, "{quality:?} runs zero layouts");
+        assert_eq!(recorded(&run), vec![Some(quality)]);
+
+        // Re-applying the same `filter_quality` marks nothing and skips painting.
+        update_render_object(run.owner_mut(), root, |img: &mut RenderImage| {
+            img.set_filter_quality(quality)
+        });
+        assert!(!run.owner().has_dirty_nodes());
+        let idle = run.pump();
+        assert!(!idle.painted);
     }
 }

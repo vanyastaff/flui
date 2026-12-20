@@ -66,8 +66,19 @@ fn image_srgb_encode(v: vec3<f32>) -> vec3<f32> {
     return sign(v) * select(high, low, a <= vec3<f32>(0.0031308));
 }
 
+// The mip level of `image_gain_map` matching a base mip level of `level_texels`
+// texels, so a minified gain-mapped image reads its map's downsampled level
+// instead of aliasing level zero.
+fn image_gain_map_lod(level_texels: vec2<f32>) -> f32 {
+    let map_size = vec2<f32>(textureDimensions(image_gain_map, 0));
+    let safe = max(level_texels, vec2<f32>(1.0));
+    let ratio = max(map_size.x / safe.x, map_size.y / safe.y);
+    return max(log2(max(ratio, 1.0)), 0.0);
+}
+
 // The texel at `uv` of an image whose range is `image_range`, for a window whose
-// headroom over SDR white is `headroom` (`1` with no presentation blit).
+// headroom over SDR white is `headroom` (`1` with no presentation blit), reading
+// `image_gain_map` at `map_lod`.
 //
 // - An HDR texel on a window with no headroom, which has no presentation blit, has
 //   all three channels scaled so the brightest is 1, which keeps the hue that a
@@ -79,11 +90,12 @@ fn image_srgb_encode(v: vec3<f32>) -> vec3<f32> {
 //   At `W = 0` the base is returned and the map is not read.
 //
 // `textureSampleLevel` reads the map, so the call needs no uniform control flow.
-fn image_sample(
+fn image_sample_lod(
     texel: vec4<f32>,
     uv: vec2<f32>,
     map_sampler: sampler,
     headroom: f32,
+    map_lod: f32,
 ) -> vec4<f32> {
     let range = image_range();
     let mode = range.mode;
@@ -103,7 +115,7 @@ fn image_sample(
     if (weight <= 0.0) {
         return texel;
     }
-    let sampled = textureSampleLevel(image_gain_map, map_sampler, uv, 0.0);
+    let sampled = textureSampleLevel(image_gain_map, map_sampler, uv, map_lod);
     let map = clamp(select(sampled.rgb, sampled.rrr, mode == 2u), vec3<f32>(0.0), vec3<f32>(1.0));
     // `pow(0, x)` is undefined in WGSL: a zero sample takes the minimum gain.
     let shaped = select(
@@ -115,4 +127,13 @@ fn image_sample(
     let rendition = (linear + range.offset_base) * exp2(weight * log_gain)
         - range.offset_alternate;
     return vec4<f32>(image_srgb_encode(rendition), texel.a);
+}
+
+fn image_sample(
+    texel: vec4<f32>,
+    uv: vec2<f32>,
+    map_sampler: sampler,
+    headroom: f32,
+) -> vec4<f32> {
+    return image_sample_lod(texel, uv, map_sampler, headroom, 0.0);
 }

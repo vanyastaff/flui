@@ -447,7 +447,7 @@ pub mod prelude {
         MainAxisSize, OverflowBarAlignment, OverflowBoxFit, StackFit, TrackSize, VerticalDirection,
         WrapAlignment, WrapCrossAlignment,
     };
-    pub use flui_painting::paint::{Clip, ImageRepeat};
+    pub use flui_painting::paint::{Clip, FilterQuality, ImageRepeat};
     pub use flui_painting::styling::{Color, TableBorder};
     pub use flui_painting::typography::TextBaseline;
     pub use flui_painting::{Alignment, BoxFit, ImagePlacement};

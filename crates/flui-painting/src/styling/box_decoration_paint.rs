@@ -696,10 +696,14 @@ fn paint_decoration_image(
         alignment: image.alignment,
         repeat: image.repeat,
     };
-    let paint = (image.opacity < 1.0 || blend != crate::paint::BlendMode::SrcOver).then(|| Paint {
-        blend_mode: blend,
-        ..Paint::fill(Color::WHITE.with_opacity(image.opacity))
-    });
+    let paint = (image.opacity < 1.0
+        || blend != crate::paint::BlendMode::SrcOver
+        || image.filter_quality != crate::paint::FilterQuality::Low)
+        .then(|| Paint {
+            blend_mode: blend,
+            filter_quality: image.filter_quality,
+            ..Paint::fill(Color::WHITE.with_opacity(image.opacity))
+        });
     placement.paint(
         canvas,
         rect,

@@ -1413,11 +1413,12 @@ bounded layout and recorded paint for every fit at tiny scales, and
 
 Its colour reaches every drawn region as a `ColorFilter::Mode` in its colour
 blend mode, source-in by default so that a tint keeps the image's transparent
-pixels transparent, and its opacity as the alpha of the region's paint. The
+pixels transparent, its opacity as the alpha of the region's paint, and its
+filter quality on that paint (`FilterQuality::Low` by default). The
 engine filters each source texel before it multiplies by the paint's colour,
 so the tint applies first and the fade after it, as Flutter 3.50.1's Impeller
 draws an image whose paint has a colour filter (`Canvas::DrawImageRect` defers
-the texture's opacity to the filter). Both are paint-only: a change marks
+the texture's opacity to the filter). All are paint-only: a change marks
 paint alone and the value already held marks nothing, the opacity compared
 after it is clamped
 (`harness_image_paint_properties_mark_paint_only_on_a_change`). The facade's

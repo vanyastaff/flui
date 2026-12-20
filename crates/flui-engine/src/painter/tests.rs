@@ -801,8 +801,8 @@ fn painter_images_and_offscreen_results_read_back_as_specified() {
             image_boundary::standalone_original_edge,
         ),
         (
-            "source crop keeps original neighbors",
-            image_boundary::crop_keeps_original_neighbors,
+            "source crop clamps to source bounds",
+            image_boundary::crop_clamps_to_source_bounds,
         ),
         ("image ambient shear", image_boundary::ambient_shear),
         ("image rotated UV", image_boundary::rotated_uv),
