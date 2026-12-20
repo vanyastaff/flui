@@ -135,6 +135,9 @@ fn try_blend_through_an_anti_aliased_clip(
         .with_anti_alias(false)
         .with_blend_mode(mode);
     if let Some(shader) = shader {
+        // `Paint::color` alpha scales its gradient stops; an opaque paint
+        // draws the `[SOURCE, SOURCE]` gradient at `SOURCE`.
+        source.color = Color::WHITE;
         source = source.with_shader(shader);
     }
     let full_surface = Rect::from_xywh(0.0, 0.0, f64::from(SIDE as f32), f64::from(SIDE as f32));
@@ -745,7 +748,10 @@ fn cropped_fragment_clip_origin_matches_attachment(
             .with_anti_alias(false)
             .with_blend_mode(BlendMode::Src);
         let bounds = if let Some(shader) = shader {
+            // The paint's alpha scales its shader: an opaque paint draws the
+            // gradient's `color` as the solid family draws it.
             paint = paint.with_shader(shader);
+            paint.color = Color::WHITE;
             Rect::from_xywh(9.0, 7.0, 12.0, 12.0)
         } else {
             Rect::from_xywh(10.0, 8.0, 10.0, 10.0)

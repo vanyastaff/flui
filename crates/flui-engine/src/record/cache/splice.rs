@@ -119,29 +119,43 @@ impl DrawSegment {
         // The u32 offsets an arena's elements hold, refused past u32 as a
         // recording refuses them.
         let mut offsets = [0_u32; 5];
-        for (slot, (resource, base, added)) in offsets.iter_mut().zip([
+        for (slot, (resource, base, added, limit)) in offsets.iter_mut().zip([
             (
                 "gradient stops",
                 self.current_gradient_stops.len(),
                 stops.len(),
+                crate::record::batches::GRADIENT_STOPS_PER_SEGMENT,
             ),
             (
                 "gradient mesh vertices",
                 self.gradient_mesh_vertices.len(),
                 mesh_vertices.len(),
+                u32::MAX as usize,
             ),
             (
                 "gradient mesh indices",
                 self.gradient_mesh_indices.len(),
                 mesh_indices.len(),
+                u32::MAX as usize,
             ),
-            ("tessellated vertices", self.vertices.len(), vertices.len()),
-            ("tessellated indices", self.indices.len(), indices.len()),
+            (
+                "tessellated vertices",
+                self.vertices.len(),
+                vertices.len(),
+                u32::MAX as usize,
+            ),
+            (
+                "tessellated indices",
+                self.indices.len(),
+                indices.len(),
+                u32::MAX as usize,
+            ),
         ]) {
             let total = base.saturating_add(added);
-            // The base is at most the total, so a total that fits holds it.
-            let (Ok(base), Ok(_)) = (u32::try_from(base), u32::try_from(total)) else {
-                self.record_limit(resource, total, u32::MAX as usize);
+            // The base is at most the total, so a total within `limit`
+            // (itself at most `u32::MAX`) holds it.
+            let (Ok(base), true) = (u32::try_from(base), total <= limit) else {
+                self.record_limit(resource, total, limit);
                 return;
             };
             *slot = base;

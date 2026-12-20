@@ -51,8 +51,10 @@ mod bands;
 pub(crate) mod corners;
 mod elliptical_rings;
 mod gradients;
-pub(crate) use gradients::MAX_GRADIENT_STOPS;
 use gradients::ShaderGeometry;
+pub(crate) use gradients::{
+    GRADIENT_STOPS_PER_SEGMENT, MAX_GRADIENT_STOPS, gradient_rule, validate_gradient_payload,
+};
 #[cfg(all(test, feature = "testing"))]
 pub(crate) use text::COLOR_MAX_DEVICE_SIZE;
 pub(crate) use text::{GlyphCull, GlyphInk, field_quad_bounds, outside_scissor};
@@ -466,13 +468,20 @@ impl DrawBatcher {
         self.tessellator.set_max_scale(state.max_scale());
     }
 
-    /// Convert a `Shader` into GPU `GradientStop`s on the stack (no heap alloc for ≤8 stops).
+    /// Convert a `Shader` into GPU `GradientStop`s on the stack (no heap alloc for ≤8 stops),
+    /// each gradient colour's alpha scaled by `opacity`, the paint's alpha. A solid
+    /// shader supplies its whole colour, its alpha included, so `opacity` leaves it.
     ///
-    /// Called by `DrawBatcher::dispatch_shader` which lives in the same module.
+    /// Called by `DrawBatcher::dispatch_shader` once the gradient rule admitted the
+    /// shader, so `stops`, when given, holds one position per colour.
     pub(crate) fn shader_to_gradient_stops(
         shader: &flui_painting::paint::Shader,
+        opacity: f32,
     ) -> smallvec::SmallVec<[crate::record::effects::GradientStop; 8]> {
         let (base, color_space) = shader.unwrap_color_space();
+        let scaled = |color: flui_painting::styling::Color| {
+            color.with_opacity(f64::from(color.alpha_f32() * opacity))
+        };
         let (colors, stops) = match base {
             flui_painting::paint::Shader::LinearGradient { colors, stops, .. }
             | flui_painting::paint::Shader::RadialGradient { colors, stops, .. }
@@ -491,14 +500,24 @@ impl DrawBatcher {
         };
 
         let count = colors.len();
+        let stop = |color: flui_painting::styling::Color, position: f32| {
+            crate::record::effects::GradientStop::new_in_space(scaled(color), position, color_space)
+        };
         let mut values = smallvec::SmallVec::with_capacity(count);
-        values.extend((0..count).map(|i| {
-            let even = i as f32 / (count - 1).max(1) as f32;
-            let position = stops
-                .and_then(|s| s.get(i).copied())
-                .map_or(even, |p| p as f32);
-            crate::record::effects::GradientStop::new_in_space(colors[i], position, color_space)
-        }));
+        match stops {
+            Some(stops) => values.extend(
+                colors
+                    .iter()
+                    .zip(stops)
+                    .map(|(&color, &position)| stop(color, position.clamp(0.0, 1.0) as f32)),
+            ),
+            None => values.extend(
+                colors
+                    .iter()
+                    .enumerate()
+                    .map(|(index, &color)| stop(color, index as f32 / (count - 1).max(1) as f32)),
+            ),
+        }
         values
     }
 }

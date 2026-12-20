@@ -192,7 +192,7 @@ The largest inline payloads are then `RRect`, `ClipRRect`, `ClipRSuperellipse`, 
 `Atlas`, 104 bytes each, and the assertions make a variant that grows past them a build failure.
 `Vertices` and `Atlas` stay inline: moving them out saves nothing while `RRect` is 104 bytes inline.
 
-§4. **Non-finite input is refused at record, by kind, and counted.**
+§4. **Non-finite geometry, perspective transforms and invalid gradients are refused at record, by kind, and counted.**
 
 ```rust
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -201,6 +201,7 @@ pub struct RefusedOps {
     pub transform: usize,                   // ops recorded under a CTM with a non-finite element
     pub geometry: usize,                    // ops holding a non-finite value
     pub perspective: usize,                 // ops under a CTM with a perspective row (ADR-0465)
+    pub gradients: usize,                   // ops whose paint's gradient breaks Shader::check_stops
     pub dropped_mask_filters: usize,        // draws kept whole, drawn without their mask filter (ADR-0455 §2)
 }
 impl DisplayList { pub fn refused(&self) -> RefusedOps; }
@@ -214,13 +215,17 @@ stand in, since kurbo 0.13.1, the locked version, folds a path's segment boxes w
 `max` (its src/bezpath.rs lines 953-964 and src/rect.rs lines 198-205), which drop a NaN operand), and its paint's
 values (stroke width, dash intervals and
 phase, shader coordinates, radii, angles and stops), the paint's checked once when the canvas
-interns it. A refused op is handled by its kind, in a match with no wildcard:
+interns it. With the same verdict the canvas checks a paint's gradient against
+`Shader::check_stops`: at least one colour, and stops, when given, one per colour that never
+decrease. The gradient's fields are public and deserialize, so no constructor holds that rule; an
+op whose values are finite and whose gradient breaks it counts under `gradients`. A refused op is
+handled by its kind, in a match with no wildcard:
 
-| Op | Under a non-finite CTM or holding a non-finite value |
+| Op | Replacement when refused |
 |---|---|
 | a draw (every painting variant, `Color` and `Paint` included) | omitted |
 | a clip | recorded as an intersection with an empty rectangle: what it would have clipped draws nothing |
-| `SaveLayer` | recorded with `bounds: None`, so the layer opens and its `RestoreLayer` stays paired |
+| `SaveLayer` | recorded with `bounds: None` on a transform, geometry or perspective refusal (and with its finite `bounds` kept when refused only for `gradients`, its broken shader stripped from `paint`), so the layer opens and its `RestoreLayer` stays paired |
 | `Save`, `Restore`, `RestoreLayer` | recorded under the identity: they hold no geometry, and every scope stays balanced |
 
 Each refusal counts in `RefusedOps` (saturating). A draw of an image, an atlas, a vertex mesh, an

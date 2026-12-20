@@ -621,6 +621,26 @@ fn competing_effect_errors_and_limits_recover(renderer: &HeadlessRenderer) {
                 Some(vec![1.0, 0.0]),
             )),
         ),
+        // A fill refuses these as well: the mask admits by the fill's rule.
+        (
+            "mask stops other than one per colour",
+            Some(linear(
+                TileMode::Clamp,
+                vec![Color::RED, Color::RED],
+                Some(vec![0.0]),
+            )),
+        ),
+        (
+            "sweep span that collapses in f32",
+            Some(Shader::sweep_gradient(
+                Offset::new(4.0, 4.0),
+                vec![Color::RED, Color::BLUE],
+                None,
+                TileMode::Clamp,
+                3.0,
+                3.0 + 1e-8,
+            )),
+        ),
     ];
     for (case, shader) in cases {
         let shader_error = shader.is_some();
@@ -677,15 +697,10 @@ fn competing_effect_errors_and_limits_recover(renderer: &HeadlessRenderer) {
             expect_pixel(&capture(renderer, &valid), (16, 16), [0, 255, 0, 255]);
         }
     }
-    // Existing normalization remains usable: one-color gradients, omitted
-    // trailing stops, clamp-normalized duplicates and zero focal radius.
+    // Existing normalization remains usable: one-color gradients,
+    // clamp-normalized duplicates and zero focal radius.
     for shader in [
         linear(TileMode::Clamp, vec![Color::RED], None),
-        linear(
-            TileMode::Clamp,
-            vec![Color::RED, Color::RED],
-            Some(vec![0.0]),
-        ),
         linear(
             TileMode::Clamp,
             vec![Color::RED; 3],

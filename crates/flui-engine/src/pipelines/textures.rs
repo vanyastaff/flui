@@ -156,7 +156,9 @@ impl TextureCompositePipelines {
                     "Texture Composite Shader",
                     "Texture Composite Pipeline",
                     TextureSourceAlpha::Premultiplied {
-                        blend: blend_state_for(mode),
+                        blend: blend_state_for(mode).expect(
+                            "BUG: an image draw with an advanced mode composites through an isolated layer",
+                        ),
                         replaces_destination: !mode.keeps_destination_under_transparent_source(),
                     },
                     samples,
@@ -197,7 +199,9 @@ impl TextureCompositePipelines {
             .entry(mode)
             .or_insert_with(|| {
                 let source = TextureSourceAlpha::Premultiplied {
-                    blend: blend_state_for(mode),
+                    blend: blend_state_for(mode).expect(
+                        "BUG: a filtered image with an advanced mode composites through an isolated layer",
+                    ),
                     replaces_destination: !mode.keeps_destination_under_transparent_source(),
                 };
                 create_unit_quad_pipeline(

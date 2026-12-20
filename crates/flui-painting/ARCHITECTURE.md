@@ -1553,8 +1553,8 @@ feature, since `flui-widgets`' image providers name them with or without it.
 
 Radial decoration resolves the focal alignment and initial radius along with
 the outer circle. Ordinary and advanced engine consumers solve both circles
-and honor tiling under ADR-0116. The gradient-mask boundary retains its existing
-explicit Clamp/no-focal support. The engine's existing layer-effect readback
+and honor tiling under ADR-0116. Shader masks admit any gradient that meets
+the fill gradient rule. The engine's existing layer-effect readback
 family includes the actual decoration producer and ordinary/advanced consumers.
 
 ### 24. Path length, trim, transform and lerp measure what a stroke draws

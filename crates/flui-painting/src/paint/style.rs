@@ -135,7 +135,10 @@ pub struct Paint {
     /// Paint style (fill or stroke).
     pub style: PaintStyle,
 
-    /// Color (RGBA).
+    /// Color (RGBA). Under a [`shader`](Self::shader) only its alpha is
+    /// read: it scales a gradient's, an image's and a fragment program's
+    /// colours alike, as Flutter's `Paint.color` opacity does. A solid shader
+    /// supplies its whole colour and reads none of this one.
     pub color: Color,
 
     /// Stroke width (only used for stroke style).

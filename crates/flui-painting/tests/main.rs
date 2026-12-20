@@ -320,6 +320,8 @@ static ALLOCATOR: flui_foundation::testing::heap::CountingAllocator =
     flui_foundation::testing::heap::CountingAllocator;
 #[path = "golden_store.rs"]
 mod golden_store;
+#[path = "gradient_refusal.rs"]
+mod gradient_refusal;
 #[path = "host_faces_oracle.rs"]
 mod host_faces_oracle;
 #[path = "hue_lerp.rs"]
@@ -863,6 +865,38 @@ fn perspective_refusal_contract() {
             (
                 "refused_ops_count_a_perspective_refusal_in_every_reader",
                 pr::refused_ops_count_a_perspective_refusal_in_every_reader,
+            ),
+        ],
+    );
+}
+
+/// A draw whose gradient breaks its stops' rule is refused at record by its
+/// kind and counted (ADR-0306 §4).
+#[test]
+fn gradient_refusal_contract() {
+    use gradient_refusal as gr;
+    run_cases(
+        "gradient_refusal",
+        &[
+            (
+                "check_stops_states_the_gradient_rule",
+                gr::check_stops_states_the_gradient_rule,
+            ),
+            (
+                "a_draw_whose_gradient_breaks_the_rule_is_refused_and_counted",
+                gr::a_draw_whose_gradient_breaks_the_rule_is_refused_and_counted,
+            ),
+            (
+                "a_non_finite_stop_counts_under_geometry",
+                gr::a_non_finite_stop_counts_under_geometry,
+            ),
+            (
+                "a_save_layer_whose_gradient_breaks_the_rule_still_opens",
+                gr::a_save_layer_whose_gradient_breaks_the_rule_still_opens,
+            ),
+            (
+                "a_decorations_gradient_paints_over_an_opaque_paint",
+                gr::a_decorations_gradient_paints_over_an_opaque_paint,
             ),
         ],
     );

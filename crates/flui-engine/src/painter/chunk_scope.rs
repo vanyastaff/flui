@@ -188,7 +188,16 @@ impl FramePainter {
                     .retain(recording.image_placements())
             {
                 let active_clip = self.state.active_clip();
-                if active_clip.kind[0] != 0 && !self.current_segment.clip_table.has_room_for(1) {
+                let clip_full =
+                    active_clip.kind[0] != 0 && !self.current_segment.clip_table.has_room_for(1);
+                let stops_full = recording.gradient_stop_count() > 0
+                    && self
+                        .current_segment
+                        .current_gradient_stops
+                        .len()
+                        .saturating_add(recording.gradient_stop_count())
+                        > crate::record::batches::GRADIENT_STOPS_PER_SEGMENT;
+                if clip_full || stops_full {
                     // `recording` borrows the cache, so the target is built
                     // from the fields it names rather than by `Self::recording`.
                     RecordTarget {

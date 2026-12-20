@@ -50,6 +50,17 @@ pub(crate) struct GradientPaintSpec<'a> {
 // LUT/Oklab ramps (up to 8 stop-texture rows per draw) while bounding abuse.
 pub(crate) const MAX_GRADIENT_STOPS: usize = 4096;
 
+/// The rows of the gradient stop texture every device can create: the
+/// `max_texture_dimension_2d` floor of WebGL2 and GLES 3.0, below which wgpu
+/// reports no device.
+pub(crate) const GRADIENT_STOP_TABLE_ROWS: u32 = 2048;
+
+/// The stops a segment's table holds in [`GRADIENT_STOP_TABLE_ROWS`] rows,
+/// so its upload at replay fits every device (`gradient_stop_rows`).
+pub(crate) const GRADIENT_STOPS_PER_SEGMENT: usize = GRADIENT_STOP_TABLE_ROWS as usize
+    * crate::pipelines::effects::GRADIENT_STOP_ROW_BYTES
+    / std::mem::size_of::<GradientStop>();
+
 // Reduce only the phase in f64. The signed span is independent: reducing
 // a complete turn modulo TAU would turn a real gradient into a solid stop.
 fn packed_sweep_angles(start: f64, end: f64) -> Result<[f32; 2], crate::error::GeometryError> {
@@ -156,20 +167,7 @@ fn packed_radial(
     };
     let focal = focal.unwrap_or(*center);
     let r0 = focal_radius.unwrap_or(0.0);
-    let coordinates = [center.dx, center.dy, focal.dx, focal.dy, *radius, r0];
-    if coordinates.iter().any(|v| !v.is_finite()) {
-        return Err(GeometryError::NonFinite {
-            context: "radial circles",
-        });
-    }
-    if *radius < 0.0 || r0 < 0.0 {
-        return Err(GeometryError::InvalidRadius);
-    }
-    if focal == *center && r0 == *radius && r0 != 0.0 {
-        return Err(GeometryError::Unrepresentable {
-            context: "coincident radial circles",
-        });
-    }
+    radial_circles(*center, *radius, focal, r0)?;
     let local = [
         center.dx - bounds.left(),
         center.dy - bounds.top(),
@@ -252,79 +250,146 @@ fn packed_radial(
     })
 }
 
-// Validate the payload before stop storage or a destination-read segment is admitted.
-// Coordinates are rebased in f64 first: a large logical origin is not itself
-// an unrepresentable local gradient.
-fn validate_gradient_payload(
-    shader: &Shader,
-    bounds: Rect<f64>,
+/// The two circles of a radial gradient: finite, neither radius negative,
+/// and not one circle twice, which no `t` interpolates between.
+fn radial_circles(
+    center: flui_foundation::geometry::Offset<f64>,
+    radius: f64,
+    focal: flui_foundation::geometry::Offset<f64>,
+    focal_radius: f64,
 ) -> Result<(), crate::error::GeometryError> {
     use crate::error::GeometryError;
-    let pack = |value: f64| {
-        if !value.is_finite() {
-            Err(GeometryError::NonFinite {
-                context: "gradient payload",
-            })
-        } else if !(value as f32).is_finite() || (value != 0.0 && value as f32 == 0.0) {
-            Err(GeometryError::Unrepresentable {
-                context: "gradient payload",
-            })
-        } else {
-            Ok(())
-        }
-    };
-    let point = |horizontal: f64, vertical: f64| {
-        pack(horizontal - bounds.left())?;
-        pack(vertical - bounds.top())
-    };
-    pack(bounds.width())?;
-    pack(bounds.height())?;
-    let (colors, stops) = match shader {
-        Shader::LinearGradient {
-            from,
-            to,
-            colors,
+    let coordinates = [
+        center.dx,
+        center.dy,
+        focal.dx,
+        focal.dy,
+        radius,
+        focal_radius,
+    ];
+    if coordinates.iter().any(|v| !v.is_finite()) {
+        return Err(GeometryError::NonFinite {
+            context: "radial circles",
+        });
+    }
+    if radius < 0.0 || focal_radius < 0.0 {
+        return Err(GeometryError::InvalidRadius);
+    }
+    if (radius != 0.0 && (radius.recip() as f32 == 0.0))
+        || (focal_radius != 0.0 && (focal_radius.recip() as f32 == 0.0))
+    {
+        return Err(GeometryError::Unrepresentable {
+            context: "radial normalization",
+        });
+    }
+    if focal == center && focal_radius == radius && focal_radius != 0.0 {
+        return Err(GeometryError::Unrepresentable {
+            context: "coincident radial circles",
+        });
+    }
+    Ok(())
+}
+
+/// A value the instance carries as `f32`: finite, and not a nonzero value
+/// that narrows to zero.
+fn packs_to_f32(value: f64) -> Result<(), crate::error::GeometryError> {
+    use crate::error::GeometryError;
+    if !value.is_finite() {
+        Err(GeometryError::NonFinite {
+            context: "gradient payload",
+        })
+    } else if !(value as f32).is_finite() || (value != 0.0 && value as f32 == 0.0) {
+        Err(GeometryError::Unrepresentable {
+            context: "gradient payload",
+        })
+    } else {
+        Ok(())
+    }
+}
+
+/// The one rule a gradient meets before any route draws it, whatever
+/// geometry it covers: its stops ([`Shader::check_stops`]), each stop
+/// position finite, a radial gradient's circles and a sweep's angles. A
+/// shape's or a path's fill ([`DrawBatcher::dispatch_shader`]), a
+/// mask-blurred fill and a shader mask (`FramePainter::begin_shader_mask`)
+/// all admit a gradient through this rule, and [`validate_gradient_payload`]
+/// then packs the coordinates against the bounds drawn.
+/// A shader that is not a gradient passes.
+pub(crate) fn gradient_rule(shader: &Shader) -> Result<(), crate::error::GeometryError> {
+    use crate::error::GeometryError;
+    shader
+        .check_stops()
+        .map_err(|_| GeometryError::Unrepresentable {
+            context: "gradient stops",
+        })?;
+    let (shader, _) = shader.unwrap_color_space();
+    let stops = match shader {
+        Shader::LinearGradient { stops, .. } => stops,
+        Shader::RadialGradient {
+            center,
+            radius,
+            focal,
+            focal_radius,
             stops,
             ..
         } => {
-            packed_linear_parameter([from.dx, from.dy], [to.dx, to.dy], bounds)?;
-            (colors, stops)
-        }
-        Shader::RadialGradient { colors, stops, .. } => {
-            packed_radial(shader, bounds)?;
-            (colors, stops)
+            radial_circles(
+                *center,
+                *radius,
+                focal.unwrap_or(*center),
+                focal_radius.unwrap_or(0.0),
+            )?;
+            stops
         }
         Shader::SweepGradient {
-            center,
             start_angle,
             end_angle,
-            colors,
             stops,
             ..
         } => {
-            point(center.dx, center.dy)?;
             packed_sweep_angles(*start_angle, *end_angle)?;
-            (colors, stops)
+            stops
         }
         _ => return Ok(()),
     };
-    let mut previous = 0.0_f32;
-    for index in 0..colors.len() {
-        let even = index as f32 / colors.len().saturating_sub(1).max(1) as f32;
-        let position = if let Some(value) = stops.as_deref().and_then(|values| values.get(index)) {
-            pack(*value)?;
-            (*value as f32).clamp(0.0, 1.0)
-        } else {
-            even
-        };
-        if position < previous {
-            return Err(GeometryError::Unrepresentable {
-                context: "gradient stop order",
-            });
-        }
-        previous = position;
+    if stops.iter().flatten().any(|position| !position.is_finite()) {
+        return Err(GeometryError::NonFinite {
+            context: "gradient stops",
+        });
     }
     Ok(())
+}
+
+// Validate the payload before stop storage or a destination-read segment is admitted.
+// Coordinates are rebased in f64 first: a large logical origin is not itself
+// an unrepresentable local gradient.
+pub(crate) fn validate_gradient_payload(
+    shader: &Shader,
+    bounds: Rect<f64>,
+) -> Result<(), crate::error::GeometryError> {
+    gradient_rule(shader)?;
+    let shader = shader.unwrap_color_space().0;
+    if !matches!(
+        shader,
+        Shader::LinearGradient { .. }
+            | Shader::RadialGradient { .. }
+            | Shader::SweepGradient { .. }
+    ) {
+        return Ok(());
+    }
+    packs_to_f32(bounds.width())?;
+    packs_to_f32(bounds.height())?;
+    match shader {
+        Shader::LinearGradient { from, to, .. } => {
+            packed_linear_parameter([from.dx, from.dy], [to.dx, to.dy], bounds).map(|_| ())
+        }
+        Shader::RadialGradient { .. } => packed_radial(shader, bounds).map(|_| ()),
+        Shader::SweepGradient { center, .. } => {
+            packs_to_f32(center.dx - bounds.left())?;
+            packs_to_f32(center.dy - bounds.top())
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Checked indexing for the immutable table; failures remain authoritative at seal.
@@ -782,12 +847,11 @@ impl DrawBatcher {
             return false;
         };
         let (shader, color_space) = raw_shader.unwrap_color_space();
-        if let ShaderGeometry::Mesh { indices, .. } = geometry
-            && (indices.is_empty() || bounds.width() <= 0.0 || bounds.height() <= 0.0)
-        {
-            // No triangle has area: nothing to paint, and nothing to fall back to.
-            return Self::shades_with_gradient_pipeline(paint);
-        }
+        let empty_mesh = matches!(
+            geometry,
+            ShaderGeometry::Mesh { indices, .. }
+                if indices.is_empty() || bounds.width() <= 0.0 || bounds.height() <= 0.0
+        );
 
         // A box's coverage goes through the grid (ADR-0425 §4). A gradient's points and an
         // image shader's matrix are local coordinates that each carrier computes against the
@@ -806,6 +870,9 @@ impl DrawBatcher {
             if img_shader.image.is_none() {
                 return false;
             }
+            if empty_mesh {
+                return true;
+            }
             return Self::dispatch_shader_fill(
                 target,
                 state,
@@ -816,6 +883,9 @@ impl DrawBatcher {
             );
         }
         if let Shader::Fragment(frag_shader) = shader {
+            if empty_mesh {
+                return true;
+            }
             return Self::dispatch_shader_fill(
                 target,
                 state,
@@ -826,26 +896,35 @@ impl DrawBatcher {
             );
         }
 
-        let color_count = match shader {
-            Shader::LinearGradient { colors, .. }
-            | Shader::RadialGradient { colors, .. }
-            | Shader::SweepGradient { colors, .. } => colors.len(),
-            _ => 0,
-        };
+        let color_count = raw_shader.color_count();
         if color_count > MAX_GRADIENT_STOPS {
             target
                 .segment
                 .record_limit("gradient stops per draw", color_count, MAX_GRADIENT_STOPS);
             return true;
         }
-        if let Err(error) = validate_gradient_payload(shader, bounds) {
+        if let Err(error) = gradient_rule(raw_shader) {
             target
                 .segment
                 .budget
                 .record_error(crate::record::command_ir::RecordError::Geometry(error));
             return true;
         }
-        let stops = Self::shader_to_gradient_stops(raw_shader);
+        if empty_mesh {
+            // No triangle has area: nothing to paint, and nothing to fall back to.
+            return true;
+        }
+        if let Err(error) = validate_gradient_payload(raw_shader, bounds) {
+            target
+                .segment
+                .budget
+                .record_error(crate::record::command_ir::RecordError::Geometry(error));
+            return true;
+        }
+        // The paint's alpha scales the shader as it scales an image shader
+        // or a fragment program (`ShaderFillOp::opacity`); scaling each
+        // stop's alpha is exact in every interpolation space.
+        let stops = Self::shader_to_gradient_stops(raw_shader, paint.color.alpha_f32());
         if stops.is_empty() {
             return false;
         }
@@ -1014,6 +1093,18 @@ impl DrawBatcher {
             true
         };
         if !paint.blend_mode.is_advanced() {
+            // A segment's stops are one texture at replay, whose rows no
+            // device keeps below `GRADIENT_STOP_TABLE_ROWS`: a draw that
+            // would overflow them opens the next segment instead.
+            if target
+                .segment
+                .current_gradient_stops
+                .len()
+                .saturating_add(stops.len())
+                > GRADIENT_STOPS_PER_SEGMENT
+            {
+                target.seal();
+            }
             let clip_id = Self::intern_state_clip(target, state);
             return draw(target.segment, clip_id, paint.blend_mode);
         }
@@ -1047,18 +1138,20 @@ impl DrawBatcher {
 
     /// Whether [`Self::dispatch_shader`] paints `paint` through a gradient
     /// pipeline rather than declining it to the solid route, so a caller can
-    /// decide before tessellating for it. A gradient without colors has no
-    /// stops, so it declines like an image shader does.
+    /// decide before tessellating for it. A gradient without colours is
+    /// handled too: the gradient rule refuses it, so no solid fill stands in.
     pub(super) fn shades_with_gradient_pipeline(paint: &Paint) -> bool {
         let Some(raw) = &paint.shader else {
             return false;
         };
         match raw.unwrap_color_space().0 {
-            Shader::Solid { .. } | Shader::Fragment(_) => true,
+            Shader::Solid { .. }
+            | Shader::Fragment(_)
+            | Shader::LinearGradient { .. }
+            | Shader::RadialGradient { .. }
+            | Shader::SweepGradient { .. }
+            | Shader::InColorSpace { .. } => true,
             Shader::Image(img) => img.image.is_some(),
-            Shader::LinearGradient { colors, .. }
-            | Shader::RadialGradient { colors, .. }
-            | Shader::SweepGradient { colors, .. } => !colors.is_empty(),
             _ => false,
         }
     }
@@ -1211,3 +1304,6 @@ impl DrawBatcher {
         true
     }
 }
+
+#[cfg(test)]
+mod tests;

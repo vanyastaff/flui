@@ -18,7 +18,10 @@ static FRAGMENT_PROGRAM_MINT: AtomicIdMint<NonZeroU64> = AtomicIdMint::new();
     reason = "every shader backend encodes each gradient interpolation space"
 )]
 pub enum GradientColorSpace {
-    /// Gamma-encoded sRGB interpolation (legacy CSS / Skia default).
+    /// Gamma-encoded sRGB interpolation without premultiplication (legacy CSS
+    /// / Skia default): a stop's colour channels interpolate as they are,
+    /// whatever its alpha, so a transparent stop's colour shows in the ramp
+    /// toward it.
     #[default]
     Srgb,
     /// Physically linear sRGB light interpolation (premultiplied alpha).
@@ -28,6 +31,16 @@ pub enum GradientColorSpace {
 }
 
 /// A shader (or gradient) to use when filling a shape.
+///
+/// A gradient's colours meet the rule [`Shader::check_stops`] states: at
+/// least one colour, and `stops`, when given, one position per colour that
+/// never decreases. A position outside `0.0..=1.0` is clamped to it, and
+/// `None` spaces the colours evenly. A draw whose gradient breaks the rule is
+/// refused when it is recorded and counted in
+/// [`RefusedOps::gradients`](crate::RefusedOps::gradients). The paint's
+/// alpha scales a gradient's, an image's and a fragment program's colours
+/// ([`Paint::color`](crate::paint::Paint::color)); a solid shader supplies its
+/// whole colour, its alpha included.
 ///
 /// # Examples
 ///
@@ -88,9 +101,13 @@ pub enum Shader {
         stops: Option<Vec<f64>>,
         /// How to tile the gradient.
         tile_mode: TileMode,
-        /// The starting angle in radians.
+        /// The angle the gradient starts at, in radians clockwise from the
+        /// positive x axis (y points down).
         start_angle: f64,
-        /// The ending angle in radians.
+        /// The angle the gradient ends at, in radians. Below `start_angle`
+        /// the gradient runs the other way, counterclockwise from
+        /// `start_angle`. A span longer than a full turn spreads the colours
+        /// over that span, so the one turn drawn shows only its start.
         end_angle: f64,
     },
 
@@ -106,7 +123,7 @@ pub enum Shader {
     /// A gradient evaluated in an explicit perceptual or linear color space.
     InColorSpace {
         /// Underlying linear, radial, or sweep gradient.
-        shader: Box<Shader>,
+        shader: ColorSpaceGradient,
         /// Interpolation space for stop blending.
         color_space: GradientColorSpace,
     },
@@ -278,13 +295,15 @@ impl Shader {
     #[inline]
     #[must_use]
     pub fn color_count(&self) -> usize {
-        match self {
+        match self.unwrap_color_space().0 {
             Shader::LinearGradient { colors, .. }
             | Shader::RadialGradient { colors, .. }
             | Shader::SweepGradient { colors, .. } => colors.len(),
             Shader::Solid { .. } => 1,
             Shader::Image(_) | Shader::Fragment(_) => 0,
-            Shader::InColorSpace { shader, .. } => shader.color_count(),
+            Shader::InColorSpace { .. } => {
+                unreachable!("ColorSpaceGradient holds only a flat gradient")
+            }
         }
     }
 
@@ -292,7 +311,7 @@ impl Shader {
     #[must_use]
     pub fn with_color_space(self, color_space: GradientColorSpace) -> Self {
         let base = match self {
-            Shader::InColorSpace { shader, .. } => *shader,
+            Shader::InColorSpace { shader, .. } => shader.into_shader(),
             other => other,
         };
         if color_space == GradientColorSpace::Srgb {
@@ -302,7 +321,7 @@ impl Shader {
             Shader::LinearGradient { .. }
             | Shader::RadialGradient { .. }
             | Shader::SweepGradient { .. } => Shader::InColorSpace {
-                shader: Box::new(base),
+                shader: ColorSpaceGradient(Box::new(base)),
                 color_space,
             },
             other => other,
@@ -316,7 +335,7 @@ impl Shader {
             Shader::InColorSpace {
                 shader,
                 color_space,
-            } => (shader.as_ref(), *color_space),
+            } => (shader.as_shader(), *color_space),
             other => (other, GradientColorSpace::Srgb),
         }
     }
@@ -327,6 +346,170 @@ impl Shader {
     pub fn fragment(shader: FragmentShader) -> Self {
         Shader::Fragment(shader)
     }
+
+    /// Checks the rule a gradient's colours and stops follow: at least one
+    /// colour, and `stops`, when given, one position per colour, none below
+    /// any finite position before it. A shader that is not a gradient passes.
+    ///
+    /// The fields are public and deserialize, so no constructor can hold the
+    /// rule; a canvas checks it when it records a draw, and the engine when
+    /// it admits a gradient for a draw or a shader mask. A non-finite
+    /// position is the finiteness check's, not this rule's: it compares
+    /// below nothing and passes here.
+    ///
+    /// # Errors
+    ///
+    /// The first way the gradient breaks the rule.
+    pub fn check_stops(&self) -> Result<(), GradientStopsError> {
+        let (colors, stops) = match self.unwrap_color_space().0 {
+            Shader::LinearGradient { colors, stops, .. }
+            | Shader::RadialGradient { colors, stops, .. }
+            | Shader::SweepGradient { colors, stops, .. } => (colors, stops.as_deref()),
+            Shader::Solid { .. } | Shader::Image(_) | Shader::Fragment(_) => return Ok(()),
+            Shader::InColorSpace { .. } => {
+                unreachable!("ColorSpaceGradient holds only a flat gradient")
+            }
+        };
+        if colors.is_empty() {
+            return Err(GradientStopsError::NoColors);
+        }
+        let Some(stops) = stops else {
+            return Ok(());
+        };
+        if stops.len() != colors.len() {
+            return Err(GradientStopsError::CountMismatch {
+                colors: colors.len(),
+                stops: stops.len(),
+            });
+        }
+        let mut highest: Option<f64> = None;
+        for (index, &position) in stops.iter().enumerate() {
+            if highest.is_some_and(|before| position < before) {
+                return Err(GradientStopsError::OutOfOrder { index });
+            }
+            if position.is_finite() {
+                highest = Some(position);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A flat linear, radial or sweep gradient carried inside [`Shader::InColorSpace`].
+///
+/// Holds one non-wrapped gradient so [`Shader`] cannot nest `InColorSpace`
+/// wrappers or wrap a non-gradient shader, in Rust or on deserialization.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(feature = "serde", serde(transparent))]
+pub struct ColorSpaceGradient(Box<Shader>);
+
+impl ColorSpaceGradient {
+    /// Wraps `shader` when it is a linear, radial or sweep gradient (unwrapping
+    /// an existing [`Shader::InColorSpace`] first); returns `None` for solid,
+    /// image and fragment shaders.
+    #[must_use]
+    pub fn try_new(shader: Shader) -> Option<Self> {
+        let base = match shader {
+            Shader::InColorSpace { shader, .. } => *shader.0,
+            other => other,
+        };
+        match base {
+            Shader::LinearGradient { .. }
+            | Shader::RadialGradient { .. }
+            | Shader::SweepGradient { .. } => Some(Self(Box::new(base))),
+            Shader::Solid { .. } | Shader::Image(_) | Shader::Fragment(_) => None,
+            Shader::InColorSpace { .. } => {
+                unreachable!("ColorSpaceGradient holds only a flat gradient")
+            }
+        }
+    }
+
+    /// Returns the underlying linear, radial or sweep gradient.
+    #[inline]
+    #[must_use]
+    pub fn as_shader(&self) -> &Shader {
+        &self.0
+    }
+
+    /// Consumes the wrapper and returns the underlying gradient.
+    #[inline]
+    #[must_use]
+    pub fn into_shader(self) -> Shader {
+        *self.0
+    }
+}
+
+impl AsRef<Shader> for ColorSpaceGradient {
+    #[inline]
+    fn as_ref(&self) -> &Shader {
+        &self.0
+    }
+}
+
+impl std::ops::Deref for ColorSpaceGradient {
+    type Target = Shader;
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for ColorSpaceGradient {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        std::thread_local! {
+            static ACTIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        }
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                ACTIVE.with(|active| active.set(false));
+            }
+        }
+        if ACTIVE.with(|active| active.replace(true)) {
+            return Err(serde::de::Error::custom(
+                "nested Shader::InColorSpace is not allowed",
+            ));
+        }
+        let _reset = Reset;
+        let inner = Shader::deserialize(deserializer)?;
+        match inner {
+            Shader::LinearGradient { .. }
+            | Shader::RadialGradient { .. }
+            | Shader::SweepGradient { .. } => Ok(Self(Box::new(inner))),
+            _ => Err(serde::de::Error::custom(
+                "Shader::InColorSpace expects a linear, radial or sweep gradient",
+            )),
+        }
+    }
+}
+
+/// How a gradient breaks the rule [`Shader::check_stops`] states.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum GradientStopsError {
+    /// The gradient has no colour.
+    #[error("a gradient has no colour")]
+    NoColors,
+    /// `stops` names a position count other than the colour count.
+    #[error("a gradient has {colors} colours and {stops} stops")]
+    CountMismatch {
+        /// The colours the gradient has.
+        colors: usize,
+        /// The positions `stops` names.
+        stops: usize,
+    },
+    /// A position lies below a stop before it.
+    #[error("gradient stop {index} lies below a stop before it")]
+    OutOfOrder {
+        /// The index of the stop that decreases.
+        index: usize,
+    },
 }
 
 /// A shader that tiles an image.
