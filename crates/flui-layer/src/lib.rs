@@ -91,13 +91,17 @@ pub use damage::{
     DamageMode, DamageRect, DamageRegion, FullReason, NonFiniteError, RasterBase, Region,
     ResyncReason,
 };
+#[cfg(target_os = "android")]
+pub use external_surface::AndroidHardwareBuffer;
 #[cfg(windows)]
 pub use external_surface::DxgiSharedHandle;
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+pub use external_surface::IoSurface;
 #[cfg(target_os = "linux")]
 pub use external_surface::{DmaBuf, DmaBufPlane};
 pub use external_surface::{
-    ExternalSurface, SurfaceAccess, SurfaceAlpha, SurfaceEnd, SurfaceFormat, SurfaceMemory,
-    SurfaceRefusal, YuvColor, YuvMatrix, YuvPrimaries, YuvRange, YuvTransfer,
+    ExternalSurface, SurfaceAccess, SurfaceAlpha, SurfaceBufferKey, SurfaceEnd, SurfaceFormat,
+    SurfaceMemory, SurfaceRefusal, YuvColor, YuvMatrix, YuvPrimaries, YuvRange, YuvTransfer,
 };
 pub use flui_foundation::LayerId;
 pub use layer::{

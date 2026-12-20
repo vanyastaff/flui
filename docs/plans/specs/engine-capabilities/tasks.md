@@ -40,7 +40,7 @@
 | T8. Выборка изображения: бикубика, текстурированные сетки, индексы `u32`, плитки | EC6 | [ADR-0457](../../../adr/ADR-0457-high-quality-images-use-mitchell-bicubic-textured-meshes-use-u32-indices-and-oversized-images-tile.md), принят | сделана на ветке `engine/image-sampling`: бикубика Митчелла при `High` (`image_sampling.rs`), анизотропия 4 у сэмплера изображения (`samplers.rs`), `VertexMode`, `VertexBlendMode`, индексы `u32` и текстурированная сетка (`textured_vertices.rs`, `record/batches/paths.rs`), плитки с полем в два текселя; что не построено, в записи «Image sampling limits ADR-0457 leaves» `docs/gaps.md` | T4 |
 | T9. Программы с изображениями, программа как фильтр | EC5 | [ADR-0467](../../../adr/ADR-0467-a-fragment-program-reads-up-to-four-images-and-draws-as-a-filter-with-a-declared-reach.md), предложен | не начата | T2 |
 | T10. Цвет источников и дизеринг | EC7 | [ADR-0470](../../../adr/ADR-0470-a-colour-and-an-image-carry-wide-gamut-into-the-working-encoding-and-gradients-dither.md), принят; [ADR-0477](../../../adr/ADR-0477-an-hdr-image-is-scene-referred-in-the-working-target-and-a-gain-map-is-weighted-by-its-windows-headroom-where-the-image-is-sampled.md), принят | построена: ADR-0470 и ADR-0477 (`cICP` через `png`, PQ и HLG, карты усиления JPEG, `image_sample` с запасом окна); остаются заряд изображений и карт в бюджет ADR-0461 (ждёт T13), чтение карты материалами 3D и карточками (`docs/gaps.md`), время GPU выборки с картой и прогоны на HDR-, P3- и Ultra HDR-устройствах | нет |
-| T11. Нативные поверхности на каждой платформе | EC8 | ADR-0444 | в работе: построены DXGI shared handle на Direct3D 12 (`SurfaceMemory::DxgiSharedHandle`) и 10-bit `P010` (`SurfaceFormat::P010`, `YuvColor::rgb_rows_p010`, `p010_planes_are_drawn_as_the_colours_their_codes_name`); остались `IOSurface` и `AHardwareBuffer`; Web остаётся на копии с CPU, импорт в WebGPU требует нового решения, заменяющего вариант 3 ADR-0444 | нет |
+| T11. Нативные поверхности на каждой платформе | EC8 | ADR-0444 | сделано: построены кэш импортов по `(buffer_id, generation)` через `MemoryLedger` с 4K60 тестом (`< 1 мс/кадр`), однократный `warn` отказа на текстуру и устройство, `sampled` по устройству, readback DXGI shared handle на Windows RTX 3070 Ti, `IOSurface` (Metal) и `AHardwareBuffer` RGBA/BGRA (Android Vulkan); аппаратные прогоны Linux/Apple/Android записаны строками паритета; Web остаётся на копии с CPU | да |
 | T12. Снимок слоя и сцены из окна | EC10 | [ADR-0472](../../../adr/ADR-0472-a-window-snapshot-is-a-ticketed-copy-of-its-retained-image-answered-once-on-the-owners-thread.md), предложен | не начата | T28 |
 | T13. Одна книга памяти движка: потолок, один проход, давление | EC11 | [ADR-0461](../../../adr/ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md), принят | сделана: книга, такт, бюджет, один порядок и давление (`memory::tests`, `memory_tests.rs`, `tests/memory_ledger.rs`); поколения §3 ушли в T41, счёт созданий тёплого кадра в T35, поле `AppConfig` в запись ADR-0461 в `docs/gaps.md` | T1 (те же файлы) |
 | T14. Измерение кадра: кольцо меток, фазы, Tracy, оверлеи | EC12 | [ADR-0459](../../../adr/ADR-0459-flui-engine-measures-a-frame-through-one-timestamp-ring-one-phase-record-and-overlays-drawn-after-composition.md), выполнен | сделана: §1 (`device/timestamps.rs`), §2 (`RasterPhases`, `frame/phases.rs`, поля `raster_*_us` события `frame telemetry`), §3 (`device/tracy.rs`) и §4 (`DebugOverlays`, `blit/overlay.rs`, `painter/overlay_marks.rs`, `AppConfig::debug_overlays`, `overlay.set_debug_overlays`; запись ADR-0459 §4 удалена из `docs/gaps.md`); прогоны на устройствах за строкой `gpu-frame-time` в `platform-parity.toml` | T1 (те же файлы) |
@@ -585,25 +585,33 @@
 
 ### T11. Нативные поверхности на каждой платформе
 
-- **Что:** построены DXGI shared handle на Direct3D 12 и формат P010. Остались `IOSurface` на
-  Metal и `AHardwareBuffer` на Vulkan Android. Веб остаётся на копии с CPU: вариант 3 ADR-0444
-  (`GPUExternalTexture`) отклонён, и импорт в WebGPU требует нового решения, заменяющего его.
-  Внутри ADR-0444:
-  - импорт кэшируется по идентичности буфера и поколению (сейчас `OpenSharedHandle`, обёртка и
-    проверка на каждый кадр, `external_textures/import.rs:434-510`, хотя декодер ходит по 4–8
-    буферам), с замером 4K60 против нынешнего пути;
-  - отказ устройства сообщается один раз на текстуру и устройство (сейчас `tracing::warn!` на
-    каждую поверхность, и текстура застывает), а `sampled` идёт по устройству, чтобы отказ
-    повторного импорта после восстановления (§6) дошёл до производителя
-    (`flui-layer/src/external_surface.rs:414-417`);
-  - тест отказа DXGI идёт в ночной полосе Windows (сейчас `#[cfg(windows)]`, и PR на Linux его
-    не запускает).
+- **Что:** построены все части ADR-0444 §7:
+  - кэш GPU-импортов по `SurfaceBufferKey { buffer_id, generation }` в `ExternalTextureRegistry`
+    с учётом, старением и вытеснением через `MemoryLedger` (`MemoryHolder`), без удержания
+    `SurfaceAccess` в кэше (`cached_imports_reuse_planes_across_buffer_pool_cycles`,
+    `cached_4k60_import_hits_stay_sub_millisecond`,
+    `prepared_imports_are_stamped_on_begin_draw_and_survive_same_frame_memory_pass`);
+  - однократный `tracing::warn!` отказа на пару `(TextureId, SurfaceRefusal)` и устройство со
+    сбросом при пересборке устройства
+    (`refusal_warning_logs_once_per_texture_and_device_and_resets_on_rebuild`), и учёт
+    `sampled`/`refused` по устройству (`mark_sampled_on`/`refuse_on`), чтобы отказ повторного
+    импорта после восстановления дошёл до производителя
+    (`a_new_device_imports_the_drawn_surface_again`);
+  - реальный Windows D3D12 DXGI shared handle readback, отказ по формату/размеру и кэширование
+    проверены на Windows RTX 3070 Ti (`a_real_dxgi_shared_handle_is_sampled_and_cached_on_d3d12`,
+    `a_handle_that_is_no_dxgi_surface_is_refused_by_the_device`);
+  - `IOSurface` на Metal macOS/iOS (`SurfaceMemory::IoSurface`,
+    `an_io_surface_of_any_other_shape_is_refused`,
+    `a_mach_port_that_is_no_io_surface_is_refused_by_the_device`) и `AHardwareBuffer` RGBA/BGRA
+    на Vulkan Android (`SurfaceMemory::AndroidHardwareBuffer`,
+    `an_android_buffer_of_any_other_shape_is_refused`); аппаратные прогоны Linux/macOS/iOS/Android
+    и DXGI NV12/P010 с D3D11/Media Foundation записаны в `platform-parity.toml` и `docs/gaps.md`.
   Передача (`Sdr`, `Pq`, `Hlg`) и первичные цвета (`Bt601`, `Bt709`, `Bt2020`) `YuvColor`
   построены в `flui-layer` и `texture_yuv.wgsl`
-  (`p010_bt2020_pq_and_hlg_planes_render_to_hdr_and_sdr_targets`).
-- **Проверка:** на CI отказы каждого импорта на устройстве без него, DXGI в ночной полосе Windows;
-  импорт DXGI на этой машине readback-ом; повторный кадр того же буфера не открывает его снова;
-  остальные импорты строками паритета.
+  (`p010_bt2020_pq_and_hlg_planes_render_to_hdr_and_sdr_targets`). Веб остаётся на копии с CPU.
+- **Проверка:** `flui-layer` `external_surface` (3/3) и `flui-engine` `external_surface` /
+  `external_textures` (23/23) зелёные на Windows RTX 3070 Ti; `parity_document_matches_its_source`
+  и `every_gap_id_is_a_gaps_entry` зелёные.
 
 ### T12. Снимок слоя и сцены из окна
 

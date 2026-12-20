@@ -459,6 +459,94 @@ impl DxgiSharedHandle {
     }
 }
 
+/// Identifies a producer's reusable backing buffer and its allocation
+/// generation so the raster side can reuse an imported GPU texture across
+/// frames that cycle through a fixed buffer pool (ADR-0444).
+///
+/// Two surfaces with the same `(buffer_id, generation)` (and the same size
+/// and format) must refer to the same underlying GPU memory object without
+/// reallocation. When the producer reallocates a pool slot, it increments
+/// `generation` or assigns a new `buffer_id` so the raster side discards the
+/// stale import and imports the new backing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SurfaceBufferKey {
+    /// Producer-chosen identifier for a buffer in its pool.
+    pub buffer_id: u64,
+    /// Allocation generation of `buffer_id`, incremented whenever the
+    /// underlying memory object is recreated.
+    pub generation: u64,
+}
+
+impl SurfaceBufferKey {
+    /// A buffer identity and allocation generation.
+    #[must_use]
+    pub const fn new(buffer_id: u64, generation: u64) -> Self {
+        Self {
+            buffer_id,
+            generation,
+        }
+    }
+}
+
+/// A macOS or iOS `IOSurface` passed across threads by its Mach port send
+/// right (`IOSurfaceCreateMachPort`), which the raster side turns back into
+/// an `IOSurfaceRef` via `IOSurfaceLookupFromMachPort` (ADR-0444 §7).
+///
+/// Storing the raw `u32` Mach port name (`mach_port_t`) keeps `flui-layer`
+/// free of OS bindings and makes [`ExternalSurface`] `Send` by its fields.
+/// The producer owns the send right until [`ExternalSurface::ended`] runs.
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct IoSurface {
+    mach_port: u32,
+}
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+impl IoSurface {
+    /// Wraps the Mach port send right returned by `IOSurfaceCreateMachPort`.
+    #[must_use]
+    pub const fn from_mach_port(mach_port: u32) -> Self {
+        Self { mach_port }
+    }
+
+    /// The Mach port send right (`mach_port_t`).
+    #[must_use]
+    pub const fn mach_port(self) -> u32 {
+        self.mach_port
+    }
+}
+
+/// An Android `AHardwareBuffer` handle passed across threads as its non-zero
+/// pointer address (ADR-0444 §7).
+///
+/// The producer acquires a reference (`AHardwareBuffer_acquire`) before
+/// lending the surface and releases it (`AHardwareBuffer_release`) in
+/// [`ExternalSurface::ended`]. Only RGBA and BGRA formats import through
+/// Vulkan (`VK_ANDROID_external_memory_android_hardware_buffer`); opaque
+/// Y'CbCr buffers require `VkSamplerYcbcrConversion`, which wgpu does not
+/// expose, and are refused with [`SurfaceRefusal::Unsupported`].
+#[cfg(target_os = "android")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct AndroidHardwareBuffer {
+    raw: std::num::NonZeroUsize,
+}
+
+#[cfg(target_os = "android")]
+impl AndroidHardwareBuffer {
+    /// Wraps a non-zero `AHardwareBuffer*` address whose reference the
+    /// producer holds until [`ExternalSurface::ended`] runs.
+    #[must_use]
+    pub const fn from_raw_addr(raw: std::num::NonZeroUsize) -> Self {
+        Self { raw }
+    }
+
+    /// The raw `AHardwareBuffer*` address.
+    #[must_use]
+    pub const fn raw_addr(self) -> std::num::NonZeroUsize {
+        self.raw
+    }
+}
+
 /// The platform memory behind a surface.
 ///
 /// Each variant exists on the targets whose GPU backend can import it, so a
@@ -473,6 +561,14 @@ pub enum SurfaceMemory {
     /// A DXGI shared NT handle, imported by Direct3D 12 (`ID3D12Device::OpenSharedHandle`).
     #[cfg(windows)]
     DxgiSharedHandle(DxgiSharedHandle),
+    /// An `IOSurface` Mach port send right, imported by Metal
+    /// (`IOSurfaceLookupFromMachPort` and `MTLDevice::newTextureWithDescriptor:iosurface:plane:`).
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    IoSurface(IoSurface),
+    /// An Android `AHardwareBuffer`, imported by Vulkan
+    /// (`VK_ANDROID_external_memory_android_hardware_buffer`).
+    #[cfg(target_os = "android")]
+    AndroidHardwareBuffer(AndroidHardwareBuffer),
     /// No memory: a backend's test supplies the planes as textures of its
     /// own device, and the platform's import refuses it.
     #[cfg(any(test, feature = "testing"))]
@@ -524,6 +620,7 @@ pub struct ExternalSurface {
     size: (u32, u32),
     format: SurfaceFormat,
     memory: SurfaceMemory,
+    buffer_key: Option<SurfaceBufferKey>,
     ended: Option<EndCallback>,
 }
 
@@ -536,8 +633,18 @@ impl ExternalSurface {
             size,
             format,
             memory,
+            buffer_key: None,
             ended: None,
         }
+    }
+
+    /// Tags this surface with a reusable `(buffer_id, generation)` key so the
+    /// raster side can cache its GPU import across frames cycling through a
+    /// decoder or camera buffer pool (ADR-0444).
+    #[must_use]
+    pub const fn with_buffer_key(mut self, key: SurfaceBufferKey) -> Self {
+        self.buffer_key = Some(key);
+        self
     }
 
     /// Calls `ended` once, on whichever thread drops the last use of the
@@ -559,6 +666,7 @@ impl fmt::Debug for ExternalSurface {
             .field("size", &self.size)
             .field("format", &self.format)
             .field("memory", &self.memory)
+            .field("buffer_key", &self.buffer_key)
             .finish_non_exhaustive()
     }
 }
@@ -574,12 +682,19 @@ struct Held {
     size: (u32, u32),
     format: SurfaceFormat,
     memory: SurfaceMemory,
+    buffer_key: Option<SurfaceBufferKey>,
     ending: CrossThreadMutex<Ending>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DeviceOutcome {
+    Sampled,
+    Refused(SurfaceRefusal),
+}
+
 struct Ending {
-    sampled: bool,
-    refusal: Option<SurfaceRefusal>,
+    devices: smallvec::SmallVec<[(u64, DeviceOutcome); 2]>,
+    latest_device: Option<u64>,
     ended: Option<EndCallback>,
 }
 
@@ -591,15 +706,17 @@ impl SurfaceAccess {
             size,
             format,
             memory,
+            buffer_key,
             ended,
         } = surface;
         Self(Arc::new(Held {
             size,
             format,
             memory,
+            buffer_key,
             ending: CrossThreadMutex::new(Ending {
-                sampled: false,
-                refusal: None,
+                devices: smallvec::SmallVec::new(),
+                latest_device: None,
                 ended,
             }),
         }))
@@ -623,16 +740,51 @@ impl SurfaceAccess {
         &self.0.memory
     }
 
-    /// Records that a device imported the surface, so its end is
-    /// [`SurfaceEnd::Sampled`] whatever another device answered.
+    /// The optional reusable `(buffer_id, generation)` key for GPU import
+    /// caching.
+    #[must_use]
+    pub fn buffer_key(&self) -> Option<SurfaceBufferKey> {
+        self.0.buffer_key
+    }
+
+    /// Records that a device imported the surface.
     pub fn mark_sampled(&self) {
-        self.0.ending.lock().sampled = true;
+        self.mark_sampled_on(0);
+    }
+
+    /// Records that device `device_id` imported the surface.
+    pub fn mark_sampled_on(&self, device_id: u64) {
+        let mut ending = self.0.ending.lock();
+        if let Some((_, outcome)) = ending.devices.iter_mut().find(|(id, _)| *id == device_id) {
+            *outcome = DeviceOutcome::Sampled;
+        } else {
+            ending.devices.push((device_id, DeviceOutcome::Sampled));
+        }
+        ending.latest_device = Some(device_id);
     }
 
     /// Records that a device could not import the surface. The first refusal
-    /// is the one reported, and only when no device imported it.
+    /// on a given device is kept until that device imports the surface.
     pub fn refuse(&self, refusal: SurfaceRefusal) {
-        self.0.ending.lock().refusal.get_or_insert(refusal);
+        self.refuse_on(0, refusal);
+    }
+
+    /// Records that device `device_id` could not import the surface. Tracking
+    /// outcomes per device ensures a re-import refusal on a replacement device
+    /// after recovery (ADR-0444 §6) reaches the producer instead of being
+    /// masked by the lost device's earlier `Sampled` outcome.
+    pub fn refuse_on(&self, device_id: u64, refusal: SurfaceRefusal) {
+        let mut ending = self.0.ending.lock();
+        if let Some((_, outcome)) = ending.devices.iter_mut().find(|(id, _)| *id == device_id) {
+            if matches!(*outcome, DeviceOutcome::Sampled) {
+                *outcome = DeviceOutcome::Refused(refusal);
+            }
+        } else {
+            ending
+                .devices
+                .push((device_id, DeviceOutcome::Refused(refusal)));
+        }
+        ending.latest_device = Some(device_id);
     }
 }
 
@@ -641,6 +793,7 @@ impl fmt::Debug for SurfaceAccess {
         f.debug_struct("SurfaceAccess")
             .field("size", &self.0.size)
             .field("format", &self.0.format)
+            .field("buffer_key", &self.0.buffer_key)
             .finish_non_exhaustive()
     }
 }
@@ -651,10 +804,16 @@ impl Drop for Held {
         let Some(ended) = ending.ended.take() else {
             return;
         };
-        let end = match (ending.sampled, ending.refusal) {
-            (true, _) => SurfaceEnd::Sampled,
-            (false, Some(refusal)) => SurfaceEnd::Refused(refusal),
-            (false, None) => SurfaceEnd::Unused,
+        let end = match ending.latest_device.and_then(|latest| {
+            ending
+                .devices
+                .iter()
+                .find(|(id, _)| *id == latest)
+                .map(|(_, outcome)| *outcome)
+        }) {
+            Some(DeviceOutcome::Sampled) => SurfaceEnd::Sampled,
+            Some(DeviceOutcome::Refused(refusal)) => SurfaceEnd::Refused(refusal),
+            None => SurfaceEnd::Unused,
         };
         // The producer's code, run wherever the last clone dropped: a frame's
         // end, a GPU completion callback, a registry replacing a waiting

@@ -32,17 +32,19 @@ impl FramePainter {
                 buffers,
                 uniforms,
                 images,
+                external_textures,
                 luts,
                 scenes,
                 scene_images,
             ],
         ) = self.resources.memory_holders();
-        let mut holders: [&mut dyn MemoryHolder; 12] = [
+        let mut holders: [&mut dyn MemoryHolder; 13] = [
             layers,
             sample_attachments,
             buffers,
             uniforms,
             images,
+            external_textures,
             luts,
             scenes,
             scene_images,
