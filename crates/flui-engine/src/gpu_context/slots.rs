@@ -46,6 +46,19 @@ impl ContextSlot {
         }
     }
 
+    /// Marks bounds owed by newly registered external textures on this slot's
+    /// damage tracker (ADR-0463 §3).
+    pub(crate) fn mark_owed_pixel_rects(
+        &mut self,
+        rects: &[flui_foundation::geometry::Rect<i32>],
+        surface: (u32, u32),
+    ) {
+        match self {
+            Self::Offscreen(slot) => slot.mark_owed_pixel_rects(rects, surface),
+            Self::Window(slot) => slot.mark_owed_pixel_rects(rects, surface),
+        }
+    }
+
     /// The window the slot shows, if it is one.
     pub(crate) fn window_mut(&mut self) -> Option<&mut WindowSlot> {
         match self {
@@ -94,7 +107,7 @@ impl SlotRecord {
     /// unread counters, pending error-scope answers and scene images, and its
     /// textures' allocations. The images and the slot's frame waker stay for
     /// the next device, and the target is made again by the rebuild.
-    pub(crate) fn leave_device(&mut self) {
+    pub(crate) fn leave_device(&mut self, slot: SlotId) {
         self.timestamps = None;
         self.unread_counters = None;
         self.scene_images = SceneImageCache::default();
@@ -105,7 +118,7 @@ impl SlotRecord {
             window.forget_memory();
         }
         if let Some(kept) = self.textures.as_mut() {
-            kept.leave_device();
+            kept.leave_device(Some(slot));
         }
     }
 }

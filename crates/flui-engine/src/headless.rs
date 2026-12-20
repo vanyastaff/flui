@@ -1127,6 +1127,11 @@ impl RetainedCapture {
         reset_fonts: bool,
     ) -> Result<crate::executor::PresentOutcome, Error> {
         self.frame.begin_frame();
+        self.frame.apply_external_texture_damage(
+            self.painter.external_texture_registry_mut(),
+            None,
+            self.size,
+        );
         self.frame
             .select_font_source(&mut self.painter, source, reset_fonts);
         self.render_frame_inner(scene)

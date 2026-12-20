@@ -13,10 +13,10 @@ use flui_painting::{
 };
 use smallvec::SmallVec;
 
-use super::{LayerDispatcher, clip_is_disabled, validate_image_filter_parameters};
+use super::{LayerDispatcher, clip_is_disabled};
 use crate::painter::{ClipFrame, TransformScope, WalkScope};
 use crate::record::command_ir::{
-    GammaDirection, ImageFilterPass, ImageFilterSpec, LayerFilter, MorphOp, RecordError,
+    GammaDirection, ImageFilterPass, ImageFilterSpec, LayerFilter, RecordError,
 };
 use crate::record::filter_chain;
 
@@ -305,158 +305,47 @@ impl LayerDispatcher<'_> {
         self.painter.restore_layer();
     }
 
-    /// Push an image filter onto the effect stack.
+    /// Push an image filter onto the effect stack, lowered through
+    /// `filter_chain::lower` (the single `ImageFilter` conversion shared with
+    /// backdrop filters).
     pub(super) fn push_image_filter(&mut self, filter: &flui_painting::paint::ImageFilter) {
-        use flui_painting::paint::ImageFilter;
-
         self.flush_active_transform();
-        if let Err(error) = validate_image_filter_parameters(filter) {
-            self.painter.reject_image_filter_parameter(error);
-        }
         let matrix = self.painter.current_transform_matrix().m;
-
-        match filter {
-            ImageFilter::Blur {
-                sigma_x,
-                sigma_y,
-                tile_mode,
-            } => {
+        let mut passes: SmallVec<[ImageFilterPass; 4]> = SmallVec::new();
+        if let Err(refusal) =
+            filter_chain::lower(filter, glam::DMat2::IDENTITY, &matrix, &mut passes)
+        {
+            // Refused: the entry's scope takes the layer out, and the plain
+            // group is what it rewinds.
+            self.painter
+                .reject_image_filter(refusal.into_record_error());
+            self.painter.save_layer(None, &Paint::fill(Color::WHITE));
+            return;
+        }
+        match passes.as_slice() {
+            // Empty Compose or debug OverflowIndicator alone: open a plain
+            // group so save/restore stays balanced with no filter pass.
+            [] | [ImageFilterPass::Identity] => {
+                self.painter.save_layer(None, &Paint::fill(Color::WHITE));
+            }
+            // One or more color matrices fuse into the compositor's layer-filter
+            // pass without an extra filter transient.
+            _ if passes
+                .iter()
+                .all(|pass| matches!(pass, ImageFilterPass::ColorMatrix(_))) =>
+            {
+                let chain: crate::record::command_ir::LayerFilterChain = passes
+                    .into_iter()
+                    .map(|pass| match pass {
+                        ImageFilterPass::ColorMatrix(values) => LayerFilter::ColorMatrix(values),
+                        _ => unreachable!("checked all passes are ColorMatrix"),
+                    })
+                    .collect();
+                self.painter.save_layer_with_filter_chain(None, chain);
+            }
+            _ => {
                 self.painter
-                    .save_layer_with_image_filter(ImageFilterSpec::Blur {
-                        sigma_x: (*sigma_x as f32),
-                        sigma_y: (*sigma_y as f32),
-                        tile_mode: *tile_mode,
-                    });
-                tracing::trace!(
-                    sigma_x,
-                    sigma_y,
-                    ?tile_mode,
-                    "push_image_filter(Blur): GPU blur layer opened"
-                );
-            }
-            ImageFilter::Dilate { radius } => {
-                self.painter
-                    .save_layer_with_image_filter(ImageFilterSpec::Morph {
-                        radius: (*radius as f32),
-                        op: MorphOp::Dilate,
-                    });
-                tracing::trace!(
-                    radius,
-                    "push_image_filter(Dilate): GPU morphology dilate layer opened"
-                );
-            }
-            ImageFilter::Erode { radius } => {
-                self.painter
-                    .save_layer_with_image_filter(ImageFilterSpec::Morph {
-                        radius: (*radius as f32),
-                        op: MorphOp::Erode,
-                    });
-                tracing::trace!(
-                    radius,
-                    "push_image_filter(Erode): GPU morphology erode layer opened"
-                );
-            }
-            ImageFilter::Matrix(matrix) => {
-                // Full GPU color-matrix pass, no approximation.
-                self.painter
-                    .save_layer_with_filter(None, LayerFilter::ColorMatrix(matrix.values));
-                tracing::trace!(
-                    matrix = ?matrix.values,
-                    "push_image_filter(Matrix): GPU color-matrix filter layer"
-                );
-            }
-            ImageFilter::ColorAdjust(adjustment) => {
-                let matrix = adjustment.to_color_matrix();
-                self.painter
-                    .save_layer_with_filter(None, LayerFilter::ColorMatrix(matrix.values));
-                tracing::trace!(
-                    ?adjustment,
-                    "push_image_filter(ColorAdjust): GPU color-matrix filter layer"
-                );
-            }
-            ImageFilter::ColorLut(lut) => {
-                self.painter
-                    .save_layer_with_image_filter(ImageFilterSpec::Lut(lut.clone()));
-            }
-            ImageFilter::Compose(filters) => {
-                // Lowered at record time, depth first: the flat chain rides
-                // `ImageFilterSpec::Chain` to `restore_layer`, which emits one
-                // `DrawItem::Filter`. A layer's lengths are device pixels, so
-                // its base lengths map is the identity.
-                let mut passes: SmallVec<[ImageFilterPass; 4]> = SmallVec::new();
-                if let Err(refusal) =
-                    filter_chain::lower(filter, glam::DMat2::IDENTITY, &matrix, &mut passes)
-                {
-                    self.painter
-                        .reject_image_filter(refusal.into_record_error());
-                    passes.clear();
-                }
-
-                if passes.is_empty() {
-                    // Degenerate empty Compose: no filter math to apply.  Open a
-                    // plain group layer so that save/restore remains balanced without
-                    // emitting a `DrawItem::Filter` for a zero-length chain.
-                    let paint = Paint::fill(Color::WHITE);
-                    self.painter.save_layer(None, &paint);
-                    tracing::trace!(
-                        "push_image_filter(Compose): empty Compose — opened plain group"
-                    );
-                } else if passes
-                    .iter()
-                    .all(|pass| matches!(pass, ImageFilterPass::ColorMatrix(_)))
-                {
-                    let chain: crate::record::command_ir::LayerFilterChain = passes
-                        .into_iter()
-                        .map(|pass| match pass {
-                            ImageFilterPass::ColorMatrix(values) => {
-                                LayerFilter::ColorMatrix(values)
-                            }
-                            _ => unreachable!("checked all passes are ColorMatrix"),
-                        })
-                        .collect();
-                    let count = chain.len();
-                    self.painter.save_layer_with_filter_chain(None, chain);
-                    tracing::trace!(
-                        "push_image_filter(Compose): {} colour-matrix passes routed to fused LayerFilterChain",
-                        count,
-                    );
-                } else {
-                    self.painter
-                        .save_layer_with_image_filter(ImageFilterSpec::Chain(passes));
-                    tracing::trace!(
-                        "push_image_filter(Compose): {} flattened passes",
-                        filters.len(),
-                    );
-                }
-            }
-            ImageFilter::Transform { .. } => {
-                let mut passes: SmallVec<[ImageFilterPass; 4]> = SmallVec::new();
-                match filter_chain::lower(filter, glam::DMat2::IDENTITY, &matrix, &mut passes) {
-                    Ok(()) => self
-                        .painter
-                        .save_layer_with_image_filter(ImageFilterSpec::Chain(passes)),
-                    Err(refusal) => {
-                        // Refused: the entry's scope takes the layer out, and the
-                        // plain group is what it rewinds.
-                        self.painter
-                            .reject_image_filter(refusal.into_record_error());
-                        self.painter.save_layer(None, &Paint::fill(Color::WHITE));
-                    }
-                }
-            }
-            #[cfg(debug_assertions)]
-            ImageFilter::OverflowIndicator {
-                overflow_h,
-                overflow_v,
-                ..
-            } => {
-                let paint = Paint::fill(Color::WHITE);
-                self.painter.save_layer(None, &paint);
-                tracing::debug!(
-                    "push_image_filter(OverflowIndicator): h={:.1}, v={:.1}",
-                    overflow_h,
-                    overflow_v,
-                );
+                    .save_layer_with_image_filter(ImageFilterSpec::Chain(passes));
             }
         }
     }

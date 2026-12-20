@@ -431,3 +431,76 @@ fn a_frame_that_left_a_list_out_warns_once() {
         assert_eq!(warnings.load(Ordering::Relaxed), 1, "none without a fault");
     });
 }
+
+/// Registering an external texture that an earlier frame left out marks that
+/// chunk's bounds owed on the slot's `DamageTracker` so the next frame redraws
+/// the previously blank region with no scene change, and never loops
+/// (ADR-0463 §3).
+///
+/// Red-check: drop `promote_owed_on_register` in `ExternalTextureRegistry`,
+/// and the frame after registering answers `NoDamage` while the region stays
+/// black.
+#[test]
+fn registering_a_missing_external_texture_redraws_its_owed_bounds() {
+    use crate::executor::PresentOutcome;
+    use crate::frame::damage::FramePlan;
+
+    let Some(mut capture) = capture() else {
+        return;
+    };
+    capture.require_intermediate();
+    let missing_id = TextureId::new(77_001);
+    let mut canvas = Canvas::new();
+    canvas.draw_texture(
+        missing_id,
+        Rect::from_xywh(8.0, 8.0, 24.0, 24.0),
+        None,
+        FilterQuality::None,
+        1.0,
+    );
+    let scene = scene_around(|builder| {
+        builder.add_picture(canvas.finish());
+    });
+    assert_eq!(
+        capture
+            .render_scene(&scene)
+            .expect("frame 1 presents with missing texture left out"),
+        PresentOutcome::Presented
+    );
+    let pixels = capture.read_rgba().expect("readback 1");
+    assert_eq!(
+        px(&pixels, 16, 16),
+        BLACK,
+        "missing texture region is blank"
+    );
+    assert_eq!(px(&pixels, 41, 41), GREEN, "sibling draws");
+    let (count, first) = left_out_of(&capture);
+    assert_eq!(count, 1);
+    assert_eq!(first.map(|left| left.kind), Some(LayerFault::External));
+
+    // Register the texture with no scene change and no manual damage mark.
+    capture.set_solid_texture(missing_id, [255, 0, 0, 255]);
+    assert_eq!(
+        capture
+            .render_scene(&scene)
+            .expect("frame 2 redraws the owed bounds"),
+        PresentOutcome::Presented
+    );
+    assert!(
+        matches!(capture.last_plan(), Some(FramePlan::RetainedPartial(_))),
+        "only the owed bounds repaint: {:?}",
+        capture.last_plan()
+    );
+    assert_eq!(left_out_of(&capture).0, 0, "no longer left out");
+    let pixels = capture.read_rgba().expect("readback 2");
+    assert_eq!(px(&pixels, 16, 16), [255, 0, 0, 255], "texture now draws");
+    assert_eq!(px(&pixels, 41, 41), GREEN, "sibling kept");
+
+    // A third frame with nothing changed skips (no repaint loop).
+    assert_eq!(
+        capture
+            .render_scene(&scene)
+            .expect("frame 3 skips when clean"),
+        PresentOutcome::NoDamage
+    );
+}

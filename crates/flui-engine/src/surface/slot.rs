@@ -690,6 +690,16 @@ impl WindowSlot {
         self.configured.as_ref().map(Configured::target)
     }
 
+    /// Marks bounds owed by newly registered external textures on this
+    /// window's damage tracker (ADR-0463 §3).
+    pub(crate) fn mark_owed_pixel_rects(
+        &mut self,
+        rects: &[flui_foundation::geometry::Rect<i32>],
+        surface: (u32, u32),
+    ) {
+        self.frame.mark_owed_pixel_rects(rects, surface);
+    }
+
     /// Render `scene`, the frame `frame` stamps, with `painter` (retargeted
     /// to [`Self::target_format`]) and present it, repainting at least
     /// `damage`; `timestamps` times the frame on the GPU and `clock` its

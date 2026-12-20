@@ -1,6 +1,6 @@
 # ADR-0463: A layer that fails to record is left out of its frame, and the walk restores the state it entered with
 
-- **Status:** Accepted (2026-12-18)
+- **Status:** Implemented (2026-12-20)
 - **Date:** 2026-12-16
 - **Related:** [ADR-0306](ADR-0306-display-list-commands-hold-local-geometry-under-interned-transforms.md)
   (its context row on a non-finite rectangle states the rule this record changes),
@@ -92,8 +92,9 @@ shader fill does, that segment is taken back as the open one), every arena and t
 segment is truncated to its mark (`DrawSegment::rewind` beside the capture's slicing), which
 gives back the budget's charges for what it truncated, and the state stack and the walk's
 scopes are reinstalled as they were. Clip-table entries the list added stay unreferenced and go
-with the frame; the glyph slots it retained stay retained for the frame
-([gaps](../gaps.md#the-engines-limits-its-code-does-not-lift-yet)).
+with the frame; the glyph slots only the scope pinned this frame are released
+(`GlyphAtlas::release_scope`) and moved to the head of their page's recency queue so an atlas at
+the device limit can evict them within the same frame.
 
 A list may not close what was open where it began: its scope holds a floor on the state stack
 (`GpuStateStack::hold_floor`) and on the compositor (`LayerFloor`), below which `restore` and
@@ -136,9 +137,8 @@ and the node's next change damages its region.
 
 An `External` fault for an unregistered texture can clear without a change of the scene, so its
 bounds are owed to the slot's `DamageTracker` (ADR-0460 §3) when the external texture registry
-registers that id, the registry keeping those owed bounds per slot, replaced each frame the slot
-records. This part is decided and not built
-([gaps](../gaps.md#accepted-adr-sections-not-built-yet)).
+registers that id, the registry keeping those owed bounds per slot, replaced each full frame the
+slot records (`ExternalTextureRegistry::note_missing_texture` and `drain_owed_damage`).
 
 ### §4. Report
 
@@ -172,8 +172,9 @@ of and ignores, never a restore of another scope's save.
 
 A full frame walks with the surface as its cull, as a partial frame walks with its damage: a
 slot or a chunk nothing of which lands on the surface, under the clips above it, is not entered.
-The cull's path of folded chains (`flui_layer::SubtreeCull`) holds its first eight nodes inline,
-so the cull a warm full frame now takes asks the heap for nothing on a scene of that depth.
+`flui_layer::SubtreeCull` holds eight nodes inline for one-shot culls and reuses a
+`SubtreeCullScratch` path buffer kept on `FramePainter` (`SceneVersion::subtree_cull_with`) so a
+warm walk of any depth asks the heap for nothing.
 
 ### Consequences
 
@@ -239,7 +240,15 @@ so the cull a warm full frame now takes asks the heap for nothing on a scene of 
 - A pop without a push leaves the painter's save depth unchanged
   (`a_pop_without_a_push_leaves_the_save_depth_unchanged`).
 - A full frame does not enter a list outside the window
-  (`a_full_frame_does_not_enter_a_node_outside_the_window`).
+  (`a_full_frame_does_not_enter_a_node_outside_the_window`), and a warm walk deeper than eight
+  boundaries allocates nothing (`a_warm_walk_deeper_than_eight_boundaries_allocates_nothing`).
+- Registering a previously unregistered external texture redraws its owed bounds on the next
+  frame without a scene change and never loops
+  (`registering_a_missing_external_texture_redraws_its_owed_bounds`).
+- A rewound scope releases the glyph slots only it pinned this frame
+  (`a_rewound_chunk_releases_its_glyph_slot_pins`), and a faulting list inside a mesh surface's
+  subtree is left out while its sibling draws
+  (`a_fault_inside_a_mesh_surface_is_left_out_and_its_sibling_draws`).
 - `rg` finds no `clip_frames`, `transform_scopes` or `followers` field in `crates/flui-engine`.
 
 ## Pros and cons of the options

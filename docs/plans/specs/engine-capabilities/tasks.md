@@ -63,7 +63,7 @@
 | T31. Границы модулей движка | нет (ARCHITECTURE.md) | [ADR-0458](../../../adr/ADR-0458-flui-engines-top-level-modules-form-layers-and-import-only-downward.md), предложен | не начата: код после слияния T1 | T1 |
 | T32. Отчёт о понижении устройства | EC21 | не нужен | сделана (`DeviceReport`, `AppHandle::device_report`, `BackendRefusal`; `the_report_names_each_limit_the_adapter_lowered`, `the_probed_device_reports_the_adapter_and_limits_it_was_granted`, `the_handle_reports_the_device_the_windows_draw_on`, `each_backend_refusal_reaches_the_host_with_wgpus_words`) | нет |
 | T33. Устойчивость золотых кадров | EC13 | ADR-0400 §6 | не начата | нет |
-| T34. Обход слоёв: кусок с ошибкой вне кадра, одна стопка состояния | нет | [ADR-0463](../../../adr/ADR-0463-a-layer-that-fails-to-record-is-left-out-of-its-frame-and-the-walk-restores-the-state-it-entered-with.md), принят | сделана, кроме долга внешней текстуры у реестра (§3), освобождения слотов глифов, одного преобразования `ImageFilter`, охранника `offscreen.rs` и теста в поверхности сетки: записи в `docs/gaps.md`; проверка в разделе задачи | нет |
+| T34. Обход слоёв: кусок с ошибкой вне кадра, одна стопка состояния | нет | [ADR-0463](../../../adr/ADR-0463-a-layer-that-fails-to-record-is-left-out-of-its-frame-and-the-walk-restores-the-state-it-entered-with.md), реализован | сделана (долг внешней текстуры у реестра §3, освобождение слотов глифов при откате, одно преобразование `ImageFilter`, тест ошибки в поверхности сетки, `first_left_out` в `frame telemetry` и `SubtreeCullScratch` без аллокаций глубже 8 узлов); остаётся охранник `offscreen.rs` (ждёт ADR-0458, запись в `docs/gaps.md`) | нет |
 | T35. Запись и воспроизведение: мёртвое состояние и привязки тёплого кадра | нет | не нужен | сделана: убраны мёртвые `reclip`/`same_clip`, одна текстура рампы градиентов на кадр (`GradientStopRamp`), привязки `clip_table`, `tess_clip` и `background_clear` с динамическим смещением, обновление внешних текстур на месте и кэш их групп привязок, счётчик `GpuWork::bind_group_creations` (`warm_frame_creates_no_textures_or_bind_groups`, `twenty_gradient_segments_sample_their_own_stop_rows_across_ordered_and_early_z`) | T1, T13 |
 | T36. Граф проходов: мёртвое планирование, корзины размеров | нет | не нужен | не начата | T1 |
 | T37. Оффскрины слоёв по содержимому и свёртка непрозрачности | нет | не нужен (внутри ADR-0102 §6) | код на ветке `engine/layer-offscreen-and-opacity`: `offscreen_layer_bounds` (`2 304 B` на иконке 24×24 в 3840×2160 против `33 177 600 B` у `BlendMode::Src`), прообраз выхода для `Blur`/`Dilate`/`Erode`/`Transform`/`Compose` в частичном кадре и при не-`Decal` размытии, свёртка `alpha == 0.0` и непересекающихся `SrcOver`-примитивов внутри `ClipChain::axis_aligned_interior`, точный порог `>= 1.0` без `f32::EPSILON` (раздел T37, «Проверка сделанного») | T1 |
@@ -1951,9 +1951,15 @@
   `rsuperellipse_sdf_matches_cpu_path_and_handles_anisotropic_normals_and_tiny_radii` переведены
   с ошибки кадра на исход «вне кадра» (кадр показан, список не нарисован) и на отсечение полного
   кадра; ожидания `Limit`, маски без понижения и ошибки закрытия маски оставлены.
-- **Не сделано (в `docs/gaps.md`):** долг границ внешней текстуры у реестра (§3), освобождение
-  слотов глифов, одно преобразование `ImageFilter`, охранник `offscreen.rs`, тест ошибки в
-  поверхности сетки, `first_left_out` в событии телеметрии, путь отсечения глубже восьми узлов.
+- **Не сделано (в `docs/gaps.md`):** охранник `offscreen.rs` (ждёт переезда модулей по ADR-0458).
+  Достроены сверх первой партии: долг границ внешней текстуры у `ExternalTextureRegistry` (§3,
+  `registering_a_missing_external_texture_redraws_its_owed_bounds`), освобождение слотов глифов
+  на откате `ChunkScope` (`GlyphAtlas::release_scope`,
+  `a_rewound_chunk_releases_its_glyph_slot_pins`), единое преобразование `ImageFilter` через
+  `filter_chain::lower`, тест ошибки внутри `MeshSurfaceLayer`
+  (`a_fault_inside_a_mesh_surface_is_left_out_and_its_sibling_draws`), поля `first_left_out_*` в
+  событии `frame telemetry` и `flui-devtools`, и `SubtreeCullScratch` + `WalkScratch` без
+  аллокаций глубже восьми границ (`a_warm_walk_deeper_than_eight_boundaries_allocates_nothing`).
 
 ### T35. Запись и воспроизведение: мёртвое состояние и привязки тёплого кадра
 

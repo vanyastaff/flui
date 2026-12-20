@@ -200,6 +200,24 @@ impl DamageTracker {
         }
     }
 
+    /// Adds the whole-pixel `rect` (clamped to `surface`) to the damaged area;
+    /// an empty rect, or one off the surface, is a no-op.
+    pub(crate) fn mark_pixel_rect(&mut self, rect: Rect<i32>, surface: (u32, u32)) {
+        if rect.right() <= rect.left() || rect.bottom() <= rect.top() {
+            return;
+        }
+        let rect_f64 = Rect::from_min_max(
+            flui_foundation::geometry::Point::new(f64::from(rect.left()), f64::from(rect.top())),
+            flui_foundation::geometry::Point::new(
+                f64::from(rect.right()),
+                f64::from(rect.bottom()),
+            ),
+        );
+        if let Ok(Some(damage_rect)) = DamageRect::try_enclosing(rect_f64, surface) {
+            self.mark_rect(damage_rect);
+        }
+    }
+
     /// Adds the whole pixels `rect` touches on a `surface` of
     /// `(width, height)`. An empty rect, or one off the surface, is a no-op;
     /// a rect that is not finite owes a full repaint.

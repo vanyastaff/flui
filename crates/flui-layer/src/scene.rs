@@ -23,6 +23,7 @@ pub use owner::{
 };
 pub use version::{
     AnnotationScratch, EntryAddress, LeaderPlacement, SceneNode, SceneVersion, SubtreeCull,
+    SubtreeCullScratch,
 };
 
 use crate::tree::LayerTree;

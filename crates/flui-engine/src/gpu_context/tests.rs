@@ -1198,7 +1198,7 @@ fn a_frame_unwound_with_lent_textures_leaves_the_slot_its_images() {
 
     // What an unwind between the lend and the take-back leaves.
     let context = executor.backend_mut();
-    context.prepare_textures(slot);
+    context.prepare_textures(slot, (32, 32));
     let mut painter = context.take_painter(
         wgpu::TextureFormat::Rgba8Unorm,
         (8, 8),

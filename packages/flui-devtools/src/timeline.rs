@@ -806,6 +806,13 @@ fn produced_event(frame: &crate::ProducedFrame) -> TimelineEvent {
         args["ktx2_levels_decoded"] = json!(raster.ktx2_levels_decoded);
         args["ktx2_images_refused"] = json!(raster.ktx2_images_refused);
         args["chunks_left_out"] = json!(raster.chunks_left_out);
+        if let Some(first) = raster.first_left_out {
+            args["first_left_out_kind"] = json!(first.kind.name());
+            args["first_left_out_x"] = json!(first.bounds.left());
+            args["first_left_out_y"] = json!(first.bounds.top());
+            args["first_left_out_width"] = json!(first.bounds.width());
+            args["first_left_out_height"] = json!(first.bounds.height());
+        }
         args["color_glyphs_unplaced"] = json!(raster.color_glyphs_unplaced);
         args["svg_glyphs_drawn_as_fallback"] = json!(raster.svg_glyphs_drawn_as_fallback);
         args["dashed_strokes_drawn_solid"] = json!(raster.dashed_strokes_drawn_solid);

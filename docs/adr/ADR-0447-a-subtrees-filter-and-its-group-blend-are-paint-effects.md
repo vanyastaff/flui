@@ -1121,7 +1121,7 @@ Three rules follow:
   backdrop filter always filters what is behind it.
 - **The engine checks what a type cannot.** No `ImageFilter` holds a length that is NaN,
   infinite or negative, or a matrix cell that is not finite, so the arms that refuse them are
-  deleted: those of `validate_image_filter_parameters`, the colour-matrix arm of
+  deleted: those of `filter_chain::stated_length`, the colour-matrix arm of
   `ImageFilterSpec::validate` and the matrix test of `ImageSourceFilter::from_filter`. The
   check of a length an `f32` cannot hold, or one that narrows to zero, once §5 has scaled it,
   stays.

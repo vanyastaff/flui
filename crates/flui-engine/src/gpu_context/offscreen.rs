@@ -72,6 +72,16 @@ impl OffscreenSlot {
         Ok((self.format, self.size))
     }
 
+    /// Marks bounds owed by newly registered external textures on this
+    /// slot's damage tracker (ADR-0463 §3).
+    pub(crate) fn mark_owed_pixel_rects(
+        &mut self,
+        rects: &[flui_foundation::geometry::Rect<i32>],
+        surface: (u32, u32),
+    ) {
+        self.frame.mark_owed_pixel_rects(rects, surface);
+    }
+
     /// What the pass of the slot's last frame did; `None` when it committed
     /// none.
     pub(crate) fn counters(&self) -> Option<RasterCounters> {

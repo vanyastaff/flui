@@ -9,7 +9,6 @@
 //! pins about partial frames runs through this one implementation.
 
 use crate::device::domain::DeviceDomain;
-#[cfg(test)]
 use flui_foundation::geometry::Rect;
 use std::sync::Arc;
 
@@ -96,6 +95,7 @@ fn record_passes(
         // Reset per-frame clip/transform/opacity/layer state so that
         // partial-damage scissors from frame N cannot leak into frame N+1.
         backend.painter_mut().begin_frame_in_scope();
+        backend.painter_mut().clear_missing_textures();
         return crate::layers::walk::record_scene(scene.version(), None, reads, &mut backend);
     };
     let mut recorded = RasterCounters::default();
@@ -374,6 +374,28 @@ impl FrameProtocol {
             self.font_source = source;
             self.damage.mark_full(RASTER_RESET);
         }
+    }
+
+    /// Marks whole-pixel `rects` owed by newly registered external textures on
+    /// this presentation's damage tracker (ADR-0463 §3).
+    pub(crate) fn mark_owed_pixel_rects(&mut self, rects: &[Rect<i32>], surface: (u32, u32)) {
+        for &rect in rects {
+            self.damage.mark_pixel_rect(rect, surface);
+        }
+    }
+
+    /// Drains any bounds owed by `registry` for `slot` whose missing textures
+    /// have now registered and marks them on this presentation's damage
+    /// tracker (ADR-0463 §3).
+    #[cfg(test)]
+    pub(crate) fn apply_external_texture_damage(
+        &mut self,
+        registry: &mut crate::resources::external_textures::ExternalTextureRegistry,
+        slot: Option<crate::executor::SlotId>,
+        surface: (u32, u32),
+    ) {
+        let rects = registry.drain_owed_damage(slot);
+        self.mark_owed_pixel_rects(&rects, surface);
     }
 
     /// Adds the whole pixels `rect` touches on a surface of `surface` to the

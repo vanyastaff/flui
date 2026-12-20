@@ -55,8 +55,9 @@ impl GpuContext {
 
     /// Put `slot`'s external textures on the current device before its frame
     /// takes the painter, flushing any partial staging writes if an upload
-    /// panics.
-    pub(super) fn prepare_textures(&mut self, slot: SlotId) -> bool {
+    /// panics, and hand any bounds newly registered textures owed this slot to
+    /// its damage tracker (ADR-0463 §3).
+    pub(super) fn prepare_textures(&mut self, slot: SlotId, size: (u32, u32)) -> bool {
         let Some(kept) = self
             .slots
             .get_mut(slot)
@@ -73,7 +74,7 @@ impl GpuContext {
         let domain = &self.domain;
         let mut caught = FirstPanic::new();
         let wrote = caught.contain(|| {
-            let wrote = kept.prepare(domain);
+            let wrote = kept.prepare(domain, Some(slot));
             #[cfg(test)]
             assert!(!upload_panics, "injected panic after a slot's uploads");
             wrote
@@ -83,6 +84,14 @@ impl GpuContext {
             caught.resume();
         }
         let wrote = wrote.unwrap_or(true);
+        if let Some(record) = self.slots.get_mut(slot)
+            && let Some(kept) = record.textures.as_mut()
+        {
+            let owed = kept.drain_owed_damage(slot);
+            if !owed.is_empty() {
+                record.target.mark_owed_pixel_rects(&owed, size);
+            }
+        }
         #[cfg(test)]
         {
             self.faults.texture_writes += usize::from(wrote);
@@ -141,23 +150,36 @@ impl GpuContext {
     }
 
     /// Take `slot`'s external textures back from `painter`, restoring the
-    /// painter's own registry from [`Self::lend_textures`].
+    /// painter's own registry from [`Self::lend_textures`]. If `slot` had no
+    /// registry of its own yet and left out an unregistered texture, moves
+    /// those owed bounds onto `slot` so registering that id later damages its
+    /// tracker (ADR-0463 §3).
     pub(super) fn take_back_textures(
         &mut self,
         slot: SlotId,
         painter: &mut FramePainter,
         own: Option<ExternalTextureRegistry>,
     ) {
-        let Some(mut registry) = own else {
+        painter.set_active_slot(None);
+        if let Some(mut registry) = own {
+            painter.swap_external_textures(&mut registry);
+            if let Some(kept) = self
+                .slots
+                .get_mut(slot)
+                .and_then(|record| record.textures.as_mut())
+            {
+                kept.take_back(registry);
+            }
             return;
-        };
-        painter.swap_external_textures(&mut registry);
-        if let Some(kept) = self
-            .slots
-            .get_mut(slot)
-            .and_then(|record| record.textures.as_mut())
+        }
+        let owed = painter.take_slot_owed_textures(Some(slot));
+        if !owed.is_empty()
+            && let Some(record) = self.slots.get_mut(slot)
         {
-            kept.take_back(registry);
+            record
+                .textures
+                .get_or_insert_default()
+                .set_owed_bounds(slot, owed);
         }
     }
 }

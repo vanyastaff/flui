@@ -69,7 +69,10 @@ fn a_chunk_left_out_does_not_latch_the_budget_so_the_next_sibling_charges() {
             .budget
             .record_error(RecordError::Geometry(GeometryError::InvalidExtent));
         assert!(painter.scope_faulted(), "the fault is the scope's");
-        assert_eq!(scope.finish(painter, None), Some(LayerFault::Geometry));
+        assert_eq!(
+            scope.finish(painter, None).map(|fault| fault.kind),
+            Some(LayerFault::Geometry)
+        );
         assert!(
             painter.current_segment.budget.error().is_none(),
             "the latch never held the fault"
@@ -125,7 +128,10 @@ fn a_fault_after_a_save_layer_takes_the_layer_back() {
             .record_error(RecordError::External(ExternalTextureError::Unknown {
                 id: 7,
             }));
-        assert_eq!(scope.finish(painter, None), Some(LayerFault::External));
+        assert_eq!(
+            scope.finish(painter, None).map(|fault| fault.kind),
+            Some(LayerFault::External)
+        );
         assert_eq!(depths(painter), entry, "the layer and the save are closed");
         sibling(painter);
     });
@@ -157,7 +163,10 @@ fn a_fault_after_a_seal_takes_the_marked_segment_back() {
             .current_segment
             .budget
             .record_error(RecordError::Geometry(GeometryError::InvalidExtent));
-        assert_eq!(scope.finish(painter, None), Some(LayerFault::Geometry));
+        assert_eq!(
+            scope.finish(painter, None).map(|fault| fault.kind),
+            Some(LayerFault::Geometry)
+        );
         assert_eq!(depths(painter), entry, "the draw order is as it was");
         sibling(painter);
     });
@@ -187,7 +196,10 @@ fn an_unknown_color_filter_variant_leaves_its_layer_out_with_a_named_kind() {
         painter.save();
         LayerDispatcher::new(painter)
             .refuse_color_filter(&flui_painting::paint::ColorFilter::LinearToSrgbGamma);
-        assert_eq!(scope.finish(painter, None), Some(LayerFault::ImageFilter));
+        assert_eq!(
+            scope.finish(painter, None).map(|fault| fault.kind),
+            Some(LayerFault::ImageFilter)
+        );
         assert_eq!(depths(painter), entry, "the entry's save is taken back");
         assert!(painter.current_segment.budget.error().is_none());
         sibling(painter);
@@ -367,7 +379,10 @@ fn content_before_a_list_survives_the_rewind_of_a_seal_its_layer_made() {
             .current_segment
             .budget
             .record_error(RecordError::Geometry(GeometryError::InvalidExtent));
-        assert_eq!(scope.finish(painter, None), Some(LayerFault::Geometry));
+        assert_eq!(
+            scope.finish(painter, None).map(|fault| fault.kind),
+            Some(LayerFault::Geometry)
+        );
         assert_eq!(depths(painter), entry);
     });
     assert_eq!(pixel_at(&rgba, SIZE, 8, 40), GREEN, "drawn before the list");
@@ -396,7 +411,10 @@ fn a_fault_inside_a_lists_layer_reaches_the_list_through_its_restore() {
             }));
         painter.restore_layer();
         fill(painter, Rect::from_xywh(0.0, 24.0, 24.0, 8.0), Color::RED);
-        assert_eq!(scope.finish(painter, None), Some(LayerFault::External));
+        assert_eq!(
+            scope.finish(painter, None).map(|fault| fault.kind),
+            Some(LayerFault::External)
+        );
         assert_eq!(depths(painter), entry);
         sibling(painter);
     });
@@ -440,7 +458,10 @@ fn a_rewind_gives_back_what_a_kept_sibling_segment_charged() {
             .record_error(RecordError::External(ExternalTextureError::Unknown {
                 id: 7,
             }));
-        assert_eq!(scope.finish(painter, None), Some(LayerFault::External));
+        assert_eq!(
+            scope.finish(painter, None).map(|fault| fault.kind),
+            Some(LayerFault::External)
+        );
         let kept = painter.current_segment.charged_footprint().0;
         assert_eq!(
             painter.current_segment.budget.charges(),
@@ -506,5 +527,96 @@ fn left_out_bounds_are_in_the_frames_pixels_where_a_list_stands_in_others() {
         assert_eq!(painter.left_out_bounds(local), clip, "mesh surface");
         painter.end_mesh_surface();
         painter.restore();
+    });
+}
+
+/// A rewound `ChunkScope` releases glyph slots that only the rewound list
+/// pinned this frame, while keeping pins held by an earlier sibling in the
+/// same frame (ADR-0463 §1).
+///
+/// Red-check: drop `self.glyph_atlas.release_scope()` in `rewind_to`, and the
+/// rewound list's glyph stays pinned for the rest of the frame.
+#[test]
+fn a_rewound_chunk_releases_its_glyph_slot_pins() {
+    use flui_painting::FontCollection;
+    use flui_painting::testing::colrv1_gradient_font;
+    use flui_painting::typography::{TextSpan, TextStyle};
+
+    let (device, queue) = test_device_and_queue();
+    let fonts = FontCollection::new();
+    fonts
+        .register_font(colrv1_gradient_font())
+        .expect("generated test font registers");
+    let style = TextStyle::new()
+        .with_font_size(24.0)
+        .with_font_family("ColrTest");
+    let sibling_para =
+        crate::tests::support::shaped_paragraph(&fonts, TextSpan::styled("A", style.clone()));
+    let faulted_para =
+        crate::tests::support::shaped_paragraph(&fonts, TextSpan::styled("B", style));
+
+    let _ = render_to_rgba(&device, &queue, SIZE, wgpu::Color::BLACK, |painter| {
+        let ok_scope = painter.begin_list();
+        painter.glyph_atlas.log_slots();
+        painter.draw_paragraph(&sibling_para, Point::new(0.0, 0.0), Color::WHITE);
+        let sibling_keys = painter
+            .glyph_atlas
+            .take_slot_log()
+            .expect("sibling glyphs logged");
+        assert!(
+            !sibling_keys.is_empty(),
+            "precondition: sibling glyph placed"
+        );
+        assert_eq!(ok_scope.finish(painter, None), None);
+        for (key, _) in &sibling_keys {
+            assert!(
+                painter.glyph_atlas.is_pinned_this_frame(*key),
+                "completed sibling's glyph stays pinned"
+            );
+        }
+
+        let bad_scope = painter.begin_list();
+        painter.glyph_atlas.log_slots();
+        painter.draw_paragraph(&sibling_para, Point::new(0.0, 0.0), Color::WHITE);
+        painter.draw_paragraph(&faulted_para, Point::new(24.0, 0.0), Color::WHITE);
+        let bad_keys = painter
+            .glyph_atlas
+            .take_slot_log()
+            .expect("faulted list's glyphs logged");
+        let faulted_only: Vec<_> = bad_keys
+            .iter()
+            .map(|(key, _)| *key)
+            .filter(|key| !sibling_keys.iter().any(|(sibling, _)| sibling == key))
+            .collect();
+        assert!(
+            !faulted_only.is_empty(),
+            "precondition: faulted list placed a distinct glyph"
+        );
+        for key in &faulted_only {
+            assert!(
+                painter.glyph_atlas.is_pinned_this_frame(*key),
+                "pinned while the scope is open"
+            );
+        }
+        painter
+            .current_segment
+            .budget
+            .record_error(RecordError::Geometry(GeometryError::InvalidRadius));
+        assert_eq!(
+            bad_scope.finish(painter, None).map(|fault| fault.kind),
+            Some(LayerFault::Geometry)
+        );
+        for (key, _) in &sibling_keys {
+            assert!(
+                painter.glyph_atlas.is_pinned_this_frame(*key),
+                "sibling's pin survives a later list's rewind"
+            );
+        }
+        for key in &faulted_only {
+            assert!(
+                !painter.glyph_atlas.is_pinned_this_frame(*key),
+                "rewound list's glyph pin is released for same-frame eviction"
+            );
+        }
     });
 }
