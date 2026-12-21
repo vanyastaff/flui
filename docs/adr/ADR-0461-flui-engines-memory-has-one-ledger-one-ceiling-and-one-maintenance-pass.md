@@ -252,7 +252,7 @@ when a cached draw is reused; and `GrDrawOpAtlas::processEviction`
 atlas-wide generation. The generation here is per entry, so an eviction of one glyph does not
 miss the draws of its neighbours, and no callback runs inside a holder's eviction.
 
-Count bounds stay where they bound a lookup rather than memory: the path cache's 512 entries, 256
+Count bounds stay where they bound a lookup rather than memory: the path cache's 4096 entries, 256
 3D meshes, 32 colour LUTs, the two early-Z attachments and the image atlas's four pages.
 
 ### §4. One pass, and pressure
