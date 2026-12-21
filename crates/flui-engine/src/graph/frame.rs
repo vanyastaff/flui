@@ -700,6 +700,7 @@ impl FrameGraphBuilder<'_> {
                 ImageFilterPass::Lut(_) => "Color LUT",
                 ImageFilterPass::ColorMatrix(_) => "Color Matrix",
                 ImageFilterPass::Resample { .. } | ImageFilterPass::Projective(_) => "Resample",
+                ImageFilterPass::Program(_) => "Fragment Program",
             };
             for size in pass_target_sizes(pass, dim, next_dim, BlurTerminal::FullRes) {
                 current = self.filter_step(label, current, size).texture;
@@ -820,7 +821,9 @@ pub(crate) fn pass_target_sizes(
             *sigma_x, *sigma_y, *tile_mode, dim, terminal,
         ),
         ImageFilterPass::Morph { .. } => smallvec::smallvec![dim, dim],
-        ImageFilterPass::Lut(_) | ImageFilterPass::ColorMatrix(_) => smallvec::smallvec![dim],
+        ImageFilterPass::Lut(_) | ImageFilterPass::ColorMatrix(_) | ImageFilterPass::Program(_) => {
+            smallvec::smallvec![dim]
+        }
         ImageFilterPass::Resample { .. } | ImageFilterPass::Projective(_) => {
             smallvec::smallvec![next_dim]
         }
@@ -872,7 +875,9 @@ pub(crate) fn chain_cost<'a>(
                     .ok_or_else(overflow)?;
                 (read.checked_mul(taps).ok_or_else(overflow)?, 2)
             }
-            ImageFilterPass::ColorMatrix(_) | ImageFilterPass::Lut(_) => (read, 1),
+            ImageFilterPass::ColorMatrix(_)
+            | ImageFilterPass::Lut(_)
+            | ImageFilterPass::Program(_) => (read, 1),
             ImageFilterPass::Resample { filter, .. } => {
                 (written.checked_mul(filter.taps()).ok_or_else(overflow)?, 1)
             }

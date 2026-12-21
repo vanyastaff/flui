@@ -112,13 +112,20 @@ pub(crate) fn lower<A>(
 where
     A: smallvec::Array<Item = ImageFilterPass>,
 {
-    let mut lowering = Lowering { lengths, matrix };
+    let program_lengths = DMat2::from_cols_array(&[matrix[0], matrix[1], matrix[4], matrix[5]]);
+    let mut lowering = Lowering {
+        lengths,
+        program_lengths,
+        matrix,
+    };
     lowering.leaf_or_compose(filter, 0, out)
 }
 
 struct Lowering<'m> {
     /// The lengths map in force at the next leaf.
     lengths: DMat2,
+    /// Node-to-device lengths map for `ImageFilter::Program` (ADR-0447 §5, ADR-0467 §2).
+    program_lengths: DMat2,
     matrix: &'m [f64; 16],
 }
 
@@ -197,7 +204,50 @@ impl Lowering<'_> {
                     }));
                 }
                 self.lengths = lengths;
+                let program_lengths = map.matrix2.inverse() * self.program_lengths;
+                if !program_lengths.is_finite() {
+                    return Err(Refusal::Geometry(GeometryError::NonFinite {
+                        context: "image filter lengths",
+                    }));
+                }
+                self.program_lengths = program_lengths;
                 ImageFilterPass::Resample { map, filter }
+            }
+            ImageFilter::Program { shader, reach } => {
+                if !shader.is_finite() {
+                    return Err(Refusal::Geometry(GeometryError::NonFinite {
+                        context: "program image filter shader",
+                    }));
+                }
+                let cols = self.program_lengths.to_cols_array();
+                let (rx, ry) = reach
+                    .mapped_device_reach(cols[0], cols[1], cols[2], cols[3])
+                    .ok_or(Refusal::Geometry(GeometryError::NonFinite {
+                        context: "program image filter reach",
+                    }))?;
+                let reach = [
+                    packed(rx, "program image filter reach")?,
+                    packed(ry, "program image filter reach")?,
+                ];
+                let node_to_device = glam::DAffine2::from_cols_array(&[
+                    self.matrix[0],
+                    self.matrix[1],
+                    self.matrix[4],
+                    self.matrix[5],
+                    self.matrix[12],
+                    self.matrix[13],
+                ]);
+                let det = node_to_device.matrix2.determinant();
+                let device_to_node = if det.is_finite() && det.abs() > 1e-12 {
+                    node_to_device.inverse()
+                } else {
+                    glam::DAffine2::IDENTITY
+                };
+                ImageFilterPass::Program(Box::new(crate::record::command_ir::ProgramFilterPass {
+                    shader: shader.clone(),
+                    reach,
+                    device_to_node,
+                }))
             }
             // A composition reaches only `leaf_or_compose`.
             ImageFilter::Compose(_) => {

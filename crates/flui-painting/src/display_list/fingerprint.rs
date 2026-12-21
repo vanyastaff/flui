@@ -405,29 +405,8 @@ impl<S: Sink> Fingerprint<S> {
                 self.f64(*end_angle);
             }
             Shader::Solid { color } => self.color(*color),
-            Shader::Image(ImageShader {
-                image,
-                tile_mode_x,
-                tile_mode_y,
-                transform,
-                filter_quality,
-            }) => {
-                self.tag(image);
-                if let Some(image) = image {
-                    self.image(image);
-                }
-                self.tag(tile_mode_x);
-                self.tag(tile_mode_y);
-                self.tag(transform);
-                if let Some(transform) = transform {
-                    for value in transform.iter().flatten() {
-                        self.f64(*value);
-                    }
-                }
-                self.tag(filter_quality);
-                if let Some(filter_quality) = filter_quality {
-                    self.tag(filter_quality);
-                }
+            Shader::Image(img) => {
+                self.image_shader(img);
             }
             Shader::InColorSpace {
                 shader,
@@ -440,7 +419,39 @@ impl<S: Sink> Fingerprint<S> {
                 self.bytes(fragment.program().wgsl_source().as_bytes());
                 self.len(fragment.program().uniform_bytes());
                 self.bytes(fragment.uniform_bytes());
+                for slot in fragment.images() {
+                    self.tag(slot);
+                    if let Some(img) = slot {
+                        self.image_shader(img);
+                    }
+                }
             }
+        }
+    }
+
+    fn image_shader(&mut self, img: &ImageShader) {
+        let ImageShader {
+            image,
+            tile_mode_x,
+            tile_mode_y,
+            transform,
+            filter_quality,
+        } = img;
+        self.tag(image);
+        if let Some(image) = image {
+            self.image(image);
+        }
+        self.tag(tile_mode_x);
+        self.tag(tile_mode_y);
+        self.tag(transform);
+        if let Some(transform) = transform {
+            for value in transform.iter().flatten() {
+                self.f64(*value);
+            }
+        }
+        self.tag(filter_quality);
+        if let Some(filter_quality) = filter_quality {
+            self.tag(filter_quality);
         }
     }
 

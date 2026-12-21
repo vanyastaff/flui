@@ -151,7 +151,12 @@ fn card_scene3d_depth_intersection_wboit_fragment_shader_and_raycast() {
         Matrix4::rotation_x(20.0_f64.to_radians()),
     )
     .expect("valid card")
-    .custom_shader(holo_prog.shader().with_vec4(0, [1.0, 1.0, 0.8, 1.0]));
+    .custom_shader(
+        holo_prog
+            .shader()
+            .try_vec4(0, [1.0, 1.0, 0.8, 1.0])
+            .expect("finite vec4 at index 0"),
+    );
 
     let mut sb_custom = SceneBuilder::new();
     let mut cv_custom = Canvas::new();

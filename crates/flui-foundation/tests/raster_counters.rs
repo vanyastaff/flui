@@ -63,6 +63,7 @@ fn counters(base: u64) -> RasterCounters {
     counters.scene3d_viewports_clamped = base + 23;
     counters.svg_glyphs_drawn_as_fallback = base + 24;
     counters.dashed_strokes_drawn_solid = base + 25;
+    counters.shader_images_missing = base + 26;
     counters.phases = phases(base);
     counters
 }
@@ -132,6 +133,7 @@ fn a_sum_adds_each_count_and_keeps_the_higher_level() {
     expected.scene3d_viewports_clamped = 123 + 23;
     expected.svg_glyphs_drawn_as_fallback = 124 + 24;
     expected.dashed_strokes_drawn_solid = 125 + 25;
+    expected.shader_images_missing = 126 + 26;
     let mut expected_phases = RasterPhases::default();
     expected_phases.plan = PhaseTime::Micros(130 + 30);
     expected_phases.record = PhaseTime::Micros(131 + 31);

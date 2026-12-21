@@ -1138,6 +1138,7 @@ mod tests {
             program.id().get(),
             flui_painting::paint::BlendMode::SrcOver,
             crate::pipelines::fragment_program::ProgramGeometry::Quad,
+            crate::pipelines::fragment_program::ProgramUse::Paint,
         );
         let registered = |set: &PipelineSet| {
             set.fragment_programs

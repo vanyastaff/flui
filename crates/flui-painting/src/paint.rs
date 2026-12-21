@@ -36,7 +36,7 @@ pub use clipping::{Clip, ClipOp};
 pub use effects::{
     ColorAdjustment, ColorLut, ColorLutKind, ColorMatrix, CubicResampler, ImageFilter,
     ImageSampling, ImageTransform, InvalidColorLut, InvalidCubicResampler, InvalidImageTransform,
-    MAX_BLUR_RADIUS, MAX_MORPHOLOGY_RADIUS,
+    MAX_BLUR_RADIUS, MAX_MORPHOLOGY_RADIUS, MAX_PROGRAM_FILTER_REACH, Reach,
 };
 pub use image::{
     ColorFilter, Image, ImageContent, ImageDataError, ImagePixels, ImageRepeat,
@@ -55,7 +55,8 @@ pub use ktx2::{
 pub use path::{ContourMeasure, Path, PathCommand, PathMeasure, PathOp};
 pub use shader::{
     ColorSpaceGradient, FragmentProgram, FragmentShader, FragmentShaderError, GradientColorSpace,
-    GradientStopsError, ImageShader, MAX_FRAGMENT_UNIFORM_BYTES, Shader,
+    GradientStopsError, ImageShader, ImageSlot, MAX_FRAGMENT_IMAGE_SLOTS,
+    MAX_FRAGMENT_UNIFORM_BYTES, Shader,
 };
 pub use shapes::{CornerRounding, Morph, RoundedPolygon, ShapeError, material_shapes};
 pub use style::{BlurStyle, DashPattern, MaskFilter, Paint, PaintBuilder, PaintStyle};

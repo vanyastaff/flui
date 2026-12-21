@@ -137,6 +137,9 @@ pub(crate) struct GpuResources {
     texture_creations: u64,
     /// Frame-path bind groups created outside a sub-pool's own counter.
     bind_group_creations: u64,
+    /// Image shader or fragment program draws refused because a referenced
+    /// image could not be loaded by the texture cache (ADR-0467 §1, §3).
+    shader_images_missing: u64,
 }
 
 impl GpuResources {
@@ -194,7 +197,19 @@ impl GpuResources {
             frame_effect_work: 0,
             texture_creations: 0,
             bind_group_creations: 0,
+            shader_images_missing: 0,
         }
+    }
+
+    /// Records one refused image-shader or fragment-program draw whose image
+    /// could not be loaded by the texture cache (ADR-0467 §1).
+    pub(crate) fn record_shader_image_missing(&mut self) {
+        self.shader_images_missing = self.shader_images_missing.saturating_add(1);
+    }
+
+    /// Takes the count of refused shader-image draws since the last call.
+    pub(crate) fn take_shader_images_missing(&mut self) -> u64 {
+        std::mem::take(&mut self.shader_images_missing)
     }
 
     // -------------------------------------------------------------------------

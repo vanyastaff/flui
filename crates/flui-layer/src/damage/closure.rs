@@ -284,8 +284,14 @@ fn filter_reach(filter: &ImageFilter) -> f64 {
             }
             radius.abs().min(MAX_MORPHOLOGY_RADIUS)
         }
+        ImageFilter::Program { reach, .. } => reach.x().max(reach.y()),
         ImageFilter::Compose(filters) => filters.iter().map(filter_reach).sum(),
-        _ => 0.0,
+        ImageFilter::Matrix(_)
+        | ImageFilter::ColorAdjust(_)
+        | ImageFilter::ColorLut(_)
+        | ImageFilter::Transform { .. } => 0.0,
+        #[cfg(debug_assertions)]
+        ImageFilter::OverflowIndicator { .. } => 0.0,
     }
 }
 
@@ -336,7 +342,15 @@ fn leaves_with_lengths<'f>(
             out.push((filter, *lengths));
             *lengths = shown_map(map.inverse_coefficients(), ctm)? * *lengths;
         }
-        _ => out.push((filter, *lengths)),
+        ImageFilter::Blur { .. }
+        | ImageFilter::Dilate { .. }
+        | ImageFilter::Erode { .. }
+        | ImageFilter::Matrix(_)
+        | ImageFilter::ColorAdjust(_)
+        | ImageFilter::ColorLut(_)
+        | ImageFilter::Program { .. } => out.push((filter, *lengths)),
+        #[cfg(debug_assertions)]
+        ImageFilter::OverflowIndicator { .. } => out.push((filter, *lengths)),
     }
     Some(())
 }
@@ -356,7 +370,10 @@ fn backdrop_step(
         return None;
     }
     match filter {
-        ImageFilter::Blur { .. } | ImageFilter::Dilate { .. } | ImageFilter::Erode { .. } => {
+        ImageFilter::Blur { .. }
+        | ImageFilter::Dilate { .. }
+        | ImageFilter::Erode { .. }
+        | ImageFilter::Program { .. } => {
             let reach = device_reach(filter, lengths, TiledBlur::ReadsItsReach);
             let next_pad = pad + reach;
             next_pad.is_finite().then_some((quad, next_pad))
@@ -413,7 +430,14 @@ fn backdrop_step(
             let next_pad = scaled_pad + sampling.reach().max(1.0);
             next_pad.is_finite().then_some((next_quad, next_pad))
         }
-        _ => Some((quad, pad)),
+        ImageFilter::Matrix(_) | ImageFilter::ColorAdjust(_) | ImageFilter::ColorLut(_) => {
+            Some((quad, pad))
+        }
+        #[cfg(debug_assertions)]
+        ImageFilter::OverflowIndicator { .. } => Some((quad, pad)),
+        ImageFilter::Compose(_) => {
+            unreachable!("BUG: leaves_with_lengths flattens ImageFilter::Compose")
+        }
     }
 }
 
@@ -535,7 +559,14 @@ fn spread_after(filter: &ImageFilter, inner: f64, scale: &mut f64) -> f64 {
         ImageFilter::Compose(filters) => filters
             .iter()
             .fold(inner, |inner, filter| spread_after(filter, inner, scale)),
-        _ => inner,
+        // A program filter restricts output to its input's content bounds
+        // (ADR-0467 §2), so it adds no output spread past them.
+        ImageFilter::Program { .. }
+        | ImageFilter::Matrix(_)
+        | ImageFilter::ColorAdjust(_)
+        | ImageFilter::ColorLut(_) => inner,
+        #[cfg(debug_assertions)]
+        ImageFilter::OverflowIndicator { .. } => inner,
     }
 }
 
@@ -609,11 +640,19 @@ fn transform_renderer_growth(filter: &ImageFilter, transform: &Matrix4, tiled: T
             }
             device.min(MAX_MORPHOLOGY_RADIUS).ceil()
         }
+        ImageFilter::Program { reach, .. } => reach
+            .mapped_device_reach(m[0], m[1], m[4], m[5])
+            .map_or(f64::INFINITY, |(rx, ry)| rx.max(ry)),
         ImageFilter::Compose(filters) => filters
             .iter()
             .map(|step| transform_renderer_growth(step, transform, tiled))
             .sum(),
-        _ => 0.0,
+        ImageFilter::Matrix(_)
+        | ImageFilter::ColorAdjust(_)
+        | ImageFilter::ColorLut(_)
+        | ImageFilter::Transform { .. } => 0.0,
+        #[cfg(debug_assertions)]
+        ImageFilter::OverflowIndicator { .. } => 0.0,
     }
 }
 
@@ -678,7 +717,15 @@ pub(crate) fn moved(
         ImageFilter::Compose(filters) => filters
             .iter()
             .try_fold(input, |input, filter| moved(filter, input, transform)),
-        _ => Some(input),
+        ImageFilter::Blur { .. }
+        | ImageFilter::Dilate { .. }
+        | ImageFilter::Erode { .. }
+        | ImageFilter::Matrix(_)
+        | ImageFilter::ColorAdjust(_)
+        | ImageFilter::ColorLut(_)
+        | ImageFilter::Program { .. } => Some(input),
+        #[cfg(debug_assertions)]
+        ImageFilter::OverflowIndicator { .. } => Some(input),
     }
 }
 
@@ -729,7 +776,18 @@ fn footprint_after(
         ImageFilter::Compose(filters) => filters.iter().try_fold(input, |input, filter| {
             footprint_after(filter, input, transform, lengths)
         }),
-        _ => {
+        ImageFilter::Program { reach, .. } => {
+            let m = &transform.m;
+            let (mut rx, mut ry) = reach.mapped_device_reach(m[0], m[1], m[4], m[5])?;
+            if *lengths != Matrix4::IDENTITY {
+                let lm = &lengths.m;
+                let (lrx, lry) = reach.mapped_device_reach(lm[0], lm[1], lm[4], lm[5])?;
+                rx = rx.max(lrx);
+                ry = ry.max(lry);
+            }
+            Some(input.inflate(rx, ry)).filter(Rect::is_finite)
+        }
+        ImageFilter::Blur { .. } | ImageFilter::Dilate { .. } | ImageFilter::Erode { .. } => {
             // A layer's lengths are device pixels, which a transform before
             // the kernel scales as it scales the content.
             let mut reach = device_reach(filter, transform, TiledBlur::FillsTheDemand);
@@ -741,6 +799,11 @@ fn footprint_after(
                 .then(|| input.expand(reach))
                 .filter(Rect::is_finite)
         }
+        ImageFilter::Matrix(_) | ImageFilter::ColorAdjust(_) | ImageFilter::ColorLut(_) => {
+            Some(input)
+        }
+        #[cfg(debug_assertions)]
+        ImageFilter::OverflowIndicator { .. } => Some(input),
     }
 }
 
@@ -1096,5 +1159,42 @@ mod tests {
             Closure::Unbounded,
             "overflowing surface_map conjugation must produce Closure::Unbounded"
         );
+    }
+
+    /// `ImageFilter::Program` with reach `(8, 2)` under a scale of `2` grows
+    /// damage by `(16, 4)` device px, and under anisotropic scale `(3, 2)` by
+    /// `(24, 4)` device px (ADR-0467 §2 Confirmation).
+    #[test]
+    fn program_filter_reach_under_scale_grows_damage_per_axis() {
+        use flui_painting::paint::FragmentProgram;
+
+        let prog = FragmentProgram::try_new(
+            "id",
+            "fn flui_fragment(_fc: vec2<f32>, _uv: vec2<f32>) -> vec4<f32> { return flui_input(vec2<f32>(0.0)); }",
+            0,
+        )
+        .expect("valid program");
+        let filter = ImageFilter::try_program(prog.shader(), 8.0, 2.0).expect("valid reach");
+        let content = Rect::from_xywh(100.0, 100.0, 40.0, 40.0);
+
+        let Closure::Bounded { reads, writes } = read_closure(
+            &Layer::from(crate::ImageFilterLayer::new(filter.clone())),
+            &Matrix4::scaling(2.0, 2.0, 1.0),
+            content,
+        ) else {
+            panic!("program filter under scale 2 must be bounded");
+        };
+        assert_eq!(reads, Rect::from_ltrb(84.0, 96.0, 156.0, 144.0));
+        assert_eq!(writes, Rect::from_ltrb(84.0, 96.0, 156.0, 144.0));
+
+        let Closure::Bounded { reads, writes } = read_closure(
+            &Layer::from(crate::ImageFilterLayer::new(filter)),
+            &Matrix4::scaling(3.0, 2.0, 1.0),
+            content,
+        ) else {
+            panic!("program filter under anisotropic scale (3, 2) must be bounded");
+        };
+        assert_eq!(reads, Rect::from_ltrb(76.0, 96.0, 164.0, 144.0));
+        assert_eq!(writes, Rect::from_ltrb(76.0, 96.0, 164.0, 144.0));
     }
 }

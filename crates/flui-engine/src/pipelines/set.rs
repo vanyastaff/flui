@@ -210,11 +210,14 @@ impl PipelineSet {
         }
         let holds_all = programs.iter().all(|draws| {
             let id = draws.program().id().get();
-            draws.pipelines().into_iter().all(|(mode, geometry)| {
-                self.fragment_programs
-                    .as_ref()
-                    .is_some_and(|cache| cache.holds_registered(&(id, mode, geometry)))
-            })
+            draws
+                .pipelines()
+                .into_iter()
+                .all(|(mode, geometry, program_use)| {
+                    self.fragment_programs.as_ref().is_some_and(|cache| {
+                        cache.holds_registered(&(id, mode, geometry, program_use))
+                    })
+                })
         });
         if !holds_all {
             self.deferred_complete = false;

@@ -7,7 +7,9 @@ use smallvec::SmallVec;
 
 use super::{
     FramePainter,
-    bounds::{ContentBounds, layer_content_bounds, layer_geometric_bounds},
+    bounds::{
+        ContentBounds, layer_content_bounds, layer_geometric_bounds, unclipped_geometric_bounds,
+    },
 };
 use crate::{
     error::GeometryError,
@@ -466,6 +468,10 @@ impl FramePainter {
             }
             debug_assert_eq!(pass_frames.len(), passes.len());
             let (fb_origin, fb_dim) = (initial_fb.origin, initial_fb.dim);
+            let content_bounds = match unclipped_geometric_bounds(&input, &items) {
+                ContentBounds::Bounded(bounds) => bounds,
+                ContentBounds::Empty | ContentBounds::Unbounded => self.viewport_bounds(),
+            };
             Ok(Some(FilterOp {
                 composite_clip,
                 input: input.seal_boxed(),
@@ -474,6 +480,7 @@ impl FramePainter {
                 pass_frames,
                 input_support,
                 source_support: source,
+                content_bounds,
                 required_input_bounds: required,
                 output_support,
                 fb_origin,

@@ -566,28 +566,7 @@ fn hash_shader_bucket<H: Hasher>(hasher: &mut H, shader: &Shader) {
             hasher.write_u64(canonical_f64_bits(*end_angle));
         }
         Shader::Solid { color } => color.hash(hasher),
-        Shader::Image(img) => {
-            if let Some(ref image) = img.image {
-                hasher.write_u8(1);
-                hasher.write_u32(image.width());
-                hasher.write_u32(image.height());
-            } else {
-                hasher.write_u8(0);
-            }
-            mem::discriminant(&img.tile_mode_x).hash(hasher);
-            mem::discriminant(&img.tile_mode_y).hash(hasher);
-            if let Some(ref rows) = img.transform {
-                hasher.write_u8(1);
-                for row in rows {
-                    for &cell in row {
-                        hasher.write_u64(canonical_f64_bits(cell));
-                    }
-                }
-            } else {
-                hasher.write_u8(0);
-            }
-            mem::discriminant(&img.filter_quality).hash(hasher);
-        }
+        Shader::Image(img) => hash_image_shader_bucket(hasher, img),
         Shader::InColorSpace {
             shader,
             color_space,
@@ -599,8 +578,40 @@ fn hash_shader_bucket<H: Hasher>(hasher: &mut H, shader: &Shader) {
             hasher.write_usize(fragment.program().uniform_bytes());
             fragment.program().wgsl_source().hash(hasher);
             fragment.uniform_bytes().hash(hasher);
+            for slot in fragment.images() {
+                if let Some(img) = slot {
+                    hasher.write_u8(1);
+                    hash_image_shader_bucket(hasher, img);
+                } else {
+                    hasher.write_u8(0);
+                }
+            }
         }
     }
+}
+
+fn hash_image_shader_bucket<H: Hasher>(hasher: &mut H, img: &crate::paint::ImageShader) {
+    if let Some(ref image) = img.image {
+        hasher.write_u8(1);
+        hasher.write_u32(image.width());
+        hasher.write_u32(image.height());
+        hasher.write_usize(image.data_ptr());
+    } else {
+        hasher.write_u8(0);
+    }
+    mem::discriminant(&img.tile_mode_x).hash(hasher);
+    mem::discriminant(&img.tile_mode_y).hash(hasher);
+    if let Some(ref rows) = img.transform {
+        hasher.write_u8(1);
+        for row in rows {
+            for &cell in row {
+                hasher.write_u64(canonical_f64_bits(cell));
+            }
+        }
+    } else {
+        hasher.write_u8(0);
+    }
+    mem::discriminant(&img.filter_quality).hash(hasher);
 }
 
 /// Feeds an equality-compatible hash of `paint` into `hasher`

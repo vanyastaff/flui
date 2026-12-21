@@ -323,24 +323,31 @@ impl GpuReplay {
                     .collect()
             };
             next += count;
-            chain::apply(
+            if !chain::apply(
                 chain::Step {
                     pass,
                     source: &current.view,
                     support: step.support,
+                    content_bounds: draw.output,
                     input: step.input,
                     output: step.output,
                     targets: &targets,
                     terminal: step.terminal,
                 },
                 chain::Gpu {
-                    pipelines: pipelines.filters(),
+                    pipelines,
                     resources,
                     device,
                     queue,
                     encoder,
+                    viewport_bind_group: &self.viewport_bind_group,
+                    clip_table_bind_group: &self.identity_clip_table_bind_group,
                 },
-            );
+            ) {
+                // A program pass failed closed: draw nothing for this backdrop
+                // (ADR-0467 §3).
+                return Ok(());
+            }
             if let Some(last) = targets.into_iter().last() {
                 current = last;
             }

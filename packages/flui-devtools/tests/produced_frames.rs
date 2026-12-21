@@ -523,6 +523,7 @@ fn every_raster_counter_an_inline_sink_reports_reaches_the_produced_frame_and_th
     counters.svg_glyphs_drawn_as_fallback = 97;
     counters.dashed_strokes_drawn_solid = 96;
     counters.scene3d_viewports_clamped = 98;
+    counters.shader_images_missing = 95;
     // An offscreen frame's steps: it plans, blits, draws no overlay and
     // presents nothing, so those four stay unrun.
     counters.phases.record = PhaseTime::Micros(91);
@@ -615,6 +616,7 @@ fn every_raster_counter_an_inline_sink_reports_reaches_the_produced_frame_and_th
         Some(98),
         "{args}"
     );
+    assert_eq!(args["shader_images_missing"].as_u64(), Some(95), "{args}");
     assert_eq!(args["memory_overrun_bytes"].as_u64(), Some(28), "{args}");
     for (value, kind) in (29_u64..).zip(MemoryHolderKind::ALL) {
         let key = format!("memory_{}_bytes", kind.name());

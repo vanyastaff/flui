@@ -72,17 +72,6 @@ struct VertexOutput {
     @location(4) @interpolate(flat) headroom: f32,
 }
 
-fn tileCoord(t: f32, mode: u32) -> f32 {
-    if (mode == 1u) {
-        return t - floor(t);
-    }
-    if (mode == 2u) {
-        let m = t - 2.0 * floor(t * 0.5);
-        return 1.0 - abs(m - 1.0);
-    }
-    return clamp(t, 0.0, 1.0);
-}
-
 fn buildVertexOutput(local_pos: vec2<f32>) -> VertexOutput {
     let world_pos = mat2x2<f32>(img_u.transform.xy, img_u.transform.zw) * local_pos + img_u.transform_translate.xy;
     let clip_x = ((world_pos.x - viewport.root_origin.x) / viewport.size.x) * 2.0 - 1.0;
@@ -127,24 +116,6 @@ fn vs_textured_mesh(
     out.shader_pos = shader_point;
     out.vertex_color = color;
     return out;
-}
-
-// The texel of a tap at `index` along an axis of `size` texels under the tile
-// mode `mode` (`0` clamp, `1` repeat, `2` mirror, `3` decal), or `-1` for a
-// decal tap outside the image, which reads transparent.
-fn tileTexel(index: i32, size: i32, mode: u32) -> i32 {
-    if (mode == 1u) {
-        return ((index % size) + size) % size;
-    }
-    if (mode == 2u) {
-        let period = 2 * size;
-        let m = ((index % period) + period) % period;
-        return select(m, period - 1 - m, m >= size);
-    }
-    if (mode == 3u) {
-        return select(index, -1, index < 0 || index >= size);
-    }
-    return clamp(index, 0, size - 1);
 }
 
 // The 4x4 Mitchell taps of level zero around image pixel `img_px`, each tiled
@@ -304,26 +275,16 @@ fn shadeFragment(in: VertexOutput) -> ShadedFragment {
 
     let img_size = max(img_u.image_meta.xy, vec2<f32>(1.0));
     let raw_uv = img_px / img_size;
-
-    var decal_mask: f32 = 1.0;
-    if (img_u.flags.x == 3u && (raw_uv.x < 0.0 || raw_uv.x > 1.0)) {
-        decal_mask = 0.0;
-    }
-    if (img_u.flags.y == 3u && (raw_uv.y < 0.0 || raw_uv.y > 1.0)) {
-        decal_mask = 0.0;
-    }
-
-    let tiled_uv = vec2<f32>(
-        tileCoord(raw_uv.x, img_u.flags.x),
-        tileCoord(raw_uv.y, img_u.flags.y),
+    let mapped = tiledAtlasUv(
+        raw_uv,
+        img_size,
+        img_u.atlas_uv,
+        img_u.flags.x,
+        img_u.flags.y,
+        is_standalone,
     );
-    // Sub-rect atlas entries clamp half a texel inside the tile to prevent neighbour bleed;
-    // standalone textures skip half-texel clamping along Repeat axes.
-    let half_texel = vec2<f32>(0.5) / img_size;
-    let clamp_lo = select(half_texel, vec2<f32>(0.0), vec2<bool>(is_standalone && img_u.flags.x == 1u, is_standalone && img_u.flags.y == 1u));
-    let clamp_hi = vec2<f32>(1.0) - clamp_lo;
-    let mapped_uv = clamp(tiled_uv, clamp_lo, clamp_hi);
-    let final_uv = mix(img_u.atlas_uv.xy, img_u.atlas_uv.zw, mapped_uv);
+    let final_uv = mapped.xy;
+    let decal_mask = mapped.z;
     let use_nearest = img_u.image_meta.w != 0.0;
     var sampled: vec4<f32>;
     if (use_nearest) {

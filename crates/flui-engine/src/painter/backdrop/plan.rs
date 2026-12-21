@@ -422,7 +422,8 @@ fn moved_reach(step: &ImageFilterPass) -> Option<f64> {
         | ImageFilterPass::Morph { .. }
         | ImageFilterPass::Blur { .. }
         | ImageFilterPass::Lut(_)
-        | ImageFilterPass::ColorMatrix(_) => None,
+        | ImageFilterPass::ColorMatrix(_)
+        | ImageFilterPass::Program(_) => None,
     }
 }
 
@@ -438,7 +439,8 @@ fn fills_its_demand(step: &ImageFilterPass) -> bool {
         ImageFilterPass::Identity
         | ImageFilterPass::Morph { .. }
         | ImageFilterPass::Resample { .. }
-        | ImageFilterPass::Projective(_) => false,
+        | ImageFilterPass::Projective(_)
+        | ImageFilterPass::Program(_) => false,
     }
 }
 

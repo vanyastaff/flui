@@ -494,12 +494,7 @@ fn shader_finite(shader: &Shader) -> bool {
         Shader::InColorSpace { .. } => {
             unreachable!("ColorSpaceGradient holds only a flat gradient")
         }
-        Shader::Fragment(fragment) => fragment
-            .uniform_bytes()
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .all(|&bytes| f32::from_ne_bytes(bytes).is_finite()),
+        Shader::Fragment(fragment) => fragment.is_finite(),
     }
 }
 

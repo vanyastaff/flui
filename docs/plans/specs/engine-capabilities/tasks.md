@@ -38,7 +38,7 @@
 | T6. Частичный показ | EC9 | не нужен (запись `docs/gaps.md`) | сделана, прогон на устройстве за строкой паритета | нет |
 | T7. Краски dart:ui: размытие маски, предел митры, квадратные точки | EC4, EC14 | ADR-0455 | сделана (`BlurStyle`, `MaskFilter::blur`, `Paint::stroke_miter_limit`, `PointMode::Points` с `PaintStyle::Fill` и квадратами; `mask_filter_miter_points.rs`, `mask_filter_and_miter_limit_affect_fingerprint_and_finiteness`); проверена направлением 14: модуль readback-тестов подключён к сборке, точки ширины 0, открытая ломаная и охват митры в повреждении добавлены | нет |
 | T8. Выборка изображения: бикубика, текстурированные сетки, индексы `u32`, плитки | EC6 | [ADR-0457](../../../adr/ADR-0457-high-quality-images-use-mitchell-bicubic-textured-meshes-use-u32-indices-and-oversized-images-tile.md), принят | сделана на ветке `engine/image-sampling`: бикубика Митчелла при `High` (`image_sampling.rs`), анизотропия 4 у сэмплера изображения (`samplers.rs`), `VertexMode`, `VertexBlendMode`, индексы `u32` и текстурированная сетка (`textured_vertices.rs`, `record/batches/paths.rs`), плитки с полем в два текселя; что не построено, в записи «Image sampling limits ADR-0457 leaves» `docs/gaps.md` | T4 |
-| T9. Программы с изображениями, программа как фильтр | EC5 | [ADR-0467](../../../adr/ADR-0467-a-fragment-program-reads-up-to-four-images-and-draws-as-a-filter-with-a-declared-reach.md), предложен | не начата | T2 |
+| T9. Программы с изображениями, программа как фильтр | EC5 | [ADR-0467](../../../adr/ADR-0467-a-fragment-program-reads-up-to-four-images-and-draws-as-a-filter-with-a-declared-reach.md), реализован | сделана (`ImageSlot`, `FragmentShader::try_image`/`try_f32`/`try_vec4`, `ImageFilter::Program` с `Reach`, `flui_image`, `flui_input`, `ShaderMask` с `Shader::Fragment`, `ProgramUse`/`ProgramDraws`, `RasterCounters::shader_images_missing`, исчерпывающие ветви `ImageFilter` в `closure.rs`; все тесты Confirmation ADR-0467 и ловушек T9 в `flui-painting/tests/fragment_program.rs`, `flui-layer/src/damage/closure.rs` и `flui-engine/src/tests/fragment_program_readback.rs`; запись ADR-0467 убрана из `docs/gaps.md`) | T2 |
 | T10. Цвет источников и дизеринг | EC7 | [ADR-0470](../../../adr/ADR-0470-a-colour-and-an-image-carry-wide-gamut-into-the-working-encoding-and-gradients-dither.md), принят; [ADR-0477](../../../adr/ADR-0477-an-hdr-image-is-scene-referred-in-the-working-target-and-a-gain-map-is-weighted-by-its-windows-headroom-where-the-image-is-sampled.md), принят | построена: ADR-0470 и ADR-0477 (`cICP` через `png`, PQ и HLG, карты усиления JPEG, `image_sample` с запасом окна); остаются заряд изображений и карт в бюджет ADR-0461 (ждёт T13), чтение карты материалами 3D и карточками (`docs/gaps.md`), время GPU выборки с картой и прогоны на HDR-, P3- и Ultra HDR-устройствах | нет |
 | T11. Нативные поверхности на каждой платформе | EC8 | ADR-0444 | сделано: построены кэш импортов по `(buffer_id, generation)` через `MemoryLedger` с 4K60 тестом (`< 1 мс/кадр`), однократный `warn` отказа на текстуру и устройство, `sampled` по устройству, readback DXGI shared handle на Windows RTX 3070 Ti, `IOSurface` (Metal) и `AHardwareBuffer` RGBA/BGRA (Android Vulkan); аппаратные прогоны Linux/Apple/Android записаны строками паритета; Web остаётся на копии с CPU | да |
 | T12. Снимок слоя и сцены из окна | EC10 | [ADR-0472](../../../adr/ADR-0472-a-window-snapshot-is-a-ticketed-copy-of-its-retained-image-answered-once-on-the-owners-thread.md), предложен | не начата | T28 |
@@ -441,7 +441,7 @@
 ### T9. Программы с изображениями, программа как фильтр
 
 - **Что:** код ADR-0467: четыре слота `ImageShader` с сэмплерами в группе хоста, блок хоста
-  4336 байт, `flui_image(slot, uv)` через `textureSampleLevel`; изображения слотов в `PartialEq`,
+  4464 байта, `flui_image(slot, uv)` через `textureSampleLevel`; изображения слотов в `PartialEq`,
   serde и сравнении списка отображения; `FragmentShader::try_image`; `ImageFilter::Program` с
   `Reach` по осям до 256 и вход через `flui_input(offset)`, зажатый по дальности, выход только по
   границам содержимого; проход графа кадра; рост повреждения на дальность и совпадения
@@ -503,7 +503,7 @@
   - `flui_image` зовёт ту же функцию выборки, что `image_shader.wgsl:134`, не копию: T8 меняет её
     на бикубику, а атлас, `Repeat` и `Decal` на краю `uv_rect` берут одно место
     → `flui_image_matches_an_image_shader_under_every_filter_quality_and_tile_mode`.
-- **Проверка:** раздел Confirmation ADR-0467; золотой кадр программы с изображением (тест T15).
+- **Проверка:** раздел Confirmation ADR-0467 и все 10 ловушек блока «До кода» пройдены (`flui-painting/tests/fragment_program.rs`, `flui-layer/src/damage/closure.rs`, `flui-engine/src/tests/fragment_program_readback.rs`); золотой кадр на lavapipe остаётся за средой с lavapipe (`LP_NUM_THREADS=1`).
 
 ### T10. Цвет источников и дизеринг
 

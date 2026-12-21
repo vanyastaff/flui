@@ -331,6 +331,23 @@ pub(crate) enum ImageFilterPass {
     /// row (ADR-0437). Moves its support as [`Self::Resample`] does, through a
     /// projective map whose bounds are cut at the camera plane.
     Projective(Box<ProjectivePass>),
+    /// Custom WGSL fragment program pass (ADR-0467 §2).
+    ///
+    /// Reads `flui_input(offset)` with `offset` clamped to `reach` in device
+    /// pixels; output is restricted to the input's content bounds.
+    Program(Box<ProgramFilterPass>),
+}
+
+/// Lowered [`flui_painting::paint::ImageFilter::Program`] pass (ADR-0467 §2).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ProgramFilterPass {
+    /// Bound fragment program, uniforms, and up to four image shader slots.
+    pub(crate) shader: flui_painting::paint::FragmentShader,
+    /// Per-axis reach mapped into device pixels (`[across, down]`), used by
+    /// `flui_input` clamping and input-region expansion.
+    pub(crate) reach: [f32; 2],
+    /// Maps root device pixel coordinates to node-space `frag_coord`.
+    pub(crate) device_to_node: glam::DAffine2,
 }
 
 impl ImageFilterPass {
@@ -346,7 +363,8 @@ impl ImageFilterPass {
             | Self::Morph { .. }
             | Self::Blur { .. }
             | Self::Resample { .. }
-            | Self::Projective(_) => false,
+            | Self::Projective(_)
+            | Self::Program(_) => false,
         }
     }
 }
@@ -411,6 +429,9 @@ pub(crate) struct FilterOp {
     /// Conservative source support before required-input clipping, including AA.
     /// None means a primitive or ordered group has no reliable AABB.
     pub(crate) source_support: Option<Rect<f64>>,
+    /// Unclipped node content bounds in root device pixels for `ImageFilter::Program`
+    /// `uv` normalisation and output restriction (ADR-0467 §2).
+    pub(crate) content_bounds: Rect<f64>,
     /// Source support admitted by backwards required input, before any pass.
     pub(crate) input_support: Rect<f64>,
     /// Conservative final output support intersected with visible composite demand.
@@ -516,6 +537,10 @@ impl ImageFilterPass {
                 }
                 Ok((0, 0))
             }
+            Self::Program(pass) => Ok((
+                validate(pass.reach[0], false)?,
+                validate(pass.reach[1], false)?,
+            )),
             // A resample or LUT has no spatial kernel.
             Self::Identity | Self::Resample { .. } | Self::Projective(_) | Self::Lut(_) => {
                 Ok((0, 0))
@@ -538,6 +563,12 @@ impl ImageFilterPass {
                 map.inverse(),
                 input.inflate(reach, reach),
             ));
+        }
+        // A program filter restricts output to its input's content bounds
+        // (ADR-0467 §2): its reach widens `required_input`, not `output_support`.
+        if matches!(self, Self::Program(_)) {
+            let _ = self.support_radius()?;
+            return Ok(input);
         }
         let (x, y) = self.support_radius()?;
         Ok(input.inflate(f64::from(x), f64::from(y)))
