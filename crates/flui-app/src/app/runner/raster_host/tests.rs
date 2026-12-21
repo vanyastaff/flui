@@ -4690,7 +4690,7 @@ fn setting_debug_overlays_on_an_idle_window_requests_a_frame() {
 /// headless run's frames (ADR-0459 §4).
 #[test]
 fn app_debug_overlays_reach_the_slot_and_stand_in_refuses_without_dropping_the_frame() {
-    use flui_engine::{DebugOverlays, executor::RasterBackend as _};
+    use flui_engine::DebugOverlays;
     use flui_platform::{PlatformWindow, WindowOptions};
 
     use super::slot_lifecycle::{SurfaceRequest, slot_config};
@@ -4753,13 +4753,21 @@ fn app_debug_overlays_reach_the_slot_and_stand_in_refuses_without_dropping_the_f
     );
 
     // StandInBackend explicitly refuses `set_debug_overlays` with `Error::Unsupported`.
-    let stand_in = crate::app::runner::stand_in_renderer::StandInRenderers::default();
-    let mut backend = stand_in.backend();
-    let fake_slot = slots.attach_configs()[0].0;
-    assert!(matches!(
-        backend.set_debug_overlays(fake_slot, DebugOverlays::DAMAGE),
-        Err(EngineError::Unsupported { .. })
-    ));
+    #[cfg(all(
+        feature = "testing",
+        not(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))
+    ))]
+    {
+        use flui_engine::executor::RasterBackend as _;
+
+        let stand_in = crate::app::runner::stand_in_renderer::StandInRenderers::default();
+        let mut backend = stand_in.backend();
+        let fake_slot = slots.attach_configs()[0].0;
+        assert!(matches!(
+            backend.set_debug_overlays(fake_slot, DebugOverlays::DAMAGE),
+            Err(EngineError::Unsupported { .. })
+        ));
+    }
 }
 
 /// `AppConfig::memory_budget` reaches the raster backend before the first
