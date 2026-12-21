@@ -545,7 +545,9 @@ mod tests {
                 .sample_downgrades(base + 20)
                 .texture_creations(base + 21)
                 .bind_group_creations(base + 25)
-                .uploaded_bytes(base + 26);
+                .uploaded_bytes(base + 26)
+                .copied_bytes(base + 27)
+                .resolved_bytes(base + 28);
             counters.ktx2_levels_decoded = base + 19;
             counters.ktx2_images_refused = base + 20;
             counters.color_glyphs_unplaced = base + 21;
@@ -602,7 +604,9 @@ mod tests {
             .sample_downgrades(120 + 20)
             .texture_creations(121 + 21)
             .bind_group_creations(125 + 25)
-            .uploaded_bytes(126 + 26);
+            .uploaded_bytes(126 + 26)
+            .copied_bytes(127 + 27)
+            .resolved_bytes(128 + 28);
         expected.ktx2_levels_decoded = 119 + 19;
         expected.ktx2_images_refused = 120 + 20;
         expected.color_glyphs_unplaced = 121 + 21;

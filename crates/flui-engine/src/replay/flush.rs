@@ -452,9 +452,10 @@ impl GpuReplay {
         reason = "device, pipelines, resources and encoder are independent borrows of the frame's GPU state that the caller holds as separate locals"
     )]
     fn flush_tessellated_geometry(
-        &self,
+        &mut self,
         segment: &DrawSegment,
         range: std::ops::Range<usize>,
+        clip: Option<&crate::record::clip_chain::ClipChain>,
         prepared: Option<&PreparedTess>,
         viewport_size: (u32, u32),
         device: &Arc<wgpu::Device>,
@@ -463,6 +464,7 @@ impl GpuReplay {
         encoder: &mut crate::frame::encoder::FrameEncoder,
         target: crate::frame::RenderTarget<'_>,
         load: wgpu::LoadOp<wgpu::Color>,
+        partial_rect: Option<flui_layer::DamageRect>,
     ) -> crate::error::Result<()> {
         let Some(prepared) = prepared else {
             return Ok(());
@@ -470,6 +472,85 @@ impl GpuReplay {
         let edges = crate::frame::TessellatedEdges::from_present(
             segment.run_draws_tessellated_edges(&DrawRun::Tess(range.clone())),
         );
+        if edges == crate::frame::TessellatedEdges::Present
+            && let Some(rect) = partial_rect
+        {
+            if let Some(partial_four) = target.prepare_partial_four_sample(
+                encoder,
+                crate::frame::PassGpu {
+                    device,
+                    pipelines,
+                    resources,
+                },
+                "Shape Render Pass",
+                rect,
+                load,
+            )? {
+                let pass_vp = partial_four.att_size();
+                let prev_origin =
+                    std::mem::replace(&mut self.attachment_origin, partial_four.origin());
+                let prev_uniform_size = std::mem::replace(&mut self.uniform_size, pass_vp);
+                let bg_res = if let Some(clip) = clip {
+                    let footprint = crate::replay::clip::MaskFootprint::from_run(
+                        segment,
+                        &DrawRun::Tess(range.clone()),
+                        pass_vp,
+                        self.attachment_origin,
+                    );
+                    self.prepare_clip_binding(
+                        segment, clip, false, footprint, pass_vp, device, pipelines, resources,
+                        encoder,
+                    )
+                } else {
+                    self.prepare_unclipped_binding(device, pipelines, resources)
+                };
+                let rect_bg = match bg_res {
+                    Ok(bg) => bg,
+                    Err(err) => {
+                        self.attachment_origin = prev_origin;
+                        self.uniform_size = prev_uniform_size;
+                        partial_four.abort(resources);
+                        return Err(err);
+                    }
+                };
+                {
+                    let mut render_pass = partial_four.open_pass(encoder, "Shape Render Pass");
+                    render_pass.set_bind_group(0, &rect_bg, &[]);
+                    self.replay_tessellated_geometry(
+                        segment,
+                        range,
+                        prepared,
+                        pass_vp,
+                        device,
+                        pipelines,
+                        &mut render_pass,
+                    );
+                }
+                partial_four.finish(
+                    target
+                        .texture
+                        .expect("BUG: partial four-sample pass requires a texture"),
+                    encoder,
+                    resources,
+                );
+                self.attachment_origin = prev_origin;
+                self.uniform_size = prev_uniform_size;
+                return Ok(());
+            }
+            let mut render_pass =
+                target.begin_single_sample_pass(encoder, "Shape Render Pass", load);
+            render_pass.set_bind_group(0, &self.viewport_bind_group, &[]);
+            self.replay_tessellated_geometry(
+                segment,
+                range,
+                prepared,
+                viewport_size,
+                device,
+                pipelines,
+                &mut render_pass,
+            );
+            return Ok(());
+        }
         let mut render_pass = target.begin_pass(
             encoder,
             crate::frame::PassGpu {
@@ -777,9 +858,10 @@ impl GpuReplay {
         reason = "device, pipelines, resources and encoder are independent borrows of the frame's GPU state that the caller holds as separate locals"
     )]
     fn flush_resident_meshes(
-        &self,
+        &mut self,
         segment: &DrawSegment,
         range: std::ops::Range<usize>,
+        clip: Option<&crate::record::clip_chain::ClipChain>,
         prepared: Option<&PreparedResidentMeshes>,
         path_cache: Option<&crate::record::path_cache::PathCache>,
         viewport_size: (u32, u32),
@@ -789,6 +871,7 @@ impl GpuReplay {
         encoder: &mut crate::frame::encoder::FrameEncoder,
         target: crate::frame::RenderTarget<'_>,
         load: wgpu::LoadOp<wgpu::Color>,
+        partial_rect: Option<flui_layer::DamageRect>,
     ) -> crate::error::Result<()> {
         let Some(prepared) = prepared else {
             return Ok(());
@@ -796,6 +879,88 @@ impl GpuReplay {
         let edges = crate::frame::TessellatedEdges::from_present(
             segment.run_draws_tessellated_edges(&DrawRun::ResidentMesh(range.clone())),
         );
+        if edges == crate::frame::TessellatedEdges::Present
+            && let Some(rect) = partial_rect
+        {
+            if let Some(partial_four) = target.prepare_partial_four_sample(
+                encoder,
+                crate::frame::PassGpu {
+                    device,
+                    pipelines,
+                    resources,
+                },
+                "Resident Mesh Render Pass",
+                rect,
+                load,
+            )? {
+                let pass_vp = partial_four.att_size();
+                let prev_origin =
+                    std::mem::replace(&mut self.attachment_origin, partial_four.origin());
+                let prev_uniform_size = std::mem::replace(&mut self.uniform_size, pass_vp);
+                let bg_res = if let Some(clip) = clip {
+                    let footprint = crate::replay::clip::MaskFootprint::from_run(
+                        segment,
+                        &DrawRun::ResidentMesh(range.clone()),
+                        pass_vp,
+                        self.attachment_origin,
+                    );
+                    self.prepare_clip_binding(
+                        segment, clip, false, footprint, pass_vp, device, pipelines, resources,
+                        encoder,
+                    )
+                } else {
+                    self.prepare_unclipped_binding(device, pipelines, resources)
+                };
+                let rect_bg = match bg_res {
+                    Ok(bg) => bg,
+                    Err(err) => {
+                        self.attachment_origin = prev_origin;
+                        self.uniform_size = prev_uniform_size;
+                        partial_four.abort(resources);
+                        return Err(err);
+                    }
+                };
+                {
+                    let mut render_pass =
+                        partial_four.open_pass(encoder, "Resident Mesh Render Pass");
+                    render_pass.set_bind_group(0, &rect_bg, &[]);
+                    self.replay_resident_meshes(
+                        segment,
+                        range,
+                        prepared,
+                        path_cache,
+                        pass_vp,
+                        device,
+                        pipelines,
+                        &mut render_pass,
+                    );
+                }
+                partial_four.finish(
+                    target
+                        .texture
+                        .expect("BUG: partial four-sample pass requires a texture"),
+                    encoder,
+                    resources,
+                );
+                self.attachment_origin = prev_origin;
+                self.uniform_size = prev_uniform_size;
+                return Ok(());
+            }
+            let mut render_pass =
+                target.begin_single_sample_pass(encoder, "Resident Mesh Render Pass", load);
+            render_pass.set_bind_group(0, &self.viewport_bind_group, &[]);
+            self.replay_resident_meshes(
+                segment,
+                range,
+                prepared,
+                path_cache,
+                viewport_size,
+                device,
+                pipelines,
+                &mut render_pass,
+            );
+            return Ok(());
+        }
         let mut render_pass = target.begin_pass(
             encoder,
             crate::frame::PassGpu {

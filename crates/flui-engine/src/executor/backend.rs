@@ -162,13 +162,13 @@ pub trait RasterBackend {
     /// Give back memory the next frames can rebuild.
     fn reclaim(&mut self, level: MemoryPressureLevel);
 
-    /// Give back the transient pools (spare layer targets, vertex and uniform
+    /// Give back the transient pools (idle layer targets, vertex and uniform
     /// buffers, scratch, a 3D scene's attachments) and keep what a 2D frame
     /// would have to rebuild: recordings, glyphs, pipelines, image textures.
     /// The next frame refills the pools and re-records nothing. The executor
     /// asks it once no slot has drawn for a while, so a window that stays shown
     /// and draws nothing does not hold the pools until a memory-pressure notice.
-    /// While a `Critical` notice holds, it drops the windows' spare images too.
+    /// Each shown window keeps its single retained image (ADR-0464 §1).
     fn reclaim_transient(&mut self);
 
     /// Whether the device is lost: every frame fails

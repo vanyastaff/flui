@@ -55,8 +55,8 @@ pub(crate) enum MemoryClass {
     Cache,
     /// Only saves an allocation: the first evicted.
     Transient,
-    /// A window's committed image and its spare, an offscreen slot's target:
-    /// counted, released by its window or slot.
+    /// Each window's single retained image and each offscreen slot's target:
+    /// counted, released by its window or slot (ADR-0464 §1).
     Retained,
 }
 

@@ -19,6 +19,26 @@ use crate::{
     scene3d::ScenesAhead,
 };
 
+/// One damage rect of a partial frame and the slice of top-level `DrawItem`s
+/// recorded for it (ADR-0454 §3, ADR-0464 §4).
+#[derive(Debug, Clone)]
+pub(crate) struct PartialRectRun {
+    pub(crate) rect: flui_layer::DamageRect,
+    pub(crate) clear: crate::frame::clear::ClearColor,
+    pub(crate) items: std::ops::Range<usize>,
+}
+
+/// Mutable replay state for one damage rect of a partial frame.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PartialRectState {
+    pub(crate) rect: flui_layer::DamageRect,
+    pub(crate) clear: crate::frame::clear::ClearColor,
+    /// `true` until either the rect's first four-sample pass clears its
+    /// rect-sized attachment or a one-sample background clear writes `rect`
+    /// into the retained image (ADR-0464 §4).
+    pub(crate) needs_clear: bool,
+}
+
 /// Where a run of draw items replays and what it owns besides its items.
 pub(crate) struct ItemRun<'t, 'p> {
     /// The attachment every item of the run draws into.
@@ -33,9 +53,90 @@ pub(crate) struct ItemRun<'t, 'p> {
     /// The frame's 3D scenes recorded on the encode worker, keyed by item
     /// index: only the frame's top-level run has them (ADR-0432).
     pub(crate) ahead: Option<&'p mut ScenesAhead>,
+    /// Present when replaying one damage rect of a partial frame into the
+    /// retained image (ADR-0454 §3, ADR-0464 §4).
+    pub(crate) partial_rect: Option<PartialRectState>,
 }
 
 impl GpuReplay {
+    /// Replays a partial frame's damage rects in order, each with its own
+    /// [`PartialRectState`] so a rect whose first pass draws at four samples
+    /// clears its rect-sized attachment without a one-sample clear pass or
+    /// seed copy, while any other rect clears its region in place first
+    /// (ADR-0454 §3, ADR-0464 §4).
+    pub(crate) fn replay_partial_rects(
+        &mut self,
+        items: &mut Vec<DrawItem>,
+        partial_rects: &[PartialRectRun],
+        ctx: &mut ReplayContext<'_>,
+        target: RenderTarget<'_>,
+        mut pool: Option<&mut SegmentPool>,
+        mut ahead: Option<&mut ScenesAhead>,
+    ) -> Result<()> {
+        let mut drained = items.drain(..).enumerate();
+        let mut cursor = 0_usize;
+        for rect_run in partial_rects {
+            // Replay any stray items preceding this rect's range without a
+            // partial rect override (should be empty in practice).
+            while cursor < rect_run.items.start {
+                if let Some((index, item)) = drained.next() {
+                    let mut run = ItemRun {
+                        target,
+                        first_load: wgpu::LoadOp::Load,
+                        pool: pool.as_deref_mut(),
+                        ahead: ahead.as_deref_mut(),
+                        partial_rect: None,
+                    };
+                    self.replay_item(index, item, ctx, &mut run)?;
+                }
+                cursor += 1;
+            }
+            let mut run = ItemRun {
+                target,
+                first_load: wgpu::LoadOp::Load,
+                pool: pool.as_deref_mut(),
+                ahead: ahead.as_deref_mut(),
+                partial_rect: Some(PartialRectState {
+                    rect: rect_run.rect,
+                    clear: rect_run.clear,
+                    needs_clear: true,
+                }),
+            };
+            while cursor < rect_run.items.end {
+                if let Some((index, item)) = drained.next() {
+                    self.replay_item(index, item, ctx, &mut run)?;
+                }
+                cursor += 1;
+            }
+            if let Some(pr) = run.partial_rect.as_mut()
+                && pr.needs_clear
+            {
+                self.draw_background_clear_for_rect(
+                    ctx.device,
+                    ctx.pipelines,
+                    ctx.resources,
+                    ctx.viewport_size,
+                    ctx.encoder,
+                    target,
+                    pr.rect,
+                    pr.clear,
+                );
+                pr.needs_clear = false;
+            }
+        }
+        for (index, item) in drained {
+            let mut run = ItemRun {
+                target,
+                first_load: wgpu::LoadOp::Load,
+                pool: pool.as_deref_mut(),
+                ahead: ahead.as_deref_mut(),
+                partial_rect: None,
+            };
+            self.replay_item(index, item, ctx, &mut run)?;
+        }
+        Ok(())
+    }
+
     /// Replay `items`, then `tail` when it holds draws, onto `run.target`.
     ///
     /// `items` is drained on every exit. Text is a batch of its segment, so
@@ -74,6 +175,7 @@ impl GpuReplay {
                     ctx.encoder,
                     run.target,
                     load,
+                    run.partial_rect.as_mut(),
                 )
             })?;
         }
@@ -101,6 +203,22 @@ impl GpuReplay {
         run: &mut ItemRun<'_, '_>,
     ) -> Result<()> {
         let target = run.target;
+        if !matches!(item, DrawItem::Segment(_))
+            && let Some(pr) = run.partial_rect.as_mut()
+            && pr.needs_clear
+        {
+            self.draw_background_clear_for_rect(
+                ctx.device,
+                ctx.pipelines,
+                ctx.resources,
+                ctx.viewport_size,
+                ctx.encoder,
+                target,
+                pr.rect,
+                pr.clear,
+            );
+            pr.needs_clear = false;
+        }
         match item {
             DrawItem::Segment(segment) => {
                 let load = std::mem::replace(&mut run.first_load, wgpu::LoadOp::Load);
@@ -115,6 +233,7 @@ impl GpuReplay {
                     ctx.encoder,
                     target,
                     load,
+                    run.partial_rect.as_mut(),
                 )?;
                 if let Some(pool) = run.pool.as_deref_mut() {
                     pool.park_segment(segment.into_boxed());
@@ -183,6 +302,7 @@ impl GpuReplay {
                         ctx.encoder,
                         target,
                         wgpu::LoadOp::Load,
+                        run.partial_rect.as_mut(),
                     )?;
                 }
                 if let Some(pool) = run.pool.as_deref_mut() {

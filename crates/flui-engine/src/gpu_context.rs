@@ -48,8 +48,7 @@ use crate::{
     pipelines::WarmupScope,
     pipelines::library::PipelineLibrary,
     resources::external_textures::KeptTextures,
-    resources::memory::{DrawTick, MemoryLedger},
-    resources::texture_pool::IDLE_EVICTION_DRAWS,
+    resources::memory::MemoryLedger,
     surface::factory::{PendingSurface, SurfaceFactory},
     surface::slot::{SlotDevice, WindowSlot},
 };
@@ -130,10 +129,6 @@ pub struct GpuContext {
     /// images it still counts, handed to the next painter.
     kept_memory: Option<MemoryLedger>,
     draw_clock: DrawClock,
-    /// The draw tick of the last `Critical` notice while the pressure holds:
-    /// until a `Moderate` notice, or until the ledger's aging horizon passes
-    /// with no new one, an idle release drops the windows' spares too.
-    critical_since: Option<DrawTick>,
     #[cfg(test)]
     faults: ContextFaults,
     _one_mutator: PhantomData<Cell<()>>,
@@ -292,7 +287,6 @@ impl GpuContext {
             memory_budget: None,
             kept_memory: None,
             draw_clock: DrawClock::PerFrame,
-            critical_since: None,
             #[cfg(test)]
             faults: ContextFaults::new(),
             _one_mutator: PhantomData,
@@ -981,36 +975,6 @@ impl GpuContext {
         }
     }
 
-    /// Whether the last `Critical` notice still holds: no `Moderate` notice
-    /// since, and fewer than [`IDLE_EVICTION_DRAWS`] draws, the ledger's
-    /// aging horizon, have passed. A ledger whose tick is behind the
-    /// notice's is a new device's, whose windows drew nothing yet: the
-    /// pressure it was raised for is taken as passed.
-    fn critical_holds(&mut self) -> bool {
-        let Some(since) = self.critical_since else {
-            return false;
-        };
-        let now = self.ledger_mut().map(|ledger| ledger.tick());
-        let holds = now
-            .is_some_and(|now| now >= since && now.count() - since.count() < IDLE_EVICTION_DRAWS);
-        if !holds {
-            self.critical_since = None;
-        }
-        holds
-    }
-
-    /// Drops each window's spare image once; a window drawing frame after
-    /// frame makes one candidate and keeps it again as the spare. A hidden
-    /// window holds no image to drop: hiding released both.
-    pub(super) fn release_spares(&mut self) {
-        for (_, record) in self.slots.iter_mut() {
-            if let Some(window) = record.target.window_mut() {
-                window.release_spare();
-            }
-        }
-        self.settle_windows();
-    }
-
     /// Gives back the memory `level` takes: the painter's holders and the
     /// slots' scene images through the ledger's order (`FramePainter::reclaim`),
     /// the scene images and unregistered fragment-program pipelines while no
@@ -1455,27 +1419,13 @@ impl RasterBackend for GpuContext {
     }
 
     fn reclaim(&mut self, level: MemoryPressureLevel) {
-        // The retained class is the windows': under critical pressure each
-        // drops its spare once and keeps the image it shows. A window that
-        // keeps drawing makes one candidate and keeps it as the spare again,
-        // so the notice costs one allocation, not one a frame; while the
-        // pressure holds, an idle release drops the spares again.
-        if level == MemoryPressureLevel::Moderate {
-            self.critical_since = None;
-        } else {
-            self.release_spares();
-            self.critical_since = Some(
-                self.ledger_mut()
-                    .map_or_else(DrawTick::default, |ledger| ledger.tick()),
-            );
-        }
+        // ADR-0464 §1: each shown window holds one retained image with no
+        // spare to drop under pressure; reclaim releases cache and transient
+        // holders.
         self.give_back_memory(level);
     }
 
     fn reclaim_transient(&mut self) {
-        if self.critical_holds() {
-            self.release_spares();
-        }
         if let Some(painter) = self.painter.as_mut() {
             painter.release_transient();
         }

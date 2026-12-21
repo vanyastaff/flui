@@ -429,7 +429,7 @@ pub(crate) fn begin_partial(
 ) -> Rect<f64> {
     let redrawn = rect.to_rect();
     painter.clip_rect_enclosing(redrawn);
-    painter.clear_background(clear);
+    painter.begin_partial_rect(rect, clear);
     redrawn
 }
 

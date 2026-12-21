@@ -424,174 +424,6 @@ fn the_partial_clear_runs_before_content() {
     );
 }
 
-// Private quota seam is necessary: public capture uses the default profile.
-// Assertions observe rendered pixels and admission, never slot/texture identity.
-#[cfg(feature = "testing")]
-fn bounded_reused_targets_preserve_pixels() {
-    use crate::device::domain::{DeviceDomain, PreparedCost, PreparedIrLimits};
-    use crate::frame::retained_target::RetainedTarget;
-    use std::sync::Arc;
-    let (device, queue) = crate::tests::support::test_device_and_queue("Bounded retained reuse");
-    let domain = DeviceDomain::with_limits(
-        Arc::clone(&device),
-        queue,
-        PreparedIrLimits {
-            // Two slots of two objects each.
-            cost: PreparedCost::objects(5),
-            submissions: 64,
-            frame_submissions: 64,
-        },
-    );
-    missing_partial_source_preserves_both_targets(&device, domain.queue());
-    let mut target = RetainedTarget::default();
-    let ledger = &mut crate::resources::memory::MemoryLedger::default();
-    for (size, fail, red) in [
-        ((8, 8), false, false),
-        ((8, 8), false, true),
-        ((8, 8), false, false),
-        ((8, 8), true, true),
-        ((8, 8), false, true),
-        ((4, 4), false, false),
-    ] {
-        let candidate = target
-            .begin(
-                &domain,
-                size,
-                wgpu::TextureFormat::Rgba8Unorm,
-                false,
-                ledger,
-            )
-            .expect("two-slot quota admits reused candidate");
-        let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
-        {
-            let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: candidate.view(),
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(if red {
-                            wgpu::Color::RED
-                        } else {
-                            wgpu::Color::GREEN
-                        }),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                ..Default::default()
-            });
-        }
-        domain
-            .submit(
-                domain
-                    .prepare(encoder.finish(), vec![])
-                    .expect("prepare clear"),
-            )
-            .expect("candidate clear submits");
-        if fail {
-            drop(candidate);
-        } else {
-            target.commit(candidate);
-        }
-        let expected = if red && !fail {
-            [255, 0, 0, 255]
-        } else {
-            [0, 255, 0, 255]
-        };
-        let pixels = crate::tests::support::readback_bytes(
-            &device,
-            domain.queue(),
-            target.texture().expect("committed image"),
-            size.0,
-            size.1,
-        );
-        assert_eq!(
-            &pixels[0..4],
-            &expected,
-            "failed clear must not replace committed pixels"
-        );
-    }
-}
-
-#[cfg(feature = "testing")]
-fn missing_partial_source_preserves_both_targets(
-    device: &std::sync::Arc<wgpu::Device>,
-    queue: &std::sync::Arc<wgpu::Queue>,
-) {
-    use crate::device::domain::{DeviceDomain, DomainError, PreparedCost, PreparedIrLimits};
-    use crate::error::Error;
-    use crate::frame::retained_target::RetainedTarget;
-    use std::sync::Arc;
-    let limits = PreparedIrLimits {
-        // Two slots of two objects each.
-        cost: PreparedCost::objects(5),
-        submissions: 64,
-        frame_submissions: 64,
-    };
-    let domain = DeviceDomain::with_limits(Arc::clone(device), Arc::clone(queue), limits);
-    let foreign = DeviceDomain::new(Arc::clone(device), Arc::clone(queue));
-    let format = wgpu::TextureFormat::Rgba8Unorm;
-    let mut target = RetainedTarget::default();
-    let ledger = &mut crate::resources::memory::MemoryLedger::default();
-    let Err(missing) = target.begin(&domain, (8, 8), format, true, ledger) else {
-        panic!("partial preparation requires a committed source");
-    };
-    assert!(matches!(missing, Error::MissingRetainedSource));
-    for color in [wgpu::Color::GREEN, wgpu::Color::RED] {
-        let candidate = target
-            .begin(&domain, (8, 8), format, false, ledger)
-            .expect("bounded candidate");
-        crate::tests::support::clear_target(device, queue, candidate.view(), color);
-        target.commit(candidate);
-    }
-    for (owner, size, expected_missing) in [(&foreign, (8, 8), false), (&domain, (4, 4), true)] {
-        let Err(error) = target.begin(owner, size, format, true, ledger) else {
-            panic!("incompatible partial source must fail");
-        };
-        if expected_missing {
-            assert!(matches!(error, Error::MissingRetainedSource));
-        } else {
-            assert!(matches!(error, Error::DeviceDomainMismatch));
-        }
-    }
-    // Acquire/reconfigure can invalidate the source after planning a partial.
-    target.invalidate();
-    assert!(matches!(
-        target.begin(&domain, (8, 8), format, true, ledger),
-        Err(Error::MissingRetainedSource)
-    ));
-    let pixels = crate::tests::support::readback_bytes(
-        device,
-        queue,
-        target.texture().expect("previous committed image"),
-        8,
-        8,
-    );
-    assert_eq!(&pixels[0..4], &[255, 0, 0, 255]);
-    domain
-        .poll()
-        .expect("retirement progress after rejected preparation");
-    // Both allocations must remain owned: polling must not free a spare that
-    // failed source validation never had authority to consume.
-    assert!(matches!(
-        domain.reserve(PreparedCost::objects(2)),
-        Err(DomainError::Budget { .. })
-    ));
-    let candidate = target
-        .begin(&domain, (8, 8), format, false, ledger)
-        .expect("full retry reuses spare within two-target quota");
-    crate::tests::support::clear_target(device, queue, candidate.view(), wgpu::Color::GREEN);
-    target.commit(candidate);
-    let pixels = crate::tests::support::readback_bytes(
-        device,
-        queue,
-        target.texture().expect("retried committed image"),
-        8,
-        8,
-    );
-    assert_eq!(&pixels[0..4], &[0, 255, 0, 255]);
-}
-
 fn many_backdrops_and_mask_render_with_default_profile(renderer: &crate::HeadlessRenderer) {
     use flui_layer::ShaderMaskLayer;
     use flui_painting::paint::Shader;
@@ -649,15 +481,14 @@ fn many_backdrops_and_mask_render_with_default_profile(renderer: &crate::Headles
 }
 
 /// A retained target that is not known to hold the last frame is never
-/// trusted after resize. A failed candidate preserves the committed image
-/// and leaves a full retry owed; the retry then overwrites stale pixels.
+/// trusted after resize. A failed frame before submission preserves the
+/// retained image and leaves a full retry owed; the retry then overwrites
+/// stale pixels.
 #[test]
 fn an_invalid_target_promotes_to_full() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
     };
-    #[cfg(feature = "testing")]
-    bounded_reused_targets_preserve_pixels();
     let root = ContentToken::mint();
     let token = ContentToken::mint();
     let red = square(Color::RED);
@@ -682,14 +513,14 @@ fn an_invalid_target_promotes_to_full() {
     capture.render_scene(&still).expect("first frame");
     warm(&mut capture, &still);
     capture.paint_retained(sentinel, GREEN);
-    // Alternate candidates repeatedly: reuse must seed from the latest committed
-    // image rather than exposing stale contents from the spare slot.
+    // Repeat partial frames in place: each frame must preserve untouched
+    // retained pixels outside the damage rect.
     for _ in 0..4 {
         capture.mark_dirty(small);
         capture
             .render_scene(&still)
-            .expect("reused partial candidate");
-        let pixels = capture.read_rgba().expect("reused candidate readback");
+            .expect("reused partial retained frame");
+        let pixels = capture.read_rgba().expect("reused retained readback");
         assert_eq!(
             px(&pixels, 84, 84),
             GREEN,

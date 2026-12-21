@@ -45,6 +45,12 @@ pub struct GpuWork {
     /// buffers, uniform rings, and newly promoted resident path meshes
     /// (ADR-0466 §3).
     pub uploaded_bytes: u64,
+    /// Bytes encoded in texture-to-texture copies, apart from the presentation
+    /// blit into the swapchain surface (ADR-0464 §3).
+    pub copied_bytes: u64,
+    /// Bytes resolved by multisample passes (`resolve_target`), apart from the
+    /// presentation blit (ADR-0464 §3).
+    pub resolved_bytes: u64,
 }
 
 impl GpuWork {
@@ -123,6 +129,20 @@ impl GpuWork {
         self.uploaded_bytes = bytes;
         self
     }
+
+    /// Sets [`Self::copied_bytes`].
+    #[must_use]
+    pub const fn copied_bytes(mut self, bytes: u64) -> Self {
+        self.copied_bytes = bytes;
+        self
+    }
+
+    /// Sets [`Self::resolved_bytes`].
+    #[must_use]
+    pub const fn resolved_bytes(mut self, bytes: u64) -> Self {
+        self.resolved_bytes = bytes;
+        self
+    }
 }
 
 impl core::ops::AddAssign for GpuWork {
@@ -142,6 +162,8 @@ impl core::ops::AddAssign for GpuWork {
             .bind_group_creations
             .saturating_add(rhs.bind_group_creations);
         self.uploaded_bytes = self.uploaded_bytes.saturating_add(rhs.uploaded_bytes);
+        self.copied_bytes = self.copied_bytes.saturating_add(rhs.copied_bytes);
+        self.resolved_bytes = self.resolved_bytes.saturating_add(rhs.resolved_bytes);
     }
 }
 
@@ -378,7 +400,7 @@ impl core::ops::AddAssign for RasterCounters {
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MemoryHolderKind {
-    /// Each window's committed image and its spare, the retained class.
+    /// Each window's retained image, the retained class (ADR-0464 §1).
     RetainedImages,
     /// The offscreen textures of layers, filters and clip masks: lent to the
     /// open frame (pinned) or kept idle for reuse (transient).
@@ -501,8 +523,7 @@ pub struct EngineMemory {
     /// What only saves an allocation: pooled buffers and uniform rings, idle
     /// layer textures, depth and 3D attachments.
     pub transient: u64,
-    /// The windows' committed images and their spares, and the offscreen
-    /// slots' targets.
+    /// The windows' retained images, and the offscreen slots' targets.
     pub retained: u64,
     /// The bound on the four classes together.
     pub budget: u64,

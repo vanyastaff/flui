@@ -106,33 +106,36 @@ fn record_passes(
         // which balances any deferred lazy-coalescing save left by
         // `with_transform`, so the reset below finds the stacks balanced
         // and the next pass starts from no scissor but its own.
-        let mut backend = LayerDispatcher::new(painter);
-        backend.painter_mut().begin_frame_in_scope();
-        backend.painter_mut().begin_region_pass(pass);
-        // The walk culls by the whole pixels the scissor admits: a
-        // boundary that reaches only the edge pixel still draws its share
-        // of that pixel, which the clear wiped.
-        let redrawn = crate::frame::damage::begin_partial(backend.painter_mut(), rect, clear);
-        tracing::trace!(
-            left = rect.left(),
-            top = rect.top(),
-            right = rect.right(),
-            bottom = rect.bottom(),
-            "Damage scissor applied"
-        );
-        // Depth-first traversal of the scene. Backdrop-filter and
-        // advanced-blend passes read from `render_texture`, which always
-        // has COPY_SRC here: the swapchain image when the surface offers
-        // it, the retained target (created with it) otherwise. A
-        // version's walk skips the boundaries and chunks this rect cannot
-        // reach.
-        recorded += crate::layers::walk::record_pass(
-            scene.version(),
-            Some(redrawn),
-            reads,
-            &mut backend,
-            &mut left_out,
-        )?;
+        {
+            let mut backend = LayerDispatcher::new(painter);
+            backend.painter_mut().begin_frame_in_scope();
+            backend.painter_mut().begin_region_pass(pass);
+            // The walk culls by the whole pixels the scissor admits: a
+            // boundary that reaches only the edge pixel still draws its share
+            // of that pixel, which the clear wiped.
+            let redrawn = crate::frame::damage::begin_partial(backend.painter_mut(), rect, clear);
+            tracing::trace!(
+                left = rect.left(),
+                top = rect.top(),
+                right = rect.right(),
+                bottom = rect.bottom(),
+                "Damage scissor applied"
+            );
+            // Depth-first traversal of the scene. Backdrop-filter and
+            // advanced-blend passes read from `render_texture`, which always
+            // has COPY_SRC here: the swapchain image when the surface offers
+            // it, the retained target (created with it) otherwise. A
+            // version's walk skips the boundaries and chunks this rect cannot
+            // reach.
+            recorded += crate::layers::walk::record_pass(
+                scene.version(),
+                Some(redrawn),
+                reads,
+                &mut backend,
+                &mut left_out,
+            )?;
+        }
+        painter.end_region_pass();
 
         recorded.region_passes = recorded.region_passes.saturating_add(1);
     }
@@ -286,7 +289,7 @@ impl FontSource {
 
 /// The texture a frame ends in: the surface's view and texture, and the
 /// working format and size its content renders in, which a retained frame's
-/// candidate takes.
+/// single retained image takes.
 #[derive(Clone, Copy)]
 pub(crate) struct FrameTarget<'a> {
     pub(crate) view: &'a wgpu::TextureView,
@@ -444,10 +447,10 @@ impl FrameProtocol {
         self.retained.release();
     }
 
-    /// Invalidates and releases any retained target and spare after a late
-    /// browser WebGPU error-scope answer reports a fault for an already
-    /// settled frame, settles their charges into `ledger` when present, and
-    /// marks a full repaint owed (ADR-0460 §1, §3).
+    /// Invalidates and releases any retained target after a late browser
+    /// WebGPU error-scope answer reports a fault for an already settled frame,
+    /// settles its charge into `ledger` when present, and marks a full repaint
+    /// owed (ADR-0460 §1, §3; ADR-0464 §2).
     pub(crate) fn reset_after_late_fault(
         &mut self,
         ledger: Option<&mut crate::resources::memory::MemoryLedger>,
@@ -457,11 +460,6 @@ impl FrameProtocol {
             self.retained.settle(ledger);
         }
         self.damage.mark_full(RASTER_RESET);
-    }
-
-    /// Drops the retained target's spare, keeping the image it shows.
-    pub(crate) fn release_spare(&mut self) {
-        self.retained.release_spare();
     }
 
     /// Hands the charges of the retained images that went to `ledger`.
@@ -515,7 +513,7 @@ impl FrameProtocol {
         )
     }
 
-    /// Reconstruct every backdrop input before it reads the candidate target.
+    /// Reconstruct every backdrop input before it reads the retained target.
     /// Retained pixels outside damage contain the previous frame's *final*
     /// composition, including later siblings, not the current ordered backdrop.
     ///
@@ -600,17 +598,20 @@ impl FrameProtocol {
     ///
     /// - [`FramePlan::Direct`] renders into the surface; the retained target
     ///   does not see the frame and stops being valid.
-    /// - A retained plan renders into a separate candidate, committed only
-    ///   once the whole frame submitted and the device raised no error for
-    ///   it.
+    /// - A retained plan draws into its single retained image in place inside
+    ///   the frame's one submission (ADR-0464 §1, §2). `valid` is cleared
+    ///   immediately before submission and restored only once the frame's
+    ///   error-scope verdict reports no fault (ADR-0460 §1): a pre-submission
+    ///   failure writes nothing and leaves the previous image intact, while a
+    ///   post-submission fault or unwind forces a full redraw on the next
+    ///   frame.
     /// - Only a partial frame skips the full clear: each pass of its
     ///   region clears inside its own rect instead
     ///   (`damage::begin_partial`), keeping the retained pixels outside them.
     ///
     /// The frame takes its debt out of the tracker when its scope opens. Any
-    /// end but a commit (an error, a GPU fault, an unwind) leaves the
-    /// committed pixels untouched and gives the debt back in full
-    /// (ADR-0460 §3).
+    /// end but a commit (an error, a GPU fault, an unwind) gives the debt back
+    /// in full (ADR-0460 §3).
     ///
     /// Answers what the frame changed of the image the target showed after
     /// the last present ([`PresentDamage::of_frame`]), which a window slot
@@ -623,8 +624,8 @@ impl FrameProtocol {
     /// The content pass's failure; [`Error::Gpu`](crate::error::Error::Gpu)
     /// when the device refused the frame's work, read after its last submit
     /// and before anything commits (ADR-0460 §1): the frame is not
-    /// committed, and the retained target and its spare, where an object
-    /// wgpu returned invalid may live, are dropped.
+    /// committed, and the retained target, where an object wgpu returned
+    /// invalid may live, is dropped.
     pub(crate) fn run(
         &mut self,
         plan: FramePlan,
@@ -633,6 +634,15 @@ impl FrameProtocol {
         steps: &mut impl FrameSteps,
         measure: FrameMeasure<'_>,
     ) -> Result<(PresentDamage, OwedDamage<'_>)> {
+        // Single-submission atomicity invariant (ADR-0464 §1, §2):
+        // Every retained draw and its presentation blit are encoded into one
+        // `FrameEncoder` and submitted in one `queue.submit`. Because wgpu
+        // executes none of a submission's command buffers when any fails
+        // validation, clearing `retained.valid` immediately before submission
+        // and restoring it only after the error-scope verdict holds no fault
+        // guarantees a half-written retained image is never presented again
+        // before a full redraw replaces it. No second submission may occur
+        // inside this frame path.
         let mut owed = self.damage.take_owed();
         if matches!(plan, FramePlan::Skip) {
             return Ok((PresentDamage::FULL, owed));
@@ -668,9 +678,9 @@ impl FrameProtocol {
             self.retained.release();
             return Err(crate::error::Error::from(captured));
         }
-        let ((mut recorded, candidate, gpu, drawn_overlay, drew_recorded), _timed) = drawn?;
-        if let Some(candidate) = candidate {
-            self.retained.commit(candidate);
+        let ((mut recorded, wrote_retained, gpu, drawn_overlay, drew_recorded), _timed) = drawn?;
+        if wrote_retained {
+            self.retained.commit();
         }
         if drew_recorded {
             self.recorded_tint_phase = self.recorded_tint_phase.wrapping_add(1);
@@ -701,6 +711,8 @@ impl FrameProtocol {
             texture_creations = recorded.gpu.texture_creations,
             bind_group_creations = recorded.gpu.bind_group_creations,
             uploaded_bytes = recorded.gpu.uploaded_bytes,
+            copied_bytes = recorded.gpu.copied_bytes,
+            resolved_bytes = recorded.gpu.resolved_bytes,
             "frame submitted"
         );
         *self.counters.get_or_insert_default() += recorded;
@@ -764,6 +776,12 @@ impl FrameProtocol {
     pub(crate) fn retained_texture(&self) -> Option<&wgpu::Texture> {
         self.retained.texture()
     }
+
+    /// Whether the retained target currently holds a valid committed frame.
+    #[cfg(test)]
+    pub(crate) fn is_retained_valid(&self) -> bool {
+        self.retained.is_valid()
+    }
 }
 
 /// The full repaint owed once the raster side no longer holds what the screen
@@ -771,13 +789,13 @@ impl FrameProtocol {
 const RASTER_RESET: flui_layer::FullReason =
     flui_layer::FullReason::Resync(flui_layer::ResyncReason::RasterReset);
 
-/// What a frame's work answered: what it recorded, the candidate a retained
-/// plan drew into (committed only once the frame's verdict is read), the GPU
-/// work it encoded, the overlay cover drawn onto the output image, and whether
-/// any recorded-chunk tint was drawn.
+/// What a frame's work answered: what it recorded, whether the frame wrote the
+/// retained image in place (restored to valid only once the frame's verdict is
+/// read), the GPU work it encoded, the overlay cover drawn onto the output
+/// image, and whether any recorded-chunk tint was drawn.
 type FrameWork = (
     RasterCounters,
-    Option<crate::frame::retained_target::CandidateTarget>,
+    bool,
     crate::frame::encoder::GpuWork,
     OverlayCover,
     bool,
@@ -839,7 +857,7 @@ fn draw_frame(
         reads,
         &mut encoder,
     );
-    let (recorded, candidate, mut permits) = match encoded {
+    let (recorded, wrote_retained, mut permits) = match encoded {
         Ok(encoded) => encoded,
         Err(error) => {
             if let (Some((ring, _)), Some(timed)) = (measure.timestamps.as_mut(), timed) {
@@ -901,6 +919,12 @@ fn draw_frame(
     if let (Some((ring, _)), Some(timed)) = (measure.timestamps.as_mut(), timed) {
         ring.resolve_and_copy(&mut encoder, timed, scopes.as_ref());
     }
+    // Clear `valid` right before submission so any fault, panic between submit
+    // and verdict, or late async error leaves the retained image invalid until
+    // a full frame redraws it (ADR-0464 §2).
+    if wrote_retained {
+        retained.invalidate();
+    }
     let submitted = steps.submit(encoder, permits);
     measure.clock.since(Phase::Submit, submit_started);
     if let (Some((ring, _)), Some(timed)) = (measure.timestamps.as_mut(), timed) {
@@ -914,7 +938,7 @@ fn draw_frame(
     drop(submit);
     submitted?;
     Ok((
-        (recorded, candidate, gpu, drawn_overlay, drew_recorded),
+        (recorded, wrote_retained, gpu, drawn_overlay, drew_recorded),
         timed,
     ))
 }
@@ -936,7 +960,7 @@ fn encode_frame(
     encoder: &mut crate::frame::encoder::FrameEncoder,
 ) -> Result<(
     RasterCounters,
-    Option<crate::frame::retained_target::CandidateTarget>,
+    bool,
     crate::device::domain::SubmissionPermits,
 )> {
     use crate::frame::phases::Phase;
@@ -948,19 +972,21 @@ fn encode_frame(
         let mut permits = crate::device::domain::SubmissionPermits::new();
         permits.push(steps.blit(retained_texture, target.texture, target.view, encoder)?);
         clock.since(Phase::Blit, blit_started);
-        return Ok((RasterCounters::default(), None, permits));
+        return Ok((RasterCounters::default(), false, permits));
     }
 
-    let (candidate, partial) = match plan {
+    let (wrote_retained, partial, retained_target) = match plan {
         // `FrameProtocol::run` answers a skipped frame before its work, and
         // `RetainedOverlay` returned above.
-        FramePlan::Skip | FramePlan::RetainedOverlay => (None, None),
+        FramePlan::Skip | FramePlan::RetainedOverlay => (false, None, None),
         FramePlan::Direct => {
             retained.invalidate();
-            (None, None)
+            (false, None, None)
         }
         FramePlan::RetainedFull => (
-            Some(retained.begin_encoded(
+            true,
+            None,
+            Some(retained.prepare(
                 domain,
                 target.size,
                 target.format,
@@ -968,10 +994,11 @@ fn encode_frame(
                 encoder,
                 steps.ledger(),
             )?),
-            None,
         ),
         FramePlan::RetainedPartial(region) => (
-            Some(retained.begin_encoded(
+            true,
+            Some(region),
+            Some(retained.prepare(
                 domain,
                 target.size,
                 target.format,
@@ -979,18 +1006,17 @@ fn encode_frame(
                 encoder,
                 steps.ledger(),
             )?),
-            Some(region),
         ),
     };
-    let (view, texture) = match candidate.as_ref() {
-        Some(candidate) => (candidate.view(), candidate.texture()),
-        None => (target.view, target.texture),
+    let (view, texture, retained_permit) = match retained_target {
+        Some((view, texture, permit)) => (view, texture, Some(permit)),
+        None => (target.view, target.texture, None),
     };
     let content_started = web_time::Instant::now();
     let recorded = steps.content(
         view,
         texture,
-        candidate.is_some(),
+        wrote_retained,
         partial.as_ref(),
         reads,
         encoder,
@@ -1000,12 +1026,12 @@ fn encode_frame(
         .content_phases_mut()
         .settle_into(clock, content_started.elapsed());
     let mut permits = crate::device::domain::SubmissionPermits::new();
-    if let Some(candidate) = candidate.as_ref() {
+    if let Some(permit) = retained_permit {
         let _phase = Phase::Blit.span().entered();
         let blit_started = web_time::Instant::now();
-        permits = candidate.submission_permits();
-        permits.push(steps.blit(candidate.texture(), target.texture, target.view, encoder)?);
+        permits.push(permit);
+        permits.push(steps.blit(texture, target.texture, target.view, encoder)?);
         clock.since(Phase::Blit, blit_started);
     }
-    Ok((recorded, candidate, permits))
+    Ok((recorded, wrote_retained, permits))
 }

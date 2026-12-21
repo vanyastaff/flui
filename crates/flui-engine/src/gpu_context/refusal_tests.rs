@@ -523,7 +523,7 @@ fn a_headless_capture_returns_the_frames_gpu_fault() {
 /// With browser-WebGPU error scopes forced on a native context, a clean frame
 /// defers its three scope futures and retires as `CleanPresented` without
 /// waking; a late fault on a settled frame resets the painter, drops the
-/// slot's retained target and spare, marks full-surface damage debt, and
+/// slot's retained target, marks full-surface damage debt, and
 /// detaching the slot drops any pending scope answers without waking
 /// (ADR-0460 §1, §3).
 #[cfg(not(target_arch = "wasm32"))]

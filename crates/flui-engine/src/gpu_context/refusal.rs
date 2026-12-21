@@ -144,10 +144,9 @@ impl GpuContext {
     /// `slot`'s external textures leave the device, since an upload of
     /// theirs may be what the device refused, and a frame out of memory also
     /// gives back what the ledger's order takes under `Critical` pressure
-    /// (`GpuContext::give_back_memory`): the windows' spares, the blitter's
-    /// pipelines and sampler, and what the device holds for work it
-    /// finished. A fault is one frame's, so the windows go on keeping a
-    /// spare; only a notice of the OS holds them back.
+    /// (`GpuContext::give_back_memory`): the blitter's pipelines and sampler,
+    /// and what the device holds for work it finished (ADR-0464 §1: a shown
+    /// window holds one retained image with no spare to drop).
     fn after_fault(&mut self, slot: SlotId, fault: GpuFault) {
         if let Some(kept) = self
             .slots
@@ -157,18 +156,16 @@ impl GpuContext {
             kept.leave_device(Some(slot));
         }
         if fault == GpuFault::OutOfMemory {
-            self.release_spares();
             self.give_back_memory(MemoryPressureLevel::Critical);
         }
     }
 
     /// Resets the context and `slot`'s retained state after a browser WebGPU
     /// error scope reports `fault` late for an already settled frame
-    /// (ADR-0460 §1, §2): lets the shared painter go while keeping its
-    /// pipelines, drops `slot`'s retained target and spare, marks a full
-    /// repaint owed in `slot`'s damage tracker, lets `slot`'s external textures
-    /// leave the device, and under `OutOfMemory` reclaims as under `Critical`
-    /// pressure.
+    /// (ADR-0460 §1, §2; ADR-0464 §2): lets the shared painter go while keeping
+    /// its pipelines, drops `slot`'s retained target, marks a full repaint owed
+    /// in `slot`'s damage tracker, lets `slot`'s external textures leave the
+    /// device, and under `OutOfMemory` reclaims as under `Critical` pressure.
     pub(super) fn apply_slot_late_fault(&mut self, slot: SlotId, fault: GpuFault) {
         let mut caught = FirstPanic::new();
         if let Some(painter) = self.painter.take() {

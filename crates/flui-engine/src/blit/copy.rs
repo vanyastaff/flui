@@ -86,7 +86,7 @@ impl SurfaceBlitter {
         }
         self.domain.poll()?;
         let permit = self.domain.reserve(PreparedCost::objects(1))?;
-        encoder.copy_texture_to_texture(
+        encoder.copy_presentation_texture(
             retained.as_image_copy(),
             surface.as_image_copy(),
             surface.size(),

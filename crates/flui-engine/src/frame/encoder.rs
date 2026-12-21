@@ -33,6 +33,18 @@ fn bump(count: &mut u64) {
     *count = count.saturating_add(1);
 }
 
+/// Bytes covered by `extent` in `format`, using block dimensions and copy size.
+fn texel_bytes(format: wgpu::TextureFormat, extent: wgpu::Extent3d) -> u64 {
+    let (block_w, block_h) = format.block_dimensions();
+    let Some(block_bytes) = format.block_copy_size(None) else {
+        return 0;
+    };
+    u64::from(extent.width.div_ceil(block_w))
+        .saturating_mul(u64::from(extent.height.div_ceil(block_h)))
+        .saturating_mul(u64::from(extent.depth_or_array_layers))
+        .saturating_mul(u64::from(block_bytes))
+}
+
 /// The label of the encoder a split continues in.
 const CONTINUED_LABEL: &str = "FLUI Frame Encoder (continued)";
 
@@ -214,6 +226,20 @@ impl FrameEncoder {
             reason = "the one place a render pass begins, so its work is tallied"
         )]
         let pass = self.encoder.begin_render_pass(desc);
+        for attachment in desc.color_attachments.iter().flatten() {
+            if let Some(resolve) = attachment.resolve_target {
+                let texture = resolve.texture();
+                let bytes = texel_bytes(
+                    texture.format(),
+                    wgpu::Extent3d {
+                        width: texture.width(),
+                        height: texture.height(),
+                        depth_or_array_layers: 1,
+                    },
+                );
+                self.work.resolved_bytes = self.work.resolved_bytes.saturating_add(bytes);
+            }
+        }
         let resolved = desc
             .color_attachments
             .iter()
@@ -273,8 +299,29 @@ impl FrameEncoder {
         self.work.uploaded_bytes = self.work.uploaded_bytes.saturating_add(bytes);
     }
 
-    /// `wgpu::CommandEncoder::copy_texture_to_texture`, tallied.
+    /// `wgpu::CommandEncoder::copy_texture_to_texture`, tallied in
+    /// `texture_copies` and `copied_bytes` (ADR-0464 §3).
     pub fn copy_texture_to_texture(
+        &mut self,
+        source: wgpu::TexelCopyTextureInfo<'_>,
+        destination: wgpu::TexelCopyTextureInfo<'_>,
+        copy_size: wgpu::Extent3d,
+    ) {
+        bump(&mut self.work.texture_copies);
+        let bytes = texel_bytes(source.texture.format(), copy_size);
+        self.work.copied_bytes = self.work.copied_bytes.saturating_add(bytes);
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the one place a texture copy is encoded, so it is tallied"
+        )]
+        self.encoder
+            .copy_texture_to_texture(source, destination, copy_size);
+    }
+
+    /// Presentation copy of the retained image onto the swapchain surface:
+    /// counted in `texture_copies` and excluded from `copied_bytes`
+    /// (ADR-0464 §3).
+    pub(crate) fn copy_presentation_texture(
         &mut self,
         source: wgpu::TexelCopyTextureInfo<'_>,
         destination: wgpu::TexelCopyTextureInfo<'_>,
@@ -283,7 +330,7 @@ impl FrameEncoder {
         bump(&mut self.work.texture_copies);
         #[expect(
             clippy::disallowed_methods,
-            reason = "the one place a texture copy is encoded, so it is tallied"
+            reason = "presentation blit copy is tallied apart from content copied_bytes (ADR-0464 §3)"
         )]
         self.encoder
             .copy_texture_to_texture(source, destination, copy_size);

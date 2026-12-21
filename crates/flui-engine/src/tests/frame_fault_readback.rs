@@ -34,7 +34,7 @@ fn filled(color: Color) -> Scene {
 }
 
 /// A capture that draws through its retained target, with a committed
-/// frame and a partial one drawn, so it holds the target and its spare.
+/// frame and a partial one drawn, so it holds its single retained image.
 fn warm_capture() -> Option<RetainedCapture> {
     let renderer = crate::tests::support::renderer_or_skip()?;
     let mut capture = renderer.retained_capture((SIDE, SIDE)).expect("capture");
@@ -63,12 +63,11 @@ fn gpu_fault(rendered: &crate::error::Result<crate::executor::PresentOutcome>) -
 }
 
 /// A frame whose window caught a fault is not committed: it returns
-/// `Error::Gpu`, drops the retained target and its spare (where an object
-/// wgpu returned invalid may live), reports no counters, and gives its debt
-/// back in full, so the next frame repaints the whole target into a fresh
-/// one.
+/// `Error::Gpu`, drops the retained target (where an object wgpu returned
+/// invalid may live), reports no counters, and gives its debt back in full,
+/// so the next frame repaints the whole target into a fresh one.
 ///
-/// Red-check: commit the candidate before reading the fault in
+/// Red-check: commit the retained target before reading the fault in
 /// `FrameProtocol::run`, or skip `self.retained.release()` there, and the
 /// target outlives the faulted frame; read no fault and the frame presents.
 #[test]
@@ -86,7 +85,7 @@ fn a_faulted_frame_drops_its_retained_candidate_and_spare() {
     );
     assert!(
         !capture.holds_retained_target(),
-        "the faulted frame's target and spare are dropped"
+        "the faulted frame's retained target is dropped"
     );
     assert_eq!(
         capture.counters(),

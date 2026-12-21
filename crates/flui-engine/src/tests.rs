@@ -63,6 +63,8 @@ mod hdr_readback;
 #[cfg(feature = "testing")]
 mod image_range_readback;
 #[cfg(feature = "testing")]
+mod in_place_retained_readback;
+#[cfg(feature = "testing")]
 mod inset_shadow_readback;
 #[cfg(feature = "testing")]
 mod ktx2_readback;

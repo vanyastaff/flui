@@ -207,6 +207,7 @@ impl GpuReplay {
             encoder,
             destination,
             wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+            None,
         )
     }
 
@@ -266,6 +267,7 @@ impl GpuReplay {
                 first_load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
                 pool: segment_pool,
                 ahead: None,
+                partial_rect: None,
             },
         )
     }

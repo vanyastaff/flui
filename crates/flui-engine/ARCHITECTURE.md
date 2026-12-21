@@ -268,7 +268,7 @@ worker records 3D scenes (ADR-0432).
   scope opens its window: the first error wgpu raises on the frame's thread while it is open is
   kept, and the frame reads it after its last submit and before it commits
   (`a_refused_call_fails_the_frame_only_on_the_frames_thread`). A frame with a fault
-  commits nothing, drops its retained target and spare, presents nothing, lets the painter and
+  commits nothing, drops its retained target, presents nothing, lets the painter and
   the slot's external textures go (and, out of memory, reclaims as under `Critical` pressure),
   and returns `Error::Gpu`; an unwound frame's fault, and one read before its cleanup panicked,
   is kept for the executor (`RasterBackend::take_unwound_fault`). A slot's uploads and painter
@@ -394,7 +394,7 @@ painter's `SceneImageHolder` for each draw and memory pass and takes them back o
 (`gpu_context/scene_images.rs`). With no painter, after a frame that faulted or unwound, the
 ledger the torn painter left reads the slots' caches in place (`UnlentCaches`), so
 `GpuContext::memory` counts them and a `Critical` give-back releases them
-(`a_torn_painter_leaves_the_kept_images_counted_and_reclaimable`). A window's retained target and spare and the offscreen slots' targets are `Charge`
+(`a_torn_painter_leaves_the_kept_images_counted_and_reclaimable`). Each window's single retained target and the offscreen slots' targets are `Charge`
 tokens, handed back through the ledger, retired until the submission that may read their object
 completes, never released on drop. The classes are pinned (lent to the open frame), cache,
 transient and retained, and the budget bounds all four: the larger of 256 MiB and twelve images
@@ -436,9 +436,9 @@ of the ledger with a target:
 
 | Trigger | Call | What goes |
 |---------|------|-----------|
-| A memory-pressure notice, coalesced to the strongest level and applied before the next frame (ADR-0305) | `RasterBackend::reclaim(level)` | `Moderate`: the transient class, and the cache class down to half the budget, oldest first, what the last draw used kept. `Critical`: the transient and cache classes whole, the glyph atlas, the pipelines of fragment programs nobody registered, batch and segment scratch, clip masks, each shown window's spare once, and the blit's bind groups, pipelines and sampler. The painter's built-in pipelines, the pipelines of registered programs (ADR-0456 §1), the external textures and a shown window's committed target stay; a hidden window released both its images when it was hidden |
+| A memory-pressure notice, coalesced to the strongest level and applied before the next frame (ADR-0305) | `RasterBackend::reclaim(level)` | `Moderate`: the transient class, and the cache class down to half the budget, oldest first, what the last draw used kept. `Critical`: the transient and cache classes whole, the glyph atlas, the pipelines of fragment programs nobody registered, batch and segment scratch, clip masks, and the blit's bind groups, pipelines and sampler. The painter's built-in pipelines, the pipelines of registered programs (ADR-0456 §1), the external textures and a shown window's single retained target stay (ADR-0464 §1); a hidden window released its retained image when it was hidden |
 | No slot is shown | `FramePainter::release_transient`, from `GpuContext::set_visibility` and `detach` | The transient class: pooled buffers and uniform rings, idle layer targets, the idle multisample attachments, early-Z and 3D attachments, the frame graph's and replay's transients, clip masks, batch and segment scratch |
-| No slot drew for `IDLE_RECLAIM_AFTER` on the executor's clock | `RasterBackend::reclaim_transient`, once per idle stretch (`executor/idle.rs`) | The same transient class, and each window's spare while a `Critical` notice holds: until a `Moderate` notice, or until `IDLE_EVICTION_DRAWS` draws pass with no new `Critical`. A window drawing under the notice keeps its one new candidate as the spare at the commit, so the notice costs one allocation, not one a frame |
+| No slot drew for `IDLE_RECLAIM_AFTER` on the executor's clock | `RasterBackend::reclaim_transient`, once per idle stretch (`executor/idle.rs`) | The same transient class; each shown window keeps its single retained image (ADR-0464 §1) |
 
 - **The transient release keeps what a frame would rebuild**: recordings, the glyph atlas, the
   pipelines and the image textures, so the next frame refills the pools and records nothing again
@@ -503,12 +503,14 @@ Two IRs sit in a producer/consumer chain
   allocator slack, `DrawItem` metadata, Lyon output and caches. `DeviceDomain` separately admits
   prepared GPU payloads and keeps submission charges until completion; neither is a process or
   VRAM limit.
-- **A frame owns one ordered submission.** `FrameProtocol` records seed copies, clears, content
-  and presentation into one frame-owned encoder and submits once; seeds and clears precede
-  replay's destination reads. Prepared charges and external leases transfer together before the
-  candidate is committed, and frame-local pools reset only after the encoder is submitted or
-  discarded. A cleanup guard runs painter maintenance once on success, error or unwind
-  (`retained_frame_submits_once_and_recovers_without_changing_committed_pixels`).
+- **A frame owns one ordered submission.** `FrameProtocol` records clears, content and
+  presentation into one frame-owned encoder and submits once; clears precede replay's destination
+  reads. Prepared charges and external leases transfer together, `RetainedTarget` clears `valid`
+  immediately before submission and restores it only after the error-scope verdict holds no fault
+  (ADR-0464 §1, §2), and frame-local pools reset only after the encoder is submitted or discarded.
+  A cleanup guard runs painter maintenance once on success, error or unwind
+  (`retained_frame_submits_once_and_recovers_without_changing_committed_pixels`,
+  `a_retained_frame_makes_one_submission_whatever_its_content`).
 - **Replay restores attachment state** on success and refusal, and the frame boundary resets it
   after a contained unwind.
 
@@ -1219,14 +1221,18 @@ and a glyph run is a primitive family of the segment.
   full into it. A surface without `COPY_SRC`, and one whose output encoding is not the identity
   (wide gamut, HDR), always goes through the target (`Configured::needs_intermediate` in
   `surface/slot.rs`; `a_window_that_offers_copy_src_draws_a_full_frame_straight_into_its_texture`).
-- **The retained target commits only after submission**
-  ([ADR-0100](../../docs/adr/ADR-0100-prepared-gpu-work-and-retained-frame-commit.md)). A partial
-  candidate copies the committed pixels and repaints the damage; a failed candidate keeps the
-  committed pixels and forces a full retry; an invalidated source returns
-  `MissingRetainedSource`. Every configuration of the surface (a resize, a reconfigure, a restore)
-  invalidates the content; a release, a hidden window and a device rebuild drop the targets
-  (`WindowSlot::release`, `WindowSlot::set_shown`; `an_invalid_target_promotes_to_full`,
-  `bounded_reused_targets_preserve_pixels`).
+- **A retained frame draws in place inside its one submission**
+  ([ADR-0464](../../docs/adr/ADR-0464-a-retained-frame-draws-into-its-retained-image-in-place-inside-its-one-submission.md),
+  superseding [ADR-0100](../../docs/adr/ADR-0100-prepared-gpu-work-and-retained-frame-commit.md)'s
+  candidate copy). `RetainedTarget` holds one image per slot: a partial frame repaints its damage
+  rects in place (opening a 64 px-rounded four-sample attachment and copying only the rect back
+  when a pass holds tessellated edges, ADR-0454 §3), clears `valid` immediately before submission,
+  and restores `valid` only on a clean error-scope verdict (ADR-0460 §1); a pre-submission failure
+  writes nothing and leaves the image intact, a fault clears `valid` and forces a full retry, and
+  an invalidated source returns `MissingRetainedSource`. Every configuration of the surface (a
+  resize, a reconfigure, a restore) invalidates the content; a release, a hidden window and a
+  device rebuild drop the target (`WindowSlot::release`, `WindowSlot::set_shown`;
+  `an_invalid_target_promotes_to_full`, `a_faulted_retained_frame_clears_valid_and_recovers_with_a_full_frame`).
 - **A present names what the frame redrew.** `FrameProtocol::run` answers the plan's rects in
   device pixels, clamped to the surface, or none for a full frame
   (`frame::present_damage::PresentDamage`), and the window slot hands them to

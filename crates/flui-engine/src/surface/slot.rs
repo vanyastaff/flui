@@ -481,28 +481,22 @@ impl WindowSlot {
         self.frame.forget_memory();
     }
 
-    /// Drops the spare image under critical memory pressure, keeping the one
-    /// the window shows.
-    pub(crate) fn release_spare(&mut self) {
-        self.frame.release_spare();
-    }
-
     /// The retained image the window shows, when one is allocated.
     #[cfg(feature = "testing")]
     pub(crate) fn retained_texture(&self) -> Option<&wgpu::Texture> {
         self.frame.retained_texture()
     }
 
-    /// Drops both retained images, the one the window shows included, and
-    /// hands their charges to `ledger`: a slot being detached.
+    /// Drops the retained image and hands its charge to `ledger`: a slot being
+    /// detached.
     pub(crate) fn release_images(&mut self, ledger: &mut crate::resources::memory::MemoryLedger) {
         self.frame.release_target();
         self.frame.settle_memory(ledger);
     }
 
-    /// Releases the retained target and spare and marks a full repaint owed
-    /// after a late browser WebGPU error-scope answer reports a fault for an
-    /// already settled frame (ADR-0460 §1, §3).
+    /// Releases the retained target and marks a full repaint owed after a late
+    /// browser WebGPU error-scope answer reports a fault for an already settled
+    /// frame (ADR-0460 §1, §3; ADR-0464 §2).
     pub(crate) fn reset_after_late_fault(
         &mut self,
         ledger: Option<&mut crate::resources::memory::MemoryLedger>,
