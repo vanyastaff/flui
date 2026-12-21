@@ -386,6 +386,7 @@ impl DrawSegment {
                     run.blend,
                     run.count,
                     mesh,
+                    run.single_coverage,
                 );
             }
         }
@@ -514,11 +515,16 @@ impl DrawSegment {
                 }
                 Some(kind) => {
                     after_cull = false;
+                    let single_coverage_steps = self
+                        .run_single_coverage_steps(&kind)
+                        .min(crate::pipelines::variants::SingleCoverage::MAX_STEPS_PER_PASS)
+                        as u16;
                     self.runs.push(
                         &mut self.budget,
                         RecordedRun {
                             kind,
                             clip: ambient.chain.clone(),
+                            single_coverage_steps,
                         },
                     );
                 }

@@ -510,17 +510,43 @@ impl GpuResources {
         &mut self.layer_texture_pool
     }
 
-    /// The four-sample attachment of `width` by `height` in `format` for a
-    /// pass opening now (ADR-0454 §3): one the cache holds, or one it creates
-    /// once the memory ledger admits its bytes under the hard limit.
+    /// The attachment of `width` by `height` in `format` at `samples` for a
+    /// pass opening now (ADR-0454 §3, ADR-0481 §3): one the cache holds, or one
+    /// it creates once the memory ledger admits its bytes under the hard limit.
     pub(crate) fn take_sample_attachment(
         &mut self,
         width: u32,
         height: u32,
         format: wgpu::TextureFormat,
+        samples: crate::pipelines::variants::Samples,
     ) -> Result<wgpu::TextureView, sample_attachments::AttachmentRefused> {
         self.sample_attachments
-            .take(&mut self.memory, width, height, format)
+            .take(&mut self.memory, width, height, format, samples)
+    }
+
+    /// Atomically admits and returns `(colour, Depth16Unorm)` attachments of
+    /// `width` by `height` at `samples` (ADR-0481 §3).
+    pub(crate) fn take_sample_attachment_pair(
+        &mut self,
+        width: u32,
+        height: u32,
+        color_format: wgpu::TextureFormat,
+        samples: crate::pipelines::variants::Samples,
+    ) -> Result<(wgpu::TextureView, wgpu::TextureView), sample_attachments::AttachmentRefused> {
+        self.sample_attachments
+            .take_pair(&mut self.memory, width, height, color_format, samples)
+    }
+
+    /// Read-only access to the sample attachment cache for tests.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn sample_attachments(&self) -> &sample_attachments::SampleAttachments {
+        &self.sample_attachments
+    }
+
+    /// Exclusive access to the memory ledger for tests.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn memory_ledger_mut(&mut self) -> &mut memory::MemoryLedger {
+        &mut self.memory
     }
 
     /// Admits the single-sample scratch a four-sample pass that loads seeds

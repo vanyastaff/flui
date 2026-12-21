@@ -6,7 +6,7 @@ use flui_layer::{YuvColor, YuvPrimaries, YuvTransfer};
 use super::{
     PipelineDevice,
     textures::{TextureSourceAlpha, create_instanced_texture_pipeline_from_module},
-    variants::Samples,
+    variants::{PassDepth, Samples, StrokeDepth},
 };
 
 /// The byte size of the conversion uniform: three Y'CbCr rows, three linear
@@ -33,6 +33,7 @@ impl ExternalYuvPipeline {
         viewport_layout: &wgpu::BindGroupLayout,
         clip_table_layout: &wgpu::BindGroupLayout,
         samples: Samples,
+        stroke_depth: StrokeDepth,
     ) -> Self {
         let device = gpu.device();
         let plane = |binding: u32| wgpu::BindGroupLayoutEntry {
@@ -89,6 +90,7 @@ impl ExternalYuvPipeline {
             "External YUV Pipeline",
             TextureSourceAlpha::Straight,
             samples,
+            PassDepth::passthrough(stroke_depth),
         );
         Self {
             pipeline,

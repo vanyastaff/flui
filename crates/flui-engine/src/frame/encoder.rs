@@ -26,7 +26,7 @@ pub use flui_foundation::GpuWork;
 use smallvec::SmallVec;
 
 use super::debug_group::{DebugGroups, GroupDepth};
-use crate::pipelines::variants::Samples;
+use crate::pipelines::variants::{Samples, StrokeDepth};
 use crate::pixel_space::TexelRect;
 
 fn bump(count: &mut u64) {
@@ -253,12 +253,28 @@ impl FrameEncoder {
             pass,
             work: &mut self.work,
             samples: Samples::One,
+            stroke_depth: StrokeDepth::Absent,
             empty_draw: None,
             resolved,
             narrowed: false,
             #[cfg(test)]
             scissors: &mut self.scissors,
         }
+    }
+
+    /// Begins a single-sample render pass that carries a transient
+    /// `Depth16Unorm` attachment for single-coverage strokes (ADR-0481 §3).
+    pub(crate) fn begin_stroke_depth_pass<'e>(
+        &'e mut self,
+        desc: &wgpu::RenderPassDescriptor<'_>,
+    ) -> CountedPass<'e> {
+        debug_assert!(
+            desc.depth_stencil_attachment.is_some(),
+            "BUG: a stroke-depth pass must attach a Depth16Unorm depth_stencil_attachment"
+        );
+        let mut pass = self.begin_render_pass(desc);
+        pass.stroke_depth = StrokeDepth::Present;
+        pass
     }
 
     /// Begins a render pass at four samples, which `RenderTarget::begin_pass`
@@ -270,10 +286,16 @@ impl FrameEncoder {
         &'e mut self,
         desc: &wgpu::RenderPassDescriptor<'_>,
         empty_draw: wgpu::RenderPipeline,
+        stroke_depth: StrokeDepth,
     ) -> CountedPass<'e> {
+        debug_assert!(
+            stroke_depth == StrokeDepth::Absent || desc.depth_stencil_attachment.is_some(),
+            "BUG: a stroke-depth multisample pass must attach a Depth16Unorm depth_stencil_attachment"
+        );
         bump(&mut self.work.multisample_passes);
         let mut pass = self.begin_render_pass(desc);
         pass.samples = Samples::Four;
+        pass.stroke_depth = stroke_depth;
         pass.empty_draw = Some(empty_draw);
         pass
     }
@@ -420,6 +442,9 @@ pub(crate) struct CountedPass<'e> {
     work: &'e mut GpuWork,
     /// The count the pass draws at; pipelines set on it have this count.
     samples: Samples,
+    /// Whether this pass carries a transient `Depth16Unorm` stroke depth
+    /// attachment (ADR-0481 §2).
+    stroke_depth: StrokeDepth,
     /// The draw a four-sample pass issues when it ends without one; taken
     /// by the pass's first draw.
     empty_draw: Option<wgpu::RenderPipeline>,
@@ -450,6 +475,12 @@ impl CountedPass<'_> {
     /// The count `RenderTarget::begin_pass` gave this pass (ADR-0454 §1).
     pub(crate) const fn samples(&self) -> Samples {
         self.samples
+    }
+
+    /// Whether this pass carries a transient `Depth16Unorm` stroke depth
+    /// attachment (ADR-0481 §2).
+    pub(crate) const fn stroke_depth(&self) -> StrokeDepth {
+        self.stroke_depth
     }
 
     pub(crate) fn set_pipeline(&mut self, pipeline: &wgpu::RenderPipeline) {

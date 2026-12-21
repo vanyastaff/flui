@@ -240,6 +240,14 @@ impl FramePainter {
         self.with_holders(|ledger, holders| ledger.measure(holders))
     }
 
+    /// Read-only access to the sample attachment cache for tests.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn sample_attachments(
+        &self,
+    ) -> &crate::resources::sample_attachments::SampleAttachments {
+        self.resources.sample_attachments()
+    }
+
     /// The ledger that outlives this painter, torn down after a panic: the
     /// holders are read once more, so what they made after the last read
     /// retires with the rest (`MemoryLedger::survivor`).

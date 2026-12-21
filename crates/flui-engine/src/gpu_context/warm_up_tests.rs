@@ -318,6 +318,62 @@ fn every_cache_scene(program: &FragmentProgram) -> Scene {
         FilterQuality::Low,
         1.0,
     );
+    // Each kind again inside a four-sample `StrokeDepth::Present` pass
+    // (ADR-0481 §4), plus stroked ImageShader, FragmentProgram and isolated
+    // stroke routes.
+    let translucent_stroke = Paint::stroke(Color::rgba(255, 0, 0, 128), 4.0);
+    // Opaque stroke under an anti-aliased clip hits `Shape(Opaque, Four, SingleCoverage)`,
+    // `Plus` hits `ShapeIsolation(Present)`, and `Dst` solid + gradients hit their
+    // four-sample `SingleCoverage` pipelines on a one-source device (ADR-0481 §1 & §4).
+    canvas.save();
+    clips[1](&mut canvas);
+    canvas.draw_path(&path, &Paint::stroke(Color::RED, 4.0));
+    canvas.draw_path(
+        &path,
+        &Paint::stroke(Color::rgba(255, 0, 0, 128), 4.0).with_blend_mode(BlendMode::Plus),
+    );
+    let dst_stroke = Paint::stroke(Color::RED, 4.0).with_blend_mode(BlendMode::Dst);
+    canvas.draw_path(&path, &dst_stroke);
+    for gradient in gradients() {
+        canvas.draw_path(&path, &dst_stroke.clone().with_shader(gradient));
+    }
+    canvas.restore();
+    for mode in PORTER_DUFF_MODES {
+        let fill = Paint::fill(Color::rgba(255, 0, 0, 128)).with_blend_mode(mode);
+        let stroke = Paint::stroke(Color::rgba(255, 0, 0, 128), 4.0).with_blend_mode(mode);
+        let at = Rect::from_xywh(0.25, 0.25, 12.5, 12.5);
+        // `translucent_stroke` opens a `StrokeDepth::Present` pass; `edge` hits
+        // `Shape(Opaque, Four, Passthrough)`.
+        canvas.draw_path(&path, &translucent_stroke);
+        canvas.draw_path(&path, &edge);
+        canvas.draw_path(&path, &fill);
+        canvas.draw_path(&path, &stroke);
+        for gradient in gradients() {
+            canvas.draw_path(&path, &translucent_stroke);
+            canvas.draw_rect(at, &fill.clone().with_shader(gradient.clone()));
+            canvas.draw_path(&path, &stroke.clone().with_shader(gradient));
+        }
+        canvas.draw_path(&path, &translucent_stroke);
+        canvas.draw_image(image.clone(), at, Some(&fill));
+        let img_shader = Shader::image(ImageShader::from_image(
+            image.clone(),
+            TileMode::Repeat,
+            TileMode::Repeat,
+        ));
+        canvas.draw_path(&path, &stroke.clone().with_shader(img_shader));
+    }
+    canvas.draw_path(
+        &path,
+        &Paint::stroke(Color::WHITE, 4.0).with_shader(Shader::fragment(program.shader())),
+    );
+    canvas.draw_path(&path, &translucent_stroke);
+    canvas.draw_texture(
+        NV12_STREAM,
+        Rect::from_xywh(80.0, 64.0, 8.0, 8.0),
+        None,
+        FilterQuality::Low,
+        1.0,
+    );
     builder.add_picture(canvas.finish());
     builder.build()
 }
@@ -377,17 +433,23 @@ fn builds_of(context: &mut GpuContext, slot: SlotId, scene: &Scene) -> u32 {
 /// a first frame draws with, the pipelines it leaves to first use, and the
 /// twelve of those a 3D scene draws with.
 const FIRST_SET_PIPELINES: u32 = 24;
-/// Deferred pipelines on a two-source device: 173 from ADR-0456 plus 19
-/// instanced resident-path shape pipelines (4 opaque and `SrcOver` at both
-/// sample counts, 1 isolation, and 14 Porter-Duff modes across both sample
-/// counts, ADR-0466).
-const DEFERRED_PIPELINES: u32 = 192;
+/// Deferred pipelines on a two-source device: 276 from ADR-0456 + ADR-0481
+/// plus 38 instanced resident-path shape pipelines (4 opaque and `SrcOver` at
+/// both sample counts in `FourSample`, 4 at four samples in
+/// `FourSampleStrokeDepth`, 2 isolation with and without stroke depth, and 28
+/// Porter-Duff mode variants across sample counts and depth states, ADR-0466,
+/// ADR-0481 §4).
+const DEFERRED_PIPELINES: u32 = 314;
 const SCENE3D_PIPELINES: u32 = 12;
-/// Deferred pipelines on a one-source device: 173 from ADR-0456 plus 31
-/// instanced resident-path shape pipelines (4 opaque and `SrcOver` at both
-/// sample counts, 1 isolation, and 26 Porter-Duff modes across both sample
-/// counts, ADR-0466).
-const ONE_SOURCE_DEFERRED_PIPELINES: u32 = 204;
+/// Deferred pipelines on a one-source device: 274 from ADR-0456 + ADR-0481
+/// (two fewer than a two-source device because unclipped `Clear` and `Src` are
+/// idempotent and clipped `Clear`/`Src` divert to `isolation_pass` on a
+/// one-source device, so their four-sample `SingleCoverage` shape pipelines
+/// are unreachable) plus 60 instanced resident-path shape pipelines (4 opaque
+/// and `SrcOver` at both sample counts in `FourSample`, 4 at four samples in
+/// `FourSampleStrokeDepth`, 2 isolation, and 50 Porter-Duff mode variants,
+/// ADR-0456 §2, ADR-0466, ADR-0481 §4).
+const ONE_SOURCE_DEFERRED_PIPELINES: u32 = 334;
 /// The shapes other than `SrcOver` at one sample: a tessellated shape draws
 /// at four samples, so a frame asks for these only in a pass downgraded to
 /// one (ADR-0454 §3), which these frames never are. Thirteen modes, seven of
@@ -395,11 +457,12 @@ const ONE_SOURCE_DEFERRED_PIPELINES: u32 = 204;
 /// (ADR-0456 §2).
 const DOWNGRADED_SHAPES: u32 = 7;
 const ONE_SOURCE_DOWNGRADED_SHAPES: u32 = 13;
-/// Instanced resident-path shape pipelines warmed ahead of time (ADR-0466):
-/// a single cold frame draws baked paths on frame 1 (promotion requires two
-/// consecutive ticks), so `every_cache_scene`'s first frame builds none.
-const RESIDENT_SHAPES: u32 = 19;
-const ONE_SOURCE_RESIDENT_SHAPES: u32 = 31;
+/// Instanced resident-path shape pipelines warmed ahead of time (ADR-0466,
+/// ADR-0481 §4): a single cold frame draws baked paths on frame 1 (promotion
+/// requires two consecutive ticks), so `every_cache_scene`'s first frame
+/// builds none.
+const RESIDENT_SHAPES: u32 = 38;
+const ONE_SOURCE_RESIDENT_SHAPES: u32 = 60;
 
 /// Once a format's whole key space is warmed, the first frame that draws
 /// through every cache of the set builds no pipeline: clips, gradients,
@@ -425,7 +488,7 @@ fn a_warmed_formats_first_frame_through_every_cache_builds_no_pipeline() {
     let program = program();
     warmed.warm_every_key(FORMAT);
     warmed
-        .register_fragment_program(ProgramDraws::new(program.clone()))
+        .register_fragment_program(ProgramDraws::new(program.clone()).stroked_mesh(true))
         .expect("the program compiles");
     assert_eq!(
         builds_of(&mut warmed, slot, &every_cache_scene(&program)),
@@ -445,8 +508,8 @@ fn a_warmed_formats_first_frame_through_every_cache_builds_no_pipeline() {
     assert_eq!(cards, SCENE3D_PIPELINES);
     assert_eq!(
         unwarmed + cards,
-        DEFERRED_PIPELINES - DOWNGRADED_SHAPES - RESIDENT_SHAPES + 1,
-        "the unwarmed frames build the worker's whole list, and the program"
+        DEFERRED_PIPELINES - DOWNGRADED_SHAPES - RESIDENT_SHAPES + 2,
+        "the unwarmed frames build the worker's whole list, and the program's quad and stroked-mesh pipelines"
     );
 }
 
@@ -467,7 +530,7 @@ fn a_format_a_frame_drew_in_is_warmed_from_the_set_the_context_holds() {
     let program = program();
     assert_eq!(builds_of(&mut context, slot, &plain_scene()), 0);
     context
-        .register_fragment_program(ProgramDraws::new(program.clone()))
+        .register_fragment_program(ProgramDraws::new(program.clone()).stroked_mesh(true))
         .expect("the program compiles");
     assert_eq!(
         builds_of(&mut context, slot, &clipped_scene()),
@@ -708,7 +771,7 @@ fn a_one_source_devices_key_space_is_every_pipeline_its_frames_ask_for() {
     );
     warmed.warm_every_key(FORMAT);
     warmed
-        .register_fragment_program(ProgramDraws::new(program.clone()))
+        .register_fragment_program(ProgramDraws::new(program.clone()).stroked_mesh(true))
         .expect("the program compiles");
     assert_eq!(
         builds_of(&mut warmed, slot, &every_cache_scene(&program)),
@@ -722,8 +785,8 @@ fn a_one_source_devices_key_space_is_every_pipeline_its_frames_ask_for() {
     assert_eq!(
         unwarmed + cards,
         ONE_SOURCE_DEFERRED_PIPELINES - ONE_SOURCE_DOWNGRADED_SHAPES - ONE_SOURCE_RESIDENT_SHAPES
-            + 1,
-        "the unwarmed frames build the one-source list, and the program"
+            + 2,
+        "the unwarmed frames build the one-source list, and the program's quad and stroked-mesh pipelines"
     );
 }
 
@@ -898,7 +961,7 @@ fn step_warmup_drains_deferred_list_in_bounded_slices() {
     context.refuse_worker_thread();
     let program = program();
     context
-        .register_fragment_program(ProgramDraws::new(program.clone()))
+        .register_fragment_program(ProgramDraws::new(program.clone()).stroked_mesh(true))
         .expect("the program compiles");
     assert_eq!(
         builds_of(&mut context, slot, &plain_scene()),

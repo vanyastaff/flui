@@ -6,7 +6,10 @@ use bytemuck::{Pod, Zeroable};
 use flui_painting::paint::{BlendMode, FragmentProgram};
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::{PipelineDevice, variants::blend_state_for};
+use super::{
+    PipelineDevice,
+    variants::{PassDepth, StrokeDepth, blend_state_for},
+};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::error::Error;
 use crate::error::Result;
@@ -141,17 +144,27 @@ pub(crate) enum ShaderGeometryKind {
 /// entry, so a textured mesh samples an image shader only.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum ProgramGeometry {
-    /// Six vertices of the bounds (`vs_main`).
+    /// Six vertices of the bounds (`vs_main`), depth-free.
     Quad,
-    /// Positions in the bounds (`vs_mesh`).
+    /// Positions in the bounds (`vs_mesh`), depth-free (filled mesh).
     Mesh,
+    /// Stroked positions in the bounds (`vs_mesh`), with single-coverage
+    /// `Depth16Unorm` (`Greater`, write on, ADR-0481 §4).
+    StrokedMesh,
 }
 
 impl ProgramGeometry {
     const fn kind(self) -> ShaderGeometryKind {
         match self {
             Self::Quad => ShaderGeometryKind::Quad,
-            Self::Mesh => ShaderGeometryKind::Mesh,
+            Self::Mesh | Self::StrokedMesh => ShaderGeometryKind::Mesh,
+        }
+    }
+
+    const fn depth(self) -> PassDepth {
+        match self {
+            Self::Quad | Self::Mesh => PassDepth::None,
+            Self::StrokedMesh => PassDepth::SingleCoverage,
         }
     }
 }
@@ -159,11 +172,12 @@ impl ProgramGeometry {
 impl ShaderGeometryKind {
     /// The geometry a fragment program draws this as: `None` for a textured
     /// mesh, which no program reads.
-    pub(crate) const fn program(self) -> Option<ProgramGeometry> {
-        match self {
-            Self::Quad => Some(ProgramGeometry::Quad),
-            Self::Mesh => Some(ProgramGeometry::Mesh),
-            Self::TexturedMesh => None,
+    pub(crate) const fn program(self, stroke_depth: StrokeDepth) -> Option<ProgramGeometry> {
+        match (self, stroke_depth) {
+            (Self::Quad, _) => Some(ProgramGeometry::Quad),
+            (Self::Mesh, StrokeDepth::Absent) => Some(ProgramGeometry::Mesh),
+            (Self::Mesh, StrokeDepth::Present) => Some(ProgramGeometry::StrokedMesh),
+            (Self::TexturedMesh, _) => None,
         }
     }
 
@@ -206,7 +220,8 @@ pub(crate) struct FragmentProgramPipelines {
     pub(crate) image_shader_layout: wgpu::BindGroupLayout,
     image_shader_pipe_layout: wgpu::PipelineLayout,
     image_shader_module: wgpu::ShaderModule,
-    image_shader_pipelines: FxHashMap<(BlendMode, ShaderGeometryKind), wgpu::RenderPipeline>,
+    image_shader_pipelines:
+        FxHashMap<(BlendMode, ShaderGeometryKind, StrokeDepth), wgpu::RenderPipeline>,
     /// The sampler of a filtered image shader: [`super::samplers::TRILINEAR_IMAGE`],
     /// trilinear with anisotropy, as an image draw's.
     pub(crate) image_sampler: super::samplers::ReplaySampler,
@@ -340,8 +355,10 @@ impl FragmentProgramPipelines {
                 surface_format,
                 mode,
                 ShaderGeometryKind::Quad,
+                PassDepth::None,
             );
-            image_shader_pipelines.insert((mode, ShaderGeometryKind::Quad), pipe);
+            image_shader_pipelines
+                .insert((mode, ShaderGeometryKind::Quad, StrokeDepth::Absent), pipe);
         }
 
         let image_sampler =
@@ -439,6 +456,10 @@ impl FragmentProgramPipelines {
         }
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal pipeline builder shared by ImageShader and FragmentProgram"
+    )]
     fn build_pipeline(
         gpu: PipelineDevice<'_>,
         label: &str,
@@ -447,6 +468,7 @@ impl FragmentProgramPipelines {
         format: wgpu::TextureFormat,
         mode: BlendMode,
         geometry: ShaderGeometryKind,
+        depth: PassDepth,
     ) -> wgpu::RenderPipeline {
         let buffers = [geometry.vertex_buffer()];
         gpu.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -474,7 +496,7 @@ impl FragmentProgramPipelines {
                 topology: wgpu::PrimitiveTopology::TriangleList,
                 ..Default::default()
             },
-            depth_stencil: None,
+            depth_stencil: depth.state(),
             multisample: wgpu::MultisampleState::default(),
             multiview_mask: None,
             cache: None,
@@ -486,12 +508,13 @@ impl FragmentProgramPipelines {
         gpu: PipelineDevice<'_>,
         mode: BlendMode,
         geometry: ShaderGeometryKind,
+        stroke_depth: StrokeDepth,
     ) -> &wgpu::RenderPipeline {
         let format = self.surface_format;
         let layout = &self.image_shader_pipe_layout;
         let module = &self.image_shader_module;
         self.image_shader_pipelines
-            .entry((mode, geometry))
+            .entry((mode, geometry, stroke_depth))
             .or_insert_with(|| {
                 Self::build_pipeline(
                     gpu,
@@ -501,6 +524,7 @@ impl FragmentProgramPipelines {
                     format,
                     mode,
                     geometry,
+                    PassDepth::single_coverage(stroke_depth),
                 )
             })
     }
@@ -622,6 +646,7 @@ impl FragmentProgramPipelines {
                 self.surface_format,
                 mode,
                 geometry.kind(),
+                geometry.depth(),
             )),
         }
     }

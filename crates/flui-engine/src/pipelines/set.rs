@@ -40,7 +40,7 @@ use crate::pipelines::{
         QuadPipelineSpec, create_unit_quad_pipeline_with_depth, opaque_depth_write,
         translucent_depth_test,
     },
-    variants::{PipelineKey, PipelineVariants, Samples},
+    variants::{PassDepth, PipelineKey, PipelineVariants, Samples, StrokeDepth},
 };
 
 /// Device-scoped collection of `wgpu::RenderPipeline`s for one target texture format.
@@ -51,10 +51,13 @@ pub(crate) struct PipelineSet {
 
     /// The run pipelines of a one-sample pass, built with the set.
     pub(super) runs: RunPipelines,
-    /// The run pipelines and the seeding draw of a four-sample pass: the head
-    /// of the deferred warm-up list, or built by the first frame that opens
-    /// such a pass before the warm-up reaches it (ADR-0454 §1).
-    pub(super) four_sample: Option<FourSamplePipelines>,
+    /// The run pipelines of a downgraded one-sample pass with
+    /// `StrokeDepth::Present`, built on demand (ADR-0481 §4).
+    pub(super) runs_stroke_depth: Option<RunPipelines>,
+    /// The run pipelines and the seeding draw of a four-sample pass, indexed
+    /// by `StrokeDepth::index()`: depth-free at index 0, `Depth16Unorm`
+    /// passthrough at index 1 (ADR-0454 §1, ADR-0481 §4).
+    pub(super) four_sample: [Option<FourSamplePipelines>; 2],
     pub(super) run_layouts: RunLayouts,
 
     pub(crate) instanced_rect_opaque_z: wgpu::RenderPipeline,
@@ -93,8 +96,8 @@ pub(crate) struct PipelineSet {
     pub(super) portable_coverage:
         Option<crate::replay::portable_coverage::PortableCoveragePipeline>,
     /// The two-plane Y'CbCr pipeline of an external texture (ADR-0444), per
-    /// pass sample count (`Samples::index`).
-    pub(super) external_yuv: [Option<crate::pipelines::external_yuv::ExternalYuvPipeline>; 2],
+    /// pass sample count and stroke depth (`[Samples::index][StrokeDepth::index]`).
+    pub(super) external_yuv: [[Option<crate::pipelines::external_yuv::ExternalYuvPipeline>; 2]; 2],
     pub(super) path_shadow: Option<crate::replay::path_shadow::PathShadowPipeline>,
     /// A partial frame's clear of its damage, blending off (ADR-0469 §2).
     pub(super) background_clear: Option<crate::replay::background_clear::BackgroundClearPipeline>,
@@ -301,12 +304,14 @@ impl PipelineSet {
         })
     }
 
-    /// The Y'CbCr pipeline of an external texture for a pass at `samples`,
-    /// built the first time a frame draws one the warm-up has not reached.
+    /// The Y'CbCr pipeline of an external texture for a pass at `samples` and
+    /// `stroke_depth`, built the first time a frame draws one the warm-up has
+    /// not reached.
     pub(crate) fn external_yuv(
         &mut self,
         device: &wgpu::Device,
         samples: Samples,
+        stroke_depth: StrokeDepth,
     ) -> &crate::pipelines::external_yuv::ExternalYuvPipeline {
         let Self {
             external_yuv,
@@ -317,24 +322,26 @@ impl PipelineSet {
             surface_format,
             ..
         } = self;
-        external_yuv[samples.index()].get_or_insert_with(|| {
+        external_yuv[samples.index()][stroke_depth.index()].get_or_insert_with(|| {
             crate::pipelines::external_yuv::ExternalYuvPipeline::new(
                 PipelineDevice::on_frame(device, driver_cache.as_ref(), mid_frame_builds),
                 *surface_format,
                 shape_cache.viewport_bind_group_layout(),
                 clip_table_bind_group_layout,
                 samples,
+                stroke_depth,
             )
         })
     }
 
-    /// The Y'CbCr pipeline for a pass at `samples` once
+    /// The Y'CbCr pipeline for a pass at `samples` and `stroke_depth` once
     /// [`Self::external_yuv`] has built it.
     pub(crate) fn external_yuv_built(
         &self,
         samples: Samples,
+        stroke_depth: StrokeDepth,
     ) -> Option<&crate::pipelines::external_yuv::ExternalYuvPipeline> {
-        self.external_yuv[samples.index()].as_ref()
+        self.external_yuv[samples.index()][stroke_depth.index()].as_ref()
     }
 
     /// The path shadow's pipelines, built the first time a frame draws one
@@ -392,111 +399,166 @@ impl PipelineSet {
             .expect("BUG: a filter pass is encoded after PipelineSet::ensure_filters")
     }
 
-    /// The run pipelines of a pass at `samples`.
+    /// The run pipelines of a pass at `samples` and `stroke_depth`.
     ///
     /// # Panics
     ///
-    /// For `Four` before [`Self::ensure_four_sample`]: a four-sample pass
-    /// opens only after it (`RenderTarget::begin_pass`).
-    pub(crate) fn runs(&self, samples: Samples) -> &RunPipelines {
-        match samples {
-            Samples::One => &self.runs,
-            Samples::Four => &self.four_sample().runs,
+    /// Before [`Self::ensure_runs_for`] or [`Self::ensure_four_sample_for`]
+    /// has built the requested `(samples, stroke_depth)` pair.
+    pub(crate) fn runs(&self, samples: Samples, stroke_depth: StrokeDepth) -> &RunPipelines {
+        match (samples, stroke_depth) {
+            (Samples::One, StrokeDepth::Absent) => &self.runs,
+            (Samples::One, StrokeDepth::Present) => self
+                .runs_stroke_depth
+                .as_ref()
+                .expect("BUG: one-sample stroke-depth run pipelines ensured before pass"),
+            (Samples::Four, depth) => &self.four_sample_for(depth).runs,
         }
     }
 
-    /// The four-sample pipelines.
+    /// Ensures the run pipelines for `(samples, stroke_depth)` exist.
+    pub(crate) fn ensure_runs_for(
+        &mut self,
+        device: &wgpu::Device,
+        samples: Samples,
+        stroke_depth: StrokeDepth,
+    ) {
+        match (samples, stroke_depth) {
+            (Samples::One, StrokeDepth::Absent) => {}
+            (Samples::One, StrokeDepth::Present) => {
+                if self.runs_stroke_depth.is_none() {
+                    let gpu = PipelineDevice::on_frame(
+                        device,
+                        self.driver_cache.as_ref(),
+                        &self.mid_frame_builds,
+                    );
+                    self.runs_stroke_depth = Some(RunPipelines::new(
+                        gpu,
+                        self.surface_format,
+                        &self.run_layouts,
+                        &self.textures,
+                        Samples::One,
+                        StrokeDepth::Present,
+                    ));
+                }
+            }
+            (Samples::Four, depth) => self.ensure_four_sample_for(device, depth),
+        }
+    }
+
+    /// The four-sample pipelines for `stroke_depth`.
     ///
     /// # Panics
     ///
-    /// Before [`Self::ensure_four_sample`].
-    pub(crate) fn four_sample(&self) -> &FourSamplePipelines {
-        self.four_sample
+    /// Before [`Self::ensure_four_sample_for`].
+    pub(crate) fn four_sample_for(&self, stroke_depth: StrokeDepth) -> &FourSamplePipelines {
+        self.four_sample[stroke_depth.index()]
             .as_ref()
-            .expect("BUG: a four-sample pass opens after PipelineSet::ensure_four_sample")
+            .expect("BUG: a four-sample pass opens after PipelineSet::ensure_four_sample_for")
     }
 
-    /// Builds the four-sample run pipelines and seeding draw the first time
-    /// a frame opens a four-sample pass before the warm-up reaches them.
-    pub(crate) fn ensure_four_sample(&mut self, device: &wgpu::Device) {
-        if self.four_sample.is_some() {
+    /// Builds the four-sample run pipelines and seeding draw for `stroke_depth`
+    /// the first time a frame opens such a pass before the warm-up reaches them.
+    pub(crate) fn ensure_four_sample_for(
+        &mut self,
+        device: &wgpu::Device,
+        stroke_depth: StrokeDepth,
+    ) {
+        let slot = stroke_depth.index();
+        if self.four_sample[slot].is_some() {
             return;
         }
         let gpu =
             PipelineDevice::on_frame(device, self.driver_cache.as_ref(), &self.mid_frame_builds);
-        self.four_sample = Some(FourSamplePipelines::new(
+        self.four_sample[slot] = Some(FourSamplePipelines::new(
             gpu,
             self.surface_format,
             &self.run_layouts,
             &self.textures,
+            stroke_depth,
         ));
     }
 
-    /// The tessellated shape pipeline of `key` at `samples`, built the first
-    /// time a frame draws with a key the warm-up has not reached.
+    /// The tessellated shape pipeline of `key` at `samples` and `depth`, built
+    /// the first time a frame draws with a key the warm-up has not reached.
     pub(crate) fn shape_pipeline(
         &mut self,
         device: &wgpu::Device,
         key: PipelineKey,
         samples: Samples,
+        depth: PassDepth,
     ) -> &wgpu::RenderPipeline {
         let gpu =
             PipelineDevice::on_frame(device, self.driver_cache.as_ref(), &self.mid_frame_builds);
-        self.shape_cache.get_or_create(gpu, key, samples)
+        self.shape_cache.get_or_create(gpu, key, samples, depth)
     }
 
-    /// The instanced shape pipeline of `key` at `samples` for GPU-resident
-    /// path meshes (ADR-0466 §2).
+    /// The instanced shape pipeline of `key` at `samples` and `depth` for
+    /// GPU-resident path meshes (ADR-0466 §2, ADR-0481 §4).
     pub(crate) fn resident_shape_pipeline(
         &mut self,
         device: &wgpu::Device,
         key: PipelineKey,
         samples: Samples,
+        depth: PassDepth,
     ) -> &wgpu::RenderPipeline {
         let gpu =
             PipelineDevice::on_frame(device, self.driver_cache.as_ref(), &self.mid_frame_builds);
-        self.resident_shape_cache.get_or_create(gpu, key, samples)
+        self.resident_shape_cache
+            .get_or_create(gpu, key, samples, depth)
     }
 
-    /// Ensures the shape pipeline that isolates source and coverage.
-    pub(crate) fn ensure_shape_isolation(&mut self, device: &wgpu::Device) {
+    /// Ensures the shape pipeline that isolates source and coverage, with or
+    /// without single-coverage `Depth16Unorm`.
+    pub(crate) fn ensure_shape_isolation(
+        &mut self,
+        device: &wgpu::Device,
+        stroke_depth: StrokeDepth,
+    ) {
         let gpu =
             PipelineDevice::on_frame(device, self.driver_cache.as_ref(), &self.mid_frame_builds);
-        self.shape_cache.ensure_isolation(gpu);
+        self.shape_cache.ensure_isolation(gpu, stroke_depth);
     }
 
     /// Ensures the instanced resident-path shape pipeline that isolates source
-    /// and coverage.
-    pub(crate) fn ensure_resident_shape_isolation(&mut self, device: &wgpu::Device) {
+    /// and coverage, with or without single-coverage `Depth16Unorm`.
+    pub(crate) fn ensure_resident_shape_isolation(
+        &mut self,
+        device: &wgpu::Device,
+        stroke_depth: StrokeDepth,
+    ) {
         let gpu =
             PipelineDevice::on_frame(device, self.driver_cache.as_ref(), &self.mid_frame_builds);
-        self.resident_shape_cache.ensure_isolation(gpu);
+        self.resident_shape_cache
+            .ensure_isolation(gpu, stroke_depth);
     }
 
-    /// Ensures the gradient pipeline of `(kind, mode)` at `samples`, read
-    /// back with `self.gradients.get`.
+    /// Ensures the gradient pipeline of `(kind, mode)` at `samples` and `depth`,
+    /// read back with `self.gradients.get`.
     pub(crate) fn ensure_gradient(
         &mut self,
         device: &wgpu::Device,
         kind: crate::pipelines::effects::GradientKind,
         mode: BlendMode,
         samples: Samples,
+        depth: PassDepth,
     ) {
         let gpu =
             PipelineDevice::on_frame(device, self.driver_cache.as_ref(), &self.mid_frame_builds);
-        self.gradients.ensure(gpu, kind, mode, samples);
+        self.gradients.ensure(gpu, kind, mode, samples, depth);
     }
 
     /// Ensures the gradient pipeline of `kind` that isolates source and
-    /// coverage.
+    /// coverage, with or without single-coverage `Depth16Unorm`.
     pub(crate) fn ensure_gradient_isolation(
         &mut self,
         device: &wgpu::Device,
         kind: crate::pipelines::effects::GradientKind,
+        stroke_depth: StrokeDepth,
     ) {
         let gpu =
             PipelineDevice::on_frame(device, self.driver_cache.as_ref(), &self.mid_frame_builds);
-        self.gradients.ensure_isolation(gpu, kind);
+        self.gradients.ensure_isolation(gpu, kind, stroke_depth);
     }
 
     /// The image-shader and fragment-program pipelines with the device a
@@ -533,34 +595,41 @@ impl PipelineSet {
         device: &wgpu::Device,
         mode: BlendMode,
         samples: Samples,
+        stroke_depth: StrokeDepth,
     ) {
+        if mode == BlendMode::SrcOver {
+            self.ensure_runs_for(device, samples, stroke_depth);
+            return;
+        }
         let gpu =
             PipelineDevice::on_frame(device, self.driver_cache.as_ref(), &self.mid_frame_builds);
         self.textures
-            .ensure_composite(gpu, self.surface_format, mode, samples);
+            .ensure_composite(gpu, self.surface_format, mode, samples, stroke_depth);
     }
 
-    /// Return the premultiplied composite pipeline for `mode` at `samples`.
+    /// Return the premultiplied composite pipeline for `mode` at `samples` and
+    /// `stroke_depth`.
     ///
     /// # Panics
     ///
     /// Panics if `mode != BlendMode::SrcOver` and
-    /// [`Self::ensure_texture_composite`] has not been called for `mode` and
-    /// `samples`, or for `Four` before [`Self::ensure_four_sample`].
+    /// [`Self::ensure_texture_composite`] has not been called for `mode`,
+    /// `samples` and `stroke_depth`, or before [`Self::ensure_runs_for`].
     pub(crate) fn texture_composite_for(
         &self,
         mode: BlendMode,
         samples: Samples,
+        stroke_depth: StrokeDepth,
     ) -> &wgpu::RenderPipeline {
         if mode == BlendMode::SrcOver {
-            return &self.runs(samples).texture_premul;
+            return &self.runs(samples, stroke_depth).texture_premul;
         }
         self.textures
-            .composite_for(mode, samples)
+            .composite_for(mode, samples, stroke_depth)
             .unwrap_or_else(|| {
                 panic!(
-                    "BUG: texture_composite_for: no cached pipeline for {mode:?} at {samples:?}; \
-                 call ensure_texture_composite first"
+                    "BUG: texture_composite_for: no cached pipeline for {mode:?} at {samples:?} ({stroke_depth:?}); \
+                     call ensure_texture_composite first"
                 )
             })
     }
@@ -768,7 +837,14 @@ impl PipelineSet {
             glyph: glyph_pipeline_layout,
             glyph_clipped: glyph_clipped_pipeline_layout,
         };
-        let runs = RunPipelines::new(gpu, surface_format, &run_layouts, &textures, Samples::One);
+        let runs = RunPipelines::new(
+            gpu,
+            surface_format,
+            &run_layouts,
+            &textures,
+            Samples::One,
+            StrokeDepth::Absent,
+        );
 
         let gradient_bind_group_layout =
             crate::pipelines::effects::create_gradient_bind_group_layout(device);
@@ -826,7 +902,8 @@ impl PipelineSet {
             shape_cache,
             resident_shape_cache,
             runs,
-            four_sample: None,
+            runs_stroke_depth: None,
+            four_sample: [None, None],
             run_layouts,
             instanced_rect_opaque_z,
             instanced_rrect_unclipped_z,
@@ -849,7 +926,7 @@ impl PipelineSet {
             programs: Programs::default(),
             scene3d: None,
             portable_coverage: None,
-            external_yuv: [None, None],
+            external_yuv: [[None, None], [None, None]],
             path_shadow: None,
             background_clear: None,
             clip_mask,

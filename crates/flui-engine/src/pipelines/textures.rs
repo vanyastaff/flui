@@ -20,7 +20,7 @@ use crate::pipelines::{
         ModuleQuadSpec, QuadPipelineSpec, create_unit_quad_pipeline,
         create_unit_quad_pipeline_from_module, create_unit_quad_pipeline_with_targets,
     },
-    variants::{Samples, blend_state_for},
+    variants::{PassDepth, Samples, StrokeDepth, blend_state_for},
 };
 
 /// Eagerly built base texture pipelines and bind-group layouts stored directly
@@ -45,7 +45,7 @@ pub(super) struct TextureLayouts<'a> {
 #[derive(Clone)]
 pub(super) struct TextureCompositePipelines {
     composite_layout: wgpu::PipelineLayout,
-    composite_cache: FxHashMap<(BlendMode, Samples), wgpu::RenderPipeline>,
+    composite_cache: FxHashMap<(BlendMode, Samples, StrokeDepth), wgpu::RenderPipeline>,
     /// The instanced texture shader, kept to build the four-sample base pair.
     texture_shader: wgpu::ShaderModule,
     filtered_layout: Option<wgpu::PipelineLayout>,
@@ -125,6 +125,7 @@ impl TextureCompositePipelines {
         gpu: PipelineDevice<'_>,
         surface_format: wgpu::TextureFormat,
         samples: Samples,
+        depth: PassDepth,
     ) -> (wgpu::RenderPipeline, wgpu::RenderPipeline) {
         instanced_texture_pair(
             gpu,
@@ -132,6 +133,7 @@ impl TextureCompositePipelines {
             &self.composite_layout,
             &self.texture_shader,
             samples,
+            depth,
         )
     }
 
@@ -141,19 +143,22 @@ impl TextureCompositePipelines {
         surface_format: wgpu::TextureFormat,
         mode: BlendMode,
         samples: Samples,
+        stroke_depth: StrokeDepth,
     ) {
         if mode == BlendMode::SrcOver {
             return;
         }
         let layout = &self.composite_layout;
+        let shader = &self.texture_shader;
+        let depth = PassDepth::passthrough(stroke_depth);
         self.composite_cache
-            .entry((mode, samples))
+            .entry((mode, samples, stroke_depth))
             .or_insert_with(|| {
-                create_instanced_texture_pipeline_for(
+                create_instanced_texture_pipeline_from_module(
                     gpu,
                     surface_format,
                     layout,
-                    "Texture Composite Shader",
+                    shader,
                     "Texture Composite Pipeline",
                     TextureSourceAlpha::Premultiplied {
                         blend: blend_state_for(mode).expect(
@@ -162,6 +167,7 @@ impl TextureCompositePipelines {
                         replaces_destination: !mode.keeps_destination_under_transparent_source(),
                     },
                     samples,
+                    depth,
                 )
             });
     }
@@ -170,8 +176,9 @@ impl TextureCompositePipelines {
         &self,
         mode: BlendMode,
         samples: Samples,
+        stroke_depth: StrokeDepth,
     ) -> Option<&wgpu::RenderPipeline> {
-        self.composite_cache.get(&(mode, samples))
+        self.composite_cache.get(&(mode, samples, stroke_depth))
     }
 
     pub(super) fn filtered_composite(
@@ -217,6 +224,7 @@ impl TextureCompositePipelines {
                         constants: source.constants(),
                     },
                     Samples::One,
+                    PassDepth::None,
                 )
             })
     }
@@ -391,6 +399,7 @@ fn create_image_isolation_pair(
         &targets,
         "vs_isolation",
         crate::pipelines::variants::Samples::One,
+        PassDepth::None,
     );
     (mapping, pipeline)
 }
@@ -441,39 +450,15 @@ impl TextureSourceAlpha {
     }
 }
 
-fn create_instanced_texture_pipeline_for(
-    gpu: PipelineDevice<'_>,
-    surface_format: wgpu::TextureFormat,
-    layout: &wgpu::PipelineLayout,
-    shader_label: &str,
-    pipeline_label: &str,
-    source: TextureSourceAlpha,
-    samples: Samples,
-) -> wgpu::RenderPipeline {
-    create_unit_quad_pipeline(
-        gpu,
-        surface_format,
-        layout,
-        &QuadPipelineSpec {
-            shader_label,
-            pipeline_label,
-            shader_source: crate::shaders::TEXTURE_INSTANCED,
-            instance_layout: crate::record::instancing::TextureInstance::layout(),
-            blend: source.blend(),
-            constants: source.constants(),
-        },
-        samples,
-    )
-}
-
 /// The straight and premultiplied `SrcOver` instanced texture pipelines at
-/// `samples`.
+/// `samples` and `depth`.
 fn instanced_texture_pair(
     gpu: PipelineDevice<'_>,
     surface_format: wgpu::TextureFormat,
     layout: &wgpu::PipelineLayout,
     shader: &wgpu::ShaderModule,
     samples: Samples,
+    depth: PassDepth,
 ) -> (wgpu::RenderPipeline, wgpu::RenderPipeline) {
     let straight = create_instanced_texture_pipeline_from_module(
         gpu,
@@ -483,6 +468,7 @@ fn instanced_texture_pair(
         "Instanced Texture Pipeline",
         TextureSourceAlpha::Straight,
         samples,
+        depth,
     );
     let premultiplied = create_instanced_texture_pipeline_from_module(
         gpu,
@@ -495,10 +481,15 @@ fn instanced_texture_pair(
             replaces_destination: false,
         },
         samples,
+        depth,
     );
     (straight, premultiplied)
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal texture pipeline builder taking format, layout, module, source alpha, sample count and pass depth"
+)]
 pub(super) fn create_instanced_texture_pipeline_from_module(
     gpu: PipelineDevice<'_>,
     surface_format: wgpu::TextureFormat,
@@ -507,6 +498,7 @@ pub(super) fn create_instanced_texture_pipeline_from_module(
     pipeline_label: &str,
     source: TextureSourceAlpha,
     samples: Samples,
+    depth: PassDepth,
 ) -> wgpu::RenderPipeline {
     create_unit_quad_pipeline_from_module(
         gpu,
@@ -521,6 +513,7 @@ pub(super) fn create_instanced_texture_pipeline_from_module(
             constants: source.constants(),
         },
         samples,
+        depth,
     )
 }
 
@@ -539,7 +532,11 @@ pub(crate) fn premultiplied_source_override_matches_the_shader() {
 mod tests {
     use flui_painting::paint::BlendMode;
 
-    use crate::pipelines::{PipelineDevice, set::PipelineSet, variants::Samples};
+    use crate::pipelines::{
+        PipelineDevice,
+        set::PipelineSet,
+        variants::{Samples, StrokeDepth},
+    };
 
     #[test]
     fn texture_composite_caches_non_src_over_and_reuses_src_over_base() {
@@ -553,24 +550,34 @@ mod tests {
         // mid-frame builds; the filtered `SrcOver` composite heads the
         // warm-up's list instead (ADR-0456 §3), so a frame that reaches it
         // first builds it once.
-        set.ensure_texture_composite(&device, BlendMode::SrcOver, Samples::One);
+        set.ensure_texture_composite(
+            &device,
+            BlendMode::SrcOver,
+            Samples::One,
+            StrokeDepth::Absent,
+        );
         assert_eq!(set.take_pipeline_builds(), 0);
         let _ = set.filtered_texture_composite(&device, BlendMode::SrcOver);
         let _ = set.filtered_texture_composite(&device, BlendMode::SrcOver);
         assert_eq!(set.take_pipeline_builds(), 1);
         assert_eq!(
-            set.texture_composite_for(BlendMode::SrcOver, Samples::One),
-            &set.runs(Samples::One).texture_premul
+            set.texture_composite_for(BlendMode::SrcOver, Samples::One, StrokeDepth::Absent),
+            &set.runs(Samples::One, StrokeDepth::Absent).texture_premul
         );
 
         // Grow a copy with non-`SrcOver` composites and both isolation pairs.
         #[cfg(not(target_arch = "wasm32"))]
         {
             let mut grown = set.to_grow();
-            grown.ensure_texture_composite(&device, BlendMode::Plus, Samples::One);
+            grown.ensure_texture_composite(
+                &device,
+                BlendMode::Plus,
+                Samples::One,
+                StrokeDepth::Absent,
+            );
             assert_eq!(grown.take_pipeline_builds(), 1);
             let plus = grown
-                .texture_composite_for(BlendMode::Plus, Samples::One)
+                .texture_composite_for(BlendMode::Plus, Samples::One, StrokeDepth::Absent)
                 .clone();
 
             let filtered_plus = grown
@@ -588,9 +595,14 @@ mod tests {
             let empty_snapshot = set.to_grow();
             set.absorb(grown);
             assert_eq!(set.take_pipeline_builds(), 0);
-            set.ensure_texture_composite(&device, BlendMode::Plus, Samples::One);
+            set.ensure_texture_composite(
+                &device,
+                BlendMode::Plus,
+                Samples::One,
+                StrokeDepth::Absent,
+            );
             assert_eq!(
-                set.texture_composite_for(BlendMode::Plus, Samples::One),
+                set.texture_composite_for(BlendMode::Plus, Samples::One, StrokeDepth::Absent),
                 &plus
             );
             assert_eq!(
@@ -604,9 +616,14 @@ mod tests {
             // Absorbing an older/empty snapshot must preserve existing entries
             // rather than overwriting `Some` slots with `None`.
             set.absorb(empty_snapshot);
-            set.ensure_texture_composite(&device, BlendMode::Plus, Samples::One);
+            set.ensure_texture_composite(
+                &device,
+                BlendMode::Plus,
+                Samples::One,
+                StrokeDepth::Absent,
+            );
             assert_eq!(
-                set.texture_composite_for(BlendMode::Plus, Samples::One),
+                set.texture_composite_for(BlendMode::Plus, Samples::One, StrokeDepth::Absent),
                 &plus
             );
             assert_eq!(

@@ -867,13 +867,27 @@ impl GpuReplay {
                             range_uniform,
                         ],
                     });
-                    let render_pipe =
-                        frag_pipes.get_or_build_image_shader(gpu_dev, draw_mode, geometry);
-                    let mut pass = pass_target.begin_single_sample_pass(
+                    let requested_depth = crate::frame::StrokeDepth::from_present(
+                        op.single_coverage == crate::pipelines::variants::SingleCoverage::Required,
+                    );
+                    let mut pass = pass_target.begin_single_sample_pass_with_depth(
                         encoder,
+                        resources,
                         "FLUI ImageShader Pass",
                         pass_load,
+                        requested_depth,
                     );
+                    let stroke_depth = pass.stroke_depth();
+                    let render_pipe = frag_pipes.get_or_build_image_shader(
+                        gpu_dev,
+                        draw_mode,
+                        geometry,
+                        stroke_depth,
+                    );
+                    if stroke_depth == crate::frame::StrokeDepth::Present {
+                        let z = crate::pipelines::variants::SingleCoverage::depth_for_step(1);
+                        pass.set_viewport(0.0, 0.0, pass_vp.0 as f32, pass_vp.1 as f32, z, z);
+                    }
                     if !flush::set_clamped_scissor(
                         &mut pass,
                         pass_scissor,
@@ -929,13 +943,6 @@ impl GpuReplay {
                         }
                         return Ok(false);
                     };
-                    // Recording makes a textured mesh for an image shader only.
-                    let Some(program_geometry) = geometry.program() else {
-                        return Err(crate::error::Error::InvalidFragmentShader {
-                            label: frag.program().label().to_owned(),
-                            reason: "a fragment program draws no textured mesh".to_owned(),
-                        });
-                    };
                     let use_mode = if is_mask { 3 } else { u32::from(is_mesh) };
                     let mut host =
                         crate::pipelines::fragment_program::FragmentProgramHostUniforms {
@@ -964,6 +971,24 @@ impl GpuReplay {
                         &slots,
                         None,
                     );
+                    let requested_depth = crate::frame::StrokeDepth::from_present(
+                        op.single_coverage == crate::pipelines::variants::SingleCoverage::Required,
+                    );
+                    let mut pass = pass_target.begin_single_sample_pass_with_depth(
+                        encoder,
+                        resources,
+                        "FLUI FragmentProgram Pass",
+                        pass_load,
+                        requested_depth,
+                    );
+                    let stroke_depth = pass.stroke_depth();
+                    // Recording makes a textured mesh for an image shader only.
+                    let Some(program_geometry) = geometry.program(stroke_depth) else {
+                        return Err(crate::error::Error::InvalidFragmentShader {
+                            label: frag.program().label().to_owned(),
+                            reason: "a fragment program draws no textured mesh".to_owned(),
+                        });
+                    };
                     let render_pipe = match frag_pipes.ensure_fragment_program(
                         gpu_dev,
                         frag.program(),
@@ -979,17 +1004,17 @@ impl GpuReplay {
                                 "fragment program pipeline failed to compile"
                             );
                             if is_mask {
+                                drop(pass);
                                 clear_mask_target(encoder);
                                 return Ok(false);
                             }
                             return Err(error);
                         }
                     };
-                    let mut pass = pass_target.begin_single_sample_pass(
-                        encoder,
-                        "FLUI FragmentProgram Pass",
-                        pass_load,
-                    );
+                    if stroke_depth == crate::frame::StrokeDepth::Present {
+                        let z = crate::pipelines::variants::SingleCoverage::depth_for_step(1);
+                        pass.set_viewport(0.0, 0.0, pass_vp.0 as f32, pass_vp.1 as f32, z, z);
+                    }
                     if !flush::set_clamped_scissor(
                         &mut pass,
                         pass_scissor,
@@ -1151,7 +1176,7 @@ pub(crate) mod clip;
 pub(crate) mod clip_mask;
 mod composite;
 pub(crate) use composite::GroupCompositeSpec;
-mod flush;
+pub(crate) mod flush;
 pub(crate) mod items;
 pub(crate) use flush::{BatchSampling, TextureBatchDraw};
 pub(crate) mod path_shadow;

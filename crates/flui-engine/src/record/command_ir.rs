@@ -68,6 +68,9 @@ pub(crate) struct GradientRun {
     /// A mesh run holds exactly one instance and never merges: its geometry
     /// is its own, not the next instance's.
     pub(crate) mesh: Option<std::ops::Range<u32>>,
+    /// Whether this gradient mesh is a non-idempotent stroke requiring
+    /// single-coverage depth testing (ADR-0481 §1).
+    pub(crate) single_coverage: crate::pipelines::variants::SingleCoverage,
 }
 
 /// A recorded span of consecutive instances in one batch arena: a
@@ -184,6 +187,9 @@ pub(crate) struct TessellatedBatch {
     /// `add_tessellated_with_key` only merges into the previous batch when the
     /// pipeline key AND the clip both match.
     pub(crate) clip: crate::record::state_stack::ResolvedClip,
+    /// Whether this batch is a non-idempotent stroke requiring its own
+    /// monotonic single-coverage depth step (ADR-0481 §1 & §2).
+    pub(crate) single_coverage: crate::pipelines::variants::SingleCoverage,
 }
 
 /// Per-instance GPU data for one draw of a GPU-resident cached path mesh
@@ -205,6 +211,13 @@ pub(crate) struct ResidentMeshDraw {
 }
 
 const _: () = assert!(std::mem::size_of::<ResidentMeshDraw>() == 40);
+
+const _: () = assert!(std::mem::size_of::<TexturedMeshVertex>() == 32);
+
+// Boxing `DrawSegment` inside `SealedSegment` and cold-path `FilterOp` keeps
+// `DrawItem` compact (<= 448 B instead of ~2.8 KB) while `FramePainter::recycled_segments`
+// reuses `Box<DrawSegment>` across frames with zero warm-frame allocations.
+const _: () = assert!(std::mem::size_of::<DrawItem>() <= 448);
 
 impl ResidentMeshDraw {
     /// Vertex buffer layout for slot 0 of the instanced shape pipeline:
@@ -264,6 +277,8 @@ pub(crate) struct ResidentMeshBatch {
     pub(crate) instance_start: u32,
     /// Number of consecutive instances in this draw call.
     pub(crate) instance_count: u32,
+    /// Whether this batch needs a single-coverage depth step (ADR-0481 §2).
+    pub(crate) single_coverage: crate::pipelines::variants::SingleCoverage,
 }
 
 // ─── Offscreen / layer snapshots ─────────────────────────────────────────────
@@ -507,6 +522,10 @@ pub(crate) struct GroupClip {
 pub(crate) struct RecordedRun {
     pub(crate) kind: DrawRun,
     pub(crate) clip: crate::record::clip_chain::ClipChain,
+    /// Number of `SingleCoverage::Required` draws inside this run, capped at
+    /// `u16::MAX` (`65_535`) so every run fits in one `Depth16Unorm` pass
+    /// (ADR-0481 §2).
+    pub(crate) single_coverage_steps: u16,
 }
 
 /// Painter-order typed ranges, each indexing only its corresponding arena.
@@ -880,38 +899,78 @@ impl DrawSegment {
         SealedSegment(self)
     }
 
+    /// Number of `SingleCoverage::Required` draws inside `run`.
+    pub(crate) fn run_single_coverage_steps(&self, run: &DrawRun) -> usize {
+        use crate::pipelines::variants::SingleCoverage;
+        match run {
+            DrawRun::Tess(range) => self.tess_batches[range.clone()]
+                .iter()
+                .filter(|b| b.single_coverage == SingleCoverage::Required)
+                .count(),
+            DrawRun::ResidentMesh(range) => self.resident_mesh_batches[range.clone()]
+                .iter()
+                .filter(|b| b.single_coverage == SingleCoverage::Required)
+                .count(),
+            DrawRun::LinearGradient(range) => {
+                spans_within(&self.linear_gradient_runs, range.clone())
+                    .filter(|(_, r)| r.single_coverage == SingleCoverage::Required)
+                    .count()
+            }
+            DrawRun::RadialGradient(range) => {
+                spans_within(&self.radial_gradient_runs, range.clone())
+                    .filter(|(_, r)| r.single_coverage == SingleCoverage::Required)
+                    .count()
+            }
+            DrawRun::SweepGradient(range) => spans_within(&self.sweep_gradient_runs, range.clone())
+                .filter(|(_, r)| r.single_coverage == SingleCoverage::Required)
+                .count(),
+            _ => 0,
+        }
+    }
+
     pub(crate) fn record_run(&mut self, run: DrawRun, clip: &crate::record::clip_chain::ClipChain) {
         if self.budget.error().is_some() {
             return;
         }
+        use crate::pipelines::variants::SingleCoverage;
         use DrawRun::{
             Arc, CachedImage, Circle, EllipticalRect, ExternalImage, Glyph, LinearGradient,
             RadialGradient, Rect, ResidentMesh, Shadow, SweepGradient, Tess,
         };
-        let previous = self
+        let incoming_steps = self.run_single_coverage_steps(&run);
+        let merge = if let Some(previous) = self
             .runs
             .last_mut()
-            .filter(|previous| previous.clip == *clip);
-        let merge = match (previous.map(|previous| &mut previous.kind), &run) {
-            (Some(Rect(a)), Rect(b))
-            | (Some(EllipticalRect(a)), EllipticalRect(b))
-            | (Some(Circle(a)), Circle(b))
-            | (Some(Arc(a)), Arc(b))
-            | (Some(Shadow(a)), Shadow(b))
-            | (Some(LinearGradient(a)), LinearGradient(b))
-            | (Some(RadialGradient(a)), RadialGradient(b))
-            | (Some(SweepGradient(a)), SweepGradient(b))
-            | (Some(Tess(a)), Tess(b))
-            | (Some(ResidentMesh(a)), ResidentMesh(b))
-            | (Some(CachedImage(a)), CachedImage(b))
-            | (Some(ExternalImage(a)), ExternalImage(b))
-            | (Some(Glyph(a)), Glyph(b))
-                if a.end == b.start =>
-            {
-                a.end = b.end;
-                true
+            .filter(|previous| previous.clip == *clip)
+            && usize::from(previous.single_coverage_steps).saturating_add(incoming_steps)
+                <= SingleCoverage::MAX_STEPS_PER_PASS
+        {
+            match (&mut previous.kind, &run) {
+                (Rect(a), Rect(b))
+                | (EllipticalRect(a), EllipticalRect(b))
+                | (Circle(a), Circle(b))
+                | (Arc(a), Arc(b))
+                | (Shadow(a), Shadow(b))
+                | (LinearGradient(a), LinearGradient(b))
+                | (RadialGradient(a), RadialGradient(b))
+                | (SweepGradient(a), SweepGradient(b))
+                | (Tess(a), Tess(b))
+                | (ResidentMesh(a), ResidentMesh(b))
+                | (CachedImage(a), CachedImage(b))
+                | (ExternalImage(a), ExternalImage(b))
+                | (Glyph(a), Glyph(b))
+                    if a.end == b.start =>
+                {
+                    a.end = b.end;
+                    previous.single_coverage_steps =
+                        (usize::from(previous.single_coverage_steps) + incoming_steps)
+                            .min(SingleCoverage::MAX_STEPS_PER_PASS) as u16;
+                    true
+                }
+                _ => false,
             }
-            _ => false,
+        } else {
+            false
         };
         if !merge {
             self.runs.push(
@@ -919,6 +978,8 @@ impl DrawSegment {
                 RecordedRun {
                     kind: run,
                     clip: clip.clone(),
+                    single_coverage_steps: incoming_steps.min(SingleCoverage::MAX_STEPS_PER_PASS)
+                        as u16,
                 },
             );
         }
@@ -929,19 +990,27 @@ impl DrawSegment {
     /// clip chain, and draws with the same pipeline, scissor and clip: two
     /// rounded clips can share one bounding scissor (same rect, different
     /// radii), and a batch's clip is what its draw binds.
+    ///
+    /// Two draws merge into one batch only when both have
+    /// `SingleCoverage::NotNeeded` (ADR-0481 §2): each
+    /// `SingleCoverage::Required` stroke keeps its own batch boundary so
+    /// replay assigns its own monotonic depth step.
     pub(crate) fn push_tess_batch(
         &mut self,
         batch: TessellatedBatch,
         chain: &crate::record::clip_chain::ClipChain,
     ) {
+        use crate::pipelines::variants::SingleCoverage;
         let batch_index = self.tess_batches.len();
-        let adjacent = self.runs.last().is_some_and(|run| {
-            &run.clip == chain
-                && matches!(&run.kind, DrawRun::Tess(range) if range.end == batch_index)
-        });
+        let adjacent = batch.single_coverage == SingleCoverage::NotNeeded
+            && self.runs.last().is_some_and(|run| {
+                &run.clip == chain
+                    && matches!(&run.kind, DrawRun::Tess(range) if range.end == batch_index)
+            });
         let merged = adjacent
             && self.tess_batches.last_mut().is_some_and(|last| {
-                if last.pipeline_key == batch.pipeline_key
+                if last.single_coverage == SingleCoverage::NotNeeded
+                    && last.pipeline_key == batch.pipeline_key
                     && last.scissor == batch.scissor
                     && last.clip == batch.clip
                     && last.index_start.checked_add(last.index_count) == Some(batch.index_start)
@@ -962,19 +1031,27 @@ impl DrawSegment {
     /// last, extending that batch into one instanced draw call when it is the
     /// last run under the same clip chain and targets the same cached mesh,
     /// generation, pipeline key, scissor and SDF clip (ADR-0466 §2).
+    ///
+    /// Two draws merge into one batch only when both have
+    /// `SingleCoverage::NotNeeded` (ADR-0481 §2): each
+    /// `SingleCoverage::Required` stroke keeps its own batch boundary so
+    /// replay assigns its own monotonic depth step.
     pub(crate) fn push_resident_mesh_batch(
         &mut self,
         batch: ResidentMeshBatch,
         chain: &crate::record::clip_chain::ClipChain,
     ) {
+        use crate::pipelines::variants::SingleCoverage;
         let batch_index = self.resident_mesh_batches.len();
-        let adjacent = self.runs.last().is_some_and(|run| {
-            &run.clip == chain
-                && matches!(&run.kind, DrawRun::ResidentMesh(range) if range.end == batch_index)
-        });
+        let adjacent = batch.single_coverage == SingleCoverage::NotNeeded
+            && self.runs.last().is_some_and(|run| {
+                &run.clip == chain
+                    && matches!(&run.kind, DrawRun::ResidentMesh(range) if range.end == batch_index)
+            });
         let merged = adjacent
             && self.resident_mesh_batches.last_mut().is_some_and(|last| {
-                if last.slot == batch.slot
+                if last.single_coverage == SingleCoverage::NotNeeded
+                    && last.slot == batch.slot
                     && last.generation == batch.generation
                     && last.pipeline_key == batch.pipeline_key
                     && last.scissor == batch.scissor
@@ -1050,8 +1127,9 @@ impl DrawSegment {
         scissor: ScissorRect,
         blend: BlendMode,
         mesh: Option<std::ops::Range<u32>>,
+        single_coverage: crate::pipelines::variants::SingleCoverage,
     ) {
-        Self::push_gradient_span(budget, runs, scissor, blend, 1, mesh);
+        Self::push_gradient_span(budget, runs, scissor, blend, 1, mesh, single_coverage);
     }
 
     /// [`Self::push_gradient_run`] for `count` instances at once (one for a
@@ -1064,13 +1142,16 @@ impl DrawSegment {
         blend: BlendMode,
         count: u32,
         mesh: Option<std::ops::Range<u32>>,
+        single_coverage: crate::pipelines::variants::SingleCoverage,
     ) {
         if budget.has_failed() {
             return;
         }
         if mesh.is_none()
+            && single_coverage == crate::pipelines::variants::SingleCoverage::NotNeeded
             && let Some(last) = runs.last_mut()
             && last.mesh.is_none()
+            && last.single_coverage == crate::pipelines::variants::SingleCoverage::NotNeeded
             && last.scissor == scissor
             && last.blend == blend
         {
@@ -1086,6 +1167,7 @@ impl DrawSegment {
                 start,
                 count,
                 mesh,
+                single_coverage,
             },
         );
     }
@@ -1309,6 +1391,9 @@ pub(crate) struct ShaderFillOp {
     pub(crate) attachment_to_root: [f64; 6],
     /// The triangles drawn in place of the rounded box.
     pub(crate) mesh: Option<ShaderFillMesh>,
+    /// Whether this shader fill is a stroked `ShaderFillMesh::Positions`
+    /// requiring single-coverage depth testing (ADR-0481 §1 & §3).
+    pub(crate) single_coverage: crate::pipelines::variants::SingleCoverage,
 }
 
 /// Triangle indices of the 3x3 grid over 4x4 vertices ([`ShaderFillMesh::PastBox`]).
@@ -1392,13 +1477,6 @@ pub(crate) struct TexturedMeshVertex {
     /// The vertex colour, premultiplied; white where the mesh has none.
     pub(crate) color: [f32; 4],
 }
-
-const _: () = assert!(std::mem::size_of::<TexturedMeshVertex>() == 32);
-
-// Boxing `DrawSegment` inside `SealedSegment` and cold-path `FilterOp` keeps
-// `DrawItem` compact (<= 448 B instead of ~2.8 KB) while `FramePainter::recycled_segments`
-// reuses `Box<DrawSegment>` across frames with zero warm-frame allocations.
-const _: () = assert!(std::mem::size_of::<DrawItem>() <= 448);
 
 /// Backdrop input is independent of the output clip and damage write region.
 pub(crate) struct BackdropOp {

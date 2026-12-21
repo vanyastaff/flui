@@ -344,12 +344,80 @@ impl DrawBatcher {
     ///
     /// A mesh with a vertex that is not finite, as a transform past the `f32` range leaves
     /// it, draws nothing: the check reads the device-space positions the GPU would.
+    /// Classify whether a tessellated stroke with `effective_paint` (after
+    /// `effective_stroke_paint`) under `state` requires single-coverage depth
+    /// testing (ADR-0481 §1).
+    pub(crate) fn classify_stroke_coverage(
+        effective_paint: &flui_painting::paint::Paint,
+        state: &GpuStateStack,
+    ) -> crate::pipelines::variants::SingleCoverage {
+        use crate::pipelines::variants::SingleCoverage;
+        use flui_painting::paint::Shader;
+
+        if effective_paint.mask_filter.is_some() {
+            return SingleCoverage::NotNeeded;
+        }
+        if let Some(raw) = &effective_paint.shader {
+            let (shader, _) = raw.unwrap_color_space();
+            if matches!(shader, Shader::Image(_) | Shader::Fragment(_)) {
+                return SingleCoverage::Required;
+            }
+        }
+        if state.clip_chain_ref().has_antialias() {
+            return SingleCoverage::Required;
+        }
+        match effective_paint.blend_mode {
+            BlendMode::Dst | BlendMode::Clear | BlendMode::Src => SingleCoverage::NotNeeded,
+            mode if mode == BlendMode::SrcOver || mode.is_advanced() => {
+                if stroke_source_is_opaque(effective_paint) {
+                    SingleCoverage::NotNeeded
+                } else {
+                    SingleCoverage::Required
+                }
+            }
+            _ => SingleCoverage::Required,
+        }
+    }
+
+    /// Classify a tessellated draw (fill or stroke) with `effective_paint`
+    /// under `state` (ADR-0481 §1). Fills are always `SingleCoverage::NotNeeded`.
+    pub(crate) fn classify_tessellated_coverage(
+        effective_paint: &flui_painting::paint::Paint,
+        state: &GpuStateStack,
+    ) -> crate::pipelines::variants::SingleCoverage {
+        if effective_paint.style != flui_painting::paint::PaintStyle::Stroke {
+            return crate::pipelines::variants::SingleCoverage::NotNeeded;
+        }
+        Self::classify_stroke_coverage(effective_paint, state)
+    }
+
+    /// Whether a stroked draw under `paint` (after applying
+    /// `effective_stroke_paint`) and `state` requires single-coverage depth
+    /// testing (ADR-0481 §1).
+    pub(crate) fn stroke_requires_single_coverage(
+        paint: &flui_painting::paint::Paint,
+        state: &GpuStateStack,
+    ) -> bool {
+        let stroke_cow: std::borrow::Cow<'_, flui_painting::paint::Paint> =
+            if paint.style == flui_painting::paint::PaintStyle::Stroke {
+                std::borrow::Cow::Borrowed(paint)
+            } else {
+                let mut p = paint.clone();
+                p.style = flui_painting::paint::PaintStyle::Stroke;
+                std::borrow::Cow::Owned(p)
+            };
+        let effective = paths::effective_stroke_paint(stroke_cow.as_ref(), state);
+        Self::classify_stroke_coverage(effective.as_ref(), state)
+            == crate::pipelines::variants::SingleCoverage::Required
+    }
+
     pub(crate) fn add_tessellated_with_key(
         target: &mut RecordTarget<'_>,
         state: &GpuStateStack,
         vertices: impl IntoIterator<Item = Vertex>,
         indices: &[u32],
         key: PipelineKey,
+        single_coverage: crate::pipelines::variants::SingleCoverage,
     ) {
         if target.segment.recording_result().is_err() {
             return;
@@ -397,6 +465,7 @@ impl DrawBatcher {
                             index_start: 0,
                             index_count: indices.len() as u32,
                             clip: clip_for_isolated,
+                            single_coverage,
                         },
                     );
                     shape_segment.record_run(DrawRun::Tess(0..1), state.clip_chain_ref());
@@ -448,6 +517,7 @@ impl DrawBatcher {
                 index_start,
                 index_count,
                 clip: state.active_clip(),
+                single_coverage,
             },
             state.clip_chain_ref(),
         );
@@ -469,6 +539,7 @@ impl DrawBatcher {
         vertices: impl IntoIterator<Item = Vertex>,
         indices: &[u32],
         key: PipelineKey,
+        single_coverage: crate::pipelines::variants::SingleCoverage,
     ) {
         if target.segment.recording_result().is_err() {
             return;
@@ -487,7 +558,7 @@ impl DrawBatcher {
             v.position = [m00 * x + m10 * y + tx, m01 * x + m11 * y + ty];
             v
         });
-        Self::add_tessellated_with_key(target, state, vertices, indices, key);
+        Self::add_tessellated_with_key(target, state, vertices, indices, key, single_coverage);
     }
 
     /// Prime the tessellator's flatten tolerance from the current CTM max-basis
@@ -594,6 +665,24 @@ fn vertices_aabb(vertices: &[Vertex]) -> Rect<f64> {
         f64::from(max_x),
         f64::from(max_y),
     )
+}
+
+/// Whether a stroke paint's effective source alpha is `1.0` everywhere
+/// (ADR-0481 §1).
+fn stroke_source_is_opaque(paint: &flui_painting::paint::Paint) -> bool {
+    use flui_painting::paint::Shader;
+    let Some(raw) = &paint.shader else {
+        return paint.color.is_opaque();
+    };
+    match raw.unwrap_color_space().0 {
+        Shader::Solid { color } => color.is_opaque(),
+        Shader::LinearGradient { colors, .. }
+        | Shader::RadialGradient { colors, .. }
+        | Shader::SweepGradient { colors, .. } => {
+            paint.color.is_opaque() && colors.iter().all(flui_painting::styling::Color::is_opaque)
+        }
+        _ => false,
+    }
 }
 
 #[cfg(test)]

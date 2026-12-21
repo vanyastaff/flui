@@ -19,7 +19,10 @@ use crate::{
         RenderTarget,
         encoder::{CountedPass, FrameEncoder},
     },
-    pipelines::set::PipelineSet,
+    pipelines::{
+        set::PipelineSet,
+        variants::{Samples, StrokeDepth},
+    },
     pixel_space::AttachmentOrigin,
     resources::{GpuResources, texture_pool::PooledTexture},
 };
@@ -59,6 +62,8 @@ pub(crate) fn partial_attachment_size(
 /// returns the pool scratches.
 pub(crate) struct PartialFourSample {
     attachment: wgpu::TextureView,
+    depth_attachment: Option<wgpu::TextureView>,
+    stroke_depth: StrokeDepth,
     resolve_scratch: PooledTexture,
     seed: Option<(Seed, PooledTexture)>,
     empty_draw: wgpu::RenderPipeline,
@@ -87,6 +92,17 @@ impl PartialFourSample {
             wgpu::LoadOp::Clear(color) => color,
             wgpu::LoadOp::Load | wgpu::LoadOp::DontCare(_) => wgpu::Color::TRANSPARENT,
         };
+        let depth_stencil_attachment =
+            self.depth_attachment
+                .as_ref()
+                .map(|view| wgpu::RenderPassDepthStencilAttachment {
+                    view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(0.0),
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                    stencil_ops: None,
+                });
         let mut pass = encoder.begin_multisample_pass(
             &wgpu::RenderPassDescriptor {
                 label: Some(label),
@@ -99,12 +115,13 @@ impl PartialFourSample {
                         store: wgpu::StoreOp::Discard,
                     },
                 })],
-                depth_stencil_attachment: None,
+                depth_stencil_attachment,
                 timestamp_writes: None,
                 occlusion_query_set: None,
                 multiview_mask: None,
             },
             self.empty_draw.clone(),
+            self.stroke_depth,
         );
         if let Some((seed, _)) = &self.seed {
             pass.set_pipeline(&seed.pipeline);
@@ -212,6 +229,8 @@ enum FourSample {
 /// The attachment of a four-sample pass and the draws it opens or ends with.
 struct Granted {
     attachment: wgpu::TextureView,
+    depth_attachment: Option<wgpu::TextureView>,
+    stroke_depth: StrokeDepth,
     /// The seeding draw, when the pass loads.
     seed: Option<Seed>,
     /// The draw that writes no fragment, issued at the pass's end when the
@@ -259,13 +278,14 @@ impl RenderTarget<'_> {
     pub(crate) fn begin_pass<'e>(
         &self,
         encoder: &'e mut FrameEncoder,
-        gpu: PassGpu<'_>,
+        mut gpu: PassGpu<'_>,
         label: &str,
         edges: TessellatedEdges,
+        stroke_depth: StrokeDepth,
         load: wgpu::LoadOp<wgpu::Color>,
     ) -> crate::error::Result<CountedPass<'e>> {
         if edges == TessellatedEdges::Present {
-            match self.four_sample_attachment(encoder, gpu, load)? {
+            match self.four_sample_attachment(encoder, &mut gpu, stroke_depth, load)? {
                 FourSample::Granted(granted) => {
                     return Ok(Self::open_four_sample_pass(
                         encoder, label, granted, self.view, load,
@@ -281,18 +301,25 @@ impl RenderTarget<'_> {
                 }
             }
         }
-        Ok(self.begin_single_sample_pass(encoder, label, load))
+        Ok(self.begin_single_sample_pass_with_depth(
+            encoder,
+            gpu.resources,
+            label,
+            load,
+            stroke_depth,
+        ))
     }
 
     /// Prepares a partial frame's rect-sized four-sample pass (ADR-0454 §3,
-    /// ADR-0464 §1 & §4), or returns `Ok(None)` and counts a sample downgrade
-    /// when four samples cannot be served.
+    /// ADR-0464 §1 & §4, ADR-0481 §3), or returns `Ok(None)` and counts a
+    /// sample downgrade when four samples cannot be served.
     pub(crate) fn prepare_partial_four_sample(
         &self,
         encoder: &mut FrameEncoder,
         gpu: PassGpu<'_>,
         label: &str,
         rect: flui_layer::DamageRect,
+        stroke_depth: StrokeDepth,
         load: wgpu::LoadOp<wgpu::Color>,
     ) -> crate::error::Result<Option<PartialFourSample>> {
         let PassGpu {
@@ -328,18 +355,46 @@ impl RenderTarget<'_> {
             return Ok(None);
         };
         let att_size = partial_attachment_size(rect, (retained.width(), retained.height()));
-        let attachment = match resources.take_sample_attachment(att_size.0, att_size.1, format) {
-            Ok(attachment) => attachment,
-            Err(refused) => {
-                encoder.count_sample_downgrade();
-                tracing::debug!(
-                    reason = ?Downgrade::HardLimit,
-                    requested = refused.requested,
-                    limit = refused.limit,
-                    label,
-                    "the memory ledger's hard limit refused a partial multisample attachment"
-                );
-                return Ok(None);
+        let (attachment, depth_attachment) = match stroke_depth {
+            StrokeDepth::Present => match resources.take_sample_attachment_pair(
+                att_size.0,
+                att_size.1,
+                format,
+                Samples::Four,
+            ) {
+                Ok((color, depth)) => (color, Some(depth)),
+                Err(refused) => {
+                    encoder.count_sample_downgrade();
+                    tracing::debug!(
+                        reason = ?Downgrade::HardLimit,
+                        requested = refused.requested,
+                        limit = refused.limit,
+                        label,
+                        "the memory ledger's hard limit refused a partial multisample colour+depth pair"
+                    );
+                    return Ok(None);
+                }
+            },
+            StrokeDepth::Absent => {
+                match resources.take_sample_attachment(
+                    att_size.0,
+                    att_size.1,
+                    format,
+                    Samples::Four,
+                ) {
+                    Ok(attachment) => (attachment, None),
+                    Err(refused) => {
+                        encoder.count_sample_downgrade();
+                        tracing::debug!(
+                            reason = ?Downgrade::HardLimit,
+                            requested = refused.requested,
+                            limit = refused.limit,
+                            label,
+                            "the memory ledger's hard limit refused a partial multisample attachment"
+                        );
+                        return Ok(None);
+                    }
+                }
             }
         };
         resources.admit_seed_scratch(att_size.0, att_size.1, retained.format())?;
@@ -386,8 +441,8 @@ impl RenderTarget<'_> {
         } else {
             None
         };
-        pipelines.ensure_four_sample(device);
-        let four = pipelines.four_sample();
+        pipelines.ensure_four_sample_for(device, stroke_depth);
+        let four = pipelines.four_sample_for(stroke_depth);
         let seed = seed_scratch.map(|scratch| {
             encoder.count_bind_group_creations(1);
             let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -408,6 +463,8 @@ impl RenderTarget<'_> {
         });
         Ok(Some(PartialFourSample {
             attachment,
+            depth_attachment,
+            stroke_depth,
             resolve_scratch,
             seed,
             empty_draw: four.seed.empty_draw.clone(),
@@ -415,6 +472,66 @@ impl RenderTarget<'_> {
             att_size,
             load,
         }))
+    }
+
+    /// Opens a one-sample pass on this target, attaching a transient
+    /// single-sample `Depth16Unorm` buffer when `stroke_depth` is `Present`
+    /// and the memory ledger admits it (ADR-0481 §3). If the ledger refuses
+    /// the depth attachment, opens at `StrokeDepth::Absent` instead of
+    /// dropping the frame.
+    pub(crate) fn begin_single_sample_pass_with_depth<'e>(
+        &self,
+        encoder: &'e mut FrameEncoder,
+        resources: &mut GpuResources,
+        label: &str,
+        load: wgpu::LoadOp<wgpu::Color>,
+        stroke_depth: StrokeDepth,
+    ) -> CountedPass<'e> {
+        if stroke_depth == StrokeDepth::Present {
+            let image = self.view.texture();
+            let (width, height) = (image.width(), image.height());
+            match resources.take_sample_attachment(
+                width,
+                height,
+                wgpu::TextureFormat::Depth16Unorm,
+                Samples::One,
+            ) {
+                Ok(depth_view) => {
+                    return encoder.begin_stroke_depth_pass(&wgpu::RenderPassDescriptor {
+                        label: Some(label),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: self.view,
+                            resolve_target: None,
+                            depth_slice: None,
+                            ops: wgpu::Operations {
+                                load,
+                                store: wgpu::StoreOp::Store,
+                            },
+                        })],
+                        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                            view: &depth_view,
+                            depth_ops: Some(wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(0.0),
+                                store: wgpu::StoreOp::Discard,
+                            }),
+                            stencil_ops: None,
+                        }),
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                }
+                Err(refused) => {
+                    tracing::debug!(
+                        requested = refused.requested,
+                        limit = refused.limit,
+                        label,
+                        "the memory ledger's hard limit refused a one-sample stroke depth attachment"
+                    );
+                }
+            }
+        }
+        self.begin_single_sample_pass(encoder, label, load)
     }
 
     /// Opens a one-sample pass on this target: the image is its attachment,
@@ -454,7 +571,8 @@ impl RenderTarget<'_> {
     fn four_sample_attachment(
         &self,
         encoder: &mut FrameEncoder,
-        gpu: PassGpu<'_>,
+        gpu: &mut PassGpu<'_>,
+        stroke_depth: StrokeDepth,
         load: wgpu::LoadOp<wgpu::Color>,
     ) -> crate::error::Result<FourSample> {
         let PassGpu {
@@ -480,22 +598,39 @@ impl RenderTarget<'_> {
             }
             wgpu::LoadOp::Clear(_) | wgpu::LoadOp::DontCare(_) => None,
         };
-        let attachment = match resources.take_sample_attachment(width, height, format) {
-            Ok(attachment) => attachment,
-            Err(refused) => {
-                tracing::debug!(
-                    requested = refused.requested,
-                    limit = refused.limit,
-                    "the memory ledger's hard limit refused a multisample attachment"
-                );
-                return Ok(FourSample::Downgraded(Downgrade::HardLimit));
+        let (attachment, depth_attachment) = match stroke_depth {
+            StrokeDepth::Present => {
+                match resources.take_sample_attachment_pair(width, height, format, Samples::Four) {
+                    Ok((color, depth)) => (color, Some(depth)),
+                    Err(refused) => {
+                        tracing::debug!(
+                            requested = refused.requested,
+                            limit = refused.limit,
+                            "the memory ledger's hard limit refused a multisample colour+depth pair"
+                        );
+                        return Ok(FourSample::Downgraded(Downgrade::HardLimit));
+                    }
+                }
+            }
+            StrokeDepth::Absent => {
+                match resources.take_sample_attachment(width, height, format, Samples::Four) {
+                    Ok(attachment) => (attachment, None),
+                    Err(refused) => {
+                        tracing::debug!(
+                            requested = refused.requested,
+                            limit = refused.limit,
+                            "the memory ledger's hard limit refused a multisample attachment"
+                        );
+                        return Ok(FourSample::Downgraded(Downgrade::HardLimit));
+                    }
+                }
             }
         };
         if let Some(source) = seed_source {
             resources.admit_seed_scratch(source.width(), source.height(), source.format())?;
         }
-        pipelines.ensure_four_sample(device);
-        let four = pipelines.four_sample();
+        pipelines.ensure_four_sample_for(device, stroke_depth);
+        let four = pipelines.four_sample_for(stroke_depth);
         let seed = seed_source.map(|source| {
             let scratch = resources.layer_texture_pool_mut().acquire(
                 source.width(),
@@ -531,6 +666,8 @@ impl RenderTarget<'_> {
         });
         Ok(FourSample::Granted(Granted {
             attachment,
+            depth_attachment,
+            stroke_depth,
             seed,
             empty_draw: four.seed.empty_draw.clone(),
         }))
@@ -547,6 +684,18 @@ impl RenderTarget<'_> {
             wgpu::LoadOp::Clear(color) => color,
             wgpu::LoadOp::Load | wgpu::LoadOp::DontCare(_) => wgpu::Color::TRANSPARENT,
         };
+        let depth_stencil_attachment =
+            granted
+                .depth_attachment
+                .as_ref()
+                .map(|view| wgpu::RenderPassDepthStencilAttachment {
+                    view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(0.0),
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                    stencil_ops: None,
+                });
         let mut pass = encoder.begin_multisample_pass(
             &wgpu::RenderPassDescriptor {
                 label: Some(label),
@@ -559,12 +708,13 @@ impl RenderTarget<'_> {
                         store: wgpu::StoreOp::Discard,
                     },
                 })],
-                depth_stencil_attachment: None,
+                depth_stencil_attachment,
                 timestamp_writes: None,
                 occlusion_query_set: None,
                 multiview_mask: None,
             },
             granted.empty_draw,
+            granted.stroke_depth,
         );
         if let Some(seed) = granted.seed {
             pass.set_pipeline(&seed.pipeline);

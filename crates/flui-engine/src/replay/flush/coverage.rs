@@ -5,10 +5,10 @@ use super::{
 };
 use crate::{
     error::Result,
-    frame::RenderTarget,
+    frame::{RenderTarget, StrokeDepth},
     pipelines::effects::GradientKind,
     pipelines::set::PipelineSet,
-    pipelines::variants::needs_portable,
+    pipelines::variants::{PassDepth, Samples, SingleCoverage, needs_portable},
     pixel_space::{AttachmentOrigin, TexelRect},
     record::command_ir::{DrawRun, DrawSegment, RecordedRun, ScissorRect},
     replay::portable_coverage::PreparedCoverage,
@@ -207,36 +207,88 @@ fn image_isolation_binding(
 
 fn isolation_pass<'a>(
     encoder: &'a mut crate::frame::encoder::FrameEncoder,
+    resources: &mut GpuResources,
     scratch: &'a PreparedCoverage,
     crop: &CoverageCrop,
+    single_coverage: SingleCoverage,
 ) -> crate::frame::encoder::CountedPass<'a> {
-    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-        label: Some("Isolate paint and geometric coverage"),
-        color_attachments: &[
-            Some(wgpu::RenderPassColorAttachment {
-                view: scratch.source_view(),
-                resolve_target: None,
-                depth_slice: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                    store: wgpu::StoreOp::Store,
-                },
+    let depth_view = if single_coverage == SingleCoverage::Required {
+        match resources.take_sample_attachment(
+            crop.region.width(),
+            crop.region.height(),
+            wgpu::TextureFormat::Depth16Unorm,
+            Samples::One,
+        ) {
+            Ok(view) => Some(view),
+            Err(refused) => {
+                tracing::debug!(
+                    requested = refused.requested,
+                    limit = refused.limit,
+                    "the memory ledger's hard limit refused an isolation stroke depth attachment"
+                );
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let color_attachments = [
+        Some(wgpu::RenderPassColorAttachment {
+            view: scratch.source_view(),
+            resolve_target: None,
+            depth_slice: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                store: wgpu::StoreOp::Store,
+            },
+        }),
+        Some(wgpu::RenderPassColorAttachment {
+            view: scratch.coverage_view(),
+            resolve_target: None,
+            depth_slice: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                store: wgpu::StoreOp::Store,
+            },
+        }),
+    ];
+    let mut pass = if let Some(ref view) = depth_view {
+        encoder.begin_stroke_depth_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Isolate paint and geometric coverage"),
+            color_attachments: &color_attachments,
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(0.0),
+                    store: wgpu::StoreOp::Discard,
+                }),
+                stencil_ops: None,
             }),
-            Some(wgpu::RenderPassColorAttachment {
-                view: scratch.coverage_view(),
-                resolve_target: None,
-                depth_slice: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                    store: wgpu::StoreOp::Store,
-                },
-            }),
-        ],
-        depth_stencil_attachment: None,
-        timestamp_writes: None,
-        occlusion_query_set: None,
-        multiview_mask: None,
-    });
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        })
+    } else {
+        encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Isolate paint and geometric coverage"),
+            color_attachments: &color_attachments,
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        })
+    };
+    if pass.stroke_depth() == StrokeDepth::Present {
+        let z = SingleCoverage::depth_for_step(1);
+        pass.set_viewport(
+            0.0,
+            0.0,
+            crop.region.width() as f32,
+            crop.region.height() as f32,
+            z,
+            z,
+        );
+    }
     pass.set_scissor(crop.scissor.addressed_from(crop.region));
     pass
 }
@@ -348,7 +400,13 @@ impl GpuReplay {
                     resources,
                 );
                 {
-                    let mut pass = isolation_pass(encoder, &scratch, &crop);
+                    let mut pass = isolation_pass(
+                        encoder,
+                        resources,
+                        &scratch,
+                        &crop,
+                        SingleCoverage::NotNeeded,
+                    );
                     pass.set_pipeline(pipeline);
                     pass.set_bind_group(0, &self.viewport_bind_group, &[]);
                     pass.set_bind_group(1, &texture_binding, &[]);
@@ -416,18 +474,19 @@ impl GpuReplay {
                 let region = crop.region;
                 let scratch =
                     PreparedCoverage::prepare(device, resources, target, region, encoder)?;
-                pipelines.ensure_shape_isolation(device);
-                let cache = pipelines.shape_cache_mut();
                 let mapping = mapping_binding(
                     device,
-                    cache.isolation_bind_group_layout(),
+                    pipelines.shape_cache_mut().isolation_bind_group_layout(),
                     region,
                     viewport,
                     resources,
                 );
                 {
-                    let mut pass = isolation_pass(encoder, &scratch, &crop);
-                    pass.set_pipeline(cache.isolation());
+                    let mut pass =
+                        isolation_pass(encoder, resources, &scratch, &crop, batch.single_coverage);
+                    let stroke_depth = pass.stroke_depth();
+                    pipelines.ensure_shape_isolation(device, stroke_depth);
+                    pass.set_pipeline(pipelines.shape_cache_mut().isolation(stroke_depth));
                     pass.set_bind_group(0, &self.viewport_bind_group, &[]);
                     let clip_slot = tess.batch_clip_slots[index] as usize;
                     tess.clip_bindings[clip_slot].bind(1, &mut pass);
@@ -507,17 +566,20 @@ impl GpuReplay {
                 if let Some(mesh) = path_cache_ref.resident_mesh(batch.slot, batch.generation)
                     && let Some(instance_buffer) = resident.instance_buffer.as_ref()
                 {
-                    pipelines.ensure_resident_shape_isolation(device);
-                    let cache = pipelines.resident_shape_cache_mut();
                     let mapping = mapping_binding(
                         device,
-                        cache.isolation_bind_group_layout(),
+                        pipelines
+                            .resident_shape_cache_mut()
+                            .isolation_bind_group_layout(),
                         region,
                         viewport,
                         resources,
                     );
-                    let mut pass = isolation_pass(encoder, &scratch, &crop);
-                    pass.set_pipeline(cache.isolation());
+                    let mut pass =
+                        isolation_pass(encoder, resources, &scratch, &crop, batch.single_coverage);
+                    let stroke_depth = pass.stroke_depth();
+                    pipelines.ensure_resident_shape_isolation(device, stroke_depth);
+                    pass.set_pipeline(pipelines.resident_shape_cache_mut().isolation(stroke_depth));
                     pass.set_bind_group(0, &self.viewport_bind_group, &[]);
                     resident.clip_bindings[clip_slot].bind(1, &mut pass);
                     pass.set_bind_group(2, &mapping, &[]);
@@ -532,17 +594,18 @@ impl GpuReplay {
                 } else if let Some(fallback) = resident.fallback.as_ref()
                     && let Some((index_start, index_count)) = fallback.ranges[index]
                 {
-                    pipelines.ensure_shape_isolation(device);
-                    let cache = pipelines.shape_cache_mut();
                     let mapping = mapping_binding(
                         device,
-                        cache.isolation_bind_group_layout(),
+                        pipelines.shape_cache_mut().isolation_bind_group_layout(),
                         region,
                         viewport,
                         resources,
                     );
-                    let mut pass = isolation_pass(encoder, &scratch, &crop);
-                    pass.set_pipeline(cache.isolation());
+                    let mut pass =
+                        isolation_pass(encoder, resources, &scratch, &crop, batch.single_coverage);
+                    let stroke_depth = pass.stroke_depth();
+                    pipelines.ensure_shape_isolation(device, stroke_depth);
+                    pass.set_pipeline(pipelines.shape_cache_mut().isolation(stroke_depth));
                     pass.set_bind_group(0, &self.viewport_bind_group, &[]);
                     resident.clip_bindings[clip_slot].bind(1, &mut pass);
                     pass.set_bind_group(2, &mapping, &[]);
@@ -597,6 +660,8 @@ impl GpuReplay {
             // operations one operator. Native runs retain their instancing.
             if !needs_portable(device, run.blend) {
                 let edges = crate::frame::TessellatedEdges::from_present(run.mesh.is_some());
+                let stroke_depth =
+                    StrokeDepth::from_present(run.single_coverage == SingleCoverage::Required);
                 if edges == crate::frame::TessellatedEdges::Present
                     && let Some(rect) = partial_rect
                 {
@@ -609,6 +674,7 @@ impl GpuReplay {
                         },
                         "Native gradient between coverage operations",
                         rect,
+                        stroke_depth,
                         wgpu::LoadOp::Load,
                     )? {
                         let pass_vp = partial_four.att_size();
@@ -644,21 +710,31 @@ impl GpuReplay {
                             let mut pass = partial_four
                                 .open_pass(encoder, "Native gradient between coverage operations");
                             let samples = pass.samples();
-                            pipelines.ensure_gradient(device, kind, run.blend, samples);
-                            pass.set_pipeline(pipelines.gradients.get(kind, run.blend, samples));
+                            let depth =
+                                PassDepth::for_draw(pass.stroke_depth(), run.single_coverage);
+                            pipelines.ensure_gradient(device, kind, run.blend, samples, depth);
+                            pass.set_pipeline(
+                                pipelines.gradients.get(kind, run.blend, samples, depth),
+                            );
                             pass.set_bind_group(0, &rect_bg, &[]);
                             pass.set_bind_group(1, stops, &[]);
                             clip_table_binding.bind(2, &mut pass);
                             pass.set_vertex_buffer(1, buffer.slice(..));
                             let indices =
                                 self.bind_gradient_geometry(&mut pass, run, gradient_mesh);
+                            let (min_d, max_d) = if depth == PassDepth::SingleCoverage {
+                                let z = SingleCoverage::depth_for_step(1);
+                                (z, z)
+                            } else {
+                                (0.0, 1.0)
+                            };
                             pass.set_viewport(
                                 0.0,
                                 0.0,
                                 pass_vp.0 as f32,
                                 pass_vp.1 as f32,
-                                0.0,
-                                1.0,
+                                min_d,
+                                max_d,
                             );
                             if set_clamped_scissor(
                                 &mut pass,
@@ -680,20 +756,29 @@ impl GpuReplay {
                         self.uniform_size = prev_uniform_size;
                         continue;
                     }
-                    let mut pass = target.begin_single_sample_pass(
+                    let mut pass = target.begin_single_sample_pass_with_depth(
                         encoder,
+                        resources,
                         "Native gradient between coverage operations",
                         wgpu::LoadOp::Load,
+                        stroke_depth,
                     );
                     let samples = pass.samples();
-                    pipelines.ensure_gradient(device, kind, run.blend, samples);
-                    pass.set_pipeline(pipelines.gradients.get(kind, run.blend, samples));
+                    let depth = PassDepth::for_draw(pass.stroke_depth(), run.single_coverage);
+                    pipelines.ensure_gradient(device, kind, run.blend, samples, depth);
+                    pass.set_pipeline(pipelines.gradients.get(kind, run.blend, samples, depth));
                     pass.set_bind_group(0, &self.viewport_bind_group, &[]);
                     pass.set_bind_group(1, stops, &[]);
                     clip_table_binding.bind(2, &mut pass);
                     pass.set_vertex_buffer(1, buffer.slice(..));
                     let indices = self.bind_gradient_geometry(&mut pass, run, gradient_mesh);
-                    pass.set_viewport(0.0, 0.0, viewport.0 as f32, viewport.1 as f32, 0.0, 1.0);
+                    let (min_d, max_d) = if depth == PassDepth::SingleCoverage {
+                        let z = SingleCoverage::depth_for_step(1);
+                        (z, z)
+                    } else {
+                        (0.0, 1.0)
+                    };
+                    pass.set_viewport(0.0, 0.0, viewport.0 as f32, viewport.1 as f32, min_d, max_d);
                     if set_clamped_scissor(&mut pass, run.scissor, viewport, self.attachment_origin)
                     {
                         pass.draw_indexed(indices, 0, start as u32..end as u32);
@@ -709,17 +794,25 @@ impl GpuReplay {
                     },
                     "Native gradient between coverage operations",
                     edges,
+                    stroke_depth,
                     wgpu::LoadOp::Load,
                 )?;
                 let samples = pass.samples();
-                pipelines.ensure_gradient(device, kind, run.blend, samples);
-                pass.set_pipeline(pipelines.gradients.get(kind, run.blend, samples));
+                let depth = PassDepth::for_draw(pass.stroke_depth(), run.single_coverage);
+                pipelines.ensure_gradient(device, kind, run.blend, samples, depth);
+                pass.set_pipeline(pipelines.gradients.get(kind, run.blend, samples, depth));
                 pass.set_bind_group(0, &self.viewport_bind_group, &[]);
                 pass.set_bind_group(1, stops, &[]);
                 clip_table_binding.bind(2, &mut pass);
                 pass.set_vertex_buffer(1, buffer.slice(..));
                 let indices = self.bind_gradient_geometry(&mut pass, run, gradient_mesh);
-                pass.set_viewport(0.0, 0.0, viewport.0 as f32, viewport.1 as f32, 0.0, 1.0);
+                let (min_d, max_d) = if depth == PassDepth::SingleCoverage {
+                    let z = SingleCoverage::depth_for_step(1);
+                    (z, z)
+                } else {
+                    (0.0, 1.0)
+                };
+                pass.set_viewport(0.0, 0.0, viewport.0 as f32, viewport.1 as f32, min_d, max_d);
                 if set_clamped_scissor(&mut pass, run.scissor, viewport, self.attachment_origin) {
                     pass.draw_indexed(indices, 0, start as u32..end as u32);
                 }
@@ -749,7 +842,7 @@ impl GpuReplay {
                 let region = crop.region;
                 let scratch =
                     PreparedCoverage::prepare(device, resources, target, region, encoder)?;
-                pipelines.ensure_gradient_isolation(device, kind);
+                pipelines.ensure_gradient_isolation(device, kind, StrokeDepth::Absent);
                 let mapping = image_isolation_binding(
                     device,
                     pipelines.gradients.isolation_bind_group_layout(),
@@ -759,8 +852,11 @@ impl GpuReplay {
                     resources,
                 );
                 {
-                    let mut pass = isolation_pass(encoder, &scratch, &crop);
-                    pass.set_pipeline(pipelines.gradients.isolation(kind));
+                    let mut pass =
+                        isolation_pass(encoder, resources, &scratch, &crop, run.single_coverage);
+                    let stroke_depth = pass.stroke_depth();
+                    pipelines.ensure_gradient_isolation(device, kind, stroke_depth);
+                    pass.set_pipeline(pipelines.gradients.isolation(kind, stroke_depth));
                     pass.set_bind_group(0, &self.viewport_bind_group, &[]);
                     pass.set_bind_group(1, stops, &[]);
                     pass.set_bind_group(2, &mapping, &[]);

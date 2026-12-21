@@ -44,6 +44,7 @@ pub(crate) struct GradientPaintSpec<'a> {
     pub flags: u32,
     pub geometry: ShaderGeometry<'a>,
     pub blend: BlendMode,
+    pub single_coverage: crate::pipelines::variants::SingleCoverage,
 }
 
 // The fragment shaders binary-search stops in O(log N). Allow rich multi-stop
@@ -517,6 +518,7 @@ impl DrawBatcher {
             flags,
             geometry,
             blend,
+            single_coverage,
         } = paint;
         if segment.recording_result().is_err() {
             return;
@@ -563,19 +565,20 @@ impl DrawBatcher {
         let _ = segment
             .linear_gradient_batch
             .add_budgeted(&mut segment.budget, instance);
-        segment.record_run(
-            DrawRun::LinearGradient(
-                segment.linear_gradient_batch.len().saturating_sub(1)
-                    ..segment.linear_gradient_batch.len(),
-            ),
-            state.clip_chain_ref(),
-        );
         DrawSegment::push_gradient_run(
             &mut segment.budget,
             &mut segment.linear_gradient_runs,
             state.current_scissor(),
             blend,
             mesh,
+            single_coverage,
+        );
+        segment.record_run(
+            DrawRun::LinearGradient(
+                segment.linear_gradient_batch.len().saturating_sub(1)
+                    ..segment.linear_gradient_batch.len(),
+            ),
+            state.clip_chain_ref(),
         );
     }
 
@@ -594,6 +597,7 @@ impl DrawBatcher {
             flags,
             geometry,
             blend,
+            single_coverage,
         } = paint;
         if segment.recording_result().is_err() {
             return;
@@ -642,19 +646,20 @@ impl DrawBatcher {
         let _ = segment
             .radial_gradient_batch
             .add_budgeted(&mut segment.budget, instance);
-        segment.record_run(
-            DrawRun::RadialGradient(
-                segment.radial_gradient_batch.len().saturating_sub(1)
-                    ..segment.radial_gradient_batch.len(),
-            ),
-            state.clip_chain_ref(),
-        );
         DrawSegment::push_gradient_run(
             &mut segment.budget,
             &mut segment.radial_gradient_runs,
             state.current_scissor(),
             blend,
             mesh,
+            single_coverage,
+        );
+        segment.record_run(
+            DrawRun::RadialGradient(
+                segment.radial_gradient_batch.len().saturating_sub(1)
+                    ..segment.radial_gradient_batch.len(),
+            ),
+            state.clip_chain_ref(),
         );
     }
 
@@ -674,6 +679,7 @@ impl DrawBatcher {
             flags,
             geometry,
             blend,
+            single_coverage,
         } = paint;
         if segment.recording_result().is_err() {
             return;
@@ -722,19 +728,20 @@ impl DrawBatcher {
         let _ = segment
             .sweep_gradient_batch
             .add_budgeted(&mut segment.budget, instance);
-        segment.record_run(
-            DrawRun::SweepGradient(
-                segment.sweep_gradient_batch.len().saturating_sub(1)
-                    ..segment.sweep_gradient_batch.len(),
-            ),
-            state.clip_chain_ref(),
-        );
         DrawSegment::push_gradient_run(
             &mut segment.budget,
             &mut segment.sweep_gradient_runs,
             state.current_scissor(),
             blend,
             mesh,
+            single_coverage,
+        );
+        segment.record_run(
+            DrawRun::SweepGradient(
+                segment.sweep_gradient_batch.len().saturating_sub(1)
+                    ..segment.sweep_gradient_batch.len(),
+            ),
+            state.clip_chain_ref(),
         );
     }
 
@@ -1006,6 +1013,12 @@ impl DrawBatcher {
         // for a pipeline that cannot exist. Every other mode is expressible as
         // a blend state, so its run carries `paint.blend_mode` and
         // `GradientPipelines` keys the pipeline by it.
+        let single_coverage = match geometry {
+            ShaderGeometry::Mesh { .. } => Self::classify_tessellated_coverage(paint, state),
+            ShaderGeometry::RoundedBox { .. } => {
+                crate::pipelines::variants::SingleCoverage::NotNeeded
+            }
+        };
         let draw = |recorded_into: &mut DrawSegment, clip_id: u32, blend: BlendMode| -> bool {
             match shader {
                 Shader::Solid { .. } => {
@@ -1020,6 +1033,7 @@ impl DrawBatcher {
                             flags: 0,
                             geometry,
                             blend,
+                            single_coverage,
                         },
                     );
                 }
@@ -1047,6 +1061,7 @@ impl DrawBatcher {
                             flags,
                             geometry,
                             blend,
+                            single_coverage,
                         },
                     );
                 }
@@ -1068,6 +1083,7 @@ impl DrawBatcher {
                             flags,
                             geometry,
                             blend,
+                            single_coverage,
                         },
                     );
                 }
@@ -1099,6 +1115,7 @@ impl DrawBatcher {
                             flags,
                             geometry,
                             blend,
+                            single_coverage,
                         },
                     );
                 }
@@ -1302,6 +1319,15 @@ impl DrawBatcher {
         let Some((corner_radii, corner_radii_y, mesh)) = shape(target, bounds) else {
             return true;
         };
+        let single_coverage = if matches!(
+            mesh,
+            Some(crate::record::command_ir::ShaderFillMesh::Positions { .. })
+        ) && paint.style == flui_painting::paint::PaintStyle::Stroke
+        {
+            crate::pipelines::variants::SingleCoverage::Required
+        } else {
+            crate::pipelines::variants::SingleCoverage::NotNeeded
+        };
         let attachment_to_root = target.segment.attachment_to_root;
         let clip = state.clip_chain();
 
@@ -1332,6 +1358,7 @@ impl DrawBatcher {
                     clip,
                     attachment_to_root,
                     mesh,
+                    single_coverage,
                 },
             ));
         true

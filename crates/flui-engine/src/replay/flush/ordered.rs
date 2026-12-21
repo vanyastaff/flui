@@ -10,8 +10,8 @@ use super::{
 use flui_foundation::MemoryHolderKind;
 
 use crate::{
-    frame::{PassGpu, TessellatedEdges},
-    pipelines::variants::Samples,
+    frame::{PassGpu, StrokeDepth, TessellatedEdges},
+    pipelines::variants::{PassDepth, Samples, SingleCoverage},
     pixel_space::{AttachmentOrigin, TexelRect},
     record::{
         command_ir::spans_within,
@@ -34,7 +34,7 @@ struct QuadReplayState {
     /// glyph atlas, `2` a gradient's stops; `None` when unknown.
     secondary: Option<u8>,
     instanced_pipeline: Option<u8>,
-    gradient_pipeline: Option<(GradientKind, flui_painting::paint::BlendMode)>,
+    gradient_pipeline: Option<(GradientKind, flui_painting::paint::BlendMode, PassDepth)>,
     /// What slot 1 holds: `0..=8` the typed arena of that index, `9` the
     /// external images' instances, `10` the cached images'.
     vertex_slot: Option<usize>,
@@ -522,36 +522,47 @@ mod gradient_ramp_tests {
 }
 
 /// The run after the last that the ordered pass opened at `start` draws: the
-/// first run from `start` on that takes the portable isolation, or a cached
-/// image run the pass cannot draw (its images unprepared or filtered).
-fn pass_end(
+/// first run from `start` on that takes the portable isolation, a cached
+/// image run the pass cannot draw (its images unprepared or filtered), or a
+/// run whose `SingleCoverage::Required` draws would push the pass past
+/// `u16::MAX` (`65_535`) depth steps (ADR-0481 §2).
+pub(crate) fn pass_end(
     device: &wgpu::Device,
     segment: &DrawSegment,
     start: usize,
     cached_images_prepared: bool,
 ) -> usize {
-    segment.runs[start..]
-        .iter()
-        .position(|run| {
-            super::coverage::run_needs_portable(device, segment, run)
-                || matches!(&run.kind, DrawRun::CachedImage(range)
-                    if !cached_images_prepared
-                        || segment.cached_images[range.clone()]
-                            .iter()
-                            .any(|draw| draw.filter.is_some()))
-        })
-        .map_or(segment.runs.len(), |offset| start + offset)
+    let mut steps = 0_usize;
+    for (offset, run) in segment.runs[start..].iter().enumerate() {
+        let is_barrier = super::coverage::run_needs_portable(device, segment, run)
+            || matches!(&run.kind, DrawRun::CachedImage(range)
+                if !cached_images_prepared
+                    || segment.cached_images[range.clone()]
+                        .iter()
+                        .any(|draw| draw.filter.is_some()));
+        if is_barrier {
+            return start + offset;
+        }
+        let run_steps = usize::from(run.single_coverage_steps);
+        if offset > 0 && steps.saturating_add(run_steps) > SingleCoverage::MAX_STEPS_PER_PASS {
+            return start + offset;
+        }
+        steps = steps.saturating_add(run_steps);
+    }
+    segment.runs.len()
 }
 
-/// Builds what the runs in `runs` bind in a four-sample pass beyond the
-/// four-sample run pipelines `RenderTarget::begin_pass` ensured: their
-/// gradient, texture composite and Y'CbCr pipelines at `Four`.
-fn ensure_four_sample_runs(
+/// Builds what the runs in `runs` bind in a pass at `(samples, stroke_depth)`:
+/// its run pipelines, gradient, texture composite and Y'CbCr pipelines.
+fn ensure_pass_runs(
     device: &wgpu::Device,
     segment: &DrawSegment,
     runs: std::ops::Range<usize>,
     pipelines: &mut PipelineSet,
+    samples: Samples,
+    stroke_depth: StrokeDepth,
 ) {
+    pipelines.ensure_runs_for(device, samples, stroke_depth);
     for run in &segment.runs[runs] {
         match &run.kind {
             DrawRun::LinearGradient(range) => {
@@ -560,7 +571,8 @@ fn ensure_four_sample_runs(
                         device,
                         GradientKind::Linear,
                         span.blend,
-                        Samples::Four,
+                        samples,
+                        PassDepth::for_draw(stroke_depth, span.single_coverage),
                     );
                 }
             }
@@ -570,7 +582,8 @@ fn ensure_four_sample_runs(
                         device,
                         GradientKind::Radial,
                         span.blend,
-                        Samples::Four,
+                        samples,
+                        PassDepth::for_draw(stroke_depth, span.single_coverage),
                     );
                 }
             }
@@ -580,13 +593,14 @@ fn ensure_four_sample_runs(
                         device,
                         GradientKind::Sweep,
                         span.blend,
-                        Samples::Four,
+                        samples,
+                        PassDepth::for_draw(stroke_depth, span.single_coverage),
                     );
                 }
             }
             DrawRun::CachedImage(range) => {
                 for draw in &segment.cached_images[range.clone()] {
-                    pipelines.ensure_texture_composite(device, draw.mode, Samples::Four);
+                    pipelines.ensure_texture_composite(device, draw.mode, samples, stroke_depth);
                 }
             }
             DrawRun::ExternalImage(range) => {
@@ -594,7 +608,7 @@ fn ensure_four_sample_runs(
                     .iter()
                     .any(|(lease, _, _, _)| lease.chroma().is_some())
                 {
-                    let _ = pipelines.external_yuv(device, Samples::Four);
+                    let _ = pipelines.external_yuv(device, samples, stroke_depth);
                 }
             }
             DrawRun::Rect(_)
@@ -809,7 +823,13 @@ impl super::GpuReplay {
         ] {
             for run in runs {
                 if !crate::pipelines::variants::needs_portable(device, run.blend) {
-                    pipelines.ensure_gradient(device, kind, run.blend, Samples::One);
+                    pipelines.ensure_gradient(
+                        device,
+                        kind,
+                        run.blend,
+                        Samples::One,
+                        PassDepth::None,
+                    );
                 }
             }
         }
@@ -1048,6 +1068,14 @@ impl super::GpuReplay {
                                     }
                                 }),
                         );
+                        let stroke_depth = StrokeDepth::from_present(
+                            (tess.is_some()
+                                || resident_meshes.is_some()
+                                || gradient_mesh.is_some())
+                                && segment.runs[cursor..pass_end]
+                                    .iter()
+                                    .any(|run| run.single_coverage_steps > 0),
+                        );
                         if edges == TessellatedEdges::Present
                             && let Some(pr) = partial_rect.as_deref_mut()
                         {
@@ -1065,6 +1093,7 @@ impl super::GpuReplay {
                                 },
                                 "Ordered Geometry Runs",
                                 pr.rect,
+                                stroke_depth,
                                 rect_load,
                             )? {
                                 pr.needs_clear = false;
@@ -1100,11 +1129,13 @@ impl super::GpuReplay {
                                 {
                                     let mut pass =
                                         partial_four.open_pass(encoder, "Ordered Geometry Runs");
-                                    ensure_four_sample_runs(
+                                    ensure_pass_runs(
                                         device,
                                         segment,
                                         pass_start..pass_end,
                                         pipelines,
+                                        pass.samples(),
+                                        pass.stroke_depth(),
                                     );
                                     pass.set_viewport(
                                         0.0,
@@ -1180,11 +1211,23 @@ impl super::GpuReplay {
                                 );
                                 pr.needs_clear = false;
                             }
-                            let mut pass = target.begin_single_sample_pass(
+                            let mut pass = target.begin_single_sample_pass_with_depth(
                                 encoder,
+                                resources,
                                 "Ordered Geometry Runs",
                                 wgpu::LoadOp::Load,
+                                stroke_depth,
                             );
+                            if pass.stroke_depth() == StrokeDepth::Present {
+                                ensure_pass_runs(
+                                    device,
+                                    segment,
+                                    cursor..pass_end,
+                                    pipelines,
+                                    pass.samples(),
+                                    pass.stroke_depth(),
+                                );
+                            }
                             pass.set_viewport(
                                 0.0,
                                 0.0,
@@ -1263,11 +1306,20 @@ impl super::GpuReplay {
                             },
                             "Ordered Geometry Runs",
                             edges,
+                            stroke_depth,
                             pass_load,
                         )?;
                         let samples = pass.samples();
-                        if samples == Samples::Four {
-                            ensure_four_sample_runs(device, segment, cursor..pass_end, pipelines);
+                        let granted_depth = pass.stroke_depth();
+                        if samples == Samples::Four || granted_depth == StrokeDepth::Present {
+                            ensure_pass_runs(
+                                device,
+                                segment,
+                                cursor..pass_end,
+                                pipelines,
+                                samples,
+                                granted_depth,
+                            );
                         }
                         pass.set_viewport(
                             0.0,
@@ -1465,6 +1517,7 @@ impl super::GpuReplay {
     ) {
         let mut state = QuadReplayState::default();
         let mut last_clip_cursor = *cursor;
+        let mut stroke_step = 0_u16;
         while *cursor < pass_end {
             let run = &segment.runs[*cursor].kind;
             if let Some(bindings) = bindings
@@ -1486,6 +1539,7 @@ impl super::GpuReplay {
                         device,
                         pipelines,
                         pass,
+                        &mut stroke_step,
                     );
                     // Tessellation changes indices, vertex inputs, clip uniforms,
                     // pipeline and scissor. The next quad must restore them all.
@@ -1505,6 +1559,7 @@ impl super::GpuReplay {
                         device,
                         pipelines,
                         pass,
+                        &mut stroke_step,
                     );
                     state = QuadReplayState::default();
                 }
@@ -1614,6 +1669,7 @@ impl super::GpuReplay {
                         pipelines,
                         pass,
                         &mut state,
+                        &mut stroke_step,
                     );
                 } else {
                     self.replay_instanced_run(
@@ -1648,7 +1704,7 @@ impl super::GpuReplay {
         pass: &mut crate::frame::encoder::CountedPass<'_>,
         state: &mut QuadReplayState,
     ) {
-        let runs = pipelines.runs(pass.samples());
+        let runs = pipelines.runs(pass.samples(), pass.stroke_depth());
         let (pipeline_id, pipeline, regions, range): (
             u8,
             &wgpu::RenderPipeline,
@@ -1731,6 +1787,7 @@ impl super::GpuReplay {
         pipelines: &PipelineSet,
         pass: &mut crate::frame::encoder::CountedPass<'_>,
         state: &mut QuadReplayState,
+        stroke_step: &mut u16,
     ) {
         let origin = self.attachment_origin;
         let (range, runs) = match draw {
@@ -1740,10 +1797,17 @@ impl super::GpuReplay {
             _ => return,
         };
         let (w, h) = viewport_size;
+        let pass_depth = pass.stroke_depth();
+        let mut custom_depth_vp = false;
         for (piece, run) in spans_within(runs, range.clone()) {
-            if state.gradient_pipeline != Some((kind, run.blend)) {
-                pass.set_pipeline(pipelines.gradients.get(kind, run.blend, pass.samples()));
-                state.gradient_pipeline = Some((kind, run.blend));
+            let depth = PassDepth::for_draw(pass_depth, run.single_coverage);
+            if state.gradient_pipeline != Some((kind, run.blend, depth)) {
+                pass.set_pipeline(
+                    pipelines
+                        .gradients
+                        .get(kind, run.blend, pass.samples(), depth),
+                );
+                state.gradient_pipeline = Some((kind, run.blend, depth));
                 state.instanced_pipeline = None;
             }
             if state.clip_table_family != Some(3) {
@@ -1777,8 +1841,22 @@ impl super::GpuReplay {
                 0..6
             };
             if state.scissor(pass, run.scissor, (w, h), origin) {
+                if depth == PassDepth::SingleCoverage {
+                    *stroke_step = stroke_step
+                        .checked_add(1)
+                        .expect("BUG: pass_end caps single-coverage steps at u16::MAX");
+                    let z = SingleCoverage::depth_for_step(*stroke_step);
+                    pass.set_viewport(0.0, 0.0, w as f32, h as f32, z, z);
+                    custom_depth_vp = true;
+                } else if custom_depth_vp {
+                    pass.set_viewport(0.0, 0.0, w as f32, h as f32, 0.0, 1.0);
+                    custom_depth_vp = false;
+                }
                 pass.draw_indexed(indices, 0, piece.start as u32..piece.end as u32);
             }
+        }
+        if custom_depth_vp {
+            pass.set_viewport(0.0, 0.0, w as f32, h as f32, 0.0, 1.0);
         }
     }
 }

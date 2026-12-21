@@ -166,8 +166,21 @@ impl LayerDispatcher<'_> {
                 }
             }
             PointMode::Lines => {
-                for &[start, end] in points.as_chunks::<2>().0 {
-                    painter.draw_line(start, end, paint);
+                if points.len() >= 4 && painter.stroke_requires_single_coverage(paint) {
+                    // Fold paired segments into one multi-subpath stroked Path so
+                    // crossing segments share one depth step (ADR-0481 §1).
+                    let mut lines = Path::new();
+                    for &[start, end] in points.as_chunks::<2>().0 {
+                        lines.move_to(start);
+                        lines.line_to(end);
+                    }
+                    let mut stroke_paint = paint.clone();
+                    stroke_paint.style = PaintStyle::Stroke;
+                    painter.draw_path(&lines, &stroke_paint);
+                } else {
+                    for &[start, end] in points.as_chunks::<2>().0 {
+                        painter.draw_line(start, end, paint);
+                    }
                 }
             }
             PointMode::Polygon => {

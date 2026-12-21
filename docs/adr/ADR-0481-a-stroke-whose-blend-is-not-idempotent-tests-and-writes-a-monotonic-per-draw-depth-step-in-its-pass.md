@@ -1,6 +1,6 @@
 # ADR-0481: A stroke whose blend is not idempotent tests and writes a monotonic per-draw depth step in its pass
 
-- **Status:** Accepted (2026-12-20)
+- **Status:** Implemented (2026-12-20)
 - **Date:** 2026-12-20
 - **Supersedes:**
   - [ADR-0454](ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md)

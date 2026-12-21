@@ -94,9 +94,17 @@ impl DrawBatcher {
         }
 
         self.prime_tessellator_scale(state);
-        // A tessellated line thinner than a pixel follows the stroke rule
+        // A line is always stroked whatever `paint.style` holds, and a
+        // tessellated line thinner than a pixel follows the stroke rule
         // (ADR-0454 §5).
-        let paint_cow = effective_stroke_paint(paint, state);
+        let stroke_cow: std::borrow::Cow<'_, Paint> = if paint.style == PaintStyle::Stroke {
+            std::borrow::Cow::Borrowed(paint)
+        } else {
+            let mut p = paint.clone();
+            p.style = PaintStyle::Stroke;
+            std::borrow::Cow::Owned(p)
+        };
+        let paint_cow = effective_stroke_paint(stroke_cow.as_ref(), state);
         let paint = paint_cow.as_ref();
         if Self::shades_with_gradient_pipeline(paint) {
             let tessellated = self.tessellator.tessellate_line(p1, p2, paint);
@@ -124,6 +132,7 @@ impl DrawBatcher {
                     vertices.iter().copied(),
                     indices,
                     PipelineKey::from_paint(paint),
+                    Self::classify_stroke_coverage(paint, state),
                 );
             }
             Err(e) => {
@@ -1104,6 +1113,7 @@ impl DrawBatcher {
                     vertices,
                     cached_indices,
                     pipeline_key,
+                    Self::classify_tessellated_coverage(paint, state),
                 );
                 return;
             }
@@ -1139,6 +1149,7 @@ impl DrawBatcher {
                                 clip: state.active_clip(),
                                 instance_start,
                                 instance_count: 1,
+                                single_coverage: Self::classify_tessellated_coverage(paint, state),
                             },
                             state.clip_chain_ref(),
                         );
@@ -1163,6 +1174,7 @@ impl DrawBatcher {
                         vertices,
                         cached_indices,
                         pipeline_key,
+                        Self::classify_tessellated_coverage(paint, state),
                     );
                     return;
                 }
@@ -1187,6 +1199,7 @@ impl DrawBatcher {
             vertices.iter().copied(),
             indices,
             pipeline_key,
+            Self::classify_tessellated_coverage(paint, state),
         );
     }
 
@@ -1429,6 +1442,7 @@ impl DrawBatcher {
             gpu_vertices,
             &self.scratch_indices,
             pipeline_key,
+            crate::pipelines::variants::SingleCoverage::NotNeeded,
         );
     }
 

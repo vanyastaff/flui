@@ -310,6 +310,16 @@ impl super::FramePainter {
         batcher.draw_line(&mut target, state, p1, p2, paint);
     }
 
+    /// Whether a stroked draw under `paint` and the current transform and clip
+    /// classifies as [`crate::pipelines::variants::SingleCoverage::Required`]
+    /// (ADR-0481 §1).
+    pub(crate) fn stroke_requires_single_coverage(
+        &self,
+        paint: &flui_painting::paint::Paint,
+    ) -> bool {
+        crate::record::batches::DrawBatcher::stroke_requires_single_coverage(paint, &self.state)
+    }
+
     /// Draws a shaped paragraph with its top-left at `position` (local
     /// pixels); `color` paints every glyph without a span colour of its own.
     ///
