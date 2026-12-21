@@ -1,21 +1,22 @@
-//! Candidate/committed retained images (ADR-0100, superseding ADR-0087 §4).
-//! Preparation never writes the previous committed image. A partial candidate
-//! is seeded by an ordered copy and promoted only after the whole frame submits.
+//! Single in-place retained image per presentation slot (ADR-0464 §1,
+//! superseding ADR-0100's candidate copy).
 //!
-//! The committed image and its spare are charged to the memory ledger in the
-//! retained class (ADR-0461). A slot that goes leaves its charge here, keyed
-//! by the last submission that may read it, until the presentation hands it
-//! to the ledger ([`RetainedTarget::settle`]); a slot's `Drop` cannot reach
-//! the ledger, so every slot leaves through [`RetainedTarget::retire`]. A
-//! candidate's charge stays here while the frame draws it: a frame that
-//! fails or unwinds drops the candidate without a commit, and the next
-//! settle retires the charge it left.
+//! A retained frame draws directly into its one retained image inside the
+//! frame's single submission. `valid` is cleared immediately before
+//! submission and restored only once the frame's error-scope verdict holds no
+//! fault (ADR-0464 §2), so a pre-submission failure leaves the previous image
+//! intact and any post-submission fault forces a full redraw on the next
+//! frame.
+//!
+//! The retained image is charged to the memory ledger in the retained class
+//! (ADR-0461). A slot that goes leaves its charge here, keyed by the last
+//! submission that may read it, until the presentation hands it to the ledger
+//! ([`RetainedTarget::settle`]); a slot's `Drop` cannot reach the ledger, so
+//! every slot leaves through [`RetainedTarget::retire`].
 
 use std::sync::Arc;
 
-use crate::device::domain::{
-    DeviceDomain, PreparedCost, PreparedPermit, SubmissionPermits, SubmissionSerial,
-};
+use crate::device::domain::{DeviceDomain, PreparedCost, PreparedPermit, SubmissionSerial};
 use crate::error::{Error, Result};
 use crate::resources::memory::{Charge, MemoryClass, MemoryLedger};
 use flui_foundation::MemoryHolderKind;
@@ -23,15 +24,10 @@ use flui_foundation::MemoryHolderKind;
 #[derive(Default)]
 pub(crate) struct RetainedTarget {
     slot: Option<Slot>,
-    spare: Option<Slot>,
     valid: bool,
     /// The charges of slots that went, each with the last submission that
     /// may read its image, until [`Self::settle`] hands them to the ledger.
     retiring: Vec<(SubmissionSerial, Charge)>,
-    /// The charge of the candidate out for a frame, with its device: the
-    /// commit moves it onto the committed slot, and a settle with no commit
-    /// since retires it, the candidate being gone with its frame.
-    lent: Option<(Arc<DeviceDomain>, Charge)>,
 }
 
 struct Slot {
@@ -49,29 +45,9 @@ struct Slot {
 impl Drop for Slot {
     fn drop(&mut self) {
         // Earlier clear/content/copy/blit submissions may still use this image.
-        // Only the charge is captured; no Domain/Device ownership cycle.
+        // Only the permit is captured; no Domain/Device ownership cycle.
         self.domain
             .retire_after_previous_submissions(smallvec::smallvec![Arc::clone(&self.permit)]);
-    }
-}
-
-pub(crate) struct CandidateTarget(Slot, Option<Arc<PreparedPermit>>);
-
-impl CandidateTarget {
-    pub(crate) fn texture(&self) -> &wgpu::Texture {
-        &self.0.texture
-    }
-    pub(crate) fn view(&self) -> &wgpu::TextureView {
-        &self.0.view
-    }
-
-    pub(crate) fn submission_permits(&self) -> SubmissionPermits {
-        let mut permits = SubmissionPermits::new();
-        permits.push(Arc::clone(&self.0.permit));
-        if let Some(copy_permit) = &self.1 {
-            permits.push(Arc::clone(copy_permit));
-        }
-        permits
     }
 }
 
@@ -79,7 +55,6 @@ impl std::fmt::Debug for RetainedTarget {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RetainedTarget")
             .field("size", &self.slot.as_ref().map(|slot| slot.size))
-            .field("spare_size", &self.spare.as_ref().map(|slot| slot.size))
             .field("valid", &self.valid)
             .finish_non_exhaustive()
     }
@@ -89,31 +64,31 @@ impl RetainedTarget {
     pub(crate) fn is_valid(&self) -> bool {
         self.valid
     }
+
     pub(crate) fn invalidate(&mut self) {
         self.valid = false;
     }
-    /// Drops both images.
+
+    /// Marks the retained image valid after the frame's error-scope verdict
+    /// reports no fault (ADR-0464 §2).
+    pub(crate) fn commit(&mut self) {
+        debug_assert!(
+            self.slot.is_some(),
+            "BUG: committing a retained frame requires an allocated slot"
+        );
+        self.valid = true;
+    }
+
+    /// Drops the retained image.
     pub(crate) fn release(&mut self) {
         let slot = self.slot.take();
-        let spare = self.spare.take();
         self.retire(slot);
-        self.retire(spare);
         self.valid = false;
     }
 
-    /// Drops the spare and keeps the committed image.
-    pub(crate) fn release_spare(&mut self) {
-        let spare = self.spare.take();
-        self.retire(spare);
-    }
-
-    /// Hands the charges of the slots that went to `ledger`, each released
-    /// once the last submission that may read its image completes, and the
-    /// charge a candidate left when its frame ended without a commit.
+    /// Hands the charges of slots that went to `ledger`, each released once
+    /// the last submission that may read its image completes.
     pub(crate) fn settle(&mut self, ledger: &mut MemoryLedger) {
-        if let Some((domain, charge)) = self.lent.take() {
-            self.retiring.push((domain.last_submission(), charge));
-        }
         for (after, charge) in self.retiring.drain(..) {
             ledger.retire(charge, after);
         }
@@ -122,19 +97,13 @@ impl RetainedTarget {
     /// Forgets every charge: the ledger that counted them went with the
     /// device, and the new device's never did.
     pub(crate) fn forget_charges(&mut self) {
-        if let Some((_, charge)) = self.lent.take() {
-            charge.forget();
-        }
         for (_, charge) in self.retiring.drain(..) {
             charge.forget();
         }
-        for slot in [self.slot.as_mut(), self.spare.as_mut()]
-            .into_iter()
-            .flatten()
+        if let Some(slot) = self.slot.as_mut()
+            && let Some(charge) = slot.charge.take()
         {
-            if let Some(charge) = slot.charge.take() {
-                charge.forget();
-            }
+            charge.forget();
         }
     }
 
@@ -149,24 +118,14 @@ impl RetainedTarget {
         }
     }
 
-    #[cfg(all(test, feature = "testing"))]
-    pub(crate) fn begin(
-        &mut self,
-        domain: &Arc<DeviceDomain>,
-        size: (u32, u32),
-        format: wgpu::TextureFormat,
-        partial: bool,
-        ledger: &mut MemoryLedger,
-    ) -> Result<CandidateTarget> {
-        let mut encoder = crate::frame::encoder::FrameEncoder::new(domain.device(), None);
-        let candidate = self.begin_encoded(domain, size, format, partial, &mut encoder, ledger)?;
-        if partial {
-            domain.submit(domain.prepare(encoder.finish(), candidate.submission_permits())?)?;
-        }
-        Ok(candidate)
-    }
-
-    pub(crate) fn begin_encoded(
+    /// Prepares the single retained image for a full or partial frame in place
+    /// (ADR-0464 §1).
+    ///
+    /// A partial frame requires a valid existing slot of matching size, format
+    /// and device domain. A full frame reuses a matching slot in place without
+    /// clearing `valid` yet, or allocates a fresh slot after retiring any
+    /// incompatible one.
+    pub(crate) fn prepare(
         &mut self,
         domain: &Arc<DeviceDomain>,
         size: (u32, u32),
@@ -174,7 +133,7 @@ impl RetainedTarget {
         partial: bool,
         encoder: &mut crate::frame::encoder::FrameEncoder,
         ledger: &mut MemoryLedger,
-    ) -> Result<CandidateTarget> {
+    ) -> Result<(&wgpu::TextureView, &wgpu::Texture, Arc<PreparedPermit>)> {
         domain.poll()?;
         let limit = domain.device().limits().max_texture_dimension_2d;
         for dimension in <[u32; 2]>::from(size) {
@@ -194,22 +153,7 @@ impl RetainedTarget {
             .checked_mul(u64::from(size.1.div_ceil(block_height)))
             .and_then(|blocks| blocks.checked_mul(block_bytes as u64))
             .ok_or(Error::PreparedResourceOverflow)?;
-        let dropped_obsolete = if !partial
-            && self.slot.as_ref().is_some_and(|slot| {
-                !self.valid
-                    || slot.size != size
-                    || slot.format != format
-                    || !Arc::ptr_eq(&slot.domain, domain)
-            }) {
-            let obsolete = self.slot.take();
-            self.retire(obsolete);
-            self.valid = false;
-            true
-        } else {
-            false
-        };
-        // Validate the committed source before taking ownership of the spare:
-        // a stale partial plan must leave both live allocations intact for retry.
+
         if partial {
             let source = self.slot.as_ref().ok_or(Error::MissingRetainedSource)?;
             if !Arc::ptr_eq(&source.domain, domain) {
@@ -218,37 +162,27 @@ impl RetainedTarget {
             if !self.valid || source.size != size || source.format != format {
                 return Err(Error::MissingRetainedSource);
             }
+            self.settle(ledger);
+            let slot = self.slot.as_ref().expect("BUG: slot checked above");
+            return Ok((&slot.view, &slot.texture, Arc::clone(&slot.permit)));
         }
-        // Only a submitted previous candidate becomes spare. All subsequent
-        // writes are ordered on the same queue, never to the committed image.
-        let spare = self.spare.take();
-        let reusable = match spare {
-            Some(slot)
-                if slot.size == size
-                    && slot.format == format
-                    && Arc::ptr_eq(&slot.domain, domain) =>
-            {
-                Some(slot)
-            }
-            other => {
-                self.retire(other);
-                None
-            }
-        };
-        // Discarded incompatible spare or obsolete slot may have registered an
-        // already-ready retirement callback; offer nonblocking progress before
-        // fresh admission.
-        if reusable.is_none() || dropped_obsolete {
-            domain.poll()?;
-        }
-        self.settle(ledger);
-        let mut slot = if let Some(slot) = reusable {
-            slot
+
+        let compatible = self.slot.as_ref().is_some_and(|slot| {
+            slot.size == size && slot.format == format && Arc::ptr_eq(&slot.domain, domain)
+        });
+        if compatible {
+            self.settle(ledger);
         } else {
+            if let Some(obsolete) = self.slot.take() {
+                self.retire(Some(obsolete));
+                self.valid = false;
+                domain.poll()?;
+            }
+            self.settle(ledger);
             let permit = domain.reserve(PreparedCost::objects(2))?;
             encoder.count_texture_creations(1);
             let texture = domain.device().create_texture(&wgpu::TextureDescriptor {
-                label: Some("FLUI Candidate Frame Target"),
+                label: Some("FLUI Retained Frame Target"),
                 size: wgpu::Extent3d {
                     width: size.0,
                     height: size.1,
@@ -266,7 +200,7 @@ impl RetainedTarget {
                 texture_binding_view_dimension: None,
             });
             let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-            Slot {
+            self.slot = Some(Slot {
                 texture,
                 view,
                 size,
@@ -278,62 +212,11 @@ impl RetainedTarget {
                     MemoryClass::Retained,
                     bytes,
                 )),
-            }
-        };
-        // The candidate's charge stays with the target while its frame runs.
-        self.lent = slot
-            .charge
-            .take()
-            .map(|charge| (Arc::clone(domain), charge));
-        let source = if partial { self.slot.as_ref() } else { None };
-        let candidate = CandidateTarget(slot, source.map(|source| Arc::clone(&source.permit)));
-        if let Some(source) = source {
-            encoder.copy_texture_to_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: &source.texture,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d::ZERO,
-                    aspect: wgpu::TextureAspect::All,
-                },
-                wgpu::TexelCopyTextureInfo {
-                    texture: candidate.texture(),
-                    mip_level: 0,
-                    origin: wgpu::Origin3d::ZERO,
-                    aspect: wgpu::TextureAspect::All,
-                },
-                wgpu::Extent3d {
-                    width: size.0,
-                    height: size.1,
-                    depth_or_array_layers: 1,
-                },
-            );
+            });
         }
-        Ok(candidate)
-    }
 
-    /// Commits `candidate`; the image it replaces becomes the spare when it
-    /// matches, and goes otherwise.
-    pub(crate) fn commit(&mut self, candidate: CandidateTarget) {
-        let mut committed = candidate.0;
-        if let Some((_, charge)) = self.lent.take() {
-            committed.charge = Some(charge);
-        }
-        let replaced = self.slot.replace(committed);
-        let current = self.slot.as_ref().expect("BUG: slot just inserted");
-        let (spare, gone) = match replaced {
-            Some(old)
-                if old.size == current.size
-                    && old.format == current.format
-                    && Arc::ptr_eq(&old.domain, &current.domain) =>
-            {
-                (Some(old), None)
-            }
-            other => (None, other),
-        };
-        let previous_spare = std::mem::replace(&mut self.spare, spare);
-        self.retire(previous_spare);
-        self.retire(gone);
-        self.valid = true;
+        let slot = self.slot.as_ref().expect("BUG: slot exists after prepare");
+        Ok((&slot.view, &slot.texture, Arc::clone(&slot.permit)))
     }
 
     pub(crate) fn texture(&self) -> Option<&wgpu::Texture> {
@@ -345,61 +228,64 @@ impl RetainedTarget {
 mod tests {
     use super::*;
 
+    /// The retained class of a target whose image is `(w, h)` Rgba16Float.
+    fn float_bytes(w: u64, h: u64) -> u64 {
+        w * h * 8
+    }
+
     #[test]
-    fn commit_drops_incompatible_replaced_slot_instead_of_parking_in_spare() {
-        let Some((device, queue)) =
-            crate::tests::support::try_test_device_and_queue("RetainedTarget spare compat")
-        else {
-            return;
-        };
+    fn single_slot_reuses_in_place_and_rejects_mismatched_partial() {
+        let (device, queue) = crate::tests::support::noop_device_and_queue();
         let domain = Arc::new(DeviceDomain::new(device, queue));
         let mut target = RetainedTarget::default();
         let format = wgpu::TextureFormat::Rgba8Unorm;
         let ledger = &mut MemoryLedger::default();
 
+        // Partial before any valid frame is refused.
+        let mut enc0 = crate::frame::encoder::FrameEncoder::new(domain.device(), None);
+        assert!(matches!(
+            target.prepare(&domain, (64, 64), format, true, &mut enc0, ledger),
+            Err(Error::MissingRetainedSource)
+        ));
+
+        // First full frame creates one image and copies nothing.
         let mut enc1 = crate::frame::encoder::FrameEncoder::new(domain.device(), None);
-        let c1 = target
-            .begin_encoded(&domain, (64, 64), format, false, &mut enc1, ledger)
-            .expect("first candidate");
-        target.commit(c1);
-        assert!(target.spare.is_none());
+        let (_, tex1, _) = target
+            .prepare(&domain, (64, 64), format, false, &mut enc1, ledger)
+            .expect("first full frame");
+        let tex1 = tex1.clone();
+        assert_eq!(enc1.work().texture_creations, 1);
+        assert_eq!(enc1.work().texture_copies, 0);
+        target.commit();
+        assert!(target.is_valid());
+        assert_eq!(ledger.class_bytes(MemoryClass::Retained), 64 * 64 * 4);
 
-        // Same size/format: replaced slot is reusable and parked in spare.
+        // Partial frame reuses the same texture with zero creations and zero copies.
         let mut enc2 = crate::frame::encoder::FrameEncoder::new(domain.device(), None);
-        let c2 = target
-            .begin_encoded(&domain, (64, 64), format, false, &mut enc2, ledger)
-            .expect("second candidate");
-        target.commit(c2);
-        assert!(
-            target.spare.is_some(),
-            "same-size replaced slot stays reusable in spare"
-        );
+        let (_, tex2, _) = target
+            .prepare(&domain, (64, 64), format, true, &mut enc2, ledger)
+            .expect("partial frame reuses slot");
+        assert_eq!(tex2, &tex1);
+        assert_eq!(enc2.work().texture_creations, 0);
+        assert_eq!(enc2.work().texture_copies, 0);
+        assert_eq!(ledger.class_bytes(MemoryClass::Retained), 64 * 64 * 4);
 
-        // Different size: begin c3 at 128x64, then put a 64x64 slot back in place
-        // before committing c3 so commit() itself receives an incompatible replaced slot.
+        // Mismatched partial size is refused without dropping the live slot.
         let mut enc3 = crate::frame::encoder::FrameEncoder::new(domain.device(), None);
-        let c3 = target
-            .begin_encoded(&domain, (128, 64), format, false, &mut enc3, ledger)
-            .expect("resized candidate");
-        assert!(
-            !target.is_valid(),
-            "dropping incompatible slot in begin_encoded must also clear valid"
-        );
-        let mut enc4 = crate::frame::encoder::FrameEncoder::new(domain.device(), None);
-        let c4 = target
-            .begin_encoded(&domain, (64, 64), format, false, &mut enc4, ledger)
-            .expect("old-size candidate");
-        target.commit(c4);
-        target.commit(c3);
-        assert!(
-            target.spare.is_none(),
-            "incompatible old-size slot replaced in commit() must not be parked in spare"
-        );
-    }
+        assert!(matches!(
+            target.prepare(&domain, (128, 64), format, true, &mut enc3, ledger),
+            Err(Error::MissingRetainedSource)
+        ));
+        assert!(target.is_valid());
 
-    /// The retained class of a target whose images are `(w, h)` Rgba16Float.
-    fn float_bytes(w: u64, h: u64) -> u64 {
-        w * h * 8
+        // Resized full frame retires the old slot, clears valid, and creates a new one.
+        let mut enc4 = crate::frame::encoder::FrameEncoder::new(domain.device(), None);
+        let (_, tex4, _) = target
+            .prepare(&domain, (128, 64), format, false, &mut enc4, ledger)
+            .expect("resized full frame");
+        assert_ne!(tex4, &tex1);
+        assert!(!target.is_valid());
+        assert_eq!(enc4.work().texture_creations, 1);
     }
 
     /// Red-check: release a slot's charge in `RetainedTarget::retire` instead
@@ -413,18 +299,17 @@ mod tests {
         let mut target = RetainedTarget::default();
         let format = wgpu::TextureFormat::Rgba16Float;
         let mut encoder = crate::frame::encoder::FrameEncoder::new(domain.device(), None);
-        let candidate = target
-            .begin_encoded(&domain, (64, 32), format, false, &mut encoder, ledger)
-            .expect("a candidate");
-        let permits = candidate.submission_permits();
+        let (_, _, permit) = target
+            .prepare(&domain, (64, 32), format, false, &mut encoder, ledger)
+            .expect("a retained slot");
         domain
             .submit(
                 domain
-                    .prepare(encoder.finish(), permits)
+                    .prepare(encoder.finish(), vec![permit])
                     .expect("the frame prepares"),
             )
             .expect("the frame submits");
-        target.commit(candidate);
+        target.commit();
         assert_eq!(
             ledger.class_bytes(MemoryClass::Retained),
             float_bytes(64, 32)
@@ -444,59 +329,6 @@ mod tests {
         assert_eq!(ledger.class_bytes(MemoryClass::Retained), 0);
     }
 
-    /// A frame that fails or unwinds after its candidate was made drops the
-    /// candidate without a commit: its charge is retired at the next settle,
-    /// and the committed image keeps its own.
-    ///
-    /// Red-check: leave the candidate's charge on its slot (no `lent`), and
-    /// the dropped candidate's bytes stay counted after the sweep.
-    #[test]
-    fn a_candidate_dropped_without_a_commit_releases_its_charge() {
-        let (device, queue) = crate::tests::support::noop_device_and_queue();
-        let domain = Arc::new(DeviceDomain::new(device, queue));
-        let ledger = &mut MemoryLedger::default();
-        let mut target = RetainedTarget::default();
-        let format = wgpu::TextureFormat::Rgba16Float;
-        let begin = |target: &mut RetainedTarget, ledger: &mut MemoryLedger| {
-            let mut encoder = crate::frame::encoder::FrameEncoder::new(domain.device(), None);
-            target
-                .begin_encoded(&domain, (64, 32), format, false, &mut encoder, ledger)
-                .expect("a candidate")
-        };
-        let committed = begin(&mut target, ledger);
-        target.commit(committed);
-        for (row, end) in [
-            (
-                "a failed frame",
-                (|candidate| drop(candidate)) as fn(CandidateTarget),
-            ),
-            ("an unwound frame", |candidate| {
-                let unwound = flui_foundation::panic::catch(move || {
-                    let _candidate = candidate;
-                    panic!("the frame unwinds");
-                });
-                let Err(caught) = unwound;
-                flui_foundation::panic::discard_payload(caught.into_payload());
-            }),
-        ] {
-            let candidate = begin(&mut target, ledger);
-            assert_eq!(
-                ledger.class_bytes(MemoryClass::Retained),
-                2 * float_bytes(64, 32),
-                "{row}: the committed image and the candidate"
-            );
-            end(candidate);
-            target.settle(ledger);
-            domain.poll().expect("the queue answers");
-            ledger.sweep(domain.completed_submission(), domain.last_submission());
-            assert_eq!(
-                ledger.class_bytes(MemoryClass::Retained),
-                float_bytes(64, 32),
-                "{row}: only the committed image is counted"
-            );
-        }
-    }
-
     /// Red-check: put back a byte cap on `PreparedCost` at 256 MiB and the
     /// last reservation is refused.
     #[test]
@@ -507,31 +339,25 @@ mod tests {
         let mut target = RetainedTarget::default();
         let format = wgpu::TextureFormat::Rgba16Float;
         let size = (3840, 2160);
-        // Commit twice: the committed image and its spare, 2 x 63.3 MiB.
+        // Single retained image (63.3 MiB) reused in place across frames.
         for _ in 0..2 {
             let mut encoder = crate::frame::encoder::FrameEncoder::new(domain.device(), None);
-            let candidate = target
-                .begin_encoded(&domain, size, format, false, &mut encoder, ledger)
-                .expect("a 4K float candidate");
-            target.commit(candidate);
+            target
+                .prepare(&domain, size, format, false, &mut encoder, ledger)
+                .expect("a 4K float retained target");
+            target.commit();
         }
-        // The next frame's candidate reuses the spare beside the committed
-        // image, and its layers lend three full-window float targets more:
-        // 5 x 63.3 MiB, above the 256 MiB the device's byte cap held.
-        let mut encoder = crate::frame::encoder::FrameEncoder::new(domain.device(), None);
-        let candidate = target
-            .begin_encoded(&domain, size, format, false, &mut encoder, ledger)
-            .expect("the third candidate");
+        // The retained image plus four full-window layer targets: 5 x 63.3 MiB,
+        // above the 256 MiB the device's old byte cap held.
         let mut resources = crate::resources::GpuResources::new(Arc::clone(&domain));
         resources
-            .admit_foreground_target(size, 3)
-            .expect("three full-window layer targets are admitted");
+            .admit_foreground_target(size, 4)
+            .expect("four full-window layer targets are admitted");
         assert_eq!(
             ledger.class_bytes(MemoryClass::Retained),
-            2 * float_bytes(3840, 2160)
+            float_bytes(3840, 2160)
         );
         assert!(5 * float_bytes(3840, 2160) > 256 * 1024 * 1024);
-        target.commit(candidate);
     }
 
     /// The engine's whole past four budgets refuses the frame that asks for

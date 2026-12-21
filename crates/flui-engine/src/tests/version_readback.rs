@@ -1649,12 +1649,11 @@ fn a_frame_counts_the_gpu_work_it_encodes() {
             .pipeline_binds(2)
             .bind_group_binds(2)
             .draws(2)
-            .texture_copies(2)
-            .texture_creations(1)
+            .texture_copies(1)
             .bind_group_creations(1)
             .uploaded_bytes(partial_gpu.uploaded_bytes),
-        "a partial frame creates its second slot, seeds it, clears its damage to the background \
-         in a pass of its own, draws one pass and blits its target"
+        "a partial frame draws into its single retained target in place, clears its damage to the \
+         background in a pass of its own, draws one pass and blits its target (ADR-0464 §1)"
     );
 
     capture

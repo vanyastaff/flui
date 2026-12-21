@@ -52,7 +52,9 @@ fn counters(base: u64) -> RasterCounters {
         .sample_downgrades(base + 20)
         .texture_creations(base + 21)
         .bind_group_creations(base + 26)
-        .uploaded_bytes(base + 27);
+        .uploaded_bytes(base + 27)
+        .copied_bytes(base + 28)
+        .resolved_bytes(base + 29);
     counters.ktx2_levels_decoded = base + 19;
     counters.ktx2_images_refused = base + 20;
     counters.chunks_left_out = base + 21;
@@ -118,7 +120,9 @@ fn a_sum_adds_each_count_and_keeps_the_higher_level() {
         .sample_downgrades(120 + 20)
         .texture_creations(121 + 21)
         .bind_group_creations(126 + 26)
-        .uploaded_bytes(127 + 27);
+        .uploaded_bytes(127 + 27)
+        .copied_bytes(128 + 28)
+        .resolved_bytes(129 + 29);
     expected.ktx2_levels_decoded = 119 + 19;
     expected.ktx2_images_refused = 120 + 20;
     expected.chunks_left_out = 121 + 21;
@@ -192,7 +196,9 @@ fn a_sum_saturates_every_count() {
         .sample_downgrades(u64::MAX)
         .texture_creations(u64::MAX)
         .bind_group_creations(u64::MAX)
-        .uploaded_bytes(u64::MAX);
+        .uploaded_bytes(u64::MAX)
+        .copied_bytes(u64::MAX)
+        .resolved_bytes(u64::MAX);
     let mut sum = full;
     sum += counters(0);
     assert_eq!(sum.nodes_entered, u64::MAX);

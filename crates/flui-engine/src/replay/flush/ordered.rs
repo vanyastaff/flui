@@ -645,6 +645,7 @@ impl super::GpuReplay {
         encoder: &mut crate::frame::encoder::FrameEncoder,
         target: crate::frame::RenderTarget<'_>,
         mut initial_load: wgpu::LoadOp<wgpu::Color>,
+        mut partial_rect: Option<&mut crate::replay::items::PartialRectState>,
     ) -> crate::error::Result<()> {
         segment.recording_result()?;
         {
@@ -705,6 +706,34 @@ impl super::GpuReplay {
                 }
             }
         }
+        // Early-Z never admits a segment with tessellated edges, so a partial
+        // rect with no tessellated edges always draws at one sample and clears
+        // its rect in place first (ADR-0464 §4).
+        let segment_has_tessellated = segment
+            .runs
+            .iter()
+            .any(|run| segment.run_draws_tessellated_edges(&run.kind));
+        if !segment_has_tessellated
+            && let Some(pr) = partial_rect.as_deref_mut()
+            && pr.needs_clear
+        {
+            self.draw_background_clear_for_rect(
+                device,
+                pipelines,
+                resources,
+                viewport_size,
+                encoder,
+                target,
+                pr.rect,
+                pr.clear,
+            );
+            pr.needs_clear = false;
+        }
+        let early_z_load = if partial_rect.is_some() {
+            wgpu::LoadOp::Load
+        } else {
+            initial_load
+        };
         if self.try_flush_segment_early_z(
             segment,
             viewport_size,
@@ -714,7 +743,7 @@ impl super::GpuReplay {
             resources,
             encoder,
             target,
-            initial_load,
+            early_z_load,
         )? {
             return Ok(());
         }
@@ -790,80 +819,33 @@ impl super::GpuReplay {
             .prepare_resident_meshes(segment, path_cache, device, encoder, pipelines, resources)?;
         let gradient_mesh = GradientMesh::prepare(segment, device, encoder, resources);
         // Resolve each distinct snapshot once for this attachment before opening a content pass.
+        // When `partial_rect` is present, a four-sample pass draws at the rect's
+        // origin rather than `AttachmentOrigin::ROOT`, so `ROOT` clip bindings
+        // are deferred until a pass actually draws at `ROOT` (single-sample,
+        // downgraded, portable-coverage, or filtered-image passes).
         let all_unclipped = segment.runs.iter().all(|run| run.clip.is_empty());
         let mut reused_bindings = std::mem::take(&mut self.clips.segment_bindings);
         reused_bindings.clear();
-        if !all_unclipped {
-            #[expect(
-                clippy::mutable_key_type,
-                reason = "Hash and equality use immutable Arc identity; budget atomics are not key state"
-            )]
-            let mut uses = std::mem::take(&mut self.clips.segment_uses);
-            uses.clear();
-            let compile_res = (|| -> crate::error::Result<()> {
-                if reused_bindings.capacity() < segment.runs.len() {
-                    reused_bindings
-                        .try_reserve_exact(segment.runs.len() - reused_bindings.len())
-                        .map_err(|source| crate::error::Error::PreparedResourceAllocation {
-                            resource: "clip run bindings",
-                            source,
-                        })?;
-                }
-                if uses.capacity() < segment.runs.len() {
-                    uses.try_reserve(segment.runs.len() - uses.len())
-                        .map_err(|source| crate::error::Error::PreparedResourceAllocation {
-                            resource: "clip snapshot bindings",
-                            source,
-                        })?;
-                }
-                for run in &segment.runs {
-                    let footprint = MaskFootprint::from_run(
-                        segment,
-                        &run.kind,
-                        viewport_size,
-                        self.attachment_origin,
-                    );
-                    let used = uses
-                        .entry((run.clip.clone(), scissor_covers_clip(&run.kind)))
-                        .or_default();
-                    used.footprint = MaskFootprint::union(used.footprint, footprint);
-                }
-                for run in &segment.runs {
-                    let covers = scissor_covers_clip(&run.kind);
-                    let used = uses
-                        .get_mut(&(run.clip.clone(), covers))
-                        .expect("BUG: the footprint pass visits every run");
-                    let binding = if let Some(binding) = &used.binding {
-                        binding.clone()
-                    } else {
-                        let binding = self.prepare_clip_binding(
-                            segment,
-                            &run.clip,
-                            covers,
-                            used.footprint,
-                            viewport_size,
-                            device,
-                            pipelines,
-                            resources,
-                            encoder,
-                        )?;
-                        used.binding = Some(binding.clone());
-                        binding
-                    };
-                    reused_bindings.push(binding);
-                }
-                Ok(())
-            })();
-            uses.clear();
-            self.clips.segment_uses = uses;
-            if let Err(err) = compile_res {
+        let mut root_bindings_ready = if !all_unclipped && partial_rect.is_none() {
+            if let Err(err) = self.compile_run_bindings(
+                segment,
+                0..segment.runs.len(),
+                viewport_size,
+                device,
+                pipelines,
+                resources,
+                encoder,
+                &mut reused_bindings,
+            ) {
                 reused_bindings.clear();
                 self.clips.segment_bindings = reused_bindings;
                 return Err(err);
             }
-        }
+            true
+        } else {
+            all_unclipped
+        };
         let run_result = (|| -> crate::error::Result<()> {
-            let bindings = (!all_unclipped).then_some(&reused_bindings);
             let external_images_buffer = self
                 .prepare_segment_external_images(segment, device, encoder, pipelines, resources)?;
             let has_inline_cached_images = segment.runs.iter().any(|run| match &run.kind {
@@ -898,13 +880,29 @@ impl super::GpuReplay {
                         _ => true,
                     }
             });
-            if !first_owns_load && matches!(initial_load, wgpu::LoadOp::Clear(_)) {
-                let _clear = target.begin_single_sample_pass(
-                    encoder,
-                    "Ordered destination initialization",
-                    initial_load,
-                );
-                initial_load = wgpu::LoadOp::Load;
+            if !first_owns_load {
+                if let Some(pr) = partial_rect.as_deref_mut()
+                    && pr.needs_clear
+                {
+                    self.draw_background_clear_for_rect(
+                        device,
+                        pipelines,
+                        resources,
+                        viewport_size,
+                        encoder,
+                        target,
+                        pr.rect,
+                        pr.clear,
+                    );
+                    pr.needs_clear = false;
+                } else if matches!(initial_load, wgpu::LoadOp::Clear(_)) {
+                    let _clear = target.begin_single_sample_pass(
+                        encoder,
+                        "Ordered destination initialization",
+                        initial_load,
+                    );
+                    initial_load = wgpu::LoadOp::Load;
+                }
             }
             let effective_clip_table = if segment.clip_table.is_unclipped_only() {
                 DynamicUniformBinding::identity(self.identity_clip_table_bind_group.clone())
@@ -916,14 +914,45 @@ impl super::GpuReplay {
             };
             let mut cursor = 0;
             while cursor < segment.runs.len() {
-                if let Some(bindings) = bindings {
-                    self.viewport_bind_group = bindings[cursor].clone();
-                }
                 let run = &segment.runs[cursor].kind;
                 if super::coverage::run_needs_portable(device, segment, &segment.runs[cursor]) {
+                    if !root_bindings_ready {
+                        self.compile_run_bindings(
+                            segment,
+                            0..segment.runs.len(),
+                            viewport_size,
+                            device,
+                            pipelines,
+                            resources,
+                            encoder,
+                            &mut reused_bindings,
+                        )?;
+                        root_bindings_ready = true;
+                    }
+                    if !all_unclipped {
+                        self.viewport_bind_group = reused_bindings[cursor].clone();
+                    }
+                    if let Some(pr) = partial_rect.as_deref_mut()
+                        && pr.needs_clear
+                    {
+                        self.draw_background_clear_for_rect(
+                            device,
+                            pipelines,
+                            resources,
+                            viewport_size,
+                            encoder,
+                            target,
+                            pr.rect,
+                            pr.clear,
+                        );
+                        pr.needs_clear = false;
+                    }
+                    let rect_clip = (!segment.runs[cursor].clip.is_empty())
+                        .then_some(&segment.runs[cursor].clip);
                     self.flush_coverage_run(
                         segment,
                         run,
+                        rect_clip,
                         tess.as_ref(),
                         resident_meshes.as_ref(),
                         path_cache,
@@ -937,6 +966,7 @@ impl super::GpuReplay {
                         resources,
                         encoder,
                         target,
+                        partial_rect.as_deref().map(|pr| pr.rect),
                     )?;
                     cursor += 1;
                     continue;
@@ -948,6 +978,37 @@ impl super::GpuReplay {
                                 .iter()
                                 .any(|draw| draw.filter.is_some()) =>
                     {
+                        if !root_bindings_ready {
+                            self.compile_run_bindings(
+                                segment,
+                                0..segment.runs.len(),
+                                viewport_size,
+                                device,
+                                pipelines,
+                                resources,
+                                encoder,
+                                &mut reused_bindings,
+                            )?;
+                            root_bindings_ready = true;
+                        }
+                        if !all_unclipped {
+                            self.viewport_bind_group = reused_bindings[cursor].clone();
+                        }
+                        if let Some(pr) = partial_rect.as_deref_mut()
+                            && pr.needs_clear
+                        {
+                            self.draw_background_clear_for_rect(
+                                device,
+                                pipelines,
+                                resources,
+                                viewport_size,
+                                encoder,
+                                target,
+                                pr.rect,
+                                pr.clear,
+                            );
+                            pr.needs_clear = false;
+                        }
                         self.flush_segment_cached_images(
                             segment,
                             range.clone(),
@@ -967,11 +1028,7 @@ impl super::GpuReplay {
                     }
                     DrawRun::ExternalImage(_) if external_images_buffer.is_none() => {}
                     _ => {
-                        let pass_load = if cursor == 0 {
-                            initial_load
-                        } else {
-                            wgpu::LoadOp::Load
-                        };
+                        let pass_start = cursor;
                         let pass_end = pass_end(device, segment, cursor, cached_images.is_some());
                         let edges = TessellatedEdges::from_present(
                             segment.runs[cursor..pass_end]
@@ -985,9 +1042,218 @@ impl super::GpuReplay {
                                         resident_meshes.is_some()
                                             && segment.run_draws_tessellated_edges(&run.kind)
                                     }
-                                    _ => segment.run_draws_tessellated_edges(&run.kind),
+                                    _ => {
+                                        gradient_mesh.is_some()
+                                            && segment.run_draws_tessellated_edges(&run.kind)
+                                    }
                                 }),
                         );
+                        if edges == TessellatedEdges::Present
+                            && let Some(pr) = partial_rect.as_deref_mut()
+                        {
+                            let rect_load = if pr.needs_clear {
+                                wgpu::LoadOp::Clear(pr.clear.wgpu())
+                            } else {
+                                wgpu::LoadOp::Load
+                            };
+                            if let Some(partial_four) = target.prepare_partial_four_sample(
+                                encoder,
+                                PassGpu {
+                                    device,
+                                    pipelines,
+                                    resources,
+                                },
+                                "Ordered Geometry Runs",
+                                pr.rect,
+                                rect_load,
+                            )? {
+                                pr.needs_clear = false;
+                                let pass_vp = partial_four.att_size();
+                                let prev_origin = std::mem::replace(
+                                    &mut self.attachment_origin,
+                                    partial_four.origin(),
+                                );
+                                let prev_uniform_size =
+                                    std::mem::replace(&mut self.uniform_size, pass_vp);
+                                let prev_vp_bg = self.viewport_bind_group.clone();
+                                let rect_bindings_res = self.prepare_partial_pass_bindings(
+                                    segment,
+                                    pass_start..pass_end,
+                                    all_unclipped,
+                                    pass_vp,
+                                    device,
+                                    pipelines,
+                                    resources,
+                                    encoder,
+                                );
+                                let (rect_vp_bg, rect_bindings) = match rect_bindings_res {
+                                    Ok(prepared) => prepared,
+                                    Err(err) => {
+                                        self.attachment_origin = prev_origin;
+                                        self.uniform_size = prev_uniform_size;
+                                        self.viewport_bind_group = prev_vp_bg;
+                                        partial_four.abort(resources);
+                                        return Err(err);
+                                    }
+                                };
+                                self.viewport_bind_group = rect_vp_bg;
+                                {
+                                    let mut pass =
+                                        partial_four.open_pass(encoder, "Ordered Geometry Runs");
+                                    ensure_four_sample_runs(
+                                        device,
+                                        segment,
+                                        pass_start..pass_end,
+                                        pipelines,
+                                    );
+                                    pass.set_viewport(
+                                        0.0,
+                                        0.0,
+                                        pass_vp.0 as f32,
+                                        pass_vp.1 as f32,
+                                        0.0,
+                                        1.0,
+                                    );
+                                    let initial_bg = rect_bindings
+                                        .as_deref()
+                                        .map_or(&self.viewport_bind_group, |b| &b[0]);
+                                    pass.set_bind_group(0, initial_bg, &[]);
+                                    self.replay_ordered_pass_runs(
+                                        segment,
+                                        &mut cursor,
+                                        pass_start,
+                                        pass_end,
+                                        rect_bindings.as_deref(),
+                                        tess.as_ref(),
+                                        resident_meshes.as_ref(),
+                                        path_cache,
+                                        cached_images.as_ref(),
+                                        external_images_buffer.as_ref(),
+                                        &buffers,
+                                        gradient_mesh.as_ref(),
+                                        stop_binding.as_ref(),
+                                        &effective_clip_table,
+                                        pass_vp,
+                                        device,
+                                        pipelines,
+                                        &mut pass,
+                                    );
+                                }
+                                partial_four.finish(
+                                    target
+                                        .texture
+                                        .expect("BUG: partial four-sample pass requires a texture"),
+                                    encoder,
+                                    resources,
+                                );
+                                self.attachment_origin = prev_origin;
+                                self.uniform_size = prev_uniform_size;
+                                self.viewport_bind_group = prev_vp_bg;
+                                continue;
+                            }
+                            if !root_bindings_ready {
+                                self.compile_run_bindings(
+                                    segment,
+                                    0..segment.runs.len(),
+                                    viewport_size,
+                                    device,
+                                    pipelines,
+                                    resources,
+                                    encoder,
+                                    &mut reused_bindings,
+                                )?;
+                                root_bindings_ready = true;
+                            }
+                            if !all_unclipped {
+                                self.viewport_bind_group = reused_bindings[cursor].clone();
+                            }
+                            if pr.needs_clear {
+                                self.draw_background_clear_for_rect(
+                                    device,
+                                    pipelines,
+                                    resources,
+                                    viewport_size,
+                                    encoder,
+                                    target,
+                                    pr.rect,
+                                    pr.clear,
+                                );
+                                pr.needs_clear = false;
+                            }
+                            let mut pass = target.begin_single_sample_pass(
+                                encoder,
+                                "Ordered Geometry Runs",
+                                wgpu::LoadOp::Load,
+                            );
+                            pass.set_viewport(
+                                0.0,
+                                0.0,
+                                viewport_size.0 as f32,
+                                viewport_size.1 as f32,
+                                0.0,
+                                1.0,
+                            );
+                            pass.set_bind_group(0, &self.viewport_bind_group, &[]);
+                            self.replay_ordered_pass_runs(
+                                segment,
+                                &mut cursor,
+                                0,
+                                pass_end,
+                                (!all_unclipped).then_some(reused_bindings.as_slice()),
+                                tess.as_ref(),
+                                resident_meshes.as_ref(),
+                                path_cache,
+                                cached_images.as_ref(),
+                                external_images_buffer.as_ref(),
+                                &buffers,
+                                gradient_mesh.as_ref(),
+                                stop_binding.as_ref(),
+                                &effective_clip_table,
+                                viewport_size,
+                                device,
+                                pipelines,
+                                &mut pass,
+                            );
+                            continue;
+                        }
+                        if !root_bindings_ready {
+                            self.compile_run_bindings(
+                                segment,
+                                0..segment.runs.len(),
+                                viewport_size,
+                                device,
+                                pipelines,
+                                resources,
+                                encoder,
+                                &mut reused_bindings,
+                            )?;
+                            root_bindings_ready = true;
+                        }
+                        if !all_unclipped {
+                            self.viewport_bind_group = reused_bindings[cursor].clone();
+                        }
+                        if let Some(pr) = partial_rect.as_deref_mut()
+                            && pr.needs_clear
+                        {
+                            self.draw_background_clear_for_rect(
+                                device,
+                                pipelines,
+                                resources,
+                                viewport_size,
+                                encoder,
+                                target,
+                                pr.rect,
+                                pr.clear,
+                            );
+                            pr.needs_clear = false;
+                        }
+                        let pass_load = if partial_rect.is_some() {
+                            wgpu::LoadOp::Load
+                        } else if cursor == 0 {
+                            initial_load
+                        } else {
+                            wgpu::LoadOp::Load
+                        };
                         let mut pass = target.begin_pass(
                             encoder,
                             PassGpu {
@@ -1012,180 +1278,26 @@ impl super::GpuReplay {
                             1.0,
                         );
                         pass.set_bind_group(0, &self.viewport_bind_group, &[]);
-                        let mut state = QuadReplayState::default();
-                        let mut last_clip_cursor = cursor;
-                        while cursor < pass_end {
-                            let run = &segment.runs[cursor].kind;
-                            if let Some(bindings) = bindings
-                                && cursor != last_clip_cursor
-                                && (segment.runs[cursor].clip
-                                    != segment.runs[last_clip_cursor].clip
-                                    || scissor_covers_clip(&segment.runs[cursor].kind)
-                                        != scissor_covers_clip(
-                                            &segment.runs[last_clip_cursor].kind,
-                                        ))
-                            {
-                                pass.set_bind_group(0, &bindings[cursor], &[]);
-                                last_clip_cursor = cursor;
-                            }
-                            if let DrawRun::Tess(range) = run {
-                                if let Some(tess) = tess.as_ref() {
-                                    self.replay_tessellated_geometry(
-                                        segment,
-                                        range.clone(),
-                                        tess,
-                                        viewport_size,
-                                        device,
-                                        pipelines,
-                                        &mut pass,
-                                    );
-                                    // Tessellation changes indices, vertex inputs, clip uniforms,
-                                    // pipeline and scissor. The next quad must restore them all.
-                                    state = QuadReplayState::default();
-                                }
-                                cursor += 1;
-                                continue;
-                            }
-                            if let DrawRun::ResidentMesh(range) = run {
-                                if let Some(resident) = resident_meshes.as_ref() {
-                                    self.replay_resident_meshes(
-                                        segment,
-                                        range.clone(),
-                                        resident,
-                                        path_cache,
-                                        viewport_size,
-                                        device,
-                                        pipelines,
-                                        &mut pass,
-                                    );
-                                    state = QuadReplayState::default();
-                                }
-                                cursor += 1;
-                                continue;
-                            }
-                            if let DrawRun::CachedImage(range) = run {
-                                if let Some(prepared_images) = cached_images.as_ref() {
-                                    if state.vertex_slot.is_none() || state.mesh_bound {
-                                        pass.set_vertex_buffer(0, self.unit_quad_buffer.slice(..));
-                                        pass.set_index_buffer(
-                                            self.unit_quad_index_buffer.slice(..),
-                                            wgpu::IndexFormat::Uint16,
-                                        );
-                                        state.mesh_bound = false;
-                                    }
-                                    if state.vertex_slot != Some(10) {
-                                        pass.set_vertex_buffer(
-                                            1,
-                                            prepared_images.instance_buffer.slice(..),
-                                        );
-                                        state.vertex_slot = Some(10);
-                                    }
-                                    if state.clip_table_family != Some(4) {
-                                        effective_clip_table.bind(2, &mut pass);
-                                        state.clip_table_family = Some(4);
-                                    }
-                                    self.replay_cached_images_in_pass(
-                                        segment,
-                                        range.clone(),
-                                        viewport_size,
-                                        pipelines,
-                                        &mut pass,
-                                    );
-                                    state.instanced_pipeline = None;
-                                    state.gradient_pipeline = None;
-                                    state.secondary = None;
-                                    state.scissor = None;
-                                }
-                                cursor += 1;
-                                continue;
-                            }
-                            if let DrawRun::ExternalImage(range) = run {
-                                if let Some(ext_buffer) = external_images_buffer.as_ref() {
-                                    if state.vertex_slot.is_none() || state.mesh_bound {
-                                        pass.set_vertex_buffer(0, self.unit_quad_buffer.slice(..));
-                                        pass.set_index_buffer(
-                                            self.unit_quad_index_buffer.slice(..),
-                                            wgpu::IndexFormat::Uint16,
-                                        );
-                                        state.mesh_bound = false;
-                                    }
-                                    if state.vertex_slot != Some(9) {
-                                        pass.set_vertex_buffer(1, ext_buffer.slice(..));
-                                        state.vertex_slot = Some(9);
-                                    }
-                                    if state.clip_table_family != Some(4) {
-                                        effective_clip_table.bind(2, &mut pass);
-                                        state.clip_table_family = Some(4);
-                                    }
-                                    self.replay_external_images_in_pass(
-                                        segment,
-                                        range.clone(),
-                                        viewport_size,
-                                        pipelines,
-                                        &mut pass,
-                                    );
-                                    state.instanced_pipeline = None;
-                                    state.gradient_pipeline = None;
-                                    state.secondary = None;
-                                    state.scissor = None;
-                                }
-                                cursor += 1;
-                                continue;
-                            }
-                            let (slot, kind) = match run {
-                                DrawRun::Rect(_) => (0, None),
-                                DrawRun::Circle(_) => (1, None),
-                                DrawRun::Arc(_) => (2, None),
-                                DrawRun::Shadow(_) => (3, None),
-                                DrawRun::LinearGradient(_) => (4, Some(GradientKind::Linear)),
-                                DrawRun::RadialGradient(_) => (5, Some(GradientKind::Radial)),
-                                DrawRun::SweepGradient(_) => (6, Some(GradientKind::Sweep)),
-                                DrawRun::Glyph(_) => (7, None),
-                                DrawRun::EllipticalRect(_) => (8, None),
-                                _ => break,
-                            };
-                            if let Some(buffer) = &buffers[slot] {
-                                if state.vertex_slot != Some(slot) {
-                                    if state.vertex_slot.is_none() || state.mesh_bound {
-                                        pass.set_vertex_buffer(0, self.unit_quad_buffer.slice(..));
-                                        pass.set_index_buffer(
-                                            self.unit_quad_index_buffer.slice(..),
-                                            wgpu::IndexFormat::Uint16,
-                                        );
-                                        state.mesh_bound = false;
-                                    }
-                                    pass.set_vertex_buffer(1, buffer.slice(..));
-                                    state.vertex_slot = Some(slot);
-                                }
-                                if let Some(kind) = kind {
-                                    self.replay_gradient_run(
-                                        segment,
-                                        kind,
-                                        run,
-                                        gradient_mesh.as_ref(),
-                                        stop_binding.as_ref(),
-                                        &effective_clip_table,
-                                        viewport_size,
-                                        pipelines,
-                                        &mut pass,
-                                        &mut state,
-                                    );
-                                } else {
-                                    self.replay_instanced_run(
-                                        segment,
-                                        run,
-                                        segment.runs[cursor].clip.is_empty()
-                                            && segment.clip_table.is_unclipped_only(),
-                                        &effective_clip_table,
-                                        viewport_size,
-                                        pipelines,
-                                        &mut pass,
-                                        &mut state,
-                                    );
-                                }
-                            }
-                            cursor += 1;
-                        }
+                        self.replay_ordered_pass_runs(
+                            segment,
+                            &mut cursor,
+                            0,
+                            pass_end,
+                            (!all_unclipped).then_some(reused_bindings.as_slice()),
+                            tess.as_ref(),
+                            resident_meshes.as_ref(),
+                            path_cache,
+                            cached_images.as_ref(),
+                            external_images_buffer.as_ref(),
+                            &buffers,
+                            gradient_mesh.as_ref(),
+                            stop_binding.as_ref(),
+                            &effective_clip_table,
+                            viewport_size,
+                            device,
+                            pipelines,
+                            &mut pass,
+                        );
                         continue;
                     }
                 }
@@ -1201,6 +1313,324 @@ impl super::GpuReplay {
             self.viewport_bind_group = unclipped_bg;
         }
         run_result
+    }
+
+    /// Resolves each distinct `(clip, scissor_covers_clip)` snapshot once over
+    /// `runs_range` for the current `self.attachment_origin` and
+    /// `attachment_size`, unioning each snapshot's [`MaskFootprint`] so runs
+    /// sharing a clip compile at most one coverage mask.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "device, pipelines, resources and encoder are independent borrows of the frame's GPU state"
+    )]
+    fn compile_run_bindings(
+        &mut self,
+        segment: &DrawSegment,
+        runs_range: std::ops::Range<usize>,
+        attachment_size: (u32, u32),
+        device: &Arc<wgpu::Device>,
+        pipelines: &PipelineSet,
+        resources: &mut GpuResources,
+        encoder: &mut crate::frame::encoder::FrameEncoder,
+        out: &mut Vec<wgpu::BindGroup>,
+    ) -> crate::error::Result<()> {
+        let runs = &segment.runs[runs_range];
+        out.clear();
+        #[expect(
+            clippy::mutable_key_type,
+            reason = "Hash and equality use immutable Arc identity; budget atomics are not key state"
+        )]
+        let mut uses = std::mem::take(&mut self.clips.segment_uses);
+        uses.clear();
+        let compile_res = (|| -> crate::error::Result<()> {
+            if out.capacity() < runs.len() {
+                out.try_reserve_exact(runs.len() - out.len())
+                    .map_err(|source| crate::error::Error::PreparedResourceAllocation {
+                        resource: "clip run bindings",
+                        source,
+                    })?;
+            }
+            if uses.capacity() < runs.len() {
+                uses.try_reserve(runs.len() - uses.len())
+                    .map_err(|source| crate::error::Error::PreparedResourceAllocation {
+                        resource: "clip snapshot bindings",
+                        source,
+                    })?;
+            }
+            for run in runs {
+                let footprint = MaskFootprint::from_run(
+                    segment,
+                    &run.kind,
+                    attachment_size,
+                    self.attachment_origin,
+                );
+                let used = uses
+                    .entry((run.clip.clone(), scissor_covers_clip(&run.kind)))
+                    .or_default();
+                used.footprint = MaskFootprint::union(used.footprint, footprint);
+            }
+            for run in runs {
+                let covers = scissor_covers_clip(&run.kind);
+                let used = uses
+                    .get_mut(&(run.clip.clone(), covers))
+                    .expect("BUG: the footprint pass visits every run");
+                let binding = if let Some(binding) = &used.binding {
+                    binding.clone()
+                } else {
+                    let binding = self.prepare_clip_binding(
+                        segment,
+                        &run.clip,
+                        covers,
+                        used.footprint,
+                        attachment_size,
+                        device,
+                        pipelines,
+                        resources,
+                        encoder,
+                    )?;
+                    used.binding = Some(binding.clone());
+                    binding
+                };
+                out.push(binding);
+            }
+            Ok(())
+        })();
+        uses.clear();
+        self.clips.segment_uses = uses;
+        compile_res
+    }
+
+    /// Prepares the viewport and per-run clip bindings for a rect-sized
+    /// four-sample partial pass over `runs_range` at the current
+    /// `self.attachment_origin` and `self.uniform_size` (ADR-0454 §3).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "device, pipelines, resources and encoder are independent borrows of the frame's GPU state"
+    )]
+    fn prepare_partial_pass_bindings(
+        &mut self,
+        segment: &DrawSegment,
+        runs_range: std::ops::Range<usize>,
+        all_unclipped: bool,
+        pass_vp: (u32, u32),
+        device: &Arc<wgpu::Device>,
+        pipelines: &PipelineSet,
+        resources: &mut GpuResources,
+        encoder: &mut crate::frame::encoder::FrameEncoder,
+    ) -> crate::error::Result<(wgpu::BindGroup, Option<Vec<wgpu::BindGroup>>)> {
+        let vp_bg = self.prepare_unclipped_binding(device, pipelines, resources)?;
+        if all_unclipped {
+            return Ok((vp_bg, None));
+        }
+        let mut bindings = Vec::new();
+        self.compile_run_bindings(
+            segment,
+            runs_range,
+            pass_vp,
+            device,
+            pipelines,
+            resources,
+            encoder,
+            &mut bindings,
+        )?;
+        Ok((vp_bg, Some(bindings)))
+    }
+
+    /// Replays `segment.runs[*cursor..pass_end]` inside an already-opened
+    /// render pass sized to `viewport_size`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "shares prepared segment arenas and pass state with `flush_segment`"
+    )]
+    fn replay_ordered_pass_runs(
+        &self,
+        segment: &DrawSegment,
+        cursor: &mut usize,
+        bindings_base: usize,
+        pass_end: usize,
+        bindings: Option<&[wgpu::BindGroup]>,
+        tess: Option<&super::PreparedTess>,
+        resident_meshes: Option<&super::PreparedResidentMeshes>,
+        path_cache: Option<&crate::record::path_cache::PathCache>,
+        cached_images: Option<&super::PreparedCachedImages>,
+        external_images_buffer: Option<&wgpu::Buffer>,
+        buffers: &[Option<wgpu::Buffer>; 9],
+        gradient_mesh: Option<&super::GradientMesh>,
+        stop_binding: Option<&wgpu::BindGroup>,
+        effective_clip_table: &DynamicUniformBinding,
+        viewport_size: (u32, u32),
+        device: &Arc<wgpu::Device>,
+        pipelines: &mut PipelineSet,
+        pass: &mut crate::frame::encoder::CountedPass<'_>,
+    ) {
+        let mut state = QuadReplayState::default();
+        let mut last_clip_cursor = *cursor;
+        while *cursor < pass_end {
+            let run = &segment.runs[*cursor].kind;
+            if let Some(bindings) = bindings
+                && *cursor != last_clip_cursor
+                && (segment.runs[*cursor].clip != segment.runs[last_clip_cursor].clip
+                    || scissor_covers_clip(&segment.runs[*cursor].kind)
+                        != scissor_covers_clip(&segment.runs[last_clip_cursor].kind))
+            {
+                pass.set_bind_group(0, &bindings[*cursor - bindings_base], &[]);
+                last_clip_cursor = *cursor;
+            }
+            if let DrawRun::Tess(range) = run {
+                if let Some(tess) = tess {
+                    self.replay_tessellated_geometry(
+                        segment,
+                        range.clone(),
+                        tess,
+                        viewport_size,
+                        device,
+                        pipelines,
+                        pass,
+                    );
+                    // Tessellation changes indices, vertex inputs, clip uniforms,
+                    // pipeline and scissor. The next quad must restore them all.
+                    state = QuadReplayState::default();
+                }
+                *cursor += 1;
+                continue;
+            }
+            if let DrawRun::ResidentMesh(range) = run {
+                if let Some(resident) = resident_meshes {
+                    self.replay_resident_meshes(
+                        segment,
+                        range.clone(),
+                        resident,
+                        path_cache,
+                        viewport_size,
+                        device,
+                        pipelines,
+                        pass,
+                    );
+                    state = QuadReplayState::default();
+                }
+                *cursor += 1;
+                continue;
+            }
+            if let DrawRun::CachedImage(range) = run {
+                if let Some(prepared_images) = cached_images {
+                    if state.vertex_slot.is_none() || state.mesh_bound {
+                        pass.set_vertex_buffer(0, self.unit_quad_buffer.slice(..));
+                        pass.set_index_buffer(
+                            self.unit_quad_index_buffer.slice(..),
+                            wgpu::IndexFormat::Uint16,
+                        );
+                        state.mesh_bound = false;
+                    }
+                    if state.vertex_slot != Some(10) {
+                        pass.set_vertex_buffer(1, prepared_images.instance_buffer.slice(..));
+                        state.vertex_slot = Some(10);
+                    }
+                    if state.clip_table_family != Some(4) {
+                        effective_clip_table.bind(2, pass);
+                        state.clip_table_family = Some(4);
+                    }
+                    self.replay_cached_images_in_pass(
+                        segment,
+                        range.clone(),
+                        viewport_size,
+                        pipelines,
+                        pass,
+                    );
+                    state.instanced_pipeline = None;
+                    state.gradient_pipeline = None;
+                    state.secondary = None;
+                    state.scissor = None;
+                }
+                *cursor += 1;
+                continue;
+            }
+            if let DrawRun::ExternalImage(range) = run {
+                if let Some(ext_buffer) = external_images_buffer {
+                    if state.vertex_slot.is_none() || state.mesh_bound {
+                        pass.set_vertex_buffer(0, self.unit_quad_buffer.slice(..));
+                        pass.set_index_buffer(
+                            self.unit_quad_index_buffer.slice(..),
+                            wgpu::IndexFormat::Uint16,
+                        );
+                        state.mesh_bound = false;
+                    }
+                    if state.vertex_slot != Some(9) {
+                        pass.set_vertex_buffer(1, ext_buffer.slice(..));
+                        state.vertex_slot = Some(9);
+                    }
+                    if state.clip_table_family != Some(4) {
+                        effective_clip_table.bind(2, pass);
+                        state.clip_table_family = Some(4);
+                    }
+                    self.replay_external_images_in_pass(
+                        segment,
+                        range.clone(),
+                        viewport_size,
+                        pipelines,
+                        pass,
+                    );
+                    state.instanced_pipeline = None;
+                    state.gradient_pipeline = None;
+                    state.secondary = None;
+                    state.scissor = None;
+                }
+                *cursor += 1;
+                continue;
+            }
+            let (slot, kind) = match run {
+                DrawRun::Rect(_) => (0, None),
+                DrawRun::Circle(_) => (1, None),
+                DrawRun::Arc(_) => (2, None),
+                DrawRun::Shadow(_) => (3, None),
+                DrawRun::LinearGradient(_) => (4, Some(GradientKind::Linear)),
+                DrawRun::RadialGradient(_) => (5, Some(GradientKind::Radial)),
+                DrawRun::SweepGradient(_) => (6, Some(GradientKind::Sweep)),
+                DrawRun::Glyph(_) => (7, None),
+                DrawRun::EllipticalRect(_) => (8, None),
+                _ => break,
+            };
+            if let Some(buffer) = &buffers[slot] {
+                if state.vertex_slot != Some(slot) {
+                    if state.vertex_slot.is_none() || state.mesh_bound {
+                        pass.set_vertex_buffer(0, self.unit_quad_buffer.slice(..));
+                        pass.set_index_buffer(
+                            self.unit_quad_index_buffer.slice(..),
+                            wgpu::IndexFormat::Uint16,
+                        );
+                        state.mesh_bound = false;
+                    }
+                    pass.set_vertex_buffer(1, buffer.slice(..));
+                    state.vertex_slot = Some(slot);
+                }
+                if let Some(kind) = kind {
+                    self.replay_gradient_run(
+                        segment,
+                        kind,
+                        run,
+                        gradient_mesh,
+                        stop_binding,
+                        effective_clip_table,
+                        viewport_size,
+                        pipelines,
+                        pass,
+                        &mut state,
+                    );
+                } else {
+                    self.replay_instanced_run(
+                        segment,
+                        run,
+                        segment.runs[*cursor].clip.is_empty()
+                            && segment.clip_table.is_unclipped_only(),
+                        effective_clip_table,
+                        viewport_size,
+                        pipelines,
+                        pass,
+                        &mut state,
+                    );
+                }
+            }
+            *cursor += 1;
+        }
     }
 
     #[expect(

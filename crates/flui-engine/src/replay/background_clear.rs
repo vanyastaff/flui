@@ -6,12 +6,12 @@
 //! takes the clear colour, alpha included, whatever the retained image held
 //! there. A fill under `SrcOver` would leave the retained pixels under a
 //! transparent background, and `BlendMode::Src` takes the coverage path that
-//! needs dual-source blending. The clears are drawn into the frame's image in
-//! a one-sample pass of their own, before any item
-//! (`GpuReplay::draw_background_clears`): a pass of the frame keeps no samples
-//! past its end (ADR-0454 §3), so there is no seeded four-sample target for
-//! them to ride, and a pass that reads the destination inside a cleared rect
-//! reads the background.
+//! needs dual-source blending. For a damage rect whose first pass draws at
+//! one sample or draws nothing, the clear draws into the retained image in
+//! place in a one-sample pass before that rect's items
+//! (`GpuReplay::draw_background_clear_for_rect`, ADR-0464 §4); a damage rect
+//! whose first pass opens at four samples clears its rect-sized attachment
+//! directly without opening a one-sample clear pass (ADR-0454 §3).
 
 use std::sync::Arc;
 
@@ -129,6 +129,36 @@ impl PreparedClears {
 }
 
 impl GpuReplay {
+    /// Draws one damage rect's background clear into `target`'s image in a
+    /// one-sample pass that loads it: called only for a damage rect whose first
+    /// pass draws at one sample or draws nothing (ADR-0464 §4).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "device, pipelines, resources and encoder are independent borrows of the frame's state that the painter holds apart"
+    )]
+    pub(crate) fn draw_background_clear_for_rect(
+        &mut self,
+        device: &Arc<wgpu::Device>,
+        pipelines: &mut PipelineSet,
+        resources: &mut GpuResources,
+        size: (u32, u32),
+        encoder: &mut FrameEncoder,
+        target: RenderTarget<'_>,
+        rect: flui_layer::DamageRect,
+        clear: crate::frame::clear::ClearColor,
+    ) {
+        let op = BackgroundClearOp {
+            scissor: Some(crate::pixel_space::RootRect::new(
+                i64::from(rect.left()),
+                i64::from(rect.top()),
+                rect.right().saturating_sub(rect.left()),
+                rect.bottom().saturating_sub(rect.top()),
+            )),
+            color: clear.rgba(),
+        };
+        self.draw_background_clears(device, pipelines, resources, size, encoder, target, &[op]);
+    }
+
     /// Draws `clears` into `target`'s image, of `size`, in a one-sample pass
     /// of their own that loads it: the first pass of a partial frame, before
     /// any item. Opens no pass when every clear misses the image.

@@ -154,10 +154,10 @@ pub struct FramePainter {
     /// Ordered list of completed draw items (segments and offscreen textures)
     draw_order: Vec<DrawItem>,
 
-    /// The clears the passes of a partial frame open with, in pass order and
-    /// at most one per rect of its region: drawn in the pass that seeds the
-    /// 4x target, before any item (`clear_background`).
-    background_clears: Vec<crate::record::command_ir::BackgroundClearOp>,
+    /// The damage rects of a partial frame, in pass order, each naming its
+    /// clear colour and the slice of `draw_order` items recorded for it
+    /// (ADR-0454 §3, ADR-0464 §4).
+    partial_rects: Vec<crate::replay::items::PartialRectRun>,
 
     /// Recycled `DrawSegment` arenas a seal takes the next segment from, and
     /// `PathShadowOp` buffers. Beside `current_segment` rather than in the
@@ -327,6 +327,15 @@ impl FramePainter {
         self.region_pass = pass;
     }
 
+    /// Closes the current partial-frame region pass, sealing its segment so
+    /// the pass's `draw_order` range is exact (ADR-0454 §3, ADR-0464 §4).
+    pub(crate) fn end_region_pass(&mut self) {
+        self.finish_current_segment();
+        if let Some(last) = self.partial_rects.last_mut() {
+            last.items.end = self.draw_order.len();
+        }
+    }
+
     /// The memory ledger of this painter's holders (ADR-0461).
     pub(crate) fn memory_mut(&mut self) -> &mut crate::resources::memory::MemoryLedger {
         &mut self.resources.memory
@@ -394,7 +403,7 @@ impl FramePainter {
         let _unreported_glyph_textures = self.glyph_atlas.take_texture_creations();
         let _unreported_glyph_bindings = self.glyph_atlas.take_bind_group_creations();
         let _unreported_uploads = self.resources.take_uploaded_bytes();
-        self.background_clears.clear();
+        self.partial_rects.clear();
         self.overlay_marks.clear();
         self.state.reset();
         self.compositor.reset();
@@ -582,7 +591,7 @@ impl FramePainter {
             draw_memory_closed: false,
             current_segment: Box::new(DrawSegment::new()),
             draw_order: Vec::new(),
-            background_clears: Vec::new(),
+            partial_rects: Vec::new(),
             segment_pool: SegmentPool::new(),
             recording_cache: crate::record::cache::RecordingCache::new(),
             capturing: false,
@@ -882,23 +891,7 @@ impl FramePainter {
         let mut items: Vec<DrawItem> = std::mem::take(&mut self.draw_order);
 
         self.resources.uniform_pool_mut().begin_batch();
-        // A partial frame's clears go into the image before any item, in a
-        // one-sample pass of their own: no pass of the frame keeps its
-        // samples past its end (ADR-0454 §3), so a pass that reads the
-        // destination inside a cleared rect reads the background, not the
-        // retained pixels. A cleared target already holds the background.
-        if matches!(initial_load, wgpu::LoadOp::Load) && !self.background_clears.is_empty() {
-            self.replay.draw_background_clears(
-                &self.device,
-                self.pipelines.current_mut(),
-                &mut self.resources,
-                self.size,
-                encoder,
-                target,
-                &self.background_clears,
-            );
-        }
-        self.background_clears.clear();
+        let partial_rects = std::mem::take(&mut self.partial_rects);
         let resident_uploaded = self
             .batcher
             .path_cache
@@ -907,6 +900,7 @@ impl FramePainter {
         let result = encoder.with_debug_group("FLUI Frame", |encoder| {
             self.replay.submit(
                 &mut items,
+                &partial_rects,
                 &mut self.segment_pool,
                 self.size,
                 self.surface_format,
@@ -1238,21 +1232,23 @@ impl FramePainter {
         }
     }
 
-    /// Writes `clear` over every texel the current scissor admits, whatever
-    /// the target holds there: the clear a pass of a partial frame opens with
-    /// (`damage::begin_partial`). It is drawn with blending off, so a
-    /// transparent clear writes alpha 0 over retained content and needs no
-    /// dual-source blending (ADR-0469 §2), and it is drawn in the pass that
-    /// seeds the 4x target from the retained image, so a partial frame opens
-    /// no pass for it. Every clear of the frame is drawn there, before any
-    /// content: the region's rects are pairwise disjoint
-    /// ([`flui_layer::Region`]), so no pass's content falls under another
-    /// pass's clear.
-    pub(crate) fn clear_background(&mut self, clear: crate::frame::clear::ClearColor) {
-        self.background_clears
-            .push(crate::record::command_ir::BackgroundClearOp {
-                scissor: self.state.current_scissor(),
-                color: clear.rgba(),
+    /// Opens a damage rect's partial pass (`damage::begin_partial`): seals any
+    /// previous segment and records the rect and its clear colour so replay
+    /// clears it inside a rect-sized four-sample pass when its first pass draws
+    /// tessellated edges, or in a one-sample clear pass otherwise
+    /// (ADR-0454 §3, ADR-0464 §4).
+    pub(crate) fn begin_partial_rect(
+        &mut self,
+        rect: flui_layer::DamageRect,
+        clear: crate::frame::clear::ClearColor,
+    ) {
+        self.finish_current_segment();
+        let start = self.draw_order.len();
+        self.partial_rects
+            .push(crate::replay::items::PartialRectRun {
+                rect,
+                clear,
+                items: start..start,
             });
     }
 

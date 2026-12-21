@@ -505,7 +505,9 @@ fn every_raster_counter_an_inline_sink_reports_reaches_the_produced_frame_and_th
         .sample_downgrades(24)
         .texture_creations(25)
         .bind_group_creations(95)
-        .uploaded_bytes(94);
+        .uploaded_bytes(94)
+        .copied_bytes(101)
+        .resolved_bytes(102);
     counters.ktx2_levels_decoded = 26;
     counters.ktx2_images_refused = 27;
     counters.memory.overrun = 28;
@@ -585,6 +587,8 @@ fn every_raster_counter_an_inline_sink_reports_reaches_the_produced_frame_and_th
     }
     assert_eq!(args["bind_group_creations"].as_u64(), Some(95), "{args}");
     assert_eq!(args["uploaded_bytes"].as_u64(), Some(94), "{args}");
+    assert_eq!(args["copied_bytes"].as_u64(), Some(101), "{args}");
+    assert_eq!(args["resolved_bytes"].as_u64(), Some(102), "{args}");
     assert_eq!(args["chunks_left_out"].as_u64(), Some(98), "{args}");
     assert_eq!(
         args["first_left_out_kind"].as_str(),

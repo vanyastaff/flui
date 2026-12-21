@@ -1716,6 +1716,8 @@ impl UiRuntime {
             texture_creations = raster.map(|raster| raster.gpu.texture_creations),
             bind_group_creations = raster.map(|raster| raster.gpu.bind_group_creations),
             uploaded_bytes = raster.map(|raster| raster.gpu.uploaded_bytes),
+            copied_bytes = raster.map(|raster| raster.gpu.copied_bytes),
+            resolved_bytes = raster.map(|raster| raster.gpu.resolved_bytes),
             "frame telemetry"
         );
     }

@@ -247,9 +247,10 @@ impl GpuReplay {
         reason = "Shares frame-owned buffers and mutable GPU resources with the ordered replay visitor"
     )]
     pub(super) fn flush_coverage_run(
-        &self,
+        &mut self,
         segment: &DrawSegment,
         run: &DrawRun,
+        clip: Option<&crate::record::clip_chain::ClipChain>,
         tess: Option<&PreparedTess>,
         resident_meshes: Option<&PreparedResidentMeshes>,
         path_cache: Option<&crate::record::path_cache::PathCache>,
@@ -263,6 +264,7 @@ impl GpuReplay {
         resources: &mut GpuResources,
         encoder: &mut crate::frame::encoder::FrameEncoder,
         target: RenderTarget<'_>,
+        partial_rect: Option<flui_layer::DamageRect>,
     ) -> Result<()> {
         if let DrawRun::CachedImage(range) = run {
             for draw in &segment.cached_images[range.clone()] {
@@ -385,6 +387,7 @@ impl GpuReplay {
                     self.flush_tessellated_geometry(
                         segment,
                         index..index + 1,
+                        clip,
                         Some(tess),
                         viewport,
                         device,
@@ -393,6 +396,7 @@ impl GpuReplay {
                         encoder,
                         target,
                         wgpu::LoadOp::Load,
+                        partial_rect,
                     )?;
                     continue;
                 }
@@ -459,6 +463,7 @@ impl GpuReplay {
                     self.flush_resident_meshes(
                         segment,
                         index..index + 1,
+                        clip,
                         Some(resident),
                         path_cache,
                         viewport,
@@ -468,6 +473,7 @@ impl GpuReplay {
                         encoder,
                         target,
                         wgpu::LoadOp::Load,
+                        partial_rect,
                     )?;
                     continue;
                 }
@@ -591,6 +597,109 @@ impl GpuReplay {
             // operations one operator. Native runs retain their instancing.
             if !needs_portable(device, run.blend) {
                 let edges = crate::frame::TessellatedEdges::from_present(run.mesh.is_some());
+                if edges == crate::frame::TessellatedEdges::Present
+                    && let Some(rect) = partial_rect
+                {
+                    if let Some(partial_four) = target.prepare_partial_four_sample(
+                        encoder,
+                        crate::frame::PassGpu {
+                            device,
+                            pipelines,
+                            resources,
+                        },
+                        "Native gradient between coverage operations",
+                        rect,
+                        wgpu::LoadOp::Load,
+                    )? {
+                        let pass_vp = partial_four.att_size();
+                        let prev_origin =
+                            std::mem::replace(&mut self.attachment_origin, partial_four.origin());
+                        let prev_uniform_size = std::mem::replace(&mut self.uniform_size, pass_vp);
+                        let bg_res = if let Some(clip) = clip {
+                            let footprint = crate::replay::clip::MaskFootprint::from_scissor(
+                                run.scissor,
+                                pass_vp,
+                                self.attachment_origin,
+                            );
+                            // Matches `scissor_covers_clip` in `ordered.rs`:
+                            // linear, radial and sweep gradient runs enforce
+                            // integral-rect clips through their scissor regions.
+                            self.prepare_clip_binding(
+                                segment, clip, true, footprint, pass_vp, device, pipelines,
+                                resources, encoder,
+                            )
+                        } else {
+                            self.prepare_unclipped_binding(device, pipelines, resources)
+                        };
+                        let rect_bg = match bg_res {
+                            Ok(bg) => bg,
+                            Err(err) => {
+                                self.attachment_origin = prev_origin;
+                                self.uniform_size = prev_uniform_size;
+                                partial_four.abort(resources);
+                                return Err(err);
+                            }
+                        };
+                        {
+                            let mut pass = partial_four
+                                .open_pass(encoder, "Native gradient between coverage operations");
+                            let samples = pass.samples();
+                            pipelines.ensure_gradient(device, kind, run.blend, samples);
+                            pass.set_pipeline(pipelines.gradients.get(kind, run.blend, samples));
+                            pass.set_bind_group(0, &rect_bg, &[]);
+                            pass.set_bind_group(1, stops, &[]);
+                            clip_table_binding.bind(2, &mut pass);
+                            pass.set_vertex_buffer(1, buffer.slice(..));
+                            let indices =
+                                self.bind_gradient_geometry(&mut pass, run, gradient_mesh);
+                            pass.set_viewport(
+                                0.0,
+                                0.0,
+                                pass_vp.0 as f32,
+                                pass_vp.1 as f32,
+                                0.0,
+                                1.0,
+                            );
+                            if set_clamped_scissor(
+                                &mut pass,
+                                run.scissor,
+                                pass_vp,
+                                self.attachment_origin,
+                            ) {
+                                pass.draw_indexed(indices, 0, start as u32..end as u32);
+                            }
+                        }
+                        partial_four.finish(
+                            target
+                                .texture
+                                .expect("BUG: partial four-sample pass requires a texture"),
+                            encoder,
+                            resources,
+                        );
+                        self.attachment_origin = prev_origin;
+                        self.uniform_size = prev_uniform_size;
+                        continue;
+                    }
+                    let mut pass = target.begin_single_sample_pass(
+                        encoder,
+                        "Native gradient between coverage operations",
+                        wgpu::LoadOp::Load,
+                    );
+                    let samples = pass.samples();
+                    pipelines.ensure_gradient(device, kind, run.blend, samples);
+                    pass.set_pipeline(pipelines.gradients.get(kind, run.blend, samples));
+                    pass.set_bind_group(0, &self.viewport_bind_group, &[]);
+                    pass.set_bind_group(1, stops, &[]);
+                    clip_table_binding.bind(2, &mut pass);
+                    pass.set_vertex_buffer(1, buffer.slice(..));
+                    let indices = self.bind_gradient_geometry(&mut pass, run, gradient_mesh);
+                    pass.set_viewport(0.0, 0.0, viewport.0 as f32, viewport.1 as f32, 0.0, 1.0);
+                    if set_clamped_scissor(&mut pass, run.scissor, viewport, self.attachment_origin)
+                    {
+                        pass.draw_indexed(indices, 0, start as u32..end as u32);
+                    }
+                    continue;
+                }
                 let mut pass = target.begin_pass(
                     encoder,
                     crate::frame::PassGpu {

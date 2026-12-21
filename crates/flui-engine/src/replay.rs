@@ -445,6 +445,7 @@ impl GpuReplay {
     pub(super) fn submit(
         &mut self,
         items: &mut Vec<DrawItem>,
+        partial_rects: &[items::PartialRectRun],
         segment_pool: &mut crate::record::batches::SegmentPool,
         viewport_size: (u32, u32),
         surface_format: wgpu::TextureFormat,
@@ -523,26 +524,39 @@ impl GpuReplay {
         let mut caught = flui_foundation::panic::FirstPanic::new();
         let loop_res = caught.contain(|| {
             let _replay_phase = crate::frame::phases::Phase::Replay.span().entered();
-            self.replay_items(
-                items,
-                None,
-                &mut ReplayContext {
-                    viewport_size,
-                    surface_format,
-                    device,
-                    queue,
-                    pipelines,
-                    resources,
-                    path_cache: Some(path_cache),
-                    encoder,
-                },
-                items::ItemRun {
+            let mut ctx = ReplayContext {
+                viewport_size,
+                surface_format,
+                device,
+                queue,
+                pipelines,
+                resources,
+                path_cache: Some(path_cache),
+                encoder,
+            };
+            if !partial_rects.is_empty() && matches!(initial_load, wgpu::LoadOp::Load) {
+                self.replay_partial_rects(
+                    items,
+                    partial_rects,
+                    &mut ctx,
                     target,
-                    first_load: initial_load,
-                    pool: Some(segment_pool),
-                    ahead: Some(&mut ahead),
-                },
-            )
+                    Some(segment_pool),
+                    Some(&mut ahead),
+                )
+            } else {
+                self.replay_items(
+                    items,
+                    None,
+                    &mut ctx,
+                    items::ItemRun {
+                        target,
+                        first_load: initial_load,
+                        pool: Some(segment_pool),
+                        ahead: Some(&mut ahead),
+                        partial_rect: None,
+                    },
+                )
+            }
         });
         resources.release_frame_graph();
         let mut joined = flui_foundation::panic::FirstPanic::new();

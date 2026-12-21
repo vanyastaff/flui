@@ -1,6 +1,6 @@
 # ADR-0464: A retained frame draws into its retained image in place, inside its one submission
 
-- **Status:** Accepted (2026-12-20)
+- **Status:** Implemented (2026-12-20)
 - **Date:** 2026-12-16
 - **Supersedes:**
   - [ADR-0100](ADR-0100-prepared-gpu-work-and-retained-frame-commit.md) Decision paragraph 2 for the
