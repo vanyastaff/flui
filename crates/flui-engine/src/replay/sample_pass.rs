@@ -217,6 +217,13 @@ enum Downgrade {
 }
 
 /// What a pass with tessellated geometry opens on.
+#[cfg_attr(
+    target_arch = "wasm32",
+    expect(
+        clippy::large_enum_variant,
+        reason = "transient stack return on the zero-allocation hot path; wgpu::TextureView is larger on wasm32"
+    )
+)]
 enum FourSample {
     /// Four samples are served.
     Granted(Granted),

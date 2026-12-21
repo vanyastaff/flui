@@ -61,7 +61,7 @@ impl RasterHost {
     /// bounded lifecycle queue (ADR-0472 §1).
     ///
     /// Any immediate answers (such as `Busy`, `SlotGone`, or an inline answer)
-    /// are pushed into `self.snapshot_deliveries` so [`SharedRasterHost`]
+    /// are pushed into `self.snapshot_deliveries` so `SharedRasterHost`
     /// invokes them after releasing its borrow of `RasterHost`.
     pub(crate) fn request_snapshot(
         &mut self,
