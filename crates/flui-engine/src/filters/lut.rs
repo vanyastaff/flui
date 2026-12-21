@@ -60,6 +60,7 @@ pub(crate) struct LutCache {
     /// The tables dropped since the last report, which work already
     /// submitted may still sample.
     dropped: DroppedBytes,
+    texture_creations: u64,
 }
 
 impl LutCache {
@@ -68,7 +69,12 @@ impl LutCache {
             entries: rustc_hash::FxHashMap::default(),
             frame: 0,
             dropped: DroppedBytes::default(),
+            texture_creations: 0,
         }
+    }
+
+    pub(crate) fn take_creations(&mut self) -> u64 {
+        std::mem::take(&mut self.texture_creations)
     }
 
     pub(crate) fn get_or_upload(
@@ -90,10 +96,11 @@ impl LutCache {
             self.dropped.add(MemoryClass::Cache, removed.bytes());
         }
         let frame = self.frame;
-        let cached = self
-            .entries
-            .entry(key)
-            .or_insert_with(|| upload_lut(device, queue, lut, frame));
+        let creations = &mut self.texture_creations;
+        let cached = self.entries.entry(key).or_insert_with(|| {
+            *creations = creations.saturating_add(1);
+            upload_lut(device, queue, lut, frame)
+        });
         cached.last_used_frame = frame;
         cached
     }
@@ -416,6 +423,7 @@ pub(crate) fn apply_lut(
         )
     };
 
+    encoder.count_bind_group_creations(1);
     let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some(label),
         layout,

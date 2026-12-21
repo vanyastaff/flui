@@ -7,12 +7,21 @@ use super::{
     Arc, DrawRun, DrawSegment, GpuResources, GradientKind, GradientMesh, PipelineSet, ScissorRect,
     scissor_texels,
 };
+use flui_foundation::MemoryHolderKind;
+
 use crate::{
     frame::{PassGpu, TessellatedEdges},
     pipelines::variants::Samples,
     pixel_space::{AttachmentOrigin, TexelRect},
-    record::command_ir::spans_within,
+    record::{
+        command_ir::spans_within,
+        effects::{LinearGradientInstance, RadialGradientInstance, SweepGradientInstance},
+    },
     replay::clip::MaskFootprint,
+    resources::{
+        memory::{DrawTick, DroppedBytes, Evicted, HolderReport, MemoryClass, MemoryHolder},
+        uniform_pool::DynamicUniformBinding,
+    },
 };
 
 // Render-pass state is local: barriers start a fresh cache. Pipeline families
@@ -66,81 +75,192 @@ pub(crate) struct ClipUse {
     binding: Option<wgpu::BindGroup>,
 }
 
-const MAX_RETAINED_GRADIENT_STOPS: usize = 16;
+/// Gradient stops stored per row of the ramp texture (`1024` `Rgba32Float`
+/// texels at two texels per stop, matching `GRADIENT_STOP_ROW_TEXELS` in
+/// `shaders/gradients/stops.wgsl`).
+pub(crate) const GRADIENT_STOPS_PER_ROW: u32 =
+    crate::pipelines::effects::GRADIENT_STOP_TEXTURE_WIDTH / 2;
 
-/// Per-frame monotonic pool of `Rgba32Float` gradient-stop textures and bind
-/// groups, rewound and truncated to [`MAX_RETAINED_GRADIENT_STOPS`] at frame end.
-pub(crate) struct GradientStopPool {
-    slots: Vec<(u32, wgpu::Texture, wgpu::BindGroup)>,
-    cursor: usize,
-    scratch: Vec<u8>,
+fn ramp_bytes(rows: u32) -> u64 {
+    u64::from(rows) * (crate::pipelines::effects::GRADIENT_STOP_ROW_BYTES as u64)
 }
 
-impl GradientStopPool {
+/// One transient `Rgba32Float` ramp texture packing every gradient segment's
+/// stops across the frame, grown by powers of two and evicted through the
+/// memory ledger (`ADR-0461`).
+pub(crate) struct GradientStopRamp {
+    ramp: Option<(u32, wgpu::Texture, wgpu::BindGroup)>,
+    retired: Vec<(u32, wgpu::Texture)>,
+    cursor_rows: u32,
+    now: DrawTick,
+    last_used: DrawTick,
+    dropped: DroppedBytes,
+    scratch: Vec<u8>,
+    linear_scratch: Vec<LinearGradientInstance>,
+    radial_scratch: Vec<RadialGradientInstance>,
+    sweep_scratch: Vec<SweepGradientInstance>,
+}
+
+impl GradientStopRamp {
     pub(crate) fn new() -> Self {
         Self {
-            slots: Vec::new(),
-            cursor: 0,
+            ramp: None,
+            retired: Vec::new(),
+            cursor_rows: 0,
+            now: DrawTick::default(),
+            last_used: DrawTick::default(),
+            dropped: DroppedBytes::default(),
             scratch: Vec::new(),
+            linear_scratch: Vec::new(),
+            radial_scratch: Vec::new(),
+            sweep_scratch: Vec::new(),
         }
     }
 
-    pub(crate) fn prepare_bind_group(
+    fn held_bytes(&self) -> u64 {
+        let active = self
+            .ramp
+            .as_ref()
+            .map_or(0, |(rows, _, _)| ramp_bytes(*rows));
+        let retired: u64 = self.retired.iter().map(|(rows, _)| ramp_bytes(*rows)).sum();
+        active.saturating_add(retired)
+    }
+
+    fn ensure_capacity(
+        &mut self,
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        resources: &mut GpuResources,
+        encoder: &mut crate::frame::encoder::FrameEncoder,
+        needed_rows: u32,
+        max_rows: u32,
+    ) -> crate::error::Result<()> {
+        if needed_rows == 0 {
+            return Ok(());
+        }
+        let existing_rows = self.ramp.as_ref().map_or(0, |(rows, _, _)| *rows);
+        if existing_rows >= needed_rows {
+            return Ok(());
+        }
+        let target_rows = needed_rows
+            .checked_next_power_of_two()
+            .unwrap_or(max_rows)
+            .min(max_rows);
+        resources.reserve_prepared(crate::device::domain::PreparedCost::objects(2))?;
+        encoder.count_texture_creations(1);
+        encoder.count_bind_group_creations(1);
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Frame Gradient Stop Ramp"),
+            size: wgpu::Extent3d {
+                width: crate::pipelines::effects::GRADIENT_STOP_TEXTURE_WIDTH,
+                height: target_rows,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba32Float,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let binding = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Frame Gradient Stop Ramp Bind Group"),
+            layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&view),
+            }],
+        });
+        if let Some((old_rows, old_texture, _)) = self.ramp.take() {
+            if self.cursor_rows > 0 {
+                self.retired.push((old_rows, old_texture));
+            } else {
+                self.dropped
+                    .add(MemoryClass::Transient, ramp_bytes(old_rows));
+            }
+        }
+        self.ramp = Some((target_rows, texture, binding));
+        Ok(())
+    }
+
+    /// Pre-allocates the frame's ramp capacity when `submit` knows the total
+    /// stop rows across its draw items, so a cold multi-segment frame creates
+    /// one texture and one bind group instead of stepping powers of two.
+    pub(crate) fn reserve_frame_rows(
+        &mut self,
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        resources: &mut GpuResources,
+        encoder: &mut crate::frame::encoder::FrameEncoder,
+        total_rows: u32,
+        max_rows: u32,
+    ) -> crate::error::Result<()> {
+        if total_rows == 0 {
+            return Ok(());
+        }
+        self.ensure_capacity(
+            device,
+            layout,
+            resources,
+            encoder,
+            total_rows.min(max_rows),
+            max_rows,
+        )
+    }
+
+    /// Packs `stops_bytes` (`rows` rows) at the next free row of the frame's
+    /// ramp texture and returns `(bind_group, base_stop_offset)`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "device, queue, layout, resources and encoder are disjoint borrows held as separate locals by segment flushers"
+    )]
+    pub(crate) fn prepare_segment(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         layout: &wgpu::BindGroupLayout,
+        resources: &mut GpuResources,
+        encoder: &mut crate::frame::encoder::FrameEncoder,
         stops_bytes: &[u8],
         rows: u32,
-    ) -> wgpu::BindGroup {
+    ) -> crate::error::Result<(wgpu::BindGroup, u32)> {
+        self.last_used = self.now;
+        let max_rows = device.limits().max_texture_dimension_2d;
+        if self
+            .cursor_rows
+            .checked_add(rows)
+            .is_none_or(|end| end > max_rows)
+        {
+            if let Some((old_rows, old_texture, _)) = self.ramp.take() {
+                self.retired.push((old_rows, old_texture));
+            }
+            self.cursor_rows = 0;
+        }
+        let base_row = self.cursor_rows;
+        let end_row = base_row + rows;
+        self.ensure_capacity(device, layout, resources, encoder, end_row, max_rows)?;
+        self.cursor_rows = end_row;
+
         let total_bytes = rows as usize * crate::pipelines::effects::GRADIENT_STOP_ROW_BYTES;
         self.scratch.clear();
         self.scratch.extend_from_slice(stops_bytes);
         self.scratch.resize(total_bytes, 0);
 
-        let slot_idx = self.cursor;
-        self.cursor += 1;
-        let needs_create = match self.slots.get(slot_idx) {
-            Some((existing_rows, _, _)) => *existing_rows < rows,
-            None => true,
-        };
-        if needs_create {
-            let texture = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("Pooled Gradient Stops"),
-                size: wgpu::Extent3d {
-                    width: crate::pipelines::effects::GRADIENT_STOP_TEXTURE_WIDTH,
-                    height: rows,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba32Float,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
-                texture_binding_view_dimension: None,
-            });
-            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-            let binding = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("Pooled Gradient Stops Bind Group"),
-                layout,
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&view),
-                }],
-            });
-            if slot_idx < self.slots.len() {
-                self.slots[slot_idx] = (rows, texture, binding);
-            } else {
-                self.slots.push((rows, texture, binding));
-            }
-        }
-        let (_, ref texture, ref binding) = self.slots[slot_idx];
+        let (_, texture, binding) = self
+            .ramp
+            .as_ref()
+            .expect("BUG: ensure_capacity populates the gradient stop ramp");
         queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture,
                 mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
+                origin: wgpu::Origin3d {
+                    x: 0,
+                    y: base_row,
+                    z: 0,
+                },
                 aspect: wgpu::TextureAspect::All,
             },
             &self.scratch,
@@ -155,46 +275,161 @@ impl GradientStopPool {
                 depth_or_array_layers: 1,
             },
         );
-        binding.clone()
+        Ok((binding.clone(), base_row * GRADIENT_STOPS_PER_ROW))
+    }
+
+    /// Returns the linear, radial and sweep instance bytes for `segment` with
+    /// `base_stop` added to every `stop_offset`: zero-copy when `base_stop` is
+    /// zero, staged into reusable scratch buffers otherwise.
+    pub(super) fn rebased_arenas<'a>(
+        &'a mut self,
+        segment: &'a DrawSegment,
+        base_stop: u32,
+    ) -> (&'a [u8], &'a [u8], &'a [u8]) {
+        if base_stop == 0 {
+            return (
+                bytemuck::cast_slice(&segment.linear_gradient_batch.instances),
+                bytemuck::cast_slice(&segment.radial_gradient_batch.instances),
+                bytemuck::cast_slice(&segment.sweep_gradient_batch.instances),
+            );
+        }
+        self.linear_scratch.clear();
+        self.linear_scratch.extend(
+            segment
+                .linear_gradient_batch
+                .instances
+                .iter()
+                .map(|inst| inst.with_stop_offset(inst.stop_offset + base_stop)),
+        );
+        self.radial_scratch.clear();
+        self.radial_scratch.extend(
+            segment
+                .radial_gradient_batch
+                .instances
+                .iter()
+                .map(|inst| inst.with_stop_offset(inst.stop_offset + base_stop)),
+        );
+        self.sweep_scratch.clear();
+        self.sweep_scratch.extend(
+            segment
+                .sweep_gradient_batch
+                .instances
+                .iter()
+                .map(|inst| inst.with_stop_offset(inst.stop_offset + base_stop)),
+        );
+        (
+            bytemuck::cast_slice(&self.linear_scratch),
+            bytemuck::cast_slice(&self.radial_scratch),
+            bytemuck::cast_slice(&self.sweep_scratch),
+        )
     }
 
     pub(crate) fn finish_frame(&mut self) {
-        self.cursor = 0;
-        self.slots.truncate(MAX_RETAINED_GRADIENT_STOPS);
+        self.cursor_rows = 0;
+        let retired: u64 = self
+            .retired
+            .drain(..)
+            .map(|(rows, _)| ramp_bytes(rows))
+            .sum();
+        self.dropped.add(MemoryClass::Transient, retired);
     }
 
-    pub(crate) fn reclaim_critical(&mut self) {
-        self.slots.clear();
-        self.slots.shrink_to_fit();
-        self.cursor = 0;
+    /// Releases CPU scratch buffers; the ramp texture itself is evicted by the
+    /// memory ledger (`MemoryHolder`).
+    pub(crate) fn release_scratch(&mut self) {
+        self.finish_frame();
+        self.retired.shrink_to_fit();
         self.scratch.clear();
         self.scratch.shrink_to_fit();
+        self.linear_scratch.clear();
+        self.linear_scratch.shrink_to_fit();
+        self.radial_scratch.clear();
+        self.radial_scratch.shrink_to_fit();
+        self.sweep_scratch.clear();
+        self.sweep_scratch.shrink_to_fit();
     }
 
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn dirty_for_test(&mut self) {
-        self.cursor = 3;
+        self.cursor_rows = 3;
         self.scratch.extend_from_slice(&[0_u8; 4096]);
+        self.linear_scratch.reserve(16);
     }
 
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn cursor(&self) -> usize {
-        self.cursor
+        self.cursor_rows as usize
     }
 
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn scratch_capacity(&self) -> usize {
         self.scratch.capacity()
+            + self.linear_scratch.capacity()
+            + self.radial_scratch.capacity()
+            + self.sweep_scratch.capacity()
+    }
+}
+
+impl MemoryHolder for GradientStopRamp {
+    fn report(&mut self, report: &mut HolderReport<'_>) {
+        let bytes = self.held_bytes();
+        report.held(MemoryHolderKind::Uniforms, MemoryClass::Transient, bytes);
+        report.dropped(MemoryHolderKind::Uniforms, &mut self.dropped);
+    }
+
+    fn begin_draw(&mut self, now: DrawTick) {
+        self.now = now;
+    }
+
+    fn oldest(&self, class: MemoryClass, now: DrawTick) -> Option<DrawTick> {
+        (class == MemoryClass::Transient && self.ramp.is_some() && self.cursor_rows == 0)
+            .then_some(self.last_used)
+            .filter(|tick| *tick < now)
+    }
+
+    fn evict_oldest(&mut self, class: MemoryClass, before: DrawTick, _need: u64) -> Evicted {
+        if class != MemoryClass::Transient
+            || self.ramp.is_none()
+            || self.cursor_rows != 0
+            || self.last_used >= before
+        {
+            return Evicted::default();
+        }
+        let bytes = self.held_bytes();
+        self.dropped.add(MemoryClass::Transient, bytes);
+        self.ramp = None;
+        self.retired.clear();
+        self.retired.shrink_to_fit();
+        Evicted { bytes }
+    }
+
+    fn max_age(&self, class: MemoryClass) -> Option<u64> {
+        (class == MemoryClass::Transient)
+            .then_some(crate::resources::texture_pool::IDLE_EVICTION_DRAWS)
     }
 }
 
 #[cfg(all(test, feature = "testing"))]
-mod gradient_pool_tests {
-    use super::{GradientStopPool, MAX_RETAINED_GRADIENT_STOPS};
+mod gradient_ramp_tests {
+    use super::{GRADIENT_STOPS_PER_ROW, GradientStopRamp, ramp_bytes};
+    use crate::{
+        device::domain::{DeviceDomain, SubmissionSerial},
+        frame::encoder::FrameEncoder,
+        resources::{
+            GpuResources,
+            memory::{MemoryClass, MemoryHolder, MemoryLedger, evict_to},
+        },
+    };
 
     #[test]
-    fn gradient_stop_pool_rewinds_truncates_and_reclaims() {
+    fn gradient_stop_ramp_packs_rows_grows_by_powers_of_two_and_evicts_via_ledger() {
         let (device, queue) = crate::tests::support::noop_device_and_queue();
+        let domain = DeviceDomain::new(
+            std::sync::Arc::clone(&device),
+            std::sync::Arc::clone(&queue),
+        );
+        let mut resources = GpuResources::new(domain);
+        let mut ledger = MemoryLedger::default();
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Gradient Stop Test Layout"),
             entries: &[wgpu::BindGroupLayoutEntry {
@@ -209,36 +444,80 @@ mod gradient_pool_tests {
             }],
         });
 
-        let mut pool = GradientStopPool::new();
+        let mut ramp = GradientStopRamp::new();
+        ramp.begin_draw(ledger.tick());
         let stops = [0_u8; 32];
-        for _ in 0..(MAX_RETAINED_GRADIENT_STOPS + 4) {
-            let _ = pool.prepare_bind_group(&device, &queue, &layout, &stops, 1);
+
+        let mut cold_enc = FrameEncoder::new(&device, None);
+        ramp.reserve_frame_rows(&device, &layout, &mut resources, &mut cold_enc, 20, 4096)
+            .expect("20 rows fit");
+        let mut first_bg = None;
+        for index in 0..20_u32 {
+            let (bg, base_stop) = ramp
+                .prepare_segment(
+                    &device,
+                    &queue,
+                    &layout,
+                    &mut resources,
+                    &mut cold_enc,
+                    &stops,
+                    1,
+                )
+                .expect("segment row packed");
+            assert_eq!(base_stop, index * GRADIENT_STOPS_PER_ROW);
+            if let Some(ref first) = first_bg {
+                assert_eq!(&bg, first, "all segments in a frame share one bind group");
+            } else {
+                first_bg = Some(bg);
+            }
         }
-        assert_eq!(pool.slots.len(), MAX_RETAINED_GRADIENT_STOPS + 4);
-        assert_eq!(pool.cursor(), MAX_RETAINED_GRADIENT_STOPS + 4);
-
-        pool.finish_frame();
-        assert_eq!(pool.cursor(), 0);
-        assert_eq!(pool.slots.len(), MAX_RETAINED_GRADIENT_STOPS);
-
-        let first = pool.prepare_bind_group(&device, &queue, &layout, &stops, 1);
-        pool.finish_frame();
-        let reused = pool.prepare_bind_group(&device, &queue, &layout, &stops, 1);
-        assert_eq!(first, reused, "same-row slot reuses its bind group");
-
-        let grown = {
-            pool.finish_frame();
-            pool.prepare_bind_group(&device, &queue, &layout, &stops, 2)
-        };
-        assert_ne!(
-            first, grown,
-            "larger row count replaces the undersized slot"
+        assert_eq!(cold_enc.work().texture_creations, 1);
+        assert_eq!(cold_enc.work().bind_group_creations, 1);
+        assert_eq!(ramp.cursor(), 20);
+        ramp.finish_frame();
+        assert_eq!(ramp.cursor(), 0);
+        assert_eq!(
+            ledger.measure(&mut [&mut ramp]).transient,
+            ramp_bytes(32),
+            "20 rows round up to 32 power-of-two rows in the ledger"
         );
 
-        pool.reclaim_critical();
-        assert_eq!(pool.cursor(), 0);
-        assert_eq!(pool.slots.capacity(), 0);
-        assert_eq!(pool.scratch_capacity(), 0);
+        // Warm frame with 20 segments creates zero textures and zero bind groups.
+        let mut warm_enc = FrameEncoder::new(&device, None);
+        for index in 0..20_u32 {
+            let (bg, base_stop) = ramp
+                .prepare_segment(
+                    &device,
+                    &queue,
+                    &layout,
+                    &mut resources,
+                    &mut warm_enc,
+                    &stops,
+                    1,
+                )
+                .expect("warm segment row packed");
+            assert_eq!(base_stop, index * GRADIENT_STOPS_PER_ROW);
+            assert_eq!(Some(bg), first_bg);
+        }
+        assert_eq!(warm_enc.work().texture_creations, 0);
+        assert_eq!(warm_enc.work().bind_group_creations, 0);
+        ramp.finish_frame();
+
+        // Next draw that does not touch the ramp allows the ledger to evict it.
+        ledger.advance_tick();
+        ramp.begin_draw(ledger.tick());
+        let evicted = evict_to(&mut ledger, &mut [&mut ramp], 0);
+        assert_eq!(evicted.bytes, ramp_bytes(32));
+        let done = SubmissionSerial::default();
+        ledger.sweep(done, done);
+        assert_eq!(ledger.measure(&mut [&mut ramp]).transient, 0);
+
+        ramp.dirty_for_test();
+        assert!(ramp.scratch_capacity() > 0);
+        ramp.release_scratch();
+        assert_eq!(ramp.cursor(), 0);
+        assert_eq!(ramp.scratch_capacity(), 0);
+        assert_eq!(ramp.oldest(MemoryClass::Transient, ledger.tick()), None);
     }
 }
 
@@ -434,8 +713,8 @@ impl super::GpuReplay {
         }
         self.prepare_viewport_binding(device, pipelines, resources)?;
         let stops = bytemuck::cast_slice(&segment.current_gradient_stops);
-        let stop_binding = if stops.is_empty() {
-            None
+        let (stop_binding, base_stop) = if stops.is_empty() {
+            (None, 0)
         } else {
             let max_rows = device.limits().max_texture_dimension_2d;
             let Some(rows) = crate::pipelines::effects::gradient_stop_rows(stops.len(), max_rows)
@@ -446,35 +725,47 @@ impl super::GpuReplay {
                     limit: max_rows as usize * crate::pipelines::effects::GRADIENT_STOP_ROW_BYTES,
                 });
             };
-            resources.reserve_prepared(crate::device::domain::PreparedCost::objects(2))?;
-            Some(self.prepare_pooled_gradient_bind_group(device, queue, pipelines, stops, rows))
+            let (binding, base_stop) = self.gradient_stops.prepare_segment(
+                device,
+                queue,
+                &pipelines.gradient_bind_group_layout,
+                resources,
+                encoder,
+                stops,
+                rows,
+            )?;
+            (Some(binding), base_stop)
         };
         // Upload each typed arena once. Runs address the complete arena, so
         // alternating pipeline families neither copy nor re-upload instances.
-        let arenas: [&[u8]; 9] = [
-            bytemuck::cast_slice(&segment.rect_batch.instances),
-            bytemuck::cast_slice(&segment.circle_batch.instances),
-            bytemuck::cast_slice(&segment.arc_batch.instances),
-            bytemuck::cast_slice(&segment.shadow_batch.instances),
-            bytemuck::cast_slice(&segment.linear_gradient_batch.instances),
-            bytemuck::cast_slice(&segment.radial_gradient_batch.instances),
-            bytemuck::cast_slice(&segment.sweep_gradient_batch.instances),
-            bytemuck::cast_slice(&segment.glyph_batch.instances),
-            bytemuck::cast_slice(&segment.elliptical_rect_batch.instances),
-        ];
-        let buffers = arenas.map(|bytes| {
-            (!bytes.is_empty()).then(|| {
-                resources
-                    .buffer_pool_mut()
-                    .acquire_vertex_buffer_with_belt(
-                        device,
-                        encoder.untallied(),
-                        "Ordered Typed Arena",
-                        bytes,
-                    )
-                    .clone()
+        let buffers = {
+            let (linear_bytes, radial_bytes, sweep_bytes) =
+                self.gradient_stops.rebased_arenas(segment, base_stop);
+            let arenas: [&[u8]; 9] = [
+                bytemuck::cast_slice(&segment.rect_batch.instances),
+                bytemuck::cast_slice(&segment.circle_batch.instances),
+                bytemuck::cast_slice(&segment.arc_batch.instances),
+                bytemuck::cast_slice(&segment.shadow_batch.instances),
+                linear_bytes,
+                radial_bytes,
+                sweep_bytes,
+                bytemuck::cast_slice(&segment.glyph_batch.instances),
+                bytemuck::cast_slice(&segment.elliptical_rect_batch.instances),
+            ];
+            arenas.map(|bytes| {
+                (!bytes.is_empty()).then(|| {
+                    resources
+                        .buffer_pool_mut()
+                        .acquire_vertex_buffer_with_belt(
+                            device,
+                            encoder.untallied(),
+                            "Ordered Typed Arena",
+                            bytes,
+                        )
+                        .clone()
+                })
             })
-        });
+        };
         for (kind, runs) in [
             (GradientKind::Linear, &segment.linear_gradient_runs),
             (GradientKind::Radial, &segment.radial_gradient_runs),
@@ -606,20 +897,12 @@ impl super::GpuReplay {
                 initial_load = wgpu::LoadOp::Load;
             }
             let effective_clip_table = if segment.clip_table.is_unclipped_only() {
-                self.identity_clip_table_bind_group.clone()
+                DynamicUniformBinding::identity(self.identity_clip_table_bind_group.clone())
             } else {
-                let uniform_slice = resources.uniform_pool_mut().alloc_padded(
+                resources.uniform_pool_mut().alloc_clip_table(
                     segment.clip_table.as_bytes(),
-                    crate::record::clip_table::CLIP_TABLE_UNIFORM_BYTES,
-                );
-                device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("Segment Clip Table Bind Group"),
-                    layout: &pipelines.clip_table_bind_group_layout,
-                    entries: &[wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: uniform_slice.as_binding_resource(),
-                    }],
-                })
+                    &pipelines.clip_table_bind_group_layout,
+                )
             };
             let mut cursor = 0;
             while cursor < segment.runs.len() {
@@ -759,7 +1042,7 @@ impl super::GpuReplay {
                                         state.vertex_slot = Some(10);
                                     }
                                     if state.clip_table_family != Some(4) {
-                                        pass.set_bind_group(2, &effective_clip_table, &[]);
+                                        effective_clip_table.bind(2, &mut pass);
                                         state.clip_table_family = Some(4);
                                     }
                                     self.replay_cached_images_in_pass(
@@ -792,7 +1075,7 @@ impl super::GpuReplay {
                                         state.vertex_slot = Some(9);
                                     }
                                     if state.clip_table_family != Some(4) {
-                                        pass.set_bind_group(2, &effective_clip_table, &[]);
+                                        effective_clip_table.bind(2, &mut pass);
                                         state.clip_table_family = Some(4);
                                     }
                                     self.replay_external_images_in_pass(
@@ -881,23 +1164,6 @@ impl super::GpuReplay {
         run_result
     }
 
-    pub(super) fn prepare_pooled_gradient_bind_group(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        pipelines: &PipelineSet,
-        stops_bytes: &[u8],
-        rows: u32,
-    ) -> wgpu::BindGroup {
-        self.gradient_stops.prepare_bind_group(
-            device,
-            queue,
-            &pipelines.gradient_bind_group_layout,
-            stops_bytes,
-            rows,
-        )
-    }
-
     #[expect(
         clippy::too_many_arguments,
         reason = "segment, run, unclipped flag, viewport, pipelines, pass and state are disjoint borrows"
@@ -907,7 +1173,7 @@ impl super::GpuReplay {
         segment: &DrawSegment,
         run: &DrawRun,
         unclipped: bool,
-        clip_table_binding: &wgpu::BindGroup,
+        clip_table_binding: &DynamicUniformBinding,
         viewport_size: (u32, u32),
         pipelines: &PipelineSet,
         pass: &mut crate::frame::encoder::CountedPass<'_>,
@@ -949,7 +1215,7 @@ impl super::GpuReplay {
         };
         if let Some(family) = target_family {
             if state.clip_table_family != Some(family) {
-                pass.set_bind_group(2, clip_table_binding, &[]);
+                clip_table_binding.bind(2, pass);
                 state.clip_table_family = Some(family);
             }
         } else {
@@ -991,7 +1257,7 @@ impl super::GpuReplay {
         draw: &DrawRun,
         mesh: Option<&GradientMesh>,
         stops: Option<&wgpu::BindGroup>,
-        clip_table_binding: &wgpu::BindGroup,
+        clip_table_binding: &DynamicUniformBinding,
         viewport_size: (u32, u32),
         pipelines: &PipelineSet,
         pass: &mut crate::frame::encoder::CountedPass<'_>,
@@ -1012,7 +1278,7 @@ impl super::GpuReplay {
                 state.instanced_pipeline = None;
             }
             if state.clip_table_family != Some(3) {
-                pass.set_bind_group(2, clip_table_binding, &[]);
+                clip_table_binding.bind(2, pass);
                 state.clip_table_family = Some(3);
             }
             if state.secondary != Some(2)

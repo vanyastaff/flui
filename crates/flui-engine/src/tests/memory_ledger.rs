@@ -139,3 +139,108 @@ fn a_float_image_is_charged_at_eight_bytes_a_pixel() {
         (SIDE * SIDE * 8) as u64
     );
 }
+
+/// The ledger's GPU-resident bytes (every holder outside CPU-resident
+/// `Recordings` and `Paths`) agree within 5% with `wgpu`'s internal HAL buffer
+/// and texture memory counters once submissions retire (ADR-0461 Confirmation).
+///
+/// Red-check: double-count or omit an image atlas page, multisample attachment,
+/// offscreen target, or buffer pool allocation in `MemoryLedger`, and the
+/// ledger total diverges past 5% from `device.get_internal_counters()`.
+#[test]
+fn ledger_gpu_bytes_match_wgpu_internal_counters_within_five_percent() {
+    use flui_foundation::geometry::{Offset, Point};
+    use flui_painting::paint::{Path, Shader};
+
+    let Some(renderer) = renderer_or_skip() else {
+        return;
+    };
+
+    let mut base_canvas = Canvas::new();
+    // 16x16 RGBA8 icon -> 2048x2048 atlas page (16 MiB).
+    let icon = Image::from_rgba8(16, 16, vec![200; 16 * 16 * 4]);
+    base_canvas.draw_image(icon, Rect::from_xywh(0.0, 0.0, 16.0, 16.0), None);
+    // 1024x1024 standalone RGBA8 image (4 MiB).
+    let standalone = Image::from_rgba8(1024, 1024, vec![120; 1024 * 1024 * 4]);
+    base_canvas.draw_image(standalone, Rect::from_xywh(32.0, 0.0, 128.0, 128.0), None);
+    // Linear gradient -> transient gradient-stop ramp texture + uniform buffers.
+    let gradient = Shader::simple_linear(
+        Offset::new(0.0, 0.0),
+        Offset::new(256.0, 256.0),
+        vec![Color::RED, Color::GREEN, Color::BLUE],
+    );
+    base_canvas.draw_rect(
+        Rect::from_xywh(0.0, 160.0, 256.0, 128.0),
+        &Paint::fill(Color::WHITE).with_shader(gradient),
+    );
+    // Shaped text -> glyph atlas pages.
+    super::version_readback::paint_text(
+        &mut base_canvas,
+        "Memory ledger counter parity",
+        Offset::new(16.0, 320.0),
+    );
+    // Tessellated path -> vertex/index buffers + 4x multisample attachment.
+    let mut triangle = Path::new();
+    triangle.move_to(Point::new(400.0, 40.0));
+    triangle.line_to(Point::new(520.0, 40.0));
+    triangle.line_to(Point::new(460.0, 160.0));
+    triangle.close();
+    base_canvas.draw_path(&triangle, &Paint::fill(Color::rgb(40, 120, 220)));
+
+    // Opacity layer -> pooled layer texture (1024x512 = 2 MiB).
+    let mut layer_canvas = Canvas::new();
+    layer_canvas.draw_rect(
+        Rect::from_xywh(0.0, 512.0, 1024.0, 512.0),
+        &Paint::fill(Color::rgb(80, 180, 90)),
+    );
+
+    let mut builder = SceneBuilder::new();
+    builder.add_picture(base_canvas.finish());
+    builder.push_opacity(0.7);
+    builder.add_picture(layer_canvas.finish());
+    builder.pop();
+    let scene = builder.build();
+
+    renderer
+        .render_scene(&scene, (1024, 1024))
+        .expect("renders populated scene");
+    renderer
+        .context()
+        .domain()
+        .device()
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("device poll completes");
+
+    let memory = renderer.memory().expect("between captures");
+    let ledger_gpu_bytes = memory
+        .total()
+        .saturating_sub(memory.holder(MemoryHolderKind::Recordings))
+        .saturating_sub(memory.holder(MemoryHolderKind::Paths));
+    assert!(
+        memory.holder(MemoryHolderKind::OffscreenTargets) == 1024 * 1024 * 4
+            && memory.holder(MemoryHolderKind::Images) >= (2048 * 2048 + 1024 * 1024) * 4
+            && memory.holder(MemoryHolderKind::Glyphs) > 0
+            && memory.holder(MemoryHolderKind::Buffers) > 0
+            && memory.holder(MemoryHolderKind::Uniforms) > 0,
+        "every GPU holder class participates in the ledger snapshot: {memory:?}"
+    );
+
+    let counters = renderer.context().domain().device().get_internal_counters();
+    let hal_buffers = counters.hal.buffer_memory.read();
+    let hal_textures = counters.hal.texture_memory.read();
+    let hal_total = hal_buffers.saturating_add(hal_textures);
+    // Backends whose wgpu-hal tracks physical memory (DX12, Vulkan) report
+    // positive byte totals; backends without HAL byte counters (NOOP, GL, Metal)
+    // leave both at zero.
+    if hal_total > 0 {
+        let hal_bytes = u64::try_from(hal_total).expect("positive HAL byte total");
+        let diff = ledger_gpu_bytes.abs_diff(hal_bytes);
+        let max_allowed = hal_bytes / 20;
+        assert!(
+            diff <= max_allowed,
+            "ledger GPU bytes ({ledger_gpu_bytes}) diverged from wgpu HAL memory ({hal_bytes}: \
+             buffers={hal_buffers}, textures={hal_textures}) by {diff} bytes (> 5% = {max_allowed}); \
+             snapshot={memory:?}"
+        );
+    }
+}

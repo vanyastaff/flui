@@ -85,9 +85,12 @@ pub(super) fn install_host_storage(config: &crate::app::AppConfig) {
     // Always installed, a refusal included: a run without storage must not
     // inherit the previous run's on this thread.
     APP_RUNTIME.with(|slot| slot.borrow_mut().install_host_storage(store));
-    // The run's receivers replace the last run's, for the same reason.
+    // The run's receivers and GPU memory ceiling replace the last run's, for
+    // the same reason.
     let memory = APP_RUNTIME.with(|slot| Rc::clone(&slot.borrow().host_memory));
     memory.replace_receivers(config.memory_reclaimers.0.clone());
+    let raster_host = APP_RUNTIME.with(|slot| slot.borrow().raster_host.clone());
+    let _applied = raster_host.try_with(|host| host.set_memory_budget(config.memory_budget));
 }
 
 /// The host's own byte storage ([`install_host_storage`]), whatever storage

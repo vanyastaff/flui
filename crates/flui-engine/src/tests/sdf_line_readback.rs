@@ -91,7 +91,8 @@ fn analytic_sdf_lines_render_butt_square_round_caps_and_anisotropic_hairlines() 
             .render_passes(1)
             .pipeline_binds(1)
             .bind_group_binds(1)
-            .draws(1),
+            .draws(1)
+            .bind_group_creations(1),
         "background rect + all 7 SDF lines (AA, aliased, Butt, Square, Round, hairlines) must coalesce into 1 draw"
     );
 
@@ -325,7 +326,6 @@ fn inline_image_repeat_batches_in_single_pass_preserves_slivers_and_rolls_back_c
     {
         let domain = std::sync::Arc::clone(renderer.context().domain());
         let mut p = FramePainter::with_domain(domain, wgpu::TextureFormat::Rgba8Unorm, (64, 64));
-        let cache = p.texture_cache_mut();
         let mut segment = Box::new(crate::record::command_ir::DrawSegment::default());
         let mut order = Vec::new();
         let mut pool = crate::record::batches::SegmentPool::new();
@@ -342,7 +342,7 @@ fn inline_image_repeat_batches_in_single_pass_preserves_slivers_and_rolls_back_c
         crate::record::batches::DrawBatcher::draw_image(
             &mut target,
             &state,
-            cache,
+            p.resources_mut().texture_cache_and_memory_mut(),
             &icon_img,
             Rect::from_xywh(8.0, 8.0, 16.0, 16.0),
             flui_painting::paint::BlendMode::SrcOver,
@@ -358,7 +358,7 @@ fn inline_image_repeat_batches_in_single_pass_preserves_slivers_and_rolls_back_c
         crate::record::batches::DrawBatcher::draw_image_repeat(
             &mut target,
             &state,
-            cache,
+            p.resources_mut().texture_cache_and_memory_mut(),
             &tile_img,
             Rect::from_ltrb(ulp_boundary, 0.0, (2.0_f64).powi(57) + 32.0, 16.0),
             ImageRepeat::RepeatX,
@@ -387,7 +387,7 @@ fn inline_image_repeat_batches_in_single_pass_preserves_slivers_and_rolls_back_c
         crate::record::batches::DrawBatcher::draw_image_repeat(
             &mut target,
             &state,
-            cache,
+            p.resources_mut().texture_cache_and_memory_mut(),
             &tile_img,
             Rect::from_ltrb(ulp_boundary, 0.0, (2.0_f64).powi(57) + 32.0, 16.0),
             ImageRepeat::RepeatX,

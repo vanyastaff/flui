@@ -152,6 +152,13 @@ pub trait RasterBackend {
     /// backend does not hold.
     fn kept_textures(&self, slot: SlotId) -> TextureUpdates;
 
+    /// Bounds the engine's cache and transient GPU memory at `budget` bytes;
+    /// `None` derives the bound from the shown windows, at least 256 MiB
+    /// (ADR-0461 §3).
+    fn set_memory_budget(&mut self, budget: Option<u64>) {
+        let _ = budget;
+    }
+
     /// Give back memory the next frames can rebuild.
     fn reclaim(&mut self, level: MemoryPressureLevel);
 
@@ -402,6 +409,10 @@ impl<B: RasterBackend + ?Sized> RasterBackend for Box<B> {
 
     fn kept_textures(&self, slot: SlotId) -> TextureUpdates {
         (**self).kept_textures(slot)
+    }
+
+    fn set_memory_budget(&mut self, budget: Option<u64>) {
+        (**self).set_memory_budget(budget);
     }
 
     fn reclaim(&mut self, level: MemoryPressureLevel) {

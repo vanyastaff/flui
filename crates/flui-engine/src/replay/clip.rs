@@ -401,6 +401,7 @@ impl GpuReplay {
                             usage: wgpu::BufferUsages::UNIFORM,
                         })
                     };
+                    resources.count_bind_group_creation();
                     Ok(device.create_bind_group(&wgpu::BindGroupDescriptor {
                         label: Some("Immutable target clip binding"),
                         layout: pipelines.viewport_bind_group_layout(),
@@ -446,6 +447,7 @@ impl GpuReplay {
         let consumer_slice = resources
             .uniform_pool_mut()
             .alloc(bytemuck::cast_slice(&consumer));
+        resources.count_bind_group_creation();
         Ok(device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Immutable target clip binding"),
             layout: pipelines.viewport_bind_group_layout(),

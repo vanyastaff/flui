@@ -1699,6 +1699,7 @@ impl UiRuntime {
             multisample_passes = raster.map(|raster| raster.gpu.multisample_passes),
             sample_downgrades = raster.map(|raster| raster.gpu.sample_downgrades),
             texture_creations = raster.map(|raster| raster.gpu.texture_creations),
+            bind_group_creations = raster.map(|raster| raster.gpu.bind_group_creations),
             "frame telemetry"
         );
     }

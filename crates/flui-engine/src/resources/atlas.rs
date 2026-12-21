@@ -196,13 +196,6 @@ impl TextureAtlas {
         true
     }
 
-    /// Reclaims the entire page, invalidating all outstanding `image_id`s
-    /// without resetting [`IdMint`] so retired ids are never reissued.
-    pub(crate) fn reset(&mut self) {
-        self.entries.clear();
-        self.allocator.clear();
-    }
-
     /// Uploads `RGBA8` pixels with a zeroed [`GUTTER`]-texel transparent border
     /// on all four sides in one `queue.write_texture` call.
     pub(crate) fn upload_image(&self, queue: &Queue, image_id: AtlasImageId, data: &[u8]) {

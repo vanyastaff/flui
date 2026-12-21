@@ -133,6 +133,10 @@ pub(crate) struct GpuResources {
     frame_clip_work: usize,
     /// Cumulative per-frame offscreen filter sampling work (reset each frame).
     frame_effect_work: usize,
+    /// Frame-path textures created outside a sub-pool's own counter.
+    texture_creations: u64,
+    /// Frame-path bind groups created outside a sub-pool's own counter.
+    bind_group_creations: u64,
 }
 
 impl GpuResources {
@@ -188,6 +192,8 @@ impl GpuResources {
             content_phases: crate::frame::phases::ContentPhases::default(),
             frame_clip_work: 0,
             frame_effect_work: 0,
+            texture_creations: 0,
+            bind_group_creations: 0,
         }
     }
 
@@ -468,6 +474,15 @@ impl GpuResources {
         &mut self.texture_cache
     }
 
+    /// Split-borrow the image texture cache beside the memory ledger so
+    /// uploads can admit their bytes under the hard limit before creating
+    /// GPU textures.
+    pub(crate) fn texture_cache_and_memory_mut(
+        &mut self,
+    ) -> (&mut TextureCache, &mut memory::MemoryLedger) {
+        (&mut self.texture_cache, &mut self.memory)
+    }
+
     // -------------------------------------------------------------------------
     // TexturePool accessor
     // -------------------------------------------------------------------------
@@ -528,13 +543,35 @@ impl GpuResources {
         self.reserve_prepared(crate::device::domain::PreparedCost::objects(2))
     }
 
-    /// The textures the offscreen pool and the attachment cache created
-    /// since the last call, which a frame reports as
-    /// `GpuWork::texture_creations`.
+    /// Tallies one texture created on the frame path.
+    pub(crate) fn count_texture_creation(&mut self) {
+        self.texture_creations = self.texture_creations.saturating_add(1);
+    }
+
+    /// Tallies one bind group created on the frame path.
+    pub(crate) fn count_bind_group_creation(&mut self) {
+        self.bind_group_creations = self.bind_group_creations.saturating_add(1);
+    }
+
+    /// The textures created for the frame since the last call, which a frame
+    /// reports as `GpuWork::texture_creations`.
     pub(crate) fn take_texture_creations(&mut self) -> u64 {
-        self.layer_texture_pool
-            .take_creations()
+        std::mem::take(&mut self.texture_creations)
+            .saturating_add(self.layer_texture_pool.take_creations())
             .saturating_add(self.sample_attachments.take_creations())
+            .saturating_add(self.texture_cache.take_creations())
+            .saturating_add(self.external_texture_registry.take_creations())
+            .saturating_add(self.luts.take_creations())
+            .saturating_add(self.scene3d.take_texture_creations())
+            .saturating_add(self.scene_images.take_creations())
+    }
+
+    /// The bind groups created for the frame since the last call, which a
+    /// frame reports as `GpuWork::bind_group_creations`.
+    pub(crate) fn take_bind_group_creations(&mut self) -> u64 {
+        std::mem::take(&mut self.bind_group_creations)
+            .saturating_add(self.uniform_pool.take_bind_group_creations())
+            .saturating_add(self.scene3d.take_bind_group_creations())
     }
 
     // -------------------------------------------------------------------------

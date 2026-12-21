@@ -343,6 +343,7 @@ impl PreparedCoverage {
                 self.origin.1,
                 0,
             ]));
+            encoder.count_bind_group_creations(1);
             let binding = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("Portable Coverage Composite"),
                 layout: &pipeline.layout,

@@ -1603,7 +1603,11 @@ fn a_frame_counts_the_gpu_work_it_encodes() {
         .render_scene(&Scene::from_version(row.version()))
         .expect("the first frame renders");
     assert_eq!(capture.last_plan(), Some(FramePlan::Direct));
-    assert_eq!(capture.counters().gpu, one_run, "a direct frame");
+    assert_eq!(
+        capture.counters().gpu,
+        one_run.texture_creations(1).bind_group_creations(1),
+        "a direct cold frame creates its Early-Z depth attachment and viewport bind group"
+    );
 
     capture.mark_dirty(Rect::from_ltrb(0.0, 0.0, 1.0, 1.0));
     capture
@@ -1634,7 +1638,8 @@ fn a_frame_counts_the_gpu_work_it_encodes() {
             .bind_group_binds(2)
             .draws(2)
             .texture_copies(2)
-            .texture_creations(1),
+            .texture_creations(1)
+            .bind_group_creations(1),
         "a partial frame creates its second slot, seeds it, clears its damage to the background \
          in a pass of its own, draws one pass and blits its target"
     );
@@ -2115,7 +2120,9 @@ fn rows_of_background_and_label_bind_a_pipeline_per_run() {
             .render_passes(1)
             .pipeline_binds(2)
             .bind_group_binds(2)
-            .draws(2),
+            .draws(2)
+            .texture_creations(1)
+            .bind_group_creations(1),
         "one Early-Z content pass with folded clear: all opaque row backgrounds in 1 draw + all labels in 1 draw"
     );
 }
@@ -2171,7 +2178,8 @@ fn a_clipped_rect_after_a_label_binds_its_own_group_one() {
             .bind_group_binds(14)
             .draws(10)
             .clip_masks(1)
-            .texture_creations(1),
+            .texture_creations(1)
+            .bind_group_creations(4),
         "a rect after a label binds the empty group 1 of the clipped shape layout"
     );
 }

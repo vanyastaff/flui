@@ -21,7 +21,7 @@ use crate::{
     pixel_space::{AttachmentOrigin, TexelRect},
     record::command_ir::BackgroundClearOp,
     replay::GpuReplay,
-    resources::GpuResources,
+    resources::{GpuResources, uniform_pool::DynamicUniformBinding},
 };
 
 /// The clear's pipeline for one content format, and its bind group layout.
@@ -46,7 +46,7 @@ impl BackgroundClearPipeline {
                 visibility: wgpu::ShaderStages::FRAGMENT,
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
+                    has_dynamic_offset: true,
                     min_binding_size: wgpu::BufferSize::new(std::mem::size_of::<[f32; 4]>() as u64),
                 },
                 count: None,
@@ -103,7 +103,7 @@ impl BackgroundClearPipeline {
 /// outside any pass.
 pub(crate) struct PreparedClears {
     pipeline: Option<wgpu::RenderPipeline>,
-    draws: Vec<(TexelRect, wgpu::BindGroup)>,
+    draws: Vec<(TexelRect, DynamicUniformBinding)>,
 }
 
 impl PreparedClears {
@@ -120,8 +120,8 @@ impl PreparedClears {
             return;
         };
         pass.set_pipeline(pipeline);
-        for (scissor, bind_group) in &self.draws {
-            pass.set_bind_group(0, bind_group, &[]);
+        for (scissor, binding) in &self.draws {
+            binding.bind(0, pass);
             pass.set_scissor(*scissor);
             pass.draw(0..3, 0..1);
         }
@@ -177,21 +177,13 @@ impl GpuReplay {
                 continue;
             };
             let pipeline = pipelines.background_clear(device);
-            let uniform = resources
+            let binding = resources
                 .uniform_pool_mut()
-                .alloc(bytemuck::bytes_of(&clear.color));
-            let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("Background Clear Bind Group"),
-                layout: &pipeline.layout,
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: uniform.as_binding_resource(),
-                }],
-            });
+                .alloc_background_clear(bytemuck::bytes_of(&clear.color), &pipeline.layout);
             prepared
                 .pipeline
                 .get_or_insert_with(|| pipeline.pipeline.clone());
-            prepared.draws.push((scissor, bind_group));
+            prepared.draws.push((scissor, binding));
         }
         prepared
     }

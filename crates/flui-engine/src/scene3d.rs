@@ -452,10 +452,8 @@ pub(super) fn load_material_color_image(
     wgpu::TextureView,
     Option<crate::resources::image_range::ImageRangeBinding>,
 )> {
-    match resources
-        .texture_cache_mut()
-        .load_image_with_options(image, true)
-    {
+    let (cache, ledger) = resources.texture_cache_and_memory_mut();
+    match cache.load_image_admitted(image, true, ledger) {
         Ok(cached) => Some((cached.view.clone(), cached.range.clone())),
         // The cache warned once when it stored the refusal.
         Err(crate::resources::texture_cache::TextureLoadError::Refused(_)) => None,
@@ -463,7 +461,7 @@ pub(super) fn load_material_color_image(
         // draw; a material samples one texture. Reported when the frame is
         // finished.
         Err(error) => {
-            resources.texture_cache_mut().note_unsampled(
+            cache.note_unsampled(
                 crate::resources::texture_cache::WholeImageReader::Material,
                 error,
             );

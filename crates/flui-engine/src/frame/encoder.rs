@@ -258,10 +258,14 @@ impl FrameEncoder {
         bump(&mut self.work.sample_downgrades);
     }
 
-    /// Counts `count` textures created for the frame: by the texture pool,
-    /// the multisample attachment cache or the retained target.
+    /// Counts `count` textures created for the frame.
     pub(crate) fn count_texture_creations(&mut self, count: u64) {
         self.work.texture_creations = self.work.texture_creations.saturating_add(count);
+    }
+
+    /// Counts `count` bind groups created for the frame.
+    pub(crate) fn count_bind_group_creations(&mut self, count: u64) {
+        self.work.bind_group_creations = self.work.bind_group_creations.saturating_add(count);
     }
 
     /// `wgpu::CommandEncoder::copy_texture_to_texture`, tallied.

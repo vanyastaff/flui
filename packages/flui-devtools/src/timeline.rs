@@ -839,6 +839,7 @@ fn produced_event(frame: &crate::ProducedFrame) -> TimelineEvent {
         args["multisample_passes"] = json!(raster.gpu.multisample_passes);
         args["sample_downgrades"] = json!(raster.gpu.sample_downgrades);
         args["texture_creations"] = json!(raster.gpu.texture_creations);
+        args["bind_group_creations"] = json!(raster.gpu.bind_group_creations);
     }
     TimelineEvent {
         name: format!(

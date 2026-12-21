@@ -149,11 +149,15 @@ impl TextureKey {
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct AtlasSlotRef {
-    pub page: usize,
-    /// The generation of the page's texture: a page made after another went
-    /// at the same index answers a new one.
+    /// The generation of the page's texture: identifies the page even after an
+    /// earlier emptied page is removed from `TextureCache::atlas_pages`.
     pub page_generation: PageGeneration,
     pub image_id: crate::resources::atlas::AtlasImageId,
+}
+
+fn atlas_page_bytes(page: &crate::resources::atlas::TextureAtlas) -> u64 {
+    let (width, height) = page.dimensions();
+    u64::from(width) * u64::from(height) * 4
 }
 
 #[derive(Debug)]
@@ -263,7 +267,7 @@ pub(crate) enum TextureLoadError {
     Invalid(String),
     /// A decoded image wider or taller than the device's texture side, asked
     /// for as one texture. Only an image draw reads it, in tiles
-    /// ([`TextureCache::load_tiled_image`]); a draw that samples an image as one
+    /// ([`TextureCache::load_tiled_image_admitted`]); a draw that samples an image as one
     /// texture (an image shader, a textured mesh, a 3D material) reports it.
     Oversized {
         width: u32,
@@ -277,18 +281,40 @@ pub(crate) enum TextureLoadError {
     /// The cache placed the last generation it can mint (ADR-0461 §3) and
     /// places no texture more.
     GenerationsSpent(IdExhausted),
+    /// The memory ledger refused the upload past its hard limit (ADR-0461 §3).
+    HardLimit {
+        resource: &'static str,
+        requested: usize,
+        limit: usize,
+    },
+}
+
+fn admit_ledger(
+    ledger: Option<&mut crate::resources::memory::MemoryLedger>,
+    resource: &'static str,
+    bytes: u64,
+) -> Result<(), TextureLoadError> {
+    let Some(ledger) = ledger else {
+        return Ok(());
+    };
+    ledger.admit(resource, bytes).map_err(|err| match err {
+        crate::error::Error::PreparedResourceLimit {
+            resource,
+            requested,
+            limit,
+        } => TextureLoadError::HardLimit {
+            resource,
+            requested,
+            limit,
+        },
+        other => TextureLoadError::Invalid(other.to_string()),
+    })
 }
 
 impl From<IdExhausted> for TextureLoadError {
     fn from(spent: IdExhausted) -> Self {
         Self::GenerationsSpent(spent)
     }
-}
-
-/// [`TextureLoadError::GenerationsSpent`]'s text, for the upload paths that
-/// still answer a `String`.
-fn spent_message(spent: IdExhausted) -> String {
-    TextureLoadError::from(spent).to_string()
 }
 
 impl std::fmt::Display for TextureLoadError {
@@ -307,6 +333,14 @@ impl std::fmt::Display for TextureLoadError {
             Self::GenerationsSpent(spent) => {
                 write!(f, "the texture cache placed its last generation: {spent}")
             }
+            Self::HardLimit {
+                resource,
+                requested,
+                limit,
+            } => write!(
+                f,
+                "{resource} allocation ({requested} bytes) exceeds engine memory hard limit ({limit} bytes)"
+            ),
         }
     }
 }
@@ -375,6 +409,12 @@ pub(crate) struct TextureCache {
     /// The textures and pages evicted since the last report, which work
     /// already submitted may still sample.
     dropped: DroppedBytes,
+    /// Running byte sum of standalone entries (`!is_atlas_entry()`).
+    standalone_bytes: u64,
+    /// Running byte sum of live `atlas_pages`.
+    atlas_bytes: u64,
+    /// GPU textures created by uploads and new atlas pages since the last read.
+    texture_creations: u64,
     atlas_pages: Vec<crate::resources::atlas::TextureAtlas>,
     atlas_full: bool,
     /// The generations of the entries and atlas pages the cache places.
@@ -424,6 +464,9 @@ impl TextureCache {
             queue,
             now: DrawTick::default(),
             dropped: DroppedBytes::default(),
+            standalone_bytes: 0,
+            atlas_bytes: 0,
+            texture_creations: 0,
             atlas_pages: Vec::new(),
             atlas_full: false,
             generations: GenerationMint::default(),
@@ -470,6 +513,11 @@ impl TextureCache {
         } else {
             self.pending_mipmaps.clear();
         }
+    }
+
+    /// GPU textures created by image uploads and new atlas pages since the last read.
+    pub(crate) fn take_creations(&mut self) -> u64 {
+        std::mem::take(&mut self.texture_creations)
     }
 
     /// On-frame pipeline builds incurred by lazy mipmap generation since the
@@ -549,11 +597,21 @@ impl TextureCache {
 
     /// Loads `image`, which [`Self::needs_tiles`], as a grid of tiles with an
     /// apron each (ADR-0457 §3), one entry of the cache under the key of its
-    /// level zero. Tiles carry no mip chain.
-    pub(crate) fn load_tiled_image(
-        &mut self,
+    /// level zero, admitted under `ledger`'s hard limit before creating any
+    /// tile texture. Tiles carry no mip chain.
+    pub(crate) fn load_tiled_image_admitted<'a>(
+        &'a mut self,
         image: &Image,
-    ) -> Result<&CachedTexture, TextureLoadError> {
+        ledger: &mut crate::resources::memory::MemoryLedger,
+    ) -> Result<&'a CachedTexture, TextureLoadError> {
+        self.load_tiled_image_inner(image, Some(ledger))
+    }
+
+    fn load_tiled_image_inner<'a>(
+        &'a mut self,
+        image: &Image,
+        ledger: Option<&mut crate::resources::memory::MemoryLedger>,
+    ) -> Result<&'a CachedTexture, TextureLoadError> {
         let key = TextureKey::with_options(image, false);
         if self.textures.contains_key(&key) {
             self.cache_hits += 1;
@@ -569,11 +627,16 @@ impl TextureCache {
                 "only decoded pixels are drawn in tiles".to_string(),
             ));
         };
+        let (planned_bytes, tile_count) =
+            TileGrid::validate_and_measure(image, bytes, self.max_side)
+                .map_err(TextureLoadError::Invalid)?;
+        admit_ledger(ledger, "tiled image texture bytes", planned_bytes as u64)?;
         self.cache_misses += 1;
         let generation = self.generations.next()?;
         let tiles::UploadedTiles { grid, size_bytes } =
             TileGrid::upload(&self.device, &self.queue, image, bytes, self.max_side)
                 .map_err(TextureLoadError::Invalid)?;
+        self.texture_creations = self.texture_creations.saturating_add(tile_count);
         let first = grid
             .view(0)
             .cloned()
@@ -581,6 +644,7 @@ impl TextureCache {
         let mut cached = CachedTexture::new_standalone(first, size_bytes, 1, false, generation);
         cached.tiles = Some(Box::new(grid));
         cached.record_use(self.now);
+        self.standalone_bytes = self.standalone_bytes.saturating_add(cached.size_bytes);
         Ok(self.textures.entry(key).or_insert(cached))
     }
 
@@ -613,11 +677,32 @@ impl TextureCache {
     /// draws that name the image, from any slot, answer
     /// [`TextureLoadError::Refused`] while it stays among the
     /// [`MAX_REFUSALS`] most recently drawn refusals.
+    #[cfg(all(test, feature = "testing"))]
     pub(crate) fn load_image_with_options(
         &mut self,
         image: &Image,
         mip_chain: bool,
     ) -> Result<&CachedTexture, TextureLoadError> {
+        self.load_image_with_options_inner(image, mip_chain, None)
+    }
+
+    /// [`Self::load_image_with_options`] admitted under `ledger`'s hard limit
+    /// before creating any GPU texture.
+    pub(crate) fn load_image_admitted<'a>(
+        &'a mut self,
+        image: &Image,
+        mip_chain: bool,
+        ledger: &mut crate::resources::memory::MemoryLedger,
+    ) -> Result<&'a CachedTexture, TextureLoadError> {
+        self.load_image_with_options_inner(image, mip_chain, Some(ledger))
+    }
+
+    fn load_image_with_options_inner<'a>(
+        &'a mut self,
+        image: &Image,
+        mip_chain: bool,
+        ledger: Option<&mut crate::resources::memory::MemoryLedger>,
+    ) -> Result<&'a CachedTexture, TextureLoadError> {
         // Before the lookup: the entry of a tiled image is its tiles, which a
         // read of one texture would take for the whole image.
         if self.needs_tiles(image) {
@@ -648,9 +733,11 @@ impl TextureCache {
                     return Err(TextureLoadError::Refused(error));
                 }
                 self.cache_misses += 1;
-                match self.upload_ktx2_texture(ktx2) {
+                match self.upload_ktx2_texture(ktx2, ledger) {
                     Ok(mut cached) => {
                         cached.record_use(self.now);
+                        self.standalone_bytes =
+                            self.standalone_bytes.saturating_add(cached.size_bytes);
                         Ok(self.textures.entry(key).or_insert(cached))
                     }
                     Err(TextureLoadError::Refused(error)) => {
@@ -679,16 +766,15 @@ impl TextureCache {
                     || !matches!(image.range(), ImageRange::Sdr) =>
             {
                 self.cache_misses += 1;
-                let mut cached = self
-                    .upload_standalone(image, bytes, wants_mipmaps)
-                    .map_err(TextureLoadError::Invalid)?;
+                let mut cached = self.upload_standalone(image, bytes, wants_mipmaps, ledger)?;
                 cached.record_use(self.now);
                 let cached = self.with_range(cached, image, wants_mipmaps);
+                self.standalone_bytes = self.standalone_bytes.saturating_add(cached.size_bytes);
                 Ok(self.textures.entry(key).or_insert(cached))
             }
-            ImageContent::Pixels { bytes, .. } => self
-                .load_from_rgba(key, image.width(), image.height(), bytes)
-                .map_err(TextureLoadError::Invalid),
+            ImageContent::Pixels { bytes, .. } => {
+                self.load_from_rgba_admitted(key, image.width(), image.height(), bytes, ledger)
+            }
             _ => Err(TextureLoadError::Invalid(
                 "an image form this engine does not upload".to_string(),
             )),
@@ -711,6 +797,9 @@ impl TextureCache {
             &self.sdr_range,
             map_mips,
         ) {
+            self.texture_creations = self
+                .texture_creations
+                .saturating_add(ImageRangeBinding::texture_count(image.range()));
             let map_bytes = u64::try_from(uploaded.size_bytes).unwrap_or(u64::MAX);
             cached.size_bytes = cached.size_bytes.saturating_add(map_bytes);
             cached.range = Some(uploaded.binding);
@@ -778,6 +867,7 @@ impl TextureCache {
         Ok(expected_size)
     }
 
+    #[cfg(all(test, feature = "testing"))]
     pub(crate) fn load_from_rgba(
         &mut self,
         id: TextureKey,
@@ -785,114 +875,169 @@ impl TextureCache {
         height: u32,
         data: &[u8],
     ) -> Result<&CachedTexture, String> {
+        self.load_from_rgba_admitted(id, width, height, data, None)
+            .map_err(|err| err.to_string())
+    }
+
+    fn load_from_rgba_admitted<'a>(
+        &'a mut self,
+        id: TextureKey,
+        width: u32,
+        height: u32,
+        data: &[u8],
+        mut ledger: Option<&mut crate::resources::memory::MemoryLedger>,
+    ) -> Result<&'a CachedTexture, TextureLoadError> {
         use std::collections::hash_map::Entry;
 
-        let expected_size = self.validate_rgba_extent(width, height, data.len())?;
+        let expected_size = self
+            .validate_rgba_extent(width, height, data.len())
+            .map_err(TextureLoadError::Invalid)?;
 
-        match self.textures.entry(id) {
-            Entry::Occupied(mut entry) => {
-                self.cache_hits += 1;
-                entry.get_mut().record_use(self.now);
-                Ok(entry.into_mut())
-            }
-            Entry::Vacant(entry) => {
-                self.cache_misses += 1;
-                let queue = &self.queue;
-                let generation = self.generations.next().map_err(spent_message)?;
+        if self.textures.contains_key(&id) {
+            self.cache_hits += 1;
+            let entry = self
+                .textures
+                .get_mut(&id)
+                .expect("BUG: TextureCache entry verified by contains_key must exist");
+            entry.record_use(self.now);
+            return Ok(entry);
+        }
 
-                if crate::resources::atlas::fits_in_atlas(width, height) {
-                    let mut packed: Option<(
-                        usize,
-                        crate::resources::atlas::AtlasImageId,
-                        crate::resources::atlas::AtlasRect,
-                    )> = None;
-                    for (page_idx, page) in self.atlas_pages.iter_mut().enumerate() {
-                        if let Some((image_id, rect)) = page.allocate(width, height) {
-                            packed = Some((page_idx, image_id, rect));
-                            break;
-                        }
-                    }
-                    if packed.is_none() && self.atlas_pages.len() < MAX_ATLAS_PAGES {
-                        let page_idx = self.atlas_pages.len();
-                        let mut new_page = crate::resources::atlas::TextureAtlas::new(
-                            &self.device,
-                            crate::resources::atlas::ATLAS_DEFAULT_SIZE,
-                            crate::resources::atlas::ATLAS_DEFAULT_SIZE,
-                            IMAGE_TEXTURE_FORMAT,
-                            self.generations.next_page().map_err(spent_message)?,
-                        );
-                        if let Some((image_id, rect)) = new_page.allocate(width, height) {
-                            packed = Some((page_idx, image_id, rect));
-                        }
-                        self.atlas_pages.push(new_page);
-                    }
+        self.cache_misses += 1;
 
-                    if let Some((page_idx, image_id, rect)) = packed {
-                        let atlas = &self.atlas_pages[page_idx];
-                        atlas.upload_image(queue, image_id, data);
-                        let (atlas_w, atlas_h) = atlas.dimensions();
-                        let (min_uv, max_uv) = rect.uv_coords(atlas_w, atlas_h);
-                        let uv_rect = [min_uv[0], min_uv[1], max_uv[0], max_uv[1]];
-                        let atlas_view = atlas.shared_view();
-                        let mut cached_texture = CachedTexture::new_atlas(
-                            atlas_view,
-                            (width, height),
-                            uv_rect,
-                            AtlasSlotRef {
-                                page: page_idx,
-                                page_generation: atlas.generation(),
-                                image_id,
-                            },
-                            generation,
-                        );
-                        cached_texture.record_use(self.now);
-                        return Ok(entry.insert(cached_texture));
-                    }
-
-                    self.atlas_full = true;
+        if crate::resources::atlas::fits_in_atlas(width, height) {
+            let mut packed: Option<(
+                usize,
+                crate::resources::atlas::AtlasImageId,
+                crate::resources::atlas::AtlasRect,
+            )> = None;
+            for (page_idx, page) in self.atlas_pages.iter_mut().enumerate() {
+                if let Some((image_id, rect)) = page.allocate(width, height) {
+                    packed = Some((page_idx, image_id, rect));
+                    break;
                 }
+            }
+            if packed.is_none() && self.atlas_pages.len() < MAX_ATLAS_PAGES {
+                let page_bytes = u64::from(crate::resources::atlas::ATLAS_DEFAULT_SIZE)
+                    * u64::from(crate::resources::atlas::ATLAS_DEFAULT_SIZE)
+                    * 4;
+                if admit_ledger(
+                    ledger.as_deref_mut(),
+                    "image texture atlas page",
+                    page_bytes,
+                )
+                .is_ok()
+                {
+                    let next_page = self.generations.next_page()?;
+                    let page_idx = self.atlas_pages.len();
+                    self.texture_creations = self.texture_creations.saturating_add(1);
+                    let mut new_page = crate::resources::atlas::TextureAtlas::new(
+                        &self.device,
+                        crate::resources::atlas::ATLAS_DEFAULT_SIZE,
+                        crate::resources::atlas::ATLAS_DEFAULT_SIZE,
+                        IMAGE_TEXTURE_FORMAT,
+                        next_page,
+                    );
+                    self.atlas_bytes = self.atlas_bytes.saturating_add(atlas_page_bytes(&new_page));
+                    if let Some((image_id, rect)) = new_page.allocate(width, height) {
+                        packed = Some((page_idx, image_id, rect));
+                    }
+                    self.atlas_pages.push(new_page);
+                }
+            }
 
-                let texture = self.device.create_texture(&TextureDescriptor {
-                    label: Some("Cached Texture"),
-                    size: Extent3d {
-                        width,
-                        height,
-                        depth_or_array_layers: 1,
+            if let Some((page_idx, image_id, rect)) = packed {
+                let generation = match self.generations.next() {
+                    Ok(generation) => generation,
+                    Err(spent) => {
+                        self.atlas_pages[page_idx].deallocate(image_id);
+                        if self.atlas_pages[page_idx].is_empty() {
+                            let removed_page = self.atlas_pages.remove(page_idx);
+                            let freed = atlas_page_bytes(&removed_page);
+                            self.atlas_bytes = self.atlas_bytes.saturating_sub(freed);
+                            self.dropped.add(MemoryClass::Cache, freed);
+                        }
+                        return Err(spent.into());
+                    }
+                };
+                let atlas = &self.atlas_pages[page_idx];
+                atlas.upload_image(&self.queue, image_id, data);
+                let (atlas_w, atlas_h) = atlas.dimensions();
+                let (min_uv, max_uv) = rect.uv_coords(atlas_w, atlas_h);
+                let uv_rect = [min_uv[0], min_uv[1], max_uv[0], max_uv[1]];
+                let atlas_view = atlas.shared_view();
+                let page_generation = atlas.generation();
+                let mut cached_texture = CachedTexture::new_atlas(
+                    atlas_view,
+                    (width, height),
+                    uv_rect,
+                    AtlasSlotRef {
+                        page_generation,
+                        image_id,
                     },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: TextureDimension::D2,
-                    format: IMAGE_TEXTURE_FORMAT,
-                    usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
-                    view_formats: &[],
-                    texture_binding_view_dimension: None,
-                });
-
-                queue.write_texture(
-                    TexelCopyTextureInfo {
-                        texture: &texture,
-                        mip_level: 0,
-                        origin: Origin3d::ZERO,
-                        aspect: wgpu::TextureAspect::All,
-                    },
-                    data,
-                    TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(4 * width),
-                        rows_per_image: Some(height),
-                    },
-                    Extent3d {
-                        width,
-                        height,
-                        depth_or_array_layers: 1,
-                    },
+                    generation,
                 );
+                cached_texture.record_use(self.now);
+                return match self.textures.entry(id) {
+                    Entry::Vacant(entry) => Ok(entry.insert(cached_texture)),
+                    Entry::Occupied(_) => {
+                        unreachable!("BUG: checked contains_key before atlas insertion")
+                    }
+                };
+            }
 
-                let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-                let mut cached =
-                    CachedTexture::new_standalone(view, expected_size, 1, false, generation);
-                cached.record_use(self.now);
-                Ok(entry.insert(cached))
+            if self.atlas_pages.len() >= MAX_ATLAS_PAGES {
+                self.atlas_full = true;
+            }
+        }
+
+        admit_ledger(ledger, "image texture bytes", expected_size as u64)?;
+        let generation = self.generations.next()?;
+        self.texture_creations = self.texture_creations.saturating_add(1);
+        let texture = self.device.create_texture(&TextureDescriptor {
+            label: Some("Cached Texture"),
+            size: Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: IMAGE_TEXTURE_FORMAT,
+            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+
+        self.queue.write_texture(
+            TexelCopyTextureInfo {
+                texture: &texture,
+                mip_level: 0,
+                origin: Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            data,
+            TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(4 * width),
+                rows_per_image: Some(height),
+            },
+            Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut cached = CachedTexture::new_standalone(view, expected_size, 1, false, generation);
+        cached.record_use(self.now);
+        self.standalone_bytes = self.standalone_bytes.saturating_add(cached.size_bytes);
+        match self.textures.entry(id) {
+            Entry::Vacant(entry) => Ok(entry.insert(cached)),
+            Entry::Occupied(_) => {
+                unreachable!("BUG: checked contains_key before standalone insertion")
             }
         }
     }
@@ -905,25 +1050,40 @@ impl TextureCache {
         image: &Image,
         data: &[u8],
         mip_chain: bool,
-    ) -> Result<CachedTexture, String> {
+        ledger: Option<&mut crate::resources::memory::MemoryLedger>,
+    ) -> Result<CachedTexture, TextureLoadError> {
         let (width, height) = (image.width(), image.height());
         let pixels = image.pixels();
         let format = match pixels {
             ImagePixels::Rgba8 => IMAGE_TEXTURE_FORMAT,
             ImagePixels::Rgba16Float => WIDE_IMAGE_TEXTURE_FORMAT,
-            other => return Err(format!("no texture format uploads {other:?} pixels")),
+            other => {
+                return Err(TextureLoadError::Invalid(format!(
+                    "no texture format uploads {other:?} pixels"
+                )));
+            }
         };
-        let expected_size = self.validate_extent(width, height, data.len(), pixels)?;
-        let generation = self.generations.next().map_err(spent_message)?;
+        let expected_size = self
+            .validate_extent(width, height, data.len(), pixels)
+            .map_err(TextureLoadError::Invalid)?;
         let mip_count = if mip_chain {
             width.max(height).ilog2() + 1
         } else {
             1
         };
+        let size_bytes = if mip_count > 1 {
+            expected_size.saturating_add(expected_size / 3)
+        } else {
+            expected_size
+        };
+        let total_admit = size_bytes.saturating_add(ImageRangeBinding::byte_size(image.range()));
+        admit_ledger(ledger, "standalone image texture bytes", total_admit as u64)?;
+        let generation = self.generations.next()?;
         let mut usage = TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST;
         if mip_count > 1 {
             usage |= TextureUsages::RENDER_ATTACHMENT;
         }
+        self.texture_creations = self.texture_creations.saturating_add(1);
         let texture = self.device.create_texture(&TextureDescriptor {
             label: Some("Cached Standalone Texture"),
             size: Extent3d {
@@ -967,11 +1127,6 @@ impl TextureCache {
         }
 
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let size_bytes = if mip_count > 1 {
-            expected_size.saturating_add(expected_size / 3)
-        } else {
-            expected_size
-        };
         Ok(CachedTexture::new_standalone(
             view,
             size_bytes,
@@ -985,7 +1140,11 @@ impl TextureCache {
     /// otherwise each level decoded to `RGBA8`, one at a time, each dropped
     /// once it is written. The extent is checked against the device before
     /// anything is decoded.
-    fn upload_ktx2_texture(&mut self, ktx2: &Ktx2Image) -> Result<CachedTexture, TextureLoadError> {
+    fn upload_ktx2_texture(
+        &mut self,
+        ktx2: &Ktx2Image,
+        ledger: Option<&mut crate::resources::memory::MemoryLedger>,
+    ) -> Result<CachedTexture, TextureLoadError> {
         if ktx2.width() == 0 || ktx2.height() == 0 || ktx2.levels().is_empty() {
             return Err(TextureLoadError::Invalid(
                 "invalid empty KTX2 dimensions or mip chain".to_string(),
@@ -999,7 +1158,6 @@ impl TextureCache {
                 "KTX2 dimensions exceed the texture side".to_string(),
             ));
         }
-        let generation = self.generations.next()?;
 
         let native_format = ktx2_native_format(ktx2, self.device.features());
 
@@ -1011,10 +1169,14 @@ impl TextureCache {
             && base_aligned
         {
             let levels = ktx2.levels();
+            let planned_bytes: usize = levels.iter().map(|level| level.bytes().len()).sum();
+            admit_ledger(ledger, "KTX2 image texture bytes", planned_bytes as u64)?;
+            let generation = self.generations.next()?;
             // Upload every mip level at its physical block-aligned extent:
             // WebGPU requires `write_texture` sizes on compressed textures to
             // be multiples of `(bw, bh)`.
             let mip_count = levels.len() as u32;
+            self.texture_creations = self.texture_creations.saturating_add(1);
             let texture = self.device.create_texture(&TextureDescriptor {
                 label: Some("Cached KTX2 Compressed Texture"),
                 size: Extent3d {
@@ -1076,7 +1238,21 @@ impl TextureCache {
         // level's pixels live only until `write_texture` has copied them.
         let levels = ktx2.levels();
         let first = self.decode_ktx2_level(ktx2, 0)?;
+        let planned_bytes: usize = levels.iter().fold(0usize, |acc, level| {
+            acc.saturating_add(
+                (level.width() as usize)
+                    .saturating_mul(level.height() as usize)
+                    .saturating_mul(4),
+            )
+        });
+        admit_ledger(
+            ledger,
+            "decoded KTX2 image texture bytes",
+            planned_bytes as u64,
+        )?;
+        let generation = self.generations.next()?;
         let mip_count = levels.len() as u32;
+        self.texture_creations = self.texture_creations.saturating_add(1);
         let texture = self.device.create_texture(&TextureDescriptor {
             label: Some("Cached KTX2 Decoded Fallback Texture"),
             size: Extent3d {
@@ -1202,26 +1378,35 @@ impl TextureCache {
 
     /// The bytes the cache holds: its standalone textures and its atlas pages.
     pub(crate) fn memory_bytes(&self) -> u64 {
-        let standalone: u64 = self
-            .textures
-            .values()
-            .filter(|t| !t.is_atlas_entry())
-            .map(|t| t.size_bytes)
-            .sum();
-        let pages: u64 = self
+        self.standalone_bytes.saturating_add(self.atlas_bytes)
+    }
+
+    fn deallocate_atlas_slot(&mut self, slot: AtlasSlotRef) -> u64 {
+        let Some(page_idx) = self
             .atlas_pages
             .iter()
-            .map(|page| {
-                let (width, height) = page.dimensions();
-                u64::from(width) * u64::from(height) * 4
-            })
-            .sum();
-        standalone.saturating_add(pages)
+            .position(|page| page.generation() == slot.page_generation)
+        else {
+            return 0;
+        };
+        self.atlas_pages[page_idx].deallocate(slot.image_id);
+        self.atlas_full = false;
+        if self.atlas_pages[page_idx].is_empty() {
+            let removed_page = self.atlas_pages.remove(page_idx);
+            if self.atlas_pages.is_empty() {
+                self.atlas_pages.shrink_to_fit();
+            }
+            let freed = atlas_page_bytes(&removed_page);
+            self.atlas_bytes = self.atlas_bytes.saturating_sub(freed);
+            return freed;
+        }
+        0
     }
 
     /// Evicts the textures last used before `before`, oldest first, until
     /// `need` bytes are gone, returning freed atlas slots individually to
-    /// `etagere::AtlasAllocator`; the atlas pages go with their last entry.
+    /// `etagere::AtlasAllocator`; each atlas page goes as soon as its own last
+    /// entry is evicted.
     fn evict(&mut self, before: DrawTick, need: u64) -> Evicted {
         let mut stale: Vec<(DrawTick, TextureKey)> = self
             .textures
@@ -1241,17 +1426,10 @@ impl TextureCache {
                 continue;
             };
             removed_any = true;
-            if let Some(slot) = removed.atlas_slot
-                && let Some(page) = self.atlas_pages.get_mut(slot.page)
-            {
-                page.deallocate(slot.image_id);
-                self.atlas_full = false;
-            }
-            if !self.atlas_pages.is_empty()
-                && !self.textures.values().any(CachedTexture::is_atlas_entry)
-            {
-                self.atlas_pages.clear();
-                self.atlas_pages.shrink_to_fit();
+            if let Some(slot) = removed.atlas_slot {
+                let _ = self.deallocate_atlas_slot(slot);
+            } else {
+                self.standalone_bytes = self.standalone_bytes.saturating_sub(removed.size_bytes);
             }
         }
         if self.textures.is_empty() {
@@ -1270,12 +1448,13 @@ impl TextureCache {
         let Some(removed) = self.textures.remove(id.entry().as_ref()) else {
             return false;
         };
-        if let Some(slot) = removed.atlas_slot
-            && let Some(page) = self.atlas_pages.get_mut(slot.page)
-        {
-            page.deallocate(slot.image_id);
-            self.atlas_full = false;
-        }
+        let freed = if let Some(slot) = removed.atlas_slot {
+            self.deallocate_atlas_slot(slot)
+        } else {
+            self.standalone_bytes = self.standalone_bytes.saturating_sub(removed.size_bytes);
+            removed.size_bytes
+        };
+        self.dropped.add(MemoryClass::Cache, freed);
         self.placements_gone = true;
         true
     }
@@ -1294,7 +1473,8 @@ impl TextureCache {
 
     /// Frees the atlas slots of the entries the current draw did not use once
     /// an image found every page full; answers whether it freed any. An image
-    /// it freed is placed again under a new generation when it is next drawn.
+    /// it freed is placed again under a new generation when it is next drawn,
+    /// and any page left empty goes at once.
     pub(crate) fn repack_atlas(&mut self) -> bool {
         if !self.atlas_full {
             return false;
@@ -1307,26 +1487,35 @@ impl TextureCache {
         if !has_stale {
             return false;
         }
-        // Individual deallocation of unused atlas slots first; if all pages had
-        // stale entries under `atlas_full`, drop stale entries and return their
-        // `etagere` rectangles without evicting active icons, or reset when empty!
         let pages = &mut self.atlas_pages;
         self.textures.retain(|_, t| {
             if let Some(slot) = t.atlas_slot
                 && t.last_used < now
             {
-                if let Some(page) = pages.get_mut(slot.page) {
+                if let Some(page) = pages
+                    .iter_mut()
+                    .find(|p| p.generation() == slot.page_generation)
+                {
                     page.deallocate(slot.image_id);
                 }
                 return false;
             }
             true
         });
-        for page in &mut self.atlas_pages {
+        let mut freed_pages = 0_u64;
+        self.atlas_pages.retain(|page| {
             if page.is_empty() {
-                page.reset();
+                freed_pages = freed_pages.saturating_add(atlas_page_bytes(page));
+                false
+            } else {
+                true
             }
+        });
+        if self.atlas_pages.is_empty() {
+            self.atlas_pages.shrink_to_fit();
         }
+        self.atlas_bytes = self.atlas_bytes.saturating_sub(freed_pages);
+        self.dropped.add(MemoryClass::Cache, freed_pages);
         self.atlas_full = false;
         self.placements_gone = true;
         true

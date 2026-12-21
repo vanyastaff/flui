@@ -157,6 +157,7 @@ impl EarlyZState {
                         // gradient stop slots or uploading any compact vertex buffers.
                         return Err(());
                     }
+                    resources.count_texture_creation();
                     let depth_tex = device.create_texture(&wgpu::TextureDescriptor {
                         label: Some("Early-Z Depth Buffer"),
                         size: wgpu::Extent3d {
@@ -735,10 +736,10 @@ impl super::GpuReplay {
             return Ok(false);
         };
 
-        let stop_binding = if has_linear {
+        let (stop_binding, base_stop) = if has_linear {
             let stops = bytemuck::cast_slice(&segment.current_gradient_stops);
             if stops.is_empty() {
-                None
+                (None, 0)
             } else {
                 let max_rows = device.limits().max_texture_dimension_2d;
                 let Some(rows) =
@@ -751,25 +752,25 @@ impl super::GpuReplay {
                             * crate::pipelines::effects::GRADIENT_STOP_ROW_BYTES,
                     });
                 };
-                resources.reserve_prepared(crate::device::domain::PreparedCost::objects(2))?;
-                Some(self.prepare_pooled_gradient_bind_group(device, queue, pipelines, stops, rows))
+                let (binding, base_stop) = self.gradient_stops.prepare_segment(
+                    device,
+                    queue,
+                    &pipelines.gradient_bind_group_layout,
+                    resources,
+                    encoder,
+                    stops,
+                    rows,
+                )?;
+                (Some(binding), base_stop)
             }
         } else {
-            None
+            (None, 0)
         };
         let clip_table_binding = clipped_segment.then(|| {
-            let uniform_slice = resources.uniform_pool_mut().alloc_padded(
+            resources.uniform_pool_mut().alloc_clip_table(
                 segment.clip_table.as_bytes(),
-                crate::record::clip_table::CLIP_TABLE_UNIFORM_BYTES,
-            );
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("Early-Z Clip Table Bind Group"),
-                layout: &pipelines.clip_table_bind_group_layout,
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: uniform_slice.as_binding_resource(),
-                }],
-            })
+                &pipelines.clip_table_bind_group_layout,
+            )
         });
 
         // Assign monotonic decreasing Z values in (0.0, 1.0) in painter's order.
@@ -857,6 +858,7 @@ impl super::GpuReplay {
                     let z = 1.0 - (step as f32) / denom;
                     for inst in &segment.linear_gradient_batch.instances[range.clone()] {
                         let mut copy = *inst;
+                        copy.stop_offset += base_stop;
                         copy.transform_translate[2] = z;
                         self.early_z.linear_gradients.push(copy);
                     }
@@ -956,7 +958,7 @@ impl super::GpuReplay {
                             Some(table) => {
                                 pass.set_pipeline(&pipelines.instanced_rrect_clipped_z);
                                 pass.set_bind_group(1, &pipelines.shape_group_one, &[]);
-                                pass.set_bind_group(2, table, &[]);
+                                table.bind(2, &mut pass);
                             }
                             None => pass.set_pipeline(&pipelines.instanced_rrect_unclipped_z),
                         }
@@ -978,7 +980,7 @@ impl super::GpuReplay {
                         match &clip_table_binding {
                             Some(table) => {
                                 pass.set_pipeline(&pipelines.instanced_glyph_clipped_z);
-                                pass.set_bind_group(2, table, &[]);
+                                table.bind(2, &mut pass);
                             }
                             None => pass.set_pipeline(&pipelines.instanced_glyph_unclipped_z),
                         }

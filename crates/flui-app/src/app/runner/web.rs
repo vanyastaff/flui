@@ -527,6 +527,9 @@ impl WebFrameDriver {
             );
             let attached = host
                 .try_with(|host| {
+                    if let Some(budget) = surface_request.memory_budget {
+                        host.set_memory_budget(Some(budget));
+                    }
                     host.attach_bootstrapped(
                         bootstrap,
                         window.as_ref(),

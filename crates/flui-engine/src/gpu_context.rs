@@ -1445,6 +1445,10 @@ impl RasterBackend for GpuContext {
             .map_or_else(TextureUpdates::default, KeptTextures::newest)
     }
 
+    fn set_memory_budget(&mut self, budget: Option<u64>) {
+        GpuContext::set_memory_budget(self, budget);
+    }
+
     fn reclaim(&mut self, level: MemoryPressureLevel) {
         // The retained class is the windows': under critical pressure each
         // drops its spare once and keeps the image it shows. A window that

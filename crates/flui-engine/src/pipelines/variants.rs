@@ -603,8 +603,11 @@ impl PipelineVariants {
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
+                        has_dynamic_offset: true,
+                        min_binding_size: std::num::NonZeroU64::new(std::mem::size_of::<
+                            crate::record::command_ir::ClipUniform,
+                        >()
+                            as u64),
                     },
                     count: None,
                 }],

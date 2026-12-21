@@ -4523,3 +4523,105 @@ fn app_debug_overlays_reach_the_slot_and_stand_in_refuses_without_dropping_the_f
         Err(EngineError::Unsupported { .. })
     ));
 }
+
+/// `AppConfig::memory_budget` reaches the raster backend before the first
+/// window renders, across both inline and threaded placements, reaches the
+/// headless stand-in renderer, and stays in `SurfaceRequest` for the web
+/// runner's awaited GPU context (ADR-0461 §3).
+///
+/// Red-check: drop `RasterCommand::SetMemoryBudget` from `RasterHost::attach_on`
+/// or `memory_budget` from `SurfaceRequest::of`, and the backend keeps `None`.
+#[test]
+fn app_memory_budget_reaches_the_raster_backend_and_the_web_runners_request() {
+    use flui_platform::{PlatformWindow, WindowOptions};
+
+    use super::slot_lifecycle::SurfaceRequest;
+    use crate::app::runner::window_routes::OpenRouted as _;
+
+    const BUDGET: u64 = 96 * 1024 * 1024;
+    const SECOND_BUDGET: u64 = 128 * 1024 * 1024;
+
+    let config = crate::app::AppConfig::default().memory_budget(BUDGET);
+    let second_config = crate::app::AppConfig::default().memory_budget(SECOND_BUDGET);
+    let platform = flui_native::testing::HeadlessPlatform::new();
+    let window: std::rc::Rc<dyn flui_native::HostWindow> = platform
+        .open_routed(WindowOptions::default())
+        .expect("a headless window opens");
+    let window: std::rc::Rc<dyn PlatformWindow> = window;
+    let second_window: std::rc::Rc<dyn flui_native::HostWindow> = platform
+        .open_routed(WindowOptions::default())
+        .expect("a second headless window opens");
+    let second_window: std::rc::Rc<dyn PlatformWindow> = second_window;
+
+    let placements: &[RasterPlacement] = &[
+        RasterPlacement::Inline,
+        #[cfg(not(target_arch = "wasm32"))]
+        RasterPlacement::Threaded,
+    ];
+    for &placement in placements {
+        let slots = ScriptedSlots::new();
+        let mut host = RasterHost::new(RasterFactory::Scripted(slots.clone()), placement);
+        let first_address = address();
+        let second_address = PresentationAddress {
+            ui_runtime_id: UiRuntimeId::new(1),
+            presentation_id: PresentationId::new(2),
+        };
+        host.attach(window.as_ref(), first_address, &config, None, None)
+            .expect("the scripted backend attaches any window");
+        assert_eq!(
+            slots.memory_budgets(),
+            [Some(BUDGET)],
+            "{placement:?}: the configured budget reaches the backend on attach"
+        );
+        host.attach(
+            second_window.as_ref(),
+            second_address,
+            &second_config,
+            None,
+            None,
+        )
+        .expect("attaching a second window on an already-placed executor succeeds");
+        assert_eq!(
+            slots.memory_budgets(),
+            [Some(BUDGET), Some(SECOND_BUDGET)],
+            "{placement:?}: attaching a window with a new budget updates the already-placed executor"
+        );
+        host.set_memory_budget(None);
+        if matches!(placement, RasterPlacement::Threaded) {
+            // Wait for the raster thread to wake and drain the coalesced
+            // `SetMemoryBudget(None)` before detaching and retiring it.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while slots.memory_budgets().len() < 3 && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            host.detach(second_address);
+            host.detach(first_address);
+        }
+        assert_eq!(
+            slots.memory_budgets(),
+            [Some(BUDGET), Some(SECOND_BUDGET), None],
+            "{placement:?}: clearing the budget forwards `None` to the backend"
+        );
+    }
+
+    #[cfg(all(
+        feature = "testing",
+        not(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))
+    ))]
+    {
+        let renderers = crate::app::runner::stand_in_renderer::StandInRenderers::default();
+        renderers.expect_window(window.id());
+        let mut host = RasterHost::new(
+            RasterFactory::StandIn(renderers.clone()),
+            RasterPlacement::Inline,
+        );
+        host.attach(window.as_ref(), address(), &config, None, None)
+            .expect("the stand-in backend attaches");
+        let stand_in = renderers
+            .of(window.id())
+            .expect("stand-in renderer is registered for the attached window");
+        assert_eq!(stand_in.memory_budget(), Some(BUDGET));
+    }
+
+    assert_eq!(SurfaceRequest::of(&config).memory_budget, Some(BUDGET));
+}

@@ -770,6 +770,7 @@ impl ClipMaskPipeline {
         let uniform_slice = resources
             .uniform_pool_mut()
             .alloc(bytemuck::bytes_of(&mapping));
+        encoder.count_bind_group_creations(1);
         let binding = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Clip Mask Tape"),
             layout: &self.layout,

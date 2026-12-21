@@ -57,6 +57,7 @@ pub(super) struct BindGroupCache {
     wboit_resolve: Option<(wgpu::TextureView, wgpu::TextureView, wgpu::BindGroup)>,
     /// Bind groups created, for the tests that hold a warm frame at none.
     created: u64,
+    pending_creations: u64,
 }
 
 impl BindGroupCache {
@@ -66,7 +67,12 @@ impl BindGroupCache {
         desc: &wgpu::BindGroupDescriptor<'_>,
     ) -> wgpu::BindGroup {
         self.created = self.created.saturating_add(1);
+        self.pending_creations = self.pending_creations.saturating_add(1);
         device.create_bind_group(desc)
+    }
+
+    pub(super) fn take_creations(&mut self) -> u64 {
+        std::mem::take(&mut self.pending_creations)
     }
 
     /// The shadow pass's group: the first `SHADOW_UNIFORMS_SIZE` bytes of a
@@ -279,8 +285,10 @@ impl BindGroupCache {
     /// Drops every group, and the resources only they still hold.
     pub(super) fn clear(&mut self) {
         let created = self.created;
+        let pending_creations = self.pending_creations;
         *self = Self {
             created,
+            pending_creations,
             ..Self::default()
         };
     }

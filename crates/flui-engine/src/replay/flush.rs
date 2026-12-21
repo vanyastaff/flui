@@ -23,6 +23,7 @@ use crate::{
         GpuResources,
         generation::{Generation, PageGeneration},
         image_range::ImageRangeBinding,
+        uniform_pool::DynamicUniformBinding,
     },
 };
 
@@ -64,7 +65,7 @@ impl BatchSampling {
 struct PreparedTess {
     vertex_buffer: wgpu::Buffer,
     index_buffer: wgpu::Buffer,
-    clip_bind_groups: smallvec::SmallVec<[wgpu::BindGroup; 2]>,
+    clip_bindings: smallvec::SmallVec<[DynamicUniformBinding; 2]>,
     batch_clip_slots: smallvec::SmallVec<[u32; 8]>,
 }
 
@@ -142,12 +143,14 @@ impl ImageBindGroupCache {
         range: &ImageRangeBinding,
         device: &wgpu::Device,
         layout: &wgpu::BindGroupLayout,
-    ) {
+    ) -> bool {
         if self.binding(key, generation).is_some() {
-            return;
+            return false;
         }
+        let mut created = false;
         let binding = if let Some(page) = atlas_page {
             self.atlas_pages.entry(page).or_insert_with(|| {
+                created = true;
                 texture_bind_group(
                     device,
                     layout,
@@ -158,6 +161,7 @@ impl ImageBindGroupCache {
             });
             CachedImageBinding::Atlas(page)
         } else {
+            created = true;
             CachedImageBinding::Standalone(texture_bind_group(
                 device,
                 layout,
@@ -167,6 +171,7 @@ impl ImageBindGroupCache {
             ))
         };
         self.entries.insert(key.clone(), (generation, binding));
+        created
     }
 
     #[cfg(all(test, feature = "testing"))]
@@ -359,13 +364,13 @@ impl GpuReplay {
             };
             batch_clip_slots.push(slot);
         }
-        // Build each distinct clip bind group BEFORE the vertex/index buffers:
-        // `alloc` needs the resources borrow and every tessellated batch lands
-        // in one submit, so distinct clips keep distinct ring offsets while
-        // batches sharing a clip reuse one uniform slice and one bind group.
-        let mut clip_bind_groups: smallvec::SmallVec<[wgpu::BindGroup; 2]> =
+        // Build each distinct clip binding BEFORE the vertex/index buffers:
+        // `alloc_tess_clip` needs the resources borrow and every tessellated batch
+        // lands in one submit, so distinct clips keep distinct ring offsets while
+        // batches sharing a clip reuse one uniform slice and one persistent bind group.
+        let mut clip_bindings: smallvec::SmallVec<[DynamicUniformBinding; 2]> =
             smallvec::SmallVec::new();
-        clip_bind_groups
+        clip_bindings
             .try_reserve_exact(unique_uniforms.len())
             .map_err(|_| crate::error::Error::PreparedResourceLimit {
                 resource: "tessellated clip bind groups",
@@ -383,6 +388,7 @@ impl GpuReplay {
                             contents: &unclipped_bytes,
                             usage: wgpu::BufferUsages::UNIFORM,
                         });
+                        encoder.count_bind_group_creations(1);
                         device.create_bind_group(&wgpu::BindGroupDescriptor {
                             label: Some("Identity Tessellated Clip Bind Group"),
                             layout: pipelines.shape_cache_mut().clip_bind_group_layout(),
@@ -393,17 +399,13 @@ impl GpuReplay {
                         })
                     })
                     .clone();
-                clip_bind_groups.push(bg);
+                clip_bindings.push(DynamicUniformBinding::identity(bg));
             } else {
-                let uniform_slice = resources.uniform_pool_mut().alloc(uniform_bytes);
-                clip_bind_groups.push(device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("Tessellated Clip Bind Group"),
-                    layout: pipelines.shape_cache_mut().clip_bind_group_layout(),
-                    entries: &[wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: uniform_slice.as_binding_resource(),
-                    }],
-                }));
+                let binding = resources.uniform_pool_mut().alloc_tess_clip(
+                    uniform_bytes,
+                    pipelines.shape_cache_mut().clip_bind_group_layout(),
+                );
+                clip_bindings.push(binding);
             }
         }
 
@@ -421,7 +423,7 @@ impl GpuReplay {
         Ok(Some(PreparedTess {
             vertex_buffer: vertex_buffer.clone(),
             index_buffer: index_buffer.clone(),
-            clip_bind_groups,
+            clip_bindings,
             batch_clip_slots,
         }))
     }
@@ -524,7 +526,7 @@ impl GpuReplay {
             }
 
             if active_clip_slot != Some(clip_slot) {
-                render_pass.set_bind_group(1, &prepared.clip_bind_groups[clip_slot as usize], &[]);
+                prepared.clip_bindings[clip_slot as usize].bind(1, render_pass);
                 active_clip_slot = Some(clip_slot);
             }
 
@@ -575,15 +577,16 @@ impl GpuReplay {
                 .texture_cache_mut()
                 .get_at(&draw.key, draw.generation)
                 && let Some(view) = cached.tile_view(draw.key.tile())
-            {
-                self.image_bindings.ensure_entry(
+                && self.image_bindings.ensure_entry(
                     (&draw.key, draw.generation),
                     cached.atlas_page_generation(),
                     (self.image_sampler.bind(), view),
                     cached.range.as_ref().unwrap_or(&sdr),
                     device,
                     &pipelines.texture_bind_group_layout,
-                );
+                )
+            {
+                encoder.count_bind_group_creations(1);
             }
             let _ = self.texture_batch.add(draw.instance);
         }
@@ -698,7 +701,7 @@ impl GpuReplay {
         &mut self,
         segment: &DrawSegment,
         range: std::ops::Range<usize>,
-        clip_table_binding: &wgpu::BindGroup,
+        clip_table_binding: &DynamicUniformBinding,
         target: crate::frame::RenderTarget<'_>,
         ctx: &mut crate::replay::ReplayContext<'_>,
     ) -> crate::error::Result<()> {
@@ -813,6 +816,9 @@ impl GpuReplay {
             return Ok(None);
         }
 
+        self.external_bindings
+            .retain(|_, captured| captured.allocation.is_alive());
+
         // Pass 1: enroll every external image in the current submission epoch
         // before mutating `self.texture_batch`, so any early `?` error never
         // leaves stale instances in the shared batch.
@@ -824,7 +830,11 @@ impl GpuReplay {
             }
             let epoch = resources.prepared_epoch();
             let key = (lease.allocation_key(), *sampling);
-            if !self.external_bindings.contains_key(&key) {
+            let needs_insert = !self
+                .external_bindings
+                .get(&key)
+                .is_some_and(|captured| captured.allocation.matches(lease));
+            if needs_insert {
                 resources.retain_external_lease(lease.clone())?;
                 let charge = resources
                     .reserve_external_binding(crate::device::domain::PreparedCost::objects(1))?;
@@ -842,6 +852,7 @@ impl GpuReplay {
                         &self.external_linear_sampler
                     }
                 };
+                encoder.count_bind_group_creations(1);
                 let binding = match lease.chroma() {
                     None => texture_bind_group(
                         device,
@@ -886,21 +897,32 @@ impl GpuReplay {
                 self.external_bindings.insert(
                     key,
                     super::CapturedExternalBinding {
-                        _lease: lease.clone(),
+                        allocation: lease.downgrade(),
                         binding,
-                        charge,
+                        charge: Some(charge),
                         last_enrolled_epoch: epoch,
                     },
                 );
-            }
-            let captured = self
-                .external_bindings
-                .get_mut(&key)
-                .expect("BUG: external binding was inserted");
-            if epoch.is_none() || captured.last_enrolled_epoch != epoch {
-                resources.retain_external_lease(lease.clone())?;
-                resources.retain_external_binding_charge(&captured.charge)?;
-                captured.last_enrolled_epoch = epoch;
+            } else {
+                let captured = self
+                    .external_bindings
+                    .get_mut(&key)
+                    .expect("BUG: external binding was matched");
+                if let Some(ref charge) = captured.charge {
+                    if epoch.is_none() || captured.last_enrolled_epoch != epoch {
+                        let charge = Arc::clone(charge);
+                        resources.retain_external_lease(lease.clone())?;
+                        resources.retain_external_binding_charge(&charge)?;
+                        captured.last_enrolled_epoch = epoch;
+                    }
+                } else {
+                    resources.retain_external_lease(lease.clone())?;
+                    let charge = resources.reserve_external_binding(
+                        crate::device::domain::PreparedCost::objects(1),
+                    )?;
+                    captured.charge = Some(charge);
+                    captured.last_enrolled_epoch = epoch;
+                }
             }
         }
 
@@ -1027,7 +1049,7 @@ impl GpuReplay {
     pub(crate) fn flush_texture_batch_premultiplied_with_mode_and_clip(
         &mut self,
         draw: TextureBatchDraw<'_>,
-        clip_table_binding: Option<&wgpu::BindGroup>,
+        clip_table_binding: Option<&DynamicUniformBinding>,
         ctx: &mut crate::replay::ReplayContext<'_>,
     ) {
         self.flush_texture_batch_with_filter_binding(draw, None, clip_table_binding, ctx);
@@ -1037,7 +1059,7 @@ impl GpuReplay {
         &mut self,
         draw: TextureBatchDraw<'_>,
         filter: Option<crate::filters::image_source::ImageSourceFilter>,
-        clip_table_binding: &wgpu::BindGroup,
+        clip_table_binding: &DynamicUniformBinding,
         ctx: &mut crate::replay::ReplayContext<'_>,
     ) -> crate::error::Result<()> {
         let binding = match filter
@@ -1069,7 +1091,7 @@ impl GpuReplay {
         &mut self,
         draw: TextureBatchDraw<'_>,
         filter_binding: Option<&wgpu::BindGroup>,
-        clip_table_binding: Option<&wgpu::BindGroup>,
+        clip_table_binding: Option<&DynamicUniformBinding>,
         ctx: &mut crate::replay::ReplayContext<'_>,
     ) {
         let TextureBatchDraw {
@@ -1119,6 +1141,7 @@ impl GpuReplay {
             BatchSampling::Image => self.image_sampler.bind(),
         };
         // Both of these are now `&pipelines` (shared) borrows — no conflict.
+        encoder.count_bind_group_creations(1);
         let texture_bind_group = texture_bind_group(
             device,
             &pipelines.texture_bind_group_layout,
@@ -1151,11 +1174,10 @@ impl GpuReplay {
         render_pass.set_pipeline(pipeline);
         render_pass.set_bind_group(0, &self.viewport_bind_group, &[]);
         render_pass.set_bind_group(1, &texture_bind_group, &[]);
-        render_pass.set_bind_group(
-            2,
-            clip_table_binding.unwrap_or(&self.identity_clip_table_bind_group),
-            &[],
-        );
+        match clip_table_binding {
+            Some(binding) => binding.bind(2, &mut render_pass),
+            None => render_pass.set_bind_group(2, &self.identity_clip_table_bind_group, &[0]),
+        }
         if let Some(binding) = filter_binding {
             render_pass.set_bind_group(3, binding, &[]);
         }

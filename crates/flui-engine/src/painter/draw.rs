@@ -506,7 +506,7 @@ impl super::FramePainter {
         crate::record::batches::DrawBatcher::draw_image(
             &mut target,
             state,
-            resources.texture_cache_mut(),
+            resources.texture_cache_and_memory_mut(),
             image,
             dst_rect,
             blend_mode,
@@ -541,7 +541,7 @@ impl super::FramePainter {
         crate::record::batches::DrawBatcher::draw_image_region(
             &mut target,
             state,
-            resources.texture_cache_mut(),
+            resources.texture_cache_and_memory_mut(),
             image,
             src,
             dst,
@@ -568,7 +568,7 @@ impl super::FramePainter {
         crate::record::batches::DrawBatcher::draw_image_nine_slice_painted(
             &mut target,
             state,
-            resources.texture_cache_mut(),
+            resources.texture_cache_and_memory_mut(),
             image,
             centre,
             dst,
@@ -596,7 +596,7 @@ impl super::FramePainter {
         crate::record::batches::DrawBatcher::draw_atlas_painted(
             &mut target,
             state,
-            resources.texture_cache_mut(),
+            resources.texture_cache_and_memory_mut(),
             image,
             sprites,
             transforms,
@@ -628,7 +628,7 @@ impl super::FramePainter {
         crate::record::batches::DrawBatcher::draw_image_repeat(
             &mut target,
             state,
-            resources.texture_cache_mut(),
+            resources.texture_cache_and_memory_mut(),
             image,
             dst,
             repeat,
@@ -659,7 +659,7 @@ impl super::FramePainter {
         crate::record::batches::DrawBatcher::draw_image_filtered(
             &mut target,
             state,
-            resources.texture_cache_mut(),
+            resources.texture_cache_and_memory_mut(),
             image,
             dst,
             filter,

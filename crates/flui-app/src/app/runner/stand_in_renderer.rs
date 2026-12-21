@@ -61,6 +61,8 @@ struct Device {
     max_side: Option<i32>,
     /// The adapter the device reports, once a test named one.
     adapter: Option<String>,
+    /// The explicit memory budget the host configured on the backend.
+    memory_budget: Option<u64>,
 }
 
 struct Window {
@@ -137,6 +139,13 @@ impl StandInRenderer {
     /// rebuild that answers on another adapter.
     pub fn name_adapter(&self, adapter: &str) {
         self.shared.lock().device.adapter = Some(adapter.to_owned());
+    }
+
+    /// The explicit memory budget configured on the run's raster backend, if
+    /// any.
+    #[must_use]
+    pub fn memory_budget(&self) -> Option<u64> {
+        self.shared.lock().device.memory_budget
     }
 
     /// Fail the next `attempts` rebuilds of the device.
@@ -387,6 +396,10 @@ impl RasterBackend for StandInBackend {
     fn kept_textures(&self, _slot: SlotId) -> TextureUpdates {
         // The stand-in draws no texture.
         TextureUpdates::default()
+    }
+
+    fn set_memory_budget(&mut self, budget: Option<u64>) {
+        self.shared.lock().device.memory_budget = budget;
     }
 
     fn reclaim(&mut self, _level: MemoryPressureLevel) {}

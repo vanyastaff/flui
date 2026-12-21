@@ -37,9 +37,10 @@ pub struct GpuWork {
     /// because the target's format, its seed source or the multisample
     /// attachment cache could not serve four.
     pub sample_downgrades: u64,
-    /// Textures the offscreen texture pool, the multisample attachment cache
-    /// and the retained target created for the frame.
+    /// Textures created for the frame.
     pub texture_creations: u64,
+    /// Bind groups created for the frame.
+    pub bind_group_creations: u64,
 }
 
 impl GpuWork {
@@ -105,6 +106,13 @@ impl GpuWork {
         self.texture_creations = count;
         self
     }
+
+    /// Sets [`Self::bind_group_creations`].
+    #[must_use]
+    pub const fn bind_group_creations(mut self, count: u64) -> Self {
+        self.bind_group_creations = count;
+        self
+    }
 }
 
 impl core::ops::AddAssign for GpuWork {
@@ -120,6 +128,9 @@ impl core::ops::AddAssign for GpuWork {
             .saturating_add(rhs.multisample_passes);
         self.sample_downgrades = self.sample_downgrades.saturating_add(rhs.sample_downgrades);
         self.texture_creations = self.texture_creations.saturating_add(rhs.texture_creations);
+        self.bind_group_creations = self
+            .bind_group_creations
+            .saturating_add(rhs.bind_group_creations);
     }
 }
 
@@ -338,7 +349,7 @@ pub enum MemoryHolderKind {
     LayerTextures,
     /// The vertex and index buffers kept for reuse.
     Buffers,
-    /// The uniform buffers kept for reuse.
+    /// The uniform buffers and gradient-stop ramp kept for reuse.
     Uniforms,
     /// The early-Z depth attachments kept for reuse.
     DepthAttachments,

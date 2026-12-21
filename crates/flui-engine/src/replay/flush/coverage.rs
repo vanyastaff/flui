@@ -137,6 +137,7 @@ fn mapping_binding(
     let slice = resources
         .uniform_pool_mut()
         .alloc(bytemuck::cast_slice(&data));
+    resources.count_bind_group_creation();
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("Primitive crop mapping"),
         layout,
@@ -178,6 +179,7 @@ fn image_isolation_binding(
     let mapping_slice = resources
         .uniform_pool_mut()
         .alloc_padded(bytemuck::cast_slice(&data), 32);
+    resources.count_bind_group_creation();
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("Image isolation clip and crop mapping"),
         layout,
@@ -243,7 +245,7 @@ impl GpuReplay {
         buffers: &[Option<wgpu::Buffer>; 9],
         gradient_mesh: Option<&GradientMesh>,
         stops: Option<&wgpu::BindGroup>,
-        clip_table_binding: &wgpu::BindGroup,
+        clip_table_binding: &crate::resources::uniform_pool::DynamicUniformBinding,
         viewport: (u32, u32),
         device: &Arc<wgpu::Device>,
         pipelines: &mut PipelineSet,
@@ -300,6 +302,7 @@ impl GpuReplay {
                         bytes,
                     )
                     .clone();
+                resources.count_bind_group_creation();
                 let texture_binding = crate::pipelines::textures::texture_bind_group(
                     device,
                     &pipelines.texture_bind_group_layout,
@@ -412,7 +415,7 @@ impl GpuReplay {
                     pass.set_pipeline(cache.isolation());
                     pass.set_bind_group(0, &self.viewport_bind_group, &[]);
                     let clip_slot = tess.batch_clip_slots[index] as usize;
-                    pass.set_bind_group(1, &tess.clip_bind_groups[clip_slot], &[]);
+                    tess.clip_bindings[clip_slot].bind(1, &mut pass);
                     pass.set_bind_group(2, &mapping, &[]);
                     pass.set_vertex_buffer(0, tess.vertex_buffer.slice(..));
                     pass.set_index_buffer(tess.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
@@ -480,7 +483,7 @@ impl GpuReplay {
                 pass.set_pipeline(pipelines.gradients.get(kind, run.blend, samples));
                 pass.set_bind_group(0, &self.viewport_bind_group, &[]);
                 pass.set_bind_group(1, stops, &[]);
-                pass.set_bind_group(2, clip_table_binding, &[]);
+                clip_table_binding.bind(2, &mut pass);
                 pass.set_vertex_buffer(1, buffer.slice(..));
                 let indices = self.bind_gradient_geometry(&mut pass, run, gradient_mesh);
                 pass.set_viewport(0.0, 0.0, viewport.0 as f32, viewport.1 as f32, 0.0, 1.0);

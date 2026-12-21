@@ -243,6 +243,10 @@ impl RasterSender {
             RasterCommand::Detach { slot } => self.detach(slot),
             RasterCommand::Frame { slot, snapshot } => self.frame(slot, snapshot),
             RasterCommand::Configure { slot, change } => self.configure(slot, change),
+            RasterCommand::SetMemoryBudget(budget) => {
+                self.shared.ask_memory_budget(budget);
+                Ok(SendOutcome::Accepted)
+            }
             RasterCommand::Trim(level) => {
                 self.shared.ask_trim(level);
                 Ok(SendOutcome::Accepted)

@@ -38,7 +38,7 @@ impl FramePainter {
                 scene_images,
             ],
         ) = self.resources.memory_holders();
-        let mut holders: [&mut dyn MemoryHolder; 13] = [
+        let mut holders: [&mut dyn MemoryHolder; 14] = [
             layers,
             sample_attachments,
             buffers,
@@ -52,6 +52,7 @@ impl FramePainter {
             &mut self.recording_cache,
             &mut self.batcher.path_cache,
             &mut self.replay.early_z,
+            &mut self.replay.gradient_stops,
         ];
         pass(ledger, &mut holders)
     }

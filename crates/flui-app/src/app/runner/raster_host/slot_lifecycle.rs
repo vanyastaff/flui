@@ -33,6 +33,7 @@ impl RasterHost {
         Self {
             factory,
             placement,
+            memory_budget: None,
             placed: None,
             device_reports: DeviceReports::default(),
             programs: HostPrograms::default(),
@@ -44,6 +45,23 @@ impl RasterHost {
             death_wake: None,
             #[cfg(not(target_arch = "wasm32"))]
             link: Rc::default(),
+        }
+    }
+
+    /// Set the explicit GPU memory budget for this host's executor, now and
+    /// whenever a fresh executor is placed (ADR-0461 §3).
+    pub(crate) fn set_memory_budget(&mut self, budget: Option<u64>) {
+        if self.memory_budget == budget {
+            return;
+        }
+        self.memory_budget = budget;
+        if let Some(placed) = self.placed.as_mut() {
+            if let Err(error) = placed.sender.send(RasterCommand::SetMemoryBudget(budget)) {
+                tracing::warn!(%error, "raster host: a memory budget update was refused");
+            }
+            let mut caught = FirstPanic::new();
+            let _turned = caught.contain(|| placed.turn_executor());
+            resume_unless_unwinding(caught);
         }
     }
 
@@ -74,6 +92,9 @@ impl RasterHost {
         // for frames through it, and so does a device request's answer on
         // every placement (ADR-0305 §8).
         let redraw = Some(window.redraw_requester());
+        if let Some(budget) = config.memory_budget {
+            self.set_memory_budget(Some(budget));
+        }
         self.attach_on(
             WindowHandles {
                 surface_target,
@@ -101,6 +122,9 @@ impl RasterHost {
         display: Option<DisplayColor>,
     ) -> Result<(), EngineError> {
         self.programs.seed_once(&config.fragment_programs);
+        if let Some(budget) = config.memory_budget {
+            self.set_memory_budget(Some(budget));
+        }
         self.attach_on(
             WindowHandles {
                 surface_target,
@@ -189,6 +213,12 @@ impl RasterHost {
             SlotTarget::Window(placed.surfaces.create(Arc::clone(&surface_target))?)
         } else {
             let (placed, first) = self.place(Arc::clone(&surface_target), bootstrap)?;
+            if let Some(bytes) = self.memory_budget {
+                placed
+                    .sender
+                    .send(RasterCommand::SetMemoryBudget(Some(bytes)))
+                    .map_err(|error| refused(send_refusal(&error)))?;
+            }
             self.device_reports
                 .place(placed.sender.device_report_reader());
             self.placed = Some(placed);
@@ -662,16 +692,19 @@ pub(crate) struct SurfaceRequest {
     pub(crate) latency: flui_engine::FrameLatency,
     pub(crate) swap_mode: flui_engine::SwapMode,
     pub(crate) debug_overlays: flui_engine::DebugOverlays,
+    pub(crate) memory_budget: Option<u64>,
 }
 
 impl SurfaceRequest {
-    /// What `config` asks of every window's surface.
+    /// What `config` asks of every window's surface and of the GPU memory
+    /// ceiling.
     pub(crate) fn of(config: &crate::app::AppConfig) -> Self {
         Self {
             color: config.surface_color,
             latency: config.frame_latency,
             swap_mode: config.swap_mode,
             debug_overlays: config.debug_overlays,
+            memory_budget: config.memory_budget,
         }
     }
 }
