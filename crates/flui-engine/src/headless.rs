@@ -1051,12 +1051,14 @@ impl RetainedCapture {
     }
 
     /// Whether the retained target holds a valid committed frame.
+    #[cfg(feature = "testing")]
     pub(crate) fn is_retained_valid(&self) -> bool {
         self.frame.is_retained_valid()
     }
 
     /// Applies a late browser WebGPU error-scope fault to this capture's frame
     /// protocol, as `WindowSlot::reset_after_late_fault` does (ADR-0460 §1, §3).
+    #[cfg(feature = "testing")]
     pub(crate) fn reset_after_late_fault(&mut self) {
         self.frame
             .reset_after_late_fault(Some(self.painter.memory_mut()));
