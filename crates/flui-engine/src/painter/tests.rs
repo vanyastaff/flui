@@ -7,6 +7,7 @@ use super::FramePainter;
 
 mod band_route;
 mod chunk_scope;
+mod clip_frames;
 mod colour_glyph_route;
 mod command_transform;
 #[cfg(any(debug_assertions, feature = "debug-groups"))]
@@ -21,6 +22,7 @@ mod image_mip_chain;
 mod image_sampling;
 mod image_tiles;
 mod mask_filter_miter_points;
+mod path_shape;
 mod projective;
 mod rounded_clip;
 mod solid_shader;

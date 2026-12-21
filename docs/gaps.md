@@ -1063,7 +1063,7 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 
 ### The engine's limits its code does not lift yet
 
-> **Environments:** all · **Who it hurts:** An application with many clipped or filtered layers on a memory-constrained device · **Parity:** none (the engine)
+> **Environments:** all · **Who it hurts:** An application with many clipped or filtered layers on a memory-constrained device, and one that clips a large area to a free-form path · **Parity:** none (the engine)
 
 The limits of `flui-engine`, each stated where the code holds it:
 
@@ -1076,6 +1076,17 @@ The limits of `flui-engine`, each stated where the code holds it:
   move of `compositor.rs`, `offscreen.rs` and `image_filter.rs` (ADR-0458);
 - a clip mask is not reused across frames: each takes a layer-pool texture and is resolved again by the frame that draws under its clip, and no atlas packs them. The memory ledger counts each as pinned while the frame holds it, within the budget (ADR-0461 §1), and the device domain admits it as a prepared object held until the GPU has run the submission that drew it. The ledger's hard limit refuses only a frame's foreground attachments (`GpuResources::admit_foreground_target`); a mask, a layer texture or a filter's scratch past it is still made;
 - no cap covers the engine's whole memory: `DrawItem` metadata and the segment pool are CPU scratch the ledger does not count;
+- an antialiased clip to a path that is no single shape tests each of 64 samples of every pixel
+  of its box against every edge of the path, so one of 780 by 500 device pixels with 40 edges
+  asks for more than the clip membership work a frame admits (`GpuResources::admit_clip_work`)
+  and its frame is refused; a mask that samples only the pixels an edge crosses is not built;
+- a path made as a rectangle, a rounded rectangle whose radii fit its box, or a rounded
+  superellipse with circular corners is drawn as that shape only by an antialiased `SrcOver` fill
+  without a shader: its stroke, its aliased, blended or shaded fill stand where the path was
+  recorded while a clip to the same path fits the device grid, up to half a pixel apart off the
+  grid; and a rounded rectangle whose radii exceed its sides (a pill as a radius of 999) is
+  tessellated from its curves into a four-sample pass, and fitted by neither its fill nor its
+  clip, since no reader normalizes the radii before it asks whether the direct fill draws them;
 - the budget's floor of 256 MiB is the same on every host (`MIN_BUDGET_BYTES`, `crates/flui-engine/src/resources/memory.rs`): no host lowers it for a small device or raises it for a large one, and no `AppConfig` field sets the budget;
 - an external texture has no managed producer factory and the engine keeps no ledger of them;
 - a blur under a non-uniform affine transform is not directional, so a kernel the device axes do

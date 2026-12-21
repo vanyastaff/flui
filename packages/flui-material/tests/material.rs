@@ -21,7 +21,8 @@ use std::rc::Rc;
 use flui_material::{Material, MaterialShape, Theme, ThemeData};
 use flui_objects::RenderPhysicalShape;
 use flui_protocol::geometry::LogicalPoint;
-use flui_sdk::painting::styling::Color;
+use flui_sdk::geometry::{Point, Radius, Rect, Size};
+use flui_sdk::painting::styling::{BorderRadius, Color};
 use flui_sdk::widgets::{ColoredBox, GestureDetector, SizedBox};
 use flui_testing::scenario::gesture::tap_at;
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
@@ -56,6 +57,31 @@ pub fn stadium_shape_excludes_a_corner_a_sharp_rectangle_would_include() {
          so the wrapped GestureDetector never sees the tap"
     );
     t.finish();
+}
+
+/// The path a `Material` fills its surface and clips its child by is still
+/// the one shape it was made as: a rectangle for the default shape, a rounded
+/// rectangle with its radii for the others. The engine draws and clips such
+/// a path as that shape; a path edited after its constructor is a free-form
+/// contour to it, tessellated for each fill and walked edge by edge for each
+/// clip.
+pub fn a_material_shape_path_is_still_the_one_shape_it_was_made_as() {
+    let size = Size::new(170.0, 120.0);
+    let bounds = Rect::from_origin_size(Point::ZERO, size);
+    assert_eq!(
+        MaterialShape::rectangle().to_path(size).rect_hint(),
+        Some(bounds)
+    );
+    for shape in [
+        MaterialShape::RoundedRect(BorderRadius::all(Radius::circular(28.0))),
+        MaterialShape::Stadium,
+    ] {
+        assert_eq!(
+            shape.to_path(size).rrect_hint(),
+            Some(shape.to_rrect(size)),
+            "{shape:?}"
+        );
+    }
 }
 
 /// The fill color the one mounted `Material` paints.
