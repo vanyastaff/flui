@@ -1603,9 +1603,14 @@ fn a_frame_counts_the_gpu_work_it_encodes() {
         .render_scene(&Scene::from_version(row.version()))
         .expect("the first frame renders");
     assert_eq!(capture.last_plan(), Some(FramePlan::Direct));
+    let direct_gpu = capture.counters().gpu;
+    assert!(direct_gpu.uploaded_bytes > 0);
     assert_eq!(
-        capture.counters().gpu,
-        one_run.texture_creations(1).bind_group_creations(1),
+        direct_gpu,
+        one_run
+            .texture_creations(1)
+            .bind_group_creations(1)
+            .uploaded_bytes(direct_gpu.uploaded_bytes),
         "a direct cold frame creates its Early-Z depth attachment and viewport bind group"
     );
 
@@ -1614,9 +1619,14 @@ fn a_frame_counts_the_gpu_work_it_encodes() {
         .render_scene(&Scene::from_version(row.version()))
         .expect("the warm-up renders");
     assert_eq!(capture.last_plan(), Some(FramePlan::RetainedFull));
+    let full_gpu = capture.counters().gpu;
+    assert!(full_gpu.uploaded_bytes > 0);
     assert_eq!(
-        capture.counters().gpu,
-        one_run.texture_copies(1).texture_creations(1),
+        full_gpu,
+        one_run
+            .texture_copies(1)
+            .texture_creations(1)
+            .uploaded_bytes(full_gpu.uploaded_bytes),
         "a retained full frame creates its target and blits it"
     );
 
@@ -1630,8 +1640,10 @@ fn a_frame_counts_the_gpu_work_it_encodes() {
         "{:?}",
         capture.last_plan()
     );
+    let partial_gpu = capture.counters().gpu;
+    assert!(partial_gpu.uploaded_bytes > 0);
     assert_eq!(
-        capture.counters().gpu,
+        partial_gpu,
         GpuWork::default()
             .render_passes(2)
             .pipeline_binds(2)
@@ -1639,7 +1651,8 @@ fn a_frame_counts_the_gpu_work_it_encodes() {
             .draws(2)
             .texture_copies(2)
             .texture_creations(1)
-            .bind_group_creations(1),
+            .bind_group_creations(1)
+            .uploaded_bytes(partial_gpu.uploaded_bytes),
         "a partial frame creates its second slot, seeds it, clears its damage to the background \
          in a pass of its own, draws one pass and blits its target"
     );
@@ -2114,15 +2127,17 @@ fn rows_of_background_and_label_bind_a_pipeline_per_run() {
     );
     capture.render_scene(&scene).expect("the rows render");
     assert_eq!(capture.last_plan(), Some(FramePlan::Direct));
+    let gpu = capture.counters().gpu;
     assert_eq!(
-        capture.counters().gpu,
+        gpu,
         GpuWork::default()
             .render_passes(1)
             .pipeline_binds(2)
             .bind_group_binds(2)
             .draws(2)
             .texture_creations(1)
-            .bind_group_creations(1),
+            .bind_group_creations(1)
+            .uploaded_bytes(gpu.uploaded_bytes),
         "one Early-Z content pass with folded clear: all opaque row backgrounds in 1 draw + all labels in 1 draw"
     );
 }
@@ -2170,8 +2185,9 @@ fn a_clipped_rect_after_a_label_binds_its_own_group_one() {
     // it bound, binds no group: without that group the frame binds three
     // groups fewer (11), and binding it for each circle too binds three more.
     // The clip mask is the frame's one texture creation.
+    let gpu = capture.counters().gpu;
     assert_eq!(
-        capture.counters().gpu,
+        gpu,
         GpuWork::default()
             .render_passes(2)
             .pipeline_binds(10)
@@ -2179,7 +2195,8 @@ fn a_clipped_rect_after_a_label_binds_its_own_group_one() {
             .draws(10)
             .clip_masks(1)
             .texture_creations(1)
-            .bind_group_creations(4),
+            .bind_group_creations(4)
+            .uploaded_bytes(gpu.uploaded_bytes),
         "a rect after a label binds the empty group 1 of the clipped shape layout"
     );
 }

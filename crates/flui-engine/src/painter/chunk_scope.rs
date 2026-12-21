@@ -182,14 +182,19 @@ impl FramePainter {
             epoch,
         };
         if let Some(recording) = self.recording_cache.get(&key) {
-            // Its glyphs and images stay placed for the rest of the frame, as
-            // drawing them would keep them; one evicted or placed again since
-            // means a miss, and the recording is made again.
+            // Its glyphs, images and resident path meshes stay placed for the
+            // rest of the frame, as drawing them would keep them; one evicted
+            // or placed again since means a miss, and the recording is made
+            // again (ADR-0461 §3, ADR-0466 §2).
             if self.glyph_atlas.retain(recording.glyph_placements())
                 && self
                     .resources
                     .texture_cache_mut()
                     .retain(recording.image_placements())
+                && self
+                    .batcher
+                    .path_cache
+                    .retain(recording.resident_mesh_placements())
             {
                 let active_clip = self.state.active_clip();
                 let clip_full =

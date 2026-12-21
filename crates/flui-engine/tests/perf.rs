@@ -26,7 +26,7 @@ const SIZE: u32 = 512;
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
 /// Every scenario that may hold a file, kept sorted.
-const SCENARIOS: &[&str] = &["path_free_frame", "path_heavy_frame"];
+const SCENARIOS: &[&str] = &["path_free_frame", "path_heavy_frame", "resident_path_mesh"];
 
 fn baselines() -> Baselines {
     Baselines::new(
@@ -317,4 +317,92 @@ fn path_heavy_frame() {
     );
     assert_eq!(work.sample_downgrades, 0, "Rgba8Unorm takes four samples");
     assert_eq!(work.texture_creations, 0, "a warm frame creates no texture");
+}
+
+fn polygon_of_vertices(cx: f64, cy: f64, r: f64, sides: usize) -> Path {
+    let mut path = Path::new();
+    for i in 0..sides {
+        let angle = std::f64::consts::TAU * (i as f64) / (sides as f64);
+        let p = Point::new(cx + r * angle.cos(), cy + r * angle.sin());
+        if i == 0 {
+            path.move_to(p);
+        } else {
+            path.line_to(p);
+        }
+    }
+    path.close();
+    path
+}
+
+/// Warm frame counts for 100-, 256-, 1 000- and 10 000-vertex paths drawn
+/// under a fresh translation on each frame (ADR-0466 §3): 100 vertices stays
+/// baked while 256, 1 000 and 10 000 vertices promote to GPU-resident meshes
+/// and upload only 40 bytes per warm frame.
+#[test]
+fn resident_path_mesh() {
+    let Some((device, queue)) = try_device_and_queue() else {
+        return;
+    };
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("resident path perf target"),
+        size: wgpu::Extent3d {
+            width: SIZE,
+            height: SIZE,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    let mut measured: Vec<(&'static str, u64)> = Vec::new();
+    for (label, sides) in [
+        ("v100_uploaded_bytes", 100_usize),
+        ("v256_uploaded_bytes", 256),
+        ("v1000_uploaded_bytes", 1_000),
+        ("v10000_uploaded_bytes", 10_000),
+    ] {
+        let mut painter = FramePainter::with_shared_device(
+            Arc::clone(&device),
+            Arc::clone(&queue),
+            FORMAT,
+            (SIZE, SIZE),
+        );
+        let path = polygon_of_vertices(128.0, 128.0, 64.0, sides);
+        let paint = Paint::fill(Color::rgb(200, 60, 40));
+        let mut work = GpuWork::default();
+        for frame in 0..3_u32 {
+            let mut canvas = Canvas::new();
+            canvas.save();
+            canvas.translate(f64::from(frame) * 4.0, 0.0);
+            canvas.draw_path(&path, &paint);
+            canvas.restore();
+            let mut tree = LayerTree::new(Layer::from(TransformLayer::at_rest(Matrix4::IDENTITY)));
+            let root = tree.root();
+            tree.push_child(root, Layer::from(PictureLayer::new(canvas.finish())));
+            let scene = Scene::new(tree);
+            painter.begin_frame().expect("the frame begins");
+            record_scene_version(&mut painter, scene.version()).expect("the scene records");
+            let mut encoder = FrameEncoder::new(&device, None);
+            painter
+                .render_to_texture(&texture, &mut encoder)
+                .expect("the frame renders");
+            work = encoder.work();
+            let _ = queue.submit(encoder.finish());
+            let _ = device.poll(wgpu::PollType::wait_indefinitely());
+            painter.finish_frame();
+        }
+        measured.push((label, work.uploaded_bytes));
+    }
+    let _held = baselines().hold("resident_path_mesh", &measured);
+    assert!(measured[0].1 > 40, "100-vertex path stays baked");
+    assert_eq!(measured[1].1, 40, "256-vertex path uploads 40 bytes");
+    assert_eq!(measured[2].1, 40, "1 000-vertex path uploads 40 bytes");
+    assert_eq!(measured[3].1, 40, "10 000-vertex path uploads 40 bytes");
 }

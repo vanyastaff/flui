@@ -377,15 +377,17 @@ fn builds_of(context: &mut GpuContext, slot: SlotId, scene: &Scene) -> u32 {
 /// a first frame draws with, the pipelines it leaves to first use, and the
 /// twelve of those a 3D scene draws with.
 const FIRST_SET_PIPELINES: u32 = 24;
-const DEFERRED_PIPELINES: u32 = 173;
+/// Deferred pipelines on a two-source device: 173 from ADR-0456 plus 19
+/// instanced resident-path shape pipelines (4 opaque and `SrcOver` at both
+/// sample counts, 1 isolation, and 14 Porter-Duff modes across both sample
+/// counts, ADR-0466).
+const DEFERRED_PIPELINES: u32 = 192;
 const SCENE3D_PIPELINES: u32 = 12;
-/// The pipelines a set leaves to first use on a device that blends from one
-/// source: the same count by another route. At each of two sample counts it
-/// builds a shape pipeline for each of the seven modes the two-source
-/// device folds into one (twelve more), and five pipelines of each gradient
-/// kind where the two-source device builds seven: it isolates the replacing
-/// and masking modes the folded pipeline draws (twelve fewer).
-const ONE_SOURCE_DEFERRED_PIPELINES: u32 = DEFERRED_PIPELINES;
+/// Deferred pipelines on a one-source device: 173 from ADR-0456 plus 31
+/// instanced resident-path shape pipelines (4 opaque and `SrcOver` at both
+/// sample counts, 1 isolation, and 26 Porter-Duff modes across both sample
+/// counts, ADR-0466).
+const ONE_SOURCE_DEFERRED_PIPELINES: u32 = 204;
 /// The shapes other than `SrcOver` at one sample: a tessellated shape draws
 /// at four samples, so a frame asks for these only in a pass downgraded to
 /// one (ADR-0454 §3), which these frames never are. Thirteen modes, seven of
@@ -393,6 +395,11 @@ const ONE_SOURCE_DEFERRED_PIPELINES: u32 = DEFERRED_PIPELINES;
 /// (ADR-0456 §2).
 const DOWNGRADED_SHAPES: u32 = 7;
 const ONE_SOURCE_DOWNGRADED_SHAPES: u32 = 13;
+/// Instanced resident-path shape pipelines warmed ahead of time (ADR-0466):
+/// a single cold frame draws baked paths on frame 1 (promotion requires two
+/// consecutive ticks), so `every_cache_scene`'s first frame builds none.
+const RESIDENT_SHAPES: u32 = 19;
+const ONE_SOURCE_RESIDENT_SHAPES: u32 = 31;
 
 /// Once a format's whole key space is warmed, the first frame that draws
 /// through every cache of the set builds no pipeline: clips, gradients,
@@ -438,7 +445,7 @@ fn a_warmed_formats_first_frame_through_every_cache_builds_no_pipeline() {
     assert_eq!(cards, SCENE3D_PIPELINES);
     assert_eq!(
         unwarmed + cards,
-        DEFERRED_PIPELINES - DOWNGRADED_SHAPES + 1,
+        DEFERRED_PIPELINES - DOWNGRADED_SHAPES - RESIDENT_SHAPES + 1,
         "the unwarmed frames build the worker's whole list, and the program"
     );
 }
@@ -714,7 +721,8 @@ fn a_one_source_devices_key_space_is_every_pipeline_its_frames_ask_for() {
     let cards = builds_of(&mut cold, slot, &card_scene());
     assert_eq!(
         unwarmed + cards,
-        ONE_SOURCE_DEFERRED_PIPELINES - ONE_SOURCE_DOWNGRADED_SHAPES + 1,
+        ONE_SOURCE_DEFERRED_PIPELINES - ONE_SOURCE_DOWNGRADED_SHAPES - ONE_SOURCE_RESIDENT_SHAPES
+            + 1,
         "the unwarmed frames build the one-source list, and the program"
     );
 }

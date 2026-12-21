@@ -81,15 +81,17 @@ fn inset_box_shadow_renders_per_corner_rotated_and_bordered_in_single_pass() {
     sp_capture
         .render_scene(&sp_scene)
         .expect("render single-pass inset shadow");
+    let gpu = sp_capture.counters().gpu;
     assert_eq!(
-        sp_capture.counters().gpu,
+        gpu,
         GpuWork::default()
             .render_passes(1)
             .pipeline_binds(2)
             .bind_group_binds(1)
             .draws(2)
             .texture_creations(1)
-            .bind_group_creations(1),
+            .bind_group_creations(1)
+            .uploaded_bytes(gpu.uploaded_bytes),
         "borderless rounded inset shadow must execute with 0 offscreen passes and 0 tessellation \
          (the 1 texture and 1 bind group are the cold frame's Early-Z depth buffer and viewport)"
     );
@@ -322,14 +324,16 @@ fn inset_box_shadow_renders_per_corner_rotated_and_bordered_in_single_pass() {
     cap3.render_scene(&b3.build())
         .expect("render analytic shadows");
     let drop_bytes = cap3.read_rgba().expect("read analytic drop shadows");
+    let gpu3 = cap3.counters().gpu;
     assert_eq!(
-        cap3.counters().gpu,
+        gpu3,
         GpuWork::default()
             .render_passes(1)
             .pipeline_binds(1)
             .bind_group_binds(1)
             .draws(1)
             .bind_group_creations(1)
+            .uploaded_bytes(gpu3.uploaded_bytes)
     );
     assert!(
         pixel_at(&drop_bytes, 64, 16, 18)[0] < 220

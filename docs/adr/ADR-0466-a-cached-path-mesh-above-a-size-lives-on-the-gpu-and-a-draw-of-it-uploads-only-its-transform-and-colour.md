@@ -1,6 +1,6 @@
 # ADR-0466: A cached path mesh above a size lives on the GPU, and a draw of it uploads only its transform and colour
 
-- **Status:** Accepted (2026-12-20)
+- **Status:** Implemented (2026-12-20)
 - **Date:** 2026-12-16
 - **Related:** [ADR-0454](ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md)
   (a tessellated draw draws at four samples: kept),

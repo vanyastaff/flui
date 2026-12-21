@@ -47,6 +47,7 @@ use crate::pipelines::{
 #[derive(Clone)]
 pub(crate) struct PipelineSet {
     pub(super) shape_cache: PipelineVariants,
+    pub(super) resident_shape_cache: PipelineVariants,
 
     /// The run pipelines of a one-sample pass, built with the set.
     pub(super) runs: RunPipelines,
@@ -170,6 +171,12 @@ impl PipelineSet {
     /// Exclusive reference to the on-demand shape pipeline cache.
     pub(crate) fn shape_cache_mut(&mut self) -> &mut PipelineVariants {
         &mut self.shape_cache
+    }
+
+    /// Exclusive reference to the instanced resident-path shape pipeline cache
+    /// (ADR-0466 §2).
+    pub(crate) fn resident_shape_cache_mut(&mut self) -> &mut PipelineVariants {
+        &mut self.resident_shape_cache
     }
 
     pub(crate) fn ensure_fragment_programs(
@@ -435,11 +442,32 @@ impl PipelineSet {
         self.shape_cache.get_or_create(gpu, key, samples)
     }
 
+    /// The instanced shape pipeline of `key` at `samples` for GPU-resident
+    /// path meshes (ADR-0466 §2).
+    pub(crate) fn resident_shape_pipeline(
+        &mut self,
+        device: &wgpu::Device,
+        key: PipelineKey,
+        samples: Samples,
+    ) -> &wgpu::RenderPipeline {
+        let gpu =
+            PipelineDevice::on_frame(device, self.driver_cache.as_ref(), &self.mid_frame_builds);
+        self.resident_shape_cache.get_or_create(gpu, key, samples)
+    }
+
     /// Ensures the shape pipeline that isolates source and coverage.
     pub(crate) fn ensure_shape_isolation(&mut self, device: &wgpu::Device) {
         let gpu =
             PipelineDevice::on_frame(device, self.driver_cache.as_ref(), &self.mid_frame_builds);
         self.shape_cache.ensure_isolation(gpu);
+    }
+
+    /// Ensures the instanced resident-path shape pipeline that isolates source
+    /// and coverage.
+    pub(crate) fn ensure_resident_shape_isolation(&mut self, device: &wgpu::Device) {
+        let gpu =
+            PipelineDevice::on_frame(device, self.driver_cache.as_ref(), &self.mid_frame_builds);
+        self.resident_shape_cache.ensure_isolation(gpu);
     }
 
     /// Ensures the gradient pipeline of `(kind, mode)` at `samples`, read
@@ -559,6 +587,13 @@ impl PipelineSet {
             crate::shaders::SHAPE,
             surface_format,
             create_viewport_bind_group_layout(device),
+        );
+        let resident_shape_cache = PipelineVariants::new_instanced(
+            gpu,
+            crate::shaders::SHAPE_INSTANCED,
+            surface_format,
+            shape_cache.viewport_bind_group_layout().clone(),
+            shape_cache.clip_bind_group_layout().clone(),
         );
 
         let clip_table_bind_group_layout =
@@ -786,6 +821,7 @@ impl PipelineSet {
 
         Self {
             shape_cache,
+            resident_shape_cache,
             runs,
             four_sample: None,
             run_layouts,

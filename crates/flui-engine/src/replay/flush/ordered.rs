@@ -603,6 +603,7 @@ fn ensure_four_sample_runs(
             | DrawRun::Arc(_)
             | DrawRun::Shadow(_)
             | DrawRun::Tess(_)
+            | DrawRun::ResidentMesh(_)
             | DrawRun::Glyph(_) => {}
         }
     }
@@ -640,6 +641,7 @@ impl super::GpuReplay {
         queue: &Arc<wgpu::Queue>,
         pipelines: &mut PipelineSet,
         resources: &mut GpuResources,
+        path_cache: Option<&crate::record::path_cache::PathCache>,
         encoder: &mut crate::frame::encoder::FrameEncoder,
         target: crate::frame::RenderTarget<'_>,
         mut initial_load: wgpu::LoadOp<wgpu::Color>,
@@ -673,6 +675,11 @@ impl super::GpuReplay {
                     }
                     DrawRun::Tess(range) if run.clip.has_antialias() => {
                         for batch in &segment.tess_batches[range.clone()] {
+                            check(batch.pipeline_key.blend_mode())?;
+                        }
+                    }
+                    DrawRun::ResidentMesh(range) if run.clip.has_antialias() => {
+                        for batch in &segment.resident_mesh_batches[range.clone()] {
                             check(batch.pipeline_key.blend_mode())?;
                         }
                     }
@@ -779,6 +786,8 @@ impl super::GpuReplay {
         }
         let tess =
             self.prepare_tessellated_geometry(segment, device, encoder, pipelines, resources)?;
+        let resident_meshes = self
+            .prepare_resident_meshes(segment, path_cache, device, encoder, pipelines, resources)?;
         let gradient_mesh = GradientMesh::prepare(segment, device, encoder, resources);
         // Resolve each distinct snapshot once for this attachment before opening a content pass.
         let all_unclipped = segment.runs.iter().all(|run| run.clip.is_empty());
@@ -878,6 +887,7 @@ impl super::GpuReplay {
                 !super::coverage::run_needs_portable(device, segment, run)
                     && match &run.kind {
                         DrawRun::Tess(_) => tess.is_some(),
+                        DrawRun::ResidentMesh(_) => resident_meshes.is_some(),
                         DrawRun::CachedImage(range) => {
                             cached_images.is_some()
                                 && segment.cached_images[range.clone()]
@@ -915,6 +925,8 @@ impl super::GpuReplay {
                         segment,
                         run,
                         tess.as_ref(),
+                        resident_meshes.as_ref(),
+                        path_cache,
                         &buffers,
                         gradient_mesh.as_ref(),
                         stop_binding.as_ref(),
@@ -948,6 +960,7 @@ impl super::GpuReplay {
                                 queue,
                                 pipelines,
                                 resources,
+                                path_cache,
                                 encoder,
                             },
                         )?;
@@ -961,10 +974,19 @@ impl super::GpuReplay {
                         };
                         let pass_end = pass_end(device, segment, cursor, cached_images.is_some());
                         let edges = TessellatedEdges::from_present(
-                            tess.is_some()
-                                && segment.runs[cursor..pass_end]
-                                    .iter()
-                                    .any(|run| segment.run_draws_tessellated_edges(&run.kind)),
+                            segment.runs[cursor..pass_end]
+                                .iter()
+                                .any(|run| match &run.kind {
+                                    DrawRun::Tess(_) => {
+                                        tess.is_some()
+                                            && segment.run_draws_tessellated_edges(&run.kind)
+                                    }
+                                    DrawRun::ResidentMesh(_) => {
+                                        resident_meshes.is_some()
+                                            && segment.run_draws_tessellated_edges(&run.kind)
+                                    }
+                                    _ => segment.run_draws_tessellated_edges(&run.kind),
+                                }),
                         );
                         let mut pass = target.begin_pass(
                             encoder,
@@ -1019,6 +1041,23 @@ impl super::GpuReplay {
                                     );
                                     // Tessellation changes indices, vertex inputs, clip uniforms,
                                     // pipeline and scissor. The next quad must restore them all.
+                                    state = QuadReplayState::default();
+                                }
+                                cursor += 1;
+                                continue;
+                            }
+                            if let DrawRun::ResidentMesh(range) = run {
+                                if let Some(resident) = resident_meshes.as_ref() {
+                                    self.replay_resident_meshes(
+                                        segment,
+                                        range.clone(),
+                                        resident,
+                                        path_cache,
+                                        viewport_size,
+                                        device,
+                                        pipelines,
+                                        &mut pass,
+                                    );
                                     state = QuadReplayState::default();
                                 }
                                 cursor += 1;

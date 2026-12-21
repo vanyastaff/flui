@@ -268,6 +268,11 @@ impl FrameEncoder {
         self.work.bind_group_creations = self.work.bind_group_creations.saturating_add(count);
     }
 
+    /// Counts `bytes` written to GPU buffers for the frame (ADR-0466 §3).
+    pub(crate) fn count_uploaded_bytes(&mut self, bytes: u64) {
+        self.work.uploaded_bytes = self.work.uploaded_bytes.saturating_add(bytes);
+    }
+
     /// `wgpu::CommandEncoder::copy_texture_to_texture`, tallied.
     pub fn copy_texture_to_texture(
         &mut self,

@@ -208,6 +208,13 @@ coverage_shaders! {
         "@vertex fn vs_isolation(input: VertexInput) -> VertexOutput { return isolateVertex(vertexStage(input)); }\n"
     );
 
+    /// Instanced tessellated shape shader for GPU-resident path meshes
+    /// (ADR-0466 §2): folded, dual-source and isolation assemblies.
+    SHAPE_INSTANCED = coverage_correct_shader!(
+        "shape_instanced.wgsl",
+        "@vertex fn vs_isolation(input: VertexInput, instance: InstanceInput) -> VertexOutput { return isolateVertex(vertexStage(input, instance)); }\n"
+    );
+
     /// Instanced linear gradient shader — folded, dual-source and isolation assemblies.
     LINEAR_GRADIENT = coverage_correct_shader!(
         gradient "gradients/linear.wgsl",

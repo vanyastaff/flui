@@ -247,6 +247,7 @@ impl PipelineSet {
             }
             DeferredPipeline::ShapeIsolation => {
                 self.ensure_shape_isolation(device);
+                self.ensure_resident_shape_isolation(device);
             }
             DeferredPipeline::ImageIsolation { filtered } => {
                 let _ = self.image_isolation(device, filtered);
@@ -264,13 +265,17 @@ impl PipelineSet {
                     PipelineKey::with_blend(BlendMode::SrcOver),
                 ] {
                     let _ = self.shape_pipeline(device, key, Samples::Four);
+                    let _ = self.resident_shape_pipeline(device, key, Samples::Four);
+                    let _ = self.resident_shape_pipeline(device, key, Samples::One);
                 }
                 for kind in GradientKind::ALL {
                     self.ensure_gradient(device, kind, BlendMode::SrcOver, Samples::Four);
                 }
             }
             DeferredPipeline::Shape(mode, samples) => {
-                let _ = self.shape_pipeline(device, PipelineKey::with_blend(mode), samples);
+                let key = PipelineKey::with_blend(mode);
+                let _ = self.shape_pipeline(device, key, samples);
+                let _ = self.resident_shape_pipeline(device, key, samples);
             }
             DeferredPipeline::TextureComposite(mode, samples) => {
                 self.ensure_texture_composite(device, mode, samples);
@@ -307,6 +312,7 @@ impl PipelineSet {
     pub(crate) fn absorb(&mut self, other: Self) {
         let Self {
             shape_cache,
+            resident_shape_cache,
             gradients,
             textures,
             fragment_programs,
@@ -343,6 +349,7 @@ impl PipelineSet {
             driver_cache: _,
         } = other;
         self.shape_cache.absorb(shape_cache);
+        self.resident_shape_cache.absorb(resident_shape_cache);
         self.gradients.absorb(gradients);
         self.textures.absorb(textures);
         match (self.fragment_programs.as_mut(), fragment_programs) {
@@ -427,8 +434,14 @@ mod tests {
             };
             read += 1;
             let mut set = PipelineSet::new(PipelineDevice::uncached(&device), FORMAT);
+            let _ = set.resident_shape_pipeline(&device, PipelineKey::opaque(), Samples::One);
             for mode in PORTER_DUFF_MODES {
                 let _ = set.shape_pipeline(&device, PipelineKey::with_blend(mode), Samples::One);
+                let _ = set.resident_shape_pipeline(
+                    &device,
+                    PipelineKey::with_blend(mode),
+                    Samples::One,
+                );
                 for kind in GradientKind::ALL {
                     set.ensure_gradient(&device, kind, mode, Samples::One);
                 }
@@ -437,6 +450,11 @@ mod tests {
                 set.shape_cache.built(),
                 per_family + 1,
                 "the shape's modes and its opaque pipeline"
+            );
+            assert_eq!(
+                set.resident_shape_cache.built(),
+                per_family + 1,
+                "the instanced resident shape's modes and its opaque pipeline"
             );
             for kind in GradientKind::ALL {
                 assert_eq!(set.gradients.built(kind), per_family, "{kind:?}");
@@ -452,14 +470,12 @@ mod tests {
 
     /// The set a first frame draws with (ADR-0456 §3).
     const FIRST_SET_PIPELINES: u32 = 24;
-    /// The list a device that isolates and filters builds, whether it
-    /// blends from one source or two, by two routes (ADR-0456 §2): at each
-    /// sample count the two-source device builds seven shape pipelines where
-    /// the other builds thirteen, folding seven modes into one, and seven
-    /// pipelines of each gradient kind where the other builds five, since it
-    /// isolates the replacing and masking modes the folded one draws.
+    /// The list a one-source device that isolates and filters builds: 174 from
+    /// ADR-0456 plus 31 instanced resident-path shape pipelines (4 opaque and
+    /// `SrcOver` at both sample counts in `FourSample`, 1 isolation, and 26
+    /// Porter-Duff modes across both sample counts, ADR-0466).
     const DEFERRED_ENTRIES: usize = 130;
-    const DEFERRED_PIPELINES: u32 = 174;
+    const DEFERRED_PIPELINES: u32 = 205;
 
     fn build_every_deferred(set: &mut PipelineSet, device: &wgpu::Device) -> u32 {
         set.deferred(device)

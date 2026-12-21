@@ -296,6 +296,7 @@ impl GpuReplay {
                     queue,
                     pipelines,
                     resources,
+                    path_cache: None,
                     encoder,
                 },
                 target,
@@ -361,6 +362,7 @@ impl GpuReplay {
                 queue,
                 pipelines,
                 resources,
+                path_cache: None,
                 encoder,
             },
         );
@@ -410,6 +412,7 @@ impl GpuReplay {
             ctx.queue,
             ctx.pipelines,
             ctx.resources,
+            ctx.path_cache,
             ctx.encoder,
             segment_pool.as_deref_mut(),
         );

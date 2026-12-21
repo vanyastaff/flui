@@ -33,10 +33,51 @@ use flui_painting::paint::{
 };
 use hashbrown::HashTable;
 
-use crate::resources::memory::{DrawTick, Evicted, HolderReport, MemoryClass, MemoryHolder};
+use crate::resources::generation::{Generation, GenerationMint};
+use crate::resources::memory::{
+    DrawTick, DroppedBytes, Evicted, HolderReport, MemoryClass, MemoryHolder, MemoryLedger,
+};
 
 /// The draws an entry may go unused before the memory pass evicts it.
 const EVICTION_THRESHOLD: u64 = 120;
+
+/// Minimum vertex count for a cached path mesh to live on the GPU once hit on
+/// two consecutive draw ticks (ADR-0466 §3).
+pub(crate) const RESIDENT_MESH_VERTICES: usize = 256;
+
+/// The GPU half of a [`CachedPath`] whose vertex count reached
+/// [`RESIDENT_MESH_VERTICES`] and was hit on two consecutive draw ticks
+/// (ADR-0466 §1).
+pub(crate) struct ResidentMesh {
+    /// Untransformed local positions (`[f32; 2]` per vertex, 8 bytes).
+    pub(crate) positions: wgpu::Buffer,
+    /// Triangle indices (`u32`, 4 bytes each).
+    pub(crate) indices: wgpu::Buffer,
+    /// Number of indices in [`Self::indices`].
+    pub(crate) index_count: u32,
+    /// Placement generation checked on splice and at replay (ADR-0461 §3).
+    pub(crate) generation: Generation,
+}
+
+impl ResidentMesh {
+    /// Bytes held on the GPU by the position and index buffers together.
+    #[inline]
+    pub(crate) fn bytes(&self) -> usize {
+        usize::try_from(self.positions.size().saturating_add(self.indices.size()))
+            .unwrap_or(usize::MAX)
+    }
+}
+
+/// Outcome of looking up a solid-colour path in [`PathCache::get_for_solid`].
+pub(crate) enum SolidPathHit<'a> {
+    /// Draw baked into the segment's CPU vertex/index arenas.
+    Baked(&'a [[f32; 2]], &'a [u32]),
+    /// Draw as a 40-byte per-instance [`ResidentMeshDraw`] referencing `slot`
+    /// at `generation`.
+    ///
+    /// [`ResidentMeshDraw`]: crate::record::command_ir::ResidentMeshDraw
+    Resident { slot: u32, generation: Generation },
+}
 
 #[inline]
 fn entry_bytes(vertices: &[[f32; 2]], indices: &[u32], dash: Option<&DashPattern>) -> usize {
@@ -85,6 +126,14 @@ pub struct PathCache<S = RandomState> {
     bytes: usize,
     /// The ledger's draw tick now being drawn.
     current_frame: u64,
+    /// Monotonic generation mint for cached path placements (ADR-0461 §3).
+    generations: GenerationMint,
+    /// Slots marked `wanted` during recording whose GPU buffers have not been
+    /// uploaded yet; drained by [`Self::prepare_resident_meshes`].
+    pending_resident: Vec<u32>,
+    /// GPU bytes of resident meshes dropped since the last ledger report,
+    /// retired until in-flight submissions complete (ADR-0461 §1).
+    dropped: DroppedBytes,
 }
 
 impl<S> std::fmt::Debug for PathCache<S> {
@@ -173,9 +222,26 @@ struct CachedPath {
     indices: Vec<u32>,
     /// Frame number when this entry was last accessed.
     last_used_frame: u64,
+    /// Placement generation minted on insert or in-place replacement; `None`
+    /// only if the mint is exhausted.
+    generation: Option<Generation>,
+    /// Draw tick of the last solid-path recording hit (or initial insert),
+    /// used to detect two consecutive ticks (ADR-0466 §1).
+    last_hit_tick: Option<u64>,
+    /// Count of consecutive draw ticks on which this entry was recorded.
+    consecutive_hits: u8,
+    /// Whether recording promoted this entry to live on the GPU.
+    wanted: bool,
+    /// GPU-resident position and index buffers once prepared (ADR-0466 §1).
+    gpu: Option<ResidentMesh>,
 }
 
 impl CachedPath {
+    #[inline]
+    fn gpu_bytes(&self) -> usize {
+        self.gpu.as_ref().map_or(0, ResidentMesh::bytes)
+    }
+
     fn answers(&self, key: &TessellationKey<'_>) -> bool {
         self.hash == key.hash
             && self.params == key.params
@@ -219,6 +285,9 @@ impl<S: BuildHasher> PathCache<S> {
             max_entries,
             bytes: 0,
             current_frame: 0,
+            generations: GenerationMint::default(),
+            pending_resident: Vec::new(),
+            dropped: DroppedBytes::default(),
         }
     }
 
@@ -326,6 +395,196 @@ impl<S: BuildHasher> PathCache<S> {
         Some((&node.entry.vertices, &node.entry.indices))
     }
 
+    /// Look up cached tessellation data for a solid-colour path draw,
+    /// promoting the entry to a GPU-resident mesh when it reaches
+    /// [`RESIDENT_MESH_VERTICES`] and is hit on two consecutive draw ticks
+    /// (ADR-0466 §1).
+    pub(crate) fn get_for_solid(&mut self, key: &TessellationKey<'_>) -> Option<SolidPathHit<'_>> {
+        let slot = *self.entries.find(key.hash, |&slot| {
+            self.slots
+                .get(slot as usize)
+                .and_then(Option::as_ref)
+                .is_some_and(|node| node.entry.answers(key))
+        })?;
+        self.touch_slot(slot);
+        let now = self.current_frame;
+        let promote = {
+            let node = self.slots.get_mut(slot as usize)?.as_mut()?;
+            let entry = &mut node.entry;
+            match entry.last_hit_tick {
+                Some(prev) if prev == now => {}
+                Some(prev) if prev.checked_add(1) == Some(now) => {
+                    entry.consecutive_hits = entry.consecutive_hits.saturating_add(1);
+                    entry.last_hit_tick = Some(now);
+                }
+                _ => {
+                    entry.consecutive_hits = 1;
+                    entry.last_hit_tick = Some(now);
+                }
+            }
+            if !entry.wanted
+                && entry.generation.is_some()
+                && entry.vertices.len() >= RESIDENT_MESH_VERTICES
+                && !entry.indices.is_empty()
+                && entry.consecutive_hits >= 2
+            {
+                entry.wanted = true;
+                true
+            } else {
+                false
+            }
+        };
+        if promote {
+            self.pending_resident.push(slot);
+        }
+        let node = self.slots.get(slot as usize)?.as_ref()?;
+        if node.entry.wanted
+            && let Some(generation) = node.entry.generation
+        {
+            return Some(SolidPathHit::Resident { slot, generation });
+        }
+        Some(SolidPathHit::Baked(
+            &node.entry.vertices,
+            &node.entry.indices,
+        ))
+    }
+
+    /// Creates and uploads GPU position and index buffers for every entry
+    /// promoted during recording whose buffers are not yet resident, returning
+    /// the bytes written (ADR-0466 §1, §3).
+    ///
+    /// If the ledger's hard limit refuses an entry's GPU bytes, that entry
+    /// keeps `gpu: None` and replay falls back to its CPU vertices.
+    pub(crate) fn prepare_resident_meshes(
+        &mut self,
+        device: &wgpu::Device,
+        ledger: &mut MemoryLedger,
+    ) -> u64 {
+        use wgpu::util::DeviceExt as _;
+        if self.pending_resident.is_empty() {
+            return 0;
+        }
+        let mut uploaded = 0_u64;
+        for slot in self.pending_resident.drain(..) {
+            let Some(Some(node)) = self.slots.get_mut(slot as usize) else {
+                continue;
+            };
+            let entry = &mut node.entry;
+            if !entry.wanted || entry.gpu.is_some() {
+                continue;
+            }
+            let Some(generation) = entry.generation else {
+                continue;
+            };
+            if entry.vertices.is_empty() || entry.indices.is_empty() {
+                continue;
+            }
+            let Ok(index_count) = u32::try_from(entry.indices.len()) else {
+                continue;
+            };
+            let pos_bytes: &[u8] = bytemuck::cast_slice(&entry.vertices);
+            let idx_bytes: &[u8] = bytemuck::cast_slice(&entry.indices);
+            let gpu_bytes = pos_bytes.len().saturating_add(idx_bytes.len());
+            if ledger
+                .admit("resident path mesh bytes", gpu_bytes as u64)
+                .is_err()
+            {
+                // Reset `wanted` so the current frame falls back to baked CPU
+                // vertices and a later consecutive hit retries promotion once
+                // memory pressure clears.
+                entry.wanted = false;
+                continue;
+            }
+            let positions = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("Resident Path Positions"),
+                contents: pos_bytes,
+                usage: wgpu::BufferUsages::VERTEX,
+            });
+            let indices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("Resident Path Indices"),
+                contents: idx_bytes,
+                usage: wgpu::BufferUsages::INDEX,
+            });
+            let mesh = ResidentMesh {
+                positions,
+                indices,
+                index_count,
+                generation,
+            };
+            let actual_bytes = mesh.bytes();
+            entry.gpu = Some(mesh);
+            self.bytes = self.bytes.saturating_add(actual_bytes);
+            uploaded = uploaded.saturating_add(gpu_bytes as u64);
+        }
+        uploaded
+    }
+
+    /// Returns the GPU-resident mesh for `(slot, generation)` if the slot still
+    /// holds that generation and its GPU buffers are prepared.
+    pub(crate) fn resident_mesh(&self, slot: u32, generation: Generation) -> Option<&ResidentMesh> {
+        let node = self.slots.get(slot as usize)?.as_ref()?;
+        let mesh = node.entry.gpu.as_ref()?;
+        (mesh.generation == generation).then_some(mesh)
+    }
+
+    /// Returns the CPU positions and indices for `(slot, generation)` when the
+    /// slot still holds that generation, used as the baked fallback when GPU
+    /// buffers are absent at flush time (ADR-0466).
+    pub(crate) fn cpu_mesh(
+        &self,
+        slot: u32,
+        generation: Generation,
+    ) -> Option<(&[[f32; 2]], &[u32])> {
+        let node = self.slots.get(slot as usize)?.as_ref()?;
+        (node.entry.generation == Some(generation))
+            .then_some((&node.entry.vertices, &node.entry.indices))
+    }
+
+    /// Checks that every `(slot, generation)` named by a cached chunk recording
+    /// is still live in this cache (ADR-0461 §3, ADR-0466 §2). When all match,
+    /// marks each used at the current draw tick and returns `true`; otherwise
+    /// returns `false` so the caller re-records the chunk.
+    pub(crate) fn retain(&mut self, refs: impl Iterator<Item = (u32, Generation)> + Clone) -> bool {
+        let all_live = refs.clone().all(|(slot, generation)| {
+            self.slots
+                .get(slot as usize)
+                .and_then(Option::as_ref)
+                .is_some_and(|node| node.entry.wanted && node.entry.generation == Some(generation))
+        });
+        if !all_live {
+            return false;
+        }
+        for (slot, _) in refs {
+            self.touch_slot(slot);
+        }
+        true
+    }
+
+    /// Drops the GPU half of every resident entry while keeping the CPU
+    /// geometry intact, so tests can exercise the baked fallback path at flush.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn drop_gpu_meshes_for_test(&mut self) {
+        self.pending_resident.clear();
+        for node in self.slots.iter_mut().flatten() {
+            if let Some(mesh) = node.entry.gpu.take() {
+                let bytes = mesh.bytes();
+                self.bytes = self.bytes.saturating_sub(bytes);
+                self.dropped.add(MemoryClass::Cache, bytes as u64);
+            }
+        }
+    }
+
+    /// Count of entries that currently hold a GPU-resident mesh.
+    #[cfg(all(test, feature = "testing"))]
+    #[must_use]
+    pub(crate) fn resident_count(&self) -> usize {
+        self.slots
+            .iter()
+            .flatten()
+            .filter(|node| node.entry.gpu.is_some())
+            .count()
+    }
+
     fn link_tail(&mut self, slot: u32) {
         let prev = self.lru_tail;
         if let Some(tail) = prev {
@@ -383,11 +642,14 @@ impl<S: BuildHasher> PathCache<S> {
         };
         let removed = removed_node.entry;
         self.free_slots.push(slot);
-        self.bytes = self.bytes.saturating_sub(entry_bytes(
-            &removed.vertices,
-            &removed.indices,
-            removed.dash.as_ref(),
-        ));
+        let gpu_bytes = removed.gpu_bytes();
+        self.bytes = self.bytes.saturating_sub(
+            entry_bytes(&removed.vertices, &removed.indices, removed.dash.as_ref())
+                .saturating_add(gpu_bytes),
+        );
+        if gpu_bytes > 0 {
+            self.dropped.add(MemoryClass::Cache, gpu_bytes as u64);
+        }
         if let Some(ptr) = removed.path.commands_ptr() {
             self.ptr_index
                 .remove(&(ptr, removed.path.fill_type() as u8, removed.params));
@@ -416,9 +678,18 @@ impl<S: BuildHasher> PathCache<S> {
         match self.prepare_insert(key, incoming_bytes) {
             InsertAction::Reject => {}
             InsertAction::ReplaceInPlace(slot, new_bytes) => {
+                let next_gen = self.generations.next().ok();
+                let now = self.current_frame;
                 if let Some(Some(node)) = self.slots.get_mut(slot as usize) {
+                    if let Some(mesh) = node.entry.gpu.take() {
+                        self.dropped.add(MemoryClass::Cache, mesh.bytes() as u64);
+                    }
                     node.entry.vertices = vertices;
                     node.entry.indices = indices;
+                    node.entry.generation = next_gen;
+                    node.entry.last_hit_tick = Some(now);
+                    node.entry.consecutive_hits = 1;
+                    node.entry.wanted = false;
                 }
                 self.bytes = new_bytes;
                 self.touch_slot(slot);
@@ -448,11 +719,20 @@ impl<S: BuildHasher> PathCache<S> {
         match self.prepare_insert(key, incoming_bytes) {
             InsertAction::Reject => {}
             InsertAction::ReplaceInPlace(slot, new_bytes) => {
+                let next_gen = self.generations.next().ok();
+                let now = self.current_frame;
                 if let Some(Some(node)) = self.slots.get_mut(slot as usize) {
+                    if let Some(mesh) = node.entry.gpu.take() {
+                        self.dropped.add(MemoryClass::Cache, mesh.bytes() as u64);
+                    }
                     node.entry.vertices.clear();
                     node.entry.vertices.extend_from_slice(vertices);
                     node.entry.indices.clear();
                     node.entry.indices.extend_from_slice(indices);
+                    node.entry.generation = next_gen;
+                    node.entry.last_hit_tick = Some(now);
+                    node.entry.consecutive_hits = 1;
+                    node.entry.wanted = false;
                 }
                 self.bytes = new_bytes;
                 self.touch_slot(slot);
@@ -488,6 +768,7 @@ impl<S: BuildHasher> PathCache<S> {
                         &node.entry.indices,
                         node.entry.dash.as_ref(),
                     )
+                    .saturating_add(node.entry.gpu_bytes())
                 });
             let base_bytes = self.bytes.saturating_sub(old_bytes);
             return InsertAction::ReplaceInPlace(slot, base_bytes.saturating_add(incoming_bytes));
@@ -504,7 +785,12 @@ impl<S: BuildHasher> PathCache<S> {
         indices: Vec<u32>,
     ) {
         while !self.entries.is_empty() && self.entries.len() >= self.max_entries {
-            self.evict_least_recently_used();
+            if !self.evict_lru_for_insert() {
+                // Every slot is pinned by a resident path drawn in the current
+                // frame; leave them live and let the caller bake this path
+                // directly into the segment.
+                return;
+            }
         }
         let free_slot = self.free_slots.pop();
         let next_slot = if let Some(free) = free_slot {
@@ -521,6 +807,7 @@ impl<S: BuildHasher> PathCache<S> {
                 .insert((ptr, cloned_path.fill_type() as u8, key.params), key.hash);
         }
         self.bytes = self.bytes.saturating_add(incoming_bytes);
+        let generation = self.generations.next().ok();
         let node = CacheNode {
             entry: CachedPath {
                 path: cloned_path,
@@ -533,6 +820,11 @@ impl<S: BuildHasher> PathCache<S> {
                 vertices,
                 indices,
                 last_used_frame: self.current_frame,
+                generation,
+                last_hit_tick: Some(self.current_frame),
+                consecutive_hits: 1,
+                wanted: false,
+                gpu: None,
             },
             prev: None,
             next: None,
@@ -580,6 +872,36 @@ impl<S: BuildHasher> PathCache<S> {
         held - self.bytes
     }
 
+    /// Evicts the least recently used entry that is not pinned by a resident
+    /// draw in the current frame (`last_used_frame == current_frame && (wanted || gpu.is_some())`).
+    /// Returns `false` if every live slot is pinned for the current frame.
+    fn evict_lru_for_insert(&mut self) -> bool {
+        let now = self.current_frame;
+        let mut cursor = self.lru_head;
+        let victim = loop {
+            let Some(slot) = cursor else {
+                return false;
+            };
+            let Some(Some(node)) = self.slots.get(slot as usize) else {
+                return false;
+            };
+            let pinned = node.entry.last_used_frame == now
+                && (node.entry.wanted || node.entry.gpu.is_some());
+            if !pinned {
+                break slot;
+            }
+            cursor = node.next;
+        };
+        let hash = self.slots[victim as usize]
+            .as_ref()
+            .map_or(0, |node| node.entry.hash);
+        if let Ok(occupied) = self.entries.find_entry(hash, |&s| s == victim) {
+            let _ = occupied.remove();
+        }
+        self.retire_slot(victim);
+        true
+    }
+
     /// Removes the oldest entry at the head of the intrusive recency queue in `O(1)`.
     fn evict_least_recently_used(&mut self) {
         let Some(oldest) = self.lru_head else {
@@ -597,12 +919,19 @@ impl<S: BuildHasher> PathCache<S> {
 
     /// Lets the room of an empty cache go.
     fn release(&mut self) {
+        for node in self.slots.iter_mut().flatten() {
+            if let Some(mesh) = node.entry.gpu.take() {
+                self.dropped.add(MemoryClass::Cache, mesh.bytes() as u64);
+            }
+        }
         self.entries.clear();
         self.entries.shrink_to_fit(|_| 0);
         self.slots.clear();
         self.slots.shrink_to_fit();
         self.free_slots.clear();
         self.free_slots.shrink_to_fit();
+        self.pending_resident.clear();
+        self.pending_resident.shrink_to_fit();
         self.lru_head = None;
         self.lru_tail = None;
         self.ptr_index.clear();
@@ -615,6 +944,7 @@ impl<S: BuildHasher> MemoryHolder for PathCache<S> {
     fn report(&mut self, report: &mut HolderReport<'_>) {
         let bytes = self.bytes as u64;
         report.held(MemoryHolderKind::Paths, MemoryClass::Cache, bytes);
+        report.dropped(MemoryHolderKind::Paths, &mut self.dropped);
     }
 
     fn begin_draw(&mut self, now: DrawTick) {
@@ -1027,5 +1357,188 @@ mod tests {
         }
         assert_eq!((cache.len(), cache.bytes()), (1, bytes_of(3)));
         assert!(cache.get(&cache.key(&neighbour, &paint, 1.0)).is_none());
+    }
+
+    /// A mesh hit on non-consecutive draw ticks stays baked: a skipped tick
+    /// resets the consecutive-tick run (ADR-0466 §1).
+    #[test]
+    fn a_mesh_hit_on_non_consecutive_ticks_stays_baked() {
+        use super::{RESIDENT_MESH_VERTICES, SolidPathHit};
+        use crate::resources::memory::DrawTick;
+
+        let mut cache = PathCache::new(8);
+        let paint = Paint::default();
+        let path = triangle(5.0);
+        let verts = vec![[0.0_f32, 0.0]; RESIDENT_MESH_VERTICES];
+        let indices = vec![0_u32, 1, 2];
+
+        cache.begin_draw(DrawTick::from_count(1));
+        cache.insert(&cache.key(&path, &paint, 1.0), verts, indices);
+        // Same tick does not promote.
+        assert!(matches!(
+            cache.get_for_solid(&cache.key(&path, &paint, 1.0)),
+            Some(SolidPathHit::Baked(_, _))
+        ));
+
+        // Skip tick 2 -> tick 3 is non-consecutive, so it stays baked.
+        cache.begin_draw(DrawTick::from_count(3));
+        assert!(matches!(
+            cache.get_for_solid(&cache.key(&path, &paint, 1.0)),
+            Some(SolidPathHit::Baked(_, _))
+        ));
+
+        // Consecutive tick 4 -> now promotes to resident.
+        cache.begin_draw(DrawTick::from_count(4));
+        assert!(matches!(
+            cache.get_for_solid(&cache.key(&path, &paint, 1.0)),
+            Some(SolidPathHit::Resident { .. })
+        ));
+    }
+
+    /// The promotion threshold `RESIDENT_MESH_VERTICES` (256) is exact:
+    /// 255 vertices stays baked, 256 vertices promotes on two consecutive ticks.
+    #[test]
+    fn resident_threshold_is_exact() {
+        use super::{RESIDENT_MESH_VERTICES, SolidPathHit};
+        use crate::resources::memory::DrawTick;
+
+        let mut cache = PathCache::new(8);
+        let paint = Paint::default();
+        let below = triangle(5.0);
+        let exact = triangle(9.0);
+
+        cache.begin_draw(DrawTick::from_count(1));
+        cache.insert(
+            &cache.key(&below, &paint, 1.0),
+            vec![[0.0_f32, 0.0]; RESIDENT_MESH_VERTICES - 1],
+            vec![0_u32, 1, 2],
+        );
+        cache.insert(
+            &cache.key(&exact, &paint, 1.0),
+            vec![[0.0_f32, 0.0]; RESIDENT_MESH_VERTICES],
+            vec![0_u32, 1, 2],
+        );
+
+        cache.begin_draw(DrawTick::from_count(2));
+        assert!(matches!(
+            cache.get_for_solid(&cache.key(&below, &paint, 1.0)),
+            Some(SolidPathHit::Baked(_, _))
+        ));
+        assert!(matches!(
+            cache.get_for_solid(&cache.key(&exact, &paint, 1.0)),
+            Some(SolidPathHit::Resident { .. })
+        ));
+
+        // Even on a third consecutive tick, 255 vertices stays baked.
+        cache.begin_draw(DrawTick::from_count(3));
+        assert!(matches!(
+            cache.get_for_solid(&cache.key(&below, &paint, 1.0)),
+            Some(SolidPathHit::Baked(_, _))
+        ));
+    }
+
+    /// Replacing an entry in place mints a new generation so any earlier
+    /// recording referencing the old generation misses `retain`, and a
+    /// prepared GPU half's bytes are counted in the ledger and retired cleanly
+    /// on replacement or eviction (ADR-0466 §1, ADR-0461 §3).
+    #[cfg(feature = "testing")]
+    #[test]
+    fn replace_in_place_mints_new_generation_and_retires_gpu_bytes() {
+        use super::{RESIDENT_MESH_VERTICES, SolidPathHit};
+        use crate::resources::memory::DrawTick;
+
+        let (device, _queue) = crate::tests::support::noop_device_and_queue();
+        let mut ledger = MemoryLedger::new(None);
+        let mut cache = PathCache::new(8);
+        let paint = Paint::default();
+        let path = triangle(5.0);
+        let verts = vec![[0.0_f32, 0.0]; RESIDENT_MESH_VERTICES];
+        let indices = vec![0_u32, 1, 2];
+        let cpu_bytes = verts.len() * 8 + indices.len() * 4;
+
+        cache.begin_draw(DrawTick::from_count(1));
+        cache.insert(
+            &cache.key(&path, &paint, 1.0),
+            verts.clone(),
+            indices.clone(),
+        );
+        assert_eq!(cache.bytes(), cpu_bytes);
+
+        cache.begin_draw(DrawTick::from_count(2));
+        let SolidPathHit::Resident { slot, generation } = cache
+            .get_for_solid(&cache.key(&path, &paint, 1.0))
+            .expect("promoted")
+        else {
+            panic!("expected resident promotion on second consecutive tick");
+        };
+        let uploaded = cache.prepare_resident_meshes(&device, &mut ledger);
+        assert_eq!(uploaded, cpu_bytes as u64);
+        assert_eq!(cache.resident_count(), 1);
+        assert_eq!(
+            cache.bytes(),
+            cpu_bytes * 2,
+            "ledger counts both CPU and GPU halves"
+        );
+        assert!(cache.retain(std::iter::once((slot, generation))));
+
+        // Replacing in place drops the GPU half, retires its bytes, and mints a
+        // fresh generation.
+        cache.insert(&cache.key(&path, &paint, 1.0), verts, indices);
+        assert_eq!(cache.resident_count(), 0);
+        assert_eq!(cache.bytes(), cpu_bytes);
+        assert!(
+            !cache.retain(std::iter::once((slot, generation))),
+            "old generation must fail retain after ReplaceInPlace"
+        );
+    }
+
+    /// When `MemoryLedger::admit` refuses GPU buffer creation in
+    /// `prepare_resident_meshes`, `entry.wanted` resets to `false` so the
+    /// current frame draws baked and a later consecutive hit retries promotion
+    /// once headroom returns (ADR-0466).
+    #[cfg(feature = "testing")]
+    #[test]
+    fn hard_limit_refusal_resets_wanted_and_retries_when_headroom_returns() {
+        use super::{RESIDENT_MESH_VERTICES, SolidPathHit};
+        use crate::resources::memory::DrawTick;
+
+        let (device, _queue) = crate::tests::support::noop_device_and_queue();
+        let mut cache = PathCache::new(8);
+        let paint = Paint::default();
+        let path = triangle(5.0);
+        // 512 vertices -> 512 * 8 + 3 * 4 = 4 108 bytes > hard limit (4 * 1 024 = 4 096).
+        let verts = vec![[0.0_f32, 0.0]; RESIDENT_MESH_VERTICES * 2];
+        let indices = vec![0_u32, 1, 2];
+        let gpu_bytes = (verts.len() * 8 + indices.len() * 4) as u64;
+
+        cache.begin_draw(DrawTick::from_count(1));
+        cache.insert(&cache.key(&path, &paint, 1.0), verts, indices);
+
+        cache.begin_draw(DrawTick::from_count(2));
+        let hit = cache
+            .get_for_solid(&cache.key(&path, &paint, 1.0))
+            .expect("promoted on tick 2");
+        assert!(matches!(hit, SolidPathHit::Resident { .. }));
+
+        // Tiny budget (hard limit 4 096 B) refuses the 4 108 B GPU upload and
+        // resets `wanted = false`.
+        let mut tight_ledger = MemoryLedger::new(Some(1024));
+        assert_eq!(cache.prepare_resident_meshes(&device, &mut tight_ledger), 0);
+        assert_eq!(cache.resident_count(), 0);
+
+        // Next consecutive tick with headroom: `get_for_solid` re-marks
+        // `wanted = true` and queues promotion again; prepare succeeds.
+        cache.begin_draw(DrawTick::from_count(3));
+        let retry_hit = cache
+            .get_for_solid(&cache.key(&path, &paint, 1.0))
+            .expect("retries promotion on tick 3");
+        assert!(matches!(retry_hit, SolidPathHit::Resident { .. }));
+
+        let mut roomy_ledger = MemoryLedger::new(None);
+        assert_eq!(
+            cache.prepare_resident_meshes(&device, &mut roomy_ledger),
+            gpu_bytes
+        );
+        assert_eq!(cache.resident_count(), 1);
     }
 }

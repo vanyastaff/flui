@@ -39,6 +39,7 @@ impl GpuReplay {
         queue: &Arc<wgpu::Queue>,
         pipelines: &mut PipelineSet,
         resources: &mut GpuResources,
+        path_cache: Option<&crate::record::path_cache::PathCache>,
         encoder: &mut crate::frame::encoder::FrameEncoder,
         target: RenderTarget<'_>,
         segment_pool: Option<&mut crate::record::batches::SegmentPool>,
@@ -57,6 +58,7 @@ impl GpuReplay {
             queue,
             pipelines,
             resources,
+            path_cache,
             encoder,
             segment_pool,
         )?;
@@ -123,6 +125,7 @@ impl GpuReplay {
         queue: &Arc<wgpu::Queue>,
         pipelines: &mut PipelineSet,
         resources: &mut GpuResources,
+        path_cache: Option<&crate::record::path_cache::PathCache>,
         encoder: &mut crate::frame::encoder::FrameEncoder,
         mut segment_pool: Option<&mut crate::record::batches::SegmentPool>,
     ) -> Result<()> {
@@ -141,6 +144,7 @@ impl GpuReplay {
                 queue,
                 pipelines,
                 resources,
+                path_cache,
                 encoder,
             );
             if let Some(pool) = segment_pool {
@@ -172,6 +176,7 @@ impl GpuReplay {
                 queue,
                 pipelines,
                 resources,
+                path_cache,
                 encoder,
                 segment_pool.as_deref_mut(),
             );

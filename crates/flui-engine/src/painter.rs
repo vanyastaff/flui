@@ -393,6 +393,7 @@ impl FramePainter {
         let _unreported_bindings = self.resources.take_bind_group_creations();
         let _unreported_glyph_textures = self.glyph_atlas.take_texture_creations();
         let _unreported_glyph_bindings = self.glyph_atlas.take_bind_group_creations();
+        let _unreported_uploads = self.resources.take_uploaded_bytes();
         self.background_clears.clear();
         self.overlay_marks.clear();
         self.state.reset();
@@ -898,6 +899,11 @@ impl FramePainter {
             );
         }
         self.background_clears.clear();
+        let resident_uploaded = self
+            .batcher
+            .path_cache
+            .prepare_resident_meshes(&self.device, &mut self.resources.memory);
+        encoder.count_uploaded_bytes(resident_uploaded);
         let result = encoder.with_debug_group("FLUI Frame", |encoder| {
             self.replay.submit(
                 &mut items,
@@ -909,11 +915,16 @@ impl FramePainter {
                 self.pipelines.current_mut(),
                 &mut self.resources,
                 &self.glyph_atlas,
+                &self.batcher.path_cache,
                 encoder,
                 target,
                 initial_load,
             )
         });
+        // Flush staged uniform writes and unmap active StagingBelt chunks
+        // before returning control to the submitter.
+        self.resources.uniform_pool_mut().end_batch();
+        self.resources.buffer_pool_mut().finish_belt();
         encoder.count_texture_creations(
             self.resources
                 .take_texture_creations()
@@ -924,10 +935,7 @@ impl FramePainter {
                 .take_bind_group_creations()
                 .saturating_add(self.glyph_atlas.take_bind_group_creations()),
         );
-        // Flush staged uniform writes and unmap active StagingBelt chunks
-        // before returning control to the submitter.
-        self.resources.uniform_pool_mut().end_batch();
-        self.resources.buffer_pool_mut().finish_belt();
+        encoder.count_uploaded_bytes(self.resources.take_uploaded_bytes());
         // Restore the drained `draw_order` buffer so its capacity survives
         // across flushes and frames.
         items.clear();

@@ -94,6 +94,7 @@ impl GpuReplay {
         queue: &Arc<wgpu::Queue>,
         pipelines: &mut PipelineSet,
         resources: &mut GpuResources,
+        path_cache: Option<&crate::record::path_cache::PathCache>,
         encoder: &mut crate::frame::encoder::FrameEncoder,
     ) -> Result<()> {
         let Some((tight_origin, tight_dim)) =
@@ -115,6 +116,7 @@ impl GpuReplay {
             queue,
             pipelines,
             resources,
+            path_cache,
             encoder,
         );
         self.attachment_origin = previous_origin;
@@ -188,6 +190,7 @@ impl GpuReplay {
         queue: &Arc<wgpu::Queue>,
         pipelines: &mut PipelineSet,
         resources: &mut GpuResources,
+        path_cache: Option<&crate::record::path_cache::PathCache>,
         encoder: &mut crate::frame::encoder::FrameEncoder,
     ) -> Result<()> {
         if self.filter_attachment_depth != 0 {
@@ -200,6 +203,7 @@ impl GpuReplay {
             queue,
             pipelines,
             resources,
+            path_cache,
             encoder,
             destination,
             wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
@@ -236,6 +240,7 @@ impl GpuReplay {
         queue: &Arc<wgpu::Queue>,
         pipelines: &mut PipelineSet,
         resources: &mut GpuResources,
+        path_cache: Option<&crate::record::path_cache::PathCache>,
         encoder: &mut crate::frame::encoder::FrameEncoder,
         segment_pool: Option<&mut crate::record::batches::SegmentPool>,
     ) -> Result<()> {
@@ -253,6 +258,7 @@ impl GpuReplay {
                 queue,
                 pipelines,
                 resources,
+                path_cache,
                 encoder,
             },
             crate::replay::items::ItemRun {
@@ -304,6 +310,7 @@ impl GpuReplay {
         queue: &Arc<wgpu::Queue>,
         pipelines: &mut PipelineSet,
         resources: &mut GpuResources,
+        path_cache: Option<&crate::record::path_cache::PathCache>,
         encoder: &mut crate::frame::encoder::FrameEncoder,
         main_target: RenderTarget<'_>,
         mut segment_pool: Option<&mut crate::record::batches::SegmentPool>,
@@ -336,6 +343,7 @@ impl GpuReplay {
             queue,
             pipelines,
             resources,
+            path_cache,
             encoder,
             segment_pool.as_deref_mut(),
         );

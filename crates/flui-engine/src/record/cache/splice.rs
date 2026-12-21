@@ -5,7 +5,8 @@ use super::capture::{ArenaBases, ChunkRecording, range, with_range};
 use crate::pixel_space::RootRect;
 use crate::record::budget::{BudgetVec, RecordingBudget};
 use crate::record::command_ir::{
-    CachedImageDraw, DrawRun, DrawSegment, RecordedRun, ScissorRect, TessellatedBatch,
+    CachedImageDraw, DrawRun, DrawSegment, RecordedRun, ResidentMeshBatch, ScissorRect,
+    TessellatedBatch,
 };
 use crate::record::instancing::GlyphInstance;
 use crate::record::pixel_shift::{GridExtent, PixelOrigin, PixelShift, Shift};
@@ -53,6 +54,8 @@ impl DrawSegment {
             vertices: _,
             indices: _,
             tess_batches: _,
+            resident_mesh_instances: _,
+            resident_mesh_batches: _,
             glyph_batch: _,
             glyph_scissors: _,
             rect_scissors: _,
@@ -87,6 +90,9 @@ impl DrawSegment {
             indices,
             tess_batches,
             first_batch_grew,
+            resident_mesh_instances,
+            resident_mesh_batches,
+            first_resident_batch_grew,
             glyph_scissors,
             rect_scissors,
             elliptical_rect_scissors,
@@ -109,7 +115,7 @@ impl DrawSegment {
         }
         // The u32 offsets an arena's elements hold, refused past u32 as a
         // recording refuses them.
-        let mut offsets = [0_u32; 5];
+        let mut offsets = [0_u32; 6];
         for (slot, (resource, base, added, limit)) in offsets.iter_mut().zip([
             (
                 "gradient stops",
@@ -141,6 +147,12 @@ impl DrawSegment {
                 indices.len(),
                 u32::MAX as usize,
             ),
+            (
+                "resident mesh instances",
+                self.resident_mesh_instances.len(),
+                resident_mesh_instances.len(),
+                u32::MAX as usize,
+            ),
         ]) {
             let total = base.saturating_add(added);
             // The base is at most the total, so a total within `limit`
@@ -157,6 +169,7 @@ impl DrawSegment {
             mesh_index_base,
             vertex_base,
             index_base,
+            resident_instance_base,
         ] = offsets;
         let entry = ambient.clip;
         let bases = ArenaBases {
@@ -169,6 +182,7 @@ impl DrawSegment {
             radial_gradients: self.radial_gradient_batch.instances.len(),
             sweep_gradients: self.sweep_gradient_batch.instances.len(),
             tess_batches: self.tess_batches.len(),
+            resident_mesh_batches: self.resident_mesh_batches.len(),
             cached_images: self.cached_images.len(),
             external_images: self.external_images.len(),
             glyphs: self.glyph_batch.instances.len(),
@@ -310,6 +324,12 @@ impl DrawSegment {
             &mut self.budget,
             indices.iter().map(|&index| index + vertex_base),
         );
+        extend_moved(
+            &mut self.budget,
+            &mut self.resident_mesh_instances,
+            resident_mesh_instances,
+            shift,
+        );
         self.cached_images.extend(
             &mut self.budget,
             cached_images.iter().map(|draw| CachedImageDraw {
@@ -382,15 +402,25 @@ impl DrawSegment {
             index_start: batch.index_start + index_base,
             ..batch.clone()
         };
+        let rebase_resident_batch = |batch: &ResidentMeshBatch| ResidentMeshBatch {
+            scissor: ambient.scissor,
+            clip: entry,
+            instance_start: batch.instance_start + resident_instance_base,
+            ..batch.clone()
+        };
         let mut captured_runs = runs.iter();
         let mut pending: Option<DrawRun> = None;
         let leads = *first_batch_grew
             || matches!(runs.first(), Some(DrawRun::Tess(range)) if range.start == 0);
+        let leads_resident = *first_resident_batch_grew
+            || matches!(runs.first(), Some(DrawRun::ResidentMesh(range)) if range.start == 0);
         // How many of the recording's batches are appended, and how many of
         // those a batch before them absorbed, each moving every later batch
         // down one.
         let mut appended = 0;
         let mut absorbed = 0;
+        let mut resident_appended = 0;
+        let mut resident_absorbed = 0;
         if leads && let Some(first) = tess_batches.first() {
             if !self.push_tess_batch_apart(rebase_batch(first), ambient.chain) {
                 absorbed += 1;
@@ -401,6 +431,17 @@ impl DrawSegment {
                 && range.end > 1
             {
                 pending = Some(DrawRun::Tess(1..range.end));
+            }
+        } else if leads_resident && let Some(first) = resident_mesh_batches.first() {
+            if !self.push_resident_mesh_batch_apart(rebase_resident_batch(first), ambient.chain) {
+                resident_absorbed += 1;
+            }
+            resident_appended = 1;
+            if !*first_resident_batch_grew
+                && let Some(DrawRun::ResidentMesh(range)) = captured_runs.next()
+                && range.end > 1
+            {
+                pending = Some(DrawRun::ResidentMesh(1..range.end));
             }
         }
         let first = match pending.as_ref() {
@@ -436,8 +477,31 @@ impl DrawSegment {
                     );
                     appended = end;
                 }
+            } else if let DrawRun::ResidentMesh(range) = &mut run {
+                let end = range.end.min(resident_mesh_batches.len());
+                if after_cull && range.start == resident_appended && resident_appended < end {
+                    if !self.push_resident_mesh_batch_apart(
+                        rebase_resident_batch(&resident_mesh_batches[resident_appended]),
+                        ambient.chain,
+                    ) {
+                        resident_absorbed += 1;
+                    }
+                    resident_appended += 1;
+                    range.start += 1;
+                    merges = range.start < range.end;
+                    after_cull = false;
+                }
+                if resident_appended < end {
+                    self.resident_mesh_batches.extend(
+                        &mut self.budget,
+                        resident_mesh_batches[resident_appended..end]
+                            .iter()
+                            .map(rebase_resident_batch),
+                    );
+                    resident_appended = end;
+                }
             }
-            match rebased_run(&run, bases, absorbed, kept) {
+            match rebased_run(&run, bases, absorbed, resident_absorbed, kept) {
                 None if matches!(run, DrawRun::Glyph(_)) => {
                     merges = true;
                     after_cull = true;
@@ -466,6 +530,14 @@ impl DrawSegment {
                 tess_batches[appended..].iter().map(rebase_batch),
             );
         }
+        if resident_appended < resident_mesh_batches.len() {
+            self.resident_mesh_batches.extend(
+                &mut self.budget,
+                resident_mesh_batches[resident_appended..]
+                    .iter()
+                    .map(rebase_resident_batch),
+            );
+        }
     }
 
     /// Pushes `batch` by the recording rule (`push_tess_batch`) and answers
@@ -480,6 +552,19 @@ impl DrawSegment {
         self.push_tess_batch(batch, chain);
         self.tess_batches.len() != before
     }
+
+    /// Pushes `batch` by the recording rule (`push_resident_mesh_batch`) and
+    /// answers whether it stands apart: `false` when the segment's last batch
+    /// absorbed it.
+    fn push_resident_mesh_batch_apart(
+        &mut self,
+        batch: ResidentMeshBatch,
+        chain: &crate::record::clip_chain::ClipChain,
+    ) -> bool {
+        let before = self.resident_mesh_batches.len();
+        self.push_resident_mesh_batch(batch, chain);
+        self.resident_mesh_batches.len() != before
+    }
 }
 
 /// `run` rebased by `bases`, a tessellated range moved down by the
@@ -490,6 +575,7 @@ fn rebased_run(
     run: &DrawRun,
     bases: ArenaBases,
     absorbed: usize,
+    resident_absorbed: usize,
     kept: Option<&[usize]>,
 ) -> Option<DrawRun> {
     let range = match (kept, run) {
@@ -504,6 +590,10 @@ fn rebased_run(
     let base = bases.of(run);
     let (start, end) = match run {
         DrawRun::Tess(_) => (range.start + base - absorbed, range.end + base - absorbed),
+        DrawRun::ResidentMesh(_) => (
+            range.start + base - resident_absorbed,
+            range.end + base - resident_absorbed,
+        ),
         _ => (range.start + base, range.end + base),
     };
     Some(with_range(run, start..end))

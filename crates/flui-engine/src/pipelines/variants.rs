@@ -515,6 +515,15 @@ pub(crate) fn select_coverage_blend<S>(
     }
 }
 
+/// Whether a [`PipelineVariants`] cache draws CPU-baked `Vertex` buffers
+/// (slot 0) or GPU-resident path meshes with per-instance transforms and
+/// colours (slot 0 positions, slot 1 `ResidentMeshDraw`, ADR-0466 §2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ShapeGeometry {
+    Baked,
+    Instanced,
+}
+
 /// The shape pipeline's variants, one per [`PipelineKey`], each created by
 /// the warm-up or by the frame that first draws with it.
 ///
@@ -523,6 +532,7 @@ pub(crate) fn select_coverage_blend<S>(
 /// painter records it as an advanced shape instead).
 #[derive(Clone)]
 pub(crate) struct PipelineVariants {
+    geometry: ShapeGeometry,
     /// Pipelines created so far, by the blend they were built for.
     cache: FxHashMap<(BlendKey, Samples), RenderPipeline>,
     /// The assembly of [`BlendKey::Folded`], compiled with the first
@@ -626,6 +636,7 @@ impl PipelineVariants {
         });
 
         let mut variants = Self {
+            geometry: ShapeGeometry::Baked,
             cache: FxHashMap::with_capacity_and_hasher(16, rustc_hash::FxBuildHasher),
             folded_modes_shader: None,
             shader_sources,
@@ -653,6 +664,65 @@ impl PipelineVariants {
         }
 
         variants
+    }
+
+    /// Create the instanced variant cache for GPU-resident cached path meshes
+    /// (ADR-0466 §2), sharing the baked cache's viewport and clip layouts.
+    ///
+    /// Builds no pipelines eagerly so the first-frame set stays at 24
+    /// pipelines (ADR-0456 §3); the deferred warm-up builds the four-sample
+    /// opaque and `SrcOver` twins at its head (`DeferredPipeline::FourSample`)
+    /// and the remaining modes alongside `DeferredPipeline::Shape`.
+    pub(crate) fn new_instanced(
+        gpu: PipelineDevice<'_>,
+        shader_sources: CoverageShaderSources,
+        format: wgpu::TextureFormat,
+        viewport_bind_group_layout: wgpu::BindGroupLayout,
+        clip_bind_group_layout: wgpu::BindGroupLayout,
+    ) -> Self {
+        let device = gpu.device();
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Instanced Shape Shader"),
+            source: wgpu::ShaderSource::Wgsl(shader_sources.folded.into()),
+        });
+
+        let second_source_shader = device
+            .features()
+            .contains(wgpu::Features::DUAL_SOURCE_BLENDING)
+            .then(|| {
+                device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some("Instanced Shape Shader (coverage as second blend source)"),
+                    source: wgpu::ShaderSource::Wgsl(shader_sources.second_source.into()),
+                })
+            });
+
+        let can_isolate =
+            crate::replay::portable_coverage::PortableCoveragePipeline::validate_device_limits(
+                device, format,
+            )
+            .is_ok();
+        let isolation_shader = can_isolate.then(|| {
+            device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("Instanced Shape isolation shader"),
+                source: wgpu::ShaderSource::Wgsl(shader_sources.isolation.into()),
+            })
+        });
+
+        Self {
+            geometry: ShapeGeometry::Instanced,
+            cache: FxHashMap::with_capacity_and_hasher(16, rustc_hash::FxBuildHasher),
+            folded_modes_shader: None,
+            shader_sources,
+            isolation: None,
+            isolation_shader,
+            isolation_source: shader_sources.isolation,
+            isolation_bind_group_layout: create_isolation_bind_group_layout(device),
+            shader,
+            second_source_shader,
+            format,
+            viewport_bind_group_layout,
+            clip_bind_group_layout,
+        }
     }
 
     /// Whether this cache's device folds [`FOLDED_MODES`] into one pipeline.
@@ -725,6 +795,7 @@ impl PipelineVariants {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn absorb(&mut self, other: Self) {
         let Self {
+            geometry: _,
             cache,
             isolation,
             isolation_shader,
@@ -853,14 +924,27 @@ impl PipelineVariants {
             })]
         };
 
+        let baked_buffers = [Some(crate::record::vertex::Vertex::layout())];
+        let instanced_buffers = [
+            Some(crate::record::command_ir::ResidentMeshDraw::position_layout()),
+            Some(crate::record::command_ir::ResidentMeshDraw::instance_layout()),
+        ];
+        let vertex_buffers: &[Option<wgpu::VertexBufferLayout<'_>>] = match self.geometry {
+            ShapeGeometry::Baked => &baked_buffers,
+            ShapeGeometry::Instanced => &instanced_buffers,
+        };
+
         // Create specialized pipeline
         gpu.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("Specialized Shape Pipeline"),
+            label: Some(match self.geometry {
+                ShapeGeometry::Baked => "Specialized Shape Pipeline",
+                ShapeGeometry::Instanced => "Instanced Resident Shape Pipeline",
+            }),
             layout: Some(&layout),
             vertex: wgpu::VertexState {
                 module: shader,
                 entry_point: Some(if isolation { "vs_isolation" } else { "vs_main" }),
-                buffers: &[Some(crate::record::vertex::Vertex::layout())],
+                buffers: vertex_buffers,
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
             },
             fragment: Some(wgpu::FragmentState {

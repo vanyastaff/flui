@@ -500,6 +500,10 @@ impl Visit for TelemetryFields {
                 self.has_raster = true;
                 self.raster.gpu.bind_group_creations = value;
             }
+            "uploaded_bytes" => {
+                self.has_raster = true;
+                self.raster.gpu.uploaded_bytes = value;
+            }
             other => {
                 if let Some(kind) = memory_holder_of(other) {
                     self.has_raster = true;

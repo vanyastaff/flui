@@ -54,6 +54,7 @@ pub(crate) struct ReplayContext<'a> {
     pub queue: &'a Arc<wgpu::Queue>,
     pub pipelines: &'a mut PipelineSet,
     pub resources: &'a mut GpuResources,
+    pub path_cache: Option<&'a crate::record::path_cache::PathCache>,
     pub encoder: &'a mut crate::frame::encoder::FrameEncoder,
 }
 
@@ -452,6 +453,7 @@ impl GpuReplay {
         pipelines: &mut PipelineSet,
         resources: &mut GpuResources,
         glyphs: &TextAtlas,
+        path_cache: &crate::record::path_cache::PathCache,
         encoder: &mut crate::frame::encoder::FrameEncoder,
         target: RenderTarget<'_>,
         initial_load: wgpu::LoadOp<wgpu::Color>,
@@ -508,6 +510,7 @@ impl GpuReplay {
                 queue,
                 pipelines,
                 resources,
+                path_cache: Some(path_cache),
                 encoder,
             },
             &mut ahead,
@@ -530,6 +533,7 @@ impl GpuReplay {
                     queue,
                     pipelines,
                     resources,
+                    path_cache: Some(path_cache),
                     encoder,
                 },
                 items::ItemRun {
@@ -997,6 +1001,7 @@ impl GpuReplay {
                     queue,
                     pipelines,
                     resources,
+                    path_cache: None,
                     encoder,
                 },
                 target,

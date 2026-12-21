@@ -1,5 +1,8 @@
 //! Destination-sensitive primitive replay with independent geometric coverage.
-use super::{GpuReplay, GradientMesh, PreparedTess, scissor_texels, set_clamped_scissor};
+use super::{
+    GpuReplay, GradientMesh, PreparedResidentMeshes, PreparedTess, scissor_texels,
+    set_clamped_scissor,
+};
 use crate::{
     error::Result,
     frame::RenderTarget,
@@ -35,6 +38,12 @@ pub(super) fn run_needs_portable(
         DrawRun::Tess(range) => {
             run.clip.has_antialias()
                 && segment.tess_batches[range.clone()]
+                    .iter()
+                    .any(|batch| needs_portable(device, batch.pipeline_key.blend_mode()))
+        }
+        DrawRun::ResidentMesh(range) => {
+            run.clip.has_antialias()
+                && segment.resident_mesh_batches[range.clone()]
                     .iter()
                     .any(|batch| needs_portable(device, batch.pipeline_key.blend_mode()))
         }
@@ -242,6 +251,8 @@ impl GpuReplay {
         segment: &DrawSegment,
         run: &DrawRun,
         tess: Option<&PreparedTess>,
+        resident_meshes: Option<&PreparedResidentMeshes>,
+        path_cache: Option<&crate::record::path_cache::PathCache>,
         buffers: &[Option<wgpu::Buffer>; 9],
         gradient_mesh: Option<&GradientMesh>,
         stops: Option<&wgpu::BindGroup>,
@@ -424,6 +435,119 @@ impl GpuReplay {
                         0,
                         0..1,
                     );
+                }
+                scratch.composite(
+                    pipelines.portable_coverage(device),
+                    device,
+                    resources,
+                    encoder,
+                    target,
+                    mode,
+                    Some(crop.scissor),
+                )?;
+            }
+            return Ok(());
+        }
+        if let DrawRun::ResidentMesh(range) = run {
+            let (Some(resident), Some(path_cache_ref)) = (resident_meshes, path_cache) else {
+                return Ok(());
+            };
+            for index in range.clone() {
+                let batch = &segment.resident_mesh_batches[index];
+                let mode = batch.pipeline_key.blend_mode();
+                if !needs_portable(device, mode) {
+                    self.flush_resident_meshes(
+                        segment,
+                        index..index + 1,
+                        Some(resident),
+                        path_cache,
+                        viewport,
+                        device,
+                        pipelines,
+                        resources,
+                        encoder,
+                        target,
+                        wgpu::LoadOp::Load,
+                    )?;
+                    continue;
+                }
+                let Some((positions, _)) = path_cache_ref.cpu_mesh(batch.slot, batch.generation)
+                else {
+                    continue;
+                };
+                let inst_start = batch.instance_start as usize;
+                let inst_end = inst_start.saturating_add(batch.instance_count as usize);
+                let points = segment.resident_mesh_instances[inst_start..inst_end]
+                    .iter()
+                    .flat_map(|inst| {
+                        let [m00, m01, m10, m11, tx, ty] = inst.affine;
+                        positions
+                            .iter()
+                            .map(move |&[x, y]| [m00 * x + m10 * y + tx, m01 * x + m11 * y + ty])
+                    });
+                let Some(crop) = crop(
+                    points,
+                    self.uniform_size,
+                    viewport,
+                    batch.scissor,
+                    self.attachment_origin,
+                ) else {
+                    continue;
+                };
+                let region = crop.region;
+                let scratch =
+                    PreparedCoverage::prepare(device, resources, target, region, encoder)?;
+                let clip_slot = resident.batch_clip_slots[index] as usize;
+                if let Some(mesh) = path_cache_ref.resident_mesh(batch.slot, batch.generation)
+                    && let Some(instance_buffer) = resident.instance_buffer.as_ref()
+                {
+                    pipelines.ensure_resident_shape_isolation(device);
+                    let cache = pipelines.resident_shape_cache_mut();
+                    let mapping = mapping_binding(
+                        device,
+                        cache.isolation_bind_group_layout(),
+                        region,
+                        viewport,
+                        resources,
+                    );
+                    let mut pass = isolation_pass(encoder, &scratch, &crop);
+                    pass.set_pipeline(cache.isolation());
+                    pass.set_bind_group(0, &self.viewport_bind_group, &[]);
+                    resident.clip_bindings[clip_slot].bind(1, &mut pass);
+                    pass.set_bind_group(2, &mapping, &[]);
+                    pass.set_vertex_buffer(0, mesh.positions.slice(..));
+                    pass.set_vertex_buffer(1, instance_buffer.slice(..));
+                    pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(
+                        0..mesh.index_count,
+                        0,
+                        batch.instance_start..batch.instance_start + batch.instance_count,
+                    );
+                } else if let Some(fallback) = resident.fallback.as_ref()
+                    && let Some((index_start, index_count)) = fallback.ranges[index]
+                {
+                    pipelines.ensure_shape_isolation(device);
+                    let cache = pipelines.shape_cache_mut();
+                    let mapping = mapping_binding(
+                        device,
+                        cache.isolation_bind_group_layout(),
+                        region,
+                        viewport,
+                        resources,
+                    );
+                    let mut pass = isolation_pass(encoder, &scratch, &crop);
+                    pass.set_pipeline(cache.isolation());
+                    pass.set_bind_group(0, &self.viewport_bind_group, &[]);
+                    resident.clip_bindings[clip_slot].bind(1, &mut pass);
+                    pass.set_bind_group(2, &mapping, &[]);
+                    pass.set_vertex_buffer(0, fallback.vertex_buffer.slice(..));
+                    pass.set_index_buffer(
+                        fallback.index_buffer.slice(..),
+                        wgpu::IndexFormat::Uint32,
+                    );
+                    pass.draw_indexed(index_start..index_start + index_count, 0, 0..1);
+                } else {
+                    continue;
                 }
                 scratch.composite(
                     pipelines.portable_coverage(device),
