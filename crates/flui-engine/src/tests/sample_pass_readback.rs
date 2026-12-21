@@ -368,6 +368,103 @@ fn every_run_kind_draws_in_a_four_sample_pass() {
         }
         assert!(drawn > 0, "{name}: precondition, the kind draws");
     }
+
+    // Early-Z row: a segment of four opaque pixel-aligned rects (admitted by
+    // Early-Z at one sample) beside a later segment holding a path (at four
+    // samples) presents, engages Early-Z at one sample, and draws the same
+    // pixels for the rects as a path-free frame (ADR-0454 §3).
+    let draw_early_z_rects = |painter: &mut FramePainter| {
+        for (idx, color) in [
+            Color::RED,
+            Color::GREEN,
+            Color::BLUE,
+            Color::rgb(200, 160, 40),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let offset = f64::from(idx as u32) * 8.0;
+            painter.draw_rect(
+                Rect::from_xywh(8.0 + offset, 8.0 + offset, 24.0, 24.0),
+                &Paint::fill(color),
+            );
+        }
+    };
+    let mut ez_painter = FramePainter::with_shared_device(
+        Arc::clone(painter.device()),
+        Arc::clone(painter.queue()),
+        FORMAT,
+        (SIZE, SIZE),
+    );
+    assert_eq!(
+        ez_painter
+            .memory_snapshot()
+            .holder(flui_foundation::MemoryHolderKind::DepthAttachments),
+        0,
+        "precondition: fresh painter holds no Early-Z depth attachment"
+    );
+    let ez_with_path = draw_frame(
+        &mut ez_painter,
+        |painter| {
+            draw_early_z_rects(painter);
+            // A translucent layer holding two overlapping rects cannot be
+            // elided, so it ends the Early-Z segment at one sample and the
+            // following path opens its own four-sample pass.
+            painter.save_layer(
+                Some(Rect::from_xywh(104.0, 8.0, 16.0, 16.0)),
+                &Paint::fill(Color::rgba(255, 255, 255, 128)),
+            );
+            painter.draw_rect(
+                Rect::from_xywh(104.0, 8.0, 12.0, 12.0),
+                &Paint::fill(Color::rgb(120, 80, 200)),
+            );
+            painter.draw_rect(
+                Rect::from_xywh(108.0, 12.0, 12.0, 12.0),
+                &Paint::fill(Color::rgb(200, 120, 80)),
+            );
+            painter.restore_layer();
+            ("early_z", Compare::Whole)
+        },
+        true,
+    );
+    assert_eq!(
+        ez_painter
+            .memory_snapshot()
+            .holder(flui_foundation::MemoryHolderKind::DepthAttachments),
+        u64::from(SIZE * SIZE * 4),
+        "early_z beside a path must engage Early-Z and allocate its 1-sample Depth32Float attachment"
+    );
+    let ez_alone = draw_frame(
+        &mut ez_painter,
+        |painter| {
+            draw_early_z_rects(painter);
+            ("early_z", Compare::Whole)
+        },
+        false,
+    );
+    assert_eq!(
+        ez_alone.work.multisample_passes, 0,
+        "early_z alone draws at one sample"
+    );
+    assert_eq!(
+        ez_with_path.work.multisample_passes, 1,
+        "early_z beside a path: only the path segment draws at four samples"
+    );
+    assert!(
+        ez_with_path.work.render_passes >= 2,
+        "early_z beside a path: both the one-sample early-Z pass and the four-sample path pass run"
+    );
+    assert_eq!(ez_with_path.work.sample_downgrades, 0);
+    for y in 8..56 {
+        for x in 8..56 {
+            let index = (y * SIZE + x) as usize;
+            let (a, b) = (ez_with_path.pixels[index], ez_alone.pixels[index]);
+            assert!(
+                a.iter().zip(b).all(|(&a, b)| a.abs_diff(b) <= 1),
+                "early_z: pixel ({x}, {y}) is {a:?} beside a path and {b:?} alone"
+            );
+        }
+    }
 }
 
 /// A colour glyph large enough for the field route lands at fractional
@@ -616,44 +713,58 @@ fn a_view_only_target_asked_to_load_draws_at_one_sample() {
     assert_eq!(work.multisample_passes, 0);
 }
 
-/// A target whose attachment is past the memory ledger's hard limit draws at
-/// one sample and counts a downgrade, and so does its next pass, with no
-/// attachment created for either.
+/// A 3840x2160 `Rgba16Float` root (falling back to 1024x1024 when the adapter's
+/// `max_texture_dimension_2d` is below 3840) whose four-sample attachment is
+/// past the memory ledger's hard limit draws its path frame at one sample and
+/// counts a downgrade, and its next frame does the same with no attachment
+/// created for either (ADR-0454 §3).
 #[test]
 fn a_refused_attachment_draws_at_one_sample() {
-    let Some(mut opener) = opener("a refused attachment") else {
+    let Some((device, queue)) =
+        crate::tests::support::try_test_device_and_queue("a refused attachment")
+    else {
         return;
     };
-    // 1024 x 1024 x 4 B x 4 samples = 16,777,216 B, past the hard limit of
-    // four 2 MiB budgets, 8,388,608 B.
-    let side = 1024;
-    opener
-        .resources
-        .memory
-        .set_explicit_budget(Some(2 * 1024 * 1024));
-    let (texture, view) = crate::tests::support::create_sampleable_target(
-        &opener.device,
-        "large target",
-        side,
-        side,
-        FORMAT,
+    const MIB: u64 = 1024 * 1024;
+    let format = wgpu::TextureFormat::Rgba16Float;
+    let (width, height, budget) = if device.limits().max_texture_dimension_2d >= 3840 {
+        // 3840 x 2160 x 8 B x 4 samples = 265,420,800 B, past the hard limit
+        // of four 60 MiB budgets (251,658,240 B).
+        (3840_u32, 2160_u32, 60 * MIB)
+    } else {
+        // 1024 x 1024 x 8 B x 4 samples = 33,554,432 B, past the hard limit
+        // of four 4 MiB budgets (16,777,216 B).
+        (1024_u32, 1024_u32, 4 * MIB)
+    };
+    let mut painter = FramePainter::with_shared_device(
+        Arc::clone(&device),
+        Arc::clone(&queue),
+        format,
+        (width, height),
     );
-    for pass in 0..2 {
-        let (samples, work) = opener.open_empty(
-            crate::frame::RenderTarget::sampleable(&view, &texture),
+    painter.memory_mut().set_explicit_budget(Some(budget));
+    let (texture, _view) = crate::tests::support::create_sampleable_target(
+        &device,
+        "large float root",
+        width,
+        height,
+        format,
+    );
+    for frame in 0..2 {
+        let (result, work) = render(
+            &mut painter,
+            &texture,
             wgpu::LoadOp::Clear(wgpu::Color::WHITE),
+            |painter| {
+                wedge_at(painter, 8.0, Color::BLUE);
+            },
         );
+        result.expect("a budget-refused attachment degrades the pass, not the frame");
+        assert_eq!(work.sample_downgrades, 1, "frame {frame}");
+        assert_eq!(work.multisample_passes, 0, "frame {frame}");
         assert_eq!(
-            samples,
-            crate::pipelines::variants::Samples::One,
-            "pass {pass}"
-        );
-        assert_eq!(work.sample_downgrades, 1, "pass {pass}");
-        assert_eq!(work.multisample_passes, 0, "pass {pass}");
-        assert_eq!(
-            opener.resources.take_texture_creations(),
-            0,
-            "pass {pass}: a refused attachment is not created"
+            work.texture_creations, 0,
+            "frame {frame}: a refused attachment is not created"
         );
     }
 }
@@ -689,42 +800,17 @@ fn a_refused_attachment_reserves_no_seed_scratch() {
     assert_eq!(work.sample_downgrades, 1);
 }
 
-/// A pass on a format whose guaranteed features lack `MULTISAMPLE_X4` or
-/// `MULTISAMPLE_RESOLVE` opens at one sample and counts a downgrade:
-/// `Rgba32Float`, which a device with `FLOAT32_BLENDABLE` renders and blends
-/// at one sample only.
+/// A path frame on a format whose guaranteed features lack `MULTISAMPLE_X4` or
+/// `MULTISAMPLE_RESOLVE` draws at one sample, counts a downgrade, and writes
+/// the path's pixels: `Rgba32Float`, which a device with `FLOAT32_BLENDABLE`
+/// renders and blends at one sample only (ADR-0454 §2, §3).
 #[test]
 fn a_format_without_four_samples_draws_at_one_sample() {
     use wgpu::{Features, TextureFormat};
-    let Some((device, queue)) = crate::tests::support::try_device_with_features(
-        "a format without four samples",
-        Features::FLOAT32_BLENDABLE,
-    ) else {
-        return;
-    };
-    let format = TextureFormat::Rgba32Float;
-    assert!(
-        !crate::frame::serves_four_samples(format, device.features()),
-        "precondition: {format:?} is not served four samples"
-    );
-    let mut opener = Opener::on(device, queue, format);
-    let (texture, view) = crate::tests::support::create_sampleable_target(
-        &opener.device,
-        "a float target",
-        16,
-        16,
-        format,
-    );
-    let (samples, work) = opener.open_empty(
-        crate::frame::RenderTarget::sampleable(&view, &texture),
-        wgpu::LoadOp::Clear(wgpu::Color::WHITE),
-    );
-    assert_eq!(samples, crate::pipelines::variants::Samples::One);
-    assert_eq!(work.sample_downgrades, 1);
-    assert_eq!(work.multisample_passes, 0);
 
     // The formats a frame renders to are served; `Rg11b10Ufloat` only with
-    // the feature that makes it renderable.
+    // the feature that makes it renderable. Checked ahead of device creation
+    // so these assertions run even on adapters without `FLOAT32_BLENDABLE`.
     for format in [
         TextureFormat::Rgba8Unorm,
         TextureFormat::Bgra8Unorm,
@@ -744,6 +830,91 @@ fn a_format_without_four_samples_draws_at_one_sample() {
         TextureFormat::Rg11b10Ufloat,
         Features::RG11B10UFLOAT_RENDERABLE
     ));
+
+    let Some((device, queue)) = crate::tests::support::try_device_with_features(
+        "a format without four samples",
+        Features::FLOAT32_BLENDABLE,
+    ) else {
+        return;
+    };
+    let format = TextureFormat::Rgba32Float;
+    assert!(
+        !crate::frame::serves_four_samples(format, device.features()),
+        "precondition: {format:?} is not served four samples"
+    );
+    let side = 64_u32;
+    let mut painter = FramePainter::with_shared_device(
+        Arc::clone(&device),
+        Arc::clone(&queue),
+        format,
+        (side, side),
+    );
+    let (texture, _view) = crate::tests::support::create_sampleable_target(
+        &device,
+        "a float path target",
+        side,
+        side,
+        format,
+    );
+    let (result, work) = render(
+        &mut painter,
+        &texture,
+        wgpu::LoadOp::Clear(wgpu::Color::WHITE),
+        |painter| {
+            wedge_at(painter, 8.0, Color::BLUE);
+        },
+    );
+    result.expect("the Rgba32Float path frame renders at one sample");
+    assert_eq!(work.sample_downgrades, 1);
+    assert_eq!(work.multisample_passes, 0);
+
+    // Read back the Rgba32Float target (16 bytes per pixel) and verify both
+    // the white background and the blue wedge interior rendered.
+    let bytes_per_row = side * 16;
+    let staging = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("rgba32f readback"),
+        size: u64::from(bytes_per_row * side),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut copy_enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    copy_enc.copy_texture_to_buffer(
+        texture.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &staging,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(bytes_per_row),
+                rows_per_image: Some(side),
+            },
+        },
+        wgpu::Extent3d {
+            width: side,
+            height: side,
+            depth_or_array_layers: 1,
+        },
+    );
+    queue.submit([copy_enc.finish()]);
+    let slice = staging.slice(..);
+    slice.map_async(wgpu::MapMode::Read, |_| {});
+    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    let data = slice.get_mapped_range().expect("mapped rgba32f readback");
+    let pixels: &[[f32; 4]] = bytemuck::cast_slice(&data);
+    let bg = pixels[0];
+    assert!(
+        (bg[0] - 1.0).abs() < 0.01
+            && (bg[1] - 1.0).abs() < 0.01
+            && (bg[2] - 1.0).abs() < 0.01
+            && (bg[3] - 1.0).abs() < 0.01,
+        "background pixel must be white, got {bg:?}"
+    );
+    let inside = pixels[(14 * side + 14) as usize];
+    assert!(
+        inside[0] < 0.01 && inside[1] < 0.01 && inside[2] > 0.99 && inside[3] > 0.99,
+        "wedge interior pixel (14, 14) must be blue, got {inside:?}"
+    );
+    drop(data);
+    staging.unmap();
 }
 
 /// A painter on the test device whose memory ledger's budget is `budget`
@@ -824,8 +995,9 @@ fn a_pass_after_a_break_is_seeded_from_its_image() {
         FORMAT,
     );
     let clear = wgpu::LoadOp::Clear(wgpu::Color::WHITE);
-    let (result, _) = render(&mut painter, &texture, clear, |painter| {
+    let (result, ref_work) = render(&mut painter, &texture, clear, |painter| {
         wedge_at(painter, 8.0, Color::BLUE);
+        break_at(painter, 40.0);
     });
     result.expect("the reference renders");
     let reference = crate::tests::support::readback_pixels(&device, &queue, &texture, SIZE, SIZE);
@@ -841,6 +1013,13 @@ fn a_pass_after_a_break_is_seeded_from_its_image() {
         "precondition: both paths draw at four samples"
     );
     assert_eq!(work.sample_downgrades, 0);
+    assert_eq!(
+        work.texture_copies,
+        ref_work.texture_copies + 1,
+        "the second four-sample pass after the break performs exactly one seeding copy (ref: {}, with second path: {})",
+        ref_work.texture_copies,
+        work.texture_copies
+    );
     for y in 0..32 {
         for x in 0..32 {
             let index = (y * SIZE + x) as usize;
@@ -850,6 +1029,17 @@ fn a_pass_after_a_break_is_seeded_from_its_image() {
             );
         }
     }
+    let blend_pixel = pixels[(44 * SIZE + 44) as usize];
+    assert_eq!(
+        blend_pixel,
+        reference[(44 * SIZE + 44) as usize],
+        "the advanced blend's pixels survive the second pass's resolve"
+    );
+    assert_ne!(
+        blend_pixel,
+        [255, 255, 255, 255],
+        "precondition: the advanced blend drew"
+    );
     assert_ne!(
         pixels[(16 * SIZE + 72) as usize],
         [255, 255, 255, 255],

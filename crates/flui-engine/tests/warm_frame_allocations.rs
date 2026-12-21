@@ -1827,3 +1827,152 @@ fn a_warm_walk_deeper_than_eight_boundaries_allocates_nothing() {
         "a warm walk deeper than 8 boundaries must allocate 0 bytes, got {spent:?}"
     );
 }
+
+/// A warm four-sample path frame (fills, strokes and dashes rendered into a
+/// sampleable target via `render_to_texture`) performs zero heap allocations
+/// during recording, creates zero textures, compiles zero pipelines, and keeps
+/// its encode allocation count constant from frame to frame (ADR-0454 §3).
+#[test]
+fn warm_four_sample_path_frame_allocates_nothing() {
+    let _guard = HEAP_LOCK.lock();
+    use std::sync::Arc;
+
+    use flui_engine::{
+        testing::{FrameEncoder, FramePainter},
+        wgpu,
+    };
+    use flui_foundation::geometry::{Point, Rect};
+    use flui_painting::{
+        paint::{DashPattern, Paint, Path},
+        styling::Color,
+    };
+
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
+    let adapter = match pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        apply_limit_buckets: false,
+        ..Default::default()
+    })) {
+        Ok(adapter) => adapter,
+        Err(error) => {
+            assert!(
+                std::env::var_os("FLUI_REQUIRE_GPU").is_none(),
+                "FLUI_REQUIRE_GPU is set, but no GPU adapter was available: {error}"
+            );
+            eprintln!("warm_four_sample_path_frame skipped: no GPU adapter ({error})");
+            return;
+        }
+    };
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some("Warm four-sample path allocation test"),
+        ..Default::default()
+    }))
+    .expect("allocation test device");
+    let device = Arc::new(device);
+    let queue = Arc::new(queue);
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let size = (256_u32, 256_u32);
+    let target = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("Warm four-sample path target"),
+        size: wgpu::Extent3d {
+            width: size.0,
+            height: size.1,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    let mut painter =
+        FramePainter::with_shared_device(Arc::clone(&device), Arc::clone(&queue), format, size);
+    painter.set_parallel_encoding(false);
+
+    let mut star = Path::new();
+    star.move_to(Point::new(128.0, 24.0));
+    star.line_to(Point::new(158.0, 114.0));
+    star.line_to(Point::new(78.0, 58.0));
+    star.line_to(Point::new(178.0, 58.0));
+    star.line_to(Point::new(98.0, 114.0));
+    star.close();
+
+    let mut diagonal = Path::new();
+    diagonal.move_to(Point::new(16.0, 140.0));
+    diagonal.line_to(Point::new(240.0, 210.0));
+
+    let fill_paint = Paint::fill(Color::rgba(60, 180, 240, 220));
+    let stroke_paint = Paint::stroke(Color::rgb(240, 160, 40), 2.0);
+    let mut dash_paint = Paint::stroke(Color::rgb(220, 60, 80), 1.5);
+    dash_paint.dash_pattern = Some(DashPattern::new(vec![8.0, 4.0], 0.0));
+
+    let record_once = |painter: &mut FramePainter| {
+        painter.draw_rect(
+            Rect::from_xywh(0.0, 0.0, 256.0, 256.0),
+            &Paint::fill(Color::rgb(18, 22, 28)),
+        );
+        painter.draw_path(&star, &fill_paint);
+        painter.draw_path(&star, &stroke_paint);
+        painter.draw_path(&diagonal, &dash_paint);
+    };
+
+    // Warm 3 frames so the path cache, segment arenas, multisample attachment
+    // cache, seed scratch and staging belt reach steady state.
+    for _ in 0..3 {
+        painter.begin_frame().expect("warmup begin");
+        record_once(&mut painter);
+        let mut encoder = FrameEncoder::new(&device, Some("warmup four-sample"));
+        painter
+            .render_to_texture(&target, &mut encoder)
+            .expect("warmup encode");
+        queue.submit(encoder.finish());
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        painter.finish_frame();
+    }
+    let _ = painter.take_pipeline_builds();
+
+    let mut encode_allocs = [0_u64; 2];
+    for slot in &mut encode_allocs {
+        painter.begin_frame().expect("measured begin");
+        let (rec_spent, ()) = HeapCounts::during(|| record_once(&mut painter));
+        assert_eq!(
+            (rec_spent.allocations, rec_spent.reallocations),
+            (0, 0),
+            "warm four-sample path recording must perform 0 heap allocations: {rec_spent:?}"
+        );
+
+        let mut encoder = FrameEncoder::new(&device, Some("measured four-sample"));
+        let (enc_spent, encoded) =
+            HeapCounts::during(|| painter.render_to_texture(&target, &mut encoder));
+        encoded.expect("measured four-sample encode");
+        let work = encoder.work();
+        assert!(
+            work.multisample_passes > 0,
+            "four-sample path frame must open at least one multisample pass"
+        );
+        assert_eq!(work.sample_downgrades, 0);
+        assert_eq!(
+            work.texture_creations, 0,
+            "warm four-sample frame must reuse its cached attachment and seed scratch"
+        );
+        assert_eq!(
+            painter.take_pipeline_builds(),
+            0,
+            "warm four-sample frame must compile 0 pipelines mid-frame"
+        );
+        *slot = enc_spent.allocations;
+        queue.submit(encoder.finish());
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        painter.finish_frame();
+    }
+    eprintln!("warm four-sample path frame encode allocations (wgpu-core): {encode_allocs:?}");
+    assert_eq!(
+        encode_allocs[0], encode_allocs[1],
+        "warm four-sample path encode allocations must not grow across frames: {encode_allocs:?}"
+    );
+}
