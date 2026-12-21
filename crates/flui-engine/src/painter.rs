@@ -1452,12 +1452,12 @@ impl FramePainter {
         self.replay_resources.scene3d().worker_recordings()
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "testing"))]
     pub(crate) fn replay_resources(&self) -> &crate::replay::ReplayResources {
         &self.replay_resources
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "testing"))]
     pub(crate) fn lower_frame_for_test(
         &mut self,
         items: &mut [DrawItem],
@@ -1476,7 +1476,7 @@ impl FramePainter {
         )
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "testing"))]
     pub(crate) fn release_frame_graph_for_test(&mut self) {
         self.replay_resources
             .release_frame_graph(self.resources.layer_texture_pool_mut());
