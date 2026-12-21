@@ -504,8 +504,6 @@ struct Stream {
     chunk_textures: Vec<(TextureId, EntryIndex)>,
     /// Each chunk that reads the destination, in paint order.
     chunk_closures: Vec<EntryIndex>,
-    /// The commands of every chunk, summed.
-    commands: u64,
     /// The blocks a partial frame's walk skips runs of chunks by.
     blocks: ChunkBlocks,
 }
@@ -537,7 +535,6 @@ impl Stream {
             slot_entries: Vec::new(),
             chunk_textures: Vec::new(),
             chunk_closures: Vec::new(),
-            commands: 0,
             blocks: ChunkBlocks { blocks: Vec::new() },
         }
     }
@@ -552,7 +549,6 @@ impl Stream {
         self.chunk_textures.clear();
         self.chunk_closures.clear();
         self.top_chunks = Reach::Nothing;
-        self.commands = 0;
         self.blocks.blocks.clear();
     }
 
@@ -588,7 +584,6 @@ impl Stream {
                 && prev_blocks.is_empty(),
             "BUG: a stream is reindexed only once cleared"
         );
-        let mut commands: u64 = 0;
         let mut blocks = ChunkBlocksBuilder::over(prev_blocks, entries.len());
         // An effect or a slot is no chunk a cull may skip.
         let structural_block = ChunkBlock {
@@ -625,7 +620,6 @@ impl Stream {
                     structural_block
                 }
                 Entry::Chunk { chunk, .. } => {
-                    commands = commands.saturating_add(chunk.commands().len() as u64);
                     let reach = Reach::of(chunk.bounds());
                     match held {
                         Some(top) => effects[top].chunks = effects[top].chunks.union(reach),
@@ -659,7 +653,6 @@ impl Stream {
             chunk_textures,
             chunk_closures,
             blocks,
-            commands,
         };
     }
 }
@@ -777,13 +770,6 @@ impl BoundaryContent {
             .iter()
             .map(|effect| effect.entry)
             .zip(self.layers.iter().map(Effect::as_layer))
-    }
-
-    /// How many commands its chunks hold in all: what a raster planner
-    /// weighs a redraw by without reading each chunk.
-    #[must_use]
-    pub fn commands(&self) -> u64 {
-        self.stream.commands
     }
 
     /// The child boundaries the stream names, in paint order.

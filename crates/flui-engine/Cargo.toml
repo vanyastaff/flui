@@ -290,6 +290,11 @@ name = "engine_subsystems"
 harness = false
 required-features = ["testing"]
 
+[[bench]]
+name = "region_cost"
+harness = false
+required-features = ["testing"]
+
 [lints]
 workspace = true
 

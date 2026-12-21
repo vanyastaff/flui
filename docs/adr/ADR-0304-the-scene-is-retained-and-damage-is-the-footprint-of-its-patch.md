@@ -603,40 +603,42 @@ with culling per rect breaks it: the pixels between the rects are cleared and no
 and blended twice.
 
 The choice is made each time the damage is closed over its backdrop readers, at most
-`Region::MAX` rounds a frame, from a walk of the version culled by the bounding box
-(`crates/flui-engine/src/frame/region_cost.rs`). For each chunk it reaches, the walk counts its commands
-and the rects its device bounds meet, `m`, and predicts:
+`Region::MAX` rounds a frame (`crates/flui-engine/src/frame/region_cost.rs`). A pass over a rect is
+priced from a walk of the version culled by that rect, in units of one replayed command:
 
 ```text
-per rect  = Σ commands · m + PIXEL_COST · Σ rect area + PASS_COST · rects
-box       = Σ commands     + PIXEL_COST · box area    + PASS_COST
+pass(rect) = Σ (commands + CHUNK_COST) over the chunks reached + PIXEL_COST · area + PASS_COST
+per rect   = Σ pass(rect)
+box        = pass(bounding box)
 ```
 
-The cheaper is taken, the rects on a tie. A chunk meets at most every rect, so the rects cost at
-most `(rects − 1) · C` commands more than the box, `C` being every command of the version, summed
-once per version from each boundary's own count, which its content takes when it is built, with no
-cull: when `PIXEL_COST · (box area − Σ rect area)
-− PASS_COST · (rects − 1)` is at least that, the rects are taken without the walk. An effect costs
-only through the commands under it: what a pass pays for each effect it reaches (a backdrop
+The cheaper is taken, the rects on a tie. The rects are priced first, and the walk under the box
+stops at the chunk that brings the box to their cost, so planning two small distant rects does not
+read the chunks between them. An effect costs
+only through the chunks under it: what a pass pays for each effect it reaches (a backdrop
 snapshot, a save-layer's offscreen, an opacity group) is not weighed, so the rule prices a region
-over many effects as if they were free, which is part of the hypothesis. When the box is taken it is closed again, since it can
+over many effects as if they were free. When the box is taken it is closed again, since it can
 meet readers the rects did not, until one rect is owed or the rects win; a closure that has not
 settled after `Region::MAX` rounds becomes a full frame. With the rects, a reader in the gap
 between them, which no rect meets, is left as the last frame drew it. The precedents are Flutter,
 whose raster cache redraws one bounding rect of the frame's damage, and Chromium, whose compositor
-keeps a few damage rects or their union. Neither rule alone fits what was measured under lavapipe: on the `raster_share` bench at 1200², two cells in
-opposite corners of a 60 × 60 grid redraw 0.12 % of the surface in 4.2 ms per rect against 95 % in
-90 ms under the box, which replays the 7 000 chunks inside it; at 512² over one chunk of 20 000
-rects, eight small rects cost 81 ms per rect against 25 ms under the box, which replays the chunk
-once instead of eight times. `PIXEL_COST` (0.15 commands a pixel), `PASS_COST` (500 commands) and
-the cap `Region::MAX` are hypotheses fitted on lavapipe so that every measured case picks the
-faster plan (the `raster_share` bench's region rows and
-`a_region_is_redrawn_the_way_predicted_cheaper`); a desktop and a tiling mobile GPU are
-owed a run ([docs/gaps.md](../gaps.md#accepted-adr-sections-not-built-yet)). The decision walk
-costs under 1 ms at the bench's largest box, and nothing for a region of one rect or one whose
-box cannot win, two corner cells of the 60 × 60 grid among them. A chunk that
+keeps a few damage rects or their union. Neither rule alone fits what was measured: in the
+`region_cost` bench of `flui-engine` on an RTX 3070 Ti, two cells in opposite corners of a 60 × 60
+grid at 1200² cost 0.36 ms of CPU and GPU time per rect against 4.1 ms under the box, and eight
+spread rects over one chunk of 20 000 rects cost 6.7 ms per rect against 1.2 ms under the box, which
+replays the chunk once instead of eight times.
+
+`CHUNK_COST` (40 commands), `PIXEL_COST` (0.015) and `PASS_COST` (2 000) are fitted to that bench
+under Direct3D 12 on an RTX 3070 Ti and an Intel UHD Graphics 770, over six flat scenes with five
+damages each; three scenes of rounded cards were kept out of the fit. The weights are a
+compromise: a pixel costs the integrated GPU several times what it costs the discrete one. Between
+0.012 and 0.015 a pixel picks the same plans. Over the 45 cases the plan taken is more than 5%
+slower than the other in two on each GPU, at worst by 21% on the discrete one and 24% on the
+integrated one; the weights fitted on lavapipe, with no price for a chunk, miss in ten and six, at
+worst by a factor of 5.6 and 2.8. The cap `Region::MAX` is not fitted, and a tiling
+mobile GPU is owed a run ([docs/gaps.md](../gaps.md#accepted-adr-sections-not-built-yet)). A chunk that
 meets several rects and has no kept recording is recorded once per pass; recording it once and
-splicing it into the later passes is not built, since on that bench no chunk was recorded in more
+splicing it into the later passes is not built, since on the `raster_share` bench no chunk was recorded in more
 than one pass ([docs/gaps.md](../gaps.md#accepted-adr-sections-not-built-yet)).
 
 A chunk's IR outlives the frame in a recording cache:
@@ -907,6 +909,6 @@ consecutive versions. The patch damage must cover the diff damage.
 - The measurements cited are `flui-engine`'s `damage_scissor` bench (ADR-0061), `flui-layer`'s
   `damage_diff` bench (`crates/flui-layer/ARCHITECTURE.md:172-173`) and `flui-app`'s
   `raster_share` bench.
-- Revisit `Region::MAX`, the region cost's `PIXEL_COST` and `PASS_COST` (§9), the pending log's 16 entries and the
+- Revisit `Region::MAX`, the region cost's three weights (§9), the pending log's 16 entries and the
   recording cache's budget and admission threshold when the `caret_blink_in_10k_list` counts or a
   readback bench show another value wins; each is a constant, not a contract.

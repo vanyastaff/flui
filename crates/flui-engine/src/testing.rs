@@ -2455,6 +2455,24 @@ impl<'a> ScriptedWindowSlot<'a> {
             .expect("scripted window slot is idle");
     }
 
+    /// Redraws every damage region one pass per rect while `pinned`, whatever
+    /// the planner predicts, and as the planner chooses otherwise.
+    ///
+    /// # Panics
+    /// Panics if `renderer` is currently busy.
+    pub fn pin_region_to_rects(&mut self, pinned: bool) {
+        let slot = self.slot;
+        let shape = pinned.then_some(crate::frame::region_cost::RegionShape::Rects);
+        self.renderer
+            .with_testing_context(|context, _| {
+                if let Some(window) = context.scripted_window_mut(slot) {
+                    window.pin_region_shape(shape);
+                }
+                Ok(())
+            })
+            .expect("scripted window slot is idle");
+    }
+
     /// Arms a one-shot pipeline failure on the next debug-overlay draw.
     ///
     /// # Panics

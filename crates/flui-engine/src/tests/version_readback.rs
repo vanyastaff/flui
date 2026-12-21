@@ -19,6 +19,7 @@ use flui_painting::styling::Color;
 use flui_painting::{Canvas, paint::Paint};
 
 use crate::frame::damage::FramePlan;
+use crate::frame::region_cost::RegionShape;
 use crate::headless::RetainedCapture;
 use crate::record::cache::admission::DRAWS_TO_ADMIT;
 
@@ -490,6 +491,7 @@ fn region_frames_match_a_full_frame() {
         return;
     };
     let mut partial = renderer.retained_capture((SIDE, SIDE)).expect("capture");
+    partial.pin_region_shape(Some(RegionShape::Rects));
     let mut corners = Corners::new();
     apply(
         &mut partial,
@@ -659,6 +661,7 @@ fn a_backdrop_effect_in_the_gap_between_a_regions_rects_is_left_alone() {
         return;
     };
     let mut partial = renderer.retained_capture((SIDE, SIDE)).expect("capture");
+    partial.pin_region_shape(Some(RegionShape::Rects));
     let mut owner = SceneOwner::new();
     let boxes: [SceneNodeId; 2] = {
         let mut writer = owner.writer();
@@ -904,6 +907,7 @@ fn a_backdrop_group_outside_the_damage_still_captures_at_its_first_member() {
     ] {
         let group = flui_layer::BackdropGroupKey::new();
         let mut partial = renderer.retained_capture((SIDE, SIDE)).expect("capture");
+        partial.pin_region_shape(Some(RegionShape::Rects));
         let mut owner = SceneOwner::new();
         let nodes: [SceneNodeId; 2] = {
             let mut writer = owner.writer();

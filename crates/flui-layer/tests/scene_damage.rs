@@ -1924,10 +1924,9 @@ pub(crate) fn shared_chain_reads_damage_as_each_entry_read_alone() {
     );
 }
 
-/// Whether the chunk at `at` can land in `rect`, asked of a cull of its own;
-/// `false` for an address that names no chunk.
+/// Whether the chunk at `at` can land in `rect`, asked of a cull of its own.
 fn chunk_meets(version: &SceneVersion, rect: Rect<f64>, at: EntryAddress) -> bool {
-    version.subtree_cull(rect).rects_met_by_chunk(at, &[rect]) == 1
+    version.subtree_cull(rect).chunks_missed(at) == 0
 }
 
 /// Asks `cull` about each slot and chunk under `node` in paint order,
@@ -1964,26 +1963,11 @@ fn walk_cull(
                     entry: EntryIndex::try_from(position).expect("a small content"),
                 };
                 let walked = cull.chunks_missed(at) == 0;
-                let fresh = version.subtree_cull(rect).chunks_missed(at) == 0;
+                let fresh = chunk_meets(version, rect, at);
                 if walked != fresh {
                     return Err(format!("{at:?}: walked {walked}, fresh {fresh}"));
                 }
                 skipped.1 += u32::from(!walked);
-                // The rects a chunk meets, counted in walk order, are the
-                // rects whose own fresh cull it meets.
-                let rects = [
-                    rect,
-                    rect.translate_offset(Offset::new(rect.width() + 1.0, 0.0)),
-                    Rect::from_xywh(0.0, 0.0, 1.0, 1.0),
-                ];
-                let counted = cull.rects_met_by_chunk(at, &rects);
-                let fresh = rects
-                    .iter()
-                    .filter(|&&each| chunk_meets(version, each, at))
-                    .count();
-                if counted != fresh {
-                    return Err(format!("{at:?}: counted {counted}, fresh {fresh}"));
-                }
             }
             Entry::Effect { .. } => {}
         }
@@ -1993,9 +1977,7 @@ fn walk_cull(
 
 /// A cull asked in walk order, which keeps the chains of the path it walks,
 /// answers each slot and chunk as a cull asked about it alone (ADR-0304 §9);
-/// a chunk lands through its node's placement, and an address that names no
-/// chunk meets nothing; the rects it counts a chunk meeting are the rects whose
-/// own cull it meets.
+/// a chunk lands through its node's placement.
 pub(crate) fn a_cull_asked_in_walk_order_answers_as_one_asked_alone() {
     let mut skipped = (0_u32, 0_u32);
     for case in 0..2_000_u64 {
@@ -2023,8 +2005,7 @@ pub(crate) fn a_cull_asked_in_walk_order_answers_as_one_asked_alone() {
          one or asked a chunk it left out: {skipped:?}"
     );
 
-    // A chunk lands through its node's chain, and an address that names no
-    // chunk of the version meets nothing.
+    // A chunk lands through its node's chain.
     let mut owner = SceneOwner::new();
     let mut writer = owner.writer();
     let root = writer.current().root();
@@ -2063,24 +2044,6 @@ pub(crate) fn a_cull_asked_in_walk_order_answers_as_one_asked_alone() {
     );
     assert!(chunk_meets(version, drawn, at(root, 0)));
     assert!(!chunk_meets(version, moved, at(root, 0)));
-    let everywhere = Rect::from_xywh(0.0, 0.0, 200.0, 20.0);
-    let mut cull = version.subtree_cull(everywhere);
-    assert_eq!(
-        cull.rects_met_by_chunk(at(root, 1), &[everywhere]),
-        0,
-        "a slot is no chunk"
-    );
-    assert_eq!(
-        cull.rects_met_by_chunk(at(root, 2), &[everywhere]),
-        0,
-        "past the content's end"
-    );
-    let mut other = SceneOwner::new();
-    let stranger = other.writer().current().root();
-    assert!(
-        cull.rects_met_by_chunk(at(stranger, 0), &[everywhere]) == 0,
-        "a node of another lineage"
-    );
 }
 
 /// A node under a clip whose fractional edge covers a pixel in part is
@@ -2703,7 +2666,6 @@ fn long_content(rng: &mut Rng) -> SceneOwner {
 /// of the first, so a walk that steps over the run opens and closes no
 /// effect it would have met (ADR-0304 §9); a long run, under the boundary
 /// itself or under one effect, takes a test per block rather than per chunk.
-/// A content's command count is the sum of its chunks'.
 pub(crate) fn a_cull_skips_a_run_of_chunks_only_where_it_skips_each() {
     let (mut runs, mut blocks) = (0_usize, 0_usize);
     for case in 0..300_u64 {
@@ -2714,14 +2676,6 @@ pub(crate) fn a_cull_skips_a_run_of_chunks_only_where_it_skips_each() {
         let root = version.root();
         let content = version.node(root).expect("the root").content();
         let entries = content.entries();
-        let summed: u64 = entries
-            .iter()
-            .map(|entry| match entry {
-                Entry::Chunk { chunk, .. } => chunk.commands().len() as u64,
-                Entry::Effect { .. } | Entry::Slot { .. } => 0,
-            })
-            .sum();
-        assert_eq!(content.commands(), summed, "case {case}: the command count");
         let rect = rng.rect();
         let at = |position: usize| EntryAddress {
             node: root,
