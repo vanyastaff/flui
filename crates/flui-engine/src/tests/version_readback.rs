@@ -2554,6 +2554,51 @@ fn a_cached_chunk_draws_its_paths_at_four_samples() {
     );
     assert_eq!(replayed.counters.gpu.sample_downgrades, 0);
     assert_eq!(pixels_differing(&recorded.pixels, &replayed.pixels), 0);
+
+    // Reintegrated layer: an `OpacityLayer(1.0)` holding a path reintegrates
+    // into its parent segment and still draws the path at four samples with
+    // pixels identical to the path drawn directly without the wrapper.
+    let build_layer_scene = |wrap_opacity_one: bool| {
+        let mut canvas = Canvas::new();
+        paint_triangle(&mut canvas, Offset::new(24.0, 24.0));
+        let mut builder = flui_layer::SceneBuilder::new();
+        if wrap_opacity_one {
+            builder.push_opacity(1.0);
+        }
+        builder.add_picture(canvas.finish());
+        if wrap_opacity_one {
+            builder.pop();
+        }
+        builder.build()
+    };
+    let direct_scene = build_layer_scene(false);
+    let reintegrated_scene = build_layer_scene(true);
+    let mut direct_cap = renderer.retained_capture((SIDE, SIDE)).expect("direct");
+    direct_cap
+        .render_scene(&direct_scene)
+        .expect("direct scene renders");
+    let direct_pixels = direct_cap.read_rgba().expect("direct readback");
+    let direct_gpu = direct_cap.counters().gpu;
+
+    let mut reintegrated_cap = renderer
+        .retained_capture((SIDE, SIDE))
+        .expect("reintegrated");
+    reintegrated_cap
+        .render_scene(&reintegrated_scene)
+        .expect("reintegrated scene renders");
+    let reintegrated_pixels = reintegrated_cap.read_rgba().expect("reintegrated readback");
+    let reintegrated_gpu = reintegrated_cap.counters().gpu;
+
+    assert!(
+        direct_gpu.multisample_passes > 0,
+        "precondition: direct path draws at four samples"
+    );
+    assert_eq!(
+        reintegrated_gpu.multisample_passes, direct_gpu.multisample_passes,
+        "reintegrated layer draws its path at four samples"
+    );
+    assert_eq!(reintegrated_gpu.sample_downgrades, 0);
+    assert_eq!(pixels_differing(&direct_pixels, &reintegrated_pixels), 0);
 }
 
 /// A boundary the pipeline repaints for one render object keeps the

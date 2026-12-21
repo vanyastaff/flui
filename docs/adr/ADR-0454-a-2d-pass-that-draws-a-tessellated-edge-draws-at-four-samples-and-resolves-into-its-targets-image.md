@@ -502,6 +502,15 @@ it stays as it is.
   exceeds the tile's by at most 0.25 ms at 1920x1080 and 1 ms at 3840x2160. If it misses, it
   does not merge, and a record that supersedes this one weighs options 10 and 3 and rewrites the
   headers that name this record. The bench group stays, so the measurement can run again.
+  Measured at `192f6db860` on Windows 11 with an NVIDIA GeForce RTX 3070 Ti (Direct3D 12, driver
+  `32.0.16.1088`, `transient_saves_memory: false`, Criterion 100 samples, CPU encode plus GPU
+  submit and wait):
+  `dense_1920x1080` 625.05 us (95% CI 598.36 to 652.85 us),
+  `sparse_1920x1080` 282.57 us (273.59 to 292.52 us),
+  `dense_3840x2160` 324.21 us (311.97 to 337.16 us),
+  `sparse_3840x2160` 123.61 us (119.69 to 127.96 us).
+  Historical `3fbc92e64b` / `045982d477` baselines and lavapipe runs were not collected on this
+  host.
 - `path_edges_match_the_coverage_oracle` in `crates/flui-engine/src/tests/path_coverage_readback.rs`:
   a 6x6 px fill, a 300 px fill rotated 17°, a self-intersecting star under even-odd and nonzero,
   strokes 0.25, 0.5, 1 and 3 px wide at 0°, 17° and 45° in `SrcOver` with a shader (so they

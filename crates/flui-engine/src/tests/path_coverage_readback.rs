@@ -1,11 +1,13 @@
 //! GPU readback and frame-work confirmation tests for 4x MSAA on 2D content
-//! targets (ADR-0454, T1).
+//! targets (ADR-0454).
 
 use flui_foundation::geometry::{Offset, Point, RRect, Rect};
 use flui_layer::SceneBuilder;
 use flui_painting::{
     Canvas,
-    paint::{BlendMode, DashPattern, Paint, Path, PathFillType, Shader, TileMode},
+    paint::{
+        BlendMode, Clip, ClipOp, DashPattern, Image, Paint, Path, PathFillType, Shader, TileMode,
+    },
     styling::Color,
 };
 
@@ -105,8 +107,8 @@ fn path_edges_match_the_coverage_oracle() {
         "NonZero pentagram centre must be filled"
     );
 
-    // 2. Thin strokes (0.25, 0.5, 1.0, 3.0 px) + hairline + dashed stroke.
-    for width in [0.25_f64, 0.5, 1.0, 3.0] {
+    // 2. Thin strokes (0.25, 0.5, 1.0, 3.0 px) + hairline (0.0 px) + dashed stroke.
+    for width in [0.0_f64, 0.25, 0.5, 1.0, 3.0] {
         let stroke_rgba = render_canvas(&renderer, (64, 64), |canvas| {
             canvas.draw_rect(
                 Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
@@ -117,30 +119,81 @@ fn path_edges_match_the_coverage_oracle() {
             path.line_to(Point::new(56.0, 32.0));
             canvas.draw_path(&path, &Paint::stroke(Color::WHITE, width));
         });
+        let expected_width = if width == 0.0 { 1.0 } else { width };
         // Sum normalized red channel across column x = 32 (cross-section of the horizontal stroke).
         let summed: f64 = (24..40)
             .map(|y| f64::from(pixel(&stroke_rgba, 64, 32, y)[0]) / 255.0)
             .sum();
         assert!(
-            (summed - width).abs() <= 0.15,
-            "stroke width {width}: integrated cross-section {summed:.3} must be within 0.15 of {width}"
+            (summed - expected_width).abs() <= 0.15,
+            "stroke width {width}: integrated cross-section {summed:.3} must be within 0.15 of {expected_width}"
         );
     }
 
-    // 3. Sloped 17 deg stroke and dashed stroke must produce fractional coverage.
+    // 3. 300 px fill rotated 17 deg: every edge holds all three 4x MSAA
+    // fractional levels (1/4, 1/2, 3/4) and matches the 8x8 coverage oracle
+    // within mean error 1/8.
+    let fill_angle = 17.0_f32.to_radians();
+    let (fill_w, fill_h) = (384_u32, 256_u32);
+    let (fill_cx, fill_cy) = (192.0_f32, 128.0_f32);
+    let (half_w, half_h) = (150.0_f32, 48.0_f32);
+    let rot_corners = [
+        (-half_w, -half_h),
+        (half_w, -half_h),
+        (half_w, half_h),
+        (-half_w, half_h),
+    ]
+    .map(|(lx, ly)| {
+        let (sin_a, cos_a) = fill_angle.sin_cos();
+        (
+            fill_cx + lx * cos_a - ly * sin_a,
+            fill_cy + lx * sin_a + ly * cos_a,
+        )
+    });
+    let rotated_fill_rgba = render_canvas(&renderer, (fill_w, fill_h), |canvas| {
+        canvas.draw_rect(
+            Rect::from_xywh(0.0, 0.0, f64::from(fill_w), f64::from(fill_h)),
+            &Paint::fill(Color::BLACK),
+        );
+        let mut poly = Path::new();
+        for (i, &(px, py)) in rot_corners.iter().enumerate() {
+            let pt = Point::new(f64::from(px), f64::from(py));
+            if i == 0 {
+                poly.move_to(pt);
+            } else {
+                poly.line_to(pt);
+            }
+        }
+        poly.close();
+        canvas.draw_path(&poly, &Paint::fill(Color::WHITE));
+    });
+    assert_four_sample_levels_and_oracle(
+        &rotated_fill_rgba,
+        fill_w,
+        fill_h,
+        "300 px 17 deg fill",
+        |px, py| inside_rotated_rect(px - fill_cx, py - fill_cy, half_w, half_h, fill_angle),
+    );
+
+    // 4. Sloped 17 deg stroke and dashed stroke: fractional levels (1/4, 1/2,
+    // 3/4) and oracle error <= 1/8 on the solid 17 deg stroke.
+    let angle_deg = 17.0_f64;
+    let angle = angle_deg.to_radians();
+    let stroke_len = 70.0_f64;
+    let stroke_width = 2.0_f64;
+    let stroke_start = Point::new(12.0, 20.0);
     let sloped_rgba = render_canvas(&renderer, (96, 96), |canvas| {
         canvas.draw_rect(
             Rect::from_xywh(0.0, 0.0, 96.0, 96.0),
             &Paint::fill(Color::BLACK),
         );
-        let angle = 17.0_f64.to_radians();
         let mut line = Path::new();
-        line.move_to(Point::new(12.0, 20.0));
+        line.move_to(stroke_start);
         line.line_to(Point::new(
-            12.0 + 70.0 * angle.cos(),
-            20.0 + 70.0 * angle.sin(),
+            stroke_start.x + stroke_len * angle.cos(),
+            stroke_start.y + stroke_len * angle.sin(),
         ));
-        canvas.draw_path(&line, &Paint::stroke(Color::WHITE, 2.0));
+        canvas.draw_path(&line, &Paint::stroke(Color::WHITE, stroke_width));
 
         let mut dashed = Path::new();
         dashed.move_to(Point::new(12.0, 60.0));
@@ -152,15 +205,158 @@ fn path_edges_match_the_coverage_oracle() {
         dash_paint.dash_pattern = Some(DashPattern::new(vec![8.0, 6.0], 0.0));
         canvas.draw_path(&dashed, &dash_paint);
     });
+    let mid_x = (stroke_start.x + 0.5 * stroke_len * angle.cos()) as f32;
+    let mid_y = (stroke_start.y + 0.5 * stroke_len * angle.sin()) as f32;
+    assert_four_sample_levels_and_oracle(&sloped_rgba, 96, 52, "17 deg stroke", |px, py| {
+        inside_rotated_rect(
+            px - mid_x,
+            py - mid_y,
+            (stroke_len * 0.5) as f32,
+            (stroke_width * 0.5) as f32,
+            angle as f32,
+        )
+    });
     let sloped_ref = &sloped_rgba;
-    let sloped_fractional = (0..96)
-        .flat_map(|y| (0..96).map(move |x| pixel(sloped_ref, 96, x, y)[0]))
+    let dashed_fractional = (54..96_u32)
+        .flat_map(|y| (0..96_u32).map(move |x| pixel(sloped_ref, 96, x, y)[0]))
         .filter(|&r| r > 0 && r < 255)
         .count();
     assert!(
-        sloped_fractional >= 20,
-        "17 deg solid + dashed strokes must have antialiased edge pixels, got {sloped_fractional}"
+        dashed_fractional >= 12,
+        "17 deg dashed stroke must have antialiased edge pixels, got {dashed_fractional}"
     );
+
+    // 5. A rotated image quad in a pass holding a path matches the oracle at
+    // its edge (ADR-0454 §6).
+    let img_white = Image::from_rgba8(16, 16, vec![255; 16 * 16 * 4]);
+    let (img_cx, img_cy) = (64.0_f32, 64.0_f32);
+    let (img_hw, img_hh) = (24.0_f32, 16.0_f32);
+    let rotated_img_rgba = render_canvas(&renderer, (128, 128), |canvas| {
+        canvas.draw_rect(
+            Rect::from_xywh(0.0, 0.0, 128.0, 128.0),
+            &Paint::fill(Color::BLACK),
+        );
+        // A small path in the corner promotes the pass to four samples.
+        let mut corner = Path::new();
+        corner.move_to(Point::new(2.0, 2.0));
+        corner.line_to(Point::new(10.0, 3.0));
+        corner.line_to(Point::new(3.0, 10.0));
+        corner.close();
+        canvas.draw_path(&corner, &Paint::fill(Color::BLUE));
+
+        canvas.save();
+        canvas.translate(f64::from(img_cx), f64::from(img_cy));
+        canvas.rotate(f64::from(fill_angle));
+        canvas.draw_image(
+            img_white,
+            Rect::from_xywh(
+                f64::from(-img_hw),
+                f64::from(-img_hh),
+                f64::from(img_hw * 2.0),
+                f64::from(img_hh * 2.0),
+            ),
+            None,
+        );
+        canvas.restore();
+    });
+    assert_four_sample_levels_and_oracle(
+        &rotated_img_rgba,
+        128,
+        128,
+        "17 deg rotated image in path pass",
+        |px, py| {
+            // Restrict the check away from the corner path (x < 16, y < 16).
+            if px < 16.0 && py < 16.0 {
+                return false;
+            }
+            inside_rotated_rect(px - img_cx, py - img_cy, img_hw, img_hh, fill_angle)
+        },
+    );
+}
+
+/// Checks that a white-on-black shape's edge holds all three 4x MSAA
+/// fractional levels (1/4, 1/2, 3/4) and has mean error <= 1/8 against the
+/// 8x8 coverage oracle.
+fn assert_four_sample_levels_and_oracle(
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    label: &str,
+    inside: impl Fn(f32, f32) -> bool,
+) {
+    let mut seen_quarter = false;
+    let mut seen_half = false;
+    let mut seen_three_quarters = false;
+    let mut edge_pixels = 0_u32;
+    let mut summed_error = 0.0_f64;
+
+    for y in 0..height {
+        for x in 0..width {
+            let coverage = f64::from(super::aa_oracle::analytic_coverage(
+                x as f32 + 0.5,
+                y as f32 + 0.5,
+                &inside,
+            ));
+            if !(0.05..=0.95).contains(&coverage) {
+                continue;
+            }
+            let r = pixel(rgba, width, x, y)[0];
+            if r.abs_diff(64) <= 2 {
+                seen_quarter = true;
+            }
+            if r.abs_diff(128) <= 2 {
+                seen_half = true;
+            }
+            if r.abs_diff(191) <= 2 {
+                seen_three_quarters = true;
+            }
+            let actual = f64::from(r) / 255.0;
+            summed_error += (actual - coverage).abs();
+            edge_pixels += 1;
+        }
+    }
+    assert!(
+        edge_pixels >= 20,
+        "{label}: precondition, expected >= 20 edge pixels, got {edge_pixels}"
+    );
+    assert!(
+        seen_quarter && seen_half && seen_three_quarters,
+        "{label}: 17 deg edge must hold all three 4x MSAA fractional levels (1/4={seen_quarter}, 1/2={seen_half}, 3/4={seen_three_quarters})"
+    );
+    let mean_error = summed_error / f64::from(edge_pixels);
+    assert!(
+        mean_error <= 1.0 / 8.0,
+        "{label}: edge mean error against 8x8 oracle {mean_error:.4} exceeds 1/8"
+    );
+}
+
+/// Analytic inside-test for a rect centred at the origin with half-extents
+/// `(half_w, half_h)`, rotated clockwise by `angle_rad` in Y-down screen space.
+fn inside_rotated_rect(px: f32, py: f32, half_w: f32, half_h: f32, angle_rad: f32) -> bool {
+    let (sin_a, cos_a) = angle_rad.sin_cos();
+    let lx = cos_a * px + sin_a * py;
+    let ly = -sin_a * px + cos_a * py;
+    lx.abs() <= half_w && ly.abs() <= half_h
+}
+
+/// Analytic inside-test for a rounded rectangle with uniform corner radii
+/// `(rx, ry)`.
+fn inside_rrect(rect: Rect<f64>, rx: f32, ry: f32, px: f32, py: f32) -> bool {
+    let left = rect.left() as f32;
+    let top = rect.top() as f32;
+    let right = rect.right() as f32;
+    let bottom = rect.bottom() as f32;
+    if px < left || px > right || py < top || py > bottom {
+        return false;
+    }
+    let dx = (left + rx - px).max(px - (right - rx)).max(0.0);
+    let dy = (top + ry - py).max(py - (bottom - ry)).max(0.0);
+    if dx == 0.0 && dy == 0.0 {
+        return true;
+    }
+    let nx = dx / rx;
+    let ny = dy / ry;
+    nx * nx + ny * ny <= 1.0
 }
 
 /// A stroke drawn by `draw` over a 64 px square of `backdrop`, read back as
@@ -398,12 +594,18 @@ fn thin_strokes_follow_the_stroke_rule() {
 }
 
 /// All 29 blend modes (14 Porter-Duff + 15 advanced) render with antialiased
-/// coverage on a sloped path edge (ADR-0454 §4).
+/// coverage on a sloped path edge over a two-colour backdrop, both unclipped
+/// and under a rounded clip, on the native device and on a device without
+/// `DUAL_SOURCE_BLENDING`. The right backdrop half and foreground red channels
+/// sum past 1 so `Plus` saturates per sample before coverage averaging
+/// (ADR-0454 §4).
 #[test]
 fn every_blend_mode_covers_a_path_edge() {
-    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+    let Some(native) = crate::tests::support::renderer_or_skip() else {
         return;
     };
+    let portable = pollster::block_on(native.without_dual_source_blending())
+        .expect("portable twin without dual-source blending");
     let all_modes = [
         BlendMode::Clear,
         BlendMode::Src,
@@ -437,8 +639,14 @@ fn every_blend_mode_covers_a_path_edge() {
     ];
     assert_eq!(all_modes.len(), 29);
 
-    let bg = Color::rgba(60, 140, 210, 255);
+    // Two-colour backdrop: left half (x < 32) cool blue, right half (x >= 32)
+    // warm red-orange whose red channel (190) plus premultiplied fg red (~173)
+    // exceeds 255 so `Plus` saturates per sample.
+    let bg_left = Color::rgba(60, 140, 210, 255);
+    let bg_right = Color::rgba(190, 90, 50, 255);
     let fg = Color::rgba(220, 80, 40, 200);
+    let clip_rect = Rect::from_ltrb(18.0, 16.0, 42.0, 40.0);
+    let clip_rrect = RRect::from_rect_xy(clip_rect, 6.0, 6.0);
 
     let mut tri = Path::new();
     for (index, &(x, y)) in TRIANGLE.iter().enumerate() {
@@ -451,71 +659,173 @@ fn every_blend_mode_covers_a_path_edge() {
     }
     tri.close();
 
-    for mode in all_modes {
-        let rgba = render_canvas(&renderer, (64, 64), |canvas| {
-            canvas.draw_rect(Rect::from_xywh(0.0, 0.0, 64.0, 64.0), &Paint::fill(bg));
-            canvas.draw_path(&tri, &Paint::fill(fg).with_blend_mode(mode));
-        });
-        // Outside pixel must remain untouched backdrop (even for Replacing/Masking
-        // modes like Clear, Src, SrcIn, DstIn, Modulate).
-        let outside = pixel(&rgba, 64, 2, 2);
-        assert_eq!(
-            outside,
-            [60, 140, 210, 255],
-            "{mode:?}: pixel outside path must keep backdrop intact"
-        );
-        // Interior pixel at (30, 28) should match CPU `Color::blend` (premultiplied).
-        let interior = pixel(&rgba, 64, 30, 28);
+    let expected_premul = |mode: BlendMode, bg: Color| -> [u8; 4] {
         let expected_color = fg.blend(bg, mode);
         let [er, eg, eb, ea] = expected_color.to_rgba_f32_array();
-        let exp = [
+        [
             (er * ea * 255.0).round() as u8,
             (eg * ea * 255.0).round() as u8,
             (eb * ea * 255.0).round() as u8,
             (ea * 255.0).round() as u8,
-        ];
-        let max_err = (0..4)
-            .map(|c| interior[c].abs_diff(exp[c]))
-            .max()
-            .unwrap_or(0);
-        assert!(
-            max_err <= 4,
-            "{mode:?}: interior {interior:?} diverged from expected {exp:?} by {max_err}"
-        );
+        ]
+    };
 
-        // Each edge pixel is the blend interpolated by the oracle's coverage,
-        // `c * B(s, d) + (1 - c) * d` in premultiplied terms (ADR-0103).
-        let backdrop = [60.0, 140.0, 210.0, 255.0];
-        let mut edge_pixels = 0_u32;
-        let mut summed_error = 0.0_f64;
-        for y in 0..64_u32 {
-            for x in 0..64_u32 {
-                let coverage = f64::from(super::aa_oracle::analytic_coverage(
-                    x as f32 + 0.5,
-                    y as f32 + 0.5,
-                    |px, py| inside_triangle(&TRIANGLE, px, py),
-                ));
-                if !(0.05..=0.95).contains(&coverage) {
-                    continue;
+    for (device_label, renderer, has_dual_source) in [
+        ("native", &native, native.supports_dual_source_blending()),
+        ("portable", &portable, false),
+    ] {
+        for clipped in [false, true] {
+            let clip_label = if clipped { "clipped" } else { "unclipped" };
+            for mode in all_modes {
+                let rgba = render_canvas(renderer, (64, 64), |canvas| {
+                    canvas.draw_rect(Rect::from_xywh(0.0, 0.0, 32.0, 64.0), &Paint::fill(bg_left));
+                    canvas.draw_rect(
+                        Rect::from_xywh(32.0, 0.0, 32.0, 64.0),
+                        &Paint::fill(bg_right),
+                    );
+                    if clipped {
+                        canvas.save();
+                        canvas.clip_rrect_with(clip_rrect, ClipOp::Intersect, Clip::AntiAlias);
+                    }
+                    canvas.draw_path(&tri, &Paint::fill(fg).with_blend_mode(mode));
+                    if clipped {
+                        canvas.restore();
+                    }
+                });
+
+                // Outside pixels on both halves must remain untouched backdrop.
+                assert_eq!(
+                    pixel(&rgba, 64, 2, 2),
+                    [60, 140, 210, 255],
+                    "{device_label}/{clip_label}/{mode:?}: left outside pixel must keep backdrop"
+                );
+                assert_eq!(
+                    pixel(&rgba, 64, 60, 2),
+                    [190, 90, 50, 255],
+                    "{device_label}/{clip_label}/{mode:?}: right outside pixel must keep backdrop"
+                );
+
+                // Interior pixels on both backdrop halves (both inside clip_rrect).
+                let exp_left = expected_premul(mode, bg_left);
+                let exp_right = expected_premul(mode, bg_right);
+                for (side, (px, py), exp) in [
+                    ("left", (26_u32, 28_u32), exp_left),
+                    ("right", (36_u32, 28_u32), exp_right),
+                ] {
+                    let interior = pixel(&rgba, 64, px, py);
+                    let max_err = (0..4)
+                        .map(|c| interior[c].abs_diff(exp[c]))
+                        .max()
+                        .unwrap_or(0);
+                    assert!(
+                        max_err <= 4,
+                        "{device_label}/{clip_label}/{mode:?} ({side}): interior {interior:?} diverged from expected {exp:?} by {max_err}"
+                    );
                 }
-                let at = pixel(&rgba, 64, x, y);
-                let error = (0..4)
-                    .map(|c| {
-                        let expected =
-                            coverage * f64::from(exp[c]) + (1.0 - coverage) * backdrop[c];
-                        (f64::from(at[c]) - expected).abs() / 255.0
-                    })
-                    .fold(0.0_f64, f64::max);
-                summed_error += error;
-                edge_pixels += 1;
+
+                // A clipped draw that routes through portable isolation draws the
+                // path's own edge at 1 sample while keeping analytic clip coverage
+                // (ADR-0454 §4).
+                let uses_portable_isolation = clipped
+                    && (matches!(mode, BlendMode::Plus)
+                        || (!has_dual_source
+                            && matches!(
+                                mode,
+                                BlendMode::Clear
+                                    | BlendMode::Src
+                                    | BlendMode::SrcIn
+                                    | BlendMode::DstIn
+                                    | BlendMode::SrcOut
+                                    | BlendMode::DstAtop
+                                    | BlendMode::Modulate
+                            )));
+
+                let mut edge_pixels = 0_u32;
+                let mut summed_error = 0.0_f64;
+                let mut plus_saturated_edge_checked = 0_u32;
+                for y in 0..64_u32 {
+                    for x in 0..64_u32 {
+                        // Skip the vertical seam between the two backdrop halves.
+                        if x == 31 || x == 32 {
+                            continue;
+                        }
+                        let coverage = f64::from(super::aa_oracle::analytic_coverage(
+                            x as f32 + 0.5,
+                            y as f32 + 0.5,
+                            |px, py| {
+                                inside_triangle(&TRIANGLE, px, py)
+                                    && (!clipped || inside_rrect(clip_rect, 6.0, 6.0, px, py))
+                            },
+                        ));
+                        if !(0.05..=0.95).contains(&coverage) {
+                            continue;
+                        }
+                        let (exp, backdrop) = if x < 32 {
+                            (exp_left, [60.0, 140.0, 210.0, 255.0])
+                        } else {
+                            (exp_right, [190.0, 90.0, 50.0, 255.0])
+                        };
+                        let at = pixel(&rgba, 64, x, y);
+                        let error = (0..4)
+                            .map(|c| {
+                                let expected =
+                                    coverage * f64::from(exp[c]) + (1.0 - coverage) * backdrop[c];
+                                (f64::from(at[c]) - expected).abs() / 255.0
+                            })
+                            .fold(0.0_f64, f64::max);
+                        summed_error += error;
+                        edge_pixels += 1;
+
+                        // On the right backdrop half for `Plus`, clamping before
+                        // coverage gives `c * 255 + (1 - c) * 190`, strictly below
+                        // 255 when coverage is around 0.5, whereas clamping after
+                        // coverage would saturate to 255.
+                        if mode == BlendMode::Plus && x >= 33 && (0.35..=0.65).contains(&coverage) {
+                            let check_pixel = if uses_portable_isolation {
+                                // In portable isolation the path edge is 1-sample while
+                                // the rounded clip edge is analytic: pick pixels strictly
+                                // inside the triangle so coverage comes from the clip.
+                                super::aa_oracle::analytic_coverage(
+                                    x as f32 + 0.5,
+                                    y as f32 + 0.5,
+                                    |px, py| inside_triangle(&TRIANGLE, px, py),
+                                ) >= 0.99
+                            } else {
+                                true
+                            };
+                            if check_pixel {
+                                assert!(
+                                    at[0] < 250,
+                                    "{device_label}/{clip_label}/Plus at ({x}, {y}) cov={coverage:.2}: red {} saturated after coverage instead of before",
+                                    at[0]
+                                );
+                                plus_saturated_edge_checked += 1;
+                            }
+                        }
+                    }
+                }
+                assert!(
+                    edge_pixels >= 30,
+                    "{device_label}/{clip_label}/{mode:?}: precondition, expected >= 30 edge pixels, got {edge_pixels}"
+                );
+                let mean_error = summed_error / f64::from(edge_pixels);
+                let max_mean_error = if uses_portable_isolation {
+                    0.28
+                } else {
+                    1.0 / 8.0
+                };
+                assert!(
+                    mean_error <= max_mean_error,
+                    "{device_label}/{clip_label}/{mode:?}: edge pixels' mean error against the oracle {mean_error:.3} > {max_mean_error:.3}"
+                );
+                if mode == BlendMode::Plus {
+                    assert!(
+                        plus_saturated_edge_checked > 0,
+                        "{device_label}/{clip_label}/Plus: precondition, expected at least one saturating mid-coverage edge pixel"
+                    );
+                }
             }
         }
-        assert!(edge_pixels >= 40, "precondition: the triangle has an edge");
-        let mean_error = summed_error / f64::from(edge_pixels);
-        assert!(
-            mean_error <= 1.0 / 8.0,
-            "{mode:?}: edge pixels' mean error against the oracle {mean_error:.3}"
-        );
     }
 }
 
