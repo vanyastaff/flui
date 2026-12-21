@@ -413,8 +413,10 @@ impl super::FramePainter {
     /// shape is the draw of that shape (`record::path_shape::PathShape`): a
     /// rectangle, an oval, a rounded rectangle whose radii fit its box
     /// (`BoxCorners::of_unbuilt`), or a rounded superellipse with circular
-    /// corners. Any other path, and any other paint of such a path, takes the
-    /// path route below.
+    /// corners. A gradient or solid shader fill (antialiased, `SrcOver`, no
+    /// mask filter) of a non-empty rectangle or fitted rounded rectangle also
+    /// dispatches through `draw_rect` or `draw_rrect`. Any other path, and any
+    /// other paint of such a path, takes the path route below.
     ///
     /// The path is tessellated by lyon into a triangle mesh for filled paths or
     /// a stroke quad-mesh for stroked paths.  For `SrcOver` blend mode the mesh
@@ -453,20 +455,38 @@ impl super::FramePainter {
         if paint.style == flui_painting::paint::PaintStyle::Fill
             && paint.blend_mode == flui_painting::paint::BlendMode::SrcOver
             && paint.anti_alias
-            && !paint.has_shader()
         {
             use crate::record::path_shape::PathShape;
-            match PathShape::of(path) {
-                Some(PathShape::Rect(rect)) => return self.draw_rect(rect, paint),
-                Some(PathShape::RRect(rrect)) => return self.draw_rrect(rrect, paint),
-                Some(PathShape::RSuperellipse(rse)) => {
-                    return self.draw_rsuperellipse(rse, paint);
+            let gradient_or_solid_shader = paint.shader.as_ref().is_some_and(|shader| {
+                matches!(
+                    shader.unwrap_color_space().0,
+                    flui_painting::paint::Shader::LinearGradient { .. }
+                        | flui_painting::paint::Shader::RadialGradient { .. }
+                        | flui_painting::paint::Shader::SweepGradient { .. }
+                        | flui_painting::paint::Shader::Solid { .. }
+                )
+            });
+            if !paint.has_shader() {
+                match PathShape::of(path) {
+                    Some(PathShape::Rect(rect)) => return self.draw_rect(rect, paint),
+                    Some(PathShape::RRect(rrect)) => return self.draw_rrect(rrect, paint),
+                    Some(PathShape::RSuperellipse(rse)) => {
+                        return self.draw_rsuperellipse(rse, paint);
+                    }
+                    Some(PathShape::Oval(bounds)) => return self.draw_oval(bounds, paint),
+                    // A rounded rectangle whose radii exceed its sides (or with no
+                    // area) stays on the path route: `BoxCorners::of_unbuilt` does
+                    // not normalize radii before fill.
+                    Some(PathShape::UnfittedRRect(_)) | None => {}
                 }
-                Some(PathShape::Oval(bounds)) => return self.draw_oval(bounds, paint),
-                // A rounded rectangle whose radii exceed its sides (or with no
-                // area) stays on the path route: `BoxCorners::of_unbuilt` does
-                // not normalize radii before fill.
-                Some(PathShape::UnfittedRRect(_)) | None => {}
+            } else if gradient_or_solid_shader && paint.mask_filter.is_none() {
+                match PathShape::of(path) {
+                    Some(PathShape::Rect(rect)) if rect.width() > 0.0 && rect.height() > 0.0 => {
+                        return self.draw_rect(rect, paint);
+                    }
+                    Some(PathShape::RRect(rrect)) => return self.draw_rrect(rrect, paint),
+                    _ => {}
+                }
             }
         }
         let super::RecordBorrows {
