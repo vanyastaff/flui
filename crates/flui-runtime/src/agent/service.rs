@@ -63,6 +63,10 @@ pub struct ServiceConfig {
     /// Whether the app's windows journal their backend, so a recording may hold the `native`
     /// layer: the hello lists it in `capabilities.record` then (ADR-0288 §11).
     pub records_native: bool,
+    /// Whether the host draws pixels and serves `window.screenshot` (ADR-0472 §4).
+    /// Headless hosts set this to `false` so `window.screenshot` is neither
+    /// advertised in `capabilities.methods` nor dispatched.
+    pub serves_window_screenshot: bool,
 }
 
 impl fmt::Debug for ServiceConfig {
@@ -73,6 +77,7 @@ impl fmt::Debug for ServiceConfig {
             .field("limits", &self.limits)
             .field("on_driver_gone", &self.on_driver_gone.is_some())
             .field("records_native", &self.records_native)
+            .field("serves_window_screenshot", &self.serves_window_screenshot)
             .finish()
     }
 }
@@ -138,6 +143,7 @@ pub(super) struct Shared {
     pub(super) app: AppDescription,
     on_driver_gone: Option<Box<dyn Fn() + Send + Sync>>,
     pub(super) records_native: bool,
+    pub(super) serves_window_screenshot: bool,
     /// Taken by the conversation admitted as the driver, and given back when it ends. Locked
     /// only to read or swap the state, never across user code.
     driver: CrossThreadMutex<Seat>,
@@ -208,6 +214,7 @@ impl Service {
             limits,
             on_driver_gone,
             records_native,
+            serves_window_screenshot,
         } = config;
         Self {
             shared: Arc::new(Shared {
@@ -218,6 +225,7 @@ impl Service {
                 app,
                 on_driver_gone,
                 records_native,
+                serves_window_screenshot,
                 driver: CrossThreadMutex::new(Seat::Free),
                 stopped: AtomicBool::new(false),
                 live: AtomicUsize::new(0),

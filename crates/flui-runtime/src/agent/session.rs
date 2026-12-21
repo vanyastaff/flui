@@ -368,7 +368,7 @@ impl Session {
         }
         let mut capabilities = Capabilities::default();
         capabilities.paths = vec![InputPath::Semantic];
-        capabilities.methods = dispatch::served(hello.role);
+        capabilities.methods = dispatch::served(&self.shared, hello.role);
         if capabilities
             .methods
             .iter()
@@ -440,7 +440,7 @@ impl Session {
             self.refuse(&Line::answer(id, Err(error)));
             return;
         };
-        if !dispatch::serves(method) {
+        if !dispatch::serves(&self.shared, method) {
             self.refuse(&Line::answer(id, Err(dispatch::not_supported(method))));
             return;
         }

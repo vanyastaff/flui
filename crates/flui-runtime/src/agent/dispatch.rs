@@ -55,10 +55,15 @@ use super::service::Shared;
 const APPS_OWN: &[&str] = &[SessionHolds::NAME, WindowList::NAME];
 
 /// Whether the agent answers `method`: the app's own, or a window method this build's windows
-/// answer.
-pub(super) fn serves(method: &MethodRow) -> bool {
-    method.served_by == ServedBy::Agent
-        && (APPS_OWN.contains(&method.name) || crate::ui_runtime::window_answers(method.name))
+/// answer (`window.screenshot` only when the host draws pixels, ADR-0472 §4).
+pub(super) fn serves(shared: &Shared, method: &MethodRow) -> bool {
+    if method.served_by != ServedBy::Agent {
+        return false;
+    }
+    if method.name == flui_protocol::method::WindowScreenshot::NAME {
+        return shared.serves_window_screenshot;
+    }
+    APPS_OWN.contains(&method.name) || crate::ui_runtime::window_answers(method.name)
 }
 
 /// Whether a connection admitted as `role` may call `method`: the driver anything, an observer
@@ -73,10 +78,10 @@ pub(super) fn may_call(role: ClientRole, method: &MethodRow) -> bool {
 }
 
 /// The methods the agent answers a connection admitted as `role`, by wire name, in table order.
-pub(super) fn served(role: ClientRole) -> Vec<String> {
+pub(super) fn served(shared: &Shared, role: ClientRole) -> Vec<String> {
     METHODS
         .iter()
-        .filter(|method| serves(method) && may_call(role, method))
+        .filter(|method| serves(shared, method) && may_call(role, method))
         .map(|method| method.name.to_owned())
         .collect()
 }

@@ -309,6 +309,15 @@ pub fn measure_warm_timestamp_readback<R>(
     Some(ring.measure_warm_readback(armed, passes, measure))
 }
 
+/// Builds a [`GpuContext`](crate::GpuContext) on an offscreen hardware/software
+/// GPU adapter for snapshot and executor integration tests.
+///
+/// # Errors
+/// Returns [`Error`] when no GPU adapter or device is available.
+pub fn offscreen_gpu_context_for_testing() -> Result<crate::GpuContext> {
+    pollster::block_on(crate::GpuContext::offscreen(wgpu::Features::empty()))
+}
+
 /// Builds a [`GpuContext`](crate::GpuContext) on wgpu's no-op backend with no
 /// background warm-up worker and an initial `Rgba8Unorm` pipeline library, so
 /// allocation tests can measure [`GpuContext::step_warmup`](crate::GpuContext::step_warmup)
@@ -537,6 +546,39 @@ pub enum SlotCall {
     /// `apply_late_fault`: an asynchronous error scope answered with a GPU
     /// fault after its frame settled (ADR-0460 §1).
     LateFault(SlotId, flui_foundation::GpuFault),
+    /// `keep_next_image`: the next frame must draw in full into the retained
+    /// image (ADR-0472 §2).
+    KeepNextImage(SlotId),
+    /// `start_snapshot`: a ticketed snapshot copy was requested (ADR-0472 §1).
+    Snapshot(
+        SlotId,
+        crate::executor::SnapshotTicket,
+        Option<flui_foundation::geometry::DeviceRect>,
+    ),
+}
+
+/// How [`ScriptedSlots`] answers the next `start_snapshot` call (ADR-0472).
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub enum ScriptedSnapshot {
+    /// Answer immediately with `answer` (pixels or any `SnapshotRefusal`).
+    Immediate(crate::executor::SnapshotAnswer),
+    /// Hold the snapshot pending until
+    /// [`ScriptedSlots::complete_pending_snapshot`] resolves it or
+    /// `SNAPSHOT_MAP_DEADLINE` elapses.
+    Pending,
+    /// Hold the snapshot pending and drop its waker, simulating wgpu dropping
+    /// a `map_async` callback during `Surface::configure` so it times out at
+    /// `SNAPSHOT_MAP_DEADLINE`.
+    DropCallback,
+}
+
+struct PendingScriptedSnapshot {
+    slot: SlotId,
+    ticket: crate::executor::SnapshotTicket,
+    submitted_at: web_time::Instant,
+    wake: Option<crate::executor::SnapshotWaker>,
+    ready: Option<crate::executor::SnapshotAnswer>,
 }
 
 /// The texture ids one `apply_textures` call on a [`ScriptedSlots`] backend
@@ -632,6 +674,15 @@ struct Script {
         u8,
         Arc<crate::device::error_scopes::ScopeAnswers>,
     )>,
+    /// Scripted snapshot dispositions, oldest first.
+    snapshots: VecDeque<ScriptedSnapshot>,
+    /// Pending scripted snapshot maps awaiting completion or timeout.
+    pending_snapshots: Vec<PendingScriptedSnapshot>,
+    /// Last presented frame stamp per slot, cleared on resize, release,
+    /// restore, or detach.
+    last_presented_stamp: Vec<(SlotId, flui_foundation::FrameStamp)>,
+    /// Whether `keep_next_image` was requested for a slot.
+    keep_image_slots: Vec<SlotId>,
 }
 
 /// The two ends a held call waits on: it tells the test it began, then
@@ -754,6 +805,48 @@ impl ScriptedSlots {
     /// Answer the next unanswered `set_debug_overlays` with `answer`.
     pub fn script_debug_overlays(&self, answer: ScriptedAnswer) {
         self.script.lock().debug_overlay_answers.push_back(answer);
+    }
+
+    /// Answer the next unanswered `start_snapshot` with `answer` (ADR-0472).
+    pub fn script_snapshot(&self, answer: ScriptedSnapshot) {
+        self.script.lock().snapshots.push_back(answer);
+    }
+
+    /// Complete a pending scripted snapshot for `ticket` with `answer` and
+    /// ring its `SnapshotWaker` so an idle executor wakes and delivers it.
+    /// Returns `true` if `ticket` was pending.
+    #[must_use]
+    pub fn complete_pending_snapshot(
+        &self,
+        ticket: crate::executor::SnapshotTicket,
+        answer: crate::executor::SnapshotAnswer,
+    ) -> bool {
+        let wake = {
+            let mut script = self.script.lock();
+            let found = script
+                .pending_snapshots
+                .iter_mut()
+                .find(|entry| entry.ticket == ticket)
+                .map(|entry| {
+                    entry.ready = Some(answer);
+                    entry.wake.take()
+                });
+            drop(script);
+            let Some(wake) = found else {
+                return false;
+            };
+            wake
+        };
+        if let Some(wake) = wake {
+            wake.wake();
+        }
+        true
+    }
+
+    /// Number of scripted snapshot maps currently pending.
+    #[must_use]
+    pub fn pending_snapshot_count(&self) -> usize {
+        self.script.lock().pending_snapshots.len()
     }
 
     /// The texture updates applied so far, oldest first.
@@ -1091,7 +1184,9 @@ impl ScriptedSlots {
             | SlotCall::FrameLatency(..)
             | SlotCall::SwapMode(..)
             | SlotCall::NotPresented(_)
-            | SlotCall::LateFault(..) => None,
+            | SlotCall::LateFault(..)
+            | SlotCall::KeepNextImage(_)
+            | SlotCall::Snapshot(..) => None,
             SlotCall::DebugOverlays(..) => script.debug_overlay_answers.pop_front(),
             SlotCall::Detach(_) => script.detaches.pop_front(),
             SlotCall::Reclaim(_) | SlotCall::ReclaimTransient => script.reclaims.pop_front(),
@@ -1139,14 +1234,29 @@ impl RasterBackend for ScriptedSlots {
     fn resize(&mut self, slot: SlotId, size: DeviceSize) -> Result<()> {
         let hold = self.script.lock().resize_hold.take();
         wait_out(hold);
-        self.succeed(SlotCall::Resize(slot, size), "resize")
+        let result = self.succeed(SlotCall::Resize(slot, size), "resize");
+        if result.is_ok() {
+            self.script
+                .lock()
+                .last_presented_stamp
+                .retain(|(s, _)| *s != slot);
+        }
+        result
     }
 
     fn release(&mut self, slot: SlotId) {
+        self.script
+            .lock()
+            .last_presented_stamp
+            .retain(|(s, _)| *s != slot);
         let _none = self.answer(SlotCall::Release(slot));
     }
 
     fn restore(&mut self, slot: SlotId, surface: PendingSurface) -> Result<()> {
+        self.script
+            .lock()
+            .last_presented_stamp
+            .retain(|(s, _)| *s != slot);
         let answer = self.succeed(SlotCall::Restore(slot), "restore");
         drop(surface);
         answer
@@ -1258,6 +1368,16 @@ impl RasterBackend for ScriptedSlots {
         if matches!(outcome, Ok(PresentOutcome::Presented)) {
             let answers = {
                 let mut script = self.script.lock();
+                if let Some((_, existing)) = script
+                    .last_presented_stamp
+                    .iter_mut()
+                    .find(|(s, _)| *s == slot)
+                {
+                    *existing = frame;
+                } else {
+                    script.last_presented_stamp.push((slot, frame));
+                }
+                script.keep_image_slots.retain(|s| *s != slot);
                 if script.async_error_scopes {
                     let answers = if let Some((_, existing)) =
                         script.scope_answers.iter().find(|(s, _)| *s == slot)
@@ -1324,6 +1444,9 @@ impl RasterBackend for ScriptedSlots {
         let retired = {
             let mut script = self.script.lock();
             script.kept.retain(|(kept_slot, _, _)| *kept_slot != slot);
+            script.last_presented_stamp.retain(|(s, _)| *s != slot);
+            script.pending_snapshots.retain(|entry| entry.slot != slot);
+            script.keep_image_slots.retain(|s| *s != slot);
             script
                 .scope_answers
                 .iter()
@@ -1595,6 +1718,133 @@ impl RasterBackend for ScriptedSlots {
         let _none = self.answer(SlotCall::LateFault(slot, fault));
         let mut script = self.script.lock();
         script.kept.retain(|(kept_slot, _, _)| *kept_slot != slot);
+    }
+
+    fn keep_next_image(&mut self, slot: SlotId) {
+        let mut script = self.script.lock();
+        script.calls.push(SlotCall::KeepNextImage(slot));
+        if !script.keep_image_slots.contains(&slot) {
+            script.keep_image_slots.push(slot);
+        }
+    }
+
+    fn start_snapshot(
+        &mut self,
+        slot: SlotId,
+        ticket: crate::executor::SnapshotTicket,
+        region: Option<flui_foundation::geometry::DeviceRect>,
+        now: web_time::Instant,
+        wake: crate::executor::SnapshotWaker,
+    ) -> Option<crate::executor::SnapshotAnswer> {
+        let mut script = self.script.lock();
+        script.calls.push(SlotCall::Snapshot(slot, ticket, region));
+        if script.device_lost {
+            return Some(crate::executor::SnapshotAnswer::Refused(
+                crate::executor::SnapshotRefusal::DeviceLost,
+            ));
+        }
+        if let Some(scripted) = script.snapshots.pop_front() {
+            return match scripted {
+                ScriptedSnapshot::Immediate(answer) => Some(answer),
+                ScriptedSnapshot::Pending => {
+                    script.pending_snapshots.push(PendingScriptedSnapshot {
+                        slot,
+                        ticket,
+                        submitted_at: now,
+                        wake: Some(wake),
+                        ready: None,
+                    });
+                    None
+                }
+                ScriptedSnapshot::DropCallback => {
+                    script.pending_snapshots.push(PendingScriptedSnapshot {
+                        slot,
+                        ticket,
+                        submitted_at: now,
+                        wake: None,
+                        ready: None,
+                    });
+                    None
+                }
+            };
+        }
+        let stamp = script
+            .last_presented_stamp
+            .iter()
+            .find(|(s, _)| *s == slot)
+            .map(|(_, stamp)| *stamp);
+        drop(script);
+        match stamp {
+            Some(frame) => Some(crate::executor::SnapshotAnswer::Pixels(
+                crate::executor::SnapshotPixels::new(
+                    wgpu::TextureFormat::Rgba8Unorm,
+                    1,
+                    1,
+                    vec![255, 255, 255, 255],
+                    frame,
+                ),
+            )),
+            None => Some(crate::executor::SnapshotAnswer::Refused(
+                crate::executor::SnapshotRefusal::NoImage,
+            )),
+        }
+    }
+
+    fn poll_snapshots(
+        &mut self,
+        now: web_time::Instant,
+        into: &mut Vec<(SlotId, crate::executor::SnapshotOutcome)>,
+    ) -> bool {
+        let mut script = self.script.lock();
+        if script.pending_snapshots.is_empty() {
+            return false;
+        }
+        if script.device_lost {
+            for entry in script.pending_snapshots.drain(..) {
+                into.push((
+                    entry.slot,
+                    crate::executor::SnapshotOutcome {
+                        ticket: entry.ticket,
+                        answer: crate::executor::SnapshotAnswer::Refused(
+                            crate::executor::SnapshotRefusal::DeviceLost,
+                        ),
+                    },
+                ));
+            }
+            return false;
+        }
+        let mut remaining = Vec::with_capacity(script.pending_snapshots.len());
+        for entry in script.pending_snapshots.drain(..) {
+            if let Some(answer) = entry.ready {
+                into.push((
+                    entry.slot,
+                    crate::executor::SnapshotOutcome {
+                        ticket: entry.ticket,
+                        answer,
+                    },
+                ));
+            } else if now.saturating_duration_since(entry.submitted_at)
+                >= crate::executor::SNAPSHOT_MAP_DEADLINE
+            {
+                into.push((
+                    entry.slot,
+                    crate::executor::SnapshotOutcome {
+                        ticket: entry.ticket,
+                        answer: crate::executor::SnapshotAnswer::Refused(
+                            crate::executor::SnapshotRefusal::TimedOut,
+                        ),
+                    },
+                ));
+            } else {
+                remaining.push(entry);
+            }
+        }
+        script.pending_snapshots = remaining;
+        !script.pending_snapshots.is_empty()
+    }
+
+    fn has_pending_snapshots(&self) -> bool {
+        !self.script.lock().pending_snapshots.is_empty()
     }
 }
 

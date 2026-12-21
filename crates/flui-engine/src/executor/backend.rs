@@ -1,7 +1,8 @@
 //! The executor's GPU-free seam (ADR-0305 §11).
 
 use flui_foundation::{
-    DebugOverlays, FrameStamp, PresentGrant, SwapMode, geometry::DeviceSize,
+    DebugOverlays, FrameStamp, PresentGrant, SwapMode,
+    geometry::{DeviceRect, DeviceSize},
     memory::MemoryPressureLevel,
 };
 use flui_layer::{DamageRegion, Scene, TextureUpdates};
@@ -10,6 +11,7 @@ use flui_platform::DisplayColor;
 use super::{
     DeviceRequestId, DeviceWaker, GpuFrameTime, ScopeEvent, SlotFrameWaker, SlotId,
     command::{SlotConfig, SlotTarget},
+    snapshot::{SnapshotAnswer, SnapshotOutcome, SnapshotRefusal, SnapshotTicket, SnapshotWaker},
 };
 use crate::{
     FrameLatency, PendingSurface,
@@ -334,6 +336,50 @@ pub trait RasterBackend {
     fn apply_late_fault(&mut self, slot: SlotId, fault: flui_foundation::GpuFault) {
         let _ = (slot, fault);
     }
+
+    /// Force the next rendered frame of `slot` to draw in full into its
+    /// retained image and mark it valid (ADR-0472 §2).
+    fn keep_next_image(&mut self, slot: SlotId) {
+        let _ = slot;
+    }
+
+    /// Start a standalone copy of `slot`'s retained working image for `ticket`
+    /// without drawing a frame (ADR-0472 §2, §3).
+    ///
+    /// Returns `Some(answer)` when the request is answered immediately (for
+    /// example `NoImage`, `TooLarge`, `DeviceLost`, or a scripted backend), or
+    /// `None` when a non-blocking `map_async` is in flight and will ring
+    /// `wake` upon completion.
+    fn start_snapshot(
+        &mut self,
+        slot: SlotId,
+        ticket: SnapshotTicket,
+        region: Option<DeviceRect>,
+        now: web_time::Instant,
+        wake: SnapshotWaker,
+    ) -> Option<SnapshotAnswer> {
+        let _ = (slot, ticket, region, now, wake);
+        Some(SnapshotAnswer::Refused(SnapshotRefusal::NoImage))
+    }
+
+    /// Poll pending snapshot buffer maps without blocking, unpacking completed
+    /// rows into `into` and timing out maps past `SNAPSHOT_MAP_DEADLINE` at
+    /// `now` (ADR-0472 §3). Returns `true` while at least one map remains
+    /// pending.
+    fn poll_snapshots(
+        &mut self,
+        now: web_time::Instant,
+        into: &mut Vec<(SlotId, SnapshotOutcome)>,
+    ) -> bool {
+        let _ = (now, into);
+        false
+    }
+
+    /// Whether any snapshot buffer map is currently pending on this backend
+    /// (ADR-0472 §3).
+    fn has_pending_snapshots(&self) -> bool {
+        false
+    }
 }
 
 /// A boxed backend is one, so a host that picks its backend at run time (a
@@ -502,5 +548,32 @@ impl<B: RasterBackend + ?Sized> RasterBackend for Box<B> {
 
     fn apply_late_fault(&mut self, slot: SlotId, fault: flui_foundation::GpuFault) {
         (**self).apply_late_fault(slot, fault);
+    }
+
+    fn keep_next_image(&mut self, slot: SlotId) {
+        (**self).keep_next_image(slot);
+    }
+
+    fn start_snapshot(
+        &mut self,
+        slot: SlotId,
+        ticket: SnapshotTicket,
+        region: Option<DeviceRect>,
+        now: web_time::Instant,
+        wake: SnapshotWaker,
+    ) -> Option<SnapshotAnswer> {
+        (**self).start_snapshot(slot, ticket, region, now, wake)
+    }
+
+    fn poll_snapshots(
+        &mut self,
+        now: web_time::Instant,
+        into: &mut Vec<(SlotId, SnapshotOutcome)>,
+    ) -> bool {
+        (**self).poll_snapshots(now, into)
+    }
+
+    fn has_pending_snapshots(&self) -> bool {
+        (**self).has_pending_snapshots()
     }
 }

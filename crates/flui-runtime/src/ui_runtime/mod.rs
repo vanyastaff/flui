@@ -311,6 +311,11 @@ pub struct UiRuntime {
     /// floor without it. Read by the wake and by the runtime's half of what keeps the
     /// application from being idle alike.
     floor_owed: Option<std::rc::Rc<dyn Fn(flui_foundation::PresentationAddress) -> bool>>,
+    /// Live window snapshot handler ([`RuntimeHostServices::with_window_snapshot`]);
+    /// `None` on hosts that draw no pixels (ADR-0472 §4).
+    window_snapshot: Option<crate::snapshot::WindowSnapshotHandler>,
+    /// Monotonic blob id counter for `window.screenshot` answers.
+    next_blob_id: Cell<u64>,
     /// The fan-out of the host's native journal, once the host attached one: the recordings of
     /// the `native` layer join it.
     native_lines: RefCell<Option<agent_record::NativeLines>>,

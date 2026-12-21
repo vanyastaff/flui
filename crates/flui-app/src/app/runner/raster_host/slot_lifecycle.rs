@@ -45,6 +45,8 @@ impl RasterHost {
             death_wake: None,
             #[cfg(not(target_arch = "wasm32"))]
             link: Rc::default(),
+            snapshot_deliveries: Vec::new(),
+            snapshot_redraws: Vec::new(),
         }
     }
 
@@ -336,6 +338,9 @@ impl RasterHost {
                 last_counters: None,
                 last_fault: None,
                 present_grant: None,
+                snapshot_tickets: flui_foundation::IdMint::new(),
+                pending_snapshots: Vec::new(),
+                keep_image_owed: false,
             },
         );
         placed.redraws.follow(&placed.slots);
@@ -597,6 +602,13 @@ impl RasterHost {
         let Some(mut slot) = placed.slots.remove(&address) else {
             return;
         };
+        // On Detach, the executor releases the slot record unread, so the
+        // owner refuses every unanswered snapshot ticket `SlotGone` here
+        // (ADR-0472 §1).
+        slot.refuse_all_snapshots(
+            flui_engine::executor::SnapshotRefusal::SlotGone,
+            &mut self.snapshot_deliveries,
+        );
         if let Some(payload) = std::mem::replace(&mut slot.panic, FirstPanic::new()).into_payload()
         {
             // A window that closed before it reported its frame's panic (a

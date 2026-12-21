@@ -36,6 +36,7 @@ mod inbox;
 mod sender;
 mod shared;
 mod slot;
+mod snapshot;
 mod surface;
 #[cfg(not(target_arch = "wasm32"))]
 mod thread;
@@ -69,6 +70,12 @@ pub use sender::{
 };
 pub(crate) use slot::SlotMint;
 pub use slot::{SlotDomain, SlotId};
+pub(crate) use snapshot::unpack_mapped_rows;
+pub use snapshot::{
+    MAX_PENDING_SNAPSHOTS, MAX_SNAPSHOT_BYTES, SNAPSHOT_MAP_DEADLINE, SNAPSHOT_POLL_INTERVAL,
+    SnapshotAnswer, SnapshotOutcome, SnapshotPixels, SnapshotRefusal, SnapshotTicket,
+    SnapshotWaker,
+};
 use surface::SurfaceEvent;
 pub use surface::{SlotSize, SlotSurface, SurfaceState};
 #[cfg(not(target_arch = "wasm32"))]
@@ -145,6 +152,8 @@ pub struct StepOutcome {
     pub commands: usize,
     /// Settlements written.
     pub settled: usize,
+    /// Snapshot answers written into slots' snapshot answer records (ADR-0472 §1).
+    pub snapshots: usize,
     /// Slots that drew their tracked scene at a tick of its cadence, with no frame from the
     /// owner (ADR-0439 §3).
     pub ticks: usize,
@@ -485,7 +494,21 @@ impl<B: RasterBackend> RasterExecutor<B> {
                     first.contain(|| self.backend.unregister_fragment_program(&program));
                     0
                 }
+                Lifecycle::Snapshot {
+                    slot,
+                    ticket,
+                    region,
+                } => {
+                    outcome.snapshots += self.start_snapshot(slot, ticket, region, &mut first);
+                    0
+                }
             };
+        }
+        // Poll pending snapshots before `recover_device`: a lost device must
+        // answer `DeviceLost` for every in-flight map before an immediate
+        // rebuild replaces the device (ADR-0472 §3).
+        if self.shared.health() != ExecutorHealth::Died && self.backend.has_pending_snapshots() {
+            outcome.snapshots += self.poll_snapshots(&mut first);
         }
         let recovered =
             self.shared.health() != ExecutorHealth::Died && self.recover_device(&mut first);
@@ -525,7 +548,10 @@ impl<B: RasterBackend> RasterExecutor<B> {
         if self.shared.health() != ExecutorHealth::Died {
             device_moved |= self.note_loss(&mut first);
         }
-        if outcome.settled > 0 || device_moved || told {
+        if self.shared.health() != ExecutorHealth::Died && self.backend.has_pending_snapshots() {
+            outcome.snapshots += self.poll_snapshots(&mut first);
+        }
+        if outcome.settled > 0 || outcome.snapshots > 0 || device_moved || told {
             // Only a wake that returned has asked every window for its
             // frame; the owner waives a window's in-flight floor only for
             // settlements announced so (ADR-0305 §5).
@@ -542,6 +568,13 @@ impl<B: RasterBackend> RasterExecutor<B> {
         outcome.idle_release_at = self.idle_release_at();
         first.resume();
         outcome
+    }
+
+    /// Whether any snapshot buffer map is currently pending on this executor's
+    /// backend (ADR-0472 §3).
+    #[must_use]
+    pub fn has_pending_snapshots(&self) -> bool {
+        self.backend.has_pending_snapshots()
     }
 
     /// When the backend's transient pools are given back unless a slot draws
@@ -620,7 +653,9 @@ impl<B: RasterBackend> RasterExecutor<B> {
                     self.detach(slot, &inbox, &mut first);
                     inbox
                 }
-                Lifecycle::RegisterFragmentProgram(_) | Lifecycle::UnregisterFragmentProgram(_) => {
+                Lifecycle::RegisterFragmentProgram(_)
+                | Lifecycle::UnregisterFragmentProgram(_)
+                | Lifecycle::Snapshot { .. } => {
                     continue;
                 }
             };
@@ -1008,6 +1043,61 @@ impl<B: RasterBackend> RasterExecutor<B> {
                 }
             }
         }
+    }
+
+    fn start_snapshot(
+        &mut self,
+        slot: SlotId,
+        ticket: SnapshotTicket,
+        region: Option<flui_foundation::geometry::DeviceRect>,
+        first: &mut FirstPanic,
+    ) -> usize {
+        if self.attached(slot).is_none() {
+            return 0;
+        }
+        let now = self.now(first);
+        let wake_target = self.device_answered.clone();
+        let waker = SnapshotWaker::new(Arc::new(move || wake_target.wake()));
+        let mut caught = FirstPanic::new();
+        let started = caught.contain(|| {
+            self.backend
+                .start_snapshot(slot, ticket, region, now, waker)
+        });
+        let Some(held) = self.attached(slot) else {
+            return 0;
+        };
+        match started {
+            Some(Some(answer)) => {
+                held.inbox
+                    .lock()
+                    .snapshots
+                    .push(SnapshotOutcome { ticket, answer });
+                1
+            }
+            Some(None) => 0,
+            None => {
+                held.inbox.lock().snapshots.push(SnapshotOutcome {
+                    ticket,
+                    answer: SnapshotAnswer::Refused(SnapshotRefusal::NoImage),
+                });
+                hold_panic(&held.inbox, caught, first);
+                1
+            }
+        }
+    }
+
+    fn poll_snapshots(&mut self, first: &mut FirstPanic) -> usize {
+        let now = self.now(first);
+        let mut ready = Vec::new();
+        let _still_pending = first.contain(|| self.backend.poll_snapshots(now, &mut ready));
+        let mut written = 0;
+        for (slot, outcome) in ready {
+            if let Some(held) = self.attached(slot) {
+                held.inbox.lock().snapshots.push(outcome);
+                written += 1;
+            }
+        }
+        written
     }
 
     fn detach(&mut self, slot: SlotId, inbox: &SlotInbox, first: &mut FirstPanic) {
@@ -1746,6 +1836,9 @@ fn render<B: RasterBackend>(
     };
     Ok(draw::draw(backend, slot, state, |backend, id| {
         let render_start = web_time::Instant::now();
+        if frame.keep_image {
+            backend.keep_next_image(id);
+        }
         let outcome = backend.render(id, frame.stamp, &frame.scene, damage, at)?;
         let raster_cpu_us = u64::try_from(render_start.elapsed().as_micros()).unwrap_or(u64::MAX);
         let counters = outcome

@@ -171,6 +171,8 @@ impl SharedRasterHost {
         self.run_deferred(&mut host);
         let owner_turn_owed = host.take_owner_turn_owed();
         let host_panic = std::mem::take(&mut host.deferred_panic);
+        let snapshot_deliveries = std::mem::take(&mut host.snapshot_deliveries);
+        let snapshot_redraws = std::mem::take(&mut host.snapshot_redraws);
         // A raster thread's detaches are waited for with the host released,
         // and so is the wake a death asks of every window; a panic either
         // meets is held as the deferred work's is.
@@ -190,12 +192,25 @@ impl SharedRasterHost {
             if let Some(redraws) = death_wake {
                 let _woken = caught.contain(|| redraws.wake());
             }
+            for (callback, answer) in snapshot_deliveries {
+                let _delivered = caught.contain(move || callback(answer));
+            }
+            for redraw in snapshot_redraws {
+                let _asked = caught.contain(|| redraw.request_redraw());
+            }
             self.hold_deferred(caught);
         }
         #[cfg(target_arch = "wasm32")]
         {
             drop(host);
-            self.hold_deferred(host_panic);
+            let mut caught = host_panic;
+            for (callback, answer) in snapshot_deliveries {
+                let _delivered = caught.contain(move || callback(answer));
+            }
+            for redraw in snapshot_redraws {
+                let _asked = caught.contain(|| redraw.request_redraw());
+            }
+            self.hold_deferred(caught);
         }
         if owner_turn_owed {
             // With the host released: the wake is the platform's code.
@@ -332,6 +347,33 @@ impl SharedRasterHost {
     pub(crate) fn paces_by_refresh(&self, address: PresentationAddress) -> bool {
         self.try_read(|host| host.paces_by_refresh(address))
             .unwrap_or(false)
+    }
+
+    /// Request a live window snapshot for `address` (ADR-0472 §1, §4),
+    /// invoking `on_answer` once on the owner's thread after the host borrow
+    /// is released.
+    pub(crate) fn request_window_snapshot(
+        &self,
+        address: PresentationAddress,
+        region: Option<flui_foundation::geometry::DeviceRect>,
+        on_answer: flui_runtime::snapshot::WindowSnapshotCallback,
+    ) {
+        let mut boxed_cb = Some(on_answer);
+        let ran = self.try_with(|host| {
+            let cb = boxed_cb.take().expect("BUG: callback taken once");
+            host.request_snapshot(
+                address,
+                region,
+                Box::new(move |answer| cb(super::snapshot::into_runtime_answer(answer))),
+            );
+        });
+        if ran.is_none()
+            && let Some(cb) = boxed_cb
+        {
+            cb(flui_runtime::snapshot::WindowSnapshotAnswer::Refused(
+                flui_runtime::snapshot::WindowSnapshotRefusal::Busy,
+            ));
+        }
     }
 
     /// Release `address`'s slot now, or when the turn that holds the host

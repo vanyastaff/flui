@@ -45,6 +45,7 @@ impl HeadlessAgentService {
                 },
                 on_driver_gone: None,
                 records_native: false,
+                serves_window_screenshot: false,
             }),
         }
     }

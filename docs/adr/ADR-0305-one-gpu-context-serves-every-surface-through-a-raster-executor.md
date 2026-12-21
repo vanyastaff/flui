@@ -322,9 +322,9 @@ pub enum RasterSendError { Full(RasterCommand), StaleSlot(RasterCommand), Gone(R
   command naming a stale `SlotId` is refused with `StaleSlot`. A slot is bound to the
   `PresentationAddress` it was attached with, and a frame stamped with another address is refused
   with `StaleSlot`, as the former raster owner refused it with `AddressMismatch`.
-- **Carriers.** `Attach`, `Release`, `Restore`, `Detach` and `RetryDevice` travel in order on a
+- **Carriers.** `Attach`, `Release`, `Restore`, `Detach`, `RetryDevice` and `Snapshot` (ADR-0472) travel in order on a
   bounded lifecycle queue (`LIFECYCLE_CAPACITY`, 64); a full queue answers `Full` with the command,
-  and the owner sends it again after the executor's next wake. `Frame` and `Configure` coalesce
+  and the owner sends it again after the executor's next wake (or refuses `Busy` for a snapshot). `Frame` and `Configure` coalesce
   in the slot's inbox: a later frame supersedes a pending one for presentation, the scene state
   the superseded frame carried folds into it as ADR-0304 decides, and each kind of change keeps
   its latest value. `Trim` coalesces per context to the strongest level, applied before the next
@@ -365,7 +365,10 @@ impl UiRuntime { pub fn settle_frame(&mut self, settlement: FrameSettlement) -> 
   leaves the regions of the last presented frame in force.
 - The executor writes each settlement into the slot's record, never a queued verdict; the record
   holds every undrained settlement in a ring of the placement's depth, and the executor starts no
-  frame of a slot whose ring is full, so none is overwritten. A frame superseded in the inbox never
+  frame of a slot whose ring is full, so none is overwritten. Ticketed window snapshot answers
+  (ADR-0472) sit in a separate four-place record beside the frame settlement ring, so snapshot
+  answers never occupy the 1- or 2-deep frame ring or stall frames, and the owner drains them in
+  the same drain as frames. A frame superseded in the inbox never
   renders and gets no settlement: the UI runtime folds its record when the sink names its stamp
   in `QueuedReplacing` (from the sender's `SendOutcome::Replaced`), so the records a presentation
   keeps pending stay within the placement's depth and one. Then the executor calls the host's

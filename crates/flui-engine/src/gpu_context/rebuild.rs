@@ -338,6 +338,7 @@ impl GpuContext {
                 ContextSlot::Offscreen(entry) => {
                     let made = offscreen_texture(domain, max_dim, entry.size, entry.format);
                     entry.texture = made.as_ref().ok().cloned();
+                    entry.last_frame = None;
                     made.map(|_| true)
                 }
                 ContextSlot::Window(window) => {

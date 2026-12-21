@@ -53,6 +53,10 @@ pub struct SceneSnapshot {
     /// time, then every refresh interval of its display. `None` draws every track at rest and
     /// asks for no tick.
     pub cadence: Option<TrackCadence>,
+    /// When `true`, forces this frame to draw in full into the slot's retained
+    /// image and mark it valid (ADR-0472 §2), so a subsequent window snapshot
+    /// can copy it without drawing another frame.
+    pub keep_image: bool,
 }
 
 impl SceneSnapshot {
@@ -73,6 +77,14 @@ impl SceneSnapshot {
         self
     }
 
+    /// Forces this frame to draw in full into the slot's retained image when
+    /// `keep_image` is `true` (ADR-0472 §2).
+    #[must_use]
+    pub fn keep_image(mut self, keep_image: bool) -> Self {
+        self.keep_image = keep_image;
+        self
+    }
+
     /// Packages a composited [`Scene`] with the identity the raster boundary
     /// needs to accept, reject, or reconcile it.
     #[must_use]
@@ -84,6 +96,7 @@ impl SceneSnapshot {
             scene,
             textures: TextureUpdates::default(),
             cadence: None,
+            keep_image: false,
         }
     }
 
@@ -102,6 +115,7 @@ impl SceneSnapshot {
             scene: Scene::from_version(version),
             textures: TextureUpdates::default(),
             cadence: None,
+            keep_image: false,
         }
     }
 }

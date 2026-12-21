@@ -185,13 +185,17 @@ fn serve<B: RasterBackend>(
         let due = rebuild_due_in(&executor, shared, &mut owed);
         let tick = tick_due_in(&executor, shared, &mut owed);
         let idle = idle_due_in(&executor, shared, &mut owed);
+        let snapshot = executor
+            .has_pending_snapshots()
+            .then_some(super::SNAPSHOT_POLL_INTERVAL);
         if std::mem::take(&mut owed) {
             wake_owner(wake, shared);
         }
-        // The earliest of the three: a tracked scene is drawn at its next tick, and an idle
-        // executor gives its transient pools back, whether or not the owner sends anything by
-        // then (ADR-0439 §3).
-        shared.wait_for_ring([due, tick, idle].into_iter().flatten().min());
+        // The earliest of the four: a tracked scene is drawn at its next tick,
+        // an idle executor gives its transient pools back, and a pending
+        // snapshot map polls every 1 ms until its callback rings the doorbell
+        // or the map deadline elapses (ADR-0439 §3, ADR-0472 §3).
+        shared.wait_for_ring([due, tick, idle, snapshot].into_iter().flatten().min());
     }
     let mut caught = FirstPanic::new();
     caught.contain(|| executor.shutdown());

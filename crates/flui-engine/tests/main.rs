@@ -11,3 +11,4 @@ mod scene3d_instancing;
 mod thin_shape_coverage;
 mod tracks;
 mod window_slots;
+mod window_snapshot;

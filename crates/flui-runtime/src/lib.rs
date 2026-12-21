@@ -93,6 +93,7 @@ mod runtime_services;
 mod semantics_host;
 pub mod settledness;
 pub mod sink;
+pub mod snapshot;
 mod system_navigation;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;

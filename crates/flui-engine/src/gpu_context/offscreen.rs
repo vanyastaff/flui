@@ -33,6 +33,9 @@ pub(crate) struct OffscreenSlot {
     /// replay kept recordings, and what its last frame's pass did. The
     /// protocol never allocates a retained target: every plan is direct.
     frame: FrameProtocol,
+    /// Stamp of the last frame drawn into this offscreen texture (ADR-0472 §2);
+    /// cleared on resize or device rebuild.
+    pub(crate) last_frame: Option<flui_foundation::FrameStamp>,
 }
 
 impl OffscreenSlot {
@@ -48,7 +51,23 @@ impl OffscreenSlot {
             size,
             shown: true,
             frame: FrameProtocol::new(),
+            last_frame: None,
         }
+    }
+
+    /// The offscreen texture and the stamp of the frame that last drew it
+    /// (ADR-0472 §2).
+    pub(crate) fn snapshot_source(
+        &self,
+    ) -> Option<(
+        &wgpu::Texture,
+        wgpu::TextureFormat,
+        (u32, u32),
+        flui_foundation::FrameStamp,
+    )> {
+        let texture = self.texture.as_ref()?;
+        let frame = self.last_frame?;
+        Some((texture, self.format, self.size, frame))
     }
 
     /// The slot's target.

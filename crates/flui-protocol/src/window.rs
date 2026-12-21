@@ -17,7 +17,7 @@ vocabulary! {
     )]
     #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
     pub enum CaptureSource {
-        /// The surface texture a present put on screen.
+        /// The working image of the last presented frame.
         Presented => "presented",
         /// The committed layer tree rendered again offscreen: the headless source, and the
         /// fallback when a surface cannot be copied.
@@ -108,6 +108,43 @@ pub struct Screenshot {
     pub region: Option<LogicalRect>,
     /// The pixels.
     pub blob: BlobRef,
+}
+
+impl Screenshot {
+    /// A screenshot of `width` by `height` device pixels at `scale` from
+    /// `source`, carrying `blob`.
+    #[must_use]
+    pub const fn new(
+        source: CaptureSource,
+        width: u32,
+        height: u32,
+        scale: f64,
+        blob: BlobRef,
+    ) -> Self {
+        Self {
+            source,
+            width,
+            height,
+            scale,
+            frame: None,
+            region: None,
+            blob,
+        }
+    }
+
+    /// Attaches the frame epoch the pixels came from.
+    #[must_use]
+    pub const fn frame(mut self, frame: Option<u64>) -> Self {
+        self.frame = frame;
+        self
+    }
+
+    /// Attaches the captured logical region.
+    #[must_use]
+    pub const fn region(mut self, region: Option<LogicalRect>) -> Self {
+        self.region = region;
+        self
+    }
 }
 
 /// What `window.list` answers.

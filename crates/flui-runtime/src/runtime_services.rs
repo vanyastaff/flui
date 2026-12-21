@@ -37,6 +37,7 @@ pub struct RuntimeHostServices<'a> {
     pub(crate) close_vetoes: Vec<CloseReason>,
     pub(crate) composes_host_half: bool,
     pub(crate) floor_owed: Option<Rc<dyn Fn(PresentationAddress) -> bool>>,
+    pub(crate) window_snapshot: Option<crate::snapshot::WindowSnapshotHandler>,
 }
 
 impl fmt::Debug for RuntimeHostServices<'_> {
@@ -82,6 +83,7 @@ impl<'a> RuntimeHostServices<'a> {
             close_vetoes: Vec::new(),
             composes_host_half: false,
             floor_owed: None,
+            window_snapshot: None,
         }
     }
 
@@ -163,6 +165,22 @@ impl<'a> RuntimeHostServices<'a> {
         self
     }
 
+    /// Installs the host's live window snapshot handler for `window.screenshot`
+    /// (ADR-0472 §4). Without it (for example on the headless host),
+    /// `window.screenshot` answers `not_supported`.
+    #[must_use]
+    pub fn with_window_snapshot(
+        mut self,
+        handler: impl Fn(
+            PresentationAddress,
+            Option<flui_foundation::geometry::DeviceRect>,
+            crate::snapshot::WindowSnapshotCallback,
+        ) + 'static,
+    ) -> Self {
+        self.window_snapshot = Some(Rc::new(handler));
+        self
+    }
+
     /// Seed this runtime from the same host's latest accepted observation.
     /// First root construction observes this revision; queued older revisions
     /// cannot replace it after the runtime is installed.
@@ -212,6 +230,8 @@ pub(crate) struct RuntimeServices {
     pub(crate) composes_host_half: bool,
     /// Which in-flight floors the host owes ([`RuntimeHostServices::with_floor_owed`]).
     pub(crate) floor_owed: Option<Rc<dyn Fn(PresentationAddress) -> bool>>,
+    /// Live window snapshot handler ([`RuntimeHostServices::with_window_snapshot`]).
+    pub(crate) window_snapshot: Option<crate::snapshot::WindowSnapshotHandler>,
 }
 
 impl RuntimeServices {
@@ -236,6 +256,7 @@ impl RuntimeServices {
             close_vetoes,
             composes_host_half,
             floor_owed,
+            window_snapshot,
         } = host;
         let close = CloseServices::new(flush_registry, &close_vetoes, Arc::clone(&wake));
         // Frame times come from `clock`, so the scheduler measures frames on it.
@@ -257,6 +278,7 @@ impl RuntimeServices {
             close,
             composes_host_half,
             floor_owed,
+            window_snapshot,
         }
     }
 }

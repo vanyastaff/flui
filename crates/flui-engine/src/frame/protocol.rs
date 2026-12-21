@@ -771,6 +771,31 @@ impl FrameProtocol {
         self.damage.mark_full(RASTER_RESET);
     }
 
+    /// Marks the next frame as requiring a full retained draw so a subsequent
+    /// snapshot can copy the retained image (ADR-0472 §2).
+    pub(crate) fn require_retained_image(&mut self) {
+        self.damage.mark_full(RASTER_RESET);
+    }
+
+    /// Records the stamp of the frame whose pixels are held in the valid
+    /// retained image (ADR-0472 §2).
+    pub(crate) fn set_retained_frame(&mut self, frame: flui_foundation::FrameStamp) {
+        self.retained.set_frame(frame);
+    }
+
+    /// The valid retained image and its last committed frame stamp, if any
+    /// (ADR-0472 §2).
+    pub(crate) fn snapshot_source(
+        &self,
+    ) -> Option<(
+        &wgpu::Texture,
+        wgpu::TextureFormat,
+        (u32, u32),
+        flui_foundation::FrameStamp,
+    )> {
+        self.retained.snapshot_source()
+    }
+
     /// The retained target's texture, when one is allocated.
     #[cfg(any(test, feature = "testing"))]
     pub(crate) fn retained_texture(&self) -> Option<&wgpu::Texture> {
@@ -778,7 +803,6 @@ impl FrameProtocol {
     }
 
     /// Whether the retained target currently holds a valid committed frame.
-    #[cfg(test)]
     pub(crate) fn is_retained_valid(&self) -> bool {
         self.retained.is_valid()
     }

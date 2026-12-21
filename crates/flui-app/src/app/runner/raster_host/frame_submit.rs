@@ -95,8 +95,12 @@ impl RasterHost {
         }
         let shown = publication.scene.id();
         let cadence = publication.cadence;
+        let keep_image = slot.take_keep_image();
         let mut snapshot =
             SceneSnapshot::from_version(stamp, publication.base, damage, publication.scene);
+        if keep_image {
+            snapshot = snapshot.keep_image(true);
+        }
         // The cadence the presentation stated with the frame: the executor samples the frame's
         // tracks on it and draws them again at each later tick (ADR-0439 §3).
         if let Some(cadence) = cadence {
@@ -161,6 +165,20 @@ impl RasterHost {
             if grant.is_some() {
                 slot.present_grant = grant;
             }
+        }
+        Self::drain_snapshots_for(
+            placed,
+            address,
+            &mut self.snapshot_deliveries,
+            &mut self.snapshot_redraws,
+        );
+        if verdict == SubmitVerdict::Presented {
+            Self::after_presented_for_snapshots(
+                placed,
+                address,
+                &mut self.snapshot_deliveries,
+                &mut self.snapshot_redraws,
+            );
         }
         verdict
     }
@@ -352,6 +370,7 @@ impl RasterHost {
         // base either (after a panicked render, whose next frame the executor
         // draws in full anyway, that costs one more full frame).
         let mut torn = false;
+        let mut presented_any = false;
         for settlement in &settlements {
             torn |= settlement.panicked;
             let Some(slot) = placed.slots.get_mut(&address) else {
@@ -397,6 +416,9 @@ impl RasterHost {
             } else {
                 verdict
             };
+            if verdict == SubmitVerdict::Presented {
+                presented_any = true;
+            }
             into.push(
                 flui_runtime::sink::FrameSettlement::new(address, settlement.epoch, verdict)
                     .counters(settlement.counters)
@@ -428,6 +450,20 @@ impl RasterHost {
         // whatever settled clean in this drain.
         if panicked && let Some(slot) = placed.slots.get_mut(&address) {
             slot.base.forget();
+        }
+        Self::drain_snapshots_for(
+            placed,
+            address,
+            &mut self.snapshot_deliveries,
+            &mut self.snapshot_redraws,
+        );
+        if presented_any {
+            Self::after_presented_for_snapshots(
+                placed,
+                address,
+                &mut self.snapshot_deliveries,
+                &mut self.snapshot_redraws,
+            );
         }
         placed.settlements = settlements;
     }

@@ -71,6 +71,7 @@ mod rebuild;
 mod refusal;
 mod scene_images;
 mod slots;
+mod snapshot;
 mod textures;
 mod warmup;
 
@@ -129,6 +130,13 @@ pub struct GpuContext {
     /// images it still counts, handed to the next painter.
     kept_memory: Option<MemoryLedger>,
     draw_clock: DrawClock,
+    /// In-flight window snapshot copies awaiting non-blocking `map_async`
+    /// completion (ADR-0472 §3).
+    pending_snapshots: Vec<snapshot::PendingSnapshot>,
+    /// Test hook: skip `map_async` on the next snapshot so the staging buffer
+    /// times out at `SNAPSHOT_MAP_DEADLINE` as if wgpu dropped the callback.
+    #[cfg(feature = "testing")]
+    drop_next_snapshot_callback: bool,
     #[cfg(test)]
     faults: ContextFaults,
     _one_mutator: PhantomData<Cell<()>>,
@@ -287,6 +295,9 @@ impl GpuContext {
             memory_budget: None,
             kept_memory: None,
             draw_clock: DrawClock::PerFrame,
+            pending_snapshots: Vec::new(),
+            #[cfg(feature = "testing")]
+            drop_next_snapshot_callback: false,
             #[cfg(test)]
             faults: ContextFaults::new(),
             _one_mutator: PhantomData,
@@ -308,6 +319,14 @@ impl GpuContext {
     #[cfg(feature = "testing")]
     pub(crate) fn adapter_info(&self) -> wgpu::AdapterInfo {
         self.adapter.get_info()
+    }
+
+    /// Test hook: drop the `map_async` callback of the next snapshot copy so
+    /// it times out at `SNAPSHOT_MAP_DEADLINE` and drops its staging buffer
+    /// without returning it to any pool (ADR-0472 §3).
+    #[cfg(feature = "testing")]
+    pub fn drop_next_snapshot_callback(&mut self) {
+        self.drop_next_snapshot_callback = true;
     }
 
     /// The device's largest 2D texture side, the largest slot it renders.
@@ -404,6 +423,7 @@ impl GpuContext {
                 }
                 entry.texture = Some(offscreen_texture(domain, max_dim, size, entry.format)?);
                 entry.size = size;
+                entry.last_frame = None;
                 Ok(())
             }
             Some(ContextSlot::Window(window)) => window.resize(&slot_device(adapter, domain), size),
@@ -415,6 +435,8 @@ impl GpuContext {
 
     /// Detach `slot`; `false` for a stale id or one already detached.
     pub(crate) fn detach(&mut self, slot: SlotId) -> bool {
+        self.pending_snapshots
+            .retain(|pending| pending.slot() != slot);
         let Some(record) = self.slots.remove(slot) else {
             return false;
         };
@@ -775,6 +797,9 @@ impl GpuContext {
                             clock: &mut clock,
                         },
                     );
+                    if matches!(rendered, Ok(PresentOutcome::Presented)) {
+                        entry.last_frame = Some(frame);
+                    }
                     if let Some(ring) = ring {
                         ring.collect();
                     }
@@ -981,6 +1006,16 @@ impl GpuContext {
     /// painter exists, the blitter's, and the charges whose submissions
     /// completed once the device is polled.
     pub(super) fn give_back_memory(&mut self, level: MemoryPressureLevel) {
+        if level == MemoryPressureLevel::Critical {
+            for (_, record) in self.slots.iter_mut() {
+                if let ContextSlot::Window(window) = &mut record.target
+                    && !window.is_shown()
+                {
+                    window.release_retained_target();
+                }
+            }
+            self.settle_windows();
+        }
         let _reclaimed = self.with_scene_images(|painter| painter.reclaim(level));
         if level == MemoryPressureLevel::Critical
             && let Some(pipelines) = self.pipelines.as_mut()
@@ -1534,6 +1569,80 @@ impl RasterBackend for GpuContext {
 
     fn apply_late_fault(&mut self, slot: SlotId, fault: flui_foundation::GpuFault) {
         self.apply_slot_late_fault(slot, fault);
+    }
+
+    fn keep_next_image(&mut self, slot: SlotId) {
+        if let Some(record) = self.slots.get_mut(slot)
+            && let ContextSlot::Window(window) = &mut record.target
+        {
+            window.keep_next_image();
+        }
+    }
+
+    fn start_snapshot(
+        &mut self,
+        slot: SlotId,
+        ticket: crate::executor::SnapshotTicket,
+        region: Option<flui_foundation::geometry::DeviceRect>,
+        now: web_time::Instant,
+        wake: crate::executor::SnapshotWaker,
+    ) -> Option<crate::executor::SnapshotAnswer> {
+        if self.rebuilding || self.domain.is_lost() {
+            return Some(crate::executor::SnapshotAnswer::Refused(
+                crate::executor::SnapshotRefusal::DeviceLost,
+            ));
+        }
+        let source = match self.slots.get(slot).map(|record| &record.target) {
+            Some(ContextSlot::Window(window)) => window.snapshot_source(),
+            Some(ContextSlot::Offscreen(entry)) => entry.snapshot_source(),
+            None => None,
+        };
+        let Some((texture, format, size, frame)) = source else {
+            return Some(crate::executor::SnapshotAnswer::Refused(
+                crate::executor::SnapshotRefusal::NoImage,
+            ));
+        };
+        #[cfg(feature = "testing")]
+        let drop_callback = std::mem::take(&mut self.drop_next_snapshot_callback);
+        #[cfg(not(feature = "testing"))]
+        let drop_callback = false;
+        match snapshot::PendingSnapshot::start(
+            slot,
+            ticket,
+            &self.domain,
+            texture,
+            format,
+            size,
+            frame,
+            region,
+            now,
+            wake,
+            drop_callback,
+        ) {
+            Ok(pending) => {
+                self.pending_snapshots.push(pending);
+                None
+            }
+            Err(refusal) => Some(crate::executor::SnapshotAnswer::Refused(refusal)),
+        }
+    }
+
+    fn poll_snapshots(
+        &mut self,
+        now: web_time::Instant,
+        into: &mut Vec<(SlotId, crate::executor::SnapshotOutcome)>,
+    ) -> bool {
+        snapshot::poll_pending(
+            &mut self.pending_snapshots,
+            &self.domain,
+            self.rebuilding || self.domain.is_lost(),
+            now,
+            into,
+        )
+    }
+
+    fn has_pending_snapshots(&self) -> bool {
+        !self.pending_snapshots.is_empty()
     }
 }
 

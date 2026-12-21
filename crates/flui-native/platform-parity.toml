@@ -508,6 +508,13 @@ note = "A window's GPU context builds every keyed pipeline of its working format
 evidence = "`gpu_context::warm_up_tests`, `gpu_context::tests` and `pipelines::warmup::tests` on lavapipe, 2026-12-08: the first frames of a warmed format through every cache build no pipeline, on a device with and without the second blend source; a second format's set is built ahead of its first frame; a library the context lost comes back from the worker; a scripted window on wgpu's no-op backend is ordered its working format and its presentation pipelines; a device rebuild orders the new device's pipelines."
 
 [[group.section.row]]
+id = "window-snapshot-copies-retained-image"
+feature = 'Live window snapshot copies the retained image without drawing a frame'
+status = { windows = "partial", macos = "partial", wayland = "partial", x11 = "partial", ios = "partial", android = "partial", web = "partial", headless = "na" }
+note = "`RasterSender::snapshot` copies a slot's retained working image under an owner-minted `SnapshotTicket` over the bounded lifecycle queue, answers through a separate four-place snapshot record via non-blocking doorbell-polled `map_async` (2 s timeout dropping the staging buffer without pooling), keeps the retained image valid while hidden, retries once with `SceneSnapshot::keep_image` on `NoImage`, and serves `window.screenshot` as `CaptureSource::Presented` converted to 8-bit sRGB (ADR-0472). Headless hosts draw no pixels and keep answering `not_supported`. Owed on each native host and browser: a live window snapshot readback on Windows (D3D12), macOS (Metal), Linux (Wayland and X11 Vulkan), Android (Vulkan), iOS (Metal), and Web (WebGPU)."
+evidence = "`crates/flui-engine/tests/window_snapshot.rs` (`a_window_snapshot_copies_the_last_presented_frame`, `a_hidden_window_answers_its_snapshot`, `a_snapshot_without_a_retained_image_is_refused_no_image`, `a_full_lifecycle_queue_refuses_busy`, `a_dropped_map_callback_times_out_and_drops_its_buffer`, `an_idle_executor_completes_a_pending_map`, `a_wide_grant_snapshot_reports_its_format`), `flui-app` `raster_host::snapshot_tests` (`a_fifth_pending_snapshot_is_refused_busy`, `every_ticket_is_answered_once`), and `flui-runtime` `agent_screenshot::window_screenshot_answers_through_the_runtime`."
+
+[[group.section.row]]
 id = "a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples"
 feature = 'A 2D pass that draws a tessellated edge draws at four samples'
 status = { windows = "partial", macos = "partial", wayland = "partial", x11 = "partial", ios = "partial", android = "partial", web = "partial", headless = "yes" }
