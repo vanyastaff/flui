@@ -50,6 +50,127 @@ impl Samples {
     }
 }
 
+/// Whether a tessellated stroke requires per-sample single-coverage depth
+/// testing (ADR-0481 §1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum SingleCoverage {
+    /// Applying the per-sample blend twice equals applying it once.
+    NotNeeded,
+    /// Overlapping triangles of this draw would double-blend a sample.
+    Required,
+}
+
+impl SingleCoverage {
+    /// Maximum single-coverage depth steps a single pass can encode in
+    /// `Depth16Unorm` (`1..=65_535`, ADR-0481 §2).
+    pub(crate) const MAX_STEPS_PER_PASS: usize = u16::MAX as usize;
+
+    /// Depth value for a 1-based monotonic `step` (`1..=65_535`) passed to
+    /// `RenderPass::set_viewport(..., z, z)` (ADR-0481 §2).
+    #[inline]
+    pub(crate) fn depth_for_step(step: u16) -> f32 {
+        debug_assert!(step >= 1, "single-coverage depth steps are 1-based");
+        f32::from(step) / f32::from(u16::MAX)
+    }
+}
+
+/// Whether a render pass carries a transient `Depth16Unorm` attachment for
+/// single-coverage strokes (ADR-0481 §2 & §3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum StrokeDepth {
+    /// The pass has no stroke depth attachment.
+    Absent,
+    /// The pass carries a transient `Depth16Unorm` attachment cleared to `0.0`.
+    Present,
+}
+
+impl StrokeDepth {
+    /// `Present` when `present` holds.
+    #[inline]
+    pub(crate) const fn from_present(present: bool) -> Self {
+        if present { Self::Present } else { Self::Absent }
+    }
+
+    /// The position of this state in a pair indexed `[Absent, Present]`.
+    #[inline]
+    pub(crate) const fn index(self) -> usize {
+        match self {
+            Self::Absent => 0,
+            Self::Present => 1,
+        }
+    }
+}
+
+/// Depth-stencil state of a pipeline in a 2D pass (ADR-0481 §4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum PassDepth {
+    /// No depth attachment (`StrokeDepth::Absent`).
+    None,
+    /// `Depth16Unorm` attached, passthrough (`Always`, write off) for fills and
+    /// non-stroke draws sharing a `StrokeDepth::Present` pass.
+    Passthrough,
+    /// `Depth16Unorm` attached, single-coverage (`Greater`, write on) for
+    /// `SingleCoverage::Required` strokes.
+    SingleCoverage,
+}
+
+impl PassDepth {
+    /// Depth state a pipeline needs for a draw with `single_coverage` in a pass
+    /// with `stroke_depth`.
+    #[inline]
+    pub(crate) const fn for_draw(
+        stroke_depth: StrokeDepth,
+        single_coverage: SingleCoverage,
+    ) -> Self {
+        match (stroke_depth, single_coverage) {
+            (StrokeDepth::Absent, _) => Self::None,
+            (StrokeDepth::Present, SingleCoverage::NotNeeded) => Self::Passthrough,
+            (StrokeDepth::Present, SingleCoverage::Required) => Self::SingleCoverage,
+        }
+    }
+
+    /// Passthrough depth state for non-stroke draws in a pass with
+    /// `stroke_depth`.
+    #[inline]
+    pub(crate) const fn passthrough(stroke_depth: StrokeDepth) -> Self {
+        match stroke_depth {
+            StrokeDepth::Absent => Self::None,
+            StrokeDepth::Present => Self::Passthrough,
+        }
+    }
+
+    /// Single-coverage depth state for stroke-only passes (`isolation_pass`,
+    /// `replay_shader_fill`) with `stroke_depth`.
+    #[inline]
+    pub(crate) const fn single_coverage(stroke_depth: StrokeDepth) -> Self {
+        match stroke_depth {
+            StrokeDepth::Absent => Self::None,
+            StrokeDepth::Present => Self::SingleCoverage,
+        }
+    }
+
+    /// The `wgpu::DepthStencilState` matching this depth mode.
+    pub(crate) fn state(self) -> Option<wgpu::DepthStencilState> {
+        match self {
+            Self::None => None,
+            Self::Passthrough => Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth16Unorm,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::Always),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            Self::SingleCoverage => Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth16Unorm,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Greater),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+        }
+    }
+}
+
 /// Pipeline key identifying a specific pipeline variant
 ///
 /// Uses bitflags for blend-enable state plus a [`BlendMode`] dimension. The
@@ -533,14 +654,17 @@ enum ShapeGeometry {
 #[derive(Clone)]
 pub(crate) struct PipelineVariants {
     geometry: ShapeGeometry,
-    /// Pipelines created so far, by the blend they were built for.
-    cache: FxHashMap<(BlendKey, Samples), RenderPipeline>,
+    /// Pipelines created so far, by the blend, sample count, and depth mode
+    /// they were built for.
+    cache: FxHashMap<(BlendKey, Samples, PassDepth), RenderPipeline>,
     /// The assembly of [`BlendKey::Folded`], compiled with the first
     /// folded pipeline; `None` on a device that does not fold.
     folded_modes_shader: Option<wgpu::ShaderModule>,
     shader_sources: CoverageShaderSources,
-    // Isolation has no blend state and draws into single-sample scratch.
-    isolation: Option<RenderPipeline>,
+    // Isolation has no blend state and draws into single-sample scratch,
+    // indexed by `StrokeDepth::index()` (`Absent` depth-free, `Present`
+    // single-coverage `Depth16Unorm`).
+    isolation: [Option<RenderPipeline>; 2],
     isolation_shader: Option<wgpu::ShaderModule>,
     isolation_source: &'static str,
     isolation_bind_group_layout: wgpu::BindGroupLayout,
@@ -640,7 +764,7 @@ impl PipelineVariants {
             cache: FxHashMap::with_capacity_and_hasher(16, rustc_hash::FxBuildHasher),
             folded_modes_shader: None,
             shader_sources,
-            isolation: None,
+            isolation: [None, None],
             isolation_shader,
             isolation_source: shader_sources.isolation,
             isolation_bind_group_layout: create_isolation_bind_group_layout(device),
@@ -660,7 +784,7 @@ impl PipelineVariants {
             PipelineKey::opaque(),
             PipelineKey::with_blend(BlendMode::SrcOver),
         ] {
-            let _ = variants.get_or_create(gpu, key, Samples::One);
+            let _ = variants.get_or_create(gpu, key, Samples::One, PassDepth::None);
         }
 
         variants
@@ -713,7 +837,7 @@ impl PipelineVariants {
             cache: FxHashMap::with_capacity_and_hasher(16, rustc_hash::FxBuildHasher),
             folded_modes_shader: None,
             shader_sources,
-            isolation: None,
+            isolation: [None, None],
             isolation_shader,
             isolation_source: shader_sources.isolation,
             isolation_bind_group_layout: create_isolation_bind_group_layout(device),
@@ -736,12 +860,13 @@ impl PipelineVariants {
         self.cache.len()
     }
 
-    /// The pipeline of `key` for a pass at `samples`, created on a miss.
+    /// The pipeline of `key` for a pass at `samples` and `depth`, created on a miss.
     pub(crate) fn get_or_create(
         &mut self,
         gpu: PipelineDevice<'_>,
         key: PipelineKey,
         samples: Samples,
+        depth: PassDepth,
     ) -> &RenderPipeline {
         // Invariant: advanced (dst-read) modes are NOT fixed-function and must never
         // build a `PipelineVariants` entry: shape records divert to
@@ -756,11 +881,11 @@ impl PipelineVariants {
             key.blend_mode()
         );
         let blend = BlendKey::of_key(key, self.folds());
-        if !self.cache.contains_key(&(blend, samples)) {
-            let pipeline = self.create_pipeline_inner(gpu, blend, samples, false);
-            self.cache.insert((blend, samples), pipeline);
+        if !self.cache.contains_key(&(blend, samples, depth)) {
+            let pipeline = self.create_pipeline_inner(gpu, blend, samples, depth, false);
+            self.cache.insert((blend, samples, depth), pipeline);
         }
-        &self.cache[&(blend, samples)]
+        &self.cache[&(blend, samples, depth)]
     }
 
     pub(crate) fn isolation_bind_group_layout(&self) -> &wgpu::BindGroupLayout {
@@ -768,8 +893,9 @@ impl PipelineVariants {
     }
 
     /// Builds the pipeline that draws a tessellated shape into the
-    /// single-sample isolation pair.
-    pub(crate) fn ensure_isolation(&mut self, gpu: PipelineDevice<'_>) {
+    /// single-sample isolation pair, with or without single-coverage
+    /// `Depth16Unorm` (ADR-0481 §3 & §4).
+    pub(crate) fn ensure_isolation(&mut self, gpu: PipelineDevice<'_>, stroke_depth: StrokeDepth) {
         if self.isolation_shader.is_none() {
             self.isolation_shader = Some(gpu.device().create_shader_module(
                 wgpu::ShaderModuleDescriptor {
@@ -778,14 +904,20 @@ impl PipelineVariants {
                 },
             ));
         }
-        if self.isolation.is_none() {
-            self.isolation =
-                Some(self.create_pipeline_inner(gpu, BlendKey::Opaque, Samples::One, true));
+        let slot = stroke_depth.index();
+        if self.isolation[slot].is_none() {
+            self.isolation[slot] = Some(self.create_pipeline_inner(
+                gpu,
+                BlendKey::Opaque,
+                Samples::One,
+                PassDepth::single_coverage(stroke_depth),
+                true,
+            ));
         }
     }
 
-    pub(crate) fn isolation(&self) -> &RenderPipeline {
-        self.isolation
+    pub(crate) fn isolation(&self, stroke_depth: StrokeDepth) -> &RenderPipeline {
+        self.isolation[stroke_depth.index()]
             .as_ref()
             .expect("BUG: isolation pipeline ensured before replay")
     }
@@ -813,8 +945,10 @@ impl PipelineVariants {
         for (key, pipeline) in cache {
             self.cache.entry(key).or_insert(pipeline);
         }
-        if self.isolation.is_none() {
-            self.isolation = isolation;
+        for (mine, theirs) in self.isolation.iter_mut().zip(isolation) {
+            if mine.is_none() {
+                *mine = theirs;
+            }
         }
         if self.isolation_shader.is_none() {
             self.isolation_shader = isolation_shader;
@@ -829,6 +963,7 @@ impl PipelineVariants {
         gpu: PipelineDevice<'_>,
         blend: BlendKey,
         samples: Samples,
+        depth: PassDepth,
         isolation: bool,
     ) -> RenderPipeline {
         #[cfg(debug_assertions)]
@@ -965,7 +1100,7 @@ impl PipelineVariants {
                 unclipped_depth: false,
                 conservative: false,
             },
-            depth_stencil: None,
+            depth_stencil: depth.state(),
             multisample: wgpu::MultisampleState {
                 count: samples.count(),
                 mask: !0,

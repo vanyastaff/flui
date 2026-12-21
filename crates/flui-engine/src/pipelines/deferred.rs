@@ -7,7 +7,10 @@ use crate::pipelines::{
     effects::GradientKind,
     fragment_program::ShaderGeometryKind,
     set::PipelineSet,
-    variants::{BlendKey, PORTER_DUFF_MODES, PipelineKey, Samples, folds_porter_duff},
+    variants::{
+        BlendKey, PORTER_DUFF_MODES, PassDepth, PipelineKey, Samples, StrokeDepth,
+        folds_porter_duff,
+    },
 };
 
 /// A pipeline, or the few one builder makes together, that
@@ -29,15 +32,17 @@ pub(crate) enum DeferredPipeline {
     BackgroundClear,
     /// The composite of an isolated source and its coverage.
     PortableCoverage,
-    /// The tessellated shape drawn into the isolation targets.
-    ShapeIsolation,
+    /// The tessellated shape drawn into the isolation targets, with or without
+    /// single-coverage `Depth16Unorm` (ADR-0481 §4).
+    ShapeIsolation(StrokeDepth),
     /// A decoded image drawn into the isolation targets.
     ImageIsolation {
         /// Through the image-source filter.
         filtered: bool,
     },
-    /// A gradient of this kind drawn into the isolation targets.
-    GradientIsolation(GradientKind),
+    /// A gradient of this kind drawn into the isolation targets, with or
+    /// without single-coverage `Depth16Unorm` (ADR-0481 §4).
+    GradientIsolation(GradientKind, StrokeDepth),
     /// The image-shader and fragment-program layouts, with the image-shader
     /// pipelines their constructor builds.
     ImageShaders,
@@ -45,26 +50,32 @@ pub(crate) enum DeferredPipeline {
     /// pass, with the four-sample twins of the shape and gradient pipelines
     /// the set builds at one sample (ADR-0454 §1).
     FourSample,
-    /// The tessellated shape under this blend mode, in a pass at this count.
-    Shape(BlendMode, Samples),
-    /// A premultiplied texture composited under this blend mode, in a pass
-    /// at this count.
-    TextureComposite(BlendMode, Samples),
-    /// A gradient of this kind under this blend mode, in a pass at this
-    /// count.
-    Gradient(GradientKind, BlendMode, Samples),
+    /// The `Depth16Unorm` passthrough run/seed/empty-draw pipelines and
+    /// `SrcOver`/opaque shape & gradient pipelines of a four-sample
+    /// `StrokeDepth::Present` pass (ADR-0481 §4).
+    FourSampleStrokeDepth,
+    /// The tessellated shape under this blend mode, sample count and depth mode.
+    Shape(BlendMode, Samples, PassDepth),
+    /// A premultiplied texture composited under this blend mode, sample count
+    /// and stroke depth.
+    TextureComposite(BlendMode, Samples, StrokeDepth),
+    /// A gradient of this kind under this blend mode, sample count and depth
+    /// mode.
+    Gradient(GradientKind, BlendMode, Samples, PassDepth),
     /// A filtered decoded image under this blend mode.
     FilteredComposite(BlendMode),
-    /// An image shader under this blend mode.
+    /// An image shader under this blend mode, geometry and stroke depth.
     ImageShader {
         /// The blend mode of the draw.
         mode: BlendMode,
         /// What the draw covers: its rounded box, a mesh or a textured mesh.
         geometry: crate::pipelines::fragment_program::ShaderGeometryKind,
+        /// Whether this draw uses single-coverage `Depth16Unorm`.
+        stroke_depth: StrokeDepth,
     },
     /// The two-plane Y'CbCr pipeline of an external texture, in a pass at
-    /// this count.
-    ExternalYuv(Samples),
+    /// this count and stroke depth.
+    ExternalYuv(Samples, StrokeDepth),
     /// Every pipeline of a 3D scene.
     Scene3d,
 }
@@ -125,11 +136,20 @@ impl PipelineSet {
             deferred.push(DeferredPipeline::FilteredComposite(BlendMode::SrcOver));
         }
         deferred.push(DeferredPipeline::PathShadow);
+        deferred.push(DeferredPipeline::FourSampleStrokeDepth);
         if can_isolate {
             deferred.push(DeferredPipeline::PortableCoverage);
-            deferred.push(DeferredPipeline::ShapeIsolation);
+            deferred.push(DeferredPipeline::ShapeIsolation(StrokeDepth::Absent));
+            deferred.push(DeferredPipeline::ShapeIsolation(StrokeDepth::Present));
             deferred.push(DeferredPipeline::ImageIsolation { filtered: false });
-            deferred.extend(GradientKind::ALL.map(DeferredPipeline::GradientIsolation));
+            deferred.extend(
+                GradientKind::ALL
+                    .map(|kind| DeferredPipeline::GradientIsolation(kind, StrokeDepth::Absent)),
+            );
+            deferred.extend(
+                GradientKind::ALL
+                    .map(|kind| DeferredPipeline::GradientIsolation(kind, StrokeDepth::Present)),
+            );
         }
         deferred.push(DeferredPipeline::ImageShaders);
         // `Plus` first: it is the mode an additive glow or a cross-fade draws.
@@ -149,20 +169,65 @@ impl PipelineSet {
             let blend = BlendKey::of_mode(mode, folds);
             if !shapes.contains(&blend) {
                 shapes.push(blend);
-                for samples in [Samples::One, Samples::Four] {
-                    deferred.push(DeferredPipeline::Shape(mode, samples));
+                deferred.push(DeferredPipeline::Shape(mode, Samples::One, PassDepth::None));
+                deferred.push(DeferredPipeline::Shape(
+                    mode,
+                    Samples::Four,
+                    PassDepth::None,
+                ));
+                deferred.push(DeferredPipeline::Shape(
+                    mode,
+                    Samples::Four,
+                    PassDepth::Passthrough,
+                ));
+                // Unclipped `Clear` and `Src` are idempotent (`SingleCoverage::NotNeeded`),
+                // and under an antialiased clip on a one-source device they divert to
+                // `isolation_pass` (`ShapeIsolation`), so a four-sample `SingleCoverage`
+                // pipeline for them is only reachable when folded on a two-source device.
+                if folds || !matches!(mode, BlendMode::Clear | BlendMode::Src) {
+                    deferred.push(DeferredPipeline::Shape(
+                        mode,
+                        Samples::Four,
+                        PassDepth::SingleCoverage,
+                    ));
                 }
             }
-            for samples in [Samples::One, Samples::Four] {
-                deferred.push(DeferredPipeline::TextureComposite(mode, samples));
-            }
+            deferred.push(DeferredPipeline::TextureComposite(
+                mode,
+                Samples::One,
+                StrokeDepth::Absent,
+            ));
+            deferred.push(DeferredPipeline::TextureComposite(
+                mode,
+                Samples::Four,
+                StrokeDepth::Absent,
+            ));
+            deferred.push(DeferredPipeline::TextureComposite(
+                mode,
+                Samples::Four,
+                StrokeDepth::Present,
+            ));
             if !crate::pipelines::variants::needs_portable(device, mode)
                 && !gradients.contains(&blend)
             {
                 gradients.push(blend);
                 deferred.extend(GradientKind::ALL.into_iter().flat_map(|kind| {
-                    [Samples::One, Samples::Four]
-                        .map(|samples| DeferredPipeline::Gradient(kind, mode, samples))
+                    [
+                        DeferredPipeline::Gradient(kind, mode, Samples::One, PassDepth::None),
+                        DeferredPipeline::Gradient(kind, mode, Samples::Four, PassDepth::None),
+                        DeferredPipeline::Gradient(
+                            kind,
+                            mode,
+                            Samples::Four,
+                            PassDepth::Passthrough,
+                        ),
+                        DeferredPipeline::Gradient(
+                            kind,
+                            mode,
+                            Samples::Four,
+                            PassDepth::SingleCoverage,
+                        ),
+                    ]
                 }));
             }
             if can_filter_image && mode == BlendMode::Plus {
@@ -176,12 +241,31 @@ impl PipelineSet {
                     ShaderGeometryKind::Mesh,
                     ShaderGeometryKind::TexturedMesh,
                 ] {
-                    deferred.push(DeferredPipeline::ImageShader { mode, geometry });
+                    deferred.push(DeferredPipeline::ImageShader {
+                        mode,
+                        geometry,
+                        stroke_depth: StrokeDepth::Absent,
+                    });
                 }
+                deferred.push(DeferredPipeline::ImageShader {
+                    mode,
+                    geometry: ShaderGeometryKind::Mesh,
+                    stroke_depth: StrokeDepth::Present,
+                });
             }
         }
-        deferred.push(DeferredPipeline::ExternalYuv(Samples::One));
-        deferred.push(DeferredPipeline::ExternalYuv(Samples::Four));
+        deferred.push(DeferredPipeline::ExternalYuv(
+            Samples::One,
+            StrokeDepth::Absent,
+        ));
+        deferred.push(DeferredPipeline::ExternalYuv(
+            Samples::Four,
+            StrokeDepth::Absent,
+        ));
+        deferred.push(DeferredPipeline::ExternalYuv(
+            Samples::Four,
+            StrokeDepth::Present,
+        ));
         deferred.push(DeferredPipeline::Scene3d);
         if can_isolate && can_filter_image {
             deferred.push(DeferredPipeline::ImageIsolation { filtered: true });
@@ -245,54 +329,89 @@ impl PipelineSet {
             DeferredPipeline::PortableCoverage => {
                 let _ = self.portable_coverage(device);
             }
-            DeferredPipeline::ShapeIsolation => {
-                self.ensure_shape_isolation(device);
-                self.ensure_resident_shape_isolation(device);
+            DeferredPipeline::ShapeIsolation(stroke_depth) => {
+                self.ensure_shape_isolation(device, stroke_depth);
+                self.ensure_resident_shape_isolation(device, stroke_depth);
             }
             DeferredPipeline::ImageIsolation { filtered } => {
                 let _ = self.image_isolation(device, filtered);
             }
-            DeferredPipeline::GradientIsolation(kind) => {
-                self.ensure_gradient_isolation(device, kind);
+            DeferredPipeline::GradientIsolation(kind, stroke_depth) => {
+                self.ensure_gradient_isolation(device, kind, stroke_depth);
             }
             DeferredPipeline::ImageShaders => {
                 let _ = self.ensure_fragment_programs(device);
             }
             DeferredPipeline::FourSample => {
-                self.ensure_four_sample(device);
+                self.ensure_four_sample_for(device, StrokeDepth::Absent);
                 for key in [
                     PipelineKey::opaque(),
                     PipelineKey::with_blend(BlendMode::SrcOver),
                 ] {
-                    let _ = self.shape_pipeline(device, key, Samples::Four);
-                    let _ = self.resident_shape_pipeline(device, key, Samples::Four);
-                    let _ = self.resident_shape_pipeline(device, key, Samples::One);
+                    let _ = self.shape_pipeline(device, key, Samples::Four, PassDepth::None);
+                    let _ =
+                        self.resident_shape_pipeline(device, key, Samples::Four, PassDepth::None);
+                    let _ =
+                        self.resident_shape_pipeline(device, key, Samples::One, PassDepth::None);
                 }
                 for kind in GradientKind::ALL {
-                    self.ensure_gradient(device, kind, BlendMode::SrcOver, Samples::Four);
+                    self.ensure_gradient(
+                        device,
+                        kind,
+                        BlendMode::SrcOver,
+                        Samples::Four,
+                        PassDepth::None,
+                    );
                 }
             }
-            DeferredPipeline::Shape(mode, samples) => {
+            DeferredPipeline::FourSampleStrokeDepth => {
+                self.ensure_four_sample_for(device, StrokeDepth::Present);
+                for key in [
+                    PipelineKey::opaque(),
+                    PipelineKey::with_blend(BlendMode::SrcOver),
+                ] {
+                    for depth in [PassDepth::Passthrough, PassDepth::SingleCoverage] {
+                        let _ = self.shape_pipeline(device, key, Samples::Four, depth);
+                        let _ = self.resident_shape_pipeline(device, key, Samples::Four, depth);
+                    }
+                }
+                for kind in GradientKind::ALL {
+                    for depth in [PassDepth::Passthrough, PassDepth::SingleCoverage] {
+                        self.ensure_gradient(
+                            device,
+                            kind,
+                            BlendMode::SrcOver,
+                            Samples::Four,
+                            depth,
+                        );
+                    }
+                }
+            }
+            DeferredPipeline::Shape(mode, samples, depth) => {
                 let key = PipelineKey::with_blend(mode);
-                let _ = self.shape_pipeline(device, key, samples);
-                let _ = self.resident_shape_pipeline(device, key, samples);
+                let _ = self.shape_pipeline(device, key, samples, depth);
+                let _ = self.resident_shape_pipeline(device, key, samples, depth);
             }
-            DeferredPipeline::TextureComposite(mode, samples) => {
-                self.ensure_texture_composite(device, mode, samples);
+            DeferredPipeline::TextureComposite(mode, samples, stroke_depth) => {
+                self.ensure_texture_composite(device, mode, samples, stroke_depth);
             }
-            DeferredPipeline::Gradient(kind, mode, samples) => {
-                self.ensure_gradient(device, kind, mode, samples);
+            DeferredPipeline::Gradient(kind, mode, samples, depth) => {
+                self.ensure_gradient(device, kind, mode, samples, depth);
             }
             DeferredPipeline::FilteredComposite(mode) => {
                 let _ = self.filtered_texture_composite(device, mode);
             }
-            DeferredPipeline::ImageShader { mode, geometry } => {
+            DeferredPipeline::ImageShader {
+                mode,
+                geometry,
+                stroke_depth,
+            } => {
                 if let Some((gpu, programs)) = self.fragment_programs_on(device) {
-                    let _ = programs.get_or_build_image_shader(gpu, mode, geometry);
+                    let _ = programs.get_or_build_image_shader(gpu, mode, geometry, stroke_depth);
                 }
             }
-            DeferredPipeline::ExternalYuv(samples) => {
-                let _ = self.external_yuv(device, samples);
+            DeferredPipeline::ExternalYuv(samples, stroke_depth) => {
+                let _ = self.external_yuv(device, samples, stroke_depth);
             }
             DeferredPipeline::Scene3d => {
                 let _ = self.ensure_scene3d(device);
@@ -329,6 +448,7 @@ impl PipelineSet {
             deferred_complete,
             // What `new` built, the same objects in both.
             four_sample,
+            runs_stroke_depth,
             runs: _,
             run_layouts: _,
             instanced_rect_opaque_z: _,
@@ -379,12 +499,19 @@ impl PipelineSet {
         if self.portable_coverage.is_none() {
             self.portable_coverage = portable_coverage;
         }
-        if self.four_sample.is_none() {
-            self.four_sample = four_sample;
+        if self.runs_stroke_depth.is_none() {
+            self.runs_stroke_depth = runs_stroke_depth;
         }
-        for (mine, theirs) in self.external_yuv.iter_mut().zip(external_yuv) {
+        for (mine, theirs) in self.four_sample.iter_mut().zip(four_sample) {
             if mine.is_none() {
                 *mine = theirs;
+            }
+        }
+        for (mine_row, theirs_row) in self.external_yuv.iter_mut().zip(external_yuv) {
+            for (mine, theirs) in mine_row.iter_mut().zip(theirs_row) {
+                if mine.is_none() {
+                    *mine = theirs;
+                }
             }
         }
         self.deferred_complete |= deferred_complete && self.programs.is(&other_programs);
@@ -434,16 +561,33 @@ mod tests {
             };
             read += 1;
             let mut set = PipelineSet::new(PipelineDevice::uncached(&device), FORMAT);
-            let _ = set.resident_shape_pipeline(&device, PipelineKey::opaque(), Samples::One);
+            let _ = set.resident_shape_pipeline(
+                &device,
+                PipelineKey::opaque(),
+                Samples::One,
+                crate::pipelines::variants::PassDepth::None,
+            );
             for mode in PORTER_DUFF_MODES {
-                let _ = set.shape_pipeline(&device, PipelineKey::with_blend(mode), Samples::One);
+                let _ = set.shape_pipeline(
+                    &device,
+                    PipelineKey::with_blend(mode),
+                    Samples::One,
+                    crate::pipelines::variants::PassDepth::None,
+                );
                 let _ = set.resident_shape_pipeline(
                     &device,
                     PipelineKey::with_blend(mode),
                     Samples::One,
+                    crate::pipelines::variants::PassDepth::None,
                 );
                 for kind in GradientKind::ALL {
-                    set.ensure_gradient(&device, kind, mode, Samples::One);
+                    set.ensure_gradient(
+                        &device,
+                        kind,
+                        mode,
+                        Samples::One,
+                        crate::pipelines::variants::PassDepth::None,
+                    );
                 }
             }
             assert_eq!(
@@ -470,12 +614,16 @@ mod tests {
 
     /// The set a first frame draws with (ADR-0456 §3).
     const FIRST_SET_PIPELINES: u32 = 24;
-    /// The list a one-source device that isolates and filters builds: 174 from
-    /// ADR-0456 plus 31 instanced resident-path shape pipelines (4 opaque and
-    /// `SrcOver` at both sample counts in `FourSample`, 1 isolation, and 26
-    /// Porter-Duff modes across both sample counts, ADR-0466).
-    const DEFERRED_ENTRIES: usize = 130;
-    const DEFERRED_PIPELINES: u32 = 205;
+    /// The list a one-source device that isolates and filters builds
+    /// (ADR-0456 §2, ADR-0466, ADR-0481 §4): 209 entries / 335 pipelines on a
+    /// one-source device (275 plus 60 instanced resident-path shape pipelines),
+    /// compared with 211 entries / 315 pipelines on a two-source device (277
+    /// plus 38 instanced resident-path shape pipelines; unclipped `Clear` and
+    /// `Src` are idempotent and clipped `Clear`/`Src` divert to
+    /// `isolation_pass` on a one-source device, so their four-sample
+    /// `SingleCoverage` shape pipelines are omitted there).
+    const DEFERRED_ENTRIES: usize = 209;
+    const DEFERRED_PIPELINES: u32 = 335;
 
     fn build_every_deferred(set: &mut PipelineSet, device: &wgpu::Device) -> u32 {
         set.deferred(device)
@@ -531,7 +679,7 @@ mod tests {
         let first_mode = deferred
             .iter()
             .find_map(|which| match which {
-                DeferredPipeline::Shape(mode, _) => Some(*mode),
+                DeferredPipeline::Shape(mode, _, _) => Some(*mode),
                 _ => None,
             })
             .expect("a shape under a blend mode is deferred");

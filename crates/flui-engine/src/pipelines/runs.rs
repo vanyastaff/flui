@@ -12,7 +12,7 @@ use crate::pipelines::{
     PipelineDevice,
     textures::TextureCompositePipelines,
     unit_quad::{QuadPipelineSpec, create_unit_quad_pipeline},
-    variants::Samples,
+    variants::{PassDepth, Samples, StrokeDepth},
 };
 
 /// The pipeline layouts the run pipelines are built against; every count
@@ -54,7 +54,9 @@ impl RunPipelines {
         layouts: &RunLayouts,
         textures: &TextureCompositePipelines,
         samples: Samples,
+        stroke_depth: StrokeDepth,
     ) -> Self {
+        let depth = PassDepth::passthrough(stroke_depth);
         let quad = |layout: &wgpu::PipelineLayout,
                     label: &'static str,
                     source: &'static str,
@@ -72,6 +74,7 @@ impl RunPipelines {
                     constants: &[],
                 },
                 samples,
+                depth,
             )
         };
         use crate::record::instancing as instance;
@@ -129,7 +132,8 @@ impl RunPipelines {
             crate::shaders::GLYPH_INSTANCED_UNCLIPPED,
             instance::GlyphInstance::layout(),
         );
-        let (texture, texture_premul) = textures.instanced_pair(gpu, surface_format, samples);
+        let (texture, texture_premul) =
+            textures.instanced_pair(gpu, surface_format, samples, depth);
         Self {
             rect,
             rect_unclipped,
@@ -162,7 +166,12 @@ pub(crate) struct SampleSeed {
 }
 
 impl SampleSeed {
-    pub(super) fn new(gpu: PipelineDevice<'_>, surface_format: wgpu::TextureFormat) -> Self {
+    pub(super) fn new(
+        gpu: PipelineDevice<'_>,
+        surface_format: wgpu::TextureFormat,
+        stroke_depth: StrokeDepth,
+    ) -> Self {
+        let depth = PassDepth::passthrough(stroke_depth);
         let device = gpu.device();
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Sample Seed Layout"),
@@ -206,7 +215,7 @@ impl SampleSeed {
                 })],
             }),
             primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
+            depth_stencil: depth.state(),
             multisample: wgpu::MultisampleState {
                 count: Samples::Four.count(),
                 mask: !0,
@@ -240,7 +249,7 @@ impl SampleSeed {
                 })],
             }),
             primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
+            depth_stencil: depth.state(),
             multisample: wgpu::MultisampleState {
                 count: Samples::Four.count(),
                 mask: !0,
@@ -270,10 +279,18 @@ impl FourSamplePipelines {
         surface_format: wgpu::TextureFormat,
         layouts: &RunLayouts,
         textures: &TextureCompositePipelines,
+        stroke_depth: StrokeDepth,
     ) -> Self {
         Self {
-            runs: RunPipelines::new(gpu, surface_format, layouts, textures, Samples::Four),
-            seed: SampleSeed::new(gpu, surface_format),
+            runs: RunPipelines::new(
+                gpu,
+                surface_format,
+                layouts,
+                textures,
+                Samples::Four,
+                stroke_depth,
+            ),
+            seed: SampleSeed::new(gpu, surface_format, stroke_depth),
         }
     }
 }

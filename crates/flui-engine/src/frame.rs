@@ -18,6 +18,7 @@ mod region_cost;
 pub(crate) mod retained_target;
 mod sample_pass;
 
+pub(crate) use crate::pipelines::variants::StrokeDepth;
 #[cfg(all(test, feature = "testing"))]
 pub(crate) use sample_pass::serves_four_samples;
 pub(crate) use sample_pass::{PassGpu, TessellatedEdges};

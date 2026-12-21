@@ -17,8 +17,9 @@ use crate::{
 
 /// A fragment program and the draws of it a context builds pipelines for
 /// ahead of the frames: the blend modes it is drawn under, whether it
-/// fills a rectangle, a mesh or both, and which uses (`Paint`, `Filter`,
-/// `Mask`) it serves (ADR-0456 §1, ADR-0467 §3).
+/// fills a rectangle, a filled mesh, a stroked path mesh, or any combination,
+/// and which uses (`Paint`, `Filter`, `Mask`) it serves (ADR-0456 §1,
+/// ADR-0467 §3, ADR-0481 §4).
 ///
 /// The context builds one pipeline for each blend mode a draw of the
 /// program uses: a mode the frame composites through an isolated layer (an
@@ -30,6 +31,7 @@ pub struct ProgramDraws {
     blend_modes: SmallVec<[BlendMode; 2]>,
     quad: bool,
     mesh: bool,
+    stroked_mesh: bool,
     paint: bool,
     filter: bool,
     mask: bool,
@@ -45,6 +47,7 @@ impl ProgramDraws {
             blend_modes: smallvec::smallvec![BlendMode::SrcOver],
             quad: true,
             mesh: false,
+            stroked_mesh: false,
             paint: true,
             filter: false,
             mask: false,
@@ -76,6 +79,14 @@ impl ProgramDraws {
     #[must_use]
     pub fn mesh(mut self, mesh: bool) -> Self {
         self.mesh = mesh;
+        self
+    }
+
+    /// Whether the program strokes a path mesh with single-coverage depth
+    /// testing (ADR-0481 §4); `false` unless set.
+    #[must_use]
+    pub fn stroked_mesh(mut self, stroked: bool) -> Self {
+        self.stroked_mesh = stroked;
         self
     }
 
@@ -118,7 +129,6 @@ impl ProgramDraws {
         }
         self
     }
-
     /// The program whose draws these are.
     #[must_use]
     pub fn program(&self) -> &FragmentProgram {
@@ -131,6 +141,7 @@ impl ProgramDraws {
         let geometries = [
             (self.quad, ProgramGeometry::Quad),
             (self.mesh, ProgramGeometry::Mesh),
+            (self.stroked_mesh, ProgramGeometry::StrokedMesh),
         ];
         let mut keys = SmallVec::new();
         if self.paint {
@@ -162,10 +173,11 @@ impl ProgramDraws {
 }
 
 /// The most programs a context keeps registered. A registered program's
-/// pipelines stay through every memory trim across its declared uses
-/// (`Paint`, `Filter`, `Mask`) in each format a context draws to, so the list
-/// is bounded where the cache of unregistered programs is bounded by its
-/// eviction (ADR-0456 §1, ADR-0467 §3).
+/// pipelines stay through every memory trim across its declared geometries
+/// (quad, filled mesh, stroked path mesh) and uses (`Paint`, `Filter`, `Mask`)
+/// in each format a context draws to, so the list is bounded where the cache
+/// of unregistered programs is bounded by its eviction (ADR-0456 §1,
+/// ADR-0467 §3, ADR-0481 §4).
 pub const MAX_REGISTERED_PROGRAMS: usize = 32;
 
 /// The programs a context registered, each once and at most

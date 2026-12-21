@@ -472,6 +472,11 @@ impl GpuReplay {
         let edges = crate::frame::TessellatedEdges::from_present(
             segment.run_draws_tessellated_edges(&DrawRun::Tess(range.clone())),
         );
+        let stroke_depth = crate::frame::StrokeDepth::from_present(
+            segment.tess_batches[range.clone()]
+                .iter()
+                .any(|b| b.single_coverage == crate::pipelines::variants::SingleCoverage::Required),
+        );
         if edges == crate::frame::TessellatedEdges::Present
             && let Some(rect) = partial_rect
         {
@@ -484,6 +489,7 @@ impl GpuReplay {
                 },
                 "Shape Render Pass",
                 rect,
+                stroke_depth,
                 load,
             )? {
                 let pass_vp = partial_four.att_size();
@@ -516,6 +522,7 @@ impl GpuReplay {
                 {
                     let mut render_pass = partial_four.open_pass(encoder, "Shape Render Pass");
                     render_pass.set_bind_group(0, &rect_bg, &[]);
+                    let mut stroke_step = 0_u16;
                     self.replay_tessellated_geometry(
                         segment,
                         range,
@@ -524,6 +531,7 @@ impl GpuReplay {
                         device,
                         pipelines,
                         &mut render_pass,
+                        &mut stroke_step,
                     );
                 }
                 partial_four.finish(
@@ -537,9 +545,15 @@ impl GpuReplay {
                 self.uniform_size = prev_uniform_size;
                 return Ok(());
             }
-            let mut render_pass =
-                target.begin_single_sample_pass(encoder, "Shape Render Pass", load);
+            let mut render_pass = target.begin_single_sample_pass_with_depth(
+                encoder,
+                resources,
+                "Shape Render Pass",
+                load,
+                stroke_depth,
+            );
             render_pass.set_bind_group(0, &self.viewport_bind_group, &[]);
+            let mut stroke_step = 0_u16;
             self.replay_tessellated_geometry(
                 segment,
                 range,
@@ -548,6 +562,7 @@ impl GpuReplay {
                 device,
                 pipelines,
                 &mut render_pass,
+                &mut stroke_step,
             );
             return Ok(());
         }
@@ -560,10 +575,12 @@ impl GpuReplay {
             },
             "Shape Render Pass",
             edges,
+            stroke_depth,
             load,
         )?;
 
         render_pass.set_bind_group(0, &self.viewport_bind_group, &[]);
+        let mut stroke_step = 0_u16;
         self.replay_tessellated_geometry(
             segment,
             range,
@@ -572,6 +589,7 @@ impl GpuReplay {
             device,
             pipelines,
             &mut render_pass,
+            &mut stroke_step,
         );
         Ok(())
     }
@@ -585,11 +603,15 @@ impl GpuReplay {
         device: &Arc<wgpu::Device>,
         pipelines: &mut PipelineSet,
         render_pass: &mut crate::frame::encoder::CountedPass<'_>,
+        stroke_step: &mut u16,
     ) {
+        use crate::pipelines::variants::{PassDepth, SingleCoverage};
+
         render_pass.set_vertex_buffer(0, prepared.vertex_buffer.slice(..));
         render_pass.set_index_buffer(prepared.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
 
         let (full_w, full_h) = viewport_size;
+        let pass_depth = render_pass.stroke_depth();
 
         // Pin the viewport to (full_w, full_h) so that NDC [-1,+1] always maps to
         // exactly the requested viewport extent, regardless of the wgpu attachment
@@ -600,19 +622,25 @@ impl GpuReplay {
         // viewport, but is load-bearing for an oversized bucket.
         render_pass.set_viewport(0.0, 0.0, full_w as f32, full_h as f32, 0.0, 1.0);
 
-        let mut active_key: Option<PipelineKey> = None;
+        let mut active_key: Option<(PipelineKey, PassDepth)> = None;
         let mut active_clip_slot: Option<u32> = None;
+        let mut custom_depth_vp = false;
         for (batch, &clip_slot) in segment.tess_batches[range.clone()]
             .iter()
             .zip(&prepared.batch_clip_slots[range])
         {
-            if active_key != Some(batch.pipeline_key) {
+            let depth = PassDepth::for_draw(pass_depth, batch.single_coverage);
+            if active_key != Some((batch.pipeline_key, depth)) {
                 // `pipelines` and `device` are disjoint from the encoder/render_pass
                 // borrows — no borrow conflict.
-                let pipeline =
-                    pipelines.shape_pipeline(device, batch.pipeline_key, render_pass.samples());
+                let pipeline = pipelines.shape_pipeline(
+                    device,
+                    batch.pipeline_key,
+                    render_pass.samples(),
+                    depth,
+                );
                 render_pass.set_pipeline(pipeline);
-                active_key = Some(batch.pipeline_key);
+                active_key = Some((batch.pipeline_key, depth));
             }
 
             if !set_clamped_scissor(
@@ -630,9 +658,24 @@ impl GpuReplay {
                 active_clip_slot = Some(clip_slot);
             }
 
+            if depth == PassDepth::SingleCoverage {
+                *stroke_step = stroke_step
+                    .checked_add(1)
+                    .expect("BUG: pass_end caps single-coverage steps at u16::MAX");
+                let z = SingleCoverage::depth_for_step(*stroke_step);
+                render_pass.set_viewport(0.0, 0.0, full_w as f32, full_h as f32, z, z);
+                custom_depth_vp = true;
+            } else if custom_depth_vp {
+                render_pass.set_viewport(0.0, 0.0, full_w as f32, full_h as f32, 0.0, 1.0);
+                custom_depth_vp = false;
+            }
+
             let start = batch.index_start;
             let end = start + batch.index_count;
             render_pass.draw_indexed(start..end, 0, 0..1);
+        }
+        if custom_depth_vp {
+            render_pass.set_viewport(0.0, 0.0, full_w as f32, full_h as f32, 0.0, 1.0);
         }
     }
 
@@ -879,6 +922,9 @@ impl GpuReplay {
         let edges = crate::frame::TessellatedEdges::from_present(
             segment.run_draws_tessellated_edges(&DrawRun::ResidentMesh(range.clone())),
         );
+        let stroke_depth = crate::frame::StrokeDepth::from_present(
+            segment.run_single_coverage_steps(&DrawRun::ResidentMesh(range.clone())) > 0,
+        );
         if edges == crate::frame::TessellatedEdges::Present
             && let Some(rect) = partial_rect
         {
@@ -891,6 +937,7 @@ impl GpuReplay {
                 },
                 "Resident Mesh Render Pass",
                 rect,
+                stroke_depth,
                 load,
             )? {
                 let pass_vp = partial_four.att_size();
@@ -924,6 +971,7 @@ impl GpuReplay {
                     let mut render_pass =
                         partial_four.open_pass(encoder, "Resident Mesh Render Pass");
                     render_pass.set_bind_group(0, &rect_bg, &[]);
+                    let mut stroke_step = 0_u16;
                     self.replay_resident_meshes(
                         segment,
                         range,
@@ -933,6 +981,7 @@ impl GpuReplay {
                         device,
                         pipelines,
                         &mut render_pass,
+                        &mut stroke_step,
                     );
                 }
                 partial_four.finish(
@@ -946,9 +995,15 @@ impl GpuReplay {
                 self.uniform_size = prev_uniform_size;
                 return Ok(());
             }
-            let mut render_pass =
-                target.begin_single_sample_pass(encoder, "Resident Mesh Render Pass", load);
+            let mut render_pass = target.begin_single_sample_pass_with_depth(
+                encoder,
+                resources,
+                "Resident Mesh Render Pass",
+                load,
+                stroke_depth,
+            );
             render_pass.set_bind_group(0, &self.viewport_bind_group, &[]);
+            let mut stroke_step = 0_u16;
             self.replay_resident_meshes(
                 segment,
                 range,
@@ -958,6 +1013,7 @@ impl GpuReplay {
                 device,
                 pipelines,
                 &mut render_pass,
+                &mut stroke_step,
             );
             return Ok(());
         }
@@ -970,9 +1026,11 @@ impl GpuReplay {
             },
             "Resident Mesh Render Pass",
             edges,
+            stroke_depth,
             load,
         )?;
         render_pass.set_bind_group(0, &self.viewport_bind_group, &[]);
+        let mut stroke_step = 0_u16;
         self.replay_resident_meshes(
             segment,
             range,
@@ -982,10 +1040,15 @@ impl GpuReplay {
             device,
             pipelines,
             &mut render_pass,
+            &mut stroke_step,
         );
         Ok(())
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "path_cache, device, pipelines, render_pass and stroke_step are disjoint borrows of the active pass"
+    )]
     fn replay_resident_meshes(
         &self,
         segment: &DrawSegment,
@@ -996,17 +1059,22 @@ impl GpuReplay {
         device: &Arc<wgpu::Device>,
         pipelines: &mut PipelineSet,
         render_pass: &mut crate::frame::encoder::CountedPass<'_>,
+        stroke_step: &mut u16,
     ) {
+        use crate::pipelines::variants::{PassDepth, SingleCoverage};
+
         let Some(path_cache) = path_cache else {
             return;
         };
         let (full_w, full_h) = viewport_size;
+        let pass_depth = render_pass.stroke_depth();
         render_pass.set_viewport(0.0, 0.0, full_w as f32, full_h as f32, 0.0, 1.0);
 
         let mut active_clip_slot: Option<u32> = None;
-        let mut active_pipeline: Option<(bool, PipelineKey)> = None;
+        let mut active_pipeline: Option<(bool, PipelineKey, PassDepth)> = None;
         let mut instance_slot_bound = false;
         let mut fallback_buffers_bound = false;
+        let mut custom_depth_vp = false;
 
         for (offset, (batch, &clip_slot)) in segment.resident_mesh_batches[range.clone()]
             .iter()
@@ -1025,17 +1093,30 @@ impl GpuReplay {
                 prepared.clip_bindings[clip_slot as usize].bind(1, render_pass);
                 active_clip_slot = Some(clip_slot);
             }
+            let depth = PassDepth::for_draw(pass_depth, batch.single_coverage);
             if let Some(mesh) = path_cache.resident_mesh(batch.slot, batch.generation)
                 && let Some(instance_buffer) = prepared.instance_buffer.as_ref()
             {
-                if active_pipeline != Some((true, batch.pipeline_key)) {
+                if active_pipeline != Some((true, batch.pipeline_key, depth)) {
                     let pipeline = pipelines.resident_shape_pipeline(
                         device,
                         batch.pipeline_key,
                         render_pass.samples(),
+                        depth,
                     );
                     render_pass.set_pipeline(pipeline);
-                    active_pipeline = Some((true, batch.pipeline_key));
+                    active_pipeline = Some((true, batch.pipeline_key, depth));
+                }
+                if depth == PassDepth::SingleCoverage {
+                    *stroke_step = stroke_step
+                        .checked_add(1)
+                        .expect("BUG: pass_end caps single-coverage steps at u16::MAX");
+                    let z = SingleCoverage::depth_for_step(*stroke_step);
+                    render_pass.set_viewport(0.0, 0.0, full_w as f32, full_h as f32, z, z);
+                    custom_depth_vp = true;
+                } else if custom_depth_vp {
+                    render_pass.set_viewport(0.0, 0.0, full_w as f32, full_h as f32, 0.0, 1.0);
+                    custom_depth_vp = false;
                 }
                 render_pass.set_vertex_buffer(0, mesh.positions.slice(..));
                 if !instance_slot_bound {
@@ -1050,11 +1131,26 @@ impl GpuReplay {
             } else if let Some(fallback) = prepared.fallback.as_ref()
                 && let Some((index_start, index_count)) = fallback.ranges[range.start + offset]
             {
-                if active_pipeline != Some((false, batch.pipeline_key)) {
-                    let pipeline =
-                        pipelines.shape_pipeline(device, batch.pipeline_key, render_pass.samples());
+                if active_pipeline != Some((false, batch.pipeline_key, depth)) {
+                    let pipeline = pipelines.shape_pipeline(
+                        device,
+                        batch.pipeline_key,
+                        render_pass.samples(),
+                        depth,
+                    );
                     render_pass.set_pipeline(pipeline);
-                    active_pipeline = Some((false, batch.pipeline_key));
+                    active_pipeline = Some((false, batch.pipeline_key, depth));
+                }
+                if depth == PassDepth::SingleCoverage {
+                    *stroke_step = stroke_step
+                        .checked_add(1)
+                        .expect("BUG: pass_end caps single-coverage steps at u16::MAX");
+                    let z = SingleCoverage::depth_for_step(*stroke_step);
+                    render_pass.set_viewport(0.0, 0.0, full_w as f32, full_h as f32, z, z);
+                    custom_depth_vp = true;
+                } else if custom_depth_vp {
+                    render_pass.set_viewport(0.0, 0.0, full_w as f32, full_h as f32, 0.0, 1.0);
+                    custom_depth_vp = false;
                 }
                 if !fallback_buffers_bound {
                     render_pass.set_vertex_buffer(0, fallback.vertex_buffer.slice(..));
@@ -1066,6 +1162,9 @@ impl GpuReplay {
                 }
                 render_pass.draw_indexed(index_start..index_start + index_count, 0, 0..1);
             }
+        }
+        if custom_depth_vp {
+            render_pass.set_viewport(0.0, 0.0, full_w as f32, full_h as f32, 0.0, 1.0);
         }
     }
 
@@ -1102,6 +1201,7 @@ impl GpuReplay {
                     device,
                     draw.mode,
                     crate::pipelines::variants::Samples::One,
+                    crate::frame::StrokeDepth::Absent,
                 );
             }
             // A draw recorded against another placement of its image binds
@@ -1197,9 +1297,11 @@ impl GpuReplay {
             let clamped = scissor_texels(first.scissor, (vp_w, vp_h), self.attachment_origin);
             if let Some(rect) = clamped {
                 if active_mode != Some(first.mode) {
-                    render_pass.set_pipeline(
-                        pipelines.texture_composite_for(first.mode, render_pass.samples()),
-                    );
+                    render_pass.set_pipeline(pipelines.texture_composite_for(
+                        first.mode,
+                        render_pass.samples(),
+                        render_pass.stroke_depth(),
+                    ));
                     active_mode = Some(first.mode);
                 }
                 match *first_binding {
@@ -1359,7 +1461,11 @@ impl GpuReplay {
             // Built before the pass that draws with it, for the set this
             // segment replays under, whether or not its binding is cached.
             if lease.chroma().is_some() {
-                let _ = pipelines.external_yuv(device, crate::pipelines::variants::Samples::One);
+                let _ = pipelines.external_yuv(
+                    device,
+                    crate::pipelines::variants::Samples::One,
+                    crate::frame::StrokeDepth::Absent,
+                );
             }
             let epoch = resources.prepared_epoch();
             let key = (lease.allocation_key(), *sampling);
@@ -1404,7 +1510,11 @@ impl GpuReplay {
                         device.create_bind_group(&wgpu::BindGroupDescriptor {
                             label: Some("Captured External YUV Binding"),
                             layout: pipelines
-                                .external_yuv(device, crate::pipelines::variants::Samples::One)
+                                .external_yuv(
+                                    device,
+                                    crate::pipelines::variants::Samples::One,
+                                    crate::frame::StrokeDepth::Absent,
+                                )
                                 .planes_layout(),
                             entries: &[
                                 wgpu::BindGroupEntry {
@@ -1544,12 +1654,18 @@ impl GpuReplay {
             if let Some(rect) = clamped {
                 if active_source != Some(source) {
                     let pipeline = match source {
-                        Source::Straight => &pipelines.runs(render_pass.samples()).texture,
+                        Source::Straight => {
+                            &pipelines
+                                .runs(render_pass.samples(), render_pass.stroke_depth())
+                                .texture
+                        }
                         Source::Premultiplied => {
-                            &pipelines.runs(render_pass.samples()).texture_premul
+                            &pipelines
+                                .runs(render_pass.samples(), render_pass.stroke_depth())
+                                .texture_premul
                         }
                         Source::Yuv => pipelines
-                            .external_yuv_built(render_pass.samples())
+                            .external_yuv_built(render_pass.samples(), render_pass.stroke_depth())
                             .expect("BUG: the YUV pipeline is built when its binding is enrolled")
                             .pipeline(),
                     };
@@ -1665,6 +1781,7 @@ impl GpuReplay {
                 device,
                 mode,
                 crate::pipelines::variants::Samples::One,
+                crate::frame::StrokeDepth::Absent,
             );
         }
 
@@ -1695,7 +1812,11 @@ impl GpuReplay {
         let pipeline = if filter_binding.is_some() {
             pipelines.filtered_texture_composite(device, mode)
         } else {
-            pipelines.texture_composite_for(mode, crate::pipelines::variants::Samples::One)
+            pipelines.texture_composite_for(
+                mode,
+                crate::pipelines::variants::Samples::One,
+                crate::frame::StrokeDepth::Absent,
+            )
         };
 
         let mut render_pass = target.begin_single_sample_pass(
@@ -1736,7 +1857,7 @@ impl GpuReplay {
 
 mod coverage;
 pub(super) mod early_z;
-pub(super) mod ordered;
+pub(crate) mod ordered;
 
 #[cfg(all(test, feature = "testing"))]
 mod image_cache_tests {

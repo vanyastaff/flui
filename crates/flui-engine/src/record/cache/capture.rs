@@ -321,6 +321,7 @@ fn capture_gradient_runs(
                 start: start.checked_sub(mark)?,
                 count,
                 mesh: None,
+                single_coverage: crate::pipelines::variants::SingleCoverage::NotNeeded,
             })
         }
         Growth::None => None,
@@ -338,6 +339,7 @@ fn capture_gradient_runs(
             start: run.start.checked_sub(mark)?,
             count: run.count,
             mesh,
+            single_coverage: run.single_coverage,
         })
     })
 }

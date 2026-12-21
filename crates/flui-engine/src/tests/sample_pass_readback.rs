@@ -649,6 +649,7 @@ impl Opener {
                     },
                     "sample pass test",
                     crate::frame::TessellatedEdges::Present,
+                    crate::frame::StrokeDepth::Absent,
                     load,
                 )
                 .expect("the pass opens");

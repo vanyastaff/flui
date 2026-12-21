@@ -313,6 +313,7 @@ impl DrawBatcher {
                     vertices,
                     &indices,
                     PipelineKey::from_paint(paint),
+                    crate::pipelines::variants::SingleCoverage::NotNeeded,
                 );
             }
         } else {
@@ -356,6 +357,7 @@ impl DrawBatcher {
                     vertices.iter().copied(),
                     indices,
                     PipelineKey::from_paint(paint),
+                    Self::classify_tessellated_coverage(paint, state),
                 );
             }
         }
@@ -463,6 +465,7 @@ impl DrawBatcher {
                             vertices.iter().copied(),
                             indices,
                             key,
+                            crate::pipelines::variants::SingleCoverage::NotNeeded,
                         );
                     }
                     Err(e) => {
@@ -533,6 +536,7 @@ impl DrawBatcher {
                     vertices.iter().copied(),
                     indices,
                     PipelineKey::from_paint(paint),
+                    Self::classify_tessellated_coverage(paint, state),
                 );
             }
         }
@@ -931,6 +935,7 @@ impl DrawBatcher {
                             vertices.iter().copied(),
                             indices,
                             key,
+                            crate::pipelines::variants::SingleCoverage::NotNeeded,
                         );
                     }
                     Err(e) => {
@@ -965,6 +970,7 @@ impl DrawBatcher {
                     vertices.iter().copied(),
                     indices,
                     PipelineKey::from_paint(paint),
+                    Self::classify_tessellated_coverage(paint, state),
                 );
             }
         }
@@ -1144,6 +1150,7 @@ impl DrawBatcher {
                     vertices.iter().copied(),
                     indices,
                     PipelineKey::from_paint(&fill_paint),
+                    crate::pipelines::variants::SingleCoverage::NotNeeded,
                 );
             }
         } else {
@@ -1162,6 +1169,7 @@ impl DrawBatcher {
                     vertices.iter().copied(),
                     indices,
                     PipelineKey::from_paint(paint),
+                    Self::classify_tessellated_coverage(paint, state),
                 );
             }
         }
@@ -1245,6 +1253,7 @@ impl DrawBatcher {
                     vertices.iter().copied(),
                     indices,
                     PipelineKey::from_paint(paint),
+                    Self::classify_tessellated_coverage(paint, state),
                 );
             }
             Err(e) => {
@@ -1455,6 +1464,7 @@ impl DrawBatcher {
                             vertices.iter().copied(),
                             indices,
                             key,
+                            crate::pipelines::variants::SingleCoverage::NotNeeded,
                         );
                     }
                     Err(e) => {
@@ -1489,6 +1499,7 @@ impl DrawBatcher {
                         vertices.iter().copied(),
                         indices,
                         PipelineKey::from_paint(paint),
+                        Self::classify_tessellated_coverage(paint, state),
                     );
                 }
                 Err(e) => {

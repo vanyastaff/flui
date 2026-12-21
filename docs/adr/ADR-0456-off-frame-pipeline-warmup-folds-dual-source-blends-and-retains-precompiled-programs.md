@@ -142,22 +142,24 @@ Targets, each held by a test:
 Chosen: option 3, with option 1's count (§5), option 7 (§2), the declared form of option 4 for an
 application's programs (§1), a first set cut to what a plain frame draws (§3), and the same lists
 built between frames where no thread exists (§4). Together they meet the first, second and tenth
-drivers: the first frame waits for 24 pipelines, the other 193 (two blend sources) or 205 (one
+drivers: the first frame waits for 24 pipelines, the other 315 (two blend sources) or 335 (one
 blend source) of a format on a device that isolates and filters (including ADR-0466's instanced
-resident-path shape variants) are built while the application builds and shows its first frames,
-and a draw that outruns the worker is still drawn, by a build the frame makes and reports. Option 10
+resident-path shape variants and ADR-0481's `StrokeDepth::Present` twins) are built while the
+application builds and shows its first frames, and a draw that outruns the worker is still drawn,
+by a build the frame makes and reports. Option 10
 stays open for the 24 ([gaps](../gaps.md#a-frame-can-still-build-a-pipeline)).
 
 ### §1. An application registers its programs with the context
 
 ```rust
-pub struct ProgramDraws { /* program, blend modes, quad, mesh */ }
+pub struct ProgramDraws { /* program, blend modes, quad, mesh, stroked_mesh */ }
 
 impl ProgramDraws {
     pub fn new(program: FragmentProgram) -> Self; // SrcOver over a quad
     pub fn blend_modes(self, modes: impl IntoIterator<Item = BlendMode>) -> Self;
     pub fn quad(self, quad: bool) -> Self;
     pub fn mesh(self, mesh: bool) -> Self;
+    pub fn stroked_mesh(self, stroked: bool) -> Self;
 }
 
 pub const MAX_REGISTERED_PROGRAMS: usize = 32;
@@ -481,9 +483,10 @@ Failure paths:
 
 - Good, because a window's frames build no pipeline once its format is warmed, for the price of
   one background thread's work at launch.
-- Good, because a first frame waits for 24 pipelines instead of 36, and a format's list holds 193
-  pipelines with two blend sources or 205 with one on a device that isolates and filters (174
-  before ADR-0466 added the instanced resident-path shape variants).
+- Good, because a first frame waits for 24 pipelines instead of 36, and a format's list holds 315
+  pipelines with two blend sources or 335 with one on a device that isolates and filters (including
+  ADR-0466's instanced resident-path shape variants and ADR-0481's `StrokeDepth::Present` twins, up
+  from 174 before those two ADRs).
 - Good, because a pipeline built by a frame is counted at the one place it can be created, so
   `pipeline_builds` is a number a perf scenario can hold at zero.
 - Good, because an application's programs, configured through `AppConfig::fragment_program` on

@@ -18,7 +18,8 @@ use crate::pipelines::unit_quad::{
     create_unit_quad_pipeline_with_targets_from_module,
 };
 use crate::pipelines::variants::{
-    BlendKey, CoverageShaderSources, Samples, folded_blend_state, select_coverage_blend,
+    BlendKey, CoverageShaderSources, PassDepth, Samples, StrokeDepth, folded_blend_state,
+    select_coverage_blend,
 };
 
 /// Texels in a row of the gradient stop texture: `GRADIENT_STOP_ROW_TEXELS` in
@@ -180,8 +181,8 @@ pub(crate) struct GradientPipelines {
     /// Whether the device folds [`crate::pipelines::variants::FOLDED_MODES`]
     /// into one pipeline (ADR-0456 §2).
     folds: bool,
-    cache: FxHashMap<(GradientKind, BlendKey, Samples), wgpu::RenderPipeline>,
-    isolation_cache: FxHashMap<GradientKind, wgpu::RenderPipeline>,
+    cache: FxHashMap<(GradientKind, BlendKey, Samples, PassDepth), wgpu::RenderPipeline>,
+    isolation_cache: FxHashMap<(GradientKind, StrokeDepth), wgpu::RenderPipeline>,
     isolation_layout: Option<wgpu::PipelineLayout>,
     isolation_bind_group_layout: Option<wgpu::BindGroupLayout>,
     isolation_viewport_layout: wgpu::BindGroupLayout,
@@ -271,7 +272,7 @@ impl GradientPipelines {
         };
 
         for kind in GradientKind::ALL {
-            pipelines.ensure(gpu, kind, BlendMode::SrcOver, Samples::One);
+            pipelines.ensure(gpu, kind, BlendMode::SrcOver, Samples::One, PassDepth::None);
         }
 
         pipelines
@@ -283,7 +284,7 @@ impl GradientPipelines {
     pub(crate) fn built(&self, kind: GradientKind) -> usize {
         self.cache
             .keys()
-            .filter(|(built, _, _)| *built == kind)
+            .filter(|(built, _, _, _)| *built == kind)
             .count()
     }
 
@@ -291,13 +292,14 @@ impl GradientPipelines {
         &self.shaders[kind.index()]
     }
 
-    /// Ensure the pipeline for `(kind, mode)` at `samples` exists.
+    /// Ensure the pipeline for `(kind, mode)` at `samples` and `depth` exists.
     pub(crate) fn ensure(
         &mut self,
         gpu: PipelineDevice<'_>,
         kind: GradientKind,
         mode: BlendMode,
         samples: Samples,
+        depth: PassDepth,
     ) {
         debug_assert!(
             !mode.is_advanced(),
@@ -305,27 +307,30 @@ impl GradientPipelines {
              gradients must divert to DrawItem::AdvancedShape in dispatch_shader",
         );
         let blend = BlendKey::of_mode(mode, self.folds);
-        if self.cache.contains_key(&(kind, blend, samples)) {
+        if self.cache.contains_key(&(kind, blend, samples, depth)) {
             return;
         }
-        let pipeline = self.create(gpu, kind, blend, samples);
-        self.cache.insert((kind, blend, samples), pipeline);
+        let pipeline = self.create(gpu, kind, blend, samples, depth);
+        self.cache.insert((kind, blend, samples, depth), pipeline);
     }
 
-    /// The pipeline for `(kind, mode)` at `samples`.
+    /// The pipeline for `(kind, mode)` at `samples` and `depth`.
     pub(crate) fn get(
         &self,
         kind: GradientKind,
         mode: BlendMode,
         samples: Samples,
+        depth: PassDepth,
     ) -> &wgpu::RenderPipeline {
         let blend = BlendKey::of_mode(mode, self.folds);
-        self.cache.get(&(kind, blend, samples)).unwrap_or_else(|| {
-            panic!(
-                "BUG: no cached {kind:?} gradient pipeline for {mode:?} at {samples:?}; call \
-                 GradientPipelines::ensure before beginning the render pass"
-            )
-        })
+        self.cache
+            .get(&(kind, blend, samples, depth))
+            .unwrap_or_else(|| {
+                panic!(
+                    "BUG: no cached {kind:?} gradient pipeline for {mode:?} at {samples:?} ({depth:?}); \
+                     call GradientPipelines::ensure before beginning the render pass"
+                )
+            })
     }
 
     pub(crate) fn isolation_bind_group_layout(&self) -> &wgpu::BindGroupLayout {
@@ -334,9 +339,14 @@ impl GradientPipelines {
             .expect("BUG: gradient isolation layout ensured before binding")
     }
 
-    pub(crate) fn ensure_isolation(&mut self, gpu: PipelineDevice<'_>, kind: GradientKind) {
+    pub(crate) fn ensure_isolation(
+        &mut self,
+        gpu: PipelineDevice<'_>,
+        kind: GradientKind,
+        stroke_depth: StrokeDepth,
+    ) {
         let device = gpu.device();
-        if self.isolation_cache.contains_key(&kind) {
+        if self.isolation_cache.contains_key(&(kind, stroke_depth)) {
             return;
         }
         if self.isolation_layout.is_none() {
@@ -380,13 +390,18 @@ impl GradientPipelines {
                 constants: &[],
             },
             crate::pipelines::variants::Samples::One,
+            PassDepth::single_coverage(stroke_depth),
         );
-        self.isolation_cache.insert(kind, pipeline);
+        self.isolation_cache.insert((kind, stroke_depth), pipeline);
     }
 
-    pub(crate) fn isolation(&self, kind: GradientKind) -> &wgpu::RenderPipeline {
+    pub(crate) fn isolation(
+        &self,
+        kind: GradientKind,
+        stroke_depth: StrokeDepth,
+    ) -> &wgpu::RenderPipeline {
         self.isolation_cache
-            .get(&kind)
+            .get(&(kind, stroke_depth))
             .expect("BUG: gradient isolation pipeline ensured before replay")
     }
 
@@ -436,6 +451,7 @@ impl GradientPipelines {
         kind: GradientKind,
         blend: BlendKey,
         samples: Samples,
+        depth: PassDepth,
     ) -> wgpu::RenderPipeline {
         let index = kind.index();
         if blend == BlendKey::Folded && self.shaders[index].folded_modes.is_none() {
@@ -477,6 +493,7 @@ impl GradientPipelines {
                 constants: selection.constants,
             },
             samples,
+            depth,
         )
     }
 }
