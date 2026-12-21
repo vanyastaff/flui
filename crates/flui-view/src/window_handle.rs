@@ -8,7 +8,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
-use flui_foundation::PresentGrant;
+use flui_foundation::{FrameLatency, PresentGrant, SwapMode};
 use flui_layer::SceneBackground;
 use flui_painting::styling::OpaqueColor;
 
@@ -48,6 +48,16 @@ struct Shared {
     /// What the window's last presented frame was presented with, as its
     /// last frame request reported it (ADR-0462 §3).
     present_grant: Cell<Option<PresentGrant>>,
+    /// The swap mode set through [`WindowHandle::set_swap_mode`]; `None`
+    /// until set on this window, when it keeps the application's default.
+    swap_mode: Cell<Option<SwapMode>>,
+    /// The swapchain latency set through [`WindowHandle::set_frame_latency`];
+    /// `None` until set on this window, when it keeps the application's
+    /// default.
+    frame_latency: Cell<Option<FrameLatency>>,
+    /// What the source runs when the swap mode or frame latency changes:
+    /// the UI runtime's request for a frame.
+    on_present_change: RefCell<Option<Rc<dyn Fn()>>>,
 }
 
 impl Shared {
@@ -68,6 +78,16 @@ impl Shared {
     /// so a hook that panics leaves the background it asked a frame for.
     fn background_changed(&self) {
         let hook = self.on_background_change.borrow().clone();
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
+
+    /// Runs the presentation-setting hook with no borrow held: every caller
+    /// has committed the change first, so a hook that panics leaves the new
+    /// mode or latency in place.
+    fn present_changed(&self) {
+        let hook = self.on_present_change.borrow().clone();
         if let Some(hook) = hook {
             hook();
         }
@@ -136,6 +156,41 @@ impl WindowHandle {
     /// [`WindowClosed`] once the window has closed.
     pub fn present_grant(&self) -> Result<Option<PresentGrant>, WindowClosed> {
         Ok(self.open()?.present_grant.get())
+    }
+
+    /// Ask this window's swapchain to present in `mode` from its next frame on
+    /// (ADR-0462 §1). The engine grants the closest mode the surface offers
+    /// and never fails configuration; [`Self::present_grant`] reports what the
+    /// next presented frame received.
+    ///
+    /// A fact of the window's presentation, not a window-system command: it
+    /// takes effect on every platform and never reaches the window system.
+    ///
+    /// # Errors
+    /// [`WindowClosed`] once the window has closed.
+    pub fn set_swap_mode(&self, mode: SwapMode) -> Result<(), WindowClosed> {
+        let shared = self.open()?;
+        if shared.swap_mode.replace(Some(mode)) != Some(mode) {
+            shared.present_changed();
+        }
+        Ok(())
+    }
+
+    /// Ask this window's swapchain for `latency` frames in flight from its
+    /// next frame on (ADR-0347). A backend that does not honour the bound
+    /// ignores it.
+    ///
+    /// A fact of the window's presentation, not a window-system command: it
+    /// takes effect on every platform and never reaches the window system.
+    ///
+    /// # Errors
+    /// [`WindowClosed`] once the window has closed.
+    pub fn set_frame_latency(&self, latency: FrameLatency) -> Result<(), WindowClosed> {
+        let shared = self.open()?;
+        if shared.frame_latency.replace(Some(latency)) != Some(latency) {
+            shared.present_changed();
+        }
+        Ok(())
     }
 
     /// Set the title.
@@ -427,6 +482,9 @@ impl WindowSource {
                 on_background_change: RefCell::new(None),
                 background_owed: Cell::new(false),
                 present_grant: Cell::new(None),
+                swap_mode: Cell::new(None),
+                frame_latency: Cell::new(None),
+                on_present_change: RefCell::new(None),
             }),
             states: Observation::transient(),
             published: Cell::new(None),
@@ -492,6 +550,28 @@ impl WindowSource {
     /// does not own.
     pub fn note_present_grant(&self, grant: PresentGrant) {
         self.shared.present_grant.set(Some(grant));
+    }
+
+    /// The swap mode last set through [`WindowHandle::set_swap_mode`], or
+    /// `None` if this window still uses the application's default.
+    #[must_use]
+    pub fn swap_mode(&self) -> Option<SwapMode> {
+        self.shared.swap_mode.get()
+    }
+
+    /// The frame latency last set through [`WindowHandle::set_frame_latency`],
+    /// or `None` if this window still uses the application's default.
+    #[must_use]
+    pub fn frame_latency(&self) -> Option<FrameLatency> {
+        self.shared.frame_latency.get()
+    }
+
+    /// Run `hook` whenever [`Self::swap_mode`] or [`Self::frame_latency`]
+    /// changes through a handle. Runs with no borrow of the source held, and
+    /// replaces any hook set before.
+    pub fn on_present_change(&self, hook: impl Fn() + 'static) {
+        let replaced = self.shared.on_present_change.replace(Some(Rc::new(hook)));
+        drop(replaced);
     }
 
     /// Run `hook` whenever [`Self::scene_background`] changes: the colour set

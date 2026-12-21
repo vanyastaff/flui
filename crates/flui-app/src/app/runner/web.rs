@@ -288,6 +288,16 @@ impl WebFrameDriver {
         // escalated `DeviceLost` marks the executor's device lost before
         // `start_rebuild_if_owed` checks it.
         let (_, mut caught) = self.raster.settle_late_faults(ui_runtime);
+        // Keep the web attach request aligned with any per-window swap mode or
+        // frame latency set through `WindowHandle` before the device arrives or
+        // across a context rebuild.
+        let presentation = self.raster.address.presentation_id;
+        if let Some(mode) = ui_runtime.window_swap_mode(presentation) {
+            self.surface_request.swap_mode = mode;
+        }
+        if let Some(latency) = ui_runtime.window_frame_latency(presentation) {
+            self.surface_request.latency = latency;
+        }
         // Before the dirty gate: a lost device or context needs no animation
         // frame of new content to be acted on.
         let _rebuilt = caught.contain(|| self.start_rebuild_if_owed(&liveness));

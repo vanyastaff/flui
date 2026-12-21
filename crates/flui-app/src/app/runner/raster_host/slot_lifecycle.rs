@@ -230,6 +230,8 @@ impl RasterHost {
             .expect("BUG: the executor was placed above");
         let mut caught = FirstPanic::new();
         let _sent = Self::sync_programs(placed, &self.programs, None, &mut caught);
+        let swap_mode = slot_config.swap_mode;
+        let frame_latency = slot_config.frame_latency;
         let slot = placed.sender.mint_slot()?;
         let initial_debug_overlays = slot_config.debug_overlays;
         placed
@@ -318,6 +320,8 @@ impl RasterHost {
                 carried,
                 display,
                 debug_overlays: initial_debug_overlays,
+                swap_mode,
+                frame_latency,
                 visibility: SlotVisibility::Shown,
                 wanted: None,
                 stale_panic: None,

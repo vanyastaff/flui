@@ -1415,14 +1415,21 @@ fn a_due_surface_is_made_by_its_wake_without_a_frame() {
 
     // The wake at the deadline: refused again, the deadline moves on.
     let wake = first + std::time::Duration::from_millis(1);
-    assert!(!host.before_frame(address(), wake, None, false).repaint);
+    assert!(
+        !host
+            .before_frame(address(), wake, None, None, None, false)
+            .repaint
+    );
     assert_eq!(restores(&slots), 2);
     let second = owed_surface(&host).expect("a later deadline");
     assert!(second > wake, "the deadline is never left in the past");
 
     // The next wake: the backend makes it.
     let wake = second + std::time::Duration::from_millis(1);
-    assert!(host.before_frame(address(), wake, None, false).repaint);
+    assert!(
+        host.before_frame(address(), wake, None, None, None, false)
+            .repaint
+    );
     assert_eq!(restores(&slots), 3);
     assert_eq!(hold(&host), SurfaceState::Attached);
     assert_eq!(owed_surface(&host), None);
@@ -1552,7 +1559,7 @@ fn a_surface_is_paced_only_for_a_shown_window_at_a_size_the_device_takes() {
     // would not admit: its first frame makes it.
     let tried = restores(&slots);
     assert!(
-        host.before_frame(address(), before_refusal, None, false)
+        host.before_frame(address(), before_refusal, None, None, None, false)
             .repaint
     );
     assert_eq!(restores(&slots), tried + 1);
@@ -4311,6 +4318,236 @@ fn stopped_threaded_executor_schedules_no_program_retry_or_owner_wake() {
                 .is_some_and(|placed| placed.sender_closed))
             .unwrap_or(false),
         "stopped/gone sender latches sender_closed"
+    );
+}
+
+/// Two open windows resizing concurrently across frames, a third hidden window,
+/// a delayed UI thread with queued frames in flight, and closing windows while
+/// another continues rendering: every detach completes inside `DETACH_DEADLINE`
+/// with zero quarantine, zero hangs and zero panics (ADR-0305 §10).
+#[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
+#[test]
+fn two_resizing_windows_a_hidden_window_and_delayed_ui_detach_within_deadline() {
+    use flui_engine::executor::{DETACH_DEADLINE, SlotVisibility};
+
+    let addr_a = PresentationAddress {
+        ui_runtime_id: UiRuntimeId::new(10),
+        presentation_id: PresentationId::new(10),
+    };
+    let addr_b = PresentationAddress {
+        ui_runtime_id: UiRuntimeId::new(11),
+        presentation_id: PresentationId::new(11),
+    };
+    let addr_c = PresentationAddress {
+        ui_runtime_id: UiRuntimeId::new(12),
+        presentation_id: PresentationId::new(12),
+    };
+
+    let target_a = Arc::new(FakeWindow::new(101));
+    let target_b = Arc::new(FakeWindow::new(102));
+    let target_c = Arc::new(FakeWindow::new(103));
+
+    let slots = ScriptedSlots::new();
+    let shared = SharedRasterHost::new(
+        RasterFactory::Scripted(slots.clone()),
+        RasterPlacement::Threaded,
+    );
+
+    let config = crate::app::AppConfig::default();
+    for (target, addr) in [
+        (
+            Arc::clone(&target_a) as Arc<dyn flui_platform::SurfaceTarget>,
+            addr_a,
+        ),
+        (
+            Arc::clone(&target_b) as Arc<dyn flui_platform::SurfaceTarget>,
+            addr_b,
+        ),
+        (
+            Arc::clone(&target_c) as Arc<dyn flui_platform::SurfaceTarget>,
+            addr_c,
+        ),
+    ] {
+        shared
+            .try_with(|host| host.attach_target(target, None, addr, &config, None, None))
+            .expect("host idle")
+            .expect("scripted backend attaches every window");
+    }
+
+    // Window C stays hidden for the run.
+    shared.set_visibility(addr_c, SlotVisibility::Hidden);
+
+    let mut scene_a = TestScene::new(AT);
+    let mut scene_b = TestScene::new(AT);
+    let mut scene_c = TestScene::new(AT);
+    let mut settled_a = 0usize;
+    let mut settled_b = 0usize;
+
+    let drain_all = |shared: &SharedRasterHost, addr: PresentationAddress| -> usize {
+        let mut out = Vec::new();
+        shared
+            .try_with(|host| host.drain_settled(addr, &mut out))
+            .expect("host idle");
+        out.len()
+    };
+
+    // Drive concurrent resizes on A and B while C is hidden, with periodic UI
+    // delays that let queued frames accumulate on the raster thread.
+    for round in 0u32..12 {
+        let size_a = (320 + round * 16, 240 + round * 12);
+        let size_b = (400 + round * 20, 300 + round * 10);
+
+        scene_a.republish_child(Offset::new(f64::from(round) * 4.0, 10.0), 2);
+        let epoch_a = scene_a.next_epoch();
+        let pub_a = scene_a.publication();
+        let verdict_a = shared
+            .try_with(|host| host.submit(addr_a, size_a, epoch_a, pub_a))
+            .expect("host idle");
+        assert!(
+            matches!(verdict_a, SubmitVerdict::Queued | SubmitVerdict::Presented),
+            "window A frame {round} accepted: {verdict_a:?}"
+        );
+
+        scene_b.republish_child(Offset::new(10.0, f64::from(round) * 4.0), 3);
+        let epoch_b = scene_b.next_epoch();
+        let pub_b = scene_b.publication();
+        let verdict_b = shared
+            .try_with(|host| host.submit(addr_b, size_b, epoch_b, pub_b))
+            .expect("host idle");
+        assert!(
+            matches!(verdict_b, SubmitVerdict::Queued | SubmitVerdict::Presented),
+            "window B frame {round} accepted: {verdict_b:?}"
+        );
+
+        // Hidden window C submits occasionally; it must not block A or B.
+        if round % 3 == 0 {
+            let epoch_c = scene_c.next_epoch();
+            let pub_c = scene_c.publication();
+            let _ = shared
+                .try_with(|host| host.submit(addr_c, SIZE, epoch_c, pub_c))
+                .expect("host idle");
+            let _ = drain_all(&shared, addr_c);
+        }
+
+        // Simulate a delayed UI thread every 4th round before draining.
+        if round % 4 == 3 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+
+        // Wait until at least one settlement lands so neither window stalls at
+        // its in-flight limit.
+        let wait_start = std::time::Instant::now();
+        while wait_start.elapsed() < THREAD_WAIT {
+            settled_a += drain_all(&shared, addr_a);
+            settled_b += drain_all(&shared, addr_b);
+            let pending_a = shared
+                .try_read(|host| host.has_pending(addr_a))
+                .unwrap_or(false);
+            let pending_b = shared
+                .try_read(|host| host.has_pending(addr_b))
+                .unwrap_or(false);
+            if !pending_a && !pending_b {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    assert!(settled_a >= 12, "window A settled every submitted frame");
+    assert!(settled_b >= 12, "window B settled every submitted frame");
+
+    // Submit a frame on A and B, then close A immediately while B has work in
+    // flight: detach must finish well within DETACH_DEADLINE.
+    scene_a.republish_child(Offset::new(99.0, 99.0), 2);
+    let epoch_a = scene_a.next_epoch();
+    let pub_a = scene_a.publication();
+    let _ = shared
+        .try_with(|host| host.submit(addr_a, (512, 384), epoch_a, pub_a))
+        .expect("host idle");
+    scene_b.republish_child(Offset::new(88.0, 88.0), 3);
+    let epoch_b = scene_b.next_epoch();
+    let pub_b = scene_b.publication();
+    let _ = shared
+        .try_with(|host| host.submit(addr_b, (640, 480), epoch_b, pub_b))
+        .expect("host idle");
+
+    let detach_a_start = std::time::Instant::now();
+    shared.detach(addr_a);
+    let detach_a_elapsed = detach_a_start.elapsed();
+    assert!(
+        detach_a_elapsed < DETACH_DEADLINE,
+        "window A detach took {detach_a_elapsed:?}, past DETACH_DEADLINE ({DETACH_DEADLINE:?})"
+    );
+
+    // Window B continues resizing and rendering after A closed.
+    for round in 12u32..16 {
+        let size_b = (400 + round * 20, 300 + round * 10);
+        scene_b.republish_child(Offset::new(20.0, f64::from(round) * 4.0), 3);
+        let epoch_b = scene_b.next_epoch();
+        let pub_b = scene_b.publication();
+        let verdict_b = shared
+            .try_with(|host| host.submit(addr_b, size_b, epoch_b, pub_b))
+            .expect("host idle");
+        assert!(
+            matches!(verdict_b, SubmitVerdict::Queued | SubmitVerdict::Presented),
+            "window B kept rendering after A closed: {verdict_b:?}"
+        );
+        let wait_start = std::time::Instant::now();
+        while wait_start.elapsed() < THREAD_WAIT {
+            settled_b += drain_all(&shared, addr_b);
+            if !shared
+                .try_read(|host| host.has_pending(addr_b))
+                .unwrap_or(false)
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+    assert!(
+        settled_b >= 16,
+        "window B settled frames after A closed (settled_b={settled_b})"
+    );
+
+    // Close hidden window C and remaining window B inside DETACH_DEADLINE.
+    let detach_c_start = std::time::Instant::now();
+    shared.detach(addr_c);
+    let detach_c_elapsed = detach_c_start.elapsed();
+    assert!(
+        detach_c_elapsed < DETACH_DEADLINE,
+        "hidden window C detach took {detach_c_elapsed:?}, past DETACH_DEADLINE ({DETACH_DEADLINE:?})"
+    );
+
+    let detach_b_start = std::time::Instant::now();
+    shared.detach(addr_b);
+    let detach_b_elapsed = detach_b_start.elapsed();
+    assert!(
+        detach_b_elapsed < DETACH_DEADLINE,
+        "window B detach took {detach_b_elapsed:?}, past DETACH_DEADLINE ({DETACH_DEADLINE:?})"
+    );
+
+    assert_eq!(
+        target_a.kept_past_close(),
+        0,
+        "window A was not quarantined"
+    );
+    assert_eq!(
+        target_b.kept_past_close(),
+        0,
+        "window B was not quarantined"
+    );
+    assert_eq!(
+        target_c.kept_past_close(),
+        0,
+        "window C was not quarantined"
+    );
+    assert!(
+        shared.take_deferred_panic().into_payload().is_none(),
+        "no deferred panic during threaded stress run"
+    );
+    assert!(
+        slots.renders().len() >= 28,
+        "both open windows rendered across the stress run"
     );
 }
 

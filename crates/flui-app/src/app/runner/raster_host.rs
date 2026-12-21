@@ -290,6 +290,8 @@ struct HostSlot {
     carried: flui_layer::TextureUpdates,
     display: Option<DisplayColor>,
     debug_overlays: flui_engine::DebugOverlays,
+    swap_mode: flui_foundation::SwapMode,
+    frame_latency: flui_foundation::FrameLatency,
     visibility: SlotVisibility,
     /// The size the window's frames last asked for: a surface owed at a
     /// size the device refused waits for the window's next size, not its
