@@ -39,7 +39,8 @@ use flui_protocol::{
     overlay::BuildStatusParams, overlay::DebugOverlaysParams, session::ClientRole, session::Empty,
     session::Placement, session::Platform, session::WindowHolds, session::WindowParams,
     tree::ReadParams, tree::Tree, tree::WindowId, wait::Condition, wait::FramesParams,
-    wait::SettledParams, wait::WaitOutcome, wait::WaitParams,
+    wait::SettledParams, wait::WaitOutcome, wait::WaitParams, window::BlobRef,
+    window::CaptureSource, window::Screenshot, window::ScreenshotParams,
 };
 use flui_view::__runtime::{LeaseId, Reply, WindowCall};
 
@@ -557,7 +558,155 @@ macro_rules! not_answered {
     )+};
 }
 
-not_answered!(WindowScreenshot, WindowRenderedScreenshot,);
+not_answered!(WindowRenderedScreenshot,);
+
+impl Serve for method::WindowScreenshot {
+    /// Copies the window's retained working image without drawing a frame,
+    /// converting to 8-bit sRGB RGBA and answering with
+    /// [`CaptureSource::Presented`] (ADR-0472 §4). Hosts that draw no pixels
+    /// (headless) install no snapshot handler and keep answering
+    /// `not_supported`.
+    fn serve(
+        ctx: &mut ServeContext<'_, Screenshot>,
+        params: ScreenshotParams,
+    ) -> Answer<Screenshot> {
+        let Some(handler) = ctx.runtime.window_snapshot.clone() else {
+            return Answer::Now(Err(AgentError::NotSupported {
+                capability: Self::NAME,
+                reason: "this host draws no pixels",
+            }));
+        };
+        let media = ctx.state.media_query.snapshot();
+        let scale = media.device_pixel_ratio;
+        let device_region = match params.region {
+            Some(logical) => match logical_to_device_region(logical, scale) {
+                Some(rect) => Some(rect),
+                None => {
+                    return Answer::Now(Err(AgentError::InvalidArgument {
+                        reason: "screenshot region has zero area or non-finite bounds",
+                    }));
+                }
+            },
+            None => None,
+        };
+        let address = flui_foundation::PresentationAddress {
+            ui_runtime_id: ctx.runtime.id(),
+            presentation_id: ctx.state.id(),
+        };
+        let reply = ctx.park();
+        let blob_id = ctx.runtime.next_blob_id.get();
+        ctx.runtime.next_blob_id.set(blob_id.saturating_add(1));
+        let requested_region = params.region;
+        handler(
+            address,
+            device_region,
+            Box::new(move |answer| {
+                let outcome = match answer {
+                    crate::snapshot::WindowSnapshotAnswer::Pixels(pixels) => {
+                        match pixels.to_rgba8_srgb() {
+                            Some(srgb_bytes) => {
+                                let screenshot = Screenshot::new(
+                                    CaptureSource::Presented,
+                                    pixels.width,
+                                    pixels.height,
+                                    scale,
+                                    BlobRef::new(
+                                        flui_protocol::framing::BlobId::new(blob_id),
+                                        srgb_bytes.len() as u64,
+                                        "application/octet-stream",
+                                    ),
+                                )
+                                .frame(Some(pixels.frame_epoch))
+                                .region(requested_region);
+                                Ok(screenshot)
+                            }
+                            None => Err(AgentError::SnapshotGone {
+                                reason: "unsupported snapshot pixel format",
+                            }),
+                        }
+                    }
+                    crate::snapshot::WindowSnapshotAnswer::Refused(refusal) => Err(match refusal {
+                        crate::snapshot::WindowSnapshotRefusal::NoImage => {
+                            AgentError::SnapshotGone {
+                                reason: "no valid retained image available",
+                            }
+                        }
+                        crate::snapshot::WindowSnapshotRefusal::DeviceLost => {
+                            AgentError::SnapshotGone {
+                                reason: "GPU device lost",
+                            }
+                        }
+                        crate::snapshot::WindowSnapshotRefusal::SlotGone => {
+                            AgentError::SnapshotGone {
+                                reason: "window slot is gone",
+                            }
+                        }
+                        crate::snapshot::WindowSnapshotRefusal::TimedOut => {
+                            AgentError::SnapshotTimedOut
+                        }
+                        crate::snapshot::WindowSnapshotRefusal::Busy => AgentError::SnapshotBusy,
+                        crate::snapshot::WindowSnapshotRefusal::TooLarge => {
+                            AgentError::InvalidArgument {
+                                reason: "requested snapshot exceeds maximum size",
+                            }
+                        }
+                    }),
+                };
+                send_reply(&reply, None, outcome);
+            }),
+        );
+        Answer::Later
+    }
+}
+
+/// Converts a logical screenshot region to device pixels at `scale`, rounded
+/// out (`floor` for origin, `ceil` for far edge), returning `None` for
+/// non-finite or zero-area regions (ADR-0472 §4).
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "finite device coordinates clamped into i32 range"
+)]
+fn logical_to_device_region(
+    logical: flui_protocol::geometry::LogicalRect,
+    scale: f64,
+) -> Option<flui_foundation::geometry::DeviceRect> {
+    if !scale.is_finite()
+        || scale <= 0.0
+        || !logical.x.is_finite()
+        || !logical.y.is_finite()
+        || !logical.width.is_finite()
+        || !logical.height.is_finite()
+        || logical.width <= 0.0
+        || logical.height <= 0.0
+    {
+        return None;
+    }
+    let left = (logical.x * scale).floor();
+    let top = (logical.y * scale).floor();
+    let right = ((logical.x + logical.width) * scale).ceil();
+    let bottom = ((logical.y + logical.height) * scale).ceil();
+    if !left.is_finite() || !top.is_finite() || !right.is_finite() || !bottom.is_finite() {
+        return None;
+    }
+    let min_i = f64::from(i32::MIN);
+    let max_i = f64::from(i32::MAX);
+    if left < min_i || top < min_i || right > max_i || bottom > max_i {
+        return None;
+    }
+    let min_x = left as i32;
+    let min_y = top as i32;
+    let max_x = right as i32;
+    let max_y = bottom as i32;
+    let width = max_x.checked_sub(min_x)?;
+    let height = max_y.checked_sub(min_y)?;
+    if width <= 0 || height <= 0 {
+        return None;
+    }
+    Some(flui_foundation::geometry::DeviceRect::from_min_max(
+        flui_foundation::geometry::Point::new(min_x, min_y),
+        flui_foundation::geometry::Point::new(max_x, max_y),
+    ))
+}
 
 impl Serve for method::WindowPlacement {
     /// The surface's logical size, scale and safe area as the presentation's root media query

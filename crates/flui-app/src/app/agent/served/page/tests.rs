@@ -165,6 +165,7 @@ fn service_recording(limits: Limits, records_native: bool) -> (Service, Arc<Atom
     let counted = Arc::clone(&gone);
     let service = Service::new(ServiceConfig {
         records_native,
+        serves_window_screenshot: false,
         token: TOKEN.to_owned(),
         app: AppDescription::new("page", "web"),
         limits,

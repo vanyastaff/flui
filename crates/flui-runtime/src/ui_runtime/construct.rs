@@ -140,6 +140,7 @@ impl UiRuntime {
             close,
             composes_host_half,
             floor_owed,
+            window_snapshot,
         } = services;
 
         // The ui_runtime's scheduler fires the SAME platform wake its presentation
@@ -250,6 +251,8 @@ impl UiRuntime {
             agent_side: Cell::new(None),
             composes_host_half,
             floor_owed,
+            window_snapshot,
+            next_blob_id: Cell::new(1),
             native_lines: RefCell::new(None),
             wake,
             capabilities,

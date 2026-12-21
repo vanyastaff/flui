@@ -1,6 +1,6 @@
 # ADR-0472: A window snapshot is a ticketed copy of its retained image, answered once on the owner's thread
 
-- **Status:** Accepted (2026-12-20)
+- **Status:** Implemented (2026-12-20)
 - **Date:** 2026-12-17
 - **Related:** [ADR-0305](ADR-0305-one-gpu-context-serves-every-surface-through-a-raster-executor.md)
   (the executor, its slots, their queues and settlements),

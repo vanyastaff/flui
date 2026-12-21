@@ -189,6 +189,7 @@ pub(super) fn listen(
         .map(|disconnect| -> Box<dyn Fn() + Send + Sync> { Box::new(move || disconnect.fire()) });
     let service = Service::new(ServiceConfig {
         records_native,
+        serves_window_screenshot: true,
         token: launch.token.clone(),
         app,
         limits: launch.limits,

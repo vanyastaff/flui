@@ -83,6 +83,7 @@ pub(crate) fn service(
 ) -> Service {
     Service::new(ServiceConfig {
         records_native: false,
+        serves_window_screenshot: false,
         token: TOKEN.to_owned(),
         app: AppDescription::new("counter", "headless"),
         limits,

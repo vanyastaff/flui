@@ -1084,6 +1084,7 @@ fn a_connection_holds_its_recordings_up_to_its_limit_and_stops_only_its_own() {
 fn native_service() -> Service {
     Service::new(ServiceConfig {
         records_native: true,
+        serves_window_screenshot: false,
         token: TOKEN.to_owned(),
         app: AppDescription::new("counter", "headless"),
         limits: Limits::default(),

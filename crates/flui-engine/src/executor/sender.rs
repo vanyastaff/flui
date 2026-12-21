@@ -3,7 +3,11 @@
 
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
-use flui_foundation::{SurfaceGeneration, geometry::DeviceSize, panic::FirstPanic};
+use flui_foundation::{
+    SurfaceGeneration,
+    geometry::{DeviceRect, DeviceSize},
+    panic::FirstPanic,
+};
 use web_time::Instant;
 
 use super::{
@@ -15,6 +19,7 @@ use super::{
     inbox::{SlotFailure, SlotInbox, SlotPhase, SlotStatus},
     shared::{Lifecycle, SharedState},
     slot::SlotMint,
+    snapshot::{SnapshotOutcome, SnapshotTicket},
 };
 use crate::{
     PendingSurface,
@@ -263,11 +268,53 @@ impl RasterSender {
                 .shared
                 .send_lifecycle(Lifecycle::UnregisterFragmentProgram(program))
                 .map(|()| SendOutcome::Accepted),
+            RasterCommand::Snapshot {
+                slot,
+                ticket,
+                region,
+            } => self
+                .snapshot_lifecycle(slot, ticket, region)
+                .map(|()| SendOutcome::Accepted),
         };
         if sent.is_ok() {
             self.shared.ring();
         }
         sent
+    }
+
+    /// Request a standalone copy of `slot`'s retained working image under
+    /// `ticket` (ADR-0472 §1, §2).
+    ///
+    /// Routes through the slot's bounded lifecycle queue (never the coalescing
+    /// frame inbox) so a full queue hands the request back as
+    /// [`RasterSendError::Full`] instead of silently replacing an earlier
+    /// ticket.
+    ///
+    /// # Errors
+    /// [`RasterSendError::Full`] when the lifecycle queue is full;
+    /// [`RasterSendError::StaleSlot`] when `slot` is not attached or is
+    /// detaching; [`RasterSendError::Gone`] once the executor stopped.
+    pub fn snapshot(
+        &self,
+        slot: SlotId,
+        ticket: SnapshotTicket,
+        region: Option<DeviceRect>,
+    ) -> Result<(), RasterSendError> {
+        self.send(RasterCommand::Snapshot {
+            slot,
+            ticket,
+            region,
+        })
+        .map(|_| ())
+    }
+
+    /// Move `slot`'s undrained snapshot answers, oldest first, into `into`,
+    /// and return how many moved (ADR-0472 §1).
+    pub fn drain_snapshots(&self, slot: SlotId, into: &mut Vec<SnapshotOutcome>) -> usize {
+        let Some(inbox) = self.inbox(slot) else {
+            return 0;
+        };
+        inbox.lock().snapshots.drain_into(into)
     }
 
     /// Queue `draws` for pre-compilation and retention on the backend before
@@ -712,6 +759,34 @@ impl RasterSender {
             RasterSendError::gone(command)
         }
     }
+    fn snapshot_lifecycle(
+        &self,
+        slot: SlotId,
+        ticket: SnapshotTicket,
+        region: Option<DeviceRect>,
+    ) -> Result<(), RasterSendError> {
+        let Some(inbox) = self.commanded(slot) else {
+            return Err(RasterSendError::stale_slot(RasterCommand::Snapshot {
+                slot,
+                ticket,
+                region,
+            }));
+        };
+        let phase = inbox.lock().phase;
+        if !phase.can_accept_commands() {
+            return Err(self.refusal(RasterCommand::Snapshot {
+                slot,
+                ticket,
+                region,
+            }));
+        }
+        self.shared.send_lifecycle(Lifecycle::Snapshot {
+            slot,
+            ticket,
+            region,
+        })
+    }
+
     fn detach(&self, slot: SlotId) -> Result<SendOutcome, RasterSendError> {
         let inbox = {
             let mut slots = self.slots.borrow_mut();
@@ -769,6 +844,7 @@ impl RasterSender {
             // applies them before its own.
             if let Some((pending, _queued_at)) = state.frame.as_mut() {
                 snapshot.damage = snapshot.damage.union(pending.damage);
+                snapshot.keep_image |= pending.keep_image;
                 let mut textures = std::mem::take(&mut pending.textures);
                 textures.merge(std::mem::take(&mut snapshot.textures));
                 snapshot.textures = textures;

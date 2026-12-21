@@ -1230,9 +1230,23 @@ and a glyph run is a primitive family of the segment.
   and restores `valid` only on a clean error-scope verdict (ADR-0460 §1); a pre-submission failure
   writes nothing and leaves the image intact, a fault clears `valid` and forces a full retry, and
   an invalidated source returns `MissingRetainedSource`. Every configuration of the surface (a
-  resize, a reconfigure, a restore) invalidates the content; a release, a hidden window and a
-  device rebuild drop the target (`WindowSlot::release`, `WindowSlot::set_shown`;
-  `an_invalid_target_promotes_to_full`, `a_faulted_retained_frame_clears_valid_and_recovers_with_a_full_frame`).
+  resize, a reconfigure, a restore) invalidates the content; a release and a device rebuild drop
+  the target (`WindowSlot::release`, `WindowSlot::rebuild`), while a hidden window keeps its
+  retained image valid until critical memory pressure so live window snapshots answer without
+  drawing a frame (`an_invalid_target_promotes_to_full`,
+  `a_faulted_retained_frame_clears_valid_and_recovers_with_a_full_frame`,
+  `a_hidden_window_answers_its_snapshot`).
+- **A window snapshot copies the retained working image without drawing a frame**
+  ([ADR-0472](../../docs/adr/ADR-0472-a-window-snapshot-is-a-ticketed-copy-of-its-retained-image-answered-once-on-the-owners-thread.md)):
+  `RasterSender::snapshot` routes a ticketed `SnapshotTicket` copy over the slot's bounded
+  lifecycle queue, never the coalescing frame inbox. The executor submits a standalone
+  texture-to-buffer copy into a per-request staging buffer capped at `MAX_SNAPSHOT_BYTES` (64 MiB),
+  maps it via non-blocking `map_async` whose callback rings the executor doorbell, unpacks mapped
+  rows in bulk (`copy_from_slice` per row), and writes the answer into the slot's separate
+  four-place snapshot record beside the frame settlement ring. A map not complete within
+  `SNAPSHOT_MAP_DEADLINE` (2 s) answers `TimedOut` and drops its staging buffer without pooling.
+  A slot without a valid retained image answers `NoImage`; the owner retries once after a frame
+  stamped with `SceneSnapshot::keep_image`.
 - **A present names what the frame redrew.** `FrameProtocol::run` answers the plan's rects in
   device pixels, clamped to the surface, or none for a full frame
   (`frame::present_damage::PresentDamage`), and the window slot hands them to

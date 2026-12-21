@@ -10,7 +10,9 @@ use std::sync::{
 use crossbeam_channel::{Sender, TrySendError};
 #[cfg(not(target_arch = "wasm32"))]
 use flui_foundation::panic::FirstPanic;
-use flui_foundation::{SurfaceGeneration, memory::MemoryPressureLevel, sync::CrossThreadMutex};
+use flui_foundation::{
+    SurfaceGeneration, geometry::DeviceRect, memory::MemoryPressureLevel, sync::CrossThreadMutex,
+};
 use parking_lot::{Condvar, Mutex, MutexGuard};
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -22,6 +24,7 @@ use super::{
     },
     inbox::{INLINE_DEPTH, SlotInbox},
     sender::DeviceSnapshot,
+    snapshot::SnapshotTicket,
 };
 use crate::{PendingSurface, device::DeviceReport, error::Error};
 
@@ -53,6 +56,11 @@ pub(crate) enum Lifecycle {
     RetryDevice(crate::device::GpuDevice),
     RegisterFragmentProgram(crate::ProgramDraws),
     UnregisterFragmentProgram(flui_painting::paint::FragmentProgram),
+    Snapshot {
+        slot: SlotId,
+        ticket: SnapshotTicket,
+        region: Option<DeviceRect>,
+    },
 }
 
 impl Lifecycle {
@@ -80,6 +88,15 @@ impl Lifecycle {
             Self::UnregisterFragmentProgram(program) => {
                 RasterCommand::UnregisterFragmentProgram { program }
             }
+            Self::Snapshot {
+                slot,
+                ticket,
+                region,
+            } => RasterCommand::Snapshot {
+                slot,
+                ticket,
+                region,
+            },
         }
     }
 }

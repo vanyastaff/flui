@@ -189,6 +189,20 @@ pub(crate) enum AgentError {
         /// Why, for people.
         reason: &'static str,
     },
+    /// A window snapshot was refused because no retained image or GPU device
+    /// is available (ADR-0472 §4).
+    #[error("{reason}")]
+    SnapshotGone {
+        /// Why the snapshot could not be taken.
+        reason: &'static str,
+    },
+    /// A window snapshot's staging buffer map timed out (ADR-0472 §4).
+    #[error("the window snapshot timed out")]
+    SnapshotTimedOut,
+    /// Four snapshots are already pending for the window or the lifecycle
+    /// queue is full (ADR-0472 §4).
+    #[error("the window has too many pending snapshots")]
+    SnapshotBusy,
     /// Serving the request panicked outside the steps that name their own failure; the panic
     /// continues on the owner thread.
     #[error("the window panicked while answering")]
@@ -292,17 +306,19 @@ impl AgentError {
             | Self::TooManyLeases
             | Self::RuntimeLeasesFull
             | Self::NumbersSpent { .. }
-            | Self::TreeBusy(_) => ErrorCode::Busy,
+            | Self::TreeBusy(_)
+            | Self::SnapshotBusy => ErrorCode::Busy,
             Self::InputPartial { failure, .. } => failure.code(),
             Self::InputFailed(answer) => answer.code,
             Self::NotActionable { .. } => ErrorCode::NotActionable,
-            Self::InputTimedOut => ErrorCode::Timeout,
+            Self::InputTimedOut | Self::SnapshotTimedOut => ErrorCode::Timeout,
             Self::RuntimeGone => ErrorCode::ShuttingDown,
             Self::DriverSeatTaken | Self::NotDriver { .. } => ErrorCode::NotDriver,
             Self::PresentationGone
             | Self::LeaseEnded
             | Self::NodeNotFound { issued: true, .. }
-            | Self::NodeGone { .. } => ErrorCode::Gone,
+            | Self::NodeGone { .. }
+            | Self::SnapshotGone { .. } => ErrorCode::Gone,
             Self::NodeNotFound { issued: false, .. }
             | Self::UnknownPresentation { .. }
             | Self::UnknownHold { .. } => ErrorCode::UnknownHandle,
@@ -338,7 +354,9 @@ impl AgentError {
             | Self::TooManyLeases
             | Self::RuntimeLeasesFull
             | Self::DriverSeatTaken
-            | Self::TreeBusy(_) => Retry::Soon,
+            | Self::TreeBusy(_)
+            | Self::SnapshotBusy
+            | Self::SnapshotTimedOut => Retry::Soon,
             Self::NoMatch | Self::NotActionable { .. } => Retry::WhenAppears,
             Self::InputFailed(answer) => answer.retry,
             _ => Retry::Never,

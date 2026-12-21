@@ -19,6 +19,7 @@ use parking_lot::{Mutex, MutexGuard};
 use flui_platform::DisplayColor;
 
 use super::command::{FrameOutcome, FrameStatus, GpuFrameTime, LateFrameFault, SlotVisibility};
+use super::snapshot::SnapshotAnswers;
 use super::surface::SlotSurface;
 use crate::{FrameLatency, error::Error};
 
@@ -139,6 +140,10 @@ pub(crate) struct InboxState {
     pub(crate) in_flight: u32,
     /// Settlements not drained yet, oldest first.
     pub(crate) settlements: VecDeque<FrameOutcome>,
+    /// Separate four-place snapshot answer record beside `settlements`
+    /// (ADR-0472 §1): snapshot answers never occupy the 1- or 2-deep frame
+    /// settlement ring.
+    pub(crate) snapshots: SnapshotAnswers,
     /// GPU frame times not drained yet, oldest first, at most
     /// [`UNDRAINED_GPU_TIMES`].
     pub(crate) gpu_times: VecDeque<GpuFrameTime>,
@@ -193,6 +198,7 @@ impl SlotInbox {
                 generation,
                 in_flight: 0,
                 settlements: VecDeque::with_capacity(depth),
+                snapshots: SnapshotAnswers::new(),
                 gpu_times: VecDeque::with_capacity(UNDRAINED_GPU_TIMES),
                 late_faults: VecDeque::with_capacity(UNDRAINED_LATE_FAULTS),
                 written: 0,

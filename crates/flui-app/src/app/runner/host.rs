@@ -405,7 +405,19 @@ pub(super) fn build_lending_ui_runtime(
     #[cfg(not(target_arch = "wasm32"))]
     {
         let raster_host = APP_RUNTIME.with(|slot| slot.borrow().raster_host.clone());
-        host = host.with_floor_owed(move |address| raster_host.floor_owed(address));
+        let snapshot_host = raster_host.clone();
+        host = host
+            .with_floor_owed(move |address| raster_host.floor_owed(address))
+            .with_window_snapshot(move |address, region, on_answer| {
+                snapshot_host.request_window_snapshot(address, region, on_answer);
+            });
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let snapshot_host = APP_RUNTIME.with(|slot| slot.borrow().raster_host.clone());
+        host = host.with_window_snapshot(move |address, region, on_answer| {
+            snapshot_host.request_window_snapshot(address, region, on_answer);
+        });
     }
     if let Some(transfer) = APP_RUNTIME.with(|slot| slot.borrow().data_transfer()) {
         host = host

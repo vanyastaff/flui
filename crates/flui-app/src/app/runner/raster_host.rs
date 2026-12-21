@@ -87,6 +87,7 @@ mod raster_slot;
 mod shared_host;
 pub(super) mod slot_lifecycle;
 mod slot_surface;
+mod snapshot;
 #[cfg(not(target_arch = "wasm32"))]
 mod thread_link;
 pub(crate) use device_reports::DeviceReports;
@@ -132,6 +133,12 @@ pub(crate) struct RasterHost {
     /// busy, shared with the [`SharedRasterHost`].
     #[cfg(not(target_arch = "wasm32"))]
     link: Rc<RefCell<ThreadLink>>,
+    /// Snapshot callbacks ready to be invoked once `SharedRasterHost` releases
+    /// its borrow of `RasterHost` (ADR-0472 §1, ADR-0287).
+    snapshot_deliveries: Vec<snapshot::SnapshotDelivery>,
+    /// Windows that need a redraw for a `keep_image` snapshot retry, woken
+    /// once `SharedRasterHost` releases its borrow of `RasterHost`.
+    snapshot_redraws: Vec<Arc<dyn RedrawRequester>>,
 }
 
 struct Placed {
@@ -343,6 +350,14 @@ struct HostSlot {
     /// §3), replaced by each settlement that presented, inline or from a
     /// raster thread; `None` until the window presented a frame.
     present_grant: Option<flui_engine::PresentGrant>,
+    /// Per-window ticket mint for live window snapshots (ADR-0472 §1).
+    snapshot_tickets: flui_foundation::IdMint<std::num::NonZeroU64>,
+    /// Pending snapshot tickets for this window, bounded at
+    /// `MAX_PENDING_SNAPSHOTS` (4).
+    pending_snapshots: Vec<snapshot::PendingSnapshotTicket>,
+    /// Whether the next frame submitted for this window must draw in full into
+    /// its retained image for a `NoImage` snapshot retry (ADR-0472 §2).
+    keep_image_owed: bool,
 }
 
 /// What the owner keeps of a frame a raster thread holds, to settle it.
@@ -558,24 +573,30 @@ impl RasterHost {
     }
 
     /// Earliest non-frame owner-turn deadline this host owes: an inline
-    /// executor's idle release or a paced fragment-program sync retry.
+    /// executor's idle release, a paced fragment-program sync retry, or a
+    /// pending inline snapshot map poll (ADR-0472 §3).
     pub(crate) fn turn_deadline(&self) -> Option<Instant> {
-        [self.idle_release_at(), self.program_retry_at()]
-            .into_iter()
-            .flatten()
-            .min()
+        [
+            self.idle_release_at(),
+            self.program_retry_at(),
+            self.snapshot_poll_at(),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
     /// Turn an inline executor whose idle release is due by `now`, which
-    /// gives its transient pools back; nothing before that instant, and
-    /// nothing for a raster thread.
+    /// gives its transient pools back, and poll/drain any pending window
+    /// snapshots across all slots (including idle or hidden windows that run
+    /// no frames, ADR-0472 §2, §3).
     pub(crate) fn release_idle(&mut self, now: Instant) {
-        if self.idle_release_at().is_none_or(|at| at > now) {
-            return;
-        }
-        if let Some(placed) = self.placed.as_mut() {
+        if self.idle_release_at().is_some_and(|at| at <= now)
+            && let Some(placed) = self.placed.as_mut()
+        {
             placed.turn_executor();
         }
+        self.poll_and_drain_snapshots();
     }
 
     /// Whether an idle release became owed since the loop was last asked for
@@ -678,5 +699,7 @@ pub(crate) fn desktop_placement(host: flui_native::CurrentHost) -> RasterPlaceme
 
 #[cfg(all(test, feature = "testing"))]
 mod gpu_fault_tests;
+#[cfg(all(test, feature = "testing"))]
+mod snapshot_tests;
 #[cfg(all(test, feature = "testing"))]
 pub(super) mod tests;

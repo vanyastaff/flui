@@ -204,6 +204,8 @@ impl RasterSlot {
     ) -> (ThreadSettled, FirstPanic) {
         let (late_settled, mut caught) = self.settle_late_faults(ui_runtime);
         if self.host.placement == RasterPlacement::Inline {
+            let address = self.address;
+            let _drained = self.host.try_with(|host| host.drain_snapshots(address));
             let settled = if late_settled {
                 ThreadSettled::NotPresented
             } else {
@@ -487,6 +489,9 @@ impl RasterSlot {
         // Before the report, so a hook's panic is resumed with the frame's: an inline turn, in
         // the frame or before it, drew the tick the report came with.
         first.absorb(self.settle_tracks(ui_runtime));
+        first.contain(|| {
+            let _drained = self.host.try_with(|host| host.drain_snapshots(address));
+        });
         first.contain(|| self.report_frame_panic(ui_runtime));
         first.contain(|| {
             let _ = self.settle_device(ui_runtime);

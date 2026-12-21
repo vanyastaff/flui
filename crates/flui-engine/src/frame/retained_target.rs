@@ -19,12 +19,15 @@ use std::sync::Arc;
 use crate::device::domain::{DeviceDomain, PreparedCost, PreparedPermit, SubmissionSerial};
 use crate::error::{Error, Result};
 use crate::resources::memory::{Charge, MemoryClass, MemoryLedger};
-use flui_foundation::MemoryHolderKind;
+use flui_foundation::{FrameStamp, MemoryHolderKind};
 
 #[derive(Default)]
 pub(crate) struct RetainedTarget {
     slot: Option<Slot>,
     valid: bool,
+    /// Stamp of the frame that last committed pixels into this retained image
+    /// (ADR-0472 §2); cleared whenever `valid` is cleared.
+    last_frame: Option<FrameStamp>,
     /// The charges of slots that went, each with the last submission that
     /// may read its image, until [`Self::settle`] hands them to the ledger.
     retiring: Vec<(SubmissionSerial, Charge)>,
@@ -67,6 +70,7 @@ impl RetainedTarget {
 
     pub(crate) fn invalidate(&mut self) {
         self.valid = false;
+        self.last_frame = None;
     }
 
     /// Marks the retained image valid after the frame's error-scope verdict
@@ -79,11 +83,34 @@ impl RetainedTarget {
         self.valid = true;
     }
 
+    /// Records the stamp of the frame whose pixels are held in this valid
+    /// retained image (ADR-0472 §2).
+    pub(crate) fn set_frame(&mut self, frame: FrameStamp) {
+        if self.valid {
+            self.last_frame = Some(frame);
+        }
+    }
+
+    /// The valid retained texture, its working format, its size, and the stamp
+    /// of the frame that last drew it (ADR-0472 §2); `None` when no valid
+    /// retained image is held.
+    pub(crate) fn snapshot_source(
+        &self,
+    ) -> Option<(&wgpu::Texture, wgpu::TextureFormat, (u32, u32), FrameStamp)> {
+        if !self.valid {
+            return None;
+        }
+        let slot = self.slot.as_ref()?;
+        let frame = self.last_frame?;
+        Some((&slot.texture, slot.format, slot.size, frame))
+    }
+
     /// Drops the retained image.
     pub(crate) fn release(&mut self) {
         let slot = self.slot.take();
         self.retire(slot);
         self.valid = false;
+        self.last_frame = None;
     }
 
     /// Hands the charges of slots that went to `ledger`, each released once

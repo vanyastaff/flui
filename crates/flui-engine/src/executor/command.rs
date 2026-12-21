@@ -8,12 +8,13 @@ use std::fmt;
 
 use flui_foundation::{
     DebugOverlays, FrameEpoch, PresentGrant, PresentationAddress, SurfaceGeneration, SwapMode,
-    geometry::DeviceSize, memory::MemoryPressureLevel,
+    geometry::{DeviceRect, DeviceSize},
+    memory::MemoryPressureLevel,
 };
 use flui_layer::SceneSnapshot;
 use flui_platform::DisplayColor;
 
-use super::SlotId;
+use super::{SlotId, snapshot::SnapshotTicket};
 use crate::{FrameLatency, PendingSurface, SurfaceColor};
 
 /// How many lifecycle commands wait for the executor before a send answers
@@ -108,6 +109,17 @@ pub enum RasterCommand {
         /// The program to unregister.
         program: flui_painting::paint::FragmentProgram,
     },
+    /// Copy `slot`'s retained working image (or `region` of it, clipped to the
+    /// image) into a staging buffer without drawing a frame, answering `ticket`
+    /// once into the slot's snapshot answer record (ADR-0472 §1, §2).
+    Snapshot {
+        /// The slot whose retained image is copied.
+        slot: SlotId,
+        /// The owner-minted ticket this snapshot answers.
+        ticket: SnapshotTicket,
+        /// Sub-region in device pixels; `None` copies the whole image.
+        region: Option<DeviceRect>,
+    },
 }
 
 impl RasterCommand {
@@ -120,7 +132,8 @@ impl RasterCommand {
             | Self::Restore { slot, .. }
             | Self::Detach { slot }
             | Self::Frame { slot, .. }
-            | Self::Configure { slot, .. } => Some(*slot),
+            | Self::Configure { slot, .. }
+            | Self::Snapshot { slot, .. } => Some(*slot),
             Self::SetMemoryBudget(_)
             | Self::Trim(_)
             | Self::RetryDevice { .. }

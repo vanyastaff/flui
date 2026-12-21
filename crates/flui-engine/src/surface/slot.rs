@@ -122,6 +122,9 @@ pub(crate) struct WindowSlot {
     swap: SwapChoice,
     frame: FrameProtocol,
     shown: bool,
+    /// Forces the next rendered frame to draw in full into the retained image
+    /// and mark it valid (ADR-0472 §2).
+    keep_image: bool,
     /// Whether the window can draw a material, given at attach: its surface
     /// asks for premultiplied alpha (ADR-0469 §3).
     may_show_material: bool,
@@ -191,6 +194,7 @@ impl WindowSlot {
             swap: SwapChoice::new(swap_mode),
             frame: FrameProtocol::new(),
             shown: true,
+            keep_image: false,
             may_show_material,
             background_downgrade_warned: false,
             #[cfg(feature = "testing")]
@@ -272,6 +276,7 @@ impl WindowSlot {
             swap: SwapChoice::default(),
             frame: FrameProtocol::new(),
             shown: true,
+            keep_image: false,
             may_show_material: false,
             background_downgrade_warned: false,
             acquire_answers: Some(answers),
@@ -329,6 +334,7 @@ impl WindowSlot {
             swap: SwapChoice::default(),
             frame: FrameProtocol::new(),
             shown: true,
+            keep_image: false,
             may_show_material: false,
             background_downgrade_warned: false,
             acquire_answers: Some(answers),
@@ -456,13 +462,32 @@ impl WindowSlot {
         self.frame.surface_changed();
     }
 
-    /// Update window visibility and drop retained intermediate targets while
-    /// the window cannot be seen.
+    /// Update window visibility; the retained image stays valid while hidden
+    /// so a window snapshot can copy it without drawing a frame (ADR-0472 §2).
+    /// Critical memory pressure releases hidden windows' retained images.
     pub(crate) fn set_shown(&mut self, shown: bool) {
         self.shown = shown;
-        if !shown {
-            self.frame.release_target();
-        }
+    }
+
+    /// Drops the retained target (used under critical memory pressure for
+    /// hidden windows).
+    pub(crate) fn release_retained_target(&mut self) {
+        self.frame.release_target();
+    }
+
+    /// Force the next rendered frame to draw in full into the retained image
+    /// and mark it valid (ADR-0472 §2).
+    pub(crate) fn keep_next_image(&mut self) {
+        self.keep_image = true;
+        self.frame.require_retained_image();
+    }
+
+    /// The valid retained working image and the stamp of the frame that last
+    /// drew it (ADR-0472 §2); `None` when no valid retained image is held.
+    pub(crate) fn snapshot_source(
+        &self,
+    ) -> Option<(&wgpu::Texture, wgpu::TextureFormat, (u32, u32), FrameStamp)> {
+        self.frame.snapshot_source()
     }
 
     /// Whether the window is currently shown.
@@ -795,7 +820,7 @@ impl WindowSlot {
             return Ok(PresentOutcome::NotShown);
         };
         let (working_format, size) = configured.target();
-        let needs_intermediate = configured.needs_intermediate();
+        let needs_intermediate = configured.needs_intermediate() || self.keep_image;
         let plan_phase = Phase::Plan.span().entered();
         let plan_started = web_time::Instant::now();
         if self.frame.can_be_partial() {
@@ -927,6 +952,12 @@ impl WindowSlot {
             "surface frame submitted and presented"
         );
         owed.paid();
+        if self.frame.is_retained_valid() {
+            if let Some(stamp) = frame {
+                self.frame.set_retained_frame(stamp);
+            }
+            self.keep_image = false;
+        }
         // The presented frame settles what its acquisition left owed. A
         // configure owes a repaint nothing else asks for: present the same
         // scene again, at most once (the episode is answered). The second

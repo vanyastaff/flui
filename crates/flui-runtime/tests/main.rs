@@ -123,6 +123,8 @@ mod agent_log;
 mod agent_perf;
 #[path = "contracts/agent_rig.rs"]
 mod agent_rig;
+#[path = "contracts/agent_screenshot.rs"]
+mod agent_screenshot;
 #[path = "contracts/announce.rs"]
 mod announce;
 #[path = "contracts/close_vetoes.rs"]
