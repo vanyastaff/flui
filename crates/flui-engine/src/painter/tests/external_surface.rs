@@ -1095,7 +1095,7 @@ fn a_real_dxgi_shared_handle_is_sampled_and_cached_on_d3d12() {
         let mut updates = flui_layer::TextureUpdates::default();
         updates.surfaces.push((id, access));
         kept.apply(&domain, updates).expect("fits");
-        assert!(!kept.prepare(&domain), "zero queue writes");
+        assert!(!kept.prepare(&domain, None), "zero queue writes");
     }
     assert_eq!(
         *cache_ends.lock(),

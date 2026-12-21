@@ -472,7 +472,10 @@ fn raster_executor_gpu_telemetry_flows_into_runtime_frame_report_and_devtools() 
 #[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
 #[test]
 fn every_raster_counter_an_inline_sink_reports_reaches_the_produced_frame_and_the_trace() {
-    use flui_sdk::foundation::{GpuWork, MemoryHolderKind, PhaseTime, RasterCounters};
+    use flui_sdk::foundation::geometry::{Point, Rect};
+    use flui_sdk::foundation::{
+        GpuWork, LayerFault, LeftOut, MemoryHolderKind, PhaseTime, RasterCounters,
+    };
 
     let mut counters = RasterCounters::default();
     counters.nodes_entered = 1;
@@ -509,6 +512,10 @@ fn every_raster_counter_an_inline_sink_reports_reaches_the_produced_frame_and_th
         counters.memory = counters.memory.with_holder(kind, bytes);
     }
     counters.chunks_left_out = 98;
+    counters.first_left_out = Some(LeftOut::new(
+        LayerFault::External,
+        Rect::from_min_max(Point::new(12, 24), Point::new(48, 72)),
+    ));
     counters.color_glyphs_unplaced = 99;
     counters.svg_glyphs_drawn_as_fallback = 97;
     counters.dashed_strokes_drawn_solid = 96;
@@ -577,6 +584,15 @@ fn every_raster_counter_an_inline_sink_reports_reaches_the_produced_frame_and_th
     }
     assert_eq!(args["bind_group_creations"].as_u64(), Some(95), "{args}");
     assert_eq!(args["chunks_left_out"].as_u64(), Some(98), "{args}");
+    assert_eq!(
+        args["first_left_out_kind"].as_str(),
+        Some("external"),
+        "{args}"
+    );
+    assert_eq!(args["first_left_out_x"].as_i64(), Some(12), "{args}");
+    assert_eq!(args["first_left_out_y"].as_i64(), Some(24), "{args}");
+    assert_eq!(args["first_left_out_width"].as_i64(), Some(36), "{args}");
+    assert_eq!(args["first_left_out_height"].as_i64(), Some(48), "{args}");
     assert_eq!(args["color_glyphs_unplaced"].as_u64(), Some(99), "{args}");
     assert_eq!(
         args["svg_glyphs_drawn_as_fallback"].as_u64(),

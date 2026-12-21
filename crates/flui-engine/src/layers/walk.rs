@@ -120,6 +120,15 @@ enum Visit {
     Leave(SceneNodeId),
 }
 
+/// Reusable scratch buffers for [`walk_scene_with_scratch`], kept on
+/// [`crate::painter::FramePainter`] so a warm walk deeper than eight
+/// boundaries allocates nothing (ADR-0463 §6).
+#[derive(Default)]
+pub(crate) struct WalkScratch {
+    cull: flui_layer::SubtreeCullScratch,
+    stack: Vec<Visit>,
+}
+
 /// Walk only the chunks of `version` reachable within `bounds`, sharing a
 /// single [`flui_layer::SubtreeCull`] between traversal and `on_chunk`.
 pub(crate) fn walk_chunks_in_bounds(
@@ -173,13 +182,28 @@ pub(crate) fn walk_chunks_in_bounds(
 ///
 /// Termination: a version's slots form a tree (`SceneOwner::apply` refuses a
 /// cycle and a second parent), so every node is entered at most once.
+#[cfg(test)]
 pub(crate) fn walk_scene<V: SceneVisitor>(
     version: &SceneVersion,
     cull: Option<Rect<f64>>,
     visitor: &mut V,
 ) -> u64 {
-    let mut cull = cull.map(|rect| version.subtree_cull(rect));
-    let mut stack: SmallVec<[Visit; 16]> = SmallVec::new();
+    let mut scratch = WalkScratch::default();
+    walk_scene_with_scratch(version, cull, &mut scratch, visitor)
+}
+
+/// As [`walk_scene`], reusing `scratch`'s cull path and traversal stack across
+/// frames so a warm walk of any depth allocates nothing (ADR-0463 §6).
+pub(crate) fn walk_scene_with_scratch<V: SceneVisitor>(
+    version: &SceneVersion,
+    cull: Option<Rect<f64>>,
+    scratch: &mut WalkScratch,
+    visitor: &mut V,
+) -> u64 {
+    let mut cull =
+        cull.map(|rect| version.subtree_cull_with(rect, std::mem::take(&mut scratch.cull)));
+    let stack = &mut scratch.stack;
+    stack.clear();
     stack.push(Visit::Node(version.root()));
     while let Some(visit) = stack.pop() {
         match visit {
@@ -288,7 +312,14 @@ pub(crate) fn walk_scene<V: SceneVisitor>(
             }
         }
     }
-    cull.map_or(0, |cull| cull.reaches_tested())
+    match cull {
+        Some(cull) => {
+            let tested = cull.reaches_tested();
+            scratch.cull = cull.into_scratch();
+            tested
+        }
+        None => 0,
+    }
 }
 
 /// Exits the open effects of `node` above `parent`, innermost first.
@@ -416,17 +447,24 @@ pub(crate) fn record_pass(
         left_out: &'a mut LeftOutTally,
     }
     impl Recorder<'_, '_> {
-        /// Notes the list or layer at `site` left out for `kind`, `local`
-        /// its bounds where the painter stands now.
+        /// Notes the list or layer at `site` left out for `fault`, `local`
+        /// its bounds where the painter stands now. When an unregistered
+        /// external texture caused the fault, records its bounds on the
+        /// registry so registering that id owes them to the slot's damage
+        /// tracker (ADR-0463 §3).
         fn leave_out(
             &mut self,
             site: Site<'_>,
-            kind: flui_foundation::LayerFault,
+            fault: crate::record::budget::ScopeFault,
             local: Option<Rect<f64>>,
         ) {
-            let painter = self.backend.painter();
-            self.left_out
-                .note(site.key(), kind, || painter.left_out_bounds(local));
+            let bounds = self.backend.painter().left_out_bounds(local);
+            if let Some(texture_id) = fault.missing_texture {
+                self.backend
+                    .painter_mut()
+                    .note_missing_texture(texture_id, bounds);
+            }
+            self.left_out.note(site.key(), fault.kind, || bounds);
         }
 
         /// Takes an error an effect's entry returned: refused inside the
@@ -643,6 +681,7 @@ pub(crate) fn record_pass(
     backend.painter_mut().end_mesh_surfaces();
     let cull = cull.unwrap_or_else(|| backend.painter().viewport_bounds());
     let surfaces = MeshSurfaceScope(backend);
+    let mut scratch = surfaces.0.painter_mut().take_walk_scratch();
     let mut recorder = Recorder {
         backend: &mut *surfaces.0,
         error: None,
@@ -650,12 +689,15 @@ pub(crate) fn record_pass(
         reads,
         left_out,
     };
-    let cull_tests = walk_scene(scene, Some(cull), &mut recorder);
-    if let Some(error) = recorder.error {
+    let cull_tests = walk_scene_with_scratch(scene, Some(cull), &mut scratch, &mut recorder);
+    let error = recorder.error;
+    let mut counters = recorder.counters;
+    surfaces.0.painter_mut().restore_walk_scratch(scratch);
+    if let Some(error) = error {
         return Err(error);
     }
-    recorder.counters.cull_tests = cull_tests;
-    Ok(recorder.counters)
+    counters.cull_tests = cull_tests;
+    Ok(counters)
 }
 
 /// Warns once for a frame that left anything out, with the count and the

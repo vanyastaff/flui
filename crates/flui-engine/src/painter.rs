@@ -190,6 +190,14 @@ pub struct FramePainter {
     /// Debug-overlay marks collected during the current frame's scene walk
     /// (ADR-0459 §4); disarmed when no overlay is active.
     overlay_marks: overlay_marks::OverlayMarks,
+    /// Reusable cull path and walk stack for `layers::walk::walk_scene_with_scratch`
+    /// so warm walks deeper than eight boundaries allocate nothing (ADR-0463 §6).
+    walk_scratch: crate::layers::walk::WalkScratch,
+    /// The slot currently recording into this painter, when driven by
+    /// `GpuContext` (`None` for standalone painter/protocol callers), so
+    /// unregistered external texture faults record owed bounds per slot
+    /// (ADR-0463 §3).
+    active_slot: Option<crate::executor::SlotId>,
     /// The faults a test armed for the next submissions, lent by the context
     /// for the frame it draws.
     #[cfg(test)]
@@ -581,6 +589,8 @@ impl FramePainter {
             mesh_surfaces: mesh_surface::MeshSurfaces::default(),
             walk_scopes: Vec::new(),
             overlay_marks: overlay_marks::OverlayMarks::default(),
+            walk_scratch: crate::layers::walk::WalkScratch::default(),
+            active_slot: None,
             #[cfg(test)]
             submit_faults: SubmitFaults::default(),
         }
@@ -799,6 +809,7 @@ impl FramePainter {
         self.walk_scopes.clear();
         // A chunk whose recording unwound left its glyph log open, and its
         // fault slot.
+        self.glyph_atlas.commit_scope();
         drop(self.glyph_atlas.take_slot_log());
         let _ = self.current_segment.budget.close_faults();
 
@@ -1089,6 +1100,61 @@ impl FramePainter {
         self.resources
             .external_texture_registry_mut()
             .apply(updates)
+    }
+
+    /// Takes the reusable walk scratch buffers out for one scene walk.
+    pub(crate) fn take_walk_scratch(&mut self) -> crate::layers::walk::WalkScratch {
+        std::mem::take(&mut self.walk_scratch)
+    }
+
+    /// Returns the walk scratch buffers with their capacities intact.
+    pub(crate) fn restore_walk_scratch(&mut self, scratch: crate::layers::walk::WalkScratch) {
+        self.walk_scratch = scratch;
+    }
+
+    /// Sets the slot currently recording into this painter (ADR-0463 §3).
+    pub(crate) fn set_active_slot(&mut self, slot: Option<crate::executor::SlotId>) {
+        self.active_slot = slot;
+    }
+
+    /// Clears the active slot's missing-texture owed bounds at the start of a
+    /// full frame so textures no longer referenced are forgotten (ADR-0463 §3).
+    pub(crate) fn clear_missing_textures(&mut self) {
+        let slot = self.active_slot;
+        self.resources
+            .external_texture_registry_mut()
+            .clear_slot_owed(slot);
+    }
+
+    /// Notes that the active slot left out `bounds` because `id` was not
+    /// registered (ADR-0463 §3).
+    pub(crate) fn note_missing_texture(
+        &mut self,
+        id: flui_painting::paint::TextureId,
+        bounds: flui_foundation::geometry::Rect<i32>,
+    ) {
+        let slot = self.active_slot;
+        self.resources
+            .external_texture_registry_mut()
+            .note_missing_texture(slot, id, bounds);
+    }
+
+    /// Takes any owed missing-texture bounds recorded for `slot` on this
+    /// painter's own registry.
+    pub(crate) fn take_slot_owed_textures(
+        &mut self,
+        slot: Option<crate::executor::SlotId>,
+    ) -> crate::resources::external_textures::SlotOwedBounds {
+        self.resources
+            .external_texture_registry_mut()
+            .take_slot_owed(slot)
+    }
+
+    /// Drops any owed missing-texture bookkeeping for a detached `slot`.
+    pub(crate) fn remove_slot_owed_textures(&mut self, slot: crate::executor::SlotId) {
+        self.resources
+            .external_texture_registry_mut()
+            .remove_slot(slot);
     }
 
     /// Exchange the painter's external textures with `textures`: a context

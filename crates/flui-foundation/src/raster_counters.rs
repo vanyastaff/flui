@@ -151,6 +151,31 @@ pub enum LayerFault {
     External,
 }
 
+impl LayerFault {
+    /// Stable lowercase telemetry label for this fault kind.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Geometry => "geometry",
+            Self::ImageFilter => "image_filter",
+            Self::Backdrop => "backdrop",
+            Self::External => "external",
+        }
+    }
+
+    /// Parses a label returned by [`Self::name`].
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "geometry" => Some(Self::Geometry),
+            "image_filter" => Some(Self::ImageFilter),
+            "backdrop" => Some(Self::Backdrop),
+            "external" => Some(Self::External),
+            _ => None,
+        }
+    }
+}
+
 /// The first region a frame left out ([`RasterCounters::first_left_out`]).
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

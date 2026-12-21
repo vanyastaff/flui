@@ -254,26 +254,3 @@ fn recorded_clip_op(op: flui_painting::paint::ClipOp) -> crate::record::clip_cha
         flui_painting::paint::ClipOp::Difference => crate::record::clip_chain::ClipOp::Difference,
     }
 }
-
-/// Checks the lengths of a lone kernel filter by the rule every leaf of a
-/// lowered chain is held to (`filter_chain::stated_length`); a `Compose` or a
-/// `Transform` is checked as it lowers.
-fn validate_image_filter_parameters(
-    filter: &flui_painting::paint::ImageFilter,
-) -> Result<(), crate::error::GeometryError> {
-    use crate::record::filter_chain::stated_length;
-    use flui_painting::paint::ImageFilter;
-    match filter {
-        ImageFilter::Blur {
-            sigma_x, sigma_y, ..
-        } => {
-            stated_length(*sigma_x)?;
-            stated_length(*sigma_y)?;
-        }
-        ImageFilter::Dilate { radius } | ImageFilter::Erode { radius } => {
-            stated_length(*radius)?;
-        }
-        _ => {}
-    }
-    Ok(())
-}

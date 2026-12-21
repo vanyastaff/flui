@@ -45,7 +45,7 @@ pub(crate) enum Link<'v> {
     /// Nothing inside lands outside this rect of the inner space.
     Clip(Rect<f64>),
     /// What is inside spreads or moves as the filter sends it.
-    Filter(&'v ImageFilter),
+    Filter(&'v ImageFilter, Address),
     /// The effect itself changes this rect of the inner space.
     Extent(Rect<f64>),
     /// The effect itself changes every pixel the clips outside it allow.
@@ -110,9 +110,11 @@ impl<'v> Links<'v> {
             Link::Translate(offset) => Some(Map::Translate(offset)),
             Link::Matrix(layer) => Some(Map::Matrix(layer.transform())),
             Link::Resolved(index) => Some(Map::Matrix(self.resolved[index])),
-            Link::Clip(_) | Link::Filter(_) | Link::Extent(_) | Link::Everywhere | Link::Hidden => {
-                None
-            }
+            Link::Clip(_)
+            | Link::Filter(..)
+            | Link::Extent(_)
+            | Link::Everywhere
+            | Link::Hidden => None,
         }
     }
 }
@@ -224,7 +226,7 @@ impl Scope {
                     },
                     ..scope
                 },
-                Link::Filter(filter) => Self {
+                Link::Filter(filter, _) => Self {
                     local: filtered(filter, scope.local, &Matrix4::IDENTITY, Spread::Kernel),
                     kernel: device_spread(filter, scope.kernel),
                 },
@@ -422,7 +424,7 @@ pub(crate) fn map_out_spread(links: &Links<'_>, reach: Reach, kernel: f64) -> Re
     let mut carried = 0.0;
     for link in &links.steps {
         match link {
-            Link::Clip(_) | Link::Filter(_) | Link::Extent(_) => ctms.push((ctm, carried)),
+            Link::Clip(_) | Link::Filter(..) | Link::Extent(_) => ctms.push((ctm, carried)),
             Link::Hidden | Link::Everywhere => {}
             Link::Translate(_) | Link::Matrix(..) | Link::Resolved(_) => {
                 if let Some(map) = links.map(link) {
@@ -441,13 +443,13 @@ pub(crate) fn map_out_spread(links: &Links<'_>, reach: Reach, kernel: f64) -> Re
             Link::Translate(_) | Link::Matrix(..) | Link::Resolved(_) => out,
             Link::Hidden => Reach::Nothing,
             Link::Everywhere => Reach::Unbounded,
-            Link::Clip(_) | Link::Filter(_) | Link::Extent(_) => {
+            Link::Clip(_) | Link::Filter(..) | Link::Extent(_) => {
                 let (ctm, carried) = ctms
                     .pop()
                     .expect("BUG: every clip, filter and extent of the chain has its map");
                 match *link {
                     Link::Clip(clip) => clipped(out, pixels_of(mapped(&ctm, clip)).spread(carried)),
-                    Link::Filter(filter) => filtered(filter, out, &ctm, Spread::Reach),
+                    Link::Filter(filter, _) => filtered(filter, out, &ctm, Spread::Reach),
                     Link::Extent(rect) => out.union(mapped(&ctm, rect).spread(carried)),
                     _ => out,
                 }
@@ -741,7 +743,7 @@ impl<'v> Geometry<'v> {
                 out.push(Link::Clip(clip.bounds()));
             }
             Layer::ImageFilter(filter) => {
-                out.push(Link::Filter(filter.filter()));
+                out.push(Link::Filter(filter.filter(), at));
                 if filter.filter().modifies_transparent_black() {
                     out.push(Link::Everywhere);
                 }
@@ -1291,7 +1293,7 @@ impl<'v> Geometry<'v> {
                     }));
                 }
                 Link::Hidden => return None,
-                Link::Filter(_) | Link::Extent(_) | Link::Everywhere => {}
+                Link::Filter(..) | Link::Extent(_) | Link::Everywhere => {}
                 Link::Translate(_) | Link::Matrix(..) | Link::Resolved(_) => {
                     if let Some(map) = links.map(link) {
                         map.after(&mut ctm);
@@ -1423,7 +1425,7 @@ fn product(links: &Links<'_>) -> Result<Matrix4, Unresolved> {
     for link in &links.steps {
         match link {
             Link::Hidden => return Err(Unresolved::Hidden),
-            Link::Clip(_) | Link::Filter(_) | Link::Extent(_) | Link::Everywhere => {}
+            Link::Clip(_) | Link::Filter(..) | Link::Extent(_) | Link::Everywhere => {}
             Link::Translate(_) | Link::Matrix(..) | Link::Resolved(_) => {
                 if let Some(map) = links.map(link) {
                     map.after(&mut ctm);
@@ -1457,12 +1459,14 @@ fn in_scope(content: &BoundaryContent, entry: EntryIndex, effect: EntryIndex) ->
 /// A step of a chain that reads a space other than the innermost, already
 /// mapped to the surface: what [`map_out_spread`] applies on its way out.
 #[derive(Debug, Clone, Copy)]
-enum Outer<'v> {
+enum Outer {
     /// Cut by this rect; consecutive clips are held as their intersection,
     /// which cuts as they do one after another.
     Clip(Reach),
-    /// Spread or moved by the filter, under the map of its space.
-    Filter(&'v ImageFilter, Matrix4),
+    /// Spread or moved by the image filter at this entry, under the map of its
+    /// space. Naming the entry rather than borrowing the filter lets `Folded`
+    /// outlive a single version borrow in a reusable scratch buffer.
+    Filter(Address, Matrix4),
     /// Joined with this rect.
     Extent(Reach),
     /// Grown to every pixel the clips outside allow.
@@ -1475,10 +1479,10 @@ enum Outer<'v> {
 /// map into it and the steps outside it that cut, spread or grow what it
 /// draws, outermost first.
 #[derive(Debug, Clone)]
-pub(crate) struct Folded<'v> {
+pub(crate) struct Folded {
     pub(crate) key: NodeKey,
     ctm: Matrix4,
-    outer: SmallVec<[Outer<'v>; 4]>,
+    outer: SmallVec<[Outer; 4]>,
     /// The translation the chain is, when it is one and nothing outside
     /// it cuts, spreads or grows what it draws: a chunk of the content then
     /// lands moved by it, which [`Self::content_reach`] reads without the
@@ -1500,9 +1504,9 @@ fn meet(outer: Reach, inner: Reach) -> Reach {
     }
 }
 
-impl<'v> Folded<'v> {
+impl Folded {
     /// The root's: its placement offsets the whole scene.
-    pub(crate) fn root(geometry: Geometry<'v>) -> Self {
+    pub(crate) fn root(geometry: Geometry<'_>) -> Self {
         let mut links = Links::new();
         let root = geometry.version.root;
         links.push(Link::Translate(geometry.record(root).placement().offset()));
@@ -1519,7 +1523,7 @@ impl<'v> Folded<'v> {
 
     /// `key`'s, from the root: its node chain ([`Geometry::node_links`])
     /// folded; `None` when the node is not attached.
-    pub(crate) fn of(geometry: Geometry<'v>, key: NodeKey) -> Option<Self> {
+    pub(crate) fn of(geometry: Geometry<'_>, key: NodeKey) -> Option<Self> {
         let mut links = Links::new();
         geometry.node_links(key, &mut links, 0).ok()?;
         let mut folded = Self {
@@ -1536,7 +1540,7 @@ impl<'v> Folded<'v> {
     /// `child`'s, from its parent's (`self`): the effects above its slot,
     /// then its placement. `None` when `child` does not stand in a slot of
     /// this node. `scratch` is a buffer the caller keeps between calls.
-    pub(crate) fn child(
+    pub(crate) fn child<'v>(
         &self,
         geometry: Geometry<'v>,
         child: NodeKey,
@@ -1560,7 +1564,7 @@ impl<'v> Folded<'v> {
 
     /// Appends `links`, outermost first, inside the chain folded so far, in
     /// the order and arithmetic [`map_out_spread`] uses.
-    fn extend(&mut self, links: &Links<'v>) {
+    fn extend(&mut self, links: &Links<'_>) {
         for link in &links.steps {
             let step = match *link {
                 Link::Translate(_) | Link::Matrix(..) | Link::Resolved(_) => {
@@ -1578,7 +1582,7 @@ impl<'v> Folded<'v> {
                     }
                     Outer::Clip(clip)
                 }
-                Link::Filter(filter) => Outer::Filter(filter, self.ctm),
+                Link::Filter(_, at) => Outer::Filter(at, self.ctm),
                 Link::Extent(rect) => Outer::Extent(mapped(&self.ctm, rect).spread(self.carried)),
                 Link::Everywhere => Outer::Everywhere,
                 Link::Hidden => Outer::Hidden,
@@ -1597,20 +1601,20 @@ impl<'v> Folded<'v> {
 
     /// Where this node's subtree lands on the surface, from its stored
     /// bounds: what [`Geometry::subtree_reach`] answers for it.
-    pub(crate) fn subtree_reach(&self, geometry: Geometry<'v>) -> Reach {
+    pub(crate) fn subtree_reach(&self, geometry: Geometry<'_>) -> Reach {
         let record = geometry.record(self.key);
         let local = match Reach::of(record.subtree()) {
             Reach::Rect(rect) => mapped(&self.ctm, rect).spread(record.kernel() + self.carried),
             other => other,
         };
-        self.outward(local)
+        self.outward(geometry, local)
     }
 
     /// Where `bounds`, in the space that holds `entry` of this node's
     /// content, land on the surface: through the effects above the entry,
     /// then this chain. `scratch` is a buffer the caller keeps between
     /// calls.
-    pub(crate) fn entry_reach(
+    pub(crate) fn entry_reach<'v>(
         &self,
         geometry: Geometry<'v>,
         entry: EntryIndex,
@@ -1618,8 +1622,8 @@ impl<'v> Folded<'v> {
         scratch: &mut Links<'v>,
     ) -> Reach {
         match self.entry_chain(geometry, entry, scratch) {
-            Some(inner) => inner.outward(inner.mapped(bounds)),
-            None => self.content_reach(bounds),
+            Some(inner) => inner.outward(geometry, inner.mapped(bounds)),
+            None => self.content_reach(geometry, bounds),
         }
     }
 
@@ -1628,7 +1632,7 @@ impl<'v> Folded<'v> {
     /// above it changes this chain. [`Self::content_reach`] of it lands
     /// bounds in that space. `scratch` is a buffer the caller keeps between
     /// calls.
-    pub(crate) fn entry_chain(
+    pub(crate) fn entry_chain<'v>(
         &self,
         geometry: Geometry<'v>,
         entry: EntryIndex,
@@ -1647,9 +1651,9 @@ impl<'v> Folded<'v> {
 
     /// Where `bounds`, in this node's content space with no effect above
     /// them, land on the surface.
-    pub(crate) fn content_reach(&self, bounds: Bounds) -> Reach {
+    pub(crate) fn content_reach(&self, geometry: Geometry<'_>, bounds: Bounds) -> Reach {
         let Some((dx, dy)) = self.shift else {
-            return self.outward(self.mapped(bounds));
+            return self.outward(geometry, self.mapped(bounds));
         };
         // The general map's translation branch, with no step outside it.
         let reach = match Reach::of(bounds) {
@@ -1658,7 +1662,7 @@ impl<'v> Folded<'v> {
         };
         debug_assert_eq!(
             reach,
-            self.outward(self.mapped(bounds)),
+            self.outward(geometry, self.mapped(bounds)),
             "BUG: a translated chain lands a chunk as the general map does"
         );
         reach
@@ -1675,11 +1679,18 @@ impl<'v> Folded<'v> {
 
     /// `out`, cut, spread or grown by the steps outside this chain,
     /// innermost first.
-    fn outward(&self, mut out: Reach) -> Reach {
+    fn outward(&self, geometry: Geometry<'_>, mut out: Reach) -> Reach {
         for step in self.outer.iter().rev() {
             out = match *step {
                 Outer::Clip(clip) => clipped(out, clip),
-                Outer::Filter(filter, ctm) => filtered(filter, out, &ctm, Spread::Reach),
+                Outer::Filter(at, ctm) => {
+                    match geometry.record(at.node).content().effect_layer(at.entry) {
+                        Some(Layer::ImageFilter(layer)) => {
+                            filtered(layer.filter(), out, &ctm, Spread::Reach)
+                        }
+                        _ => unreachable!("BUG: a folded filter step names its image filter entry"),
+                    }
+                }
                 Outer::Extent(extent) => out.union(extent),
                 Outer::Everywhere => Reach::Unbounded,
                 Outer::Hidden => Reach::Nothing,
@@ -1701,11 +1712,11 @@ pub(crate) struct ContentLanding<'v> {
     key: NodeKey,
     fold: bool,
     /// The node's chain, read the first time a chunk asks.
-    chain: NodeChain<'v>,
+    chain: NodeChain,
     /// The effect the last chunk sat under and the chain into its inside;
     /// `None` inside when the effects above add no link to the node's chain.
     /// The effects above a chunk are its parent's, whatever the chunk.
-    under: Option<(EntryIndex, Option<Folded<'v>>)>,
+    under: Option<(EntryIndex, Option<Folded>)>,
     scratch: Links<'v>,
 }
 
@@ -1726,7 +1737,7 @@ impl ContentLanding<'_> {
             return Reach::Nothing;
         };
         let Some(parent) = parent else {
-            return chain.content_reach(chunk.bounds());
+            return chain.content_reach(geometry, chunk.bounds());
         };
         if self
             .under
@@ -1739,8 +1750,8 @@ impl ContentLanding<'_> {
             ));
         }
         match &self.under {
-            Some((_, Some(inner))) => inner.content_reach(chunk.bounds()),
-            _ => chain.content_reach(chunk.bounds()),
+            Some((_, Some(inner))) => inner.content_reach(geometry, chunk.bounds()),
+            _ => chain.content_reach(geometry, chunk.bounds()),
         }
     }
 }
@@ -1750,10 +1761,10 @@ impl ContentLanding<'_> {
     clippy::large_enum_variant,
     reason = "a landing lives on the stack for one content; boxing its chain would allocate once per damaged content"
 )]
-enum NodeChain<'v> {
+enum NodeChain {
     /// No chunk asked yet.
     Unread,
     /// The node is not attached: nothing it holds is drawn.
     Unattached,
-    Read(Folded<'v>),
+    Read(Folded),
 }

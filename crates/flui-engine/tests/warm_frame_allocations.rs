@@ -1674,3 +1674,156 @@ fn warm_frame_creates_no_textures_or_bind_groups() {
         );
     }
 }
+
+/// A warm full-frame walk of a scene deeper than eight boundaries allocates
+/// nothing because `FramePainter` reuses `SubtreeCullScratch` and its walk
+/// stack across frames (ADR-0463 §6).
+///
+/// Red-check: construct a one-shot `version.subtree_cull(rect)` inside
+/// `walk_scene_with_scratch`, and the 12-boundary scene spills `SmallVec<8>`
+/// onto the heap on every warm walk.
+#[test]
+fn a_warm_walk_deeper_than_eight_boundaries_allocates_nothing() {
+    let _guard = HEAP_LOCK.lock();
+    use std::sync::Arc;
+
+    use flui_engine::{
+        testing::{FrameEncoder, FramePainter, record_scene_version},
+        wgpu,
+    };
+    use flui_foundation::{
+        RenderId, SurfaceGeneration,
+        geometry::{Offset, Rect},
+    };
+    use flui_layer::{BoundaryContent, Chunk, Placement, SceneOp, SceneOwner, SurfaceKey};
+    use flui_painting::{Canvas, paint::Paint, styling::Color};
+
+    const BOUNDARY_DEPTH: usize = 12;
+
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
+    let adapter = match pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        apply_limit_buckets: false,
+        ..Default::default()
+    })) {
+        Ok(adapter) => adapter,
+        Err(error) => {
+            assert!(
+                std::env::var_os("FLUI_REQUIRE_GPU").is_none(),
+                "FLUI_REQUIRE_GPU is set, but no GPU adapter was available: {error}"
+            );
+            eprintln!("deep warm walk allocation test skipped: no GPU adapter ({error})");
+            return;
+        }
+    };
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some("Deep warm walk allocation test"),
+        ..Default::default()
+    }))
+    .expect("allocation test device");
+    let device = Arc::new(device);
+    let queue = Arc::new(queue);
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let target = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("Deep warm walk target"),
+        size: wgpu::Extent3d {
+            width: 256,
+            height: 256,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+    let mut painter = FramePainter::with_shared_device(
+        Arc::clone(&device),
+        Arc::clone(&queue),
+        format,
+        (256, 256),
+    );
+
+    // Build a chain of 12 nested boundaries (past the inline depth of 8),
+    // publishing each child before the parent slot that references it.
+    let mut owner = SceneOwner::new();
+    let mut writer = owner.writer();
+    let mut nodes = vec![writer.current().root()];
+    for _ in 1..BOUNDARY_DEPTH {
+        nodes.push(writer.mint_node());
+    }
+    let version = writer.next_content_version().expect("content version");
+    let mut canvas = Canvas::new();
+    canvas.draw_rect(
+        Rect::from_xywh(0.0, 0.0, 16.0, 16.0),
+        &Paint::fill(Color::rgb(40, 120, 200)),
+    );
+    let mut leaf = BoundaryContent::builder();
+    leaf.chunk(Arc::new(Chunk::new(
+        RenderId::new(1),
+        0,
+        version,
+        canvas.finish(),
+    )));
+    writer.push(SceneOp::Publish {
+        node: *nodes.last().expect("leaf node"),
+        content: Arc::new(leaf.finish()),
+    });
+    for depth in (0..(BOUNDARY_DEPTH - 1)).rev() {
+        let mut content = BoundaryContent::builder();
+        content.slot(nodes[depth + 1]);
+        writer.push(SceneOp::Place {
+            node: nodes[depth + 1],
+            placement: Placement::try_new(Offset::new(2.0, 2.0)).expect("finite offset"),
+        });
+        writer.push(SceneOp::Publish {
+            node: nodes[depth],
+            content: Arc::new(content.finish()),
+        });
+    }
+    owner
+        .apply(SurfaceKey {
+            size: (256, 256),
+            generation: SurfaceGeneration::ZERO,
+        })
+        .expect("deep scene applies");
+    let scene_version = owner.current().clone();
+
+    // Warm up the recording cache, walk stack, and SubtreeCullScratch.
+    for _ in 0..3 {
+        painter.begin_frame().expect("frame begins");
+        record_scene_version(&mut painter, &scene_version).expect("scene records");
+        let mut encoder = FrameEncoder::new(&device, Some("deep warm walk warmup"));
+        painter
+            .render_to_view(&view, &mut encoder)
+            .expect("frame encodes");
+        queue.submit(encoder.finish());
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        painter.finish_frame();
+    }
+
+    painter.begin_frame().expect("measured frame begins");
+    let (spent, recorded) =
+        HeapCounts::during(|| record_scene_version(&mut painter, &scene_version));
+    recorded.expect("measured scene records");
+    let mut encoder = FrameEncoder::new(&device, Some("deep warm walk measured"));
+    painter
+        .render_to_view(&view, &mut encoder)
+        .expect("measured frame encodes");
+    queue.submit(encoder.finish());
+    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    painter.finish_frame();
+
+    assert_eq!(
+        (
+            spent.allocations,
+            spent.reallocations,
+            spent.allocated_bytes
+        ),
+        (0, 0, 0),
+        "a warm walk deeper than 8 boundaries must allocate 0 bytes, got {spent:?}"
+    );
+}

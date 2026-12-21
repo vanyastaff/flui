@@ -10,8 +10,9 @@
 use std::num::NonZeroU64;
 use std::thread::ThreadId;
 
+use flui_sdk::foundation::geometry::{Point, Rect};
 use flui_sdk::foundation::{
-    MemoryHolderKind, PhaseTime, PresentationId, RasterCounters, UiRuntimeId,
+    LayerFault, LeftOut, MemoryHolderKind, PhaseTime, PresentationId, RasterCounters, UiRuntimeId,
 };
 use tracing::field::{Field, Visit};
 use tracing::{Level, Metadata};
@@ -244,6 +245,11 @@ pub(super) struct TelemetryFields {
     gpu_us: Option<u64>,
     has_raster: bool,
     raster: RasterCounters,
+    first_left_out_kind: Option<LayerFault>,
+    first_left_out_x: Option<i32>,
+    first_left_out_y: Option<i32>,
+    first_left_out_width: Option<i32>,
+    first_left_out_height: Option<i32>,
 }
 
 /// What a telemetry event says, once its ids are known to be valid.
@@ -271,6 +277,22 @@ impl TelemetryFields {
         let runtime = UiRuntimeId::from_u64(self.runtime?)?;
         let presentation = PresentationId::from_u64(self.presentation?)?;
         let number = NonZeroU64::new(self.frame_id?)?;
+        let mut raster = self.raster;
+        if let (Some(kind), Some(x), Some(y), Some(width), Some(height)) = (
+            self.first_left_out_kind,
+            self.first_left_out_x,
+            self.first_left_out_y,
+            self.first_left_out_width,
+            self.first_left_out_height,
+        ) {
+            raster.first_left_out = Some(LeftOut::new(
+                kind,
+                Rect::from_min_max(
+                    Point::new(x, y),
+                    Point::new(x.saturating_add(width), y.saturating_add(height)),
+                ),
+            ));
+        }
         match self.kind? {
             TelemetryKind::Frame => Some(Telemetry::Frame(ProducedFrame {
                 runtime,
@@ -289,7 +311,7 @@ impl TelemetryFields {
                 input_latency_max: Duration::from_micros(self.input_latency_max_us?),
                 inputs_overflowed: self.inputs_overflowed?,
                 gpu_time: None,
-                raster: self.has_raster.then_some(self.raster),
+                raster: self.has_raster.then_some(raster),
             })),
             TelemetryKind::GpuTime => Some(Telemetry::GpuTime {
                 runtime,
@@ -487,6 +509,31 @@ impl Visit for TelemetryFields {
         }
     }
 
+    fn record_i64(&mut self, field: &Field, value: i64) {
+        let Ok(coord) = i32::try_from(value) else {
+            return;
+        };
+        match field.name() {
+            "first_left_out_x" => {
+                self.has_raster = true;
+                self.first_left_out_x = Some(coord);
+            }
+            "first_left_out_y" => {
+                self.has_raster = true;
+                self.first_left_out_y = Some(coord);
+            }
+            "first_left_out_width" => {
+                self.has_raster = true;
+                self.first_left_out_width = Some(coord);
+            }
+            "first_left_out_height" => {
+                self.has_raster = true;
+                self.first_left_out_height = Some(coord);
+            }
+            _ => {}
+        }
+    }
+
     fn record_bool(&mut self, field: &Field, value: bool) {
         if field.name() == "input_epochs_overflowed" {
             self.inputs_overflowed = Some(value);
@@ -503,6 +550,12 @@ impl Visit for TelemetryFields {
                 };
             }
             "present_outcome" => self.outcome = Some(FrameOutcome::parse(value)),
+            "first_left_out_kind" => {
+                if let Some(kind) = LayerFault::from_name(value) {
+                    self.has_raster = true;
+                    self.first_left_out_kind = Some(kind);
+                }
+            }
             _ => {}
         }
     }

@@ -55,7 +55,7 @@ impl GpuContext {
         let window = self.domain.frame_errors().open();
         let mut caught = FirstPanic::new();
         let prepared = caught.contain(|| {
-            let wrote = self.prepare_textures(slot);
+            let wrote = self.prepare_textures(slot, size);
             let (painter, blit) = self.after_uploads(wrote, |this| {
                 // The blitter first: once the painter is out of `self`, a
                 // panic here would drop it with the ledger it holds.
@@ -154,7 +154,7 @@ impl GpuContext {
             .get_mut(slot)
             .and_then(|record| record.textures.as_mut())
         {
-            kept.leave_device();
+            kept.leave_device(Some(slot));
         }
         if fault == GpuFault::OutOfMemory {
             self.release_spares();

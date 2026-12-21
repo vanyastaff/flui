@@ -169,6 +169,7 @@ pub(crate) enum MorphOp {
 pub(crate) enum ImageFilterSpec {
     /// Morphological dilate or erode with the given per-axis radius in physical
     /// pixels.
+    #[cfg(all(test, feature = "testing"))]
     Morph {
         /// Kernel half-radius in physical pixels: the shader samples
         /// `[-ceil(radius)..=ceil(radius)]` texels in each direction, the
@@ -201,11 +202,8 @@ pub(crate) enum ImageFilterSpec {
         /// Boundary addressing mode for samples past the source support.
         tile_mode: flui_painting::paint::TileMode,
     },
-    /// 1D or 3D RGBA8 color lookup table filter.
-    Lut(flui_painting::paint::ColorLut),
     /// A pre-flattened ordered chain of [`ImageFilterPass`]es produced by
-    /// `record::filter_chain::lower` for `ImageFilter::Compose`
-    /// and `ImageFilter::Transform`.
+    /// `record::filter_chain::lower` for every `ImageFilter` layer.
     ///
     /// The passes are already in execution order (index 0 = innermost = applied
     /// first), and `restore_layer` emits a single `DrawItem::Filter` carrying
@@ -222,11 +220,12 @@ impl ImageFilterSpec {
     #[must_use]
     pub(crate) fn modifies_transparent_black(&self) -> bool {
         match self {
-            Self::Lut(lut) => lut.modifies_transparent_black(),
             Self::Chain(passes) => passes
                 .iter()
                 .any(ImageFilterPass::modifies_transparent_black),
-            Self::Blur { .. } | Self::Morph { .. } => false,
+            Self::Blur { .. } => false,
+            #[cfg(all(test, feature = "testing"))]
+            Self::Morph { .. } => false,
         }
     }
 }
@@ -582,11 +581,11 @@ impl ImageFilterSpec {
                 sigma_y: *sigma_y,
                 tile_mode: *tile_mode,
             }]),
+            #[cfg(all(test, feature = "testing"))]
             Self::Morph { radius, op } => f(&[ImageFilterPass::Morph {
                 radius: [*radius; 2],
                 op: *op,
             }]),
-            Self::Lut(lut) => f(&[ImageFilterPass::Lut(lut.clone())]),
         }
     }
 
@@ -636,13 +635,13 @@ impl ImageFilterSpec {
                     tile_mode,
                 }]
             }
+            #[cfg(all(test, feature = "testing"))]
             Self::Morph { radius, op } => {
                 smallvec::smallvec![ImageFilterPass::Morph {
                     radius: [radius; 2],
                     op
                 }]
             }
-            Self::Lut(lut) => smallvec::smallvec![ImageFilterPass::Lut(lut)],
             Self::Chain(passes) => passes,
         }
     }

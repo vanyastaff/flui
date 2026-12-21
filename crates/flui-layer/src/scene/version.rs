@@ -540,7 +540,28 @@ impl SceneVersion {
         SubtreeCull {
             version: self,
             rect,
-            path: SmallVec::new(),
+            path: CullPath::Inline(SmallVec::new()),
+            scratch: Links::new(),
+            tests: 0,
+            met: None,
+        }
+    }
+
+    /// As [`Self::subtree_cull`], reusing `scratch`'s path buffer across
+    /// frames so a scene deeper than eight boundaries allocates nothing on a
+    /// warm walk (ADR-0463 §6). Hand the buffer back with
+    /// [`SubtreeCull::into_scratch`].
+    #[must_use]
+    pub fn subtree_cull_with(
+        &self,
+        rect: Rect<f64>,
+        mut scratch: SubtreeCullScratch,
+    ) -> SubtreeCull<'_> {
+        scratch.path.clear();
+        SubtreeCull {
+            version: self,
+            rect,
+            path: CullPath::Scratch(scratch.path),
             scratch: Links::new(),
             tests: 0,
             met: None,
@@ -584,6 +605,80 @@ impl SceneVersion {
     }
 }
 
+/// Reusable path storage for [`SubtreeCull`] across frames, holding no borrow
+/// of any [`SceneVersion`] so a walk deeper than eight boundaries allocates
+/// nothing once warmed (ADR-0463 §6).
+#[derive(Debug, Default)]
+pub struct SubtreeCullScratch {
+    path: Vec<Folded>,
+}
+
+impl SubtreeCullScratch {
+    /// Empty scratch storage with no initial allocation.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { path: Vec::new() }
+    }
+}
+
+/// Path storage for [`SubtreeCull`]: inline up to eight boundaries for
+/// one-shot culls, or a reusable `Vec` from [`SubtreeCullScratch`].
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one-shot SubtreeCull keeps eight folded nodes inline on the stack without allocating, while reusable culls swap in a Vec"
+)]
+enum CullPath {
+    Inline(SmallVec<[Folded; 8]>),
+    Scratch(Vec<Folded>),
+}
+
+impl CullPath {
+    fn len(&self) -> usize {
+        match self {
+            Self::Inline(path) => path.len(),
+            Self::Scratch(path) => path.len(),
+        }
+    }
+
+    fn last(&self) -> Option<&Folded> {
+        match self {
+            Self::Inline(path) => path.last(),
+            Self::Scratch(path) => path.last(),
+        }
+    }
+
+    fn push(&mut self, folded: Folded) {
+        match self {
+            Self::Inline(path) => path.push(folded),
+            Self::Scratch(path) => path.push(folded),
+        }
+    }
+
+    fn pop(&mut self) -> Option<Folded> {
+        match self {
+            Self::Inline(path) => path.pop(),
+            Self::Scratch(path) => path.pop(),
+        }
+    }
+
+    fn clear(&mut self) {
+        match self {
+            Self::Inline(path) => path.clear(),
+            Self::Scratch(path) => path.clear(),
+        }
+    }
+
+    fn into_scratch(self) -> SubtreeCullScratch {
+        match self {
+            Self::Inline(_) => SubtreeCullScratch::new(),
+            Self::Scratch(mut path) => {
+                path.clear();
+                SubtreeCullScratch { path }
+            }
+        }
+    }
+}
+
 /// Answers, for each slot and chunk a walk of one version meets, whether
 /// what it draws can reach a rect of the surface (ADR-0304 §9).
 ///
@@ -602,10 +697,8 @@ pub struct SubtreeCull<'v> {
     version: &'v SceneVersion,
     rect: Rect<f64>,
     /// The folded chain of each node from the root down to the last one
-    /// whose subtree met the rect. The first eight are inline: every frame,
-    /// a full one too, walks under a cull, and a scene of that depth culls
-    /// asking the heap for nothing.
-    path: SmallVec<[Folded<'v>; 8]>,
+    /// whose subtree met the rect.
+    path: CullPath,
     scratch: Links<'v>,
     /// The reaches tested against the rect.
     tests: u64,
@@ -718,7 +811,7 @@ impl<'v> SubtreeCull<'v> {
         let rect = *rect;
         let mut misses = |bounds: Bounds| {
             *tests = tests.saturating_add(1);
-            !meets(chain.content_reach(bounds), rect)
+            !meets(chain.content_reach(geometry, bounds), rect)
         };
         let mut position = start;
         let mut stopped_meeting = false;
@@ -762,6 +855,13 @@ impl<'v> SubtreeCull<'v> {
             });
         }
         position - start
+    }
+
+    /// Returns the reusable path buffer passed to
+    /// [`SceneVersion::subtree_cull_with`], cleared with its capacity intact.
+    #[must_use]
+    pub fn into_scratch(self) -> SubtreeCullScratch {
+        self.path.into_scratch()
     }
 
     /// How many reaches the cull has tested: one for each slot
@@ -812,7 +912,7 @@ impl<'v> SubtreeCull<'v> {
             .last()
             .expect("BUG: standing in a node leaves it on the path");
         match parent {
-            None => top.content_reach(bounds),
+            None => top.content_reach(geometry, bounds),
             Some(_) => top.entry_reach(geometry, at.entry, bounds, &mut self.scratch),
         }
     }

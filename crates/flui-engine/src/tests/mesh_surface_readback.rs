@@ -232,3 +232,113 @@ fn a_mesh_shows_its_layer_surface_and_follows_a_repaint_of_the_child() {
         "outside the scene's box, the previous frame's pixels"
     );
 }
+
+/// A display list inside a `MeshSurfaceLayer`'s subtree that faults is left
+/// out through the same `ChunkScope` as anywhere else: its draws rewind, its
+/// sibling draws onto the surface, and the frame presents with
+/// `chunks_left_out == 1` (ADR-0463).
+#[test]
+fn a_fault_inside_a_mesh_surface_is_left_out_and_its_sibling_draws() {
+    use flui_foundation::LayerFault;
+
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let mut capture = renderer.retained_capture((SIDE, SIDE)).expect("capture");
+    let id = MeshSurfaceId::mint();
+    let mut owner = SceneOwner::new();
+    let mut writer = owner.writer();
+    let root = writer.current().root();
+    let child = writer.mint_node();
+    let half = CHILD.width / 2.0;
+
+    // Chunk 1 (left half): draws red then faults on an unrepresentable
+    // gradient radius (`1e100`, past `f32::MAX`).
+    let v1 = writer.next_content_version().expect("v1");
+    let mut bad = Canvas::new();
+    bad.draw_rect(
+        Rect::from_xywh(0.0, 0.0, half, CHILD.height),
+        &Paint::fill(Color::RED),
+    );
+    let mut fault_paint = Paint::fill(Color::WHITE);
+    fault_paint.shader = Some(flui_painting::paint::Shader::radial_gradient(
+        Offset::new(8.0, 8.0),
+        1e100,
+        vec![Color::RED, Color::BLUE],
+        None,
+        flui_painting::paint::TileMode::Clamp,
+        None,
+        None,
+    ));
+    bad.draw_rect(Rect::from_xywh(0.0, 0.0, half, CHILD.height), &fault_paint);
+
+    // Chunk 2 (right half): healthy green sibling.
+    let v2 = writer.next_content_version().expect("v2");
+    let mut good = Canvas::new();
+    good.draw_rect(
+        Rect::from_xywh(half, 0.0, half, CHILD.height),
+        &Paint::fill(Color::GREEN),
+    );
+
+    let mut child_content = BoundaryContent::builder();
+    child_content.chunk(Arc::new(Chunk::new(RenderId::new(3), 0, v1, bad.finish())));
+    child_content.chunk(Arc::new(Chunk::new(RenderId::new(4), 0, v2, good.finish())));
+    writer.push(SceneOp::Publish {
+        node: child,
+        content: Arc::new(child_content.finish()),
+    });
+
+    let v_root = writer.next_content_version().expect("v_root");
+    let mut view = Canvas::new();
+    view.draw_scene3d(VIEW, scene(id));
+    let mut root_content = BoundaryContent::builder();
+    root_content.push_effect(
+        Effect::from(MeshSurfaceLayer::new(
+            id,
+            Rect::from_origin_size(VIEW.min, CHILD),
+            VIEW,
+        )),
+        RenderId::new(2),
+        0,
+    );
+    root_content.slot(child);
+    root_content.pop_effect();
+    root_content.chunk(Arc::new(Chunk::new(
+        RenderId::new(2),
+        0,
+        v_root,
+        view.finish(),
+    )));
+    writer.push(SceneOp::Place {
+        node: child,
+        placement: Placement::try_new(Offset::new(VIEW.left(), VIEW.top()))
+            .expect("a finite offset"),
+    });
+    writer.push(SceneOp::Publish {
+        node: root,
+        content: Arc::new(root_content.finish()),
+    });
+    owner.apply(SURFACE).expect("scene applies");
+
+    capture.apply_damage(DamageRegion::Full(flui_layer::FullReason::FirstFrame));
+    capture
+        .render_scene(&Scene::from_version(owner.current().clone()))
+        .expect("frame presents despite fault inside mesh surface");
+
+    let counters = capture.counters();
+    assert_eq!(counters.chunks_left_out, 1);
+    assert_eq!(
+        counters.first_left_out.map(|left| left.kind),
+        Some(LayerFault::Geometry)
+    );
+    let pixels = capture.read_rgba().expect("readback");
+    let (left, right) = (px(&pixels, LEFT), px(&pixels, RIGHT));
+    assert!(
+        !shows(left, 0),
+        "faulted chunk's red half was rewound: {left:?}"
+    );
+    assert!(
+        shows(right, 1),
+        "healthy sibling's green half still drew onto the surface: {right:?}"
+    );
+}

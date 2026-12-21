@@ -26,9 +26,11 @@ pub(crate) mod import;
 use crate::{
     device::domain::DeviceDomain,
     error::{ExternalTextureError, Result},
+    executor::SlotId,
     resources::memory::{DrawTick, DroppedBytes, Evicted, HolderReport, MemoryClass, MemoryHolder},
 };
 use flui_foundation::MemoryHolderKind;
+use flui_foundation::geometry::{Point, Rect};
 use flui_layer::{
     SurfaceAccess, SurfaceAlpha, SurfaceBufferKey, SurfaceFormat, SurfaceRefusal, YuvColor,
 };
@@ -288,6 +290,87 @@ impl ExternalTextureEntry {
     }
 }
 
+/// Maximum distinct unregistered texture ids tracked per slot before
+/// coalescing into a single overflow rect (ADR-0463 §3).
+const MAX_OWED_TEXTURES_PER_SLOT: usize = 64;
+
+/// Maximum pending damage rects queued per slot before unioning additional
+/// entries into the last rect.
+const MAX_READY_DAMAGE_PER_SLOT: usize = flui_layer::Region::MAX;
+
+/// Bounded per-slot record of bounds left out because an unregistered texture
+/// was sampled (ADR-0463 §3).
+#[derive(Debug, Default)]
+pub(crate) struct SlotOwedBounds {
+    by_id: FxHashMap<TextureId, Rect<i32>>,
+    /// Union of bounds for missing textures beyond `MAX_OWED_TEXTURES_PER_SLOT`,
+    /// promoted whenever any texture registers.
+    overflow: Option<Rect<i32>>,
+}
+
+impl SlotOwedBounds {
+    /// Whether no missing-texture bounds are recorded.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.by_id.is_empty() && self.overflow.is_none()
+    }
+
+    fn clear(&mut self) {
+        self.by_id.clear();
+        self.overflow = None;
+    }
+
+    fn insert(&mut self, id: TextureId, bounds: Rect<i32>) {
+        if bounds.right() <= bounds.left() || bounds.bottom() <= bounds.top() {
+            return;
+        }
+        if let Some(existing) = self.by_id.get_mut(&id) {
+            *existing = union_pixel_rects(*existing, bounds);
+            return;
+        }
+        if self.by_id.len() < MAX_OWED_TEXTURES_PER_SLOT {
+            self.by_id.insert(id, bounds);
+        } else {
+            self.overflow = Some(match self.overflow {
+                Some(existing) => union_pixel_rects(existing, bounds),
+                None => bounds,
+            });
+        }
+    }
+
+    fn merge(&mut self, other: Self) {
+        for (id, bounds) in other.by_id {
+            self.insert(id, bounds);
+        }
+        if let Some(bounds) = other.overflow {
+            self.overflow = Some(match self.overflow {
+                Some(existing) => union_pixel_rects(existing, bounds),
+                None => bounds,
+            });
+        }
+    }
+
+    fn take_for_register(&mut self, id: TextureId) -> Option<Rect<i32>> {
+        let exact = self.by_id.remove(&id);
+        let overflow = self.overflow.take();
+        match (exact, overflow) {
+            (Some(a), Some(b)) => Some(union_pixel_rects(a, b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        }
+    }
+}
+
+/// Appends `bounds` to `rects`, coalescing into the last entry past
+/// `MAX_READY_DAMAGE_PER_SLOT`.
+fn push_bounded_damage(rects: &mut Vec<Rect<i32>>, bounds: Rect<i32>) {
+    if rects.len() < MAX_READY_DAMAGE_PER_SLOT {
+        rects.push(bounds);
+    } else if let Some(last) = rects.last_mut() {
+        *last = union_pixel_rects(*last, bounds);
+    }
+}
+
 /// Imported allocations owned by one painter/device domain.
 /// Reach this registry through FramePainter's registry accessors.
 #[derive(Debug)]
@@ -300,6 +383,13 @@ pub struct ExternalTextureRegistry {
     cached_bytes: u64,
     dropped: DroppedBytes,
     current_tick: DrawTick,
+    /// Per-slot bounds left out because an unregistered texture id was sampled
+    /// (ADR-0463 §3). Replaced on each full frame the slot records; when a
+    /// matching id registers, its bounds move to `ready_damage` for that slot.
+    owed_bounds: FxHashMap<Option<SlotId>, SlotOwedBounds>,
+    /// Per-slot bounds whose missing texture has since registered, drained into
+    /// the slot's `DamageTracker` before planning the next frame.
+    ready_damage: FxHashMap<Option<SlotId>, Vec<Rect<i32>>>,
     owner: Arc<()>,
     generation: u64,
     domain: Weak<DeviceDomain>,
@@ -324,6 +414,8 @@ impl ExternalTextureRegistry {
             cached_bytes: 0,
             dropped: DroppedBytes::default(),
             current_tick: DrawTick::default(),
+            owed_bounds: FxHashMap::default(),
+            ready_damage: FxHashMap::default(),
             owner: Arc::new(()),
             generation: 0,
             domain: Arc::downgrade(domain),
@@ -341,6 +433,69 @@ impl ExternalTextureRegistry {
     /// Textures [`Self::upload`] created since the last read.
     pub(crate) fn take_creations(&mut self) -> u64 {
         std::mem::take(&mut self.texture_creations)
+    }
+
+    /// Replaces `slot`'s recorded missing-texture bounds at the start of a full
+    /// frame (ADR-0463 §3).
+    pub(crate) fn clear_slot_owed(&mut self, slot: Option<SlotId>) {
+        if let Some(owed) = self.owed_bounds.get_mut(&slot) {
+            owed.clear();
+        }
+    }
+
+    /// Records that `slot` left out `bounds` (in whole device pixels) because
+    /// `id` was not registered (ADR-0463 §3). Multiple chunks missing the same
+    /// id union their bounds; ids past `MAX_OWED_TEXTURES_PER_SLOT` coalesce
+    /// into the slot's overflow rect.
+    pub(crate) fn note_missing_texture(
+        &mut self,
+        slot: Option<SlotId>,
+        id: TextureId,
+        bounds: Rect<i32>,
+    ) {
+        if bounds.right() <= bounds.left() || bounds.bottom() <= bounds.top() {
+            return;
+        }
+        self.owed_bounds.entry(slot).or_default().insert(id, bounds);
+    }
+
+    /// Moves any owed bounds for `id` across every slot into `ready_damage` so
+    /// each slot's `DamageTracker` redraws the previously blank region.
+    fn promote_owed_on_register(&mut self, id: TextureId) {
+        for (&slot, owed) in &mut self.owed_bounds {
+            if let Some(bounds) = owed.take_for_register(id) {
+                push_bounded_damage(self.ready_damage.entry(slot).or_default(), bounds);
+            }
+        }
+    }
+
+    /// Drains the bounds whose previously missing textures have now registered
+    /// for `slot`, to be marked on the slot's `DamageTracker` (ADR-0463 §3).
+    pub(crate) fn drain_owed_damage(&mut self, slot: Option<SlotId>) -> Vec<Rect<i32>> {
+        self.ready_damage
+            .get_mut(&slot)
+            .map_or_else(Vec::new, std::mem::take)
+    }
+
+    /// Takes `slot`'s pending missing-texture bounds out (used when
+    /// transferring owed bounds from a shared painter into a slot's
+    /// `KeptTextures`).
+    pub(crate) fn take_slot_owed(&mut self, slot: Option<SlotId>) -> SlotOwedBounds {
+        self.owed_bounds.remove(&slot).unwrap_or_default()
+    }
+
+    /// Merges `owed` into `slot`'s missing-texture bounds.
+    pub(crate) fn restore_slot_owed(&mut self, slot: Option<SlotId>, owed: SlotOwedBounds) {
+        if owed.is_empty() {
+            return;
+        }
+        self.owed_bounds.entry(slot).or_default().merge(owed);
+    }
+
+    /// Drops all owed-bounds bookkeeping for a detached slot.
+    pub(crate) fn remove_slot(&mut self, slot: SlotId) {
+        self.owed_bounds.remove(&Some(slot));
+        self.ready_damage.remove(&Some(slot));
     }
 
     /// Whether this registry's allocations are on `domain`'s device.
@@ -538,6 +693,7 @@ impl ExternalTextureRegistry {
         self.validate(&texture, None, descriptor.color)?;
         let entry = self.allocate(texture, None, descriptor, None)?;
         self.textures.insert(id.get(), entry);
+        self.promote_owed_on_register(id);
         Ok(())
     }
 
@@ -569,6 +725,7 @@ impl ExternalTextureRegistry {
         let descriptor = previous.descriptor();
         let entry = self.allocate(texture, None, descriptor, None)?;
         self.textures.insert(id.get(), entry);
+        self.promote_owed_on_register(id);
         Ok(())
     }
 
@@ -616,6 +773,7 @@ impl ExternalTextureRegistry {
                             .allocate_from_planes(planes, descriptor, Some(access.clone()))
                             .map_err(|_| SurfaceRefusal::Layout)?;
                         self.textures.insert(id.get(), entry);
+                        self.promote_owed_on_register(id);
                         #[cfg(test)]
                         {
                             self.cache_hits += 1;
@@ -690,6 +848,7 @@ impl ExternalTextureRegistry {
             );
         }
         self.textures.insert(id.get(), entry);
+        self.promote_owed_on_register(id);
         Ok(())
     }
 
@@ -1083,6 +1242,14 @@ fn build_imported_planes(texture: wgpu::Texture, chroma: Option<wgpu::Texture>) 
     }
 }
 
+/// Smallest whole-pixel rect covering both non-empty inputs.
+fn union_pixel_rects(a: Rect<i32>, b: Rect<i32>) -> Rect<i32> {
+    Rect::from_min_max(
+        Point::new(a.left().min(b.left()), a.top().min(b.top())),
+        Point::new(a.right().max(b.right()), a.bottom().max(b.bottom())),
+    )
+}
+
 /// Refuse a frame or a surface of a size no texture of a device whose
 /// largest 2D texture side is `max_dimension` can hold.
 fn check_frame_size(max_dimension: u32, (width, height): (u32, u32)) -> Result<()> {
@@ -1137,6 +1304,9 @@ pub(crate) struct KeptTextures {
     /// device, cleared on device rebuild so each refusal logs once per texture
     /// and device instead of spamming every frame.
     refused_logged: FxHashSet<(TextureId, SurfaceRefusal)>,
+    /// Owed bounds for unregistered textures carried across a fresh registry
+    /// or device rebuild until `registry` is allocated (ADR-0463 §3).
+    pending_owed: SlotOwedBounds,
     /// How a surface's memory becomes textures of the device.
     importer: import::SurfaceImporter,
     /// Number of refusal warnings emitted, for tests pinning once-per-device
@@ -1155,6 +1325,7 @@ impl Default for KeptTextures {
             drawn: FxHashMap::default(),
             waiting: FxHashMap::default(),
             refused_logged: FxHashSet::default(),
+            pending_owed: SlotOwedBounds::default(),
             importer: import::import_surface,
             #[cfg(test)]
             refusal_warnings_logged: 0,
@@ -1275,6 +1446,24 @@ impl KeptTextures {
         images(&self.waiting) || (!self.is_on(domain) && images(&self.drawn))
     }
 
+    /// Stores owed missing-texture bounds recorded while this slot had no
+    /// registry of its own yet (ADR-0463 §3).
+    pub(crate) fn set_owed_bounds(&mut self, slot: SlotId, owed: SlotOwedBounds) {
+        if let Some(registry) = self.registry.as_mut() {
+            registry.restore_slot_owed(Some(slot), owed);
+        } else {
+            self.pending_owed.merge(owed);
+        }
+    }
+
+    /// Drains bounds whose previously missing textures have now registered
+    /// for `slot`.
+    pub(crate) fn drain_owed_damage(&mut self, slot: SlotId) -> Vec<Rect<i32>> {
+        self.registry
+            .as_mut()
+            .map_or_else(Vec::new, |registry| registry.drain_owed_damage(Some(slot)))
+    }
+
     /// Put the textures on `domain`'s device for a draw, and answer whether
     /// it wrote to the queue, which the draw's submission, or a flush when
     /// the draw submits nothing, then carries.
@@ -1285,7 +1474,7 @@ impl KeptTextures {
     /// limit, a surface it cannot import) leaves its texture's previous
     /// image, reported as a warning, and a refused surface ends with its
     /// refusal.
-    pub(crate) fn prepare(&mut self, domain: &Arc<DeviceDomain>) -> bool {
+    pub(crate) fn prepare(&mut self, domain: &Arc<DeviceDomain>, slot: Option<SlotId>) -> bool {
         let fresh = !self.is_on(domain);
         if !fresh && self.waiting.is_empty() {
             return false;
@@ -1295,6 +1484,7 @@ impl KeptTextures {
             drawn,
             waiting,
             refused_logged,
+            pending_owed,
             importer,
             #[cfg(test)]
             refusal_warnings_logged,
@@ -1319,7 +1509,7 @@ impl KeptTextures {
         if fresh {
             refused_logged.clear();
             // Installed only once whole, so a panic part way leaves the next
-            // draw to start again.
+            // draw to start again without losing `pending_owed`.
             let mut made = ExternalTextureRegistry::new(domain);
             drawn.retain(|id, frame| match place(&mut made, *id, frame) {
                 Ok(()) => true,
@@ -1333,6 +1523,9 @@ impl KeptTextures {
         let registry = registry
             .as_mut()
             .expect("BUG: the registry is on this device, made above if it was not");
+        if !pending_owed.is_empty() {
+            registry.restore_slot_owed(slot, std::mem::take(pending_owed));
+        }
         #[cfg(test)]
         {
             registry.refusal = refusal.take();
@@ -1399,9 +1592,11 @@ impl KeptTextures {
     }
 
     /// Let go of the allocations, kept on a device being replaced; the
-    /// images stay for the next device.
-    pub(crate) fn leave_device(&mut self) {
-        self.registry = None;
+    /// images and any pending owed bounds stay for the next device.
+    pub(crate) fn leave_device(&mut self, slot: Option<SlotId>) {
+        if let Some(mut registry) = self.registry.take() {
+            self.pending_owed.merge(registry.take_slot_owed(slot));
+        }
         self.refused_logged.clear();
     }
 
@@ -1521,14 +1716,14 @@ mod tests {
             )])
         };
         kept.apply(&domain, updates(2)).expect("the frame fits");
-        assert!(kept.prepare(&domain), "the waiting image is uploaded");
+        assert!(kept.prepare(&domain, None), "the waiting image is uploaded");
         kept.registry
             .as_mut()
             .expect("prepared on the device")
             .generation = u64::MAX;
 
         kept.apply(&domain, updates(4)).expect("the frame fits");
-        assert!(kept.prepare(&domain));
+        assert!(kept.prepare(&domain, None));
         assert_eq!(
             kept.pending_count(),
             0,
@@ -1651,7 +1846,7 @@ mod tests {
                 "frame {frame}: a waiting surface owes no upload"
             );
             assert!(
-                !kept.prepare(&domain),
+                !kept.prepare(&domain, None),
                 "frame {frame}: the import wrote nothing to the queue"
             );
             assert_eq!(kept.pending_count(), 0);
@@ -1677,7 +1872,7 @@ mod tests {
         )
         .expect("the frame fits");
         assert!(kept.has_pending_writes(&domain));
-        assert!(kept.prepare(&domain), "a CPU frame is an upload");
+        assert!(kept.prepare(&domain, None), "a CPU frame is an upload");
         assert_eq!(ends.lock().len(), 3, "the image replaced the last surface");
     }
 
@@ -1705,7 +1900,7 @@ mod tests {
         retire.retired.push(id);
         kept.apply(&domain, retire).expect("a retirement applies");
         assert_eq!(*ends.lock(), [flui_layer::SurfaceEnd::Unused; 2]);
-        assert!(!kept.prepare(&domain), "nothing is left to place");
+        assert!(!kept.prepare(&domain, None), "nothing is left to place");
     }
 
     /// A device that replaces the slot's device imports the surface each
@@ -1732,13 +1927,16 @@ mod tests {
         let ends = Ends::default();
         kept.apply(&first, surface_update(id, surface(4, &ends)))
             .expect("the surface fits");
-        assert!(!kept.prepare(&first));
+        assert!(!kept.prepare(&first, None));
 
         assert!(
             !kept.has_pending_writes(&second),
             "a surface is owed no upload on a new device"
         );
-        assert!(!kept.prepare(&second), "the second import wrote nothing");
+        assert!(
+            !kept.prepare(&second, None),
+            "the second import wrote nothing"
+        );
         let on_second = kept
             .registry
             .as_ref()
@@ -1750,7 +1948,7 @@ mod tests {
         // Back on the first device, which now has the platform's import: no
         // backend imports memory that is not there.
         kept.importer = import::import_surface;
-        assert!(!kept.prepare(&first));
+        assert!(!kept.prepare(&first, None));
         assert!(
             kept.registry
                 .as_ref()
@@ -1789,12 +1987,15 @@ mod tests {
             flui_layer::TextureUpdates::from_frames(vec![(id, image)]),
         )
         .expect("the frame fits");
-        assert!(kept.prepare(&domain));
+        assert!(kept.prepare(&domain, None));
 
         let ends = Ends::default();
         kept.apply(&domain, surface_update(id, surface(4, &ends)))
             .expect("the surface's size fits");
-        assert!(!kept.prepare(&domain), "a refused import writes nothing");
+        assert!(
+            !kept.prepare(&domain, None),
+            "a refused import writes nothing"
+        );
         assert_eq!(
             *ends.lock(),
             [flui_layer::SurfaceEnd::Refused(SurfaceRefusal::Unsupported)]
@@ -2026,7 +2227,10 @@ mod tests {
             let buf = frame % 4;
             kept.apply(&domain, surface_update(id, keyed_surface(buf, 1, &ends)))
                 .expect("surface fits");
-            assert!(!kept.prepare(&domain), "import writes nothing to the queue");
+            assert!(
+                !kept.prepare(&domain, None),
+                "import writes nothing to the queue"
+            );
         }
         let registry = kept.registry.as_ref().expect("prepared");
         assert_eq!(registry.cache_misses, 4, "each pool buffer imported once");
@@ -2046,7 +2250,7 @@ mod tests {
         // Bumping generation forces a fresh import for buffer 0.
         kept.apply(&domain, surface_update(id, keyed_surface(0, 2, &ends)))
             .expect("surface fits");
-        assert!(!kept.prepare(&domain));
+        assert!(!kept.prepare(&domain, None));
         assert_eq!(kept.registry.as_ref().expect("prepared").cache_misses, 5);
 
         // MemoryHolder aging evicts entries unused past MAX_IMPORT_CACHE_AGE.
@@ -2072,7 +2276,7 @@ mod tests {
         for buf in 0..(MAX_CACHED_IMPORTS as u64 + 8) {
             kept.apply(&domain, surface_update(id, keyed_surface(buf, 1, &ends)))
                 .expect("surface fits");
-            assert!(!kept.prepare(&domain));
+            assert!(!kept.prepare(&domain, None));
         }
         assert!(
             kept.registry.as_ref().expect("prepared").import_cache.len() <= MAX_CACHED_IMPORTS,
@@ -2109,7 +2313,7 @@ mod tests {
         for _ in 0..5 {
             kept.apply(&first, surface_update(id, surface(4, &ends)))
                 .expect("size fits");
-            assert!(!kept.prepare(&first));
+            assert!(!kept.prepare(&first, None));
         }
         assert_eq!(
             kept.refusal_warnings_logged, 1,
@@ -2123,14 +2327,14 @@ mod tests {
         // Moving to a replacement device resets the per-device refusal set.
         kept.apply(&second, surface_update(id, surface(4, &ends)))
             .expect("size fits");
-        assert!(!kept.prepare(&second));
+        assert!(!kept.prepare(&second, None));
         assert_eq!(
             kept.refusal_warnings_logged, 2,
             "a replacement device logs the refusal once again"
         );
         kept.apply(&second, surface_update(id, surface(4, &ends)))
             .expect("size fits");
-        assert!(!kept.prepare(&second));
+        assert!(!kept.prepare(&second, None));
         assert_eq!(
             kept.refusal_warnings_logged, 2,
             "a second refusal on the replacement device does not re-warn"
@@ -2172,13 +2376,13 @@ mod tests {
         for buf in 0..4_u64 {
             kept.apply(&domain, surface_update(id, make(buf)))
                 .expect("4K fits");
-            assert!(!kept.prepare(&domain));
+            assert!(!kept.prepare(&domain, None));
         }
         let start = web_time::Instant::now();
         for frame in 0..60_u64 {
             kept.apply(&domain, surface_update(id, make(frame % 4)))
                 .expect("4K fits");
-            assert!(!kept.prepare(&domain));
+            assert!(!kept.prepare(&domain, None));
         }
         let elapsed = start.elapsed();
         let registry = kept.registry.as_ref().expect("prepared");
@@ -2220,7 +2424,7 @@ mod tests {
         // MAX_IMPORT_CACHE_AGE draws: frame 1's import must not age out.
         kept.apply(&domain, surface_update(id, keyed(1)))
             .expect("surface fits");
-        assert!(!kept.prepare(&domain));
+        assert!(!kept.prepare(&domain, None));
         let draw_late = DrawTick::from_count(MAX_IMPORT_CACHE_AGE + 500);
         {
             let registry = kept.registry.as_mut().expect("prepared");
@@ -2243,7 +2447,7 @@ mod tests {
         // must not be evicted in-frame during draw N+1's memory pass.
         kept.apply(&domain, surface_update(id, keyed(1)))
             .expect("surface fits");
-        assert!(!kept.prepare(&domain));
+        assert!(!kept.prepare(&domain, None));
         let draw_next = draw_late.next();
         {
             let registry = kept.registry.as_mut().expect("prepared");
@@ -2260,5 +2464,95 @@ mod tests {
             );
             assert_eq!(registry.import_cache.len(), 1);
         }
+    }
+
+    /// Per-slot missing-texture tracking stays bounded at
+    /// `MAX_OWED_TEXTURES_PER_SLOT` and `ready_damage` stays bounded at
+    /// `MAX_READY_DAMAGE_PER_SLOT` even across 200 distinct unregistered ids.
+    #[test]
+    fn owed_bounds_and_ready_damage_stay_bounded_across_many_missing_textures() {
+        let Some((device, queue)) = crate::tests::support::try_test_device_and_queue(
+            "owed_bounds_and_ready_damage_stay_bounded_across_many_missing_textures",
+        ) else {
+            return;
+        };
+        let domain = DeviceDomain::new(device, queue);
+        let mut registry = ExternalTextureRegistry::new(&domain);
+        let slot = None;
+        for i in 0..200_u64 {
+            let x = i as i32;
+            registry.note_missing_texture(
+                slot,
+                TextureId::new(1000 + i),
+                Rect::from_min_max(Point::new(x, 0), Point::new(x + 1, 4)),
+            );
+        }
+        let tracked = registry.owed_bounds.get(&slot).expect("slot owed recorded");
+        assert_eq!(
+            tracked.by_id.len(),
+            MAX_OWED_TEXTURES_PER_SLOT,
+            "distinct tracked ids capped"
+        );
+        assert!(
+            tracked.overflow.is_some(),
+            "overflow rect holds coalesced bounds past cap"
+        );
+
+        let pixel = flui_painting::paint::Image::from_rgba8(1, 1, vec![255, 0, 0, 255]);
+        for i in 0..200_u64 {
+            registry
+                .upload(&domain, TextureId::new(1000 + i), &pixel)
+                .expect("texture registers");
+        }
+        let drained = registry.drain_owed_damage(slot);
+        assert!(
+            drained.len() <= MAX_READY_DAMAGE_PER_SLOT,
+            "ready_damage capped at MAX_READY_DAMAGE_PER_SLOT, got {}",
+            drained.len()
+        );
+        let union = drained
+            .into_iter()
+            .reduce(union_pixel_rects)
+            .expect("damage promoted");
+        assert_eq!(union.left(), 0);
+        assert_eq!(union.right(), 200);
+        assert_eq!(union.top(), 0);
+        assert_eq!(union.bottom(), 4);
+    }
+
+    /// `KeptTextures` carries a slot's owed bounds across `set_owed_bounds`,
+    /// promotes them when `prepare` uploads the newly arrived texture for that
+    /// slot, and hands them out through `drain_owed_damage` (ADR-0463 §3).
+    #[test]
+    fn kept_textures_promotes_owed_bounds_for_slot_across_prepare() {
+        let Some((device, queue)) = crate::tests::support::try_test_device_and_queue(
+            "kept_textures_promotes_owed_bounds_for_slot_across_prepare",
+        ) else {
+            return;
+        };
+        let domain = DeviceDomain::new(device, queue);
+        let slot = SlotId::new_gen(0, flui_foundation::generation::Generation::FIRST);
+        let id = TextureId::new(42);
+        let expected = Rect::from_min_max(Point::new(10, 20), Point::new(50, 60));
+
+        let mut owed = SlotOwedBounds::default();
+        owed.insert(id, expected);
+
+        let mut kept = KeptTextures::default();
+        kept.set_owed_bounds(slot, owed);
+        let img = flui_painting::paint::Image::from_rgba8(2, 2, [0, 255, 0, 255].repeat(4));
+        kept.apply(
+            &domain,
+            flui_layer::TextureUpdates::from_frames(vec![(id, img)]),
+        )
+        .expect("texture update accepted");
+
+        assert!(kept.prepare(&domain, Some(slot)), "waiting image uploaded");
+        let drained = kept.drain_owed_damage(slot);
+        assert_eq!(drained, vec![expected]);
+        assert!(
+            kept.drain_owed_damage(slot).is_empty(),
+            "drained damage is not repeated"
+        );
     }
 }

@@ -116,7 +116,7 @@ pub use scene::{
     ContentVersion, Entry, EntryAddress, EntryIndex, LeaderPlacement, Lineage, Placement,
     Reclaimed, ReleasedContents, Scene, SceneBackground, SceneError, SceneNode, SceneNodeId,
     SceneNodeMarker, SceneOp, SceneOwner, ScenePublication, SceneVersion, SceneVersionId,
-    SceneWriter, SubtreeCull, SurfaceKey, TextureDamageScratch,
+    SceneWriter, SubtreeCull, SubtreeCullScratch, SurfaceKey, TextureDamageScratch,
 };
 pub use scene_snapshot::SceneSnapshot;
 pub use texture_registry::{

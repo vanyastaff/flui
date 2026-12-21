@@ -202,12 +202,6 @@ impl FramePainter {
         self.current_segment.budget.record_error(error);
     }
 
-    pub(crate) fn reject_image_filter_parameter(&mut self, error: GeometryError) {
-        self.current_segment
-            .budget
-            .record_error(RecordError::Geometry(error));
-    }
-
     /// Bound a nested effect's desired output by all enclosing layers' regions,
     /// composite clips and filter preimages, from outermost to innermost: each
     /// layer cuts what can show to its own region and clip, then an image

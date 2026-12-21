@@ -27,6 +27,16 @@ pub(crate) struct Charges {
     pub(crate) elements: usize,
 }
 
+/// The fault of an open [`crate::painter::ChunkScope`]: its kind and, when
+/// an unregistered external texture caused it, that texture's id so the
+/// registry can owe its bounds to the slot's damage tracker once the texture
+/// registers (ADR-0463 §3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ScopeFault {
+    pub(crate) kind: flui_foundation::LayerFault,
+    pub(crate) missing_texture: Option<flui_painting::paint::TextureId>,
+}
+
 /// The fault slot of an open [`crate::painter::ChunkScope`], carried by
 /// every segment the scope's recording branches off, so a fault raised in a
 /// layer's segment or a sibling's reaches the scope that owns it.
@@ -36,8 +46,8 @@ enum FaultSlot {
     Closed,
     /// A scope is open and nothing of it has faulted.
     Open,
-    /// The kind of the scope's first fault.
-    Held(flui_foundation::LayerFault),
+    /// The scope's first fault.
+    Held(ScopeFault),
 }
 
 impl RecordingBudget {
@@ -84,7 +94,16 @@ impl RecordingBudget {
             match self.faults {
                 FaultSlot::Open => {
                     tracing::debug!(?error, "a recording scope left out for its own fault");
-                    self.faults = FaultSlot::Held(kind);
+                    let missing_texture = match &error {
+                        RecordError::External(crate::error::ExternalTextureError::Unknown {
+                            id,
+                        }) => Some(flui_painting::paint::TextureId::new(*id)),
+                        _ => None,
+                    };
+                    self.faults = FaultSlot::Held(ScopeFault {
+                        kind,
+                        missing_texture,
+                    });
                     return;
                 }
                 FaultSlot::Held(_) => return,
@@ -119,8 +138,8 @@ impl RecordingBudget {
         self.faults = FaultSlot::Open;
     }
 
-    /// Closes the fault slot and answers the kind of the first fault it held.
-    pub(crate) fn close_faults(&mut self) -> Option<flui_foundation::LayerFault> {
+    /// Closes the fault slot and answers the first fault it held.
+    pub(crate) fn close_faults(&mut self) -> Option<ScopeFault> {
         match std::mem::replace(&mut self.faults, FaultSlot::Closed) {
             FaultSlot::Held(fault) => Some(fault),
             FaultSlot::Closed | FaultSlot::Open => None,

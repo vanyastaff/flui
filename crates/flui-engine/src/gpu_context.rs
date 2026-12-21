@@ -436,7 +436,10 @@ impl GpuContext {
         // The scene images retire through the ledger, the painter's or the one
         // a torn painter left, after the submissions that may read them.
         match self.painter.as_mut() {
-            Some(painter) => painter.scene_images_mut().drop_detached(scene_images),
+            Some(painter) => {
+                painter.scene_images_mut().drop_detached(scene_images);
+                painter.remove_slot_owed_textures(slot);
+            }
             None => self.retire_unlent_cache(scene_images),
         }
         // The retained images' charges leave with them, each counted until
@@ -676,9 +679,11 @@ impl GpuContext {
                 SlotDraw::Capture | SlotDraw::Lent { .. } => flui_layer::TrackTime::REST,
             });
             self.note_lineage(slot, scene.version(), &mut painter);
+            painter.set_active_slot(Some(slot));
             self.lend_textures(slot, &mut painter)
         });
         let Some(own_textures) = lent else {
+            painter.set_active_slot(None);
             scene_images::take_back(&mut self.slots, &mut painter);
             if let Some(mut collector) = scope_collector {
                 collector.mark_not_presented();

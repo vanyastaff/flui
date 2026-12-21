@@ -428,6 +428,24 @@ impl Page {
         }
     }
 
+    fn link_head<K>(&mut self, nodes: &mut [Option<AtlasNode<K>>], idx: u32) {
+        let next = self.lru_head;
+        if let Some(head) = next {
+            nodes[head as usize]
+                .as_mut()
+                .expect("BUG: live page lru_head")
+                .prev = Some(idx);
+        } else {
+            self.lru_tail = Some(idx);
+        }
+        let node = nodes[idx as usize]
+            .as_mut()
+            .expect("BUG: linked atlas node is live");
+        node.prev = None;
+        node.next = next;
+        self.lru_head = Some(idx);
+    }
+
     fn link_tail<K>(&mut self, nodes: &mut [Option<AtlasNode<K>>], idx: u32) {
         let prev = self.lru_tail;
         if let Some(tail) = prev {
@@ -642,6 +660,13 @@ pub(crate) struct GlyphAtlas<R: GlyphRasterizer> {
     /// The keys [`Self::slot`] placed since [`Self::log_slots`] began a log,
     /// and whether one could not be placed.
     slot_log: SlotLog<R::Key>,
+    /// Slots first pinned in the open [`crate::painter::ChunkScope`], paired
+    /// with their previous `last_used` (`0` for newly placed glyphs), so a
+    /// rewind can release them for eviction within the same frame (ADR-0463 §1).
+    scope_pins: Vec<(u32, u64)>,
+    /// Whether [`Self::touch_node`] and [`Self::insert_node`] record new pins
+    /// into `scope_pins`.
+    scope_tracking: bool,
     /// Whether placements answer as a full page does ([`Self::hold_full`]).
     #[cfg(test)]
     held_full: bool,
@@ -726,7 +751,7 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
             sampler,
             layout: layout.clone(),
             bind_group,
-            frame: 0,
+            frame: 1,
             draw_tick: DrawTick::default(),
             drawn_at: DrawTick::default(),
             initial_bytes,
@@ -734,6 +759,8 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
             reported_full: false,
             generations: GenerationMint::default(),
             slot_log: SlotLog::default(),
+            scope_pins: Vec::new(),
+            scope_tracking: false,
             #[cfg(test)]
             held_full: false,
             #[cfg(test)]
@@ -787,15 +814,19 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
     fn touch_node(&mut self, idx: u32) -> GlyphSlot {
         self.drawn_at = self.draw_tick;
         let frame = self.frame;
-        let (slot, color_page, needs_relink) = {
+        let (slot, color_page, prev_last_used, needs_relink) = {
             let node = self.arena.nodes[idx as usize]
                 .as_mut()
                 .expect("BUG: live atlas node");
-            let changed = node.last_used != frame;
+            let prev = node.last_used;
+            let changed = prev != frame;
             node.last_used = frame;
-            (node.slot, node.slot.kind.uses_color_page(), changed)
+            (node.slot, node.slot.kind.uses_color_page(), prev, changed)
         };
         if needs_relink {
+            if self.scope_tracking {
+                self.scope_pins.push((idx, prev_last_used));
+            }
             let page = page_mut(&mut self.mask, &mut self.color, color_page);
             if page.lru_tail != Some(idx) {
                 page.unlink(&mut self.arena.nodes, idx);
@@ -833,6 +864,9 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
         };
         page_mut(&mut self.mask, &mut self.color, color_page).link_tail(&mut self.arena.nodes, idx);
         self.arena.entries.insert(key, idx);
+        if self.scope_tracking {
+            self.scope_pins.push((idx, 0));
+        }
     }
 
     #[cold]
@@ -991,7 +1025,7 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
         GlyphChurn {
             mask_grows: self.mask.grows,
             color_grows: self.color.grows,
-            frames: self.frame,
+            frames: self.frame.saturating_sub(1),
             ..self.churn
         }
     }
@@ -1009,6 +1043,8 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
         // A u64 frame count at one frame per microsecond lasts 584 000 years.
         self.frame += 1;
         self.reported_full = false;
+        self.scope_tracking = false;
+        self.scope_pins.clear();
     }
 
     /// Give back every glyph and both pages' textures: the pages start again at
@@ -1037,6 +1073,56 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
             &self.coverage_view,
         );
         self.reported_full = false;
+        self.scope_tracking = false;
+        self.scope_pins.clear();
+    }
+
+    /// Starts recording slots first pinned by the open
+    /// [`crate::painter::ChunkScope`] (ADR-0463 §1).
+    pub(crate) fn begin_scope(&mut self) {
+        debug_assert!(
+            !self.scope_tracking,
+            "BUG: a chunk scope opened inside another"
+        );
+        self.scope_pins.clear();
+        self.scope_tracking = true;
+    }
+
+    /// Keeps slots pinned by the completed [`crate::painter::ChunkScope`] and
+    /// stops scope tracking.
+    pub(crate) fn commit_scope(&mut self) {
+        self.scope_tracking = false;
+        self.scope_pins.clear();
+    }
+
+    /// Releases every slot that only the rewound [`crate::painter::ChunkScope`]
+    /// pinned this frame, restoring its previous `last_used` (or `0` for a
+    /// newly placed glyph) and moving it to the head of its page's LRU queue
+    /// so an atlas at the device limit can evict it within the same frame
+    /// (ADR-0463 §1).
+    pub(crate) fn release_scope(&mut self) {
+        self.scope_tracking = false;
+        let frame = self.frame;
+        for (idx, prev_last_used) in self.scope_pins.drain(..).rev() {
+            let Some(node) = self
+                .arena
+                .nodes
+                .get_mut(idx as usize)
+                .and_then(Option::as_mut)
+            else {
+                continue;
+            };
+            if node.last_used != frame {
+                continue;
+            }
+            node.last_used = prev_last_used;
+            let color_page = node.slot.kind.uses_color_page();
+            let page = page_mut(&mut self.mask, &mut self.color, color_page);
+            if page.lru_head != Some(idx) {
+                page.unlink(&mut self.arena.nodes, idx);
+                page.link_head(&mut self.arena.nodes, idx);
+            }
+        }
     }
 
     /// Counts `glyphs` colour glyphs drawn at rest whose device-size image
@@ -1137,6 +1223,18 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
     pub(crate) fn generation_of(&self, key: R::Key) -> Option<Generation> {
         let &idx = self.arena.entries.get(&key)?;
         Some(self.arena.nodes[idx as usize].as_ref()?.generation)
+    }
+
+    /// Whether `key` is currently pinned for the active frame (immune to
+    /// same-frame eviction).
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn is_pinned_this_frame(&self, key: R::Key) -> bool {
+        let Some(&idx) = self.arena.entries.get(&key) else {
+            return false;
+        };
+        self.arena.nodes[idx as usize]
+            .as_ref()
+            .is_some_and(|node| node.last_used >= self.frame)
     }
 
     /// How many glyphs the atlas holds, both pages, empty glyphs included.

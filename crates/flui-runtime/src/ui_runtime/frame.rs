@@ -1670,6 +1670,21 @@ impl UiRuntime {
             ktx2_levels_decoded = raster.map(|raster| raster.ktx2_levels_decoded),
             ktx2_images_refused = raster.map(|raster| raster.ktx2_images_refused),
             chunks_left_out = raster.map(|raster| raster.chunks_left_out),
+            first_left_out_kind = raster
+                .and_then(|raster| raster.first_left_out)
+                .map(|first| first.kind.name()),
+            first_left_out_x = raster
+                .and_then(|raster| raster.first_left_out)
+                .map(|first| i64::from(first.bounds.left())),
+            first_left_out_y = raster
+                .and_then(|raster| raster.first_left_out)
+                .map(|first| i64::from(first.bounds.top())),
+            first_left_out_width = raster
+                .and_then(|raster| raster.first_left_out)
+                .map(|first| i64::from(first.bounds.width())),
+            first_left_out_height = raster
+                .and_then(|raster| raster.first_left_out)
+                .map(|first| i64::from(first.bounds.height())),
             color_glyphs_unplaced = raster.map(|raster| raster.color_glyphs_unplaced),
             svg_glyphs_drawn_as_fallback =
                 raster.map(|raster| raster.svg_glyphs_drawn_as_fallback),

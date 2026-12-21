@@ -15,7 +15,7 @@ use flui_foundation::geometry::{Point, Rect};
 use super::{FramePainter, RecordTarget};
 use crate::layers::compositor::{LayerCompositor, LayerFloor};
 use crate::pixel_space::RootRect;
-use crate::record::budget::Charges;
+use crate::record::budget::{Charges, ScopeFault};
 use crate::record::cache::{ChunkOrigin, RecordingKey, SegmentMark};
 use crate::record::command_ir::{DrawItem, DrawSegment};
 use crate::record::pixel_shift::PixelOrigin;
@@ -80,13 +80,16 @@ pub(crate) struct ChunkScope {
     capture: Option<Capture>,
     /// A fault the recording answered rather than recorded: an effect's
     /// entry that returned its error.
-    refused: Option<LayerFault>,
+    refused: Option<ScopeFault>,
 }
 
 impl ChunkScope {
     /// Notes a fault of the layer's own that the entry returned.
     pub(crate) fn refuse(&mut self, kind: LayerFault) {
-        self.refused.get_or_insert(kind);
+        self.refused.get_or_insert(ScopeFault {
+            kind,
+            missing_texture: None,
+        });
     }
 
     /// Ends the scope. Without a fault, a list's scope closes the layers and
@@ -101,7 +104,7 @@ impl ChunkScope {
         self,
         painter: &mut FramePainter,
         origin: Option<ChunkOrigin<'_>>,
-    ) -> Option<LayerFault> {
+    ) -> Option<ScopeFault> {
         let Self {
             entry,
             end,
@@ -119,13 +122,14 @@ impl ChunkScope {
         for saved in painter.compositor.saved_segments_above(entry.layers.depth) {
             let _ = saved.budget.close_faults();
         }
-        if let Some(kind) = fault {
+        if let Some(fault) = fault {
             painter.rewind_to(&entry);
-            return Some(kind);
+            return Some(fault);
         }
         if end == ScopeEnd::Closed {
             let _ = painter.compositor.replace_floor(entry.floor);
         }
+        painter.glyph_atlas.commit_scope();
         match capture {
             Some(capture) => painter.keep_recording(&entry, &capture, origin),
             None => painter.capturing = false,
@@ -268,6 +272,7 @@ impl FramePainter {
             ScopeEnd::Entered => self.compositor.floor(),
         };
         self.current_segment.budget.open_faults();
+        self.glyph_atlas.begin_scope();
         ChunkScope {
             entry: ScopeEntry {
                 mark: self.current_segment.mark(),
@@ -377,6 +382,7 @@ impl FramePainter {
         self.state.rewind(&entry.state);
         self.truncate_walk_scopes(entry.walk_scopes);
         self.capturing = false;
+        self.glyph_atlas.release_scope();
         drop(self.glyph_atlas.take_slot_log());
     }
 
