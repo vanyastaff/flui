@@ -637,11 +637,20 @@ fn a_plain_fill_of_a_path_made_as_one_shape_is_the_draw_of_its_shape() {
 }
 
 /// Any other paint of a path made as one shape reads its curves: a stroke,
-/// an aliased fill, a blend other than `SrcOver` and a shader draw what the
-/// contour of the path draws, pixel for pixel and pass for pass, off the
-/// grid, where the draw of a rectangle would fit its edges.
+/// an aliased fill, a blend other than `SrcOver` and a non-gradient shader
+/// (or a gradient shader on an oval) draw what the contour of the path draws,
+/// pixel for pixel and pass for pass, off the grid, where the draw of a
+/// rectangle would fit its edges.
 #[test]
 fn any_other_paint_of_a_path_made_as_one_shape_reads_its_curves() {
+    use flui_painting::paint::{Image, ImageShader};
+
+    let red_px = Image::from_rgba8(1, 1, vec![255, 0, 0, 255]);
+    let image_shader = Shader::Image(ImageShader::from_image(
+        red_px,
+        TileMode::Clamp,
+        TileMode::Clamp,
+    ));
     let across = Shader::linear_gradient(
         Offset::new(BOUNDS.left(), BOUNDS.top()),
         Offset::new(BOUNDS.right(), BOUNDS.top()),
@@ -659,7 +668,10 @@ fn any_other_paint_of_a_path_made_as_one_shape_reads_its_curves() {
             "a blend other than SrcOver",
             Paint::fill(Color::RED).with_blend_mode(BlendMode::Plus),
         ),
-        ("a shader", Paint::fill(Color::RED).with_shader(across)),
+        (
+            "an image shader",
+            Paint::fill(Color::RED).with_shader(image_shader),
+        ),
     ];
     let shapes: [(&str, Path); 3] = [
         ("rectangle", Path::rectangle(BOUNDS)),
@@ -703,6 +715,24 @@ fn any_other_paint_of_a_path_made_as_one_shape_reads_its_curves() {
             );
         }
     }
+    // An oval with a gradient shader still takes the contour route.
+    let oval = Path::oval(BOUNDS);
+    let oval_contour = contour_of(&oval);
+    let grad_paint = Paint::fill(Color::RED).with_shader(across);
+    let of_oval = stage
+        .frame(|painter| {
+            painter.translate(Offset::new(0.4, 0.6));
+            painter.draw_path(&oval, &grad_paint);
+        })
+        .expect("the oval gradient frame renders");
+    let of_oval_contour = stage
+        .frame(|painter| {
+            painter.translate(Offset::new(0.4, 0.6));
+            painter.draw_path(&oval_contour, &grad_paint);
+        })
+        .expect("the oval contour gradient frame renders");
+    assert_eq!(steady_work(of_oval.work), steady_work(of_oval_contour.work));
+    assert!(of_oval.pixels == of_oval_contour.pixels);
 }
 
 /// A `Material` fills its surface with the path of its shape and clips its
@@ -1256,4 +1286,71 @@ fn several_circle_and_oval_path_clips_in_a_frame_cut_at_their_contours() {
             );
         }
     }
+}
+
+/// Filled `Path::rectangle` and `Path::from_rrect` with linear, radial,
+/// sweep, solid, or color-space-wrapped gradient shaders dispatch through
+/// `draw_rect` / `draw_rrect`'s analytic `ShaderGeometry::RoundedBox` path
+/// without invoking lyon.
+#[test]
+fn gradient_rect_and_rrect_paths_use_analytic_shader_route() {
+    use flui_foundation::geometry::Offset;
+    use flui_painting::paint::{GradientColorSpace, Shader, TileMode};
+
+    let (device, queue) = test_device_and_queue();
+    let mut painter = FramePainter::with_shared_device(device, queue, READBACK_FORMAT, (256, 256));
+    let colors = vec![Color::RED, Color::BLUE];
+    let linear = Shader::linear_gradient(
+        Offset::new(0.0, 0.0),
+        Offset::new(100.0, 100.0),
+        colors.clone(),
+        None,
+        TileMode::Clamp,
+    );
+    let shaders = [
+        linear.clone(),
+        linear.with_color_space(GradientColorSpace::Oklab),
+        Shader::radial_gradient(
+            Offset::new(50.0, 50.0),
+            50.0,
+            colors.clone(),
+            None,
+            TileMode::Clamp,
+            None,
+            None,
+        ),
+        Shader::sweep_gradient(
+            Offset::new(50.0, 50.0),
+            colors,
+            None,
+            TileMode::Clamp,
+            0.0,
+            std::f64::consts::TAU,
+        ),
+        Shader::solid(Color::GREEN),
+    ];
+    let shapes = [
+        Path::rectangle(BOUNDS),
+        Path::from_rrect(RRect::from_rect_circular(BOUNDS, 12.0)),
+    ];
+
+    painter.begin_frame().expect("the frame begins");
+    for shader in &shaders {
+        let paint = Paint::fill(Color::WHITE).with_shader(shader.clone());
+        for path in &shapes {
+            painter.draw_path(path, &paint);
+        }
+    }
+    let lyon_calls = painter.batcher.tessellator.lyon_calls();
+    let has_recorded_draws = !painter.current_segment.is_empty();
+    painter.finish_frame();
+
+    assert_eq!(
+        lyon_calls, 0,
+        "gradient-filled rect and rrect paths must take the analytic shader route without lyon"
+    );
+    assert!(
+        has_recorded_draws,
+        "gradient draws must be recorded in the analytic segment"
+    );
 }
