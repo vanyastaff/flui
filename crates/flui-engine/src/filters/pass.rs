@@ -4,12 +4,13 @@
 use std::borrow::Cow;
 
 use crate::{
-    frame::encoder::FrameEncoder, graph::PassTarget, pipelines::PipelineDevice,
+    device::{encoder::FrameEncoder, pipeline_device::PipelineDevice},
+    graph::PassTarget,
     resources::uniform_pool::UniformPool,
 };
 
 /// Shared `ClampToEdge` nearest and bilinear samplers reused across all
-/// fullscreen filter pipelines in a [`crate::pipelines::set::PipelineSet`].
+/// fullscreen filter pipelines in a `PipelineSet`.
 ///
 /// Cloning a `wgpu::Sampler` increments an internal reference count without
 /// allocating a new driver sampler object, so sharing one pair per pipeline set
@@ -196,7 +197,8 @@ mod tests {
     #[cfg(feature = "testing")]
     #[test]
     fn pipeline_set_shares_clamped_filter_samplers() {
-        use crate::pipelines::{PipelineDevice, set::PipelineSet};
+        use crate::device::pipeline_device::PipelineDevice;
+        use crate::replay::pipeline_set::PipelineSet;
 
         let device = crate::tests::support::noop_device();
         let mut set = PipelineSet::new(

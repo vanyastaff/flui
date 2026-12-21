@@ -12,8 +12,8 @@ use crate::error::Error;
 use crate::executor::SlotId;
 use crate::frame::protocol::RasterCounters;
 use crate::gpu_context::offscreen::OffscreenSlot;
+use crate::replay::scene3d::SceneImageCache;
 use crate::resources::external_textures::KeptTextures;
-use crate::scene3d::SceneImageCache;
 use crate::surface::slot::WindowSlot;
 
 /// What one slot renders into.

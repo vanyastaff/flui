@@ -320,7 +320,7 @@ mod tests {
         }
         encoder.copy_buffer_to_buffer(&output, 0, &staging, 0, output_size);
         let submitted = queue.submit([encoder.finish()]);
-        crate::headless::map_for_read(&device, staging.slice(..), submitted)
+        crate::device::readback::map_for_read(&device, staging.slice(..), submitted)
             .unwrap_or_else(|error| panic!("the probe could not map its staging buffer: {error}"));
         let mapped = staging
             .slice(..)

@@ -99,7 +99,7 @@ fn image_shader_and_fragment_program_precompile_and_read_back() {
         Rect::from_xywh(0.0, 0.0, 16.0, 16.0),
         &Paint::fill(Color::WHITE).with_shader(Shader::fragment(unprecompiled_prog.shader())),
     );
-    let mut enc0 = crate::frame::encoder::FrameEncoder::new(&device, None);
+    let mut enc0 = crate::device::encoder::FrameEncoder::new(&device, None);
     painter
         .render_to_texture(&target, &mut enc0)
         .expect("unprecompiled shader renders");
@@ -178,7 +178,7 @@ fn image_shader_and_fragment_program_precompile_and_read_back() {
         &Paint::fill(Color::WHITE).with_shader(Shader::image(img_shader)),
     );
 
-    let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+    let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
     painter
         .render_to_texture(&target, &mut encoder)
         .expect("fragment program and image shader render");

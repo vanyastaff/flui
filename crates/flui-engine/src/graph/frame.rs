@@ -32,24 +32,26 @@ use super::{
     compile::CompileError,
 };
 use crate::{
-    filters::blur::BlurTerminal,
-    painter::backdrop,
     pixel_space::AttachmentOrigin,
-    record::command_ir::{
-        AdvancedShapeOp, BackdropOp, DrawItem, FilterFrame, FilterOp, ImageFilterPass, LayerFilter,
-        LayerFilterChain, PathShadowOp, PendingOpacityLayer,
+    record::{
+        backdrop_plan as backdrop,
+        command_ir::{
+            AdvancedShapeOp, BackdropOp, DrawItem, FilterFrame, FilterOp, ImageFilterPass,
+            LayerFilter, LayerFilterChain, PathShadowOp, PendingOpacityLayer,
+        },
+        spatial::{IsolatedSurface, SpatialPayload},
+        stage_geometry::{
+            BlurTerminal, ShadowTile, blur_sampling_work_with_terminal,
+            blur_target_sizes_with_terminal, fused_pass_count, tight_attachment_bounds,
+        },
     },
-    replay::{GpuReplay, path_shadow::ShadowTile},
     resources::texture_pool::TexturePool,
-    scene3d::{IsolatedSurface, SpatialPayload},
 };
 
 /// The format of a path shadow's coverage mask and first blur pass.
 pub(crate) const COVERAGE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 
-/// The stages an op was lowered to, in the frame graph that lowered it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct StageId(u32);
+pub(crate) use crate::record::command_ir::StageId;
 
 /// One pass of a stage and the texture it writes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -256,6 +258,12 @@ impl FrameGraph {
     #[cfg(feature = "testing")]
     pub(crate) fn graph(&self) -> &RenderGraph {
         &self.graph
+    }
+
+    /// How many physical pooled textures the graph currently holds bound.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn bound_count(&self) -> usize {
+        self.bindings.physical_count()
     }
 
     fn plan(&self, stage: Option<StageId>) -> &StagePlan {
@@ -515,7 +523,9 @@ impl FrameGraphBuilder<'_> {
                 });
             let first = self.frame.steps.len() as u32;
             let mut current = texture;
-            for size in draw.target_sizes(&op.chain) {
+            for size in op.chain.iter().zip(&draw.steps).flat_map(|(pass, step)| {
+                pass_target_sizes(pass, step.input.dim, step.output.dim, step.terminal)
+            }) {
                 current = self.filter_step("Backdrop Effect", current, size).texture;
             }
             self.frame
@@ -553,7 +563,7 @@ impl FrameGraphBuilder<'_> {
     /// stage.
     fn layer(&mut self, layer: &mut PendingOpacityLayer, context: LowerContext) {
         let Some((origin, size)) =
-            GpuReplay::tight_attachment_bounds(layer.bounds, context.origin, context.size)
+            tight_attachment_bounds(layer.bounds, context.origin, context.size)
         else {
             layer.stage = None;
             return;
@@ -592,7 +602,7 @@ impl FrameGraphBuilder<'_> {
             };
             current = self.filter_step(label, current, size).texture;
         } else if filters.len() > 1 {
-            let passes = crate::filters::color_chain::fused_pass_count(filters.len());
+            let passes = fused_pass_count(filters.len());
             for _ in 0..passes {
                 current = self.filter_step("Layer Color Chain", current, size).texture;
             }
@@ -613,7 +623,7 @@ impl FrameGraphBuilder<'_> {
     /// of `context`.
     fn advanced_shape(&mut self, op: &mut AdvancedShapeOp, context: LowerContext) {
         let Some((_, size)) =
-            GpuReplay::tight_attachment_bounds(op.device_bounds, context.origin, context.size)
+            tight_attachment_bounds(op.device_bounds, context.origin, context.size)
         else {
             op.stage = None;
             return;
@@ -817,9 +827,7 @@ pub(crate) fn pass_target_sizes(
             sigma_x,
             sigma_y,
             tile_mode,
-        } => crate::filters::blur::blur_target_sizes_with_terminal(
-            *sigma_x, *sigma_y, *tile_mode, dim, terminal,
-        ),
+        } => blur_target_sizes_with_terminal(*sigma_x, *sigma_y, *tile_mode, dim, terminal),
         ImageFilterPass::Morph { .. } => smallvec::smallvec![dim, dim],
         ImageFilterPass::Lut(_) | ImageFilterPass::ColorMatrix(_) | ImageFilterPass::Program(_) => {
             smallvec::smallvec![dim]
@@ -863,7 +871,7 @@ pub(crate) fn chain_cost<'a>(
                 sigma_x,
                 sigma_y,
                 tile_mode,
-            } => crate::filters::blur::blur_sampling_work_with_terminal(
+            } => blur_sampling_work_with_terminal(
                 *sigma_x, *sigma_y, *tile_mode, input.dim, terminal,
             )
             .ok_or_else(overflow)?,

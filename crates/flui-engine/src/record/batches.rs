@@ -38,13 +38,13 @@ use flui_foundation::geometry::Rect;
 use flui_painting::paint::BlendMode;
 
 use crate::{
-    pipelines::variants::PipelineKey,
     record::budget::RecordingBudget,
     record::command_ir::{AdvancedShapeOp, DrawItem, DrawRun, DrawSegment, TessellatedBatch},
     record::path_cache::PathCache,
     record::state_stack::GpuStateStack,
     record::tessellator::Tessellator,
     record::vertex::Vertex,
+    shaders::keys::PipelineKey,
 };
 
 mod bands;
@@ -68,6 +68,9 @@ mod text;
 
 /// Pool of pre-allocated `DrawSegment` arenas and `PathShadowOp` vertex/index
 /// buffers recycled across flushes and frames with zero heap allocations.
+/// Maximum number of parked `DrawSegment` arenas recycled across frames.
+pub(crate) const MAX_RECYCLED_SEGMENTS: usize = 32;
+
 pub(crate) struct SegmentPool {
     #[expect(
         clippy::vec_box,
@@ -96,7 +99,7 @@ impl SegmentPool {
     }
 
     pub(crate) fn park_segment(&mut self, mut segment: Box<DrawSegment>) {
-        if self.segments.len() < crate::painter::MAX_RECYCLED_SEGMENTS {
+        if self.segments.len() < MAX_RECYCLED_SEGMENTS {
             segment.clear_for_reuse(crate::record::budget::RecordingBudget::default_frame());
             self.segments.push(segment);
         }
@@ -152,7 +155,7 @@ impl SegmentPool {
         mut vertices: crate::record::budget::BudgetVec<Vertex>,
         mut indices: crate::record::budget::BudgetVec<u32>,
     ) {
-        if self.path_shadow_buffers.len() < crate::painter::MAX_RECYCLED_SEGMENTS {
+        if self.path_shadow_buffers.len() < MAX_RECYCLED_SEGMENTS {
             let mut parked = crate::record::budget::RecordingBudget::default_frame();
             vertices.reset_with_budget(&mut parked);
             indices.reset_with_budget(&mut parked);
@@ -256,7 +259,7 @@ pub(crate) struct DrawBatcher {
         rustc_hash::FxHashMap<(usize, u32, u32, flui_painting::styling::Color), u16>,
 
     /// Recycled isolated 2D state stacks for live 3D surface recording.
-    pub(crate) isolated_state: Vec<(GpuStateStack, crate::layers::compositor::LayerCompositor)>,
+    pub(crate) isolated_state: Vec<(GpuStateStack, crate::record::compositor::LayerCompositor)>,
 }
 
 // GPU rendering routinely converts between f32/u8/u32 for pixel coordinates,
@@ -350,8 +353,8 @@ impl DrawBatcher {
     pub(crate) fn classify_stroke_coverage(
         effective_paint: &flui_painting::paint::Paint,
         state: &GpuStateStack,
-    ) -> crate::pipelines::variants::SingleCoverage {
-        use crate::pipelines::variants::SingleCoverage;
+    ) -> crate::device::samples::SingleCoverage {
+        use crate::device::samples::SingleCoverage;
         use flui_painting::paint::Shader;
 
         if effective_paint.mask_filter.is_some() {
@@ -384,9 +387,9 @@ impl DrawBatcher {
     pub(crate) fn classify_tessellated_coverage(
         effective_paint: &flui_painting::paint::Paint,
         state: &GpuStateStack,
-    ) -> crate::pipelines::variants::SingleCoverage {
+    ) -> crate::device::samples::SingleCoverage {
         if effective_paint.style != flui_painting::paint::PaintStyle::Stroke {
-            return crate::pipelines::variants::SingleCoverage::NotNeeded;
+            return crate::device::samples::SingleCoverage::NotNeeded;
         }
         Self::classify_stroke_coverage(effective_paint, state)
     }
@@ -408,7 +411,7 @@ impl DrawBatcher {
             };
         let effective = paths::effective_stroke_paint(stroke_cow.as_ref(), state);
         Self::classify_stroke_coverage(effective.as_ref(), state)
-            == crate::pipelines::variants::SingleCoverage::Required
+            == crate::device::samples::SingleCoverage::Required
     }
 
     pub(crate) fn add_tessellated_with_key(
@@ -417,7 +420,7 @@ impl DrawBatcher {
         vertices: impl IntoIterator<Item = Vertex>,
         indices: &[u32],
         key: PipelineKey,
-        single_coverage: crate::pipelines::variants::SingleCoverage,
+        single_coverage: crate::device::samples::SingleCoverage,
     ) {
         if target.segment.recording_result().is_err() {
             return;
@@ -539,7 +542,7 @@ impl DrawBatcher {
         vertices: impl IntoIterator<Item = Vertex>,
         indices: &[u32],
         key: PipelineKey,
-        single_coverage: crate::pipelines::variants::SingleCoverage,
+        single_coverage: crate::device::samples::SingleCoverage,
     ) {
         if target.segment.recording_result().is_err() {
             return;

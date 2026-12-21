@@ -58,7 +58,7 @@ pub(super) fn filtered_image_device_limits_refuse_and_recover() {
         }),
         None,
     );
-    let mut rejected = crate::frame::encoder::FrameEncoder::new(&device, None);
+    let mut rejected = crate::device::encoder::FrameEncoder::new(&device, None);
     assert!(
         matches!(
             painter.render_to_texture(&target, &mut rejected),
@@ -87,7 +87,7 @@ pub(super) fn filtered_image_device_limits_refuse_and_recover() {
         BlendMode::Src,
     );
     painter.restore();
-    let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+    let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
     painter
         .render_to_texture(&target, &mut encoder)
         .expect("unfiltered images fit the same device");
@@ -176,7 +176,7 @@ pub(super) fn filtered_image_preparation_failure_recovers() {
         wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
     );
     painter.begin_frame().expect("failing frame begins");
-    let mut rejected = crate::frame::encoder::FrameEncoder::new(&device, None);
+    let mut rejected = crate::device::encoder::FrameEncoder::new(&device, None);
     painter.draw_image_region(
         &image(),
         Rect::from_xywh(0.0, 0.0, 4.0, 4.0),
@@ -207,7 +207,7 @@ pub(super) fn filtered_image_preparation_failure_recovers() {
         .expect("rejected frame resource retirement");
 
     painter.begin_frame().expect("recovery frame begins");
-    let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+    let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
     {
         let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Recovery backdrop"),
@@ -310,7 +310,7 @@ fn draw_clear(size: u32, clear: wgpu::Color, draw: impl FnOnce(&mut FramePainter
         READBACK_FORMAT,
         (size, size),
     );
-    let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+    let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
     {
         let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: None,

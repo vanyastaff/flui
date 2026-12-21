@@ -3,30 +3,32 @@
 //!
 //! A pass draws at four samples when its runs hold tessellated geometry, and
 //! every run kind in such a pass binds a pipeline of that count (ADR-0454 §1).
-//! [`super::set::PipelineSet`] builds the one-sample [`RunPipelines`] with the
+//! `PipelineSet` builds the one-sample [`RunPipelines`] with the
 //! set and the four-sample one at the head of the deferred warm-up list
 //! (ADR-0456 §6), or on the first frame that opens a four-sample pass before
 //! the warm-up reaches it.
 
+use crate::device::{
+    pipeline_device::PipelineDevice,
+    samples::{PassDepth, Samples, StrokeDepth},
+};
 use crate::pipelines::{
-    PipelineDevice,
     textures::TextureCompositePipelines,
     unit_quad::{QuadPipelineSpec, create_unit_quad_pipeline},
-    variants::{PassDepth, Samples, StrokeDepth},
 };
 
 /// The pipeline layouts the run pipelines are built against; every count
 /// shares them.
 #[derive(Clone)]
-pub(super) struct RunLayouts {
+pub(crate) struct RunLayouts {
     /// The viewport alone at group 0.
-    pub(super) shape: wgpu::PipelineLayout,
+    pub(crate) shape: wgpu::PipelineLayout,
     /// The viewport, an empty group 1 and the clip table at group 2.
-    pub(super) shape_clipped: wgpu::PipelineLayout,
+    pub(crate) shape_clipped: wgpu::PipelineLayout,
     /// The viewport and the glyph atlas.
-    pub(super) glyph: wgpu::PipelineLayout,
+    pub(crate) glyph: wgpu::PipelineLayout,
     /// The viewport, the glyph atlas and the clip table.
-    pub(super) glyph_clipped: wgpu::PipelineLayout,
+    pub(crate) glyph_clipped: wgpu::PipelineLayout,
 }
 
 /// The run pipelines of one pass sample count.
@@ -48,7 +50,7 @@ pub(crate) struct RunPipelines {
 }
 
 impl RunPipelines {
-    pub(super) fn new(
+    pub(crate) fn new(
         gpu: PipelineDevice<'_>,
         surface_format: wgpu::TextureFormat,
         layouts: &RunLayouts,
@@ -166,7 +168,7 @@ pub(crate) struct SampleSeed {
 }
 
 impl SampleSeed {
-    pub(super) fn new(
+    pub(crate) fn new(
         gpu: PipelineDevice<'_>,
         surface_format: wgpu::TextureFormat,
         stroke_depth: StrokeDepth,
@@ -274,7 +276,7 @@ pub(crate) struct FourSamplePipelines {
 }
 
 impl FourSamplePipelines {
-    pub(super) fn new(
+    pub(crate) fn new(
         gpu: PipelineDevice<'_>,
         surface_format: wgpu::TextureFormat,
         layouts: &RunLayouts,

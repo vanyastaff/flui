@@ -1552,10 +1552,10 @@ fn backdrop_resize_attachment_coordinates(_renderer: &HeadlessRenderer) {
                 .record_backdrop_filter(bounds, filter, mode, None)
                 .expect("record resized backdrop");
             let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-            let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+            let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
             painter
                 .render(
-                    crate::frame::RenderTarget::sampleable(&view, texture),
+                    crate::device::RenderTarget::sampleable(&view, texture),
                     &mut encoder,
                 )
                 .expect("render acquired resize attachment");
@@ -1642,7 +1642,7 @@ fn backdrop_resize_attachment_coordinates(_renderer: &HeadlessRenderer) {
             .expect("record refusal");
         let texture = target();
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+        let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
         assert!(matches!(
             painter.render_to_view(&view, &mut encoder),
             Err(crate::Error::CompositeBackdropUnavailable)

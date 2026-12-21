@@ -18,6 +18,94 @@
 //! / [`Error::DeviceCreation`] / [`Error::AdapterRequest`].
 
 use std::error::Error as StdError;
+use std::fmt;
+
+/// A GPU backend the renderer can draw with.
+///
+/// FLUI's own name for it, so the renderer's public surface does not carry
+/// wgpu's (ADR-0089). [`Error::NoSupportedGpu`] says why each one the renderer
+/// tried failed, and a [`DeviceReport`](crate::device::DeviceReport) names the
+/// one it chose.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum GpuBackend {
+    /// Vulkan: Linux and Android's preferred backend.
+    Vulkan,
+    /// Metal: macOS and iOS.
+    Metal,
+    /// Direct3D 12 on a hardware adapter: Windows' preferred backend.
+    Dx12,
+    /// Direct3D 12 on WARP, Windows' software rasterizer, for a machine
+    /// without a WDDM 2 driver.
+    Dx12Warp,
+    /// OpenGL ES 3.0: the fallback on Linux and Android.
+    Gl,
+    /// WebGPU: the web's preferred backend.
+    WebGpu,
+    /// WebGL2: the fallback on the web.
+    WebGl2,
+}
+
+impl fmt::Display for GpuBackend {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::Vulkan => "Vulkan",
+            Self::Metal => "Metal",
+            Self::Dx12 => "Direct3D 12",
+            Self::Dx12Warp => "Direct3D 12 (WARP)",
+            Self::Gl => "OpenGL ES",
+            Self::WebGpu => "WebGPU",
+            Self::WebGl2 => "WebGL2",
+        })
+    }
+}
+
+/// The step at which a backend the renderer tried refused it a device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum BackendRefusal {
+    /// The backend offered no adapter, or none that presents to the first
+    /// window.
+    NoAdapter,
+    /// The backend could not make a surface for the first window.
+    SurfaceUnsupported,
+    /// The adapter refused the device the renderer asked for.
+    DeviceRefused,
+}
+
+impl fmt::Display for BackendRefusal {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::NoAdapter => "no adapter",
+            Self::SurfaceUnsupported => "no surface for the window",
+            Self::DeviceRefused => "device refused",
+        })
+    }
+}
+
+/// Why one backend the renderer tried gave it no device.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct BackendFailure {
+    /// The backend tried.
+    pub backend: GpuBackend,
+    /// The step that failed.
+    pub reason: BackendRefusal,
+    /// What wgpu or the driver said when it failed, for a log: its wording
+    /// is wgpu's and changes between its releases, so a host decides on
+    /// [`reason`](Self::reason).
+    pub detail: String,
+}
+
+impl fmt::Display for BackendFailure {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "{}: {} ({})",
+            self.backend, self.reason, self.detail
+        )
+    }
+}
 
 /// Geometry rejected before recording or GPU packing.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -472,7 +560,7 @@ pub enum Error {
     )]
     NoSupportedGpu {
         /// Each backend tried, in order, with why it failed.
-        tried: Vec<crate::device::backend::BackendFailure>,
+        tried: Vec<BackendFailure>,
     },
 
     /// Failed to create GPU device
@@ -571,32 +659,3 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 static_assertions::assert_impl_all!(GeometryError: StdError, Send, Sync, std::any::Any);
 static_assertions::assert_impl_all!(ExternalTextureError: StdError, Send, Sync, std::any::Any);
 static_assertions::assert_impl_all!(Error: StdError, Send, Sync, std::any::Any);
-
-impl From<crate::device::domain::DomainError> for Error {
-    fn from(error: crate::device::domain::DomainError) -> Self {
-        use crate::device::domain::DomainError;
-        match error {
-            DomainError::Overflow => Self::PreparedResourceOverflow,
-            DomainError::Budget {
-                requested,
-                used,
-                limit,
-            } => Self::PreparedResourceLimit {
-                resource: "prepared objects",
-                requested: requested.objects.saturating_add(used.objects),
-                limit: limit.objects,
-            },
-            DomainError::ForeignOwner => Self::DeviceDomainMismatch,
-            DomainError::FrameSubmissionBudget { limit } => Self::PreparedResourceLimit {
-                resource: "frame submissions",
-                requested: limit.saturating_add(1),
-                limit,
-            },
-            DomainError::Unavailable => Self::GpuUnavailable,
-            DomainError::FrameAlreadyActive => Self::FrameAlreadyActive,
-            DomainError::SubmissionBudget | DomainError::Backpressure => Self::GpuBackpressure,
-            DomainError::Poll(source) => Self::GpuProgress { source },
-            DomainError::ErrorHandlerReplaced => Self::GpuErrorHandlerReplaced,
-        }
-    }
-}

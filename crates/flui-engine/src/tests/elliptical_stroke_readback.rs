@@ -771,10 +771,10 @@ fn render(case: &Case, placement: Placement, gpu: &Gpu) -> (Vec<u8>, (usize, usi
     }
     case.ink.draw(&mut painter, case.brush);
     let counts = painter.current_rounded_box_counts();
-    let mut encoder = crate::frame::encoder::FrameEncoder::new(device, Some("elliptical stroke"));
+    let mut encoder = crate::device::encoder::FrameEncoder::new(device, Some("elliptical stroke"));
     painter
         .render(
-            crate::frame::RenderTarget::sampleable(&view, &texture),
+            crate::device::RenderTarget::sampleable(&view, &texture),
             &mut encoder,
         )
         .expect("the painter renders");

@@ -6,14 +6,13 @@
 
 pub(crate) mod advanced_blend;
 pub(crate) mod blur;
-pub(crate) mod chain;
 pub(crate) mod color_chain;
 pub(crate) mod color_matrix;
 pub(crate) mod gamma;
-pub(crate) mod image_source;
 pub(crate) mod lut;
 pub(crate) mod mode;
 pub(crate) mod morphology;
 pub(crate) mod pass;
+pub(crate) mod pass_set;
 pub(crate) mod program;
 pub(crate) mod resample;

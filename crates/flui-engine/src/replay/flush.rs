@@ -14,24 +14,27 @@ use std::sync::Arc;
 use super::GpuReplay;
 use crate::{
     pipelines::effects::GradientKind,
-    pipelines::set::PipelineSet,
     pipelines::textures::texture_bind_group,
-    pipelines::variants::PipelineKey,
     pixel_space::{AttachmentOrigin, TexelRect},
     record::command_ir::{DrawRun, DrawSegment, ScissorRect},
+    replay::{
+        pipeline_set::PipelineSet,
+        sample_pass::{PassGpu, RenderTargetPass as _, TessellatedEdges},
+    },
     resources::{
         GpuResources,
         generation::{Generation, PageGeneration},
         image_range::ImageRangeBinding,
         uniform_pool::DynamicUniformBinding,
     },
+    shaders::keys::PipelineKey,
 };
 
 /// Target, sampling, blend mode, and scissor for a texture-batch flush.
 #[derive(Clone, Copy)]
 pub(crate) struct TextureBatchDraw<'a> {
     pub mode: flui_painting::paint::BlendMode,
-    pub target: crate::frame::RenderTarget<'a>,
+    pub target: crate::device::RenderTarget<'a>,
     pub texture_view: &'a wgpu::TextureView,
     /// The range of the image `texture_view` holds; `None` for a texture that
     /// is not an image with a range, which binds the cache's SDR range.
@@ -221,7 +224,7 @@ impl GradientMesh {
     fn prepare(
         segment: &DrawSegment,
         device: &wgpu::Device,
-        encoder: &mut crate::frame::encoder::FrameEncoder,
+        encoder: &mut crate::device::encoder::FrameEncoder,
         resources: &mut GpuResources,
     ) -> Option<Self> {
         if segment.gradient_mesh_indices.is_empty() {
@@ -243,7 +246,7 @@ impl GradientMesh {
         })
     }
 
-    fn bind(&self, pass: &mut crate::frame::encoder::CountedPass<'_>) {
+    fn bind(&self, pass: &mut crate::device::encoder::CountedPass<'_>) {
         pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
         pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
     }
@@ -279,7 +282,7 @@ pub(super) fn scissor_texels(
 /// Texture and tessellation replay call this; ordered quad replay keeps the
 /// same rect across the draws of its render pass.
 pub(super) fn set_clamped_scissor(
-    render_pass: &mut crate::frame::encoder::CountedPass<'_>,
+    render_pass: &mut crate::device::encoder::CountedPass<'_>,
     scissor: ScissorRect,
     size: (u32, u32),
     origin: AttachmentOrigin,
@@ -307,7 +310,7 @@ impl GpuReplay {
         &mut self,
         segment: &DrawSegment,
         device: &Arc<wgpu::Device>,
-        encoder: &mut crate::frame::encoder::FrameEncoder,
+        encoder: &mut crate::device::encoder::FrameEncoder,
         pipelines: &mut PipelineSet,
         resources: &mut GpuResources,
     ) -> crate::error::Result<Option<PreparedTess>> {
@@ -461,28 +464,28 @@ impl GpuReplay {
         device: &Arc<wgpu::Device>,
         pipelines: &mut PipelineSet,
         resources: &mut GpuResources,
-        encoder: &mut crate::frame::encoder::FrameEncoder,
-        target: crate::frame::RenderTarget<'_>,
+        encoder: &mut crate::device::encoder::FrameEncoder,
+        target: crate::device::RenderTarget<'_>,
         load: wgpu::LoadOp<wgpu::Color>,
         partial_rect: Option<flui_layer::DamageRect>,
     ) -> crate::error::Result<()> {
         let Some(prepared) = prepared else {
             return Ok(());
         };
-        let edges = crate::frame::TessellatedEdges::from_present(
+        let edges = TessellatedEdges::from_present(
             segment.run_draws_tessellated_edges(&DrawRun::Tess(range.clone())),
         );
-        let stroke_depth = crate::frame::StrokeDepth::from_present(
+        let stroke_depth = crate::device::samples::StrokeDepth::from_present(
             segment.tess_batches[range.clone()]
                 .iter()
-                .any(|b| b.single_coverage == crate::pipelines::variants::SingleCoverage::Required),
+                .any(|b| b.single_coverage == crate::device::samples::SingleCoverage::Required),
         );
-        if edges == crate::frame::TessellatedEdges::Present
+        if edges == TessellatedEdges::Present
             && let Some(rect) = partial_rect
         {
             if let Some(partial_four) = target.prepare_partial_four_sample(
                 encoder,
-                crate::frame::PassGpu {
+                PassGpu {
                     device,
                     pipelines,
                     resources,
@@ -568,7 +571,7 @@ impl GpuReplay {
         }
         let mut render_pass = target.begin_pass(
             encoder,
-            crate::frame::PassGpu {
+            PassGpu {
                 device,
                 pipelines,
                 resources,
@@ -602,10 +605,10 @@ impl GpuReplay {
         viewport_size: (u32, u32),
         device: &Arc<wgpu::Device>,
         pipelines: &mut PipelineSet,
-        render_pass: &mut crate::frame::encoder::CountedPass<'_>,
+        render_pass: &mut crate::device::encoder::CountedPass<'_>,
         stroke_step: &mut u16,
     ) {
-        use crate::pipelines::variants::{PassDepth, SingleCoverage};
+        use crate::device::samples::{PassDepth, SingleCoverage};
 
         render_pass.set_vertex_buffer(0, prepared.vertex_buffer.slice(..));
         render_pass.set_index_buffer(prepared.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
@@ -687,7 +690,7 @@ impl GpuReplay {
         segment: &DrawSegment,
         path_cache: Option<&crate::record::path_cache::PathCache>,
         device: &Arc<wgpu::Device>,
-        encoder: &mut crate::frame::encoder::FrameEncoder,
+        encoder: &mut crate::device::encoder::FrameEncoder,
         pipelines: &mut PipelineSet,
         resources: &mut GpuResources,
     ) -> crate::error::Result<Option<PreparedResidentMeshes>> {
@@ -911,26 +914,26 @@ impl GpuReplay {
         device: &Arc<wgpu::Device>,
         pipelines: &mut PipelineSet,
         resources: &mut GpuResources,
-        encoder: &mut crate::frame::encoder::FrameEncoder,
-        target: crate::frame::RenderTarget<'_>,
+        encoder: &mut crate::device::encoder::FrameEncoder,
+        target: crate::device::RenderTarget<'_>,
         load: wgpu::LoadOp<wgpu::Color>,
         partial_rect: Option<flui_layer::DamageRect>,
     ) -> crate::error::Result<()> {
         let Some(prepared) = prepared else {
             return Ok(());
         };
-        let edges = crate::frame::TessellatedEdges::from_present(
+        let edges = TessellatedEdges::from_present(
             segment.run_draws_tessellated_edges(&DrawRun::ResidentMesh(range.clone())),
         );
-        let stroke_depth = crate::frame::StrokeDepth::from_present(
+        let stroke_depth = crate::device::samples::StrokeDepth::from_present(
             segment.run_single_coverage_steps(&DrawRun::ResidentMesh(range.clone())) > 0,
         );
-        if edges == crate::frame::TessellatedEdges::Present
+        if edges == TessellatedEdges::Present
             && let Some(rect) = partial_rect
         {
             if let Some(partial_four) = target.prepare_partial_four_sample(
                 encoder,
-                crate::frame::PassGpu {
+                PassGpu {
                     device,
                     pipelines,
                     resources,
@@ -1019,7 +1022,7 @@ impl GpuReplay {
         }
         let mut render_pass = target.begin_pass(
             encoder,
-            crate::frame::PassGpu {
+            PassGpu {
                 device,
                 pipelines,
                 resources,
@@ -1058,10 +1061,10 @@ impl GpuReplay {
         viewport_size: (u32, u32),
         device: &Arc<wgpu::Device>,
         pipelines: &mut PipelineSet,
-        render_pass: &mut crate::frame::encoder::CountedPass<'_>,
+        render_pass: &mut crate::device::encoder::CountedPass<'_>,
         stroke_step: &mut u16,
     ) {
-        use crate::pipelines::variants::{PassDepth, SingleCoverage};
+        use crate::device::samples::{PassDepth, SingleCoverage};
 
         let Some(path_cache) = path_cache else {
             return;
@@ -1185,7 +1188,7 @@ impl GpuReplay {
         &mut self,
         segment: &DrawSegment,
         device: &Arc<wgpu::Device>,
-        encoder: &mut crate::frame::encoder::FrameEncoder,
+        encoder: &mut crate::device::encoder::FrameEncoder,
         pipelines: &mut PipelineSet,
         resources: &mut GpuResources,
     ) -> Option<PreparedCachedImages> {
@@ -1200,8 +1203,8 @@ impl GpuReplay {
                 pipelines.ensure_texture_composite(
                     device,
                     draw.mode,
-                    crate::pipelines::variants::Samples::One,
-                    crate::frame::StrokeDepth::Absent,
+                    crate::device::samples::Samples::One,
+                    crate::device::samples::StrokeDepth::Absent,
                 );
             }
             // A draw recorded against another placement of its image binds
@@ -1249,7 +1252,7 @@ impl GpuReplay {
         range: std::ops::Range<usize>,
         viewport_size: (u32, u32),
         pipelines: &PipelineSet,
-        render_pass: &mut crate::frame::encoder::CountedPass<'_>,
+        render_pass: &mut crate::device::encoder::CountedPass<'_>,
     ) {
         enum BoundTexture<'a> {
             None,
@@ -1337,7 +1340,7 @@ impl GpuReplay {
         segment: &DrawSegment,
         range: std::ops::Range<usize>,
         clip_table_binding: &DynamicUniformBinding,
-        target: crate::frame::RenderTarget<'_>,
+        target: crate::device::RenderTarget<'_>,
         ctx: &mut crate::replay::ReplayContext<'_>,
     ) -> crate::error::Result<()> {
         let pending_images = &segment.cached_images[range];
@@ -1442,7 +1445,7 @@ impl GpuReplay {
         &mut self,
         segment: &DrawSegment,
         device: &Arc<wgpu::Device>,
-        encoder: &mut crate::frame::encoder::FrameEncoder,
+        encoder: &mut crate::device::encoder::FrameEncoder,
         pipelines: &mut PipelineSet,
         resources: &mut GpuResources,
     ) -> crate::error::Result<Option<wgpu::Buffer>> {
@@ -1463,8 +1466,8 @@ impl GpuReplay {
             if lease.chroma().is_some() {
                 let _ = pipelines.external_yuv(
                     device,
-                    crate::pipelines::variants::Samples::One,
-                    crate::frame::StrokeDepth::Absent,
+                    crate::device::samples::Samples::One,
+                    crate::device::samples::StrokeDepth::Absent,
                 );
             }
             let epoch = resources.prepared_epoch();
@@ -1512,8 +1515,8 @@ impl GpuReplay {
                             layout: pipelines
                                 .external_yuv(
                                     device,
-                                    crate::pipelines::variants::Samples::One,
-                                    crate::frame::StrokeDepth::Absent,
+                                    crate::device::samples::Samples::One,
+                                    crate::device::samples::StrokeDepth::Absent,
                                 )
                                 .planes_layout(),
                             entries: &[
@@ -1599,7 +1602,7 @@ impl GpuReplay {
         range: std::ops::Range<usize>,
         viewport_size: (u32, u32),
         pipelines: &PipelineSet,
-        render_pass: &mut crate::frame::encoder::CountedPass<'_>,
+        render_pass: &mut crate::device::encoder::CountedPass<'_>,
     ) {
         /// The pipeline an external image draws with.
         #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1707,7 +1710,7 @@ impl GpuReplay {
     fn flush_cached_texture_batch(
         &mut self,
         draw: TextureBatchDraw<'_>,
-        filter: Option<crate::filters::image_source::ImageSourceFilter>,
+        filter: Option<crate::record::image_source::ImageSourceFilter>,
         clip_table_binding: &DynamicUniformBinding,
         ctx: &mut crate::replay::ReplayContext<'_>,
     ) -> crate::error::Result<()> {
@@ -1762,7 +1765,7 @@ impl GpuReplay {
         let device = *device;
         let pipelines: &mut PipelineSet = pipelines;
         let resources: &mut GpuResources = resources;
-        let encoder: &mut crate::frame::encoder::FrameEncoder = encoder;
+        let encoder: &mut crate::device::encoder::FrameEncoder = encoder;
         if self.texture_batch.is_empty() {
             return;
         }
@@ -1780,8 +1783,8 @@ impl GpuReplay {
             pipelines.ensure_texture_composite(
                 device,
                 mode,
-                crate::pipelines::variants::Samples::One,
-                crate::frame::StrokeDepth::Absent,
+                crate::device::samples::Samples::One,
+                crate::device::samples::StrokeDepth::Absent,
             );
         }
 
@@ -1814,8 +1817,8 @@ impl GpuReplay {
         } else {
             pipelines.texture_composite_for(
                 mode,
-                crate::pipelines::variants::Samples::One,
-                crate::frame::StrokeDepth::Absent,
+                crate::device::samples::Samples::One,
+                crate::device::samples::StrokeDepth::Absent,
             )
         };
 

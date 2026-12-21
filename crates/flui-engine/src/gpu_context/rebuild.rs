@@ -6,106 +6,12 @@ use std::sync::Arc;
 use flui_foundation::panic::contain_os_entry;
 
 use crate::{
-    device::{backend::Attempt, domain::DeviceDomain, probe::GpuDevice, report::DeviceReport},
+    device::{domain::DeviceDomain, recipe::GpuDevice},
     error::{Error, Result},
     executor::{DeviceRequestId, DeviceWaker, SlotId},
     frame::painter_reports::PainterReports,
     gpu_context::{GpuContext, offscreen_texture, slot_device, slots::ContextSlot},
 };
-
-/// How a context's device was requested, so a rebuild asks for the same kind
-/// on the same instance (ADR-0305 §8).
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum DeviceRecipe {
-    /// The backend ADR-0244's probe chose, with the device
-    /// `adapter::device_on` negotiates from the adapter's capabilities.
-    Probed(Attempt),
-    /// wgpu's default device plus whichever of these features the adapter
-    /// offers: offscreen contexts.
-    Offscreen(wgpu::Features),
-}
-
-impl DeviceRecipe {
-    /// The report of a device this recipe asked `adapter` for: `None` for an
-    /// offscreen device, which no backend attempt chose.
-    pub(crate) fn report(self, adapter: &wgpu::Adapter) -> Option<DeviceReport> {
-        match self {
-            Self::Probed(attempt) => Some(DeviceReport::from_adapter(attempt, adapter)),
-            Self::Offscreen(_) => None,
-        }
-    }
-
-    /// An adapter on `instance` that presents to `surface` when one is named,
-    /// and its device.
-    pub(super) async fn request(
-        self,
-        instance: &wgpu::Instance,
-        surface: Option<&wgpu::Surface<'static>>,
-    ) -> Result<(wgpu::Adapter, wgpu::Device, wgpu::Queue)> {
-        let adapter = self.adapter(instance, surface).await?;
-        let (device, queue) = self.device(&adapter).await?;
-        Ok((adapter, device, queue))
-    }
-
-    /// An adapter on `instance` that presents to `surface` when one is named:
-    /// what the rebuild asks on the executor's thread, since the surface is a
-    /// slot's (ADR-0305 §8).
-    pub(super) async fn adapter(
-        self,
-        instance: &wgpu::Instance,
-        surface: Option<&wgpu::Surface<'static>>,
-    ) -> Result<wgpu::Adapter> {
-        match self {
-            Self::Probed(attempt) => {
-                crate::device::adapter::adapter_for(instance, attempt, surface).await
-            }
-            Self::Offscreen(_) => instance
-                .request_adapter(&crate::device::adapter::trusted_adapter_options(
-                    wgpu::PowerPreference::HighPerformance,
-                    surface,
-                ))
-                .await
-                .map_err(Error::adapter_request),
-        }
-    }
-
-    /// This recipe's device on `adapter`: what the rebuild asks on a worker,
-    /// since the driver may take hundreds of milliseconds to answer it.
-    pub(super) async fn device(
-        self,
-        adapter: &wgpu::Adapter,
-    ) -> Result<(wgpu::Device, wgpu::Queue)> {
-        match self {
-            Self::Probed(_) => crate::device::adapter::device_on(adapter)
-                .await
-                .map(|(_, device, queue)| (device, queue)),
-            Self::Offscreen(wanted_features) => offscreen_device(adapter, wanted_features).await,
-        }
-    }
-}
-
-/// An offscreen context's device on `adapter`.
-///
-/// Uses `wgpu::DeviceDescriptor::default()` limits rather than
-/// `adapter::device_on`'s surface-probed limits, enabling `PIPELINE_CACHE`
-/// (ADR-0456 §6) and `TIMESTAMP_QUERY` (ADR-0388) whenever `adapter` supports
-/// them alongside `wanted_features`.
-pub(super) async fn offscreen_device(
-    adapter: &wgpu::Adapter,
-    wanted_features: wgpu::Features,
-) -> Result<(wgpu::Device, wgpu::Queue)> {
-    adapter
-        .request_device(&wgpu::DeviceDescriptor {
-            label: Some("FLUI GPU Context Device"),
-            required_features: adapter.features()
-                & (wanted_features
-                    | wgpu::Features::PIPELINE_CACHE
-                    | wgpu::Features::TIMESTAMP_QUERY),
-            ..Default::default()
-        })
-        .await
-        .map_err(Error::device_creation)
-}
 
 #[cfg(not(target_arch = "wasm32"))]
 fn block_on<T>(request: impl std::future::Future<Output = Result<T>>) -> Result<T> {

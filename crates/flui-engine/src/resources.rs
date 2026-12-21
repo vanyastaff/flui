@@ -109,25 +109,12 @@ pub(crate) struct GpuResources {
     /// final-render uniform in the same frame. See [`UniformPool`].
     uniform_pool: UniformPool,
 
-    /// The frame's one render graph and its bound transients (ADR-0429).
-    frame_graph: crate::graph::FrameGraph,
-
-    /// Bounded LRU cache of 1D and 3D GPU color lookup textures keyed by `ColorLut::id()`.
-    luts: crate::filters::lut::LutCache,
-
-    /// Persistent 3D mesh buffers, shadow map, and MSAA / Depth / WBOIT attachments.
-    scene3d: crate::scene3d::Scene3dResources,
-
-    /// The still scenes' images each window keeps, lent by the GPU context
-    /// for a draw or a memory pass (ADR-0473).
-    scene_images: crate::scene3d::SceneImageHolder,
-
     /// The pass scopes the drawing slot's timestamp ring lends the frame's
     /// content while armed (ADR-0459 §1).
     pass_scopes: crate::device::timestamps::PassScopeSeat,
     /// What the frame's content spent recording and lowering, taken by the
     /// frame protocol after its content step (ADR-0459 §2).
-    content_phases: crate::frame::phases::ContentPhases,
+    content_phases: crate::device::phases::ContentPhases,
 
     /// Cumulative per-frame clip mask membership work (reset each frame).
     frame_clip_work: usize,
@@ -147,9 +134,9 @@ impl GpuResources {
     /// mipmap downsampler is built here, outside the driver's cache.
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn new(domain: Arc<crate::device::domain::DeviceDomain>) -> Self {
-        let mipmaps = mipmap::GpuMipmapGenerator::new(crate::pipelines::PipelineDevice::uncached(
-            domain.device(),
-        ));
+        let mipmaps = mipmap::GpuMipmapGenerator::new(
+            crate::device::pipeline_device::PipelineDevice::uncached(domain.device()),
+        );
         Self::with_mipmaps(domain, mipmaps)
     }
 
@@ -169,7 +156,6 @@ impl GpuResources {
         // Built before `texture_cache` consumes `queue` (and `layer_texture_pool`
         // consumes `device`): the uniform pool keeps its own `Arc` clones.
         let uniform_pool = UniformPool::new(device.clone(), queue.clone());
-        let scene3d = crate::scene3d::Scene3dResources::new(&device);
         let texture_cache = TextureCache::new(device.clone(), queue, mipmaps);
         let external_texture_registry = ExternalTextureRegistry::new(&domain);
         let sample_attachments = sample_attachments::SampleAttachments::new(Arc::clone(&device));
@@ -187,12 +173,8 @@ impl GpuResources {
             sample_attachments,
             external_texture_registry,
             uniform_pool,
-            frame_graph: crate::graph::FrameGraph::default(),
-            luts: crate::filters::lut::LutCache::new(),
-            scene3d,
-            scene_images: crate::scene3d::SceneImageHolder::default(),
             pass_scopes: crate::device::timestamps::PassScopeSeat::default(),
-            content_phases: crate::frame::phases::ContentPhases::default(),
+            content_phases: crate::device::phases::ContentPhases::default(),
             frame_clip_work: 0,
             frame_effect_work: 0,
             texture_creations: 0,
@@ -264,61 +246,18 @@ impl GpuResources {
         }
     }
 
-    /// Admit a foreground filter before any offscreen allocation or GPU pass:
-    /// its sampling work and per-pass objects. Its destinations are loans of
-    /// the layer pool, which the memory ledger counts.
-    pub(crate) fn admit_foreground_filter(
-        &mut self,
-        input_dim: (u32, u32),
-        passes: &[crate::record::command_ir::ImageFilterPass],
-        pass_frames: &[crate::record::command_ir::FilterFrame],
-    ) -> crate::error::Result<()> {
-        use crate::record::command_ir::FilterFrame;
-        let limit = self.domain.device().limits().max_texture_dimension_2d;
-        let check_dim = |dim: (u32, u32)| -> crate::error::Result<()> {
-            if dim.0 == 0 || dim.1 == 0 || dim.0.max(dim.1) > limit {
-                return Err(crate::error::Error::PreparedResourceLimit {
-                    resource: "foreground filter dimension",
-                    requested: dim.0.max(dim.1) as usize,
-                    limit: limit as usize,
-                });
-            }
-            Ok(())
-        };
-        check_dim(input_dim)?;
-        let mut input = FilterFrame {
-            origin: crate::pixel_space::AttachmentOrigin::new(0, 0),
-            dim: input_dim,
-        };
-        let mut steps = smallvec::SmallVec::<[_; 4]>::with_capacity(passes.len());
-        for (idx, pass) in passes.iter().enumerate() {
-            let output = pass_frames.get(idx).copied().unwrap_or(input);
-            check_dim(output.dim)?;
-            steps.push((
-                pass,
-                input,
-                output,
-                crate::filters::blur::BlurTerminal::FullRes,
-            ));
-            input = output;
-        }
-        let cost = crate::graph::frame::chain_cost(steps)?;
-        self.admit_filter_chain(cost, 0)
-    }
-
-    /// Admits a filter chain of `cost`, and `held_objects` the chain's caller
-    /// keeps beside its passes (a backdrop's copy): the work, and each pass's
-    /// objects. Its targets are loans of the layer pool, which the memory
-    /// ledger counts.
+    /// Admits a filter chain of `work` and `subpasses`, and `held_objects` the
+    /// chain's caller keeps beside its passes (a backdrop's copy). Its targets
+    /// are loans of the layer pool, which the memory ledger counts.
     pub(crate) fn admit_filter_chain(
         &mut self,
-        cost: crate::graph::frame::ChainCost,
+        work: usize,
+        subpasses: usize,
         held_objects: usize,
     ) -> crate::error::Result<()> {
         let overflow = || crate::error::Error::PreparedResourceOverflow;
-        self.admit_effect_work(cost.work)?;
-        let objects = cost
-            .subpasses
+        self.admit_effect_work(work)?;
+        let objects = subpasses
             .checked_mul(6)
             .and_then(|objects| objects.checked_add(held_objects))
             .ok_or_else(overflow)?;
@@ -466,8 +405,13 @@ impl GpuResources {
         Ok(())
     }
 
-    pub(crate) fn take_external_leases(&mut self) -> Vec<ExternalAllocationLease> {
-        std::mem::take(&mut self.pending_external_leases)
+    pub(crate) fn take_external_leases(
+        &mut self,
+    ) -> Vec<crate::device::domain::SubmittedKeepAlive> {
+        self.pending_external_leases
+            .drain(..)
+            .map(Into::into)
+            .collect()
     }
 
     /// Exclusive reference to the per-frame vertex/index buffer pool.
@@ -518,7 +462,7 @@ impl GpuResources {
         width: u32,
         height: u32,
         format: wgpu::TextureFormat,
-        samples: crate::pipelines::variants::Samples,
+        samples: crate::device::samples::Samples,
     ) -> Result<wgpu::TextureView, sample_attachments::AttachmentRefused> {
         self.sample_attachments
             .take(&mut self.memory, width, height, format, samples)
@@ -531,7 +475,7 @@ impl GpuResources {
         width: u32,
         height: u32,
         color_format: wgpu::TextureFormat,
-        samples: crate::pipelines::variants::Samples,
+        samples: crate::device::samples::Samples,
     ) -> Result<(wgpu::TextureView, wgpu::TextureView), sample_attachments::AttachmentRefused> {
         self.sample_attachments
             .take_pair(&mut self.memory, width, height, color_format, samples)
@@ -602,9 +546,6 @@ impl GpuResources {
             .saturating_add(self.sample_attachments.take_creations())
             .saturating_add(self.texture_cache.take_creations())
             .saturating_add(self.external_texture_registry.take_creations())
-            .saturating_add(self.luts.take_creations())
-            .saturating_add(self.scene3d.take_texture_creations())
-            .saturating_add(self.scene_images.take_creations())
     }
 
     /// The bind groups created for the frame since the last call, which a
@@ -612,7 +553,6 @@ impl GpuResources {
     pub(crate) fn take_bind_group_creations(&mut self) -> u64 {
         std::mem::take(&mut self.bind_group_creations)
             .saturating_add(self.uniform_pool.take_bind_group_creations())
-            .saturating_add(self.scene3d.take_bind_group_creations())
     }
 
     /// Bytes written to the buffer pool and the uniform ring since the last
@@ -632,78 +572,29 @@ impl GpuResources {
         &mut self.uniform_pool
     }
 
-    /// The frame's render graph, for replay to find a lowered op's stages.
-    pub(crate) fn frame_graph(&self) -> &crate::graph::FrameGraph {
-        &self.frame_graph
-    }
-
-    /// Split-borrow the frame graph beside the `UniformPool` and the pass
-    /// scopes its passes write through.
-    pub(crate) fn frame_graph_parts_mut(
+    /// Split-borrow the `UniformPool` beside the pass scopes its passes write
+    /// through.
+    pub(crate) fn pools_mut(
         &mut self,
     ) -> (
-        &crate::graph::FrameGraph,
         &mut UniformPool,
         &mut crate::device::timestamps::PassScopeSeat,
     ) {
-        (
-            &self.frame_graph,
-            &mut self.uniform_pool,
-            &mut self.pass_scopes,
-        )
+        (&mut self.uniform_pool, &mut self.pass_scopes)
     }
 
-    /// Lowers `items` onto the frame graph and binds its transients from the
-    /// layer pool (ADR-0429), adding the time it took to the frame's `lower`
-    /// phase.
-    pub(crate) fn lower_frame(
+    /// Split-borrow the layer pool beside the frame's content phases for
+    /// `ReplayResources::lower_frame`.
+    pub(crate) fn layer_pool_and_phases_mut(
         &mut self,
-        items: &mut [crate::record::command_ir::DrawItem],
-        root: crate::graph::frame::FrameAttachment,
-        format: wgpu::TextureFormat,
-        max_extent: u32,
-    ) -> Result<(), crate::graph::compile::CompileError> {
-        let _phase = crate::frame::phases::Phase::Lower.span().entered();
-        let started = web_time::Instant::now();
-        let lowered = self.frame_graph.lower(
-            items,
-            root,
-            format,
-            max_extent,
-            &mut self.layer_texture_pool,
-        );
-        self.content_phases.lower(started.elapsed());
-        lowered
+    ) -> (&mut TexturePool, &mut crate::device::phases::ContentPhases) {
+        (&mut self.layer_texture_pool, &mut self.content_phases)
     }
 
     /// What the frame's content spent recording and lowering since the last
     /// take.
-    pub(crate) fn content_phases_mut(&mut self) -> &mut crate::frame::phases::ContentPhases {
+    pub(crate) fn content_phases_mut(&mut self) -> &mut crate::device::phases::ContentPhases {
         &mut self.content_phases
-    }
-
-    /// Returns the frame graph's bound textures to the layer pool.
-    pub(crate) fn release_frame_graph(&mut self) {
-        self.frame_graph.release(&mut self.layer_texture_pool);
-    }
-
-    /// Fetch or upload the GPU texture for `lut` (bounded at `32` LRU entries),
-    /// returning a split borrow alongside `uniform_pool` and the pass scopes.
-    pub(crate) fn lut_and_pools_mut(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        lut: &flui_painting::paint::ColorLut,
-    ) -> (
-        &crate::filters::lut::CachedLutGpu,
-        &mut UniformPool,
-        &mut crate::device::timestamps::PassScopeSeat,
-    ) {
-        (
-            self.luts.get_or_upload(device, queue, lut),
-            &mut self.uniform_pool,
-            &mut self.pass_scopes,
-        )
     }
 
     /// The ledger and the holders these resources keep, borrowed apart so the
@@ -713,7 +604,7 @@ impl GpuResources {
         &mut self,
     ) -> (
         &mut memory::MemoryLedger,
-        [&mut dyn memory::MemoryHolder; 9],
+        [&mut dyn memory::MemoryHolder; 6],
     ) {
         (
             &mut self.memory,
@@ -724,9 +615,6 @@ impl GpuResources {
                 &mut self.uniform_pool,
                 &mut self.texture_cache,
                 &mut self.external_texture_registry,
-                &mut self.luts,
-                &mut self.scene3d,
-                &mut self.scene_images,
             ],
         )
     }
@@ -738,21 +626,6 @@ impl GpuResources {
         self.sample_attachments.end_frame();
     }
 
-    /// Lets the 3D scenes' scratch go, under critical memory pressure.
-    pub(crate) fn release_scene3d_scratch(&mut self) {
-        self.scene3d.release_scratch();
-    }
-
-    /// Holds a texture of the layer pool as a filter transient, as a filter
-    /// pass that unwound before its release leaves it.
-    #[cfg(all(test, feature = "testing"))]
-    pub(crate) fn hold_filter_transient(&mut self) {
-        let texture = self
-            .layer_texture_pool
-            .acquire(32, 32, wgpu::TextureFormat::Rgba8Unorm);
-        self.frame_graph.hold(texture);
-    }
-
     /// Idle bytes of the pooled offscreen textures and capacity bytes of the
     /// vertex/index buffer pool, apart: `(textures, buffers)`.
     #[cfg(all(test, feature = "testing"))]
@@ -761,30 +634,6 @@ impl GpuResources {
             usize::try_from(self.layer_texture_pool.idle_bytes()).unwrap_or(usize::MAX),
             self.buffer_pool.total_capacity_bytes(),
         )
-    }
-
-    /// Returns the live surfaces that prepared scenes sample to the layer
-    /// pool: called once the recordings that sample them are ordered before
-    /// any later use of the pool's textures in the frame (ADR-0432). Only
-    /// those held from position `from` on: a scene recorded in place inside
-    /// another's live surface releases its own, never a prepared sibling's.
-    pub(crate) fn release_scene3d_live(&mut self, from: usize) {
-        let from = from.min(self.scene3d.held_live.len());
-        for texture in self.scene3d.held_live.drain(from..) {
-            self.layer_texture_pool.release(texture);
-        }
-    }
-
-    pub(crate) fn scene3d(&self) -> &crate::scene3d::Scene3dResources {
-        &self.scene3d
-    }
-
-    pub(crate) fn scene3d_mut(&mut self) -> &mut crate::scene3d::Scene3dResources {
-        &mut self.scene3d
-    }
-
-    pub(crate) fn scene_images_mut(&mut self) -> &mut crate::scene3d::SceneImageHolder {
-        &mut self.scene_images
     }
 
     /// The seat of the pass scopes the drawing slot's ring lends a frame.

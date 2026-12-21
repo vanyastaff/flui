@@ -10,14 +10,14 @@ use super::{
 use flui_foundation::MemoryHolderKind;
 
 use crate::{
-    frame::{PassGpu, StrokeDepth, TessellatedEdges},
-    pipelines::variants::{PassDepth, Samples, SingleCoverage},
+    device::samples::{PassDepth, Samples, SingleCoverage, StrokeDepth},
     pixel_space::{AttachmentOrigin, TexelRect},
     record::{
         command_ir::spans_within,
         effects::{LinearGradientInstance, RadialGradientInstance, SweepGradientInstance},
     },
     replay::clip::MaskFootprint,
+    replay::sample_pass::{PassGpu, RenderTargetPass as _, TessellatedEdges},
     resources::{
         memory::{DrawTick, DroppedBytes, Evicted, HolderReport, MemoryClass, MemoryHolder},
         uniform_pool::DynamicUniformBinding,
@@ -51,7 +51,7 @@ struct QuadReplayState {
 impl QuadReplayState {
     fn scissor(
         &mut self,
-        pass: &mut crate::frame::encoder::CountedPass<'_>,
+        pass: &mut crate::device::encoder::CountedPass<'_>,
         rect: ScissorRect,
         size: (u32, u32),
         origin: AttachmentOrigin,
@@ -79,10 +79,10 @@ pub(crate) struct ClipUse {
 /// texels at two texels per stop, matching `GRADIENT_STOP_ROW_TEXELS` in
 /// `shaders/gradients/stops.wgsl`).
 pub(crate) const GRADIENT_STOPS_PER_ROW: u32 =
-    crate::pipelines::effects::GRADIENT_STOP_TEXTURE_WIDTH / 2;
+    crate::shaders::keys::GRADIENT_STOP_TEXTURE_WIDTH / 2;
 
 fn ramp_bytes(rows: u32) -> u64 {
-    u64::from(rows) * (crate::pipelines::effects::GRADIENT_STOP_ROW_BYTES as u64)
+    u64::from(rows) * (crate::shaders::keys::GRADIENT_STOP_ROW_BYTES as u64)
 }
 
 /// One transient `Rgba32Float` ramp texture packing every gradient segment's
@@ -131,7 +131,7 @@ impl GradientStopRamp {
         device: &wgpu::Device,
         layout: &wgpu::BindGroupLayout,
         resources: &mut GpuResources,
-        encoder: &mut crate::frame::encoder::FrameEncoder,
+        encoder: &mut crate::device::encoder::FrameEncoder,
         needed_rows: u32,
         max_rows: u32,
     ) -> crate::error::Result<()> {
@@ -152,7 +152,7 @@ impl GradientStopRamp {
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("Frame Gradient Stop Ramp"),
             size: wgpu::Extent3d {
-                width: crate::pipelines::effects::GRADIENT_STOP_TEXTURE_WIDTH,
+                width: crate::shaders::keys::GRADIENT_STOP_TEXTURE_WIDTH,
                 height: target_rows,
                 depth_or_array_layers: 1,
             },
@@ -193,7 +193,7 @@ impl GradientStopRamp {
         device: &wgpu::Device,
         layout: &wgpu::BindGroupLayout,
         resources: &mut GpuResources,
-        encoder: &mut crate::frame::encoder::FrameEncoder,
+        encoder: &mut crate::device::encoder::FrameEncoder,
         total_rows: u32,
         max_rows: u32,
     ) -> crate::error::Result<()> {
@@ -222,7 +222,7 @@ impl GradientStopRamp {
         queue: &wgpu::Queue,
         layout: &wgpu::BindGroupLayout,
         resources: &mut GpuResources,
-        encoder: &mut crate::frame::encoder::FrameEncoder,
+        encoder: &mut crate::device::encoder::FrameEncoder,
         stops_bytes: &[u8],
         rows: u32,
     ) -> crate::error::Result<(wgpu::BindGroup, u32)> {
@@ -243,7 +243,7 @@ impl GradientStopRamp {
         self.ensure_capacity(device, layout, resources, encoder, end_row, max_rows)?;
         self.cursor_rows = end_row;
 
-        let total_bytes = rows as usize * crate::pipelines::effects::GRADIENT_STOP_ROW_BYTES;
+        let total_bytes = rows as usize * crate::shaders::keys::GRADIENT_STOP_ROW_BYTES;
         self.scratch.clear();
         self.scratch.extend_from_slice(stops_bytes);
         self.scratch.resize(total_bytes, 0);
@@ -266,11 +266,11 @@ impl GradientStopRamp {
             &self.scratch,
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(crate::pipelines::effects::GRADIENT_STOP_ROW_BYTES as u32),
+                bytes_per_row: Some(crate::shaders::keys::GRADIENT_STOP_ROW_BYTES as u32),
                 rows_per_image: Some(rows),
             },
             wgpu::Extent3d {
-                width: crate::pipelines::effects::GRADIENT_STOP_TEXTURE_WIDTH,
+                width: crate::shaders::keys::GRADIENT_STOP_TEXTURE_WIDTH,
                 height: rows,
                 depth_or_array_layers: 1,
             },
@@ -414,7 +414,7 @@ mod gradient_ramp_tests {
     use super::{GRADIENT_STOPS_PER_ROW, GradientStopRamp, ramp_bytes};
     use crate::{
         device::domain::{DeviceDomain, SubmissionSerial},
-        frame::encoder::FrameEncoder,
+        device::encoder::FrameEncoder,
         resources::{
             GpuResources,
             memory::{MemoryClass, MemoryHolder, MemoryLedger, evict_to},
@@ -655,9 +655,10 @@ impl super::GpuReplay {
         queue: &Arc<wgpu::Queue>,
         pipelines: &mut PipelineSet,
         resources: &mut GpuResources,
+        replay_resources: &mut crate::replay::ReplayResources,
         path_cache: Option<&crate::record::path_cache::PathCache>,
-        encoder: &mut crate::frame::encoder::FrameEncoder,
-        target: crate::frame::RenderTarget<'_>,
+        encoder: &mut crate::device::encoder::FrameEncoder,
+        target: crate::device::RenderTarget<'_>,
         mut initial_load: wgpu::LoadOp<wgpu::Color>,
         mut partial_rect: Option<&mut crate::replay::items::PartialRectState>,
     ) -> crate::error::Result<()> {
@@ -772,7 +773,7 @@ impl super::GpuReplay {
                 return Err(crate::error::Error::PreparedResourceLimit {
                     resource: "gradient stop bytes",
                     requested: stops.len(),
-                    limit: max_rows as usize * crate::pipelines::effects::GRADIENT_STOP_ROW_BYTES,
+                    limit: max_rows as usize * crate::shaders::keys::GRADIENT_STOP_ROW_BYTES,
                 });
             };
             let (binding, base_stop) = self.gradient_stops.prepare_segment(
@@ -1041,6 +1042,7 @@ impl super::GpuReplay {
                                 queue,
                                 pipelines,
                                 resources,
+                                replay_resources,
                                 path_cache,
                                 encoder,
                             },
@@ -1383,7 +1385,7 @@ impl super::GpuReplay {
         device: &Arc<wgpu::Device>,
         pipelines: &PipelineSet,
         resources: &mut GpuResources,
-        encoder: &mut crate::frame::encoder::FrameEncoder,
+        encoder: &mut crate::device::encoder::FrameEncoder,
         out: &mut Vec<wgpu::BindGroup>,
     ) -> crate::error::Result<()> {
         let runs = &segment.runs[runs_range];
@@ -1468,7 +1470,7 @@ impl super::GpuReplay {
         device: &Arc<wgpu::Device>,
         pipelines: &PipelineSet,
         resources: &mut GpuResources,
-        encoder: &mut crate::frame::encoder::FrameEncoder,
+        encoder: &mut crate::device::encoder::FrameEncoder,
     ) -> crate::error::Result<(wgpu::BindGroup, Option<Vec<wgpu::BindGroup>>)> {
         let vp_bg = self.prepare_unclipped_binding(device, pipelines, resources)?;
         if all_unclipped {
@@ -1513,7 +1515,7 @@ impl super::GpuReplay {
         viewport_size: (u32, u32),
         device: &Arc<wgpu::Device>,
         pipelines: &mut PipelineSet,
-        pass: &mut crate::frame::encoder::CountedPass<'_>,
+        pass: &mut crate::device::encoder::CountedPass<'_>,
     ) {
         let mut state = QuadReplayState::default();
         let mut last_clip_cursor = *cursor;
@@ -1701,7 +1703,7 @@ impl super::GpuReplay {
         clip_table_binding: &DynamicUniformBinding,
         viewport_size: (u32, u32),
         pipelines: &PipelineSet,
-        pass: &mut crate::frame::encoder::CountedPass<'_>,
+        pass: &mut crate::device::encoder::CountedPass<'_>,
         state: &mut QuadReplayState,
     ) {
         let runs = pipelines.runs(pass.samples(), pass.stroke_depth());
@@ -1785,7 +1787,7 @@ impl super::GpuReplay {
         clip_table_binding: &DynamicUniformBinding,
         viewport_size: (u32, u32),
         pipelines: &PipelineSet,
-        pass: &mut crate::frame::encoder::CountedPass<'_>,
+        pass: &mut crate::device::encoder::CountedPass<'_>,
         state: &mut QuadReplayState,
         stroke_step: &mut u16,
     ) {

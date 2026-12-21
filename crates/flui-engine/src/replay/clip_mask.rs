@@ -7,22 +7,7 @@ use crate::{
     resources::{GpuResources, texture_pool::PooledTexture},
 };
 
-#[repr(C)]
-#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-pub(crate) struct MaskNode {
-    pub(crate) bounds: [f32; 4],
-    pub(crate) radii_x: [f32; 4],
-    pub(crate) radii_y: [f32; 4],
-    pub(crate) inverse: [f32; 4],
-    pub(crate) translation: [f32; 4],
-    /// Shape, operation, hard flag, fill rule. Corner order TL/TR/BR/BL.
-    pub(crate) meta: [u32; 4],
-    pub(crate) path_range: [u32; 4],
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-pub(crate) struct MaskEdge(pub(crate) [f32; 4]);
+pub(crate) use crate::record::clip_chain::{MaskEdge, MaskNode};
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -463,7 +448,7 @@ pub(crate) fn membership_work(
 }
 
 impl ClipMaskPipeline {
-    pub(crate) fn new(gpu: crate::pipelines::PipelineDevice<'_>) -> Self {
+    pub(crate) fn new(gpu: crate::device::pipeline_device::PipelineDevice<'_>) -> Self {
         let device = gpu.device();
         let uniform_entry = |binding| wgpu::BindGroupLayoutEntry {
             binding,
@@ -511,7 +496,7 @@ impl ClipMaskPipeline {
 
     /// Builds the membership pipelines still to be built, one per kind of
     /// geometry a mask holds, so no frame builds one (ADR-0456 §6).
-    pub(crate) fn build_all(&self, gpu: crate::pipelines::PipelineDevice<'_>) {
+    pub(crate) fn build_all(&self, gpu: crate::device::pipeline_device::PipelineDevice<'_>) {
         for kind in MembershipKind::ALL {
             if self.pipelines[kind as usize].get().is_none() {
                 let _ = self.pipelines[kind as usize].set(self.create_pipeline(gpu, kind));
@@ -540,7 +525,7 @@ impl ClipMaskPipeline {
 
     fn create_pipeline(
         &self,
-        gpu: crate::pipelines::PipelineDevice<'_>,
+        gpu: crate::device::pipeline_device::PipelineDevice<'_>,
         kind: MembershipKind,
     ) -> wgpu::RenderPipeline {
         gpu.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -596,9 +581,9 @@ impl ClipMaskPipeline {
     )]
     pub(crate) fn prepare(
         &self,
-        gpu: crate::pipelines::PipelineDevice<'_>,
+        gpu: crate::device::pipeline_device::PipelineDevice<'_>,
         resources: &mut GpuResources,
-        encoder: &mut crate::frame::encoder::FrameEncoder,
+        encoder: &mut crate::device::encoder::FrameEncoder,
         nodes: &[MaskNode],
         edges: &[MaskEdge],
         mut mapping: MaskMapping,

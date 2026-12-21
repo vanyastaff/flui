@@ -21,8 +21,8 @@ use smallvec::SmallVec;
 
 use crate::{
     error::{Error, GeometryError},
-    filters::resample::{ResampleFilter, device_map},
     record::command_ir::{ImageFilterPass, MorphOp, RecordError},
+    record::resample::{ResampleFilter, device_map},
 };
 
 /// The most leaves a filter chain lowers to. The chain is the user's: past

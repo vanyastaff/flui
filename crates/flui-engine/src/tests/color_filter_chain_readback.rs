@@ -20,10 +20,10 @@ use flui_painting::{
 };
 
 use crate::{
-    frame::encoder::{FrameEncoder, GpuWork},
+    device::encoder::{FrameEncoder, GpuWork},
     painter::FramePainter,
-    pipelines::deferred::DeferredPipeline,
     record::command_ir::{GammaDirection, LayerFilter, LayerFilterChain},
+    replay::pipeline_deferred::DeferredPipeline,
 };
 
 const SIDE: u32 = 32;

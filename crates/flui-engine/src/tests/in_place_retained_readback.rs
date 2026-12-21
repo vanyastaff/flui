@@ -17,12 +17,12 @@ use flui_painting::scene3d::{
 use flui_painting::styling::Color;
 
 use crate::blit::SurfaceBlitter;
+use crate::device::clear::ClearColor;
 use crate::device::domain::PreparedIrLimits;
+use crate::device::encoder::FrameEncoder;
+use crate::device::phases::PhaseClock;
 use crate::error::Error;
-use crate::frame::clear::ClearColor;
 use crate::frame::damage::FramePlan;
-use crate::frame::encoder::FrameEncoder;
-use crate::frame::phases::PhaseClock;
 use crate::frame::protocol::{FrameMeasure, FrameProtocol, FrameTarget};
 use crate::headless::RefusedCall;
 use crate::painter::FramePainter;

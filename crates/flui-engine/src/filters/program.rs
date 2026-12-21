@@ -8,13 +8,11 @@ use flui_foundation::geometry::Rect;
 use flui_painting::paint::{BlendMode, FilterQuality, FragmentShader, TileMode};
 
 use crate::{
+    device::pipeline_device::PipelineDevice,
     graph::PassTarget,
-    pipelines::{
-        fragment_program::{
-            FragmentProgramHostUniforms, FragmentProgramPipelines, FragmentProgramSlot,
-            ProgramGeometry, ProgramUse,
-        },
-        set::PipelineSet,
+    pipelines::fragment_program::{
+        FragmentProgramHostUniforms, FragmentProgramPipelines, FragmentProgramSlot,
+        ProgramGeometry, ProgramUse,
     },
     record::command_ir::{FilterFrame, ProgramFilterPass},
     resources::GpuResources,
@@ -83,7 +81,7 @@ pub(crate) fn resolve_program_slots(
                         flags |= FragmentProgramSlot::FLAG_NEAREST;
                     }
                     let (inv_row0, inv_row1) =
-                        crate::replay::invert_3x3_affine(img_shader.transform);
+                        crate::record::stage_geometry::invert_3x3_affine(img_shader.transform);
                     Ok((
                         FragmentProgramSlot {
                             atlas_uv: entry.uv_rect.unwrap_or([0.0, 0.0, 1.0, 1.0]),
@@ -209,7 +207,7 @@ pub(crate) fn build_program_bind_group(
 /// (missing slot image or pipeline compilation failure, ADR-0467 §3).
 #[expect(
     clippy::too_many_arguments,
-    reason = "matches the other filter pass encoders in `filters::chain`"
+    reason = "matches the other filter pass encoders in `replay::filter_chain`"
 )]
 pub(crate) fn apply_program_filter(
     pass: &ProgramFilterPass,
@@ -219,17 +217,17 @@ pub(crate) fn apply_program_filter(
     input: FilterFrame,
     output: FilterFrame,
     target: &PassTarget,
-    pipelines: &mut PipelineSet,
+    fragment_programs: Option<(PipelineDevice<'_>, &mut FragmentProgramPipelines)>,
     resources: &mut GpuResources,
     device: &Arc<wgpu::Device>,
-    encoder: &mut crate::frame::encoder::FrameEncoder,
+    encoder: &mut crate::device::encoder::FrameEncoder,
     viewport_bind_group: &wgpu::BindGroup,
     clip_table_bind_group: &wgpu::BindGroup,
 ) -> bool {
     let Some(slots) = resolve_program_slots(&pass.shader, resources) else {
         return false;
     };
-    let Some((gpu_dev, frag_pipes)) = pipelines.fragment_programs_on(device) else {
+    let Some((gpu_dev, frag_pipes)) = fragment_programs else {
         tracing::warn!(
             program = pass.shader.program().label(),
             "fragment program filter pipelines unavailable for target format"

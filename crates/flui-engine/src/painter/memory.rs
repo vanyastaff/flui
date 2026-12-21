@@ -33,11 +33,9 @@ impl FramePainter {
                 uniforms,
                 images,
                 external_textures,
-                luts,
-                scenes,
-                scene_images,
             ],
         ) = self.resources.memory_holders();
+        let [luts, scenes, scene_images] = self.replay_resources.memory_holders();
         let mut holders: [&mut dyn MemoryHolder; 14] = [
             layers,
             sample_attachments,
@@ -202,7 +200,7 @@ impl FramePainter {
             self.pipelines.reclaim_fragment_programs();
             self.state.clear_clip_pool();
             self.batcher.reclaim_scratch();
-            self.resources.release_scene3d_scratch();
+            self.replay_resources.release_scene3d_scratch();
             self.overlay_marks.shrink();
         }
         self.follow_eviction();
@@ -260,7 +258,8 @@ impl FramePainter {
     /// the layer pool, so its idle textures can go, and drops the replay's
     /// bindings and scratch, which the next frame builds again.
     fn return_frame_textures(&mut self) {
-        self.resources.release_frame_graph();
+        self.replay_resources
+            .reclaim(self.resources.layer_texture_pool_mut());
         let replay = &mut self.replay;
         replay.reclaim(self.resources.layer_texture_pool_mut());
     }

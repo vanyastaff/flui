@@ -83,7 +83,7 @@ pub(crate) const GRADIENT_FOLDED_MODE_SHIFT: u32 = 8;
 /// draw's mode (ADR-0456 §2); none for a mode that does not fold.
 #[must_use]
 pub(crate) fn folded_mode_flags(blend: flui_painting::paint::BlendMode) -> u32 {
-    crate::pipelines::variants::folded_mode_number(blend) << GRADIENT_FOLDED_MODE_SHIFT
+    crate::shaders::keys::folded_mode_number(blend) << GRADIENT_FOLDED_MODE_SHIFT
 }
 
 /// Pack `TileMode` (`bits 0..2`) and `GradientColorSpace` (`bits 2..4`) into `@location(5).w`.

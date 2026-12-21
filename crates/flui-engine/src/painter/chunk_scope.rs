@@ -13,11 +13,11 @@ use flui_foundation::LayerFault;
 use flui_foundation::geometry::{Point, Rect};
 
 use super::{FramePainter, RecordTarget};
-use crate::layers::compositor::{LayerCompositor, LayerFloor};
 use crate::pixel_space::RootRect;
 use crate::record::budget::{Charges, ScopeFault};
 use crate::record::cache::{ChunkOrigin, RecordingKey, SegmentMark};
 use crate::record::command_ir::{DrawItem, DrawSegment};
+use crate::record::compositor::{LayerCompositor, LayerFloor};
 use crate::record::pixel_shift::PixelOrigin;
 use crate::record::state_stack::{ResolvedClip, StateMark};
 

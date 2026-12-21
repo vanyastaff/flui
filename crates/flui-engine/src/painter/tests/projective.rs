@@ -80,8 +80,7 @@ fn a_projective_layer_records_a_supersampled_group_bounded_by_its_projected_corn
     );
 
     painter
-        .resources
-        .lower_frame(
+        .lower_frame_for_test(
             &mut items,
             crate::graph::frame::FrameAttachment {
                 origin: AttachmentOrigin::ROOT,
@@ -99,7 +98,7 @@ fn a_projective_layer_records_a_supersampled_group_bounded_by_its_projected_corn
         op.stage.is_some(),
         "the group is a stage of the frame graph"
     );
-    painter.resources.release_frame_graph();
+    painter.release_frame_graph_for_test();
 }
 
 #[test]

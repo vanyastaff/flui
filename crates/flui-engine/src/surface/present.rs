@@ -307,29 +307,6 @@ where
 /// DirectComposition
 /// (`CreateSwapChainForComposition` + an auto-created `IDCompositionVisual`)
 /// instead of the default `CreateSwapChainForHwnd` redirection-bitmap path.
-///
-/// The HWND redirection bitmap + flip-model swapchain have no synchronization
-/// between the swapchain flip and the window-rect change during a live resize,
-/// so DWM stretches the in-flight back buffer to the new rect — the root cause
-/// of resize "wobble" (confirmed: not fixable via present_mode / frame_latency /
-/// DwmFlush / WM_SIZE timing — see winit#786, wgpu#2869, and the hardcoded
-/// `DXGI_SCALING_STRETCH` in wgpu-hal dx12). Compositing through a DComp visual
-/// lets DWM own the transform, which removes the stretch and gives smooth resize.
-///
-/// Opt out with `FLUI_DX12_NO_DCOMP=1` (RenderDoc cannot capture a composition
-/// swapchain, so GPU-debugging the present path needs the plain HWND path).
-pub(crate) fn dx12_options() -> wgpu::Dx12BackendOptions {
-    if std::env::var_os("FLUI_DX12_NO_DCOMP").is_some() {
-        tracing::debug!("DX12 DComp presentation disabled via FLUI_DX12_NO_DCOMP");
-        wgpu::Dx12BackendOptions::default()
-    } else {
-        wgpu::Dx12BackendOptions {
-            presentation_system: wgpu::Dx12SwapchainKind::DxgiFromVisual,
-            ..Default::default()
-        }
-    }
-}
-
 /// A window slot's side of [`FrameProtocol::run`]: the swapchain
 /// frame's clear, content and blit, over the context's painter and offscreen
 /// blit, borrowed apart from the slot's frame protocol.
@@ -343,7 +320,7 @@ pub(crate) struct SwapchainFrame<'a> {
     pub(crate) scene: &'a flui_layer::Scene,
     /// What every clear of the frame writes: the full clear, a partial
     /// frame's damage clear and the present blit's (ADR-0469 §2).
-    pub(crate) clear: crate::frame::clear::ClearColor,
+    pub(crate) clear: crate::device::clear::ClearColor,
 }
 
 impl crate::frame::protocol::FrameSteps for SwapchainFrame<'_> {
@@ -357,7 +334,7 @@ impl crate::frame::protocol::FrameSteps for SwapchainFrame<'_> {
         _intermediate_active: bool,
         partial: Option<&flui_layer::Region>,
         reads: crate::record::cache::CachePolicy,
-        encoder: &mut crate::frame::encoder::FrameEncoder,
+        encoder: &mut crate::device::encoder::FrameEncoder,
     ) -> Result<crate::frame::protocol::RasterCounters> {
         // The images of the frame are sampled for the headroom the blit maps
         // to: one value of the slot's configuration (ADR-0477 §2).
@@ -380,7 +357,7 @@ impl crate::frame::protocol::FrameSteps for SwapchainFrame<'_> {
         // and backdrop-filter.  The `view_only` fallback in `flush_opacity_layer`
         // is only reached from benches/tests that construct a bare TextureView
         // without a backing texture — see the reshaped fallback comments there.
-        let frame_target = crate::frame::RenderTarget::sampleable(render_view, render_texture);
+        let frame_target = crate::device::RenderTarget::sampleable(render_view, render_texture);
         let initial_load = if partial.is_none() {
             wgpu::LoadOp::Clear(self.clear.wgpu())
         } else {
@@ -395,7 +372,7 @@ impl crate::frame::protocol::FrameSteps for SwapchainFrame<'_> {
         retained: &wgpu::Texture,
         surface: &wgpu::Texture,
         view: &wgpu::TextureView,
-        encoder: &mut crate::frame::encoder::FrameEncoder,
+        encoder: &mut crate::device::encoder::FrameEncoder,
     ) -> Result<Arc<crate::device::domain::PreparedPermit>> {
         self.offscreen.encode_presentation(
             retained,
@@ -408,7 +385,7 @@ impl crate::frame::protocol::FrameSteps for SwapchainFrame<'_> {
 
     fn submit(
         &mut self,
-        encoder: crate::frame::encoder::FrameEncoder,
+        encoder: crate::device::encoder::FrameEncoder,
         permits: crate::device::domain::SubmissionPermits,
     ) -> Result<()> {
         self.painter
@@ -442,13 +419,13 @@ impl crate::frame::protocol::FrameSteps for SwapchainFrame<'_> {
         recorded_tint_phase: u8,
         damage: crate::blit::overlay::OverlayDamage<'_>,
         target: crate::frame::protocol::FrameTarget<'_>,
-        encoder: &mut crate::frame::encoder::FrameEncoder,
+        encoder: &mut crate::device::encoder::FrameEncoder,
     ) -> crate::blit::overlay::OverlayEncoded {
-        crate::frame::protocol::encode_frame_overlays(
+        crate::blit::overlay::encode_frame_overlays(
             (self.painter, self.offscreen, self.output),
             (overlays, recorded_tint_phase),
             damage,
-            target,
+            (target.view, target.texture.format(), target.size),
             encoder,
         )
     }

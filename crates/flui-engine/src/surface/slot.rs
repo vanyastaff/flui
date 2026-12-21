@@ -16,15 +16,15 @@ use flui_layer::{DamageRegion, Scene};
 use flui_platform::{DisplayColor, FramePacing, SurfaceTarget};
 
 #[cfg(feature = "testing")]
-use crate::testing::{AcquireScript, ScriptedAcquire};
+use crate::surface::scripted::{AcquireScript, ScriptedAcquire};
 use crate::{
     blit::SurfaceBlitter,
+    device::color::{ColorRequest, OutputEncoding, ResolvedSurfaceColor, SurfaceColor},
     error::{Error, Result},
-    executor::PresentOutcome,
+    frame::PresentOutcome,
     frame::present_damage::PresentDamage,
-    frame::protocol::{FontSource, FrameProtocol},
-    painter::FramePainter,
-    surface::color::{ColorRequest, OutputEncoding, ResolvedSurfaceColor, SurfaceColor},
+    frame::protocol::FrameProtocol,
+    painter::{FontSource, FramePainter},
     surface::factory::PendingSurface,
     surface::lease::SurfaceLease,
     surface::pacing::{FrameLatency, SwapChoice},
@@ -33,6 +33,29 @@ use crate::{
         acquire_surface_texture_with,
     },
 };
+
+/// Whether a lent scene keeps or clears fonts registered by earlier lent
+/// scenes before rendering.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "font state on a lent render is either kept or reset"
+)]
+pub enum FontReset {
+    /// Retain fonts registered by earlier lent scenes.
+    #[default]
+    Keep,
+    /// Clear fonts registered by earlier lent scenes before rendering.
+    Reset,
+}
+
+impl FontReset {
+    /// Whether fonts from earlier lent scenes should be cleared.
+    #[must_use]
+    pub const fn should_reset(self) -> bool {
+        matches!(self, Self::Reset)
+    }
+}
 
 /// The context's parts a window slot works with.
 pub(crate) struct SlotDevice<'a> {
@@ -150,7 +173,7 @@ pub(crate) struct WindowSlot {
     /// What each frame drawn to the surface cleared to, in order, kept for a
     /// test.
     #[cfg(all(test, feature = "testing"))]
-    presented_clears: Vec<crate::frame::clear::ClearColor>,
+    presented_clears: Vec<crate::device::clear::ClearColor>,
     /// What the surface offers instead of what the adapter reports, in a test
     /// of a configuration the no-op adapter cannot offer (an HDR pair).
     #[cfg(feature = "testing")]
@@ -161,7 +184,7 @@ pub(crate) struct WindowSlot {
     /// What each configure in a mode other than `Fifo` answers instead of the
     /// device, in a test; `None` keeps the device's answer.
     #[cfg(all(test, feature = "testing"))]
-    pub(crate) configure_script: Option<crate::testing::ScriptedConfigure>,
+    pub(crate) configure_script: Option<crate::surface::scripted::ScriptedConfigure>,
 }
 
 impl WindowSlot {
@@ -739,7 +762,7 @@ impl WindowSlot {
         frame: FrameStamp,
         timestamps: Option<&mut crate::device::timestamps::GpuTimestamps>,
         error_scopes: Option<&mut crate::device::error_scopes::FrameScopeCollector>,
-        clock: &mut crate::frame::phases::PhaseClock,
+        clock: &mut crate::device::phases::PhaseClock,
     ) -> Result<PresentOutcome> {
         self.frame.begin_frame();
         self.frame.apply_damage(damage);
@@ -770,8 +793,8 @@ impl WindowSlot {
         painter: &mut FramePainter,
         offscreen: &mut SurfaceBlitter,
         scene: &Scene,
-        font_reset: crate::executor::FontReset,
-        clock: &mut crate::frame::phases::PhaseClock,
+        font_reset: FontReset,
+        clock: &mut crate::device::phases::PhaseClock,
     ) -> Result<PresentOutcome> {
         struct UnmanagedGuard<'a>(&'a mut WindowSlot);
         impl Drop for UnmanagedGuard<'_> {
@@ -808,9 +831,9 @@ impl WindowSlot {
         frame: Option<FrameStamp>,
         timestamps: Option<&mut crate::device::timestamps::GpuTimestamps>,
         mut error_scopes: Option<&mut crate::device::error_scopes::FrameScopeCollector>,
-        clock: &mut crate::frame::phases::PhaseClock,
+        clock: &mut crate::device::phases::PhaseClock,
     ) -> Result<PresentOutcome> {
-        use crate::frame::phases::Phase;
+        use crate::device::phases::Phase;
 
         // A frame draws only to a surface the slot holds configured. The
         // acquisition below borrows both, so it is never asked of a slot that
@@ -1120,7 +1143,9 @@ fn configure_falling(
     mut config: wgpu::SurfaceConfiguration,
     mut swap: SwapChoice,
     modes: &ModeOffer,
-    #[cfg(all(test, feature = "testing"))] script: Option<&crate::testing::ScriptedConfigure>,
+    #[cfg(all(test, feature = "testing"))] script: Option<
+        &crate::surface::scripted::ScriptedConfigure,
+    >,
 ) -> (wgpu::SurfaceConfiguration, SwapChoice) {
     loop {
         let mode = config.present_mode;
@@ -1305,7 +1330,7 @@ fn frame_clear(
     background: flui_layer::SceneBackground,
     alpha_mode: wgpu::CompositeAlphaMode,
     warned: &mut bool,
-) -> crate::frame::clear::ClearColor {
+) -> crate::device::clear::ClearColor {
     let shows_backdrop = alpha_mode == wgpu::CompositeAlphaMode::PreMultiplied;
     if background.is_transparent() && !shows_backdrop && !std::mem::replace(warned, true) {
         tracing::warn!(
@@ -1315,7 +1340,7 @@ fn frame_clear(
             "the surface cannot show a transparent background; it clears to the fallback colour"
         );
     }
-    crate::frame::clear::ClearColor::of(background, shows_backdrop)
+    crate::device::clear::ClearColor::of(background, shows_backdrop)
 }
 
 /// Whether the context's adapter presents to the surface `lease` holds.
@@ -1392,7 +1417,7 @@ struct Acquire<'a, 'g> {
     scripted_only_surface: bool,
     /// What each configure answers instead of the device, in a test.
     #[cfg(all(test, feature = "testing"))]
-    configure_script: Option<&'a crate::testing::ScriptedConfigure>,
+    configure_script: Option<&'a crate::surface::scripted::ScriptedConfigure>,
 }
 
 impl SurfaceAcquireBackend for Acquire<'_, '_> {
@@ -1407,7 +1432,7 @@ impl SurfaceAcquireBackend for Acquire<'_, '_> {
                 wgpu::TextureUsages::empty()
             };
             let texture = || {
-                SwapchainTexture::Scripted(crate::testing::scripted_surface_texture(
+                SwapchainTexture::Scripted(crate::surface::scripted::scripted_surface_texture(
                     self.gpu.device,
                     &*self.config,
                     extra_usage,
@@ -1484,7 +1509,7 @@ impl WindowSlot {
 impl WindowSlot {
     /// What each frame drawn to the surface since the last call cleared to,
     /// in order.
-    pub(crate) fn take_presented_clears(&mut self) -> Vec<crate::frame::clear::ClearColor> {
+    pub(crate) fn take_presented_clears(&mut self) -> Vec<crate::device::clear::ClearColor> {
         std::mem::take(&mut self.presented_clears)
     }
 

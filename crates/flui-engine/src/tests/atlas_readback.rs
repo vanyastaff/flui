@@ -364,7 +364,7 @@ fn newly_uploaded_textures_survive_same_frame_maintenance_and_1x1_forced_mip_iso
         )
         .expect("record standalone image");
     }
-    let mut enc = crate::frame::encoder::FrameEncoder::new(&device, None);
+    let mut enc = crate::device::encoder::FrameEncoder::new(&device, None);
     painter
         .render_to_texture(&target, &mut enc)
         .expect("render standalone image");
@@ -397,7 +397,7 @@ fn newly_uploaded_textures_survive_same_frame_maintenance_and_1x1_forced_mip_iso
             &Paint::stroke(color, 2.0),
         );
     }
-    let mut tess_enc = crate::frame::encoder::FrameEncoder::new(&device, None);
+    let mut tess_enc = crate::device::encoder::FrameEncoder::new(&device, None);
     painter
         .render_to_texture_with_load(
             &target,
@@ -444,7 +444,7 @@ fn newly_uploaded_textures_survive_same_frame_maintenance_and_1x1_forced_mip_iso
         &Paint::stroke(Color::rgb(0, 255, 0), 4.0),
     );
     painter.restore();
-    let mut mc_enc = crate::frame::encoder::FrameEncoder::new(&device, None);
+    let mut mc_enc = crate::device::encoder::FrameEncoder::new(&device, None);
     painter
         .render_to_texture(&target, &mut mc_enc)
         .expect("render distinct rounded-clip tess batches");
@@ -483,7 +483,7 @@ fn newly_uploaded_textures_survive_same_frame_maintenance_and_1x1_forced_mip_iso
         );
         painter.restore();
     }
-    let mut ten_enc = crate::frame::encoder::FrameEncoder::new(&device, None);
+    let mut ten_enc = crate::device::encoder::FrameEncoder::new(&device, None);
     painter
         .render_to_texture_with_load(
             &target,
@@ -551,7 +551,7 @@ fn reclaimed_atlas_slot_does_not_bleed_evicted_pixels_on_left_or_top_edges() {
         BlendMode::SrcOver,
     );
     painter.restore();
-    let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+    let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
     painter
         .render_to_texture(&target, &mut encoder)
         .expect("render rotated green sprite");

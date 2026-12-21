@@ -7,13 +7,11 @@
 use std::sync::Arc;
 
 use crate::{
-    device::domain::DeviceDomain,
+    device::{clear::ClearColor, domain::DeviceDomain, encoder::FrameEncoder},
     error::{Error, Result},
     executor::PresentOutcome,
     frame::{
-        clear::ClearColor,
         damage::FramePlan,
-        encoder::FrameEncoder,
         protocol::{
             FontSource, FrameMeasure, FrameProtocol, FrameSteps, FrameTarget, RasterCounters,
         },
@@ -277,11 +275,11 @@ impl FrameSteps for OffscreenFrame<'_> {
         target: FrameTarget<'_>,
         encoder: &mut FrameEncoder,
     ) -> crate::blit::overlay::OverlayEncoded {
-        crate::frame::protocol::encode_frame_overlays(
+        crate::blit::overlay::encode_frame_overlays(
             (self.painter, self.offscreen, self.output),
             (overlays, recorded_tint_phase),
             damage,
-            target,
+            (target.view, target.texture.format(), target.size),
             encoder,
         )
     }

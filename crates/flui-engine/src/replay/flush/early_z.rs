@@ -547,8 +547,8 @@ impl super::GpuReplay {
         queue: &Arc<wgpu::Queue>,
         pipelines: &PipelineSet,
         resources: &mut GpuResources,
-        encoder: &mut crate::frame::encoder::FrameEncoder,
-        target: crate::frame::RenderTarget<'_>,
+        encoder: &mut crate::device::encoder::FrameEncoder,
+        target: crate::device::RenderTarget<'_>,
         initial_load: wgpu::LoadOp<wgpu::Color>,
     ) -> crate::error::Result<bool> {
         if segment.rect_batch.is_empty() || (segment.rect_batch.len() < 4 && segment.runs.len() < 2)
@@ -748,8 +748,7 @@ impl super::GpuReplay {
                     return Err(crate::error::Error::PreparedResourceLimit {
                         resource: "gradient stop bytes",
                         requested: stops.len(),
-                        limit: max_rows as usize
-                            * crate::pipelines::effects::GRADIENT_STOP_ROW_BYTES,
+                        limit: max_rows as usize * crate::shaders::keys::GRADIENT_STOP_ROW_BYTES,
                     });
                 };
                 let (binding, base_stop) = self.gradient_stops.prepare_segment(

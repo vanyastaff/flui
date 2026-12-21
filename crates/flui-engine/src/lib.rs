@@ -168,7 +168,6 @@ mod pixel_space;
 mod record;
 mod replay;
 mod resources;
-mod scene3d;
 mod shaders;
 pub mod surface;
 
@@ -192,8 +191,11 @@ pub use device::{GpuBackend, GpuInit};
 pub use error::{Error, ExternalTextureError, GeometryError, Result};
 #[cfg(not(target_arch = "wasm32"))]
 pub use executor::ExecutorHandle;
-pub use executor::{RasterExecutor, RasterPlacement, RasterSender};
+pub use executor::{RasterPlacement, RasterSender};
 pub use gpu_context::GpuContext;
+/// The raster executor over one backend, defaulting to [`GpuContext`]
+/// (ADR-0305, ADR-0458 §3 M16).
+pub type RasterExecutor<B = GpuContext> = executor::RasterExecutor<B>;
 pub use headless::HeadlessRenderer;
 pub use pipelines::fragment_program::{ProgramUse, validate_program as validate_fragment_program};
 pub use pipelines::registered::{MAX_REGISTERED_PROGRAMS, ProgramDraws};

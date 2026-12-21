@@ -70,7 +70,7 @@ const WARMED_LINE: &str = "native-linux pipeline warm-up idle";
 
 /// The target of the engine's report that its pipeline warm-up has built every
 /// order and waits for the next, which the worker thread sends.
-const WARMUP_TARGET: &str = "flui_engine::pipelines::warmup";
+const WARMUP_TARGET: &str = "flui_engine::replay::pipeline_warmup";
 
 /// Every display server variable a session can name; the child's session
 /// names only the server its case started.

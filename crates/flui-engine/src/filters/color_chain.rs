@@ -15,7 +15,7 @@ use crate::{
 };
 
 /// Maximum number of [`LayerFilter`] stages fused into one render pass.
-pub(crate) const MAX_FUSED_COLOR_FILTERS: usize = 8;
+pub(crate) use crate::record::stage_geometry::{MAX_FUSED_COLOR_FILTERS, fused_pass_count};
 
 const STAGE_KIND_MATRIX: u32 = 0;
 const STAGE_KIND_MODE: u32 = 1;
@@ -92,17 +92,6 @@ fn encode_stage(filter: LayerFilter) -> ColorChainStage {
     }
 }
 
-/// Number of render passes `layer_chain` / `fold_layer_filter_chain` emits for
-/// `filter_count` consecutive [`LayerFilter`]s.
-#[inline]
-pub(crate) const fn fused_pass_count(filter_count: usize) -> usize {
-    if filter_count <= 1 {
-        filter_count
-    } else {
-        filter_count.div_ceil(MAX_FUSED_COLOR_FILTERS)
-    }
-}
-
 /// Render pipeline for the fused colour-filter chain pass.
 #[derive(Clone)]
 pub(crate) struct ColorChainPipeline {
@@ -114,7 +103,7 @@ pub(crate) struct ColorChainPipeline {
 impl ColorChainPipeline {
     /// Build the pipeline for `surface_format`.
     pub(crate) fn new(
-        gpu: crate::pipelines::PipelineDevice<'_>,
+        gpu: crate::device::pipeline_device::PipelineDevice<'_>,
         surface_format: wgpu::TextureFormat,
         samplers: &crate::filters::pass::FilterSamplers,
     ) -> Self {
@@ -182,7 +171,7 @@ pub(crate) fn apply_color_chain(
     pipeline: &ColorChainPipeline,
     uniform_pool: &mut UniformPool,
     device: &wgpu::Device,
-    encoder: &mut crate::frame::encoder::FrameEncoder,
+    encoder: &mut crate::device::encoder::FrameEncoder,
 ) {
     debug_assert!(
         !filters.is_empty() && filters.len() <= MAX_FUSED_COLOR_FILTERS,

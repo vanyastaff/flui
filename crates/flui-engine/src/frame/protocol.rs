@@ -12,11 +12,11 @@ use crate::device::domain::DeviceDomain;
 use flui_foundation::geometry::Rect;
 use std::sync::Arc;
 
-use crate::blit::overlay::{OverlayDamage, OverlayEncoded, OverlayPass};
 use crate::error::{Error, Result};
 use crate::frame::damage::{DamageTracker, FramePlan, OverlayCover, OwedDamage, plan_frame};
 use crate::frame::present_damage::PresentDamage;
 use crate::frame::retained_target::RetainedTarget;
+use crate::painter::overlay_marks::{OverlayDamage, OverlayEncoded};
 use flui_foundation::DebugOverlays;
 
 pub use flui_foundation::RasterCounters;
@@ -39,9 +39,9 @@ pub(crate) fn record_frame_content(
     scene: &flui_layer::Scene,
     partial: Option<&flui_layer::Region>,
     reads: crate::record::cache::CachePolicy,
-    clear: crate::frame::clear::ClearColor,
+    clear: crate::device::clear::ClearColor,
 ) -> Result<RasterCounters> {
-    let _phase = crate::frame::phases::Phase::Record.span().entered();
+    let _phase = crate::device::phases::Phase::Record.span().entered();
     let started = web_time::Instant::now();
     let recorded = record_passes(painter, scene, partial, reads, clear);
     painter.content_phases_mut().record(started.elapsed());
@@ -86,7 +86,7 @@ fn record_passes(
     scene: &flui_layer::Scene,
     partial: Option<&flui_layer::Region>,
     reads: crate::record::cache::CachePolicy,
-    clear: crate::frame::clear::ClearColor,
+    clear: crate::device::clear::ClearColor,
 ) -> Result<RasterCounters> {
     use crate::layers::dispatcher::LayerDispatcher;
 
@@ -160,7 +160,7 @@ pub(crate) trait FrameSteps {
         retained: bool,
         partial: Option<&flui_layer::Region>,
         reads: crate::record::cache::CachePolicy,
-        encoder: &mut crate::frame::encoder::FrameEncoder,
+        encoder: &mut crate::device::encoder::FrameEncoder,
     ) -> Result<RasterCounters>;
 
     /// Copies the whole retained texture onto the surface's view.
@@ -169,13 +169,13 @@ pub(crate) trait FrameSteps {
         retained: &wgpu::Texture,
         surface: &wgpu::Texture,
         view: &wgpu::TextureView,
-        encoder: &mut crate::frame::encoder::FrameEncoder,
+        encoder: &mut crate::device::encoder::FrameEncoder,
     ) -> Result<Arc<crate::device::domain::PreparedPermit>>;
 
     /// Transfers all prepared ownership with the complete ordered frame.
     fn submit(
         &mut self,
-        encoder: crate::frame::encoder::FrameEncoder,
+        encoder: crate::device::encoder::FrameEncoder,
         permits: crate::device::domain::SubmissionPermits,
     ) -> Result<()>;
 
@@ -208,42 +208,12 @@ pub(crate) trait FrameSteps {
         recorded_tint_phase: u8,
         damage: OverlayDamage<'_>,
         target: FrameTarget<'_>,
-        encoder: &mut crate::frame::encoder::FrameEncoder,
+        encoder: &mut crate::device::encoder::FrameEncoder,
     ) -> OverlayEncoded;
 
     /// The painter the content step draws with, which the frame lends its
     /// pass scopes and from which it reads what its content measured.
     fn painter(&mut self) -> &mut crate::painter::FramePainter;
-}
-
-/// Shared [`FrameSteps::overlay`] lowering over a frame's painter, blitter and
-/// output colour encoding.
-pub(crate) fn encode_frame_overlays(
-    (painter, blitter, output): (
-        &crate::painter::FramePainter,
-        &mut crate::blit::SurfaceBlitter,
-        crate::surface::color::OutputEncoding,
-    ),
-    (overlays, recorded_tint_phase): (DebugOverlays, u8),
-    damage: OverlayDamage<'_>,
-    target: FrameTarget<'_>,
-    encoder: &mut crate::frame::encoder::FrameEncoder,
-) -> OverlayEncoded {
-    let marks = painter.overlay_marks();
-    blitter.encode_debug_overlay(
-        OverlayPass {
-            overlays,
-            recorded_tint_phase,
-            damage,
-            recorded: marks.recorded(),
-            layer_bounds: marks.layer_bounds(),
-            surface_view: target.view,
-            surface_format: target.texture.format(),
-            size: target.size,
-            output,
-        },
-        encoder,
-    )
 }
 
 /// What measures one frame (ADR-0459) and collects its asynchronous GPU error
@@ -256,7 +226,7 @@ pub(crate) struct FrameMeasure<'a> {
         flui_foundation::FrameEpoch,
     )>,
     pub(crate) error_scopes: Option<&'a mut crate::device::error_scopes::FrameScopeCollector>,
-    pub(crate) clock: &'a mut crate::frame::phases::PhaseClock,
+    pub(crate) clock: &'a mut crate::device::phases::PhaseClock,
 }
 
 struct FrameCleanup<'a, S: FrameSteps>(&'a mut S);
@@ -271,21 +241,7 @@ impl<S: FrameSteps> Drop for FrameCleanup<'_, S> {
     }
 }
 
-/// Font blob ids are local to the image that shapes a scene.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FontSource {
-    Ordinary,
-    Plugin,
-}
-
-impl FontSource {
-    pub(crate) fn rasterizer(self) -> flui_painting::glyphs::FontRasterizer {
-        match self {
-            Self::Ordinary => flui_painting::glyphs::FontRasterizer::new(),
-            Self::Plugin => flui_painting::glyphs::FontRasterizer::with_owned_fonts(),
-        }
-    }
-}
+pub(crate) use crate::painter::FontSource;
 
 /// The texture a frame ends in: the surface's view and texture, and the
 /// working format and size its content renders in, which a retained frame's
@@ -820,7 +776,7 @@ const RASTER_RESET: flui_layer::FullReason =
 type FrameWork = (
     RasterCounters,
     bool,
-    crate::frame::encoder::GpuWork,
+    crate::device::encoder::GpuWork,
     OverlayCover,
     bool,
 );
@@ -843,9 +799,9 @@ fn draw_frame(
         bool,
     ),
 ) -> Result<(FrameWork, Option<crate::device::timestamps::TimedFrame>)> {
-    use crate::frame::phases::Phase;
+    use crate::device::phases::Phase;
 
-    let mut encoder = crate::frame::encoder::FrameEncoder::new(
+    let mut encoder = crate::device::encoder::FrameEncoder::new(
         domain.device(),
         Some("FLUI Complete Frame Encoder"),
     );
@@ -979,15 +935,15 @@ fn encode_frame(
     domain: &Arc<DeviceDomain>,
     target: FrameTarget<'_>,
     steps: &mut impl FrameSteps,
-    clock: &mut crate::frame::phases::PhaseClock,
+    clock: &mut crate::device::phases::PhaseClock,
     reads: crate::record::cache::CachePolicy,
-    encoder: &mut crate::frame::encoder::FrameEncoder,
+    encoder: &mut crate::device::encoder::FrameEncoder,
 ) -> Result<(
     RasterCounters,
     bool,
     crate::device::domain::SubmissionPermits,
 )> {
-    use crate::frame::phases::Phase;
+    use crate::device::phases::Phase;
 
     if matches!(plan, FramePlan::RetainedOverlay) {
         let retained_texture = retained.texture().ok_or(Error::MissingRetainedSource)?;

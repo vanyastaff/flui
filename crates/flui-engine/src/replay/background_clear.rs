@@ -16,11 +16,15 @@
 use std::sync::Arc;
 
 use crate::{
-    frame::{RenderTarget, encoder::CountedPass, encoder::FrameEncoder},
-    pipelines::{set::PipelineSet, variants::Samples},
+    device::{
+        RenderTarget,
+        encoder::{CountedPass, FrameEncoder},
+        samples::Samples,
+    },
     pixel_space::{AttachmentOrigin, TexelRect},
     record::command_ir::BackgroundClearOp,
     replay::GpuReplay,
+    replay::pipeline_set::PipelineSet,
     resources::{GpuResources, uniform_pool::DynamicUniformBinding},
 };
 
@@ -35,7 +39,7 @@ impl BackgroundClearPipeline {
     /// Builds the pipeline that writes into a content target of `format`, at
     /// one sample.
     pub(crate) fn new(
-        gpu: crate::pipelines::PipelineDevice<'_>,
+        gpu: crate::device::pipeline_device::PipelineDevice<'_>,
         format: wgpu::TextureFormat,
     ) -> Self {
         let device = gpu.device();
@@ -145,7 +149,7 @@ impl GpuReplay {
         encoder: &mut FrameEncoder,
         target: RenderTarget<'_>,
         rect: flui_layer::DamageRect,
-        clear: crate::frame::clear::ClearColor,
+        clear: crate::device::clear::ClearColor,
     ) {
         let op = BackgroundClearOp {
             scissor: Some(crate::pixel_space::RootRect::new(

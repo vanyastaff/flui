@@ -32,7 +32,7 @@ fn render(painter: &mut FramePainter, draw: impl FnOnce(&mut Canvas)) -> Vec<u8>
         let mut dispatcher = crate::layers::dispatcher::LayerDispatcher::new(painter);
         crate::layers::routing::dispatch_commands(&list, &mut dispatcher);
     }
-    let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+    let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
     // Rendered to the texture, not its view, so a `Multiply` paint can copy its backdrop.
     painter
         .render_to_texture_with_load(

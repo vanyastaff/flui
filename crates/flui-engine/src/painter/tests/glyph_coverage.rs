@@ -68,7 +68,7 @@ fn render(table: Table, clear: Color, draw: impl FnOnce(&mut FramePainter)) -> (
             .set_coverage_table(&CoverageTable::linear());
     }
     let [r, g, b, a] = clear.to_rgba_f32_array().map(f64::from);
-    let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+    let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
     painter.begin_frame().expect("frame begins");
     draw(&mut painter);
     painter

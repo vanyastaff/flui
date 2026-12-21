@@ -99,7 +99,7 @@ pub(crate) struct AdvancedBlendPipeline {
 impl AdvancedBlendPipeline {
     /// Build the pipeline for `surface_format`.
     pub(crate) fn new(
-        gpu: crate::pipelines::PipelineDevice<'_>,
+        gpu: crate::device::pipeline_device::PipelineDevice<'_>,
         surface_format: wgpu::TextureFormat,
         mask_layout: &wgpu::BindGroupLayout,
         samplers: &crate::filters::pass::FilterSamplers,

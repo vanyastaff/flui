@@ -4,8 +4,8 @@ use crate::pixel_space::AttachmentOrigin;
 use flui_foundation::geometry::Rect;
 use smallvec::SmallVec;
 
-use super::{DrawItem, GroupClip, SealedSegment};
-use crate::filters::resample::{Homography, ResampleFilter};
+use super::{DrawItem, GroupClip, SealedSegment, StageId};
+use crate::record::resample::{Homography, ResampleFilter};
 
 /// Direction of the sRGB gamma transfer function.
 ///
@@ -237,7 +237,7 @@ impl ImageFilterSpec {
 /// maps a pass's input support forward and
 /// [`ImageFilterPass::required_input`] maps its output demand back.
 ///
-/// Adding a new variant requires a match arm in `filters::chain::apply`,
+/// Adding a new variant requires a match arm in `replay::filter_chain::apply`,
 /// which encodes it, and in `pass_target_sizes` and `chain_cost`
 /// (`graph/frame.rs`), which declare its targets and charge it; none has a
 /// `_` arm.
@@ -444,7 +444,7 @@ pub(crate) struct FilterOp {
     pub(crate) fb_dim: (u32, u32),
     /// The frame graph stages the lowering declared for this op (ADR-0429);
     /// `None` until the frame that replays it lowers it.
-    pub(crate) stage: Option<crate::graph::frame::StageId>,
+    pub(crate) stage: Option<StageId>,
 }
 
 impl FilterOp {
@@ -559,7 +559,7 @@ impl ImageFilterPass {
         }
         if let Self::Resample { map, filter } = self {
             let reach = filter.reach();
-            return Ok(crate::filters::resample::mapped_bounds(
+            return Ok(crate::record::resample::mapped_bounds(
                 map.inverse(),
                 input.inflate(reach, reach),
             ));
@@ -590,7 +590,7 @@ impl ImageFilterPass {
         }
         if let Self::Resample { map, filter } = self {
             let reach = filter.reach();
-            return Ok(crate::filters::resample::mapped_bounds(*map, output).inflate(reach, reach));
+            return Ok(crate::record::resample::mapped_bounds(*map, output).inflate(reach, reach));
         }
         let (x, y) = self.support_radius()?;
         Ok(output.inflate(f64::from(x), f64::from(y)))

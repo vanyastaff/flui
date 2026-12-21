@@ -14,7 +14,6 @@ use flui_painting::paint::BlendMode;
 use smallvec::SmallVec;
 
 use crate::{
-    pipelines::variants::PipelineKey,
     record::effects::GradientStop,
     record::instancing::{
         ArcInstance, CircleInstance, EllipticalRectInstance, GlyphInstance, InstanceBatch,
@@ -23,6 +22,7 @@ use crate::{
     },
     record::vertex::Vertex,
     resources::{generation::Generation, texture_cache::TextureKey},
+    shaders::keys::PipelineKey,
 };
 
 mod filter;
@@ -31,6 +31,10 @@ pub(crate) use filter::{
     FilterFrame, FilterOp, GammaDirection, ImageFilterPass, ImageFilterSpec, LayerFilter,
     LayerFilterChain, MorphOp, ProgramFilterPass, ProjectivePass,
 };
+
+/// The stages an op was lowered to, in the frame graph that lowered it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct StageId(pub(crate) u32);
 
 /// A recorded scissor: `None` for no active clip, which is the whole attachment.
 pub(crate) type ScissorRect = Option<crate::pixel_space::RootRect>;
@@ -70,7 +74,7 @@ pub(crate) struct GradientRun {
     pub(crate) mesh: Option<std::ops::Range<u32>>,
     /// Whether this gradient mesh is a non-idempotent stroke requiring
     /// single-coverage depth testing (ADR-0481 §1).
-    pub(crate) single_coverage: crate::pipelines::variants::SingleCoverage,
+    pub(crate) single_coverage: crate::device::samples::SingleCoverage,
 }
 
 /// A recorded span of consecutive instances in one batch arena: a
@@ -116,6 +120,10 @@ pub(crate) fn spans_within<T: InstanceSpan>(
 ///
 /// `vec4` members because WGSL uniform layout aligns them to 16 bytes; the
 /// three arrays are the same values `TessellatedBatch` stores, regrouped.
+const _: () = assert!(
+    std::mem::size_of::<ClipUniform>() as u64 == crate::resources::uniform_pool::CLIP_UNIFORM_BYTES
+);
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct ClipUniform {
@@ -154,9 +162,9 @@ impl ClipUniform {
     /// the mode from it. A key that folds nothing leaves the slot `0`, so an
     /// unclipped batch of it shares the unclipped bind group.
     #[must_use]
-    pub(crate) fn for_key(mut self, key: crate::pipelines::variants::PipelineKey) -> Self {
+    pub(crate) fn for_key(mut self, key: crate::shaders::keys::PipelineKey) -> Self {
         if key.is_alpha_blended() {
-            self.kind[1] = crate::pipelines::variants::folded_mode_number(key.blend_mode());
+            self.kind[1] = crate::shaders::keys::folded_mode_number(key.blend_mode());
         }
         self
     }
@@ -189,7 +197,7 @@ pub(crate) struct TessellatedBatch {
     pub(crate) clip: crate::record::state_stack::ResolvedClip,
     /// Whether this batch is a non-idempotent stroke requiring its own
     /// monotonic single-coverage depth step (ADR-0481 §1 & §2).
-    pub(crate) single_coverage: crate::pipelines::variants::SingleCoverage,
+    pub(crate) single_coverage: crate::device::samples::SingleCoverage,
 }
 
 /// Per-instance GPU data for one draw of a GPU-resident cached path mesh
@@ -278,7 +286,7 @@ pub(crate) struct ResidentMeshBatch {
     /// Number of consecutive instances in this draw call.
     pub(crate) instance_count: u32,
     /// Whether this batch needs a single-coverage depth step (ADR-0481 §2).
-    pub(crate) single_coverage: crate::pipelines::variants::SingleCoverage,
+    pub(crate) single_coverage: crate::device::samples::SingleCoverage,
 }
 
 // ─── Offscreen / layer snapshots ─────────────────────────────────────────────
@@ -355,7 +363,7 @@ pub(crate) struct CachedImageDraw {
     pub(crate) instance: TextureInstance,
     pub(crate) scissor: ScissorRect,
     pub(crate) mode: flui_painting::paint::BlendMode,
-    pub(crate) filter: Option<crate::filters::image_source::ImageSourceFilter>,
+    pub(crate) filter: Option<crate::record::image_source::ImageSourceFilter>,
 }
 
 // ─── Draw segment ─────────────────────────────────────────────────────────────
@@ -901,7 +909,7 @@ impl DrawSegment {
 
     /// Number of `SingleCoverage::Required` draws inside `run`.
     pub(crate) fn run_single_coverage_steps(&self, run: &DrawRun) -> usize {
-        use crate::pipelines::variants::SingleCoverage;
+        use crate::device::samples::SingleCoverage;
         match run {
             DrawRun::Tess(range) => self.tess_batches[range.clone()]
                 .iter()
@@ -932,7 +940,7 @@ impl DrawSegment {
         if self.budget.error().is_some() {
             return;
         }
-        use crate::pipelines::variants::SingleCoverage;
+        use crate::device::samples::SingleCoverage;
         use DrawRun::{
             Arc, CachedImage, Circle, EllipticalRect, ExternalImage, Glyph, LinearGradient,
             RadialGradient, Rect, ResidentMesh, Shadow, SweepGradient, Tess,
@@ -1000,7 +1008,7 @@ impl DrawSegment {
         batch: TessellatedBatch,
         chain: &crate::record::clip_chain::ClipChain,
     ) {
-        use crate::pipelines::variants::SingleCoverage;
+        use crate::device::samples::SingleCoverage;
         let batch_index = self.tess_batches.len();
         let adjacent = batch.single_coverage == SingleCoverage::NotNeeded
             && self.runs.last().is_some_and(|run| {
@@ -1041,7 +1049,7 @@ impl DrawSegment {
         batch: ResidentMeshBatch,
         chain: &crate::record::clip_chain::ClipChain,
     ) {
-        use crate::pipelines::variants::SingleCoverage;
+        use crate::device::samples::SingleCoverage;
         let batch_index = self.resident_mesh_batches.len();
         let adjacent = batch.single_coverage == SingleCoverage::NotNeeded
             && self.runs.last().is_some_and(|run| {
@@ -1127,7 +1135,7 @@ impl DrawSegment {
         scissor: ScissorRect,
         blend: BlendMode,
         mesh: Option<std::ops::Range<u32>>,
-        single_coverage: crate::pipelines::variants::SingleCoverage,
+        single_coverage: crate::device::samples::SingleCoverage,
     ) {
         Self::push_gradient_span(budget, runs, scissor, blend, 1, mesh, single_coverage);
     }
@@ -1142,16 +1150,16 @@ impl DrawSegment {
         blend: BlendMode,
         count: u32,
         mesh: Option<std::ops::Range<u32>>,
-        single_coverage: crate::pipelines::variants::SingleCoverage,
+        single_coverage: crate::device::samples::SingleCoverage,
     ) {
         if budget.has_failed() {
             return;
         }
         if mesh.is_none()
-            && single_coverage == crate::pipelines::variants::SingleCoverage::NotNeeded
+            && single_coverage == crate::device::samples::SingleCoverage::NotNeeded
             && let Some(last) = runs.last_mut()
             && last.mesh.is_none()
-            && last.single_coverage == crate::pipelines::variants::SingleCoverage::NotNeeded
+            && last.single_coverage == crate::device::samples::SingleCoverage::NotNeeded
             && last.scissor == scissor
             && last.blend == blend
         {
@@ -1276,7 +1284,7 @@ pub(crate) struct AdvancedShapeOp {
     pub(crate) device_bounds: Rect<f64>,
     /// The frame graph stage the lowering declared for the foreground
     /// (ADR-0429); `None` until the frame that replays it lowers it.
-    pub(crate) stage: Option<crate::graph::frame::StageId>,
+    pub(crate) stage: Option<StageId>,
 }
 
 /// A path's drop shadow: its silhouette blurred by a Gaussian and composited
@@ -1315,7 +1323,7 @@ pub(crate) struct PathShadowOp {
     pub(crate) record_error: Option<RecordError>,
     /// The frame graph stages the lowering declared for this op (ADR-0429);
     /// `None` until the frame that replays it lowers it.
-    pub(crate) stage: Option<crate::graph::frame::StageId>,
+    pub(crate) stage: Option<StageId>,
 }
 
 // ─── Draw item (top-level ordering enum) ─────────────────────────────────────
@@ -1353,7 +1361,7 @@ pub(crate) enum DrawItem {
     /// Tiled `Shader::Image` or validated user `Shader::Fragment` draw operation.
     ShaderFill(ShaderFillOp),
     /// `3D-in-2D` PBR viewport (`Scene3d`) or `2D-in-3D` perspective card group (`CardScene3d`).
-    Spatial(crate::scene3d::SpatialOp),
+    Spatial(crate::record::spatial::SpatialOp),
 }
 
 /// The clear a pass of a partial frame opens with: every texel of `scissor`
@@ -1393,7 +1401,7 @@ pub(crate) struct ShaderFillOp {
     pub(crate) mesh: Option<ShaderFillMesh>,
     /// Whether this shader fill is a stroked `ShaderFillMesh::Positions`
     /// requiring single-coverage depth testing (ADR-0481 §1 & §3).
-    pub(crate) single_coverage: crate::pipelines::variants::SingleCoverage,
+    pub(crate) single_coverage: crate::device::samples::SingleCoverage,
 }
 
 /// Triangle indices of the 3x3 grid over 4x4 vertices ([`ShaderFillMesh::PastBox`]).
@@ -1452,14 +1460,12 @@ impl ShaderFillMesh {
     }
 
     /// The pipeline geometry that reads these buffers.
-    pub(crate) const fn geometry(&self) -> crate::pipelines::fragment_program::ShaderGeometryKind {
+    pub(crate) const fn geometry(&self) -> crate::shaders::keys::ShaderGeometryKind {
         match self {
             Self::PastBox(_) | Self::Positions { .. } => {
-                crate::pipelines::fragment_program::ShaderGeometryKind::Mesh
+                crate::shaders::keys::ShaderGeometryKind::Mesh
             }
-            Self::Textured { .. } => {
-                crate::pipelines::fragment_program::ShaderGeometryKind::TexturedMesh
-            }
+            Self::Textured { .. } => crate::shaders::keys::ShaderGeometryKind::TexturedMesh,
         }
     }
 }
@@ -1499,7 +1505,7 @@ pub(crate) struct BackdropOp {
     pub(crate) region_pass: u32,
     /// The frame graph stages the lowering declared for this op (ADR-0429);
     /// `None` until the frame that replays it lowers it.
-    pub(crate) stage: Option<crate::graph::frame::StageId>,
+    pub(crate) stage: Option<StageId>,
 }
 
 // ─── Opacity layer ────────────────────────────────────────────────────────────
@@ -1547,5 +1553,5 @@ pub(crate) struct PendingOpacityLayer {
     pub(crate) composite_clip: Option<GroupClip>,
     /// The frame graph stages the lowering declared for the layer
     /// (ADR-0429); `None` until the frame that replays it lowers it.
-    pub(crate) stage: Option<crate::graph::frame::StageId>,
+    pub(crate) stage: Option<StageId>,
 }

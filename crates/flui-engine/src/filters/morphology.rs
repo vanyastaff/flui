@@ -1,6 +1,6 @@
 //! Separable morphological filter: dilate (per-channel max) or erode (per-channel min).
 //!
-//! The only entry point is `apply_morphology`, which `filters::chain::apply`
+//! The only entry point is `apply_morphology`, which `replay::filter_chain::apply`
 //! calls for an `ImageFilterPass::Morph` step of a layer filter's chain or a
 //! backdrop's. Its radius is per axis: the H pass takes `radius[0]`, the V
 //! pass `radius[1]`.
@@ -75,7 +75,7 @@ pub(crate) fn apply_morphology(
     targets: [&PassTarget; 2],
     uniform_pool: &mut UniformPool,
     device: &wgpu::Device,
-    encoder: &mut crate::frame::encoder::FrameEncoder,
+    encoder: &mut crate::device::encoder::FrameEncoder,
 ) {
     let (fb_w, fb_h) = fb_dim;
     let AttachmentOrigin {

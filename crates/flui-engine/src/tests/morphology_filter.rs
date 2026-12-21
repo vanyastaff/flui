@@ -147,10 +147,10 @@ mod gpu_tests {
         painter.draw_rect(content_rect, &Paint::fill(source_color));
         painter.restore_layer();
 
-        let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+        let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
         painter
             .render(
-                crate::frame::RenderTarget::sampleable(&surface_view, &surface_tex),
+                crate::device::RenderTarget::sampleable(&surface_view, &surface_tex),
                 &mut encoder,
             )
             .expect("dilate render must succeed");
@@ -233,10 +233,10 @@ mod gpu_tests {
             "the plan grows the input by the limit: {input_support:?} -> {output_support:?}"
         );
 
-        let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+        let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
         painter
             .render(
-                crate::frame::RenderTarget::sampleable(&surface_view, &surface_tex),
+                crate::device::RenderTarget::sampleable(&surface_view, &surface_tex),
                 &mut encoder,
             )
             .expect("a radius-600 dilate renders");

@@ -918,7 +918,7 @@ fn a_frames_paths_draw_in_its_content_pass() {
             painter.draw_path(&tri, &Paint::fill(Color::RED));
             painter.draw_path(&tri, &Paint::stroke(Color::BLUE, 2.0));
         }
-        let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+        let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
         painter
             .render_to_view_with_load(&view, wgpu::LoadOp::Clear(wgpu::Color::BLACK), &mut encoder)
             .expect("render");

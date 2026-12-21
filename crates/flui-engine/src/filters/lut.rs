@@ -5,9 +5,9 @@ use flui_foundation::MemoryHolderKind;
 use flui_painting::paint::{ColorLut, ColorLutKind};
 
 use crate::{
+    device::pipeline_device::PipelineDevice,
     filters::pass::{FilterSamplers, FullscreenPipelineSpec, create_fullscreen_replace_pipeline},
     graph::PassTarget,
-    pipelines::PipelineDevice,
     resources::GpuResources,
     resources::memory::{DrawTick, DroppedBytes, Evicted, HolderReport, MemoryClass, MemoryHolder},
 };
@@ -373,10 +373,11 @@ fn upload_lut(
 
 /// Disjoint GPU execution borrows for a LUT filter pass.
 pub(crate) struct LutGpuEnv<'a> {
+    pub luts: &'a mut LutCache,
     pub resources: &'a mut GpuResources,
     pub device: &'a wgpu::Device,
     pub queue: &'a wgpu::Queue,
-    pub encoder: &'a mut crate::frame::encoder::FrameEncoder,
+    pub encoder: &'a mut crate::device::encoder::FrameEncoder,
 }
 
 /// Map `source` through `lut` into `target`.
@@ -388,12 +389,14 @@ pub(crate) fn apply_lut(
     env: LutGpuEnv<'_>,
 ) {
     let LutGpuEnv {
+        luts,
         resources,
         device,
         queue,
         encoder,
     } = env;
-    let (cached_lut, uniform_pool, profiler) = resources.lut_and_pools_mut(device, queue, lut);
+    let cached_lut = luts.get_or_upload(device, queue, lut);
+    let (uniform_pool, profiler) = resources.pools_mut();
 
     let uniform_slice = if cached_lut.is_3d {
         let u = Lut3dUniforms {

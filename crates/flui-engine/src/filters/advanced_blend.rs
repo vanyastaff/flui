@@ -113,7 +113,7 @@ pub(crate) fn copy_backdrop_region(
     device_rect: Rect<f64>,
     surface_format: wgpu::TextureFormat,
     resources: &mut GpuResources,
-    encoder: &mut crate::frame::encoder::FrameEncoder,
+    encoder: &mut crate::device::encoder::FrameEncoder,
 ) -> Option<BackdropSample> {
     let surface_size = surface_texture.size();
     let surface_w = surface_size.width;
@@ -195,13 +195,13 @@ pub(crate) fn copy_backdrop_region(
 pub(crate) fn flush_advanced_layer(
     mut op: AdvancedBlendOp<'_>,
     surface_texture: &wgpu::Texture,
-    target: crate::frame::RenderTarget<'_>,
+    target: crate::device::RenderTarget<'_>,
     surface_format: wgpu::TextureFormat,
     viewport_size: (u32, u32),
     pipeline: &AdvancedBlendPipeline,
     resources: &mut GpuResources,
     device: &wgpu::Device,
-    encoder: &mut crate::frame::encoder::FrameEncoder,
+    encoder: &mut crate::device::encoder::FrameEncoder,
     mask_binding: Option<&wgpu::BindGroup>,
     attachment_origin: AttachmentOrigin,
 ) {
@@ -671,7 +671,7 @@ mod synthetic_op_tests {
         let half_mask = clip_fixture(&device, &queue, &mask_layout, Some(128));
         let filter_samplers = crate::filters::pass::FilterSamplers::new(&device);
         let pipeline = AdvancedBlendPipeline::new(
-            crate::pipelines::PipelineDevice::uncached(&device),
+            crate::device::pipeline_device::PipelineDevice::uncached(&device),
             TEST_FORMAT,
             &mask_layout,
             &filter_samplers,
@@ -718,7 +718,7 @@ mod synthetic_op_tests {
                 // Build a fresh foreground pooled texture for each mode.
                 let fg_this_mode = pool.acquire(TARGET_W, TARGET_H, TEST_FORMAT);
                 {
-                    let mut enc = crate::frame::encoder::FrameEncoder::new(
+                    let mut enc = crate::device::encoder::FrameEncoder::new(
                         &device,
                         Some("FG Per-Mode Upload Encoder"),
                     );
@@ -763,13 +763,13 @@ mod synthetic_op_tests {
                     foreground_is_coverage: false,
                 };
 
-                let mut encoder = crate::frame::encoder::FrameEncoder::new(
+                let mut encoder = crate::device::encoder::FrameEncoder::new(
                     &device,
                     Some("Advanced Blend Test Encoder"),
                 );
 
                 let surface_target =
-                    crate::frame::RenderTarget::sampleable(&surface_view, &surface_texture);
+                    crate::device::RenderTarget::sampleable(&surface_view, &surface_texture);
                 flush_advanced_layer(
                     op,
                     &surface_texture,

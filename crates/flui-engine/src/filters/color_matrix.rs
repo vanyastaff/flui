@@ -45,7 +45,7 @@ pub(crate) fn apply_color_matrix(
     pipeline: &ColorMatrixPipeline,
     uniform_pool: &mut UniformPool,
     device: &wgpu::Device,
-    encoder: &mut crate::frame::encoder::FrameEncoder,
+    encoder: &mut crate::device::encoder::FrameEncoder,
 ) {
     let uniform = color_matrix_uniform_from_values(matrix_values);
     encode_single_source_filter(

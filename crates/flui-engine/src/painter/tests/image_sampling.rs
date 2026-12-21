@@ -172,7 +172,7 @@ impl Placement {
 
 pub(super) struct Frame {
     pub(super) pixels: Vec<u8>,
-    pub(super) work: crate::frame::encoder::GpuWork,
+    pub(super) work: crate::device::encoder::GpuWork,
 }
 
 pub(super) fn painter(device: &Arc<wgpu::Device>, queue: &Arc<wgpu::Queue>) -> FramePainter {
@@ -209,7 +209,7 @@ pub(super) fn render(
         let mut dispatcher = crate::layers::dispatcher::LayerDispatcher::new(painter);
         crate::layers::routing::dispatch_commands(&list, &mut dispatcher);
     }
-    let mut encoder = crate::frame::encoder::FrameEncoder::new(device, None);
+    let mut encoder = crate::device::encoder::FrameEncoder::new(device, None);
     painter
         .render_to_texture_with_load(&target, wgpu::LoadOp::Clear(clear), &mut encoder)
         .expect("image frame renders");

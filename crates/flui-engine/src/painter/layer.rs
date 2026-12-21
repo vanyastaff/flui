@@ -17,7 +17,7 @@ use super::{
     opacity_elision::{OpacityGroup, try_elide_opacity_segment},
 };
 use crate::{
-    layers::compositor::RestoreOutcome,
+    record::compositor::RestoreOutcome,
     record::{
         clip_chain::{ClipChain, ClipOp},
         clip_geometry::{ValidatedAffine, ValidatedClip},
@@ -254,7 +254,7 @@ impl FramePainter {
             LayerFilters::Image(spec) => (LayerFilterChain::new(), Some(spec)),
         };
         let changes_nothing = inherited.is_unclipped()
-            && !crate::layers::compositor::composites(
+            && !crate::record::compositor::composites(
                 layer_opacity,
                 layer_blend,
                 &chain,

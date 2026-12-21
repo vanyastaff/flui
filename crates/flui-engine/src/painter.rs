@@ -11,18 +11,15 @@
 use std::sync::Arc;
 
 use crate::{
-    layers::compositor::LayerCompositor,
-    pipelines::library::PipelineLibrary,
     record::batches::{DrawBatcher, RecordTarget, SegmentPool},
     record::command_ir::{DrawItem, DrawSegment},
+    record::compositor::LayerCompositor,
     record::state_stack::GpuStateStack,
     replay::GpuReplay,
+    replay::pipeline_library::PipelineLibrary,
     resources::GpuResources,
     resources::glyph_atlas::{GlyphAtlas, TextAtlas},
 };
-
-/// Maximum number of parked `DrawSegment` arenas recycled across frames.
-pub(crate) const MAX_RECYCLED_SEGMENTS: usize = 32;
 
 /// The painter's fields a draw records with, borrowed apart: the batcher, the
 /// target it records into, the state it reads, and the stores a glyph or an
@@ -46,6 +43,22 @@ pub(crate) struct PendingReportCounts {
     svg_glyphs_drawn_as_fallback: u64,
     dashed_strokes_drawn_solid: u64,
     scene3d_viewports_clamped: u64,
+}
+
+/// Font blob ids are local to the image that shapes a scene.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FontSource {
+    Ordinary,
+    Plugin,
+}
+
+impl FontSource {
+    pub(crate) fn rasterizer(self) -> flui_painting::glyphs::FontRasterizer {
+        match self {
+            Self::Ordinary => flui_painting::glyphs::FontRasterizer::new(),
+            Self::Plugin => flui_painting::glyphs::FontRasterizer::with_owned_fonts(),
+        }
+    }
 }
 
 /// GPU painter for wgpu-based rendering.
@@ -77,6 +90,10 @@ pub struct FramePainter {
     // ===== GPU Resource Managers =====
     /// Facade owning BufferPool, TextureCache, TexturePool, and ExternalTextureRegistry.
     resources: GpuResources,
+
+    /// Cross-frame replay state (`FrameGraph`, `LutCache`, `Scene3dResources`,
+    /// `SceneImageHolder`), owned beside `GpuResources` (ADR-0458 §3 M12).
+    replay_resources: crate::replay::ReplayResources,
 
     // ===== Pipeline Collection =====
     /// All render pipelines used by this painter: nine named instanced/gradient/shadow
@@ -110,7 +127,7 @@ pub struct FramePainter {
     glyph_atlas: TextAtlas,
     /// The namespace of font blob ids the atlas's rasterizer serves
     /// ([`Self::select_font_source`]).
-    font_source: crate::frame::protocol::FontSource,
+    font_source: FontSource,
     /// Context-wide report counts carried over from a replaced glyph atlas or
     /// saved around a dry overlay-inspection walk.
     pending_reports: PendingReportCounts,
@@ -192,12 +209,12 @@ pub struct FramePainter {
     overlay_marks: overlay_marks::OverlayMarks,
     /// Reusable cull path and walk stack for `layers::walk::walk_scene_with_scratch`
     /// so warm walks deeper than eight boundaries allocate nothing (ADR-0463 §6).
-    walk_scratch: crate::layers::walk::WalkScratch,
+    walk_scratch: walk_scratch::WalkScratch,
     /// The slot currently recording into this painter, when driven by
     /// `GpuContext` (`None` for standalone painter/protocol callers), so
     /// unregistered external texture faults record owed bounds per slot
     /// (ADR-0463 §3).
-    active_slot: Option<crate::executor::SlotId>,
+    active_slot: Option<crate::device::slot::SlotId>,
     /// The faults a test armed for the next submissions, lent by the context
     /// for the frame it draws.
     #[cfg(test)]
@@ -343,14 +360,17 @@ impl FramePainter {
 
     /// The scene image caches the painter draws and ages with: the slots'
     /// ones the GPU context lends, and its own (ADR-0473).
-    pub(crate) fn scene_images_mut(&mut self) -> &mut crate::scene3d::SceneImageHolder {
-        self.resources.scene_images_mut()
+    pub(crate) fn scene_images_mut(&mut self) -> &mut crate::replay::scene3d::SceneImageHolder {
+        self.replay_resources.scene_images_mut()
     }
 
     /// The frame's last submission succeeded and no fault was captured: the
     /// scene images it admitted are kept.
     pub(crate) fn commit_scene_images(&mut self) {
-        self.resources.scene_images_mut().drawing_mut().commit();
+        self.replay_resources
+            .scene_images_mut()
+            .drawing_mut()
+            .commit();
     }
 
     /// Finish a caller-owned frame after submitting its final encoder.
@@ -365,9 +385,12 @@ impl FramePainter {
         // content measured end with it: the ring reclaims an entry no
         // submission took, and the next frame measures its own content.
         drop(self.resources.pass_scopes_mut().take());
-        *self.resources.content_phases_mut() = crate::frame::phases::ContentPhases::default();
+        *self.resources.content_phases_mut() = crate::device::phases::ContentPhases::default();
         // A frame that did not commit keys nothing (ADR-0473 §2).
-        self.resources.scene_images_mut().drawing_mut().discard();
+        self.replay_resources
+            .scene_images_mut()
+            .drawing_mut()
+            .discard();
         self.retire_prepared_after_external_submit();
         self.replay
             .finish_external_frame(self.resources.layer_texture_pool_mut());
@@ -398,8 +421,14 @@ impl FramePainter {
         // A frame that unwound or failed before its replay read the GPU
         // creations leaves them here; they are this frame's, so the next
         // frame must not report them as its own.
-        let _unreported_textures = self.resources.take_texture_creations();
-        let _unreported_bindings = self.resources.take_bind_group_creations();
+        let _unreported_textures = self
+            .resources
+            .take_texture_creations()
+            .saturating_add(self.replay_resources.take_texture_creations());
+        let _unreported_bindings = self
+            .resources
+            .take_bind_group_creations()
+            .saturating_add(self.replay_resources.take_bind_group_creations());
         let _unreported_glyph_textures = self.glyph_atlas.take_texture_creations();
         let _unreported_glyph_bindings = self.glyph_atlas.take_bind_group_creations();
         let _unreported_uploads = self.resources.take_uploaded_bytes();
@@ -505,7 +534,7 @@ impl FramePainter {
         // A painter of its own keeps no pipeline cache: only a `GpuContext`
         // saves one between runs.
         let pipelines = PipelineLibrary::new(
-            crate::pipelines::PipelineDevice::uncached(domain.device()),
+            crate::device::pipeline_device::PipelineDevice::uncached(domain.device()),
             surface_format,
         );
         Self::with_pipelines(domain, &mut Some(pipelines), size)
@@ -515,7 +544,7 @@ impl FramePainter {
     /// the same device built, drawing into targets of the library's selected
     /// format. Everything else (the glyph atlas, the image and path caches,
     /// the scratch pools) starts empty, the atlas serving
-    /// [`FontSource::Ordinary`](crate::frame::protocol::FontSource::Ordinary)
+    /// [`FontSource::Ordinary`](FontSource::Ordinary)
     /// until [`Self::select_font_source`] names another.
     ///
     /// The library is taken out of `pipelines` only once everything that can
@@ -554,7 +583,7 @@ impl FramePainter {
         // Glyph bitmaps come from `FontRasterizer` over the faces each paragraph's
         // runs carry (ADR-0416 §5): the atlas owns its rasterizer and the
         // registry of faces it has drawn, and shares no font state.
-        let font_source = crate::frame::protocol::FontSource::Ordinary;
+        let font_source = FontSource::Ordinary;
         let glyph_atlas = GlyphAtlas::new(
             Arc::clone(&device),
             Arc::clone(&queue),
@@ -564,6 +593,7 @@ impl FramePainter {
 
         // ===== Resource managers =====
         let resources = GpuResources::with_mipmaps(Arc::clone(&domain), library.mipmaps().clone());
+        let replay_resources = crate::replay::ReplayResources::new(&device);
         let pipelines = pipelines
             .take()
             .expect("BUG: the library was checked above and nothing took it");
@@ -576,6 +606,7 @@ impl FramePainter {
             surface_format,
             size,
             resources,
+            replay_resources,
             pipelines,
             replay,
             batcher: crate::record::batches::DrawBatcher::new(),
@@ -599,7 +630,7 @@ impl FramePainter {
             mesh_surfaces: mesh_surface::MeshSurfaces::default(),
             walk_scopes: Vec::new(),
             overlay_marks: overlay_marks::OverlayMarks::default(),
-            walk_scratch: crate::layers::walk::WalkScratch::default(),
+            walk_scratch: walk_scratch::WalkScratch::default(),
             active_slot: None,
             #[cfg(test)]
             submit_faults: SubmitFaults::default(),
@@ -615,14 +646,10 @@ impl FramePainter {
     ///
     /// The painter holds the namespace because every window of a
     /// `GpuContext` draws through one painter, and a rebuilt painter starts
-    /// on [`FontSource::Ordinary`](crate::frame::protocol::FontSource::Ordinary):
+    /// on [`FontSource::Ordinary`](FontSource::Ordinary):
     /// a window's record of the source its last frame used says nothing of
     /// the atlas another window or a rebuild left.
-    pub(crate) fn select_font_source(
-        &mut self,
-        source: crate::frame::protocol::FontSource,
-        reset_fonts: bool,
-    ) {
+    pub(crate) fn select_font_source(&mut self, source: FontSource, reset_fonts: bool) {
         if self.font_source == source && !reset_fonts {
             return;
         }
@@ -652,7 +679,7 @@ impl FramePainter {
 
     /// The namespace of font blob ids the painter serves now.
     #[cfg(all(test, feature = "testing"))]
-    pub(crate) fn font_source(&self) -> crate::frame::protocol::FontSource {
+    pub(crate) fn font_source(&self) -> FontSource {
         self.font_source
     }
 
@@ -716,7 +743,8 @@ impl FramePainter {
     /// them back does.
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn hold_frame_textures(&mut self) {
-        self.resources.hold_filter_transient();
+        self.replay_resources
+            .hold_filter_transient(self.resources.layer_texture_pool_mut());
         let mask = self.resources.layer_texture_pool_mut().acquire(
             32,
             32,
@@ -849,8 +877,8 @@ impl FramePainter {
     #[cfg(feature = "testing")]
     pub(crate) fn render(
         &mut self,
-        target: crate::frame::RenderTarget<'_>,
-        encoder: &mut crate::frame::encoder::FrameEncoder,
+        target: crate::device::RenderTarget<'_>,
+        encoder: &mut crate::device::encoder::FrameEncoder,
     ) -> crate::error::Result<()> {
         self.render_with_load(target, wgpu::LoadOp::Load, encoder)
     }
@@ -863,9 +891,9 @@ impl FramePainter {
     #[must_use = "errors must be propagated or handled"]
     pub(crate) fn render_with_load(
         &mut self,
-        target: crate::frame::RenderTarget<'_>,
+        target: crate::device::RenderTarget<'_>,
         initial_load: wgpu::LoadOp<wgpu::Color>,
-        encoder: &mut crate::frame::encoder::FrameEncoder,
+        encoder: &mut crate::device::encoder::FrameEncoder,
     ) -> crate::error::Result<()> {
         self.current_segment.recording_result()?;
 
@@ -908,6 +936,7 @@ impl FramePainter {
                 &self.queue,
                 self.pipelines.current_mut(),
                 &mut self.resources,
+                &mut self.replay_resources,
                 &self.glyph_atlas,
                 &self.batcher.path_cache,
                 encoder,
@@ -922,11 +951,13 @@ impl FramePainter {
         encoder.count_texture_creations(
             self.resources
                 .take_texture_creations()
+                .saturating_add(self.replay_resources.take_texture_creations())
                 .saturating_add(self.glyph_atlas.take_texture_creations()),
         );
         encoder.count_bind_group_creations(
             self.resources
                 .take_bind_group_creations()
+                .saturating_add(self.replay_resources.take_bind_group_creations())
                 .saturating_add(self.glyph_atlas.take_bind_group_creations()),
         );
         encoder.count_uploaded_bytes(self.resources.take_uploaded_bytes());
@@ -963,9 +994,9 @@ impl FramePainter {
     pub fn render_to_view(
         &mut self,
         view: &wgpu::TextureView,
-        encoder: &mut crate::frame::encoder::FrameEncoder,
+        encoder: &mut crate::device::encoder::FrameEncoder,
     ) -> crate::error::Result<()> {
-        self.render(crate::frame::RenderTarget::view_only(view), encoder)
+        self.render(crate::device::RenderTarget::view_only(view), encoder)
     }
 
     /// Encode into a plain `TextureView` with an explicit initial load op.
@@ -975,10 +1006,10 @@ impl FramePainter {
         &mut self,
         view: &wgpu::TextureView,
         initial_load: wgpu::LoadOp<wgpu::Color>,
-        encoder: &mut crate::frame::encoder::FrameEncoder,
+        encoder: &mut crate::device::encoder::FrameEncoder,
     ) -> crate::error::Result<()> {
         self.render_with_load(
-            crate::frame::RenderTarget::view_only(view),
+            crate::device::RenderTarget::view_only(view),
             initial_load,
             encoder,
         )
@@ -1001,7 +1032,7 @@ impl FramePainter {
     pub fn render_to_texture(
         &mut self,
         texture: &wgpu::Texture,
-        encoder: &mut crate::frame::encoder::FrameEncoder,
+        encoder: &mut crate::device::encoder::FrameEncoder,
     ) -> crate::error::Result<()> {
         self.render_to_texture_with_load(texture, wgpu::LoadOp::Load, encoder)
     }
@@ -1011,7 +1042,7 @@ impl FramePainter {
         &mut self,
         texture: &wgpu::Texture,
         initial_load: wgpu::LoadOp<wgpu::Color>,
-        encoder: &mut crate::frame::encoder::FrameEncoder,
+        encoder: &mut crate::device::encoder::FrameEncoder,
     ) -> crate::error::Result<()> {
         let reason = if texture.dimension() != wgpu::TextureDimension::D2
             || texture.depth_or_array_layers() != 1
@@ -1039,7 +1070,7 @@ impl FramePainter {
             ..Default::default()
         });
         self.render_with_load(
-            crate::frame::RenderTarget::sampleable(&view, texture),
+            crate::device::RenderTarget::sampleable(&view, texture),
             initial_load,
             encoder,
         )
@@ -1105,17 +1136,17 @@ impl FramePainter {
     }
 
     /// Takes the reusable walk scratch buffers out for one scene walk.
-    pub(crate) fn take_walk_scratch(&mut self) -> crate::layers::walk::WalkScratch {
+    pub(crate) fn take_walk_scratch(&mut self) -> walk_scratch::WalkScratch {
         std::mem::take(&mut self.walk_scratch)
     }
 
     /// Returns the walk scratch buffers with their capacities intact.
-    pub(crate) fn restore_walk_scratch(&mut self, scratch: crate::layers::walk::WalkScratch) {
+    pub(crate) fn restore_walk_scratch(&mut self, scratch: walk_scratch::WalkScratch) {
         self.walk_scratch = scratch;
     }
 
     /// Sets the slot currently recording into this painter (ADR-0463 §3).
-    pub(crate) fn set_active_slot(&mut self, slot: Option<crate::executor::SlotId>) {
+    pub(crate) fn set_active_slot(&mut self, slot: Option<crate::device::slot::SlotId>) {
         self.active_slot = slot;
     }
 
@@ -1145,7 +1176,7 @@ impl FramePainter {
     /// painter's own registry.
     pub(crate) fn take_slot_owed_textures(
         &mut self,
-        slot: Option<crate::executor::SlotId>,
+        slot: Option<crate::device::slot::SlotId>,
     ) -> crate::resources::external_textures::SlotOwedBounds {
         self.resources
             .external_texture_registry_mut()
@@ -1153,7 +1184,7 @@ impl FramePainter {
     }
 
     /// Drops any owed missing-texture bookkeeping for a detached `slot`.
-    pub(crate) fn remove_slot_owed_textures(&mut self, slot: crate::executor::SlotId) {
+    pub(crate) fn remove_slot_owed_textures(&mut self, slot: crate::device::slot::SlotId) {
         self.resources
             .external_texture_registry_mut()
             .remove_slot(slot);
@@ -1240,7 +1271,7 @@ impl FramePainter {
     pub(crate) fn begin_partial_rect(
         &mut self,
         rect: flui_layer::DamageRect,
-        clear: crate::frame::clear::ClearColor,
+        clear: crate::device::clear::ClearColor,
     ) {
         self.finish_current_segment();
         let start = self.draw_order.len();
@@ -1252,7 +1283,7 @@ impl FramePainter {
             });
     }
 
-    pub(crate) fn emit_spatial_op(&mut self, mut op: crate::scene3d::SpatialOp) {
+    pub(crate) fn emit_spatial_op(&mut self, mut op: crate::record::spatial::SpatialOp) {
         let attachment_to_root = self.current_segment.attachment_to_root;
         self.finish_current_segment();
         op.scissor = self.state.current_scissor();
@@ -1270,12 +1301,12 @@ impl FramePainter {
     /// `width` x `height` offscreen recorded apart from the frame.
     pub(crate) fn record_isolated_2d_surface(
         &mut self,
-        list: &flui_painting::DisplayList,
         width: u32,
         height: u32,
         background: flui_painting::styling::Color,
         custom_shader: Option<&flui_painting::paint::FragmentShader>,
-    ) -> crate::scene3d::IsolatedSurface {
+        record_body: impl FnOnce(&mut FramePainter),
+    ) -> crate::record::spatial::IsolatedSurface {
         /// Puts the frame's recording back when replaying the list unwinds.
         struct IsolationGuard<'a> {
             painter: &'a mut FramePainter,
@@ -1305,10 +1336,7 @@ impl FramePainter {
                 .painter
                 .draw_rect(full_rect, &flui_painting::paint::Paint::fill(background));
         }
-        {
-            let mut dispatcher = crate::layers::dispatcher::LayerDispatcher::new(guard.painter);
-            crate::layers::routing::dispatch_commands(list, &mut dispatcher);
-        }
+        record_body(guard.painter);
         if let Some(frag) = custom_shader {
             let paint = flui_painting::paint::Paint::fill(flui_painting::styling::Color::WHITE)
                 .with_shader(flui_painting::paint::Shader::fragment(frag.clone()));
@@ -1338,7 +1366,7 @@ impl FramePainter {
 
     /// What the frame's content spent recording and lowering since the last
     /// call, measured where the painter runs them.
-    pub(crate) fn content_phases_mut(&mut self) -> &mut crate::frame::phases::ContentPhases {
+    pub(crate) fn content_phases_mut(&mut self) -> &mut crate::device::phases::ContentPhases {
         self.resources.content_phases_mut()
     }
 
@@ -1404,7 +1432,9 @@ impl FramePainter {
     /// two paths' pixels and encode times.
     #[cfg(feature = "testing")]
     pub fn set_parallel_encoding(&mut self, enabled: bool) {
-        self.resources.scene3d_mut().set_parallel_encoding(enabled);
+        self.replay_resources
+            .scene3d_mut()
+            .set_parallel_encoding(enabled);
     }
 
     /// How many bind groups this painter's 3D scenes have created: a warm
@@ -1412,14 +1442,44 @@ impl FramePainter {
     #[cfg(feature = "testing")]
     #[must_use]
     pub fn scene3d_bind_groups_created(&self) -> u64 {
-        self.resources.scene3d().bind_groups_created()
+        self.replay_resources.scene3d().bind_groups_created()
     }
 
     /// How many scene recordings the encode worker recorded for this painter.
     #[cfg(feature = "testing")]
     #[must_use]
     pub fn worker_recordings(&self) -> u64 {
-        self.resources.scene3d().worker_recordings()
+        self.replay_resources.scene3d().worker_recordings()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn replay_resources(&self) -> &crate::replay::ReplayResources {
+        &self.replay_resources
+    }
+
+    #[cfg(test)]
+    pub(crate) fn lower_frame_for_test(
+        &mut self,
+        items: &mut [DrawItem],
+        root: crate::graph::frame::FrameAttachment,
+        format: wgpu::TextureFormat,
+        max_extent: u32,
+    ) -> std::result::Result<(), crate::graph::compile::CompileError> {
+        let (layer_pool, content_phases) = self.resources.layer_pool_and_phases_mut();
+        self.replay_resources.lower_frame(
+            items,
+            root,
+            format,
+            max_extent,
+            layer_pool,
+            content_phases,
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn release_frame_graph_for_test(&mut self) {
+        self.replay_resources
+            .release_frame_graph(self.resources.layer_texture_pool_mut());
     }
 
     /// Drops every kept recording, as a raster panic does (ADR-0304 §10).
@@ -1491,7 +1551,7 @@ impl FramePainter {
     /// since the last call (ADR-0473 §4).
     pub(crate) fn take_scene3d_viewports_clamped(&mut self) -> u64 {
         std::mem::take(&mut self.pending_reports.scene3d_viewports_clamped)
-            .saturating_add(self.resources.scene3d_mut().take_viewports_clamped())
+            .saturating_add(self.replay_resources.scene3d_mut().take_viewports_clamped())
     }
 
     /// The image shader and fragment program draws refused because a
@@ -1608,7 +1668,7 @@ impl FramePainter {
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn submit_encoder(
         &mut self,
-        encoder: crate::frame::encoder::FrameEncoder,
+        encoder: crate::device::encoder::FrameEncoder,
     ) -> crate::error::Result<Option<wgpu::SubmissionIndex>> {
         self.submit_frame_encoder(encoder, crate::device::domain::SubmissionPermits::new())
     }
@@ -1628,7 +1688,7 @@ impl FramePainter {
 
     pub(crate) fn submit_frame_encoder(
         &mut self,
-        encoder: crate::frame::encoder::FrameEncoder,
+        encoder: crate::device::encoder::FrameEncoder,
         mut permits: crate::device::domain::SubmissionPermits,
     ) -> crate::error::Result<Option<wgpu::SubmissionIndex>> {
         #[cfg(test)]
@@ -1659,11 +1719,12 @@ impl FramePainter {
 
 // ===== Submodule declarations =====
 pub(crate) mod backdrop;
-pub(crate) use backdrop::backdrop_backing;
 mod bounds;
 mod chunk_scope;
 pub(crate) use chunk_scope::{ChunkScope, ChunkStart};
+pub(crate) mod scene3d;
 mod walk_scope;
+pub(crate) mod walk_scratch;
 pub(crate) use walk_scope::{ClipFrame, WalkScope};
 mod draw;
 mod image_filter;

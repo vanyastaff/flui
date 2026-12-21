@@ -6,13 +6,120 @@
 //! allocates nothing; warm frames reuse the retained buffers across
 //! [`FramePainter::finish_frame`].
 
+use std::sync::Arc;
+
 use flui_foundation::DebugOverlays;
 use flui_foundation::geometry::Rect;
 use flui_layer::{DamageRect, Region};
 use rustc_hash::FxHashSet;
 
 use super::FramePainter;
-use crate::blit::overlay::MAX_OVERLAY_QUADS;
+use crate::device::color::OutputEncoding;
+use crate::device::domain::PreparedPermit;
+
+/// The rectangles a frame's debug overlays drew onto the presented image, owed
+/// to the screen until a shown present covers them (ADR-0459 §4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum OverlayCover {
+    /// No overlay pixels sit on the presented image.
+    #[default]
+    None,
+    /// Up to [`Region::MAX`] distinct overlay rectangles.
+    Rects {
+        rects: [Option<DamageRect>; Region::MAX],
+        len: u8,
+    },
+    /// More than [`Region::MAX`] overlay rectangles, expanded to the whole
+    /// surface.
+    Full,
+}
+
+impl OverlayCover {
+    /// Records `rect` among the overlay pixels drawn onto the target,
+    /// expanding to [`Self::Full`] past [`Region::MAX`] distinct rectangles.
+    pub(crate) fn push(&mut self, rect: DamageRect) {
+        match self {
+            Self::Full => {}
+            Self::None => {
+                let mut rects = [None; Region::MAX];
+                rects[0] = Some(rect);
+                *self = Self::Rects { rects, len: 1 };
+            }
+            Self::Rects { rects, len } => {
+                let used = usize::from(*len);
+                if rects[..used].contains(&Some(rect)) {
+                    return;
+                }
+                if let Some(slot) = rects.get_mut(used) {
+                    *slot = Some(rect);
+                    *len += 1;
+                } else {
+                    *self = Self::Full;
+                }
+            }
+        }
+    }
+
+    /// Folds `other`'s rectangles into `self`.
+    pub(crate) fn merge(&mut self, other: Self) {
+        match other {
+            Self::None => {}
+            Self::Full => *self = Self::Full,
+            Self::Rects { rects, len } => {
+                for rect in rects[..usize::from(len)].iter().flatten() {
+                    self.push(*rect);
+                }
+            }
+        }
+    }
+
+    /// Iterates the tracked rectangles when bounded; empty for [`Self::None`]
+    /// and [`Self::Full`].
+    pub(crate) fn rects(&self) -> impl Iterator<Item = DamageRect> + '_ {
+        let (slice, len) = match self {
+            Self::Rects { rects, len } => (rects.as_slice(), usize::from(*len)),
+            Self::None | Self::Full => (&[][..], 0),
+        };
+        slice[..len].iter().copied().flatten()
+    }
+}
+
+/// Which damage rectangles `DebugOverlays::DAMAGE` outlines on this frame.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum OverlayDamage<'a> {
+    /// No scene damage (an idle overlay toggle).
+    None,
+    /// The whole target repainted.
+    Whole,
+    /// Partial damage rectangles.
+    Region(&'a [DamageRect]),
+}
+
+/// Inputs to one frame's post-composition debug overlay pass.
+#[derive(Clone, Copy)]
+pub(crate) struct OverlayPass<'a> {
+    pub(crate) overlays: DebugOverlays,
+    pub(crate) recorded_tint_phase: u8,
+    pub(crate) damage: OverlayDamage<'a>,
+    pub(crate) recorded: &'a [DamageRect],
+    pub(crate) layer_bounds: &'a [DamageRect],
+    pub(crate) surface_view: &'a wgpu::TextureView,
+    pub(crate) surface_format: wgpu::TextureFormat,
+    pub(crate) size: (u32, u32),
+    pub(crate) output: OutputEncoding,
+}
+
+/// Outcome of encoding the post-composition overlay pass: never an error,
+/// because overlay failures drop only the overlay (ADR-0459 §4).
+pub(crate) struct OverlayEncoded {
+    pub(crate) permit: Option<Arc<PreparedPermit>>,
+    pub(crate) cover: OverlayCover,
+    pub(crate) drew_recorded: bool,
+}
+
+/// Maximum overlay quads emitted in a single frame across all active debug
+/// overlay flags (`DAMAGE`, `RECORDED`, `LAYER_BOUNDS`).
+pub(crate) const MAX_OVERLAY_QUADS: usize = 16_384;
 
 /// Upper bound on recorded-chunk tint marks collected in one frame: half of
 /// [`MAX_OVERLAY_QUADS`] less [`Region::MAX`] damage outlines, so total quads

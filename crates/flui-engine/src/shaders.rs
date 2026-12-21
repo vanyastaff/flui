@@ -14,6 +14,7 @@
 //! to a list.
 
 mod blend_mode;
+pub(crate) mod keys;
 #[cfg(test)]
 mod stripped;
 
@@ -21,7 +22,7 @@ mod stripped;
 pub(crate) use blend_mode::ALL_BLEND_MODES;
 pub(crate) use blend_mode::blend_mode_number;
 
-use crate::pipelines::variants::CoverageShaderSources;
+pub(crate) use keys::CoverageShaderSources;
 
 /// The code of `src/shaders/$path` (`"effects/blit.wgsl"`), as `build.rs`
 /// strips it of comments, indentation and blank lines, as a `&'static str`
@@ -138,7 +139,7 @@ macro_rules! image_sample_in_group {
 macro_rules! coverage_correct_shader {
     // A gradient: the module, after the stops and clip table it reads.
     (gradient $module:literal, $vertex:literal) => {
-        crate::pipelines::variants::CoverageShaderSources {
+        crate::shaders::keys::CoverageShaderSources {
             folded: concat!(
                 clip_prelude!(),
                 wgsl_source!("include/clip_table.wgsl"),
@@ -170,7 +171,7 @@ macro_rules! coverage_correct_shader {
         }
     };
     ($module:literal, $vertex:literal) => {
-        crate::pipelines::variants::CoverageShaderSources {
+        crate::shaders::keys::CoverageShaderSources {
             folded: concat!(
                 clip_prelude!(),
                 wgsl_source!("include/coverage.wgsl"),
@@ -423,7 +424,7 @@ shader_texts! {
     PORTABLE_COVERAGE = composed_wgsl!("portable_coverage");
     /// Fullscreen blit of an intermediate texture onto the surface (`blit`).
     BLIT = wgsl_source!("effects/blit.wgsl");
-    /// Seeds a four-sample attachment from its target's image (`frame::sample_pass`).
+    /// Seeds a four-sample attachment from its target's image (`replay::sample_pass`).
     SAMPLE_SEED = wgsl_source!("effects/sample_seed.wgsl");
     /// A partial frame's clear of its damage, blending off
     /// (`replay::background_clear`).

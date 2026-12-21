@@ -632,10 +632,10 @@ pub(super) mod oracle {
             )
             .expect("record the backdrop chain");
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let mut encoder = crate::frame::encoder::FrameEncoder::new(device, None);
+        let mut encoder = crate::device::encoder::FrameEncoder::new(device, None);
         painter
             .render(
-                crate::frame::RenderTarget::sampleable(&view, &texture),
+                crate::device::RenderTarget::sampleable(&view, &texture),
                 &mut encoder,
             )
             .expect("render the backdrop chain");

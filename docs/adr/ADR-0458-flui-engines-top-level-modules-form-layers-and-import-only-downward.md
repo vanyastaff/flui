@@ -1,6 +1,6 @@
 # ADR-0458: flui-engine's top-level modules form layers and import only downward
 
-- **Status:** Accepted (2026-12-20)
+- **Status:** Implemented (2026-12-20)
 - **Date:** 2026-12-16
 - **Supersedes:** [ADR-0429](ADR-0429-a-frames-image-filters-and-path-shadows-lower-onto-one-render-graph-before-replay.md)
   §1 for the owner of `FrameGraph` only: `replay::ReplayResources`, owned by `FramePainter` beside

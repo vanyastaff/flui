@@ -67,7 +67,7 @@ impl Target {
         self.painter.begin_frame().expect("the frame begins");
         self.painter.sample_images_for(headroom);
         draw(&mut self.painter);
-        let mut encoder = crate::frame::encoder::FrameEncoder::new(&self.device, None);
+        let mut encoder = crate::device::encoder::FrameEncoder::new(&self.device, None);
         self.painter
             .render_to_view_with_load(
                 &self.view,
@@ -730,7 +730,7 @@ fn scene3d_materials_and_projective_cards_weight_gain_maps_and_scale_hdr() {
         let group = CardScene3d::new().with_wboit(opacity < 1.0).with_card(card);
         let placement = SpatialPlacement::CardScene3d(Arc::new(group));
         target.frame(headroom, |painter| {
-            crate::scene3d::record_spatial_draw(painter, rect, &placement);
+            crate::painter::scene3d::record_spatial_draw(painter, rect, &placement, |_, _| {});
         })
     };
 
@@ -856,7 +856,7 @@ fn scene3d_materials_and_projective_cards_weight_gain_maps_and_scale_hdr() {
     let draw_mesh = |target: &mut Target, headroom: f32, scene: &Arc<Scene3d>| {
         let placement = SpatialPlacement::Scene3d(Arc::clone(scene));
         target.frame(headroom, |painter| {
-            crate::scene3d::record_spatial_draw(painter, rect, &placement);
+            crate::painter::scene3d::record_spatial_draw(painter, rect, &placement, |_, _| {});
         })
     };
 
@@ -955,12 +955,24 @@ fn scene3d_materials_and_projective_cards_weight_gain_maps_and_scale_hdr() {
     // renders, then a third that hits the kept image), and verify switching to
     // an unseen headroom (h = 3) misses the h = 1 entry and renders the h = 3
     // gain-mapped radiance.
-    let before_passes = target.painter.resources_mut().scene3d().passes_prepared();
+    let before_passes = target
+        .painter
+        .replay_resources()
+        .scene3d()
+        .passes_prepared();
     let _f1 = draw_mesh(&mut target, 1.0, &ultra_mesh_scene);
     let _f2 = draw_mesh(&mut target, 1.0, &ultra_mesh_scene);
-    let after_admit = target.painter.resources_mut().scene3d().passes_prepared();
+    let after_admit = target
+        .painter
+        .replay_resources()
+        .scene3d()
+        .passes_prepared();
     let kept_at_one = linear_rgb(centre(&draw_mesh(&mut target, 1.0, &ultra_mesh_scene)));
-    let after_hit = target.painter.resources_mut().scene3d().passes_prepared();
+    let after_hit = target
+        .painter
+        .replay_resources()
+        .scene3d()
+        .passes_prepared();
     assert!(
         after_admit > before_passes,
         "first two renders run 3D passes"
@@ -971,7 +983,12 @@ fn scene3d_materials_and_projective_cards_weight_gain_maps_and_scale_hdr() {
     );
     let rerendered_at_three = linear_rgb(centre(&draw_mesh(&mut target, 3.0, &ultra_mesh_scene)));
     assert!(
-        target.painter.resources_mut().scene3d().passes_prepared() > after_hit,
+        target
+            .painter
+            .replay_resources()
+            .scene3d()
+            .passes_prepared()
+            > after_hit,
         "changing headroom misses the h = 1 kept image and renders again"
     );
     assert!(
@@ -1162,7 +1179,7 @@ fn gain_mapped_vs_plain_image_sampling_gpu_time_at_1080p() {
         } else {
             painter.draw_image(image, dst, BlendMode::SrcOver);
         }
-        let mut encoder = crate::frame::encoder::FrameEncoder::new(device, None);
+        let mut encoder = crate::device::encoder::FrameEncoder::new(device, None);
         let (timed, scopes) = ring
             .begin(&mut encoder, epoch)
             .expect("timestamp ring entry available after synchronous poll");
@@ -1227,8 +1244,8 @@ fn gain_mapped_vs_plain_image_sampling_gpu_time_at_1080p() {
         epoch = epoch.next();
         painter.begin_frame().expect("begin card frame");
         painter.sample_images_for(4.0);
-        crate::scene3d::record_spatial_draw(&mut painter, dst, placement);
-        let mut encoder = crate::frame::encoder::FrameEncoder::new(device, None);
+        crate::painter::scene3d::record_spatial_draw(&mut painter, dst, placement, |_, _| {});
+        let mut encoder = crate::device::encoder::FrameEncoder::new(device, None);
         let (timed, scopes) = ring.begin(&mut encoder, epoch).expect("ring entry");
         painter.lend_pass_scopes(scopes);
         painter

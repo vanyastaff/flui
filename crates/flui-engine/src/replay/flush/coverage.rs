@@ -4,14 +4,20 @@ use super::{
     set_clamped_scissor,
 };
 use crate::{
+    device::{
+        RenderTarget,
+        samples::{PassDepth, Samples, SingleCoverage, StrokeDepth},
+    },
     error::Result,
-    frame::{RenderTarget, StrokeDepth},
     pipelines::effects::GradientKind,
-    pipelines::set::PipelineSet,
-    pipelines::variants::{PassDepth, Samples, SingleCoverage, needs_portable},
+    pipelines::variants::needs_portable,
     pixel_space::{AttachmentOrigin, TexelRect},
     record::command_ir::{DrawRun, DrawSegment, RecordedRun, ScissorRect},
     replay::portable_coverage::PreparedCoverage,
+    replay::{
+        pipeline_set::PipelineSet,
+        sample_pass::{PassGpu, RenderTargetPass as _, TessellatedEdges},
+    },
     resources::GpuResources,
 };
 use flui_painting::paint::BlendMode;
@@ -206,12 +212,12 @@ fn image_isolation_binding(
 }
 
 fn isolation_pass<'a>(
-    encoder: &'a mut crate::frame::encoder::FrameEncoder,
+    encoder: &'a mut crate::device::encoder::FrameEncoder,
     resources: &mut GpuResources,
     scratch: &'a PreparedCoverage,
     crop: &CoverageCrop,
     single_coverage: SingleCoverage,
-) -> crate::frame::encoder::CountedPass<'a> {
+) -> crate::device::encoder::CountedPass<'a> {
     let depth_view = if single_coverage == SingleCoverage::Required {
         match resources.take_sample_attachment(
             crop.region.width(),
@@ -314,7 +320,7 @@ impl GpuReplay {
         device: &Arc<wgpu::Device>,
         pipelines: &mut PipelineSet,
         resources: &mut GpuResources,
-        encoder: &mut crate::frame::encoder::FrameEncoder,
+        encoder: &mut crate::device::encoder::FrameEncoder,
         target: RenderTarget<'_>,
         partial_rect: Option<flui_layer::DamageRect>,
     ) -> Result<()> {
@@ -659,15 +665,15 @@ impl GpuReplay {
             // Isolation is per instance: a shared mode does not make overlapping
             // operations one operator. Native runs retain their instancing.
             if !needs_portable(device, run.blend) {
-                let edges = crate::frame::TessellatedEdges::from_present(run.mesh.is_some());
+                let edges = TessellatedEdges::from_present(run.mesh.is_some());
                 let stroke_depth =
                     StrokeDepth::from_present(run.single_coverage == SingleCoverage::Required);
-                if edges == crate::frame::TessellatedEdges::Present
+                if edges == TessellatedEdges::Present
                     && let Some(rect) = partial_rect
                 {
                     if let Some(partial_four) = target.prepare_partial_four_sample(
                         encoder,
-                        crate::frame::PassGpu {
+                        PassGpu {
                             device,
                             pipelines,
                             resources,
@@ -787,7 +793,7 @@ impl GpuReplay {
                 }
                 let mut pass = target.begin_pass(
                     encoder,
-                    crate::frame::PassGpu {
+                    PassGpu {
                         device,
                         pipelines,
                         resources,
@@ -882,7 +888,7 @@ impl GpuReplay {
     /// its mesh, or the unit quad — and return the index range to draw.
     fn bind_gradient_geometry(
         &self,
-        pass: &mut crate::frame::encoder::CountedPass<'_>,
+        pass: &mut crate::device::encoder::CountedPass<'_>,
         run: &crate::record::command_ir::GradientRun,
         mesh: Option<&GradientMesh>,
     ) -> std::ops::Range<u32> {

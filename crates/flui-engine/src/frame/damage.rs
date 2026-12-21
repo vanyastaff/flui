@@ -34,72 +34,7 @@ use flui_layer::{DamageRect, FullReason, Region, ResyncReason};
 /// was drawing in full for, or a reset of what the raster side held.
 const UNCOMMITTED: FullReason = FullReason::Resync(ResyncReason::RasterReset);
 
-/// The rectangles a frame's debug overlays drew onto the presented image, owed
-/// to the screen until a shown present covers them (ADR-0459 §4).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) enum OverlayCover {
-    /// No overlay pixels sit on the presented image.
-    #[default]
-    None,
-    /// Up to [`Region::MAX`] distinct overlay rectangles.
-    Rects {
-        rects: [Option<DamageRect>; Region::MAX],
-        len: u8,
-    },
-    /// More than [`Region::MAX`] overlay rectangles, expanded to the whole
-    /// surface.
-    Full,
-}
-
-impl OverlayCover {
-    /// Records `rect` among the overlay pixels drawn onto the target,
-    /// expanding to [`Self::Full`] past [`Region::MAX`] distinct rectangles.
-    pub(crate) fn push(&mut self, rect: DamageRect) {
-        match self {
-            Self::Full => {}
-            Self::None => {
-                let mut rects = [None; Region::MAX];
-                rects[0] = Some(rect);
-                *self = Self::Rects { rects, len: 1 };
-            }
-            Self::Rects { rects, len } => {
-                let used = usize::from(*len);
-                if rects[..used].contains(&Some(rect)) {
-                    return;
-                }
-                if let Some(slot) = rects.get_mut(used) {
-                    *slot = Some(rect);
-                    *len += 1;
-                } else {
-                    *self = Self::Full;
-                }
-            }
-        }
-    }
-
-    /// Folds `other`'s rectangles into `self`.
-    pub(crate) fn merge(&mut self, other: Self) {
-        match other {
-            Self::None => {}
-            Self::Full => *self = Self::Full,
-            Self::Rects { rects, len } => {
-                for rect in rects[..usize::from(len)].iter().flatten() {
-                    self.push(*rect);
-                }
-            }
-        }
-    }
-
-    /// Iterates the tracked rectangles when bounded; empty for [`Self::None`]
-    /// and [`Self::Full`].
-    pub(crate) fn rects(&self) -> impl Iterator<Item = DamageRect> + '_ {
-        let (slice, len) = match self {
-            Self::Rects { rects, len } => (rects.as_slice(), usize::from(*len)),
-            Self::None | Self::Full => (&[][..], 0),
-        };
-        slice[..len].iter().copied().flatten()
-    }
-}
+pub(crate) use crate::painter::overlay_marks::OverlayCover;
 
 /// What a presentation's next frames must draw (ADR-0460 §3): the one owner
 /// of the raster side's debt.
@@ -425,7 +360,7 @@ pub(crate) fn plan_frame(
 pub(crate) fn begin_partial(
     painter: &mut crate::painter::FramePainter,
     rect: DamageRect,
-    clear: crate::frame::clear::ClearColor,
+    clear: crate::device::clear::ClearColor,
 ) -> Rect<f64> {
     let redrawn = rect.to_rect();
     painter.clip_rect_enclosing(redrawn);

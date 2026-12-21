@@ -25,8 +25,8 @@ pub(crate) mod import;
 
 use crate::{
     device::domain::DeviceDomain,
+    device::slot::SlotId,
     error::{ExternalTextureError, Result},
-    executor::SlotId,
     resources::memory::{DrawTick, DroppedBytes, Evicted, HolderReport, MemoryClass, MemoryHolder},
 };
 use flui_foundation::MemoryHolderKind;
@@ -170,6 +170,15 @@ struct ExternalAllocation {
     access: Option<SurfaceAccess>,
 }
 
+/// Cache key for a Y'CbCr conversion uniform buffer: matrix, range and bit depth.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct YuvConversionKey {
+    pub(crate) color: flui_layer::YuvColor,
+    /// `true` for 10-bit P010 stored in the high bits of 16-bit unorm planes;
+    /// `false` for 8-bit NV12.
+    pub(crate) p010: bool,
+}
+
 /// Engine-only strong allocation snapshot captured at lowering/recording.
 /// Weak owner routing avoids a completion callback/queue/Domain ownership cycle.
 #[derive(Clone, Debug)]
@@ -213,22 +222,15 @@ impl ExternalAllocationLease {
     }
     /// The chroma plane's view and the conversion of its samples, for a
     /// two-plane Y'CbCr allocation.
-    pub(crate) fn chroma(
-        &self,
-    ) -> Option<(
-        &wgpu::TextureView,
-        crate::pipelines::external_yuv::YuvConversionKey,
-    )> {
+    pub(crate) fn chroma(&self) -> Option<(&wgpu::TextureView, YuvConversionKey)> {
         let (_, view) = self.0.planes.chroma.as_ref()?;
         match self.0.descriptor.color {
-            ExternalColorEncoding::Nv12(color) => Some((
-                view,
-                crate::pipelines::external_yuv::YuvConversionKey { color, p010: false },
-            )),
-            ExternalColorEncoding::P010(color) => Some((
-                view,
-                crate::pipelines::external_yuv::YuvConversionKey { color, p010: true },
-            )),
+            ExternalColorEncoding::Nv12(color) => {
+                Some((view, YuvConversionKey { color, p010: false }))
+            }
+            ExternalColorEncoding::P010(color) => {
+                Some((view, YuvConversionKey { color, p010: true }))
+            }
             ExternalColorEncoding::EncodedSrgb => None,
         }
     }
@@ -252,7 +254,16 @@ impl ExternalAllocationLease {
     pub(crate) fn downgrade(&self) -> ExternalWeakAllocation {
         ExternalWeakAllocation(Arc::downgrade(&self.0))
     }
+}
 
+impl From<ExternalAllocationLease> for crate::device::domain::SubmittedKeepAlive {
+    fn from(lease: ExternalAllocationLease) -> Self {
+        let domain = lease.0.domain.clone();
+        Self::new(domain, lease.0)
+    }
+}
+
+impl ExternalAllocationLease {
     fn can_write_rgba8_in_place(&self, expected_size: (u32, u32)) -> bool {
         self.0.cpu_uploaded
             && self.0.access.is_none()

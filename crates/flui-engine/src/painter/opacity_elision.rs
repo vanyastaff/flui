@@ -428,14 +428,13 @@ mod tests {
             scene,
             region.as_ref(),
             crate::record::cache::CachePolicy::Enabled,
-            crate::frame::clear::ClearColor::default(),
+            crate::device::clear::ClearColor::default(),
         )
         .expect("record_frame_content");
         painter.finish_current_segment();
         let mut items = std::mem::take(&mut painter.draw_order);
         painter
-            .resources
-            .lower_frame(
+            .lower_frame_for_test(
                 &mut items,
                 crate::graph::frame::FrameAttachment {
                     origin: crate::pixel_space::AttachmentOrigin::ROOT,
@@ -446,8 +445,9 @@ mod tests {
                 8192,
             )
             .expect("lower_frame");
-        let bytes = crate::graph::frame::transient_bytes(painter.resources.frame_graph().graph());
-        painter.resources.release_frame_graph();
+        let bytes =
+            crate::graph::frame::transient_bytes(painter.replay_resources.frame_graph().graph());
+        painter.release_frame_graph_for_test();
         (painter, items, bytes)
     }
 

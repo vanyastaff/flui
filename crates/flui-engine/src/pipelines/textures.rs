@@ -5,7 +5,7 @@
 //! decoded-image composition (one sample) and dual-target image
 //! source/coverage isolation. The straight and `SrcOver` premultiplied pair
 //! of each count is a member of [`super::runs::RunPipelines`]; the shared
-//! bind-group layouts sit on [`super::set::PipelineSet`] for split-borrow
+//! bind-group layouts sit on `PipelineSet` for split-borrow
 //! replay flushes.
 
 use rustc_hash::FxHashMap;
@@ -14,36 +14,39 @@ use flui_painting::paint::BlendMode;
 
 use crate::resources::image_range::ImageRangeBinding;
 
+use crate::device::{
+    pipeline_device::PipelineDevice,
+    samples::{PassDepth, Samples, StrokeDepth},
+};
 use crate::pipelines::{
-    PipelineDevice,
     unit_quad::{
         ModuleQuadSpec, QuadPipelineSpec, create_unit_quad_pipeline,
         create_unit_quad_pipeline_from_module, create_unit_quad_pipeline_with_targets,
     },
-    variants::{PassDepth, Samples, StrokeDepth, blend_state_for},
+    variants::blend_state_for,
 };
 
 /// Eagerly built base texture pipelines and bind-group layouts stored directly
-/// on [`super::set::PipelineSet`].
-pub(super) struct TextureBasePipelines {
-    pub(super) texture_bind_group_layout: wgpu::BindGroupLayout,
-    pub(super) image_filter_layout: wgpu::BindGroupLayout,
+/// on `PipelineSet`.
+pub(crate) struct TextureBasePipelines {
+    pub(crate) texture_bind_group_layout: wgpu::BindGroupLayout,
+    pub(crate) image_filter_layout: wgpu::BindGroupLayout,
 }
 
 /// Shared bind-group layouts borrowed when building on-demand filtered or
 /// isolated image pipelines.
 #[derive(Clone, Copy)]
-pub(super) struct TextureLayouts<'a> {
-    pub(super) viewport: &'a wgpu::BindGroupLayout,
-    pub(super) texture: &'a wgpu::BindGroupLayout,
-    pub(super) clip_table: &'a wgpu::BindGroupLayout,
-    pub(super) image_filter: &'a wgpu::BindGroupLayout,
+pub(crate) struct TextureLayouts<'a> {
+    pub(crate) viewport: &'a wgpu::BindGroupLayout,
+    pub(crate) texture: &'a wgpu::BindGroupLayout,
+    pub(crate) clip_table: &'a wgpu::BindGroupLayout,
+    pub(crate) image_filter: &'a wgpu::BindGroupLayout,
 }
 
 /// On-demand texture composition and coverage-isolation caches owned by a
 /// [`super::set::PipelineSet`].
 #[derive(Clone)]
-pub(super) struct TextureCompositePipelines {
+pub(crate) struct TextureCompositePipelines {
     composite_layout: wgpu::PipelineLayout,
     composite_cache: FxHashMap<(BlendMode, Samples, StrokeDepth), wgpu::RenderPipeline>,
     /// The instanced texture shader, kept to build the four-sample base pair.
@@ -55,7 +58,7 @@ pub(super) struct TextureCompositePipelines {
 }
 
 impl TextureCompositePipelines {
-    pub(super) fn new(
+    pub(crate) fn new(
         gpu: PipelineDevice<'_>,
         viewport_layout: &wgpu::BindGroupLayout,
         clip_table_layout: &wgpu::BindGroupLayout,
@@ -77,9 +80,9 @@ impl TextureCompositePipelines {
             source: wgpu::ShaderSource::Wgsl(crate::shaders::TEXTURE_INSTANCED.into()),
         });
 
-        let image_filter_layout = crate::filters::image_source::layout(device);
+        let image_filter_layout = crate::record::image_source::layout(device);
         let can_filter_image =
-            crate::filters::image_source::ImageSourceFilter::can_build_pipelines(device);
+            crate::record::image_source::ImageSourceFilter::can_build_pipelines(device);
         // Its `SrcOver` pipeline, the costliest of a format's pipelines to
         // compile, is an entry at the head of the deferred warm-up list and
         // not part of the set a first frame waits for (ADR-0456 §3).
@@ -113,14 +116,14 @@ impl TextureCompositePipelines {
         )
     }
 
-    pub(super) const fn can_filter_image(&self) -> bool {
+    pub(crate) const fn can_filter_image(&self) -> bool {
         self.filtered_layout.is_some()
     }
 
     /// The straight and premultiplied `SrcOver` texture pipelines for a pass
     /// at `samples`: the eager pair is `One`, its `Four` twin is built with
     /// the other four-sample run pipelines (ADR-0454 §1).
-    pub(super) fn instanced_pair(
+    pub(crate) fn instanced_pair(
         &self,
         gpu: PipelineDevice<'_>,
         surface_format: wgpu::TextureFormat,
@@ -137,7 +140,7 @@ impl TextureCompositePipelines {
         )
     }
 
-    pub(super) fn ensure_composite(
+    pub(crate) fn ensure_composite(
         &mut self,
         gpu: PipelineDevice<'_>,
         surface_format: wgpu::TextureFormat,
@@ -172,7 +175,7 @@ impl TextureCompositePipelines {
             });
     }
 
-    pub(super) fn composite_for(
+    pub(crate) fn composite_for(
         &self,
         mode: BlendMode,
         samples: Samples,
@@ -181,7 +184,7 @@ impl TextureCompositePipelines {
         self.composite_cache.get(&(mode, samples, stroke_depth))
     }
 
-    pub(super) fn filtered_composite(
+    pub(crate) fn filtered_composite(
         &mut self,
         gpu: PipelineDevice<'_>,
         surface_format: wgpu::TextureFormat,
@@ -229,7 +232,7 @@ impl TextureCompositePipelines {
             })
     }
 
-    pub(super) fn image_isolation(
+    pub(crate) fn image_isolation(
         &mut self,
         gpu: PipelineDevice<'_>,
         surface_format: wgpu::TextureFormat,
@@ -247,7 +250,7 @@ impl TextureCompositePipelines {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub(super) fn absorb(&mut self, other: Self) {
+    pub(crate) fn absorb(&mut self, other: Self) {
         let Self {
             composite_layout: _,
             texture_shader: _,
@@ -398,7 +401,7 @@ fn create_image_isolation_pair(
         },
         &targets,
         "vs_isolation",
-        crate::pipelines::variants::Samples::One,
+        Samples::One,
         PassDepth::None,
     );
     (mapping, pipeline)
@@ -416,7 +419,7 @@ const REPLACES_DESTINATION_OVERRIDE: &str = "replaces_destination";
 /// Pairs a texture pipeline's `BlendState` with the shader override constants
 /// required for clip coverage and transparent-texel handling to agree.
 #[derive(Clone, Copy, Debug)]
-pub(super) enum TextureSourceAlpha {
+pub(crate) enum TextureSourceAlpha {
     Straight,
     Premultiplied {
         blend: wgpu::BlendState,
@@ -490,7 +493,7 @@ fn instanced_texture_pair(
     clippy::too_many_arguments,
     reason = "internal texture pipeline builder taking format, layout, module, source alpha, sample count and pass depth"
 )]
-pub(super) fn create_instanced_texture_pipeline_from_module(
+pub(crate) fn create_instanced_texture_pipeline_from_module(
     gpu: PipelineDevice<'_>,
     surface_format: wgpu::TextureFormat,
     layout: &wgpu::PipelineLayout,
@@ -532,11 +535,11 @@ pub(crate) fn premultiplied_source_override_matches_the_shader() {
 mod tests {
     use flui_painting::paint::BlendMode;
 
-    use crate::pipelines::{
-        PipelineDevice,
-        set::PipelineSet,
-        variants::{Samples, StrokeDepth},
+    use crate::device::{
+        pipeline_device::PipelineDevice,
+        samples::{Samples, StrokeDepth},
     };
+    use crate::replay::pipeline_set::PipelineSet;
 
     #[test]
     fn texture_composite_caches_non_src_over_and_reuses_src_over_base() {

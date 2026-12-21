@@ -58,7 +58,7 @@ pub(crate) struct BlurPipeline {
 impl BlurPipeline {
     /// Build all three blur pipelines for `surface_format` from one `ShaderModule`.
     pub(crate) fn new(
-        gpu: crate::pipelines::PipelineDevice<'_>,
+        gpu: crate::device::pipeline_device::PipelineDevice<'_>,
         surface_format: wgpu::TextureFormat,
         samplers: &crate::filters::pass::FilterSamplers,
     ) -> Self {

@@ -604,7 +604,10 @@ impl LayerDispatcher<'_> {
         transform: &Matrix4,
     ) {
         self.with_transform(transform, |painter| {
-            crate::scene3d::record_spatial_draw(painter, dst, spatial);
+            crate::painter::scene3d::record_spatial_draw(painter, dst, spatial, |p, list| {
+                let mut dispatcher = crate::layers::dispatcher::LayerDispatcher::new(p);
+                crate::layers::routing::dispatch_commands(list, &mut dispatcher);
+            });
         });
     }
 }

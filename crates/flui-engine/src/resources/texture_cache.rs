@@ -498,7 +498,7 @@ impl TextureCache {
     /// `FrameEncoder` before textures are sampled, preserving the single-submission contract.
     pub(crate) fn encode_pending_mipmaps(
         &mut self,
-        encoder: &mut crate::frame::encoder::FrameEncoder,
+        encoder: &mut crate::device::encoder::FrameEncoder,
     ) {
         if self.pending_mipmaps.is_empty() {
             return;

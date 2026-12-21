@@ -16,22 +16,26 @@ use flui_painting::{
 
 use crate::{
     blit::SurfaceBlitter,
-    frame::{
-        PassGpu, RenderTarget, StrokeDepth, TessellatedEdges,
+    device::{
+        RenderTarget,
         clear::ClearColor,
-        damage::FramePlan,
         encoder::FrameEncoder,
         phases::PhaseClock,
+        pipeline_device::PipelineDevice,
+        samples::{Samples, SingleCoverage, StrokeDepth},
+    },
+    frame::{
+        damage::FramePlan,
         protocol::{FrameMeasure, FrameProtocol, FrameTarget},
     },
     painter::FramePainter,
-    pipelines::{
-        PipelineDevice,
-        set::PipelineSet,
-        variants::{PipelineKey, Samples, SingleCoverage},
-    },
     record::command_ir::{DrawSegment, TessellatedBatch},
+    replay::{
+        pipeline_set::PipelineSet,
+        sample_pass::{PassGpu, RenderTargetPass as _, TessellatedEdges},
+    },
     resources::GpuResources,
+    shaders::keys::PipelineKey,
     surface::{color::OutputEncoding, present::SwapchainFrame},
 };
 

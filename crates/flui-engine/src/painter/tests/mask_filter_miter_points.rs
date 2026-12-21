@@ -677,7 +677,7 @@ fn mask_filter_shapes_blur_strokes_and_every_blend_mode() {
             READBACK_FORMAT,
             (SIZE, SIZE),
         );
-        let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+        let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
         painter.begin_frame().expect("frame begins");
         draw(&mut painter);
         painter

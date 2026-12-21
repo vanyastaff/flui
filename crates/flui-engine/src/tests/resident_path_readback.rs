@@ -16,7 +16,7 @@ use flui_painting::{
 };
 
 use crate::{
-    frame::encoder::{FrameEncoder, GpuWork},
+    device::encoder::{FrameEncoder, GpuWork},
     painter::FramePainter,
     tests::support::{readback_pixels, try_test_device_and_queue},
 };
@@ -76,7 +76,7 @@ fn render_frame(
     let mut encoder = FrameEncoder::new(device, Some("resident path frame"));
     painter
         .render_with_load(
-            crate::frame::RenderTarget::sampleable(&view, texture),
+            crate::device::RenderTarget::sampleable(&view, texture),
             wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
             &mut encoder,
         )
@@ -234,7 +234,7 @@ fn an_evicted_resident_mesh_in_a_cached_recording_misses_at_splice() {
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         let mut encoder = FrameEncoder::new(&device, Some("splice test"));
         p.render_with_load(
-            crate::frame::RenderTarget::sampleable(&view, &texture),
+            crate::device::RenderTarget::sampleable(&view, &texture),
             wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
             &mut encoder,
         )
@@ -534,7 +534,7 @@ fn a_resident_draw_whose_buffers_are_gone_at_flush_draws_baked() {
     let mut encoder = FrameEncoder::new(&device, Some("fallback flush"));
     painter
         .render_with_load(
-            crate::frame::RenderTarget::sampleable(&view, &texture),
+            crate::device::RenderTarget::sampleable(&view, &texture),
             wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
             &mut encoder,
         )

@@ -29,7 +29,6 @@
 mod backend;
 mod command;
 mod device_health;
-mod device_request;
 mod draw;
 mod idle;
 mod inbox;
@@ -53,8 +52,10 @@ use flui_foundation::{
 };
 use flui_layer::{DamageRegion, FullReason, ResyncReason, SceneSnapshot, TrackSettled, TrackTime};
 
+pub use crate::device::encoder::GpuWork;
 pub use crate::device::error_scopes::{ScopeEvent, SlotFrameWaker};
-pub use crate::frame::{encoder::GpuWork, protocol::RasterCounters};
+pub use crate::device::request::{DeviceRequestId, DeviceWaker};
+pub use crate::frame::protocol::RasterCounters;
 pub use backend::RasterBackend;
 pub(crate) use command::GpuFrameTime;
 pub use command::{
@@ -63,7 +64,6 @@ pub use command::{
     SendOutcome, SlotChange, SlotConfig, SlotTarget, SlotVisibility,
 };
 pub use device_health::DeviceHealth;
-pub use device_request::{DeviceRequestId, DeviceWaker};
 pub use inbox::{SlotFailure, SlotPhase, SlotStatus};
 pub use sender::{
     DeviceReportReader, DeviceRetryStats, DeviceSnapshot, PainterEpoch, RasterSender,
@@ -196,7 +196,7 @@ struct ExecutorSlot {
 ///
 /// Inline: the owner runs [`step`](RasterExecutor::step) after it sends. Dropping the
 /// executor shuts it down.
-pub struct RasterExecutor<B: RasterBackend = crate::GpuContext> {
+pub struct RasterExecutor<B: RasterBackend> {
     backend: B,
     shared: Arc<SharedState>,
     /// The lifecycle queue; dropped once the executor stopped and drained it.

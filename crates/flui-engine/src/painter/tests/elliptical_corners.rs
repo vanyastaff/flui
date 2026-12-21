@@ -528,7 +528,7 @@ fn elliptical_clip_rrect_uses_sdf_slot_and_clips_to_ellipses() {
         let rrect =
             RRect::from_rect_and_corners(BOX, corners[0], corners[1], corners[2], corners[3]);
         for clip in [Clip::AntiAlias, Clip::HardEdge] {
-            let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+            let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
             {
                 let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {

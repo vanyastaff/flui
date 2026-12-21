@@ -311,7 +311,7 @@ impl super::FramePainter {
     }
 
     /// Whether a stroked draw under `paint` and the current transform and clip
-    /// classifies as [`crate::pipelines::variants::SingleCoverage::Required`]
+    /// classifies as [`crate::device::samples::SingleCoverage::Required`]
     /// (ADR-0481 §1).
     pub(crate) fn stroke_requires_single_coverage(
         &self,

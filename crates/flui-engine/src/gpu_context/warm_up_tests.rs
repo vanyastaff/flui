@@ -26,7 +26,7 @@ use super::tests::{context_or_skip, drawn_frame};
 use crate::ProgramDraws;
 use crate::executor::{RasterBackend, SlotId, SlotMint};
 use crate::pipelines::WarmupScope;
-use crate::pipelines::variants::PORTER_DUFF_MODES;
+use crate::shaders::keys::PORTER_DUFF_MODES;
 
 const SIDE: u32 = 96;
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;

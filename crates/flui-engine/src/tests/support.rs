@@ -293,7 +293,7 @@ pub(crate) fn clear_target(
     color: wgpu::Color,
 ) {
     let mut encoder =
-        crate::frame::encoder::FrameEncoder::new(device, Some("test_support clear encoder"));
+        crate::device::encoder::FrameEncoder::new(device, Some("test_support clear encoder"));
     {
         let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("test_support clear pass"),
@@ -355,7 +355,7 @@ pub(crate) fn readback_texels(
     });
 
     let mut encoder =
-        crate::frame::encoder::FrameEncoder::new(device, Some("test_support readback encoder"));
+        crate::device::encoder::FrameEncoder::new(device, Some("test_support readback encoder"));
     encoder.copy_texture_to_buffer(
         wgpu::TexelCopyTextureInfo {
             texture,
@@ -379,9 +379,9 @@ pub(crate) fn readback_texels(
     );
     let copied = queue.submit(encoder.finish());
 
-    crate::headless::map_for_read(device, staging.slice(..), copied).unwrap_or_else(|error| {
-        panic!("the test readback could not map its staging buffer: {error}")
-    });
+    crate::device::readback::map_for_read(device, staging.slice(..), copied).unwrap_or_else(
+        |error| panic!("the test readback could not map its staging buffer: {error}"),
+    );
 
     let raw_bytes = staging
         .slice(..)

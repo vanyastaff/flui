@@ -3,11 +3,9 @@
 use std::cell::Cell;
 
 use crate::{
+    device::recipe::{DeviceRecipe, offscreen_device},
     error::Result,
-    gpu_context::{
-        GpuContext,
-        rebuild::{DeviceRecipe, offscreen_device},
-    },
+    gpu_context::GpuContext,
     painter::{SubmitFault, SubmitFaults},
 };
 
@@ -194,7 +192,7 @@ impl GpuContext {
     pub(crate) fn is_warming_up(&self) -> bool {
         self.warmup
             .as_ref()
-            .is_some_and(crate::pipelines::warmup::PipelineWarmup::owes_a_first_set)
+            .is_some_and(crate::replay::pipeline_warmup::PipelineWarmup::owes_a_first_set)
     }
 
     /// Wait until the pipeline worker has built everything ordered so far.

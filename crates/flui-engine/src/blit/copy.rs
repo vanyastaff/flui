@@ -9,8 +9,9 @@ use super::{PreparedCost, Result};
 use std::sync::Arc;
 
 use super::{BlitPipeline, SurfaceBlitter};
-use crate::frame::clear::ClearColor;
-use crate::surface::color::OutputEncoding;
+use crate::device::clear::ClearColor;
+use crate::device::color::OutputEncoding;
+use crate::device::encoder::FrameEncoder;
 
 impl SurfaceBlitter {
     /// Presents a retained image into the allocation backing its default view.
@@ -26,7 +27,7 @@ impl SurfaceBlitter {
         view: &wgpu::TextureView,
         output: OutputEncoding,
     ) -> Result<()> {
-        let mut encoder = crate::frame::encoder::FrameEncoder::new(&self.device, None);
+        let mut encoder = FrameEncoder::new(&self.device, None);
         let permit = self.encode_presentation(
             retained,
             surface,
@@ -49,7 +50,7 @@ impl SurfaceBlitter {
         surface: &wgpu::Texture,
         view: &wgpu::TextureView,
         (output, clear): (OutputEncoding, ClearColor),
-        encoder: &mut crate::frame::encoder::FrameEncoder,
+        encoder: &mut FrameEncoder,
     ) -> Result<Arc<crate::device::domain::PreparedPermit>> {
         encoder.with_debug_group("FLUI Present", |encoder| {
             self.encode_presentation_in_group(retained, surface, view, (output, clear), encoder)
@@ -62,7 +63,7 @@ impl SurfaceBlitter {
         surface: &wgpu::Texture,
         view: &wgpu::TextureView,
         (output, clear): (OutputEncoding, ClearColor),
-        encoder: &mut crate::frame::encoder::FrameEncoder,
+        encoder: &mut FrameEncoder,
     ) -> Result<Arc<crate::device::domain::PreparedPermit>> {
         if let OutputEncoding::Transform(transform) = output {
             return self.encode_transform_blit(
@@ -242,7 +243,7 @@ impl SurfaceBlitter {
         surface_view: &wgpu::TextureView,
         surface_format: wgpu::TextureFormat,
     ) -> Result<()> {
-        let mut encoder = crate::frame::encoder::FrameEncoder::new(
+        let mut encoder = crate::device::encoder::FrameEncoder::new(
             &self.device,
             Some("Intermediate Blit Encoder"),
         );
@@ -262,7 +263,7 @@ impl SurfaceBlitter {
         intermediate_texture: &wgpu::Texture,
         surface_view: &wgpu::TextureView,
         (surface_format, clear): (wgpu::TextureFormat, ClearColor),
-        encoder: &mut crate::frame::encoder::FrameEncoder,
+        encoder: &mut FrameEncoder,
     ) -> Result<Arc<crate::device::domain::PreparedPermit>> {
         self.domain.poll()?;
         let permit = self.domain.reserve(PreparedCost::objects(1))?;

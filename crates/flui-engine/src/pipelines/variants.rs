@@ -15,261 +15,86 @@
 
 use rustc_hash::FxHashMap;
 
-use flui_painting::{paint::BlendMode, paint::CoverageClass, paint::Paint};
+use flui_painting::paint::{BlendMode, CoverageClass};
 use wgpu::RenderPipeline;
 
-use crate::pipelines::PipelineDevice;
+use crate::device::pipeline_device::PipelineDevice;
+use crate::device::samples::{PassDepth, Samples, StrokeDepth};
+use crate::shaders::keys::{CoverageShaderSources, FOLDED_MODES, PipelineKey};
 
-/// Multisample count for a pipeline target (ADR-0454 §1).
-///
-/// A pass draws at `Four` when its runs hold tessellated geometry and at `One`
-/// otherwise (ADR-0454 §3); a pipeline set on a pass has the pass's count.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum Samples {
-    One,
-    Four,
-}
-
-impl Samples {
-    /// Sample count passed to `wgpu::MultisampleState::count`.
-    #[inline]
-    pub(crate) const fn count(self) -> u32 {
-        match self {
-            Self::One => 1,
-            Self::Four => 4,
+/// Validates that `device` supports the two-attachment coverage isolation
+/// pass for `format` (ADR-0458 §3 M8).
+pub(crate) fn validate_portable_coverage_limits(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+) -> crate::error::Result<()> {
+    if !matches!(
+        format,
+        wgpu::TextureFormat::Rgba8Unorm
+            | wgpu::TextureFormat::Bgra8Unorm
+            | wgpu::TextureFormat::Rgba16Float
+    ) {
+        return Err(crate::error::Error::CompositeBackdropUnavailable);
+    }
+    let attachment_cost = format
+        .target_pixel_byte_cost()
+        .and_then(|paint| {
+            wgpu::TextureFormat::R8Unorm
+                .target_pixel_byte_cost()
+                .and_then(|coverage| paint.checked_add(coverage))
+        })
+        .ok_or(crate::error::Error::InvalidRenderTarget {
+            reason: "unsupported coverage attachment cost",
+        })?;
+    let limits = device.limits();
+    let limit = |resource: &'static str, requested: usize, cap: usize| {
+        crate::error::Error::PreparedResourceLimit {
+            resource,
+            requested,
+            limit: cap,
+        }
+    };
+    for (name, requested, cap) in [
+        (
+            "coverage color attachments",
+            2,
+            u64::from(limits.max_color_attachments),
+        ),
+        (
+            "coverage attachment bytes per sample",
+            u64::from(attachment_cost),
+            u64::from(limits.max_color_attachment_bytes_per_sample),
+        ),
+        (
+            "coverage sampled textures",
+            3,
+            u64::from(limits.max_sampled_textures_per_shader_stage),
+        ),
+        ("coverage bind groups", 3, u64::from(limits.max_bind_groups)),
+        (
+            "coverage uniform buffers",
+            4,
+            u64::from(limits.max_uniform_buffers_per_shader_stage),
+        ),
+        (
+            "coverage uniform binding bytes",
+            80,
+            limits.max_uniform_buffer_binding_size,
+        ),
+    ] {
+        if cap < requested {
+            return Err(limit(name, requested as usize, cap as usize));
         }
     }
-
-    /// The position of this count in a pair indexed `[One, Four]`.
-    #[inline]
-    pub(crate) const fn index(self) -> usize {
-        match self {
-            Self::One => 0,
-            Self::Four => 1,
-        }
+    if limits.max_buffer_size < 80 {
+        return Err(limit(
+            "coverage uniform buffer bytes",
+            80,
+            limits.max_buffer_size as usize,
+        ));
     }
+    Ok(())
 }
-
-/// Whether a tessellated stroke requires per-sample single-coverage depth
-/// testing (ADR-0481 §1).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum SingleCoverage {
-    /// Applying the per-sample blend twice equals applying it once.
-    NotNeeded,
-    /// Overlapping triangles of this draw would double-blend a sample.
-    Required,
-}
-
-impl SingleCoverage {
-    /// Maximum single-coverage depth steps a single pass can encode in
-    /// `Depth16Unorm` (`1..=65_535`, ADR-0481 §2).
-    pub(crate) const MAX_STEPS_PER_PASS: usize = u16::MAX as usize;
-
-    /// Depth value for a 1-based monotonic `step` (`1..=65_535`) passed to
-    /// `RenderPass::set_viewport(..., z, z)` (ADR-0481 §2).
-    #[inline]
-    pub(crate) fn depth_for_step(step: u16) -> f32 {
-        debug_assert!(step >= 1, "single-coverage depth steps are 1-based");
-        f32::from(step) / f32::from(u16::MAX)
-    }
-}
-
-/// Whether a render pass carries a transient `Depth16Unorm` attachment for
-/// single-coverage strokes (ADR-0481 §2 & §3).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum StrokeDepth {
-    /// The pass has no stroke depth attachment.
-    Absent,
-    /// The pass carries a transient `Depth16Unorm` attachment cleared to `0.0`.
-    Present,
-}
-
-impl StrokeDepth {
-    /// `Present` when `present` holds.
-    #[inline]
-    pub(crate) const fn from_present(present: bool) -> Self {
-        if present { Self::Present } else { Self::Absent }
-    }
-
-    /// The position of this state in a pair indexed `[Absent, Present]`.
-    #[inline]
-    pub(crate) const fn index(self) -> usize {
-        match self {
-            Self::Absent => 0,
-            Self::Present => 1,
-        }
-    }
-}
-
-/// Depth-stencil state of a pipeline in a 2D pass (ADR-0481 §4).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum PassDepth {
-    /// No depth attachment (`StrokeDepth::Absent`).
-    None,
-    /// `Depth16Unorm` attached, passthrough (`Always`, write off) for fills and
-    /// non-stroke draws sharing a `StrokeDepth::Present` pass.
-    Passthrough,
-    /// `Depth16Unorm` attached, single-coverage (`Greater`, write on) for
-    /// `SingleCoverage::Required` strokes.
-    SingleCoverage,
-}
-
-impl PassDepth {
-    /// Depth state a pipeline needs for a draw with `single_coverage` in a pass
-    /// with `stroke_depth`.
-    #[inline]
-    pub(crate) const fn for_draw(
-        stroke_depth: StrokeDepth,
-        single_coverage: SingleCoverage,
-    ) -> Self {
-        match (stroke_depth, single_coverage) {
-            (StrokeDepth::Absent, _) => Self::None,
-            (StrokeDepth::Present, SingleCoverage::NotNeeded) => Self::Passthrough,
-            (StrokeDepth::Present, SingleCoverage::Required) => Self::SingleCoverage,
-        }
-    }
-
-    /// Passthrough depth state for non-stroke draws in a pass with
-    /// `stroke_depth`.
-    #[inline]
-    pub(crate) const fn passthrough(stroke_depth: StrokeDepth) -> Self {
-        match stroke_depth {
-            StrokeDepth::Absent => Self::None,
-            StrokeDepth::Present => Self::Passthrough,
-        }
-    }
-
-    /// Single-coverage depth state for stroke-only passes (`isolation_pass`,
-    /// `replay_shader_fill`) with `stroke_depth`.
-    #[inline]
-    pub(crate) const fn single_coverage(stroke_depth: StrokeDepth) -> Self {
-        match stroke_depth {
-            StrokeDepth::Absent => Self::None,
-            StrokeDepth::Present => Self::SingleCoverage,
-        }
-    }
-
-    /// The `wgpu::DepthStencilState` matching this depth mode.
-    pub(crate) fn state(self) -> Option<wgpu::DepthStencilState> {
-        match self {
-            Self::None => None,
-            Self::Passthrough => Some(wgpu::DepthStencilState {
-                format: wgpu::TextureFormat::Depth16Unorm,
-                depth_write_enabled: Some(false),
-                depth_compare: Some(wgpu::CompareFunction::Always),
-                stencil: wgpu::StencilState::default(),
-                bias: wgpu::DepthBiasState::default(),
-            }),
-            Self::SingleCoverage => Some(wgpu::DepthStencilState {
-                format: wgpu::TextureFormat::Depth16Unorm,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Greater),
-                stencil: wgpu::StencilState::default(),
-                bias: wgpu::DepthBiasState::default(),
-            }),
-        }
-    }
-}
-
-/// Pipeline key identifying a specific pipeline variant
-///
-/// Uses bitflags for blend-enable state plus a [`BlendMode`] dimension. The
-/// tessellated path caches its pipelines by the [`BlendKey`] the key resolves
-/// to on the device (`BlendKey::of_key`): one per fixed-function mode, and
-/// one for the modes a second blend source folds (ADR-0456 §2).
-///
-/// The `blend_mode` is only meaningful when blending is enabled (the
-/// [`Self::ALPHA_BLEND`] bit). Opaque keys carry `BlendMode::SrcOver` purely as
-/// a canonical value so equal opaque keys hash equal.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct PipelineKey {
-    bits: u32,
-    /// Fixed-function blend mode for the color target. Only consulted when
-    /// [`Self::is_alpha_blended`] is true.
-    blend_mode: BlendMode,
-}
-
-impl PipelineKey {
-    // Feature flags
-    const ALPHA_BLEND: u32 = 1 << 0; // Requires alpha blending
-
-    /// Create opaque pipeline key (no blending, fastest)
-    pub(crate) fn opaque() -> Self {
-        Self {
-            bits: 0,
-            blend_mode: BlendMode::SrcOver,
-        }
-    }
-
-    /// Create an alpha-blending pipeline key for the default `SrcOver` mode.
-    pub(crate) fn alpha_blend() -> Self {
-        Self {
-            bits: Self::ALPHA_BLEND,
-            blend_mode: BlendMode::SrcOver,
-        }
-    }
-
-    /// Create an alpha-blending pipeline key for a specific fixed-function
-    /// [`BlendMode`].
-    ///
-    /// Intended for fixed-function Porter-Duff modes. Advanced (dst-read) modes
-    /// may also be passed, but the tessellated record path intercepts them via
-    /// [`BlendMode::is_advanced`] (see `DrawBatcher::add_tessellated_with_key`)
-    /// before the key reaches [`PipelineVariants`], so an advanced key never selects
-    /// a fixed-function pipeline.
-    pub(crate) fn with_blend(mode: BlendMode) -> Self {
-        Self {
-            bits: Self::ALPHA_BLEND,
-            blend_mode: mode,
-        }
-    }
-
-    /// Check if pipeline requires alpha blending
-    pub(crate) fn is_alpha_blended(self) -> bool {
-        self.bits & Self::ALPHA_BLEND != 0
-    }
-
-    /// The fixed-function blend mode this key selects (only meaningful when
-    /// [`Self::is_alpha_blended`] is true).
-    pub(crate) fn blend_mode(self) -> BlendMode {
-        self.blend_mode
-    }
-}
-
-/// Every fixed-function mode [`blend_state_for`] maps: the modes a pipeline
-/// is keyed by, which a warm-up builds each keyed cache for (ADR-0456 §6).
-pub(crate) const PORTER_DUFF_MODES: [BlendMode; 14] = [
-    BlendMode::Clear,
-    BlendMode::Src,
-    BlendMode::Dst,
-    BlendMode::SrcOver,
-    BlendMode::DstOver,
-    BlendMode::SrcIn,
-    BlendMode::DstIn,
-    BlendMode::SrcOut,
-    BlendMode::DstOut,
-    BlendMode::SrcAtop,
-    BlendMode::DstAtop,
-    BlendMode::Xor,
-    BlendMode::Plus,
-    BlendMode::Modulate,
-];
-
-/// The Porter-Duff modes whose blend reads no destination alpha, other than
-/// `SrcOver`: on a device with a second blend source one pipeline of a
-/// shape or a gradient draws all seven, its fragment stage choosing the two
-/// sources by the draw's mode (ADR-0456 §2). `SrcOver` keeps a
-/// fixed-function pipeline of its own, built with the set a first frame
-/// draws with, and its fragment stage chooses nothing.
-pub(crate) const FOLDED_MODES: [BlendMode; 7] = [
-    BlendMode::Clear,
-    BlendMode::Src,
-    BlendMode::Dst,
-    BlendMode::DstIn,
-    BlendMode::DstOut,
-    BlendMode::Plus,
-    BlendMode::Modulate,
-];
 
 /// Whether `device` folds the modes of [`FOLDED_MODES`] into one pipeline:
 /// it has a second blend source.
@@ -310,17 +135,6 @@ impl BlendKey {
         } else {
             Self::Opaque
         }
-    }
-}
-
-/// The number a folded pipeline's fragment stage reads for a draw under
-/// `mode`: its `BLEND_*` constant where `mode` folds, and `0` for any other
-/// mode, whose pipeline reads none.
-pub(crate) fn folded_mode_number(mode: BlendMode) -> u32 {
-    if FOLDED_MODES.contains(&mode) {
-        crate::shaders::blend_mode_number(mode)
-    } else {
-        0
     }
 }
 
@@ -541,56 +355,6 @@ pub(crate) fn coverage_blend_state_for(mode: BlendMode) -> wgpu::BlendState {
 /// `override_constant_names_match_their_shaders` pins the two together.
 const DESTINATION_ALPHA_SCALE_OVERRIDE: &str = "destination_alpha_scale";
 
-/// The four assemblies of one coverage-correct shader, from which a pipeline
-/// cache builds pipelines.
-///
-/// They differ only in the fragment entry point: one folds clip coverage into
-/// the source alpha, one emits it as a second blend source, one isolates it,
-/// and one blends every mode of [`FOLDED_MODES`] by the draw's. Passed as
-/// one value rather than separate `&str` parameters because swapping them compiles
-/// and then fails at pipeline creation with a message about `@blend_src`
-/// rather than about the mix-up.
-///
-/// Not shape-specific: `shaders::coverage_correct_shader!` builds one of these
-/// for the tessellated shape and for each of the three instanced gradients.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct CoverageShaderSources {
-    /// Coverage folded into the source alpha. Compiles on every device.
-    pub folded: &'static str,
-    /// Coverage emitted as `@blend_src(1)`. Requires
-    /// [`wgpu::Features::DUAL_SOURCE_BLENDING`] on the device that compiles it.
-    pub second_source: &'static str,
-    /// Source and coverage on independent unblended attachments.
-    pub isolation: &'static str,
-    /// The `foldedBlendMode` function the folded-modes assembly reads the
-    /// draw's mode with ([`CoverageShaderSources::folded_modes`]).
-    pub folded_mode_reader: &'static str,
-}
-
-impl CoverageShaderSources {
-    /// The assembly of the two blend sources of every mode of
-    /// [`FOLDED_MODES`], chosen by the draw's mode, for
-    /// [`folded_blend_state`]. Requires
-    /// [`wgpu::Features::DUAL_SOURCE_BLENDING`] on the device that compiles
-    /// it.
-    ///
-    /// It is the second-source assembly with its entry point replaced, put
-    /// together when a folded pipeline is first built, so the binary carries
-    /// the text the two share once (ADR-0456 §2).
-    pub(crate) fn folded_modes(&self) -> String {
-        let shared = self
-            .second_source
-            .strip_suffix(crate::shaders::FRAGMENT_SECOND_SOURCE)
-            .expect("BUG: a second-source assembly ends with its entry point");
-        [
-            shared,
-            self.folded_mode_reader,
-            crate::shaders::FRAGMENT_FOLDED_MODES,
-        ]
-        .concat()
-    }
-}
-
 /// The shader assembly a blend mode must be drawn with, and the blend state and
 /// override constants that must accompany it.
 ///
@@ -747,11 +511,7 @@ impl PipelineVariants {
                 }],
             });
 
-        let can_isolate =
-            crate::replay::portable_coverage::PortableCoveragePipeline::validate_device_limits(
-                device, format,
-            )
-            .is_ok();
+        let can_isolate = validate_portable_coverage_limits(device, format).is_ok();
         let isolation_shader = can_isolate.then(|| {
             device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("Shape isolation shader"),
@@ -820,11 +580,7 @@ impl PipelineVariants {
                 })
             });
 
-        let can_isolate =
-            crate::replay::portable_coverage::PortableCoveragePipeline::validate_device_limits(
-                device, format,
-            )
-            .is_ok();
+        let can_isolate = validate_portable_coverage_limits(device, format).is_ok();
         let isolation_shader = can_isolate.then(|| {
             device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("Instanced Shape isolation shader"),
@@ -1141,30 +897,7 @@ impl PipelineVariants {
 ///   [`PipelineVariants::get_or_create`] debug-asserts against it.
 /// - `SrcOver` keeps the legacy fast heuristic: opaque source (`alpha == 1`) skips
 ///   the blend stage entirely; translucent source uses the SrcOver blend.
-impl PipelineKey {
-    /// Select the pipeline variant key for `paint`.
-    ///
-    /// - `SrcOver` skips blending when `paint.color` is opaque (`alpha == 1`)
-    ///   and uses `SrcOver` alpha blending otherwise.
-    /// - Fixed-function Porter-Duff modes select their dedicated blended
-    ///   pipeline (`Self::with_blend(mode)`).
-    /// - Advanced / dst-read modes also carry `mode` in `Self::with_blend(mode)`
-    ///   so `DrawBatcher::add_tessellated_with_key`, `dispatch_shader`, and the
-    ///   image draw entry points detect `mode.is_advanced()` and divert into
-    ///   `DrawItem::AdvancedShape` before the key reaches [`PipelineVariants`].
-    pub(crate) fn from_paint(paint: &Paint) -> Self {
-        let mode = paint.blend_mode;
-        if mode == BlendMode::SrcOver {
-            return if paint.color.is_opaque() {
-                Self::opaque()
-            } else {
-                Self::alpha_blend()
-            };
-        }
-        Self::with_blend(mode)
-    }
-}
-
+///
 /// The two targets an isolation pass writes: the paint in `paint_format`, and
 /// its geometric coverage in `R8Unorm`.
 ///
@@ -1241,7 +974,10 @@ mod blend_logic {
             .copied()
             .filter(BlendMode::is_porter_duff)
             .collect();
-        assert_eq!(PORTER_DUFF_MODES.as_slice(), fixed_function.as_slice());
+        assert_eq!(
+            crate::shaders::keys::PORTER_DUFF_MODES.as_slice(),
+            fixed_function.as_slice()
+        );
     }
 
     /// Every mode's class names the destination factor `blend_state_for`
