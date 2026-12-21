@@ -571,6 +571,9 @@ fn in_frame_overflow_does_not_evict_a_live_resident_path() {
         FORMAT,
         (SIZE, SIZE),
     );
+    // Use a 512-entry cache so 520 distinct paths trigger capacity overflow
+    // within one frame without inflating test runtime.
+    painter.batcher.path_cache = crate::record::path_cache::PathCache::new(512);
     let resident_p = polygon_path(32.0, 32.0, 20.0, 256);
     let paint_p = Paint::fill(Color::RED);
 
@@ -597,6 +600,11 @@ fn in_frame_overflow_does_not_evict_a_live_resident_path() {
         }
     });
 
+    assert_eq!(
+        painter.batcher.path_cache.len(),
+        512,
+        "520 distinct paths must overflow the 512-entry test cache"
+    );
     assert_eq!(
         painter.batcher.path_cache.resident_count(),
         1,

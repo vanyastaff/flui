@@ -254,7 +254,7 @@ impl PathCache {
     /// Create a new path cache of at most `max_entries` entries; its bytes
     /// are bounded by the engine's memory ledger, not by the cache.
     ///
-    /// A reasonable default for most UIs is 512.
+    /// A reasonable default for most UIs is 4096.
     #[must_use]
     #[cfg_attr(
         not(feature = "testing"),

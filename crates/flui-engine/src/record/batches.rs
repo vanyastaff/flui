@@ -270,7 +270,11 @@ impl DrawBatcher {
     pub(crate) fn new() -> Self {
         Self {
             tessellator: Tessellator::new(),
-            path_cache: PathCache::new(512),
+            // MemoryLedger (ADR-0461) bounds total geometry bytes and evicts
+            // idle entries after 120 draws; 4096 entries prevents LRU thrashing
+            // on dense icon/chart/SVG frames while `PathCache::with_hasher`
+            // keeps initial allocation capped at 512 slots.
+            path_cache: PathCache::new(4096),
             scratch_positions: Vec::new(),
             scratch_indices: Vec::new(),
             spatial_dedup: rustc_hash::FxHashMap::default(),
@@ -726,5 +730,48 @@ mod tests {
 
         assert_ne!(id, 0, "the clip has an entry of its own");
         assert!(order.is_empty(), "an empty segment is not pushed");
+    }
+
+    /// A dense frame of 1000 distinct static paths stays resident in
+    /// `DrawBatcher`'s `PathCache` without LRU thrashing.
+    #[test]
+    fn dense_static_paths_fit_without_thrashing_the_cache() {
+        use flui_foundation::geometry::Point;
+        use flui_painting::{
+            paint::{Paint, Path},
+            styling::Color,
+        };
+
+        let mut batcher = DrawBatcher::new();
+        let paint = Paint::fill(Color::BLACK);
+        let paths: Vec<Path> = (0..1000_u32)
+            .map(|i| {
+                let x = f64::from(i);
+                let mut p = Path::new();
+                p.move_to(Point::new(x, 0.0));
+                p.line_to(Point::new(x + 10.0, 2.0));
+                p.line_to(Point::new(x + 4.0, 10.0));
+                p.close();
+                p
+            })
+            .collect();
+
+        for p in &paths {
+            let key = batcher.path_cache.key(p, &paint, 1.0);
+            batcher.path_cache.insert(
+                &key,
+                vec![[0.0, 0.0], [10.0, 2.0], [4.0, 10.0]],
+                vec![0, 1, 2],
+            );
+        }
+
+        assert_eq!(batcher.path_cache.len(), 1000);
+        for p in &paths {
+            let key = batcher.path_cache.key(p, &paint, 1.0);
+            assert!(
+                batcher.path_cache.get(&key).is_some(),
+                "all 1000 paths must remain cached without eviction"
+            );
+        }
     }
 }
