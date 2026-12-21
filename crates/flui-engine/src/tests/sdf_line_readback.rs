@@ -11,7 +11,7 @@ use flui_painting::{
     styling::Color,
 };
 
-use crate::{frame::encoder::GpuWork, painter::FramePainter};
+use crate::{device::encoder::GpuWork, painter::FramePainter};
 
 fn pixel_at(bytes: &[u8], width: u32, x: u32, y: u32) -> [u8; 4] {
     let idx = ((y * width + x) * 4) as usize;

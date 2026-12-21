@@ -98,7 +98,7 @@ fn sdr_surface_selection_painter_readback_preserves_swatches_and_blending() {
                 &Paint::fill(*color),
             );
         }
-        let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+        let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
         painter
             .render_to_view_with_load(&view, wgpu::LoadOp::Clear(wgpu::Color::BLACK), &mut encoder)
             .expect("paint swatches");
@@ -157,7 +157,7 @@ fn readback_rgba_pixel(
         mapped_at_creation: false,
     });
 
-    let mut encoder = crate::frame::encoder::FrameEncoder::new(device, Some("Readback Encoder"));
+    let mut encoder = crate::device::encoder::FrameEncoder::new(device, Some("Readback Encoder"));
     encoder.copy_texture_to_buffer(
         wgpu::TexelCopyTextureInfo {
             texture,
@@ -181,7 +181,7 @@ fn readback_rgba_pixel(
     );
     let copied = queue.submit(encoder.finish());
 
-    crate::headless::map_for_read(device, staging_buffer.slice(..), copied).unwrap_or_else(
+    crate::device::readback::map_for_read(device, staging_buffer.slice(..), copied).unwrap_or_else(
         |error| panic!("the test readback could not map its staging buffer: {error}"),
     );
     let mapped = staging_buffer
@@ -215,7 +215,7 @@ fn clear_texture(
     color: wgpu::Color,
 ) {
     let mut encoder =
-        crate::frame::encoder::FrameEncoder::new(device, Some("Follower Test Clear Encoder"));
+        crate::device::encoder::FrameEncoder::new(device, Some("Follower Test Clear Encoder"));
     {
         let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Follower Test Clear Pass"),
@@ -336,9 +336,11 @@ fn follower_gpu_renders_at_resolved_position_across_repaint_boundaries() {
     .expect("layer tree records");
     drop(backend);
 
-    let mut encoder =
-        crate::frame::encoder::FrameEncoder::new(&device, Some("Follower GPU Test Render Encoder"));
-    let render_target = crate::frame::RenderTarget::sampleable(&render_view, &render_texture);
+    let mut encoder = crate::device::encoder::FrameEncoder::new(
+        &device,
+        Some("Follower GPU Test Render Encoder"),
+    );
+    let render_target = crate::device::RenderTarget::sampleable(&render_view, &render_texture);
     painter
         .render(render_target, &mut encoder)
         .expect("painter.render must succeed on a GPU-enabled host");
@@ -441,11 +443,11 @@ fn shader_mask_layer_root_gpu_pixel_readback_reflects_mask() {
     .expect("layer tree records");
     drop(backend);
 
-    let mut encoder = crate::frame::encoder::FrameEncoder::new(
+    let mut encoder = crate::device::encoder::FrameEncoder::new(
         &device,
         Some("ShaderMask Root GPU Test Render Encoder"),
     );
-    let render_target = crate::frame::RenderTarget::sampleable(&render_view, &render_texture);
+    let render_target = crate::device::RenderTarget::sampleable(&render_view, &render_texture);
     painter
         .render(render_target, &mut encoder)
         .expect("painter.render must succeed on a GPU-enabled host");
@@ -650,11 +652,11 @@ fn optimized_fxc_tessellated_clip_readback() {
                 &scene,
                 None,
                 crate::record::cache::CachePolicy::Enabled,
-                crate::frame::clear::ClearColor::default(),
+                crate::device::clear::ClearColor::default(),
             )
             .expect("optimized FXC scene records through the window frame path");
         let mut encoder =
-            crate::frame::encoder::FrameEncoder::new(&device, Some("optimized FXC clip encoder"));
+            crate::device::encoder::FrameEncoder::new(&device, Some("optimized FXC clip encoder"));
         painter
             .render_to_texture(&target, &mut encoder)
             .expect("optimized FXC scene encodes");
@@ -855,10 +857,10 @@ fn content_sized_offscreens_and_clipped_opacity_elision_match_reference_readback
         draw(&mut painter);
         let opacity_layers = painter.queued_opacity_layer_count();
         let mut encoder =
-            crate::frame::encoder::FrameEncoder::new(&device, Some("layer equivalence encoder"));
+            crate::device::encoder::FrameEncoder::new(&device, Some("layer equivalence encoder"));
         painter
             .render(
-                crate::frame::RenderTarget::sampleable(&view, &target),
+                crate::device::RenderTarget::sampleable(&view, &target),
                 &mut encoder,
             )
             .expect("painter.render");
@@ -1490,10 +1492,10 @@ fn rotated_subpixel_and_sheared_rects_under_clip_keep_group_isolation_and_full_f
         draw(&mut painter);
         let layers = painter.queued_opacity_layer_count();
         let mut encoder =
-            crate::frame::encoder::FrameEncoder::new(&device, Some("sdf fringe encoder"));
+            crate::device::encoder::FrameEncoder::new(&device, Some("sdf fringe encoder"));
         painter
             .render(
-                crate::frame::RenderTarget::sampleable(&view, &target),
+                crate::device::RenderTarget::sampleable(&view, &target),
                 &mut encoder,
             )
             .expect("painter.render");

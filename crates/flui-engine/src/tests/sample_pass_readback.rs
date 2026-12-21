@@ -11,9 +11,10 @@ use flui_painting::{
 };
 
 use crate::{
-    frame::encoder::FrameEncoder,
+    device::encoder::FrameEncoder,
     painter::FramePainter,
     record::command_ir::DrawRun,
+    replay::sample_pass::{PassGpu, RenderTargetPass as _, TessellatedEdges, serves_four_samples},
     resources::external_textures::{
         ExternalAlpha, ExternalColorEncoding, ExternalSampling, ExternalTextureDescriptor,
     },
@@ -600,7 +601,7 @@ fn a_scaled_glyph_whose_gutter_meets_the_scissor_is_kept() {
 struct Opener {
     device: Arc<wgpu::Device>,
     queue: Arc<wgpu::Queue>,
-    pipelines: crate::pipelines::set::PipelineSet,
+    pipelines: crate::replay::pipeline_set::PipelineSet,
     resources: crate::resources::GpuResources,
 }
 
@@ -612,8 +613,8 @@ fn opener(label: &str) -> Option<Opener> {
 impl Opener {
     /// The pipelines of `format` and fresh resources on `device`.
     fn on(device: Arc<wgpu::Device>, queue: Arc<wgpu::Queue>, format: wgpu::TextureFormat) -> Self {
-        let pipelines = crate::pipelines::set::PipelineSet::new(
-            crate::pipelines::PipelineDevice::uncached(&device),
+        let pipelines = crate::replay::pipeline_set::PipelineSet::new(
+            crate::device::pipeline_device::PipelineDevice::uncached(&device),
             format,
         );
         let resources = crate::resources::GpuResources::new(
@@ -631,25 +632,22 @@ impl Opener {
     /// it, and answers the count it opened at and the work encoded.
     fn open_empty(
         &mut self,
-        target: crate::frame::RenderTarget<'_>,
+        target: crate::device::RenderTarget<'_>,
         load: wgpu::LoadOp<wgpu::Color>,
-    ) -> (
-        crate::pipelines::variants::Samples,
-        flui_foundation::GpuWork,
-    ) {
+    ) -> (crate::device::samples::Samples, flui_foundation::GpuWork) {
         let mut encoder = FrameEncoder::new(&self.device, None);
         let samples = {
             let pass = target
                 .begin_pass(
                     &mut encoder,
-                    crate::frame::PassGpu {
+                    PassGpu {
                         device: &self.device,
                         pipelines: &mut self.pipelines,
                         resources: &mut self.resources,
                     },
                     "sample pass test",
-                    crate::frame::TessellatedEdges::Present,
-                    crate::frame::StrokeDepth::Absent,
+                    TessellatedEdges::Present,
+                    crate::device::samples::StrokeDepth::Absent,
                     load,
                 )
                 .expect("the pass opens");
@@ -677,10 +675,10 @@ fn a_four_sample_pass_that_draws_nothing_holds_a_draw() {
         FORMAT,
     );
     let (samples, work) = opener.open_empty(
-        crate::frame::RenderTarget::sampleable(&view, &texture),
+        crate::device::RenderTarget::sampleable(&view, &texture),
         wgpu::LoadOp::Clear(wgpu::Color::RED),
     );
-    assert_eq!(samples, crate::pipelines::variants::Samples::Four);
+    assert_eq!(samples, crate::device::samples::Samples::Four);
     assert_eq!(work.multisample_passes, 1);
     assert_eq!(work.draws, 1, "the pass holds the draw that writes nothing");
     let pixels =
@@ -706,10 +704,10 @@ fn a_view_only_target_asked_to_load_draws_at_one_sample() {
         FORMAT,
     );
     let (samples, work) = opener.open_empty(
-        crate::frame::RenderTarget::view_only(&view),
+        crate::device::RenderTarget::view_only(&view),
         wgpu::LoadOp::Load,
     );
-    assert_eq!(samples, crate::pipelines::variants::Samples::One);
+    assert_eq!(samples, crate::device::samples::Samples::One);
     assert_eq!(work.sample_downgrades, 1);
     assert_eq!(work.multisample_passes, 0);
 }
@@ -794,10 +792,10 @@ fn a_refused_attachment_reserves_no_seed_scratch() {
         FORMAT,
     );
     let (samples, work) = opener.open_empty(
-        crate::frame::RenderTarget::sampleable(&view, &texture),
+        crate::device::RenderTarget::sampleable(&view, &texture),
         wgpu::LoadOp::Load,
     );
-    assert_eq!(samples, crate::pipelines::variants::Samples::One);
+    assert_eq!(samples, crate::device::samples::Samples::One);
     assert_eq!(work.sample_downgrades, 1);
 }
 
@@ -819,15 +817,15 @@ fn a_format_without_four_samples_draws_at_one_sample() {
         TextureFormat::Rgb10a2Unorm,
     ] {
         assert!(
-            crate::frame::serves_four_samples(format, Features::empty()),
+            serves_four_samples(format, Features::empty()),
             "{format:?} resolves four samples"
         );
     }
-    assert!(!crate::frame::serves_four_samples(
+    assert!(!serves_four_samples(
         TextureFormat::Rg11b10Ufloat,
         Features::empty()
     ));
-    assert!(crate::frame::serves_four_samples(
+    assert!(serves_four_samples(
         TextureFormat::Rg11b10Ufloat,
         Features::RG11B10UFLOAT_RENDERABLE
     ));
@@ -840,7 +838,7 @@ fn a_format_without_four_samples_draws_at_one_sample() {
     };
     let format = TextureFormat::Rgba32Float;
     assert!(
-        !crate::frame::serves_four_samples(format, device.features()),
+        !serves_four_samples(format, device.features()),
         "precondition: {format:?} is not served four samples"
     );
     let side = 64_u32;

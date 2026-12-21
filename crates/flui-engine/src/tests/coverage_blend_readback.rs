@@ -310,7 +310,7 @@ fn folded_modes_match_the_coverage_correct_definition(
         Some(GradientKind::Radial),
         Some(GradientKind::Sweep),
     ];
-    for mode in crate::pipelines::variants::FOLDED_MODES
+    for mode in crate::shaders::keys::FOLDED_MODES
         .into_iter()
         .chain([BlendMode::SrcOver])
     {

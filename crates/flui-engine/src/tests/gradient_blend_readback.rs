@@ -25,7 +25,7 @@ use flui_painting::{
 use crate::{
     headless::HeadlessRenderer,
     pipelines::effects::GradientKind,
-    pipelines::variants::PORTER_DUFF_MODES,
+    shaders::keys::PORTER_DUFF_MODES,
     tests::blend_oracle::{SIDE, assert_pixel, blend, premultiplied, to_rgba8},
 };
 
@@ -1233,7 +1233,7 @@ fn excessive_gradient_work_refuses_then_next_frame_renders() {
             _ => unreachable!("gradient fixture always supplies a gradient"),
         }
         painter.draw_rect(full_surface(), &shader_paint(shader, BlendMode::SrcOver));
-        let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+        let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
         assert!(
             matches!(
                 painter.render_to_view(&view, &mut encoder),
@@ -1264,7 +1264,7 @@ fn excessive_gradient_work_refuses_then_next_frame_renders() {
             BlendMode::SrcOver,
         ),
     );
-    let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+    let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
     painter
         .render_to_view(&view, &mut encoder)
         .expect("next valid gradient encodes");
@@ -1363,7 +1363,7 @@ fn twenty_gradient_segments_sample_their_own_stop_rows_across_ordered_and_early_
         painter.finish_current_segment();
     }
 
-    let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+    let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
     painter
         .render_to_view_with_load(&view, wgpu::LoadOp::Clear(wgpu::Color::BLACK), &mut encoder)
         .expect("twenty-segment gradient frame encodes");

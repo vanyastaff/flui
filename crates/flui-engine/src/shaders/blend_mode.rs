@@ -239,7 +239,7 @@ mod tests {
                 GradientColorSpace::Oklab,
             ] {
                 let packed = pack_gradient_flags(tile_mode, color_space);
-                for mode in crate::pipelines::variants::FOLDED_MODES {
+                for mode in crate::shaders::keys::FOLDED_MODES {
                     let word = packed | folded_mode_flags(mode);
                     assert_eq!(
                         word & below_the_mode,

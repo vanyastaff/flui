@@ -15,7 +15,7 @@ use std::{
 };
 
 use super::texture_cache::{IMAGE_TEXTURE_FORMAT, WIDE_IMAGE_TEXTURE_FORMAT};
-use crate::pipelines::PipelineDevice;
+use crate::device::pipeline_device::PipelineDevice;
 
 /// Whether `adapter` can render mip levels of [`WIDE_IMAGE_TEXTURE_FORMAT`] and
 /// sample them through a filtering hardware sampler.
@@ -169,11 +169,11 @@ impl GpuMipmapGenerator {
     }
 
     /// Encodes mip levels `1..mip_level_count` for `texture` onto the frame's
-    /// active [`crate::frame::encoder::FrameEncoder`] without an extra queue submission.
+    /// active [`crate::device::encoder::FrameEncoder`] without an extra queue submission.
     pub(crate) fn encode(
         &self,
         device: &wgpu::Device,
-        encoder: &mut crate::frame::encoder::FrameEncoder,
+        encoder: &mut crate::device::encoder::FrameEncoder,
         texture: &wgpu::Texture,
         mip_level_count: u32,
     ) {

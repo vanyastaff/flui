@@ -221,10 +221,10 @@ mod gpu_tests {
         painter.draw_rect(local_rect, &Paint::fill(Color::WHITE));
 
         let mut encoder =
-            crate::frame::encoder::FrameEncoder::new(&device, Some("O3 Rotated Rect Encoder"));
+            crate::device::encoder::FrameEncoder::new(&device, Some("O3 Rotated Rect Encoder"));
         painter
             .render(
-                crate::frame::RenderTarget::sampleable(&surface_view, &surface_texture),
+                crate::device::RenderTarget::sampleable(&surface_view, &surface_texture),
                 &mut encoder,
             )
             .expect("painter.render must succeed");
@@ -362,10 +362,10 @@ mod gpu_tests {
             );
         }
         let mut encoder =
-            crate::frame::encoder::FrameEncoder::new(&device, Some("Pixel-aligned rect encoder"));
+            crate::device::encoder::FrameEncoder::new(&device, Some("Pixel-aligned rect encoder"));
         painter
             .render(
-                crate::frame::RenderTarget::sampleable(&surface_view, &surface_texture),
+                crate::device::RenderTarget::sampleable(&surface_view, &surface_texture),
                 &mut encoder,
             )
             .expect("painter.render must succeed");
@@ -437,10 +437,10 @@ mod gpu_tests {
         clear_surface(&device, &queue, &surface_view);
         let mut painter = build_painter(Arc::clone(&device), Arc::clone(&queue));
         draw(&mut painter);
-        let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, Some(label));
+        let mut encoder = crate::device::encoder::FrameEncoder::new(&device, Some(label));
         painter
             .render(
-                crate::frame::RenderTarget::sampleable(&surface_view, &surface_texture),
+                crate::device::RenderTarget::sampleable(&surface_view, &surface_texture),
                 &mut encoder,
             )
             .expect("painter.render must succeed");

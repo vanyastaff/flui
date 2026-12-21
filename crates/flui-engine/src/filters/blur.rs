@@ -58,254 +58,9 @@ pub(crate) fn blur_grid_alignment(sigma_x: f32, sigma_y: f32, tile_mode: TileMod
     f64::from(1_u32 << kawase.max(halvings).max(1))
 }
 
-/// Select pyramid depth `L` (`1..=5`) and variance-matched Kawase tap offsets
-/// `[offset_x, offset_y]` for `fb_dim`, or `None` when a Gaussian route is
-/// preferred.
-#[must_use]
-pub(crate) fn kawase_pyramid_plan(
-    sigma_x: f32,
-    sigma_y: f32,
-    tile_mode: TileMode,
-    fb_dim: (u32, u32),
-) -> Option<(u32, [f32; 2])> {
-    let desired = ImageFilter::desired_kawase_levels(sigma_x, sigma_y, tile_mode)?;
-    let (fb_w, fb_h) = fb_dim;
-    let mut levels = desired;
-    while levels > 0 && ((fb_w >> levels) < 4 || (fb_h >> levels) < 4) {
-        levels -= 1;
-    }
-    if levels == 0 {
-        return None;
-    }
-    let offset_x = ImageFilter::kawase_tap_offset(f64::from(sigma_x), levels)?;
-    let offset_y = ImageFilter::kawase_tap_offset(f64::from(sigma_y), levels)?;
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "a tap offset is at most 2.6 texels"
-    )]
-    Some((levels, [offset_x as f32, offset_y as f32]))
-}
-
-/// How [`apply_blur_with_terminal`] draws a blur over a source of some size.
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum BlurRoute {
-    /// Two full-resolution Gaussian passes reading `radius` texels on each
-    /// side, along x and then y.
-    Separable { radius: [u32; 2] },
-    /// The Dual Kawase pyramid of `levels` with its tap offsets.
-    Kawase { levels: u32, offset: [f32; 2] },
-    /// The source halved `levels` times along each axis, two Gaussian passes
-    /// of `sigma` (in the halved texels) reading `radius` texels on each
-    /// side, and a bilinear upsampling back to the source's size.
-    Reduced {
-        levels: [u32; 2],
-        sigma: [f32; 2],
-        radius: [u32; 2],
-    },
-}
-
-/// The route of a blur of `(sigma_x, sigma_y)` over a source of `fb_dim`.
-fn blur_route(sigma_x: f32, sigma_y: f32, tile_mode: TileMode, fb_dim: (u32, u32)) -> BlurRoute {
-    if let Some((levels, offset)) = kawase_pyramid_plan(sigma_x, sigma_y, tile_mode, fb_dim) {
-        return BlurRoute::Kawase { levels, offset };
-    }
-    // An axis halves until its kernel fits or one more halving would leave
-    // fewer than two texels; past that its kernel is cut at the bound.
-    let axis = |sigma: f32, dim: u32| -> (u32, f32, u32) {
-        let sigma = f64::from(sigma.max(0.0));
-        let mut levels = ImageFilter::blur_downsample_levels(sigma);
-        while levels > 0 && (dim >> levels) < 2 {
-            levels -= 1;
-        }
-        let texel = f64::from(dim) / f64::from((dim >> levels).max(1));
-        let sigma = if levels == 0 {
-            sigma
-        } else {
-            ImageFilter::blur_reduced_sigma(sigma, texel)
-        };
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "the pass's sigma is the caller's finite f32 sigma or smaller"
-        )]
-        let sigma = sigma as f32;
-        (levels, sigma, crate::record::effects::kernel_radius(sigma))
-    };
-    let (level_x, reduced_x, radius_x) = axis(sigma_x, fb_dim.0);
-    let (level_y, reduced_y, radius_y) = axis(sigma_y, fb_dim.1);
-    if level_x == 0 && level_y == 0 {
-        BlurRoute::Separable {
-            radius: [radius_x, radius_y],
-        }
-    } else {
-        BlurRoute::Reduced {
-            levels: [level_x, level_y],
-            sigma: [reduced_x, reduced_y],
-            radius: [radius_x, radius_y],
-        }
-    }
-}
-
-/// The resolution a blur's last pass writes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum BlurTerminal {
-    /// The source's size (`fb_dim`).
-    FullRes,
-    /// A deep Dual Kawase pyramid (`levels >= 4`, `sigma > 17`) stops at
-    /// level 1, and a Gaussian over a halved source stops at its halved size,
-    /// so the caller's bilinear composite samples the smaller output
-    /// directly, skipping a full-resolution pass and its target.
-    Reduced,
-}
-
-/// Minimum Dual Kawase pyramid depth that terminates at half resolution when
-/// [`BlurTerminal::Reduced`] is requested (`levels = 4` corresponds to
-/// `sigma > 17`, where level 0 contributes <= 1.2% of total blur variance).
-const HALF_RES_MIN_KAWASE_LEVELS: u32 = 4;
-
-/// Returns `true` when [`apply_blur_with_terminal`] leaves its output smaller
-/// than `fb_dim`, for the caller's composite to sample bilinearly.
-#[must_use]
-pub(crate) fn blur_ends_reduced(
-    sigma_x: f32,
-    sigma_y: f32,
-    tile_mode: TileMode,
-    fb_dim: (u32, u32),
-    terminal: BlurTerminal,
-) -> bool {
-    terminal == BlurTerminal::Reduced
-        && match blur_route(sigma_x, sigma_y, tile_mode, fb_dim) {
-            BlurRoute::Separable { .. } => false,
-            BlurRoute::Kawase { levels, .. } => levels >= HALF_RES_MIN_KAWASE_LEVELS,
-            BlurRoute::Reduced { .. } => true,
-        }
-}
-
-/// Exact `(texture_fetches, subpasses)` executed by [`apply_blur_with_terminal`] over `fb_dim`,
-/// or `None` on arithmetic overflow.
-///
-/// Dual Kawase executes `levels` 5-tap downsamples and `levels` 8-tap upsamples
-/// across `1/4^l` mip targets (`O(pixels)` fetches independent of `sigma`);
-/// a Gaussian executes `2r + 1` fetches per pixel and axis at the resolution
-/// it runs at, at most [`MAX_BLUR_RADIUS`](flui_painting::paint::MAX_BLUR_RADIUS) for `r`, and one fetch per pixel
-/// of each halving and of the upsampling, the last at the resolution
-/// `terminal` names.
-#[must_use]
-pub(crate) fn blur_sampling_work_with_terminal(
-    sigma_x: f32,
-    sigma_y: f32,
-    tile_mode: TileMode,
-    fb_dim: (u32, u32),
-    terminal: BlurTerminal,
-) -> Option<(usize, usize)> {
-    let area = |(width, height): (u32, u32)| (width as usize).checked_mul(height as usize);
-    let pixels = area(fb_dim)?;
-    let route = blur_route(sigma_x, sigma_y, tile_mode, fb_dim);
-    match route {
-        BlurRoute::Kawase { levels, .. } => {
-            let half_res =
-                terminal == BlurTerminal::Reduced && levels >= HALF_RES_MIN_KAWASE_LEVELS;
-            let mut total = if half_res { 0 } else { pixels.checked_mul(8)? };
-            for lvl in 1..=levels {
-                let mw = (fb_dim.0 >> lvl).max(1) as usize;
-                let mh = (fb_dim.1 >> lvl).max(1) as usize;
-                let mip_pixels = mw.checked_mul(mh)?;
-                let taps_per_mip = if lvl < levels { 5 + 8 } else { 5 };
-                total = total.checked_add(mip_pixels.checked_mul(taps_per_mip)?)?;
-            }
-            let subpasses = (levels as usize)
-                .checked_mul(2)?
-                .saturating_sub(usize::from(half_res));
-            Some((total, subpasses))
-        }
-        BlurRoute::Separable { radius } => {
-            let taps = (radius[0] as usize)
-                .checked_add(radius[1] as usize)?
-                .checked_mul(2)?
-                .checked_add(2)?;
-            Some((pixels.checked_mul(taps)?, 2))
-        }
-        BlurRoute::Reduced { levels, radius, .. } => {
-            let sizes = route_target_sizes(route, fb_dim, terminal);
-            let halvings = levels[0].max(levels[1]) as usize;
-            let reduced = area(sizes[halvings])?;
-            let gaussian = (radius[0] as usize)
-                .checked_add(radius[1] as usize)?
-                .checked_mul(2)?
-                .checked_add(2)?;
-            let mut total = reduced.checked_mul(gaussian)?;
-            for (index, &size) in sizes.iter().enumerate() {
-                // Each halving and the upsampling read one bilinear fetch.
-                if index < halvings || index > halvings + 1 {
-                    total = total.checked_add(area(size)?)?;
-                }
-            }
-            Some((total, sizes.len()))
-        }
-    }
-}
-
-/// The size of each texture [`apply_blur_with_terminal`] writes over a source
-/// of `fb_dim`, in pass order: the H and V outputs of the separable
-/// Gaussian; the `levels` downsampled mips, the `levels - 1` upsampled ones
-/// and the full-size output of the Dual Kawase pyramid; or the halvings, the
-/// H and V outputs at the halved size and the upsampling. A
-/// [`BlurTerminal::Reduced`] blur leaves out the last upsampling where it can.
-#[must_use]
-pub(crate) fn blur_target_sizes_with_terminal(
-    sigma_x: f32,
-    sigma_y: f32,
-    tile_mode: TileMode,
-    fb_dim: (u32, u32),
-    terminal: BlurTerminal,
-) -> SmallVec<[(u32, u32); 10]> {
-    route_target_sizes(
-        blur_route(sigma_x, sigma_y, tile_mode, fb_dim),
-        fb_dim,
-        terminal,
-    )
-}
-
-fn route_target_sizes(
-    route: BlurRoute,
-    fb_dim: (u32, u32),
-    terminal: BlurTerminal,
-) -> SmallVec<[(u32, u32); 10]> {
-    let (fb_w, fb_h) = fb_dim;
-    match route {
-        BlurRoute::Kawase { levels, .. } => {
-            let mip = |shift: u32| ((fb_w >> shift).max(1), (fb_h >> shift).max(1));
-            let final_level = u32::from(
-                terminal == BlurTerminal::Reduced && levels >= HALF_RES_MIN_KAWASE_LEVELS,
-            );
-            (1..=levels)
-                .map(mip)
-                .chain((final_level..levels).rev().map(mip))
-                .collect::<SmallVec<[(u32, u32); 10]>>()
-        }
-        BlurRoute::Separable { .. } => SmallVec::from_slice(&[fb_dim, fb_dim]),
-        BlurRoute::Reduced {
-            levels: [level_x, level_y],
-            ..
-        } => {
-            let halved = |step: u32| {
-                (
-                    (fb_w >> step.min(level_x)).max(1),
-                    (fb_h >> step.min(level_y)).max(1),
-                )
-            };
-            let halvings = level_x.max(level_y);
-            let reduced = halved(halvings);
-            let mut sizes = (1..=halvings)
-                .map(halved)
-                .collect::<SmallVec<[(u32, u32); 10]>>();
-            sizes.extend([reduced, reduced]);
-            if terminal == BlurTerminal::FullRes {
-                sizes.push(fb_dim);
-            }
-            sizes
-        }
-    }
-}
+pub(crate) use crate::record::stage_geometry::{
+    BlurRoute, BlurTerminal, blur_ends_reduced, blur_route, route_target_sizes,
+};
 
 /// The GPU borrows one blur's passes encode through.
 pub(crate) struct BlurEncoder<'a> {
@@ -313,7 +68,7 @@ pub(crate) struct BlurEncoder<'a> {
     pub(crate) uniform_pool: &'a mut UniformPool,
     pub(crate) profiler: &'a mut crate::device::timestamps::PassScopeSeat,
     pub(crate) device: &'a wgpu::Device,
-    pub(crate) encoder: &'a mut crate::frame::encoder::FrameEncoder,
+    pub(crate) encoder: &'a mut crate::device::encoder::FrameEncoder,
 }
 
 /// One pass of a blur: the `fs_main` Gaussian (a zero sigma resamples) or a
@@ -525,6 +280,9 @@ pub(crate) fn apply_blur_with_terminal(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::record::stage_geometry::{
+        blur_sampling_work_with_terminal, blur_target_sizes_with_terminal,
+    };
     use flui_painting::paint::MAX_BLUR_RADIUS;
 
     /// Every pass of a blur of sigma 100 on 10, either way round and in

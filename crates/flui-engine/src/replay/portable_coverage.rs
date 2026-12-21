@@ -1,21 +1,13 @@
 //! One ordered draw isolated into independent paint and geometric coverage.
 use crate::{
+    device::RenderTarget,
     device::domain::PreparedCost,
     error::{Error, Result},
-    frame::RenderTarget,
     pixel_space::TexelRect,
     resources::GpuResources,
     resources::texture_pool::PooledTexture,
 };
 use flui_painting::paint::BlendMode;
-
-fn limit(resource: &'static str, requested: usize, limit: usize) -> Error {
-    Error::PreparedResourceLimit {
-        resource,
-        requested,
-        limit,
-    }
-}
 
 #[derive(Clone)]
 pub(crate) struct PortableCoveragePipeline {
@@ -29,69 +21,11 @@ impl PortableCoveragePipeline {
         device: &wgpu::Device,
         format: wgpu::TextureFormat,
     ) -> Result<()> {
-        if !matches!(
-            format,
-            wgpu::TextureFormat::Rgba8Unorm
-                | wgpu::TextureFormat::Bgra8Unorm
-                | wgpu::TextureFormat::Rgba16Float
-        ) {
-            return Err(Error::CompositeBackdropUnavailable);
-        }
-        let attachment_cost = format
-            .target_pixel_byte_cost()
-            .and_then(|paint| {
-                wgpu::TextureFormat::R8Unorm
-                    .target_pixel_byte_cost()
-                    .and_then(|coverage| paint.checked_add(coverage))
-            })
-            .ok_or(Error::InvalidRenderTarget {
-                reason: "unsupported coverage attachment cost",
-            })?;
-        let limits = device.limits();
-        for (name, requested, cap) in [
-            (
-                "coverage color attachments",
-                2,
-                u64::from(limits.max_color_attachments),
-            ),
-            (
-                "coverage attachment bytes per sample",
-                u64::from(attachment_cost),
-                u64::from(limits.max_color_attachment_bytes_per_sample),
-            ),
-            (
-                "coverage sampled textures",
-                3,
-                u64::from(limits.max_sampled_textures_per_shader_stage),
-            ),
-            ("coverage bind groups", 3, u64::from(limits.max_bind_groups)),
-            (
-                "coverage uniform buffers",
-                4,
-                u64::from(limits.max_uniform_buffers_per_shader_stage),
-            ),
-            (
-                "coverage uniform binding bytes",
-                80,
-                limits.max_uniform_buffer_binding_size,
-            ),
-        ] {
-            if cap < requested {
-                return Err(limit(name, requested as usize, cap as usize));
-            }
-        }
-        if limits.max_buffer_size < 80 {
-            return Err(limit(
-                "coverage uniform buffer bytes",
-                80,
-                limits.max_buffer_size as usize,
-            ));
-        }
-        Ok(())
+        crate::pipelines::variants::validate_portable_coverage_limits(device, format)
     }
 
     pub(crate) fn new(
-        gpu: crate::pipelines::PipelineDevice<'_>,
+        gpu: crate::device::pipeline_device::PipelineDevice<'_>,
         format: wgpu::TextureFormat,
     ) -> Self {
         let device = gpu.device();
@@ -188,7 +122,7 @@ impl PreparedCoverage {
         resources: &mut GpuResources,
         target: RenderTarget<'_>,
         region: TexelRect,
-        encoder: &mut crate::frame::encoder::FrameEncoder,
+        encoder: &mut crate::device::encoder::FrameEncoder,
     ) -> Result<Self> {
         let texture = target.texture.ok_or(Error::CompositeBackdropUnavailable)?;
         let format = texture.format();
@@ -297,7 +231,7 @@ impl PreparedCoverage {
         pipeline: &PortableCoveragePipeline,
         device: &wgpu::Device,
         resources: &mut GpuResources,
-        encoder: &mut crate::frame::encoder::FrameEncoder,
+        encoder: &mut crate::device::encoder::FrameEncoder,
         target: RenderTarget<'_>,
         mode: BlendMode,
         scissor: Option<TexelRect>,
@@ -390,7 +324,9 @@ mod tests {
 
     use super::{PortableCoveragePipeline, PreparedCoverage};
     use crate::{
-        device::domain::DeviceDomain, error::Error, frame::RenderTarget, pixel_space::TexelRect,
+        device::{RenderTarget, domain::DeviceDomain},
+        error::Error,
+        pixel_space::TexelRect,
         resources::GpuResources,
     };
 
@@ -410,7 +346,7 @@ mod tests {
             format,
         );
         let pipeline = PortableCoveragePipeline::new(
-            crate::pipelines::PipelineDevice::uncached(&device),
+            crate::device::pipeline_device::PipelineDevice::uncached(&device),
             format,
         );
         let mut resources =
@@ -421,7 +357,7 @@ mod tests {
             .filter(BlendMode::is_advanced);
         let mut refused = 0;
         for mode in advanced {
-            let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+            let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
             let target = RenderTarget::sampleable(&view, &texture);
             let prepared =
                 PreparedCoverage::prepare(&device, &mut resources, target, region, &mut encoder)

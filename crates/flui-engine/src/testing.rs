@@ -3,8 +3,8 @@
 //! internal renderer types re-exported strictly for benches and allocation tests.
 
 pub use crate::blit::SurfaceBlitter;
+pub use crate::device::encoder::FrameEncoder;
 pub use crate::device::timestamps::PassTime;
-pub use crate::frame::encoder::FrameEncoder;
 pub use crate::painter::FramePainter;
 pub use crate::record::path_cache::{PathCache, TessellationKey};
 pub use crate::resources::external_textures::{
@@ -342,7 +342,7 @@ pub fn noop_context_for_step_warmup() -> crate::GpuContext {
         adapter,
         device,
         queue,
-        crate::gpu_context::DeviceRecipe::Offscreen(wgpu::Features::empty()),
+        crate::device::recipe::DeviceRecipe::Offscreen(wgpu::Features::empty()),
     );
     context.seed_unwarmed_library(wgpu::TextureFormat::Rgba8Unorm);
     context
@@ -1900,7 +1900,7 @@ pub fn noop_probe(
             adapter,
             device,
             queue,
-            recipe: crate::gpu_context::DeviceRecipe::Offscreen(wgpu::Features::empty()),
+            recipe: crate::device::recipe::DeviceRecipe::Offscreen(wgpu::Features::empty()),
         },
         first_surface: None,
     }
@@ -1910,7 +1910,7 @@ pub fn noop_probe(
 pub(crate) fn noop_instance(
     display: &std::sync::Arc<dyn flui_platform::DisplayConnection>,
 ) -> wgpu::Instance {
-    wgpu::Instance::new(crate::surface::factory::instance_descriptor(
+    wgpu::Instance::new(crate::device::recipe::instance_descriptor(
         display,
         wgpu::Backends::NOOP,
         wgpu::BackendOptions {
@@ -2197,138 +2197,11 @@ impl flui_platform::SurfaceTarget for FakeWindow {
     }
 }
 
-/// What one acquisition of a test's window slot answers instead of its
-/// surface, which on wgpu's no-op backend hands out no texture.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum ScriptedAcquire {
-    /// The surface hands out a texture that matches its configuration.
-    Success,
-    /// The surface hands out a texture and reports it suboptimal.
-    Suboptimal,
-    /// The surface hands out no texture in time.
-    Timeout,
-    /// The window is occluded: the surface hands out no texture, and nothing
-    /// is wrong with it.
-    Occluded,
-    /// The surface is outdated.
-    Outdated,
-    /// wgpu's validation refuses the acquisition.
-    Validation,
-    /// The surface is lost.
-    Lost,
-}
-
-/// What the acquisitions of a test's window slot answer, one answer each:
-/// the first ones in order, then one answer for every acquisition after
-/// them, a reconfigure changing none.
-#[derive(Debug, Clone)]
-pub struct AcquireScript {
-    first: VecDeque<ScriptedAcquire>,
-    rest: ScriptedAcquire,
-}
-
-impl AcquireScript {
-    /// `first`, in order, then `rest` for every later acquisition.
-    #[must_use]
-    pub fn new(first: impl IntoIterator<Item = ScriptedAcquire>, rest: ScriptedAcquire) -> Self {
-        Self {
-            first: first.into_iter().collect::<VecDeque<ScriptedAcquire>>(),
-            rest,
-        }
-    }
-
-    /// The next acquisition's answer.
-    pub(crate) fn answer(&mut self) -> ScriptedAcquire {
-        self.first.pop_front().unwrap_or(self.rest)
-    }
-}
-
-/// Every acquisition answers the same.
-impl From<ScriptedAcquire> for AcquireScript {
-    fn from(every: ScriptedAcquire) -> Self {
-        Self::new([], every)
-    }
-}
-
-/// What a test's window slot answers a configure in a mode other than `Fifo`
-/// instead of the device (ADR-0462 §1), each answer the error wgpu 31 hands
-/// the device's error sink for it: wgpu's no-op adapter offers no present
-/// mode, so its own answer is always a failure that names none.
 #[cfg(test)]
-#[derive(Debug, Clone, Default)]
-pub(crate) struct ScriptedConfigure {
-    /// The modes the surface refuses, with the error that names the mode.
-    pub(crate) refused_modes: Vec<wgpu::PresentMode>,
-    /// The surface is lost for every other mode: the error of a lost or
-    /// outdated surface, which names no mode.
-    pub(crate) lost: bool,
-}
+pub(crate) use crate::surface::scripted::ScriptedConfigure;
+pub use crate::surface::scripted::{AcquireScript, ScriptedAcquire};
 
-#[cfg(test)]
-impl ScriptedConfigure {
-    /// A surface that refuses `modes` and takes every other.
-    pub(crate) fn refusing(modes: &[wgpu::PresentMode]) -> Self {
-        Self {
-            refused_modes: modes.to_vec(),
-            lost: false,
-        }
-    }
-
-    /// A surface lost for every mode it does not refuse.
-    pub(crate) fn lost() -> Self {
-        Self {
-            refused_modes: Vec::new(),
-            lost: true,
-        }
-    }
-
-    /// What a configure in `mode` answers: `None` when the surface took it.
-    pub(crate) fn answer(&self, mode: wgpu::PresentMode) -> Option<wgpu::Error> {
-        let description = if self.refused_modes.contains(&mode) {
-            format!(
-                "Validation Error\n\nCaused by:\n  In Surface::configure\n    Requested present \
-                 mode {mode:?} is not in the list of supported present modes: [Fifo]\n"
-            )
-        } else if self.lost {
-            "Validation Error\n\nCaused by:\n  In Surface::configure\n    Invalid surface\n"
-                .to_owned()
-        } else {
-            return None;
-        };
-        Some(wgpu::Error::Validation {
-            source: Box::new(std::io::Error::other(description.clone())),
-            description,
-        })
-    }
-}
-
-/// The texture a scripted acquisition hands a window slot in place of its
-/// surface's: an offscreen one of the size, format, usage and view formats
-/// of `config`, the slot's surface configuration. No surface shows it.
-pub(crate) fn scripted_surface_texture(
-    device: &wgpu::Device,
-    config: &wgpu::SurfaceConfiguration,
-    extra_usage: wgpu::TextureUsages,
-) -> wgpu::Texture {
-    device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("scripted surface texture"),
-        size: wgpu::Extent3d {
-            width: config.width,
-            height: config.height,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: config.format,
-        usage: config.usage | extra_usage,
-        view_formats: &config.view_formats,
-        texture_binding_view_dimension: None,
-    })
-}
-
-/// A real [`WindowSlot`](crate::surface::slot::WindowSlot) attached to a
+/// A real `WindowSlot` attached to a
 /// [`HeadlessRenderer`](crate::HeadlessRenderer)'s GPU context with scripted
 /// swapchain acquisition, so integration and golden tests exercise the exact
 /// window-slot frame protocol, damage planning, post-timestamp debug overlays
@@ -2716,7 +2589,7 @@ impl<'a> ScriptedWindowSlot<'a> {
                 .ok_or(Error::InvalidRenderTarget {
                     reason: "no presented texture is available on the scripted window slot",
                 })?;
-            crate::headless::readback_rgba(&domain, &texture, width, height)
+            crate::device::readback::readback_rgba(&domain, &texture, width, height)
         })
     }
 
@@ -2736,7 +2609,8 @@ impl<'a> ScriptedWindowSlot<'a> {
                 .ok_or(Error::InvalidRenderTarget {
                     reason: "no presented texture is available on the scripted window slot",
                 })?;
-            let raw = crate::headless::readback_texels(&domain, &texture, width, height, 8)?;
+            let raw =
+                crate::device::readback::readback_texels(&domain, &texture, width, height, 8)?;
             Ok(decode_rgba16f_bytes(&raw))
         })
     }
@@ -2757,7 +2631,7 @@ impl<'a> ScriptedWindowSlot<'a> {
             else {
                 return Ok(None);
             };
-            crate::headless::readback_rgba(&domain, &texture, width, height).map(Some)
+            crate::device::readback::readback_rgba(&domain, &texture, width, height).map(Some)
         })
     }
 
@@ -2777,7 +2651,8 @@ impl<'a> ScriptedWindowSlot<'a> {
             else {
                 return Ok(None);
             };
-            let raw = crate::headless::readback_texels(&domain, &texture, width, height, 8)?;
+            let raw =
+                crate::device::readback::readback_texels(&domain, &texture, width, height, 8)?;
             Ok(Some(decode_rgba16f_bytes(&raw)))
         })
     }

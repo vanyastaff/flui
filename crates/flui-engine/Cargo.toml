@@ -196,6 +196,10 @@ tempfile = { workspace = true }
 # crate/version flui-painting uses for its compile-fail suite
 # (`crates/flui-painting/tests/compile_fail.rs`).
 trybuild = { workspace = true }
+# `tests/module_hierarchy.rs` walks the crate's source files to hold ADR-0458's
+# downward import order.
+syn = { workspace = true, features = ["full", "parsing", "visit"] }
+proc-macro2 = { workspace = true }
 
 # The in-memory `Storage` the pipeline cache's tests save to and load from
 # (ADR-0243): a dev-only edge up the tiers to the kit, as flui-scheduler's.
@@ -209,6 +213,10 @@ flui-testing = { path = "../flui-testing" }
 # wasm-bindgen 0.2.127; an unpinned `"0.3"` would bump the workspace lock.
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 wasm-bindgen-test = "=0.3.77"
+
+[[test]]
+name = "module_hierarchy"
+path = "tests/module_hierarchy.rs"
 
 [[test]]
 name = "compile_fail"

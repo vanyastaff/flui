@@ -6,9 +6,10 @@ use bytemuck::{Pod, Zeroable};
 use flui_painting::paint::{BlendMode, FragmentProgram};
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::{
-    PipelineDevice,
-    variants::{PassDepth, StrokeDepth, blend_state_for},
+use super::variants::blend_state_for;
+use crate::device::{
+    pipeline_device::PipelineDevice,
+    samples::{PassDepth, StrokeDepth},
 };
 #[cfg(not(target_arch = "wasm32"))]
 use crate::error::Error;
@@ -126,19 +127,7 @@ const MESH_VERTEX_ATTRS: &[wgpu::VertexAttribute] = &[wgpu::VertexAttribute {
 const TEXTURED_MESH_VERTEX_ATTRS: &[wgpu::VertexAttribute] =
     &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4];
 
-/// What a shader fill's pipeline draws: the rounded box of the op's bounds, a
-/// mesh of positions, or a textured mesh, whose vertex entry and buffer
-/// layout differ.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum ShaderGeometryKind {
-    /// Six vertices of the bounds, no buffer (`vs_main`).
-    Quad,
-    /// Positions in the bounds (`vs_mesh`).
-    Mesh,
-    /// Positions, sample points and colours (`vs_textured_mesh`); only the
-    /// image shader has the entry.
-    TexturedMesh,
-}
+use crate::shaders::keys::ShaderGeometryKind;
 
 /// What a fragment program's pipeline draws: a program has no textured-mesh
 /// entry, so a textured mesh samples an image shader only.
@@ -167,43 +156,46 @@ impl ProgramGeometry {
             Self::StrokedMesh => PassDepth::SingleCoverage,
         }
     }
+
+    /// The geometry a fragment program draws `kind` as: `None` for a textured
+    /// mesh, which no program reads.
+    pub(crate) const fn from_kind(
+        kind: ShaderGeometryKind,
+        stroke_depth: StrokeDepth,
+    ) -> Option<Self> {
+        match (kind, stroke_depth) {
+            (ShaderGeometryKind::Quad, _) => Some(Self::Quad),
+            (ShaderGeometryKind::Mesh, StrokeDepth::Absent) => Some(Self::Mesh),
+            (ShaderGeometryKind::Mesh, StrokeDepth::Present) => Some(Self::StrokedMesh),
+            (ShaderGeometryKind::TexturedMesh, _) => None,
+        }
+    }
 }
 
-impl ShaderGeometryKind {
-    /// The geometry a fragment program draws this as: `None` for a textured
-    /// mesh, which no program reads.
-    pub(crate) const fn program(self, stroke_depth: StrokeDepth) -> Option<ProgramGeometry> {
-        match (self, stroke_depth) {
-            (Self::Quad, _) => Some(ProgramGeometry::Quad),
-            (Self::Mesh, StrokeDepth::Absent) => Some(ProgramGeometry::Mesh),
-            (Self::Mesh, StrokeDepth::Present) => Some(ProgramGeometry::StrokedMesh),
-            (Self::TexturedMesh, _) => None,
-        }
+const fn shader_geometry_entry_point(kind: ShaderGeometryKind) -> &'static str {
+    match kind {
+        ShaderGeometryKind::Quad => "vs_main",
+        ShaderGeometryKind::Mesh => "vs_mesh",
+        ShaderGeometryKind::TexturedMesh => "vs_textured_mesh",
     }
+}
 
-    const fn entry_point(self) -> &'static str {
-        match self {
-            Self::Quad => "vs_main",
-            Self::Mesh => "vs_mesh",
-            Self::TexturedMesh => "vs_textured_mesh",
-        }
-    }
-
-    const fn vertex_buffer(self) -> Option<wgpu::VertexBufferLayout<'static>> {
-        match self {
-            Self::Quad => None,
-            Self::Mesh => Some(wgpu::VertexBufferLayout {
-                array_stride: 8,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: MESH_VERTEX_ATTRS,
-            }),
-            Self::TexturedMesh => Some(wgpu::VertexBufferLayout {
-                array_stride: std::mem::size_of::<crate::record::command_ir::TexturedMeshVertex>()
-                    as wgpu::BufferAddress,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: TEXTURED_MESH_VERTEX_ATTRS,
-            }),
-        }
+const fn shader_geometry_vertex_buffer(
+    kind: ShaderGeometryKind,
+) -> Option<wgpu::VertexBufferLayout<'static>> {
+    match kind {
+        ShaderGeometryKind::Quad => None,
+        ShaderGeometryKind::Mesh => Some(wgpu::VertexBufferLayout {
+            array_stride: 8,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: MESH_VERTEX_ATTRS,
+        }),
+        ShaderGeometryKind::TexturedMesh => Some(wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<crate::record::command_ir::TexturedMeshVertex>()
+                as wgpu::BufferAddress,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: TEXTURED_MESH_VERTEX_ATTRS,
+        }),
     }
 }
 
@@ -470,13 +462,13 @@ impl FragmentProgramPipelines {
         geometry: ShaderGeometryKind,
         depth: PassDepth,
     ) -> wgpu::RenderPipeline {
-        let buffers = [geometry.vertex_buffer()];
+        let buffers = [shader_geometry_vertex_buffer(geometry)];
         gpu.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(label),
             layout: Some(layout),
             vertex: wgpu::VertexState {
                 module,
-                entry_point: Some(geometry.entry_point()),
+                entry_point: Some(shader_geometry_entry_point(geometry)),
                 buffers: if buffers[0].is_some() { &buffers } else { &[] },
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
             },
@@ -884,7 +876,8 @@ mod tests {
         FragmentProgramPipelines, ImageShaderFlags, MAX_FRAGMENT_PIPELINES, ProgramGeometry,
         ProgramUse,
     };
-    use crate::pipelines::{PipelineDevice, set::PipelineSet};
+    use crate::device::pipeline_device::PipelineDevice;
+    use crate::replay::pipeline_set::PipelineSet;
 
     /// The value of `const name: u32 = <value>u;` in `source`.
     fn wgsl_u32_const(source: &str, name: &str) -> u32 {

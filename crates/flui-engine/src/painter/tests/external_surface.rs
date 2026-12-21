@@ -470,7 +470,7 @@ fn a_sampled_surface_ends_only_after_the_gpu_has_run_its_frame() {
         FilterQuality::Low,
         1.0,
     );
-    let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+    let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
     painter
         .render_to_view(&view, &mut encoder)
         .expect("encoded draw");
@@ -540,7 +540,7 @@ fn a_failed_frame_lets_its_surface_go() {
         "the recorded draw holds the surface"
     );
 
-    let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+    let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
     assert!(painter.render_to_view(&view, &mut encoder).is_err());
     drop(encoder);
     painter.finish_frame();
@@ -597,7 +597,7 @@ fn render_to_rgba16f_at_headroom(
     painter.begin_frame().expect("frame begins");
     painter.sample_images_for(headroom);
     draw(&mut painter);
-    let mut encoder = crate::frame::encoder::FrameEncoder::new(device, None);
+    let mut encoder = crate::device::encoder::FrameEncoder::new(device, None);
     painter
         .render_to_view_with_load(&view, wgpu::LoadOp::Clear(wgpu::Color::BLACK), &mut encoder)
         .expect("render external YUV to Rgba16Float");

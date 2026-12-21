@@ -4,9 +4,9 @@
 //! glyphs, gradients, analytical shadows) shares the unit-quad vertex buffer
 //! in slot 0 and binds its per-primitive instance layout in slot 1.
 
-use crate::pipelines::{
-    PipelineDevice,
-    variants::{PassDepth, Samples},
+use crate::device::{
+    pipeline_device::PipelineDevice,
+    samples::{PassDepth, Samples},
 };
 
 fn instanced_quad_primitive_state() -> wgpu::PrimitiveState {

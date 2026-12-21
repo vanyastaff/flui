@@ -19,6 +19,9 @@ pub(crate) const MAX_SEGMENT_CLIPS: usize = 64;
 pub(crate) const CLIP_TABLE_UNIFORM_BYTES: u64 =
     (MAX_SEGMENT_CLIPS * std::mem::size_of::<GpuClipEntry>()) as u64;
 
+const _: () =
+    assert!(CLIP_TABLE_UNIFORM_BYTES == crate::resources::uniform_pool::CLIP_TABLE_UNIFORM_BYTES);
+
 /// One deduplicated SDF clip entry in a segment's GPU clip table.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Pod, Zeroable, PartialEq)]

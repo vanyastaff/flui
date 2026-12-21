@@ -21,7 +21,7 @@
 
 use flui_foundation::RasterCounters;
 
-use crate::executor::PresentOutcome;
+use super::outcome::PresentOutcome;
 use crate::painter::FramePainter;
 
 /// What drew a slot's frame.
@@ -254,7 +254,7 @@ mod tests {
     use flui_foundation::RasterCounters;
 
     use super::{SlotFrame, SlotReport};
-    use crate::executor::PresentOutcome;
+    use crate::frame::PresentOutcome;
 
     /// Every frame kind, outcome and committed-or-not pass: only a delivered
     /// frame of the slot reports, a committed one with what it did and a

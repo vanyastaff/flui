@@ -180,10 +180,12 @@ fn creator<'a>(
     cache: Option<&'a wgpu::PipelineCache>,
     demanded: &'a std::cell::Cell<u32>,
     asked: Asked,
-) -> crate::pipelines::PipelineDevice<'a> {
+) -> crate::device::pipeline_device::PipelineDevice<'a> {
     match asked {
-        Asked::ByFrame => crate::pipelines::PipelineDevice::on_frame(device, cache, demanded),
-        Asked::Ahead => crate::pipelines::PipelineDevice::ahead(device, cache),
+        Asked::ByFrame => {
+            crate::device::pipeline_device::PipelineDevice::on_frame(device, cache, demanded)
+        }
+        Asked::Ahead => crate::device::pipeline_device::PipelineDevice::ahead(device, cache),
     }
 }
 

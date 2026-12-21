@@ -16,20 +16,16 @@
 //! bounded; the composite samples the tile bilinearly back to device pixels.
 
 use bytemuck::{Pod, Zeroable};
-use flui_foundation::geometry::Rect;
 
 use super::{GpuReplay, ReplayContext, composite::GroupCompositeSpec};
 use crate::{
+    device::RenderTarget,
     error::{Error, Result},
-    frame::RenderTarget,
     graph::frame::COVERAGE_FORMAT,
-    pixel_space::AttachmentOrigin,
     record::command_ir::PathShadowOp,
 };
 
-/// The widest Gaussian a blur pass runs at one device pixel per texel, in
-/// texels: 49 taps per pass.
-pub(crate) const MAX_SIGMA_TEXELS: f32 = 8.0;
+pub(crate) use crate::record::stage_geometry::ShadowTile;
 
 /// `MaskUniforms` of `path_shadow.wgsl`.
 #[repr(C)]
@@ -69,7 +65,7 @@ pub(crate) struct PathShadowPipeline {
 impl PathShadowPipeline {
     /// Builds the mask and both blur pipelines, the last writing `tile_format`.
     pub(crate) fn new(
-        gpu: crate::pipelines::PipelineDevice<'_>,
+        gpu: crate::device::pipeline_device::PipelineDevice<'_>,
         tile_format: wgpu::TextureFormat,
     ) -> Self {
         let device = gpu.device();
@@ -206,140 +202,25 @@ impl PathShadowPipeline {
     }
 }
 
-/// Where a path shadow's passes run and where its tile lands, in device pixels.
-///
-/// Each array holds the value along x, then along y: the blur's two axes are
-/// separate passes, so each runs at its own sigma and texel.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct ShadowTile {
-    /// The tile's top-left corner.
-    pub(crate) origin: [f64; 2],
-    /// Device pixels per texel along each axis, a whole number of at least one.
-    pub(crate) texel: [f64; 2],
-    /// The tile's size in texels.
-    pub(crate) extent: (u32, u32),
-    /// The part of the target the composite writes.
-    pub(crate) output: Rect<f64>,
-    /// The part of the tile shown at `output`, `[u0, v0, u1, v1]`.
-    pub(crate) uv: [f32; 4],
-    /// The Gaussian's standard deviation along each axis, in texels.
-    pub(crate) sigma_texels: [f32; 2],
-    /// Taps on each side of a blur pass's centre texel along each axis.
-    pub(crate) radius: [i32; 2],
-}
-
-impl ShadowTile {
-    /// The tile of a silhouette bounded by `silhouette`, blurred by `sigma`
-    /// (along device x, then y) and moved by `offset`, of which `visible`
-    /// shows; `None` when no pixel of it is visible or an input is not
-    /// finite. No side of the tile exceeds `max_extent` texels.
-    pub(crate) fn plan(
-        silhouette: Rect<f64>,
-        sigma: [f32; 2],
-        offset: [f32; 2],
-        visible: Rect<f64>,
-        max_extent: u32,
-    ) -> Option<Self> {
-        let sigma = sigma.map(f64::from);
-        let [dx, dy] = offset.map(f64::from);
-        if !(sigma.iter().all(|sigma| sigma.is_finite() && *sigma > 0.0)
-            && dx.is_finite()
-            && dy.is_finite()
-            && silhouette.is_finite()
-            && visible.is_finite())
-        {
-            return None;
-        }
-        // Three sigma and the pixel a tap's centre may straddle.
-        let [reach_x, reach_y] = sigma.map(|sigma| (3.0 * sigma).ceil() + 1.0);
-        let grown = |rect: Rect<f64>, x: f64, y: f64| {
-            Rect::from_ltrb(
-                rect.left() - x,
-                rect.top() - y,
-                rect.right() + x,
-                rect.bottom() + y,
-            )
-        };
-        let moved = |rect: Rect<f64>, x: f64, y: f64| {
-            Rect::from_ltrb(
-                rect.left() + x,
-                rect.top() + y,
-                rect.right() + x,
-                rect.bottom() + y,
-            )
-        };
-        let output = grown(moved(silhouette, dx, dy), reach_x, reach_y)
-            .intersect(&visible)
-            .filter(|rect| rect.width() > 0.0 && rect.height() > 0.0)?;
-        let source = moved(output, -dx, -dy);
-        let padded = grown(source, reach_x, reach_y);
-        let left = padded.left().floor();
-        let top = padded.top().floor();
-        let size = [padded.right().ceil() - left, padded.bottom().ceil() - top];
-        let limit = f64::from(max_extent.max(1));
-        let texel = [0, 1].map(|axis| {
-            (sigma[axis] / f64::from(MAX_SIGMA_TEXELS))
-                .ceil()
-                .max((size[axis] / limit).ceil())
-                .max(1.0)
-        });
-        let count = [0, 1].map(|axis| (size[axis] / texel[axis]).ceil().clamp(1.0, limit));
-        let span = [0, 1].map(|axis| count[axis] * texel[axis]);
-        let sigma_texels = [0, 1].map(|axis| sigma[axis] / texel[axis]);
-        Some(Self {
-            origin: [left, top],
-            texel,
-            extent: (count[0] as u32, count[1] as u32),
-            output,
-            uv: [
-                ((source.left() - left) / span[0]) as f32,
-                ((source.top() - top) / span[1]) as f32,
-                ((source.right() - left) / span[0]) as f32,
-                ((source.bottom() - top) / span[1]) as f32,
-            ],
-            sigma_texels: sigma_texels.map(|sigma| sigma as f32),
-            radius: sigma_texels.map(|sigma| ((3.0 * sigma).ceil() as i32).max(1)),
-        })
-    }
-
-    /// The tile of `op` drawn into an attachment of `size` at `origin`: the
-    /// part of the attachment its scissor leaves, at most `max_extent` texels
-    /// a side.
-    pub(crate) fn visible_tile(
-        op: &PathShadowOp,
-        origin: AttachmentOrigin,
-        size: (u32, u32),
-        max_extent: u32,
-    ) -> Option<Self> {
-        let attachment = Rect::from_xywh(
-            origin.x as f64,
-            origin.y as f64,
-            f64::from(size.0),
-            f64::from(size.1),
-        );
-        let visible = match op.scissor {
-            Some(scissor) => attachment.intersect(&scissor.bounds())?,
-            None => attachment,
-        };
-        Self::plan(op.device_bounds, op.sigma, op.offset, visible, max_extent)
-    }
-
-    /// The uniforms of the pass along `axis` (0 across, 1 down).
-    fn blur(&self, axis: usize, style: flui_painting::paint::BlurStyle) -> BlurUniforms {
-        let blur_style = match style {
-            flui_painting::paint::BlurStyle::Normal => 0,
-            flui_painting::paint::BlurStyle::Solid => 1,
-            flui_painting::paint::BlurStyle::Outer => 2,
-            flui_painting::paint::BlurStyle::Inner => 3,
-        };
-        let sigma = self.sigma_texels[axis];
-        BlurUniforms {
-            step: if axis == 0 { [1, 0] } else { [0, 1] },
-            radius: self.radius[axis],
-            inv_two_sigma_sq: 1.0 / (2.0 * sigma * sigma),
-            blur_style,
-            _pad: [0; 3],
-        }
+/// The uniforms of the pass along `axis` (0 across, 1 down).
+fn shadow_blur_uniforms(
+    tile: &ShadowTile,
+    axis: usize,
+    style: flui_painting::paint::BlurStyle,
+) -> BlurUniforms {
+    let blur_style = match style {
+        flui_painting::paint::BlurStyle::Normal => 0,
+        flui_painting::paint::BlurStyle::Solid => 1,
+        flui_painting::paint::BlurStyle::Outer => 2,
+        flui_painting::paint::BlurStyle::Inner => 3,
+    };
+    let sigma = tile.sigma_texels[axis];
+    BlurUniforms {
+        step: if axis == 0 { [1, 0] } else { [0, 1] },
+        radius: tile.radius[axis],
+        inv_two_sigma_sq: 1.0 / (2.0 * sigma * sigma),
+        blur_style,
+        _pad: [0; 3],
     }
 }
 
@@ -357,7 +238,7 @@ impl GpuReplay {
             return Err(error.into_error());
         }
         let Some((tile, [mask, across, down])) = ctx
-            .resources
+            .replay_resources
             .frame_graph()
             .path_shadow(op.stage, (self.attachment_origin, ctx.viewport_size))
         else {
@@ -386,6 +267,7 @@ impl GpuReplay {
             device,
             pipelines,
             resources,
+            replay_resources,
             encoder,
             ..
         } = &mut *ctx;
@@ -404,7 +286,8 @@ impl GpuReplay {
                 );
             (vertices.clone(), indices.clone())
         };
-        let (frame, uniform_pool, profiler) = resources.frame_graph_parts_mut();
+        let frame = replay_resources.frame_graph();
+        let (uniform_pool, profiler) = resources.pools_mut();
         let mask = (frame.target(mask), "Path Shadow Mask Pass");
         let across = (frame.target(across), "Path Shadow Blur Across Pass");
         let down = (frame.target(down), "Path Shadow Blur Down Pass");
@@ -441,7 +324,9 @@ impl GpuReplay {
                 } else {
                     (&across.0.view, 1, op.blur_style, &pipeline.blur_tile)
                 };
-                let uniform = uniform_pool.alloc(bytemuck::bytes_of(&tile.blur(axis, style)));
+                let uniform = uniform_pool.alloc(bytemuck::bytes_of(&shadow_blur_uniforms(
+                    &tile, axis, style,
+                )));
                 encoder.count_bind_group_creations(1);
                 let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("Path Shadow Blur Bind Group"),
@@ -511,7 +396,8 @@ impl GpuReplay {
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_SIGMA_TEXELS, ShadowTile};
+    use super::ShadowTile;
+    use crate::record::stage_geometry::MAX_SIGMA_TEXELS;
     use flui_foundation::geometry::Rect;
 
     const VISIBLE: Rect<f64> = Rect::from_ltrb(0.0, 0.0, 200.0, 200.0);

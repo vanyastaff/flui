@@ -12,23 +12,14 @@ use rustc_hash::FxHashMap;
 
 use flui_painting::paint::BlendMode;
 
-use crate::pipelines::PipelineDevice;
+use crate::device::pipeline_device::PipelineDevice;
+use crate::device::samples::{PassDepth, Samples, StrokeDepth};
 use crate::pipelines::unit_quad::{
     ModuleQuadSpec, create_unit_quad_pipeline_from_module,
     create_unit_quad_pipeline_with_targets_from_module,
 };
-use crate::pipelines::variants::{
-    BlendKey, CoverageShaderSources, PassDepth, Samples, StrokeDepth, folded_blend_state,
-    select_coverage_blend,
-};
-
-/// Texels in a row of the gradient stop texture: `GRADIENT_STOP_ROW_TEXELS` in
-/// `shaders/gradients/stops.wgsl`. Its 16 KiB rows are a multiple of the 256
-/// bytes a texture copy's row needs.
-pub(crate) const GRADIENT_STOP_TEXTURE_WIDTH: u32 = 1024;
-
-/// Bytes in a row of the gradient stop texture (`rgba32float` texels).
-pub(crate) const GRADIENT_STOP_ROW_BYTES: usize = GRADIENT_STOP_TEXTURE_WIDTH as usize * 16;
+use crate::pipelines::variants::{BlendKey, folded_blend_state, select_coverage_blend};
+use crate::shaders::keys::{CoverageShaderSources, GRADIENT_STOP_ROW_BYTES};
 
 /// The rows `stops_bytes` takes in the gradient stop texture, or `None` when
 /// they exceed `max_rows`, the device's `max_texture_dimension_2d`.
@@ -178,7 +169,7 @@ pub(crate) struct GradientPipelines {
     layout: wgpu::PipelineLayout,
     surface_format: wgpu::TextureFormat,
     shaders: [CompiledGradientShaders; 3],
-    /// Whether the device folds [`crate::pipelines::variants::FOLDED_MODES`]
+    /// Whether the device folds [`crate::shaders::keys::FOLDED_MODES`]
     /// into one pipeline (ADR-0456 §2).
     folds: bool,
     cache: FxHashMap<(GradientKind, BlendKey, Samples, PassDepth), wgpu::RenderPipeline>,
@@ -203,11 +194,8 @@ impl GradientPipelines {
             .features()
             .contains(wgpu::Features::DUAL_SOURCE_BLENDING);
         let can_isolate =
-            crate::replay::portable_coverage::PortableCoveragePipeline::validate_device_limits(
-                device,
-                surface_format,
-            )
-            .is_ok();
+            crate::pipelines::variants::validate_portable_coverage_limits(device, surface_format)
+                .is_ok();
 
         let compile_kind = |kind: GradientKind| {
             let sources = kind.shader_sources();
@@ -389,7 +377,7 @@ impl GradientPipelines {
                 instance_layout: kind.instance_layout(),
                 constants: &[],
             },
-            crate::pipelines::variants::Samples::One,
+            Samples::One,
             PassDepth::single_coverage(stroke_depth),
         );
         self.isolation_cache.insert((kind, stroke_depth), pipeline);

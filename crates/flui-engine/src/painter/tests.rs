@@ -55,7 +55,7 @@ fn integral_hard_rect_clip_needs_no_mask_texture() {
         READBACK_FORMAT,
         wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
     );
-    let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+    let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
     {
         let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -80,7 +80,7 @@ fn integral_hard_rect_clip_needs_no_mask_texture() {
         Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
         &Paint::fill(Color::BLUE),
     );
-    let mut refused_encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+    let mut refused_encoder = crate::device::encoder::FrameEncoder::new(&device, None);
     let refusal = painter.render_to_view(&view, &mut refused_encoder);
     assert!(
         matches!(
@@ -422,7 +422,7 @@ fn render_to_rgba(
         (size, size),
     );
 
-    let mut encoder = crate::frame::encoder::FrameEncoder::new(device, None);
+    let mut encoder = crate::device::encoder::FrameEncoder::new(device, None);
     painter.begin_frame().expect("public painter frame begins");
     draw(&mut painter);
     painter
@@ -1439,7 +1439,7 @@ fn viewport_bindings_survive_resize_before_submit() {
         (64, 64),
     );
     painter.begin_frame().expect("painter frame must begin");
-    let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+    let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
     painter.draw_rect(
         Rect::from_xywh(40.0, 8.0, 16.0, 16.0),
         &Paint::fill(Color::rgb(255, 0, 0)).with_anti_alias(false),
@@ -1554,7 +1554,7 @@ fn recording_failure_case(
         crate::record::budget::RecordingBudget::new(bytes, elements),
     );
     draw(&mut painter);
-    let mut failed = crate::frame::encoder::FrameEncoder::new(&device, None);
+    let mut failed = crate::device::encoder::FrameEncoder::new(&device, None);
     let error = painter
         .render_to_view(&view, &mut failed)
         .expect_err("recording refusal reaches render");
@@ -1585,7 +1585,7 @@ fn recording_failure_case(
         Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
         &Paint::fill(Color::rgb(0, 255, 0)).with_anti_alias(false),
     );
-    let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+    let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
     painter
         .render_to_view(&view, &mut encoder)
         .expect("next admitted frame encodes");
@@ -1869,7 +1869,7 @@ fn foreground_filter_renders_within_recording_allowance() {
         &Paint::fill(Color::RED).with_anti_alias(false),
     );
     painter.restore_layer();
-    let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+    let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
     painter
         .render_to_texture(&target, &mut encoder)
         .expect("the filter must fit the same recording allowance as its recorded source");
@@ -1888,7 +1888,7 @@ fn foreground_filter_renders_within_recording_allowance() {
         Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
         &Paint::fill(Color::GREEN).with_anti_alias(false),
     );
-    let mut next = crate::frame::encoder::FrameEncoder::new(&device, None);
+    let mut next = crate::device::encoder::FrameEncoder::new(&device, None);
     painter
         .render_to_texture(&target, &mut next)
         .expect("following frame encodes");
@@ -1932,7 +1932,7 @@ fn offscreen_only_flushes_freeze_viewport_after_resize() {
         (32, 32),
     );
     painter.begin_frame().expect("offscreen frame begins");
-    let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+    let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
     // Only a completed isolated group is queued; public API pins viewport freezing.
     painter.resize(64, 64);
     let bounds = Rect::from_xywh(40.0, 8.0, 16.0, 16.0);
@@ -2007,7 +2007,7 @@ fn cumulative_frame_submit_limit_survives_gpu_retirement() {
         "nested begin cannot reset an active frame's submission allowance"
     );
     for _ in 0..64 {
-        let encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+        let encoder = crate::device::encoder::FrameEncoder::new(&device, None);
         painter
             .submit_encoder(encoder)
             .expect("within the frame's cumulative submission limit");
@@ -2015,7 +2015,7 @@ fn cumulative_frame_submit_limit_survives_gpu_retirement() {
             .poll(wgpu::PollType::wait_indefinitely())
             .expect("GPU retires each empty submission");
     }
-    let encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+    let encoder = crate::device::encoder::FrameEncoder::new(&device, None);
     assert!(
         matches!(
             painter.submit_encoder(encoder),
@@ -2030,7 +2030,7 @@ fn cumulative_frame_submit_limit_survives_gpu_retirement() {
     painter
         .begin_frame()
         .expect("next frame starts after exhausted frame is finished");
-    let encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+    let encoder = crate::device::encoder::FrameEncoder::new(&device, None);
     painter
         .submit_encoder(encoder)
         .expect("next frame gets a fresh allowance");
@@ -2608,7 +2608,7 @@ fn external_missing_id_and_unregister_recover() {
             .unregister(TextureId::new(16))
     );
     crate::tests::support::clear_target(&device, &queue, &view, wgpu::Color::BLACK);
-    let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+    let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
     painter
         .render_to_view(&view, &mut encoder)
         .expect("recorded lease survives unregister");
@@ -2633,7 +2633,7 @@ fn external_missing_id_and_unregister_recover() {
         FilterQuality::None,
         1.0,
     );
-    let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+    let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
     assert!(matches!(
         painter.render_to_view(&view, &mut encoder),
         Err(Error::ExternalTexture(ExternalTextureError::Unknown { .. }))
@@ -2661,7 +2661,7 @@ fn external_missing_id_and_unregister_recover() {
         FilterQuality::None,
         1.0,
     );
-    let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+    let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
     painter
         .render_to_view(&view, &mut encoder)
         .expect("next valid frame renders");
@@ -2877,7 +2877,7 @@ fn external_repeated_submission_keeps_allocation() {
             FilterQuality::None,
             1.0,
         );
-        let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+        let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
         painter
             .render_to_view(&view, &mut encoder)
             .expect("encoded draw");
@@ -3013,7 +3013,7 @@ fn featureless_direct_aa_refusal_recovers() {
             .with_anti_alias(false)
             .with_blend_mode(BlendMode::Clear),
     );
-    let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+    let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
     let error = painter
         .render_to_view(&view, &mut encoder)
         .expect_err("direct soft Clear has no capability");
@@ -3036,7 +3036,7 @@ fn featureless_direct_aa_refusal_recovers() {
         Rect::from_xywh(0.0, 0.0, 32.0, 32.0),
         &Paint::fill(Color::GREEN).with_anti_alias(false),
     );
-    let mut next = crate::frame::encoder::FrameEncoder::new(&device, None);
+    let mut next = crate::device::encoder::FrameEncoder::new(&device, None);
     painter
         .render_to_view(&view, &mut next)
         .expect("next frame encodes");
@@ -3094,7 +3094,7 @@ fn limited_fragment_uniforms_clip_refusal_recovers() {
             Rect::from_xywh(0.0, 0.0, 32.0, 32.0),
             &Paint::fill(color).with_anti_alias(false),
         );
-        let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+        let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
         painter
             .render_to_view(&view, &mut encoder)
             .expect("ordinary frame encodes with two uniforms");
@@ -3123,7 +3123,7 @@ fn limited_fragment_uniforms_clip_refusal_recovers() {
                 Rect::from_xywh(0.0, 0.0, 32.0, 32.0),
                 &Paint::fill(Color::BLUE).with_anti_alias(false),
             );
-            let mut failed = crate::frame::encoder::FrameEncoder::new(&device, None);
+            let mut failed = crate::device::encoder::FrameEncoder::new(&device, None);
             assert!(
                 matches!(
                     painter.render_to_view(&view, &mut failed),
@@ -3225,7 +3225,7 @@ fn limited_mrt_coverage_refusal_recovers() {
             Rect::from_xywh(0.0, 0.0, 32.0, 32.0),
             &Paint::fill(color).with_anti_alias(false),
         );
-        let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+        let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
         painter
             .render_to_view(&view, &mut encoder)
             .expect("ordinary frame encodes with one attachment");
@@ -3249,7 +3249,7 @@ fn limited_mrt_coverage_refusal_recovers() {
                     .with_anti_alias(false)
                     .with_blend_mode(BlendMode::Clear),
             );
-            let mut failed = crate::frame::encoder::FrameEncoder::new(&device, None);
+            let mut failed = crate::device::encoder::FrameEncoder::new(&device, None);
             assert!(
                 matches!(
                     painter.render_to_texture(&target, &mut failed),
@@ -3322,7 +3322,7 @@ fn invalid_texture_target_recovers() {
             Rect::from_xywh(0.0, 0.0, 32.0, 32.0),
             &Paint::fill(Color::BLUE).with_anti_alias(false),
         );
-        let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+        let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
         assert!(matches!(
             painter.render_to_texture(&invalid, &mut encoder),
             Err(crate::Error::InvalidRenderTarget { .. })
@@ -3337,7 +3337,7 @@ fn invalid_texture_target_recovers() {
         Rect::from_xywh(0.0, 0.0, 32.0, 32.0),
         &Paint::fill(Color::GREEN).with_anti_alias(false),
     );
-    let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+    let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
     painter
         .render_to_texture(&target, &mut encoder)
         .expect("valid target encodes");
@@ -3692,7 +3692,7 @@ fn repeat_crop(repeat: flui_painting::paint::ImageRepeat, mode: BlendMode) {
         &flui_painting::paint::Paint::fill(flui_painting::styling::Color::GREEN)
             .with_anti_alias(false),
     );
-    let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+    let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
     // Advanced images require the actual readable destination, not a view-only
     // helper which intentionally cannot execute a destination-read shape.
     painter
@@ -3861,7 +3861,7 @@ fn repeat_refusal(
         Rect::from_xywh(8.0, 8.0, 8.0, 8.0),
         &Paint::fill(Color::GREEN).with_anti_alias(false),
     );
-    let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+    let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
     if matches!(input, RepeatInput::Quota) {
         assert!(matches!(
             painter.render_to_view(&view, &mut encoder),
@@ -3880,7 +3880,7 @@ fn repeat_refusal(
             Rect::from_xywh(8.0, 8.0, 8.0, 8.0),
             &Paint::fill(Color::GREEN).with_anti_alias(false),
         );
-        encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+        encoder = crate::device::encoder::FrameEncoder::new(&device, None);
     }
     painter
         .render_to_texture(&target, &mut encoder)
@@ -4495,7 +4495,7 @@ fn an_evicted_images_bind_group_does_not_keep_its_texture_alive() {
         )
         .expect("the images record");
     }
-    let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+    let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
     painter
         .render_to_texture(&target, &mut encoder)
         .expect("the images draw");
@@ -4599,7 +4599,7 @@ fn reclaim_critical_releases_glyph_bind_group_and_replay_scratch() {
         Rect::from_xywh(0.0, 0.0, 32.0, 32.0),
         &Paint::fill(Color::RED),
     );
-    let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+    let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
     painter
         .render_to_view(&view, &mut encoder)
         .expect("render frame");
@@ -4623,6 +4623,94 @@ fn reclaim_critical_releases_glyph_bind_group_and_replay_scratch() {
         "Critical reclaim must drop glyph_bind_group alongside glyph_atlas.reset()"
     );
     assert_eq!(painter.replay.retained_scratch_capacity(), 0);
+}
+
+/// Transient reclaim drops pooled filter transients while keeping the texture
+/// cache and LUT cache warm; moderate pressure trims caches down to half the
+/// budget (including LUTs), and critical pressure clears both caches.
+///
+/// Red-check: evict `MemoryClass::Cache` in `FramePainter::release_transient`
+/// and the texture cache loses its entry; omit `LutCache` from
+/// `ReplayResources::memory_holders` and moderate/critical reclaim leaves LUTs
+/// held.
+#[cfg(feature = "testing")]
+#[test]
+fn transient_reclaim_keeps_the_texture_cache_and_trims_luts_moderately() {
+    use flui_foundation::{EngineMemory, MemoryHolderKind, memory::MemoryPressureLevel};
+    use flui_painting::paint::{ColorLut, Image};
+
+    let (device, queue) = test_device_and_queue();
+    let mut painter = FramePainter::with_shared_device(
+        Arc::clone(&device),
+        Arc::clone(&queue),
+        wgpu::TextureFormat::Rgba8Unorm,
+        (64, 64),
+    );
+    // Populate transient pool, texture cache, and LUT cache under the default
+    // budget so `begin_frame` does not evict the atlas before `release_transient`.
+    let image = Image::from_rgba8(16, 16, vec![200_u8; 16 * 16 * 4]);
+    painter.draw_image(
+        &image,
+        Rect::from_xywh(0.0, 0.0, 16.0, 16.0),
+        flui_painting::paint::BlendMode::SrcOver,
+    );
+    let lut = ColorLut::try_from_1d_rgba8([128_u8; 1024]).expect("valid 1D LUT");
+    let _ = painter
+        .replay_resources
+        .get_or_upload_lut(&device, &queue, &lut);
+    painter.hold_frame_textures();
+
+    let held_by = |snapshot: &EngineMemory, kind: MemoryHolderKind| snapshot.holder(kind);
+
+    // Advance the draw tick so cache entries are older than `now` and eligible
+    // for LRU eviction on moderate pressure.
+    painter.begin_frame().expect("advance draw tick");
+    painter.finish_frame();
+
+    // 1. Transient reclaim empties the layer pool while keeping texture cache
+    //    and LUT cache entries intact.
+    painter.release_transient();
+    let after_transient = painter.memory_snapshot();
+    assert_eq!(
+        held_by(&after_transient, MemoryHolderKind::LayerTextures),
+        0,
+        "transient reclaim must empty the layer pool"
+    );
+    assert!(
+        held_by(&after_transient, MemoryHolderKind::Images) > 0,
+        "transient reclaim must keep the texture cache warm"
+    );
+    assert!(
+        held_by(&after_transient, MemoryHolderKind::ColorLuts) > 0,
+        "transient reclaim must keep LUTs before pressure eviction"
+    );
+
+    // 2. Moderate reclaim trims caches (including LUTs) down to half the budget.
+    painter.memory_mut().set_explicit_budget(Some(2048));
+    painter.reclaim(MemoryPressureLevel::Moderate);
+    let after_moderate = painter.memory_snapshot();
+    assert_eq!(
+        held_by(&after_moderate, MemoryHolderKind::ColorLuts),
+        0,
+        "moderate reclaim must trim older LUT entries when over half budget"
+    );
+
+    // 3. Re-upload LUT and confirm critical reclaim empties both caches.
+    let _ = painter
+        .replay_resources
+        .get_or_upload_lut(&device, &queue, &lut);
+    painter.reclaim(MemoryPressureLevel::Critical);
+    let after_critical = painter.memory_snapshot();
+    assert_eq!(
+        held_by(&after_critical, MemoryHolderKind::Images),
+        0,
+        "critical reclaim must clear the texture cache"
+    );
+    assert_eq!(
+        held_by(&after_critical, MemoryHolderKind::ColorLuts),
+        0,
+        "critical reclaim must clear the LUT cache"
+    );
 }
 
 /// An arc drawn under a rounded clip names that clip's slot of the segment's
@@ -4664,7 +4752,7 @@ fn arc_reads_its_rounded_clip_from_the_table() {
 fn segments_under_one_clip(
     clip: impl FnOnce(&mut FramePainter),
     objects: usize,
-) -> crate::error::Result<(crate::frame::encoder::GpuWork, Vec<u8>)> {
+) -> crate::error::Result<(crate::device::encoder::GpuWork, Vec<u8>)> {
     use flui_painting::{paint::Paint, styling::Color};
     let (device, queue) = test_device_and_queue();
     let domain = crate::device::domain::DeviceDomain::with_limits(
@@ -4683,7 +4771,7 @@ fn segments_under_one_clip(
         READBACK_FORMAT,
         wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
     );
-    let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+    let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
     {
         let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -4790,7 +4878,7 @@ fn degenerate_shapes_draw_no_pixels_and_non_finite_shapes_refuse() {
     ] {
         painter.begin_frame().expect("frame begins");
         draw_bad(&mut painter, &fill);
-        let mut enc = crate::frame::encoder::FrameEncoder::new(&device, None);
+        let mut enc = crate::device::encoder::FrameEncoder::new(&device, None);
         let err = painter.render_to_view(&view, &mut enc);
         assert!(
             matches!(

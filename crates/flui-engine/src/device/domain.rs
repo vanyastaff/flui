@@ -7,13 +7,35 @@
 //! is done.
 
 use crate::device::frame_errors::{CapturedFault, ErrorWindow, FrameErrors};
-use crate::resources::external_textures::ExternalAllocationLease;
+use crate::error::Error;
 
 use flui_foundation::AtomicIdMint;
 use parking_lot::{Mutex, MutexGuard};
+use std::any::Any;
 use std::num::NonZeroU64;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
+
+/// Keep-alive handle for a submitted resource whose lifetime must outlast the
+/// GPU submission that references it (ADR-0458 §3 M5).
+#[derive(Clone, Debug)]
+pub(crate) struct SubmittedKeepAlive {
+    domain: Weak<DeviceDomain>,
+    _resource: Arc<dyn Any + Send + Sync>,
+}
+
+impl SubmittedKeepAlive {
+    pub(crate) fn new(domain: Weak<DeviceDomain>, resource: Arc<dyn Any + Send + Sync>) -> Self {
+        Self {
+            domain,
+            _resource: resource,
+        }
+    }
+
+    pub(crate) fn is_for_domain(&self, domain: &DeviceDomain) -> bool {
+        self.domain.as_ptr() == std::ptr::from_ref(domain)
+    }
+}
 
 /// Process-wide mint for [`DeviceDomain`] identities (ADR-0313).
 static DEVICE_DOMAIN_IDS: AtomicIdMint<NonZeroU64> = AtomicIdMint::new();
@@ -385,10 +407,38 @@ impl Drop for RetirementPermit {
 pub(crate) type SubmissionBuffers = smallvec::SmallVec<[wgpu::CommandBuffer; 4]>;
 pub(crate) type SubmissionPermits = smallvec::SmallVec<[Arc<PreparedPermit>; 4]>;
 
+impl From<DomainError> for Error {
+    fn from(error: DomainError) -> Self {
+        match error {
+            DomainError::Overflow => Self::PreparedResourceOverflow,
+            DomainError::Budget {
+                requested,
+                used,
+                limit,
+            } => Self::PreparedResourceLimit {
+                resource: "prepared objects",
+                requested: requested.objects.saturating_add(used.objects),
+                limit: limit.objects,
+            },
+            DomainError::ForeignOwner => Self::DeviceDomainMismatch,
+            DomainError::FrameSubmissionBudget { limit } => Self::PreparedResourceLimit {
+                resource: "frame submissions",
+                requested: limit.saturating_add(1),
+                limit,
+            },
+            DomainError::Unavailable => Self::GpuUnavailable,
+            DomainError::FrameAlreadyActive => Self::FrameAlreadyActive,
+            DomainError::SubmissionBudget | DomainError::Backpressure => Self::GpuBackpressure,
+            DomainError::Poll(source) => Self::GpuProgress { source },
+            DomainError::ErrorHandlerReplaced => Self::GpuErrorHandlerReplaced,
+        }
+    }
+}
+
 #[derive(Debug)]
 struct CompletionPayload {
     _permits: SubmissionPermits,
-    _external_leases: Vec<ExternalAllocationLease>,
+    _external_leases: Vec<SubmittedKeepAlive>,
     _submission: Option<SubmissionPermit>,
     _metadata: Option<Arc<PreparedPermit>>,
     _retirement: Option<RetirementPermit>,
@@ -405,7 +455,7 @@ impl CompletionHold {
         submission: Option<SubmissionPermit>,
         metadata: Option<Arc<PreparedPermit>>,
         retirement: Option<RetirementPermit>,
-        external_leases: Vec<ExternalAllocationLease>,
+        external_leases: Vec<SubmittedKeepAlive>,
     ) -> Arc<Self> {
         Arc::new(Self {
             state: Mutex::new((
@@ -453,7 +503,7 @@ fn submit_and_track<T>(
     holds: &Mutex<Vec<Arc<CompletionHold>>>,
     permits: SubmissionPermits,
     metadata: Option<Arc<PreparedPermit>>,
-    external_leases: Vec<ExternalAllocationLease>,
+    external_leases: Vec<SubmittedKeepAlive>,
     submit: impl FnOnce() -> T,
     register: impl FnOnce(Arc<CompletionHold>),
 ) -> Result<T, DomainError> {
@@ -492,7 +542,7 @@ pub(crate) struct PreparedSubmission {
     ledger: Arc<Ledger>,
     buffers: SubmissionBuffers,
     permits: SubmissionPermits,
-    external_leases: Vec<ExternalAllocationLease>,
+    external_leases: Vec<SubmittedKeepAlive>,
 }
 
 /// Shared by managed painters for one device generation, never process-global.
@@ -666,7 +716,7 @@ impl DeviceDomain {
         &self,
         buffers: impl Into<SubmissionBuffers>,
         permits: impl Into<SubmissionPermits>,
-        external_leases: Vec<ExternalAllocationLease>,
+        external_leases: Vec<SubmittedKeepAlive>,
     ) -> Result<PreparedSubmission, DomainError> {
         let buffers: SubmissionBuffers = buffers.into();
         let permits: SubmissionPermits = permits.into();
@@ -766,7 +816,7 @@ impl DeviceDomain {
     pub(crate) fn retire_resources_after_previous_submissions(
         &self,
         permits: impl Into<SubmissionPermits>,
-        external_leases: Vec<ExternalAllocationLease>,
+        external_leases: Vec<SubmittedKeepAlive>,
     ) {
         let permits: SubmissionPermits = permits.into();
         if permits.is_empty() && external_leases.is_empty() {
@@ -1182,7 +1232,11 @@ mod tests {
         let index = domain
             .submit(
                 domain
-                    .prepare_with_external_leases(vec![encoder.finish()], vec![charge], vec![lease])
+                    .prepare_with_external_leases(
+                        vec![encoder.finish()],
+                        vec![charge],
+                        vec![lease.into()],
+                    )
                     .expect("prepared submission"),
             )
             .expect("GPU submission");
@@ -1219,7 +1273,9 @@ mod tests {
     }
 
     #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
-    fn test_external_lease(domain: &Arc<DeviceDomain>) -> ExternalAllocationLease {
+    fn test_external_lease(
+        domain: &Arc<DeviceDomain>,
+    ) -> crate::resources::external_textures::ExternalAllocationLease {
         use crate::resources::external_textures::{
             ExternalAlpha, ExternalColorEncoding, ExternalSampling, ExternalTextureDescriptor,
             ExternalTextureRegistry,
@@ -1275,7 +1331,7 @@ mod tests {
                     &domain.quarantine,
                     smallvec::SmallVec::new(),
                     None,
-                    vec![lease],
+                    vec![lease.into()],
                     || assert!(!submit_fault, "submit fault"),
                     |hold| {
                         callback = Some(hold);

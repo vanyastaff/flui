@@ -6,8 +6,24 @@ use crate::{
     record::budget::RecordingBudget,
     record::clip_geometry::{ValidatedAffine, ValidatedClip},
     record::command_ir::RecordError,
-    replay::clip_mask::{MaskEdge, MaskNode},
 };
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub(crate) struct MaskNode {
+    pub(crate) bounds: [f32; 4],
+    pub(crate) radii_x: [f32; 4],
+    pub(crate) radii_y: [f32; 4],
+    pub(crate) inverse: [f32; 4],
+    pub(crate) translation: [f32; 4],
+    /// Shape, operation, hard flag, fill rule. Corner order TL/TR/BR/BL.
+    pub(crate) meta: [u32; 4],
+    pub(crate) path_range: [u32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub(crate) struct MaskEdge(pub(crate) [f32; 4]);
 use flui_foundation::geometry::{Point, RRect, Radius, Rect};
 use flui_painting::paint::{PathCommand, PathFillType};
 use lyon::path::{PathEvent, iterator::Flattened};

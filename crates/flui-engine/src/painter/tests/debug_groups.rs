@@ -8,7 +8,7 @@ use flui_painting::{
 };
 
 use crate::{
-    frame::{debug_group::group_paths, encoder::FrameEncoder},
+    device::{debug_group::group_paths, encoder::FrameEncoder},
     record::command_ir::ImageFilterSpec,
 };
 

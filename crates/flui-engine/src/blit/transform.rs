@@ -6,8 +6,8 @@
 use std::sync::Arc;
 
 use super::{PreparedCost, SurfaceBlitter};
+use crate::device::color::{OutputParams, OutputTransform};
 use crate::error::Result;
-use crate::surface::color::{OutputParams, OutputTransform};
 
 /// One pipeline per swapchain format: the target format is baked into it, and
 /// a recreated surface can land on another one.
@@ -126,9 +126,9 @@ impl SurfaceBlitter {
         &mut self,
         working: &wgpu::Texture,
         surface_view: &wgpu::TextureView,
-        (surface_format, clear): (wgpu::TextureFormat, crate::frame::clear::ClearColor),
+        (surface_format, clear): (wgpu::TextureFormat, crate::device::clear::ClearColor),
         transform: OutputTransform,
-        encoder: &mut crate::frame::encoder::FrameEncoder,
+        encoder: &mut crate::device::encoder::FrameEncoder,
     ) -> Result<Arc<crate::device::domain::PreparedPermit>> {
         self.domain.poll()?;
         let permit = self.domain.reserve(PreparedCost::objects(1))?;

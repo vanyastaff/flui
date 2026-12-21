@@ -72,8 +72,7 @@ fn lowered(draw: impl FnOnce(&mut FramePainter)) -> (FramePainter, Vec<DrawItem>
     painter.finish_current_segment();
     let mut items = std::mem::take(&mut painter.draw_order);
     painter
-        .resources
-        .lower_frame(
+        .lower_frame_for_test(
             &mut items,
             crate::graph::frame::FrameAttachment {
                 origin: AttachmentOrigin::ROOT,
@@ -134,7 +133,7 @@ fn interval(schedule: &Schedule, texture: TextureHandle) -> LivenessInterval {
 #[test]
 fn a_frame_lowers_every_filter_and_shadow_onto_one_aliased_graph() {
     let (mut painter, items) = lowered_painter();
-    let frame = painter.resources.frame_graph();
+    let frame = painter.replay_resources.frame_graph();
     let (_, schedule) = frame.graph().textures_and_schedule();
     let [
         DrawItem::Filter(first),
@@ -209,7 +208,7 @@ fn a_frame_lowers_every_filter_and_shadow_onto_one_aliased_graph() {
             .any(|write| write.target == third_input.texture()),
         "the shadow composites into the filter's input, the attachment of its context"
     );
-    painter.resources.release_frame_graph();
+    painter.release_frame_graph_for_test();
 }
 
 /// Asserts that every transient write of `graph`'s schedule is stored only
@@ -256,9 +255,10 @@ fn assert_stored_only_for_later_readers(graph: &crate::graph::RenderGraph) -> us
 #[test]
 fn an_intermediate_is_stored_only_for_a_later_reader() {
     let (mut painter, _items) = lowered_painter();
-    let written = assert_stored_only_for_later_readers(painter.resources.frame_graph().graph());
+    let written =
+        assert_stored_only_for_later_readers(painter.replay_resources.frame_graph().graph());
     assert!(written >= 8, "the frame lowers its stages: {written}");
-    painter.resources.release_frame_graph();
+    painter.release_frame_graph_for_test();
 }
 
 /// The bar of the frame lowering: a chain of four stages (the 2D content of a
@@ -269,31 +269,32 @@ fn an_intermediate_is_stored_only_for_a_later_reader() {
 #[test]
 fn whole_frame_aliasing_binds_a_third_of_a_chains_declared_bytes() {
     let (mut one, _items) = lowered(|painter| chained_rect(painter, 16.0));
-    let (declared, bound) = transient_bytes(one.resources.frame_graph().graph());
+    let (declared, bound) = transient_bytes(one.replay_resources.frame_graph().graph());
     eprintln!("one chain: {declared} bytes declared, {bound} bytes bound");
     assert_eq!(bound * 3, declared, "six textures of one size in two slots");
-    one.resources.release_frame_graph();
+    one.release_frame_graph_for_test();
 
     let (mut two, _items) = lowered(|painter| {
         chained_rect(painter, 16.0);
         chained_rect(painter, 56.0);
     });
-    let (two_declared, two_bound) = transient_bytes(two.resources.frame_graph().graph());
+    let (two_declared, two_bound) = transient_bytes(two.replay_resources.frame_graph().graph());
     eprintln!("two chains: {two_declared} bytes declared, {two_bound} bytes bound");
     assert_eq!(two_declared, 2 * declared);
     assert_eq!(
         two_bound, bound,
         "the second chain draws into the first one's slots"
     );
-    two.resources.release_frame_graph();
+    two.release_frame_graph_for_test();
 
     let (mut frame, _items) = lowered_painter();
-    let (frame_declared, frame_bound) = transient_bytes(frame.resources.frame_graph().graph());
+    let (frame_declared, frame_bound) =
+        transient_bytes(frame.replay_resources.frame_graph().graph());
     eprintln!(
         "two chains and a shadowed filter: {frame_declared} bytes declared, {frame_bound} bytes bound"
     );
     assert!(frame_bound < frame_declared);
-    frame.resources.release_frame_graph();
+    frame.release_frame_graph_for_test();
 }
 
 /// An opacity layer over a gamma filter layer over a rectangle, all three on
@@ -337,7 +338,7 @@ fn layers_and_advanced_shape_foregrounds_lower_onto_one_aliased_graph() {
                 .with_blend_mode(BlendMode::Multiply),
         );
     });
-    let frame = painter.resources.frame_graph();
+    let frame = painter.replay_resources.frame_graph();
     let graph = frame.graph();
     let (_, schedule) = graph.textures_and_schedule();
     let [
@@ -406,7 +407,7 @@ fn layers_and_advanced_shape_foregrounds_lower_onto_one_aliased_graph() {
     );
     let written = assert_stored_only_for_later_readers(graph);
     assert_eq!(written, 7, "two layers of three textures and a foreground");
-    painter.resources.release_frame_graph();
+    painter.release_frame_graph_for_test();
 }
 
 /// A layer's filter chain fuses up to `MAX_FUSED_COLOR_FILTERS` stages into
@@ -527,7 +528,7 @@ fn backdrop_reads_lower_onto_one_aliased_graph() {
         grouped_backdrop(painter, Rect::from_xywh(24.0, 72.0, 32.0, 32.0), &group);
         painter.restore_layer();
     });
-    let frame = painter.resources.frame_graph();
+    let frame = painter.replay_resources.frame_graph();
     let graph = frame.graph();
     let (textures, schedule) = graph.textures_and_schedule();
     let backdrops = items
@@ -619,7 +620,7 @@ fn backdrop_reads_lower_onto_one_aliased_graph() {
     );
     let written = assert_stored_only_for_later_readers(graph);
     assert!(written >= 9, "the frame lowers its backdrops: {written}");
-    painter.resources.release_frame_graph();
+    painter.release_frame_graph_for_test();
 }
 
 /// Bytes of the transient `texture` of `graph`.
@@ -645,9 +646,9 @@ fn a_layer_over_a_backdrop_and_an_image_filter_binds_less_than_the_pool_path() {
     let [DrawItem::Filter(alone_filter)] = alone_items.as_slice() else {
         panic!("one filter recorded");
     };
-    let (_, filter_bound) = transient_bytes(alone.resources.frame_graph().graph());
+    let (_, filter_bound) = transient_bytes(alone.replay_resources.frame_graph().graph());
     let filter_dim = alone_filter.fb_dim;
-    alone.resources.release_frame_graph();
+    alone.release_frame_graph_for_test();
 
     let (mut painter, items) = lowered(|painter| {
         let bounds = Rect::from_xywh(8.0, 8.0, 64.0, 64.0);
@@ -664,7 +665,7 @@ fn a_layer_over_a_backdrop_and_an_image_filter_binds_less_than_the_pool_path() {
         chained_rect(painter, 24.0);
         painter.restore_layer();
     });
-    let frame = painter.resources.frame_graph();
+    let frame = painter.replay_resources.frame_graph();
     let graph = frame.graph();
     let Some(DrawItem::OpacityLayer(layer)) = items.last() else {
         panic!("the layer is recorded last");
@@ -707,7 +708,7 @@ fn a_layer_over_a_backdrop_and_an_image_filter_binds_less_than_the_pool_path() {
         bound < pool_peak,
         "the frame graph binds {bound} bytes, the pool path held {pool_peak}"
     );
-    painter.resources.release_frame_graph();
+    painter.release_frame_graph_for_test();
 }
 
 const ICON_4K_TRANSIENT_BYTES: u64 = 24 * 24 * 4;
@@ -732,14 +733,13 @@ fn lower_4k_scene(
         scene,
         region.as_ref(),
         crate::record::cache::CachePolicy::Enabled,
-        crate::frame::clear::ClearColor::default(),
+        crate::device::clear::ClearColor::default(),
     )
     .expect("record_frame_content");
     painter.finish_current_segment();
     let mut items = std::mem::take(&mut painter.draw_order);
     painter
-        .resources
-        .lower_frame(
+        .lower_frame_for_test(
             &mut items,
             crate::graph::frame::FrameAttachment {
                 origin: AttachmentOrigin::ROOT,
@@ -750,7 +750,7 @@ fn lower_4k_scene(
             8192,
         )
         .expect("lower_frame");
-    let bytes = transient_bytes(painter.resources.frame_graph().graph());
+    let bytes = transient_bytes(painter.replay_resources.frame_graph().graph());
     (painter, items, bytes)
 }
 
@@ -790,7 +790,7 @@ fn fading_24px_icon_in_4k_window_sizes_offscreen_to_content_while_src_keeps_regi
         (declared, bound),
         (ICON_4K_TRANSIENT_BYTES, ICON_4K_TRANSIENT_BYTES)
     );
-    painter.resources.release_frame_graph();
+    painter.release_frame_graph_for_test();
 
     // 2. BlendMode::Src of the same 24x24 icon keeps the full 3840x2160 region.
     let mut src_tree = LayerTree::new(Layer::from(OpacityLayer::with_blend(
@@ -809,7 +809,7 @@ fn fading_24px_icon_in_4k_window_sizes_offscreen_to_content_while_src_keeps_regi
     };
     assert_eq!(src_layer.bounds, Rect::from_xywh(0.0, 0.0, 3840.0, 2160.0));
     assert_eq!(src_declared, FULL_4K_TRANSIENT_BYTES);
-    src_painter.resources.release_frame_graph();
+    src_painter.release_frame_graph_for_test();
 
     // 3. Per-pixel filters that keep transparent black transparent size to 24x24.
     let mut sepia = identity_matrix();
@@ -836,7 +836,7 @@ fn fading_24px_icon_in_4k_window_sizes_offscreen_to_content_while_src_keeps_regi
         assert_eq!(layer.bounds, Rect::from_xywh(100.0, 200.0, 24.0, 24.0));
         // Content target (24x24) + filtered target (24x24).
         assert_eq!(filter_declared, 2 * ICON_4K_TRANSIENT_BYTES);
-        p.resources.release_frame_graph();
+        p.release_frame_graph_for_test();
     }
 
     let mut lut_bytes = [0_u8; 1024];
@@ -862,7 +862,7 @@ fn fading_24px_icon_in_4k_window_sizes_offscreen_to_content_while_src_keeps_regi
             2 * ICON_4K_TRANSIENT_BYTES,
             "transparent-preserving {img_filter:?} must size transients to 24x24"
         );
-        p.resources.release_frame_graph();
+        p.release_frame_graph_for_test();
     }
 
     // 4. Per-pixel filters that turn transparent black visible keep the full 4K region.
@@ -888,7 +888,7 @@ fn fading_24px_icon_in_4k_window_sizes_offscreen_to_content_while_src_keeps_regi
         };
         assert_eq!(layer.bounds, Rect::from_xywh(0.0, 0.0, 3840.0, 2160.0));
         assert_eq!(mod_declared, 2 * FULL_4K_TRANSIENT_BYTES);
-        p.resources.release_frame_graph();
+        p.release_frame_graph_for_test();
     }
 }
 
@@ -929,7 +929,7 @@ fn blur_and_composed_filters_in_partial_frame_size_input_from_output_preimage() 
         blur_op.fb_dim
     );
     assert!(blur_declared < 64 * 64 * 4 * 4);
-    blur_painter.resources.release_frame_graph();
+    blur_painter.release_frame_graph_for_test();
 
     // 2. Composed `Transform(translate(12, -8))` over `Compose([Dilate(3), Blur(4)])`
     // over a full-4K child draw in a partial 80x80 damage rect sizes its input
@@ -982,5 +982,85 @@ fn blur_and_composed_filters_in_partial_frame_size_input_from_output_preimage() 
         comp_op.fb_origin.y
     );
     assert!(comp_declared < FULL_4K_TRANSIENT_BYTES / 100);
-    comp_painter.resources.release_frame_graph();
+    comp_painter.release_frame_graph_for_test();
+}
+
+/// When `GpuReplay::submit` fails during `prepare_scenes_ahead` (after
+/// `lower_frame` materialized the frame graph's transients, before replay
+/// begins), it still releases the frame graph's bound textures back to the
+/// layer texture pool.
+///
+/// Red-check: remove `replay_resources.release_frame_graph(...)` on the
+/// `prepared_ahead` error exit of `GpuReplay::submit` and `bound_count()`
+/// stays non-zero after the failed submit.
+#[cfg(feature = "testing")]
+#[test]
+fn a_frame_that_fails_before_replay_releases_the_graph_transients() {
+    use std::sync::Arc;
+
+    use flui_foundation::geometry::Matrix4;
+    use flui_painting::{
+        SpatialPlacement,
+        scene3d::{Camera3d, Mesh3d, MeshInstance3d, PbrMaterial, Projection3d, Scene3d},
+    };
+
+    let (device, queue) = crate::tests::support::test_device_and_queue("Early-exit graph release");
+    // Enough prepared objects for the viewport binding, too few for the 3D
+    // scene's preparation so `prepare_scenes_ahead` fails after `lower_frame`.
+    let domain = crate::device::domain::DeviceDomain::with_limits(
+        Arc::clone(&device),
+        Arc::clone(&queue),
+        crate::device::domain::PreparedIrLimits {
+            cost: crate::device::domain::PreparedCost::objects(3),
+            ..Default::default()
+        },
+    );
+    let (_target, view) = crate::tests::support::create_target(
+        &device,
+        "early-exit graph release target",
+        SIZE,
+        SIZE,
+        FORMAT,
+        wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+    );
+    let mut painter = FramePainter::with_domain(domain, FORMAT, (SIZE, SIZE));
+    let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
+    painter.begin_frame().expect("frame begins");
+
+    // 1. An image filter so `lower_frame` binds physical transients on `FrameGraph`.
+    chained_rect(&mut painter, 16.0);
+
+    // 2. A 3D scene so `prepare_scenes_ahead` runs and fails on the object limit.
+    let camera = Camera3d {
+        eye: [0.0, 0.0, 2.0],
+        target: [0.0, 0.0, 0.0],
+        up: [0.0, 1.0, 0.0],
+        projection: Projection3d::Orthographic {
+            half_height: 1.0,
+            z_near: 0.1,
+            z_far: 10.0,
+        },
+    };
+    let scene = Arc::new(Scene3d::new(camera).with_instance(MeshInstance3d::new(
+        Mesh3d::quad(1.0, 1.0),
+        PbrMaterial::from_color(Color::RED, 0.5),
+        Matrix4::IDENTITY,
+    )));
+    let placement = SpatialPlacement::Scene3d(scene);
+    crate::painter::scene3d::record_spatial_draw(
+        &mut painter,
+        Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
+        &placement,
+        |_, _| {},
+    );
+
+    let err = painter
+        .render_to_view(&view, &mut encoder)
+        .expect_err("3D scene preparation must fail under tight PreparedIrLimits");
+    let _ = err;
+    assert_eq!(
+        painter.replay_resources.frame_graph().bound_count(),
+        0,
+        "frame graph transients must be released on early prepare_scenes_ahead error"
+    );
 }

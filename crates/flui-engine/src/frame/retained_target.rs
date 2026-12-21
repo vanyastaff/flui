@@ -158,7 +158,7 @@ impl RetainedTarget {
         size: (u32, u32),
         format: wgpu::TextureFormat,
         partial: bool,
-        encoder: &mut crate::frame::encoder::FrameEncoder,
+        encoder: &mut crate::device::encoder::FrameEncoder,
         ledger: &mut MemoryLedger,
     ) -> Result<(&wgpu::TextureView, &wgpu::Texture, Arc<PreparedPermit>)> {
         domain.poll()?;
@@ -269,14 +269,14 @@ mod tests {
         let ledger = &mut MemoryLedger::default();
 
         // Partial before any valid frame is refused.
-        let mut enc0 = crate::frame::encoder::FrameEncoder::new(domain.device(), None);
+        let mut enc0 = crate::device::encoder::FrameEncoder::new(domain.device(), None);
         assert!(matches!(
             target.prepare(&domain, (64, 64), format, true, &mut enc0, ledger),
             Err(Error::MissingRetainedSource)
         ));
 
         // First full frame creates one image and copies nothing.
-        let mut enc1 = crate::frame::encoder::FrameEncoder::new(domain.device(), None);
+        let mut enc1 = crate::device::encoder::FrameEncoder::new(domain.device(), None);
         let (_, tex1, _) = target
             .prepare(&domain, (64, 64), format, false, &mut enc1, ledger)
             .expect("first full frame");
@@ -288,7 +288,7 @@ mod tests {
         assert_eq!(ledger.class_bytes(MemoryClass::Retained), 64 * 64 * 4);
 
         // Partial frame reuses the same texture with zero creations and zero copies.
-        let mut enc2 = crate::frame::encoder::FrameEncoder::new(domain.device(), None);
+        let mut enc2 = crate::device::encoder::FrameEncoder::new(domain.device(), None);
         let (_, tex2, _) = target
             .prepare(&domain, (64, 64), format, true, &mut enc2, ledger)
             .expect("partial frame reuses slot");
@@ -298,7 +298,7 @@ mod tests {
         assert_eq!(ledger.class_bytes(MemoryClass::Retained), 64 * 64 * 4);
 
         // Mismatched partial size is refused without dropping the live slot.
-        let mut enc3 = crate::frame::encoder::FrameEncoder::new(domain.device(), None);
+        let mut enc3 = crate::device::encoder::FrameEncoder::new(domain.device(), None);
         assert!(matches!(
             target.prepare(&domain, (128, 64), format, true, &mut enc3, ledger),
             Err(Error::MissingRetainedSource)
@@ -306,7 +306,7 @@ mod tests {
         assert!(target.is_valid());
 
         // Resized full frame retires the old slot, clears valid, and creates a new one.
-        let mut enc4 = crate::frame::encoder::FrameEncoder::new(domain.device(), None);
+        let mut enc4 = crate::device::encoder::FrameEncoder::new(domain.device(), None);
         let (_, tex4, _) = target
             .prepare(&domain, (128, 64), format, false, &mut enc4, ledger)
             .expect("resized full frame");
@@ -325,7 +325,7 @@ mod tests {
         let ledger = &mut MemoryLedger::default();
         let mut target = RetainedTarget::default();
         let format = wgpu::TextureFormat::Rgba16Float;
-        let mut encoder = crate::frame::encoder::FrameEncoder::new(domain.device(), None);
+        let mut encoder = crate::device::encoder::FrameEncoder::new(domain.device(), None);
         let (_, _, permit) = target
             .prepare(&domain, (64, 32), format, false, &mut encoder, ledger)
             .expect("a retained slot");
@@ -368,7 +368,7 @@ mod tests {
         let size = (3840, 2160);
         // Single retained image (63.3 MiB) reused in place across frames.
         for _ in 0..2 {
-            let mut encoder = crate::frame::encoder::FrameEncoder::new(domain.device(), None);
+            let mut encoder = crate::device::encoder::FrameEncoder::new(domain.device(), None);
             target
                 .prepare(&domain, size, format, false, &mut encoder, ledger)
                 .expect("a 4K float retained target");

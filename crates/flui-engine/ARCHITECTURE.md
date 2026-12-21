@@ -73,24 +73,30 @@ The repository's rules are in [AGENTS.md](../../AGENTS.md); these are the engine
 
 ## Module map
 
-`src/` groups its modules by concept, each group's root file stating what it holds. The entry
-points, `painter.rs`, `error.rs`, `pixel_space.rs`, `testing.rs` and `tests.rs` stay at the root.
+`src/` groups its top-level modules into 16 ordered rows
+([ADR-0458](../../docs/adr/ADR-0458-flui-engines-top-level-modules-form-layers-and-import-only-downward.md)):
+every module imports strictly downward to lower-numbered rows, pinned with zero exceptions by
+`top_level_modules_import_downward` (`crates/flui-engine/tests/module_hierarchy.rs`). Modules on
+the same row do not import each other.
 
-| Concern | Files | What lives there |
+| Row | Modules | What lives there |
 |---|---|---|
-| Entry points | `gpu_context.rs`, `gpu_context/`, `device/adapter.rs`, `device/probe.rs`, `surface/factory.rs`, `surface/slot.rs`, `surface/present.rs`, `headless.rs` | `GpuContext` (one instance, device and painter shared by every slot, ADR-0305 §1) and its `SlotTable`; `SurfaceFactory`, the owner thread's `!Send` maker of `PendingSurface`s; `WindowSlot`, a window's surface, configuration and frame protocol; `OffscreenSlot`, a read-back texture and its frame protocol; the acquire and present path behind the `SurfaceAcquireBackend` seam; adapter and device negotiation (`GpuCapabilities`); `HeadlessRenderer`, a context with offscreen slots that rasterises a scene to bytes |
-| Window ownership | `surface/target.rs`, `surface/lease.rs`, `surface/pacing.rs` | The owned `'static` handle source a surface is created over; the lease that drops the surface before its target; the present mode a swap mode and a pacing pick |
-| Raster protocol | `executor.rs`, `executor/`, `device/worker.rs` | `RasterExecutor` (ADR-0305 §3–§8): slot ids, closed commands, per-slot inboxes and settlements, the inline step and the raster thread (`ExecutorHandle`), `RasterBackend`, `PresentOutcome`, `RasterCounters`, the device request a worker answers |
-| Frame walk | `layers/walk.rs`, `layers/dispatcher.rs`, `layers/dispatcher/`, `layers/routing.rs`, `layers/offscreen.rs`, `layers/compositor.rs`, `layers/image_filter.rs` | Iterative traversal; per-variant lowering of `Layer`; `DrawCommand` routing to the painter; offscreen layers and their composite |
-| Recording | `painter.rs`, `painter/`, `record/` | `FramePainter`, `DrawBatcher` (`record/batches/`), the Command IR (`record/command_ir.rs`), the state stack and `Ctm`, clip chains, the recording cache, the path cache and tessellator |
-| Replay | `replay.rs`, `replay/`, `pixel_space.rs`, `pipelines.rs`, `pipelines/`, `shaders.rs`, `shaders/` | Command IR to wgpu encoding; the root and attachment pixel spaces; pipeline variants, the one creation seam, the warm-up worker, the stored pipeline cache, the folded blend pipelines, registered programs and the stepped warm-up (ADR-0456); WGSL |
-| Offscreen effects | `filters/`, `pipelines/effects.rs`, `pipelines/fragment_program.rs`, `replay/path_shadow.rs`, `record/plane_map.rs`, `painter/projective.rs`, `painter/backdrop.rs` | Blur, morphology, resample (`filters/resample/homography.rs` for a projective map, ADR-0437), colour matrices and LUTs, fragment programs, destination-reading blends, path shadows (ADR-0428) |
-| Render graph and 3D | `graph.rs`, `graph/`, `scene3d.rs`, `scene3d/`, `painter/mesh_surface.rs` | `RenderGraph` (ADR-0414) and `FrameGraph` (`graph/frame.rs`, ADR-0429); `Scene3d` and `CardScene3d`, recorded ahead on the encode worker (ADR-0432), batched and lit (ADR-0434, ADR-0435), with live mesh surfaces (ADR-0438); a still scene's resolved image kept in its window slot's cache, lent to the shared painter per draw (`scene3d/kept.rs`, `gpu_context/scene_images.rs`, ADR-0473) |
-| Presentation blit | `blit.rs`, `blit/` | The intermediate-to-surface copy, the colour transform of a wide-gamut or HDR surface, and the post-composition `DebugOverlays` pass (`blit/overlay.rs`, ADR-0459 §4) |
-| GPU resources | `resources.rs`, `resources/` | Texture, buffer and uniform pools; the image texture cache, its atlas and mipmaps; KTX2 uploads; external textures and imported producer surfaces (`resources/external_textures/import.rs`); the glyph atlas |
-| Frame measurement and GPU work | `device/timestamps.rs`, `device/tracy.rs`, `frame/phases.rs`, `frame/encoder.rs`, `frame/debug_group.rs`, `frame/encode_worker.rs` | `GpuTimestamps`, a slot's ring of frame and pass stamps (ADR-0459 §1); Tracy's GPU zones under the `tracy` feature (§3); `PhaseClock`, a draw's phase record (§2); `FrameEncoder` and `CountedPass`, which tally a frame's `GpuWork`; `DebugGroups`; `EncodeWorker` |
-| Damage | `frame/damage.rs`, `frame/region_cost.rs`, `frame/retained_target.rs`, `frame/protocol.rs`, `frame/painter_reports.rs` | The damage tracker and `plan_frame`; the region's shape by predicted cost; the retained target; `FrameProtocol`, the plan-to-GPU sequence every frame of a window or offscreen slot runs; `PainterReports` |
-| Test support | `testing.rs`, `tests.rs`, `src/tests/`, `tests/` | The `testing` kit (`ScriptedSlots`, `noop_surface_factory`, `FramePainter` for benches); the GPU readback suites; the integration targets; the `golden` target (`tests/golden/`) and its references (`tests/goldens/`) |
+| 0 | `error`, `pixel_space` | Error taxonomy (`Error`, `BackendFailure`), root and attachment pixel spaces |
+| 1 | `shaders`, `device` | `shaders`: WGSL shader sources and `PipelineKey` / geometry constants. `device`: adapter and device negotiation (`GpuCapabilities`, `GpuBackend`, `BackendRefusal`, `DeviceRecipe`), `DeviceDomain`, `RenderTarget`, `FrameEncoder`, `PhaseClock`, `DebugGroups`, `EncodeWorker`, `GpuTimestamps`, `OutputEncoding`, `Samples`, `PipelineDevice`, readback helpers, slot/request ids |
+| 2 | `resources` | `GpuResources`, `MemoryLedger`, texture/buffer/uniform pools, image `TextureCache`, KTX2 uploads, external textures and imported surfaces, glyph atlas, `SampleAttachments` |
+| 3 | `record` | Command IR (`DrawItem`, `DrawSegment`, `StageId`), `DrawBatcher`, `GpuStateStack` and `Ctm`, clip chains, `RecordingCache`, `PathCache`, `LayerCompositor`, backdrop and blur/shadow stage geometry, `IsolatedSurface` / `SpatialOp` |
+| 4 | `pipelines` | Built-in render/compute pipeline variants, the one creation seam, stored pipeline cache, fragment programs, external YUV pipelines |
+| 5 | `graph` | `RenderGraph` (ADR-0414) and `FrameGraph` (`graph/frame.rs`, ADR-0429) |
+| 6 | `filters` | Blur, morphology, resample, colour matrices, `LutCache`, destination-reading blends, fragment-program filter passes |
+| 7 | `replay` | `GpuReplay` (Command IR to wgpu encoding), `ReplayResources` (owning `FrameGraph`, `LutCache`, `Scene3dResources` and `SceneImageHolder`), `PipelineSet`, `PipelineLibrary`, stepped warm-up (`PipelineWarmup`, ADR-0456), `RenderTargetPass`, filter/layer/backdrop/path-shadow replay, 3D scene replay (`replay/scene3d/`, ADR-0432, ADR-0434, ADR-0435, ADR-0473) |
+| 8 | `painter` | `FramePainter` (owning `GpuResources` and `ReplayResources` side by side), `WalkScratch`, `OverlayMarks` and overlay pass descriptors, backdrop/projective/3D/mesh-surface recording |
+| 9 | `layers` | Iterative scene traversal (`layers/walk.rs`), `LayerDispatcher` per-variant lowering of `Layer`, `DrawCommand` routing |
+| 10 | `frame`, `blit` | `frame`: `DamageTracker`, `FramePlan`, `RetainedTarget`, `FrameProtocol`, `PresentOutcome`, `PresentDamage`, `PainterReports`. `blit`: `SurfaceBlitter` presentation copy, colour transform and post-composition debug overlays (ADR-0459 §4) |
+| 11 | `surface` | `SurfaceFactory`, `PendingSurface`, `WindowSlot`, `SurfaceState`, `FontReset`, `SurfaceLease`, `FrameLatency`, acquire-and-present protocol, scripted acquire helpers (`testing` feature) |
+| 12 | `executor` | `RasterExecutor` (ADR-0305 §3-§8): closed commands, per-slot inboxes and settlements, inline step and raster thread, `RasterBackend`, motion-track ticks (ADR-0439) |
+| 13 | `gpu_context` | `GpuContext` (shared device, painter and blitter across every slot), `SlotTable`, `OffscreenSlot`, `DeviceProbe`, kept 3D scene images per slot (ADR-0473) |
+| 14 | `headless` | `HeadlessRenderer` and retained offscreen capture |
+| 15 | `testing`, `tests` | The `testing` feature kit (`ScriptedSlots`, `noop_surface_factory`, `FramePainter` bench helpers) and internal GPU readback suites |
 
 `wgsl_bindgen` generates the filter shaders' uniform wrappers into `OUT_DIR` from `build.rs`;
 each `<filter>/generated.rs` is the `include!` shim plus `const` layout assertions that fail the
@@ -170,9 +176,9 @@ present                           the pre-present hook runs only for a frame tha
   scope it closes, and a pop without its push is warned of and changes nothing
   (`a_pop_without_a_push_leaves_the_save_depth_unchanged`).
 - **The painter coordinates; the batcher records.** `FramePainter` holds `GpuStateStack`,
-  `LayerCompositor`, `GpuResources`, `PipelineLibrary`, the open `DrawSegment`, `draw_order`, the
-  `SegmentPool` and `GpuReplay`. Its draws split `self` (`FramePainter::recording`) and hand
-  `DrawBatcher` disjoint borrows, never `&mut FramePainter`.
+  `LayerCompositor`, `GpuResources`, `ReplayResources`, `PipelineLibrary`, the open `DrawSegment`,
+  `draw_order`, the `SegmentPool` and `GpuReplay`. Its draws split `self`
+  (`FramePainter::recording`) and hand `DrawBatcher` disjoint borrows, never `&mut FramePainter`.
 - **Transforms enter as `glam` once.** `FramePainter::transform`, called by
   `LayerDispatcher::with_transform`, converts `Matrix4` to `glam::Mat4`; `Matrix4` appears in
   neither `pipelines/` nor `replay/`, and in `record/batches/` only the image recorder names it.
@@ -1182,7 +1188,8 @@ and a glyph run is a primitive family of the segment.
   map); a singular or overflowing map is a typed geometry error
   (`magnified_backdrop_doubles_the_stripes_it_covers`).
 - **The render graph** ([ADR-0429](../../docs/adr/ADR-0429-a-frames-image-filters-and-path-shadows-lower-onto-one-render-graph-before-replay.md)):
-  `FrameGraph` lowers a frame's image filters, path shadows, layer offscreens and their filter
+  `FrameGraph` (owned by `replay::ReplayResources` on `FramePainter` beside `GpuResources`,
+  ADR-0458) lowers a frame's image filters, path shadows, layer offscreens and their filter
   chains, advanced-shape foregrounds and backdrop reads onto one `RenderGraph` before replay and
   hands replay each pass's target by `StageId`. Clip masks and an advanced blend's
   backdrop copy take pool textures.

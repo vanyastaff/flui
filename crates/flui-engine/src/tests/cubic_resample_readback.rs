@@ -259,7 +259,7 @@ fn cubic_resamplers_match_2d_four_channel_oracle_and_feather_backdrop_edges() {
         let mut resources = crate::resources::GpuResources::new(domain);
         let filter_samplers = crate::filters::pass::FilterSamplers::new(&device);
         let pipeline = crate::filters::resample::ResamplePipeline::new(
-            crate::pipelines::PipelineDevice::uncached(&device),
+            crate::device::pipeline_device::PipelineDevice::uncached(&device),
             wgpu::TextureFormat::Rgba16Float,
             &filter_samplers,
         );
@@ -317,7 +317,7 @@ fn cubic_resamplers_match_2d_four_channel_oracle_and_feather_backdrop_edges() {
         // and output pixel `(0, 1)` (center `(0.5, 1.5)`) -> `(2.75, 5.5)` (bottom band).
         let map = glam::DAffine2::from_cols_array(&[1.0, 0.0, 0.0, 4.0, 2.25, -0.5]);
         let mut encoder =
-            crate::frame::encoder::FrameEncoder::new(&device, Some("f16 cubic clamp test"));
+            crate::device::encoder::FrameEncoder::new(&device, Some("f16 cubic clamp test"));
         let out_tex =
             resources
                 .layer_texture_pool_mut()

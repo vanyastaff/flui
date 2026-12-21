@@ -44,7 +44,7 @@ pub(crate) struct GradientPaintSpec<'a> {
     pub flags: u32,
     pub geometry: ShaderGeometry<'a>,
     pub blend: BlendMode,
-    pub single_coverage: crate::pipelines::variants::SingleCoverage,
+    pub single_coverage: crate::device::samples::SingleCoverage,
 }
 
 // The fragment shaders binary-search stops in O(log N). Allow rich multi-stop
@@ -59,7 +59,7 @@ pub(crate) const GRADIENT_STOP_TABLE_ROWS: u32 = 2048;
 /// The stops a segment's table holds in [`GRADIENT_STOP_TABLE_ROWS`] rows,
 /// so its upload at replay fits every device (`gradient_stop_rows`).
 pub(crate) const GRADIENT_STOPS_PER_SEGMENT: usize = GRADIENT_STOP_TABLE_ROWS as usize
-    * crate::pipelines::effects::GRADIENT_STOP_ROW_BYTES
+    * crate::shaders::keys::GRADIENT_STOP_ROW_BYTES
     / std::mem::size_of::<GradientStop>();
 
 // Reduce only the phase in f64. The signed span is independent: reducing
@@ -1015,9 +1015,7 @@ impl DrawBatcher {
         // `GradientPipelines` keys the pipeline by it.
         let single_coverage = match geometry {
             ShaderGeometry::Mesh { .. } => Self::classify_tessellated_coverage(paint, state),
-            ShaderGeometry::RoundedBox { .. } => {
-                crate::pipelines::variants::SingleCoverage::NotNeeded
-            }
+            ShaderGeometry::RoundedBox { .. } => crate::device::samples::SingleCoverage::NotNeeded,
         };
         let draw = |recorded_into: &mut DrawSegment, clip_id: u32, blend: BlendMode| -> bool {
             match shader {
@@ -1324,9 +1322,9 @@ impl DrawBatcher {
             Some(crate::record::command_ir::ShaderFillMesh::Positions { .. })
         ) && paint.style == flui_painting::paint::PaintStyle::Stroke
         {
-            crate::pipelines::variants::SingleCoverage::Required
+            crate::device::samples::SingleCoverage::Required
         } else {
-            crate::pipelines::variants::SingleCoverage::NotNeeded
+            crate::device::samples::SingleCoverage::NotNeeded
         };
         let attachment_to_root = target.segment.attachment_to_root;
         let clip = state.clip_chain();

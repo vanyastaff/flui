@@ -38,7 +38,7 @@ use crate::{
     FrameLatency,
     blit::SurfaceBlitter,
     device::domain::DeviceDomain,
-    device::probe::{DeviceProbe, GpuDevice},
+    device::recipe::{DeviceRecipe, GpuDevice},
     error::{Error, Result},
     executor::PresentOutcome,
     executor::{DeviceRequestId, DeviceWaker, RasterBackend, SlotConfig, SlotId, SlotTarget},
@@ -46,7 +46,7 @@ use crate::{
     frame::protocol::FrameMeasure,
     painter::FramePainter,
     pipelines::WarmupScope,
-    pipelines::library::PipelineLibrary,
+    replay::pipeline_library::PipelineLibrary,
     resources::external_textures::KeptTextures,
     resources::memory::MemoryLedger,
     surface::factory::{PendingSurface, SurfaceFactory},
@@ -67,6 +67,7 @@ thread_local! {
 #[cfg(test)]
 mod faults;
 mod offscreen;
+pub(crate) mod probe;
 mod rebuild;
 mod refusal;
 mod scene_images;
@@ -78,7 +79,7 @@ mod warmup;
 #[cfg(test)]
 use faults::ContextFaults;
 use offscreen::OffscreenSlot;
-pub(crate) use rebuild::DeviceRecipe;
+use probe::DeviceProbe;
 use rebuild::install_device_diagnostics;
 use slots::{ContextSlot, RebuildRefusals, SlotRecord, SlotTable};
 
@@ -106,7 +107,7 @@ pub struct GpuContext {
     // Kept `Some` even after the worker finishes or panics so nothing
     // re-orders pipelines on the same device; reset to `None` only on rebuild.
     #[cfg(not(target_arch = "wasm32"))]
-    warmup: Option<crate::pipelines::warmup::PipelineWarmup>,
+    warmup: Option<crate::replay::pipeline_warmup::PipelineWarmup>,
     #[cfg(not(target_arch = "wasm32"))]
     pipeline_store: Option<PipelineStore>,
     /// The programs the application registered: kept through a memory trim
@@ -740,7 +741,7 @@ impl GpuContext {
         // One clock for this draw alone (ADR-0459 §2): a lent frame, or a
         // frame that was not shown, keeps its steps out of the report of the
         // frame after it.
-        let mut clock = crate::frame::phases::PhaseClock::default();
+        let mut clock = crate::device::phases::PhaseClock::default();
         let rendered = caught.contain(|| {
             let _frame = match draw {
                 SlotDraw::Frame { frame, .. } => tracing::info_span!(
@@ -1081,13 +1082,18 @@ impl GpuContext {
     /// four bytes a pixel in the slot format's channel order.
     pub(crate) fn read_slot(&self, slot: SlotId) -> Result<Vec<u8>> {
         let entry = self.offscreen_slot(slot)?;
-        crate::headless::readback_rgba(&self.domain, entry.target()?, entry.size.0, entry.size.1)
+        crate::device::readback::readback_rgba(
+            &self.domain,
+            entry.target()?,
+            entry.size.0,
+            entry.size.1,
+        )
     }
 
     /// Reads tightly-packed texels of `bytes_per_pixel` width from offscreen `slot`.
     pub(crate) fn read_slot_bytes(&self, slot: SlotId, bytes_per_pixel: u64) -> Result<Vec<u8>> {
         let entry = self.offscreen_slot(slot)?;
-        crate::headless::readback_texels(
+        crate::device::readback::readback_texels(
             &self.domain,
             entry.target()?,
             entry.size.0,

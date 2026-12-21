@@ -1,12 +1,12 @@
 //! Group coverage belongs to the finished effect, not its isolated input.
 use super::GpuReplay;
 use crate::{
+    device::RenderTarget,
     error::{Error, Result},
     filters::advanced_blend::{AdvancedBlendOp, flush_advanced_layer},
-    frame::RenderTarget,
-    pipelines::set::PipelineSet,
     record::clip_chain::ClipChain,
     record::command_ir::{DrawSegment, GroupClip},
+    replay::pipeline_set::PipelineSet,
     resources::GpuResources,
 };
 use flui_foundation::geometry::Rect;
@@ -50,7 +50,8 @@ impl GpuReplay {
         queue: &Arc<wgpu::Queue>,
         pipelines: &mut PipelineSet,
         resources: &mut GpuResources,
-        encoder: &mut crate::frame::encoder::FrameEncoder,
+        replay_resources: &mut crate::replay::ReplayResources,
+        encoder: &mut crate::device::encoder::FrameEncoder,
         target: RenderTarget<'_>,
         scissor: crate::record::command_ir::ScissorRect,
     ) -> Result<()> {
@@ -75,6 +76,7 @@ impl GpuReplay {
                 queue,
                 pipelines,
                 resources,
+                replay_resources,
                 path_cache: None,
                 encoder,
             },
@@ -108,6 +110,7 @@ impl GpuReplay {
             queue,
             pipelines,
             resources,
+            replay_resources,
             encoder,
             ..
         } = ctx;
@@ -115,7 +118,7 @@ impl GpuReplay {
         let queue = *queue;
         let pipelines: &mut PipelineSet = pipelines;
         let resources: &mut GpuResources = resources;
-        let encoder: &mut crate::frame::encoder::FrameEncoder = encoder;
+        let encoder: &mut crate::device::encoder::FrameEncoder = encoder;
         let (bounds, uv) = if let Some(scissor) = scissor {
             let cut = scissor.bounds();
             let Some(cropped) = bounds.intersect(&cut).filter(|rect| !rect.is_empty()) else {
@@ -234,6 +237,7 @@ impl GpuReplay {
                     queue,
                     pipelines,
                     resources,
+                    replay_resources,
                     path_cache: None,
                     encoder,
                 },

@@ -1,6 +1,6 @@
 //! Primitive shape record methods: rect, rrect, circle, oval, drrect, arc.
 
-use crate::pipelines::variants::PipelineKey;
+use crate::shaders::keys::PipelineKey;
 use flui_foundation::geometry::{Point, RRect, Rect};
 use flui_painting::{paint::BlendMode, paint::Paint, paint::PaintStyle};
 
@@ -313,7 +313,7 @@ impl DrawBatcher {
                     vertices,
                     &indices,
                     PipelineKey::from_paint(paint),
-                    crate::pipelines::variants::SingleCoverage::NotNeeded,
+                    crate::device::samples::SingleCoverage::NotNeeded,
                 );
             }
         } else {
@@ -465,7 +465,7 @@ impl DrawBatcher {
                             vertices.iter().copied(),
                             indices,
                             key,
-                            crate::pipelines::variants::SingleCoverage::NotNeeded,
+                            crate::device::samples::SingleCoverage::NotNeeded,
                         );
                     }
                     Err(e) => {
@@ -935,7 +935,7 @@ impl DrawBatcher {
                             vertices.iter().copied(),
                             indices,
                             key,
-                            crate::pipelines::variants::SingleCoverage::NotNeeded,
+                            crate::device::samples::SingleCoverage::NotNeeded,
                         );
                     }
                     Err(e) => {
@@ -1150,7 +1150,7 @@ impl DrawBatcher {
                     vertices.iter().copied(),
                     indices,
                     PipelineKey::from_paint(&fill_paint),
-                    crate::pipelines::variants::SingleCoverage::NotNeeded,
+                    crate::device::samples::SingleCoverage::NotNeeded,
                 );
             }
         } else {
@@ -1464,7 +1464,7 @@ impl DrawBatcher {
                             vertices.iter().copied(),
                             indices,
                             key,
-                            crate::pipelines::variants::SingleCoverage::NotNeeded,
+                            crate::device::samples::SingleCoverage::NotNeeded,
                         );
                     }
                     Err(e) => {

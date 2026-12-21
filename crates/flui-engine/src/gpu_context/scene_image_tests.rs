@@ -25,9 +25,9 @@ use super::tests::{drawn_frame, frame_after, noop_context, noop_context_with_a_s
 use super::{GpuContext, scene_images};
 use crate::device::domain::SubmissionSerial;
 use crate::executor::{RasterBackend, SlotId, SlotMint};
+use crate::replay::scene3d::UnlentCaches;
 use crate::resources::memory::{MemoryClass, MemoryHolder};
 use crate::resources::texture_pool::IDLE_EVICTION_DRAWS;
-use crate::scene3d::UnlentCaches;
 use crate::testing::ScriptedAcquire;
 use crate::tests::support::EventCounter;
 

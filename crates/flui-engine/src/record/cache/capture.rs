@@ -321,7 +321,7 @@ fn capture_gradient_runs(
                 start: start.checked_sub(mark)?,
                 count,
                 mesh: None,
-                single_coverage: crate::pipelines::variants::SingleCoverage::NotNeeded,
+                single_coverage: crate::device::samples::SingleCoverage::NotNeeded,
             })
         }
         Growth::None => None,

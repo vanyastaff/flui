@@ -213,10 +213,10 @@ mod gpu_tests {
         painter.draw_rect(bounds, &Paint::fill(source_color));
         painter.restore_layer();
 
-        let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+        let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
         painter
             .render(
-                crate::frame::RenderTarget::sampleable(&surface_view, &surface_tex),
+                crate::device::RenderTarget::sampleable(&surface_view, &surface_tex),
                 &mut encoder,
             )
             .expect("brightness-on-translucent render must succeed");

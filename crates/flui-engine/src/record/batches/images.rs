@@ -272,7 +272,7 @@ struct ImageInk<'a> {
     clip_id: u32,
     state: &'a GpuStateStack,
     mode: BlendMode,
-    filter: Option<crate::filters::image_source::ImageSourceFilter>,
+    filter: Option<crate::record::image_source::ImageSourceFilter>,
 }
 
 impl LoadedImage {
@@ -513,7 +513,7 @@ fn append_image(
     instance: crate::record::instancing::TextureInstance,
     state: &GpuStateStack,
     mode: BlendMode,
-    filter: Option<crate::filters::image_source::ImageSourceFilter>,
+    filter: Option<crate::record::image_source::ImageSourceFilter>,
 ) -> bool {
     segment.cached_images.push(
         &mut segment.budget,
@@ -593,7 +593,7 @@ impl DrawBatcher {
         let filter = match filter {
             Some(filter) => {
                 let Some(filter) =
-                    crate::filters::image_source::ImageSourceFilter::from_filter(filter)
+                    crate::record::image_source::ImageSourceFilter::from_filter(filter)
                 else {
                     return;
                 };
@@ -1144,7 +1144,7 @@ impl DrawBatcher {
                         state,
                         mode,
                         filter: Some(
-                            crate::filters::image_source::ImageSourceFilter::sprite_blend(
+                            crate::record::image_source::ImageSourceFilter::sprite_blend(
                                 color, blend,
                             ),
                         ),

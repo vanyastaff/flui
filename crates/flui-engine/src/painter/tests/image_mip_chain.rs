@@ -54,7 +54,7 @@ fn frame(
         None,
         Some(&Paint::fill(Color::WHITE).with_filter_quality(quality)),
     );
-    let mut encoder = crate::frame::encoder::FrameEncoder::new(device, None);
+    let mut encoder = crate::device::encoder::FrameEncoder::new(device, None);
     painter
         .render_to_view_with_load(&view, wgpu::LoadOp::Clear(clear), &mut encoder)
         .expect("image frame renders");
@@ -337,7 +337,7 @@ fn a_ktx2_image_shaders_levels_are_read_only_above_low() {
             Rect::from_xywh(0.0, 0.0, f64::from(TARGET), f64::from(TARGET)),
             &Paint::fill(Color::WHITE).with_shader(Shader::Image(shader)),
         );
-        let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+        let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
         painter
             .render_to_view(&view, &mut encoder)
             .expect("shader frame renders");

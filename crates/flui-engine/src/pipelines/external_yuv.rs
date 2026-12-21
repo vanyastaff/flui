@@ -1,12 +1,12 @@
 //! The pipeline that draws a two-plane Y'CbCr external texture, sampling its
 //! planes in place and converting to R'G'B' in the fragment (ADR-0444).
 
-use flui_layer::{YuvColor, YuvPrimaries, YuvTransfer};
+use flui_layer::{YuvPrimaries, YuvTransfer};
 
-use super::{
-    PipelineDevice,
-    textures::{TextureSourceAlpha, create_instanced_texture_pipeline_from_module},
-    variants::{PassDepth, Samples, StrokeDepth},
+use super::textures::{TextureSourceAlpha, create_instanced_texture_pipeline_from_module};
+use crate::device::{
+    pipeline_device::PipelineDevice,
+    samples::{PassDepth, Samples, StrokeDepth},
 };
 
 /// The byte size of the conversion uniform: three Y'CbCr rows, three linear
@@ -107,14 +107,7 @@ impl ExternalYuvPipeline {
     }
 }
 
-/// Cache key for a Y'CbCr conversion uniform buffer: matrix, range and bit depth.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct YuvConversionKey {
-    pub(crate) color: YuvColor,
-    /// `true` for 10-bit P010 stored in the high bits of 16-bit unorm planes;
-    /// `false` for 8-bit NV12.
-    pub(crate) p010: bool,
-}
+pub(crate) use crate::resources::external_textures::YuvConversionKey;
 
 /// The conversion parameters of `key` in a uniform buffer, filled where it is
 /// created, so a draw writes nothing to the queue for them.

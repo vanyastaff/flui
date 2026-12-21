@@ -1584,7 +1584,7 @@ fn a_frame_counts_the_chunks_it_records() {
 /// blitting it to the surface; a skipped frame asks nothing.
 #[test]
 fn a_frame_counts_the_gpu_work_it_encodes() {
-    use crate::frame::encoder::GpuWork;
+    use crate::device::encoder::GpuWork;
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
     };
@@ -1734,7 +1734,7 @@ fn a_backdrop_chain_records_one_copy() {
 fn backdrop_frame_work(
     renderer: &crate::headless::HeadlessRenderer,
     filter: Option<flui_painting::paint::ImageFilter>,
-) -> crate::frame::encoder::GpuWork {
+) -> crate::device::encoder::GpuWork {
     use flui_layer::{BackdropFilterLayer, Effect};
     use flui_painting::paint::BlendMode;
 
@@ -1793,7 +1793,7 @@ fn backdrop_frame_work(
 /// the corner.
 #[test]
 fn a_clip_that_contains_its_draws_resolves_no_mask() {
-    use crate::frame::encoder::GpuWork;
+    use crate::device::encoder::GpuWork;
     use flui_foundation::geometry::{RRect, RSuperellipse};
 
     /// The shape around the inner clip, if any.
@@ -2100,7 +2100,7 @@ fn a_caret_blink_records_as_many_chunks_at_any_list_size() {
 /// no row's label overlaps another row's background.
 #[test]
 fn rows_of_background_and_label_bind_a_pipeline_per_run() {
-    use crate::frame::encoder::GpuWork;
+    use crate::device::encoder::GpuWork;
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
     };
@@ -2150,7 +2150,7 @@ fn rows_of_background_and_label_bind_a_pipeline_per_run() {
 /// device).
 #[test]
 fn a_clipped_rect_after_a_label_binds_its_own_group_one() {
-    use crate::frame::encoder::GpuWork;
+    use crate::device::encoder::GpuWork;
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
     };

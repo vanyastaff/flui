@@ -612,94 +612,8 @@ fn create_capture_texture(device: &wgpu::Device, width: u32, height: u32) -> wgp
 /// `width * 4` zero) that would size the staging buffer at zero bytes and
 /// re-enter the `wgpu-core` panic, which is worth one conversion not to have
 /// to re-derive later.
-pub(crate) fn readback_rgba(
-    domain: &crate::device::domain::DeviceDomain,
-    texture: &wgpu::Texture,
-    width: u32,
-    height: u32,
-) -> Result<Vec<u8>> {
-    readback_texels(domain, texture, width, height, 4)
-}
-
-pub(crate) fn readback_texels(
-    domain: &crate::device::domain::DeviceDomain,
-    texture: &wgpu::Texture,
-    width: u32,
-    height: u32,
-    bytes_per_pixel: u64,
-) -> Result<Vec<u8>> {
-    domain.poll()?;
-    let device = domain.device();
-    let align = u64::from(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-    let unpadded_row_bytes = u64::from(width) * bytes_per_pixel;
-    let padded_row_bytes = unpadded_row_bytes.div_ceil(align) * align;
-
-    let staging = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("FLUI Headless Capture Readback Staging"),
-        size: padded_row_bytes * u64::from(height),
-        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-        mapped_at_creation: false,
-    });
-
-    let mut encoder = crate::frame::encoder::FrameEncoder::new(
-        device,
-        Some("FLUI Headless Capture Readback Encoder"),
-    );
-    encoder.copy_texture_to_buffer(
-        wgpu::TexelCopyTextureInfo {
-            texture,
-            mip_level: 0,
-            origin: wgpu::Origin3d::ZERO,
-            aspect: wgpu::TextureAspect::All,
-        },
-        wgpu::TexelCopyBufferInfo {
-            buffer: &staging,
-            layout: wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                // `u32` because wgpu's layout field is. In range by
-                // construction: every caller bounds `width` by
-                // `max_texture_dimension_2d` before any GPU work, so
-                // `width * 4` padded to 256 is far below `u32::MAX`.
-                bytes_per_row: Some(u32::try_from(padded_row_bytes).expect(
-                    "BUG: every capture bounds width by max_texture_dimension_2d \
-                         before readback",
-                )),
-                rows_per_image: Some(height),
-            },
-        },
-        wgpu::Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
-        },
-    );
-    let copied = domain.submit(domain.prepare(encoder.finish(), Vec::new())?)?;
-
-    map_for_read(device, staging.slice(..), copied)?;
-
-    let mapped = staging.slice(..).get_mapped_range().expect(
-        "BUG: readback staging buffer must be mapped — map_for_read answered Ok for \
-             this same slice",
-    );
-    // `usize` for indexing; the `u64` row math above is already known to
-    // fit this address space or `create_buffer` would have failed first.
-    let tight_size = (unpadded_row_bytes * u64::from(height)) as usize;
-    let mut pixels = Vec::with_capacity(tight_size);
-    for row in 0..u64::from(height) {
-        let start = (row * padded_row_bytes) as usize;
-        let end = start + unpadded_row_bytes as usize;
-        pixels.extend_from_slice(&mapped[start..end]);
-    }
-    // The view holds the buffer's mapping; it ends before the de-padded copy
-    // is checked and returned.
-    drop(mapped);
-    debug_assert_eq!(
-        pixels.len(),
-        tight_size,
-        "the de-padded readback must be exactly width*height*bytes_per_pixel"
-    );
-    Ok(pixels)
-}
+#[cfg(test)]
+use crate::device::readback::readback_rgba;
 
 /// Converts an IEEE-754 binary16 bit pattern (`f16`) to `f32`.
 pub(crate) fn f16_to_f32(bits: u16) -> f32 {
@@ -1205,14 +1119,14 @@ impl crate::frame::protocol::FrameSteps for CaptureFrame<'_> {
         _retained: bool,
         partial: Option<&flui_layer::Region>,
         reads: crate::record::cache::CachePolicy,
-        encoder: &mut crate::frame::encoder::FrameEncoder,
+        encoder: &mut crate::device::encoder::FrameEncoder,
     ) -> Result<crate::frame::protocol::RasterCounters> {
         if std::mem::take(self.fail) {
             return Err(Error::Timeout);
         }
         // The capture's texture keeps alpha, so a transparent background
         // reads as alpha 0 (ADR-0469 §2).
-        let clear = crate::frame::clear::ClearColor::offscreen(self.scene.version().background());
+        let clear = crate::device::clear::ClearColor::offscreen(self.scene.version().background());
         let recorded = crate::frame::protocol::record_frame_content(
             self.painter,
             self.scene,
@@ -1237,7 +1151,7 @@ impl crate::frame::protocol::FrameSteps for CaptureFrame<'_> {
         };
         self.painter
             .render_to_texture_with_load(texture, initial_load, encoder)?;
-        let copy_out_of_bounds = |encoder: &mut crate::frame::encoder::FrameEncoder| {
+        let copy_out_of_bounds = |encoder: &mut crate::device::encoder::FrameEncoder| {
             let size = texture.size();
             encoder.copy_texture_to_texture(
                 texture.as_image_copy(),
@@ -1260,7 +1174,7 @@ impl crate::frame::protocol::FrameSteps for CaptureFrame<'_> {
                     scope
                         .spawn(|| {
                             let mut worker =
-                                crate::frame::encoder::FrameEncoder::new(device, Some("worker"));
+                                crate::device::encoder::FrameEncoder::new(device, Some("worker"));
                             copy_out_of_bounds(&mut worker);
                             worker.finish()
                         })
@@ -1269,7 +1183,7 @@ impl crate::frame::protocol::FrameSteps for CaptureFrame<'_> {
                 });
                 let at = encoder.split();
                 let _after =
-                    encoder.insert(at, commands, crate::frame::encoder::GpuWork::default());
+                    encoder.insert(at, commands, crate::device::encoder::GpuWork::default());
             }
             Some(RefusedCall::TextureOnAnotherThread) => {
                 let device = self.painter.domain().device();
@@ -1303,7 +1217,7 @@ impl crate::frame::protocol::FrameSteps for CaptureFrame<'_> {
         retained: &wgpu::Texture,
         surface: &wgpu::Texture,
         view: &wgpu::TextureView,
-        encoder: &mut crate::frame::encoder::FrameEncoder,
+        encoder: &mut crate::device::encoder::FrameEncoder,
     ) -> Result<Arc<crate::device::domain::PreparedPermit>> {
         self.offscreen.encode_presentation(
             retained,
@@ -1311,7 +1225,7 @@ impl crate::frame::protocol::FrameSteps for CaptureFrame<'_> {
             view,
             (
                 crate::surface::color::OutputEncoding::Identity,
-                crate::frame::clear::ClearColor::offscreen(self.scene.version().background()),
+                crate::device::clear::ClearColor::offscreen(self.scene.version().background()),
             ),
             encoder,
         )
@@ -1319,7 +1233,7 @@ impl crate::frame::protocol::FrameSteps for CaptureFrame<'_> {
 
     fn submit(
         &mut self,
-        encoder: crate::frame::encoder::FrameEncoder,
+        encoder: crate::device::encoder::FrameEncoder,
         permits: crate::device::domain::SubmissionPermits,
     ) -> Result<()> {
         self.painter
@@ -1353,17 +1267,17 @@ impl crate::frame::protocol::FrameSteps for CaptureFrame<'_> {
         recorded_tint_phase: u8,
         damage: crate::blit::overlay::OverlayDamage<'_>,
         target: crate::frame::protocol::FrameTarget<'_>,
-        encoder: &mut crate::frame::encoder::FrameEncoder,
+        encoder: &mut crate::device::encoder::FrameEncoder,
     ) -> crate::blit::overlay::OverlayEncoded {
-        crate::frame::protocol::encode_frame_overlays(
+        crate::blit::overlay::encode_frame_overlays(
             (
                 self.painter,
                 self.offscreen,
-                crate::surface::color::OutputEncoding::Identity,
+                crate::device::color::OutputEncoding::Identity,
             ),
             (overlays, recorded_tint_phase),
             damage,
-            target,
+            (target.view, target.texture.format(), target.size),
             encoder,
         )
     }
@@ -1423,7 +1337,7 @@ impl RetainedCapture {
             crate::frame::protocol::FrameMeasure {
                 timestamps: self.timestamps.as_deref_mut().map(|ring| (ring, epoch)),
                 error_scopes: None,
-                clock: &mut crate::frame::phases::PhaseClock::default(),
+                clock: &mut crate::device::phases::PhaseClock::default(),
             },
         );
         if let Some(ring) = self.timestamps.as_mut() {
@@ -1524,20 +1438,7 @@ impl RetainedCapture {
 /// Generous against a software rasterizer on a loaded CI runner, and far below
 /// nextest's ten-minute kill, so a stall is a failure the caller sees, not a
 /// process that never returns.
-const READBACK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
-
-/// The readback's poll: wait for `submission` (the copy the capture just
-/// submitted), or for every submission when wgpu gave no index for it (a
-/// submission that did not start), at most [`READBACK_TIMEOUT`].
-///
-/// Generic over the index (`wgpu::PollType` is this enum at
-/// `wgpu::SubmissionIndex`) so a test can inspect the wait without a device.
-const fn readback_wait<T>(submission: Option<T>) -> wgpu::wgt::PollType<T> {
-    wgpu::wgt::PollType::Wait {
-        submission_index: submission,
-        timeout: Some(READBACK_TIMEOUT),
-    }
-}
+use crate::device::readback::{READBACK_TIMEOUT, readback_wait_outcome};
 
 /// The poll that drains a capture's device: every submission so far, at most
 /// [`READBACK_TIMEOUT`].
@@ -1556,63 +1457,6 @@ fn drain(context: &GpuContext) -> Result<()> {
     )?;
     context.domain().poll()?;
     Ok(())
-}
-
-/// The readback wait's outcome as the capture's result: a wait that ran out
-/// is [`Error::ReadbackTimedOut`]; a wrong submission index cannot
-/// happen, because the index is the one the copy's own submit returned.
-fn readback_wait_outcome(
-    polled: &Result<wgpu::PollStatus, wgpu::PollError>,
-    waited: std::time::Duration,
-) -> Result<()> {
-    match polled {
-        Ok(_) => Ok(()),
-        Err(wgpu::PollError::Timeout) => Err(Error::ReadbackTimedOut { waited }),
-        // A backend that cannot block (WebGPU, where the browser drives
-        // progress) answers every wait so; the readback cannot complete there.
-        Err(wgpu::PollError::CantWait) => Err(Error::GpuProgress {
-            source: wgpu::PollError::CantWait,
-        }),
-        Err(wgpu::PollError::WrongSubmissionIndex(requested, completed)) => unreachable!(
-            "BUG: the readback waits on the index its own submit returned, yet wgpu \
-             reported index {requested} (last completed {completed}) as never submitted"
-        ),
-    }
-}
-
-/// Maps `slice` of a readback staging buffer for reading once `submission`,
-/// the copy into it, has finished, waiting at most [`READBACK_TIMEOUT`].
-///
-/// Waits for that copy, not the whole queue (unless wgpu gave the copy no
-/// index, see [`readback_wait`]): the renderer is
-/// another thread's slow capture must not run this one out of time. The
-/// staging buffer is the caller's own, made `MAP_READ` for this readback and
-/// neither mapped nor destroyed before, so wgpu refuses the map only when the
-/// device is gone (lost, or destroyed): that refusal is
-/// [`Error::DeviceLost`]. A wait that runs out is
-/// [`Error::ReadbackTimedOut`].
-pub(crate) fn map_for_read(
-    device: &wgpu::Device,
-    slice: wgpu::BufferSlice<'_>,
-    submission: Option<wgpu::SubmissionIndex>,
-) -> Result<()> {
-    let (answer, answered) =
-        std::sync::mpsc::sync_channel::<std::result::Result<(), wgpu::BufferAsyncError>>(1);
-    slice.map_async(wgpu::MapMode::Read, move |outcome| {
-        // A send fails only when the wait below gave up and dropped the
-        // receiver; that readback already answered `ReadbackTimedOut`.
-        answer.send(outcome).ok();
-    });
-    readback_wait_outcome(&device.poll(readback_wait(submission)), READBACK_TIMEOUT)?;
-    match answered.try_recv() {
-        Ok(Ok(())) => Ok(()),
-        Ok(Err(wgpu::BufferAsyncError)) => Err(Error::DeviceLost),
-        Err(not_answered) => unreachable!(
-            "BUG: wgpu runs a map's callback by the time a wait for the submission \
-             that last used the buffer returns, yet the readback's map is \
-             unanswered ({not_answered})"
-        ),
-    }
 }
 
 #[cfg(test)]
@@ -1690,7 +1534,7 @@ mod warmup_readback_tests {
 /// `gpu-readback` test group in `.config/nextest.toml`.
 #[cfg(all(test, feature = "testing"))]
 mod map_failure_readback_tests {
-    use super::map_for_read;
+    use crate::device::readback::map_for_read;
     use crate::error::Error;
 
     /// A readback whose device is gone answers `DeviceLost`, where it once

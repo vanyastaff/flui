@@ -404,10 +404,10 @@ mod gpu_tests {
         painter.draw_rect(content_rect, &Paint::fill(source_color));
         painter.restore_layer();
 
-        let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+        let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
         painter
             .render(
-                crate::frame::RenderTarget::sampleable(&surface_view, &surface_tex),
+                crate::device::RenderTarget::sampleable(&surface_view, &surface_tex),
                 &mut encoder,
             )
             .expect("B3 oracle-match blur render must succeed");
@@ -489,8 +489,12 @@ mod gpu_tests {
         };
 
         // 256x256 surface with sigma=20 activates a 3-level Dual Kawase pyramid.
-        let plan =
-            crate::filters::blur::kawase_pyramid_plan(20.0, 20.0, TileMode::Decal, (256, 256));
+        let plan = crate::record::stage_geometry::kawase_pyramid_plan(
+            20.0,
+            20.0,
+            TileMode::Decal,
+            (256, 256),
+        );
         assert!(
             plan.is_some(),
             "sigma=20 on 256x256 must select Dual Kawase"
@@ -759,8 +763,13 @@ mod gpu_tests {
         let depth = |sigma: f64| {
             #[expect(clippy::cast_possible_truncation, reason = "a sigma below 100")]
             let sigma = sigma as f32;
-            crate::filters::blur::kawase_pyramid_plan(sigma, sigma, TileMode::Decal, (1024, 1024))
-                .map(|(levels, _)| levels)
+            crate::record::stage_geometry::kawase_pyramid_plan(
+                sigma,
+                sigma,
+                TileMode::Decal,
+                (1024, 1024),
+            )
+            .map(|(levels, _)| levels)
         };
         for (below, above, routes) in [
             (11.9_f64, 12.1_f64, (None, Some(3))),

@@ -167,8 +167,8 @@ mod gpu_tests {
         painter.restore_layer();
 
         let mut encoder =
-            crate::frame::encoder::FrameEncoder::new(&device, Some("Multiply Layer Test Encoder"));
-        let target = crate::frame::RenderTarget::sampleable(&surface_view, &surface_texture);
+            crate::device::encoder::FrameEncoder::new(&device, Some("Multiply Layer Test Encoder"));
+        let target = crate::device::RenderTarget::sampleable(&surface_view, &surface_texture);
         painter
             .render(target, &mut encoder)
             .expect("painter.render must succeed on a GPU-enabled host");
@@ -217,10 +217,10 @@ mod gpu_tests {
         let mut painter = build_painter(Arc::clone(device), Arc::clone(queue));
         scene(&mut painter);
         let mut encoder =
-            crate::frame::encoder::FrameEncoder::new(device, Some("Layer Region Test Encoder"));
+            crate::device::encoder::FrameEncoder::new(device, Some("Layer Region Test Encoder"));
         painter
             .render(
-                crate::frame::RenderTarget::sampleable(&surface_view, &surface_texture),
+                crate::device::RenderTarget::sampleable(&surface_view, &surface_texture),
                 &mut encoder,
             )
             .expect("painter.render must succeed on a GPU-enabled host");

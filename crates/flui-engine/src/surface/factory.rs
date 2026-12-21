@@ -16,51 +16,12 @@
 use std::{fmt, rc::Rc, sync::Arc};
 
 use flui_platform::{DisplayConnection, SurfaceTarget};
-use raw_window_handle::{DisplayHandle, HandleError, HasDisplayHandle};
 
 use crate::{
     error::{Error, Result},
     surface::lease::{SurfaceLease, probe_target},
     surface::target::WindowTarget,
 };
-
-/// The host's display connection as wgpu's instance holds it: one clone of the
-/// host's `Arc`, kept for the instance's life.
-pub(crate) struct HeldDisplay(pub(crate) Arc<dyn DisplayConnection>);
-
-impl fmt::Debug for HeldDisplay {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("HeldDisplay")
-    }
-}
-
-impl HasDisplayHandle for HeldDisplay {
-    fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
-        self.0.display_handle()
-    }
-}
-
-/// The instance descriptor of one backend attempt over `display`: made on the
-/// display when it answers one, without a display when it answers none (a
-/// headless host), which only offscreen slots and no window can use.
-pub(crate) fn instance_descriptor(
-    display: &Arc<dyn DisplayConnection>,
-    backends: wgpu::Backends,
-    backend_options: wgpu::BackendOptions,
-) -> wgpu::InstanceDescriptor {
-    let base = if display.display_handle().is_ok() {
-        wgpu::InstanceDescriptor::new_with_display_handle(Box::new(HeldDisplay(Arc::clone(
-            display,
-        ))))
-    } else {
-        wgpu::InstanceDescriptor::new_without_display_handle()
-    };
-    wgpu::InstanceDescriptor {
-        backends,
-        backend_options,
-        ..base
-    }
-}
 
 /// `target` as the surface lease holds it, after the checks every surface
 /// passes before wgpu sees it: the target answers its handles, and its

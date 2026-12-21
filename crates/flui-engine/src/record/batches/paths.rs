@@ -1,6 +1,6 @@
 //! Path, vertices, line, and shadow record methods: draw_path, draw_vertices, line, draw_shadow.
 
-use crate::pipelines::variants::PipelineKey;
+use crate::shaders::keys::PipelineKey;
 use flui_foundation::geometry::{Offset, Point, Rect};
 use flui_painting::{paint::BlendMode, paint::Paint, paint::PaintStyle};
 use flui_painting::{paint::Path, styling::Color};
@@ -1442,7 +1442,7 @@ impl DrawBatcher {
             gpu_vertices,
             &self.scratch_indices,
             pipeline_key,
-            crate::pipelines::variants::SingleCoverage::NotNeeded,
+            crate::device::samples::SingleCoverage::NotNeeded,
         );
     }
 

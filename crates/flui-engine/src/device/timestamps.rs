@@ -27,8 +27,8 @@ use std::sync::{
 
 use flui_foundation::FrameEpoch;
 
-use crate::executor::GpuFrameTime;
-use crate::frame::encoder::FrameEncoder;
+use super::encoder::FrameEncoder;
+use flui_foundation::GpuFrameTime;
 
 /// How many frames of one slot can be timed while the GPU has not answered
 /// the earliest: past it a frame goes untimed.

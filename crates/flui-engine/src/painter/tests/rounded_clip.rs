@@ -9,7 +9,7 @@ use flui_painting::{
 
 /// What one frame cost and what it left in its target.
 struct Rendered {
-    work: crate::frame::encoder::GpuWork,
+    work: crate::device::encoder::GpuWork,
     pixels: Vec<u8>,
 }
 
@@ -52,7 +52,7 @@ impl Stage {
 
     /// One frame over a black target.
     fn frame(&mut self, draw: impl FnOnce(&mut FramePainter)) -> crate::error::Result<Rendered> {
-        let mut encoder = crate::frame::encoder::FrameEncoder::new(&self.device, None);
+        let mut encoder = crate::device::encoder::FrameEncoder::new(&self.device, None);
         self.painter.begin_frame()?;
         draw(&mut self.painter);
         let rendered = self.painter.render_to_view_with_load(

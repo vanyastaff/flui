@@ -16,11 +16,12 @@ use flui_foundation::geometry::Rect;
 use flui_layer::DamageRect;
 
 use super::{Asked, PreparedCost, SurfaceBlitter};
-use crate::device::domain::PreparedPermit;
+use crate::device::color::OutputEncoding;
+use crate::device::encoder::FrameEncoder;
 use crate::error::{Error, Result};
-use crate::frame::damage::OverlayCover;
-use crate::frame::encoder::FrameEncoder;
-use crate::surface::color::OutputEncoding;
+pub(crate) use crate::painter::overlay_marks::{
+    OverlayCover, OverlayDamage, OverlayEncoded, OverlayPass,
+};
 
 /// Inset border thickness in device pixels for hollow overlay outlines.
 const OUTLINE_BORDER_PX: f32 = 2.0;
@@ -29,7 +30,7 @@ const OUTLINE_BORDER_PX: f32 = 2.0;
 const MIN_OVERLAY_BUFFER_QUADS: usize = 32;
 
 /// Upper bound on overlay quads drawn in one frame (768 KiB).
-pub(crate) const MAX_OVERLAY_QUADS: usize = 16_384;
+pub(crate) use crate::painter::overlay_marks::MAX_OVERLAY_QUADS;
 
 const fn srgb_premul(r: u8, g: u8, b: u8, a: u8) -> [f32; 4] {
     let alpha = a as f32 / 255.0;
@@ -75,37 +76,34 @@ pub(super) struct OverlayPipeline {
     pipeline: wgpu::RenderPipeline,
 }
 
-/// Which damage rectangles `DebugOverlays::DAMAGE` outlines on this frame.
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum OverlayDamage<'a> {
-    /// No scene damage (an idle overlay toggle).
-    None,
-    /// The whole target repainted.
-    Whole,
-    /// Partial damage rectangles.
-    Region(&'a [DamageRect]),
-}
-
-/// Inputs to one frame's post-composition debug overlay pass.
-#[derive(Clone, Copy)]
-pub(crate) struct OverlayPass<'a> {
-    pub(crate) overlays: DebugOverlays,
-    pub(crate) recorded_tint_phase: u8,
-    pub(crate) damage: OverlayDamage<'a>,
-    pub(crate) recorded: &'a [DamageRect],
-    pub(crate) layer_bounds: &'a [DamageRect],
-    pub(crate) surface_view: &'a wgpu::TextureView,
-    pub(crate) surface_format: wgpu::TextureFormat,
-    pub(crate) size: (u32, u32),
-    pub(crate) output: OutputEncoding,
-}
-
-/// Outcome of encoding the post-composition overlay pass: never an error,
-/// because overlay failures drop only the overlay (ADR-0459 §4).
-pub(crate) struct OverlayEncoded {
-    pub(crate) permit: Option<Arc<PreparedPermit>>,
-    pub(crate) cover: OverlayCover,
-    pub(crate) drew_recorded: bool,
+/// Shared post-composition overlay lowering over a frame's painter, blitter,
+/// output colour encoding and target surface.
+pub(crate) fn encode_frame_overlays(
+    (painter, blitter, output): (
+        &crate::painter::FramePainter,
+        &mut SurfaceBlitter,
+        OutputEncoding,
+    ),
+    (overlays, recorded_tint_phase): (DebugOverlays, u8),
+    damage: OverlayDamage<'_>,
+    (surface_view, surface_format, size): (&wgpu::TextureView, wgpu::TextureFormat, (u32, u32)),
+    encoder: &mut FrameEncoder,
+) -> OverlayEncoded {
+    let marks = painter.overlay_marks();
+    blitter.encode_debug_overlay(
+        OverlayPass {
+            overlays,
+            recorded_tint_phase,
+            damage,
+            recorded: marks.recorded(),
+            layer_bounds: marks.layer_bounds(),
+            surface_view,
+            surface_format,
+            size,
+            output,
+        },
+        encoder,
+    )
 }
 
 impl SurfaceBlitter {
@@ -403,7 +401,7 @@ impl SurfaceBlitter {
 
 fn build_overlay_pipeline(
     device: &wgpu::Device,
-    gpu: &crate::pipelines::PipelineDevice<'_>,
+    gpu: &crate::device::pipeline_device::PipelineDevice<'_>,
     format: wgpu::TextureFormat,
 ) -> OverlayPipeline {
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {

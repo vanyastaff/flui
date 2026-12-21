@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 use flui_foundation::MemoryHolderKind;
 
-use crate::pipelines::variants::Samples;
+use crate::device::samples::Samples;
 use crate::resources::memory::{
     DrawTick, DroppedBytes, Evicted, HolderReport, MemoryClass, MemoryHolder, MemoryLedger,
 };

@@ -10,11 +10,11 @@ use super::GpuReplay;
 use crate::{
     device::domain::PreparedCost,
     error::{GeometryError, Result},
-    pipelines::set::PipelineSet,
     pixel_space::AttachmentOrigin,
     record::clip_chain::{ClipChain, ClipTape},
     record::command_ir::{DrawRun, DrawSegment, ScissorRect},
     replay::clip_mask::{ClipMaskPipeline, MaskInterior, MaskMapping, MaskNode},
+    replay::pipeline_set::PipelineSet,
     resources::{
         GpuResources,
         small_lru::SmallLru,
@@ -485,7 +485,7 @@ impl GpuReplay {
         device: &wgpu::Device,
         pipelines: &PipelineSet,
         resources: &mut GpuResources,
-        encoder: &mut crate::frame::encoder::FrameEncoder,
+        encoder: &mut crate::device::encoder::FrameEncoder,
     ) -> Result<wgpu::BindGroup> {
         self.prepare_clip_binding_with_mapping(
             segment.attachment_to_root,
@@ -516,7 +516,7 @@ impl GpuReplay {
         device: &wgpu::Device,
         pipelines: &PipelineSet,
         resources: &mut GpuResources,
-        encoder: &mut crate::frame::encoder::FrameEncoder,
+        encoder: &mut crate::device::encoder::FrameEncoder,
     ) -> Result<wgpu::BindGroup> {
         if clip.is_unclipped()
             || (scissor_covers_clip
@@ -1067,9 +1067,9 @@ mod clip_state_tests {
 
     use crate::{
         device::domain::DeviceDomain,
-        pipelines::{PipelineDevice, set::PipelineSet},
+        device::pipeline_device::PipelineDevice,
         pixel_space::AttachmentOrigin,
-        replay::GpuReplay,
+        replay::{GpuReplay, pipeline_set::PipelineSet},
         resources::{GpuResources, texture_pool::TexturePool},
     };
 

@@ -11,7 +11,7 @@ use flui_foundation::{
 use web_time::Instant;
 
 use super::{
-    DeviceHealth, SlotId, SurfaceEvent,
+    SlotId, SurfaceEvent,
     command::{
         ExecutorFailure, ExecutorHealth, FrameOutcome, GpuFrameTime, LateFrameFault, RasterCommand,
         RasterSendError, SendOutcome, SlotChange, SlotConfig, SlotTarget,
@@ -26,71 +26,7 @@ use crate::{
     error::{Error, Result},
 };
 
-/// The `RetryDevice` commands an executor served (ADR-0305 §8), as its owner
-/// reads them in one read: a retry the owner sent past `served` is still on
-/// its way, and one served without the device it carried being adopted
-/// (its adoption panicked) left the device given up.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub struct DeviceRetryStats {
-    /// Every retry served, adopted or not.
-    pub served: u64,
-    /// The retries served whose device was not adopted.
-    pub unadopted: u64,
-}
-
-/// How many times an executor let go of the painter its slots share: a
-/// device rebuilt, or a render that panicked and dropped the painter it
-/// unwound in (ADR-0305 §7). An owner that reads another count than the one
-/// it read before its window's last frame owes that window a full repaint:
-/// the recordings and caches the window's last scene was drawn from are
-/// gone, so a version held for a retry is not republished (ADR-0304 §7).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct PainterEpoch(u64);
-
-impl PainterEpoch {
-    /// Total number of painter resets recorded so far.
-    #[must_use]
-    pub const fn count(self) -> u64 {
-        self.0
-    }
-
-    /// The count after one more reset. It saturates rather than wraps, at a
-    /// count no executor reaches.
-    #[must_use]
-    pub(crate) fn next(self) -> Self {
-        Self(self.0.saturating_add(1))
-    }
-}
-
-impl std::fmt::Display for PainterEpoch {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.0)
-    }
-}
-
-/// The context's device as the executor last published it, read under one lock
-/// by [`RasterSender::device`]. The executor writes `health`, `retry_at` and
-/// `retries` together, so those three are of one turn.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct DeviceSnapshot {
-    /// Where the device stands.
-    pub health: DeviceHealth,
-    /// When the executor must next turn for the lost device: the owner runs
-    /// a turn then. That is the next rebuild, or the deadline of the request
-    /// under way, whose answer wakes the owner sooner. `None` while the
-    /// device renders or its rebuild is given up.
-    pub retry_at: Option<Instant>,
-    /// The `RetryDevice` commands the executor has served (ADR-0305 §8). A
-    /// retry counted here is one whose adoption `health` already shows.
-    pub retries: DeviceRetryStats,
-    /// How many times the executor let its painter go (ADR-0305 §7, §8). A
-    /// window whose last frame was drawn before the count moved repaints in
-    /// full ([`PainterEpoch`]). It moves when the painter is let go, which is
-    /// before the turn publishes the health that reset left.
-    pub painter_epoch: PainterEpoch,
-}
+pub use crate::device::request::{DeviceRetryStats, DeviceSnapshot, PainterEpoch};
 
 /// Reads the report of the device an executor draws on, from any thread
 /// ([`RasterSender::device_report_reader`]).

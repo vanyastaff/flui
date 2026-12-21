@@ -1,0 +1,65 @@
+//! Recorded 3D spatial operation IR types (`SpatialOp`, `SpatialPayload`,
+//! `IsolatedSurface`) stored in `DrawItem::Spatial` (ADR-0458 §3 M9).
+
+use std::sync::Arc;
+
+use flui_painting::scene3d::{CardScene3d, Scene3d};
+
+use crate::record::command_ir::{DrawItem, GroupClip, ScissorRect, SealedSegment};
+
+/// Self-contained 2D offscreen recording produced at record time for a live 2D
+/// `DisplayList` texture on a 3D PBR mesh or a `Card3d`.
+pub(crate) struct IsolatedSurface {
+    pub(crate) items: Vec<DrawItem>,
+    pub(crate) final_segment: SealedSegment,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+}
+
+/// Prepared `3D-in-2D` or `2D-in-3D` operation stored in `DrawItem::Spatial`.
+pub(crate) enum SpatialPayload {
+    Scene3d {
+        scene: Arc<Scene3d>,
+        /// Deduplicated live 2D surfaces referenced by `instance_surfaces`.
+        live_surfaces: smallvec::SmallVec<[Option<IsolatedSurface>; 2]>,
+        /// Per-instance index into `live_surfaces` (`None` when using an `Image` or solid color).
+        instance_surfaces: smallvec::SmallVec<[Option<u16>; 16]>,
+    },
+    CardScene3d {
+        group: Arc<CardScene3d>,
+        /// Deduplicated live 2D card surfaces referenced by `card_surface_indices`.
+        card_surfaces: smallvec::SmallVec<[Option<IsolatedSurface>; 2]>,
+        /// Per-card index into `card_surfaces` (`None` when sampling a plain `Image`).
+        card_surface_indices: smallvec::SmallVec<[Option<u16>; 16]>,
+    },
+}
+
+/// Ordered `DrawItem::Spatial` command recorded into `FramePainter::draw_order`.
+pub(crate) struct SpatialOp {
+    pub(crate) payload: SpatialPayload,
+    /// Destination quad origin + X axis `[ox, oy, ax_x, ax_y]` in device pixels.
+    pub(crate) origin_and_x: [f32; 4],
+    /// Destination quad Y axis `[ay_x, ay_y]` in device pixels.
+    pub(crate) axis_y: [f32; 2],
+    /// Pixel dimensions `(width, height)` of the offscreen 3D viewport.
+    pub(crate) viewport_px: (u32, u32),
+    /// Logical `(width, height)` of `dst` for camera aspect/perspective calibration.
+    pub(crate) logical_size: (f64, f64),
+    /// Whether the quad lies on whole device pixels at the viewport's size
+    /// (ADR-0473 §3).
+    pub(crate) pixel_exact: bool,
+    /// How many of the op's textures were recorded smaller than asked, at the
+    /// size limit (ADR-0473 §4).
+    pub(crate) clamped: u32,
+    pub(crate) scissor: ScissorRect,
+    pub(crate) clip: Option<GroupClip>,
+    pub(crate) attachment_to_root: [f64; 6],
+}
+
+impl SpatialOp {
+    /// Whether replay draws the op: a viewport of some extent.
+    pub(crate) fn draws_anything(&self) -> bool {
+        let (vp_w, vp_h) = self.viewport_px;
+        vp_w != 0 && vp_h != 0
+    }
+}

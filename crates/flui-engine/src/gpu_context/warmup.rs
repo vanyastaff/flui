@@ -7,10 +7,11 @@ use flui_foundation::panic::FirstPanic;
 use flui_painting::paint::FragmentProgram;
 
 #[cfg(not(target_arch = "wasm32"))]
-use crate::pipelines::{
-    set::PipelineSet,
-    store::PipelineStore,
-    warmup::{Warmed, WarmupStart},
+use crate::pipelines::store::PipelineStore;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::replay::{
+    pipeline_set::PipelineSet,
+    pipeline_warmup::{Warmed, WarmupStart},
 };
 use crate::{
     blit::SurfaceBlitter,
@@ -19,7 +20,8 @@ use crate::{
     executor::SlotId,
     gpu_context::{GpuContext, slots::ContextSlot},
     painter::FramePainter,
-    pipelines::{WarmupScope, library::PipelineLibrary, registered::ProgramDraws},
+    pipelines::{WarmupScope, registered::ProgramDraws},
+    replay::pipeline_library::PipelineLibrary,
 };
 
 impl GpuContext {
@@ -122,7 +124,7 @@ impl GpuContext {
                 let can_mipmap_wide = self.can_mipmap_wide;
                 self.warmup = (!refused)
                     .then(|| {
-                        crate::pipelines::warmup::PipelineWarmup::start(
+                        crate::replay::pipeline_warmup::PipelineWarmup::start(
                             Arc::clone(&self.domain),
                             self.pipeline_store.clone(),
                             can_mipmap_wide,
@@ -462,7 +464,7 @@ impl GpuContext {
     pub fn register_fragment_program(&mut self, draws: ProgramDraws) -> Result<()> {
         let program = draws.program();
         crate::pipelines::fragment_program::validate_program(program)?;
-        if !crate::pipelines::set::draws_fragment_programs(self.domain.device()) {
+        if !crate::replay::pipeline_set::draws_fragment_programs(self.domain.device()) {
             return Err(crate::error::Error::InvalidFragmentShader {
                 label: program.label().to_owned(),
                 reason: "the device binds no fragment program".to_owned(),
@@ -527,14 +529,14 @@ impl GpuContext {
             if self
                 .warmup
                 .as_ref()
-                .is_some_and(crate::pipelines::warmup::PipelineWarmup::serves)
+                .is_some_and(crate::replay::pipeline_warmup::PipelineWarmup::serves)
             {
                 return false;
             }
             while let Some(warmed) = self
                 .warmup
                 .as_mut()
-                .and_then(crate::pipelines::warmup::PipelineWarmup::poll)
+                .and_then(crate::replay::pipeline_warmup::PipelineWarmup::poll)
             {
                 self.take_warmed(warmed);
             }

@@ -36,11 +36,12 @@ use wgpu::util::DeviceExt;
 use crate::error::Result;
 
 use crate::{
-    frame::RenderTarget,
-    pipelines::set::PipelineSet,
+    device::RenderTarget,
     pixel_space::AttachmentOrigin,
     record::command_ir::DrawItem,
     record::instancing::{InstanceBatch, TextureInstance},
+    replay::pipeline_set::PipelineSet,
+    replay::sample_pass::RenderTargetPass as _,
     resources::GpuResources,
     resources::glyph_atlas::TextAtlas,
 };
@@ -54,8 +55,9 @@ pub(crate) struct ReplayContext<'a> {
     pub queue: &'a Arc<wgpu::Queue>,
     pub pipelines: &'a mut PipelineSet,
     pub resources: &'a mut GpuResources,
+    pub replay_resources: &'a mut ReplayResources,
     pub path_cache: Option<&'a crate::record::path_cache::PathCache>,
-    pub encoder: &'a mut crate::frame::encoder::FrameEncoder,
+    pub encoder: &'a mut crate::device::encoder::FrameEncoder,
 }
 
 impl ReplayContext<'_> {
@@ -105,10 +107,12 @@ fn count_gradient_stop_rows(items: &[DrawItem], max_rows: u32) -> u32 {
                 .saturating_add(segment_gradient_stop_rows(&op.input, max_rows)),
             DrawItem::Spatial(op) => {
                 let surfaces = match &op.payload {
-                    crate::scene3d::SpatialPayload::Scene3d { live_surfaces, .. } => live_surfaces,
-                    crate::scene3d::SpatialPayload::CardScene3d { card_surfaces, .. } => {
-                        card_surfaces
+                    crate::replay::scene3d::SpatialPayload::Scene3d { live_surfaces, .. } => {
+                        live_surfaces
                     }
+                    crate::replay::scene3d::SpatialPayload::CardScene3d {
+                        card_surfaces, ..
+                    } => card_surfaces,
                 };
                 surfaces.iter().flatten().fold(0_u32, |acc, surface| {
                     acc.saturating_add(count_gradient_stop_rows(&surface.items, max_rows))
@@ -453,9 +457,10 @@ impl GpuReplay {
         queue: &Arc<wgpu::Queue>,
         pipelines: &mut PipelineSet,
         resources: &mut GpuResources,
+        replay_resources: &mut ReplayResources,
         glyphs: &TextAtlas,
         path_cache: &crate::record::path_cache::PathCache,
-        encoder: &mut crate::frame::encoder::FrameEncoder,
+        encoder: &mut crate::device::encoder::FrameEncoder,
         target: RenderTarget<'_>,
         initial_load: wgpu::LoadOp<wgpu::Color>,
     ) -> Result<()> {
@@ -482,25 +487,30 @@ impl GpuReplay {
         // Declare every offscreen stage of the frame on one render graph and
         // bind its aliased transients before any of them is encoded
         // (ADR-0429). They go back to the pool below, on every exit.
-        resources
-            .lower_frame(
-                items,
-                crate::graph::frame::FrameAttachment {
-                    origin: self.attachment_origin,
-                    size: viewport_size,
-                    backing: crate::painter::backdrop_backing(target, surface_format)
-                        .ok()
-                        .map(|texture| (texture.width(), texture.height())),
-                },
-                surface_format,
-                device.limits().max_texture_dimension_2d,
-            )
-            .expect(
-                "BUG: the frame lowering declares passes that read only earlier passes' textures",
-            );
+        {
+            let (layer_pool, content_phases) = resources.layer_pool_and_phases_mut();
+            replay_resources
+                .lower_frame(
+                    items,
+                    crate::graph::frame::FrameAttachment {
+                        origin: self.attachment_origin,
+                        size: viewport_size,
+                        backing: crate::replay::backdrop::backdrop_backing(target, surface_format)
+                            .ok()
+                            .map(|texture| (texture.width(), texture.height())),
+                    },
+                    surface_format,
+                    device.limits().max_texture_dimension_2d,
+                    layer_pool,
+                    content_phases,
+                )
+                .expect(
+                    "BUG: the frame lowering declares passes that read only earlier passes' textures",
+                );
+        }
         // Top-level 3D scenes are prepared now and recorded on the encode
         // worker while the walk below records the rest (ADR-0432).
-        let mut ahead = crate::scene3d::ScenesAhead::default();
+        let mut ahead = crate::replay::scene3d::ScenesAhead::default();
         let prepared_ahead = self.prepare_scenes_ahead(
             items,
             segment_pool,
@@ -511,19 +521,20 @@ impl GpuReplay {
                 queue,
                 pipelines,
                 resources,
+                replay_resources,
                 path_cache: Some(path_cache),
                 encoder,
             },
             &mut ahead,
         );
         if let Err(error) = prepared_ahead {
-            resources.release_frame_graph();
-            crate::scene3d::join_scenes_ahead(ahead, encoder, resources);
+            replay_resources.release_frame_graph(resources.layer_texture_pool_mut());
+            crate::replay::scene3d::join_scenes_ahead(ahead, encoder, resources, replay_resources);
             return Err(error);
         }
         let mut caught = flui_foundation::panic::FirstPanic::new();
         let loop_res = caught.contain(|| {
-            let _replay_phase = crate::frame::phases::Phase::Replay.span().entered();
+            let _replay_phase = crate::device::phases::Phase::Replay.span().entered();
             let mut ctx = ReplayContext {
                 viewport_size,
                 surface_format,
@@ -531,6 +542,7 @@ impl GpuReplay {
                 queue,
                 pipelines,
                 resources,
+                replay_resources,
                 path_cache: Some(path_cache),
                 encoder,
             };
@@ -558,9 +570,11 @@ impl GpuReplay {
                 )
             }
         });
-        resources.release_frame_graph();
+        replay_resources.release_frame_graph(resources.layer_texture_pool_mut());
         let mut joined = flui_foundation::panic::FirstPanic::new();
-        joined.contain(|| crate::scene3d::join_scenes_ahead(ahead, encoder, resources));
+        joined.contain(|| {
+            crate::replay::scene3d::join_scenes_ahead(ahead, encoder, resources, replay_resources);
+        });
         joined.absorb(caught);
         joined.resume();
         loop_res.expect("BUG: a contained call that did not return holds its panic")
@@ -570,7 +584,7 @@ impl GpuReplay {
         &mut self,
         op: &crate::record::command_ir::ShaderFillOp,
         ctx: &mut ReplayContext<'_>,
-        target: crate::frame::RenderTarget<'_>,
+        target: crate::device::RenderTarget<'_>,
     ) -> crate::error::Result<()> {
         let viewport_size = ctx.viewport_size;
         let surface_format = ctx.surface_format;
@@ -579,6 +593,7 @@ impl GpuReplay {
             queue,
             pipelines,
             resources,
+            replay_resources,
             encoder,
             ..
         } = ctx;
@@ -586,7 +601,7 @@ impl GpuReplay {
         let queue = *queue;
         let pipelines: &mut PipelineSet = pipelines;
         let resources: &mut GpuResources = resources;
-        let encoder: &mut crate::frame::encoder::FrameEncoder = encoder;
+        let encoder: &mut crate::device::encoder::FrameEncoder = encoder;
         use bytemuck::cast_slice;
         use flui_foundation::geometry::Rect;
         use flui_painting::paint::{FilterQuality, TileMode};
@@ -611,7 +626,7 @@ impl GpuReplay {
             None
         };
         let geometry = op.mesh.as_ref().map_or(
-            crate::pipelines::fragment_program::ShaderGeometryKind::Quad,
+            crate::shaders::keys::ShaderGeometryKind::Quad,
             crate::record::command_ir::ShaderFillMesh::geometry,
         );
         let is_mesh = mesh_buffers.is_some();
@@ -867,8 +882,8 @@ impl GpuReplay {
                             range_uniform,
                         ],
                     });
-                    let requested_depth = crate::frame::StrokeDepth::from_present(
-                        op.single_coverage == crate::pipelines::variants::SingleCoverage::Required,
+                    let requested_depth = crate::device::samples::StrokeDepth::from_present(
+                        op.single_coverage == crate::device::samples::SingleCoverage::Required,
                     );
                     let mut pass = pass_target.begin_single_sample_pass_with_depth(
                         encoder,
@@ -884,8 +899,8 @@ impl GpuReplay {
                         geometry,
                         stroke_depth,
                     );
-                    if stroke_depth == crate::frame::StrokeDepth::Present {
-                        let z = crate::pipelines::variants::SingleCoverage::depth_for_step(1);
+                    if stroke_depth == crate::device::samples::StrokeDepth::Present {
+                        let z = crate::device::samples::SingleCoverage::depth_for_step(1);
                         pass.set_viewport(0.0, 0.0, pass_vp.0 as f32, pass_vp.1 as f32, z, z);
                     }
                     if !flush::set_clamped_scissor(
@@ -924,7 +939,7 @@ impl GpuReplay {
                     } else {
                         crate::pipelines::fragment_program::ProgramUse::Paint
                     };
-                    let clear_mask_target = |encoder: &mut crate::frame::encoder::FrameEncoder| {
+                    let clear_mask_target = |encoder: &mut crate::device::encoder::FrameEncoder| {
                         // A mask whose slot image is missing or whose pipeline
                         // fails draws nothing for the content it covers: empty
                         // the isolated mask layer so it is not composited
@@ -971,8 +986,8 @@ impl GpuReplay {
                         &slots,
                         None,
                     );
-                    let requested_depth = crate::frame::StrokeDepth::from_present(
-                        op.single_coverage == crate::pipelines::variants::SingleCoverage::Required,
+                    let requested_depth = crate::device::samples::StrokeDepth::from_present(
+                        op.single_coverage == crate::device::samples::SingleCoverage::Required,
                     );
                     let mut pass = pass_target.begin_single_sample_pass_with_depth(
                         encoder,
@@ -983,7 +998,12 @@ impl GpuReplay {
                     );
                     let stroke_depth = pass.stroke_depth();
                     // Recording makes a textured mesh for an image shader only.
-                    let Some(program_geometry) = geometry.program(stroke_depth) else {
+                    let Some(program_geometry) =
+                        crate::pipelines::fragment_program::ProgramGeometry::from_kind(
+                            geometry,
+                            stroke_depth,
+                        )
+                    else {
                         return Err(crate::error::Error::InvalidFragmentShader {
                             label: frag.program().label().to_owned(),
                             reason: "a fragment program draws no textured mesh".to_owned(),
@@ -1011,8 +1031,8 @@ impl GpuReplay {
                             return Err(error);
                         }
                     };
-                    if stroke_depth == crate::frame::StrokeDepth::Present {
-                        let z = crate::pipelines::variants::SingleCoverage::depth_for_step(1);
+                    if stroke_depth == crate::device::samples::StrokeDepth::Present {
+                        let z = crate::device::samples::SingleCoverage::depth_for_step(1);
                         pass.set_viewport(0.0, 0.0, pass_vp.0 as f32, pass_vp.1 as f32, z, z);
                     }
                     if !flush::set_clamped_scissor(
@@ -1096,6 +1116,7 @@ impl GpuReplay {
                     queue,
                     pipelines,
                     resources,
+                    replay_resources,
                     path_cache: None,
                     encoder,
                 },
@@ -1144,43 +1165,31 @@ fn shader_fill_device_bounds(
         .filter(|r| !r.is_empty())
 }
 
-pub(crate) fn invert_3x3_affine(matrix: Option<[[f64; 3]; 3]>) -> ([f32; 4], [f32; 4]) {
-    let Some(rows) = matrix else {
-        return ([1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0]);
-    };
-    let m00 = rows[0][0];
-    let m01 = rows[0][1];
-    let tx = rows[0][2];
-    let m10 = rows[1][0];
-    let m11 = rows[1][1];
-    let ty = rows[1][2];
-    let det = m00 * m11 - m01 * m10;
-    if !det.is_finite() || det.abs() < 1e-12 {
-        return ([1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0]);
-    }
-    let inv_det = 1.0 / det;
-    let ia = m11 * inv_det;
-    let ib = -m01 * inv_det;
-    let ic = -m10 * inv_det;
-    let id = m00 * inv_det;
-    let itx = -(ia * tx + ib * ty);
-    let ity = -(ic * tx + id * ty);
-    (
-        [ia as f32, ib as f32, itx as f32, 0.0],
-        [ic as f32, id as f32, ity as f32, 0.0],
-    )
-}
+pub(crate) use crate::record::stage_geometry::invert_3x3_affine;
 
+pub(crate) mod backdrop;
 pub(crate) mod background_clear;
 pub(crate) mod clip;
 pub(crate) mod clip_mask;
 mod composite;
 pub(crate) use composite::GroupCompositeSpec;
+pub(crate) mod filter_chain;
 pub(crate) mod flush;
+mod image_filter;
 pub(crate) mod items;
 pub(crate) use flush::{BatchSampling, TextureBatchDraw};
+pub(crate) mod offscreen;
 pub(crate) mod path_shadow;
+pub(crate) mod pipeline_deferred;
+pub(crate) mod pipeline_library;
+pub(crate) mod pipeline_set;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod pipeline_warmup;
 pub(crate) mod portable_coverage;
+pub(crate) mod resources;
+pub(crate) use resources::ReplayResources;
+pub(crate) mod sample_pass;
+pub(crate) mod scene3d;
 
 #[cfg(all(test, feature = "testing"))]
 mod tests {
@@ -1194,7 +1203,7 @@ mod tests {
             return;
         };
         let pipelines = PipelineSet::new(
-            crate::pipelines::PipelineDevice::ahead(&device, None),
+            crate::device::pipeline_device::PipelineDevice::ahead(&device, None),
             wgpu::TextureFormat::Rgba8Unorm,
         );
         let mut replay = GpuReplay::new(&device, &pipelines, 64, 64);

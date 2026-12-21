@@ -61,7 +61,7 @@ pub(crate) fn apply_mode(
     pipeline: &ModePipeline,
     uniform_pool: &mut UniformPool,
     device: &wgpu::Device,
-    encoder: &mut crate::frame::encoder::FrameEncoder,
+    encoder: &mut crate::device::encoder::FrameEncoder,
 ) {
     let uniform =
         mode::ModeUniforms::new(filter_color, crate::shaders::blend_mode_number(blend_mode));

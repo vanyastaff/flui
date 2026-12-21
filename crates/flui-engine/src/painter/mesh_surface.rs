@@ -9,7 +9,7 @@ use rustc_hash::FxHashMap;
 
 use super::{FramePainter, GpuStateStack, LayerCompositor};
 use crate::record::command_ir::{DrawItem, DrawSegment};
-use crate::scene3d::IsolatedSurface;
+use crate::record::spatial::IsolatedSurface;
 
 /// The largest side, in texels, of an offscreen a surface records into, as a captured
 /// picture's is clamped (`scene3d::record`).

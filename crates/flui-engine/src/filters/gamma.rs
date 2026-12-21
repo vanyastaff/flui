@@ -55,7 +55,7 @@ pub(crate) fn apply_gamma(
     pipeline: &GammaPipeline,
     uniform_pool: &mut UniformPool,
     device: &wgpu::Device,
-    encoder: &mut crate::frame::encoder::FrameEncoder,
+    encoder: &mut crate::device::encoder::FrameEncoder,
 ) {
     let uniform = gamma::GammaUniforms::new(gamma_direction_to_u32(direction));
     encode_single_source_filter(

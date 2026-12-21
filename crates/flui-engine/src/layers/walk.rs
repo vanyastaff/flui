@@ -98,36 +98,8 @@ pub(crate) trait SceneVisitor {
     fn exit(&mut self, site: Site<'_>, item: &Item<'_>);
 }
 
-/// An effect entry a node's walk has opened: whether its `enter` descended,
-/// so its exit runs and the entries under it are visited.
-#[derive(Clone, Copy)]
-struct Open {
-    entry: EntryIndex,
-    entered: bool,
-}
-
-/// One frame of the explicit version walk stack.
-enum Visit {
-    /// A node, entered at its placement.
-    Node(SceneNodeId),
-    /// The rest of a node's entries from `next`, under the effects `open`.
-    Entries {
-        node: SceneNodeId,
-        next: usize,
-        open: SmallVec<[Open; 8]>,
-    },
-    /// A node's exit, after its entries.
-    Leave(SceneNodeId),
-}
-
-/// Reusable scratch buffers for [`walk_scene_with_scratch`], kept on
-/// [`crate::painter::FramePainter`] so a warm walk deeper than eight
-/// boundaries allocates nothing (ADR-0463 §6).
-#[derive(Default)]
-pub(crate) struct WalkScratch {
-    cull: flui_layer::SubtreeCullScratch,
-    stack: Vec<Visit>,
-}
+pub(crate) use crate::painter::walk_scratch::WalkScratch;
+use crate::painter::walk_scratch::{WalkOpen as Open, WalkVisit as Visit};
 
 /// Walk only the chunks of `version` reachable within `bounds`, sharing a
 /// single [`flui_layer::SubtreeCull`] between traversal and `on_chunk`.
@@ -365,7 +337,7 @@ pub(crate) fn record_scene(
     cull: Option<Rect<f64>>,
     reads: crate::record::cache::CachePolicy,
     backend: &mut crate::layers::dispatcher::LayerDispatcher<'_>,
-) -> crate::Result<crate::frame::protocol::RasterCounters> {
+) -> crate::Result<flui_foundation::RasterCounters> {
     let mut left_out = LeftOutTally::default();
     let mut counters = record_pass(scene, cull, reads, backend, &mut left_out)?;
     left_out.write_into(&mut counters);
@@ -406,7 +378,7 @@ impl LeftOutTally {
     }
 
     /// Sets the frame's count and first region on `counters`.
-    pub(crate) fn write_into(self, counters: &mut crate::frame::protocol::RasterCounters) {
+    pub(crate) fn write_into(self, counters: &mut flui_foundation::RasterCounters) {
         counters.chunks_left_out = self.count;
         counters.first_left_out = self.first.map(|(_, left_out)| left_out);
     }
@@ -436,13 +408,13 @@ pub(crate) fn record_pass(
     reads: crate::record::cache::CachePolicy,
     backend: &mut crate::layers::dispatcher::LayerDispatcher<'_>,
     left_out: &mut LeftOutTally,
-) -> crate::Result<crate::frame::protocol::RasterCounters> {
+) -> crate::Result<flui_foundation::RasterCounters> {
     use crate::record::fault::{ErrorScope, error_scope};
 
     struct Recorder<'a, 'b> {
         backend: &'a mut crate::layers::dispatcher::LayerDispatcher<'b>,
         error: Option<crate::Error>,
-        counters: crate::frame::protocol::RasterCounters,
+        counters: flui_foundation::RasterCounters,
         reads: crate::record::cache::CachePolicy,
         left_out: &'a mut LeftOutTally,
     }
@@ -685,7 +657,7 @@ pub(crate) fn record_pass(
     let mut recorder = Recorder {
         backend: &mut *surfaces.0,
         error: None,
-        counters: crate::frame::protocol::RasterCounters::default(),
+        counters: flui_foundation::RasterCounters::default(),
         reads,
         left_out,
     };
@@ -702,7 +674,7 @@ pub(crate) fn record_pass(
 
 /// Warns once for a frame that left anything out, with the count and the
 /// first region (ADR-0463 §4); a frame that left nothing out says nothing.
-pub(crate) fn report_left_out(counters: &crate::frame::protocol::RasterCounters) {
+pub(crate) fn report_left_out(counters: &flui_foundation::RasterCounters) {
     if counters.chunks_left_out != 0 {
         tracing::warn!(
             event = "frame_left_out",

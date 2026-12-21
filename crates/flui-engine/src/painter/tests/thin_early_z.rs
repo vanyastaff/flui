@@ -25,7 +25,7 @@ fn render(draw: impl FnOnce(&mut FramePainter)) -> (Vec<u8>, (bool, bool)) {
         wgpu::TextureFormat::Rgba8Unorm,
         (64, 64),
     );
-    let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+    let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
     painter.begin_frame().expect("frame begins");
     draw(&mut painter);
     painter

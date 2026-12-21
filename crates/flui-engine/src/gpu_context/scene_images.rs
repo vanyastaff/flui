@@ -18,8 +18,8 @@ use super::{GpuContext, SlotTable};
 use crate::{
     executor::SlotId,
     painter::FramePainter,
+    replay::scene3d::{SceneImageCache, UnlentCaches},
     resources::memory::{MemoryClass, MemoryHolder, MemoryLedger, evict_class, evict_to},
-    scene3d::{SceneImageCache, UnlentCaches},
 };
 
 /// Lends every slot's cache to `painter`; the cache of `drawing` is the one its frame
@@ -130,7 +130,7 @@ impl GpuContext {
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn scene3d_passes_prepared(&mut self) -> u64 {
         self.painter.as_mut().map_or(0, |painter| {
-            painter.resources_mut().scene3d().passes_prepared()
+            painter.replay_resources().scene3d().passes_prepared()
         })
     }
 }

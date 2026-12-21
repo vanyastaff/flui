@@ -460,7 +460,7 @@ pub(super) mod frame_tests {
             assert_eq!(entry.mapped.load(Ordering::Acquire), MAP_PENDING);
         }
 
-        let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+        let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
         let (timed, _) = ring
             .begin(&mut encoder, FrameEpoch::from_raw(99))
             .expect("the ring is usable after dropped callbacks");

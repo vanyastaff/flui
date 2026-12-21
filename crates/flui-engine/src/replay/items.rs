@@ -9,14 +9,14 @@
 use flui_painting::paint::BlendMode;
 
 use crate::{
+    device::RenderTarget,
     error::Result,
-    frame::RenderTarget,
     record::{
         batches::SegmentPool,
         command_ir::{DrawItem, DrawSegment},
     },
+    replay::scene3d::ScenesAhead,
     replay::{GpuReplay, ReplayContext},
-    scene3d::ScenesAhead,
 };
 
 /// One damage rect of a partial frame and the slice of top-level `DrawItem`s
@@ -24,7 +24,7 @@ use crate::{
 #[derive(Debug, Clone)]
 pub(crate) struct PartialRectRun {
     pub(crate) rect: flui_layer::DamageRect,
-    pub(crate) clear: crate::frame::clear::ClearColor,
+    pub(crate) clear: crate::device::clear::ClearColor,
     pub(crate) items: std::ops::Range<usize>,
 }
 
@@ -32,7 +32,7 @@ pub(crate) struct PartialRectRun {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct PartialRectState {
     pub(crate) rect: flui_layer::DamageRect,
-    pub(crate) clear: crate::frame::clear::ClearColor,
+    pub(crate) clear: crate::device::clear::ClearColor,
     /// `true` until either the rect's first four-sample pass clears its
     /// rect-sized attachment or a one-sample background clear writes `rect`
     /// into the retained image (ADR-0464 §4).
@@ -171,6 +171,7 @@ impl GpuReplay {
                     ctx.queue,
                     ctx.pipelines,
                     ctx.resources,
+                    ctx.replay_resources,
                     ctx.path_cache,
                     ctx.encoder,
                     run.target,
@@ -229,6 +230,7 @@ impl GpuReplay {
                     ctx.queue,
                     ctx.pipelines,
                     ctx.resources,
+                    ctx.replay_resources,
                     ctx.path_cache,
                     ctx.encoder,
                     target,
@@ -247,6 +249,7 @@ impl GpuReplay {
                 ctx.queue,
                 ctx.pipelines,
                 ctx.resources,
+                ctx.replay_resources,
                 ctx.encoder,
                 target,
             )?,
@@ -258,6 +261,7 @@ impl GpuReplay {
                 ctx.queue,
                 ctx.pipelines,
                 ctx.resources,
+                ctx.replay_resources,
                 ctx.path_cache,
                 ctx.encoder,
                 target,
@@ -275,6 +279,7 @@ impl GpuReplay {
                         ctx.queue,
                         ctx.pipelines,
                         ctx.resources,
+                        ctx.replay_resources,
                         ctx.path_cache,
                         ctx.encoder,
                     )?;
@@ -298,6 +303,7 @@ impl GpuReplay {
                         ctx.queue,
                         ctx.pipelines,
                         ctx.resources,
+                        ctx.replay_resources,
                         ctx.path_cache,
                         ctx.encoder,
                         target,
@@ -331,6 +337,7 @@ impl GpuReplay {
                 ctx.queue,
                 ctx.pipelines,
                 ctx.resources,
+                ctx.replay_resources,
                 ctx.path_cache,
                 ctx.encoder,
                 target,
