@@ -474,50 +474,74 @@ impl ClipChain {
             if let Some(inv) = link.affine.inverse_coefficients()? {
                 node.inverse.copy_from_slice(&inv[..4]);
                 node.translation[..2].copy_from_slice(&inv[4..]);
-                match &link.shape {
-                    ValidatedClip::Rect(rect) => node.bounds = pack_rect(*rect)?,
-                    ValidatedClip::RRect(rect) => {
-                        node.meta[0] = 1;
-                        node.bounds = pack_rect(rect.rect)?;
-                        let radii = normalize_radii(
-                            rect.rect,
-                            [
-                                rect.top_left,
-                                rect.top_right,
-                                rect.bottom_right,
-                                rect.bottom_left,
-                            ],
-                        );
-                        pack_radii(&mut node, radii)?;
-                    }
-                    ValidatedClip::RSuperellipse(rect) => {
-                        node.meta[0] = 2;
-                        node.bounds = pack_rect(rect.outer_rect())?;
-                        // Hit testing reads the same normalized shape.
-                        let shape = rect.normalized();
-                        pack_radii(
-                            &mut node,
-                            [
-                                shape.tl_radius(),
-                                shape.tr_radius(),
-                                shape.br_radius(),
-                                shape.bl_radius(),
-                            ],
-                        )?;
-                    }
-                    ValidatedClip::Path(path) => {
-                        node.meta[0] = 3;
-                        node.meta[3] = u32::from(matches!(path.fill_type(), PathFillType::EvenOdd));
-                        node.path_range[0] = tape.edges.len() as u32;
-                        flatten_path(path, link.affine, &mut tape.events, &mut tape.edges)?;
-                        node.path_range[1] = tape.edges.len() as u32 - node.path_range[0];
-                    }
+                pack_shape(&mut node, &link.shape)?;
+                if let ValidatedClip::Path(path) = &link.shape {
+                    node.meta[0] = 3;
+                    node.meta[3] = u32::from(matches!(path.fill_type(), PathFillType::EvenOdd));
+                    node.path_range[0] = tape.edges.len() as u32;
+                    flatten_path(path, link.affine, &mut tape.events, &mut tape.edges)?;
+                    node.path_range[1] = tape.edges.len() as u32 - node.path_range[0];
                 }
             }
             tape.nodes.push(node);
         }
         Ok(())
     }
+}
+
+/// Writes the kind, bounds and radii of a rectangle, a rounded rectangle or a
+/// rounded superellipse into `node`. A path's node reads its edges from the
+/// tape and takes nothing here.
+fn pack_shape(node: &mut MaskNode, shape: &ValidatedClip) -> Result<(), GeometryError> {
+    match shape {
+        ValidatedClip::Rect(rect) => node.bounds = pack_rect(*rect)?,
+        ValidatedClip::RRect(rect) => {
+            node.meta[0] = 1;
+            node.bounds = pack_rect(rect.rect)?;
+            let radii = normalize_radii(
+                rect.rect,
+                [
+                    rect.top_left,
+                    rect.top_right,
+                    rect.bottom_right,
+                    rect.bottom_left,
+                ],
+            );
+            pack_radii(node, radii)?;
+        }
+        ValidatedClip::RSuperellipse(rect) => {
+            node.meta[0] = 2;
+            node.bounds = pack_rect(rect.outer_rect())?;
+            // Hit testing reads the same normalized shape.
+            let shape = rect.normalized();
+            pack_radii(
+                node,
+                [
+                    shape.tl_radius(),
+                    shape.tr_radius(),
+                    shape.br_radius(),
+                    shape.bl_radius(),
+                ],
+            )?;
+        }
+        ValidatedClip::Path(_) => {}
+    }
+    Ok(())
+}
+
+/// Whether a mask node holds `shape`: its bounds and radii pack at the
+/// node's precision ([`pack_shape`]), so lowering a chain with it will not
+/// refuse the frame for them.
+///
+/// A clip that reads a shape out of a path asks before it gives up the
+/// path's own node, which packs the contour's points and never an extent or
+/// a radius: a box wider than [`GPU_CLIP_LIMIT`] between two points inside
+/// it, an extent too thin for an `f32` at its position and a radius below
+/// the smallest `f32` each pack as a path and not as a shape.
+///
+/// [`GPU_CLIP_LIMIT`]: crate::record::clip_geometry::GPU_CLIP_LIMIT
+pub(crate) fn node_holds(shape: &ValidatedClip) -> bool {
+    pack_shape(&mut bytemuck::Zeroable::zeroed(), shape).is_ok()
 }
 
 fn packed(value: f64) -> Result<f32, GeometryError> {

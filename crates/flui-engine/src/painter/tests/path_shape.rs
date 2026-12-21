@@ -1,0 +1,1259 @@
+//! A path made as one shape is drawn and clipped as that shape.
+
+use super::{
+    clip_frames::{FLATTENED, FOUR_SAMPLES, RAMP, Rendered, Stage, contour_of},
+    *,
+};
+use crate::record::clip_chain::ClipOp;
+use flui_foundation::geometry::{Offset, Point, RRect, RSuperellipse, Radius};
+use flui_painting::{
+    paint::{BlendMode, Clip, Paint, Path, Shader, TileMode},
+    styling::Color,
+};
+
+const SIZE: u32 = 96;
+const RED: [u8; 4] = [255, 0, 0, 255];
+const GREEN: [u8; 4] = [0, 255, 0, 255];
+const BLACK: [u8; 4] = [0, 0, 0, 255];
+
+/// Bounds on whole device pixels: a shape drawn or clipped through the grid
+/// (ADR-0425 §4) and its contour end at one edge only there.
+const BOUNDS: Rect<f64> = Rect::from_ltrb(12.0, 10.0, 72.0, 54.0);
+
+/// Four circular corners the direct fill draws, one of them square.
+fn circular_corners() -> [Radius<f64>; 4] {
+    [
+        Radius::circular(4.0),
+        Radius::circular(12.0),
+        Radius::ZERO,
+        Radius::circular(14.0),
+    ]
+}
+
+/// Four corners, one of them elliptical: drawn by `EllipticalRectInstance`.
+fn elliptical_corners() -> [Radius<f64>; 4] {
+    [
+        Radius::circular(4.0),
+        Radius::elliptical(20.0, 9.0),
+        Radius::ZERO,
+        Radius::circular(14.0),
+    ]
+}
+
+/// Four independent elliptical corners whose sums fit `BOUNDS` (60 by 44):
+/// drawn by `EllipticalRectInstance`.
+fn four_elliptical_corners() -> [Radius<f64>; 4] {
+    [
+        Radius::elliptical(18.0, 6.0),
+        Radius::elliptical(10.0, 16.0),
+        Radius::elliptical(22.0, 8.0),
+        Radius::elliptical(6.0, 14.0),
+    ]
+}
+
+/// Four independent elliptical corners whose top radii sum to 70 over `BOUNDS`
+/// (width 60), so `RRect::normalized` scales all four corners and
+/// `BoxCorners::of_unbuilt` refuses them.
+fn four_elliptical_corners_past_sides() -> [Radius<f64>; 4] {
+    [
+        Radius::elliptical(40.0, 12.0),
+        Radius::elliptical(30.0, 10.0),
+        Radius::elliptical(14.0, 32.0),
+        Radius::elliptical(18.0, 24.0),
+    ]
+}
+
+fn rrect_of(bounds: Rect<f64>, [tl, tr, br, bl]: [Radius<f64>; 4]) -> RRect {
+    RRect::from_rect_and_corners(bounds, tl, tr, br, bl)
+}
+
+fn rsuperellipse_of(bounds: Rect<f64>, [tl, tr, br, bl]: [Radius<f64>; 4]) -> RSuperellipse {
+    RSuperellipse::from_rect_and_corners(bounds, tl, tr, br, bl)
+}
+
+fn turned(painter: &mut FramePainter) {
+    let centre = Offset::new(f64::from(SIZE) / 2.0, f64::from(SIZE) / 2.0);
+    painter.translate(centre);
+    painter.rotate(0.35);
+    painter.translate(Offset::new(-centre.dx, -centre.dy));
+}
+
+/// What a clip to a path made as one shape leaves in the clip chain.
+enum Recorded {
+    /// What this clip of the shape leaves: the same links, bounds fitted to
+    /// the grid included, the same scissor and the same per-draw slot.
+    As(fn(&mut FramePainter, Clip, ClipOp)),
+    /// A link of this rounded rectangle with its bounds as recorded.
+    Standing(RRect),
+    /// The path's own link.
+    Path,
+}
+
+/// A clip to a path made as a rectangle, or as a rounded rectangle or
+/// rounded superellipse the direct fill draws, leaves what the clip of that
+/// shape leaves, hard or antialiased, intersected or cut out, on the grid,
+/// off it, scaled and turned. A rounded rectangle whose radii exceed its
+/// sides and an oval leave a rounded link at their bounds as recorded, and a
+/// rounded superellipse with an elliptical corner its path.
+#[test]
+fn a_path_made_as_one_shape_records_the_clip_of_its_shape() {
+    type Transform = fn(&mut FramePainter);
+    let circle = Rect::from_ltrb(20.0, 10.0, 64.0, 54.0);
+    let shapes: [(&str, Path, Recorded); 9] = [
+        (
+            "rectangle",
+            Path::rectangle(BOUNDS),
+            Recorded::As(|painter, clip, op| painter.clip_rect_operation(BOUNDS, clip, op)),
+        ),
+        (
+            "rounded rectangle with no rounding",
+            Path::from_rrect(RRect::from_rect_circular(BOUNDS, 0.0)),
+            Recorded::As(|painter, clip, op| painter.clip_rect_operation(BOUNDS, clip, op)),
+        ),
+        (
+            "rounded rectangle",
+            Path::from_rrect(rrect_of(BOUNDS, circular_corners())),
+            Recorded::As(|painter, clip, op| {
+                painter.clip_rrect_operation(rrect_of(BOUNDS, circular_corners()), clip, op);
+            }),
+        ),
+        (
+            "rounded superellipse",
+            Path::from_rsuperellipse(rsuperellipse_of(BOUNDS, circular_corners())),
+            Recorded::As(|painter, clip, op| {
+                painter.clip_rsuperellipse_operation(
+                    rsuperellipse_of(BOUNDS, circular_corners()),
+                    clip,
+                    op,
+                );
+            }),
+        ),
+        (
+            "rounded rectangle with an elliptical corner",
+            Path::from_rrect(rrect_of(BOUNDS, elliptical_corners())),
+            Recorded::As(|painter, clip, op| {
+                painter.clip_rrect_operation(rrect_of(BOUNDS, elliptical_corners()), clip, op);
+            }),
+        ),
+        (
+            "rounded rectangle whose radii pass its sides",
+            Path::from_rrect(RRect::from_rect_circular(BOUNDS, 80.0)),
+            Recorded::Standing(RRect::from_rect_circular(BOUNDS, 80.0)),
+        ),
+        (
+            "oval",
+            Path::oval(BOUNDS),
+            Recorded::Standing(RRect::from_rect_elliptical(BOUNDS, 30.0, 22.0)),
+        ),
+        (
+            "circle",
+            Path::circle(Point::new(42.0, 32.0), 22.0),
+            Recorded::Standing(RRect::from_rect_circular(circle, 22.0)),
+        ),
+        (
+            "rounded superellipse with an elliptical corner",
+            Path::from_rsuperellipse(rsuperellipse_of(BOUNDS, elliptical_corners())),
+            Recorded::Path,
+        ),
+    ];
+    let transforms: [(&str, Transform); 4] = [
+        ("on the grid", |_| {}),
+        ("off the grid", |painter| {
+            painter.translate(Offset::new(0.3, 0.6));
+        }),
+        ("scaled, off the grid", |painter| {
+            painter.scale(2.0, 1.5);
+            painter.translate(Offset::new(0.2, 0.4));
+        }),
+        ("turned", turned),
+    ];
+    let (device, queue) = test_device_and_queue();
+    let mut painter = FramePainter::with_shared_device(device, queue, READBACK_FORMAT, (256, 256));
+    painter.begin_frame().expect("the frame begins");
+    let mut recorded = |transform: Transform, clip: &mut dyn FnMut(&mut FramePainter)| {
+        painter.save();
+        transform(&mut painter);
+        clip(&mut painter);
+        let left = format!(
+            "{} scissor {:?} slot {:?}",
+            painter.captured_group_clip().chain.describe(),
+            painter.state.current_scissor(),
+            painter.state.active_clip(),
+        );
+        painter.restore();
+        left
+    };
+    for (shape, path, expected) in &shapes {
+        for (place, transform) in transforms {
+            for clip in [Clip::HardEdge, Clip::AntiAlias] {
+                for op in [ClipOp::Intersect, ClipOp::Difference] {
+                    let what = format!("{shape}, {place}, {clip:?}, {op:?}");
+                    let of_path = recorded(transform, &mut |painter| {
+                        painter.clip_path_operation(path, clip, op);
+                    });
+                    match expected {
+                        Recorded::As(direct) => {
+                            let of_shape =
+                                recorded(transform, &mut |painter| direct(painter, clip, op));
+                            assert_eq!(of_path, of_shape, "{what}");
+                            assert!(!of_path.contains("Path("), "{what}: {of_path}");
+                        }
+                        Recorded::Standing(rrect) => {
+                            assert!(
+                                of_path.starts_with(&format!("[RRect({rrect:?})")),
+                                "{what}: {of_path}"
+                            );
+                        }
+                        Recorded::Path => {
+                            assert!(of_path.starts_with("[Path("), "{what}: {of_path}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let contour = contour_of(&shapes[2].1);
+    let of_contour = recorded(transforms[0].1, &mut |painter| {
+        painter.clip_path_operation(&contour, Clip::AntiAlias, ClipOp::Intersect);
+    });
+    assert!(
+        of_contour.starts_with("[Path("),
+        "a path that is no shape keeps the path's link: {of_contour}"
+    );
+    painter.finish_frame();
+}
+
+/// A shape no mask node holds keeps the link of its path, which packs the
+/// contour's points and no extent or radius, so a frame that took the path
+/// before its shape was read still takes it: a box wider than the node's
+/// bound between two points inside it, an extent too thin for an `f32` where
+/// it stands, a corner below the smallest `f32`, and bounds that leave the
+/// bound only once they are fitted to the grid.
+///
+/// Red-check: with the shape clipped whatever its node holds, each row leaves
+/// the link of its shape, and the frame of the wide rounded box is refused
+/// (`Unrepresentable`, clip payload).
+#[test]
+fn a_path_made_as_a_shape_no_mask_node_holds_keeps_the_link_of_its_path() {
+    type Transform = fn(&mut FramePainter);
+    let wide = Rect::from_ltrb(-600_000.0, 10.0, 600_000.0, 54.0);
+    let thin = Rect::from_ltrb(1_000_000.0, 10.0, 1_000_000.01, 54.0);
+    // Under a scale of 1.1 its left edge fits to device -1 153 434, which is
+    // -1 048 576.36 in its own space: past the bound of 1 048 576.
+    let fitted_past = Rect::from_ltrb(-1_048_575.95, 10.0, -1_048_000.0, 50.0);
+    let scaled: Transform = |painter| painter.scale(1.1, 1.0);
+    let rows: [(&str, Transform, Path); 9] = [
+        ("a wide rectangle", |_| {}, Path::rectangle(wide)),
+        ("a wide oval", |_| {}, Path::oval(wide)),
+        (
+            "a wide rounded rectangle",
+            |_| {},
+            Path::from_rrect(RRect::from_rect_circular(wide, 9.5)),
+        ),
+        ("a thin rectangle", |_| {}, Path::rectangle(thin)),
+        (
+            "a rounded rectangle with a corner below an f32",
+            |_| {},
+            Path::from_rrect(RRect::from_rect_circular(BOUNDS, 1e-46)),
+        ),
+        (
+            "a rounded superellipse with a corner below an f32",
+            |_| {},
+            Path::from_rsuperellipse(RSuperellipse::from_rect_circular(BOUNDS, 1e-46)),
+        ),
+        (
+            "a rectangle fitted past the bound",
+            scaled,
+            Path::rectangle(fitted_past),
+        ),
+        (
+            "a rounded rectangle fitted past the bound",
+            scaled,
+            Path::from_rrect(RRect::from_rect_circular(fitted_past, 9.5)),
+        ),
+        (
+            "a rounded superellipse fitted past the bound",
+            scaled,
+            Path::from_rsuperellipse(RSuperellipse::from_rect_circular(fitted_past, 9.5)),
+        ),
+    ];
+    let (device, queue) = test_device_and_queue();
+    let mut painter = FramePainter::with_shared_device(device, queue, READBACK_FORMAT, (256, 256));
+    painter.begin_frame().expect("the frame begins");
+    for (name, transform, path) in &rows {
+        assert!(
+            crate::record::path_shape::PathShape::of(path).is_some(),
+            "{name}: the path is one shape"
+        );
+        for clip in [Clip::HardEdge, Clip::AntiAlias] {
+            painter.save();
+            transform(&mut painter);
+            painter.clip_path_operation(path, clip, ClipOp::Intersect);
+            let links = painter.captured_group_clip().chain.describe();
+            painter.restore();
+            assert!(links.starts_with("[Path("), "{name}, {clip:?}: {links}");
+        }
+    }
+    painter.finish_frame();
+
+    // Antialiased and rounded, so that the clip is a mask node and neither a
+    // scissor nor a slot: the node of the path packs the contour's points,
+    // each inside the bound.
+    let rounded = Path::from_rrect(RRect::from_rect_circular(wide, 9.5));
+    let mut stage = Stage::new((SIZE, SIZE));
+    let frame = stage
+        .frame(|painter| {
+            painter.clip_path_operation(&rounded, Clip::AntiAlias, ClipOp::Intersect);
+            painter.draw_rect(
+                Rect::from_ltrb(-100.0, -100.0, 200.0, 200.0),
+                &Paint::fill(Color::GREEN),
+            );
+        })
+        .expect("a frame clipped to the wide box renders");
+    assert_eq!(frame.work.clip_masks, 1, "{:?}", frame.work);
+    for x in [0, 40, 95] {
+        assert_eq!(pixel_at(&frame.pixels, SIZE, x, 9), BLACK, "above, {x}");
+        assert_eq!(
+            pixel_at(&frame.pixels, SIZE, x, 10),
+            GREEN,
+            "first row, {x}"
+        );
+        assert_eq!(pixel_at(&frame.pixels, SIZE, x, 53), GREEN, "last row, {x}");
+        assert_eq!(pixel_at(&frame.pixels, SIZE, x, 54), BLACK, "below, {x}");
+    }
+}
+
+/// A clip to a path made as one shape covers the pixels the contour of that
+/// path covers: every antialiased pixel within what flattening moves, and a
+/// hard clip keeps each pixel the contour covers and none it leaves. Four
+/// independent circular corners, one of them square; one elliptical corner;
+/// four independent elliptical corners whose radii fit and whose radii exceed
+/// a side (so `normalized` scales them); circular radii past the sides, on
+/// the grid and off it, where an unfitted clip keeps its bounds as its fill
+/// does; an oval, on the grid and off it; a circle; and a superellipse;
+/// intersected and cut out; on the axes, non-uniformly scaled off the grid,
+/// and turned.
+///
+/// Red-check: with the clip of an oval or of a rounded rectangle whose radii
+/// exceed its sides fitted to the grid, as the clip of a rounded rectangle
+/// the direct fill draws is, pixel (34, 10) of the oval off the grid reads
+/// 80 where its contour leaves 0.
+#[test]
+fn a_path_made_as_one_shape_clips_the_pixels_its_contour_covers() {
+    #[derive(Clone, Copy)]
+    enum Placement {
+        OnAxes,
+        ScaledOffGrid,
+        Turned,
+    }
+    let off_the_grid = BOUNDS.translate_offset(Offset::new(0.3, 0.3));
+    let shapes: [(&str, Path); 11] = [
+        ("rectangle", Path::rectangle(BOUNDS)),
+        (
+            "rounded rectangle, four circular corners",
+            Path::from_rrect(rrect_of(BOUNDS, circular_corners())),
+        ),
+        (
+            "rounded rectangle with an elliptical corner",
+            Path::from_rrect(rrect_of(BOUNDS, elliptical_corners())),
+        ),
+        (
+            "rounded rectangle, four elliptical corners",
+            Path::from_rrect(rrect_of(BOUNDS, four_elliptical_corners())),
+        ),
+        (
+            "rounded rectangle, four elliptical corners past its sides",
+            Path::from_rrect(rrect_of(BOUNDS, four_elliptical_corners_past_sides())),
+        ),
+        (
+            "rounded rectangle, four elliptical corners past its sides, off the grid",
+            Path::from_rrect(rrect_of(off_the_grid, four_elliptical_corners_past_sides())),
+        ),
+        (
+            "rounded rectangle whose radii pass its sides",
+            Path::from_rrect(RRect::from_rect_circular(BOUNDS, 80.0)),
+        ),
+        ("oval", Path::oval(BOUNDS)),
+        ("oval off the grid", Path::oval(off_the_grid)),
+        ("circle", Path::circle(Point::new(42.0, 40.0), 22.0)),
+        (
+            "rounded superellipse, four circular corners",
+            Path::from_rsuperellipse(rsuperellipse_of(BOUNDS, circular_corners())),
+        ),
+    ];
+    let fill = Paint::fill(Color::RED);
+    let mut stage = Stage::new((SIZE, SIZE));
+    for (name, path) in shapes {
+        for (place, op, placement) in [
+            ("on the axes", ClipOp::Intersect, Placement::OnAxes),
+            (
+                "scaled, off the grid",
+                ClipOp::Intersect,
+                Placement::ScaledOffGrid,
+            ),
+            ("turned", ClipOp::Intersect, Placement::Turned),
+            ("cut out", ClipOp::Difference, Placement::OnAxes),
+        ] {
+            let apply_placement = |painter: &mut FramePainter| match placement {
+                Placement::OnAxes => {}
+                Placement::ScaledOffGrid => {
+                    painter.scale(1.25, 0.75);
+                    painter.translate(Offset::new(0.3, 0.4));
+                }
+                Placement::Turned => turned(painter),
+            };
+            let mut clipped = |use_contour: bool, clip: Clip| {
+                stage
+                    .frame(|painter| {
+                        apply_placement(painter);
+                        let target = if use_contour {
+                            use crate::record::path_shape::PathShape;
+                            match PathShape::of(&path) {
+                                Some(PathShape::Rect(rect)) => contour_of(&Path::rectangle(
+                                    painter.state.fit_rect_bounds(rect),
+                                )),
+                                Some(PathShape::RRect(rrect)) => contour_of(&Path::from_rrect(
+                                    painter.state.fit_rrect_bounds(rrect),
+                                )),
+                                Some(PathShape::RSuperellipse(rse)) => {
+                                    contour_of(&Path::from_rsuperellipse(
+                                        painter.state.fit_rsuperellipse_bounds(rse),
+                                    ))
+                                }
+                                Some(PathShape::Oval(_) | PathShape::UnfittedRRect(_)) | None => {
+                                    contour_of(&path)
+                                }
+                            }
+                        } else {
+                            path.clone()
+                        };
+                        painter.clip_path_operation(&target, clip, op);
+                        painter.draw_rect(Rect::from_ltrb(-100.0, -100.0, 200.0, 200.0), &fill);
+                    })
+                    .expect("the clipped frame renders")
+            };
+            let reference = clipped(true, Clip::AntiAlias);
+            let soft = clipped(false, Clip::AntiAlias);
+            let hard = clipped(false, Clip::HardEdge);
+            let coverage = |frame: &Rendered, at: usize| frame.pixels[at * 4];
+            let (mut covered, mut left) = (0, 0);
+            for at in 0..(SIZE * SIZE) as usize {
+                let (x, y) = (at % SIZE as usize, at / SIZE as usize);
+                let what = format!("{name}, {place}, pixel ({x}, {y})");
+                let expected = coverage(&reference, at);
+                assert!(
+                    coverage(&soft, at).abs_diff(expected) <= FLATTENED,
+                    "{what}: antialiased {} for the contour's {expected}",
+                    coverage(&soft, at),
+                );
+                if expected >= 255 - FLATTENED {
+                    assert_eq!(coverage(&hard, at), 255, "{what}: hard, covered");
+                    covered += 1;
+                }
+                if expected <= FLATTENED {
+                    assert_eq!(coverage(&hard, at), 0, "{what}: hard, left");
+                    left += 1;
+                }
+            }
+            assert!(
+                covered > 1000 && left > 1000,
+                "{name}, {place}: the clip covers a part of the target and leaves a part: \
+                 {covered} covered, {left} left"
+            );
+        }
+    }
+}
+
+/// What of a shape's own draw goes through the device grid (ADR-0425 §4).
+#[derive(Clone, Copy, PartialEq)]
+enum Fits {
+    /// Every edge: on the axes each pixel is covered or left whole.
+    Edges,
+    /// The bounds, around corners that curve between pixels.
+    Bounds,
+    /// Nothing: the shape stands where it was recorded.
+    Nothing,
+}
+
+/// The per-frame GPU work, without one-time cache creations (`texture_creations`,
+/// `bind_group_creations`) that the first frame populates and the second reuses.
+fn steady_work(mut work: crate::device::encoder::GpuWork) -> crate::device::encoder::GpuWork {
+    work.texture_creations = 0;
+    work.bind_group_creations = 0;
+    work
+}
+
+/// A plain fill of a path made as one shape is the draw of that shape: the
+/// same pixels for the same work, one draw in the frame's single-sample
+/// content pass, on the grid, off it, stretched and turned. The contour of
+/// the path, which no route reads a shape from, opens a four-sample pass
+/// (`multisample_passes == 1`). Wherever the shape's draw stands where the
+/// contour does, it covers the area each pixel has inside the contour: all of
+/// it for a rectangle on the axes, and within the ramp of its antialiasing
+/// for a curve or a turned edge.
+///
+/// Red-check: with a path's fill left on the path route, the rectangle on
+/// the grid opens a four-sample pass (`multisample_passes == 1`) where this
+/// expects none.
+#[test]
+fn a_plain_fill_of_a_path_made_as_one_shape_is_the_draw_of_its_shape() {
+    type Draw = fn(&mut FramePainter, &Paint);
+    type Transform = fn(&mut FramePainter);
+    const CIRCLE: Rect<f64> = Rect::from_ltrb(20.0, 10.0, 64.0, 54.0);
+    // The path, the draw of its shape, and what of that draw fits the grid.
+    let shapes: [(&str, Path, Draw, Fits); 6] = [
+        (
+            "rectangle",
+            Path::rectangle(BOUNDS),
+            |painter, paint| painter.draw_rect(BOUNDS, paint),
+            Fits::Edges,
+        ),
+        (
+            "rounded rectangle",
+            Path::from_rrect(rrect_of(BOUNDS, circular_corners())),
+            |painter, paint| painter.draw_rrect(rrect_of(BOUNDS, circular_corners()), paint),
+            Fits::Bounds,
+        ),
+        (
+            "rounded rectangle with an elliptical corner",
+            Path::from_rrect(rrect_of(BOUNDS, elliptical_corners())),
+            |painter, paint| painter.draw_rrect(rrect_of(BOUNDS, elliptical_corners()), paint),
+            Fits::Bounds,
+        ),
+        (
+            "rounded superellipse",
+            Path::from_rsuperellipse(rsuperellipse_of(BOUNDS, circular_corners())),
+            |painter, paint| {
+                painter.draw_rsuperellipse(rsuperellipse_of(BOUNDS, circular_corners()), paint);
+            },
+            Fits::Bounds,
+        ),
+        (
+            "oval",
+            Path::oval(BOUNDS),
+            |painter, paint| painter.draw_oval(BOUNDS, paint),
+            Fits::Nothing,
+        ),
+        (
+            "circle",
+            Path::circle(Point::new(42.0, 32.0), 22.0),
+            |painter, paint| painter.draw_oval(CIRCLE, paint),
+            Fits::Nothing,
+        ),
+    ];
+    // The transform, whether a draw that fits the grid stays where its
+    // contour is under it, and whether it keeps the axes.
+    let transforms: [(&str, Transform, bool, bool); 4] = [
+        ("on the grid", |_| {}, true, true),
+        (
+            "off the grid",
+            |painter| painter.translate(Offset::new(0.4, 0.6)),
+            false,
+            true,
+        ),
+        (
+            "stretched",
+            |painter| painter.scale(1.25, 0.75),
+            false,
+            true,
+        ),
+        ("turned", turned, true, false),
+    ];
+    let fill = Paint::fill(Color::RED);
+    let mut stage = Stage::new((SIZE, SIZE));
+    for (name, path, draw, fits) in &shapes {
+        let contour = contour_of(path);
+        for (place, transform, keeps_its_place, upright) in transforms {
+            let what = format!("{name}, {place}");
+            let mut frame = |draw: &dyn Fn(&mut FramePainter)| {
+                stage
+                    .frame(|painter| {
+                        transform(painter);
+                        draw(painter);
+                    })
+                    .expect("the frame renders")
+            };
+            let of_path = frame(&|painter| painter.draw_path(path, &fill));
+            let of_shape = frame(&|painter| draw(painter, &fill));
+            let of_contour = frame(&|painter| painter.draw_path(&contour, &fill));
+            assert_eq!(
+                steady_work(of_path.work),
+                steady_work(of_shape.work),
+                "{what}"
+            );
+            assert_eq!(
+                of_path.work.render_passes, 1,
+                "{what}: one single-sample pass"
+            );
+            assert_eq!(
+                of_path.work.multisample_passes, 0,
+                "{what}: no four-sample pass"
+            );
+            assert_eq!(of_path.work.draws, 1, "{what}");
+            assert_eq!(
+                of_contour.work.render_passes, 1,
+                "{what}: one pass for the contour"
+            );
+            assert_eq!(
+                of_contour.work.multisample_passes, 1,
+                "{what}: a four-sample pass for the contour"
+            );
+            assert!(
+                of_path.pixels == of_shape.pixels,
+                "{what}: the shape's pixels"
+            );
+            if *fits != Fits::Nothing && !keeps_its_place {
+                continue;
+            }
+            // The area each pixel has inside the contour, from the 64
+            // samples of a clip to it.
+            let area = frame(&|painter| {
+                painter.clip_path_operation(&contour, Clip::AntiAlias, ClipOp::Intersect);
+                painter.draw_rect(Rect::from_ltrb(-200.0, -200.0, 400.0, 400.0), &fill);
+            });
+            let near = if *fits == Fits::Edges && upright {
+                0
+            } else {
+                FLATTENED + RAMP
+            };
+            let (mut covered, mut left) = (0, 0);
+            for at in 0..(SIZE * SIZE) as usize {
+                let (x, y) = (at % SIZE as usize, at / SIZE as usize);
+                let (shape, expected) = (of_path.pixels[at * 4], area.pixels[at * 4]);
+                assert!(
+                    shape.abs_diff(expected) <= near,
+                    "{what}, pixel ({x}, {y}): {shape} for the contour's {expected}"
+                );
+                covered += usize::from(expected == 255);
+                left += usize::from(expected == 0);
+            }
+            assert!(
+                covered > 1000 && left > 1000,
+                "{what}: the fill covers a part of the target and leaves a part: \
+                 {covered} covered, {left} left"
+            );
+        }
+    }
+}
+
+/// Any other paint of a path made as one shape reads its curves: a stroke,
+/// an aliased fill, a blend other than `SrcOver` and a shader draw what the
+/// contour of the path draws, pixel for pixel and pass for pass, off the
+/// grid, where the draw of a rectangle would fit its edges.
+#[test]
+fn any_other_paint_of_a_path_made_as_one_shape_reads_its_curves() {
+    let across = Shader::linear_gradient(
+        Offset::new(BOUNDS.left(), BOUNDS.top()),
+        Offset::new(BOUNDS.right(), BOUNDS.top()),
+        vec![Color::RED, Color::GREEN],
+        None,
+        TileMode::Clamp,
+    );
+    let paints: [(&str, Paint); 4] = [
+        ("a stroke", Paint::stroke(Color::RED, 3.0)),
+        (
+            "an aliased fill",
+            Paint::fill(Color::RED).with_anti_alias(false),
+        ),
+        (
+            "a blend other than SrcOver",
+            Paint::fill(Color::RED).with_blend_mode(BlendMode::Plus),
+        ),
+        ("a shader", Paint::fill(Color::RED).with_shader(across)),
+    ];
+    let shapes: [(&str, Path); 3] = [
+        ("rectangle", Path::rectangle(BOUNDS)),
+        (
+            "rounded rectangle",
+            Path::from_rrect(rrect_of(BOUNDS, circular_corners())),
+        ),
+        ("oval", Path::oval(BOUNDS)),
+    ];
+    let mut stage = Stage::new((SIZE, SIZE));
+    for (shape, path) in &shapes {
+        let contour = contour_of(path);
+        for (name, paint) in &paints {
+            let mut frame = |path: &Path| {
+                stage
+                    .frame(|painter| {
+                        painter.translate(Offset::new(0.4, 0.6));
+                        painter.draw_path(path, paint);
+                    })
+                    .expect("the frame renders")
+            };
+            let of_path = frame(path);
+            let of_contour = frame(&contour);
+            assert_eq!(
+                steady_work(of_path.work),
+                steady_work(of_contour.work),
+                "{shape}, {name}"
+            );
+            assert!(
+                of_path.pixels == of_contour.pixels,
+                "{shape}, {name}: the contour's pixels"
+            );
+            assert!(
+                of_path
+                    .pixels
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .any(|pixel| pixel[0] > 0),
+                "{shape}, {name}: the paint draws"
+            );
+        }
+    }
+}
+
+/// A `Material` fills its surface with the path of its shape and clips its
+/// child to the same path. Whatever the shape and wherever it stands, the
+/// clip covers what the fill covers: both on the device grid for a rectangle
+/// and a rounded shape the direct fill draws, both where the path stands
+/// for the others (ADR-0425 §4). A rectangle's two coverages are equal on
+/// the axes. A curve's, and a turned edge's, differ by what the fill and the
+/// clip each resolve of one pixel: the ramp of a shape's antialiasing, and
+/// the four samples of a tessellated pass.
+///
+/// Red-check: with the clip of a rounded rectangle whose radii exceed its
+/// sides fitted to the grid, pixel (16, 10) off the grid diverges from its
+/// tessellated fill; with the fill of a rectangle left on the path route,
+/// pixel (12, 10) reads a clip of 0 over a fill of 64.
+#[test]
+fn a_path_made_as_one_shape_is_clipped_where_its_fill_ends() {
+    type Transform = fn(&mut FramePainter);
+    /// A fill by the shape's own draw against its clip, where either has a
+    /// curve or a turned edge.
+    const DRAWN: u8 = FLATTENED + RAMP;
+    /// A fill by a four-sample tessellated pass against the clip of its shape.
+    const TESSELLATED: u8 = FOUR_SAMPLES + FLATTENED;
+    // The path, and how far the coverage of its clip may stand from the
+    // coverage of its fill: on the axes, and turned.
+    let shapes: [(&str, Path, u8, u8); 10] = [
+        ("rectangle", Path::rectangle(BOUNDS), 0, DRAWN),
+        (
+            "rounded rectangle",
+            Path::from_rrect(rrect_of(BOUNDS, circular_corners())),
+            DRAWN,
+            DRAWN,
+        ),
+        (
+            "rounded superellipse",
+            Path::from_rsuperellipse(rsuperellipse_of(BOUNDS, circular_corners())),
+            DRAWN,
+            DRAWN,
+        ),
+        (
+            "rounded rectangle with an elliptical corner",
+            Path::from_rrect(rrect_of(BOUNDS, elliptical_corners())),
+            DRAWN,
+            DRAWN,
+        ),
+        (
+            "rounded rectangle, four elliptical corners",
+            Path::from_rrect(rrect_of(BOUNDS, four_elliptical_corners())),
+            DRAWN,
+            DRAWN,
+        ),
+        (
+            "rounded rectangle, four elliptical corners past its sides",
+            Path::from_rrect(rrect_of(BOUNDS, four_elliptical_corners_past_sides())),
+            TESSELLATED,
+            TESSELLATED,
+        ),
+        (
+            "rounded rectangle whose radii pass its sides",
+            Path::from_rrect(RRect::from_rect_circular(BOUNDS, 80.0)),
+            TESSELLATED,
+            TESSELLATED,
+        ),
+        (
+            "rounded superellipse with an elliptical corner",
+            Path::from_rsuperellipse(rsuperellipse_of(BOUNDS, elliptical_corners())),
+            TESSELLATED,
+            TESSELLATED,
+        ),
+        ("oval", Path::oval(BOUNDS), DRAWN, DRAWN),
+        (
+            "circle",
+            Path::circle(Point::new(42.0, 32.0), 22.0),
+            DRAWN,
+            DRAWN,
+        ),
+    ];
+    // The transform, and whether it keeps the axes.
+    let transforms: [(&str, Transform, bool); 4] = [
+        ("on the grid", |_| {}, true),
+        (
+            "off the grid",
+            |painter| painter.translate(Offset::new(0.4, 0.6)),
+            true,
+        ),
+        (
+            "scaled, off the grid",
+            |painter| {
+                painter.scale(1.25, 1.5);
+                painter.translate(Offset::new(0.3, 0.2));
+            },
+            true,
+        ),
+        ("turned", turned, false),
+    ];
+    let everywhere = Rect::from_ltrb(-200.0, -200.0, 400.0, 400.0);
+    let mut stage = Stage::new((SIZE * 2, SIZE * 2));
+    for (name, path, on_the_axes, when_turned) in &shapes {
+        for (place, transform, upright) in transforms {
+            let what = format!("{name}, {place}");
+            let near = if upright { *on_the_axes } else { *when_turned };
+            let filled = stage
+                .frame(|painter| {
+                    transform(painter);
+                    painter.draw_path(path, &Paint::fill(Color::RED));
+                })
+                .expect("the fill renders");
+            let clipped = stage
+                .frame(|painter| {
+                    transform(painter);
+                    painter.clip_path_operation(path, Clip::AntiAlias, ClipOp::Intersect);
+                    painter.draw_rect(everywhere, &Paint::fill(Color::RED));
+                })
+                .expect("the clipped child renders");
+            let (mut covered, mut left) = (0, 0);
+            for at in 0..(SIZE * SIZE * 4) as usize {
+                let (x, y) = (at % (SIZE * 2) as usize, at / (SIZE * 2) as usize);
+                let (fill, clip) = (filled.pixels[at * 4], clipped.pixels[at * 4]);
+                assert!(
+                    clip.abs_diff(fill) <= near,
+                    "{what}, pixel ({x}, {y}): a clip of {clip} over a fill of {fill}"
+                );
+                covered += usize::from(fill == 255);
+                left += usize::from(fill == 0);
+            }
+            assert!(
+                covered > 1000 && left > 1000,
+                "{what}: the fill covers a part of the target and leaves a part: \
+                 {covered} covered, {left} left"
+            );
+        }
+    }
+}
+
+/// The clip of a `Material` cuts where its fill ends when the two stand off
+/// the grid, for a rectangle and for a rounded rectangle the direct fill
+/// draws: both fit their bounds to it (ADR-0425 §4), so the child covers the
+/// surface to its last column and nothing of the surface's colour is left
+/// beside it. The fill runs from 12.3 to 72.3 by 10.6 to 54.6 and fits to
+/// 12, 72, 11 and 55.
+///
+/// Red-check: a clip left at the contour covers six of the eight sample
+/// columns of column 12 and keeps 64 of the fill's red there: row 25 reads
+/// (64, 191, 0) for the content's green. A rectangle's fill left on the path
+/// route runs three tenths into column 72, past its clip, which reads
+/// (128, 0, 0) for black.
+#[test]
+fn a_material_clips_where_its_fill_ends_off_the_grid() {
+    let shapes = [
+        ("rectangle", Path::rectangle(BOUNDS)),
+        (
+            "rounded rectangle",
+            Path::from_rrect(RRect::from_rect_circular(BOUNDS, 9.5)),
+        ),
+        (
+            "rounded rectangle with an elliptical corner",
+            Path::from_rrect(rrect_of(BOUNDS, elliptical_corners())),
+        ),
+    ];
+    let mut stage = Stage::new((SIZE, SIZE));
+    for (name, path) in shapes {
+        let frame = stage
+            .frame(|painter| {
+                painter.translate(Offset::new(0.3, 0.6));
+                painter.draw_path(&path, &Paint::fill(Color::RED));
+                painter.clip_path_operation(&path, Clip::AntiAlias, ClipOp::Intersect);
+                painter.draw_rect(
+                    Rect::from_ltrb(-100.0, -100.0, 200.0, 200.0),
+                    &Paint::fill(Color::GREEN),
+                );
+            })
+            .expect("the frame renders");
+        let at = |x: u32, y: u32| pixel_at(&frame.pixels, SIZE, x, y);
+        // Clear of the corners: their curves end within 20 horizontally and 14 vertically.
+        for y in 25..40 {
+            assert_eq!(at(11, y), BLACK, "{name}: left of the fill, row {y}");
+            assert_eq!(at(12, y), GREEN, "{name}: first column, row {y}");
+            assert_eq!(at(71, y), GREEN, "{name}: last column, row {y}");
+            assert_eq!(at(72, y), BLACK, "{name}: right of the fill, row {y}");
+        }
+        for x in 30..50 {
+            assert_eq!(at(x, 10), BLACK, "{name}: above the fill, column {x}");
+            assert_eq!(at(x, 11), GREEN, "{name}: first row, column {x}");
+            assert_eq!(at(x, 54), GREEN, "{name}: last row, column {x}");
+            assert_eq!(at(x, 55), BLACK, "{name}: below the fill, column {x}");
+        }
+    }
+}
+
+/// A phone screen at a ratio of 2.
+const SCREEN: (u32, u32) = (780, 1600);
+const CARDS: usize = 12;
+
+/// The cards of the screen in logical pixels, two a row: 170 by 120, which
+/// is 340 by 240 device pixels.
+fn cards() -> [Rect<f64>; CARDS] {
+    std::array::from_fn(|card| {
+        let (column, row) = ((card % 2) as f64, (card / 2) as f64);
+        Rect::from_xywh(15.0 + column * 190.0, 10.0 + row * 130.0, 170.0, 120.0)
+    })
+}
+
+/// The path of a `Material`'s shape, by which it fills its surface and clips
+/// its child: a rounded rectangle with corners of 28, which is 56 device
+/// pixels.
+fn material_shape(card: Rect<f64>) -> Path {
+    Path::from_rrect(RRect::from_rect_circular(card, 28.0))
+}
+
+/// What a `Material` paints: its surface, then its child clipped,
+/// antialiased, to the path of its shape. The child covers the surface.
+fn paint_material(painter: &mut FramePainter, shape: &Path, child: Rect<f64>) {
+    painter.draw_path(shape, &Paint::fill(Color::RED));
+    painter.save();
+    painter.clip_path_operation(shape, Clip::AntiAlias, ClipOp::Intersect);
+    painter.draw_rect(child, &Paint::fill(Color::GREEN));
+    painter.restore();
+}
+
+/// The device pixels of a card of the screen: left, top, right, bottom.
+fn device_edges(card: &Rect<f64>) -> [u32; 4] {
+    [card.left(), card.top(), card.right(), card.bottom()].map(|logical| (logical * 2.0) as u32)
+}
+
+/// A phone screen of twelve cards, each a `Material` with a rounded shape,
+/// is drawn in the frame's one content pass, reads no clip mask and admits
+/// no clip membership work: the path is a rounded rectangle with circular
+/// corners, which each surface is an instance of and each child's draw
+/// carries in its own slot.
+///
+/// Red-check: with the clip's path left a contour, a mask walks 64 samples
+/// of each of its edges for every pixel of a card, and the frame is refused
+/// at its third card (`PreparedResourceLimit`, cumulative clip membership
+/// work).
+#[test]
+fn a_screen_of_material_cards_reads_no_clip_mask() {
+    let mut stage = Stage::new(SCREEN);
+    let frame = stage
+        .frame(|painter| {
+            painter.scale(2.0, 2.0);
+            for card in &cards() {
+                paint_material(painter, &material_shape(*card), *card);
+            }
+        })
+        .expect("a screen of cards renders");
+    assert_eq!(frame.work.clip_masks, 0, "{:?}", frame.work);
+    assert_eq!(frame.clip_work, 0, "no mask, no membership work");
+    assert_eq!(
+        frame.work.render_passes, 1,
+        "one single-sample pass: {:?}",
+        frame.work
+    );
+    assert_eq!(
+        frame.work.multisample_passes, 0,
+        "no four-sample pass: {:?}",
+        frame.work
+    );
+    let at = |x: u32, y: u32| pixel_at(&frame.pixels, SCREEN.0, x, y);
+    for (index, card) in cards().iter().enumerate() {
+        let [left, top, right, bottom] = device_edges(card);
+        assert_eq!(at(left + 170, top + 120), GREEN, "card {index}: its centre");
+        assert_eq!(at(left, top + 120), GREEN, "card {index}: its first column");
+        assert_eq!(
+            at(right - 1, top + 120),
+            GREEN,
+            "card {index}: its last column"
+        );
+        assert_eq!(at(left + 170, top), GREEN, "card {index}: its first row");
+        assert_eq!(
+            at(left + 170, bottom - 1),
+            GREEN,
+            "card {index}: its last row"
+        );
+        assert_eq!(at(left - 1, top + 120), BLACK, "card {index}: left of it");
+        assert_eq!(at(right, top + 120), BLACK, "card {index}: right of it");
+        // 16 from the corner on each axis is 40 from the centre of its curve
+        // on each, 56.6 from the centre: past a radius of 56. 20 is inside.
+        for (x, y, inside) in [
+            (left + 15, top + 15, left + 20),
+            (right - 16, top + 15, right - 21),
+            (left + 15, bottom - 16, left + 20),
+            (right - 16, bottom - 16, right - 21),
+        ] {
+            assert_eq!(at(x, y), BLACK, "card {index}: past the curve, ({x}, {y})");
+            assert_eq!(
+                at(inside, if y < top + 120 { top + 20 } else { bottom - 21 }),
+                GREEN,
+                "card {index}: inside the curve by ({x}, {y})"
+            );
+        }
+    }
+}
+
+/// The same screen of rectangular surfaces, the shape a `Material` has
+/// unless it is given another, a fifth of a logical pixel off the grid as a
+/// scrolled list stands: one single-sample content pass and no mask, and
+/// every surface ends on a pixel boundary under its child.
+///
+/// Red-check: with a path's fill left on the path route, the surfaces are
+/// tessellated into a four-sample pass (`multisample_passes == 1`) where this
+/// expects none.
+#[test]
+fn a_screen_of_rectangular_materials_is_one_pass() {
+    let mut stage = Stage::new(SCREEN);
+    let frame = stage
+        .frame(|painter| {
+            painter.scale(2.0, 2.0);
+            painter.translate(Offset::new(0.0, 0.2));
+            for card in &cards() {
+                paint_material(
+                    painter,
+                    &Path::from_rrect(RRect::from_rect_circular(*card, 0.0)),
+                    *card,
+                );
+            }
+        })
+        .expect("a screen of rectangular surfaces renders");
+    assert_eq!(
+        frame.work.render_passes, 1,
+        "one single-sample pass: {:?}",
+        frame.work
+    );
+    assert_eq!(
+        frame.work.multisample_passes, 0,
+        "no four-sample pass: {:?}",
+        frame.work
+    );
+    assert_eq!(frame.work.clip_masks, 0, "{:?}", frame.work);
+    assert_eq!(frame.clip_work, 0, "no mask, no membership work");
+    let at = |x: u32, y: u32| pixel_at(&frame.pixels, SCREEN.0, x, y);
+    for (index, card) in cards().iter().enumerate() {
+        // 0.2 logical pixels down is 0.4 device pixels: every row fits back.
+        let [left, top, right, bottom] = device_edges(card);
+        for (x, y, expected, place) in [
+            (left, top, GREEN, "its first pixel"),
+            (right - 1, bottom - 1, GREEN, "its last pixel"),
+            (left - 1, top + 120, BLACK, "left of it"),
+            (right, top + 120, BLACK, "right of it"),
+            (left + 170, top - 1, BLACK, "above it"),
+            (left + 170, bottom, BLACK, "below it"),
+        ] {
+            assert_eq!(at(x, y), expected, "card {index}: {place}, ({x}, {y})");
+        }
+    }
+}
+
+/// The same screen with each card's clip between two others, as a scrolling
+/// list nests them (a hard clip to the viewport above each `Material`, and a
+/// hard clip to the content inside it, 4 in from the card), resolves one mask
+/// a card within a fortieth of the clip membership work a frame admits
+/// (`GpuResources::admit_clip_work`, 1 000 000 000).
+///
+/// A mask that reads the shape samples only what the content's clip leaves
+/// of the four corner boxes, 48 by 48 device pixels each: 64 samples of each
+/// of the three clips there, and one for each other pixel of the content's
+/// 324 by 224.
+///
+/// Red-check: with the path left a contour the mask has no pixel it answers
+/// without sampling, and the frame is refused at its fourth card.
+#[test]
+fn a_screen_of_nested_material_clips_fits_the_clip_work_of_a_frame() {
+    /// A fortieth of what a frame admits.
+    const WORK: usize = 25_000_000;
+    let fill = Paint::fill(Color::RED);
+    let mut stage = Stage::new(SCREEN);
+    let frame = stage
+        .frame(|painter| {
+            painter.scale(2.0, 2.0);
+            painter.clip_rect_operation(
+                Rect::from_ltrb(0.0, 0.0, 390.0, 800.0),
+                Clip::HardEdge,
+                ClipOp::Intersect,
+            );
+            for card in &cards() {
+                painter.save();
+                painter.clip_path_operation(
+                    &material_shape(*card),
+                    Clip::AntiAlias,
+                    ClipOp::Intersect,
+                );
+                painter.clip_rect_operation(card.inset(4.0), Clip::HardEdge, ClipOp::Intersect);
+                painter.draw_rect(*card, &fill);
+                painter.restore();
+            }
+        })
+        .expect("a screen of nested clips fits the frame's clip work");
+    assert_eq!(
+        frame.work.clip_masks, CARDS as u64,
+        "one mask a card: {:?}",
+        frame.work
+    );
+    assert_eq!(
+        frame.clip_work,
+        CARDS * (4 * 48 * 48 * 64 * 3 + (324 * 224 - 4 * 48 * 48)),
+        "64 samples of three clips in the corner boxes and one for each other pixel"
+    );
+    assert!(frame.clip_work <= WORK, "{} of {WORK}", frame.clip_work);
+    let at = |x: u32, y: u32| pixel_at(&frame.pixels, SCREEN.0, x, y);
+    for (index, card) in cards().iter().enumerate() {
+        let [left, top, right, bottom] = device_edges(card);
+        assert_eq!(at(left + 170, top + 120), RED, "card {index}: its centre");
+        assert_eq!(
+            at(left + 8, top + 120),
+            RED,
+            "card {index}: the content's first column"
+        );
+        assert_eq!(
+            at(left + 7, top + 120),
+            BLACK,
+            "card {index}: left of the content"
+        );
+        assert_eq!(
+            at(right - 9, top + 120),
+            RED,
+            "card {index}: the content's last column"
+        );
+        assert_eq!(
+            at(right - 8, top + 120),
+            BLACK,
+            "card {index}: right of the content"
+        );
+        assert_eq!(
+            at(left + 170, bottom - 9),
+            RED,
+            "card {index}: the content's last row"
+        );
+        assert_eq!(
+            at(left + 170, bottom - 8),
+            BLACK,
+            "card {index}: below the content"
+        );
+        // Inside the content and past the card's curve.
+        for (x, y) in [
+            (left + 15, top + 15),
+            (right - 16, top + 15),
+            (left + 15, bottom - 16),
+            (right - 16, bottom - 16),
+        ] {
+            assert_eq!(at(x, y), BLACK, "card {index}: past the curve, ({x}, {y})");
+        }
+    }
+}
+
+/// Three clips in one frame, each to the path of a circle or of an oval, cut
+/// at the contours of those paths, antialiased and hard, on the grid, off
+/// it, stretched and turned. Their runs do not overlap, so a frame on the
+/// axes takes the early-Z path (ADR-0427 §3): both a circle (circular slot)
+/// and an oval (elliptical slot, `clip_geometry::rrect_slot`) are carried in
+/// each draw's per-draw clip slot and read no mask. In a turned frame each
+/// reads its mask, resolved from the shape for a sixtieth or less of the clip
+/// work its contour takes edge by edge.
+///
+/// Red-check: with a clip to a path left at its contour, both circles and
+/// ovals on the axes resolve three masks where this expects none.
+#[test]
+fn several_circle_and_oval_path_clips_in_a_frame_cut_at_their_contours() {
+    const SIZE: (u32, u32) = (400, 300);
+    const BOXES: [Rect<f64>; 3] = [
+        Rect::from_ltrb(15.0, 10.0, 185.0, 130.0),
+        Rect::from_ltrb(205.0, 10.0, 375.0, 130.0),
+        Rect::from_ltrb(15.0, 140.0, 185.0, 260.0),
+    ];
+    type Shape = fn(Rect<f64>) -> Path;
+    type Transform = fn(&mut FramePainter);
+    let shapes: [(&str, Shape); 2] = [
+        ("circle", |within| Path::circle(within.center(), 52.0)),
+        ("oval", Path::oval),
+    ];
+    // The transform, and whether its runs stay on the axes, where early-Z
+    // takes them.
+    let transforms: [(&str, Transform, bool); 4] = [
+        ("on the grid", |_| {}, true),
+        (
+            "off the grid",
+            |painter| painter.translate(Offset::new(0.3, 0.6)),
+            true,
+        ),
+        ("stretched", |painter| painter.scale(1.25, 0.75), true),
+        (
+            "turned",
+            |painter| {
+                painter.translate(Offset::new(60.0, -20.0));
+                painter.rotate(0.2);
+            },
+            false,
+        ),
+    ];
+    let fill = Paint::fill(Color::RED);
+    let mut stage = Stage::new(SIZE);
+    for (name, shape) in shapes {
+        for (place, transform, upright) in transforms {
+            let mut clipped = |contour: bool, clip: Clip| {
+                stage
+                    .frame(|painter| {
+                        transform(painter);
+                        for within in BOXES {
+                            let path = shape(within);
+                            let path = if contour { contour_of(&path) } else { path };
+                            painter.save();
+                            painter.clip_path_operation(&path, clip, ClipOp::Intersect);
+                            // Past the shape on every side: where a turned draw
+                            // feathers its own edge, the clip has cut it away.
+                            painter.draw_rect(within.inflate(4.0, 4.0), &fill);
+                            painter.restore();
+                        }
+                    })
+                    .expect("the clipped frame renders")
+            };
+            let reference = clipped(true, Clip::AntiAlias);
+            let soft = clipped(false, Clip::AntiAlias);
+            let hard = clipped(false, Clip::HardEdge);
+            let what = format!("{name}, {place}");
+            let in_slot = upright;
+            let masks = if in_slot { 0 } else { BOXES.len() as u64 };
+            // A mask reads the area a pixel has inside the shape; a slot adds its ramp.
+            let near = if in_slot { FLATTENED + RAMP } else { FLATTENED };
+            assert_eq!(soft.work.clip_masks, masks, "{what}: {:?}", soft.work);
+            assert_eq!(hard.work.clip_masks, masks, "{what}, hard: {:?}", hard.work);
+            // A mask of the shape tests a sample against one curve, a mask
+            // of its contour against every edge: sixty or more here.
+            assert!(
+                soft.clip_work * 60 <= reference.clip_work,
+                "{what}: {} of clip work for the contour's {}",
+                soft.clip_work,
+                reference.clip_work
+            );
+            assert_eq!(soft.clip_work == 0, in_slot, "{what}: {}", soft.clip_work);
+            let coverage = |frame: &Rendered, at: usize| frame.pixels[at * 4];
+            let (mut covered, mut left) = (0, 0);
+            for at in 0..(SIZE.0 * SIZE.1) as usize {
+                let (x, y) = (at % SIZE.0 as usize, at / SIZE.0 as usize);
+                let expected = coverage(&reference, at);
+                assert!(
+                    coverage(&soft, at).abs_diff(expected) <= near,
+                    "{what}, pixel ({x}, {y}): antialiased {} for the contour's {expected}",
+                    coverage(&soft, at),
+                );
+                if expected >= 255 - FLATTENED {
+                    assert_eq!(coverage(&hard, at), 255, "{what}, pixel ({x}, {y}): hard");
+                    covered += 1;
+                }
+                if expected <= FLATTENED {
+                    assert_eq!(coverage(&hard, at), 0, "{what}, pixel ({x}, {y}): hard");
+                    left += 1;
+                }
+            }
+            assert!(
+                covered > 5000 && left > 5000,
+                "{what}: the clips cover a part of the target and leave a part: \
+                 {covered} covered, {left} left"
+            );
+        }
+    }
+}

@@ -51,7 +51,7 @@ pub enum PathCommand {
 
 /// The shape a path was constructed as, while nothing else has been added to it.
 ///
-/// Analytic fill and shadow routes read it through [`Path::rect_hint`], [`Path::oval_hint`],
+/// Analytic fill, shadow and clip routes read it through [`Path::rect_hint`], [`Path::oval_hint`],
 /// [`Path::rrect_hint`], and [`Path::rsuperellipse_hint`]; any edit after construction clears it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]

@@ -31,10 +31,9 @@ impl LayerDispatcher<'_> {
                 }
             }
             Layer::ClipSuperellipse(layer) => {
-                // The squircle goes to the shaper of squircles, not through a
-                // tessellated path: `push_clip_path` clips to the path's
-                // bounding box, which for a squircle is its outer rect, not the
-                // shape, so this routing is what earns the corners.
+                // The superellipse clips by its own operation, whose mask node
+                // evaluates the curve at each sample; a path of it is flattened
+                // only when its corners are not ones the direct fill draws.
                 if layer.is_clipping() {
                     self.push_clip_rsuperellipse(layer.clip_superellipse(), layer.clip_behavior());
                 }
