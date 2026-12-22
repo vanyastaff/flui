@@ -1705,7 +1705,7 @@ Each CI run takes one of three lanes. The `plan` job picks it with a shell step
 
 - **Wide lane**: every pull request that is not documentation alone runs
   `deps`, `clippy`, `test` and `doc`, in parallel, over the whole workspace, and
-  compiles for no other target (ADR-0375, ADR-0483). `clippy`, `test` and `doc` start once
+  compiles for no other target (ADR-0375, ADR-0484). `clippy`, `test` and `doc` start once
   `plan` has picked the lane, beside `checks`. `deps`' advisories only report
   on a pull request and block on main, because a new RustSec entry can fail a
   commit that passed the day before (ADR-0376).

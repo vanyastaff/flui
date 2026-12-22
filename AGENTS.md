@@ -198,7 +198,7 @@ conversation:
   its features, examples, shaders and tooling and its checks green, and then repeated across
   the rest.
 - Commits are `area: what changed`. On a pull request `ci.yml` runs one fixed gate, `clippy`, `test`
-  and `doc` on Linux (ADR-0483): main checks wasm32, type-checks the Windows, macOS, iOS and Android
+  and `doc` on Linux (ADR-0484): main checks wasm32, type-checks the Windows, macOS, iOS and Android
   backends and runs the nested, compile-fail and feature-gated suites, the sizes and miri,
   and Windows, macOS, the iOS Simulator and an Android emulator run nightly on main
   (`nightly-platforms.yml`). So a change to a native backend, a shader or a trybuild case is run

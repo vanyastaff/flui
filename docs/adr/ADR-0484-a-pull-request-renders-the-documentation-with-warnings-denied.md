@@ -1,4 +1,4 @@
-# ADR-0483: A pull request renders the workspace's documentation with warnings denied
+# ADR-0484: A pull request renders the workspace's documentation with warnings denied
 
 - **Status:** Accepted (2026-12-22)
 - **Date:** 2026-12-22

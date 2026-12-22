@@ -12,7 +12,7 @@
   reader confirms it:
   ADR-0082, ADR-0089, ADR-0098, ADR-0151, ADR-0266, ADR-0280, ADR-0304, ADR-0305, ADR-0311,
   ADR-0312, ADR-0322, ADR-0323, ADR-0327, ADR-0329, ADR-0330, ADR-0331, ADR-0368.
-- **Superseded-by:** [ADR-0483](ADR-0483-a-pull-request-renders-the-documentation-with-warnings-denied.md)
+- **Superseded-by:** [ADR-0484](ADR-0484-a-pull-request-renders-the-documentation-with-warnings-denied.md)
   for §1 only for the list of jobs: a pull request runs `doc` too.
   [ADR-0376](ADR-0376-ci-decides-its-lane-in-the-workflow-and-a-pull-request-names-no-expectations.md)
   for the Confirmation only: the `ci` job's rule is a shell step, not `cargo xtask ci-verify`.

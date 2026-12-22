@@ -3,7 +3,7 @@ name: CI
 # Runtime CI runs on Linux. A pull request that compiles anything runs the
 # Linux gate (clippy, test, doc); main, the merge queue and a manual run add every
 # other check: the nested, feature-gated and compile-fail suites, wasm32,
-# the platform typechecks, the sizes, miri (ADR-0375, ADR-0483); perf.yml holds
+# the platform typechecks, the sizes, miri (ADR-0375, ADR-0484); perf.yml holds
 # the perf baselines on request. This
 # workflow compiles no other target for a pull request: what a change breaks there
 # shows on main, and nightly-platforms.yml runs each host's suites.
@@ -1228,7 +1228,7 @@ jobs:
   # ─────────────────────────────────────────────────────────────────────────
   # doc: every crate's documentation with private items, warnings denied. No
   # lint of rustc or clippy reads an intra-doc link, and a rename breaks the
-  # ones that name the old path, so pull requests run it too (ADR-0483).
+  # ones that name the old path, so pull requests run it too (ADR-0484).
   # Linux only: the documentation is the same on every host.
   # ─────────────────────────────────────────────────────────────────────────
   doc:
