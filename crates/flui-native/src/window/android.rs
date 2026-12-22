@@ -798,7 +798,7 @@ impl host::Window<AndroidLoop> for AndroidWindow {
             crate::owner::android::window_delivery(
                 handler,
                 input_capabilities(owner.api, owner.java_view.is_ready()),
-                owner.frames.counter(),
+                owner.frames.clone(),
             ),
         ));
         window

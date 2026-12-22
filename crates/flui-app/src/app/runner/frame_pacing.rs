@@ -196,10 +196,10 @@ impl PendingWork {
 /// outcome: `needs_redraw`, a requested frame, or dirty
 /// pipeline/build work left over from the frame that just ran.
 ///
-/// This only feeds [`FallbackWake`]'s deferral decision below —
-/// it cannot itself wake anything. A `ControlFlow::Wait` loop only wakes on
-/// an actual `wake_frame()`/platform `request_redraw()` call or external
-/// input; a dropped/errored frame's retry wake comes from
+/// This only feeds [`FallbackWake`]'s deferral decision below: it cannot
+/// itself wake anything. A loop with nothing due blocks until a frame is asked
+/// for (`wake_frame()`, the window's `request_redraw()`) or input comes; a
+/// dropped/errored frame's retry wake comes from
 /// `render_frame_entered`'s `retry_needed` path, not from this function.
 ///
 /// The pending-work leg matters when a frame that left dirty pipeline/build
@@ -367,11 +367,11 @@ pub(super) struct FallbackGate {
 /// The bound is a deadline, not a sleep: after a pump that ran the
 /// pipeline for a requested frame and presented nothing, the next produce
 /// is deferred to `last_present + FALLBACK_PERIOD_FRACTION × period` via
-/// the platform's wake-deadline hook (`ControlFlow::WaitUntil`), the loop
+/// the deadline the loop asks for (`AppHandler::wake_deadline`), the loop
 /// stays responsive to input meanwhile, and the deadline is one-shot:
 /// consumed by the wake it brings, or cleared once it has passed without
-/// one (a hidden Wayland surface never delivers that wake — its redraw is
-/// withheld until the compositor resumes — and a past deadline handed back
+/// one (a hidden Wayland surface never delivers that wake: its redraw is
+/// withheld until the compositor resumes, and a past deadline handed back
 /// to the loop's wake query again and again would be the busy-spin ADR-0044 §7
 /// measured, not a wake).
 ///
@@ -528,15 +528,15 @@ impl FallbackWake {
     /// the very iteration it expires, BEFORE the redraw its poke queues has
     /// been dispatched. A version of
     /// this method that cleared a just-passed deadline destroyed it in
-    /// that window: the hook then answered `None`, the loop parked in
-    /// `ControlFlow::Wait`, the poke never happened, and — because a
-    /// pending deferral suppresses the UI runtime's own redraw echo — nothing
-    /// woke the loop again. Measured on a real 164.89 Hz X11 session: the
+    /// that window: the hook then answered `None`, the loop blocked with no
+    /// deadline, the poke never happened, and nothing woke the loop again,
+    /// because a pending deferral suppresses the UI runtime's own redraw echo.
+    /// Measured on a real 164.89 Hz X11 session: the
     /// animation froze mid-flight, `next_wake` observing the deadline 5 µs
     /// late, and stayed frozen for the rest of the run.
     ///
     /// A deadline already behind `now` is therefore still reported, the first
-    /// time as `now` (so `WaitUntil` fires immediately) — that IS the wake
+    /// time as `now` (so the loop's wait ends at once): that IS the wake
     /// being asked for, and `gate` consumes it exactly once when the frame
     /// callback it pokes finally runs. Until it does, each further query
     /// reports the instant a full period after that first report, a future

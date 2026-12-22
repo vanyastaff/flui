@@ -35,6 +35,18 @@ fn main() {
                 x11_host
             )
         },
+        // A native host whose windows can stand on a display the last sample
+        // lacks and which reads the displays again for it: X11 hears of each
+        // display from the server, and a page has one.
+        misses_displays: {
+            any(
+                windows,
+                target_os = "macos",
+                target_os = "ios",
+                target_os = "android",
+                wayland_host
+            )
+        },
         // A Linux host whose loop reads the session's own sources: the
         // Settings portal, logind and memory pressure. A Linux host joins it
         // here by its feature.

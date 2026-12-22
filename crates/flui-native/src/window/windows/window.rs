@@ -417,7 +417,7 @@ impl WindowsWindow {
         handler: Rc<dyn flui_platform::WindowHandler>,
         windows: Rc<WindowSet>,
         app_hooks: Rc<RefCell<AppHooks>>,
-        frames: Rc<crate::owner::windows::FrameCount>,
+        frames: crate::owner::windows::FrameCount,
         exit_policy: crate::owner::windows::control::ExitPolicyRequest,
         displays: Arc<dyn crate::owner::windows::HostDisplays>,
         notices: Rc<dyn crate::owner::notices::NoticeChannel>,
@@ -543,7 +543,7 @@ impl WindowsWindow {
             let delivery = Rc::new(WindowDelivery::counting_frames(
                 handler,
                 flui_platform::input::capabilities::InputCapabilities::UNAVAILABLE,
-                frames.counter(),
+                frames.clone(),
             ));
             // What the window posts to itself goes to the owner thread's
             // queue, and from the owner's next turn when the queue refuses it;
@@ -651,7 +651,7 @@ impl WindowsWindow {
                         Rc::clone(&app_hooks.borrow().app),
                         Rc::downgrade(&windows)
                             as std::rc::Weak<dyn crate::owner::windows::ClassWindows>,
-                        Rc::clone(&frames),
+                        frames,
                         std::sync::Weak::clone(&app_hooks.borrow().signal),
                     ),
                     Rc::clone(&modal_loops),
@@ -2272,7 +2272,7 @@ impl Drop for WindowsWindow {
 
             // Leave the tracked windows; the entry drops after the set's lock
             // is released.
-            let _removed = self.windows.remove(self.hwnd, self.identity);
+            let _removed = self.windows.remove(self.window_id);
         }
     }
 }

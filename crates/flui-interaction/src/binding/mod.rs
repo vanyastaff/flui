@@ -1518,9 +1518,9 @@ impl GestureBinding {
     }
 
     /// The earliest event time any armed recognizer deadline in this
-    /// binding's arena will fire at, if any (ADR-0207 §2) — the wake
+    /// binding's arena will fire at, if any (ADR-0207 §2): the wake
     /// counterpart of [`has_pending_deadlines`](Self::has_pending_deadlines).
-    /// A host computing a platform `ControlFlow::WaitUntil` target reads this so a
+    /// A host answering when its loop wakes next reads this so a
     /// presentation with nothing else scheduled (no dirty tree, no running
     /// animation) still wakes at the right instant to resolve an in-flight
     /// long-press/double-tap deadline, rather than only lazily on the next

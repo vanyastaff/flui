@@ -372,7 +372,7 @@ pub(crate) struct SceneDelivery {
     pub(crate) handler: Rc<dyn flui_platform::WindowHandler>,
     /// The loop's frame count, raised once per frame the handler ran
     /// (produced, failed or unwound); a declined frame leaves it.
-    pub(crate) frames: Arc<std::sync::atomic::AtomicU64>,
+    pub(crate) frames: FrameCount,
 }
 
 /// An iOS window as the features beside it reach it (ADR-0151 §3), on the
@@ -1343,7 +1343,7 @@ impl IOSLoop {
                 (self.view_touches)(),
                 SceneDelivery {
                     handler,
-                    frames: self.frames.counter(),
+                    frames: self.frames.clone(),
                 },
             );
             let admitted = {

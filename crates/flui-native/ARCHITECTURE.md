@@ -998,6 +998,14 @@ trait depends on `flui-platform` instead.
     `owner::linux::wayland::LoopWindow` and `owner::linux::x11::LoopWindows`
     (what the Wayland and X11 loops ask of the windows they hold); and
     `owner::headless::TrackedWindows`.
+  - **The windows a desktop loop holds** are an
+    `owner::window_roster::WindowRoster`, by id, on X11, Wayland, Win32 and
+    AppKit alike. A loop asks its windows something on every turn, and what a
+    window does with it may open or close any of them, so a walk borrows the
+    roster only to take its next step: it copies no list, passes over a window
+    that closed meanwhile and leaves one that opened to the next walk
+    (`a_walk_meets_the_windows_open_when_it_began_and_still_open`), and a
+    window drops with the roster free (`a_window_drops_with_the_roster_free`).
   - The Win32 window-thread affinity rules (`owner::hwnd_affinity`) are
     owner machinery: the owner control and the loop apply them as the
     window does; they sit beside the Win32 loop, under `cfg(any(windows,
@@ -1822,9 +1830,10 @@ trait depends on `flui-platform` instead.
     committed (`a_command_acts_on_the_window_as_it_is_now`,
     `a_window_minimized_as_it_hears_its_show_stays_minimized`);
   - the X11 motions of one pointer over one window with nothing between them
-    are one `PointerRun` (`owner::linux::x11`, whose `continued_by` alone
-    says which motions belong together): the drag, the windows' chrome and
-    the text input hear its last, and the input delivers it as one move
+    are heard as one (`owner::linux::x11::Heard`, a slice of the turn's
+    events; `one_pointers_motions` alone says which belong together): the
+    drag, the windows' chrome and the text input hear its last, and the
+    input delivers it as one move
     through the earlier positions, of which a move keeps the latest
     `PointerMove::COALESCED_HISTORY_LIMIT`
     (`a_pointers_motions_fold_into_the_last`,
@@ -4653,11 +4662,12 @@ callback or native call. Initial dimensions are the native client dimensions,
 and setters do not overwrite a synchronous native observation with their
 requested outer dimensions. Minimization keeps the last non-minimized size.
 
-`WM_DESTROY` clears userdata and retires its context ledger before removing the
-matching window identity from tracking. The removed owning Arc is dropped outside
-the registry mutex. Consequently its destructor cannot recursively destroy the
-in-flight native window, and an old wrapper cannot remove a reused HWND's newer
-registry entry. Weak context references do not alter the wrapper's final-state
+`WM_DESTROY` clears userdata and retires its context ledger before the window
+leaves the set by its id (`window::windows::set::WindowSet::remove`). The removed
+owning `Rc` is dropped with nothing borrowed.
+Consequently its destructor cannot recursively destroy the
+in-flight native window, and an old wrapper cannot remove the window a reused
+HWND names now. Weak context references do not alter the wrapper's final-state
 owner count or introduce another cycle. WNDPROC callback failures retain the
 existing fail-stop policy; this does not claim recoverable native unwinding.
 

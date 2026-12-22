@@ -235,15 +235,7 @@ pub(crate) fn owned_text(text: &Arc<str>) -> ClipboardRead {
 /// What a read answers with `text` the host handed over whole: refused past
 /// [`MAX_TEXT`] bytes before the shared copy is made, so text a host already
 /// holds is never copied a second time at any size the read refuses.
-#[cfg(any(
-    windows,
-    target_os = "android",
-    target_os = "macos",
-    target_os = "ios",
-    target_arch = "wasm32",
-    wayland_host,
-    x11_host,
-))]
+#[cfg(native_loop)]
 pub(crate) fn host_text(text: String) -> ClipboardRead {
     admit_text(text.len())?;
     Ok(Some(Arc::from(text)))

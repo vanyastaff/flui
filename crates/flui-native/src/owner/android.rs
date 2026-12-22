@@ -331,10 +331,10 @@ impl ActivityWindowId {
 }
 
 /// The identities the loop issues, in increasing order, without wrapping:
-/// once the last is issued, no window opens. Held by the owner-local loop,
-/// so a cell, not a lock, holds the mint (ADR-0327 §1).
+/// once the last is issued, no window opens. Held by the owner-local loop
+/// (ADR-0327 §1).
 #[derive(Debug, Default)]
-pub(crate) struct ActivityWindowIds(std::cell::RefCell<flui_platform::WindowIdMint>);
+pub(crate) struct ActivityWindowIds(flui_platform::WindowIdMint);
 
 impl ActivityWindowIds {
     /// The next identity.
@@ -344,7 +344,7 @@ impl ActivityWindowIds {
     /// [`IdExhausted`](flui_foundation::IdExhausted) once the space is used
     /// up, for good.
     pub(crate) fn next(&self) -> Result<ActivityWindowId, flui_foundation::IdExhausted> {
-        self.0.borrow_mut().next().map(ActivityWindowId)
+        self.0.next().map(ActivityWindowId)
     }
 }
 
@@ -357,12 +357,11 @@ pub(crate) use counted::window_delivery;
 /// in the crate makes one.
 mod counted {
     use std::rc::Rc;
-    use std::sync::Arc;
-    use std::sync::atomic::AtomicU64;
 
     use flui_platform::WindowHandler;
     use flui_platform::input::capabilities::InputCapabilities;
 
+    use crate::owner::wake_deadline::FrameCount;
     use crate::owner::window_delivery::WindowDelivery;
 
     /// The Activity window's delivery whose frames count into the loop's
@@ -385,7 +384,7 @@ mod counted {
     pub(crate) fn window_delivery(
         handler: Rc<dyn WindowHandler>,
         capabilities: InputCapabilities,
-        frames: Arc<AtomicU64>,
+        frames: FrameCount,
     ) -> CountedDelivery {
         CountedDelivery(WindowDelivery::counting_frames(
             handler,
@@ -406,34 +405,25 @@ mod tests {
     /// the delivery with `WindowDelivery::new`.
     #[test]
     fn a_window_frame_raises_the_loop_count() {
-        use std::sync::Arc;
-        use std::sync::atomic::{AtomicU64, Ordering};
-
         use flui_platform::input::capabilities::InputCapabilities;
         use flui_platform::{EventTime, FrameRequest};
         use flui_testing::window_handler::RecordingWindowHandler;
 
+        use crate::owner::wake_deadline::FrameCount;
+
         let handler = RecordingWindowHandler::new();
-        let frames = Arc::new(AtomicU64::new(0));
+        let frames = FrameCount::default();
         let delivery = super::window_delivery(
             handler.clone(),
             InputCapabilities::UNAVAILABLE,
-            Arc::clone(&frames),
+            frames.clone(),
         )
         .into_inner();
         delivery.dispatch_frame(FrameRequest::new(EventTime::from_nanos(1)));
-        assert_eq!(
-            frames.load(Ordering::Relaxed),
-            0,
-            "a declined frame ran nothing"
-        );
+        assert_eq!(frames.get(), 0, "a declined frame ran nothing");
         handler.react_to_frame(|_| {});
         delivery.dispatch_frame(FrameRequest::new(EventTime::from_nanos(2)));
-        assert_eq!(
-            frames.load(Ordering::Relaxed),
-            1,
-            "a frame that ran is counted"
-        );
+        assert_eq!(frames.get(), 1, "a frame that ran is counted");
     }
 
     /// Each window of the Activity gets an identity no other had; that the

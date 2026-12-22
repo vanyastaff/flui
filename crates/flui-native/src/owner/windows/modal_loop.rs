@@ -52,7 +52,7 @@ const _: () = assert!(LONGEST_WAIT_MS == USER_TIMER_MAXIMUM);
 pub(crate) struct ModalFrames {
     app: Rc<AppDelivery>,
     windows: RcWeak<dyn ClassWindows>,
-    frames: Rc<FrameCount>,
+    frames: FrameCount,
     /// The owner whose turn a due turn deadline brings, through its window
     /// message, which a modal loop dispatches like any other.
     signal: Weak<OwnerSignal>,
@@ -64,7 +64,7 @@ impl ModalFrames {
     pub(crate) fn new(
         app: Rc<AppDelivery>,
         windows: RcWeak<dyn ClassWindows>,
-        frames: Rc<FrameCount>,
+        frames: FrameCount,
         signal: Weak<OwnerSignal>,
     ) -> Self {
         Self {
