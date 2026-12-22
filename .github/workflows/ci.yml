@@ -1254,14 +1254,15 @@ jobs:
       # and flui-widgets turn theirs on only through dev-dependencies, which
       # `cargo doc` ignores, so a broken link in them would never be rendered.
       # The list comes from `cargo metadata`, so a package that grows a
-      # `testing` feature is covered the day it does.
+      # `testing` feature is covered the day it does. `--keep-going` renders
+      # every crate past a broken one, so one run names every broken link.
       - name: cargo doc --no-deps (every `testing` feature on)
         run: |
           features=$(cargo metadata --locked --no-deps --format-version 1 \
             | jq -r '[.packages[] | select(.features | has("testing")) | .name + "/testing"] | join(",")')
           [ -n "$features" ] || { echo "no package declares a testing feature"; exit 1; }
           echo "testing features on: $features"
-          cargo doc --workspace --no-deps --locked --document-private-items --features "$features"
+          cargo doc --workspace --no-deps --locked --document-private-items --keep-going --features "$features"
 
       # The contract rides the release train until cargo-semver-checks shows it
       # stable for two trains in a row (ADR-0153). A report, not a gate: before

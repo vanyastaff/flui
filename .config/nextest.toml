@@ -173,6 +173,16 @@ slow-timeout = { period = "300s", terminate-after = 4 }
 priority = 100
 test-group = 'nested-cargo'
 
+# The pipeline warm-up tests build every pipeline of a format's key space on a
+# software rasterizer, which compiles each into the test's own memory: 2-5 GB for
+# each of five of them, on Vulkan and on GL (measured 2026-12-22). Four at once
+# pass a 16 GB machine, and the kernel kills one. Two at a time peak near 10 GB, and
+# they start first, since the longest takes minutes.
+[[profile.default.overrides]]
+filter = 'binary_id(flui-engine) & test(/^gpu_context::warm_up_tests::/)'
+test-group = 'gpu-key-space'
+priority = 90
+
 # The X11 lane's desktop tests build the scenario app (`Launch::cargo_example`, a cargo build of
 # the example's own feature set) in whichever runs first, the others waiting on cargo's lock, and
 # each starts an Xvfb, a session bus and the AT-SPI bus of its own: a cold build gets the nested
@@ -193,6 +203,8 @@ priority = 100
 # of 24 at eight at a time.
 [test-groups]
 gpu-readback = { max-threads = 1 }
+# Bounded by memory, not by the adapter: see the pipeline warm-up override above.
+gpu-key-space = { max-threads = 2 }
 system-clipboard = { max-threads = 1 }
 # flui-native's Win32 and AppKit window tests share one desktop's activation
 # (and AppKit's Spaces; see `desktop-foreground` below).
