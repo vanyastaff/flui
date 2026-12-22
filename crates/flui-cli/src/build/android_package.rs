@@ -592,7 +592,6 @@ mod tests {
             package: "com.example.notes",
             native_libs: &[],
             dex: &[],
-
             min_sdk: 26,
             version_code: 10_203,
             version_name: "1.2.3-beta.1",
