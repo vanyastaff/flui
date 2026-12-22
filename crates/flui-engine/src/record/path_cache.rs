@@ -41,6 +41,17 @@ use crate::resources::memory::{
 /// The draws an entry may go unused before the memory pass evicts it.
 const EVICTION_THRESHOLD: u64 = 120;
 
+/// Maximum recycled `(vertices, indices)` buffer pairs kept for reuse across
+/// LRU evictions in dynamic-path workloads.
+const MAX_RECYCLED_BUFFERS: usize = 64;
+
+/// Maximum vertex buffer capacity retained in `recycled_buffers` so one-off
+/// huge paths still release their heap allocation on eviction.
+const MAX_RECYCLED_VERTICES: usize = 2048;
+
+/// Maximum index buffer capacity retained in `recycled_buffers`.
+const MAX_RECYCLED_INDICES: usize = 6144;
+
 /// Minimum vertex count for a cached path mesh to live on the GPU once hit on
 /// two consecutive draw ticks (ADR-0466 §3).
 pub(crate) const RESIDENT_MESH_VERTICES: usize = 256;
@@ -136,6 +147,10 @@ pub struct PathCache<S = RandomState> {
     /// GPU bytes of resident meshes dropped since the last ledger report,
     /// retired until in-flight submissions complete (ADR-0461 §1).
     dropped: DroppedBytes,
+    /// Recycled `(vertices, indices)` allocations from evicted slots, reused by
+    /// [`Self::insert_slices`] so steady-state dynamic paths avoid per-miss
+    /// heap churn.
+    recycled_buffers: Vec<(Vec<[f32; 2]>, Vec<u32>)>,
 }
 
 impl<S> std::fmt::Debug for PathCache<S> {
@@ -290,6 +305,7 @@ impl<S: BuildHasher> PathCache<S> {
             generations: GenerationMint::default(),
             pending_resident: Vec::new(),
             dropped: DroppedBytes::default(),
+            recycled_buffers: Vec::new(),
         }
     }
 
@@ -649,12 +665,12 @@ impl<S: BuildHasher> PathCache<S> {
         }
     }
 
-    fn retire_slot(&mut self, slot: u32) {
+    fn retire_slot(&mut self, slot: u32, recycle: bool) {
         self.unlink_slot(slot);
         let Some(removed_node) = self.slots.get_mut(slot as usize).and_then(Option::take) else {
             return;
         };
-        let removed = removed_node.entry;
+        let mut removed = removed_node.entry;
         self.free_slots.push(slot);
         let gpu_bytes = removed.gpu_bytes();
         self.bytes = self.bytes.saturating_sub(
@@ -667,6 +683,18 @@ impl<S: BuildHasher> PathCache<S> {
         if let Some(ptr) = removed.path.commands_ptr() {
             self.ptr_index
                 .remove(&(ptr, removed.path.fill_type() as u8, removed.params));
+        }
+        if recycle
+            && self.recycled_buffers.len() < MAX_RECYCLED_BUFFERS
+            && removed.vertices.capacity() > 0
+            && removed.vertices.capacity() <= MAX_RECYCLED_VERTICES
+            && removed.indices.capacity() > 0
+            && removed.indices.capacity() <= MAX_RECYCLED_INDICES
+        {
+            removed.vertices.clear();
+            removed.indices.clear();
+            self.recycled_buffers
+                .push((removed.vertices, removed.indices));
         }
     }
 
@@ -752,7 +780,7 @@ impl<S: BuildHasher> PathCache<S> {
                 self.touch_slot(slot);
             }
             InsertAction::InsertFresh => {
-                self.insert_fresh(key, incoming_bytes, vertices.to_vec(), indices.to_vec());
+                self.insert_fresh_slices(key, incoming_bytes, vertices, indices);
             }
         }
     }
@@ -789,6 +817,31 @@ impl<S: BuildHasher> PathCache<S> {
         }
 
         InsertAction::InsertFresh
+    }
+
+    fn insert_fresh_slices(
+        &mut self,
+        key: &TessellationKey<'_>,
+        incoming_bytes: usize,
+        vertices: &[[f32; 2]],
+        indices: &[u32],
+    ) {
+        while !self.entries.is_empty() && self.entries.len() >= self.max_entries {
+            if !self.evict_lru_for_insert() {
+                return;
+            }
+        }
+        let (mut vert_buf, mut idx_buf) = self.recycled_buffers.pop().unwrap_or_else(|| {
+            (
+                Vec::with_capacity(vertices.len()),
+                Vec::with_capacity(indices.len()),
+            )
+        });
+        vert_buf.clear();
+        vert_buf.extend_from_slice(vertices);
+        idx_buf.clear();
+        idx_buf.extend_from_slice(indices);
+        self.insert_fresh(key, incoming_bytes, vert_buf, idx_buf);
     }
 
     fn insert_fresh(
@@ -873,6 +926,8 @@ impl<S: BuildHasher> PathCache<S> {
     /// monotonically ordered recency queue until `need` bytes are gone, in
     /// `O(evicted)` time.
     fn evict_before(&mut self, before: u64, need: usize) -> usize {
+        self.recycled_buffers.clear();
+        self.recycled_buffers.shrink_to_fit();
         let held = self.bytes;
         while held - self.bytes < need
             && let Some(oldest) = self.oldest_used()
@@ -912,7 +967,7 @@ impl<S: BuildHasher> PathCache<S> {
         if let Ok(occupied) = self.entries.find_entry(hash, |&s| s == victim) {
             let _ = occupied.remove();
         }
-        self.retire_slot(victim);
+        self.retire_slot(victim, true);
         true
     }
 
@@ -928,7 +983,7 @@ impl<S: BuildHasher> PathCache<S> {
         if let Ok(occupied) = self.entries.find_entry(hash, |&s| s == oldest) {
             let _ = occupied.remove();
         }
-        self.retire_slot(oldest);
+        self.retire_slot(oldest, false);
     }
 
     /// Lets the room of an empty cache go.
@@ -950,6 +1005,8 @@ impl<S: BuildHasher> PathCache<S> {
         self.lru_tail = None;
         self.ptr_index.clear();
         self.ptr_index.shrink_to_fit();
+        self.recycled_buffers.clear();
+        self.recycled_buffers.shrink_to_fit();
         self.bytes = 0;
     }
 }
@@ -1554,5 +1611,66 @@ mod tests {
             gpu_bytes
         );
         assert_eq!(cache.resident_count(), 1);
+    }
+
+    /// Steady-state LRU eviction followed by `insert_slices` reuses the
+    /// evicted slot's `vertices` and `indices` backing buffers without fresh
+    /// heap allocations.
+    #[test]
+    fn eviction_recycles_buffers_on_insert_slices() {
+        use flui_painting::styling::Color;
+
+        let mut cache = PathCache::new(4);
+        let paint = Paint::fill(Color::BLACK);
+        let large_verts: Vec<[f32; 2]> = (0..64_u32).map(|i| [i as f32, 0.0]).collect();
+        let large_indices: Vec<u32> = (1..63_u32).flat_map(|i| [0, i, i + 1]).collect();
+        let small_verts = vec![[0.0_f32, 0.0], [10.0, 0.0], [5.0, 10.0]];
+        let small_indices = vec![0_u32, 1, 2];
+
+        let make_path = |x: f64| {
+            let mut p = Path::new();
+            p.move_to(Point::new(x, 0.0));
+            p.line_to(Point::new(x + 10.0, 0.0));
+            p.line_to(Point::new(x + 5.0, 10.0));
+            p.close();
+            p
+        };
+
+        let first = make_path(0.0);
+        let first_key = cache.key(&first, &paint, 1.0);
+        cache.insert_slices(&first_key, &large_verts, &large_indices);
+        for i in 1..4_u32 {
+            let p = make_path(f64::from(i));
+            let key = cache.key(&p, &paint, 1.0);
+            cache.insert_slices(&key, &small_verts, &small_indices);
+        }
+
+        // Fifth insert evicts `first` (64 verts / 186 indices) and recycles
+        // its backing buffers into the new 3-vertex entry, preserving capacity.
+        let fifth = make_path(4.0);
+        let fifth_key = cache.key(&fifth, &paint, 1.0);
+        cache.insert_slices(&fifth_key, &small_verts, &small_indices);
+        let slot = *cache
+            .entries
+            .find(fifth_key.hash, |&s| {
+                cache.slots[s as usize]
+                    .as_ref()
+                    .is_some_and(|n| n.entry.answers(&fifth_key))
+            })
+            .expect("fifth path cached");
+        let entry = &cache.slots[slot as usize]
+            .as_ref()
+            .expect("slot occupied")
+            .entry;
+        assert!(
+            entry.vertices.capacity() >= 64,
+            "evicted vertex buffer capacity ({}) must be recycled",
+            entry.vertices.capacity()
+        );
+        assert!(
+            entry.indices.capacity() >= 186,
+            "evicted index buffer capacity ({}) must be recycled",
+            entry.indices.capacity()
+        );
     }
 }
