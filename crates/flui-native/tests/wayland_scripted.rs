@@ -38,7 +38,9 @@ mod cases {
     use flui_platform::PortalParent;
     use flui_platform::input::keyboard::{KeyPress, KeyState};
     use flui_platform::input::pointer::{PointerEvent, TouchpadSwipePhase};
-    use flui_platform::{Availability, PlatformInput, WindowOptions};
+    use flui_platform::{
+        Availability, IconImage, PlatformInput, WindowCommand, WindowIcon, WindowOptions,
+    };
     use flui_testing::window_commands::AdmitAndApply as _;
     use flui_testing::window_handler::{HandlerCall, RecordingWindowHandler};
 
@@ -160,6 +162,14 @@ mod cases {
             (
                 "a_compositor_without_an_exporter_names_no_portal_parent",
                 a_compositor_without_an_exporter_names_no_portal_parent,
+            ),
+            (
+                "a_window_shows_its_icon_at_the_sizes_the_compositor_prefers",
+                a_window_shows_its_icon_at_the_sizes_the_compositor_prefers,
+            ),
+            (
+                "a_compositor_without_icons_leaves_the_window_its_desktop_entrys",
+                a_compositor_without_icons_leaves_the_window_its_desktop_entrys,
             ),
         ]
         .into_iter()
@@ -467,6 +477,111 @@ mod cases {
             session.compositor.heard().frames > 0
         });
         assert!(portal_parent(&session).is_none());
+    }
+
+    /// A picture `side` pixels wide of one colour, straight alpha.
+    fn picture(side: u16, pixel: [u8; 4]) -> WindowIcon {
+        let pixels = pixel.repeat(usize::from(side).pow(2));
+        IconImage::try_new(side, pixels)
+            .expect("a square of pixels")
+            .into()
+    }
+
+    /// The icon the compositor shows, as (side, scale, first pixel).
+    fn shown(heard: &Heard) -> Vec<(i32, i32, u32)> {
+        heard
+            .icon
+            .iter()
+            .map(|picture| (picture.side, picture.scale, picture.first_pixel))
+            .collect()
+    }
+
+    /// A window shows its icon with its first frame, and another or none as
+    /// soon as it is told: each size the compositor prefers, for displays at
+    /// scale one and two, premultiplied. With a viewport the change is a
+    /// commit of its own; without one it is the next frame's.
+    fn a_window_shows_its_icon_at_the_sizes_the_compositor_prefers() {
+        // Red at half alpha, and opaque blue.
+        const RED: u32 = 0x8080_0000;
+        const BLUE: u32 = 0xff00_00ff;
+        let at_each_size = |pixel: u32| {
+            vec![
+                (32, 1, pixel),
+                (64, 2, pixel),
+                (64, 1, pixel),
+                (128, 2, pixel),
+            ]
+        };
+        for viewporter in [true, false] {
+            let session = Session::open(
+                Offer::default()
+                    .toplevel_icons([32, 64])
+                    .viewporter(viewporter),
+                WindowOptions::default()
+                    .title("an icon")
+                    .icon(Some(picture(512, [255, 0, 0, 128]))),
+            );
+            assert!(
+                session
+                    .window
+                    .state()
+                    .capabilities
+                    .sets_icon()
+                    .is_available()
+            );
+            session.turn_until("the window's first frame", |session| {
+                session.compositor.heard().frames > 0
+            });
+            assert_eq!(shown(&session.compositor.heard()), at_each_size(RED));
+
+            for (icon, expected) in [
+                (Some(picture(512, [0, 0, 255, 255])), at_each_size(BLUE)),
+                (None, Vec::new()),
+            ] {
+                session
+                    .window
+                    .admit_and_apply(WindowCommand::SetIcon(icon))
+                    .expect("the compositor takes icons");
+                if viewporter {
+                    session.heard_until("the icon with no frame drawn", |heard| {
+                        shown(heard) == expected
+                    });
+                } else {
+                    session.turn_until("the icon with the next frame", |session| {
+                        shown(&session.compositor.heard()) == expected
+                    });
+                }
+            }
+            assert_eq!(session.compositor.heard().errors, []);
+        }
+    }
+
+    /// A compositor that takes no icons (`xdg-toplevel-icon`) shows its desktop
+    /// entry's: a window with one opens all the same, says it cannot set it,
+    /// and refuses to.
+    fn a_compositor_without_icons_leaves_the_window_its_desktop_entrys() {
+        let icon = picture(32, [255; 4]);
+        let session = Session::open(
+            Offer::default(),
+            WindowOptions::default()
+                .title("no icon")
+                .icon(Some(icon.clone())),
+        );
+        session.turn_until("the window's first frame", |session| {
+            session.compositor.heard().frames > 0
+        });
+        assert!(
+            !session
+                .window
+                .state()
+                .capabilities
+                .sets_icon()
+                .is_available()
+        );
+        let refused = session
+            .window
+            .admit_and_apply(WindowCommand::SetIcon(Some(icon)));
+        assert!(refused.is_err(), "{refused:?}");
     }
 
     /// A window asked for larger than the compositor's bounds opens within

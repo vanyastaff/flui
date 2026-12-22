@@ -27,7 +27,13 @@
 //! - `wl_surface.invalid_scale`: a buffer scale below one;
 //! - `wl_surface.invalid_size`: a buffer whose sides its buffer scale does
 //!   not divide, with no viewport destination to size the surface;
-//! - `wl_pointer.role`: a cursor set on a surface that is a toplevel.
+//! - `wl_pointer.role`: a cursor set on a surface that is a toplevel;
+//! - `xdg_toplevel_icon_v1.invalid_buffer`: an icon's buffer that is no
+//!   square;
+//! - `xdg_toplevel_icon_v1.immutable`: a buffer added to an icon a toplevel
+//!   was given;
+//! - `xdg_toplevel_icon_v1.no_buffer`: a buffer destroyed before the icon
+//!   it was added to.
 //!
 //! It draws nothing; a committed buffer is held until the next one replaces
 //! it, and then released.
@@ -72,6 +78,12 @@ use wayland_protocols::xdg::shell::server::xdg_positioner::{self, XdgPositioner}
 use wayland_protocols::xdg::shell::server::xdg_surface::{self, XdgSurface};
 use wayland_protocols::xdg::shell::server::xdg_toplevel::{self, XdgToplevel};
 use wayland_protocols::xdg::shell::server::xdg_wm_base::{self, XdgWmBase};
+use wayland_protocols::xdg::toplevel_icon::v1::server::xdg_toplevel_icon_manager_v1::{
+    self, XdgToplevelIconManagerV1,
+};
+use wayland_protocols::xdg::toplevel_icon::v1::server::xdg_toplevel_icon_v1::{
+    self, XdgToplevelIconV1,
+};
 use wayland_server::backend::{ClientData, ClientId, DisconnectReason, GlobalId};
 use wayland_server::protocol::wl_buffer::{self, WlBuffer};
 use wayland_server::protocol::wl_callback::WlCallback;
@@ -190,6 +202,7 @@ pub struct Offer {
     hang_up: Option<HangUp>,
     exporter: bool,
     tablet: bool,
+    icon_sizes: Option<Vec<i32>>,
 }
 
 impl Default for Offer {
@@ -208,6 +221,7 @@ impl Default for Offer {
             hang_up: None,
             exporter: false,
             tablet: false,
+            icon_sizes: None,
         }
     }
 }
@@ -306,6 +320,15 @@ impl Offer {
     #[must_use]
     pub fn exporter(mut self) -> Self {
         self.exporter = true;
+        self
+    }
+
+    /// Offer `xdg_toplevel_icon_manager_v1`, which prefers icons of these
+    /// `sizes`, in logical pixels, or none in particular;
+    /// [`Heard::icon`] is what a toplevel shows.
+    #[must_use]
+    pub fn toplevel_icons(mut self, sizes: impl IntoIterator<Item = i32>) -> Self {
+        self.icon_sizes = Some(sizes.into_iter().collect());
         self
     }
 
@@ -547,6 +570,19 @@ pub struct CursorImage {
     pub destination: Option<(i32, i32)>,
 }
 
+/// One picture of the icon a toplevel was given.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct IconPicture {
+    /// The buffer's side, in pixels.
+    pub side: i32,
+    /// The scale it is drawn for.
+    pub scale: i32,
+    /// Its first pixel, as `wl_shm`'s `argb8888` has it: premultiplied, the
+    /// alpha in the top byte.
+    pub first_pixel: u32,
+}
+
 /// What the compositor heard from its client.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -596,6 +632,9 @@ pub struct Heard {
     /// The handles of the exports the client has not destroyed yet, oldest
     /// first.
     pub exported: Vec<String>,
+    /// The pictures of the icon the toplevel's last commit left it with, in
+    /// the order they were added; none while it shows its desktop entry's.
+    pub icon: Vec<IconPicture>,
 }
 
 /// What the test thread and the compositor's thread share.
@@ -820,7 +859,7 @@ struct SurfaceState {
 impl SurfaceState {
     /// The buffer the surface shows, as a cursor shows it.
     fn cursor_image(&self) -> Option<CursorImage> {
-        let size = self.buffer.as_ref()?.data::<BufferSize>()?;
+        let size = self.buffer.as_ref()?.data::<ShmBuffer>()?.size;
         Some(CursorImage {
             size: (size.width, size.height),
             scale: self.scale,
@@ -832,6 +871,8 @@ impl SurfaceState {
 /// The client's last toplevel.
 struct ShellWindow {
     surface: WlSurface,
+    /// The icon the next commit gives it.
+    pending_icon: Pending<Vec<IconPicture>>,
     xdg: XdgSurface,
     xdg_toplevel: XdgToplevel,
     /// Whether its first configure was sent.
@@ -857,6 +898,33 @@ struct OutputSlot {
 struct BufferSize {
     width: i32,
     height: i32,
+}
+
+/// The user data of a `wl_buffer`: its size and where its pixels are.
+struct ShmBuffer {
+    size: BufferSize,
+    offset: u64,
+    memory: Arc<OwnedFd>,
+}
+
+impl ShmBuffer {
+    /// The buffer's first four bytes, zero where the client shared fewer.
+    fn first_pixel(&self) -> u32 {
+        let mut pixel = [0_u8; 4];
+        match rustix::io::pread(&self.memory, &mut pixel, self.offset) {
+            Ok(4) => u32::from_le_bytes(pixel),
+            _ => 0,
+        }
+    }
+}
+
+/// An icon a client is making, or made and has not destroyed.
+struct ClientIcon {
+    icon: XdgToplevelIconV1,
+    buffers: Vec<WlBuffer>,
+    pictures: Vec<IconPicture>,
+    /// A toplevel was given it: it takes no other buffer.
+    assigned: bool,
 }
 
 /// A pen the compositor told a client: the tool, the tablet it is on, and
@@ -888,6 +956,7 @@ struct Compositor {
     /// Each pen told a client, with the tablet it is on and its tablet seat.
     pens: Vec<HeldPen>,
     withheld: Vec<WlCallback>,
+    icons: Vec<ClientIcon>,
     /// Each surface's fractional-scale object.
     fractional: Vec<(WlSurface, WpFractionalScaleV1)>,
 }
@@ -911,6 +980,9 @@ impl Compositor {
         }
         if offer.tablet {
             display.create_global::<Self, ZwpTabletManagerV2, ()>(1, ());
+        }
+        if offer.icon_sizes.is_some() {
+            display.create_global::<Self, XdgToplevelIconManagerV1, ()>(1, ());
         }
         if offer.exporter {
             display.create_global::<Self, ZxdgExporterV2, ()>(1, ());
@@ -944,6 +1016,7 @@ impl Compositor {
             holds: Vec::new(),
             pens: Vec::new(),
             withheld: Vec::new(),
+            icons: Vec::new(),
             fractional: Vec::new(),
         }
     }
@@ -955,6 +1028,12 @@ impl Compositor {
 
     fn time(&self) -> u32 {
         u32::try_from(self.started.elapsed().as_millis()).unwrap_or(u32::MAX)
+    }
+
+    fn icon_mut(&mut self, icon: &XdgToplevelIconV1) -> Option<&mut ClientIcon> {
+        self.icons
+            .iter_mut()
+            .find(|held| held.icon.id() == icon.id())
     }
 
     fn surface_mut(&mut self, surface: &WlSurface) -> Option<&mut SurfaceState> {
@@ -1316,7 +1395,7 @@ impl Compositor {
         let size = held
             .buffer
             .as_ref()
-            .and_then(|buffer| buffer.data::<BufferSize>().copied());
+            .and_then(|buffer| Some(buffer.data::<ShmBuffer>()?.size));
         let frames = std::mem::take(&mut held.frames);
         if let Some(old) = replaced
             && held.buffer.as_ref().is_none_or(|now| now.id() != old.id())
@@ -1378,10 +1457,18 @@ impl Compositor {
                     .filter(|toplevel| toplevel.surface.id() == surface.id())
                     .is_some_and(|toplevel| std::mem::take(&mut toplevel.uncommitted))
                     && !new_buffer;
+                let icon = self
+                    .toplevel
+                    .as_mut()
+                    .filter(|toplevel| toplevel.surface.id() == surface.id())
+                    .and_then(|toplevel| toplevel.pending_icon.take());
                 self.shared.note(|heard| {
                     heard.frame_callbacks = heard.frame_callbacks.saturating_add(asked);
                     if withhold {
                         heard.withheld = heard.withheld.saturating_add(asked);
+                    }
+                    if let Some(icon) = icon {
+                        heard.icon = icon;
                     }
                     if configure_without_frame {
                         heard.configures_without_frame =
@@ -1567,42 +1654,164 @@ impl Dispatch<WlShm, ()> for Compositor {
         _: &DisplayHandle,
         data_init: &mut DataInit<'_, Self>,
     ) {
-        if let wl_shm::Request::CreatePool { id, .. } = request {
-            // The pool's memory is never read: the compositor draws nothing.
-            data_init.init(id, ());
+        if let wl_shm::Request::CreatePool { id, fd, .. } = request {
+            data_init.init(id, Arc::new(fd));
         }
     }
 }
 
-impl Dispatch<WlShmPool, ()> for Compositor {
+impl Dispatch<WlShmPool, Arc<OwnedFd>> for Compositor {
     fn request(
         _: &mut Self,
         _: &Client,
         _: &WlShmPool,
         request: wl_shm_pool::Request,
-        (): &(),
+        memory: &Arc<OwnedFd>,
         _: &DisplayHandle,
         data_init: &mut DataInit<'_, Self>,
     ) {
         if let wl_shm_pool::Request::CreateBuffer {
-            id, width, height, ..
+            id,
+            offset,
+            width,
+            height,
+            ..
         } = request
         {
-            data_init.init(id, BufferSize { width, height });
+            data_init.init(
+                id,
+                ShmBuffer {
+                    size: BufferSize { width, height },
+                    offset: u64::try_from(offset).unwrap_or_default(),
+                    memory: Arc::clone(memory),
+                },
+            );
         }
     }
 }
 
-impl Dispatch<WlBuffer, BufferSize> for Compositor {
+impl Dispatch<WlBuffer, ShmBuffer> for Compositor {
     fn request(
-        _: &mut Self,
+        state: &mut Self,
         _: &Client,
-        _: &WlBuffer,
-        _: wl_buffer::Request,
-        _: &BufferSize,
-        _: &DisplayHandle,
+        buffer: &WlBuffer,
+        request: wl_buffer::Request,
+        _: &ShmBuffer,
+        display: &DisplayHandle,
         _: &mut DataInit<'_, Self>,
     ) {
+        if matches!(request, wl_buffer::Request::Destroy)
+            && let Some(held) = state
+                .icons
+                .iter()
+                .find(|held| held.buffers.iter().any(|kept| kept.id() == buffer.id()))
+        {
+            state.post(
+                display,
+                &held.icon,
+                xdg_toplevel_icon_v1::Error::NoBuffer as u32,
+                "an icon's buffer was destroyed before the icon".to_owned(),
+            );
+        }
+    }
+}
+
+impl GlobalDispatch<XdgToplevelIconManagerV1, ()> for Compositor {
+    fn bind(
+        state: &mut Self,
+        _: &DisplayHandle,
+        _: &Client,
+        resource: New<XdgToplevelIconManagerV1>,
+        (): &(),
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        let manager = data_init.init(resource, ());
+        for size in state.offer.icon_sizes.iter().flatten() {
+            manager.icon_size(*size);
+        }
+        manager.done();
+    }
+}
+
+impl Dispatch<XdgToplevelIconManagerV1, ()> for Compositor {
+    fn request(
+        state: &mut Self,
+        _: &Client,
+        _: &XdgToplevelIconManagerV1,
+        request: xdg_toplevel_icon_manager_v1::Request,
+        (): &(),
+        _: &DisplayHandle,
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        match request {
+            xdg_toplevel_icon_manager_v1::Request::CreateIcon { id } => {
+                let icon = data_init.init(id, ());
+                state.icons.push(ClientIcon {
+                    icon,
+                    buffers: Vec::new(),
+                    pictures: Vec::new(),
+                    assigned: false,
+                });
+            }
+            xdg_toplevel_icon_manager_v1::Request::SetIcon { toplevel, icon } => {
+                let mut pictures = Vec::new();
+                if let Some(held) = icon.and_then(|icon| state.icon_mut(&icon)) {
+                    held.assigned = true;
+                    pictures.clone_from(&held.pictures);
+                }
+                if let Some(window) = &mut state.toplevel
+                    && window.xdg_toplevel.id() == toplevel.id()
+                {
+                    window.pending_icon = Pending::Set(pictures);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<XdgToplevelIconV1, ()> for Compositor {
+    fn request(
+        state: &mut Self,
+        _: &Client,
+        icon: &XdgToplevelIconV1,
+        request: xdg_toplevel_icon_v1::Request,
+        (): &(),
+        display: &DisplayHandle,
+        _: &mut DataInit<'_, Self>,
+    ) {
+        let xdg_toplevel_icon_v1::Request::AddBuffer { buffer, scale } = request else {
+            return;
+        };
+        let square = buffer
+            .data::<ShmBuffer>()
+            .filter(|data| data.size.width == data.size.height);
+        let refusal = match (state.icon_mut(icon), square) {
+            (Some(held), _) if held.assigned => (
+                xdg_toplevel_icon_v1::Error::Immutable,
+                "a buffer added to an icon a toplevel was given",
+            ),
+            (Some(held), Some(data)) => {
+                held.pictures.push(IconPicture {
+                    side: data.size.width,
+                    scale,
+                    first_pixel: data.first_pixel(),
+                });
+                held.buffers.push(buffer);
+                return;
+            }
+            (Some(_), None) => (
+                xdg_toplevel_icon_v1::Error::InvalidBuffer,
+                "an icon's buffer is a square in shared memory",
+            ),
+            (None, _) => return,
+        };
+        let (error, message) = refusal;
+        state.post(display, icon, error as u32, message.to_owned());
+    }
+
+    fn destroyed(state: &mut Self, _: ClientId, icon: &XdgToplevelIconV1, (): &()) {
+        state.icons.retain(|held| held.icon.id() != icon.id());
     }
 }
 
@@ -1836,6 +2045,7 @@ impl Dispatch<XdgSurface, WlSurface> for Compositor {
                 }
                 state.toplevel = Some(ShellWindow {
                     surface: surface.clone(),
+                    pending_icon: Pending::Unchanged,
                     xdg: xdg.clone(),
                     xdg_toplevel: toplevel,
                     first_sent: false,

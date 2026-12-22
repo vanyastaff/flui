@@ -221,6 +221,7 @@ pub use window::geometry::{
     InvalidGeometry, MAX_SURFACE_EXTENT, WindowExtent, WindowGeometry, WindowPosition,
 };
 pub use window::handler::{CloseDecision, FrameOutcome, SurfaceChange, WindowHandler};
+pub use window::icon::{IconImage, IconImageError, WindowIcon, WindowIconError};
 pub use window::insets::{
     InsetCurve, InsetMotion, InvalidInsets, KeyboardPlacement, SoftKeyboard, WindowInsets,
 };

@@ -479,7 +479,7 @@ ADR-0027 §9's vocabulary closed: no second channel without a producer.
   `opened_files_reach_on_open_files` and
   `a_panic_in_the_first_urls_navigation_does_not_lose_the_second`; in `flui-native`,
   `ready_takes_what_launched_the_application`.
-- `examples/navigation.rs` (`cargo check --example navigation --features material`): a push, a
+- `examples/navigation.rs` (`cargo check --example navigation --features material,images`): a push, a
   page popped with a result, and a dialog.
 
 What of this is not built yet is [Accepted ADR sections not built yet](../gaps.md#accepted-adr-sections-not-built-yet), "ADR-0330".

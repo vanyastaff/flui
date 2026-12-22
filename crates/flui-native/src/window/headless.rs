@@ -774,6 +774,7 @@ struct HeadlessHostWindowState {
     /// resize to keep ([`HeadlessHostWindow::window_system`]).
     resize_increments: Option<flui_platform::WindowExtent>,
     aspect_ratio: Option<flui_platform::AspectRatio>,
+    icon: Option<flui_platform::WindowIcon>,
     /// The display this window is on; `None` when the platform has no displays.
     display: Option<DisplayId>,
     /// What the simulated window system lets this window do now.
@@ -1098,6 +1099,10 @@ impl HeadlessHostWindow {
             level: WindowLevel::Normal,
             resize_increments: None,
             aspect_ratio: None,
+            icon: options
+                .icon
+                .clone()
+                .filter(|_| capabilities.sets_icon().is_available()),
             display: display.as_ref().map(|display| display.id),
             capabilities,
             reported: None,
@@ -1390,6 +1395,14 @@ impl HeadlessHostWindow {
             aspect_ratio: state.aspect_ratio,
             accessibility_bounds: state.bridge_bounds,
         }
+    }
+
+    /// The icon the simulated window system shows for the window: the one it
+    /// opened with or the last [`WindowCommand::SetIcon`] it applied; `None`
+    /// for the application's own.
+    #[must_use]
+    pub fn icon(&self) -> Option<flui_platform::WindowIcon> {
+        self.state.borrow_mut().icon.clone()
     }
 
     /// Every frame-rate hint the window took, oldest first.
@@ -1776,6 +1789,7 @@ impl PlatformWindow for HeadlessHostWindow {
                 WindowCommand::SetLevel(level) => state.level = level,
                 WindowCommand::SetResizeIncrements(step) => state.resize_increments = step,
                 WindowCommand::SetAspectRatio(ratio) => state.aspect_ratio = ratio,
+                WindowCommand::SetIcon(icon) => state.icon = icon,
                 // `Close` returned above; a command the contract gained
                 // before this host learnt it is not carried out, and says so.
                 other => return Err(crate::window::state::not_carried_out(&other)),

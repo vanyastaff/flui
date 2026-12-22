@@ -122,6 +122,11 @@ impl WindowContext {
             // contract); no pointer is passed.
             let _was_visible = unsafe { ShowWindow(hwnd, SW_HIDE) };
         }
+        // The window outlives this context when a keep holds it: it shows its
+        // class's icon from here, so the application's can be destroyed.
+        failure.contain(|| {
+            let _made_none = self.show_icon(hwnd, None);
+        });
         // A modal loop the window ran ends with it, though its end message
         // never comes: its timer stops and the thread's code no longer asks
         // it again.

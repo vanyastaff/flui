@@ -36,7 +36,7 @@ use flui_foundation::geometry::{Size, WindowMetrics};
 use crate::window::capabilities::Publication;
 use crate::{
     CapabilityParts, CursorGrab, DisplayId, InvalidGeometry, Unsupported, WindowCapabilities,
-    WindowCapability, WindowExecutionState, WindowExtent, WindowFrame, WindowGeometry,
+    WindowCapability, WindowExecutionState, WindowExtent, WindowFrame, WindowGeometry, WindowIcon,
     WindowInsets, WindowPosition,
 };
 
@@ -810,6 +810,12 @@ pub enum WindowCommand {
     /// [`SetResizeIncrements`](Self::SetResizeIncrements), and not a fact of
     /// the snapshot either.
     SetAspectRatio(Option<AspectRatio>),
+    /// Show this picture for the window in its title bar, the taskbar and the
+    /// window switcher ([`WindowIcon`]); `None` gives back the picture the
+    /// window system has for the application (the executable's icon on Windows,
+    /// the `.desktop` file's on Linux). Not a fact of the snapshot, as
+    /// [`SetMaterial`](Self::SetMaterial) is not.
+    SetIcon(Option<WindowIcon>),
 }
 
 impl WindowCommand {
@@ -842,7 +848,8 @@ impl WindowCommand {
             | Self::SetMaterial(_)
             | Self::SetCursorGrab(_)
             | Self::SetLevel(_)
-            | Self::SetAspectRatio(_) => Ok(()),
+            | Self::SetAspectRatio(_)
+            | Self::SetIcon(_) => Ok(()),
         }
         .map_err(AdmissionError::InvalidGeometry)
     }

@@ -622,6 +622,8 @@ pub(crate) mod support {
         // protocol and no such edges), and a refresh-rate request.
         let mut capabilities = WindowCapabilities::NONE.into_parts();
         capabilities.sets_title = Native;
+        // A property the window manager and the panel read, as the title is.
+        capabilities.sets_icon = Native;
         capabilities.sets_position = Native;
         capabilities.sets_size = Native;
         capabilities.sets_constraints = Native;
@@ -774,6 +776,7 @@ pub(crate) mod support {
                 assert_eq!(honoured.observes_minimized(), *observes, "{case}: observes");
                 for always in [
                     honoured.sets_title().availability(),
+                    honoured.sets_icon().availability(),
                     honoured.sets_position().availability(),
                     honoured.sets_size().availability(),
                     honoured.sets_constraints().availability(),
@@ -923,6 +926,7 @@ pub(crate) mod support {
                     keeps_on_bottom: Native,
                     sets_resize_increments: Native,
                     sets_aspect_ratio: Native,
+                    sets_icon: Native,
                     reports_presentation: WindowCapability::NOT_ON_THIS_PLATFORM,
                     reports_keyboard_inset: WindowCapability::NOT_ON_THIS_PLATFORM,
                     reports_system_gestures: WindowCapability::NOT_ON_THIS_PLATFORM,
@@ -1249,13 +1253,13 @@ pub(crate) mod hints {
     //! What an X11 window asks of the window manager in its properties: the
     //! content sizes it is held between, in `WM_NORMAL_HINTS` (ICCCM), and
     //! whether it is decorated, in `_MOTIF_WM_HINTS`, the property window
-    //! managers read for it, and that it takes the input focus, in
-    //! `WM_HINTS` (ICCCM).
+    //! managers read for it, its icon, in `_NET_WM_ICON` (EWMH), and that it
+    //! takes the input focus, in `WM_HINTS` (ICCCM).
 
     #![forbid(unsafe_code)]
 
     use flui_foundation::geometry::{DevicePixelRatio, Size};
-    use flui_platform::{AspectRatio, SizeConstraints, WindowExtent};
+    use flui_platform::{AspectRatio, IconImage, SizeConstraints, WindowExtent, WindowIcon};
 
     use crate::window::state::device_limits;
 
@@ -1347,6 +1351,41 @@ pub(crate) mod hints {
         [DECORATIONS, 0, u32::from(decorated), 0, 0]
     }
 
+    /// `_NET_WM_ICON` (EWMH): each size of `icon` as its width, its height and
+    /// its pixels, `0xAARRGGBB` with straight alpha, the smallest first.
+    ///
+    /// A window manager picks the nearest size and scales it to its title bar,
+    /// panel or switcher, so the usual sizes of an icon theme are there beside
+    /// the ones the application drew, up to the largest a theme has.
+    #[cfg(any(x11_host, test))]
+    pub(crate) fn net_wm_icon(icon: &WindowIcon) -> Vec<u32> {
+        const THEME: [u16; 7] = [16, 24, 32, 48, 64, 128, LARGEST];
+        const LARGEST: u16 = 256;
+
+        let icon = icon.within(LARGEST);
+        let drawn = || icon.images().iter().map(IconImage::side);
+        let largest = drawn().next_back().unwrap_or(0);
+        let mut sides: Vec<u16> = THEME
+            .into_iter()
+            .filter(|side| *side < largest)
+            .chain(drawn())
+            .collect();
+        sides.sort_unstable();
+        sides.dedup();
+        let mut property = Vec::new();
+        for side in sides {
+            let image = icon.at_side(side);
+            property.extend([u32::from(side); 2]);
+            let (pixels, _) = image.rgba().as_chunks::<4>();
+            property.extend(
+                pixels.iter().map(|&[red, green, blue, alpha]| {
+                    u32::from_be_bytes([alpha, red, green, blue])
+                }),
+            );
+        }
+        property
+    }
+
     /// `WM_HINTS` (ICCCM §4.1.2.4) saying the window takes the input focus
     /// when the window manager gives it (`InputHint`, input `True`): a
     /// window manager that reads a missing hint as "never focus this window"
@@ -1360,6 +1399,55 @@ pub(crate) mod hints {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        /// The property holds the theme's sizes below the largest the
+        /// application drew, the drawn ones among them as drawn, and nothing
+        /// above 256.
+        #[test]
+        fn an_icon_is_written_at_the_sizes_a_theme_has() {
+            let plain = |side: u16, pixel: [u8; 4]| {
+                IconImage::try_new(side, pixel.repeat(usize::from(side).pow(2))).expect("a square")
+            };
+            let red = [255, 0, 0, 128];
+            let blue = [0, 0, 255, 255];
+            let (red_argb, blue_argb) = (0x80FF_0000, 0xFF00_00FF);
+            // (case, the images, the sizes written with their first pixel)
+            type Drawn = (u16, [u8; 4]);
+            type Written = (u32, u32);
+            let table: [(&str, &[Drawn], &[Written]); 3] = [
+                (
+                    "one store picture",
+                    &[(1024, blue)],
+                    &[16, 24, 32, 48, 64, 128, 256].map(|side| (side, blue_argb)),
+                ),
+                (
+                    "a small size drawn by hand, and one no theme has",
+                    &[(16, red), (40, blue)],
+                    &[
+                        (16, red_argb),
+                        (24, blue_argb),
+                        (32, blue_argb),
+                        (40, blue_argb),
+                    ],
+                ),
+                ("a picture smaller than any", &[(8, red)], &[(8, red_argb)]),
+            ];
+            for (case, images, expected) in table {
+                let icon =
+                    WindowIcon::try_new(images.iter().map(|(side, pixel)| plain(*side, *pixel)))
+                        .expect("sides apart");
+                let property = net_wm_icon(&icon);
+                let mut rest = property.as_slice();
+                let mut written = Vec::new();
+                while let [width, height, first, ..] = *rest {
+                    assert_eq!(width, height, "{case}");
+                    written.push((width, first));
+                    rest = &rest[2 + (width * height) as usize..];
+                }
+                assert!(rest.is_empty(), "{case}: whole images");
+                assert_eq!(written, expected, "{case}");
+            }
+        }
 
         #[test]
         fn a_window_asks_the_limits_it_was_given() {

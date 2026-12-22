@@ -24,6 +24,7 @@
 )]
 
 pub(crate) mod broadcast;
+mod class_icon;
 pub(crate) mod com_apartment;
 pub(crate) mod com_state;
 pub(crate) mod control;
@@ -78,7 +79,7 @@ use windows::{
             HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext},
             WindowsAndMessaging::{
                 CS_OWNDC, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-                HCURSOR, HICON, HWND_MESSAGE, IDC_ARROW, LoadCursorW, MSG, MWMO_INPUTAVAILABLE,
+                HCURSOR, HWND_MESSAGE, IDC_ARROW, LoadCursorW, MSG, MWMO_INPUTAVAILABLE,
                 MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, PostQuitMessage, QS_ALLINPUT,
                 RegisterClassW, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_QUIT,
                 WNDCLASSW,
@@ -1156,7 +1157,7 @@ impl WindowsLoop {
                     cbClsExtra: 0,
                     cbWndExtra: 0,
                     hInstance: hinstance.into(),
-                    hIcon: HICON::default(),
+                    hIcon: class_icon::executable_icon(hinstance),
                     hCursor: load_cursor_style(IDC_ARROW)
                         .map_err(|e| format!("Failed to load the default cursor: {e}"))?,
                     hbrBackground: HBRUSH(std::ptr::null_mut()),

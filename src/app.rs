@@ -15,6 +15,10 @@ pub use flui_app::{
     register_font,
 };
 
+// A window's icon out of an image or an `.ico` file (`AppConfig::icon`).
+#[cfg(feature = "images")]
+pub use flui_app::{WindowIconDecodeError, decode_window_icon};
+
 /// The entry macro's seam: `#[flui::main]` expands to calls into it.
 #[doc(hidden)]
 pub use flui_app::__entry;
