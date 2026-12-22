@@ -649,8 +649,8 @@ impl<S: BuildHasher> PathCache<S> {
 
     /// Keeps a copy of the geometry tessellated for `key`, in place of the
     /// entry that answers it, if one does. A full cache gives it the least
-    /// recently used entry's place, and keeps nothing while that entry is in
-    /// use ([`Self::make_room`]).
+    /// recently used entry's place, and keeps nothing while that entry was used
+    /// in this draw or the one before.
     #[cfg_attr(
         not(feature = "testing"),
         expect(
