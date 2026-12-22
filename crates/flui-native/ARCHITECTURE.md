@@ -1057,9 +1057,11 @@ trait depends on `flui-platform` instead.
   Win32 registry, the Web's, Android's, AppKit's, X11's and Wayland's steps. Beside it, one file per platform, each pure
   half forbidding `unsafe`: `windows/` (`mod.rs`: `InputWindows`, the
   class's input hook, which keeps each window's `InputWindow` keyed by its
-  identity, and `raw`, the messages decoded; `direct_manipulation.rs`, the
+  identity; `raw.rs`, the messages decoded; `keys.rs`, the pure key tables;
+  `direct_manipulation.rs`, the
   touchpad's DirectManipulation viewport, one OS object, with its pure
-  `manipulation` decoder), `apple.rs` (the pure `keys` and `wheel`; `macos`,
+  `manipulation` decoder), `apple/` (the pure `keys`, `force`, `tablet`,
+  `resting`, `title_bar`, `ios_keys`, `indirect`, `samples` and `wheel`; `macos`,
   `ViewInputs`, the input of one content view, and its events; `ios`,
   `TouchInputState`, the touches of one view), `android.rs`
   (the pure `keys`, `motion` and `scroll`; `AndroidInput`), `web.rs` (the
@@ -1071,7 +1073,7 @@ trait depends on `flui-platform` instead.
   (`type Input = <Os>Loop`), whose `host::Input` (the keyboard layout and its
   change) the input file implements. The modules the tables in `tests/` decode
   with are public and hidden from the documentation (`assembly`,
-  `availability`, `keys`, `apple::keys`, `android::keys`, `web::keys`,
+  `availability`, `keys`, `windows::keys`, `apple::keys`, `android::keys`, `web::keys`,
   `windows::direct_manipulation::manipulation`): the native recordings
   replay through the registry, and the allocation count of
   `pointer_assembly_allocates_nothing_per_event` needs a binary of its own,

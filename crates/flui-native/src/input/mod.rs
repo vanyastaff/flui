@@ -2,19 +2,18 @@
 //! beside one file per platform.
 //!
 //! The model is what two or more platforms share: the pointer assembly
-//! ([`assembly`], ADR-0217 §3), the key rules ([`keys`]: Win32's tables, the
-//! adapter from `keyboard-types`
-//! and the one table of key locations), the availability table
-//! ([`availability`], ADR-0213), the input-region projection (`regions`,
-//! ADR-0217 §5), the one wheel step (`scroll`) and the event
-//! timeline below. Every
-//! backend stamps against the one process epoch,
+//! ([`assembly`], ADR-0217 §3), the key rules ([`keys`]: the one table of key
+//! locations, the PC scancode table and the adapter from `keyboard-types`),
+//! the availability table ([`availability`], ADR-0213), the input-region
+//! projection (`regions`, ADR-0217 §5), the one wheel step (`scroll`) and the
+//! event timeline below. Every backend stamps against the one process epoch,
 //! [`flui_foundation::event_epoch`], which the interaction clock also counts
 //! from (ADR-0207 §2): timestamps from different backends, and the deadlines
 //! the arena arms from them, share one timeline.
 //!
 //! The platform files are `windows` (the window class's input hook with each
-//! window's input, the messages' decoding in `raw` and the precision touchpad
+//! window's input, the messages' decoding in `raw`, what a key message means in
+//! `keys` and the precision touchpad
 //! in `direct_manipulation`), `apple`, `android`, `web`, `linux` (what the
 //! Wayland and X11 hosts share, the XKB keyboard, beside the Wayland seats
 //! and the X11 host's XInput 2) and `headless`. A platform file's

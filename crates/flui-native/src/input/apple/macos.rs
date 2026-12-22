@@ -1,0 +1,176 @@
+//! The macOS input: the mouse, trackpad and keyboard events each window's
+//! content view (the owner's `content_view`) hands its input, translated
+//! into the owned pointer vocabulary (`events`). A left press on a move
+//! area of a title bar the application draws moves the window instead
+//! (`title_bar`).
+
+use std::cell::{Cell, RefCell};
+
+use flui_platform::input::regions::InputRegion;
+use objc2_app_kit::{NSEvent, NSEventType};
+
+use crate::input::apple::title_bar::{self, DoubleClick, Press};
+use crate::input::regions::ProjectedInputRegions;
+use crate::owner::apple::macos::content_view::{ContentView, ViewInput};
+use events::MacInputState;
+
+/// The input of one content view: its pointer contacts, its trackpad
+/// gesture session and its scrolling, the window's chrome regions a
+/// left press is answered from, and whether the window holds the pointer
+/// locked, made with the view and dropped with it.
+#[derive(Default)]
+pub(crate) struct ViewInputs {
+    state: RefCell<MacInputState>,
+    chrome: RefCell<ChromeRegions>,
+    /// Set by the window while it holds the pointer locked: the mouse's
+    /// motion is then raw motion, and no move is delivered.
+    locked: Cell<bool>,
+    /// The press `acceptsFirstMouse:` last delivered as a first click.
+    first_click: title_bar::FirstClickTicket,
+}
+
+/// The window's input regions in device pixels, and the scale they were
+/// projected at, which a press is projected at too.
+#[derive(Default)]
+struct ChromeRegions {
+    projected: ProjectedInputRegions,
+    scale: flui_foundation::geometry::DevicePixelRatio,
+}
+
+/// Whether `event` is a button press, of any button: the events
+/// `acceptsFirstMouse:` is asked about, and the only ones whose
+/// `eventNumber` AppKit defines.
+fn is_press(event: &NSEvent) -> bool {
+    let kind = event.r#type();
+    kind == NSEventType::LeftMouseDown
+        || kind == NSEventType::RightMouseDown
+        || kind == NSEventType::OtherMouseDown
+}
+
+/// Which press `event` is; `None` for any other event, whose
+/// `eventNumber` AppKit leaves undefined (and may raise for).
+fn press_stamp(event: &NSEvent) -> Option<title_bar::PressStamp> {
+    is_press(event).then(|| title_bar::PressStamp::new(event.eventNumber(), event.timestamp()))
+}
+
+impl ViewInputs {
+    /// How the view reads `event` if it is a press, of any button, every
+    /// value read from AppKit before the regions are borrowed: no borrow
+    /// is held across a message. `None` for any other event: the view
+    /// hears every mouse event through here, the tracking area's
+    /// `mouseEntered:` and `mouseExited:` too, and AppKit raises
+    /// `NSInternalInconsistencyException` for `clickCount` on those.
+    fn press_reading(view: &ContentView<'_>, event: &NSEvent) -> Option<title_bar::PressReading> {
+        if !is_press(event) {
+            return None;
+        }
+        let location = event.locationInWindow();
+        Some(title_bar::PressReading {
+            left: event.r#type() == NSEventType::LeftMouseDown,
+            x: location.x,
+            y: view.height() - location.y,
+            click_count: event.clickCount(),
+        })
+    }
+
+    /// What `event` does: a left press on a move area of a title bar the
+    /// application draws moves the window, and reaches nobody. Any other
+    /// event reaches the application.
+    fn title_bar_press(&self, view: &ContentView<'_>, event: &NSEvent) -> Press {
+        let Some(reading) = Self::press_reading(view, event) else {
+            return Press::App;
+        };
+        let chrome = self.chrome.borrow();
+        title_bar::press_of(chrome.projected.sent(), chrome.scale.get(), reading)
+    }
+}
+
+impl ViewInput for ViewInputs {
+    fn event(&self, view: &ContentView<'_>, event: &NSEvent) {
+        // A press spends the first-click ticket, whatever it does next.
+        let first_click = press_stamp(event).is_some_and(|stamp| self.first_click.redeem(stamp));
+        // Each AppKit call below runs with no borrow held: the drag runs a
+        // tracking loop of its own, and the window's callbacks may re-enter.
+        match self.title_bar_press(view, event) {
+            Press::App => {}
+            Press::Drag => return view.drag_window(event),
+            Press::DoubleClick => {
+                let (action, minimize) = ContentView::title_bar_double_click_setting();
+                match title_bar::double_click(action.as_deref(), minimize) {
+                    DoubleClick::Zoom => view.zoom_window(),
+                    DoubleClick::Minimize => view.minimize_window(),
+                    DoubleClick::Nothing => {}
+                }
+                return;
+            }
+        }
+        let height = view.height();
+        // Converted before anything is dispatched, with the borrow
+        // released: a callback may re-enter the view.
+        let inputs = self
+            .state
+            .borrow_mut()
+            .convert(event, height, self.locked.get());
+        for input in inputs {
+            view.dispatch_input(if first_click {
+                marked_first_click(input)
+            } else {
+                input
+            });
+        }
+    }
+
+    fn accepts_first_mouse(&self, view: &ContentView<'_>, event: &NSEvent) -> bool {
+        // AppKit asks about presses; anything else only activates.
+        let Some(reading) = Self::press_reading(view, event) else {
+            return false;
+        };
+        let answer = {
+            let chrome = self.chrome.borrow();
+            title_bar::first_mouse(chrome.projected.sent(), chrome.scale.get(), reading)
+        };
+        // Read from AppKit only for a press it will deliver marked, with
+        // the regions let go.
+        if answer == title_bar::FirstMouse::Delivered
+            && let Some(stamp) = press_stamp(event)
+        {
+            self.first_click.issue(stamp);
+        }
+        answer.delivers()
+    }
+
+    fn set_input_regions(
+        &self,
+        regions: &[InputRegion],
+        scale: flui_foundation::geometry::DevicePixelRatio,
+    ) {
+        // A press reads the projection; nothing is handed to AppKit.
+        let _changed = ProjectedInputRegions::update_in(
+            &self.chrome,
+            |chrome| &mut chrome.projected,
+            regions,
+            scale,
+            None,
+        );
+        self.chrome.borrow_mut().scale = scale;
+    }
+
+    fn set_pointer_locked(&self, locked: bool) {
+        self.locked.set(locked);
+    }
+}
+
+/// `input` with its press marked as the click that brought the window
+/// forward; anything but a press unchanged.
+fn marked_first_click(input: flui_platform::PlatformInput) -> flui_platform::PlatformInput {
+    use flui_platform::PlatformInput;
+    use flui_platform::input::pointer::PointerEvent;
+    match input {
+        PlatformInput::Pointer(PointerEvent::Down(press)) => {
+            PlatformInput::Pointer(PointerEvent::Down(press.with_first_click()))
+        }
+        other => other,
+    }
+}
+
+mod events;
