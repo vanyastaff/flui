@@ -99,6 +99,35 @@ fn replay(
     outcome
 }
 
+/// The input method's action (Done, Next) is for the field the view edited
+/// as it was made. The application may change that field's text before the
+/// owner's turn and the action still submits it; once another field took
+/// focus, the action is dropped, whether or not the view took the new
+/// field's snapshot.
+fn an_action_is_for_the_field_it_was_made_in() {
+    let first = InMemoryTextStore::new("ann");
+    let (ledger, mut mirror) = focus(&first);
+    let action = mirror.current_base();
+
+    first.app_replace(range(0, 3), "Ann");
+    let _ = mirror.install(&publish(&ledger, &first, Change::Text));
+    let _ = mirror.install(&publish(&ledger, &first, Change::Selection));
+    assert!(
+        ledger.serves_same_field(action),
+        "the field's own text changed under the action"
+    );
+
+    let focused = publish(&ledger, &InMemoryTextStore::new(""), Change::Focus);
+    for action in [action, mirror.current_base()] {
+        assert!(
+            !ledger.serves_same_field(action),
+            "the action was made in the first field"
+        );
+    }
+    let _ = mirror.install(&focused);
+    assert!(ledger.serves_same_field(mirror.current_base()));
+}
+
 /// A composition typed key by key and committed with a space reaches the
 /// store as the same text, caret and (finally no) composition the view shows,
 /// one ordered edit per report, each replayed in order once the frame
@@ -897,6 +926,10 @@ fn android_ime_adapter() {
     crate::table_test::run_table(
         "android_ime_adapter",
         &[
+            (
+                "an_action_is_for_the_field_it_was_made_in",
+                an_action_is_for_the_field_it_was_made_in,
+            ),
             (
                 "a_composition_typed_on_the_keyboard_reaches_the_store_in_order",
                 a_composition_typed_on_the_keyboard_reaches_the_store_in_order,

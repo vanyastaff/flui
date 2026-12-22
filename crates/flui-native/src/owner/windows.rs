@@ -133,7 +133,7 @@ pub(crate) type WindowHooks = Rc<[Rc<dyn WindowMessages>]>;
 /// FLUI's window class on one owner thread, as the host's table makes it
 /// ([`WindowsHost::window_class`]): the hooks its procedure offers each
 /// message of a window to, and what those hooks tell the window's other
-/// features of its input and its text input. A hook keeps what it needs of a
+/// features of its input, its text input and its accessibility. A hook keeps what it needs of a
 /// window as its own state, keyed by the window's identity, from the window's
 /// announcement ([`WindowMessages::created`]) to its destruction.
 #[derive(Clone)]
@@ -148,6 +148,8 @@ pub(crate) struct WindowClass {
     /// The window's own hook, as the input reads whose caption buttons a
     /// window's are.
     pub(crate) chrome: Rc<dyn WindowChrome>,
+    /// The accessibility bridges those hooks keep, as a window opens its own.
+    pub(crate) accessibility: Rc<dyn WindowBridges>,
     /// The modal loops running on the thread, which the class's procedure
     /// tells after each message ([`ModalLoops::ran`]); the host's table starts
     /// it empty.
@@ -233,6 +235,22 @@ pub(crate) fn window_texts() -> Option<Rc<dyn WindowTexts>> {
 /// on.
 pub(crate) fn window_chrome() -> Option<Rc<dyn WindowChrome>> {
     registered_class(|class| Rc::clone(&class.chrome))
+}
+
+/// The accessibility bridges of FLUI's window class on this thread, for the
+/// host the process registered the class for; `None` on a thread no owner of
+/// that host opened on.
+pub(crate) fn window_bridges() -> Option<Rc<dyn WindowBridges>> {
+    registered_class(|class| Rc::clone(&class.accessibility))
+}
+
+/// The accessibility bridges of the windows of FLUI's class, which the hook
+/// that keeps them hands their messages.
+pub(crate) trait WindowBridges {
+    /// Make the bridge of `window`, which is opening on its owner thread and
+    /// not yet announced to the hooks ([`WindowMessages::created`]), so that a
+    /// client is answered from the window's first message on.
+    fn open(&self, window: WindowRef) -> Rc<dyn host::WindowAccessibility>;
 }
 
 /// What the window tells the class's other hooks of its frame, read-only.

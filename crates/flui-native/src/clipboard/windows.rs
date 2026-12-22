@@ -5,7 +5,7 @@
 //! requests one at a time in the order they were made, and answers each
 //! through its resolver. The owner thread only queues: it never waits for
 //! another process. The queue is bounded twice, by [`MAX_WAITING`] requests
-//! and [`MAX_QUEUED_BYTES`] of writes, and a request past either is refused
+//! and [`MAX_QUEUED_BYTES`](crate::clipboard::queued::MAX_QUEUED_BYTES) of writes, and a request past either is refused
 //! [`ClipboardError::Unavailable`] at once; a request that waited past
 //! `clipboard::patience`'s bound for its turn is refused
 //! [`ClipboardError::Timeout`] without an attempt. A request the thread can
@@ -341,7 +341,7 @@ impl Answer {
 
 /// Queue a request to the clipboard thread, or refuse it at once when there
 /// is none, [`MAX_WAITING`] requests wait already or a write's text would
-/// take the queue past [`MAX_QUEUED_BYTES`]. A refusal settles at the
+/// take the queue past [`MAX_QUEUED_BYTES`](crate::clipboard::queued::MAX_QUEUED_BYTES). A refusal settles at the
 /// caller's next turn, never inside this call.
 fn submit(task: Task, answer: Answer) {
     submit_accepted_at(task, answer, Instant::now());
