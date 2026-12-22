@@ -87,19 +87,33 @@ struct Published {
 impl Published {
     fn new() -> Self {
         let received: Rc<RefCell<Vec<TreeUpdate>>> = Rc::default();
-        let sink = Rc::clone(&received);
         let refuses: Rc<Cell<bool>> = Rc::default();
-        let refusing = Rc::clone(&refuses);
         Self {
-            owner: SemanticsOwner::new(Rc::new(move |update: &TreeUpdate| {
-                sink.borrow_mut().push(update.clone());
-                assert!(!refusing.get(), "the adapter refuses the update");
-            })),
+            owner: SemanticsOwner::new(Self::callback(&received, &refuses)),
             received,
             refuses,
             adapter: None,
             held: FxHashMap::default(),
         }
+    }
+
+    fn callback(
+        received: &Rc<RefCell<Vec<TreeUpdate>>>,
+        refuses: &Rc<Cell<bool>>,
+    ) -> Rc<dyn Fn(&TreeUpdate)> {
+        let (received, refuses) = (Rc::clone(received), Rc::clone(refuses));
+        Rc::new(move |update| {
+            received.borrow_mut().push(update.clone());
+            assert!(!refuses.get(), "the adapter refuses the update");
+        })
+    }
+
+    /// Puts another adapter, which holds nothing, in the place of this one.
+    fn change_adapter(&mut self) {
+        self.adapter = None;
+        self.held.clear();
+        let callback = Self::callback(&self.received, &self.refuses);
+        self.owner.set_callback(callback);
     }
 
     /// Publishes, hands the adapter what was sent and holds what it has now to
@@ -161,26 +175,15 @@ impl Published {
             "and its focus"
         );
 
-        // Telling an adapter of a node moves it by less than a reader sees.
+        // A node told of anew differs from the tree's by the flag no adapter reads.
         let plain = tree_to_update(self.owner.tree(), None).expect("the tree has a root");
         for (id, node) in plain.nodes {
-            let told = &self.held[&id];
-            let pixels = |node: &accesskit::Node| {
-                let bounds = node.bounds().expect("every node has bounds");
-                [
-                    bounds.x0.floor(),
-                    bounds.y0.floor(),
-                    bounds.x1.ceil(),
-                    bounds.y1.ceil(),
-                ]
-            };
-            assert_eq!(
-                pixels(told),
-                pixels(&node),
-                "{id:?} covers the pixels it did"
-            );
-            if id != full.tree.as_ref().expect("a whole tree").root {
-                assert_eq!(told.transform(), node.transform());
+            let mut told = self.held[&id].clone();
+            told.clear_is_page_breaking_object();
+            if id == full.tree.as_ref().expect("a whole tree").root {
+                assert_eq!(told.bounds(), node.bounds());
+            } else {
+                assert_eq!(told, node);
             }
         }
 
@@ -477,7 +480,10 @@ fn rows_come_into_reach_when_what_clipped_them_no_longer_does() {
             list.config_mut().set_role(SemanticsRole::None);
             list.config_mut().set_label("");
         },
-        &|list| *list = std::mem::take(list).with_source_render_id(RenderId::new(3)),
+        &|list| {
+            *list = std::mem::take(list).with_source_render_id(RenderId::new(3));
+            list.set_clips_children(false);
+        },
     ];
     for change in changes {
         let mut published = Published::new();
@@ -487,6 +493,69 @@ fn rows_come_into_reach_when_what_clipped_them_no_longer_does() {
         under(&mut published, change);
         published.deliver();
         under(&mut published, &|_| {});
+        published.deliver();
+    }
+}
+
+/// A new adapter takes the tree as it stands, moved since the last flush or
+/// never flushed: a row past the edge in it is told of when it comes in.
+#[test]
+fn a_new_adapter_is_told_of_the_rows_that_come_in_after_it() {
+    for flushed in [false, true] {
+        let mut published = Published::new();
+        show_rows(&mut published, 0..30, 0.0);
+        if flushed {
+            published.deliver();
+            show_rows(&mut published, 0..30, 700.0);
+        }
+        published.change_adapter();
+        published.deliver();
+        for scrolled in [300.0, 500.0, 0.0] {
+            show_rows(&mut published, 0..30, scrolled);
+            published.deliver();
+        }
+    }
+}
+
+/// The row next to an edge is the next one shown: hiding rows brings in one
+/// past them, which moved no more than they did.
+#[test]
+fn hiding_rows_at_an_edge_changes_which_past_it_is_in_reach() {
+    let mut published = Published::new();
+    show_rows(&mut published, 0..12, 25.0);
+    published.deliver();
+    for hidden in [true, false, true] {
+        for index in [4, 5] {
+            let id = published.id(FIRST_ROW + index);
+            let mut row = row(index);
+            row.config_mut().set_hidden(hidden);
+            drop(published.owner.tree_mut().replace_over(id, row, &[]));
+            published.deliver();
+        }
+    }
+}
+
+/// What a hidden group holds is hidden with it, so the row past the group is
+/// next to the one before it, though a reader looks through a group that is
+/// shown.
+#[test]
+fn the_rows_of_a_hidden_group_are_not_next_to_an_edge() {
+    let mut published = Published::new();
+    let tree = published.owner.tree_mut();
+    let rows: Vec<SemanticsId> = (0..12).map(|index| tree.insert(row(index))).collect();
+    let mut group = SemanticsNode::new().with_source_render_id(RenderId::new(3));
+    group.set_rect(Rect::from_ltwh(0.0, 250.0, 300.0, 100.0));
+    group.config_mut().set_hidden(true);
+    let group = tree.insert_over(group, &rows[5..7]);
+    let listed = [&rows[..5], &[group], &rows[7..]].concat();
+    let over = tree.insert_over(list(0.0, 25.0), &listed);
+    let root = tree.insert_over(node(ROOT, "page"), &[over]);
+    tree.set_root(Some(root));
+    published.deliver();
+    // The row before the group is in the window, past its edge, and in it.
+    for scrolled in [-60.0, 25.0, -60.0] {
+        let tree = published.owner.tree_mut();
+        drop(tree.replace_over(over, list(0.0, scrolled), &listed));
         published.deliver();
     }
 }
@@ -522,4 +591,25 @@ fn a_retry_tells_of_the_rows_the_failed_update_did() {
     assert!(refused.len() > 1, "the list and rows at its edges");
     assert_eq!(retried, refused);
     published.deliver();
+}
+
+/// What a refused update would have told is not taken for told when the
+/// content moved back before the retry.
+#[test]
+fn a_retry_after_the_content_moved_back_tells_nothing_of_where_it_was() {
+    let mut published = Published::new();
+    show_rows(&mut published, 0..30, 0.0);
+    published.deliver();
+
+    show_rows(&mut published, 0..30, 300.0);
+    published.refuses.set(true);
+    let failure = flui_foundation::panic::catch(|| published.owner.flush());
+    assert!(failure.is_err(), "the adapter refused the update");
+    published.received.borrow_mut().clear();
+    published.refuses.set(false);
+
+    for scrolled in [0.0, 300.0] {
+        show_rows(&mut published, 0..30, scrolled);
+        published.deliver();
+    }
 }

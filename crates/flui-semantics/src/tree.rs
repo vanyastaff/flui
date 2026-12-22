@@ -635,6 +635,7 @@ impl SemanticsTree {
             origin: node.origin(),
             rect: node.rect(),
             clips_children: node.clips_children(),
+            told_anew: false,
             children: {
                 // AccessKit requires a child list without repeats; its consumer
                 // panics on one. Only an edge made outside the tree's operations,
@@ -861,10 +862,10 @@ impl SemanticsTree {
 
     // ========== Replacing a tree around the subtrees it keeps ==========
 
-    /// Takes every node out but `kept` and what lies below them, and leaves
-    /// the tree without a root: each kept node stays under its id, with no
-    /// parent, for [`Self::insert_over`] to put under a new one. The kept
-    /// nodes are disjoint subtrees of the root's.
+    /// Takes out every node the root reaches but `kept` and what lies below them,
+    /// and leaves the tree without a root: each kept node stays under its id, with
+    /// no parent, for [`Self::insert_over`] to put under a new one. A kept node
+    /// below another one stays there. With none kept the tree is left empty.
     ///
     /// The nodes taken out are the caller's to drop, since dropping one runs
     /// its handlers' destructors.
@@ -881,7 +882,10 @@ impl SemanticsTree {
             return taken;
         }
         let root = self.root.take();
-        self.take_down_to(kept, |_, pending| pending.extend(root))
+        self.take_down_to(kept, |_, pending| {
+            pending.extend(root.filter(|root| !kept.contains(root)));
+            0
+        })
     }
 
     /// Takes everything below `id` out but `kept` and what lies below them, as
@@ -889,18 +893,18 @@ impl SemanticsTree {
     /// node over them in the place of `id`.
     pub fn take_below(&mut self, id: SemanticsId, kept: &[SemanticsId]) -> Vec<SemanticsNode> {
         self.take_down_to(kept, |tree, pending| {
-            if let Some(node) = tree.get(id) {
-                tree.list_children_with_a_parent(node, pending);
-            }
+            tree.get(id)
+                .map_or(0, |node| tree.list_children_with_a_parent(node, pending))
         })
     }
 
     /// Takes out the nodes `from` names, once the kept ones have lost their
-    /// parents, and all below them down to `kept`.
+    /// parents, and all below them down to `kept`. `from` answers how many kept
+    /// nodes it passed over.
     fn take_down_to(
         &mut self,
         kept: &[SemanticsId],
-        from: impl FnOnce(&Self, &mut Vec<SemanticsId>),
+        from: impl FnOnce(&Self, &mut Vec<SemanticsId>) -> usize,
     ) -> Vec<SemanticsNode> {
         self.memberships.get_mut().clear();
         for &id in kept {
@@ -910,7 +914,7 @@ impl SemanticsTree {
         }
         let mut taken = Vec::new();
         let mut pending = Vec::new();
-        from(self, &mut pending);
+        let mut passed = from(self, &mut pending);
         while let Some(id) = pending.pop() {
             let Some(node) = self.nodes.try_remove(id.get() - 1) else {
                 continue;
@@ -919,21 +923,52 @@ impl SemanticsTree {
             if let Some(stable) = node.accessibility_id() {
                 self.forget_stable(stable.as_u64(), id);
             }
-            self.list_children_with_a_parent(&node, &mut pending);
+            passed += self.list_children_with_a_parent(&node, &mut pending);
             taken.push(node);
+        }
+        if passed < kept.len() {
+            self.restore_parents();
         }
         taken
     }
 
+    /// Gives a node that some node still lists, and that has lost its parent, that
+    /// one: a kept node the walk did not come to, since it lies below another or
+    /// outside what was taken.
+    fn restore_parents(&mut self) {
+        let mut listed = Vec::new();
+        for (index, node) in &self.nodes {
+            let parent = SemanticsId::new(index + 1);
+            let lost = |&child: &SemanticsId| {
+                self.get(child)
+                    .is_some_and(|child| child.parent().is_none())
+            };
+            let lost = node.children().iter().copied().filter(lost);
+            listed.extend(lost.map(|child| (child, parent)));
+        }
+        for (child, parent) in listed {
+            if let Some(child) = self.nodes.get_mut(child.get() - 1) {
+                child.set_parent(Some(parent));
+            }
+        }
+    }
+
     /// Lists the children of `node` but the kept ones, which alone have lost
-    /// their parent.
-    fn list_children_with_a_parent(&self, node: &SemanticsNode, listed: &mut Vec<SemanticsId>) {
-        listed.extend(
-            node.children()
-                .iter()
-                .copied()
-                .filter(|&child| self.parent(child).is_some()),
-        );
+    /// their parent. Answers how many of those there are.
+    fn list_children_with_a_parent(
+        &self,
+        node: &SemanticsNode,
+        listed: &mut Vec<SemanticsId>,
+    ) -> usize {
+        let mut kept = 0;
+        for &child in node.children() {
+            match self.get(child).map(SemanticsNode::parent) {
+                Some(Some(_)) => listed.push(child),
+                Some(None) => kept += 1,
+                None => {}
+            }
+        }
+        kept
     }
 
     /// Inserts `node`, which has no links yet, as the parent of `children`,
@@ -962,6 +997,7 @@ impl SemanticsTree {
         let stable = node.accessibility_id();
         let was = std::mem::replace(self.nodes.get_mut(id.get() - 1)?, node);
         self.dirty.insert(id);
+        self.memberships.get_mut().remove(&id);
         if was.accessibility_id() != stable {
             if let Some(was) = was.accessibility_id() {
                 self.forget_stable(was.as_u64(), id);
@@ -970,22 +1006,34 @@ impl SemanticsTree {
                 self.index_stable(stable.as_u64(), id);
             }
         }
+        for &child in was.children() {
+            if let Some(child) = self.nodes.get_mut(child.get() - 1)
+                && child.parent() == Some(id)
+            {
+                child.set_parent(None);
+            }
+        }
         self.put_under(id, children);
         Some(was)
     }
 
-    /// Makes `id` the parent of those of `children` that have none.
+    /// Makes `id` the parent of those of `children` that have none and that it does
+    /// not lie below.
     fn put_under(&mut self, id: SemanticsId, children: &[SemanticsId]) {
+        // The one node without a parent `id` may lie below.
+        let top = std::iter::successors(Some(id), |&id| self.parent(id))
+            .take(self.len())
+            .last();
         let mut listed = Vec::with_capacity(children.len());
         for &child in children {
             match self.nodes.get_mut(child.get() - 1) {
-                Some(node) if node.parent().is_none() && child != id => {
+                Some(node) if node.parent().is_none() && Some(child) != top => {
                     node.set_parent(Some(id));
                     listed.push(child);
                 }
                 _ => tracing::warn!(
                     ?child,
-                    "SemanticsTree left out a child that is missing or has a parent"
+                    "SemanticsTree left out a child that is missing, has a parent or is above the node"
                 ),
             }
         }

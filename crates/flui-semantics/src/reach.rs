@@ -7,8 +7,8 @@
 //! adapter is told only of nodes whose own data changed, and the AT-SPI one
 //! registers a node with the desktop when it is told that the filter no longer
 //! leaves it out. Content that scrolls moves its container and no row, so a row
-//! that comes into reach is told of here: its data changes by a distance no
-//! reader sees.
+//! that comes into reach is told of here: its data changes by a flag no adapter
+//! reads ([`PublishView::told_anew`]).
 
 use flui_foundation::SemanticsId;
 use flui_foundation::geometry::{Offset, Rect};
@@ -18,11 +18,6 @@ use crate::accesskit_translation::{PublishView, is_transparent_to_readers, lies_
 use crate::identity::AccessibilityNodeId;
 use crate::node::SemanticsNode;
 use crate::tree::SemanticsTree;
-
-/// How far the right side of a node told of anew lies from where it was last
-/// published, in logical pixels. It moves inwards, so that the whole pixels
-/// the node covers stay the same.
-const TOLD_ANEW: f64 = 1.0 / 1_048_576.0;
 
 /// How close to an edge a child's side may lie for the adapter's own
 /// arithmetic, which scales by the device pixel ratio, to put it on either
@@ -52,20 +47,35 @@ enum Reach {
 #[derive(Debug, Clone, Copy)]
 struct Told {
     reach: Reach,
-    /// The node is published with its right side [`TOLD_ANEW`] from its place.
-    shifted: bool,
+    /// The node is published with the flag of one told of anew.
+    flagged: bool,
 }
 
 impl Told {
-    /// In reach and published in its place: what a node without an entry is.
+    /// In reach and published without the flag: what a node without an entry is.
     const PLAINLY: Self = Self {
         reach: Reach::Within,
-        shifted: false,
+        flagged: false,
     };
 }
 
-/// The nodes an adapter was told of as anything but in reach and in their
-/// place.
+/// A child the filter lists, and where it lies against the rect of the node
+/// that clips it.
+type Listed = (SemanticsId, AccessibilityNodeId, Side);
+
+/// What [`ReachTable::settle`] fills and empties, kept for its capacity.
+#[derive(Debug, Default)]
+struct SettleLists {
+    parents: FxHashSet<SemanticsId>,
+    children: Vec<Listed>,
+    /// The nodes [`list_children`] has yet to come to, each with where its
+    /// space lies.
+    pending: Vec<(SemanticsId, Offset)>,
+    anew: Vec<SemanticsId>,
+}
+
+/// The nodes an adapter was told of as anything but in reach and without the
+/// flag.
 #[derive(Debug, Default)]
 pub(crate) struct ReachTable {
     /// What the last delivered update told.
@@ -73,42 +83,33 @@ pub(crate) struct ReachTable {
     /// What the publication under way tells: [`Self::commit`] takes it over
     /// once it is delivered, so a retry tells the same again.
     telling: FxHashMap<AccessibilityNodeId, Told>,
+    lists: SettleLists,
     /// How many children the last [`Self::settle`] looked at.
     #[cfg(any(test, feature = "testing"))]
     looked_at: usize,
 }
 
 impl ReachTable {
-    /// What publication reads of `node`: the tree's view of it, with its side
-    /// moved where the adapter is to hear of it.
+    /// What publication reads of `node`: the tree's view of it, with the flag
+    /// where the adapter is to hear of it.
     pub(crate) fn view<'a>(
         &self,
         tree: &SemanticsTree,
         node: &'a SemanticsNode,
     ) -> Option<PublishView<'a>> {
         let mut view = tree.publish_view(node)?;
-        view.rect = self.published_rect(view.id, view.rect);
+        let told = self
+            .telling
+            .get(&view.id)
+            .or_else(|| self.told.get(&view.id));
+        view.told_anew = told.is_some_and(|told| told.flagged);
         Some(view)
-    }
-
-    /// Where the node `id`, which lies at `rect`, is published.
-    fn published_rect(&self, id: AccessibilityNodeId, rect: Rect<f64>) -> Rect<f64> {
-        let told = self.telling.get(&id).or_else(|| self.told.get(&id));
-        if !told.is_some_and(|told| told.shifted) {
-            return rect;
-        }
-        // One with no width has no room inwards.
-        let anew = if rect.width() > TOLD_ANEW {
-            -TOLD_ANEW
-        } else {
-            TOLD_ANEW
-        };
-        Rect::from_ltrb(rect.left(), rect.top(), rect.right() + anew, rect.bottom())
     }
 
     /// Finds the nodes that came into reach or left it since the last delivery
     /// and marks them dirty, so the publication that follows sends them.
-    /// `held` is what the adapter has of a node.
+    /// `held` is what the adapter has of a node, and `focus` the one it has as
+    /// focused.
     ///
     /// Looked at are the children of the dirty nodes and those among which a
     /// dirty node lies elsewhere than the adapter has it: one that changed and
@@ -117,10 +118,16 @@ impl ReachTable {
         &mut self,
         tree: &mut SemanticsTree,
         held: impl Fn(AccessibilityNodeId) -> Option<&'a accesskit::Node>,
+        focus: Option<accesskit::NodeId>,
     ) {
         // What an earlier attempt that was not delivered would have told.
         self.telling.clear();
-        let mut parents: FxHashSet<SemanticsId> = FxHashSet::default();
+        let SettleLists {
+            mut parents,
+            mut children,
+            mut pending,
+            mut anew,
+        } = std::mem::take(&mut self.lists);
         for id in tree.dirty_ids() {
             let Some(node) = tree.get(id) else {
                 continue;
@@ -129,7 +136,7 @@ impl ReachTable {
             if !looked_through {
                 parents.insert(id);
             }
-            if looked_through || !self.is_read_as_held(node, &held) {
+            if looked_through || !is_read_as_held(node, &held, focus) {
                 parents.extend(reader_parent(tree, id));
             }
         }
@@ -137,24 +144,22 @@ impl ReachTable {
         {
             self.looked_at = 0;
         }
-        let mut anew = Vec::new();
-        let mut sides = Vec::new();
-        for id in parents {
+        for id in parents.drain() {
             let clips = clips_for_readers(tree, id);
             // Nothing the adapter was told of can have come in otherwise.
             if !clips && self.told.is_empty() {
                 continue;
             }
-            sides.clear();
-            list_children(tree, id, &mut sides);
+            children.clear();
+            list_children(tree, id, &mut children, &mut pending);
             #[cfg(any(test, feature = "testing"))]
             {
-                self.looked_at += sides.len();
+                self.looked_at += children.len();
             }
-            for (index, &(child, identity, _)) in sides.iter().enumerate() {
-                let next_to_it = index.saturating_sub(1)..(index + 2).min(sides.len());
+            for (index, &(child, identity, _)) in children.iter().enumerate() {
+                let next_to_it = index.saturating_sub(1)..(index + 2).min(children.len());
                 let reach = if clips {
-                    reach_beside(sides[next_to_it].iter().map(|&(.., side)| side))
+                    reach_beside(children[next_to_it].iter().map(|&(.., side)| side))
                 } else {
                     Reach::Within
                 };
@@ -163,27 +168,15 @@ impl ReachTable {
                 }
             }
         }
-        for id in anew {
+        for id in anew.drain(..) {
             tree.mark_dirty(id);
         }
-    }
-
-    /// Whether the filter reads of `node`, which it does not look through, what
-    /// it read of the one the adapter has.
-    fn is_read_as_held<'a>(
-        &self,
-        node: &SemanticsNode,
-        held: impl Fn(AccessibilityNodeId) -> Option<&'a accesskit::Node>,
-    ) -> bool {
-        let Some(id) = node.accessibility_id() else {
-            return false;
+        self.lists = SettleLists {
+            parents,
+            children,
+            pending,
+            anew,
         };
-        held(id).is_some_and(|held| {
-            !node.config().is_hidden()
-                && !held.is_hidden()
-                && held.role() != accesskit::Role::GenericContainer
-                && lies_at(held, node.origin(), &self.published_rect(id, node.rect()))
-        })
     }
 
     /// Tells that `id` has `reach`; `true` when the adapter has to hear of it
@@ -192,8 +185,8 @@ impl ReachTable {
         let last = self.told.get(&id).copied().unwrap_or(Told::PLAINLY);
         let anew = last.reach != reach || reach == Reach::Unsure;
         if anew {
-            let shifted = !last.shifted;
-            self.telling.insert(id, Told { reach, shifted });
+            let flagged = !last.flagged;
+            self.telling.insert(id, Told { reach, flagged });
         }
         anew
     }
@@ -202,7 +195,7 @@ impl ReachTable {
     /// the adapter has.
     pub(crate) fn commit(&mut self, has: impl Fn(AccessibilityNodeId) -> bool) {
         for (id, told) in self.telling.drain() {
-            if !has(id) || told.reach == Reach::Within && !told.shifted {
+            if !has(id) || told.reach == Reach::Within && !told.flagged {
                 self.told.remove(&id);
             } else {
                 self.told.insert(id, told);
@@ -266,22 +259,51 @@ fn looks_through(node: &SemanticsNode) -> bool {
     !node.config().is_focused() && is_transparent_to_readers(node.config().attributes())
 }
 
+/// Whether the filter leaves `node` out with all below it, wherever it lies.
+fn is_left_out(node: &SemanticsNode) -> bool {
+    node.config().is_hidden() && !node.config().is_focused()
+}
+
+/// Whether the filter reads of `node`, which it does not look through, what it
+/// read of the one the adapter has.
+fn is_read_as_held<'a>(
+    node: &SemanticsNode,
+    held: impl Fn(AccessibilityNodeId) -> Option<&'a accesskit::Node>,
+    focus: Option<accesskit::NodeId>,
+) -> bool {
+    let Some(id) = node.accessibility_id() else {
+        return false;
+    };
+    held(id).is_some_and(|held| {
+        let was_left_out = held.is_hidden() && focus != Some(accesskit::NodeId(id.as_u64()));
+        match (was_left_out, is_left_out(node)) {
+            (true, true) => true,
+            (false, false) => {
+                held.role() != accesskit::Role::GenericContainer
+                    && lies_at(held, node.origin(), &node.rect())
+            }
+            _ => false,
+        }
+    })
+}
+
 /// The children of `parent` as the filter lists them, in order, with where
 /// each lies against its rect.
 fn list_children(
     tree: &SemanticsTree,
     parent: SemanticsId,
-    children: &mut Vec<(SemanticsId, AccessibilityNodeId, Side)>,
+    children: &mut Vec<Listed>,
+    pending: &mut Vec<(SemanticsId, Offset)>,
 ) {
     let Some(node) = tree.get(parent) else {
         return;
     };
     let edge = node.rect();
-    let mut pending: Vec<(SemanticsId, Offset)> = Vec::new();
+    pending.clear();
     let below = |pending: &mut Vec<(SemanticsId, Offset)>, node: &SemanticsNode, space: Offset| {
         pending.extend(node.children().iter().rev().map(|&child| (child, space)));
     };
-    below(&mut pending, node, Offset::ZERO);
+    below(pending, node, Offset::ZERO);
     // A cycle a hand-built tree can hold ends the walk.
     let mut left = tree.len();
     while let Some((id, space)) = pending.pop() {
@@ -296,10 +318,13 @@ fn list_children(
         else {
             continue;
         };
+        if is_left_out(node) {
+            continue;
+        }
         let space = space + node.origin();
         if looks_through(node) {
-            below(&mut pending, node, space);
-        } else if node.config().is_focused() || !node.config().is_hidden() {
+            below(pending, node, space);
+        } else {
             let side = side(&node.rect().translate_offset(space), &edge);
             children.push((id, identity, side));
         }

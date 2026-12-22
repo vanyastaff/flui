@@ -51,6 +51,10 @@ pub(crate) struct PublishView<'a> {
     pub(crate) rect: flui_foundation::geometry::Rect<f64>,
     /// No child is painted outside `rect` (AccessKit's `clips_children`).
     pub(crate) clips_children: bool,
+    /// Published with `is_page_breaking_object`, which no adapter reads: the
+    /// data of a node that is told of anew has to differ from what the adapter
+    /// has, and nothing a reader sees of it may (ADR-0483 §7).
+    pub(crate) told_anew: bool,
     pub(crate) children: SmallVec<[AccessibilityNodeId; 4]>,
     /// The node's document selection resolved to runs published beneath it
     /// (ADR-0214 §3), or `None` when it declares none or an end names no
@@ -687,6 +691,7 @@ pub(crate) fn to_node(data: &PublishView<'_>) -> Node {
             origin: data.origin,
             rect: data.rect,
             clips_children: data.clips_children,
+            told_anew: data.told_anew,
             children: data.children.clone(),
             text_selection: data.text_selection,
         };
@@ -844,6 +849,9 @@ pub(crate) fn to_node(data: &PublishView<'_>) -> Node {
     // each edge, which a reader moves to in order to scroll it in.
     if data.clips_children {
         node.set_clips_children();
+    }
+    if data.told_anew {
+        node.set_is_page_breaking_object();
     }
 
     publish_scroll(&mut node, data.attrs);
@@ -1471,6 +1479,7 @@ mod tests {
             origin: flui_foundation::geometry::Offset::ZERO,
             rect: flui_foundation::geometry::Rect::ZERO,
             clips_children: false,
+            told_anew: false,
             children: SmallVec::new(),
             text_selection: None,
         })

@@ -25,6 +25,8 @@ mod identifier;
 mod identity_source;
 #[path = "incremental_flush.rs"]
 mod incremental_flush;
+#[path = "kept_nodes.rs"]
+mod kept_nodes;
 #[path = "locate.rs"]
 mod locate;
 #[path = "moved_content.rs"]

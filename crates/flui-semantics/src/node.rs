@@ -312,9 +312,13 @@ impl SemanticsNode {
     }
 
     /// Moves the node's coordinate space, and with it the node and everything
-    /// below it.
+    /// below it. An origin that is not finite puts it where the parent's is.
     pub fn set_origin(&mut self, origin: Offset) {
-        self.origin = origin;
+        self.origin = if origin.is_finite() {
+            origin
+        } else {
+            Offset::ZERO
+        };
         self.dirty = true;
     }
 

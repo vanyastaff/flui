@@ -659,6 +659,8 @@ fn reveal_stale_snapshot_is_refused_and_fresh_replacement_recovers() {
     for edit in [
         "replace target",
         "replace inner",
+        "put another over what the target holds",
+        "put another over what the inner scrollable holds",
         "borrow target",
         "walk",
         "root",
@@ -674,6 +676,18 @@ fn reveal_stale_snapshot_is_refused_and_fresh_replacement_recovers() {
                 };
                 let replacement = fixture.owner.get(id).expect("live node").clone();
                 assert!(fixture.owner.tree_mut().replace_node(id, replacement));
+            }
+            "put another over what the target holds"
+            | "put another over what the inner scrollable holds" => {
+                let id = if edit == "put another over what the target holds" {
+                    fixture.target
+                } else {
+                    fixture.inner
+                };
+                let tree = fixture.owner.tree_mut();
+                let replacement = tree.get(id).expect("live node").clone();
+                let children = Vec::from(replacement.children());
+                assert!(tree.replace_over(id, replacement, &children).is_some());
             }
             "borrow target" => {
                 let target = fixture.target;
