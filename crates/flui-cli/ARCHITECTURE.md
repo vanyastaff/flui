@@ -96,7 +96,7 @@ keystore where the Android Gradle plugin keeps it (`ANDROID_USER_HOME`, `ANDROID
 `ANDROID_SDK_HOME`, then Java's `user.home`: `USERPROFILE` on Windows, `HOME` elsewhere), so an APK
 from either packager installs over the other's; a release build signs with `[signing.android]`
 (keystore and alias), its passwords read from `FLUI_ANDROID_KEYSTORE_PASSWORD` and
-`FLUI_ANDROID_KEY_PASSWORD` by `apksigner` (`env:`) and by Gradle, never written to argv or a file;
+`FLUI_ANDROID_KEY_PASSWORD` by `apksigner` (`env:`), `jarsigner` (`:env`) and Gradle, never written to argv or a file;
 a release of an application that names no key is signed with the debug key and the build warns,
 so `flui run --release` still installs. A Gradle release whose script reads no
 `flui.signing.storeFile` is refused before Gradle runs, and an `app-<profile>-unsigned.apk` newer
@@ -105,6 +105,25 @@ write `<name>-<profile>.apk`, and the packager without Gradle removes its unsign
 It also states `android:extractNativeLibs="false"`, which the Android Gradle plugin writes itself,
 so the stored, aligned libraries are mapped from the archive
 (`the_linked_manifest_maps_the_libraries_from_the_archive`).
+
+`flui build android --aab` adds the app bundle Google Play takes. Without Gradle the CLI writes it
+itself (`build/android_bundle.rs`): `aapt2 link --proto-format` turns the APK's manifest into the
+bundle's, the libraries, dex files and assets go under `base/`, and the two messages Play splits it
+by, `BundleConfig.pb` (libraries stored at a 16 KB alignment) and `base/native.pb` (the ABI of each
+library directory), are encoded field by field. The options were `bundletool build-bundle`, the
+documented way, which makes every machine that builds fetch a 32 MB jar to write a ZIP and two short
+messages, and a protobuf library with Google's schemas, which costs the CLI a dependency and
+generated code for the same two. What the format could change under the encoder is held twice: the encoded bytes
+equal `bundletool`'s own for one module (`the_messages_are_the_bytes_bundletool_writes`), and
+`store-packages.yml` has `bundletool` validate a signed bundle, make the APKs Play would serve an
+emulator with 16 KB pages and install them there, where the application is pressed
+(`a_release_bundle_runs_on_a_device_with_16_kb_pages`). `jarsigner` signs the bundle with the key
+the APK is signed with, since `apksigner` takes none; the bundle reaches the output directory only
+once it is signed (`only_a_signed_bundle_reaches_the_output`). A Gradle project runs its bundle task
+beside the APK's, and a bundle without a signature, which Gradle writes under the same name, is
+refused (`a_gradle_bundle_that_is_not_signed_is_refused`). `--abi` names the ABIs of both packages;
+a bundle with 32-bit libraries and not the 64-bit ones, which Play refuses, is refused before the
+compile (`android_packages_are_refused_where_no_store_takes_them`).
 
 `flui run --scene` pushes to one device by serial (`--device`, or the one online) and copies the
 plugin with `adb -s <serial> shell run-as <AppId> cp <staged> files/<lib>`, each word its own

@@ -34,7 +34,7 @@ use flui_testing::window_commands::AdmitAndApply as _;
 use flui_testing::window_handler::{HandlerCall, RecordingWindowHandler};
 
 /// The checked-in recordings of the streams beside a registry's.
-pub(super) const FAMILY_RECORDINGS: [(&str, &str); 7] = [
+pub(super) const FAMILY_RECORDINGS: [(&str, &str); 9] = [
     (
         "headless_window_store_and_close",
         include_str!("headless_window_store_and_close.jsonl"),
@@ -60,6 +60,8 @@ pub(super) const FAMILY_RECORDINGS: [(&str, &str); 7] = [
         "wayland_scripted_keys",
         include_str!("wayland_scripted_keys.jsonl"),
     ),
+    ("x11_ibus_pinyin", include_str!("x11_ibus_pinyin.jsonl")),
+    ("x11_fcitx5_pinyin", include_str!("x11_fcitx5_pinyin.jsonl")),
 ];
 
 /// Asserts a replay reproduced every row: a cut recording is not a match.
@@ -531,6 +533,34 @@ fn key_recordings_replay_on_the_headless_host() {
                 .expect("a window stream replays on a headless window"),
         );
         assert_eq!(window_inputs(&handler), recorded, "{name}");
+    }
+}
+
+/// What the real IBus and Fcitx5 did as "nihao" was typed into two fields of an
+/// application on X11 replays on a headless window: each lock of each store
+/// answers as it did there, and the fields hold what the person saw. What was
+/// composed as the first field was left stays in it, once.
+fn input_method_recordings_replay_on_the_headless_host() {
+    for (name, message) in [
+        ("x11_ibus_pinyin", "你好\nn你好你i"),
+        ("x11_fcitx5_pinyin", "你好\nn你好nii"),
+    ] {
+        let owner = run_keeping_owner(Box::new(HeadlessPlatform::new()), &AppLog::new());
+        let (window, _) = headless_window(&owner);
+        let mut target = WindowTarget::new(window);
+        whole(
+            family(name)
+                .replay_into(&mut target)
+                .unwrap_or_else(|error| panic!("{name}: {error}")),
+        );
+        let mut fields: Vec<_> = target.stores.iter().collect();
+        fields.sort_by_key(|(store, _)| store.get());
+        let written: Vec<String> = fields
+            .into_iter()
+            .map(|(_, store)| store.text())
+            .filter(|text| !text.is_empty())
+            .collect();
+        assert_eq!(written, [message, "你好"], "{name}");
     }
 }
 
@@ -1672,7 +1702,7 @@ fn a_store_focus_keeps_every_field_of_its_status() {
 }
 
 /// The cases of the streams beside a registry's.
-pub(super) const CASES: [(&str, fn()); 19] = [
+pub(super) const CASES: [(&str, fn()); 20] = [
     (
         "a_key_row_with_a_spelling_this_build_lacks_is_refused",
         a_key_row_with_a_spelling_this_build_lacks_is_refused,
@@ -1728,6 +1758,10 @@ pub(super) const CASES: [(&str, fn()); 19] = [
     (
         "key_recordings_replay_on_the_headless_host",
         key_recordings_replay_on_the_headless_host,
+    ),
+    (
+        "input_method_recordings_replay_on_the_headless_host",
+        input_method_recordings_replay_on_the_headless_host,
     ),
     (
         "platform_recordings_replay_on_the_headless_host",

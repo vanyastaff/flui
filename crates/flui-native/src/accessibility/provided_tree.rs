@@ -17,14 +17,17 @@
 //!
 //! The tree is built only while Android reports an accessibility service
 //! enabled ([`ProvidedTree::services_changed`], the only writer of that
-//! fact). While one is, the first question that reaches the adapter (a node
-//! provider call, a touch-exploration hover) runs its activation, which tells
-//! the composition root and answers the tree kept for it. When the report
-//! turns to none, the adapter goes back to its first state, which holds no
-//! tree and drops every update, the bridge keeps no tree, and the
-//! root is told, which stops building the tree; the next question after a
-//! service is enabled again starts it, and the root builds the whole tree
-//! once.
+//! fact). The report itself tells the composition root, which builds the
+//! whole tree before the service asks for a node: a reader that connects,
+//! waits for the screen to settle, reads it once and leaves, as
+//! `uiautomator dump` does, gets no second question in. The bridge keeps
+//! that tree and applies what is published after it. The first question
+//! that reaches the adapter (a node provider call, a touch-exploration
+//! hover) runs its activation, which answers the tree as it is and tells the
+//! root again. When the report turns to none, the adapter goes back to
+//! its first state, which holds no tree and drops every update, the bridge
+//! keeps no tree, and the root is told, which stops building the
+//! tree until a service is reported again.
 //!
 //! A question while no service is enabled (Assist structure, the autofill
 //! framework's compatibility mode, a hover posted before the report) is
@@ -45,7 +48,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use accesskit::{ActivationHandler, TreeUpdate};
 use flui_foundation::sync::CrossThreadMutex;
 
-use crate::accessibility::bridge::{Action, Activation, BridgeShared};
+use crate::accessibility::bridge::{Action, Activation, BridgeShared, Held};
 use crate::owner::panic_boundary::{AfterPanic, os_entry};
 
 /// What the tree needs of an AccessKit adapter: its first state, which holds
@@ -58,18 +61,6 @@ pub(crate) trait ProvidedAdapter: Default + Send {
     /// Apply `update` while the adapter holds a tree; drop it otherwise. An
     /// adapter holding a placeholder takes only a whole tree.
     fn update_if_active(&mut self, update: TreeUpdate) -> Option<Self::Events>;
-}
-
-/// What the adapter holds, as its activation left it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Held {
-    /// Nothing: the adapter's first state.
-    Nothing,
-    /// The placeholder the adapter shows when its activation answered no
-    /// tree; only a whole tree replaces it.
-    Placeholder,
-    /// A tree that came from a whole tree.
-    Tree,
 }
 
 /// What the tree and its activation handler share on the one thread.
@@ -220,23 +211,30 @@ impl<A: ProvidedAdapter> ProvidedTree<A> {
     }
 
     /// Android reports whether any accessibility service is enabled; the
-    /// only writer of that fact. With none, the tree ends (see the module
-    /// doc): the composition root is told when a service was reported before
-    /// or the bridge reads attached, and a repeated report of none tells
-    /// nobody. With a call inside the adapter, the tree ends as that call
-    /// returns.
+    /// only writer of that fact. The first report of one tells the
+    /// composition root to build the whole tree (see the module doc), and a
+    /// repeated one tells nobody. With none, the tree ends: the root is told
+    /// when a service was reported before or the bridge reads attached, and a
+    /// repeated report of none tells nobody. With a call inside the adapter,
+    /// the tree ends as that call returns.
     pub(crate) fn services_changed(&self, enabled: bool) {
         let was_enabled = self.watch.services_enabled.swap(enabled, Ordering::AcqRel);
         if !enabled && (was_enabled || self.shared.is_active()) {
             self.stop_pending.store(true, Ordering::Release);
         }
         self.settle();
+        // A stop still waiting for a call inside the adapter tells the root
+        // of both, in their order, as it ends the tree.
+        if enabled && !was_enabled && !self.stop_pending.load(Ordering::Acquire) {
+            self.shared.notify_activation(true);
+        }
     }
 
     /// End the tree when a stop is pending or no service may read what the
     /// adapter holds, unless a call is inside the adapter. The adapter's tree
     /// is dropped and the borrow released before the composition root is
-    /// told: its listener is user code, which may call back in.
+    /// told: its listener is user code, which may call back in. A service
+    /// reported while the stop was pending is told after it.
     fn settle(&self) {
         let tell = self.stop_pending.load(Ordering::Acquire);
         let unread = !self.watch.services_enabled.load(Ordering::Acquire)
@@ -256,6 +254,9 @@ impl<A: ProvidedAdapter> ProvidedTree<A> {
         drop(ended);
         if tell {
             self.shared.deactivate();
+            if self.watch.services_enabled.load(Ordering::Acquire) {
+                self.shared.notify_activation(true);
+            }
         }
     }
 }
@@ -411,8 +412,8 @@ mod tests {
         tree.services_changed(false);
         assert_eq!(
             *heard.lock(),
-            [true, false],
-            "the root hears each change once"
+            [true, true, false],
+            "the report and the question are told, then the stop once"
         );
     }
 
@@ -439,7 +440,7 @@ mod tests {
             "the placeholder is gone once it returned"
         );
         assert!(!shared.is_active());
-        assert_eq!(*heard.lock(), [true, false]);
+        assert_eq!(*heard.lock(), [true, true, false]);
     }
 
     /// A question from no service at all (Assist structure, autofill
@@ -483,7 +484,7 @@ mod tests {
         assert!(matches!(tree.apply(fragment("Count 2")), Ok(None)));
         assert_eq!(
             *heard.lock(),
-            [true, false, true, true],
+            [true, true, false, true, true, true],
             "the root is asked for the whole tree again"
         );
         assert!(matches!(tree.apply(whole("Count 3")), Ok(Some(()))));
@@ -543,12 +544,12 @@ mod tests {
                 !matches!(provided.adapter.state, AdapterState::Inactive),
                 "not under the call"
             );
-            assert_eq!(*heard.lock(), [true], "the root is not told yet");
+            assert_eq!(*heard.lock(), [true, true], "the root is not told yet");
         })
         .expect("the adapter is free");
         assert!(!holds_tree(&tree));
         assert!(!shared.is_active());
-        assert_eq!(*heard.lock(), [true, false]);
+        assert_eq!(*heard.lock(), [true, true, false]);
     }
 
     /// A call from inside another one answers `Busy` and leaves the outer
@@ -591,7 +592,7 @@ mod tests {
 
         tree.services_changed(true);
         ask(&tree);
-        assert_eq!(*heard.lock(), [true, false, true]);
+        assert_eq!(*heard.lock(), [true, true, false, true, true]);
         assert!(holds_tree(&tree) && shown(&tree).is_none(), "a placeholder");
 
         let update = whole("Count 0");
@@ -602,34 +603,78 @@ mod tests {
         assert_eq!(tree.with(|provided| provided.adapter.applied), Ok(1));
     }
 
+    /// A service that reads the screen once and leaves reads all of it: the
+    /// root is told as the service is reported, before its first question,
+    /// and the tree published since, with its changes, is the answer. Red-check: tell the root
+    /// from the first question alone (the answer is a placeholder).
+    #[test]
+    fn a_service_that_asks_once_reads_the_tree_built_as_it_was_reported() {
+        let (tree, shared, heard) = heard_tree();
+        for _ in 0..2 {
+            assert_eq!(heard.lock().last(), Some(&true), "told before the question");
+            assert!(!holds_tree(&tree), "the report asks the adapter nothing");
+            assert!(
+                shared.publish(&whole("Count 1")).is_none(),
+                "kept, not posted"
+            );
+            assert!(shared.publish(&fragment("Count 2")).is_none());
+            ask(&tree);
+            assert_eq!(shown(&tree).as_deref(), Some("Count 2"));
+
+            tree.services_changed(false);
+            assert!(!shared.keeps_an_answer() && !holds_tree(&tree));
+            tree.services_changed(true);
+        }
+    }
+
+    /// A service that stops and starts while a call is inside the adapter:
+    /// the root hears the stop and then the start as the call returns, so it
+    /// is left building the tree. Red-check: tell the start at once (the
+    /// stop is told last and the root builds nothing for a running service).
+    #[test]
+    fn a_start_during_a_pending_stop_is_told_after_it() {
+        let (tree, shared, heard) = heard_tree();
+        ask(&tree);
+        tree.with(|_| {
+            tree.services_changed(false);
+            tree.services_changed(true);
+            assert_eq!(*heard.lock(), [true, true], "nothing is told yet");
+        })
+        .expect("the adapter is free");
+        assert_eq!(*heard.lock(), [true, true, false, true]);
+        assert!(shared.is_active() && !holds_tree(&tree));
+    }
+
     /// A root whose listener committed the activation and then panicked
     /// (the bridge reads inactive) is still told when the last service stops,
     /// and a root that panicked on the stop is told again by the next report
     /// of none. Red-check: tell only an active bridge (neither is told).
     #[test]
     fn a_stop_reaches_a_root_that_failed_to_take_a_change_whole() {
-        let (tree, shared, heard) = heard_tree();
+        let shared = Arc::new(BridgeShared::new());
+        let heard: Heard = Arc::new(CrossThreadMutex::new(Vec::new()));
         let log = Arc::clone(&heard);
         shared.set_activation_listener(Arc::new(move |active| {
             log.lock().push(active);
             let told = log.lock().len();
-            assert!(told > 2, "the root's wake failed after it took the change");
+            assert!(told > 3, "the root's wake failed after it took the change");
         }));
+        let tree = ProvidedTree::<HeldTree>::new(Arc::clone(&shared));
+        let report = |enabled: bool| {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                tree.services_changed(enabled);
+            }))
+        };
+        assert!(report(true).is_err(), "the start's listener panicked");
         ask(&tree);
-        assert!(
-            !shared.is_active(),
-            "the activation's panic left it inactive"
-        );
+        assert!(!shared.is_active(), "both panics left it inactive");
+        assert!(holds_tree(&tree), "the question left a placeholder");
 
-        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            tree.services_changed(false);
-        }));
-        assert!(unwound.is_err(), "the stop's listener panicked");
+        assert!(report(false).is_err(), "the stop's listener panicked");
         assert!(!holds_tree(&tree), "the adapter's tree is gone");
 
-        tree.services_changed(true);
-        tree.services_changed(false);
-        assert_eq!(*heard.lock(), [true, false, false]);
+        assert!(report(true).is_ok() && report(false).is_ok());
+        assert_eq!(*heard.lock(), [true, true, false, true, false]);
     }
 
     /// `FluiView` reports the manager's present answer, not the notice's

@@ -1438,6 +1438,13 @@ choose, since both offer 你好 first. The cases need `ibus` with `ibus-libpinyi
 `test` job runs them. The stand-in IBus of `text::linux::x11::bus_tests` holds the rest: what a
 daemon does late, twice, too much of or not at all.
 
+What each input method did to the fields comes back in the run's trace, as the app's native
+journal, and is replayed at the end of the case (`input_method_recording`): every lock of every
+field's store answers as it did in the app. `FLUI_NATIVE_RECORDING_BLESS` writes that journal to
+`x11_ibus_pinyin.jsonl` and `x11_fcitx5_pinyin.jsonl` of
+[the native recordings](#native-recording-goldens), which `flui-native`'s suite replays on the
+headless host of any system.
+
 ### Asserting on what was logged
 
 Some contracts are only observable as a diagnostic — a misconfiguration
@@ -1806,7 +1813,7 @@ needs. One row per job:
 | `notify-main-red` | — | CI only: opens or updates the "CI is red on main" issue after a red run on main, and closes it after the next green one (`.github/actions/tracking-issue`, which `advisories.yml` shares) |
 
 The other workflows (`weekly.yml`, `release.yml`, `docs.yml`, `fuzz.yml`,
-`nightly-platforms.yml`) are scheduled, manual or event-driven, not per-PR gates. Release workflows build platform artifacts;
+`nightly-platforms.yml`, `store-packages.yml`) are scheduled, manual or event-driven, not per-PR gates. Release workflows build platform artifacts;
 they do not run native validation jobs. The native runtime suites run every
 night on main in `nightly-platforms.yml` (below) and locally through
 the `desktop` job's commands of that workflow; no pull request waits for them.
@@ -1848,7 +1855,17 @@ open. A parity row these runs pass names its run in its `nightly` table
 Interactive checks no runner can make (a real IME, a pen, two monitors, a
 store) remain local runs on a device. `FLUI_REQUIRE_GPU=1` turns a missing adapter or device
 in the engine and facade readback suites into a failure instead of successful
-skips. `WGPU_BACKEND=vulkan|gl|metal|dx12`
+skips.
+
+The packages `flui build` makes for a store are installed and started by `store-packages.yml`, every
+Monday on main and on a pull request that edits it, its scenario or the code that writes the package.
+Its `app-bundle` job builds a signed release bundle of the counter, has `bundletool` validate it and
+install the APKs Google Play would serve an x86_64 emulator with 16 KB pages, and presses Increment
+there (`a_release_bundle_runs_on_a_device_with_16_kb_pages` in `tests/cli_live_package.rs` of
+`flui-cli`, which `FLUI_CLI_LIVE_BUNDLE` points at a device and `BUNDLETOOL_JAR` at Google's tool). A
+red run on main keeps the "Store packages are red on main" issue open.
+
+`WGPU_BACKEND=vulkan|gl|metal|dx12`
 is read by every engine test instance; `test` runs it
 with `vulkan` (lavapipe) and `gl` (llvmpipe through EGL), the Linux renderer's
 preferred backend and its fallback (ADR-0244 §1). Native compilation uses Linux

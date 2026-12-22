@@ -716,11 +716,6 @@ jobs:
       # The AT-SPI suite (`tests/linux_atspi.rs`) starts a session bus and the
       # accessibility bus of its own (`dbus-daemon`, at-spi2-core), and
       # `FLUI_REQUIRE_ATSPI` turns a missing one into a failure.
-      # The driver's `orca::` case has the real Orca read an app on such buses, its
-      # speech kept in its log with no speech server; `FLUI_REQUIRE_ORCA` does the
-      # same for it.
-      # Its `input_methods::` cases type Chinese through the real IBus and Fcitx5, each
-      # with its Pinyin engine; `FLUI_REQUIRE_INPUT_METHODS` does the same for them.
       #
       # Mesa's lavapipe (Vulkan) and llvmpipe (GL, through EGL) are the GPU the
       # readback suites render on: without an adapter they skip, and the
@@ -728,18 +723,32 @@ jobs:
       # as a failure (ADR-0244 §1).
       #
       # Weston, sway and libwayland are the Wayland host's, started in the next step.
-      - name: Ensure Xvfb, openbox, libxcb + xkbcommon, at-spi2-core, Orca, IBus, Fcitx5, lavapipe, llvmpipe and Weston are available (flui-native X11, Wayland and AT-SPI tests, GPU readbacks)
+      - name: Ensure Xvfb, openbox, libxcb + xkbcommon, at-spi2-core, lavapipe, llvmpipe and Weston are available (flui-native X11, Wayland and AT-SPI tests, GPU readbacks)
         uses: ./.github/actions/apt-install
         with:
           packages: >-
-            xvfb openbox libxcb1 libxkbcommon-x11-0 libxkbcommon0 dbus at-spi2-core orca
-            ibus ibus-libpinyin fcitx5 fcitx5-pinyin
+            xvfb openbox libxcb1 libxkbcommon-x11-0 libxkbcommon0 dbus at-spi2-core
             mesa-vulkan-drivers libegl-mesa0 libgl1-mesa-dri weston sway libwayland-client0
 
-      - name: Require the AT-SPI bus, Orca and the input methods
+      - name: Require the AT-SPI bus
+        run: echo "FLUI_REQUIRE_ATSPI=1" >> "$GITHUB_ENV"
+
+      # A pull request leaves these cases out (the step that runs the workspace says which), so
+      # only a run that holds them downloads their packages.
+      # The driver's `orca::` case has the real Orca read an app on buses of its own, its
+      # speech kept in its log with no speech server; its `input_methods::` cases type Chinese
+      # through the real IBus and Fcitx5, each with its Pinyin engine. A missing program is a
+      # failure here (`FLUI_REQUIRE_ORCA`, `FLUI_REQUIRE_INPUT_METHODS`).
+      - name: Ensure Orca, IBus and Fcitx5 are available (flui-driver's runs of the real programs)
+        if: needs.plan.outputs.lane == 'full' && startsWith(matrix.part, 'workspace-')
+        uses: ./.github/actions/apt-install
+        with:
+          packages: orca ibus ibus-libpinyin fcitx5 fcitx5-pinyin
+
+      - name: Require Orca and the input methods
+        if: needs.plan.outputs.lane == 'full' && startsWith(matrix.part, 'workspace-')
         run: |
           {
-            echo "FLUI_REQUIRE_ATSPI=1"
             echo "FLUI_REQUIRE_ORCA=1"
             echo "FLUI_REQUIRE_INPUT_METHODS=1"
           } >> "$GITHUB_ENV"

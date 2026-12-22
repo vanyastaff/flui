@@ -665,8 +665,10 @@ trait depends on `flui-platform` instead.
   (`owner::android::bridge_slot`), which a closing window empties only of
   its own bridge.
 
-  A bridge builds its tree only while assistive technology listens. Every
-  adapter starts it on the first question a client asks. Where the platform
+  A bridge builds its tree only while assistive technology listens. An
+  adapter starts it on the first question a client asks, and on Android as
+  soon as a service is reported, so that a reader that asks once and leaves
+  (`uiautomator dump`) finds it built. Where the platform
   says the last one left (AT-SPI's screen-reader state, UIKit's
   assistive-technology status, Android's `AccessibilityManager.isEnabled()`
   turning false), `BridgeShared::deactivate` marks the bridge ended, drops
@@ -674,7 +676,7 @@ trait depends on `flui-platform` instead.
   end is not kept) and tells the composition root, whatever the bridge's
   state: a root whose listener panicked part way through an activation
   holds what it committed, and only a `false` takes it back. The root drops
-  its semantics owner and builds no update until a client asks again; then
+  its semantics owner and builds no update until a client returns; then
   the whole tree is built once.
 
   On Android the fact that a service is enabled has one writer:
@@ -721,9 +723,10 @@ trait depends on `flui-platform` instead.
   runs only while an assistive technology is attached. `Holding`, one record
   under one lock, says what the adapter holds: a fragment is handed on only to
   an adapter that holds the tree it changes, since AccessKit panics on one that
-  reaches a placeholder, and a whole tree published before anyone asked is kept
-  for the first activation until a fragment changes it. Nothing is kept while
-  an assistive technology is attached.
+  reaches a placeholder. The tree is kept, with the changes published after it,
+  until the adapter asks for one (`Answer`), so a reader that asks once hears the
+  application as it is, also where the platform announces the reader before its
+  first question, as Android does. An adapter that asked holds the tree itself.
 
   AccessKit calls the activation handler while it holds its own state (the
   view's `RefCell` under NSAccessibility, the adapter mutex under AT-SPI) or

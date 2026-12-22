@@ -19,6 +19,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use accesskit::{ActionHandler, ActivationHandler};
 use accesskit::{ActionRequest, Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate};
 use flui_foundation::sync::CrossThreadMutex;
+use rustc_hash::FxHashMap;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::owner::panic_boundary::{AfterPanic, os_entry};
@@ -154,21 +155,88 @@ impl RootName {
     }
 }
 
+/// What an adapter holds of the published tree.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Held {
+    /// Nothing: it was not asked for a tree since it was made or its last
+    /// assistive technology left, and drops every update.
+    #[default]
+    Nothing,
+    /// The placeholder an adapter shows when its activation answered no
+    /// tree. Only a whole tree replaces it: AccessKit panics on a fragment.
+    Placeholder,
+    /// A tree, which the next fragment applies to.
+    Tree,
+}
+
+/// The published tree, kept for an adapter that has not asked for one yet: the last whole tree
+/// with the changes published after it.
+struct Answer {
+    whole: TreeUpdate,
+    /// The changes not folded into `whole` yet, fewer than it has nodes: changes to a tree
+    /// nobody asks for are kept no longer than the tree is large.
+    changed: FxHashMap<NodeId, Node>,
+}
+
+impl Answer {
+    /// Keeps `whole` (an update that carries [`TreeUpdate::tree`]).
+    fn new(whole: &TreeUpdate) -> Self {
+        Self {
+            whole: whole.clone(),
+            changed: FxHashMap::default(),
+        }
+    }
+
+    /// Applies `fragment`, as the adapter would to the tree it held.
+    fn change(&mut self, fragment: &TreeUpdate) {
+        self.whole.focus = fragment.focus;
+        self.changed.extend(fragment.nodes.iter().cloned());
+        if self.changed.len() >= self.whole.nodes.len() {
+            self.fold();
+        }
+    }
+
+    /// Folds the changes into the tree. A node its parent no longer names is left out:
+    /// AccessKit panics on one that hangs from nothing.
+    fn fold(&mut self) {
+        let Some(tree) = self
+            .whole
+            .tree
+            .as_ref()
+            .filter(|_| !self.changed.is_empty())
+        else {
+            return;
+        };
+        let mut nodes: FxHashMap<NodeId, Node> = self.whole.nodes.drain(..).collect();
+        nodes.extend(self.changed.drain());
+        let mut next = vec![tree.root];
+        while let Some(id) = next.pop() {
+            if let Some(node) = nodes.remove(&id) {
+                next.extend_from_slice(node.children());
+                self.whole.nodes.push((id, node));
+            }
+        }
+    }
+
+    /// The tree as one update.
+    fn into_tree(mut self) -> TreeUpdate {
+        self.fold();
+        self.whole
+    }
+}
+
 /// What the adapter holds of the tree the composition root publishes, and what it would be
 /// answered: one record, so no fragment reaches an adapter without the tree it changes.
 #[derive(Default)]
 struct Holding {
-    /// The answer to the next activation: the last update, when it stands alone (it carries
-    /// [`TreeUpdate::tree`]) and assistive technology has not asked yet, so that a screen
-    /// reader started later hears the application at once. A fragment published after it
-    /// drops it, since the tree it changed is no longer the application's.
+    held: Held,
+    /// The answer to the next activation, so that a screen reader that asks once hears the
+    /// application as it is.
     ///
-    /// Nothing is kept while assistive technology is attached, whose adapter holds the tree
-    /// itself, nor after the last one left ([`Attachment::Ended`]).
-    answer: Option<TreeUpdate>,
-    /// Whether the adapter holds the tree the last update left, so that the next fragment
-    /// applies to it.
-    in_step: bool,
+    /// Kept only while the adapter holds nothing and may still ask: one that asked holds the
+    /// tree itself, and nobody is left to ask after the last assistive technology left
+    /// ([`Attachment::Ended`]).
+    answer: Option<Answer>,
     name: RootName,
 }
 
@@ -184,13 +252,14 @@ impl Handed<'_> {
     /// the adapter's state held and only while an assistive technology is attached.
     pub(crate) fn take(self) -> TreeUpdate {
         let mut holding = self.shared.holding.lock();
-        if self.update.tree.is_some() {
-            holding.in_step = true;
-        } else if !holding.in_step {
-            // Between the offer and here the last assistive technology left and another
-            // came, on the adapter's thread. The adapter holds a placeholder again, which
-            // an empty tree leaves as it was, and the root was told to publish the whole.
-            return empty_tree();
+        match (self.update.tree.is_some(), holding.held) {
+            (true, Held::Placeholder) => holding.held = Held::Tree,
+            // Taken after the last assistive technology left on the adapter's thread, a whole
+            // tree is dropped by the adapter.
+            (true, Held::Nothing | Held::Tree) | (false, Held::Tree) => {}
+            // One left and another came between the offer and here. An empty tree leaves the
+            // new placeholder as it was, and the root was told to publish the whole.
+            (false, Held::Nothing | Held::Placeholder) => return empty_tree(),
         }
         let mut copy = self.update.clone();
         holding.name.give(&mut copy);
@@ -301,7 +370,7 @@ impl BridgeShared {
             let previous = self
                 .attachment
                 .swap(Attachment::Ended as u8, Ordering::SeqCst);
-            holding.in_step = false;
+            holding.held = Held::Nothing;
             (Attachment::from_u8(previous), holding.answer.take())
         };
         drop(answer);
@@ -374,8 +443,8 @@ impl BridgeShared {
     /// drops.
     #[cfg(not(target_arch = "wasm32"))]
     fn activating(&self) -> Activating<'_> {
-        // The adapter asks because it holds nothing.
-        self.holding.lock().in_step = false;
+        // What it holds from here on, unless this call answers a tree.
+        self.holding.lock().held = Held::Placeholder;
         let thread = std::thread::current().id();
         let mut activations = self.activations.lock();
         match activations
@@ -402,15 +471,16 @@ impl BridgeShared {
     }
 
     /// Offers a published `update` to the adapter: what comes back is copied only when the
-    /// adapter takes it ([`Handed::take`]), so an update nobody listens to costs nothing here.
+    /// adapter takes it ([`Handed::take`]).
     ///
-    /// A whole tree (one carrying [`TreeUpdate::tree`]) is always offered. A fragment is
-    /// offered only to an adapter that holds the tree it changes: AccessKit panics on one that
-    /// reaches a placeholder.
+    /// Nothing comes back for an adapter that has not asked for a tree. While one may still
+    /// ask, a whole tree (one carrying [`TreeUpdate::tree`]) and the changes to it are kept as
+    /// its answer; once the last assistive technology left, an update costs nothing here. A
+    /// fragment is offered only to an adapter that holds the tree it changes.
     ///
-    /// Nothing comes back for an update published on the thread running the adapter's
+    /// Nor does anything come back for an update published on the thread running the adapter's
     /// activation, from inside the listener: the adapter holds its state across that call and
-    /// would be re-entered. A whole tree published there is the activation's answer.
+    /// would be re-entered. What is published there is the activation's answer.
     pub(crate) fn publish<'a>(&'a self, update: &'a TreeUpdate) -> Option<Handed<'a>> {
         // The web host has no adapter that calls into an activation.
         #[cfg(target_arch = "wasm32")]
@@ -418,30 +488,43 @@ impl BridgeShared {
         #[cfg(not(target_arch = "wasm32"))]
         let inside = self.activating_here();
 
-        let whole = update.tree.is_some();
-        let (outdated, follows) = {
+        let mut outdated = None;
+        let offered = {
             let mut holding = self.holding.lock();
+            let held = holding.held;
             if let Some(tree) = &update.tree {
                 holding.name.root = Some(tree.root);
+                let asks =
+                    inside || (held == Held::Nothing && self.attachment() != Attachment::Ended);
+                let answer = asks.then(|| Answer::new(update));
+                outdated = std::mem::replace(&mut holding.answer, answer);
+            } else if let Some(answer) = &mut holding.answer {
+                answer.change(update);
             }
-            let answers = whole && (inside || self.attachment() == Attachment::NotYet);
-            let outdated = std::mem::replace(&mut holding.answer, answers.then(|| update.clone()));
-            (outdated, whole || holding.in_step)
+            match held {
+                Held::Nothing => false,
+                Held::Placeholder => update.tree.is_some(),
+                Held::Tree => true,
+            }
         };
         drop(outdated);
-        (follows && !inside).then_some(Handed {
+        (offered && !inside).then_some(Handed {
             shared: self,
             update,
         })
     }
 
-    /// Takes the tree an activation is answered with: the last one published, when it stood
-    /// alone and nothing changed it since. The adapter holds a placeholder after `None`, and
-    /// the composition root publishes a whole tree once told of the activation.
+    /// Takes the tree an activation is answered with, as the last update left it. The adapter
+    /// holds a placeholder after `None`, and the composition root publishes a whole tree once
+    /// told of the activation.
     pub(crate) fn answer(&self) -> Option<TreeUpdate> {
         let mut holding = self.holding.lock();
-        let mut answer = holding.answer.take();
-        holding.in_step = answer.is_some();
+        let mut answer = holding.answer.take().map(Answer::into_tree);
+        holding.held = if answer.is_some() {
+            Held::Tree
+        } else {
+            Held::Placeholder
+        };
         if let Some(answer) = &mut answer {
             holding.name.give(answer);
         }
@@ -535,7 +618,7 @@ mod activation_tests {
     use accesskit::{ActivationHandler, Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate};
     use flui_foundation::sync::CrossThreadMutex;
 
-    use super::{Activation, BridgeShared, Handed, RootName};
+    use super::{Activation, Answer, BridgeShared, Handed, RootName};
 
     /// A whole tree of one button labelled `label`.
     fn tree(label: &str) -> TreeUpdate {
@@ -612,16 +695,15 @@ mod activation_tests {
     /// borrow under UIA and NSAccessibility, a mutex under AT-SPI), so a tree
     /// the listener publishes from inside it is the activation's answer and
     /// never reaches the adapter there; once the activation returned, a
-    /// publish reaches the adapter again. A fragment published there answers
-    /// nothing, and one that changes the answer withdraws it: the adapter
-    /// waits for a whole tree. Red-check: let `publish` hand the update on
+    /// publish reaches the adapter again. A fragment published there changes the
+    /// answer. Red-check: let `publish` hand the update on
     /// during the activation (the listener sees it come back, as the adapter
     /// would).
     #[test]
     fn a_tree_published_from_inside_the_activation_is_its_answer() {
         for (published, answered) in [
             ([fragment("fragment"), tree("Submit")], Some("Submit")),
-            ([tree("Submit"), fragment("fragment")], None),
+            ([tree("Submit"), fragment("Submitted")], Some("Submitted")),
         ] {
             let shared = Arc::new(BridgeShared::new());
             let _ = shared.publish(&tree("stale"));
@@ -656,40 +738,127 @@ mod activation_tests {
         }
     }
 
-    /// A tree is kept for the next activation only until assistive technology
-    /// attaches, and only while no fragment changed it: a late screen reader
-    /// is never answered an application that is gone. A fragment reaches the
-    /// adapter only after the tree it changes did, in each of the adapter's
-    /// lives. Red-check: keep the answer when a fragment comes, or offer every
-    /// fragment (an empty tree replaces the placeholder).
+    /// The tree is kept, with the changes published after it, until the adapter
+    /// asks: a screen reader that comes late is answered the application as it
+    /// is. From then on the adapter holds the tree, and nothing is kept, also
+    /// not after the last screen reader left. A fragment reaches the adapter
+    /// only after the tree it changes did, in each of the adapter's lives.
+    /// Red-check: leave the answer as it was when a fragment comes, or offer
+    /// every fragment (an empty tree replaces the placeholder).
     #[test]
     fn a_fragment_follows_the_tree_it_changes_to_the_adapter() {
         let shared = Arc::new(BridgeShared::new());
         let mut adapter = Adapter::Inactive;
+        adapter.publish(&shared, &fragment("of no tree"));
+        assert!(!shared.keeps_an_answer());
         adapter.publish(&shared, &tree("one"));
-        assert!(shared.keeps_an_answer());
         adapter.publish(&shared, &fragment("two"));
-        assert!(!shared.keeps_an_answer(), "a tree since changed");
+        adapter.ask(&shared);
+        assert_eq!(adapter.shown(), Some("two"), "the first screen reader");
+        assert!(!shared.keeps_an_answer(), "the adapter holds it");
+        adapter.publish(&shared, &fragment("three"));
+        assert_eq!(adapter.shown(), Some("three"));
 
-        for life in ["the first screen reader", "the next one"] {
+        for life in ["the next one", "the one after it"] {
+            adapter = Adapter::Inactive;
+            shared.deactivate();
+            adapter.publish(&shared, &tree("four"));
+            assert!(!shared.keeps_an_answer(), "{life}: nobody is left to ask");
             adapter.ask(&shared);
             assert_eq!(adapter.shown(), None, "{life}: a placeholder");
-            adapter.publish(&shared, &fragment("three"));
+            adapter.publish(&shared, &fragment("five"));
             assert!(
                 matches!(adapter, Adapter::Placeholder),
                 "{life}: no tree to change"
             );
-            adapter.publish(&shared, &tree("four"));
-            assert!(!shared.keeps_an_answer(), "{life}: the adapter holds it");
-            adapter.publish(&shared, &fragment("five"));
-            assert_eq!(adapter.shown(), Some("five"), "{life}");
+            adapter.publish(&shared, &tree("six"));
+            adapter.publish(&shared, &fragment("seven"));
+            assert_eq!(adapter.shown(), Some("seven"), "{life}");
+        }
+    }
 
+    /// The platform says an assistive technology is there before it asks, as
+    /// Android does, in each of the adapter's lives: the tree built for it is
+    /// kept until the question, also when the one before it was taken as the
+    /// last assistive technology left. Red-check: keep a tree only before the
+    /// first attachment, or let a late take mark the adapter as holding it.
+    #[test]
+    fn a_tree_built_before_the_question_is_its_answer_in_each_life() {
+        let shared = Arc::new(BridgeShared::new());
+        let mut adapter = Adapter::Inactive;
+        for life in ["the first service", "the next one", "the one after it"] {
+            shared.notify_activation(true);
+            assert!(shared.publish(&tree("one")).is_none(), "{life}: kept");
+            adapter.ask(&shared);
+            assert_eq!(adapter.shown(), Some("one"), "{life}");
+
+            let late = tree("late");
+            let offered = shared.publish(&late).expect("the adapter holds a tree");
             adapter = Adapter::Inactive;
             shared.deactivate();
-            adapter.publish(&shared, &fragment("six"));
-            adapter.publish(&shared, &tree("seven"));
-            assert!(!shared.keeps_an_answer(), "{life}: nobody is left to ask");
+            let _ = offered.take();
         }
+    }
+
+    /// An answer holds the nodes that hang from its root and no other, since
+    /// AccessKit panics on a node that hangs from nothing: a child taken out
+    /// by a later change is not in it, nor what hung from that child. Its
+    /// focus is the last one published. Red-check: answer every node kept.
+    #[test]
+    fn an_answer_leaves_out_what_a_later_change_took_out() {
+        let node = |id: u64, children: &[u64]| {
+            let mut node = Node::new(Role::Group);
+            node.set_children(
+                children
+                    .iter()
+                    .copied()
+                    .map(NodeId)
+                    .collect::<Vec<NodeId>>(),
+            );
+            (NodeId(id), node)
+        };
+        let update = |nodes: Vec<(NodeId, Node)>, focus: u64, whole: bool| TreeUpdate {
+            nodes,
+            tree: whole.then(|| TreeInfo::new(NodeId(1))),
+            tree_id: TreeId::ROOT,
+            focus: NodeId(focus),
+        };
+        let shared = BridgeShared::new();
+        let whole = vec![node(1, &[2, 4]), node(2, &[3]), node(3, &[]), node(4, &[])];
+        let _ = shared.publish(&update(whole, 3, true));
+        let _ = shared.publish(&update(vec![node(1, &[5, 4]), node(5, &[])], 4, false));
+
+        let answer = shared.answer().expect("a tree is kept");
+        let mut ids: Vec<u64> = answer.nodes.iter().map(|(id, _)| id.0).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, [1, 4, 5]);
+        assert_eq!(answer.focus, NodeId(4));
+        assert_eq!(answer.tree.map(|tree| tree.root), Some(NodeId(1)));
+    }
+
+    /// A list scrolled while nobody asks keeps no more than twice its nodes,
+    /// however many rows went by. Red-check: fold only for the answer.
+    #[test]
+    fn an_answer_nobody_asks_for_stays_the_size_of_its_tree() {
+        let list = |rows: std::ops::Range<u64>| {
+            let mut list = Node::new(Role::List);
+            list.set_children(rows.clone().map(NodeId).collect::<Vec<NodeId>>());
+            let rows = rows.map(|row| (NodeId(row), Node::new(Role::ListItem)));
+            std::iter::once((NodeId(1), list)).chain(rows).collect()
+        };
+        let mut answer = Answer::new(&TreeUpdate {
+            nodes: list(10..20),
+            ..tree("")
+        });
+        for first in 11..500 {
+            answer.change(&TreeUpdate {
+                nodes: list(first..first + 10),
+                tree: None,
+                ..tree("")
+            });
+            assert!(answer.whole.nodes.len() + answer.changed.len() <= 22);
+        }
+        assert_eq!(answer.into_tree().nodes.len(), 11);
     }
 
     /// The last screen reader leaves and another comes on the adapter's
