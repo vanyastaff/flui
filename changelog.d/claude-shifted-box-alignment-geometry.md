@@ -9,5 +9,5 @@
 ### Fixed
 
 - **`flui-objects`**: `RenderFittedBox::set_alignment`, and `set_fit` when only the fitted
-  transform moves, report the re-placing of the child's semantics as well as paint, so a moved
+  transform moves, mark the child's semantics as well as paint, so a moved
   child's accessibility bounds follow its pixels.

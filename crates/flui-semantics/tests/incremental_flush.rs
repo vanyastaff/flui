@@ -1,17 +1,18 @@
 //! The incremental-publish contract of `SemanticsOwner::flush`.
 //!
 //! The flush serializes only changed nodes into the platform update and
-//! returns immediately when nothing is dirty. FLUI rebuilds its semantics arena every assembly pass (flui-semantics ARCHITECTURE.md, semantics assembly),
-//! so "dirty" alone cannot distinguish a real change from a rebuild that
-//! reproduced the same tree — the flush diffs per-node payloads, keyed by
+//! returns immediately when nothing is dirty. An assembly pass forms every
+//! node it describes anew (flui-semantics ARCHITECTURE.md, semantics
+//! assembly), so "dirty" alone cannot distinguish a real change from a node
+//! that came out the same: the flush diffs per-node payloads, keyed by
 //! stable [`AccessibilityNodeId`], against the last delivered update. These
 //! tests pin the observable halves of that contract:
 //!
 //! - a pass that changes nothing publishes **nothing**;
 //! - a pass that changes one node publishes **that node**, not the tree.
 //!
-//! Every fixture drives the owner exactly the way the pipeline does
-//! (`rebuild_semantics_owner`): clear the arena, reinsert every node, root
+//! Every fixture drives the owner the way a pass that keeps nothing does
+//! (ADR-0483 §2): clear the arena, reinsert every node, root
 //! it, flush. The tests deliberately use only API that predates the diff so
 //! they can run — and fail — against the pre-diff implementation.
 
@@ -658,6 +659,8 @@ fn reveal_stale_snapshot_is_refused_and_fresh_replacement_recovers() {
     for edit in [
         "replace target",
         "replace inner",
+        "put another over what the target holds",
+        "put another over what the inner scrollable holds",
         "borrow target",
         "walk",
         "root",
@@ -673,6 +676,18 @@ fn reveal_stale_snapshot_is_refused_and_fresh_replacement_recovers() {
                 };
                 let replacement = fixture.owner.get(id).expect("live node").clone();
                 assert!(fixture.owner.tree_mut().replace_node(id, replacement));
+            }
+            "put another over what the target holds"
+            | "put another over what the inner scrollable holds" => {
+                let id = if edit == "put another over what the target holds" {
+                    fixture.target
+                } else {
+                    fixture.inner
+                };
+                let tree = fixture.owner.tree_mut();
+                let replacement = tree.get(id).expect("live node").clone();
+                let children = Vec::from(replacement.children());
+                assert!(tree.replace_over(id, replacement, &children).is_some());
             }
             "borrow target" => {
                 let target = fixture.target;
@@ -1059,7 +1074,7 @@ fn relations_resolve_through_anchors_across_publication() {
     );
 
     // Only the title remounts; the dialog's own node stays clean, as it does
-    // under a mark-scoped graft that leaves its subtree alone.
+    // under a pass that keeps its subtree.
     owner.remove_child(root, first_title);
     owner.remove(first_title);
     let second_title = owner.insert(titled(3, true));

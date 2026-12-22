@@ -18,7 +18,7 @@ use super::form_field::{
     FormField, FormFieldHandle, FormFieldSetter, FormFieldValidator, ValueWrite,
 };
 use crate::support::EventCallback;
-use crate::text::{SubmitCallback, TextEditingController};
+use crate::text::{FieldLines, SubmitCallback, TextEditingController};
 
 /// A text form field's configuration, whichever input it draws.
 ///
@@ -48,6 +48,8 @@ pub struct TextFormFieldConfig {
     pub force_error_text: Option<String>,
     /// Whether every character shows as a bullet.
     pub obscure_text: bool,
+    /// How many lines the input shows.
+    pub lines: FieldLines,
     /// What the field asks of the input method.
     pub text_input: TextInputOptions,
     /// A caller-owned focus node for the input.
@@ -65,6 +67,7 @@ impl std::fmt::Debug for TextFormFieldConfig {
             .field("enabled", &self.enabled)
             .field("autovalidate_mode", &self.autovalidate_mode)
             .field("obscure_text", &self.obscure_text)
+            .field("lines", &self.lines)
             .finish_non_exhaustive()
     }
 }
@@ -94,6 +97,7 @@ impl TextFormFieldConfig {
             autovalidate_mode: AutovalidateMode::Disabled,
             force_error_text: None,
             obscure_text: false,
+            lines: FieldLines::ONE,
             text_input: TextInputOptions::TEXT,
             focus_node: None,
             on_submitted: None,
@@ -116,6 +120,8 @@ pub struct TextFormFieldInput {
     pub autofocus: bool,
     /// Whether every character shows as a bullet.
     pub obscure_text: bool,
+    /// How many lines the input shows.
+    pub lines: FieldLines,
     /// What the field asks of the input method.
     pub text_input: TextInputOptions,
     /// A caller-owned focus node for the input.
@@ -212,6 +218,7 @@ impl TextFormFieldCore {
         let enabled = config.enabled;
         let autofocus = config.autofocus;
         let obscure_text = config.obscure_text;
+        let lines = config.lines;
         let text_input = config.text_input;
         let focus_node = config.focus_node.clone();
         let on_submitted = config.on_submitted.clone();
@@ -224,6 +231,7 @@ impl TextFormFieldCore {
                 enabled,
                 autofocus,
                 obscure_text,
+                lines,
                 text_input,
                 focus_node: focus_node.clone(),
                 on_submitted: on_submitted.clone(),

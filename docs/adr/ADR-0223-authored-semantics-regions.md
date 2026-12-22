@@ -7,6 +7,10 @@
 - **Superseded-by:** [ADR-0281](ADR-0281-a-destructor-that-panics-during-an-unwind-aborts-as-in-std.md),
   only where a rejected configuration retains unproven callback owners without running their
   destructors: they are destroyed under the containment of the caller's recovery scope.
+- **Superseded-by:** [ADR-0483](ADR-0483-an-unchanged-subtree-keeps-its-semantics-nodes-and-a-move-is-its-containers-transform.md) §2 and §5,
+  for the staging of graft anchors and the full rebuild a graft falls back to only.
+- **Revised:** 2026-12-22: identities and handlers are held across a pass that keeps part of the tree
+  and one that walks twice, which replace the graft and its fallback.
 - **Related:** [ADR-0206](ADR-0206-typed-semantics-attributes.md)
 
 ## Context
@@ -47,7 +51,7 @@ paint and semantics impacts independently.
 
 Identity is `(generational host RenderId, before/after namespace, logical key)`.
 Labels, bounds and list positions do not define identity. Retained keys keep their
-ID across reordering, geometry changes, full rebuilds, partial grafts and
+ID across reordering, geometry changes, passes that keep part of the tree and
 accessibility disable/enable. A successfully rebuilt host retires absent keys;
 reinsertion receives a new ID. Unvisited mounted scopes retain their keys, so
 partial assembly and temporary ancestor exclusion cannot retire unrelated
@@ -58,9 +62,10 @@ presentation's lifetime, independently of replaceable `SemanticsOwner` values.
 Its reserved range is `1..=u32::MAX`, disjoint from nonzero render generations.
 Batch reservation is all-or-nothing and never wraps. Duplicate keys in one
 contribution list and exhausted reservations return a semantics frame error,
-retain the existing tree and queued marks, and permit a later retry. Every graft
-anchor is staged before the first arena mutation. An abandoned graft plan does
-not allocate or retire identities. An incoming owner's synthetic tree cannot
+retain the existing tree and queued marks, and permit a later retry. The walk of
+the whole tree is done before the first arena mutation, and one that a second walk
+replaces ([ADR-0483](ADR-0483-an-unchanged-subtree-keeps-its-semantics-nodes-and-a-move-is-its-containers-transform.md) §5)
+does not allocate or retire identities. An incoming owner's synthetic tree cannot
 import another allocator's authority: it is cleared and rebuilt using the
 pipeline source. Hand-built render-boundary trees remain supported.
 
@@ -69,8 +74,8 @@ The pass pins registered standard and custom action handlers immediately after
 each returned node description or region contribution, including blocked actions
 and ancestor-context descriptions. Folding may overwrite the receiver's callback
 or discard a clipped contributor before validation; neither operation may release
-its last executable owner. Pins survive an abandoned graft proposal and its full
-rebuild fallback without retaining another topology or copying configuration data.
+its last executable owner. Pins survive a walk that a second one replaces
+without retaining another topology or copying configuration data.
 Draft topology, geometry and attribute buffers are released. Configuration
 retirement lends each action handler to the caller's existing recovery scope;
 unproven callback owners are retained under ADR-0127. Rejection does not invoke their

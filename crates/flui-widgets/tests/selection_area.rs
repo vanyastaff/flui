@@ -1258,6 +1258,43 @@ pub(crate) fn a_wrapped_link_holds_a_run_on_each_line() {
     );
 }
 
+/// Text that moved takes the runs its links hold along: each lies on its link, which is a node
+/// between the text the run is laid out in and the run.
+///
+/// Red-check: give the node of a region an origin of its own (its runs move off it).
+pub(crate) fn the_runs_a_link_holds_lie_on_it_wherever_the_text_moved() {
+    use flui_painting::typography::TextSpan;
+    use flui_widgets::Transform;
+
+    let moved = |dy: f64| {
+        SelectionArea::new(
+            Transform::translate(0.0, dy).child(
+                Text::rich(TextSpan::with_children(vec![
+                    TextSpan::new("Read the "),
+                    TextSpan::new("terms").with_link("app://terms"),
+                ]))
+                .on_link(|_ctx, _link| {}),
+            ),
+        )
+    };
+    let mut laid = mounted(moved(0.0));
+    let mut top = None;
+    for dy in [0.0, 30.0, 70.0] {
+        laid.pump_widget(moved(dy));
+        laid.tick();
+        let tree = consumer(&laid);
+        let link = find_all(tree.state(), Role::Link)[0];
+        let run = link.children().next().expect("the link holds its run");
+        let [link, run] = [link, run].map(|node| node.bounding_box().expect("it has an area"));
+        assert!(
+            (link.x0 - run.x0).abs() < 1.0 && (link.y0 - run.y0).abs() < 1.0,
+            "moved by {dy}: the link lies at {link:?}, its run at {run:?}"
+        );
+        let first = *top.get_or_insert(run.y0);
+        assert!((run.y0 - first - dy).abs() < 0.01, "moved by {dy}: {run:?}");
+    }
+}
+
 /// The text of `linked_area`, its links routed to a handler that does
 /// nothing.
 fn linked_text() -> flui_widgets::Text {

@@ -6,7 +6,7 @@
 use std::ops::Range;
 
 use flui_foundation::TextDirection;
-use flui_foundation::geometry::Rect;
+use flui_foundation::geometry::{Offset, Rect};
 use flui_painting::text_boundaries::word_starts;
 use flui_painting::typography::{TextCharacter, TextLineLayout, TextLineRun};
 use flui_semantics::{MAX_RUN_CHARACTERS, TextRun, TextRunError, TextRunParts};
@@ -22,8 +22,8 @@ struct Piece {
     right: f64,
 }
 
-/// `text`'s runs as `lines` lay it out in `direction`, shifted left by
-/// `scroll_x`. An empty line publishes one empty run, bounded by
+/// `text`'s runs as `lines` lay it out in `direction`, moved back by what the
+/// text is scrolled by, `scroll`. An empty line publishes one empty run, bounded by
 /// `empty_rect` of the line's start and the line itself, where the caret on
 /// it sits. No run crosses a byte of `cuts` (sorted), such as a link's
 /// edge.
@@ -31,7 +31,7 @@ pub(crate) fn text_runs(
     text: &str,
     lines: &[TextLineLayout],
     direction: TextDirection,
-    scroll_x: f64,
+    scroll: Offset,
     empty_rect: impl Fn(usize, &TextLineLayout) -> Rect,
     cuts: &[usize],
 ) -> Result<Vec<TextRun>, TextRunError> {
@@ -56,7 +56,7 @@ pub(crate) fn text_runs(
                     line,
                     run.direction,
                     (layout.top, layout.bottom),
-                    scroll_x,
+                    scroll,
                     &words,
                 )?);
             }
@@ -90,7 +90,7 @@ fn text_run(
     line: usize,
     direction: TextDirection,
     (top, bottom): (f64, f64),
-    scroll_x: f64,
+    scroll: Offset,
     words: &[usize],
 ) -> Result<TextRun, TextRunError> {
     let start = pieces.first().map_or(0, |piece| piece.range.start);
@@ -103,7 +103,7 @@ fn text_run(
         .iter()
         .map(|piece| piece.right)
         .fold(f64::NEG_INFINITY, f64::max);
-    let rect = Rect::from_ltrb(left - scroll_x, top, right - scroll_x, bottom);
+    let rect = Rect::from_ltrb(left, top, right, bottom).translate_offset(-scroll);
     let mut parts = TextRunParts::new(&text[start..end], start, line, direction, rect);
     for (index, piece) in pieces.iter().enumerate() {
         parts.character_lengths.push(

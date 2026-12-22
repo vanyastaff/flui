@@ -198,6 +198,10 @@ fn main() -> Result<(), flui::LaunchError> {
 //! reverse), which is why `flui` is on that ADR's allowlist of crates that
 //! may depend on both.
 
+#![doc(
+    html_logo_url = "https://raw.githubusercontent.com/vanyastaff/flui/main/assets/brand/flui-icon.svg",
+    html_favicon_url = "https://raw.githubusercontent.com/vanyastaff/flui/main/assets/brand/flui-icon-small.svg"
+)]
 // Every public facade item is documented; keep it that way.
 #![deny(missing_docs)]
 

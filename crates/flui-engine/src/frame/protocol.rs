@@ -576,7 +576,7 @@ impl FrameProtocol {
     /// nothing, and its debt is empty.
     ///
     /// # Errors
-    /// The content pass's failure; [`Error::Gpu`](crate::error::Error::Gpu)
+    /// The content pass's failure; [`Error::Gpu`]
     /// when the device refused the frame's work, read after its last submit
     /// and before anything commits (ADR-0460 §1): the frame is not
     /// committed, and the retained target, where an object wgpu returned

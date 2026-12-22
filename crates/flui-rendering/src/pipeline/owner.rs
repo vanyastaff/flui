@@ -59,7 +59,7 @@ pub use relocation::{
     ReleaseDetachedRenderSubtreesFailure,
 };
 #[cfg(any(test, feature = "testing"))]
-pub use semantics::{SemanticsAssembly, SemanticsAssemblyKind};
+pub use semantics::SemanticsAssembly;
 pub use tree_edit::{ParentDataSlot, RenderChildrenEdit};
 
 use std::cell::Cell;
@@ -196,7 +196,7 @@ pub struct PipelineOwner {
     /// Dirty-work scheduling subsystem: dirty sets, mid-phase side queue,
     /// phase-guard flags, and the wake-on-mark notifier clone.
     ///
-    /// Disjoint from `render_tree`, so `scheduler.mark_needs_layout(
+    /// Disjoint from `render_tree`, so `scheduler.commit_needs_layout(
     /// &mut self.render_tree, id)` compiles as a split borrow.
     scheduler: DirtyTracker,
 
@@ -743,12 +743,12 @@ mod tests {
                 an_identical_second_semantics_pass_publishes_nothing,
             ),
             (
-                "a_local_change_reassembles_only_the_affected_subtree",
-                a_local_change_reassembles_only_the_affected_subtree,
+                "a_local_change_describes_only_the_changed_path",
+                a_local_change_describes_only_the_changed_path,
             ),
             (
-                "a_change_inside_a_nested_merger_reassembles_only_that_merger",
-                a_change_inside_a_nested_merger_reassembles_only_that_merger,
+                "a_change_beside_a_nested_merger_keeps_the_merger",
+                a_change_beside_a_nested_merger_keeps_the_merger,
             ),
         ];
         for &(name, case) in cases {
@@ -759,8 +759,7 @@ mod tests {
         }
     }
 
-    /// The pipeline-level idle contract: `run_semantics` reassembles the
-    /// whole arena whenever anything is marked (flui-semantics ARCHITECTURE.md, semantics assembly), but a pass whose
+    /// The pipeline-level idle contract: a mark has the marked node described again, but a pass whose
     /// assembly reproduces the same tree must deliver NOTHING to the
     /// platform — the owner's flush diffs per-node payloads against the
     /// last delivered update. Before that diff, every marked-but-unchanged
@@ -811,11 +810,10 @@ mod tests {
         );
     }
 
-    /// The mark-scoped assembly contract: a change under one boundary
-    /// re-assembles that boundary's subtree — counted in render-node visits
-    /// — and republishes only the node whose payload changed. The sibling
-    /// branch is neither re-visited nor republished.
-    fn a_local_change_reassembles_only_the_affected_subtree() {
+    /// A change under one boundary describes that path from the root again, counted in
+    /// render nodes, and republishes only the node whose payload changed. The sibling
+    /// branch is neither described nor republished.
+    fn a_local_change_describes_only_the_changed_path() {
         let captured = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
         let sink = std::sync::Arc::clone(&captured);
         let mut owner = PipelineOwner::new(crate::pipeline::TextContextHandle::standalone());
@@ -843,7 +841,6 @@ mod tests {
         }
         owner.set_semantics_enabled(true);
 
-        super::semantics::reset_assembly_visits();
         owner.layout_pass().run_layout().expect("initial layout");
         owner
             .layout_pass()
@@ -852,13 +849,20 @@ mod tests {
             .into_semantics()
             .run_semantics()
             .expect("first semantics pass");
-        let full_visits = super::semantics::assembly_visits();
-        assert_eq!(full_visits, 12, "the initializing pass walks all 12 nodes");
+        let described = |owner: &PipelineOwner| {
+            owner
+                .last_semantics_assembly()
+                .map(|assembly| assembly.described)
+        };
+        assert_eq!(
+            described(&owner),
+            Some(12),
+            "the initializing pass describes all 12 nodes"
+        );
 
         *label.lock() = "changed".to_owned();
         owner.mark_needs_semantics(a_leaf);
 
-        super::semantics::reset_assembly_visits();
         owner
             .layout_pass()
             .into_compositing()
@@ -868,10 +872,10 @@ mod tests {
             .expect("mark-scoped semantics pass");
 
         assert_eq!(
-            super::semantics::assembly_visits(),
-            2,
-            "only the anchoring boundary A and its leaf are re-assembled — \
-             never the root or the 9-node B branch"
+            described(&owner),
+            Some(3),
+            "only the root, the branch A and the changed leaf are described again, \
+             never the 9-node B branch"
         );
 
         let updates = captured.lock();
@@ -893,14 +897,14 @@ mod tests {
         );
     }
 
-    /// A nested merger forms its own node inside an outer merge, so it
-    /// anchors a change below it like any formed node: the pass re-assembles
-    /// the nested merger's subtree, not the whole tree.
-    fn a_change_inside_a_nested_merger_reassembles_only_that_merger() {
+    /// A nested merger forms its own node inside an outer merge, so a change of what the outer
+    /// one absorbs keeps it, with all it absorbed itself.
+    fn a_change_beside_a_nested_merger_keeps_the_merger() {
         let mut owner = PipelineOwner::new(crate::pipeline::TextContextHandle::standalone());
         owner.set_semantics_update_callback(std::rc::Rc::new(|_: &flui_semantics::TreeUpdate| {}));
         let root = owner.set_root_render_object(Box::new(SemanticBox::empty()));
         owner.set_root_constraints(Some(BoxConstraints::tight(Size::new(10.0, 10.0))));
+        let (filler, label) = MutableLeaf::labeled("original");
         let card = owner
             .insert_child_render_object(
                 root,
@@ -910,7 +914,10 @@ mod tests {
                 }),
             )
             .expect("card inserted");
-        for _ in 0..6 {
+        let changed = owner
+            .insert_child_render_object(card, Box::new(filler))
+            .expect("changing filler inserted");
+        for _ in 0..5 {
             owner
                 .insert_child_render_object(card, Box::new(SemanticBox::labeled("filler")))
                 .expect("card filler inserted");
@@ -924,9 +931,8 @@ mod tests {
                 }),
             )
             .expect("tile inserted");
-        let (leaf, label) = MutableLeaf::labeled("original");
-        let tile_leaf = owner
-            .insert_child_render_object(tile, Box::new(leaf))
+        owner
+            .insert_child_render_object(tile, Box::new(SemanticBox::labeled("In the tile")))
             .expect("tile leaf inserted");
         owner.set_semantics_enabled(true);
 
@@ -940,9 +946,8 @@ mod tests {
             .expect("first semantics pass");
 
         *label.lock() = "changed".to_owned();
-        owner.mark_needs_semantics(tile_leaf);
+        owner.mark_needs_semantics(changed);
 
-        super::semantics::reset_assembly_visits();
         owner
             .layout_pass()
             .into_compositing()
@@ -952,10 +957,12 @@ mod tests {
             .expect("mark-scoped semantics pass");
 
         assert_eq!(
-            super::semantics::assembly_visits(),
-            2,
-            "only the nested merger and its leaf are re-assembled — never the root, \
-             the card or its fillers"
+            owner
+                .last_semantics_assembly()
+                .map(|assembly| (assembly.described, assembly.kept)),
+            Some((8, 1)),
+            "the root, the card and the six fillers it absorbs are described again, and the \
+             tile is kept with its leaf"
         );
     }
 

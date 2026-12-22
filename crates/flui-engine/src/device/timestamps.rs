@@ -5,7 +5,7 @@
 //! A frame claims an entry of the ring, writes its first timestamp before its
 //! clear and its last after its final pass. Pass scopes, while armed, write a
 //! pair around each frame-graph pass that asks for one. The frame's encoder
-//! writes timestamps only: [`GpuTimestamps::end`] resolves them in a second
+//! writes timestamps only: [`GpuTimestamps::resolve_and_copy`] resolves them in a second
 //! command buffer and copies them to the readback in a third, all three in
 //! the frame's one submission. The second buffer starts after the frame's
 //! passes, where a resolve reads the stamps on Metal (gfx-rs/wgpu#11237), and

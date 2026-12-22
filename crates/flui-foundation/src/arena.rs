@@ -37,6 +37,10 @@ use allocator::Chunk;
 /// A `Vec` whose memory comes from a [`FrameArena`] and lives until the arena's next reset.
 pub type FrameVec<'f, T> = Vec<T, &'f FrameArena>;
 
+/// A `Box` whose memory comes from a [`FrameArena`]: a list of them moves pointers, however large
+/// the value is.
+pub type FrameBox<'f, T> = Box<T, &'f FrameArena>;
+
 /// How many resets the arena remembers when it decides what to keep: a chunk more than
 /// [`RELEASE_FACTOR`] times larger than any of these resets needed is released.
 const RECENT_RESETS: usize = 120;

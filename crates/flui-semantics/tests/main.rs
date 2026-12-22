@@ -25,8 +25,12 @@ mod identifier;
 mod identity_source;
 #[path = "incremental_flush.rs"]
 mod incremental_flush;
+#[path = "kept_nodes.rs"]
+mod kept_nodes;
 #[path = "locate.rs"]
 mod locate;
+#[path = "moved_content.rs"]
+mod moved_content;
 #[path = "reading_order.rs"]
 mod reading_order;
 #[path = "route_change.rs"]

@@ -1,3 +1,5 @@
+<img src="assets/brand/flui-icon.svg" width="112" height="112" alt="FLUI icon: four stacked layers, from a dashed outline to a finished interface">
+
 # FLUI
 
 [![CI](https://github.com/vanyastaff/flui/actions/workflows/ci.yml/badge.svg)](https://github.com/vanyastaff/flui/actions/workflows/ci.yml)

@@ -122,6 +122,7 @@ support = [
     "Effects",
     "ExpansionState",
     "FadeTransitionState",
+    "FieldLines",
     "FileImage",
     "FlightDirection",
     "FlingHandoff",

@@ -1,26 +1,24 @@
-//! RenderEditable - single-line editable text visual core.
+//! `RenderEditable`: the visual core of an editable text field, of one line or
+//! of many.
 //!
 //! This is the render-object half of editable text: it owns text
 //! layout, paints the collapsed caret, participates in hit testing, and reports
 //! text metrics. It deliberately does not own keyboard input, focus, IME
 //! composition state, or the editing buffer; those stay in
 //! `flui-widgets::EditableText` and `TextEditingController` (which does track
-//! an IME composing region — see its "IME composition" doc section).
+//! an IME composing region, see its "IME composition" doc section).
 //!
-//! Scope so far:
-//! - single-line text layout, caret margin, caret paint;
-//! - dry layout, intrinsics, baseline, and hit-test-self;
-//! - collapsed caret;
-//! - selection highlight, painted behind the glyphs
-//!   ([`RenderEditable::paint_selection`]).
+//! The box is a viewport over the text. A field of one line lays the text out
+//! on one unbounded line and scrolls it sideways; a field of many lines
+//! ([`FieldLines`], ADR-0485) wraps it at the box's width and scrolls it
+//! vertically through a [`ScrollPosition`], which a scrollable above it can
+//! move. Either way layout scrolls by the least that shows a caret that moved,
+//! and every query answers in the box's own coordinates, less the scroll.
 //!
-//! Deferred: a hidden caret while composing rendered as a *separate*
-//! render-object state (the owning widget instead suppresses this object's
-//! ordinary `show_caret` — see `flui_widgets::EditableText`'s doc), multiline
-//! viewport behavior, and obscured text. The *gesture*
-//! policy that produces a selection — tap, shift-click, drag — lives above
-//! this object and is not here either; this object is told a range, it does
-//! not decide one.
+//! The *gesture* policy that produces a selection (tap, shift-click, drag)
+//! lives above this object, and so does a caret hidden while an input method
+//! composes: the owning widget suppresses this object's ordinary `show_caret`
+//! (`flui_widgets::EditableText`'s doc).
 //!
 //! **Composing-region underline** (ADR-0030, ADR-0310 §5):
 //! [`RenderEditable::composing_range`] is underlined the way a span styled
@@ -29,14 +27,14 @@
 //! puts an underline, in its glyphs' colour.
 //! [`RenderEditable::rect_for_composing_range`] reports the composing text's
 //! selection boxes as a bounding rect for the IME cursor-area loop
-//! (ADR-0030), with a caret-rect fallback. Single-line only: box-to-byte-range
-//! mapping (`get_boxes_for_range`) compares a global byte range against
-//! per-run glyph indices, which is only correct while this object is
-//! constrained to one line (`max_lines(1)`) — revisit when multiline lands.
+//! (ADR-0030), with a caret-rect fallback.
 
 use std::ops::Range;
 
+mod lines;
 mod runs;
+
+pub use lines::{FieldLines, LineMove, LineStep};
 
 use flui_foundation::Leaf;
 use flui_foundation::TextDirection;
@@ -44,13 +42,15 @@ use flui_foundation::geometry::{Matrix4, Offset, Point, Rect, Size};
 use flui_foundation::inspect::{Fields, Inspect, Unit};
 use flui_painting::paint::Clip;
 use flui_painting::{
-    Invalidation, TextPainter, paint::Paint, typography::TextBaseline as PainterBaseline,
+    Invalidation, TextMeasurement, TextMeasurementError, TextPainter, paint::Paint,
+    typography::TextBaseline as PainterBaseline,
 };
 use flui_painting::{
     styling::Color,
     typography::{InlineSpan, TextAffinity, TextAlign, TextDecoration, TextPosition},
 };
 
+use flui_foundation::panic::FirstPanic;
 use flui_layer::LayerLink;
 use flui_rendering::{
     RenderResult,
@@ -60,13 +60,20 @@ use flui_rendering::{
         BoxLayoutContext, PaintContext,
     },
     parent_data::BoxParentData,
+    pipeline::LocalRenderInvalidationHandle,
     traits::{PaintTransform, RenderBox, TextBaseline},
+    view::ScrollPosition,
 };
 use flui_semantics::SemanticsConfiguration;
+
+use lines::LinesViewport;
 
 const DEFAULT_CARET_WIDTH: f64 = 1.0;
 const DEFAULT_CARET_HEIGHT: f64 = 18.0;
 const CARET_GAP: f64 = 1.0;
+/// The width of the highlight on a selected line break, as a share of its
+/// line's height: about a space of the text.
+const BREAK_MARK_WIDTH: f64 = 0.25;
 
 /// Render object that lays out editable text and paints a collapsed caret.
 #[derive(Debug)]
@@ -79,10 +86,22 @@ pub struct RenderEditable {
     caret_height: Option<f64>,
     caret_color: Color,
     force_line: bool,
+    /// Which line the caret stands on where a soft wrap gives its offset two.
+    caret_affinity: TextAffinity,
+    /// Where the caret was laid out in the text, before [`Self::scroll`].
     caret_offset: Offset,
-    /// Horizontal content displacement, shared by paint, range geometry and
-    /// inverse pointer queries. Layout minimally reveals the active caret.
+    /// The height of the line the caret was laid out on.
+    caret_line_height: f64,
+    /// How far a field of one line has scrolled its text sideways. Layout
+    /// scrolls by the least that shows the caret.
     scroll_x: f64,
+    /// A field of many lines: how many it shows and its vertical scroll.
+    many: Option<Box<LinesViewport>>,
+    /// Marks this object for paint when a scrollable moves its text, while it
+    /// is attached.
+    handle: Option<LocalRenderInvalidationHandle>,
+    /// Whether a field of many lines scrolls to a caret that moved.
+    reveals_caret: bool,
     /// The in-progress IME composition's byte range into [`Self::plain_text`],
     /// if any — paints an underline (ADR-0030), never a selection highlight.
     /// Always char-boundary-clamped against the current text, mirroring
@@ -131,8 +150,13 @@ impl RenderEditable {
             caret_height: Some(DEFAULT_CARET_HEIGHT),
             caret_color: Color::BLACK,
             force_line: true,
+            caret_affinity: TextAffinity::Downstream,
             caret_offset: Offset::ZERO,
+            caret_line_height: 0.0,
             scroll_x: 0.0,
+            many: None,
+            handle: None,
+            reveals_caret: false,
             composing_range: None,
             selection: None,
             selection_color: Color::TRANSPARENT,
@@ -218,6 +242,30 @@ impl RenderEditable {
         self
     }
 
+    /// Sets which line the caret stands on where a soft wrap gives its offset
+    /// two (builder form).
+    #[must_use]
+    pub fn with_caret_affinity(mut self, affinity: TextAffinity) -> Self {
+        self.caret_affinity = affinity;
+        self
+    }
+
+    /// Sets how many lines the field shows (builder form), as
+    /// [`Self::set_lines`] does.
+    #[must_use]
+    pub fn with_lines(mut self, lines: FieldLines, position: Option<ScrollPosition>) -> Self {
+        let _ = self.set_lines(lines, position);
+        self
+    }
+
+    /// Sets whether a field of many lines scrolls to its caret (builder
+    /// form), as [`Self::set_reveals_caret`] does.
+    #[must_use]
+    pub fn with_reveals_caret(mut self, reveals: bool) -> Self {
+        let _ = self.set_reveals_caret(reveals);
+        self
+    }
+
     /// Sets whether the collapsed caret is painted (builder form).
     #[must_use]
     pub fn with_show_caret(mut self, show: bool) -> Self {
@@ -292,7 +340,11 @@ impl RenderEditable {
     /// Replaces the text span and returns the invalidation level.
     pub fn set_text(&mut self, text: impl Into<InlineSpan>) -> flui_rendering::RenderUpdateImpact {
         let text = text.into();
-        self.plain_text = text.to_plain_text();
+        let plain_text = text.to_plain_text();
+        if plain_text != self.plain_text {
+            self.plain_text = plain_text;
+            self.mark_caret_moved();
+        }
         self.caret_byte_offset = self.safe_caret_offset(self.caret_byte_offset);
         // Defense in depth, mirroring the caret re-clamp just above: a
         // composing range or selection that outlived a text replacement
@@ -415,10 +467,7 @@ impl RenderEditable {
                 (self.end_handle, TextPosition::upstream(range.end)),
             ],
             _ => [
-                (
-                    self.start_handle,
-                    TextPosition::downstream(self.safe_caret_offset(self.caret_byte_offset)),
-                ),
+                (self.start_handle, self.caret_position()),
                 (None, TextPosition::downstream(0)),
             ],
         };
@@ -442,7 +491,91 @@ impl RenderEditable {
             return flui_rendering::RenderUpdateImpact::NONE;
         }
         self.caret_byte_offset = offset;
+        self.mark_caret_moved();
         flui_rendering::RenderUpdateImpact::LAYOUT | flui_rendering::RenderUpdateImpact::SEMANTICS
+    }
+
+    /// Updates which line the caret stands on where a soft wrap gives its
+    /// offset two.
+    pub fn set_caret_affinity(
+        &mut self,
+        affinity: TextAffinity,
+    ) -> flui_rendering::RenderUpdateImpact {
+        if self.caret_affinity == affinity {
+            return flui_rendering::RenderUpdateImpact::NONE;
+        }
+        self.caret_affinity = affinity;
+        self.mark_caret_moved();
+        flui_rendering::RenderUpdateImpact::LAYOUT
+    }
+
+    /// Shows `lines` of the text.
+    ///
+    /// A field of many lines scrolls vertically through `position`, which it
+    /// shares with whoever else moves it, such as a scrollable around the
+    /// field; without one it keeps the position it has, and at first one
+    /// nothing but its own layout moves. A field of one line scrolls sideways
+    /// and has no use for `position`.
+    pub fn set_lines(
+        &mut self,
+        lines: FieldLines,
+        position: Option<ScrollPosition>,
+    ) -> flui_rendering::RenderUpdateImpact {
+        use flui_rendering::RenderUpdateImpact;
+
+        if lines.is_one() {
+            if self.many.take().is_none() {
+                return RenderUpdateImpact::NONE;
+            }
+            self.painter.set_max_lines(Some(1));
+            return RenderUpdateImpact::LAYOUT | RenderUpdateImpact::SEMANTICS;
+        }
+        let Some(many) = &mut self.many else {
+            self.painter.set_max_lines(None);
+            let mut many = Box::new(LinesViewport::new(lines, position.unwrap_or_default()));
+            let mut failure = FirstPanic::new();
+            many.listen(self.handle.as_ref(), &mut failure);
+            self.many = Some(many);
+            failure.resume();
+            return RenderUpdateImpact::LAYOUT | RenderUpdateImpact::SEMANTICS;
+        };
+        let mut impact = many.set_lines(lines);
+        if let Some(position) = position {
+            impact |= many.set_position(position, self.handle.as_ref());
+        }
+        impact
+    }
+
+    /// How many lines the field shows.
+    #[must_use]
+    pub fn lines(&self) -> FieldLines {
+        self.many
+            .as_ref()
+            .map_or(FieldLines::ONE, |many| many.lines())
+    }
+
+    /// Whether a field of many lines scrolls to its caret when the caret or
+    /// the text changes: a field that takes input does, and one that only
+    /// shows its text stays where it is. Turning it on shows the caret.
+    ///
+    /// A field of one line always shows its caret.
+    pub fn set_reveals_caret(&mut self, reveals: bool) -> flui_rendering::RenderUpdateImpact {
+        if self.reveals_caret == reveals {
+            return flui_rendering::RenderUpdateImpact::NONE;
+        }
+        self.reveals_caret = reveals;
+        if !reveals || self.many.is_none() {
+            return flui_rendering::RenderUpdateImpact::NONE;
+        }
+        self.mark_caret_moved();
+        flui_rendering::RenderUpdateImpact::LAYOUT
+    }
+
+    /// Has the next layout of a field of many lines show the caret.
+    fn mark_caret_moved(&mut self) {
+        if let Some(many) = &mut self.many {
+            many.reveal = true;
+        }
     }
 
     /// Updates caret visibility.
@@ -516,22 +649,13 @@ impl RenderEditable {
         }
         let range = self.clamp_text_range(range);
         if range.is_empty() {
-            let caret = self
-                .painter
-                .offset_for_caret(TextPosition::new(range.start, TextAffinity::Downstream));
-            return Some(Rect::from_origin_size(
-                Point::new(caret.dx - self.scroll_x, caret.dy),
-                Size::new(self.caret_width, self.resolved_caret_height()),
-            ));
+            return self.caret_rect_at(TextPosition::downstream(range.start));
         }
+        let scroll = self.scroll();
         self.painter
             .boxes_for_selection(range.start, range.end)
             .into_iter()
-            .map(|text_box| {
-                text_box
-                    .rect
-                    .translate_offset(Offset::new(-self.scroll_x, 0.0))
-            })
+            .map(|text_box| text_box.rect.translate_offset(-scroll))
             .reduce(|acc, rect| acc.union(&rect))
     }
 
@@ -541,16 +665,26 @@ impl RenderEditable {
         &self.plain_text
     }
 
+    /// The caret's position, its offset clamped to a valid UTF-8 boundary.
+    #[must_use]
+    pub fn caret_position(&self) -> TextPosition {
+        TextPosition::new(
+            self.safe_caret_offset(self.caret_byte_offset),
+            self.caret_affinity,
+        )
+    }
+
     /// The current caret byte offset, clamped to a valid UTF-8 boundary.
     #[must_use]
     pub fn caret_byte_offset(&self) -> usize {
         self.caret_byte_offset
     }
 
-    /// The committed caret offset from the last layout pass.
+    /// Where the last layout put the caret, in this object's local painted
+    /// coordinates.
     #[must_use]
     pub fn caret_offset(&self) -> Offset {
-        self.caret_offset
+        self.caret_offset - self.scroll()
     }
 
     /// Whether the collapsed caret is currently painted. Visibility for the
@@ -578,11 +712,11 @@ impl RenderEditable {
     /// this same rect.
     ///
     /// Local painted coordinates: relative to this render object's own
-    /// origin, pre-transform and viewport-relative after horizontal scrolling.
+    /// origin, pre-transform and less what the field scrolled.
     #[must_use]
     pub fn caret_local_rect(&self) -> Rect {
         Rect::from_origin_size(
-            Point::new(self.caret_offset.dx, self.caret_offset.dy),
+            Point::new(self.caret_offset().dx, self.caret_offset().dy),
             Size::new(self.caret_width, self.resolved_caret_height()),
         )
     }
@@ -596,26 +730,23 @@ impl RenderEditable {
         if !self.painter.has_layout() {
             return None;
         }
-        let position = TextPosition {
-            offset: self.safe_caret_offset(position.offset),
-            ..position
-        };
-        let caret = self.painter.offset_for_caret(position);
-        let (x, y) = (caret.dx - self.scroll_x, caret.dy);
-        (x.is_finite() && y.is_finite()).then(|| {
+        let (caret, line_height) = self.caret_in_text(self.clamped(position));
+        let caret = caret - self.scroll();
+        (caret.dx.is_finite() && caret.dy.is_finite()).then(|| {
             Rect::from_origin_size(
-                Point::new(x, y),
-                Size::new(self.caret_width, self.resolved_caret_height()),
+                Point::new(caret.dx, caret.dy),
+                Size::new(self.caret_width, self.caret_height.unwrap_or(line_height)),
             )
         })
     }
 
-    /// The byte offset in [`Self::plain_text`] that a point in this render
+    /// The position in [`Self::plain_text`] that a point in this render
     /// object's local coordinates falls on.
     ///
     /// The query a gesture layer needs to turn a tap or a drag into a caret
     /// position, minus the global-to-local conversion, which happens above
-    /// this object.
+    /// this object. Its affinity keeps a caret put past the end of a wrapped
+    /// line on that line.
     ///
     /// Returns `None` before layout, because there is no geometry to ask.
     /// Callers that know layout has run may treat that as the start of the
@@ -628,21 +759,21 @@ impl RenderEditable {
     /// clamped to a char boundary the same way [`Self::with_caret_byte_offset`]
     /// clamps.
     #[must_use]
-    pub fn byte_offset_for_local_offset(&self, point: Offset) -> Option<usize> {
+    pub fn position_at_local_offset(&self, point: Offset) -> Option<TextPosition> {
         if !self.painter.has_layout() {
             return None;
         }
-        let content_point = Offset::new(point.dx + self.scroll_x, point.dy);
-        Some(self.safe_caret_offset(self.painter.position_for_offset(content_point).offset))
+        let position = self.painter.position_for_offset(point + self.scroll());
+        Some(self.clamped(position))
     }
 
     /// The word surrounding the byte offset a point falls on, as a byte range.
     ///
     /// Backs double-tap word selection. Returns `None` before layout, for the
-    /// reason [`Self::byte_offset_for_local_offset`] gives.
+    /// reason [`Self::position_at_local_offset`] gives.
     #[must_use]
     pub fn word_range_at_local_offset(&self, point: Offset) -> Option<Range<usize>> {
-        let offset = self.byte_offset_for_local_offset(point)?;
+        let offset = self.position_at_local_offset(point)?.offset;
         let word = self
             .painter
             .word_boundary(TextPosition::new(offset, TextAffinity::Downstream));
@@ -668,6 +799,10 @@ impl RenderEditable {
         CARET_GAP + self.caret_width
     }
 
+    /// The least and the greatest width the text is laid out at. A field of
+    /// one line shapes the whole line: the allocated width is a viewport it
+    /// scrolls, not a wrapping limit. A field of many lines wraps at it, short
+    /// of the room a caret after the last glyph takes.
     fn text_width_constraints(&self, constraints: &BoxConstraints) -> (f64, f64) {
         let available_max_width = (constraints.max_width - self.caret_margin()).max(0.0);
         let available_min_width = if available_max_width.is_finite() {
@@ -682,30 +817,92 @@ impl RenderEditable {
             available_min_width
         };
 
-        // Shape the entire single line. The allocated width is a viewport,
-        // not a wrapping limit; paint clips it and layout reveals the caret.
-        (min_width, f64::INFINITY)
+        let max_width = if self.many.is_some() {
+            available_max_width
+        } else {
+            f64::INFINITY
+        };
+        (min_width, max_width)
     }
 
     fn resolved_caret_height(&self) -> f64 {
-        self.caret_height.unwrap_or_else(|| {
-            if self.painter.has_layout() {
-                self.painter.height()
-            } else {
-                0.0
-            }
-        })
+        self.caret_height.unwrap_or(self.caret_line_height)
     }
 
-    fn size_for_text(&self, constraints: &BoxConstraints, text_size: Size) -> Size {
+    /// How far the text is scrolled out of the box, on the one axis the field
+    /// scrolls.
+    fn scroll(&self) -> Offset {
+        match &self.many {
+            Some(many) => Offset::new(0.0, many.pixels()),
+            None => Offset::new(self.scroll_x, 0.0),
+        }
+    }
+
+    /// Where the caret at `position` stands in the laid-out text, before
+    /// [`Self::scroll`], and the height of its line.
+    ///
+    /// The spaces a line ends in hang past the width it was wrapped at; the
+    /// caret after them stays inside the field.
+    fn caret_in_text(&self, position: TextPosition) -> (Offset, f64) {
+        let mut caret = self.painter.offset_for_caret(position);
+        if self.many.is_some() {
+            caret.dx = caret.dx.clamp(0.0, self.painter.width() + CARET_GAP);
+        }
+        let line = self.painter.line_of(position);
+        let height = self
+            .painter
+            .line_bounds(line)
+            .map_or(0.0, |line| line.bottom - line.top);
+        (caret, height)
+    }
+
+    /// `position` with its offset clamped into the text.
+    fn clamped(&self, position: TextPosition) -> TextPosition {
+        TextPosition {
+            offset: self.safe_caret_offset(position.offset),
+            ..position
+        }
+    }
+
+    /// The field's height over text `text` tall whose lines are `line` tall.
+    fn height_for_text(&self, text: f64, line: f64, room: f64) -> f64 {
+        let text = text.max(self.caret_height.unwrap_or(0.0));
+        self.lines().height(text, line, room)
+    }
+
+    fn size_for_text(&self, constraints: &BoxConstraints, text_size: Size, line: f64) -> Size {
         let natural_width = text_size.width + self.caret_margin();
         let width = if self.force_line && constraints.max_width.is_finite() {
             constraints.max_width
         } else {
             natural_width
         };
-        let height = text_size.height.max(self.caret_height.unwrap_or(0.0));
+        let height = self.height_for_text(text_size.height, line, constraints.max_height);
         constraints.constrain(Size::new(width, height))
+    }
+
+    /// The height of one line, for a layout that commits nothing.
+    fn dry_line_height(
+        &self,
+        measurement: &mut TextMeasurement<'_>,
+    ) -> Result<f64, TextMeasurementError> {
+        match &self.many {
+            Some(_) => LinesViewport::dry_line_height(&self.painter, measurement),
+            None => Ok(0.0),
+        }
+    }
+
+    fn intrinsic_height(
+        &self,
+        width: f64,
+        ctx: &mut BoxIntrinsicsContext<'_>,
+    ) -> RenderResult<f64> {
+        let mut text = ctx.text()?;
+        let mut measurement = text.measurement();
+        let line = self.dry_line_height(&mut measurement)?;
+        let height =
+            measurement.intrinsic_height(&self.painter, self.intrinsic_text_width(width))?;
+        Ok(self.height_for_text(height, line, f64::INFINITY))
     }
 
     fn intrinsic_text_width(&self, width: f64) -> f64 {
@@ -765,6 +962,7 @@ impl Inspect for RenderEditable {
             .unit(Unit::LogicalPx);
         out.field("caret_color", &self.caret_color);
         out.field("force_line", &self.force_line);
+        out.field("lines", &self.lines());
         out.field(
             "composing_start",
             &self.composing_range.as_ref().map(|range| range.start),
@@ -796,32 +994,76 @@ impl RenderBox for RenderEditable {
         self.publishes_handles()
     }
 
+    /// Scrolls the text the way its field does: by the least that shows the
+    /// caret. A field of one line always does; a field of many lines does
+    /// when the caret or the text changed and when a layout that changed
+    /// neither would push a caret in view out of it, so a caret someone
+    /// scrolled away from stays away.
     fn perform_layout(
         &mut self,
         ctx: &mut BoxLayoutContext<'_, Leaf, BoxParentData>,
     ) -> RenderResult<Size> {
         let constraints = *ctx.constraints();
         let (min_width, max_width) = self.text_width_constraints(&constraints);
-        ctx.text()?
-            .measurement()
-            .layout(&mut self.painter, min_width, max_width)?;
-        let size = self.size_for_text(&constraints, self.painter.size());
-        let caret_position =
-            TextPosition::downstream(self.safe_caret_offset(self.caret_byte_offset));
-        self.caret_offset = self.painter.offset_for_caret(caret_position);
-        let content_width = self
-            .painter
-            .width()
-            .max(self.caret_offset.dx + self.caret_width);
+        let caret_line = |editable: &Self| {
+            editable.caret_offset.dy..editable.caret_offset.dy + editable.caret_line_height
+        };
+        let mut reveal = false;
+        let mut line_height = 0.0;
+        let mut text = ctx.text()?;
+        let mut measurement = text.measurement();
+        if let Some(many) = &mut self.many {
+            line_height = many.line_height(&self.painter, &mut measurement)?;
+        }
+        if let Some(many) = &self.many {
+            reveal = self.reveals_caret && (many.reveal || many.showed(&caret_line(self)));
+        }
+        measurement.layout(&mut self.painter, min_width, max_width)?;
+        let size = self.size_for_text(&constraints, self.painter.size(), line_height);
+        (self.caret_offset, self.caret_line_height) = self.caret_in_text(self.caret_position());
+        if self.many.is_some() {
+            let shown = reveal.then(|| caret_line(self));
+            let text_height = self.painter.height();
+            if let Some(many) = &mut self.many {
+                many.commit(size.height, text_height, shown)?;
+            }
+            return Ok(size);
+        }
+        let caret = self.caret_offset.dx;
+        let content_width = self.painter.width().max(caret + self.caret_width);
         let max_scroll = (content_width - size.width).max(0.0);
         self.scroll_x = self.scroll_x.clamp(0.0, max_scroll);
-        if self.caret_offset.dx < self.scroll_x {
-            self.scroll_x = self.caret_offset.dx.max(0.0);
-        } else if self.caret_offset.dx + self.caret_width > self.scroll_x + size.width {
-            self.scroll_x = (self.caret_offset.dx + self.caret_width - size.width).max(0.0);
+        if caret < self.scroll_x {
+            self.scroll_x = caret.max(0.0);
+        } else if caret + self.caret_width > self.scroll_x + size.width {
+            self.scroll_x = (caret + self.caret_width - size.width).max(0.0);
         }
-        self.caret_offset.dx -= self.scroll_x;
         Ok(size)
+    }
+
+    fn inspect_layout(&self, out: &mut Fields<'_>) {
+        if let Some(many) = &self.many {
+            out.field("scroll_offset", &many.pixels())
+                .unit(Unit::LogicalPx);
+        }
+    }
+
+    fn attach(&mut self, handle: LocalRenderInvalidationHandle) {
+        let mut failure = FirstPanic::new();
+        if let Some(many) = &mut self.many {
+            many.listen(Some(&handle), &mut failure);
+        }
+        self.handle = Some(handle);
+        failure.resume();
+    }
+
+    fn detach(&mut self) {
+        self.handle = None;
+        let mut failure = FirstPanic::new();
+        if let Some(many) = &mut self.many {
+            many.close(&mut failure);
+        }
+        failure.resume();
     }
 
     fn compute_dry_layout(
@@ -830,11 +1072,11 @@ impl RenderBox for RenderEditable {
         ctx: &mut BoxDryLayoutContext<'_>,
     ) -> RenderResult<Size> {
         let (min_width, max_width) = self.text_width_constraints(&constraints);
-        let text_size = ctx
-            .text()?
-            .measurement()
-            .dry_size(&self.painter, min_width, max_width)?;
-        Ok(self.size_for_text(&constraints, text_size))
+        let mut text = ctx.text()?;
+        let mut measurement = text.measurement();
+        let line = self.dry_line_height(&mut measurement)?;
+        let text_size = measurement.dry_size(&self.painter, min_width, max_width)?;
+        Ok(self.size_for_text(&constraints, text_size, line))
     }
 
     fn compute_dry_baseline(
@@ -885,11 +1127,7 @@ impl RenderBox for RenderEditable {
         width: f64,
         ctx: &mut BoxIntrinsicsContext<'_>,
     ) -> RenderResult<f64> {
-        Ok(ctx
-            .text()?
-            .measurement()
-            .intrinsic_height(&self.painter, self.intrinsic_text_width(width))?
-            .max(self.caret_height.unwrap_or(0.0)))
+        self.intrinsic_height(width, ctx)
     }
 
     fn compute_max_intrinsic_height(
@@ -897,11 +1135,7 @@ impl RenderBox for RenderEditable {
         width: f64,
         ctx: &mut BoxIntrinsicsContext<'_>,
     ) -> RenderResult<f64> {
-        Ok(ctx
-            .text()?
-            .measurement()
-            .intrinsic_height(&self.painter, self.intrinsic_text_width(width))?
-            .max(self.caret_height.unwrap_or(0.0)))
+        self.intrinsic_height(width, ctx)
     }
 
     fn compute_distance_to_actual_baseline(
@@ -955,11 +1189,8 @@ impl RenderEditable {
             .composing_range
             .clone()
             .map(|range| (range, TextDecoration::UNDERLINE));
-        self.painter.paint_with_decorations(
-            ctx.canvas(),
-            Offset::new(-self.scroll_x, 0.0),
-            composing.as_slice(),
-        );
+        self.painter
+            .paint_with_decorations(ctx.canvas(), -self.scroll(), composing.as_slice());
 
         if self.show_caret && self.caret_width > 0.0 && self.resolved_caret_height() > 0.0 {
             ctx.canvas()
@@ -1013,20 +1244,58 @@ impl RenderEditable {
             return;
         }
 
-        let mut drawn: Vec<Rect> = Vec::new();
+        let scroll = self.scroll();
         let paint = Paint::fill(self.selection_color);
+        let mut range = range.clone();
+        if self.many.is_some() {
+            // Only the lines in view: selecting all of a long text costs a
+            // frame what it shows, not what it holds.
+            let shown = self
+                .painter
+                .lines_between(scroll.dy, scroll.dy + ctx.size().height);
+            if let (Some(first), Some(last)) = (
+                self.painter.line_bounds(shown.start),
+                self.painter.line_bounds(shown.end.saturating_sub(1)),
+            ) {
+                range = range.start.max(first.text.start)..range.end.min(last.text.end);
+            }
+            for rect in self.selected_breaks(shown) {
+                ctx.canvas()
+                    .draw_rect(rect.translate_offset(-scroll), &paint);
+            }
+        }
+        let mut drawn: Vec<Rect> = Vec::new();
         for text_box in self.painter.boxes_for_selection(range.start, range.end) {
             if text_box.rect.is_empty() || drawn.contains(&text_box.rect) {
                 continue;
             }
             drawn.push(text_box.rect);
-            ctx.canvas().draw_rect(
-                text_box
-                    .rect
-                    .translate_offset(Offset::new(-self.scroll_x, 0.0)),
-                &paint,
-            );
+            ctx.canvas()
+                .draw_rect(text_box.rect.translate_offset(-scroll), &paint);
         }
+    }
+
+    /// A mark after each line of `lines` whose hard break is selected. The
+    /// break paints nothing and so has no selection box; without the mark a
+    /// selection over an empty line would show as a hole.
+    fn selected_breaks(&self, lines: Range<usize>) -> impl Iterator<Item = Rect> {
+        let selection = self.selection.clone().unwrap_or_default();
+        let rtl = self.painter.text_direction() == Some(TextDirection::Rtl);
+        lines.filter_map(move |index| {
+            let line = self.painter.line_bounds(index)?;
+            let end = line.text.end;
+            let breaks = self.painter.line_bounds(index + 1)?.text.start > end;
+            if !breaks || !selection.contains(&end) {
+                return None;
+            }
+            let x = self
+                .painter
+                .offset_for_caret(TextPosition::downstream(end))
+                .dx;
+            let width = (line.bottom - line.top) * BREAK_MARK_WIDTH;
+            let left = if rtl { x - width } else { x };
+            Some(Rect::from_ltrb(left, line.top, left + width, line.bottom))
+        })
     }
 }
 

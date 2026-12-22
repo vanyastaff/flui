@@ -7,12 +7,14 @@ use std::{
 };
 
 use flui_interaction::focus::{FocusAttachment, FocusCause, FocusNode};
+use flui_objects::FieldLines;
 use flui_platform::text::store::OwnerCalls;
 use flui_semantics::TextSelection;
 use flui_view::prelude::*;
 
 use super::CompositionCommit;
 use super::edit_observer::EditObserver;
+use super::line_keys::admitted;
 use super::obscuring::source_offset_for_masked_offset;
 use crate::text::controller::TextEditingController;
 use crate::text::text_store::EditableTextStore;
@@ -39,6 +41,9 @@ pub(super) struct FieldSemanticsActions {
     pub(super) focus_node: Rc<RefCell<Rc<FocusNode>>>,
     pub(super) attachment: Rc<RefCell<Option<Rc<FocusAttachment>>>>,
     pub(super) enabled: Rc<Cell<bool>>,
+    /// The lines the field shows, whose breaks a field of one drops from
+    /// what it is given.
+    pub(super) lines: Rc<Cell<FieldLines>>,
     pub(super) edits: EditObserver,
     pub(super) store: Option<Rc<EditableTextStore>>,
     /// A selection set or replaced from assistive technology commits the
@@ -63,15 +68,9 @@ impl FieldSemanticsActions {
         }
     }
 
-    fn strip_line_breaks(text: &str) -> String {
-        text.chars()
-            .filter(|&character| character != '\n' && character != '\r')
-            .collect()
-    }
-
     pub(super) fn set_text(&self, ctx: &EventContext<'_>, text: &str) {
-        let line = Self::strip_line_breaks(text);
-        self.edit(ctx, false, |controller| controller.set_text(&line));
+        let text = admitted(text, self.lines.get());
+        self.edit(ctx, false, |controller| controller.set_text(text));
     }
 
     /// The selection a platform set, in bytes of the published value: the
@@ -92,11 +91,11 @@ impl FieldSemanticsActions {
         });
     }
 
-    /// Replaces the selection with `text`, as a paste does: line breaks
-    /// dropped, the caret after the inserted text.
+    /// Replaces the selection with `text`, as a paste does: its line breaks
+    /// dropped in a field of one line, the caret after the inserted text.
     pub(super) fn replace_selected_text(&self, ctx: &EventContext<'_>, text: &str) {
-        let line = Self::strip_line_breaks(text);
-        self.edit(ctx, true, |controller| controller.insert_str(&line));
+        let text = admitted(text, self.lines.get());
+        self.edit(ctx, true, |controller| controller.insert_str(&text));
     }
 
     /// Runs `edit` on the current controller through the keyboard's edit
@@ -156,6 +155,7 @@ mod tests {
             focus_node: Rc::new(RefCell::new(node)),
             attachment: Rc::new(RefCell::new(Some(Rc::new(attachment)))),
             enabled: Rc::new(Cell::new(true)),
+            lines: Rc::new(Cell::new(FieldLines::ONE)),
             edits: EditObserver {
                 controller: Rc::new(RefCell::new(controller.clone())),
                 on_changed: Rc::new(RefCell::new(None)),

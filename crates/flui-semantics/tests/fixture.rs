@@ -7,7 +7,7 @@
 use std::num::NonZeroU32;
 use std::rc::Rc;
 
-use flui_foundation::geometry::{DevicePixelRatio, Rect};
+use flui_foundation::geometry::{DevicePixelRatio, Offset, Rect};
 use flui_foundation::{RenderId, SemanticsId};
 use flui_protocol::{tree::ElementId, tree::ElementRef, tree::WindowId};
 use flui_semantics::{
@@ -112,7 +112,7 @@ impl Fixture {
         configure: impl FnOnce(&mut SemanticsConfiguration),
     ) -> ElementRef {
         let rect = Rect::from_ltwh(left, top, width, height);
-        self.insert_region(parent, host, rect, None, configure)
+        self.insert_region(parent, host, rect, None, Offset::ZERO, configure)
     }
 
     /// As [`Self::add_region`], for a region a pointer reaches only on
@@ -124,6 +124,19 @@ impl Fixture {
         pieces: &[(f64, f64, f64, f64)],
         configure: impl FnOnce(&mut SemanticsConfiguration),
     ) -> ElementRef {
+        self.add_wrapped_region_in_space(parent, host, pieces, Offset::ZERO, configure)
+    }
+
+    /// As [`Self::add_wrapped_region`], for a region whose own space lies at
+    /// `space`.
+    pub fn add_wrapped_region_in_space(
+        &mut self,
+        parent: u32,
+        host: u32,
+        pieces: &[(f64, f64, f64, f64)],
+        space: Offset,
+        configure: impl FnOnce(&mut SemanticsConfiguration),
+    ) -> ElementRef {
         let pieces = pieces
             .iter()
             .map(|&(left, top, width, height)| Rect::from_ltwh(left, top, width, height))
@@ -133,7 +146,7 @@ impl Fixture {
             .copied()
             .reduce(|union, piece| union.union(&piece))
             .expect("a wrapped region has pieces");
-        self.insert_region(parent, host, rect, Some(pieces), configure)
+        self.insert_region(parent, host, rect, Some(pieces), space, configure)
     }
 
     /// As [`Self::add_region`], for a region no pointer reaches: a run with no
@@ -146,7 +159,14 @@ impl Fixture {
         configure: impl FnOnce(&mut SemanticsConfiguration),
     ) -> ElementRef {
         let rect = Rect::from_ltwh(left, top, width, height);
-        self.insert_region(parent, host, rect, Some(Vec::new()), configure)
+        self.insert_region(
+            parent,
+            host,
+            rect,
+            Some(Vec::new()),
+            Offset::ZERO,
+            configure,
+        )
     }
 
     fn insert_region(
@@ -155,6 +175,7 @@ impl Fixture {
         host: u32,
         rect: Rect<f64>,
         hit_rects: Option<Vec<Rect<f64>>>,
+        space: Offset,
         configure: impl FnOnce(&mut SemanticsConfiguration),
     ) -> ElementRef {
         let [region] = self
@@ -166,6 +187,8 @@ impl Fixture {
         };
         let mut node = SemanticsNode::new().with_region(region, render_id(host, 5), hit_rects);
         node.set_rect(rect);
+        node.enter_space(space);
+        node.set_origin(space);
         configure(node.config_mut());
         let id = self.owner.insert(node);
         self.owner.add_child(self.id_of(parent), id);

@@ -262,6 +262,8 @@ impl Rows {
     fn settled(rows: usize, semantics: bool) -> Self {
         let mut tree = Self::empty();
         tree.owner.set_semantics_enabled(semantics);
+        // The scenario counts the pass, not the whole walk the testing build compares it with.
+        tree.owner.set_semantics_full_walk_check(false);
         tree.insert(rows);
         tree.frame();
         tree
