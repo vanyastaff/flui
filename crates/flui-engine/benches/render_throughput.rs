@@ -921,10 +921,12 @@ fn ordered_primitives(c: &mut Criterion) {
     group.finish();
 }
 
-/// A full-HD frame of 60 overlapping analytic shadows at elevation 12 (sigma 12 device pixels),
-/// each 160 by 120: sharp rectangles take the exact product of their edges, rounded rectangles
-/// and ovals the eight-row integral (ADR-0479). The time is the frame's record, encode, submit
-/// and GPU completion, so the difference between the patterns is the fragment cost of the route.
+/// A full-HD frame of 60 analytic shadows. Three patterns overlap at elevation 12 (sigma 12 device
+/// pixels), each 160 by 120: sharp rectangles take the exact product of their edges, rounded
+/// rectangles and ovals the eight-row integral over most of their pixels. The fourth is the rows of
+/// a list, each 920 by 28 at sigma 3, which take the product away from their corners
+/// (ADR-0479). The time is the frame's record, encode, submit and GPU completion, so the difference
+/// between the first three is the fragment cost of the route.
 fn shadow_fill(c: &mut Criterion) {
     use flui_foundation::geometry::RRect;
     let (device, queue) = try_create_gpu()
@@ -954,7 +956,12 @@ fn shadow_fill(c: &mut Criterion) {
         (width, height),
     );
     let mut group = c.benchmark_group("shadow_fill");
-    for pattern in ["rect", "rounded_rect", "oval"] {
+    for (pattern, elevation) in [
+        ("rect", 12.0),
+        ("rounded_rect", 12.0),
+        ("oval", 12.0),
+        ("list_row", 3.0),
+    ] {
         let paths: Vec<Path> = (0..60_u32)
             .map(|i| {
                 let rect = Rect::from_xywh(
@@ -966,14 +973,23 @@ fn shadow_fill(c: &mut Criterion) {
                 match pattern {
                     "rect" => Path::rectangle(rect),
                     "rounded_rect" => Path::from_rrect(RRect::from_rect_circular(rect, 16.0)),
-                    _ => Path::oval(rect),
+                    "oval" => Path::oval(rect),
+                    _ => {
+                        let row = Rect::from_xywh(
+                            20.0 + f64::from(i % 2) * 940.0,
+                            8.0 + f64::from(i / 2) * 35.0,
+                            920.0,
+                            28.0,
+                        );
+                        Path::from_rrect(RRect::from_rect_circular(row, 12.0))
+                    }
                 }
             })
             .collect::<Vec<Path>>();
         let frame = |painter: &mut FramePainter| {
             painter.begin_frame().expect("benchmark frame begins");
             for path in &paths {
-                painter.draw_shadow(black_box(path), Color::BLACK, 12.0);
+                painter.draw_shadow(black_box(path), Color::BLACK, elevation);
             }
             let mut encoder = FrameEncoder::new(&device, None);
             painter

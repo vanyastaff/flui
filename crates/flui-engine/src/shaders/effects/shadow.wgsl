@@ -160,8 +160,9 @@ fn rowIntegratedCoverage(
 }
 
 /// Coverage of the box `b` with corner radii `rx`, `ry` (`[tl, tr, br, bl]`) at `p`, blurred
-/// by `sigma`; all in device pixels of the shape's axes. A sharp box is the exact product of
-/// its edges; any rounded corner integrates rows.
+/// by `sigma`; all in device pixels of the shape's axes. A sharp box, and a rounded one where no
+/// corner is in reach, is the exact product of its edges; near a rounded corner it integrates
+/// rows.
 fn blurredBoxCoverage(
     p: vec2<f32>,
     b: vec2<f32>,
@@ -171,6 +172,15 @@ fn blurredBoxCoverage(
     is_superellipse: bool,
 ) -> f32 {
     if (all(rx <= vec4<f32>(0.0)) || all(ry <= vec4<f32>(0.0))) {
+        return blurredRectCoverage(p, b, sigma * SHADOW_SQRT_2);
+    }
+    // Four sigma from every corner along one axis the arcs are out of the Gaussian's reach (they
+    // hold 3.2e-5 of its mass), so the shape blurs as its box does.
+    let square = b - vec2<f32>(
+        max(max(rx.x, rx.y), max(rx.z, rx.w)),
+        max(max(ry.x, ry.y), max(ry.z, ry.w)),
+    );
+    if (any(abs(p) + vec2<f32>(4.0 * sigma) <= square)) {
         return blurredRectCoverage(p, b, sigma * SHADOW_SQRT_2);
     }
     return rowIntegratedCoverage(p, b, rx, ry, sigma, is_superellipse);

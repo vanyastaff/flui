@@ -80,7 +80,7 @@ pixel of a rounded corner.
 ## Decision
 
 Chosen: option 4, because it is the only option within 8.2 levels on every circular, quartic and
-moderate elliptical corner, pills and circles included, with one route for every rounded shape.
+moderate elliptical corner, pills and circles included, with one route wherever an arc reaches.
 Option 3 is 21.5 levels off on a pill, and the bench of the consequences below does not tell its
 frame time from option 4's.
 
@@ -95,14 +95,19 @@ alike. σ is in device pixels (`device_blur_sigma`, the local σ times the map's
 - A box whose corners are all sharp is the exact product of its edges:
   `¼ (erf((bx - x)/s) + erf((bx + x)/s)) (erf((by - y)/s) + erf((by + y)/s))` with `s = σ√2`, so
   a sharp corner far from the others is a quarter.
-- Any rounded corner integrates rows (`rowIntegratedCoverage`). The rows run along the longer side
-  (on a square, the side whose radii are larger), so a quarter turn of a shape samples the same
-  rows mirrored. Each row is exact along it through the arcs its two ends cross: a corner's arc
-  is an ellipse quadrant, or ADR-0231's quartic for a rounded superellipse, and a corner larger
-  than the short half side (its neighbour smaller) reaches into the next quadrant like any other.
-  Eight midpoint rows within three σ of the point, clipped to the shape, are weighted by the
-  Gaussian; their weighted mean times `½ (erf((by - y)/s) + erf((by + y)/s))`, the exact mass of
-  the shape's extent across the rows, is the coverage, so a point deep inside is lit 1.
+- A pixel of a rounded shape four sigma from every corner along one axis (`|x| + 4σ <= bx - rx` or
+  `|y| + 4σ <= by - ry`, with the largest radii of the four) takes the product too. The arcs hold
+  at most 3.2e-5 of its Gaussian's mass, under a hundredth of a level, so the two routes meet
+  without a seam.
+- Every other pixel of a rounded shape integrates rows (`rowIntegratedCoverage`). The rows run
+  along the longer side (on a square, the side whose radii are larger), so a quarter turn of a
+  shape samples the same rows mirrored. Each row is exact along it through the arcs its two ends
+  cross: a corner's arc is an ellipse quadrant, or ADR-0231's quartic for a rounded superellipse,
+  and a corner larger than the short half side (its neighbour smaller) reaches into the next
+  quadrant like any other. Eight midpoint rows within three σ of the point, clipped to the shape,
+  are weighted by the Gaussian; their weighted mean times
+  `½ (erf((by - y)/s) + erf((by + y)/s))`, the exact mass of the shape's extent across the rows,
+  is the coverage, so a point deep inside is lit 1.
 - `erf7` is Vello's and Impeller's approximation, within 2.4e-4 of `erf`.
 
 ### §3 What the frame makes exact
@@ -125,16 +130,25 @@ clip.
 - Good, because a shadow is the convolution of its shape within the table's bound: a sharp corner
   is the product of its edges, a small box is lit by its own size, and a path's shadow
   (ADR-0428) and an analytic one draw the same rectangle.
-- Good, because every rounded shape takes one route: no seam between radii, no quadrant rule, four
-  independent corners and corners past the short half side alike, and a superellipse integrates
-  its own arc.
-- Bad, because a rounded corner's pixel evaluates 18 `erf7` and 8 `exp` where the distance form
-  evaluated one `erf`. In the `shadow_fill` group of `render_throughput` (60 shadows of 160 by
-  120 at σ 12 on a 1920 by 1080 target, an RTX 3070 Ti through DX12, one run each), a frame of
-  rounded rectangles took 465 µs against 258 µs for the distance form and 383 µs for option 3,
-  and a frame of ovals 504 µs against 350 µs and 541 µs. The sharp rectangles, whose code options
-  3 and 4 share, took 343 and 218 µs: the host ran other builds, so a difference under about 60%
-  is within its noise, and only the distance form's lead on rounded rectangles is past it.
+- Good, because every pixel an arc reaches takes one route: no seam between radii, no quadrant
+  rule, four independent corners and corners past the short half side alike, and a superellipse
+  integrates its own arc.
+- Good, because a wide shape's shadow costs four `erf7` a pixel over most of its area. In a frame
+  of a scrolled list at 3840 by 2160 (full-width rows, each a card of radius 12 with a shadow of
+  blur 6; DX12, the median GPU time of 120 frames, one run each), the product away from the
+  corners takes the frame from 36.7 to 14.0 ms on an Intel UHD 770 and from 1.98 to 1.18 ms on an
+  RTX 3070 Ti; the same cards without a shadow take 7.3 and 0.8 ms. In the `shadow_fill` group of
+  `render_throughput` on the RTX 3070 Ti, 60 list rows of 920 by 28 at σ 3 take 193 µs where rows
+  at every pixel took 387 µs, and ovals, which never take the product, 379 µs either way.
+- Bad, because a pixel near a rounded corner evaluates 18 `erf7` and 8 `exp` where the distance
+  form evaluated one `erf`, and so does every pixel of a shape neither of whose sides is eight σ
+  longer than twice its largest radius along it. Measured with rows at every pixel, in
+  `shadow_fill` (60 shadows of 160 by 120 at σ 12 on a 1920 by 1080 target, an RTX 3070 Ti through
+  DX12, one run each), a frame of rounded rectangles took 465 µs against 258 µs for the distance
+  form and 383 µs for option 3, and a frame of ovals 504 µs against 350 µs and 541 µs. The sharp
+  rectangles, whose code options 3 and 4 share, took 343 and 218 µs: the host ran other builds, so
+  a difference under about 60% is within its noise, and only the distance form's lead on rounded
+  rectangles is past it.
 - Bad, because a shear is approximate (§3), and a thin elliptical shape at σ below a pixel is
   17.5 levels off at its tip; twelve rows take that to 10.3 at 26 `erf7` and 12 `exp` a pixel.
 
@@ -148,13 +162,17 @@ a convolution computed in the test, within the tolerances that file names:
   the side, a superellipse a circular arc would miss, four unequal corners upright and turned, a
   turned non-uniform scale, a scale of 2 and a turned oval.
 - `a_sheared_shape_blurs_within_its_bound` holds §3's bound at a shear of 0.25.
+- `a_rounded_shape_blurs_as_its_box_away_from_its_corners` holds that the product is not taken where
+  an arc shows: it fails when the reach of §2 is one σ or one corner's radius is left out. Rows at
+  every pixel pass it, since the two agree there.
 - `a_point_deep_inside_a_blurred_shape_is_covered_fully` holds the extent's mass of §2.
 - `an_inset_shadow_lights_its_hole_by_its_convolution` holds §4, upright and turned.
 - `a_quarter_turn_turns_the_shadow` holds the rows' orientation.
 - `path_shadow_readback::a_rectangle_spelled_as_lines_shadows_like_the_analytic_rectangle`
   holds the two routes of ADR-0428 to one rectangle.
 
-The cost is the `shadow_fill` group of `crates/flui-engine/benches/render_throughput.rs`.
+The cost, and that the product is taken at all, is the `shadow_fill` group of
+`crates/flui-engine/benches/render_throughput.rs`; no test holds either.
 
 ## Pros and cons of the options
 
@@ -179,10 +197,10 @@ The cost is the `shadow_fill` group of `crates/flui-engine/benches/render_throug
 - Bad, because a pill or a circle is 21.5 levels off, two formulas meet where a corner outgrows
   the short half side, and the quadrant rule picks one corner per quadrant.
 
-### 4. Rows for every rounded corner
+### 4. Rows where a rounded corner reaches
 
 - Good, because it is within 8.2 levels on circular, quartic and moderate elliptical corners, its
-  mean error a sixth of option 3's on circular corners, with one route and any corner.
+  mean error a sixth of option 3's on circular corners, with one route for any corner's arc.
 - Bad, because a pixel of a rounded corner evaluates 18 `erf7` and 8 `exp` against option 3's
   10 and 4 `pow`.
 
