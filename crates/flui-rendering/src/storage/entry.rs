@@ -663,6 +663,9 @@ impl<P: Protocol> RenderEntry<P> {
         self.state.set_geometry_degraded(false);
         self.state.set_geometry(geometry.clone());
         self.state.set_constraints(constraints);
+        // It has no child to stamp; the semantics pass reads from the generation that
+        // what the node describes may have changed.
+        self.state.advance_layout_generation();
 
         // Bootstrap the per-instance `IS_RELAYOUT_BOUNDARY` flag now
         // that constraints are populated. For `BoxProtocol`, dispatches

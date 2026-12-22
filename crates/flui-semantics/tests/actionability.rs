@@ -3,6 +3,7 @@
 //! and the render-to-semantics mapping behind the last.
 
 use flui_foundation::RenderId;
+use flui_foundation::geometry::Offset;
 use flui_protocol::{
     act::Actionability, act::ActionabilityCheck, geometry::LogicalPoint, geometry::LogicalRect,
     tree::ElementRef,
@@ -571,6 +572,53 @@ fn a_region_is_reached_only_on_the_hit_rects_the_window_shows() {
         let found = read(target, None);
         assert!(found.attached, "{row}: {found:?}");
         assert!(!found.visible && found.point.is_none(), "{row}: {found:?}");
+    }
+}
+
+/// Hit rects lie in the space of the node that holds them: a region is reached
+/// where the spaces above it, and its own, put them.
+#[test]
+fn a_region_is_reached_where_its_spaces_put_its_hit_rects() {
+    let mut f = Fixture::new();
+    f.add(None, 1, (0.0, 0.0, 400.0, 300.0), |c| c.set_label("Mail"));
+    f.add(Some(1), 2, (0.0, 0.0, 400.0, 900.0), |c| {
+        c.set_label("Page");
+    });
+    let link = |label: &'static str| {
+        move |c: &mut flui_semantics::SemanticsConfiguration| {
+            c.set_role(SemanticsRole::Link);
+            c.set_label(label);
+        }
+    };
+    let below = f.add_wrapped_region(
+        2,
+        2,
+        &[(300.0, 350.0, 60.0, 20.0), (10.0, 370.0, 30.0, 20.0)],
+        link("on the page"),
+    );
+    let beside = f.add_wrapped_region_in_space(
+        1,
+        1,
+        &[(300.0, 10.0, 60.0, 20.0), (10.0, 30.0, 30.0, 20.0)],
+        Offset::new(5.0, 40.0),
+        link("beside it"),
+    );
+    let page = f.id_of(2);
+    f.owner
+        .tree_mut()
+        .set_origin(page, Offset::new(0.0, -200.0));
+    f.flush();
+    for (target, path, expected) in [
+        (below, ids(&[2, 1]), at(330.0, 160.0)),
+        (beside, ids(&[1]), at(330.0, 20.0)),
+    ] {
+        let facts = f
+            .owner
+            .actionability_wire(target, None, None, &path, placement())
+            .expect("the tree reads")
+            .facts;
+        assert_eq!(facts.point, Some(expected), "{facts:?}");
+        assert!(facts.visible && facts.receives, "{facts:?}");
     }
 }
 

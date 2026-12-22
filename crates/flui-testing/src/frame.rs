@@ -41,7 +41,7 @@ use flui_foundation::RenderId;
 use flui_foundation::geometry::Matrix4;
 use flui_layer::TrackTime;
 use flui_protocol::locator::Match;
-use flui_rendering::pipeline::{PipelineCell, PipelineOwner};
+use flui_rendering::pipeline::{PipelineCell, PipelineOwner, SemanticsAssembly};
 use flui_rendering::testing::frame as reads;
 pub(crate) use flui_rendering::testing::frame::scene_commands;
 pub use flui_rendering::testing::frame::{DrawList, RenderGeometry};
@@ -63,7 +63,8 @@ pub use crate::seam::{Divergence, Divergences, Seam};
 /// [`shown_at`](Self::shown_at),
 /// [`draw_list`](Self::draw_list),
 /// [`report`](Self::report), [`capture`](Self::capture), [`element_count`](Self::element_count),
-/// [`render_object_count`](Self::render_object_count))
+/// [`render_object_count`](Self::render_object_count),
+/// [`semantics_assembly`](Self::semantics_assembly))
 /// exist on both depths; the reads at an element a [`Find`] names ([`geometry`](Self::geometry),
 /// [`read`](Self::read), [`draw_commands`](Self::draw_commands)) need the window's agent to
 /// resolve the find, and so exist on [`Observed`] alone.
@@ -244,6 +245,14 @@ where
     #[must_use]
     pub fn render_object_count(&self) -> usize {
         self.with_pipeline(|owner| owner.render_tree().len())
+    }
+
+    /// What the last semantics pass of the window did: how many render nodes it described and how
+    /// much of the last tree it kept (ADR-0483 §2). `None` when it had nothing to assemble, and once
+    /// the test has ended.
+    #[must_use]
+    pub fn semantics_assembly(&self) -> Option<SemanticsAssembly> {
+        self.with_pipeline(PipelineOwner::last_semantics_assembly)
     }
 
     /// `read` over the window's pipeline; nothing when the test has ended.

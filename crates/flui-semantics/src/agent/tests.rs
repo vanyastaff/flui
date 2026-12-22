@@ -86,15 +86,7 @@ fn published_role(role: SemanticsRole, label: bool) -> accesskit::Role {
         label: label.then(|| "label".into()),
         ..Default::default()
     };
-    resolve_role(&crate::accesskit_translation::PublishView {
-        id: flui_foundation::RenderId::new(1).into(),
-        attrs: &attrs,
-        actions: 0,
-        rect: flui_foundation::geometry::Rect::ZERO,
-        clips_children: false,
-        children: smallvec::SmallVec::new(),
-        text_selection: None,
-    })
+    resolve_role(&attrs)
 }
 
 /// ADR-0095's "Mapping pinned": every semantics role reads as a wire role

@@ -25,9 +25,8 @@
 ### Added
 
 - **`flui-rendering`**: under the `testing` feature, `PipelineOwner::last_semantics_assembly`
-  reports what the last semantics pass committed (`SemanticsAssembly`): the whole tree or its
-  grafts (`SemanticsAssemblyKind`), how many of those grafts placed a moved subtree in its own
-  slot, and how many semantics nodes it built.
+  reports what the last semantics pass did (`SemanticsAssembly`): how many render nodes it
+  described, how many semantics nodes it built of them, and how many subtrees it kept.
 - **`flui-objects`**: `CarouselItemFrames::listen` subscribes to the layouts that change the
   record; its listeners run once the layout is complete.
 - **`flui-protocol`** 0.42: `ReloadReport::fallback` names why `flui run` replaced the

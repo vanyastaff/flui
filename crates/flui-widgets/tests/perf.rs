@@ -66,7 +66,7 @@ use flui_testing::heap::{CountingAllocator, HeapCounts, assert_rounds_plateau};
 use flui_testing::host::{HeadlessHost, HeadlessWindow};
 use flui_testing::perf::{Cost, Held, measure};
 use flui_testing::scenario::gesture::{Gesture, Pointer, Wheel};
-use flui_testing::scenario::{Headless, TestWindow, Tester, Unobserved};
+use flui_testing::scenario::{Headless, TestWindow, Tester, Unobserved, WindowSpec};
 use flui_testing::widgets::SharedSignal;
 use flui_testing::widgets::{LaidOut, lay_out, tight};
 use flui_widgets::prelude::*;
@@ -78,6 +78,9 @@ use flui_widgets::{
 
 #[path = "perf/baseline.rs"]
 mod baseline;
+
+#[path = "../benches/support/scrolled_pages.rs"]
+mod scrolled_pages;
 
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;
@@ -194,6 +197,9 @@ fn mount() -> Mounted {
     let app = PerfApp { label, position };
     let mut laid = lay_out(app, tight(WIDTH, HEIGHT));
     laid.enable_semantics();
+    // The scenario counts the frame, not the debug build's check of what it kept.
+    laid.pipeline_owner()
+        .with_mut(|owner| owner.set_semantics_full_walk_check(false));
     Mounted { laid, writer }
 }
 
@@ -290,6 +296,89 @@ fn perf_scrolling_a_10k_list_one_screen_lays_out_only_the_band() {
     assert!(report.pipeline.frames_produced >= 1, "{report:#?}");
 }
 
+/// Frames that scroll a page by less than a row describe the way to the rows and the rows that an
+/// edge of the window or of the cache cuts, and deliver the scrollable and those rows: a row that
+/// only moved is kept, neither walked nor sent, and a pane beside the list costs nothing (ADR-0483).
+#[test]
+fn perf_a_scrolled_page_describes_and_delivers_only_what_changed() {
+    // Four rows are cut: of ten render nodes each where a row is three texts, of fifty where it is a
+    // shelf of cards, five of them in the window.
+    const MOST: [(usize, u64); 4] = [(60, 12), (60, 12), (60, 12), (220, 20)];
+    const COUNTS: [[&str; 2]; 4] = [
+        ["column_described", "column_delivered"],
+        ["list_described", "list_delivered"],
+        [
+            "list_beside_a_pane_described",
+            "list_beside_a_pane_delivered",
+        ],
+        ["feed_described", "feed_delivered"],
+    ];
+    let pages = scrolled_pages::PAGES.map(|(name, build)| {
+        let controller = ScrollController::new();
+        let mut t = Tester::mount_in(
+            build(controller.clone()),
+            TestWindow::new(WindowSpec::new(
+                scrolled_pages::WIDTH,
+                scrolled_pages::HEIGHT,
+            )),
+        );
+        let mut scroll_to = |to: f64| {
+            controller.jump_to(to).expect("no build is running");
+            t.pump();
+            let frame = t.frame();
+            let assembly = frame
+                .semantics_assembly()
+                .expect("a scrolled page is assembled");
+            (assembly, frame.report().pipeline.semantics_nodes_updated)
+        };
+        // The jump leaves the rows of the mount; from there two steps bring no row in.
+        scroll_to(644.0);
+        let steps =
+            [scrolled_pages::STEP, 1.5 * scrolled_pages::STEP].map(|step| scroll_to(644.0 + step));
+        t.finish();
+        (name, steps)
+    });
+    let counts: Vec<(&str, u64)> = std::iter::zip(COUNTS, &pages)
+        .flat_map(|([described, delivered], (_, steps))| {
+            [
+                (
+                    described,
+                    steps
+                        .iter()
+                        .map(|(assembly, _)| assembly.described as u64)
+                        .sum(),
+                ),
+                (
+                    delivered,
+                    steps.iter().map(|&(_, delivered)| delivered).sum(),
+                ),
+            ]
+        })
+        .collect();
+    let _baseline = baseline::baselines().hold("scrolled_page_steps", &counts);
+
+    for ((name, steps), (most_described, most_delivered)) in std::iter::zip(&pages, MOST) {
+        for (assembly, delivered) in steps {
+            assert!(
+                (1..=most_delivered).contains(delivered),
+                "{name}: a step that brings no row in delivers {delivered} nodes"
+            );
+            assert!(
+                assembly.described <= most_described && assembly.kept > 20,
+                "{name}: a step describes {assembly:?}"
+            );
+        }
+    }
+    let [_, (_, list), (_, beside_a_pane), _] = &pages;
+    for ((list, _), (beside_a_pane, _)) in std::iter::zip(list, beside_a_pane) {
+        assert_eq!(
+            beside_a_pane.described,
+            list.described + 1,
+            "the row that holds the list and the pane is all a pane of 200 rows adds"
+        );
+    }
+}
+
 /// One-screen scrolls a scenario pumps before it measures a steady one: enough
 /// for the scene owner's spare contents to take the sizes of the band's
 /// contents (ADR-0304 §7), which takes about nine. The scenario asserts that
@@ -316,6 +405,7 @@ fn perf_a_warm_scroll_reuses_what_the_earlier_ones_kept() {
     let mut host = HeadlessHost::new(HeadlessWindow::new(WIDTH as u32, HEIGHT as u32));
     host.attach(&app).expect("a fresh host takes a root");
     host.enable_semantics();
+    host.set_semantics_full_walk_check(false);
     let visible_rows = ((HEIGHT - LABEL_HEIGHT) / ROW_HEIGHT) as u64;
     // One frame a screen: the runtime's frame transaction lands the lazy band
     // in the frame that shows it. The frame after must cost what a later, idle
@@ -438,10 +528,9 @@ fn perf_a_slide_transition_tick_moves_a_layer_without_rebuilding() {
         .child(RepaintBoundary::new().child(SlideTransition::new(position).child(panel)));
     let mut laid = lay_out(app, tight(WIDTH, HEIGHT));
     laid.enable_semantics();
-    // The scenario counts the tick itself, not the debug check that measures
-    // a re-placement against a rebuild.
+    // The scenario counts the frame, not the debug build's check of what it kept.
     laid.pipeline_owner()
-        .with_mut(|owner| owner.set_semantics_placement_check(false));
+        .with_mut(|owner| owner.set_semantics_full_walk_check(false));
     // The first frame assembles the semantics tree; the first tick after it
     // grows the buffers a moved subtree's pass keeps. The measured tick is
     // the steady one every later frame of the slide repeats.

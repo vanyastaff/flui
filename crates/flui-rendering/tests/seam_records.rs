@@ -945,7 +945,7 @@ fn the_semantics_record_says_what_a_node_announces() {
             "  position_in_set=none  row_index=none  level=none  multiselectable=none",
             "  scroll_position=none  scroll_extent_min=none  scroll_extent_max=none",
             "  blocks_previous_siblings=false  makes_document_selections=false  actions=[]",
-            "  custom_actions=[]  transform=none",
+            "  custom_actions=[]",
         ),
         concat!(
             "  SemanticsNode  rect=0,0 20x10  reveal_rect=0,0 20x10  clips_children=false",
@@ -961,7 +961,7 @@ fn the_semantics_record_says_what_a_node_announces() {
             "  multiselectable=true  scroll_position=none  scroll_extent_min=none",
             "  scroll_extent_max=none  blocks_previous_siblings=false",
             "  makes_document_selections=false  actions=[click, customAction]",
-            "  custom_actions=[\"Archive\"]  transform=none",
+            "  custom_actions=[\"Archive\"]",
         ),
         concat!(
             "  SemanticsNode  rect=0,10 20x10  reveal_rect=0,10 20x10  clips_children=false",
@@ -976,7 +976,7 @@ fn the_semantics_record_says_what_a_node_announces() {
             "  row_index=none  level=none  multiselectable=none  scroll_position=none",
             "  scroll_extent_min=none  scroll_extent_max=none",
             "  blocks_previous_siblings=false  makes_document_selections=false  actions=[]",
-            "  custom_actions=[]  transform=none",
+            "  custom_actions=[]",
         ),
     ];
     assert_eq!(record.lines().collect::<Vec<&str>>(), expected);

@@ -57,6 +57,8 @@ mod child_geometry;
 mod child_parent_data;
 #[path = "layout_poison.rs"]
 mod layout_poison;
+#[path = "mark_wakes.rs"]
+mod mark_wakes;
 
 #[path = "render_inspect_reentry.rs"]
 mod render_inspect_reentry;
@@ -70,6 +72,12 @@ mod nested_boundary_capture;
 #[path = "boundary_contents.rs"]
 mod boundary_contents;
 
+#[path = "described_scroll_position.rs"]
+mod described_scroll_position;
+#[path = "kept_semantics.rs"]
+mod kept_semantics;
+#[path = "kept_under_clips.rs"]
+mod kept_under_clips;
 #[path = "paint_before_layout.rs"]
 mod paint_before_layout;
 #[path = "paint_fragment_snapshot.rs"]

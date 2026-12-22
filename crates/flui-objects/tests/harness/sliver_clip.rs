@@ -12,7 +12,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use flui_foundation::geometry::{Axis, Matrix4, Point, RRect, Radius, Rect, Size};
+use flui_foundation::geometry::{Axis, Point, RRect, Radius, Rect, Size};
 use flui_layer::Layer;
 use flui_objects::{
     ClipOverlapBehavior, HeaderFrameRecord, RenderColoredBox, RenderConstrainedOverflowBox,
@@ -143,41 +143,24 @@ fn layer_clip_behaviors(run: &FrameRun) -> Vec<Clip> {
     })
 }
 
-fn map_rect(transform: &Matrix4, rect: Rect) -> Rect {
-    let (left, top) = transform.transform_point(rect.left(), rect.top());
-    let (right, bottom) = transform.transform_point(rect.right(), rect.bottom());
-    Rect::from_ltrb(
-        left.min(right),
-        top.min(bottom),
-        left.max(right),
-        top.max(bottom),
-    )
-}
-
 /// The rectangle, in the root's coordinates, of the semantics node labelled `label`, and
 /// whether it is hidden; `None` when nothing publishes it.
 fn published(run: &FrameRun, label: &str) -> Option<(Rect, bool)> {
     fn walk(
         owner: &flui_semantics::SemanticsOwner,
         id: flui_foundation::SemanticsId,
-        to_root: Matrix4,
         label: &str,
     ) -> Option<(Rect, bool)> {
         let node = owner.get(id).expect("rooted semantics node");
-        let to_root = node
-            .transform()
-            .map_or(to_root, |transform| to_root * *transform);
         if node.label() == Some(label) {
-            return Some((map_rect(&to_root, node.rect()), node.config().is_hidden()));
+            return Some((owner.tree().window_rect(id)?, node.config().is_hidden()));
         }
         node.children()
             .iter()
-            .find_map(|&child| walk(owner, child, to_root, label))
+            .find_map(|&child| walk(owner, child, label))
     }
     let owner = run.owner().semantics_owner().expect("semantics enabled");
-    owner
-        .root()
-        .and_then(|root| walk(owner, root, Matrix4::IDENTITY, label))
+    owner.root().and_then(|root| walk(owner, root, label))
 }
 
 /// The rectangles of the input regions the content reports.

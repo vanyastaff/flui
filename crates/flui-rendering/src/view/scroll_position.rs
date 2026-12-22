@@ -17,6 +17,10 @@
 //! path, and most unit tests) simply accumulates a dirty flag that is never
 //! read — those positions have no external subscriber to notify.
 //!
+//! A render object whose semantics describe the position is not a listener: it is marked
+//! where the state changes, in layout too, so the frame that changed the extents also
+//! publishes them ([`ScrollPosition::invalidate_semantics_of`]).
+//!
 //! # One writer
 //!
 //! Outside layout a position moves only through its one
@@ -36,6 +40,8 @@ use flui_foundation::panic::commit;
 use flui_foundation::{ChangeNotifier, Listenable, ListenerCallback};
 use flui_scheduler::PostFrameHandle;
 use std::cell::RefCell;
+
+use crate::pipeline::LocalRenderInvalidationHandle;
 
 use super::viewport_offset::{OffsetListeners, ScrollDirection, ViewportOffset};
 
@@ -425,6 +431,10 @@ struct Inner {
     /// The `ViewportOffset` trait's own listeners, kept apart from `notifier`
     /// because they are removed by `Rc` identity, not by `ListenerId`.
     offset_listeners: OffsetListeners,
+    /// The render objects whose semantics describe this position. Told in layout as well,
+    /// where no other listener may run, so each entry only marks its node
+    /// ([`ScrollPosition::invalidate_semantics_of`]).
+    described: ChangeNotifier,
     flush: RefCell<FlushState>,
     /// Scroll-activity state — whether a user drag or ballistic fling is
     /// underway, and which way the user last scrolled. Kept apart from
@@ -446,11 +456,21 @@ struct ActivityState {
 }
 
 impl Inner {
-    /// The single fusion point that fires both notification sinks. Every
+    /// Tells everyone of a change made outside layout: the nodes that describe the position,
+    /// then its listeners.
+    fn notify(&self) {
+        let mut recovery = flui_foundation::panic::PanicRecovery::new();
+        self.described
+            .notify_listeners_with_recovery(&mut recovery.scope());
+        self.notify_with_recovery(&mut recovery.scope());
+        recovery.finish();
+    }
+
+    /// The single fusion point that fires both listener channels. Every
     /// mutation that must be observable — a [`ScrollOffsetWriter`] write and
     /// the coalesced post-frame flush — routes through here so there is
     /// exactly one place that decides who gets told.
-    fn notify(&self) {
+    fn notify_listeners(&self) {
         let mut recovery = flui_foundation::panic::PanicRecovery::new();
         self.notify_with_recovery(&mut recovery.scope());
         recovery.finish();
@@ -466,10 +486,21 @@ impl Inner {
             .notify_listeners_with_recovery(recovery);
     }
 
+    /// Tells of extents a layout changed: the listeners after the frame, and then the nodes that
+    /// describe the position, for this frame's semantics. A mark wakes the host, whose failure
+    /// must not cost the listeners extents no later layout proposes again.
+    fn tell_of_new_extents(self: &Rc<Self>) {
+        let mut recovery = flui_foundation::panic::PanicRecovery::new();
+        recovery.run(|| self.schedule_metrics_flush());
+        self.described
+            .notify_listeners_with_recovery(&mut recovery.scope());
+        recovery.finish();
+    }
+
     /// Mark the extents dirty and, if a flush handle is installed and no
     /// flush is already queued, schedule one coalesced post-frame callback
-    /// that clears the flag and calls `notify()` exactly once.
-    fn mark_metrics_dirty_and_maybe_schedule_flush(self: &Rc<Self>) {
+    /// that clears the flag and tells the listeners exactly once.
+    fn schedule_metrics_flush(self: &Rc<Self>) {
         let mut flush = self.flush.borrow_mut();
         flush.metrics_dirty = true;
         if flush.flush_pending {
@@ -493,7 +524,7 @@ impl Inner {
                     std::mem::take(&mut flush.metrics_dirty)
                 };
                 if was_dirty {
-                    inner.notify();
+                    inner.notify_listeners();
                 }
             })
             .is_err()
@@ -579,6 +610,7 @@ impl ScrollPosition {
                 }),
                 notifier: ChangeNotifier::new(),
                 offset_listeners: OffsetListeners::default(),
+                described: ChangeNotifier::new(),
                 flush: RefCell::new(FlushState::new()),
                 activity: RefCell::new(ActivityState::default()),
                 activity_notifier: ChangeNotifier::new(),
@@ -806,6 +838,23 @@ impl ScrollPosition {
         self.len() == 0
     }
 
+    /// Marks the semantics of `node`, which describes this position, each time the position
+    /// changes: on a write, and when a layout commits other extents or a corrected offset.
+    /// Either way before any listener runs, so a listener that panics does not leave the node
+    /// describing the old state. The returned subscription ends it.
+    ///
+    /// It takes a node and not a callback because layout must run no listener.
+    #[must_use = "dropping the subscription stops the marks"]
+    pub fn invalidate_semantics_of(
+        &self,
+        node: LocalRenderInvalidationHandle,
+    ) -> flui_foundation::Subscription {
+        self.inner.described.listen(Rc::new(move || {
+            // A node that left the tree refuses the mark, and describes nothing.
+            let _ = node.mark_needs_semantics();
+        }))
+    }
+
     /// Whether `self` and `other` are clones of the same underlying position
     /// (share one `Rc`-backed inner state), not merely equal by value. A
     /// widget reconciling an injected `ScrollPosition` against the one
@@ -992,7 +1041,7 @@ impl ViewportOffset for ScrollPosition {
             changed
         };
         if changed {
-            self.inner.mark_metrics_dirty_and_maybe_schedule_flush();
+            self.inner.tell_of_new_extents();
         }
         Ok(())
     }
@@ -1013,7 +1062,7 @@ impl ViewportOffset for ScrollPosition {
             (changed, state.pixels.to_bits() == pixels)
         };
         if changed {
-            self.inner.mark_metrics_dirty_and_maybe_schedule_flush();
+            self.inner.tell_of_new_extents();
         }
         accepted
     }
@@ -1025,15 +1074,16 @@ impl ViewportOffset for ScrollPosition {
             .borrow_mut()
             .apply_content_dimensions(min_scroll_extent, max_scroll_extent);
         if changed {
-            self.inner.mark_metrics_dirty_and_maybe_schedule_flush();
+            self.inner.tell_of_new_extents();
         }
         accepted
     }
 
     fn correct_by(&mut self, correction: f64) {
-        // No notification: a layout-time correction must not fire
+        // Only the nodes that describe it: a layout-time correction must not fire
         // listeners (ADR-0051: anchor correction is not a scroll).
         self.inner.state.borrow_mut().pixels += correction;
+        self.inner.described.notify_listeners();
     }
 
     fn user_scroll_direction(&self) -> ScrollDirection {

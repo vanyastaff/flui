@@ -325,7 +325,7 @@ impl RenderContainer {
         } else {
             RenderUpdateImpact::PAINT
         };
-        paint_or_layer | RenderUpdateImpact::SEMANTICS_GEOMETRY
+        paint_or_layer | RenderUpdateImpact::SEMANTICS
     }
 
     /// States whether a run or a gesture is changing the container's transform; `AtRest` when

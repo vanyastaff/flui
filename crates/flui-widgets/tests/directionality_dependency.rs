@@ -538,7 +538,7 @@ pub(crate) fn shifted_boxes_resolve_a_directional_alignment_against_the_ambient_
 
 /// A direction flip that moves a `FittedBox`'s directional alignment moves the
 /// child's published semantics with its pixels: the fitted transform places
-/// both, so the flip re-places the child's node from the left edge to the
+/// both, so the flip moves the child's node from the left edge to the
 /// right one.
 pub(crate) fn a_fitted_child_moved_by_a_direction_flip_moves_its_semantics() {
     use crate::media_query_fields::StaticChild;
