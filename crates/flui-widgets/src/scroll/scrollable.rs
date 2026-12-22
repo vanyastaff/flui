@@ -250,6 +250,9 @@ pub struct Scrollable {
     /// Set when an [`AnchoredDrag`](super::AnchoredDrag) drives this
     /// scrollable: see [`Scrollable::anchored`].
     anchored: Option<AnchoredLeaf>,
+    /// Set when a control scrolls its own content through this scrollable: see
+    /// [`Scrollable::part_of_control`].
+    part_of_control: bool,
 }
 
 impl std::fmt::Debug for Scrollable {
@@ -258,6 +261,7 @@ impl std::fmt::Debug for Scrollable {
             .field("config", &self.config)
             .field("axis_direction", &self.axis_direction)
             .field("anchored", &self.anchored.is_some())
+            .field("part_of_control", &self.part_of_control)
             .finish_non_exhaustive()
     }
 }
@@ -287,6 +291,7 @@ impl Scrollable {
             axis_direction: None,
             viewport,
             anchored: None,
+            part_of_control: false,
         }
     }
 
@@ -310,6 +315,16 @@ impl Scrollable {
     #[must_use]
     pub(crate) fn anchored(mut self, leaf: AnchoredLeaf) -> Self {
         self.anchored = Some(leaf);
+        self
+    }
+
+    /// The scrolling part of a control that holds the focus, handles the keys
+    /// and publishes the semantics itself, as a text field of many lines
+    /// does: this scrollable takes no focus when it is dragged, handles no
+    /// key and publishes no node.
+    #[must_use]
+    pub(crate) fn part_of_control(mut self) -> Self {
+        self.part_of_control = true;
         self
     }
 }
@@ -857,9 +872,9 @@ impl ViewState<Scrollable> for ScrollableState {
         // The hook a user callback may replace runs after this borrow ends.
         let outgoing = self.env.motion.replace(motion);
         drop(outgoing);
-        // An anchored drag publishes its own adjustable node and is no
-        // reveal scope: it is not a view onto its content.
-        let move_to = if view.anchored.is_some() {
+        // An anchored drag and a control publish their own node and are no
+        // reveal scope: neither is a view onto content of its own.
+        let move_to = if view.anchored.is_some() || view.part_of_control {
             self.reveal.configure(None, ctx);
             None
         } else {
@@ -999,7 +1014,7 @@ impl ViewState<Scrollable> for ScrollableState {
         Focus::new(scope)
             .focus_node(Rc::clone(&self.focus))
             .autofocus(view.config.autofocus)
-            .can_request_focus(true)
+            .can_request_focus(!view.part_of_control)
             // No stop of traversal, and no semantics of its own: an
             // anchored drag's stop is the row of its gesture
             // alternatives, around it.
@@ -1133,7 +1148,7 @@ impl ScrollableState {
         let fling_stop = self.fling_controller.controller().clone();
         let wheel_drag = Rc::clone(&self.wheel_motion);
         let owner_start = Rc::clone(&applied.owner);
-        let focus_pan = Rc::clone(&self.focus);
+        let focus_pan = (!view.part_of_control).then(|| Rc::clone(&self.focus));
         let owner_update = Rc::clone(&applied.owner);
         let owner_end = Rc::clone(&applied.owner);
         let owner_lost = Rc::clone(&applied.owner);
@@ -1174,7 +1189,9 @@ impl ScrollableState {
                 .on_start(move |_ctx, details| {
                     wheel_drag.borrow_mut().take();
                     // A drag on a scrollable gives it the keys.
-                    let _ = focus_pan.request_focus();
+                    if let Some(focus) = &focus_pan {
+                        let _ = focus.request_focus();
+                    }
                     // The contact's sequence: the one a press on the moving
                     // scrollable already began, or a new one that preempts
                     // whatever motion the scrollable drives.

@@ -30,7 +30,7 @@ impl RenderEditable {
             self.plain_text.as_str(),
             self.painter.line_layouts(),
             self.painter.text_direction().unwrap_or(TextDirection::Ltr),
-            self.scroll_x,
+            self.scroll(),
             |start, _| {
                 self.local_rect_for_range(start..start)
                     .unwrap_or_else(|| Rect::from_origin_size(Point::ZERO, Size::ZERO))

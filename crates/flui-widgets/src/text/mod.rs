@@ -1,5 +1,5 @@
-//! Text widgets — single-line display and editing over `flui-objects`'
-//! `RenderParagraph`.
+//! Text widgets: display and editing over `flui-objects`' `RenderParagraph`
+//! and `RenderEditable`.
 
 mod animated_default_text_style;
 mod default_text_style;
@@ -22,6 +22,7 @@ pub use default_text_style::DefaultTextStyle;
 pub use editable_text::{
     CaretHandle, EditableText, EditableTextState, LongPressSelection, SubmitCallback,
 };
+pub use flui_objects::FieldLines;
 pub use rich_text::RichText;
 pub use selection_area::{
     DotHandles, HandleInfo, HandleSide, SelectError, SelectedText, SelectionArea, SelectionChange,

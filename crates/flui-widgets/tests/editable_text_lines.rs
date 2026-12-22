@@ -1,0 +1,848 @@
+//! `EditableText` of many lines (ADR-0483): what Enter, a paste and a screen
+//! reader write into it, how it grows and scrolls, which keys move its caret
+//! by line and by page on each platform, and what a finger, a mouse and a
+//! wheel do over it.
+//!
+//! The rows run on the scenario tester, except the two that read what the
+//! input method is told: those hold the field's own text store, which the
+//! widget harness's recording host keeps.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::time::Duration;
+
+use flui_foundation::geometry::Rect;
+use flui_interaction::focus::FocusNode;
+use flui_interaction::gesture::GestureSettings;
+use flui_objects::{RenderEditable, RenderFollowerLayer};
+use flui_painting::typography::{TextPosition, TextStyle};
+use flui_platform::TargetPlatform;
+use flui_platform::text::store::utf16::{Utf16Offset, Utf16Range};
+use flui_platform::text::store::{
+    EnterAction, LockGrant, LockOutcome, LockTiming, PointMode, TextInputOptions, TextStoreRead,
+};
+use flui_protocol::geometry::LogicalPoint;
+use flui_protocol::wire::Role;
+use flui_testing::scenario::gesture::{Gesture, Pointer, Wheel, tap_at};
+use flui_testing::scenario::{HeldPointer, TestWindow, Tester, WindowSpec, find, matcher};
+use flui_view::{BoxedView, BuildContext, ViewExt};
+use flui_widgets::{
+    CaretHandle, Column, EditableText, FieldLines, Focus, HandleInfo, RawTextField,
+    RawTextFormField, ScrollController, ScrollView, SelectionHandles, Semantics,
+    SingleChildScrollView, SizedBox, TextEditingController, WidgetsApp,
+};
+
+const WIDTH: f64 = 200.0;
+const SQUARE: f64 = 22.0;
+
+fn style() -> TextStyle {
+    TextStyle::default().with_font_size(16.0)
+}
+
+/// `count` lines, "line 0" and on.
+fn numbered(count: usize) -> String {
+    (0..count)
+        .map(|line| format!("line {line}"))
+        .collect::<Vec<String>>()
+        .join("\n")
+}
+
+/// Where "line `line`" of [`numbered`] text of at most ten lines starts.
+const fn start_of(line: usize) -> usize {
+    line * "line 0\n".len()
+}
+
+/// Handles drawn as squares, whose top centre is at the foot of the caret.
+#[derive(Clone)]
+struct Squares;
+
+impl SelectionHandles for Squares {
+    fn build(&self, _info: &HandleInfo, _ctx: &dyn BuildContext) -> BoxedView {
+        SizedBox::new(SQUARE, SQUARE).boxed()
+    }
+}
+
+/// A field in an app with an overlay, over a box that takes the focus too.
+struct Scene {
+    t: Tester,
+    controller: TextEditingController,
+    focus: Rc<FocusNode>,
+    changed: Rc<Cell<usize>>,
+    submitted: Rc<RefCell<Vec<String>>>,
+}
+
+impl Scene {
+    fn new(text: &str, lines: FieldLines) -> Self {
+        Self::with(text, None, |field| field.lines(lines), ViewExt::boxed)
+    }
+
+    fn on(platform: TargetPlatform, text: &str, lines: FieldLines) -> Self {
+        Self::with(
+            text,
+            Some(platform),
+            |field| field.lines(lines),
+            ViewExt::boxed,
+        )
+    }
+
+    /// `configure` finishes the field and `around` puts it in the page.
+    fn with(
+        text: &str,
+        platform: Option<TargetPlatform>,
+        configure: impl FnOnce(EditableText) -> EditableText,
+        around: impl FnOnce(Semantics) -> BoxedView,
+    ) -> Self {
+        let controller = TextEditingController::with_text(text);
+        let focus = FocusNode::with_debug_label("field");
+        let changed = Rc::new(Cell::new(0));
+        let submitted = Rc::new(RefCell::new(Vec::new()));
+        let field = EditableText::new(controller.clone(), Rc::clone(&focus))
+            .text_style(style())
+            .handles(Squares)
+            .no_menu()
+            .on_changed({
+                let changed = Rc::clone(&changed);
+                move |_ctx, _text| changed.set(changed.get() + 1)
+            })
+            .on_submitted({
+                let submitted = Rc::clone(&submitted);
+                move |_ctx, text| submitted.borrow_mut().push(text.to_owned())
+            });
+        let field = Semantics::new().label("Field").child(configure(field));
+        let page = Column::new((
+            SizedBox::width(WIDTH).child(around(field)),
+            Focus::new(SizedBox::new(10.0, 10.0)),
+        ));
+        let mut spec = WindowSpec::new(400, 400);
+        if let Some(platform) = platform {
+            spec = spec.platform(platform);
+        }
+        Self {
+            t: Tester::mount_in(WidgetsApp::new(page), TestWindow::new(spec)),
+            controller,
+            focus,
+            changed,
+            submitted,
+        }
+    }
+
+    fn focused(mut self) -> Self {
+        let _ = self.focus.request_focus();
+        self.t.pump();
+        self
+    }
+
+    fn caret_at(mut self, offset: usize) -> Self {
+        self.controller.set_caret_byte_offset(offset);
+        self.t.pump();
+        self
+    }
+
+    /// The field's box, in the window.
+    fn field(&mut self) -> Rect<f64> {
+        self.t
+            .frame()
+            .only::<RenderEditable>()
+            .expect("the page forms one field")
+            .rect()
+            .expect("the field is laid out and placed")
+    }
+
+    /// What `read` answers of the field.
+    fn read<T>(&mut self, read: fn(&RenderEditable) -> T) -> T {
+        let (_, value) = self
+            .t
+            .frame()
+            .read_all::<RenderEditable, T>(read)
+            .pop()
+            .expect("the page forms one field");
+        value
+    }
+
+    /// Where the caret is painted, in the field.
+    fn caret(&mut self) -> Rect<f64> {
+        self.read(RenderEditable::caret_local_rect)
+    }
+
+    /// The middle of the caret before each byte of the text, in the window.
+    fn before(&mut self, offset: usize) -> LogicalPoint {
+        let field = self.field();
+        let carets = self.read(|editable| {
+            (0..=editable.plain_text().len())
+                .map(|offset| editable.caret_rect_at(TextPosition::downstream(offset)))
+                .collect::<Vec<Option<Rect<f64>>>>()
+        });
+        let caret = carets[offset].expect("the field is laid out");
+        LogicalPoint::new(
+            field.left() + caret.left(),
+            field.top() + f64::midpoint(caret.top(), caret.bottom()),
+        )
+    }
+
+    /// How far the field has scrolled its text.
+    fn scrolled(&mut self) -> f64 {
+        -self
+            .read(|editable| editable.caret_rect_at(TextPosition::downstream(0)))
+            .expect("the field is laid out")
+            .top()
+    }
+
+    fn assert_caret_shown(&mut self, why: &str) {
+        let (field, caret) = (self.field(), self.caret());
+        assert!(
+            caret.top() >= -0.5 && caret.bottom() <= field.height() + 0.5,
+            "{why}: the caret at {caret:?} is outside a field {} tall",
+            field.height()
+        );
+    }
+
+    fn settle(&mut self) {
+        for _ in 0..4 {
+            self.t.pump_for(Duration::from_millis(16));
+        }
+    }
+
+    fn touch_drag(&mut self, from: LogicalPoint, to: LogicalPoint) {
+        self.t.perform(
+            &Gesture::new()
+                .pointer(
+                    Pointer::touch(from)
+                        .down()
+                        .move_to(to, Duration::from_millis(192))
+                        .hold(Duration::from_millis(200))
+                        .up(),
+                )
+                .build(),
+        );
+        self.settle();
+    }
+}
+
+fn below(at: LogicalPoint, dy: f64) -> LogicalPoint {
+    LogicalPoint::new(at.x, at.y + dy)
+}
+
+/// The height of one line of the field's text.
+fn line_height() -> f64 {
+    let mut scene = Scene::new("x", FieldLines::ONE);
+    let height = scene.field().height();
+    scene.t.finish();
+    height
+}
+
+/// Enter goes into the text of a field of many lines as a line break the
+/// owner hears as an edit, and the field grows with its text from its least
+/// to its most lines, then scrolls to keep the caret in view.
+pub(crate) fn enter_breaks_the_line_and_the_field_grows_to_its_most_lines() {
+    let line = line_height();
+    let mut scene = Scene::new("", FieldLines::many(2..=4)).focused();
+    let heights = |scene: &mut Scene| (scene.field().height() / line).round();
+    assert_eq!(heights(&mut scene), 2.0, "an empty field shows its least");
+
+    scene.t.press_keys(&["a", "Enter", "b", "Enter", "c"]);
+    assert_eq!(scene.controller.text(), "a\nb\nc");
+    assert_eq!(scene.changed.get(), 5, "each break is an edit heard");
+    assert!(scene.submitted.borrow().is_empty(), "nothing is submitted");
+    assert_eq!(heights(&mut scene), 3.0, "the field grows with its text");
+
+    for _ in 0..6 {
+        scene.t.press_keys(&["Enter"]);
+    }
+    assert_eq!(heights(&mut scene), 4.0, "it stops at its most lines");
+    scene.assert_caret_shown("after a break past the last line shown");
+    scene.t.press_keys(&["Control+Home"]);
+    scene.assert_caret_shown("back at the start");
+    assert!(scene.scrolled().abs() < 0.5);
+    scene.t.finish();
+}
+
+/// A field whose Enter key has a meaning of its own submits with it and
+/// breaks the line with Shift; a field of one line takes no break either way.
+pub(crate) fn an_enter_key_with_an_action_submits_and_shift_enter_breaks() {
+    let sends = TextInputOptions::TEXT.enter_action(EnterAction::SendMessage);
+    let mut scene = Scene::with(
+        "hi",
+        None,
+        |field| field.lines(FieldLines::many(..)).text_input(sends),
+        ViewExt::boxed,
+    )
+    .focused();
+    scene.t.press_keys(&["Shift+Enter", "!", "Enter"]);
+    assert_eq!(scene.controller.text(), "hi\n!");
+    assert_eq!(*scene.submitted.borrow(), ["hi\n!"]);
+    scene.t.finish();
+
+    let mut scene = Scene::new("hi", FieldLines::ONE).focused();
+    scene.t.press_keys(&["Shift+Enter", "Enter"]);
+    assert_eq!(scene.controller.text(), "hi", "one line takes no break");
+    assert_eq!(*scene.submitted.borrow(), ["hi"]);
+    scene.t.finish();
+}
+
+/// Down and Up keep the column they started in through a shorter line, and
+/// an edit or a move along the line starts a new one. Past the last line an
+/// Apple and an Android field goes to the end of the text and any other
+/// stays.
+pub(crate) fn up_and_down_keep_their_column_and_end_by_platform() {
+    let text = "abcdef\nab\nabcdef";
+    let (second, third) = (7, 10);
+    let mut scene = Scene::on(TargetPlatform::Linux, text, FieldLines::many(..))
+        .focused()
+        .caret_at(5);
+    let caret = |scene: &Scene| scene.controller.caret_byte_offset();
+    scene.t.press_keys(&["ArrowDown"]);
+    assert_eq!(caret(&scene), second + 2, "the short line's end");
+    scene.t.press_keys(&["ArrowDown"]);
+    assert_eq!(caret(&scene), third + 5, "back out at the column");
+    scene.t.press_keys(&["ArrowUp", "ArrowLeft", "ArrowUp"]);
+    assert_eq!(caret(&scene), 1, "a move along the line starts a column");
+    scene.t.press_keys(&["Shift+ArrowDown"]);
+    assert_eq!(scene.controller.selection(), 1..second + 1);
+    scene.t.finish();
+
+    for (platform, start, end) in [
+        (TargetPlatform::Linux, 3, third + 3),
+        (TargetPlatform::Windows, 3, third + 3),
+        (TargetPlatform::Android, 0, text.len()),
+        (TargetPlatform::MacOS, 0, text.len()),
+        (TargetPlatform::iOS, 0, text.len()),
+    ] {
+        let mut scene = Scene::on(platform, text, FieldLines::many(..))
+            .focused()
+            .caret_at(3);
+        scene.t.press_keys(&["ArrowUp"]);
+        assert_eq!(caret(&scene), start, "Up on the first line, {platform:?}");
+        scene.controller.set_caret_byte_offset(third + 3);
+        scene.t.press_keys(&["ArrowDown"]);
+        assert_eq!(caret(&scene), end, "Down on the last line, {platform:?}");
+        assert!(
+            scene.focus.has_primary_focus(),
+            "the key moves no focus out of the field, {platform:?}"
+        );
+        scene.t.finish();
+    }
+}
+
+/// End and Home go to the ends of the line the caret is painted on, a soft
+/// wrap included: End stays on the wrapped line, where typing goes in, and
+/// Control goes on to the ends of the text. A field on macOS does it with
+/// Command.
+pub(crate) fn end_and_home_go_to_the_ends_of_a_wrapped_line() {
+    let words = "wrapping words fill the first line and go on to others";
+    for (platform, end, home, text_end) in [
+        (TargetPlatform::Linux, "End", "Home", "Control+End"),
+        (
+            TargetPlatform::MacOS,
+            "Meta+ArrowRight",
+            "Meta+ArrowLeft",
+            "Meta+ArrowDown",
+        ),
+    ] {
+        let mut scene = Scene::on(platform, words, FieldLines::many(..))
+            .focused()
+            .caret_at(2);
+        let top = scene.caret().top();
+        scene.t.press_keys(&[end]);
+        let wrap = scene.controller.caret_byte_offset();
+        assert!(
+            wrap > 2 && wrap < words.len(),
+            "the line ends at a wrap, {platform:?}: {wrap}"
+        );
+        let caret = scene.caret();
+        assert_eq!(caret.top(), top, "End stays on its line, {platform:?}");
+        assert!(caret.left() > WIDTH / 3.0, "at its far end, {platform:?}");
+        scene.t.press_keys(&[end]);
+        assert_eq!(
+            scene.controller.caret_byte_offset(),
+            wrap,
+            "a second End stays, {platform:?}"
+        );
+        scene.t.press_keys(&[home]);
+        assert_eq!(scene.controller.caret_byte_offset(), 0, "{platform:?}");
+        scene.t.press_keys(&[text_end]);
+        assert_eq!(
+            scene.controller.caret_byte_offset(),
+            words.len(),
+            "{platform:?}"
+        );
+        scene.t.finish();
+    }
+}
+
+/// Page Down moves the caret by what the field shows, and an Apple field
+/// scrolls instead and leaves the caret, which the next character brings
+/// back into view. Shift selects by a page on both.
+pub(crate) fn page_keys_move_the_caret_or_scroll_by_platform() {
+    let line = line_height();
+    let shown = FieldLines::many(4..=4);
+    let mut scene = Scene::on(TargetPlatform::Windows, &numbered(10), shown)
+        .focused()
+        .caret_at(0);
+    scene.t.press_keys(&["PageDown"]);
+    assert_eq!(scene.controller.caret_byte_offset(), start_of(3));
+    scene.assert_caret_shown("after a page");
+    scene.t.press_keys(&["PageDown", "PageDown", "PageDown"]);
+    assert_eq!(scene.controller.caret_byte_offset(), start_of(9));
+    scene.assert_caret_shown("on the last line");
+    scene.t.press_keys(&["Shift+PageUp"]);
+    assert_eq!(scene.controller.selection(), start_of(6)..start_of(9));
+    scene.t.finish();
+
+    let mut scene = Scene::on(TargetPlatform::MacOS, &numbered(10), shown)
+        .focused()
+        .caret_at(0);
+    scene.t.press_keys(&["PageDown"]);
+    scene.settle();
+    assert_eq!(scene.controller.caret_byte_offset(), 0, "the caret stays");
+    let scrolled = scene.scrolled();
+    assert!(
+        scrolled > 2.0 * line && scrolled < 4.0 * line,
+        "a page, less some of it kept in view: {scrolled}"
+    );
+    scene.t.press_keys(&["End"]);
+    scene.settle();
+    assert!(
+        (scene.scrolled() - 6.0 * line).abs() < 1.0,
+        "the text's end"
+    );
+    scene.t.press_keys(&["x"]);
+    assert!(scene.scrolled().abs() < 0.5, "typing shows the caret");
+    scene.t.press_keys(&["Shift+PageDown"]);
+    assert_eq!(scene.controller.selection().start, 1);
+    assert!(scene.controller.selection().end > start_of(3));
+    scene.t.finish();
+}
+
+/// A paste keeps its line breaks, each as one line feed, and a field of one
+/// line drops them.
+pub(crate) fn a_paste_keeps_its_breaks_in_a_field_of_many_lines() {
+    for (lines, expected) in [
+        (FieldLines::many(..), "one\ntwo\nthree"),
+        (FieldLines::ONE, "onetwothree"),
+    ] {
+        let mut scene = Scene::new("", lines).focused();
+        scene.t.platform().clipboard().set_text("one\r\ntwo\rthree");
+        scene.t.press_keys(&["Control+v"]);
+        scene.settle();
+        assert_eq!(scene.controller.text(), expected);
+        scene.t.finish();
+    }
+}
+
+/// A screen reader finds a field of many lines by its role, reads its text
+/// with the breaks, and writes breaks into it; a field that becomes one of
+/// many lines changes its role.
+pub(crate) fn a_screen_reader_reads_and_writes_a_field_of_many_lines() {
+    let mut scene = Scene::new("one\ntwo", FieldLines::many(..));
+    let field = find::role(Role::TextInput);
+    scene.t.expect(
+        &field,
+        matcher::all([matcher::name("Field"), matcher::value("one\ntwo")]),
+    );
+    assert_eq!(scene.t.read(&field).native_role, "MultilineTextInput");
+    scene.t.set_value(&field, "a\r\nb");
+    assert_eq!(scene.controller.text(), "a\nb");
+    scene.t.finish();
+
+    // An obscured field shows one line, whatever it asks for.
+    let mut scene = Scene::with(
+        "secret",
+        None,
+        |field| field.lines(FieldLines::many(3..)).obscure_text(true),
+        ViewExt::boxed,
+    )
+    .focused();
+    assert!((scene.field().height() - line_height()).abs() < 0.5);
+    scene.t.press_keys(&["Enter"]);
+    assert_eq!(scene.controller.text(), "secret");
+    assert_eq!(*scene.submitted.borrow(), ["secret"]);
+    scene.t.finish();
+}
+
+/// A finger dragged over a field of many lines scrolls it and places no
+/// caret; one that lifts where it went down places the caret in the line
+/// under it and shows its handle.
+pub(crate) fn a_finger_scrolls_the_field_and_a_tap_places_the_caret() {
+    let line = line_height();
+    let mut scene = Scene::with(
+        &numbered(10),
+        None,
+        |field| {
+            field
+                .lines(FieldLines::many(4..=4))
+                .caret_handle(CaretHandle::on_tap())
+        },
+        ViewExt::boxed,
+    )
+    .focused()
+    .caret_at(0);
+    let from = scene.before(start_of(3) + 2);
+    scene.touch_drag(from, below(from, -(2.0 * line)));
+    let scrolled = scene.scrolled();
+    assert!(
+        scrolled > 0.5 * line && scrolled < 2.0 * line,
+        "the text follows the finger: {scrolled}"
+    );
+    assert_eq!(
+        scene.controller.selection(),
+        0..0,
+        "the drag selects nothing"
+    );
+
+    let at = scene.before(start_of(4) + 2);
+    scene.t.perform(&tap_at(at));
+    scene.settle();
+    assert_eq!(scene.controller.caret_byte_offset(), start_of(4) + 2);
+    assert!(
+        (scene.scrolled() - scrolled).abs() < 0.5,
+        "a tap on a line in view scrolls nothing"
+    );
+    assert_eq!(
+        scene.t.frame().render_all::<RenderFollowerLayer>().len(),
+        1,
+        "the caret's handle"
+    );
+    scene.t.finish();
+}
+
+/// A finger that catches a field still scrolling stops it and places no
+/// caret where it landed.
+pub(crate) fn a_finger_that_stops_a_fling_places_no_caret() {
+    let mut scene = Scene::new(&numbered(200), FieldLines::many(4..=4))
+        .focused()
+        .caret_at(0);
+    let field = scene.field();
+    let at = LogicalPoint::new(field.left() + 20.0, field.bottom() - 4.0);
+    scene.t.perform(
+        &Gesture::new()
+            .pointer(
+                Pointer::touch(at)
+                    .down()
+                    .move_to(below(at, -60.0), Duration::from_millis(48))
+                    .up(),
+            )
+            .build(),
+    );
+    let flung = scene.scrolled();
+    scene.t.pump_for(Duration::from_millis(32));
+    assert!(scene.scrolled() > flung, "the field flings on");
+
+    let finger = HeldPointer::touch();
+    finger.press(&mut scene.t, at);
+    let caught = scene.scrolled();
+    scene.t.pump_for(Duration::from_millis(64));
+    assert!(
+        (scene.scrolled() - caught).abs() < 0.5,
+        "the press stops it"
+    );
+    finger.release(&mut scene.t);
+    scene.settle();
+    assert_eq!(scene.controller.caret_byte_offset(), 0, "no caret placed");
+    scene.t.finish();
+}
+
+/// A mouse dragged down a field selects across its lines and scrolls
+/// nothing; a wheel over it scrolls it, and the caret stays.
+pub(crate) fn a_mouse_selects_across_lines_and_a_wheel_scrolls() {
+    let line = line_height();
+    let mut scene = Scene::new(&numbered(10), FieldLines::many(4..=4))
+        .focused()
+        .caret_at(0);
+    let (from, to) = (scene.before(2), scene.before(start_of(2) + 4));
+    let mouse = HeldPointer::mouse();
+    mouse.press(&mut scene.t, from);
+    mouse.move_to(&mut scene.t, to);
+    mouse.release(&mut scene.t);
+    scene.settle();
+    assert_eq!(scene.controller.selection(), 2..start_of(2) + 4);
+    assert!(scene.scrolled().abs() < 0.5, "a selection scrolls nothing");
+
+    let wheel = Gesture::new()
+        .wheel(Wheel::at(from).precise().scroll(0.0, 2.0 * line))
+        .build();
+    let scrolled = scene.t.measure(|t| {
+        t.perform(&wheel);
+        t.pump();
+    });
+    let work = scrolled.report().expect("the window is open");
+    assert_eq!(
+        (work.pipeline.nodes_laid_out, work.build.builds_run),
+        (0, 0),
+        "a scroll only paints"
+    );
+    scene.settle();
+    assert!(
+        (scene.scrolled() - 2.0 * line).abs() < 1.0,
+        "the wheel scrolls the field: {}",
+        scene.scrolled()
+    );
+    assert_eq!(scene.controller.selection(), 2..start_of(2) + 4);
+    scene.t.finish();
+}
+
+/// A selection dragged past the last line a field shows keeps its moving end
+/// in view.
+pub(crate) fn a_selection_dragged_past_the_field_scrolls_it() {
+    let line = line_height();
+    let mut scene = Scene::new(&numbered(10), FieldLines::many(4..=4))
+        .focused()
+        .caret_at(0);
+    let from = scene.before(2);
+    let mouse = HeldPointer::mouse();
+    mouse.press(&mut scene.t, from);
+    for step in 1..=6 {
+        mouse.move_to(&mut scene.t, below(from, f64::from(step) * line));
+    }
+    let selection = scene.controller.selection();
+    assert_eq!(selection.start, 2);
+    assert!(selection.end > start_of(5), "{selection:?}");
+    scene.assert_caret_shown("under the drag");
+    mouse.release(&mut scene.t);
+    scene.t.finish();
+}
+
+/// Focus from the keyboard or the program shows the caret; focus from a
+/// press in the field leaves the text where the finger found it.
+pub(crate) fn only_a_focus_from_outside_the_field_scrolls_to_the_caret() {
+    let line = line_height();
+    let scrolled_away = || {
+        let mut scene = Scene::new(&numbered(10), FieldLines::many(4..=4)).caret_at(0);
+        let at = scene.before(2);
+        let wheel = Gesture::new()
+            .wheel(Wheel::at(at).precise().scroll(0.0, 4.0 * line))
+            .build();
+        scene.t.perform(&wheel);
+        scene.settle();
+        assert!(scene.scrolled() > 3.0 * line);
+        scene
+    };
+    let mut scene = scrolled_away();
+    let _ = scene.focus.request_focus();
+    scene.settle();
+    assert!(scene.scrolled().abs() < 0.5, "focus shows the caret");
+    scene.t.finish();
+
+    let mut scene = scrolled_away();
+    let before = scene.scrolled();
+    let at = scene.before(start_of(5) + 1);
+    let finger = HeldPointer::touch();
+    finger.press(&mut scene.t, at);
+    scene.settle();
+    assert!(
+        (scene.scrolled() - before).abs() < 0.5,
+        "a press moves no text from under the finger"
+    );
+    finger.release(&mut scene.t);
+    scene.settle();
+    assert_eq!(scene.controller.caret_byte_offset(), start_of(5) + 1);
+    assert!((scene.scrolled() - before).abs() < 0.5);
+    scene.t.finish();
+}
+
+/// A field of many lines in a list scrolls its own text first and hands the
+/// list the wheel once it has no more to scroll.
+pub(crate) fn a_field_at_its_end_leaves_the_scroll_to_the_list_around_it() {
+    let line = line_height();
+    let list = ScrollController::new();
+    let mut scene = Scene::with(
+        &numbered(5),
+        None,
+        |field| field.lines(FieldLines::many(4..=4)),
+        |field| {
+            let rows = Column::new((field, SizedBox::height(600.0)));
+            SizedBox::height(200.0)
+                .child(
+                    SingleChildScrollView::new()
+                        .controller(list.clone())
+                        .child(rows),
+                )
+                .boxed()
+        },
+    )
+    .focused()
+    .caret_at(0);
+    let at = scene.before(2);
+    let wheel = |by: f64| {
+        Gesture::new()
+            .wheel(Wheel::at(at).precise().scroll(0.0, by))
+            .build()
+    };
+    scene.t.perform(&wheel(2.0 * line));
+    scene.settle();
+    assert!((scene.scrolled() - line).abs() < 1.0, "the field first");
+    assert_eq!(list.pixels(), 0.0, "the list stays");
+    // The packets of one turn of a wheel stay with the field they began in.
+    scene
+        .t
+        .pump_for(GestureSettings::default().contactless_latch_idle());
+    scene.t.perform(&wheel(line));
+    assert!(
+        (list.pixels() - line).abs() < 0.5,
+        "the list takes what the field at its end leaves: {}",
+        list.pixels()
+    );
+    scene.t.finish();
+}
+
+/// The handle of an end scrolled out of the field is not there to drag, and
+/// the selection stays; scrolled back, it drags the end again.
+pub(crate) fn a_handle_leaves_with_the_end_scrolled_out_of_the_field() {
+    let line = line_height();
+    let mut scene = Scene::with(
+        &numbered(10),
+        None,
+        |field| field.lines(FieldLines::many(4..=4)),
+        |field| Column::new((SizedBox::height(100.0), field)).boxed(),
+    )
+    .focused()
+    .caret_at(0);
+    let at = scene.before(2);
+    scene.t.perform(
+        &Gesture::new()
+            .pointer(
+                Pointer::touch(at)
+                    .down()
+                    .hold(Duration::from_millis(800))
+                    .up(),
+            )
+            .build(),
+    );
+    scene.settle();
+    assert_eq!(scene.controller.selection(), 0..4, "the word under it");
+
+    // The middle of the handle under the selection's end.
+    let handle = |scene: &mut Scene| below(scene.before(4), f64::midpoint(line, SQUARE));
+    let wheel = |scene: &mut Scene, by: f64| {
+        let over = LogicalPoint::new(150.0, 110.0);
+        scene.t.perform(
+            &Gesture::new()
+                .wheel(Wheel::at(over).precise().scroll(0.0, by))
+                .build(),
+        );
+        scene.settle();
+    };
+    wheel(&mut scene, 3.0 * line);
+    let gone = handle(&mut scene);
+    assert!(gone.y < 100.0 - SQUARE / 2.0, "above the field: {gone:?}");
+    let right = |at: LogicalPoint| LogicalPoint::new(at.x + 25.0, at.y);
+    scene.touch_drag(gone, right(gone));
+    assert_eq!(scene.controller.selection(), 0..4, "nothing to drag");
+
+    wheel(&mut scene, -(3.0 * line));
+    let back = handle(&mut scene);
+    scene.touch_drag(back, right(back));
+    let dragged = scene.controller.selection();
+    assert!(dragged.start == 0 && dragged.end > 4, "{dragged:?}");
+    scene.t.finish();
+}
+
+/// The plain and the form text field hand their lines to the field inside.
+pub(crate) fn the_plain_and_the_form_field_take_lines() {
+    let line = line_height();
+    let controller = TextEditingController::with_text("a");
+    let plain = RawTextField::new(controller).lines(FieldLines::many(3..));
+    let form = RawTextFormField::with_initial_value("b").lines(FieldLines::many(3..));
+    for (name, view) in [("plain", plain.boxed()), ("form", form.boxed())] {
+        let mut t = Tester::mount(Column::new((Semantics::new().label("Field").child(view),)));
+        t.tap(&find::role(Role::TextInput));
+        t.press_keys(&["End", "Enter", "c"]);
+        let (field, text) = t
+            .frame()
+            .read_all::<RenderEditable, String>(|editable| editable.plain_text().to_owned())
+            .pop()
+            .expect("one field");
+        assert!(text.ends_with("\nc"), "{name}: {text:?}");
+        let height = field.size.expect("the field is laid out").height;
+        assert!(height > 2.5 * line.min(height), "{name}: {height}");
+        t.finish();
+    }
+}
+
+/// Runs `ask` in a read session of the harness's focused field.
+fn ask<T: 'static>(
+    harness: &crate::common::harness::Harness,
+    ask: impl FnOnce(&dyn TextStoreRead) -> T + 'static,
+) -> T {
+    let store = harness
+        .active_text_store()
+        .expect("the field has the input");
+    let answer = Rc::new(RefCell::new(None));
+    let sink = Rc::clone(&answer);
+    assert_eq!(
+        store.request_lock(
+            LockGrant::read(move |session| *sink.borrow_mut() = Some(ask(session))),
+            LockTiming::Sync,
+        ),
+        Ok(LockOutcome::Granted)
+    );
+    answer.take().expect("the grant ran")
+}
+
+/// The input method is told how many lines the field takes, and told again
+/// when that changes while it has the input.
+pub(crate) fn the_input_method_hears_whether_the_field_takes_many_lines() {
+    let controller = TextEditingController::with_text("a");
+    let focus = FocusNode::with_debug_label("status field");
+    let field = |lines| EditableText::new(controller.clone(), Rc::clone(&focus)).lines(lines);
+    let mut harness = crate::common::harness::mount_with_ime(field(FieldLines::many(..)));
+    let _ = focus.request_focus();
+    harness.tick();
+    let single = |harness: &crate::common::harness::Harness| {
+        harness
+            .active_text_store()
+            .expect("the field has the input")
+            .status()
+            .single_line
+    };
+    assert!(!single(&harness));
+    harness.swap_root(field(FieldLines::ONE));
+    assert!(single(&harness));
+}
+
+/// The input method finds a character of a later line on that line, by its
+/// rect and by a point in it, once the field has scrolled too, and a line
+/// scrolled out of the field is reported clipped.
+pub(crate) fn the_input_method_finds_a_character_on_its_line() {
+    let controller = TextEditingController::with_text(numbered(10));
+    let focus = FocusNode::with_debug_label("geometry field");
+    let mut harness = crate::common::harness::mount_with_ime(
+        Column::new((SizedBox::width(WIDTH).child(
+            EditableText::new(controller.clone(), Rc::clone(&focus))
+                .text_style(style())
+                .lines(FieldLines::many(4..=4)),
+        ),))
+        .boxed(),
+    );
+    let _ = focus.request_focus();
+    let digit = |line: usize| {
+        let start = start_of(line) + "line ".len();
+        Utf16Range::try_new(Utf16Offset::new(start), Utf16Offset::new(start + 1))
+            .expect("a forward range")
+    };
+    for (caret, shown, hidden) in [(0, 2, 8), (start_of(9), 8, 2)] {
+        controller.set_caret_byte_offset(caret);
+        harness.tick();
+        let (rect, line_above, found, out) = ask(&harness, move |session| {
+            let rect = session
+                .rect_for_range(digit(shown))
+                .expect("a line in view");
+            let center = rect.bounds.center();
+            (
+                rect,
+                session.rect_for_range(digit(shown - 1)).expect("laid out"),
+                session.index_at_point(center, PointMode::EXACT),
+                session.rect_for_range(digit(hidden)),
+            )
+        });
+        assert!(!rect.clipped);
+        assert!(
+            rect.bounds.origin.y >= line_above.bounds.origin.y + rect.bounds.size.height - 1.0,
+            "line {shown} is under the one above it: {rect:?}, {line_above:?}"
+        );
+        assert_eq!(found, Ok(digit(shown).start()));
+        assert!(
+            out.is_err() || out.is_ok_and(|out| out.clipped),
+            "line {hidden} is out of the field"
+        );
+    }
+}

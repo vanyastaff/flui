@@ -15,8 +15,8 @@ use super::ParagraphLayout;
 use super::shape::is_hard_break as is_break;
 use crate::text_boundaries::{grapheme_bounds, graphemes, word_at};
 use crate::typography::{
-    LineMetrics, TextAffinity, TextBox, TextCharacter, TextLineLayout, TextLineRun, TextPosition,
-    TextRange,
+    LineMetrics, TextAffinity, TextBox, TextCharacter, TextLineBounds, TextLineLayout, TextLineRun,
+    TextPosition, TextRange,
 };
 use flui_foundation::TextDirection;
 
@@ -66,8 +66,10 @@ pub(super) struct PlacedLine {
     bottom: f32,
     /// Where a caret on the line with no cluster sits.
     start: f32,
-    /// The line's text, before its hard break.
+    /// Where the line's text starts.
     text_start: usize,
+    /// Where the line's text ends, its hard break left out.
+    text_end: usize,
     /// Every kept cluster, in visual order.
     clusters: Vec<Placed>,
     /// True when `clusters` is already sorted and non-overlapping in logical
@@ -129,11 +131,15 @@ impl ParagraphLayout {
                 let logical_order = clusters
                     .windows(2)
                     .all(|pair| pair[0].range.end <= pair[1].range.start);
+                let range = line.text_range();
+                let end = range.end.min(self.kept_text);
+                let text = range.start.min(end)..end;
                 PlacedLine {
                     top: metrics.block_min_coord,
                     bottom: metrics.block_max_coord,
                     start,
-                    text_start: line.text_range().start.min(self.kept_text),
+                    text_start: text.start,
+                    text_end: text.start + self.shaping.text[text].trim_end_matches(is_break).len(),
                     clusters,
                     logical_order,
                 }
@@ -231,6 +237,42 @@ impl ParagraphLayout {
         Offset::new(f64::from(x), f64::from(top))
     }
 
+    /// The line the caret at `position` is painted on.
+    pub(crate) fn line_of(&self, position: TextPosition) -> usize {
+        self.caret_at(self.placed_lines(), position).1
+    }
+
+    /// Where line `index` is and which text it holds, `None` past the last
+    /// kept line. A layout with no line answers one empty line box of the
+    /// paragraph's line height, as [`metrics`](Self::metrics) reports.
+    pub(crate) fn line_bounds(&self, index: usize) -> Option<TextLineBounds> {
+        let lines = self.placed_lines();
+        if lines.is_empty() && index == 0 {
+            return Some(TextLineBounds {
+                top: 0.0,
+                bottom: f64::from(self.line_height),
+                text: 0..0,
+            });
+        }
+        lines.get(index).map(|line| TextLineBounds {
+            top: f64::from(line.top),
+            bottom: f64::from(line.bottom),
+            text: line.text_start..line.text_end,
+        })
+    }
+
+    /// The kept lines whose boxes reach into `top..bottom` of the painted box.
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "a height in layout space narrows to Parley's f32"
+    )]
+    pub(crate) fn lines_between(&self, top: f64, bottom: f64) -> Range<usize> {
+        let lines = self.placed_lines();
+        let first = lines.partition_point(|line| line.bottom <= top as f32);
+        let end = lines.partition_point(|line| line.top < bottom as f32);
+        first..end.max(first)
+    }
+
     /// The text position nearest `point`, in the painted box, snapped to a
     /// grapheme boundary.
     ///
@@ -306,7 +348,12 @@ impl ParagraphLayout {
             return Vec::new();
         }
         let mut boxes = Vec::new();
-        for line in self.placed_lines() {
+        let lines = self.placed_lines();
+        let first = lines
+            .partition_point(|line| line.text_start <= start)
+            .saturating_sub(1);
+        let last = lines.partition_point(|line| line.text_start < end);
+        for line in &lines[first..last] {
             let mut open: Option<(f32, f32, bool)> = None;
             let mut close = |open: &mut Option<(f32, f32, bool)>| {
                 if let Some((left, right, rtl)) = open.take() {

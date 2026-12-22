@@ -296,6 +296,34 @@ fn reorderable_grid() {
     );
 }
 
+/// `EditableText` of many lines: its breaks, its size and scroll, its keys by line and page,
+/// its pointers, and what assistive technology and an input method read of it.
+#[test]
+fn many_line_editing() {
+    run_cases(
+        "many_line_editing",
+        &[
+            ("editable_text_lines::enter_breaks_the_line_and_the_field_grows_to_its_most_lines", crate::editable_text_lines::enter_breaks_the_line_and_the_field_grows_to_its_most_lines as fn()),
+            ("editable_text_lines::an_enter_key_with_an_action_submits_and_shift_enter_breaks", crate::editable_text_lines::an_enter_key_with_an_action_submits_and_shift_enter_breaks),
+            ("editable_text_lines::up_and_down_keep_their_column_and_end_by_platform", crate::editable_text_lines::up_and_down_keep_their_column_and_end_by_platform),
+            ("editable_text_lines::end_and_home_go_to_the_ends_of_a_wrapped_line", crate::editable_text_lines::end_and_home_go_to_the_ends_of_a_wrapped_line),
+            ("editable_text_lines::page_keys_move_the_caret_or_scroll_by_platform", crate::editable_text_lines::page_keys_move_the_caret_or_scroll_by_platform),
+            ("editable_text_lines::a_paste_keeps_its_breaks_in_a_field_of_many_lines", crate::editable_text_lines::a_paste_keeps_its_breaks_in_a_field_of_many_lines),
+            ("editable_text_lines::a_screen_reader_reads_and_writes_a_field_of_many_lines", crate::editable_text_lines::a_screen_reader_reads_and_writes_a_field_of_many_lines),
+            ("editable_text_lines::a_finger_scrolls_the_field_and_a_tap_places_the_caret", crate::editable_text_lines::a_finger_scrolls_the_field_and_a_tap_places_the_caret),
+            ("editable_text_lines::a_finger_that_stops_a_fling_places_no_caret", crate::editable_text_lines::a_finger_that_stops_a_fling_places_no_caret),
+            ("editable_text_lines::a_mouse_selects_across_lines_and_a_wheel_scrolls", crate::editable_text_lines::a_mouse_selects_across_lines_and_a_wheel_scrolls),
+            ("editable_text_lines::a_selection_dragged_past_the_field_scrolls_it", crate::editable_text_lines::a_selection_dragged_past_the_field_scrolls_it),
+            ("editable_text_lines::only_a_focus_from_outside_the_field_scrolls_to_the_caret", crate::editable_text_lines::only_a_focus_from_outside_the_field_scrolls_to_the_caret),
+            ("editable_text_lines::a_field_at_its_end_leaves_the_scroll_to_the_list_around_it", crate::editable_text_lines::a_field_at_its_end_leaves_the_scroll_to_the_list_around_it),
+            ("editable_text_lines::a_handle_leaves_with_the_end_scrolled_out_of_the_field", crate::editable_text_lines::a_handle_leaves_with_the_end_scrolled_out_of_the_field),
+            ("editable_text_lines::the_plain_and_the_form_field_take_lines", crate::editable_text_lines::the_plain_and_the_form_field_take_lines),
+            ("editable_text_lines::the_input_method_hears_whether_the_field_takes_many_lines", crate::editable_text_lines::the_input_method_hears_whether_the_field_takes_many_lines),
+            ("editable_text_lines::the_input_method_finds_a_character_on_its_line", crate::editable_text_lines::the_input_method_finds_a_character_on_its_line),
+        ],
+    );
+}
+
 /// The editable-text capability: selection gestures, obscuring, IME, clipboard, keys.
 #[test]
 fn text_editing() {
@@ -437,6 +465,10 @@ fn text_store_kit_conformance() {
             (
                 "text_store_kit::obscured_editable_text_conforms_to_kit_v1",
                 crate::text_store_kit::obscured_editable_text_conforms_to_kit_v1,
+            ),
+            (
+                "text_store_kit::an_editable_text_of_many_lines_conforms_to_the_kit",
+                crate::text_store_kit::an_editable_text_of_many_lines_conforms_to_the_kit,
             ),
         ],
     );

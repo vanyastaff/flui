@@ -414,6 +414,48 @@ pub(crate) fn a_soft_wrap_caret_follows_its_affinity() {
     assert!(upstream.dy.abs() < EPS && upstream.dx > 1.0, "{upstream:?}");
 }
 
+/// Each line answers its box and its text without its hard break: a soft wrap
+/// ends a line where the next starts, a break at the end opens an empty line,
+/// and the line of a caret at the wrap follows its affinity.
+pub(crate) fn lines_answer_their_bounds_and_the_line_of_a_caret() {
+    let text = "one two\r\n\nend\n";
+    let wide = ltr("one ").width() + SIZE;
+    let painter = laid_out(painter(text, TextDirection::Ltr), wide);
+    let texts: Vec<&str> = (0..)
+        .map_while(|line| painter.line_bounds(line))
+        .map(|bounds| &text[bounds.text])
+        .collect();
+    assert_eq!(texts, ["one ", "two", "", "end", ""]);
+
+    let boxes: Vec<(f64, f64)> = (0..texts.len())
+        .filter_map(|line| painter.line_bounds(line))
+        .map(|bounds| (bounds.top, bounds.bottom))
+        .collect();
+    assert!(
+        boxes
+            .windows(2)
+            .all(|pair| (pair[0].1 - pair[1].0).abs() < EPS)
+            && boxes[0].0 == 0.0,
+        "the lines stack: {boxes:?}"
+    );
+    assert!((boxes[4].1 - painter.height()).abs() < EPS);
+
+    let wrap = "one ".len();
+    assert_eq!(painter.line_of(TextPosition::upstream(wrap)), 0);
+    assert_eq!(painter.line_of(TextPosition::downstream(wrap)), 1);
+    assert_eq!(painter.line_of(TextPosition::upstream(text.len())), 4);
+
+    let height = boxes[0].1;
+    assert_eq!(painter.lines_between(0.0, height), 0..1);
+    assert_eq!(painter.lines_between(height * 1.5, height * 2.5), 1..3);
+    assert_eq!(painter.lines_between(height * 9.0, height * 10.0), 5..5);
+
+    let empty = ltr("");
+    let bounds = empty.line_bounds(0).expect("empty text has one line");
+    assert_eq!((bounds.text, empty.line_bounds(1)), (0..0, None));
+    assert!((bounds.bottom - empty.height()).abs() < EPS);
+}
+
 /// Truncated text keeps its carets and hits in the kept line: an offset in
 /// the dropped text answers the caret at the kept text's end, before the
 /// ellipsis.

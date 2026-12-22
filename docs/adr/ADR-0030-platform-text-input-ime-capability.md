@@ -16,7 +16,9 @@
   region is underlined as a span decoration over its bytes;
   [ADR-0323](ADR-0323-a-value-stays-on-the-owner-thread-unless-its-signature-names-what-crosses.md) §4
   and [ADR-0327](ADR-0327-the-native-host-is-owner-local-and-runs-its-io-on-the-runtime-its-creator-hands-it.md) §1
-  for the `Send + Sync` bound and `Arc` handle on `PlatformTextInput` only: it is owner-local (`Rc<dyn PlatformTextInput>`)
+  for the `Send + Sync` bound and `Arc` handle on `PlatformTextInput` only: it is owner-local (`Rc<dyn PlatformTextInput>`);
+  [ADR-0483](ADR-0483-a-field-of-many-lines-is-the-one-field-given-its-lines-as-a-value-and-scrolls-inside-its-own-layout.md)
+  for §6's last item only: a field may hold many lines
 - **Amended by:** [ADR-0082](ADR-0082-platform-api-contract-crate.md) (§2: `PlatformTextInput`
   now lives in `flui-platform`, re-exported at its old `flui-native` path; its contract is
   unchanged); [ADR-0098](ADR-0098-owned-f64-geometry-values.md) (§1: `flui-types` is deleted
@@ -129,8 +131,9 @@ composition continues.
 - `rect_for_composing_range()` returns `None`, never `Rect::ZERO`, when there
   is no active range, no layout or no boxes: a zero rect would tell the
   platform the composition sits at the origin.
-- Single line only. The byte-range-to-box lookup is correct because
-  `RenderEditable` is constrained to `max_lines(1)`; multiline must revisit it.
+- The composing region may span wrapped lines: its rect is the union of its boxes, and a host that
+  asks for a character gets that character's own line
+  ([ADR-0483](ADR-0483-a-field-of-many-lines-is-the-one-field-given-its-lines-as-a-value-and-scrolls-inside-its-own-layout.md)).
 
 ### 7. The candidate window follows the composition
 
@@ -183,8 +186,7 @@ they may be acquired is ADR-0078.
 
 - IME works end to end on winit and macOS (ADR-0069); composing text is
   visibly distinct and the caret hides while the IME owns it.
-- The underline is an approximation until text decoration lands, and the
-  composing geometry is single-line until multiline editing lands.
+- The underline is an approximation until text decoration lands.
 - The internal-scroll case is open: `caret_local_rect` is viewport-relative by
   construction and stays so; content-space geometry, if ever needed, is a
   separate accessor.

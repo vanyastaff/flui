@@ -150,7 +150,7 @@ transaction, or inside another session) is then applied in order at the next com
 instead of being dropped. A preedit's composition carries `hides_caret` for winit's
 `cursor: None`. Kept from [ADR-0030](ADR-0030-platform-text-input-ime-capability.md):
 §3 (one active client per presentation, token-guarded detach), §5 (composing state is one value),
-§6 (rendering the composing region, including its single-line limit) and §7 (the candidate window
+§6 (rendering the composing region) and §7 (the candidate window
 follows the composition, one rect). Kept from
 [ADR-0069](ADR-0069-a-keydown-produces-one-semantic-event.md): a key press produces one semantic
 event, and the input method is a route, not a second producer.
@@ -202,11 +202,12 @@ contained.
 behind the same trait. The controller's `Arc<Mutex<…>>` survives behind the trait for now: the
 store reads a snapshot of it when a lock opens and writes a read-write session back once,
 checking the controller's generation in the same critical section (ADR-0142 item 3); its
-listeners and `on_changed` run in `settle` (ADR-0142 item 2). There is no undo stack. Converting offsets walks the text (O(n)), fine for single-line fields; multiline
-needs a cached index. A push event queued behind a frame lands before a later key press (the key
-handler runs queued grants first), but a programmatic `set_text` made while a grant is queued goes
-ahead of it. App edits reach the observer at the next frame, key press or lock request, since
-controller listeners are `Send + Sync` and the store is not.
+listeners and `on_changed` run in `settle` (ADR-0142 item 2). There is no undo stack. Converting
+offsets walks the text (O(n)); a very long field needs a cached index. A push event queued behind a
+frame lands before a later key press (the key handler runs queued grants first), but a programmatic
+`set_text` made while a grant is queued goes ahead of it. App edits reach the observer at the next
+frame, key press or lock request, since controller listeners are `Send + Sync` and the store is
+not.
 
 A pull platform receives the focused store through an owner-thread `TextStoreHost`
 ([ADR-0135](ADR-0135-win32-text-services-hold-the-text-store-on-the-owner-thread.md));
@@ -278,8 +279,8 @@ set is unverified.
   code that reads the controller from another thread breaks, which is the intent.
 - UTF-16 conversion becomes one tested helper. The macOS backend's own converter is replaced by
   it, and its `nil`/`NSNotFound` answers become real answers.
-- Multiline editing still needs [ADR-0030](ADR-0030-platform-text-input-ime-capability.md) §6's
-  single-line limit revisited; the store contract is line-agnostic, the rendering is not.
+- The store contract is line-agnostic; a field of many lines renders and edits by
+  [ADR-0483](ADR-0483-a-field-of-many-lines-is-the-one-field-given-its-lines-as-a-value-and-scrolls-inside-its-own-layout.md).
 - Android IME may need GameActivity rather than the current `native-activity`
   (`crates/flui-native/Cargo.toml:162`); that is a hypothesis to test when the Android backend
   implements the store, not a decision here. **Amended (2026-10-17):** rejected by

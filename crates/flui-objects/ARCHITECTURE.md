@@ -1357,11 +1357,15 @@ changes, and its `ImageConfiguration` have no counterpart, and the background is
 
 ### Editable text scrolls its content within the allocated viewport
 
-`RenderEditable` keeps full text layout for single-line caret movement while
-clipping text, selection, composition and caret to the allocated viewport.
-Painting subtracts the horizontal displacement; pointer lookup adds it back.
-Caret movement reveals the active caret without changing the allocated width.
-An absent caret-height override resolves to the shaped single-line height.
+`RenderEditable` lays the whole text out and clips text, selection,
+composition and caret to the allocated viewport. A field of one line
+(`FieldLines::ONE`) displaces its text sideways by an offset of its own; a field
+of many wraps at its width and displaces it down its lines by the
+`ScrollPosition` it is lent, which `perform_layout` corrects (ADR-0483 §2, the
+rows of `harness/editable_lines.rs`). Painting subtracts the displacement;
+pointer lookup adds it back. Caret movement reveals the active caret without
+changing the allocated size.
+An absent caret-height override resolves to the shaped height of one line.
 Paint and collapsed-range/IME rectangles use that same resolved height;
 dry layout and intrinsics derive it from their own text measurement. Explicit
 heights remain logical lengths. The mounted widget contract

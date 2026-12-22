@@ -170,6 +170,8 @@ mod harness_snapshot;
 mod child_sized_header;
 #[path = "harness/configuration.rs"]
 mod configuration;
+#[path = "harness/editable_lines.rs"]
+mod editable_lines;
 #[path = "harness/first_that_fits.rs"]
 mod first_that_fits;
 #[path = "harness/flex_hit.rs"]
@@ -14779,6 +14781,7 @@ macro_rules! family_files {
 const FAMILY_FILES: &[(&str, &str)] = family_files![
     child_sized_header,
     configuration,
+    editable_lines,
     first_that_fits,
     flex_hit,
     flutter_corpus,
@@ -16784,6 +16787,38 @@ fn family_text_and_image() {
             (
                 "editable_composing_underline_is_the_span_underline_of_its_bytes",
                 harness_editable_composing_underline_is_the_span_underline_of_its_bytes,
+            ),
+            (
+                "editable_lines_bound_its_height",
+                editable_lines::harness_editable_lines_bound_its_height,
+            ),
+            (
+                "editable_lines_wrap_at_its_width",
+                editable_lines::harness_editable_lines_wrap_at_its_width,
+            ),
+            (
+                "editable_lines_show_a_caret_in_the_frame_that_moves_it",
+                editable_lines::harness_editable_lines_show_a_caret_in_the_frame_that_moves_it,
+            ),
+            (
+                "editable_lines_stay_put_until_they_take_input",
+                editable_lines::harness_editable_lines_stay_put_until_they_take_input,
+            ),
+            (
+                "editable_lines_follow_a_position_written_elsewhere",
+                editable_lines::harness_editable_lines_follow_a_position_written_elsewhere,
+            ),
+            (
+                "editable_lines_change_while_mounted",
+                editable_lines::harness_editable_lines_change_while_mounted,
+            ),
+            (
+                "editable_lines_step_keeps_its_x",
+                editable_lines::harness_editable_lines_step_keeps_its_x,
+            ),
+            (
+                "editable_lines_highlight_what_is_in_view",
+                editable_lines::harness_editable_lines_highlight_what_is_in_view,
             ),
         ],
     );

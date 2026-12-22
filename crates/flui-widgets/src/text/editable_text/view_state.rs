@@ -8,8 +8,9 @@ use flui_foundation::panic::FirstPanic;
 use flui_foundation::{Listenable, TextDirection};
 use flui_interaction::pointer::HitTestBehavior;
 use flui_interaction::text_input::{ClipboardCapability, TextInputClient};
+use flui_platform::input::capabilities::PointerKindSet;
 use flui_platform::text::store::OwnerCalls;
-use flui_view::environment::MediaQuery;
+use flui_view::environment::{GestureArenaScope, MediaQuery};
 use flui_view::prelude::*;
 
 use super::field_semantics::FieldSemanticsActions;
@@ -18,11 +19,11 @@ use super::{
     CaretHandle, CursorAreaLoop, EditableText, EditableTextState, FieldCommands, HandleParts,
     ImeFocusTransition, LongPressSelection, claim_primary,
 };
-use crate::AnimatedBuilder;
 use crate::text::primary_selection::PrimarySelectionOwner;
 use crate::text::selection_area::handles::Look;
 use crate::text::selection_style::DefaultSelectionStyle;
 use crate::text::text_store::{EditableTextStore, FieldParts};
+use crate::{AnimatedBuilder, ScrollView, Scrollable};
 use crate::{DefaultSelectionControls, DotHandles};
 
 impl ViewState<EditableText> for EditableTextState {
@@ -57,6 +58,7 @@ impl ViewState<EditableText> for EditableTextState {
             inner_anchor: self.inner_anchor.clone(),
             press_probe: Rc::clone(&self.press_probe),
             obscure: Rc::clone(&self.obscure),
+            lines: Rc::clone(&self.lines),
             text_input: Rc::clone(&self.text_input),
             obscuring_character: Rc::clone(&self.obscuring_character),
             edits: self.edit_observer(),
@@ -99,6 +101,8 @@ impl ViewState<EditableText> for EditableTextState {
         //    gains or loses focus. Removed by id in `dispose`.
         let rebuild_notifier_for_focus = self.rebuild_notifier.clone();
         let focus_node_for_rebuild = Rc::clone(&self.observed_focus_node);
+        let reveals_caret = Rc::clone(&self.reveals_caret);
+        let contact = Rc::downgrade(&self.selection_drag);
         self.focus_listening = Some(self.focus_manager.listen(move |previous, current| {
             let focus_node = focus_node_for_rebuild.borrow();
             // Only rebuild when this node's focus state actually changed.
@@ -109,6 +113,10 @@ impl ViewState<EditableText> for EditableTextState {
                 .as_ref()
                 .is_some_and(|node| Rc::ptr_eq(node, &focus_node));
             if was_focused != now_focused {
+                if now_focused {
+                    let pressed = contact.upgrade().is_some_and(|drag| drag.get().is_some());
+                    reveals_caret.set(!pressed);
+                }
                 rebuild_notifier_for_focus.notify_listeners();
             }
         }));
@@ -330,7 +338,10 @@ impl ViewState<EditableText> for EditableTextState {
         // no backend sees the new flag with the old controller's text.
         let mut reclaim = was_obscured != new_view.obscure_text;
         let was_text_input = self.text_input.replace(new_view.text_input);
-        if (was_obscured != new_view.obscure_text || was_text_input != new_view.text_input)
+        let was_lines = self.lines.replace(new_view.shown_lines());
+        if (was_obscured != new_view.obscure_text
+            || was_text_input != new_view.text_input
+            || was_lines.is_one() != new_view.shown_lines().is_one())
             && let Some(store) = &self.text_store
         {
             calls.run(|| store.status_changed());
@@ -524,6 +535,7 @@ impl ViewState<EditableText> for EditableTextState {
             focus_node: Rc::clone(&self.observed_focus_node),
             attachment: Rc::clone(&self.focus_attachment),
             enabled: Rc::clone(&self.accepts_semantics_actions),
+            lines: Rc::clone(&self.lines),
             edits: self.edit_observer(),
             store: self.text_store.clone(),
             commit: self.composition_commit(),
@@ -546,6 +558,9 @@ impl ViewState<EditableText> for EditableTextState {
         };
         let inner_anchor = self.inner_anchor.clone();
         let press_probe = Rc::clone(&self.press_probe);
+        let lines = view.shown_lines();
+        let scroll = self.scroll.position();
+        let reveals_caret = Rc::clone(&self.reveals_caret);
         // The handles look as the area's do: given, a default's, else dots
         // in the opaque active selection colour.
         let look = view
@@ -619,6 +634,9 @@ impl ViewState<EditableText> for EditableTextState {
                             FieldMount {
                                 inner_anchor: inner_anchor.clone(),
                                 press_probe: Rc::clone(&press_probe),
+                                lines,
+                                scroll: scroll.clone(),
+                                reveals_caret: reveals_caret.get(),
                             },
                             &semantics_actions,
                             &touch_handles,
@@ -632,11 +650,22 @@ impl ViewState<EditableText> for EditableTextState {
         // anchor otherwise starts for it — see that method's doc.
         let drag_anchor = Rc::clone(&self.selection_drag);
         let field = if gestures {
-            self.install_pointer_handlers(field, view, Rc::clone(&drag_anchor))
+            let settings = GestureArenaScope::settings_or_default_of(ctx);
+            self.install_pointer_handlers(field, view, settings, Rc::clone(&drag_anchor))
         } else {
             field
         };
-        self.wrap_double_tap_word_select(field, view, gestures, drag_anchor)
+        let field = self.wrap_double_tap_word_select(field, view, gestures, drag_anchor);
+        if lines.is_one() {
+            return field;
+        }
+        // The text scrolls inside the editable, which shares the position; a
+        // finger drags it, and a mouse or a pen selects (ADR-0483).
+        Scrollable::new(move |_position| field.clone())
+            .controller(self.scroll.clone())
+            .allowed_devices(PointerKindSet::TOUCH | PointerKindSet::TRACKPAD)
+            .part_of_control()
+            .boxed()
     }
 
     fn dispose(&mut self) {
