@@ -407,7 +407,7 @@ jobs:
             offers: fractional-scale,seat,xdg-activation,xdg-foreign
           - compositor: kwin
             package: kwin-wayland
-            offers: fractional-scale,seat,xdg-activation,xdg-decoration,xdg-foreign
+            offers: fractional-scale,seat,toplevel-icon,xdg-activation,xdg-decoration,xdg-foreign
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
