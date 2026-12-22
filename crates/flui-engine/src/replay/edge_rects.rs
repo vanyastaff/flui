@@ -32,7 +32,7 @@ pub(crate) enum EdgeShape {
     Whole,
     /// The rects that hold its edges, whatever they cost: what a bench and a
     /// readback of the rects' pixels pin.
-    #[cfg(any(test, feature = "testing"))]
+    #[cfg(feature = "testing")]
     Rects,
 }
 
@@ -53,7 +53,7 @@ impl EdgeShape {
         match self {
             Self::Cheaper => whole.area(),
             Self::Whole => 0,
-            #[cfg(any(test, feature = "testing"))]
+            #[cfg(feature = "testing")]
             Self::Rects => u64::MAX,
         }
     }

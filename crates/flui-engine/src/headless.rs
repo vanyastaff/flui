@@ -1388,6 +1388,7 @@ impl RetainedCapture {
     }
 
     /// As [`FramePainter::pin_edge_shape`].
+    #[cfg(feature = "testing")]
     pub(crate) fn pin_edge_shape(&mut self, shape: crate::replay::edge_rects::EdgeShape) {
         self.painter.pin_edge_shape(shape);
     }

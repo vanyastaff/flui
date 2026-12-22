@@ -1458,7 +1458,7 @@ impl FramePainter {
     }
 
     /// Draws every pass with tessellated edges in `shape` from now on.
-    #[cfg(any(test, feature = "testing"))]
+    #[cfg(feature = "testing")]
     pub(crate) fn pin_edge_shape(&mut self, shape: crate::replay::edge_rects::EdgeShape) {
         self.replay.edges.shape = shape;
     }
