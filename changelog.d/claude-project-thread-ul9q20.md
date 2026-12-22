@@ -5,3 +5,9 @@
   with a `gradlew` gets it from Gradle's bundle task.
 - **`flui-cli`**: `flui build android --abi <ABI>` picks the ABIs a package is built for, repeated
   for several; without it a build stays 64-bit ARM alone.
+
+### Fixed
+
+- **`flui-cli`**: an Android application whose `display_name` starts with `?` or `@`, or holds a
+  backslash, is shown by that name; `aapt2` read it as a resource reference and refused the build,
+  or as an escape.
