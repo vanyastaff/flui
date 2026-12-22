@@ -31,6 +31,7 @@ use flui_foundation::InputSequenceId;
 use flui_foundation::geometry::{DevicePixelRatio, Rect, Vec2};
 use flui_foundation::{ChangeNotifier, Listenable};
 use flui_interaction::focus::FocusNode;
+use flui_objects::CrossAxisAlignment;
 use flui_painting::Alignment;
 use flui_rendering::pipeline::WeakPipelineCell;
 use flui_view::prelude::StatefulView;
@@ -615,6 +616,8 @@ impl ViewState<CollapsingHeader> for CollapsingHeaderState {
             header_box.boxed(),
             Expanded::new(NestedScroll::new(connection, view.body.clone())).boxed(),
         ])
+        // The body fills the rest across the scroll as well, whatever its content's width.
+        .cross_axis_alignment(CrossAxisAlignment::Stretch)
     }
 
     fn dispose(&mut self) {

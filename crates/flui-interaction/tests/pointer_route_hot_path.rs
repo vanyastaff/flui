@@ -575,13 +575,9 @@ fn measure_route_shape(target_count: usize, shape: RouteShape, history: bool) {
         let allocations = allocations();
         assert!(result.held().is_none());
         assert_eq!(deliveries.get(), target_count * 2);
-        if !history || !translated {
-            assert_eq!(allocations, 0, "scalar and identity cached delivery borrow every source history after setup: shape={shape:?}, targets={target_count}, history={history}");
-        } else {
-            assert!(allocations <= u64::try_from(target_count * 2).expect("BUG: a target count fits u64"), "translated measured and predicted histories need at most one owned allocation each per target: targets={target_count}, allocations={allocations}");
-        }
-        // Localizing nonempty measured and predicted histories requires owned
-        // storage; global-only delivery continues to borrow the source event.
+        // The warm delivery localized the histories into the route's own
+        // buffers, which this one, and every entry of it, reuses.
+        assert_eq!(allocations, 0, "a cached Move route allocates nothing after setup: shape={shape:?}, targets={target_count}, history={history}");
         println!("cached Move: targets={target_count}, shape={shape:?}, history={history}, allocations={allocations}");
         handle.release_route(route).expect("release route");
     });

@@ -10,7 +10,7 @@ use crate::input::android::motion::{
     native_buttons, native_device, native_sensors, needs_device_query, pen_angles, pointer_kind,
     touch_exploration,
 };
-use crate::input::assembly::{NativeCancel, PenAngles};
+use crate::input::assembly::{Assembled, ContactRegistry, NativeCancel, NativeClock, PenAngles};
 use flui_foundation::geometry::DevicePixelRatio;
 use flui_platform::EventTime;
 use flui_platform::PlatformInput;
@@ -45,13 +45,18 @@ fn at(x: f32, y: f32) -> Axes {
     }
 }
 
-fn pointer(id: i32, tool: Tool, axes: Axes) -> PointerFacts {
+fn pointer(id: i32, tool: Tool, axes: Axes) -> PointerFacts<'static> {
     PointerFacts {
         id,
         tool,
         axes,
-        history: Vec::new(),
+        history: &[],
     }
+}
+
+/// A decoder of events already on the event timeline.
+fn decoder() -> AndroidMotion {
+    AndroidMotion::with_registry(ContactRegistry::new(NativeClock::epoch_only()))
 }
 
 /// A decoder fed events of one device, each at its own millisecond unless
@@ -64,7 +69,7 @@ struct Feed {
 impl Feed {
     fn new() -> Self {
         Self {
-            motion: AndroidMotion::default(),
+            motion: decoder(),
             now: Instant::now(),
         }
     }
@@ -75,8 +80,8 @@ impl Feed {
         action: MotionAction,
         ms: u64,
         buttons: u32,
-        pointers: &[PointerFacts],
-    ) -> Vec<PlatformInput> {
+        pointers: &[PointerFacts<'_>],
+    ) -> Assembled {
         self.motion.decode(
             &Motion {
                 device: 4,
@@ -97,7 +102,7 @@ impl Feed {
         )
     }
 
-    fn pen(&mut self, action: MotionAction, ms: u64, axes: Axes) -> Vec<PlatformInput> {
+    fn pen(&mut self, action: MotionAction, ms: u64, axes: Axes) -> Assembled {
         self.event(
             SOURCE_STYLUS,
             action,
@@ -107,7 +112,7 @@ impl Feed {
         )
     }
 
-    fn touchpad(&mut self, action: MotionAction, ms: u64, axes: &[Axes]) -> Vec<PlatformInput> {
+    fn touchpad(&mut self, action: MotionAction, ms: u64, axes: &[Axes]) -> Assembled {
         let pointers: Vec<_> = axes
             .iter()
             .enumerate()
@@ -403,11 +408,11 @@ fn readings_follow_the_device_and_its_ranges() {
 /// `FLAG_CANCELED`, a rejected palm) is cancelled, not lifted: a tap under
 /// the palm must not accept, and the finger that stays is untouched.
 fn a_cancelled_pointer_up_is_a_cancel_not_a_lift() {
-    let mut motion = AndroidMotion::default();
+    let mut motion = decoder();
     let now = Instant::now();
     let finger = pointer(0, Tool::Finger, at(10.0, 10.0));
     let palm = pointer(1, Tool::Finger, at(80.0, 80.0));
-    let mut event = |action, index, canceled, ms: u64, pointers: &[PointerFacts]| {
+    let mut event = |action, index, canceled, ms: u64, pointers: &[PointerFacts<'_>]| {
         motion.decode(
             &Motion {
                 device: 4,
@@ -508,7 +513,7 @@ fn lifecycle_cancellation_retires_contacts() {
 /// A wheel reports through the projection the backend hands in, from where
 /// the cursor hovers, with no phase.
 fn a_wheel_scrolls_unphased_from_the_cursor() {
-    let mut motion = AndroidMotion::default();
+    let mut motion = decoder();
     let events = motion.decode(
         &Motion {
             device: 2,
@@ -552,6 +557,96 @@ fn a_wheel_scrolls_unphased_from_the_cursor() {
     );
     assert_eq!(scroll.position.get().x, 20.0);
 }
+
+/// Two fingers' moves with batched samples are one frame, each move with its
+/// own finger's samples, and the list that carries what an event delivers is
+/// not on the heap: only the frame and the samples are.
+fn a_batched_move_of_two_fingers_is_one_frame_delivered_inline() {
+    let mut feed = Feed::new();
+    let finger = |id, x| pointer(id, Tool::Finger, at(x, 10.0));
+    feed.event(
+        SOURCE_TOUCHSCREEN,
+        MotionAction::Down,
+        1,
+        0,
+        &[finger(0, 10.0)],
+    );
+    let mut second = [finger(1, 80.0), finger(0, 10.0)];
+    feed.event(SOURCE_TOUCHSCREEN, MotionAction::PointerDown, 2, 0, &second);
+    let batched = |x| {
+        [3, 4].map(|ms: u64| {
+            (
+                EventTime::from_nanos(ms * 1_000_000),
+                at(x + ms as f32, 10.0),
+            )
+        })
+    };
+    let (first_samples, second_samples) = (batched(80.0), batched(10.0));
+    second[0].history = &first_samples;
+    second[1].history = &second_samples;
+    let moved = feed.event(SOURCE_TOUCHSCREEN, MotionAction::Move, 5, 0, &second);
+    assert!(!moved.spilled());
+    let [PlatformInput::PointerFrame(frame)] = moved.as_slice() else {
+        panic!("one frame, got {moved:?}")
+    };
+    let samples: Vec<Vec<f64>> = frame
+        .events()
+        .iter()
+        .map(|event| match event {
+            PointerEvent::Move(movement) => movement
+                .coalesced()
+                .iter()
+                .map(|sample| sample.position.get().x)
+                .collect(),
+            other => panic!("a finger's move, not {other:?}"),
+        })
+        .collect();
+    assert_eq!(samples, [[41.5, 42.0], [6.5, 7.0]]);
+}
+
+/// The OS stamps an event in nanoseconds since the device started; the window
+/// hears it on the timeline its frames are on, whatever the device's uptime
+/// was when the process started.
+fn an_uptime_stamp_lands_on_the_event_timeline() {
+    const SECOND: i64 = 1_000_000_000;
+    let clock = NativeClock::new(
+        EventTime::from_nanos(2_000_000_000),
+        Duration::from_secs(400_000),
+        None,
+    );
+    let motion = AndroidMotion::with_registry(ContactRegistry::new(clock));
+    for (case, uptime, expected) in [
+        ("at the reading", 400_000 * SECOND, Some(2_000_000_000)),
+        ("after it", 400_000 * SECOND + 7, Some(2_000_000_007)),
+        ("before it", 399_999 * SECOND, Some(1_000_000_000)),
+        ("older than the timeline", 399_000 * SECOND, Some(0)),
+        ("no uptime at all", -1, None),
+    ] {
+        assert_eq!(
+            motion.event_time(uptime).map(EventTime::as_nanos),
+            expected,
+            "{case}"
+        );
+    }
+}
+
+/// A clock anchored as a host starts puts the uptime it was given at the
+/// moment it was made, on the timeline of `EventTime::now`.
+fn an_anchored_clock_reads_its_uptime_as_now() {
+    let uptime = Duration::from_secs(400_000);
+    let before = EventTime::now();
+    let motion =
+        AndroidMotion::with_registry(ContactRegistry::new(NativeClock::anchored(uptime, None)));
+    let after = EventTime::now();
+    let stamp = motion
+        .event_time(uptime.as_nanos().try_into().expect("an uptime in range"))
+        .expect("a stamp");
+    assert!(
+        (before..=after).contains(&stamp),
+        "{before:?} <= {stamp:?} <= {after:?}"
+    );
+}
+
 /// The captured mouse (`SOURCE_MOUSE_RELATIVE`) reports motion, not a
 /// position: each move and each of its batched samples is one raw motion by
 /// the mouse's counts, of the pointer that hovered, at the place it rests,
@@ -574,10 +669,10 @@ fn a_captured_mouse_moves_by_raw_motion_and_clicks_where_it_rests() {
         })
         .expect("the hover is a move");
 
-    let mut captured = pointer(0, Tool::Mouse, at(3.0, -1.0));
-    captured
-        .history
-        .push((EventTime::from_nanos(1_500_000), at(2.0, 0.0)));
+    let captured = PointerFacts {
+        history: &[(EventTime::from_nanos(1_500_000), at(2.0, 0.0))],
+        ..pointer(0, Tool::Mouse, at(3.0, -1.0))
+    };
     let events = feed.event(SOURCE_MOUSE_RELATIVE, MotionAction::Move, 2, 0, &[captured]);
     let motions: Vec<_> = events
         .iter()
@@ -763,6 +858,18 @@ fn android_motion_translation() {
             (
                 "lifecycle_cancellation_retires_contacts",
                 lifecycle_cancellation_retires_contacts,
+            ),
+            (
+                "an_uptime_stamp_lands_on_the_event_timeline",
+                an_uptime_stamp_lands_on_the_event_timeline,
+            ),
+            (
+                "an_anchored_clock_reads_its_uptime_as_now",
+                an_anchored_clock_reads_its_uptime_as_now,
+            ),
+            (
+                "a_batched_move_of_two_fingers_is_one_frame_delivered_inline",
+                a_batched_move_of_two_fingers_is_one_frame_delivered_inline,
             ),
             (
                 "a_wheel_scrolls_unphased_from_the_cursor",

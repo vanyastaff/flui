@@ -242,7 +242,11 @@ impl BridgeShared {
     /// Ask the composition root for the whole tree again, as on an
     /// activation, while assistive technology is attached: the adapter holds
     /// a placeholder and can take no fragment.
-    #[cfg(any(target_os = "android", all(test, not(target_arch = "wasm32"))))]
+    #[cfg(any(
+        target_os = "android",
+        linux_host,
+        all(test, not(target_arch = "wasm32"))
+    ))]
     pub(crate) fn request_whole_tree(&self) {
         if self.is_active() {
             self.notify_activation(true);

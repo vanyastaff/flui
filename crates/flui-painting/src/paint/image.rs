@@ -1,5 +1,6 @@
 //! Image handling types for painting.
 
+use std::borrow::Cow;
 use std::mem;
 use std::sync::Arc;
 
@@ -559,6 +560,49 @@ impl Image {
             ImageInner::Pixels { data, .. } => ImageContent::Pixels { bytes: data },
             ImageInner::Ktx2(ktx2) => ImageContent::Ktx2(ktx2),
         }
+    }
+
+    /// The pixels as RGBA8 inside sRGB, for what shows eight bits a channel (a window's
+    /// icon): an [`ImagePixels::Rgba8`] image's own bytes, and an image wider than sRGB with
+    /// each channel clamped to it. `None` for an [`ImageRange::Hdr`] image, whose light needs
+    /// a tone map rather than a clamp, and for `KTX 2.0` blocks.
+    ///
+    /// ```
+    /// use flui_painting::paint::{Image, ImagePixels};
+    ///
+    /// // Red (1.25, -0.25, 0.0), past sRGB, as half floats.
+    /// let bits: [u16; 4] = [0x3D00, 0xB400, 0x0000, 0x3C00];
+    /// let wide: Vec<u8> = bits.iter().flat_map(|channel| channel.to_le_bytes()).collect();
+    /// let image = Image::try_from_pixels(1, 1, wide, ImagePixels::Rgba16Float)
+    ///     .expect("eight bytes of finite channels");
+    /// assert_eq!(image.srgb8_pixels().as_deref(), Some(&[255, 0, 0, 255][..]));
+    /// ```
+    #[must_use]
+    pub fn srgb8_pixels(&self) -> Option<Cow<'_, [u8]>> {
+        let ImageInner::Pixels {
+            data,
+            format,
+            range,
+        } = &*self.inner
+        else {
+            return None;
+        };
+        if matches!(range, ImageRange::Hdr) {
+            return None;
+        }
+        Some(match format {
+            ImagePixels::Rgba8 => Cow::Borrowed(data),
+            ImagePixels::Rgba16Float => data
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|bits| {
+                    let channel = super::half_float::decode(u16::from_le_bytes(*bits));
+                    // A float cast to an integer saturates, which is the clamp.
+                    (channel * 255.0).round() as u8
+                })
+                .collect(),
+        })
     }
 
     /// Returns the width of the image in pixels.

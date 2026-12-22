@@ -7,7 +7,7 @@
   for code that holds a presentation's address. An application's test on the headless platform
   meets the absence a widget meets wherever no extension applies: `win32()` and `appkit()` answer
   `None` there. `examples/native_window.rs` uses it on Windows
-  and macOS (`cargo run --example native_window --features native`).
+  and macOS (`cargo run --example native_window --features native,images`).
 
 ### Changed
 

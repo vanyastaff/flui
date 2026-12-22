@@ -18,6 +18,10 @@ mod device;
 mod failure_matrix;
 mod fixtures;
 mod gesture_conformance;
+#[cfg(target_os = "linux")]
+mod input_method_recording;
+#[cfg(target_os = "linux")]
+mod input_methods;
 #[cfg(unix)]
 mod ios_simulator;
 #[cfg(unix)]
@@ -26,9 +30,13 @@ mod ios_simulator_lane;
 mod ios_simulator_tree;
 #[cfg(any(unix, windows))]
 mod launch;
+#[cfg(target_os = "linux")]
+mod linux_desktop;
 #[cfg(target_os = "macos")]
 mod macos_desktop;
 mod macos_lane;
+#[cfg(target_os = "linux")]
+mod orca;
 mod pixels;
 mod policy;
 mod private_desktop;

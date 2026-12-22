@@ -462,4 +462,48 @@ second",
         );
         assert!(failure.output.ends_with('ж'));
     }
+
+    /// A line that fills the bound exactly has no room for its line ending, and nothing follows
+    /// an output once it was cut, though the cut left room; a blank line inside an output stays.
+    #[test]
+    fn an_output_is_cut_once_and_keeps_its_blank_lines() {
+        let output = |printed: String| {
+            let (told, _) = read(&format!("---- loud stdout ----\n\n{printed}"));
+            let [Reported::Failure(failure)] = told.as_slice() else {
+                panic!("one failure: {told:?}");
+            };
+            (failure.output.clone(), failure.truncated)
+        };
+
+        assert_eq!(output("a\n\nb".to_owned()), ("a\n\nb".to_owned(), false));
+
+        let full = "x".repeat(OUTPUT_BOUND);
+        assert_eq!(output(full.clone()), (full, true));
+
+        // The bound falls inside the last character, so its cut leaves one byte of room.
+        let head = "x".repeat(OUTPUT_BOUND - 1);
+        assert_eq!(output(format!("{head}ж\n\ny")), (head, true));
+    }
+
+    /// Only the line that ends a target counts its tests: what a test prints is never a total.
+    #[test]
+    fn a_printed_count_is_no_total() {
+        let (told, totals) = read(
+            "\
+Half way. 3 passed; 1 failed; 0 ignored
+test result: unknown
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s",
+        );
+        assert_eq!(told.len(), 3, "each is text: {told:?}");
+        assert_eq!(
+            totals,
+            Totals {
+                targets: 0,
+                passed: 1,
+                failed: 0,
+                ignored: 0,
+                filtered_out: 2,
+            }
+        );
+    }
 }

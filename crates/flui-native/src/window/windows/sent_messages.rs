@@ -14,12 +14,14 @@ use std::time::Duration;
 
 use windows::Win32::{
     Foundation::HANDLE,
-    System::Threading::{CreateEventW, INFINITE, SetEvent},
+    System::Threading::{CreateEventW, SetEvent},
     UI::WindowsAndMessaging::{
         MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_NOREMOVE, PM_QS_SENDMESSAGE,
         PeekMessageW, QS_SENDMESSAGE,
     },
 };
+
+use crate::owner::windows::deadline_wait::timeout_milliseconds;
 
 /// A wait on an auto-reset event that the other thread sets, ended early by
 /// a message sent to the waiting thread, which it handles before it returns.
@@ -57,18 +59,13 @@ impl flui_platform::OwnerWait for SentMessageWait {
     }
 
     fn wait(&self, timeout: Duration) {
-        // Rounded up, so a wait shorter than a millisecond does not spin;
-        // `INFINITE` is never asked for.
-        let milliseconds = timeout.as_nanos().saturating_add(999_999) / 1_000_000;
-        let milliseconds = u32::try_from(milliseconds.min(u128::from(INFINITE - 1)))
-            .expect("BUG: a bounded wait fits u32");
         // SAFETY: `self.event` is live for the call. The wait returns for
         // the event, a sent message (already waiting ones included, by
         // `MWMO_INPUTAVAILABLE`) or the timeout.
         let _ = unsafe {
             MsgWaitForMultipleObjectsEx(
                 Some(&[HANDLE(self.event.as_raw_handle())]),
-                milliseconds,
+                timeout_milliseconds(timeout),
                 QS_SENDMESSAGE,
                 MWMO_INPUTAVAILABLE,
             )

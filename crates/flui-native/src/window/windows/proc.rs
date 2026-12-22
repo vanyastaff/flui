@@ -340,6 +340,9 @@ pub(crate) struct WindowContext {
     /// The cursor this window shows over its client area, as its presentation
     /// selected it.
     pub cursor: std::cell::RefCell<super::cursor::NativeCursor>,
+    /// The application's icon as the window shows it; `None` while it shows its
+    /// class's.
+    pub(crate) icon: std::cell::RefCell<Option<super::icon::ShownIcon>>,
     /// The grab the window holds; `None` whenever it lost the focus.
     pub(crate) pointer_hold: Cell<Option<super::cursor::Held>>,
     /// Whether the window is kept below the others, a level Win32 has no
@@ -2318,6 +2321,7 @@ impl WindowContext {
         // The display's scale changed, so its snapshot entry did.
         self.displays.invalidate();
         self.step(hwnd, WindowStep::Rescaled);
+        self.rescale_icon(hwnd);
         // The scale and the rectangle change together: a subscriber sees the
         // window once, at its new size.
         let hold = self.hold_publishing();

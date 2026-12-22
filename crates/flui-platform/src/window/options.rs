@@ -12,7 +12,7 @@ use flui_foundation::geometry::Size;
 use flui_foundation::{IdExhausted, IdMint};
 
 use super::os_options::OsWindowOptions;
-use crate::{WindowExtent, WindowFrame, WindowGeometry, WindowMode, WindowPosition};
+use crate::{WindowExtent, WindowFrame, WindowGeometry, WindowIcon, WindowMode, WindowPosition};
 
 // ==================== Creation ====================
 
@@ -94,6 +94,11 @@ pub enum InputLatency {
 pub struct WindowOptions {
     /// Window title
     pub title: String,
+    /// The picture the window system shows for the window; `None` shows the one
+    /// it has for the application. A window whose
+    /// [`WindowCapabilities::sets_icon`](crate::WindowCapabilities::sets_icon)
+    /// is absent opens without it.
+    pub icon: Option<WindowIcon>,
     /// Initial content size, in logical pixels. One that encloses no area
     /// refuses the open ([`geometry`](Self::geometry)).
     pub size: WindowExtent,
@@ -156,6 +161,13 @@ impl WindowOptions {
     #[must_use]
     pub fn title(mut self, title: impl Into<String>) -> Self {
         self.title = title.into();
+        self
+    }
+
+    /// Set the picture the window system shows for the window.
+    #[must_use]
+    pub fn icon(mut self, icon: Option<WindowIcon>) -> Self {
+        self.icon = icon;
         self
     }
 
@@ -295,6 +307,7 @@ impl Default for WindowOptions {
     fn default() -> Self {
         Self {
             title: "FLUI Window".to_string(),
+            icon: None,
             size: DEFAULT_SIZE,
             resizable: true,
             visible: true,

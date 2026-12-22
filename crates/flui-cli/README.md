@@ -61,7 +61,7 @@ Requires Rust 1.100 or newer with Cargo, rustup and Git. Platform toolchains
 are only needed for the platforms you build: Xcode command line tools for
 macOS and iOS; for Android the SDK (`ANDROID_HOME`) with `platform-tools`,
 `build-tools` and an NDK, `cargo-ndk`, the `aarch64-linux-android` target,
-and a JDK (only `apksigner` runs on it; no Gradle unless you add a
+and a JDK (only the signing tools run on it; no Gradle unless you add a
 `platforms/android/gradlew`); the `wasm32-unknown-unknown` target and `wasm-bindgen-cli` (the
 version your project's `wasm-bindgen` crate resolves to; the build tells you
 the exact `cargo install` otherwise) for the web. `flui doctor` tells you
@@ -94,7 +94,7 @@ clones it. Inside the FLUI checkout, generate against the local source instead:
 | `flui record <file>` | Write the input of an app started with `flui run --agent` to a recording file until Ctrl-C; `--native <dir>` writes its backend streams too. See [Driving an app from an agent](#driving-an-app-from-an-agent). |
 | `flui perf record <file>` | Measure the frame times of an app started with `flui run --agent` until Enter or the end of input, and append them to a records file. See [Frame times across runs](#frame-times-across-runs). |
 | `flui perf trend <file>` | Judge a records file against the records of earlier runs and warn for a scenario slower than its history. See [Frame times across runs](#frame-times-across-runs). |
-| `flui build <platform>` | Build for `desktop`, `macos`, `windows`, `linux`, `ios`, `android` or `web`; prints every artifact with its size. `flui build windows --msix` also makes an MSIX package. |
+| `flui build <platform>` | Build for `desktop`, `macos`, `windows`, `linux`, `ios`, `android` or `web`; prints every artifact with its size. `flui build android --aab` also makes the app bundle Google Play takes, and `flui build windows --msix` an MSIX package. |
 | `flui test` | `cargo test` over every target, past one that fails, with `--unit`, `--integration`, `--release`, and harness args after `--`. |
 | `flui analyze` | Lints the workspace's agent skills (`SKILL.md` under `.agents/skills`, `.claude/skills` and `skills` at the workspace root; a link to a directory is not followed, and a link target must stay inside its skill), then `cargo clippy --workspace --all-targets -D warnings` (`--pedantic`, `--fix`). `--skills <PATH>…` lints only the skills under those paths, and fails on a path that holds none. |
 | `flui skills sync` | Copies the agent skills the app's FLUI dependencies ship (`skills/<skill>/SKILL.md` beside a package's manifest; a FLUI package is one named `flui` or `flui-…`, or one depending on `flui` or `flui-sdk`) into `.agents/skills`, as `<package>-<skill>` where the skill is not named after its package, and removes the copies of packages the app no longer depends on. A copy holds a `.flui-dependency` file naming its package and version; a directory without one is the app's own and is never replaced. `flui analyze` fails on a copy that differs from what the app resolves now. |
@@ -393,6 +393,7 @@ flui build ios --simulator <UDID>           # native app for one simulator
 flui build ios --lib --universal            # XCFramework instead of an app
 flui build ios --dry-run                    # how the bundle is signed; compiles nothing
 flui build android --release                # APK signed with [signing.android], no Gradle needed
+flui build android --release --aab          # and the app bundle for Google Play
 flui build windows --release --msix         # MSIX package, identity from flui.toml
 flui build web --release
 flui build desktop --example counter   # inside the FLUI checkout
@@ -437,6 +438,13 @@ signed with the debug key, and the build says so: a store refuses it. The result
 `build.target-dir` or an enclosing workspace says otherwise). When the project has a
 `platforms/android/gradlew`, Gradle builds the APK instead, so an app that
 grows Java or Kotlin code keeps working with the same command.
+
+`flui build android --aab` also writes `<name>-<profile>.aab`, the app bundle Google Play takes and
+splits into one APK per device. It holds the APK's manifest, version, libraries and assets, states
+16 KB alignment for the libraries, and is signed with the APK's key by the JDK's `jarsigner`, so it
+needs a JDK where the APK needs only a JRE. `--abi` picks the ABIs both packages carry and may be
+repeated (`arm64-v8a`, the default, `armeabi-v7a`, `x86_64`, `x86`); Google Play takes no bundle
+with 32-bit libraries and not their 64-bit counterpart, so the build refuses one before it compiles.
 
 `flui build windows --msix` packs the application into `<output>/<name>_<version>_<arch>.msix`
 with the Windows SDK's `makeappx` on Windows, or with `makemsix` from Microsoft's

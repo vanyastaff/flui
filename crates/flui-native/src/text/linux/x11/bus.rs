@@ -6,9 +6,9 @@
 //!
 //! The answers to keys and the daemon's signals arrive on one stream, so a
 //! string the input method committed for a key reaches the owner before the
-//! answer that the key was taken, as the daemon sent them. A call is sent
-//! without waiting for its answer, so a key the input method is slow on
-//! holds no request behind it; its answer is matched by the call's serial.
+//! answer that the key was taken, as the daemon sent them. A context is sent
+//! its next call once it answered the last (`Context::asked`); the owner
+//! waits for none of them.
 //!
 //! Nothing here runs on the owner thread or reaches application code: what
 //! is heard waits in [`Inbox`] until the owner's turn takes it.
@@ -30,8 +30,8 @@ use super::Fence;
 use super::xim::{self, XimReach};
 use crate::owner::linux::x11::ForwardedKey;
 use crate::text::linux::input_context::{
-    ANSWER_TIMEOUT, Daemon, Endpoint, IBUS_CAPABILITIES, IBUS_RELEASE, Ticket, X_KEYCODE_OFFSET,
-    endpoints, fcitx_capability, ibus_address, ibus_address_file, ibus_content,
+    Daemon, IBUS_CAPABILITIES, IBUS_RELEASE, MAX_HELD_KEYS, Ticket, X_KEYCODE_OFFSET, endpoints,
+    fcitx_capability, ibus_content,
 };
 use crate::text::linux::text_input::ContentType;
 
@@ -56,16 +56,10 @@ const MAX_COMMANDS: usize = 1024;
 /// of time and are delivered as typed.
 pub(super) const MAX_HEARD: usize = 4096;
 
-/// The most requests one context holds while the daemon makes it.
-pub(super) const MAX_WAITING: usize = 256;
-
-/// The most calls awaiting the daemon's answer. Past it a key is not asked
-/// and is delivered as typed.
-const MAX_CALLS: usize = 1024;
-
-/// How long a key's call is awaited: past the owner's own deadline its
-/// answer is dropped there anyway.
-pub(super) const KEY_CALL_TIMEOUT: Duration = ANSWER_TIMEOUT.saturating_mul(2);
+/// The most requests one context holds, while the daemon makes it and behind
+/// the call it has not answered: twice the keys the owner holds, whose own
+/// bound comes first.
+pub(super) const MAX_WAITING: usize = MAX_HELD_KEYS * 2;
 
 /// How long the daemon has to make a context before it counts as lost.
 pub(super) const CREATE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -132,6 +126,17 @@ pub(crate) enum Request {
     },
 }
 
+impl Request {
+    /// It states the field as it stands: the last of its kind is all the
+    /// daemon needs.
+    fn states_field(&self) -> bool {
+        matches!(
+            self,
+            Self::Surrounding { .. } | Self::Content(_) | Self::Cursor { .. }
+        )
+    }
+}
+
 /// What the bus task hears for a context, in the order the daemon sent it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Heard {
@@ -196,6 +201,8 @@ impl Heard {
 pub(crate) struct Inbox {
     heard: CrossThreadMutex<Heards>,
     wake: Box<dyn Fn() + Send + Sync>,
+    /// How long the owner waits for the answer to a key.
+    pub(super) answer_timeout: Duration,
     /// How many calls the task awaits an answer to, as its last turn left
     /// them.
     #[cfg(test)]
@@ -247,6 +254,12 @@ impl Inbox {
         (self.wake)();
     }
 
+    /// How long a context's call is awaited: past the owner's own deadline a
+    /// key's answer is dropped there anyway.
+    pub(super) fn call_timeout(&self) -> Duration {
+        self.answer_timeout.saturating_mul(2)
+    }
+
     /// How many things heard wait for the owner.
     #[cfg(test)]
     pub(crate) fn queued(&self) -> usize {
@@ -267,13 +280,14 @@ impl Inbox {
 /// How the bus task finds the input method.
 #[derive(Clone, Debug)]
 pub(crate) enum Reach {
-    /// As the session names it: the environment, IBus's address file and
-    /// the session bus.
+    /// As the session names it: the environment and the session bus.
     Session,
-    /// `daemon` at bus `address`, its well-known name owned there: a
-    /// stand-in on a test's private bus.
+    /// `endpoint` alone at bus `address`: a stand-in on a test's private bus.
     #[cfg(test)]
-    Address { daemon: Daemon, address: String },
+    Address {
+        endpoint: crate::text::linux::input_context::Endpoint,
+        address: String,
+    },
     /// An XIM server alone, no D-Bus daemon tried: a stand-in on a test's
     /// X server.
     #[cfg(test)]
@@ -306,10 +320,12 @@ impl std::fmt::Debug for Bus {
 
 impl Bus {
     /// Start the bus task on `runtime`, finding the input method by
-    /// `reach`; `wake` wakes the owner when something was heard.
+    /// `reach`; a key's answer is awaited `answer_timeout`, and `wake` wakes
+    /// the owner when something was heard.
     pub(crate) fn start(
         runtime: &tokio::runtime::Handle,
         reach: Reach,
+        answer_timeout: Duration,
         wake: Box<dyn Fn() + Send + Sync>,
     ) -> Self {
         let (commands, receiver) = mpsc::channel(MAX_COMMANDS);
@@ -319,6 +335,7 @@ impl Bus {
             #[cfg(test)]
             awaited: std::sync::atomic::AtomicUsize::new(0),
             wake,
+            answer_timeout,
         });
         let task = runtime.spawn(serve(reach, receiver, lifecycles, Arc::clone(&inbox)));
         Self {
@@ -378,23 +395,22 @@ struct Names {
 }
 
 impl Names {
-    fn of(endpoint: Endpoint) -> Self {
-        match (endpoint.daemon, endpoint.portal) {
-            (Daemon::IBus, false) => Self {
-                daemon: Daemon::IBus,
-                destination: "org.freedesktop.IBus",
-                path: "/org/freedesktop/IBus",
-                interface: "org.freedesktop.IBus",
-            },
-            (Daemon::IBus, true) => Self {
-                daemon: Daemon::IBus,
+    fn of(daemon: Daemon, sandboxed: bool) -> Self {
+        match daemon {
+            // The names of IBus's portal, which IBus starts beside its daemon and
+            // a sandbox lets through. The daemon also serves a bus of its own,
+            // but signs the signals it sends there `org.freedesktop.IBus`: a
+            // sender D-Bus asks to be a unique name, at which zbus gives up the
+            // connection.
+            Daemon::IBus => Self {
+                daemon,
                 destination: "org.freedesktop.portal.IBus",
                 path: "/org/freedesktop/IBus",
                 interface: "org.freedesktop.IBus.Portal",
             },
-            (Daemon::Fcitx5, portal) => Self {
-                daemon: Daemon::Fcitx5,
-                destination: if portal {
+            Daemon::Fcitx5 => Self {
+                daemon,
+                destination: if sandboxed {
                     "org.freedesktop.portal.Fcitx"
                 } else {
                     "org.fcitx.Fcitx5"
@@ -420,62 +436,34 @@ struct Link {
     names: Names,
 }
 
-/// Connect to the first endpoint whose daemon runs.
+/// Connect to the first endpoint whose daemon runs, or that the bus starts
+/// for a session that names it.
 async fn connect(reach: Reach) -> Option<Link> {
-    match reach {
+    let (bus, tried, sandboxed) = match reach {
         #[cfg(test)]
-        Reach::Xim(_) => None,
+        Reach::Xim(_) => return None,
         #[cfg(test)]
-        Reach::Address { daemon, address } => {
-            let names = Names::of(Endpoint {
-                daemon,
-                portal: false,
-            });
-            let connection =
-                connect_to(zbus::connection::Builder::address(address.as_str())).await?;
-            runs(&connection, names.destination)
-                .await
-                .then_some(Link { connection, names })
-        }
-        Reach::Session => {
-            let var = |name: &str| std::env::var(name).ok();
-            let sandboxed = flui_platform::sandbox::is_flatpak();
-            for endpoint in endpoints(var, sandboxed) {
-                let names = Names::of(endpoint);
-                let connection = if endpoint.daemon == Daemon::IBus && !endpoint.portal {
-                    let Some(address) = ibus_session_address() else {
-                        continue;
-                    };
-                    connect_to(zbus::connection::Builder::address(address.as_str())).await
-                } else {
-                    connect_to(zbus::connection::Builder::session()).await
-                };
-                let Some(connection) = connection else {
-                    continue;
-                };
-                if runs(&connection, names.destination).await {
-                    return Some(Link { connection, names });
-                }
-            }
-            None
+        Reach::Address { endpoint, address } => (
+            zbus::connection::Builder::address(address.as_str()),
+            vec![endpoint],
+            false,
+        ),
+        Reach::Session => (
+            zbus::connection::Builder::session(),
+            endpoints(|name| std::env::var(name).ok()).to_vec(),
+            flui_platform::sandbox::is_flatpak(),
+        ),
+    };
+    let connection = connect_to(bus).await?;
+    for endpoint in tried {
+        let names = Names::of(endpoint.daemon, sandboxed);
+        if runs(&connection, names.destination).await
+            || (endpoint.starts_when_asked() && starts(&connection, names.destination).await)
+        {
+            return Some(Link { connection, names });
         }
     }
-}
-
-/// IBus's bus address in this session, as `ibus_get_address` reads it.
-fn ibus_session_address() -> Option<String> {
-    let var = |name: &str| std::env::var(name).ok();
-    if let Some(address) = var("IBUS_ADDRESS") {
-        return Some(address);
-    }
-    let machine_id = std::fs::read_to_string("/var/lib/dbus/machine-id")
-        .or_else(|_| std::fs::read_to_string("/etc/machine-id"))
-        .ok()?;
-    let config = var("XDG_CONFIG_HOME")
-        .map(std::path::PathBuf::from)
-        .or_else(|| var("HOME").map(|home| std::path::Path::new(&home).join(".config")))?;
-    let file = ibus_address_file(var, &machine_id, &config);
-    ibus_address(&std::fs::read_to_string(file).ok()?)
+    None
 }
 
 async fn connect_to(builder: zbus::connection::Builder<'_>) -> Option<Connection> {
@@ -514,42 +502,90 @@ async fn runs(connection: &Connection, name: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// Whether the bus starts what owns `name`, as a service it knows.
+async fn starts(connection: &Connection, name: &str) -> bool {
+    connection
+        .call_method(
+            Some("org.freedesktop.DBus"),
+            "/org/freedesktop/DBus",
+            Some("org.freedesktop.DBus"),
+            "StartServiceByName",
+            &(name, 0_u32),
+        )
+        .await
+        .is_ok()
+}
+
 /// One context as the task holds it.
 #[derive(Default)]
 struct Context {
     /// Its object, once the daemon made it.
     path: Option<OwnedObjectPath>,
-    /// What was asked of it before it was made.
-    waiting: Vec<Request>,
+    /// What it is asked next, in order, at most [`MAX_WAITING`].
+    waiting: VecDeque<Request>,
+    /// It has a call to answer, and is sent nothing until it does. IBus
+    /// handles calls made at once in any order: the letters of a word typed
+    /// fast would change places, and a focus could come after its field's
+    /// first key.
+    asked: bool,
     /// IBus's preedit as last updated, which `Show` and `Hide` show again
     /// and hide.
     preedit: (String, i32),
 }
 
+impl Context {
+    /// Queue `request` behind what waits: `false` with the queue full. One that
+    /// states the field takes the place of the statement of its kind it
+    /// supersedes, with only statements between them.
+    fn queue(&mut self, request: Request) -> bool {
+        let superseded = self
+            .waiting
+            .iter_mut()
+            .rev()
+            .take_while(|waiting| waiting.states_field() && request.states_field())
+            .find(|waiting| std::mem::discriminant(&**waiting) == std::mem::discriminant(&request));
+        if let Some(superseded) = superseded {
+            *superseded = request;
+        } else if self.waiting.len() < MAX_WAITING {
+            self.waiting.push_back(request);
+        } else {
+            return false;
+        }
+        true
+    }
+}
+
 /// What a call sent waits to hear.
+#[derive(Clone, Copy)]
 enum Awaited {
     Create(ContextId),
     Key(ContextId, Ticket),
     Focus(ContextId, Fence),
+    /// Only that the daemon handled it.
+    Handled(ContextId),
 }
 
 impl Awaited {
-    /// What the owner hears of a call unsent or given up on; `None` for a
-    /// context's making, which is handled apart. A focus never answered
-    /// leaves no point past which what the daemon sends is for the field it
-    /// names: the context is retired, as one whose stream has a gap.
-    fn unanswered(&self) -> Option<Heard> {
-        match *self {
-            Self::Create(_) => None,
+    /// What the owner hears of a call unsent or given up on; `None` where it
+    /// hears nothing, and for a context's making, which is handled apart. A
+    /// focus never answered leaves no point past which what the daemon sends
+    /// is for the field it names: the context is retired, as one whose
+    /// stream has a gap.
+    fn unanswered(self) -> Option<Heard> {
+        match self {
+            Self::Create(_) | Self::Handled(_) => None,
             Self::Key(context, ticket) => Some(Heard::Answer(context, ticket, false)),
             Self::Focus(context, _) => Some(Heard::Spilled(context)),
         }
     }
 
     /// The context it waits for an answer about.
-    fn context(&self) -> ContextId {
-        match *self {
-            Self::Create(context) | Self::Key(context, _) | Self::Focus(context, _) => context,
+    fn context(self) -> ContextId {
+        match self {
+            Self::Create(context)
+            | Self::Key(context, _)
+            | Self::Focus(context, _)
+            | Self::Handled(context) => context,
         }
     }
 }
@@ -564,8 +600,8 @@ struct Session {
         reason = "keyed by object paths the IBus daemon names"
     )]
     paths: std::collections::HashMap<OwnedObjectPath, ContextId>,
-    /// The calls awaiting an answer, each until its deadline, at most
-    /// [`MAX_CALLS`].
+    /// The calls awaiting an answer, each until its deadline: one for a
+    /// context made, and those that make one.
     calls: FxHashMap<NonZeroU32, (tokio::time::Instant, Awaited)>,
     /// The calls making a context that were given up on, newest last, at most
     /// [`MAX_ABANDONED`]: a context made late after all is destroyed.
@@ -664,7 +700,7 @@ async fn serve(
                 session.command(command).await;
             }
             () = tokio::time::sleep_until(due.unwrap_or_else(tokio::time::Instant::now)), if due.is_some() => {
-                session.expire(tokio::time::Instant::now());
+                session.expire(tokio::time::Instant::now()).await;
             }
             command = commands.recv() => {
                 let Some(command) = command else {
@@ -733,24 +769,15 @@ impl Session {
                     }
                     return;
                 };
-                let Some(path) = held.path.clone() else {
-                    if held.waiting.len() < MAX_WAITING {
-                        held.waiting.push(request);
-                    } else {
-                        // What the field told the context before it was made
-                        // is no longer whole, its last focus perhaps among
-                        // what went: the context is retired. A key dropped
-                        // is answered as not taken.
-                        if let Some(answer @ Heard::Answer(..)) =
-                            Heard::unanswered(context, &request)
-                        {
-                            self.inbox.post(answer);
-                        }
-                        self.inbox.post(Heard::Spilled(context));
-                    }
+                if !held.queue(request) {
+                    // What the field told the context is no longer whole, its
+                    // last focus perhaps among what went: the context is
+                    // retired, and the keys asked of it go as typed, one
+                    // dropped here with them.
+                    self.inbox.post(Heard::Spilled(context));
                     return;
-                };
-                self.request(context, &path, request).await;
+                }
+                self.ask_next(context).await;
             }
             Command::Close(context) => {
                 let Some(held) = self.contexts.remove(&context) else {
@@ -771,15 +798,47 @@ impl Session {
         }
     }
 
-    /// Send `request` on the context at `path`.
-    async fn request(&mut self, context: ContextId, path: &OwnedObjectPath, request: Request) {
-        let (call, awaited) = self.build(context, path, request);
-        let unanswered = awaited.as_ref().and_then(Awaited::unanswered);
-        if !self.send(call, awaited).await
-            && let Some(heard) = unanswered
-        {
-            self.inbox.post(heard);
+    /// Send what `context` is asked next, once it answered the call before.
+    async fn ask_next(&mut self, context: ContextId) {
+        loop {
+            let Some(held) = self.contexts.get_mut(&context) else {
+                return;
+            };
+            if held.asked {
+                return;
+            }
+            let Some(path) = held.path.clone() else {
+                return;
+            };
+            let Some(request) = held.waiting.pop_front() else {
+                return;
+            };
+            let (call, awaited) = self.build(context, &path, request);
+            if self.ask(call, awaited).await {
+                return;
+            }
+            if let Some(heard) = awaited.unanswered() {
+                self.inbox.post(heard);
+            }
         }
+    }
+
+    /// Send `call` to the context `awaited` names, which is asked nothing
+    /// more until it answers: `false` when it was not sent.
+    async fn ask(&mut self, call: zbus::Result<Message>, awaited: Awaited) -> bool {
+        let sent = self.send(call, Some(awaited)).await;
+        if let Some(held) = self.contexts.get_mut(&awaited.context()) {
+            held.asked = sent;
+        }
+        sent
+    }
+
+    /// `context` answered its call, or was given up on: it is asked the next.
+    async fn answered(&mut self, context: ContextId) {
+        if let Some(held) = self.contexts.get_mut(&context) {
+            held.asked = false;
+        }
+        self.ask_next(context).await;
     }
 
     /// `request` on the context at `path` as a call, and what its answer is
@@ -789,7 +848,7 @@ impl Session {
         context: ContextId,
         path: &OwnedObjectPath,
         request: Request,
-    ) -> (zbus::Result<Message>, Option<Awaited>) {
+    ) -> (zbus::Result<Message>, Awaited) {
         let names = self.link.names;
         let on = |member: &'static str| {
             message(
@@ -800,12 +859,11 @@ impl Session {
             )
         };
         match (names.daemon, request) {
-            (_, Request::FocusIn { fence }) => (
-                on("FocusIn").build(&()),
-                Some(Awaited::Focus(context, fence)),
-            ),
-            (_, Request::FocusOut) => (on("FocusOut").build(&()), None),
-            (_, Request::Reset) => (on("Reset").build(&()), None),
+            (_, Request::FocusIn { fence }) => {
+                (on("FocusIn").build(&()), Awaited::Focus(context, fence))
+            }
+            (_, Request::FocusOut) => (on("FocusOut").build(&()), Awaited::Handled(context)),
+            (_, Request::Reset) => (on("Reset").build(&()), Awaited::Handled(context)),
             (
                 Daemon::IBus,
                 Request::Key {
@@ -821,7 +879,7 @@ impl Session {
                 let keycode = u32::from(keycode).saturating_sub(X_KEYCODE_OFFSET);
                 (
                     on("ProcessKeyEvent").build(&(keysym, keycode, state)),
-                    Some(Awaited::Key(context, ticket)),
+                    Awaited::Key(context, ticket),
                 )
             }
             (
@@ -842,7 +900,7 @@ impl Session {
                     release,
                     time,
                 )),
-                Some(Awaited::Key(context, ticket)),
+                Awaited::Key(context, ticket),
             ),
             (
                 Daemon::IBus,
@@ -853,7 +911,7 @@ impl Session {
                 },
             ) => (
                 on("SetSurroundingText").build(&(ibus_text(&text), cursor, anchor)),
-                None,
+                Awaited::Handled(context),
             ),
             (
                 Daemon::Fcitx5,
@@ -864,7 +922,7 @@ impl Session {
                 },
             ) => (
                 on("SetSurroundingText").build(&(text.as_str(), cursor, anchor)),
-                None,
+                Awaited::Handled(context),
             ),
             (Daemon::IBus, Request::Content(content)) => (
                 message(
@@ -878,11 +936,11 @@ impl Session {
                     "ContentType",
                     Value::from(ibus_content(content)),
                 )),
-                None,
+                Awaited::Handled(context),
             ),
             (Daemon::Fcitx5, Request::Content(content)) => (
                 on("SetCapability").build(&(fcitx_capability(content),)),
-                None,
+                Awaited::Handled(context),
             ),
             (
                 Daemon::IBus,
@@ -892,7 +950,10 @@ impl Session {
                     width,
                     height,
                 },
-            ) => (on("SetCursorLocation").build(&(x, y, width, height)), None),
+            ) => (
+                on("SetCursorLocation").build(&(x, y, width, height)),
+                Awaited::Handled(context),
+            ),
             (
                 Daemon::Fcitx5,
                 Request::Cursor {
@@ -901,7 +962,10 @@ impl Session {
                     width,
                     height,
                 },
-            ) => (on("SetCursorRect").build(&(x, y, width, height)), None),
+            ) => (
+                on("SetCursorRect").build(&(x, y, width, height)),
+                Awaited::Handled(context),
+            ),
         }
     }
 
@@ -916,13 +980,11 @@ impl Session {
             }
         };
         if let Some(awaited) = awaited {
-            if self.calls.len() >= MAX_CALLS {
-                tracing::debug!("too many calls await the input method: one is not sent");
-                return false;
-            }
             let timeout = match awaited {
                 Awaited::Create(_) => CREATE_TIMEOUT,
-                Awaited::Key(..) | Awaited::Focus(..) => KEY_CALL_TIMEOUT,
+                Awaited::Key(..) | Awaited::Focus(..) | Awaited::Handled(_) => {
+                    self.inbox.call_timeout()
+                }
             };
             self.calls.insert(
                 call.primary_header().serial_num(),
@@ -944,19 +1006,19 @@ impl Session {
         self.calls.values().map(|(due, _)| *due).min()
     }
 
-    /// Give up on the calls unanswered by `now`. A key's late answer would
-    /// be dropped anyway, the owner having delivered the key at its own
-    /// deadline; a focus retires its context, as nothing it sends can be
-    /// told to be for the field it names; a context the daemon did not make
-    /// in time is lost, so no key waits on it, and destroyed should the
-    /// daemon make it late.
-    fn expire(&mut self, now: tokio::time::Instant) {
+    /// Give up on the calls unanswered by `now`, each context asked what
+    /// comes next. A key's late answer would be dropped anyway, the owner
+    /// having delivered the key at its own deadline; a focus retires its
+    /// context, as nothing it sends can be told to be for the field it
+    /// names; a context the daemon did not make in time is lost, so no key
+    /// waits on it, and destroyed should the daemon make it late.
+    async fn expire(&mut self, now: tokio::time::Instant) {
         let mut overdue = Vec::new();
         let abandoned = &mut self.abandoned;
         self.calls.retain(|serial, (due, awaited)| {
             let live = *due > now;
             if !live {
-                overdue.push(awaited.unanswered().ok_or(awaited.context()));
+                overdue.push(*awaited);
                 if matches!(awaited, Awaited::Create(_)) {
                     if abandoned.len() == MAX_ABANDONED {
                         abandoned.pop_front();
@@ -966,14 +1028,20 @@ impl Session {
             }
             live
         });
-        for overdue in overdue {
-            match overdue {
-                Ok(heard) => self.inbox.post(heard),
-                Err(context) => {
-                    if self.contexts.contains_key(&context) {
-                        tracing::debug!("the input method did not make an input context in time");
-                        self.lost(context);
+        for awaited in overdue {
+            let context = awaited.context();
+            match awaited {
+                Awaited::Create(_) if self.contexts.contains_key(&context) => {
+                    tracing::debug!("the input method did not make an input context in time");
+                    self.lost(context);
+                }
+                // Its window closed meanwhile: nothing waits on it.
+                Awaited::Create(_) => {}
+                Awaited::Key(..) | Awaited::Focus(..) | Awaited::Handled(_) => {
+                    if let Some(heard) = awaited.unanswered() {
+                        self.inbox.post(heard);
                     }
+                    self.answered(context).await;
                 }
             }
         }
@@ -1052,12 +1120,15 @@ impl Session {
                         let taken =
                             !failed && message.body().deserialize::<bool>().unwrap_or(false);
                         self.inbox.post(Heard::Answer(context, ticket, taken));
+                        self.answered(context).await;
                     }
                     // Refused or not, the daemon handled it in its turn: what
                     // it sent before came before this answer.
                     Awaited::Focus(context, fence) => {
                         self.inbox.post(Heard::Fenced(context, fence));
+                        self.answered(context).await;
                     }
+                    Awaited::Handled(context) => self.answered(context).await,
                     Awaited::Create(context) => {
                         if let Some(path) = self.made_path(message) {
                             self.made(context, path).await;
@@ -1165,7 +1236,6 @@ impl Session {
             return;
         };
         held.path = Some(path.clone());
-        let waiting = std::mem::take(&mut held.waiting);
         self.paths.insert(path.clone(), context);
         let capabilities = match names.daemon {
             Daemon::IBus => message(
@@ -1186,11 +1256,9 @@ impl Session {
                 purpose: ContentType::NORMAL,
             }),)),
         };
-        self.send(capabilities, None).await;
+        self.ask(capabilities, Awaited::Handled(context)).await;
         self.inbox.post(Heard::Ready(context));
-        for request in waiting {
-            self.request(context, &path, request).await;
-        }
+        self.ask_next(context).await;
     }
 }
 

@@ -17,21 +17,21 @@ use flui_platform::{Cursor, CursorError, CursorIcon, CursorImage, PlatformFailur
 use windows::Win32::{
     Foundation::{HWND, POINT, RECT},
     Graphics::Gdi::{
-        ClientToScreen, CreateBitmap, DeleteObject, GetMonitorInfoW, HBITMAP, HMONITOR,
-        MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromPoint,
-        MonitorFromRect,
+        ClientToScreen, GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL,
+        MONITORINFO, MonitorFromPoint, MonitorFromRect,
     },
     UI::{
         Input::{RAWINPUTDEVICE, RAWINPUTDEVICE_FLAGS, RIDEV_REMOVE, RegisterRawInputDevices},
         WindowsAndMessaging::{
-            ClipCursor, CreateIconIndirect, DestroyIcon, GetClientRect, GetCursor, GetCursorPos,
-            HCURSOR, HICON, ICONINFO, IDC_APPSTARTING, IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_IBEAM,
-            IDC_NO, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, IDC_WAIT,
-            LoadCursorW, SetCursor,
+            ClipCursor, GetClientRect, GetCursor, GetCursorPos, IDC_APPSTARTING, IDC_ARROW,
+            IDC_CROSS, IDC_HAND, IDC_IBEAM, IDC_NO, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS,
+            IDC_SIZENWSE, IDC_SIZEWE, IDC_WAIT, LoadCursorW, SetCursor,
         },
     },
 };
 use windows_core::PCWSTR;
+
+use super::pixel_icon::PixelIcon;
 
 /// The cursor a window shows over its client area.
 #[derive(Debug)]
@@ -45,7 +45,7 @@ pub(crate) enum NativeCursor {
         /// The image it was made of, to know it again.
         image: CursorImage,
         /// The cursor, destroyed with this value.
-        handle: OwnedCursor,
+        handle: PixelIcon,
     },
 }
 
@@ -73,7 +73,7 @@ impl NativeCursor {
             Cursor::Icon(icon) => Self::System(system_resource(*icon)),
             Cursor::Hidden => Self::Hidden,
             Cursor::Image(image) => Self::Image {
-                handle: OwnedCursor::of(image)?,
+                handle: PixelIcon::cursor(image)?,
                 image: image.clone(),
             },
         })
@@ -84,7 +84,7 @@ impl NativeCursor {
     pub(crate) fn is_current(&self) -> bool {
         match self {
             // SAFETY: a plain query of this thread's cursor.
-            Self::Image { handle, .. } => (unsafe { GetCursor() }) == handle.0,
+            Self::Image { handle, .. } => (unsafe { GetCursor() }) == handle.cursor_handle(),
             Self::System(_) | Self::Hidden => false,
         }
     }
@@ -111,7 +111,7 @@ impl NativeCursor {
                     SetCursor(None);
                 }
                 Self::Image { handle, .. } => {
-                    SetCursor(Some(handle.0));
+                    SetCursor(Some(handle.cursor_handle()));
                 }
             }
         }
@@ -145,81 +145,6 @@ fn system_resource(icon: CursorIcon) -> PCWSTR {
         // Default, ContextMenu, Help, Alias, ZoomIn, ZoomOut, DndAsk and
         // every future variant fall back to the arrow cursor.
         _ => IDC_ARROW,
-    }
-}
-
-/// A cursor the window made, destroyed when dropped.
-#[derive(Debug)]
-pub(crate) struct OwnedCursor(HCURSOR);
-
-impl OwnedCursor {
-    /// A cursor of `image`: a 32-bit colour bitmap whose alpha is the
-    /// cursor's, over a mask that leaves every pixel to it, as Win32 makes an
-    /// alpha cursor.
-    fn of(image: &CursorImage) -> Result<Self, CursorError> {
-        let width = i32::from(image.width());
-        let height = i32::from(image.height());
-        let bgra: Vec<u8> = image
-            .rgba()
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .flat_map(|&[red, green, blue, alpha]| [blue, green, red, alpha])
-            .collect();
-        // A monochrome row is padded to a 16-bit boundary; every bit set.
-        let mask_row = usize::from(image.width()).div_ceil(16) * 2;
-        let mask = vec![0xff_u8; mask_row * usize::from(image.height())];
-        // SAFETY: both buffers outlive the calls that copy them and hold the
-        // bits the dimensions ask for (`CursorImage` holds four bytes per
-        // pixel; the mask is sized above); every bitmap made here is deleted
-        // before returning, and the icon `CreateIconIndirect` makes is owned
-        // by the value returned, which destroys it.
-        unsafe {
-            let color = CreateBitmap(width, height, 1, 32, Some(bgra.as_ptr().cast()));
-            let mono = CreateBitmap(width, height, 1, 1, Some(mask.as_ptr().cast()));
-            let made = if color.is_invalid() || mono.is_invalid() {
-                Err(CursorError::failed(
-                    "Win32 made no bitmap of the cursor image".to_owned(),
-                ))
-            } else {
-                let (x, y) = image.hotspot();
-                let info = ICONINFO {
-                    fIcon: false.into(),
-                    xHotspot: u32::from(x),
-                    yHotspot: u32::from(y),
-                    hbmMask: mono,
-                    hbmColor: color,
-                };
-                CreateIconIndirect(&raw const info)
-                    .map(|icon| Self(HCURSOR(icon.0)))
-                    .map_err(|error| CursorError::failed(error.to_string()))
-            };
-            delete_bitmap(color);
-            delete_bitmap(mono);
-            made
-        }
-    }
-}
-
-/// Delete a bitmap this module made, if it made one.
-///
-/// # Safety
-/// `bitmap` is invalid or a bitmap this module made and no one selected.
-unsafe fn delete_bitmap(bitmap: HBITMAP) {
-    if !bitmap.is_invalid() {
-        // SAFETY: the caller's contract.
-        let _ = unsafe { DeleteObject(bitmap.into()) };
-    }
-}
-
-impl Drop for OwnedCursor {
-    fn drop(&mut self) {
-        // SAFETY: the handle is the icon `CreateIconIndirect` made for this
-        // value alone, destroyed once here; the window shows another cursor
-        // before it drops this one.
-        if let Err(error) = unsafe { DestroyIcon(HICON(self.0.0)) } {
-            tracing::warn!(%error, "an image cursor the window made was not destroyed");
-        }
     }
 }
 

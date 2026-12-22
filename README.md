@@ -118,7 +118,7 @@ git clone https://github.com/vanyastaff/flui
 cd flui
 cargo run --locked --example counter          # the Hello World below
 cargo run --locked -p flui-gallery            # every widget, page by page
-cargo run --locked --example notes --features material   # the tutorial's app
+cargo run --locked --example notes --features material,images   # the tutorial's app
 ```
 
 To start an application of your own, install the CLI and create a project:

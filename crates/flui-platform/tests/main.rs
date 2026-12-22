@@ -114,3 +114,6 @@ mod target_platform;
 
 #[path = "area_imports.rs"]
 mod area_imports;
+
+#[path = "window_icon.rs"]
+mod window_icon;

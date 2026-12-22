@@ -61,7 +61,7 @@ use windows::{
 };
 const WAKE: u32 = WM_APP + 19;
 mod queue;
-mod wake;
+pub(super) mod wake;
 #[cfg(test)]
 pub(crate) use queue::testing;
 pub(crate) use queue::{OwnerQueue, PostRefusal};

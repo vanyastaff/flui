@@ -98,6 +98,7 @@ fn a_ktx2_image_holds_no_pixels() {
         matches!(image.content(), ImageContent::Ktx2(_)),
         "the image holds blocks"
     );
+    assert_eq!(image.srgb8_pixels(), None, "blocks are not decoded for it");
     let pixel_bytes = u64::from(SIDE * SIDE * 4);
     assert!(
         loaded.live_bytes < block_bytes + 512,
