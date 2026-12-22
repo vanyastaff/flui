@@ -1191,7 +1191,7 @@ impl DrawBatcher {
         self.scratch_positions
             .extend(vertices.iter().map(|v| v.position));
         self.path_cache
-            .insert_slices(&key, &self.scratch_positions, indices);
+            .insert(&key, &self.scratch_positions, indices);
 
         Self::submit_transformed_geometry(
             target,
@@ -1236,7 +1236,7 @@ impl DrawBatcher {
             .extend(vertices.iter().map(|v| v.position));
         Self::draw_shaded_mesh(target, state, &self.scratch_positions, indices, paint);
         self.path_cache
-            .insert_slices(&key, &self.scratch_positions, indices);
+            .insert(&key, &self.scratch_positions, indices);
     }
 
     /// Record a closed-form shape's tessellated fallback in local space through

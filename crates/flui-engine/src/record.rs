@@ -22,7 +22,6 @@ pub(crate) mod path_cache;
 pub(crate) mod path_shape;
 pub(crate) mod pixel_shift;
 pub(crate) mod plane_map;
-mod recency;
 pub(crate) mod resample;
 pub(crate) mod spatial;
 pub(crate) mod stage_geometry;

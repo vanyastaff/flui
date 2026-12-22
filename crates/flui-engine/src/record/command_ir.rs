@@ -271,8 +271,8 @@ impl ResidentMeshDraw {
 /// mesh (ADR-0466 §2).
 #[derive(Debug, Clone)]
 pub(crate) struct ResidentMeshBatch {
-    /// Slot index in [`PathCache`](crate::record::path_cache::PathCache).
-    pub(crate) slot: u32,
+    /// The entry's place in [`PathCache`](crate::record::path_cache::PathCache).
+    pub(crate) slot: crate::resources::recency::EntryId,
     /// Placement generation checked at splice and replay (ADR-0461 §3).
     pub(crate) generation: Generation,
     /// Pipeline variant to use for this batch.

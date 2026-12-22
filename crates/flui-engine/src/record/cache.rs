@@ -50,9 +50,9 @@ use flui_layer::{BoundaryContent, ContentVersion, Lineage, SceneNodeId, SceneVer
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
-use crate::record::recency::{EntryId, RecencyList};
 use crate::record::tallied_map::TalliedMap;
 use crate::resources::memory::{DrawTick, Evicted, HolderReport, MemoryClass, MemoryHolder};
+use crate::resources::recency::{EntryId, RecencyList};
 
 /// The lineage of the scene version each target of a painter last drew.
 ///
