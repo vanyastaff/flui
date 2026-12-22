@@ -62,6 +62,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows_core::HRESULT;
 
 use super::OleTransfer;
+use super::foreign::testing::{Conduct, SourceThread, TEXT};
 use crate::WindowsPlatform;
 use crate::drag::offers::{PathStyle, TransferUri};
 use crate::host_window::HostWindow;
@@ -1796,6 +1797,52 @@ fn a_drag_source_reads_only_its_own_windows_contacts() {
     );
 }
 
+/// A drop of an object another thread serves asks for its data from inside
+/// its event. OLE is answered only once the data has come, since its source
+/// may take the data back from then on, and the application's windows keep
+/// drawing meanwhile: this source serves nothing until the second one has.
+fn a_drop_waits_for_the_data_another_thread_serves() {
+    let transport = OleTransfer::new();
+    let platform = platform_over(&transport);
+    let transfer: Rc<dyn DragTransport> = Rc::<OleTransfer>::clone(&transport);
+    let thread = SourceThread::start(Conduct {
+        held: true,
+        ..Conduct::default()
+    });
+    let asked: Rc<Cell<Option<TransferRequest>>> = Rc::default();
+    let (reader, kept) = (Rc::clone(&transfer), Rc::clone(&asked));
+    let mut accept = answering(&transfer, Some(TransferActions::COPY));
+    let target = open(&platform, "flui drop target", move |event| {
+        accept(event);
+        if let DragDropEvent::Dropped { id, .. } = event {
+            let limits = TransferLimits::default();
+            kept.set(Some(reader.request(*id, RepresentationIndex(0), limits)));
+        }
+    });
+    let second = open(&platform, "flui second window", |_| {});
+    // The platform is not run: its delivery is bound to a handler that asks
+    // for a deadline due at every instant, as a running application's would.
+    let app = crate::owner::app_delivery::testing::AppLog::new();
+    app.answer_deadline(Some(web_time::Instant::now()));
+    let _run = crate::owner::app_delivery::testing::bind(Rc::clone(&platform.owner().app), app);
+    let _ = pump_until(|| false, Duration::from_millis(50));
+
+    let data = thread.proxy();
+    let at = screen_point(target.hwnd);
+    assert_eq!(enter(&target.ole, &data, at, BOTH), DROPEFFECT_COPY);
+    // From here only the drop's wait dispatches this thread's messages.
+    let source = Arc::clone(&thread.source);
+    second.handler.react_to_frame(move |_| source.release());
+    assert_eq!(drop_on(&target.ole, &data, at, BOTH), DROPEFFECT_COPY);
+    let text = resolve(asked.take().expect("the drop asked for its data"));
+    assert!(
+        matches!(&text, Ok(TransferPayload::Text(text)) if text == TEXT),
+        "{text:?}"
+    );
+    let offer = target.offer.borrow().clone().expect("an offer");
+    transfer.conclude_drop(offer.id());
+}
+
 /// A dropped offer stays open past its window's close, for the owner to
 /// conclude: the window's going releases nothing, and the owner's conclusion
 /// afterwards releases the drag's data object, with the provider it holds.
@@ -2229,6 +2276,10 @@ fn ole_drag_and_drop_on_real_windows() {
             (
                 "the_drag_objects_are_bound_to_their_apartment",
                 the_drag_objects_are_bound_to_their_apartment,
+            ),
+            (
+                "a_drop_waits_for_the_data_another_thread_serves",
+                a_drop_waits_for_the_data_another_thread_serves,
             ),
             (
                 "a_drop_concluded_after_its_window_closed_releases_the_data_object",

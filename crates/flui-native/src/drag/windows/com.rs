@@ -652,6 +652,9 @@ impl IDropTarget_Impl for WindowDropTarget_Impl {
                 },
                 Some(point),
             );
+            state
+                .transfer
+                .settle_drop(id, DROPEFFECT(effect_bits(action)));
             Ok(())
         })
     }

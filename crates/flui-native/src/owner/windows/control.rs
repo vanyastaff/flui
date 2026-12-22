@@ -53,8 +53,8 @@ use windows::{
         UI::WindowsAndMessaging::{
             CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetClassNameW,
             GetWindowLongPtrW, GetWindowThreadProcessId, HWND_MESSAGE, PostMessageW,
-            PostQuitMessage, RegisterClassW, SetWindowLongPtrW, WINDOW_EX_STYLE, WINDOW_STYLE,
-            WM_APP, WM_NCDESTROY, WNDCLASSW,
+            PostQuitMessage, RegisterClassW, SendMessageW, SetWindowLongPtrW, WINDOW_EX_STYLE,
+            WINDOW_STYLE, WM_APP, WM_NCDESTROY, WNDCLASSW,
         },
     },
     core::{PCWSTR, w},
@@ -167,6 +167,20 @@ impl OwnerPost {
         // clears before destroying its window, so it names the live owner
         // window; the message carries no pointer.
         unsafe { PostMessageW(Some(HWND(raw as *mut _)), message, WPARAM(0), LPARAM(0)) }.is_ok()
+    }
+
+    /// Send `message`, with no parameters, to the owner window from its own
+    /// thread, and return once the window has answered it; nothing once the
+    /// window is closed.
+    pub(crate) fn send(&self, message: u32) {
+        // The lock is not held over the window's procedure, which may close
+        // the window; only this thread does, so it is live until then.
+        let Some(raw) = *self.address.lock() else {
+            return;
+        };
+        // SAFETY: the address names the live owner window of this thread; the
+        // message carries no pointer.
+        unsafe { SendMessageW(HWND(raw as *mut _), message, None, None) };
     }
 
     /// The owner window, while it is open.

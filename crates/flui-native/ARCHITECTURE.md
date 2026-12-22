@@ -3303,7 +3303,7 @@ the expiring step of `wayland_clipboard`'s `the_selection_crosses_between_client
 registration, command and teardown they take runs on the thread that created
 them, and none of them carries a thread check or a cross-thread fallback of its
 own. What crosses a thread crosses by its type: the owner signal's wake and
-`OwnerPost` (posting back from a transfer worker to the owner-local `OleTransfer`), the frame and delivery
+`OwnerPost` (a message to the owner window while it exists), the frame and delivery
 posts a window makes to itself, the surface target, the pacer of a modal loop.
 
 - **Storage.** A window's handler lives in its `WindowDelivery`, an
@@ -6032,7 +6032,7 @@ registers an `IDropTarget` with `RegisterDragDrop` as it is created (after its
 text services, so OLE needs the apartment `OleInitialize` entered, not a bare
 `CoInitializeEx`) and revokes it in `WM_DESTROY`, leaving a drag still over it
 first. A drag entering a window mints an offer in the transfer's table, keeps
-the drag's `IDataObject` in a `RefCell` on the owner thread for lazy fetches until the target
+the drag's data object for lazy fetches until the target
 concludes the drop or the drag leaves, and answers `DragEnter`/`DragOver` from
 the feedback the window cached, narrowed to one permitted action. The drop's
 action is that cached answer; a refused drop leaves instead. Formats map one to
@@ -6043,6 +6043,35 @@ a format per session. The mapping, the byte layouts, the effect mapping and the
 drop source's decision are the platform file's pure module,
 `drag::windows::crossing`, checked on every host; the COM side is the rest of
 `drag::windows`, its COM objects in `drag::windows::com`.
+
+The data object of a drag from another application is a proxy whose calls that
+application's thread answers when it likes, so the owner thread fetches nothing
+through one (`drag::windows::foreign`). The offer keeps the object by its entry
+in the process's global interface table, a number any thread turns into a proxy
+of its own; an agile reference (`RoGetAgileReference`) would do as well and
+needs a COM pointer shared between threads. Each fetch runs on a thread of the
+multithreaded apartment under the places and deadlines of `drag::reads`
+([below](#another-applications-content-is-read-off-the-owner-thread-its-size-first)),
+decodes there, asks again a source that refuses the call as busy, and is
+cancelled with `CoCancelCall` once nobody waits for it. What the drag offers is
+still read on the owner thread as it enters: the source is inside its
+`DoDragDrop` then, whose loop answers. An object the owner thread serves itself
+(FLUI's own drag: no proxy, `foreign::is_foreign`) is fetched as it is asked
+for, since a fetch from another thread would come back to it.
+
+A source may take its data back once `DoDragDrop` returns, which is when the
+target's `Drop` does. A source that serves longer says so
+(`IDataObjectAsyncCapability`, `GetAsyncMode`): `Drop` starts an operation and
+returns, and the operation ends, with the drop's effect, on a thread of its own
+once the target concluded the drop and the last read let go of the object. For
+any other source `Drop` waits for the requests made from inside its event, at
+most `reads::READ_TIMEOUT`, in `CoWaitForMultipleHandles` with the thread's
+messages dispatched and under the owner window's modal pacing (next), so windows
+keep drawing; a request made later is served as long as the source still
+answers. `drag::windows::foreign::tests` run both kinds of source from a thread
+of their own, and `a_drop_waits_for_the_data_another_thread_serves` the drop on
+a real window; a source in another process is owed
+([gaps](../../docs/gaps.md#no-native-drag-and-drop)).
 
 A window's drag source starts the session the runtime asks for, but not inside
 the call. The host calls it once its outermost runtime callback ends, which is
@@ -6299,18 +6328,11 @@ platform's one `DragTransport`: drags over the view mint offers from their
 feedback. `FluiView` holds a taken drop's `ClipData` and URI permissions under the offer's key
 (`drag::android::drops::java_key`) until the target concludes it, and a request reads one
 representation from it under its limits (`clip::delivered`): text, HTML and the URI list on the
-requesting thread, a URI's bytes on a thread of their own, at most `drops::MAX_READS` at once,
-answered `SourceGone` when the offer retires first and `TimedOut` `drops::READ_TIMEOUT` after it
-was asked for, its wait for a place included (a waiting request times out where it waits), when
-the view cancels the open and closes the stream (`cancelDropRead`, on a cancel worker of the
-transport's, so neither the owner thread nor the watch waits on it) and the read keeps its place
-until its thread ends; at most `drops::MAX_WAITING` wait, and past them a request is `Busy`. A
-thread that cannot start answers what it was for (`drops::settle`): without the watch the waiting
-requests and running reads answer `SourceGone` and none starts with no deadline, a read with no
-thread answers `SourceGone`, and a cancel worker that cannot start is tried again by the watch every
-`drops::CANCEL_RETRY`. The view lets go of a refused drop at once,
-and of every held one when it leaves the window. Requests are completed, and reading threads
-started, with the drops unlocked (`drops::After`).
+requesting thread, a URI's bytes on a thread of their own under the places and deadlines of
+`drag::reads` ([below](#another-applications-content-is-read-off-the-owner-thread-its-size-first)).
+A read nobody waits for is stopped by cancelling the open and closing the stream
+(`cancelDropRead`). The view lets go of a refused drop at once,
+and of every held one when it leaves the window.
 `drag::android::AndroidDragSource` serves the whole clip at the start (`clip_parts`) and maps
 `ACTION_DRAG_ENDED` to `OsDragEnd` (`source_end`). Without the view, or below API 24, the
 window reports no drag source and `outgoing_drag()` `Unavailable`.
@@ -6446,6 +6468,20 @@ reads such content:
   same value, and a test holds them equal). A read then copies the text three times, each within
   the limit and at most two at once: the UTF-8 array Java encodes (`FluiView.utf8`), the bytes JNI
   copies out of it, and the shared text the answer holds.
+- **A drop's reads have places and deadlines.** On Android and Windows each read of a drop another
+  application serves runs on a thread of its own, at most `reads::MAX_READS` at once
+  (`host::MAX_PROVIDER_READS`) and `reads::MAX_WAITING` waiting, past which a request is `Busy`
+  (`drag::reads`, with no OS call, so every host checks it; the host names what a read calls and how
+  one is stopped, `ReadSource`). A request is answered `SourceGone` when its offer retires first and
+  `TimedOut` `reads::READ_TIMEOUT` after it was asked for, its wait for a place included (a waiting
+  request times out where it waits). Its read is then stopped by a cancel worker, so neither the
+  owner thread nor the watch over the deadlines waits on the source, and keeps its place until its
+  thread is out of the source: a source that never answers holds four threads. A thread that cannot
+  start answers what it was for (`reads::settle`): without the watch the waiting requests and running
+  reads answer `SourceGone` and none starts with no deadline, a read with no thread answers
+  `SourceGone`, and a cancel worker that cannot start is tried again by the watch every
+  `reads::CANCEL_RETRY`. Requests are completed, and threads started, with the reads unlocked
+  (`reads::After`).
 - **Size first, then a read that stops.** A dropped URI's bytes are read on a thread of their own
   (above); the size the provider states (`AssetFileDescriptor.getLength`, the file's size when it
   states none) is asked before anything is read and one past the request's limit is refused, and

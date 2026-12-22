@@ -7,7 +7,9 @@
 //! offers and the payload their bytes carry, which the Android and Web files
 //! share, with the representations the types of an X selection or a Wayland
 //! data offer give and what their bytes are read as (`offers::Kind`), which
-//! the X11 and Wayland files share. Beside it, one file per platform holds the
+//! the X11 and Wayland files share. `reads` holds the reads of a drop's data
+//! that another application serves on threads of their own, which the Android
+//! and Windows files share. Beside them, one file per platform holds the
 //! host's one `DragTransport` (the drag position of its table) and what
 //! a window needs to take and start drags:
 //!
@@ -45,6 +47,8 @@ pub(crate) mod linux {
     pub(crate) mod x11;
 }
 pub(crate) mod offers;
+#[cfg(any(windows, target_os = "android", test))]
+mod reads;
 #[cfg(any(target_arch = "wasm32", test))]
 pub(crate) mod web;
 // With the `testing` feature off Windows: the pure part alone, whose parser of
