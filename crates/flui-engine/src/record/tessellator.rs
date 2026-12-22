@@ -303,6 +303,9 @@ pub(crate) struct Tessellator {
     /// Reusable geometry buffers
     geometry: VertexBuffers<Vertex, u32>,
 
+    /// Reusable flattened-contour scratch buffer for the convex fill fast path.
+    convex_scratch: Vec<[f32; 2]>,
+
     /// Reusable storage for the dashes of a dashed stroke.
     dash: dash::DashCut,
 
@@ -332,6 +335,7 @@ impl Default for Tessellator {
             fill_tessellator: FillTessellator::default(),
             stroke_tessellator: StrokeTessellator::default(),
             geometry: VertexBuffers::default(),
+            convex_scratch: Vec::new(),
             dash: dash::DashCut::default(),
             dashed_strokes_drawn_solid: 0,
             max_scale: 1.0,
@@ -419,6 +423,158 @@ impl Tessellator {
         fill_rule: FillRule,
     ) -> Result<(&[Vertex], &[u32])> {
         self.tessellate_fill_events(path.iter(), paint, fill_rule)
+    }
+
+    /// Fast path for a single-subpath convex polygon (straight edges only,
+    /// implicitly closed as in lyon fill semantics, no Bezier curves).
+    ///
+    /// Curves are skipped immediately so concave curve paths never pay double
+    /// flattening. For pure polygons, verifies convexity and unit winding in
+    /// `O(N)` (uniform cross-product sign, no 180-degree foldback, and exactly
+    /// 2 direction reversals on X and Y), and emits a triangle fan directly
+    /// into `self.geometry` without invoking lyon's sweep-line tessellator.
+    fn try_tessellate_convex_fill(
+        &mut self,
+        events: impl IntoIterator<Item = lyon::path::PathEvent>,
+        paint: &Paint,
+    ) -> bool {
+        const MAX_CONVEX_VERTICES: usize = 256;
+
+        self.convex_scratch.clear();
+        let mut subpath_count = 0_u32;
+
+        for event in events {
+            match event {
+                lyon::path::PathEvent::Begin { at } => {
+                    subpath_count += 1;
+                    if subpath_count > 1 || !at.x.is_finite() || !at.y.is_finite() {
+                        return false;
+                    }
+                    self.convex_scratch.push([at.x, at.y]);
+                }
+                lyon::path::PathEvent::Line { to, .. } => {
+                    if !to.x.is_finite() || !to.y.is_finite() {
+                        return false;
+                    }
+                    if self.convex_scratch.last().copied() != Some([to.x, to.y]) {
+                        if self.convex_scratch.len() >= MAX_CONVEX_VERTICES {
+                            return false;
+                        }
+                        self.convex_scratch.push([to.x, to.y]);
+                    }
+                }
+                lyon::path::PathEvent::Quadratic { .. } | lyon::path::PathEvent::Cubic { .. } => {
+                    return false;
+                }
+                lyon::path::PathEvent::End { .. } => {}
+            }
+        }
+
+        if subpath_count != 1 {
+            return false;
+        }
+        while self.convex_scratch.len() > 1
+            && self.convex_scratch.last() == self.convex_scratch.first()
+        {
+            self.convex_scratch.pop();
+        }
+        let n = self.convex_scratch.len();
+        if n < 3 {
+            return false;
+        }
+
+        // Verify simple convexity: uniform cross-product sign (no concavity),
+        // no 180-degree collinear reversal, and exactly 2 sign flips on both X
+        // and Y (ruling out star polygons with winding >= 2).
+        let pts = &self.convex_scratch;
+        let mut cross_sign: f64 = 0.0;
+        let mut first_dx: i8 = 0;
+        let mut last_dx: i8 = 0;
+        let mut dx_flips: u32 = 0;
+        let mut first_dy: i8 = 0;
+        let mut last_dy: i8 = 0;
+        let mut dy_flips: u32 = 0;
+
+        for i in 0..n {
+            let p0 = pts[i];
+            let p1 = pts[(i + 1) % n];
+            let p2 = pts[(i + 2) % n];
+            let e1x = f64::from(p1[0]) - f64::from(p0[0]);
+            let e1y = f64::from(p1[1]) - f64::from(p0[1]);
+            let e2x = f64::from(p2[0]) - f64::from(p1[0]);
+            let e2y = f64::from(p2[1]) - f64::from(p1[1]);
+            let cross = e1x * e2y - e1y * e2x;
+            if !cross.is_finite() {
+                return false;
+            }
+            if cross != 0.0 {
+                if cross_sign == 0.0 {
+                    cross_sign = cross;
+                } else if cross * cross_sign < 0.0 {
+                    return false;
+                }
+            } else if e1x * e2x + e1y * e2y < 0.0 {
+                return false;
+            }
+
+            let sdx = if e1x > 0.0 {
+                1_i8
+            } else if e1x < 0.0 {
+                -1_i8
+            } else {
+                0_i8
+            };
+            if sdx != 0 {
+                if first_dx == 0 {
+                    first_dx = sdx;
+                } else if sdx != last_dx {
+                    dx_flips += 1;
+                }
+                last_dx = sdx;
+            }
+            let sdy = if e1y > 0.0 {
+                1_i8
+            } else if e1y < 0.0 {
+                -1_i8
+            } else {
+                0_i8
+            };
+            if sdy != 0 {
+                if first_dy == 0 {
+                    first_dy = sdy;
+                } else if sdy != last_dy {
+                    dy_flips += 1;
+                }
+                last_dy = sdy;
+            }
+        }
+        if first_dx != 0 && last_dx != first_dx {
+            dx_flips += 1;
+        }
+        if first_dy != 0 && last_dy != first_dy {
+            dy_flips += 1;
+        }
+        if cross_sign == 0.0 || dx_flips != 2 || dy_flips != 2 {
+            return false;
+        }
+
+        // Emit triangle fan directly into `self.geometry`.
+        self.geometry.vertices.clear();
+        self.geometry.indices.clear();
+        let color = paint.color.to_rgba_f32_array();
+        self.geometry.vertices.extend(
+            self.convex_scratch
+                .iter()
+                .map(|&p| Vertex::new(p, color, [0.0, 0.0])),
+        );
+        let n_u32 = n as u32;
+        self.geometry.indices.reserve((n - 2) * 3);
+        for i in 1..(n_u32 - 1) {
+            self.geometry.indices.push(0);
+            self.geometry.indices.push(i);
+            self.geometry.indices.push(i + 1);
+        }
+        true
     }
 
     fn tessellate_fill_events(
@@ -887,6 +1043,9 @@ impl Tessellator {
         flui_path: &flui_painting::paint::Path,
         paint: &Paint,
     ) -> Result<(&[Vertex], &[u32])> {
+        if self.try_tessellate_convex_fill(LyonPathEvents::new(flui_path.commands()), paint) {
+            return Ok((&self.geometry.vertices, &self.geometry.indices));
+        }
         self.tessellate_fill_events(
             LyonPathEvents::new(flui_path.commands()),
             paint,
@@ -1938,5 +2097,82 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Single-subpath closed convex polygons take the triangle-fan fast path
+    /// (0 lyon calls) with matching point coverage, while concave polygons and
+    /// self-intersecting star polygons ({5/2} pentagrams) fall back to lyon.
+    #[test]
+    fn convex_polygon_fill_bypasses_lyon_and_rejects_concave_and_pentagram() {
+        let mut tessellator = Tessellator::new();
+        let paint = Paint::fill(Color::RED);
+
+        // Convex pentagon (CCW)
+        let mut convex = flui_painting::paint::Path::new();
+        for i in 0..5_u32 {
+            let a = f64::from(i) * std::f64::consts::TAU / 5.0;
+            let pt = Point::new(50.0 + 30.0 * a.cos(), 50.0 + 30.0 * a.sin());
+            if i == 0 {
+                convex.move_to(pt);
+            } else {
+                convex.line_to(pt);
+            }
+        }
+        convex.close();
+
+        let before = tessellator.lyon_calls();
+        let (verts, idxs) = tessellator
+            .tessellate_flui_path_fill(&convex, &paint)
+            .expect("convex pentagon tessellates");
+        assert_eq!(verts.len(), 5);
+        assert_eq!(idxs.len(), 9);
+        assert!(mesh_covers_point(verts, idxs, [50.0, 50.0]));
+        assert!(!mesh_covers_point(verts, idxs, [5.0, 5.0]));
+        assert_eq!(
+            tessellator.lyon_calls() - before,
+            0,
+            "convex polygon must bypass lyon"
+        );
+
+        // Concave arrow
+        let mut concave = flui_painting::paint::Path::new();
+        concave.move_to(Point::new(0.0, 0.0));
+        concave.line_to(Point::new(40.0, 0.0));
+        concave.line_to(Point::new(20.0, 20.0));
+        concave.line_to(Point::new(40.0, 40.0));
+        concave.line_to(Point::new(0.0, 40.0));
+        concave.close();
+        let before = tessellator.lyon_calls();
+        let _ = tessellator
+            .tessellate_flui_path_fill(&concave, &paint)
+            .expect("concave polygon tessellates");
+        assert_eq!(
+            tessellator.lyon_calls() - before,
+            1,
+            "concave polygon must fall back to lyon"
+        );
+
+        // Self-intersecting {5/2} pentagram (uniform cross-product sign, winding 2)
+        let mut pentagram = flui_painting::paint::Path::new();
+        for step in 0..5_u32 {
+            let a = f64::from((step * 2) % 5) * std::f64::consts::TAU / 5.0;
+            let pt = Point::new(50.0 + 30.0 * a.cos(), 50.0 + 30.0 * a.sin());
+            if step == 0 {
+                pentagram.move_to(pt);
+            } else {
+                pentagram.line_to(pt);
+            }
+        }
+        pentagram.close();
+        pentagram.set_fill_type(flui_painting::paint::PathFillType::EvenOdd);
+        let before = tessellator.lyon_calls();
+        let _ = tessellator
+            .tessellate_flui_path_fill(&pentagram, &paint)
+            .expect("pentagram tessellates");
+        assert_eq!(
+            tessellator.lyon_calls() - before,
+            1,
+            "self-intersecting pentagram must fall back to lyon"
+        );
     }
 }
