@@ -391,6 +391,33 @@ impl HttpRequest {
         self.deadline = deadline;
         self
     }
+
+    /// Refuse the response whose head is `status` and `headers` when that
+    /// head already declares a body past [`body_limit`](Self::body_limit):
+    /// a client asks as the head arrives, before it reads any of the body.
+    ///
+    /// Only a response that has a body is held to its `Content-Length`. The
+    /// one a `HEAD` or a `304` carries is the length a `GET` would answer,
+    /// and a `204` has no content (RFC 9110 §8.6, §15.3.5).
+    ///
+    /// # Errors
+    ///
+    /// [`HttpError::TooLarge`] when the declared body is past the limit.
+    pub fn admit_head(&self, status: StatusCode, headers: &Headers) -> Result<(), HttpError> {
+        if self.method == Method::Head || matches!(status.as_u16(), 204 | 304) {
+            return Ok(());
+        }
+        let declared = headers
+            .get("content-length")
+            .and_then(HeaderValue::to_str)
+            .and_then(|length| length.trim().parse::<u64>().ok());
+        if declared.is_some_and(|length| length > self.body_limit) {
+            return Err(HttpError::TooLarge {
+                limit: self.body_limit,
+            });
+        }
+        Ok(())
+    }
 }
 
 /// A response's status code, 100 to 999.
