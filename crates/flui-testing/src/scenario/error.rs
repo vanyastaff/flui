@@ -7,12 +7,15 @@ use std::time::Duration;
 
 use flui_protocol::act::ActionabilityCheck;
 use flui_protocol::audit::AuditReport;
-use flui_protocol::error::ErrorObject;
+use flui_protocol::client::CallError;
+use flui_protocol::error::{ErrorCode, ErrorObject};
 use flui_protocol::locator::Locator;
+use flui_protocol::session::Placement;
 use flui_protocol::wait::{Condition, Observation, UnsettledCause, WaitEnd};
 
 use super::capture::StepCapture;
 use super::report::Registration;
+use super::window::WindowSpec;
 
 /// Why a verb failed. Each carries the [`Diagnosis`] of the step that failed.
 ///
@@ -79,6 +82,26 @@ pub enum TestError {
     /// The application, or the connection on its behalf, refused or failed the call.
     #[non_exhaustive]
     Agent {
+        /// The protocol's error object.
+        error: Box<ErrorObject>,
+        /// The step.
+        diagnosis: Box<Diagnosis>,
+    },
+    /// The window [`Tester::attach`](super::Tester::attach) was given is not the one its spec
+    /// describes, and no step ran.
+    #[non_exhaustive]
+    WindowMismatch {
+        /// The window the scenario is written for.
+        spec: Box<WindowSpec>,
+        /// The window the application has.
+        placement: Box<Placement>,
+        /// The step.
+        diagnosis: Box<Diagnosis>,
+    },
+    /// The target cannot do what the step asked: a gesture an input lane does not send, a method
+    /// the application does not serve. The error names the capability it lacks.
+    #[non_exhaustive]
+    NotSupported {
         /// The protocol's error object.
         error: Box<ErrorObject>,
         /// The step.
@@ -162,6 +185,29 @@ pub enum TestError {
 }
 
 impl TestError {
+    /// The error of a step whose call of the target failed with `error` and names no find.
+    pub(super) fn of_call(error: CallError, diagnosis: Diagnosis) -> Self {
+        let diagnosis = Box::new(diagnosis);
+        match error {
+            CallError::Unanswered {
+                may_have_run,
+                released,
+            } => Self::Unanswered {
+                may_have_run,
+                released,
+                diagnosis,
+            },
+            CallError::Failed(error) if error.code == ErrorCode::NotSupported => {
+                Self::NotSupported { error, diagnosis }
+            }
+            CallError::Failed(error) => Self::Agent { error, diagnosis },
+            other => Self::Agent {
+                error: Box::new(ErrorObject::new(ErrorCode::Platform, other.to_string())),
+                diagnosis,
+            },
+        }
+    }
+
     /// The diagnosis of the step that failed, to fill in before the error is raised.
     pub(crate) fn diagnosis_mut(&mut self) -> &mut Diagnosis {
         match self {
@@ -171,6 +217,8 @@ impl TestError {
             | Self::Unsatisfied { diagnosis, .. }
             | Self::NotSettled { diagnosis, .. }
             | Self::Agent { diagnosis, .. }
+            | Self::WindowMismatch { diagnosis, .. }
+            | Self::NotSupported { diagnosis, .. }
             | Self::AuditFailed { diagnosis, .. }
             | Self::NoRenderObject { diagnosis, .. }
             | Self::RenderObjectCount { diagnosis, .. }
@@ -191,6 +239,8 @@ impl TestError {
             | Self::Unsatisfied { diagnosis, .. }
             | Self::NotSettled { diagnosis, .. }
             | Self::Agent { diagnosis, .. }
+            | Self::WindowMismatch { diagnosis, .. }
+            | Self::NotSupported { diagnosis, .. }
             | Self::AuditFailed { diagnosis, .. }
             | Self::NoRenderObject { diagnosis, .. }
             | Self::RenderObjectCount { diagnosis, .. }
@@ -255,6 +305,16 @@ impl TestError {
                 write!(f, "the application did not settle within {limit:?}")
             }
             Self::Agent { error, .. } => write!(f, "the window answered {error}"),
+            Self::WindowMismatch {
+                spec, placement, ..
+            } => {
+                f.write_str("the scenario is written for another window")?;
+                for (index, difference) in spec.differences(placement).iter().enumerate() {
+                    write!(f, "{} {difference}", if index == 0 { ":" } else { ";" })?;
+                }
+                Ok(())
+            }
+            Self::NotSupported { error, .. } => write!(f, "the target cannot do it: {error}"),
             Self::AuditFailed { report, .. } => {
                 write!(
                     f,

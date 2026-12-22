@@ -615,6 +615,10 @@ fn ended() -> CallError {
 }
 
 impl Connection for Headless<Observed> {
+    fn window(&mut self) -> Result<WindowId, CallError> {
+        Ok(self.window)
+    }
+
     fn call<M: WindowMethod>(&mut self, mut params: M::Params) -> Result<M::Output, CallError> {
         self.raise_paint_panic();
         params.address(self.window);

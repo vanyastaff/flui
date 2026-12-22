@@ -17,7 +17,7 @@
 | TP1 | Протокол: `Connection`, `CallError::Unanswered`, `ClearedBy`, рост словаря | сделана | `crates/flui-protocol/src/client.rs` (`Connection`), `crates/flui-protocol/src/wait.rs` (`ClearedBy`) |
 | TP2 | Рантайм: список причин, ответы на методы, жесты в агенте | сделана | `crates/flui-runtime/tests/main.rs` (модуль `input_lowering`), `crates/flui-runtime/src/agent/dispatch.rs` |
 | TP3 | `Tester` на `Connection` | частично | ядро #3189: `crates/flui-testing/tests/tester_scenario.rs` (`a_read_leaves_the_frame_number_unchanged`); нет: `tests/fixtures/acceptance_app/testing.rs`, `crates/flui-testing/tests/tester.rs` на старом `Tester` |
-| TP4 | `Frame`, жесты, `Unobserved`, `measure`; пилот на `flui-cupertino` | частично | `crates/flui-testing/tests/scenario_frame.rs` (`measure_unobserved_matches_pump_report`), `scenario_macro.rs`, `scenario_window.rs`; `packages/flui-cupertino` без `lay_out`, `LaidOut`, `HeadlessHost`; нет: пометки остальных старых форм, `Tester::attach` и цель `device`, `control_cost` на тестере |
+| TP4 | `Frame`, жесты, `Unobserved`, `measure`; пилот на `flui-cupertino` | частично | `crates/flui-testing/tests/scenario_frame.rs` (`measure_unobserved_matches_pump_report`), `scenario_macro.rs`, `scenario_window.rs`; `packages/flui-cupertino` без `lay_out`, `LaidOut`, `HeadlessHost`; нет: пометки остальных старых форм, `control_cost` на тестере |
 | TP5 | `flui-view` и `flui-rendering`: `Recorder<V>`, `FrameRun::paint()` | сделана | `crates/flui-view/tests/recorder.rs` (`a_recorder_records_each_lifecycle_call_and_runs_its_hooks`) |
 | TP5a | Чтения кадра на уровне рендера, контракты каждого типа | сделана | `RenderReads`, `crates/flui-objects/tests/render_object_harness.rs` (`harness/frame_contracts.rs`) |
 | TP6 | `flui-material`: кнопки и элементы выбора | сделана | `packages/flui-material/tests/{elevated_button,icon_button,floating_action_button,checkbox,switch,radio,chip}.rs` без `lay_out`, `LaidOut`, `HeadlessHost` |
@@ -32,7 +32,7 @@
 | TP15 | Цель `perf` в `flui-widgets` на `measure` | не начата | `crates/flui-widgets/tests/perf.rs` держит `const FRAME`, цель не зовёт `Tester::measure` |
 | TP16 | Доступность и движение, удаление `A11yQuery` | не начата | `A11yQuery` в `crates/flui-testing/src/a11y.rs` и `tests/a11y_query.rs` |
 | TP17 | `HeadlessHost`, `AppRun` и остальные пользователи | не начата | `HeadlessHost` в `crates/flui-system/tests`, `flui-sdk/tests/surface`, `flui-devtools/tests`; типа `AppRun` нет |
-| TP18 | Драйвер и CLI: `Device`, удаление `Window`, `Element`, `Expect` | не начата | в `crates/flui-driver/src` остались `window.rs`, `expect.rs`, `compose.rs`, типа `Device` нет |
+| TP18 | Драйвер и CLI: `Device`, удаление `Window`, `Element`, `Expect` | частично | `Tester::attach` над `Driver` и список на все цели: `crates/flui-driver/tests/device.rs` (`every_scenario_runs_over_the_drivers_connection`), `x11_desktop.rs` (`one_list_of_scenarios_runs_in_the_window_and_through_the_x_server`); нет: в `crates/flui-driver/src` остались `window.rs`, `expect.rs`, `compose.rs`, типа `Device` нет |
 | TP19 | Двойники по швам | не начата | `ScriptedSink`, `HeadlessSink` и двойники окна на месте |
 | TP20 | Золотые снимки | частично | `crates/flui-painting/src/pixels/{golden,run}.rs`, шов `flui_layer::testing::Rasterize`, `Settled::golden` и `Settled::screenshot`, цели `golden` `flui-engine` и фасада (`tests/golden.rs`) с шагом CI; нет: цель `golden` `flui-material`, `flui test --goldens`, перенос `.snap` `flui-objects`, опыты E5 и E10 |
 | TP21 | Устойчивость: `strategy`, `model`, `proptest!` | не начата | модулей `strategy` в китах нет |
@@ -96,8 +96,6 @@ https://github.com/vanyastaff/flui/blob/0afed8f2c168909e9a0a9becab176b2778480a87
     `dispatch_pointer_*` и `PointerScript`, `A11yQuery`, `SignalProbe` и `ProbeRoot`,
     `ScriptedSink` и `HeadlessSink`; недостающие чтения названы в записи ADR-0400 в
     `docs/gaps.md`;
-  - `Tester::attach`, который читает `Placement` окна устройства и отказывает
-    `TestError::WindowMismatch`, и цель `device`, которая гоняет `each` над `Device` (ждут TP18);
   - `flui_testing::control_cost` мерит кучу на голом `HeadlessHost`: на тестере `text_bytes` у
     `raw_button_over_text` растёт с 8 588 до 8 591, и сдвиг базового файла решает владелец;
   - ни одна perf-цель не перешла на `Tester::measure` (TP15);
@@ -232,7 +230,8 @@ https://github.com/vanyastaff/flui/blob/0afed8f2c168909e9a0a9becab176b2778480a87
   переезжают из `crates/flui-driver/ARCHITECTURE.md` в `flui-painting`; клиент агента в
   `flui-cli` заменён на `Device`, его пункт в `docs/gaps.md` снят; нативным раннерам, ещё не
   собирающим половину хоста, заводится пункт в `docs/gaps.md` и строка в
-  `crates/flui-native/platform-parity.toml`; первый пример с целью `device`, которую ночные
+  `crates/flui-native/platform-parity.toml`; `scenarios::gallery` и остальные сценарии драйвера
+  переносятся в `scenarios!`, а первый пример получает цель `device`, которую ночные
   платформенные прогоны запускают через `each::<Device>`. Спека `flui-driver` правится тем же PR.
 - **Проверка:** nextest драйвера, CLI и `flui-painting` с тестом живого агента;
   `rg -w 'ElementLocator|SoftExpect' --glob '*.rs'` и `rg 'Launch::headless' --glob '*.rs'` = 0;

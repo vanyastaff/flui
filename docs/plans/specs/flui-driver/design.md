@@ -450,7 +450,7 @@ fn increments<C: Connection>(t: &mut Tester<C>) {
 flui::testing::scenarios! { root: counter, window: WindowSpec::phone(), [increments] }  // headless tests, and `each`
 
 // a crate's `device` target: the same functions against a launched app, through `each`
-let mut t = Tester::attach(Device::launch(Launch::executable(exe))?, spec)?;  // or Launch::cargo_example
+let mut t = Tester::attach(Device::launch(Launch::executable(exe))?, spec);  // or Launch::cargo_example
 increments(&mut t);
 ```
 
@@ -478,8 +478,9 @@ described (`Driver`, `Window`, `Element`, `ElementLocator`, `expect`, `expect_so
   default and never a client-side poll loop. `Tester::checks` collects soft failures into the
   `Tester`'s report.
 - `Tester::attach(device, spec)` takes a `WindowSpec` (size, platform convention, scale, safe
-  area). A `Device` checks its window against it and refuses another with
-  `TestError::WindowMismatch`: a scenario fixes its window (F9).
+  area). It checks the window's placement against it and refuses another with
+  `TestError::WindowMismatch`: a scenario fixes its window (F9). `Tester::try_attach` returns the
+  error, and a spec that names no platform convention is met by a window of any.
 - `Launch` describes the target and artifact (exe, `.app`, `.apk`, wasm bundle). It has no headless
   view factory: a headless run is `Tester::mount`. Building is not the driver's business:
   `flui drive launch` and the xtask scenarios use `flui-cli`'s per-target build pipeline.

@@ -374,30 +374,11 @@ impl<C: Target> Tester<C> {
     /// The step's error for a call of the target that failed and names no find: an unanswered
     /// call poisons the tester.
     pub(super) fn failed(&mut self, step: &Step, error: CallError) -> TestError {
-        match error {
-            CallError::Unanswered {
-                may_have_run,
-                released,
-            } => {
-                self.report.unanswered(step.verb, may_have_run);
-                TestError::Unanswered {
-                    may_have_run,
-                    released,
-                    diagnosis: Box::new(self.diagnosis(step, Vec::new(), Vec::new())),
-                }
-            }
-            CallError::Failed(object) => TestError::Agent {
-                diagnosis: Box::new(self.diagnosis(step, Vec::new(), Vec::new())),
-                error: object,
-            },
-            other => TestError::Agent {
-                error: Box::new(flui_protocol::error::ErrorObject::new(
-                    ErrorCode::Platform,
-                    other.to_string(),
-                )),
-                diagnosis: Box::new(self.diagnosis(step, Vec::new(), Vec::new())),
-            },
+        if let CallError::Unanswered { may_have_run, .. } = error {
+            self.report.unanswered(step.verb, may_have_run);
         }
+        let diagnosis = self.diagnosis(step, Vec::new(), Vec::new());
+        TestError::of_call(error, diagnosis)
     }
 }
 
@@ -586,8 +567,8 @@ impl<C: Connection> Tester<C> {
     ///
     /// # Errors
     ///
-    /// As [`Self::try_tap`], and [`TestError::Agent`] with `not_supported` when the policy
-    /// requires the semantic path.
+    /// As [`Self::try_tap`], and [`TestError::NotSupported`] when the policy requires the
+    /// semantic path.
     #[track_caller]
     pub fn try_secondary_tap(&mut self, find: &Find<One>) -> Result<(), TestError> {
         let step = self.step("secondary_tap", Location::caller());
@@ -1196,7 +1177,8 @@ impl<C: Target> Tester<C> {
                 skipped: Some(skipped),
             };
         }
-        let unpassed = self.connection.end(&EndChecks::default());
+        let checks = self.connection.checks();
+        let unpassed = self.connection.end(&checks);
         TestReport {
             unpassed,
             soft,

@@ -71,7 +71,9 @@ impl ViewState<Controls> for ControlsState {
                         .on_pointer_up(move |ctx, _| subscribed.update(ctx, |on| *on = !*on))
                         .child(SizedBox::new(160.0, 40.0)),
                 ),
-            RawTextField::new(self.comment.clone()).identifier("comment"),
+            Semantics::new()
+                .label("Comment")
+                .child(RawTextField::new(self.comment.clone()).identifier("comment")),
             Semantics::new()
                 .identifier("pad")
                 .label(format!("Pad: {}", presses.get(ctx)))

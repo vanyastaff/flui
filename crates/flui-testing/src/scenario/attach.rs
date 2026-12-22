@@ -1,0 +1,220 @@
+//! [`Tester::attach`]: a test over a window that was opened elsewhere, an application on a device
+//! among them (ADR-0400 §1). The scenario stays the one its headless `#[test]` runs: attaching
+//! checks that the window is the one it was written for, and adds no verb.
+
+use std::panic::Location;
+
+use flui_protocol::client::{CallError, Connection};
+use flui_protocol::method::WindowPlacement;
+use flui_protocol::session::WindowParams;
+
+use super::error::{Diagnosis, TestError};
+use super::tester::Tester;
+use super::window::WindowSpec;
+
+impl<C: Connection> Tester<C> {
+    /// Drive the window `connection` holds, which `spec` describes: its size, its scale, its safe
+    /// area, and the platform it follows when the spec names one. A window that is another is
+    /// refused before the first step, since a scenario run in a window it was not written for
+    /// proves nothing about the one it was: a target that is out of reach at 640 by 480 was not
+    /// at 800 by 600.
+    ///
+    /// A spec that names no platform is met by a window of any, so one scenario runs on every
+    /// target its [`each`](crate::scenarios) visits.
+    ///
+    /// The verbs are the ones a [mounted](Tester::mount) tester has over any [`Connection`]. The
+    /// virtual clock's and the frame's are not among them: a device's frames are its own.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::try_attach`] fails.
+    #[track_caller]
+    #[must_use]
+    pub fn attach(connection: C, spec: WindowSpec) -> Self {
+        match Self::try_attach(connection, spec) {
+            Ok(tester) => tester,
+            Err(error) => error.raise(),
+        }
+    }
+
+    /// [`attach`](Self::attach), for a window that may not be the spec's.
+    ///
+    /// # Errors
+    ///
+    /// [`TestError::WindowMismatch`] when the window is not the one `spec` describes, naming each
+    /// fact that differs; [`TestError::Agent`] when the application showed no window, and
+    /// [`TestError::Unanswered`] when it did not say what its window is. The connection is
+    /// released with the error, so an application it launched ends.
+    #[track_caller]
+    pub fn try_attach(mut connection: C, spec: WindowSpec) -> Result<Self, TestError> {
+        let caller = Location::caller();
+        let placement = connection
+            .window()
+            .and_then(|window| connection.call::<WindowPlacement>(WindowParams::new(window)));
+        let placement = match placement {
+            Ok(placement) => placement,
+            Err(error) => return Err(unplaced(&connection, caller, error)),
+        };
+        let mut tester = Self::over(connection, placement.window);
+        if spec.differences(&placement).is_empty() {
+            return Ok(tester);
+        }
+        let (step, _running) = tester.begin("attach", caller);
+        Err(TestError::WindowMismatch {
+            spec: Box::new(spec),
+            placement: Box::new(placement),
+            diagnosis: Box::new(tester.diagnosis(&step, Vec::new(), Vec::new())),
+        })
+    }
+}
+
+/// The error of an attach whose connection could not say what its window is: there is no window
+/// to read, so the diagnosis holds the clock alone.
+fn unplaced(
+    connection: &impl Connection,
+    caller: &'static Location<'static>,
+    error: CallError,
+) -> TestError {
+    let reading = connection.now();
+    TestError::of_call(
+        error,
+        Diagnosis {
+            step: 1,
+            verb: "attach",
+            caller,
+            frame: reading.frame,
+            time: reading.time,
+            candidates: Vec::new(),
+            outline: "(no window was attached)".to_owned(),
+            unsettled: Vec::new(),
+            journal: Vec::new(),
+            capture: None,
+            registration: None,
+        },
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use flui_foundation::geometry::{DevicePixelRatio, EdgeInsets};
+    use flui_platform::TargetPlatform;
+    use flui_protocol::client::CallError;
+    use flui_protocol::error::{ErrorCode, ErrorObject};
+    use flui_widgets::{RawTextField, Text, TextEditingController};
+
+    use super::super::headless::Headless;
+    use super::super::matcher::exists;
+    use super::super::testing::{FramelessConnection, RecordingConnection, WindowlessConnection};
+    use super::super::window::{TestWindow, WindowSpec};
+    use super::super::{TestError, find};
+    use super::Tester;
+
+    fn hello(spec: WindowSpec) -> Headless {
+        Headless::mount(Text::new("Hello"), &TestWindow::new(spec))
+    }
+
+    /// A tester attached to the window its spec describes runs a scenario as a mounted one does,
+    /// on whatever platform the window is when the spec names none.
+    #[test]
+    fn a_window_that_is_the_specs_is_driven() {
+        let written = WindowSpec::new(390, 844);
+        for platform in TargetPlatform::ALL {
+            let mut t = Tester::attach(hello(written.platform(platform)), written);
+            t.expect(&find::text("Hello"), exists());
+            t.finish();
+        }
+    }
+
+    /// A window that differs from the spec in one fact is refused, and the refusal names that
+    /// fact alone, with what the window has and what the spec fixes.
+    #[test]
+    fn a_window_that_is_another_is_refused_by_the_fact_that_differs() {
+        let spec = WindowSpec::new(390, 844)
+            .platform(TargetPlatform::iOS)
+            .safe_area(EdgeInsets::new(47.0, 0.0, 34.0, 0.0));
+        let twice = DevicePixelRatio::try_new(2.0).expect("2 is a screen's ratio");
+        let table = [
+            (
+                WindowSpec::new(390, 800)
+                    .platform(TargetPlatform::iOS)
+                    .safe_area(EdgeInsets::new(47.0, 0.0, 34.0, 0.0)),
+                ": its size is 390 x 800, not 390 x 844\n",
+            ),
+            (spec.scale(twice), ": its scale is 2, not 1\n"),
+            (
+                spec.platform(TargetPlatform::Android),
+                ": it follows the conventions of android, not of ios\n",
+            ),
+            (
+                spec.safe_area(EdgeInsets::ZERO),
+                ": its safe area is top 0, right 0, bottom 0, left 0, \
+                 not top 47, right 0, bottom 34, left 0\n",
+            ),
+        ];
+        for (window, named) in table {
+            let refused = Tester::try_attach(hello(window), spec)
+                .expect_err("the window is not the one the scenario is written for");
+            assert!(
+                matches!(refused, TestError::WindowMismatch { .. }),
+                "{refused:?}"
+            );
+            let shown = refused.to_string();
+            assert!(shown.contains(named), "{shown} does not name {named}");
+        }
+        Tester::attach(hello(spec), spec).finish();
+    }
+
+    /// An application that showed no window is no tester: each way the connection fails is its
+    /// own error, which says the attach failed and where.
+    #[test]
+    fn a_connection_without_a_window_is_refused_with_its_own_error() {
+        let refusal = |code| CallError::failed(ErrorObject::new(code, "no window"));
+        let attach = |error| {
+            Tester::try_attach(WindowlessConnection::new(error), WindowSpec::default())
+                .expect_err("there is no window to drive")
+        };
+        let missing = attach(refusal(ErrorCode::NotFound));
+        assert!(matches!(missing, TestError::Agent { .. }), "{missing:?}");
+        assert_eq!(missing.diagnosis().verb, "attach");
+        assert_eq!(missing.diagnosis().caller.file(), file!());
+        let unable = attach(refusal(ErrorCode::NotSupported));
+        assert!(
+            matches!(unable, TestError::NotSupported { .. }),
+            "{unable:?}"
+        );
+        let silent = attach(CallError::Unanswered {
+            may_have_run: false,
+            released: true,
+        });
+        assert!(
+            matches!(
+                silent,
+                TestError::Unanswered {
+                    may_have_run: false,
+                    released: true,
+                    ..
+                }
+            ),
+            "{silent:?}"
+        );
+    }
+
+    /// The end of a test asks its connection the checks the connection says it can make: a field
+    /// nobody named fails the end of a test in process, and the end of a test over a connection
+    /// that audits nothing releases it and passes.
+    #[test]
+    fn an_end_is_judged_by_the_checks_its_connection_can_make() {
+        let unnamed = || {
+            Headless::mount(
+                RawTextField::new(TextEditingController::new()),
+                &TestWindow::default(),
+            )
+        };
+        let spec = WindowSpec::default();
+        let report = Tester::attach(RecordingConnection::new(unnamed()), spec)
+            .try_finish()
+            .expect_err("the audit finds the field");
+        assert!(!report.unpassed.is_empty(), "{report}");
+        Tester::attach(FramelessConnection::new(unnamed()), spec).finish();
+    }
+}

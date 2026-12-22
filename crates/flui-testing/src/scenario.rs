@@ -34,6 +34,7 @@
 //! t.expect(&find::text("Hello"), exists());
 //! ```
 
+mod attach;
 pub(crate) mod capture;
 mod clock;
 mod error;

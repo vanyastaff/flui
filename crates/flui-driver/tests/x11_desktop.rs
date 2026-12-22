@@ -323,6 +323,22 @@ fn failed(report: &Report) -> Vec<&flui_driver::protocol::report::Check> {
         .collect()
 }
 
+/// The scenarios the headless tests run pass unchanged in the app's own window: through the
+/// agent's synthetic input, and through the X server's, as a person's hand sends it.
+#[test]
+fn one_list_of_scenarios_runs_in_the_window_and_through_the_x_server() {
+    let Some(desktop) = Desktop::start() else {
+        return;
+    };
+    for path in [InputPath::Synthetic, InputPath::Os] {
+        crate::device::run_each(|| {
+            desktop
+                .session("controls")
+                .with_input_policy(InputPolicy::require(path))
+        });
+    }
+}
+
 #[test]
 fn at_spi_reads_and_invokes_the_app_as_a_screen_reader_does() {
     let Some(desktop) = Desktop::start() else {
