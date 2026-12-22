@@ -949,16 +949,11 @@ mod input {
     use crate::owner::android::{ActivityRef, ActivityWindow, ActivityWindowId};
 
     /// The key presses an input method's editor action arrives as: Enter
-    /// pressed and released at `uptime_ms`, whatever the action. The field
+    /// pressed and released at `time`, whatever the action. The field
     /// acts on Enter by the action its status names (a Next field moves the
     /// focus on), as it does on every host.
-    fn editor_action_keys(uptime_ms: i64) -> [flui_platform::PlatformInput; 2] {
+    fn editor_action_keys(time: flui_platform::EventTime) -> [flui_platform::PlatformInput; 2] {
         use flui_platform::input::keyboard::{Code, Key, KeyEvent, KeyPress, KeyState, NamedKey};
-        let time = flui_platform::EventTime::from_nanos(
-            u64::try_from(uptime_ms)
-                .unwrap_or(0)
-                .saturating_mul(1_000_000),
-        );
         [KeyState::Down(KeyPress::First), KeyState::Up].map(|state| {
             flui_platform::PlatformInput::Keyboard(KeyEvent::new(
                 state,
@@ -1046,7 +1041,7 @@ mod input {
         /// The action is for the field the view edits now, on the Java main
         /// thread: one whose focus moved on before the owner's turn would
         /// submit another field, so it is dropped.
-        fn editor_action(&self, _action: i32, uptime_ms: i64) -> InputMethodReply {
+        fn editor_action(&self, _action: i32, time: flui_platform::EventTime) -> InputMethodReply {
             let base = self.mirror.lock().current_base();
             InputMethodReply {
                 composing: None,
@@ -1056,7 +1051,7 @@ mod input {
                     }
                     // The action arrives as Enter, which a field answers as it
                     // answers a keyboard's.
-                    for key_input in editor_action_keys(uptime_ms) {
+                    for key_input in editor_action_keys(time) {
                         window.delivery().dispatch_input(key_input);
                     }
                 }),

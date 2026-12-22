@@ -34,7 +34,7 @@ use flui_platform::transfer::data::{
 use flui_platform::transfer::drag::{
     DragError, DragSessionKey, OsDragEnd, OsDragRequest, OsDragStart, OsDragTerms, ProcessNonce,
 };
-use flui_platform::{DispatchEventResult, WindowOptions};
+use flui_platform::{DispatchEventResult, EventTime, WindowOptions};
 use flui_platform::{DragDropEvent, PlatformInput};
 use flui_testing::text_store_kit::InMemoryTextStore;
 use wasm_bindgen::prelude::*;
@@ -96,7 +96,7 @@ function dispatch(event) {
     document.body.addEventListener(event.type, ancestor);
     canvas().dispatchEvent(event);
     document.body.removeEventListener(event.type, ancestor);
-    return [event.defaultPrevented, reached, event.timeStamp];
+    return [event.defaultPrevented, reached];
 }
 export function wheel(ctrl, mode, dx, dy, x, y) {
     return dispatch(new WheelEvent('wheel', {
@@ -545,14 +545,12 @@ fn started() -> Started {
 struct Dispatched {
     prevented: bool,
     reached_ancestor: bool,
-    time_ns: u64,
 }
 
 fn dispatched(values: &[f64]) -> Dispatched {
     Dispatched {
         prevented: values[0] != 0.0,
         reached_ancestor: values[1] != 0.0,
-        time_ns: (values[2] * 1_000_000.0) as u64,
     }
 }
 
@@ -824,7 +822,7 @@ async fn a_ctrl_wheel_pinch_reaches_the_application_as_a_pan_zoom() {
     );
     assert_eq!(
         end[0].3,
-        last.time_ns + 120_000_000,
+        steps[2].3 + 120_000_000,
         "stamped with the deadline: the last step plus the gap"
     );
 }
@@ -2180,6 +2178,49 @@ fn the_window_keeps_its_canvas_and_hosts_in_order_and_takes_them_out() {
     fresh_canvas();
 }
 
+/// Every input is stamped when the browser made its event, on the timeline the
+/// frames and the owner's own readings are on: the page was open for a while
+/// before that timeline began, and no stamp carries the difference.
+#[wasm_bindgen_test]
+fn an_input_is_stamped_on_the_timeline_the_owner_reads() {
+    /// What a browser rounds its clocks to, with a margin.
+    const ROUNDING: Duration = Duration::from_millis(1);
+    let window = CanvasWindow::open();
+    let before = EventTime::now();
+    pointer_at("pointerdown", 2, "touch", 0, 1, 40.0, 30.0);
+    pointer_at("pointerup", 2, "touch", 0, 0, 40.0, 30.0);
+    wheel(false, 0, 0.0, 40.0, 50.0, 30.0);
+    wheel(true, 0, 0.0, -10.5, 40.0, 30.0);
+    gesture("gesturestart", 1.0, 0.0, 40.0, 30.0);
+    assert!(focus_canvas(), "the canvas takes the focus");
+    key_at_focus("a", None);
+    let after = EventTime::now();
+    let stamps: Vec<(&str, EventTime)> = window
+        .seen
+        .borrow()
+        .iter()
+        .filter_map(|input| match input {
+            PlatformInput::Pointer(PointerEvent::Down(press)) => Some(("press", press.sample.time)),
+            PlatformInput::Pointer(PointerEvent::Scroll(scroll)) => Some(("scroll", scroll.time)),
+            PlatformInput::Pointer(PointerEvent::PanZoom(gesture)) => Some(("pinch", gesture.time)),
+            PlatformInput::Keyboard(key) => Some(("key", key.time)),
+            _ => None,
+        })
+        .collect();
+    for kind in ["press", "scroll", "pinch", "key"] {
+        assert!(
+            stamps.iter().any(|(seen, _)| *seen == kind),
+            "no {kind}: {stamps:?}"
+        );
+    }
+    for (kind, time) in stamps {
+        assert!(
+            time + ROUNDING >= before && time <= after + ROUNDING,
+            "a {kind} at {time:?}, made between {before:?} and {after:?}"
+        );
+    }
+}
+
 /// A frame request carries the browser's own frame time, not the moment the callback ran: a frame
 /// the page's thread was held for before the backend's callback sees a vsync that old. Each frame asks
 /// for the next, as a running animation does: the backend produces a frame only when one is asked for.
@@ -2191,7 +2232,7 @@ async fn an_animation_frame_request_is_stamped_with_the_browsers_frame_time() {
     let seen = Rc::new(RefCell::new((0_usize, Duration::ZERO)));
     let (record, window) = (Rc::clone(&seen), Rc::clone(&canvas.window));
     canvas.handler.react_to_frame(move |request| {
-        let now = flui_platform::EventTime::from_nanos(flui_native::event_timestamp_ns());
+        let now = EventTime::now();
         let mut seen = record.borrow_mut();
         seen.0 += 1;
         if seen.0 == 2 {

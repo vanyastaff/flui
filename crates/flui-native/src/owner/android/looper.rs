@@ -453,7 +453,7 @@ impl AndroidLoop {
 
     /// Deliver the cancellations of the contacts the input ended to the
     /// window, if there is one.
-    fn end_input_contacts(&self, events: Vec<flui_platform::PlatformInput>) {
+    fn end_input_contacts(&self, events: super::EventInputs) {
         let window = self.window.borrow().clone();
         if let Some(window) = window {
             for event in events {

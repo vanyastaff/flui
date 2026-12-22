@@ -600,33 +600,46 @@ impl PointerMove {
     /// Returns the mapper's first error without publishing a partial movement.
     pub fn try_map_positions<E>(
         &self,
-        mut map: impl FnMut(PointerPosition) -> Result<PointerPosition, E>,
+        map: impl FnMut(PointerPosition) -> Result<PointerPosition, E>,
     ) -> Result<Self, E> {
-        let mut sample = |mut sample: PointerSample| {
+        let mut mapped = Self::new(self.pointer, self.buttons, self.current);
+        self.try_map_positions_into(&mut mapped, map)?;
+        Ok(mapped)
+    }
+
+    /// [`try_map_positions`](Self::try_map_positions) into a movement kept
+    /// from an earlier conversion, whose history buffers it reuses: a
+    /// conversion that needs no more room than they have allocates nothing.
+    ///
+    /// # Errors
+    /// Returns the mapper's first error; `into` then holds part of the
+    /// conversion and is only fit for another.
+    pub fn try_map_positions_into<E>(
+        &self,
+        into: &mut Self,
+        mut map: impl FnMut(PointerPosition) -> Result<PointerPosition, E>,
+    ) -> Result<(), E> {
+        into.coalesced.clear();
+        into.predicted.clear();
+        let mut mapped = |sample: &PointerSample| {
+            let mut sample = *sample;
             sample.position = map(sample.position)?;
             Ok(sample)
         };
-        let current = sample(self.current)?;
-        let coalesced = self
-            .coalesced
-            .iter()
-            .copied()
-            .map(&mut sample)
-            .collect::<Result<Vec<_>, E>>()?;
-        let predicted = self
-            .predicted
-            .iter()
-            .copied()
-            .map(sample)
-            .collect::<Result<Vec<_>, E>>()?;
-        Ok(Self {
-            pointer: self.pointer,
-            buttons: self.buttons,
-            modifiers: self.modifiers,
-            current,
-            coalesced,
-            predicted,
-        })
+        into.pointer = self.pointer;
+        into.buttons = self.buttons;
+        into.modifiers = self.modifiers;
+        into.current = mapped(&self.current)?;
+        for (from, to) in [
+            (&self.coalesced, &mut into.coalesced),
+            (&self.predicted, &mut into.predicted),
+        ] {
+            to.reserve_exact(from.len());
+            for sample in from {
+                to.push(mapped(sample)?);
+            }
+        }
+        Ok(())
     }
 
     /// Fold an earlier movement's measured readings into this dispatch.

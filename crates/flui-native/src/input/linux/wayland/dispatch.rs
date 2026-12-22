@@ -657,11 +657,7 @@ impl SeatInput {
     /// recording each user input in `last_input`; the seats' text inputs are
     /// `texts`.
     pub(crate) fn new(last_input: LastInput, texts: Rc<dyn SeatText>) -> Self {
-        let clock = NativeClock::new(
-            EventTime::from_nanos(event_timestamp_ns()),
-            monotonic(),
-            None,
-        );
+        let clock = NativeClock::anchored(monotonic(), None);
         let shared = Shared {
             recorder: Rc::default(),
             objects: RefCell::default(),
