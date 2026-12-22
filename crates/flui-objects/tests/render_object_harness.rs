@@ -14257,6 +14257,15 @@ fn harness_viewport_reports_what_its_offset_raises() {
             !run.pump().painted,
             "{kind:?}: a callback of a refused registration wakes nothing"
         );
+
+        let last = Rc::new(ViewportCallbacks::default());
+        kind.replace_offset(&mut run, ObservedViewportOffset::new(last.clone()));
+        last.fail_remove.set(true);
+        assert_eq!(
+            raised(|| drop(run)),
+            "viewport cancellation",
+            "{kind:?}: releasing"
+        );
     }
 }
 
