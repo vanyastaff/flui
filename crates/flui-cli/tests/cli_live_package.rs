@@ -99,7 +99,7 @@ impl Device {
             assert!(
                 Instant::now() < deadline,
                 "no {what} within {SETTLE:?}; on screen: {nodes:#?}\n{}",
-                self.adb(&["logcat", "-d", "-t", "400"])
+                self.adb(&["logcat", "-d", "-t", "2000", "AconfigPackage:S", "*:I"])
             );
             std::thread::sleep(Duration::from_secs(1));
         }
