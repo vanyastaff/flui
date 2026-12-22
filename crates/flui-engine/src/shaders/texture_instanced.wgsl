@@ -350,8 +350,8 @@ fn sampledImage(in: VertexOutput) -> vec4<f32> {
 // The clip lookup discards a fragment it excludes outright, and nothing here
 // discards another: a transparent texel is a write, because a blend mode that
 // replaces the destination (`Clear`, `Src`, `SrcIn`, ...) changes the pixels its
-// source left transparent. A second `discard` after the lookup would also fail
-// FXC's optimiser on Direct3D 12.
+// source left transparent. A second `discard` on the lookup's answer would also be an
+// internal error of FXC, which optimises a release build's shaders on Direct3D 12.
 fn fold_clip(source: vec4<f32>, in: VertexOutput) -> vec4<f32> {
     var tex_color = source;
 

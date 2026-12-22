@@ -744,11 +744,14 @@ splice. Tests: `a_grid_follows_the_rest_frame`, `two_expressions_of_one_edge_fit
   `a_draw_of_any_kind_is_cut_at_the_contour_of_a_rounded_clip_without_a_slot`).
 - **A scaled attachment resamples geometry** in its own sample domain instead of resizing a
   root-resolution mask.
-- **Shared clip helpers compile under optimised FXC.** They initialise their results, use one
-  return path and take derivatives before the terminal discard
-  (`optimized_fxc_tessellated_clip_readback`, a Windows DX12 row of
-  `surface_selection_and_layer_compositing_read_back_as_specified`, run without the DEBUG flag
-  that would hide the failure).
+- **Every pipeline compiles under optimised FXC**, which a release build on Direct3D 12 uses; a
+  debug build asks for no optimisation, so it never shows a pipeline only the optimiser refuses
+  (`a_release_build_makes_every_pipeline_on_direct3d_12`, on Windows, builds the whole key space
+  without the DEBUG flag). The shared clip helpers initialise their results, use one return path
+  and take derivatives before their terminal discard
+  (`optimized_fxc_tessellated_clip_readback`, a row of
+  `surface_selection_and_layer_compositing_read_back_as_specified`), and a texture's shader discards
+  nothing of its own on their answer: a second discard there is an internal error of the compiler.
 
 Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
 `grouped_clip_prefix_and_destructive_coverage`.
@@ -1130,8 +1133,9 @@ and a glyph run is a primitive family of the segment.
   unbounded layer's region is the clip. A mode whose `keeps_destination_under_transparent_source()`
   is false changes every pixel of the region, so an empty `Clear` layer still composites. Under a
   rotation or skew the composite runs over the bounding box with the local bounds as a hard clip.
-  Composite quads are not anti-aliased: a pixel is in when its centre is. Destination-replacing
-  pipelines write transparent texels (`replaces_destination` in `pipelines/textures.rs`). A
+  Composite quads are not anti-aliased: a pixel is in when its centre is. A composite writes the
+  transparent texels too, and only the clip lookup discards (`fold_clip` in
+  `shaders/texture_instanced.wgsl`). A
   transform with depth terms is flattened, and one with a perspective row draws its subtree
   through a projective image-filter group
   ([ADR-0437](../../docs/adr/ADR-0437-a-transform-layer-with-a-perspective-row-draws-its-subtree-offscreen-and-composites-it-through-a-per-fragment-projective-resample.md)).
