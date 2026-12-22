@@ -204,12 +204,8 @@ async fn exchange(
             return;
         }
     };
-    let declared = headers
-        .get("content-length")
-        .and_then(HeaderValue::to_str)
-        .and_then(|length| length.trim().parse::<u64>().ok());
-    if declared.is_some_and(|length| length > limit) {
-        let _ = head_tx.send(Err(HttpError::TooLarge { limit }));
+    if let Err(error) = request.admit_head(status, &headers) {
+        let _ = head_tx.send(Err(error));
         return;
     }
     let (body_tx, body_rx) = mpsc::channel(BODY_CHUNKS_IN_FLIGHT);

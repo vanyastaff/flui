@@ -60,6 +60,8 @@ pub(crate) use clipboard::admit_payload_bytes;
 pub(crate) use clipboard::owned_text;
 #[cfg(windows)]
 pub(crate) use clipboard::text_fits;
+#[cfg(any(x11_host, test))]
+pub(crate) use clipboard::text_read_as_payload;
 #[cfg(any(windows, target_os = "android", target_os = "macos", target_os = "ios"))]
 pub(crate) use clipboard::{ClearDecision, ExpiringRecord};
 pub use clipboard::{

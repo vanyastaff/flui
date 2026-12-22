@@ -5,9 +5,9 @@
 //! requests one at a time in the order they were made, and answers each
 //! through its resolver. The owner thread only queues: it never waits for
 //! another process. The queue is bounded twice, by [`MAX_WAITING`] requests
-//! and [`MAX_QUEUED_BYTES`] of write text, and a request past either is
-//! refused [`ClipboardError::Unavailable`] at once; a request that waited
-//! past `clipboard::patience`'s bound for its turn is refused
+//! and [`MAX_QUEUED_BYTES`] of writes, and a request past either is refused
+//! [`ClipboardError::Unavailable`] at once; a request that waited past
+//! `clipboard::patience`'s bound for its turn is refused
 //! [`ClipboardError::Timeout`] without an attempt. A request the thread can
 //! no longer serve answers [`ClipboardError::Gone`].
 //!
@@ -46,7 +46,6 @@
 
 use std::mem::ManuallyDrop;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
@@ -87,6 +86,7 @@ use windows::{
 };
 
 use crate::clipboard::patience::{OpenAttempts, Waiting};
+use crate::clipboard::queued::{QueuedBytes, Reservation};
 use crate::host::{
     ClearDecision, ExpiredClear, ExpiredEntry, ExpiringRecord, NativeClipboard, admit_text,
     host_text, text_fits,
@@ -271,42 +271,6 @@ struct Turn {
     _reserved: Option<Reservation>,
 }
 
-/// The most bytes of write text the queue holds at once, besides a write
-/// that comes to an empty queue, which is taken whatever its size: the
-/// host keeps no size limit of its own on a write. Past it a write is
-/// refused [`ClipboardError::Unavailable`], which a retry once the queue
-/// drains can fix.
-const MAX_QUEUED_BYTES: usize = crate::host::MAX_TEXT;
-
-/// The bytes of one queued write, counted in the queue's total until it
-/// drops.
-struct Reservation {
-    queued: &'static AtomicUsize,
-    bytes: usize,
-}
-
-impl Reservation {
-    /// Count `bytes` more in `queued`, or `None` past [`MAX_QUEUED_BYTES`].
-    fn try_new(queued: &'static AtomicUsize, bytes: usize) -> Option<Self> {
-        queued
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |held| {
-                if held == 0 {
-                    return Some(bytes);
-                }
-                held.checked_add(bytes)
-                    .filter(|total| *total <= MAX_QUEUED_BYTES)
-            })
-            .ok()?;
-        Some(Self { queued, bytes })
-    }
-}
-
-impl Drop for Reservation {
-    fn drop(&mut self) {
-        self.queued.fetch_sub(self.bytes, Ordering::AcqRel);
-    }
-}
-
 impl Task {
     /// Run the task in the open `session`, against the thread's record of
     /// the last expiring entry that landed. A write that landed returns its
@@ -394,13 +358,7 @@ fn submit_accepted_at(task: Task, answer: Answer, accepted: Instant) {
     };
     let reserved = match &task {
         Task::Write(write) => {
-            let extra: usize = write
-                .payloads()
-                .iter()
-                .map(|p| usize::try_from(p.byte_len()).unwrap_or(usize::MAX))
-                .fold(0usize, usize::saturating_add);
-            let total = write.as_text().len().saturating_add(extra);
-            let Some(reserved) = Reservation::try_new(&thread.queued_bytes, total) else {
+            let Some(reserved) = thread.queued_bytes.reserve(write) else {
                 return refuse(answer, ClipboardError::Unavailable);
             };
             Some(reserved)
@@ -440,8 +398,8 @@ fn refuse(answer: Owed, error: ClipboardError) {
 struct ClipboardThread {
     requests: mpsc::SyncSender<Request>,
     wake: Arc<OwnedHandle>,
-    /// The bytes of write text queued and not yet answered.
-    queued_bytes: AtomicUsize,
+    /// The bytes of the writes queued and not yet answered.
+    queued_bytes: QueuedBytes,
 }
 
 impl ClipboardThread {
@@ -502,7 +460,7 @@ impl ClipboardThread {
             Ok(Ok(())) => Some(Self {
                 requests,
                 wake,
-                queued_bytes: AtomicUsize::new(0),
+                queued_bytes: QueuedBytes::default(),
             }),
             Ok(Err(error)) => {
                 tracing::error!(%error, "failed to create the clipboard owner window");

@@ -1324,7 +1324,13 @@ impl WindowProc {
                         // The pointer the window holds follows its client
                         // area, a lock at its pixel of it.
                         ctx.hold_again(hwnd);
-                        ctx.publish_window_state(hwnd);
+                        // Not published here: the `WM_SIZE` that says the mode
+                        // comes after this message, so a maximize would be
+                        // reported as a normal window at the maximized
+                        // rectangle, and a restore as a maximized one at the
+                        // normal rectangle. The position change both messages
+                        // come from publishes once they are done.
+                        ctx.snapshot.invalidate();
                     }
 
                     LRESULT(0)

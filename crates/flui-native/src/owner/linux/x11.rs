@@ -1433,18 +1433,12 @@ fn before_wait<S: WaitSource>(
     Ok(BeforeWait::Sleep)
 }
 
-/// How long the loop waits for `deadline` at `now`: rounded up to the
-/// millisecond, so a deadline a fraction of one away is not a busy wait, and
-/// `None`, no limit, for one too far away to be told.
+/// How long the loop waits for `deadline` at `now`, to the nanosecond:
+/// `ppoll` never returns before its time, so nothing is rounded up to avoid
+/// a busy wait, and a frame of a 144 Hz display (6.94 ms) is not waited for
+/// as 7. `None`, no limit, for a deadline too far away to be told.
 fn poll_timeout(deadline: web_time::Instant, now: web_time::Instant) -> Option<Timespec> {
-    wait_for(deadline.saturating_duration_since(now))
-}
-
-/// [`poll_timeout`] for what remains until the deadline.
-fn wait_for(remaining: std::time::Duration) -> Option<Timespec> {
-    let millis = remaining.as_nanos().div_ceil(1_000_000);
-    let rounded = std::time::Duration::from_millis(u64::try_from(millis).ok()?);
-    Timespec::try_from(rounded).ok()
+    Timespec::try_from(deadline.saturating_duration_since(now)).ok()
 }
 
 /// The loop's end, run as `run` returns or unwinds: the owner stops admitting
@@ -1658,8 +1652,8 @@ mod tests {
     use x11rb::protocol::xinput::ButtonPressEvent;
 
     use super::{
-        BeforeWait, MAX_TURN_EVENTS, TurnEvent, WaitSource, before_wait, fold_motions, turn_events,
-        wait_for,
+        BeforeWait, MAX_TURN_EVENTS, TurnEvent, WaitSource, before_wait, fold_motions,
+        poll_timeout, turn_events,
     };
 
     /// A window of `platform` and its X id. Hidden: the server is other
@@ -2438,28 +2432,25 @@ mod tests {
         }
     }
 
-    /// The wait for a deadline is rounded up to the millisecond, never down to
-    /// a busy wait, and a deadline beyond what `poll` can be told is no limit.
+    /// The wait for a deadline is what is left until it, no part of a
+    /// millisecond added: at 144 Hz one added to each wait is a frame lost
+    /// every few. A deadline that passed is no wait.
     #[test]
-    fn the_wait_for_a_deadline_rounds_up_to_the_millisecond() {
-        let millis = |wait: Option<rustix::event::Timespec>| {
-            wait.map(|wait| wait.tv_sec * 1_000 + wait.tv_nsec / 1_000_000)
-        };
-        // (case, remaining, milliseconds waited)
-        let table = [
-            ("due", Duration::ZERO, Some(0)),
-            ("a nanosecond away", Duration::from_nanos(1), Some(1)),
-            ("a millisecond away", Duration::from_millis(1), Some(1)),
+    fn the_wait_for_a_deadline_is_what_is_left_until_it() {
+        let now = web_time::Instant::now();
+        for (case, left) in [
+            ("due", Duration::ZERO),
+            ("a nanosecond away", Duration::from_nanos(1)),
             (
-                "a nanosecond past a millisecond",
-                Duration::from_nanos(1_000_001),
-                Some(2),
+                "the rest of a 144 Hz frame",
+                Duration::from_nanos(6_597_222),
             ),
-            ("seconds away", Duration::from_secs(3), Some(3_000)),
-            ("too far to tell", Duration::MAX, None),
-        ];
-        for (case, remaining, expected) in table {
-            assert_eq!(millis(wait_for(remaining)), expected, "{case}");
+            ("seconds away", Duration::from_secs(3)),
+        ] {
+            let wait = poll_timeout(now + left, now).expect("a deadline near enough to tell");
+            assert_eq!(Duration::try_from(wait).ok(), Some(left), "{case}");
         }
+        let passed = poll_timeout(now, now + Duration::from_secs(1));
+        assert_eq!(passed.map(|wait| (wait.tv_sec, wait.tv_nsec)), Some((0, 0)));
     }
 }
