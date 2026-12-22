@@ -79,8 +79,9 @@ flui build macos --release       # a signed-ready .app, path printed at the end
 
 Until the framework itself is on crates.io, a generated project depends on
 the FLUI git tag that matches the CLI's version (`flui = { git = "…", tag =
-"v0.1.0" }`), which every release creates; the first `cargo build` clones
-it. Inside the FLUI checkout, generate against the local source instead:
+"v0.1.0" }`), which every release creates, or on `branch = "main"` when the
+CLI was built from the repository between releases; the first `cargo build`
+clones it. Inside the FLUI checkout, generate against the local source instead:
 `flui create my_app --local --path ../apps`.
 
 ## Commands
@@ -94,7 +95,7 @@ it. Inside the FLUI checkout, generate against the local source instead:
 | `flui perf record <file>` | Measure the frame times of an app started with `flui run --agent` until Enter or the end of input, and append them to a records file. See [Frame times across runs](#frame-times-across-runs). |
 | `flui perf trend <file>` | Judge a records file against the records of earlier runs and warn for a scenario slower than its history. See [Frame times across runs](#frame-times-across-runs). |
 | `flui build <platform>` | Build for `desktop`, `macos`, `windows`, `linux`, `ios`, `android` or `web`; prints every artifact with its size. `flui build android --aab` also makes the app bundle Google Play takes, and `flui build windows --msix` an MSIX package. |
-| `flui test` | `cargo test` with `--unit`, `--integration`, `--release`, and harness args after `--`. |
+| `flui test` | `cargo test` over every target, past one that fails, with `--unit`, `--integration`, `--release`, and harness args after `--`. |
 | `flui analyze` | Lints the workspace's agent skills (`SKILL.md` under `.agents/skills`, `.claude/skills` and `skills` at the workspace root; a link to a directory is not followed, and a link target must stay inside its skill), then `cargo clippy --workspace --all-targets -D warnings` (`--pedantic`, `--fix`). `--skills <PATH>…` lints only the skills under those paths, and fails on a path that holds none. |
 | `flui skills sync` | Copies the agent skills the app's FLUI dependencies ship (`skills/<skill>/SKILL.md` beside a package's manifest; a FLUI package is one named `flui` or `flui-…`, or one depending on `flui` or `flui-sdk`) into `.agents/skills`, as `<package>-<skill>` where the skill is not named after its package, and removes the copies of packages the app no longer depends on. A copy holds a `.flui-dependency` file naming its package and version; a directory without one is the app's own and is never replaced. `flui analyze` fails on a copy that differs from what the app resolves now. |
 | `flui format` | `cargo fmt --all` (`--check` exits 4 when unformatted). |
@@ -237,10 +238,10 @@ writes no session file
 ([ADR-0395](../../docs/adr/ADR-0395-a-rebuild-is-shown-over-the-app-it-will-replace.md)),
 so `flui mcp` still finds and drives the run started with `--agent`.
 
-Ctrl-C always stops the app before the CLI exits and reports exit code 130;
-`q` stops it and exits 0, so supervisors can tell the two apart. Hot-keys need
-a Unix terminal; elsewhere the loop still runs, driven by file changes and
-Ctrl-C.
+Ctrl-C, and on Unix a `SIGTERM` to the CLI, always stop the app before the CLI
+exits and report exit code 130; `q` stops it and exits 0, so supervisors can tell
+the two apart. Hot-keys need a Unix terminal; elsewhere the loop still runs,
+driven by file changes and Ctrl-C.
 
 Android scene hot reload (rebuild and push a scene plugin without restarting
 the app): `flui run --scene --scene-crate <crate>`. The plugin goes to the
@@ -689,13 +690,17 @@ object with an `event` field; human text, if any, goes to stderr.
 | `run.agent.ready {endpoint, session, forwarded?, relayed?, run?}` | `run --agent` (`forwarded` on Android, `relayed` in a browser, `run` where it serves reloads) |
 | `build.start`, `build.phase`, `build.done` | `build` |
 | `build.plan` | `build ios --dry-run` and `build macos --dry-run`: the signing plan, between `build.start` and a `build.done` with `"dry_run": true` |
-| `test.start`, `test.done`, `analyze.skill`, `analyze.skill_not_copied`, `analyze.done`, `format.done` | `test`, `analyze`, `format` |
+| `test.start`, `test.case {target, executable?, name, outcome, reason?}` (a test that ended: `"passed"`, `"failed"` or `"ignored"`, with the reason its attribute gives), `test.failure {target, executable?, name, output, truncated}` (what a failed test printed, its first 64 KiB), `test.done {ok, exit_code?, targets, passed, failed, ignored, filtered_out}` (`targets` is 0 when the tests did not build) | `test` |
+| `analyze.skill`, `analyze.skill_not_copied`, `analyze.done`, `format.done` | `analyze`, `format` |
 | `skills.copied`, `skills.removed`, `skills.refused`, `skills.done` | `skills sync` |
 | `clean.removed`, `clean.done` | `clean` |
 | `upgrade.check`, `upgrade.check_dependencies` | `upgrade --check` (crates.io) / `--check --dependencies` (`cargo update --dry-run`) |
 | `platform.added`, `platform.removed`, `platform.list` | `platform` |
 | `completions` | `completions` (the script travels inside the event) |
 | `error` | any command that fails (`message`, `code`) |
+
+Under `--json` `flui test` writes the rest of what cargo and the tests print, a
+compiler's diagnostics among it, to standard error.
 
 In `--json` mode `flui run` pipes both of the app's output streams and
 forwards each line as `run.app.log {stream: "stdout"|"stderr", line}` (a line
@@ -720,7 +725,7 @@ flui devices --json | jq -r 'select(.event=="device" and .platform=="ios") | .id
 | 5 | The requested device or emulator does not exist |
 | 6 | Not a FLUI project (wrong directory, or a library crate given to `run`) |
 | 7 | A prompt was needed but the session is non-interactive |
-| 130 | Interrupted with Ctrl-C |
+| 130 | Interrupted with Ctrl-C, or with `SIGTERM` on Unix while `run` or `record` works |
 
 ## Configuration (`flui.toml`)
 

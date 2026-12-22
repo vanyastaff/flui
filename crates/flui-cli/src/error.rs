@@ -122,7 +122,7 @@ pub(crate) enum CliError {
         hint: String,
     },
 
-    /// The user interrupted a long-running command (Ctrl-C).
+    /// The user interrupted a long-running command (Ctrl-C, or `SIGTERM` on Unix).
     #[error("interrupted")]
     Interrupted,
 
@@ -310,7 +310,7 @@ impl CliError {
     /// | 5 | the requested device / emulator does not exist |
     /// | 6 | not a FLUI project (run from the wrong directory) |
     /// | 7 | a prompt was needed but the session is non-interactive |
-    /// | 130 | interrupted with Ctrl-C |
+    /// | 130 | interrupted with Ctrl-C, or `SIGTERM` on Unix |
     #[must_use]
     pub(crate) fn exit_code(&self) -> i32 {
         match self {
@@ -354,7 +354,7 @@ pub(crate) mod exit_code {
     pub(crate) const NOT_A_PROJECT: i32 = 6;
     /// A prompt was needed in a non-interactive session.
     pub(crate) const NON_INTERACTIVE: i32 = 7;
-    /// Interrupted with Ctrl-C (128 + SIGINT).
+    /// Interrupted with Ctrl-C (128 + SIGINT), or with `SIGTERM`.
     pub(crate) const INTERRUPTED: i32 = 130;
 }
 
