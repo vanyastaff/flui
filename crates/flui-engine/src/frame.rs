@@ -10,7 +10,7 @@ pub(crate) mod outcome;
 pub(crate) mod painter_reports;
 pub(crate) mod present_damage;
 pub(crate) mod protocol;
-mod region_cost;
+pub(crate) mod region_cost;
 pub(crate) mod retained_target;
 
 pub use outcome::PresentOutcome;

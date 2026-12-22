@@ -15,6 +15,7 @@ use std::sync::Arc;
 use crate::error::{Error, Result};
 use crate::frame::damage::{DamageTracker, FramePlan, OverlayCover, OwedDamage, plan_frame};
 use crate::frame::present_damage::PresentDamage;
+use crate::frame::region_cost::RegionShape;
 use crate::frame::retained_target::RetainedTarget;
 use crate::painter::overlay_marks::{OverlayDamage, OverlayEncoded};
 use flui_foundation::DebugOverlays;
@@ -269,10 +270,9 @@ pub(crate) struct FrameProtocol {
     /// over each pass that committed (a re-present after a suboptimal
     /// present is a second pass of the same frame); `None` while none has.
     counters: Option<RasterCounters>,
-    /// The commands of every chunk of the last version a region was planned
-    /// over, summed once per version: what bounds the gain of redrawing a
-    /// region under its box ([`crate::frame::region_cost::shape`]).
-    version_commands: Option<(flui_layer::SceneVersionId, u64)>,
+    /// The shape every region is redrawn in whatever it is predicted to cost.
+    #[cfg(any(test, feature = "testing"))]
+    pinned_shape: Option<RegionShape>,
     /// Post-composition debug overlays enabled on this slot (ADR-0459 §4).
     overlays: DebugOverlays,
     /// Colour rotation counter for `DebugOverlays::RECORDED`, advanced after
@@ -294,7 +294,8 @@ impl FrameProtocol {
             retained: RetainedTarget::default(),
             font_source: FontSource::Ordinary,
             counters: None,
-            version_commands: None,
+            #[cfg(any(test, feature = "testing"))]
+            pinned_shape: None,
             overlays: DebugOverlays::NONE,
             recorded_tint_phase: 0,
         }
@@ -510,10 +511,12 @@ impl FrameProtocol {
             if region.rects().len() == 1 {
                 return;
             }
-            let commands = self.version_commands(version);
-            if crate::frame::region_cost::shape(version, &region, commands)
-                == crate::frame::region_cost::RegionShape::Rects
-            {
+            let predicted = || crate::frame::region_cost::shape(version, &region);
+            #[cfg(any(test, feature = "testing"))]
+            let shape = self.pinned_shape.unwrap_or_else(predicted);
+            #[cfg(not(any(test, feature = "testing")))]
+            let shape = predicted();
+            if shape == RegionShape::Rects {
                 return;
             }
             // Every rect overlaps the box, so the tracker folds them into it.
@@ -523,16 +526,12 @@ impl FrameProtocol {
         self.damage.mark_full(flui_layer::FullReason::Unbounded);
     }
 
-    /// The commands of every chunk of `version`, summed once per version.
-    fn version_commands(&mut self, version: &flui_layer::SceneVersion) -> u64 {
-        match self.version_commands {
-            Some((id, commands)) if id == version.id() => commands,
-            _ => {
-                let commands = crate::frame::region_cost::version_commands(version);
-                self.version_commands = Some((version.id(), commands));
-                commands
-            }
-        }
+    /// Redraws every region in `shape` from now on, or in the shape predicted
+    /// cheaper for `None`: what a bench times one shape by, and what a readback
+    /// of either shape's pixels holds it with.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn pin_region_shape(&mut self, shape: Option<RegionShape>) {
+        self.pinned_shape = shape;
     }
 
     /// Marks what closing `region` added, rect by rect.

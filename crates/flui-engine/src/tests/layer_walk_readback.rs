@@ -15,6 +15,7 @@ use flui_painting::{
     styling::Color,
 };
 
+use crate::frame::region_cost::RegionShape;
 use crate::headless::RetainedCapture;
 
 const SIDE: u32 = 64;
@@ -337,7 +338,8 @@ fn a_list_two_damage_rects_reach_is_left_out_once() {
     capture
         .render_scene(&scene)
         .expect("the retained frame presents");
-    // Corners far enough apart that a pass each costs less than their box.
+    // A pass for each corner, whatever their box would cost.
+    capture.pin_region_shape(Some(RegionShape::Rects));
     capture.mark_dirty(Rect::from_xywh(0.0, 0.0, 8.0, 8.0));
     capture.mark_dirty(Rect::from_xywh(56.0, 56.0, 8.0, 8.0));
     capture

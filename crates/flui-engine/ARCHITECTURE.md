@@ -1242,9 +1242,9 @@ and a glyph run is a primitive family of the segment.
   `Unchanged`, a `Region` of up to `Region::MAX` disjoint rects, or `Full` with its `FullReason`,
   matched with no wildcard.
 - **A region is drawn rect by rect or under its box**, whichever `frame/region_cost.rs` predicts
-  cheaper from a culled walk (`PIXEL_COST`, `PASS_COST`;
+  cheaper from culled walks (`CHUNK_COST`, `PIXEL_COST`, `PASS_COST`;
   `a_region_is_redrawn_the_way_predicted_cheaper`,
-  `a_heavy_chunk_redraws_a_region_under_its_bounding_box`). Each pass clears its own rect under
+  `a_region_redrawn_under_its_bounding_box_matches_a_full_frame`). Each pass clears its own rect under
   its own scissor and walks the scene culled by it; no pixel outside the rects is written and
   every chunk meeting a written pixel draws there once, in paint order
   (`region_frames_match_a_full_frame`).

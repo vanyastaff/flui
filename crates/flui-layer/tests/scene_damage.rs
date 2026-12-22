@@ -1991,6 +1991,93 @@ fn walk_cull(
     Ok(())
 }
 
+/// Every slot and chunk a walk under `cull` does not skip, in paint order.
+fn reached(version: &SceneVersion, mut cull: SubtreeCull<'_>) -> Vec<EntryAddress> {
+    fn walk(
+        version: &SceneVersion,
+        cull: &mut SubtreeCull<'_>,
+        node: SceneNodeId,
+        reached: &mut Vec<EntryAddress>,
+    ) {
+        let content = version.node(node).expect("an attached node").content();
+        let mut position = 0;
+        while let Some(entry) = content.entries().get(position) {
+            let at = EntryAddress {
+                node,
+                entry: EntryIndex::try_from(position).expect("a small content"),
+            };
+            position += 1;
+            match entry {
+                Entry::Slot { node: child, .. } => {
+                    if cull.meets(*child) {
+                        reached.push(at);
+                        walk(version, cull, *child, reached);
+                    }
+                }
+                Entry::Chunk { .. } => {
+                    let missed = cull.chunks_missed(at);
+                    if missed == 0 {
+                        reached.push(at);
+                    } else {
+                        position += missed - 1;
+                    }
+                }
+                Entry::Effect { .. } => {}
+            }
+        }
+    }
+    let mut entries = Vec::new();
+    walk(version, &mut cull, version.root(), &mut entries);
+    entries
+}
+
+/// A walk under a region's cull reaches what the walks under its rects reach
+/// together, and nothing that lies only between them (ADR-0304 §9).
+pub(crate) fn a_region_cull_reaches_what_its_rects_reach() {
+    let mut narrower = 0_u32;
+    for case in 0..500_u64 {
+        let seed = 0x2545_F491_4F6C_DD1D ^ (case + 1).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        let mut rng = Rng(seed);
+        let mut owner = SceneOwner::new();
+        let mut model = Model {
+            ids: Vec::new(),
+            items: Vec::new(),
+            owners: 0,
+            leader: None,
+        };
+        initial(&mut rng, &mut owner, &mut model);
+        owner.apply(SURFACE).expect("the scene applies");
+        let version = owner.current();
+        let corner = |x: f64, y: f64| {
+            DamageRect::try_enclosing(Rect::from_xywh(x, y, 40.0, 40.0), SURFACE.size)
+                .expect("finite")
+                .expect("on the surface")
+        };
+        let mut region = Region::new(corner(0.0, 0.0));
+        region.insert(corner(300.0, 200.0));
+        region.insert(corner(700.0, 500.0));
+        assert_eq!(region.rects().len(), 3, "the rects stay apart");
+        let each: Vec<_> = region
+            .rects()
+            .iter()
+            .map(|rect| reached(version, version.subtree_cull(rect.to_rect())))
+            .collect();
+        let whole = reached(version, version.subtree_cull(region.bounds().to_rect()));
+        let together: Vec<_> = whole
+            .iter()
+            .copied()
+            .filter(|at| each.iter().any(|one| one.contains(at)))
+            .collect();
+        assert_eq!(
+            reached(version, version.region_cull(&region)),
+            together,
+            "case {case} (seed {seed:#x})"
+        );
+        narrower += u32::from(together.len() < whole.len());
+    }
+    assert!(narrower > 0, "no case held an entry only between the rects");
+}
+
 /// A cull asked in walk order, which keeps the chains of the path it walks,
 /// answers each slot and chunk as a cull asked about it alone (ADR-0304 §9);
 /// a chunk lands through its node's placement, and an address that names no
@@ -2703,7 +2790,6 @@ fn long_content(rng: &mut Rng) -> SceneOwner {
 /// of the first, so a walk that steps over the run opens and closes no
 /// effect it would have met (ADR-0304 §9); a long run, under the boundary
 /// itself or under one effect, takes a test per block rather than per chunk.
-/// A content's command count is the sum of its chunks'.
 pub(crate) fn a_cull_skips_a_run_of_chunks_only_where_it_skips_each() {
     let (mut runs, mut blocks) = (0_usize, 0_usize);
     for case in 0..300_u64 {
@@ -2714,14 +2800,6 @@ pub(crate) fn a_cull_skips_a_run_of_chunks_only_where_it_skips_each() {
         let root = version.root();
         let content = version.node(root).expect("the root").content();
         let entries = content.entries();
-        let summed: u64 = entries
-            .iter()
-            .map(|entry| match entry {
-                Entry::Chunk { chunk, .. } => chunk.commands().len() as u64,
-                Entry::Effect { .. } | Entry::Slot { .. } => 0,
-            })
-            .sum();
-        assert_eq!(content.commands(), summed, "case {case}: the command count");
         let rect = rng.rect();
         let at = |position: usize| EntryAddress {
             node: root,

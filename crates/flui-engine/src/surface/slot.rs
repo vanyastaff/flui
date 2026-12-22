@@ -1489,6 +1489,14 @@ impl WindowSlot {
         std::mem::take(&mut self.presented_damage)
     }
 
+    /// As [`FrameProtocol::pin_region_shape`].
+    pub(crate) fn pin_region_shape(
+        &mut self,
+        shape: Option<crate::frame::region_cost::RegionShape>,
+    ) {
+        self.frame.pin_region_shape(shape);
+    }
+
     /// Replaces the scripted acquisition sequence.
     pub(crate) fn set_acquire_script(&mut self, answers: impl Into<AcquireScript>) {
         self.acquire_answers = Some(answers.into());

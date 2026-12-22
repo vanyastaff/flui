@@ -5,41 +5,49 @@
 //! pixels it clears and fills. One pass per rect redraws only the rects, but
 //! draws a chunk that meets several of them once in each; the bounding box
 //! draws every chunk it reaches once, the gap between the rects included. The
-//! planner predicts both from one culled walk of the version under the box,
-//! counting for each chunk it reaches its commands and the rects it meets,
-//! and takes the cheaper:
+//! planner prices a pass as
 //!
-//! - per rect: `Σ commands · rects met + PIXEL_COST · Σ rect area + PASS_COST · rects`;
-//! - bounding box: `Σ commands + PIXEL_COST · box area + PASS_COST`.
+//! `Σ (commands + CHUNK_COST) + PIXEL_COST · area + PASS_COST`
 //!
-//! A chunk meets at most every rect, so the rects cost at most
-//! `(rects − 1) · C` more in commands than the box, where `C` is every
-//! command of the version: when the box's extra pixels and the rects' extra
-//! passes already outweigh that, the rects are taken without the walk
-//! ([`shape`]).
+//! over the chunks its rect reaches, and takes the cheaper of the rects' passes
+//! together and the box's one ([`shape`]). One walk prices every rect, culled by
+//! all of them at once. The box replays at least the chunks the rects reach, so
+//! when those and its pixels already cost as much as the rects, it is not
+//! walked; otherwise its walk stops at the chunk that brings it to their cost.
+//! A walk still tests each child boundary, and each chunk under an effect of
+//! its own, once.
 //!
-//! An effect costs only through the commands under it: what a pass pays
+//! An effect costs only through the chunks under it: what a pass pays
 //! for each effect it reaches (a backdrop snapshot, a save-layer's
 //! offscreen, an opacity group) is not weighed, so a region over many
-//! effects is planned as if they were free, part of the hypothesis.
+//! effects is planned as if they were free.
 //!
 //! Flutter's raster cache redraws one bounding rect of its damage, and
-//! Chromium's compositor collapses damage to a few rects or their union; the
-//! two weights are hypotheses fitted on lavapipe alone (the `raster_share`
-//! bench's region rows and `a_region_is_redrawn_the_way_predicted_cheaper`),
-//! owed a run on hardware (the `partial-frames-redrawn-by-their-damage-region`
-//! row of `crates/flui-native/platform-parity.toml`).
+//! Chromium's compositor collapses damage to a few rects or their union. The
+//! three weights were fitted to the CPU and GPU time of the `region_cost`
+//! bench on a discrete and an integrated desktop GPU under Direct3D 12; a
+//! tiling mobile GPU is owed a run (the
+//! `partial-frames-redrawn-by-their-damage-region` row of
+//! `crates/flui-native/platform-parity.toml`).
+
+use std::ops::ControlFlow;
 
 use flui_foundation::geometry::Rect;
-use flui_layer::{Region, SceneVersion};
+use flui_layer::{Chunk, DamageRect, Region, SceneVersion};
+use smallvec::SmallVec;
 
-/// What a pixel a pass clears and fills costs, in the commands a pass
-/// records or replays: a hypothesis fitted on lavapipe.
-pub(crate) const PIXEL_COST: f64 = 0.15;
+use crate::layers::walk::walk_culled_chunks;
 
-/// What a pass costs beyond its commands and pixels (its clear, scissor and
-/// walk), in commands: a hypothesis fitted on lavapipe.
-pub(crate) const PASS_COST: f64 = 500.0;
+/// What a pass pays for each chunk it replays beyond the chunk's own
+/// commands, in commands.
+const CHUNK_COST: f64 = 40.0;
+
+/// What a pixel a pass clears and fills costs, in commands.
+const PIXEL_COST: f64 = 0.015;
+
+/// What a pass costs beyond its chunks and pixels (its clear, scissor and
+/// walk), in commands.
+const PASS_COST: f64 = 2000.0;
 
 /// How a partial frame redraws a region.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,79 +58,69 @@ pub(crate) enum RegionShape {
     Bounds,
 }
 
-/// What each shape of a region is predicted to cost.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct RegionCost {
-    /// One pass per rect.
-    pub(crate) rects: f64,
-    /// One pass under the bounding box.
-    pub(crate) bounds: f64,
-}
-
-impl RegionCost {
-    /// The cheaper shape; the rects on a tie, which write fewer pixels.
-    pub(crate) fn shape(self) -> RegionShape {
-        if self.bounds < self.rects {
-            RegionShape::Bounds
-        } else {
-            RegionShape::Rects
-        }
-    }
-}
-
-/// How `region` of `version`, whose chunks hold `commands` commands in
-/// all, is redrawn: the rects without a walk when the box cannot win,
-/// otherwise the cheaper of [`predict`].
-pub(crate) fn shape(version: &SceneVersion, region: &Region, commands: u64) -> RegionShape {
-    let rects = region.rects().len();
-    if rects <= 1 || box_cannot_win(region, commands) {
+/// The shape `region` of `version` is predicted to redraw cheaper in; the
+/// rects on a tie, which write fewer pixels.
+pub(crate) fn shape(version: &SceneVersion, region: &Region) -> RegionShape {
+    if region.rects().len() <= 1 {
         return RegionShape::Rects;
     }
-    predict(version, region).shape()
-}
-
-/// The commands of every chunk `version` holds, attached or not, summed
-/// over its nodes, each content's own sum read rather than its chunks: what
-/// bounds a chunk's share of either plan, at a cost that follows the
-/// boundaries, not the chunks.
-pub(crate) fn version_commands(version: &SceneVersion) -> u64 {
-    version
-        .nodes()
-        .map(|node| node.content().commands())
-        .fold(0_u64, u64::saturating_add)
-}
-
-/// Whether the box costs at least the rects whatever the chunks: the
-/// rects' surplus in commands is at most `(rects − 1) · commands`, and the
-/// box's surplus in pixels less the rects' extra passes already covers it.
-fn box_cannot_win(region: &Region, commands: u64) -> bool {
-    let extra_passes = region.rects().len().saturating_sub(1) as f64;
-    let extra_pixels = region.bounds().area().saturating_sub(region.area()) as f64;
-    PIXEL_COST * extra_pixels - PASS_COST * extra_passes >= extra_passes * commands as f64
-}
-
-/// Predicts what redrawing `region` of `version` costs either way, in one
-/// walk culled by the region's bounding box.
-pub(crate) fn predict(version: &SceneVersion, region: &Region) -> RegionCost {
-    let bounds = region.bounds().to_rect();
-    let mut rects = [Rect::ZERO; Region::MAX];
-    for (slot, rect) in rects.iter_mut().zip(region.rects()) {
-        *slot = rect.to_rect();
+    let RectsCost { rects, least_box } = rects_cost(version, region);
+    if least_box < rects && pass_cost(version, region.bounds(), rects) < rects {
+        RegionShape::Bounds
+    } else {
+        RegionShape::Rects
     }
-    let rects = &rects[..region.rects().len()];
-    let mut commands = 0.0;
-    let mut commands_per_pass = 0.0;
-    crate::layers::walk::walk_chunks_in_bounds(version, bounds, |at, chunk, cull| {
-        let chunk_commands = chunk.commands().len() as f64;
-        let met = cull.rects_met_by_chunk(at, rects) as f64;
-        commands += chunk_commands;
-        commands_per_pass += chunk_commands * met;
+}
+
+/// What one walk under a region's rects prices, in commands.
+struct RectsCost {
+    /// A pass per rect.
+    rects: f64,
+    /// The least one pass under the bounding box costs: its pixels and each
+    /// chunk some rect reaches, once.
+    least_box: f64,
+}
+
+fn rects_cost(version: &SceneVersion, region: &Region) -> RectsCost {
+    let rects: SmallVec<[Rect<f64>; Region::MAX]> =
+        region.rects().iter().map(|rect| rect.to_rect()).collect();
+    let mut cost = RectsCost {
+        rects: PASS_COST * rects.len() as f64 + PIXEL_COST * region.area() as f64,
+        least_box: PASS_COST + PIXEL_COST * region.bounds().area() as f64,
+    };
+    walk_culled_chunks(version, version.region_cull(region), |at, chunk, cull| {
+        let replay = replay_cost(chunk);
+        cost.rects += replay * cull.rects_met_by_chunk(at, &rects) as f64;
+        cost.least_box += replay;
+        ControlFlow::Continue(())
     });
-    let passes = rects.len() as f64;
-    RegionCost {
-        rects: commands_per_pass + PIXEL_COST * region.area() as f64 + PASS_COST * passes,
-        bounds: commands + PIXEL_COST * region.bounds().area() as f64 + PASS_COST,
+    cost
+}
+
+/// What one pass over `rect` of `version` is predicted to cost, in commands,
+/// or some cost of at least `limit` once it reaches that.
+fn pass_cost(version: &SceneVersion, rect: DamageRect, limit: f64) -> f64 {
+    let mut cost = PASS_COST + PIXEL_COST * rect.area() as f64;
+    if cost < limit {
+        walk_culled_chunks(
+            version,
+            version.subtree_cull(rect.to_rect()),
+            |_, chunk, _| {
+                cost += replay_cost(chunk);
+                if cost < limit {
+                    ControlFlow::Continue(())
+                } else {
+                    ControlFlow::Break(())
+                }
+            },
+        );
     }
+    cost
+}
+
+/// What replaying `chunk` once costs, in commands.
+fn replay_cost(chunk: &Chunk) -> f64 {
+    chunk.commands().len() as f64 + CHUNK_COST
 }
 
 #[cfg(test)]
@@ -220,68 +218,113 @@ mod tests {
         frame.owed_region().expect("a partial frame").rects().len()
     }
 
-    /// Each case is a measured one (lavapipe, the `raster_share` bench and
-    /// `a_heavy_chunk_redraws_a_region_under_its_bounding_box`): eight small rects over one chunk of 20 000 rects redraw faster
-    /// as their bounding box, which replays the chunk once, than in eight
-    /// passes that replay it in each; two rects in opposite corners of a grid
-    /// of small chunks redraw faster in two passes than under a box that
-    /// covers nearly the whole surface; the bound skips the walk of every
-    /// region but the one over the large chunk. Each
-    /// fails with the plan fixed to either shape; a bound that skipped a box
-    /// the walk takes, or that never skipped, fails too.
+    /// Each row fails with the plan fixed to the other shape. A replayed chunk
+    /// decides the rows over one large chunk, which the box replays once; a
+    /// pass, the rows of neighbouring rects; the box's pixels and what lies
+    /// between the rects, the distant ones; and what a chunk costs beyond its
+    /// commands, the row of tiny chunks.
     #[test]
     fn a_region_is_redrawn_the_way_predicted_cheaper() {
-        let eight: Vec<DamageRect> = (0..8)
-            .map(|i| square(16 + 124 * (i % 4), if i < 4 { 16 } else { 380 }, 18))
-            .collect();
-        let far = [square(20, 20, 22), square(1160, 1160, 22)];
-        // (case, version, surface side, rects, passes the frame redraws in,
-        // whether the bound skips the walk)
+        let spread = |side: u32| -> Vec<DamageRect> {
+            let cell = side / 40;
+            (0..8)
+                .map(|i| {
+                    let top = if i < 4 { cell } else { side - 3 * cell };
+                    square(cell + side / 4 * (i % 4), top, cell)
+                })
+                .collect()
+        };
+        let far = vec![square(30, 30, 30), square(1140, 1140, 30)];
+        // (case, version, surface side, rects, passes the frame redraws in)
         let cases = [
             (
-                "eight small rects over one large chunk",
-                version(512, 20_000, 0),
-                512,
-                eight.clone(),
+                "eight spread rects over one large chunk",
+                version(1200, 20_000, 0),
+                1200,
+                spread(1200),
                 1,
-                false,
             ),
             (
-                "eight small rects over nothing heavy",
-                version(512, 0, 8),
-                512,
-                eight,
+                "eight spread rects over a grid of small chunks",
+                version(2160, 0, 60),
+                2160,
+                spread(2160),
                 8,
-                true,
             ),
             (
                 "two far rects over a grid of small chunks",
                 version(1200, 0, 60),
                 1200,
-                far.to_vec(),
+                far.clone(),
                 2,
-                true,
+            ),
+            (
+                "two far rects over one small chunk",
+                version(1200, 2_000, 0),
+                1200,
+                far,
+                2,
+            ),
+            (
+                "two near rects over a grid of small chunks",
+                version(1200, 0, 60),
+                1200,
+                vec![square(30, 30, 30), square(90, 30, 30)],
+                1,
+            ),
+            (
+                "two rects with many tiny chunks between them",
+                version(1200, 0, 120),
+                1200,
+                vec![square(21, 21, 8), square(201, 201, 8)],
+                2,
             ),
         ];
-        for (case, version, side, rects, passes, skipped) in cases {
+        for (case, version, side, rects, passes) in cases {
             assert_eq!(planned(&version, side, &rects), passes, "{case}");
-            let mut region = Region::new(rects[0]);
-            for &rect in &rects[1..] {
-                region.insert(rect);
-            }
-            let commands = super::version_commands(&version);
-            assert_eq!(
-                super::box_cannot_win(&region, commands),
-                skipped,
-                "{case}: whether the bound skips the walk"
-            );
-            if skipped {
-                assert_eq!(
-                    super::predict(&version, &region).shape(),
-                    super::RegionShape::Rects,
-                    "{case}: the bound skips only a box the walk would not take"
-                );
-            }
         }
+    }
+
+    /// Two far rects are priced from the nine cells each reaches: a walk of
+    /// everything between them would count the grid's 3 600 cells.
+    #[test]
+    fn rects_are_priced_without_what_lies_between_them() {
+        let version = version(1200, 0, 60);
+        let mut region = Region::new(square(30, 30, 30));
+        region.insert(square(1140, 1140, 30));
+        let cost = super::rects_cost(&version, &region);
+        let cells = 18.0 * (2.0 + super::CHUNK_COST);
+        let rects = 2.0 * super::PASS_COST + super::PIXEL_COST * region.area() as f64 + cells;
+        let least = super::PASS_COST + super::PIXEL_COST * region.bounds().area() as f64 + cells;
+        assert!(
+            (cost.rects - rects).abs() < 1e-6,
+            "{} for {rects}",
+            cost.rects
+        );
+        assert!(
+            (cost.least_box - least).abs() < 1e-6,
+            "{} for {least}",
+            cost.least_box
+        );
+    }
+
+    /// The walk under a box that costs as much as the rects stops there: its
+    /// cost is past the limit by one chunk's replay at most, not by the 3 600
+    /// chunks under the box.
+    #[test]
+    fn a_pass_is_priced_no_further_than_its_limit() {
+        let version = version(1200, 0, 60);
+        let whole = square(0, 0, 1200);
+        let limit = 30_000.0;
+        let stopped = super::pass_cost(&version, whole, limit);
+        let one_chunk = 2.0 + super::CHUNK_COST;
+        assert!(
+            (limit..limit + one_chunk).contains(&stopped),
+            "stopped at {stopped}"
+        );
+        assert!(
+            super::pass_cost(&version, whole, f64::INFINITY) > 150_000.0,
+            "the whole grid costs far more"
+        );
     }
 }

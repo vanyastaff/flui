@@ -19,6 +19,7 @@ use flui_painting::styling::Color;
 use flui_painting::{Canvas, paint::Paint};
 
 use crate::frame::damage::FramePlan;
+use crate::frame::region_cost::RegionShape;
 use crate::headless::RetainedCapture;
 use crate::record::cache::admission::DRAWS_TO_ADMIT;
 
@@ -490,6 +491,7 @@ fn region_frames_match_a_full_frame() {
         return;
     };
     let mut partial = renderer.retained_capture((SIDE, SIDE)).expect("capture");
+    partial.pin_region_shape(Some(RegionShape::Rects));
     let mut corners = Corners::new();
     apply(
         &mut partial,
@@ -567,16 +569,8 @@ fn region_frames_match_a_full_frame() {
 
 /// Two tall boxes of `color` over stripes and, when `root_too`, the root:
 /// the stripes, the boxes' slots and between them a backdrop filter that
-/// reaches below them, which neither box's damage meets. `heavy` more 2×2
-/// squares, the background's colour, make the root's chunk one that costs
-/// a pass per rect it meets.
-fn gap_reader(
-    writer: &mut SceneWriter<'_>,
-    boxes: [SceneNodeId; 2],
-    color: Color,
-    root_too: bool,
-    heavy: usize,
-) {
+/// reaches below them, which neither box's damage meets.
+fn gap_reader(writer: &mut SceneWriter<'_>, boxes: [SceneNodeId; 2], color: Color, root_too: bool) {
     use flui_layer::{BackdropFilterLayer, Effect};
     use flui_painting::paint::{BlendMode, ImageFilter};
 
@@ -613,10 +607,6 @@ fn gap_reader(
         Rect::from_xywh(0.0, 0.0, f64::from(SIDE), f64::from(SIDE)),
         &Paint::fill(Color::GREEN),
     );
-    for index in 0..heavy {
-        let (x, y) = ((index % 64) as f64 * 2.0, ((index / 64) % 64) as f64 * 2.0);
-        canvas.draw_rect(Rect::from_xywh(x, y, 2.0, 2.0), &Paint::fill(Color::GREEN));
-    }
     for x in (0..SIDE).step_by(8) {
         canvas.draw_rect(
             Rect::from_xywh(f64::from(x), 0.0, 4.0, f64::from(SIDE)),
@@ -659,11 +649,12 @@ fn a_backdrop_effect_in_the_gap_between_a_regions_rects_is_left_alone() {
         return;
     };
     let mut partial = renderer.retained_capture((SIDE, SIDE)).expect("capture");
+    partial.pin_region_shape(Some(RegionShape::Rects));
     let mut owner = SceneOwner::new();
     let boxes: [SceneNodeId; 2] = {
         let mut writer = owner.writer();
         let boxes = std::array::from_fn(|_| writer.mint_node());
-        gap_reader(&mut writer, boxes, Color::RED, true, 0);
+        gap_reader(&mut writer, boxes, Color::RED, true);
         boxes
     };
     owner.apply(SURFACE).expect("the scene applies");
@@ -680,7 +671,7 @@ fn a_backdrop_effect_in_the_gap_between_a_regions_rects_is_left_alone() {
         .expect("the warm-up renders");
     let retained = partial.read_retained_rgba().expect("readback");
 
-    gap_reader(&mut owner.writer(), boxes, Color::WHITE, false, 0);
+    gap_reader(&mut owner.writer(), boxes, Color::WHITE, false);
     owner.apply(SURFACE).expect("a recolour applies");
     let damage = owner.patch_damage();
     let DamageRegion::Region(region) = damage else {
@@ -904,6 +895,7 @@ fn a_backdrop_group_outside_the_damage_still_captures_at_its_first_member() {
     ] {
         let group = flui_layer::BackdropGroupKey::new();
         let mut partial = renderer.retained_capture((SIDE, SIDE)).expect("capture");
+        partial.pin_region_shape(Some(RegionShape::Rects));
         let mut owner = SceneOwner::new();
         let nodes: [SceneNodeId; 2] = {
             let mut writer = owner.writer();
@@ -4123,22 +4115,22 @@ fn a_chunk_under_two_clips_draws_each_from_one_recording() {
     );
 }
 
-/// A version whose root chunk is heavy redraws a region of two distant boxes
-/// under their bounding box, which replays the chunk once instead of once per
-/// box (ADR-0304 §9): the closure then reaches the filter in the gap, and the
+/// A region of two distant boxes redrawn under their bounding box (ADR-0304 §9)
+/// covers the gap between them: the closure then reaches the filter in the gap, and the
 /// frame still draws as a full one, and outside its one pass the bytes are
 /// the last frame's.
 #[test]
-fn a_heavy_chunk_redraws_a_region_under_its_bounding_box() {
+fn a_region_redrawn_under_its_bounding_box_matches_a_full_frame() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
     };
     let mut partial = renderer.retained_capture((SIDE, SIDE)).expect("capture");
+    partial.pin_region_shape(Some(RegionShape::Bounds));
     let mut owner = SceneOwner::new();
     let boxes: [SceneNodeId; 2] = {
         let mut writer = owner.writer();
         let boxes = std::array::from_fn(|_| writer.mint_node());
-        gap_reader(&mut writer, boxes, Color::RED, true, 20_000);
+        gap_reader(&mut writer, boxes, Color::RED, true);
         boxes
     };
     owner.apply(SURFACE).expect("the scene applies");
@@ -4155,7 +4147,7 @@ fn a_heavy_chunk_redraws_a_region_under_its_bounding_box() {
         .expect("the warm-up renders");
     let before = partial.read_rgba().expect("readback");
 
-    gap_reader(&mut owner.writer(), boxes, Color::WHITE, false, 0);
+    gap_reader(&mut owner.writer(), boxes, Color::WHITE, false);
     owner.apply(SURFACE).expect("a recolour applies");
     let damage = owner.patch_damage();
     let DamageRegion::Region(region) = damage else {

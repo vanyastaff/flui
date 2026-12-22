@@ -85,7 +85,8 @@ fn try_create_gpu() -> Option<(Arc<wgpu::Device>, Arc<wgpu::Queue>)> {
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("bench-device"),
                 required_features: wgpu::Features::empty(),
-                required_limits: wgpu::Limits::downlevel_defaults(),
+                // The downlevel limits cap a texture at 2048 px, under the 3840x2160 scenes.
+                required_limits: wgpu::Limits::default(),
                 memory_hints: wgpu::MemoryHints::Performance,
                 experimental_features: wgpu::ExperimentalFeatures::disabled(),
                 trace: wgpu::Trace::Off,
@@ -1140,8 +1141,30 @@ fn draw_dense_paths(painter: &mut FramePainter, width: f64) {
     }
 }
 
-/// `path_scene`: a dense frame (rects, a gradient, text and 450 paths) and a
-/// sparse one (the same rects, gradient and text with one 16x16 path icon),
+/// The paths a `path_scene` frame draws over its rects, gradient and text.
+#[derive(Clone, Copy)]
+enum PathContent {
+    /// 450 fills and strokes.
+    Dense,
+    /// One 16x16 icon.
+    Icon,
+    /// None, so no pass opens at four samples.
+    None,
+}
+
+impl PathContent {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Dense => "dense",
+            Self::Icon => "sparse",
+            Self::None => "pathless",
+        }
+    }
+}
+
+/// `path_scene`: a dense frame (rects, a gradient, text and 450 paths), a
+/// sparse one (the same rects, gradient and text with one 16x16 path icon) and
+/// one with no path,
 /// at 1920x1080 and 3840x2160 in `Rgba8Unorm`, into a texture the frame
 /// loads. Each frame is encoded, submitted and waited on, so a sample is its
 /// CPU encode and its GPU time together.
@@ -1195,19 +1218,21 @@ fn path_scene(c: &mut Criterion) {
             format,
             (width, height),
         );
-        for dense in [true, false] {
+        for content in [PathContent::Dense, PathContent::Icon, PathContent::None] {
             let frame = |painter: &mut FramePainter| {
                 painter.begin_frame().expect("benchmark frame begins");
                 build_frame(painter, &label);
-                if dense {
-                    draw_dense_paths(painter, f64::from(width));
-                } else {
-                    let mut icon = Path::new();
-                    icon.move_to(Point::new(900.0, 40.0));
-                    icon.line_to(Point::new(916.0, 44.0));
-                    icon.line_to(Point::new(904.0, 56.0));
-                    icon.close();
-                    painter.draw_path(&icon, &Paint::fill(Color::BLACK));
+                match content {
+                    PathContent::Dense => draw_dense_paths(painter, f64::from(width)),
+                    PathContent::Icon => {
+                        let mut icon = Path::new();
+                        icon.move_to(Point::new(900.0, 40.0));
+                        icon.line_to(Point::new(916.0, 44.0));
+                        icon.line_to(Point::new(904.0, 56.0));
+                        icon.close();
+                        painter.draw_path(&icon, &Paint::fill(Color::BLACK));
+                    }
+                    PathContent::None => {}
                 }
                 let mut enc = FrameEncoder::new(&device, Some("path scene frame"));
                 painter
@@ -1218,10 +1243,7 @@ fn path_scene(c: &mut Criterion) {
                 let _ = device.poll(wgpu::PollType::wait_indefinitely());
             };
             frame(&mut painter);
-            let name = format!(
-                "{}_{width}x{height}",
-                if dense { "dense" } else { "sparse" }
-            );
+            let name = format!("{}_{width}x{height}", content.name());
             group.bench_function(name, |b| b.iter(|| frame(&mut painter)));
         }
     }

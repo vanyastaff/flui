@@ -22,6 +22,7 @@ use flui_painting::typography::{TextSpan, TextStyle};
 use flui_painting::{Canvas, TextPainter, paint::Paint};
 
 use crate::frame::damage::FramePlan;
+use crate::frame::region_cost::RegionShape;
 use crate::headless::RetainedCapture;
 
 const SIDE: u32 = 128;
@@ -3015,7 +3016,8 @@ fn a_static_shadow_outside_the_damage_is_not_repainted() {
 }
 
 /// Renders `before` in full, warms the retained target, marks `rects` and
-/// renders `after`. Answers the capture, after that frame.
+/// renders `after` one pass per rect, whatever their box would cost. Answers
+/// the capture, after that frame.
 fn region_frame(
     renderer: &crate::headless::HeadlessRenderer,
     before: &Scene,
@@ -3036,6 +3038,7 @@ fn region_frame_over(
     let mut capture = renderer
         .retained_capture((SIDE, SIDE))
         .expect("capture target");
+    capture.pin_region_shape(Some(RegionShape::Rects));
     capture.mark_full_repaint();
     capture
         .render_scene(before)

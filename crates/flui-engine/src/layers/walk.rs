@@ -30,9 +30,12 @@
 //! until exit. GPU replay chooses each effect's active attachment after
 //! recording.
 
+use std::ops::ControlFlow;
+
 use flui_foundation::geometry::{Matrix4, Rect};
 use flui_layer::{
-    Entry, EntryAddress, EntryIndex, Layer, OffsetLayer, SceneNodeId, SceneVersion, TransformLayer,
+    Entry, EntryAddress, EntryIndex, Layer, OffsetLayer, SceneNodeId, SceneVersion, SubtreeCull,
+    TransformLayer,
 };
 use smallvec::SmallVec;
 
@@ -101,14 +104,15 @@ pub(crate) trait SceneVisitor {
 pub(crate) use crate::painter::walk_scratch::WalkScratch;
 use crate::painter::walk_scratch::{WalkOpen as Open, WalkVisit as Visit};
 
-/// Walk only the chunks of `version` reachable within `bounds`, sharing a
-/// single [`flui_layer::SubtreeCull`] between traversal and `on_chunk`.
-pub(crate) fn walk_chunks_in_bounds(
-    version: &SceneVersion,
-    bounds: Rect<f64>,
-    mut on_chunk: impl FnMut(EntryAddress, &flui_layer::Chunk, &mut flui_layer::SubtreeCull<'_>),
-) {
-    let mut cull = version.subtree_cull(bounds);
+/// Walk only the chunks of `version` that `cull`, a cull of it, does not skip, in
+/// paint order, until `on_chunk` breaks.
+pub(crate) fn walk_culled_chunks<'v, F>(
+    version: &'v SceneVersion,
+    mut cull: SubtreeCull<'v>,
+    mut on_chunk: F,
+) where
+    F: FnMut(EntryAddress, &flui_layer::Chunk, &mut SubtreeCull<'v>) -> ControlFlow<()>,
+{
     let mut stack: SmallVec<[(SceneNodeId, usize); 16]> = SmallVec::new();
     stack.push((version.root(), 0));
     while let Some((id, mut position)) = stack.pop() {
@@ -132,7 +136,9 @@ pub(crate) fn walk_chunks_in_bounds(
                         position = index.get() + missed;
                         continue;
                     }
-                    on_chunk(at, chunk, &mut cull);
+                    if on_chunk(at, chunk, &mut cull).is_break() {
+                        return;
+                    }
                 }
                 Entry::Slot { node: child, .. } => {
                     if !cull.meets(*child) {

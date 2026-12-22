@@ -1387,6 +1387,14 @@ impl RetainedCapture {
         self.frame.mark_dirty(rect, self.size);
     }
 
+    /// As [`FrameProtocol::pin_region_shape`](crate::frame::protocol::FrameProtocol::pin_region_shape).
+    pub(crate) fn pin_region_shape(
+        &mut self,
+        shape: Option<crate::frame::region_cost::RegionShape>,
+    ) {
+        self.frame.pin_region_shape(shape);
+    }
+
     /// Owes `damage`, as a window slot applies a publication's damage:
     /// a region rect by rect.
     pub(crate) fn apply_damage(&mut self, damage: flui_layer::DamageRegion) {

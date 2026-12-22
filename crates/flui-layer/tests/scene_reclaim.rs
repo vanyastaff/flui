@@ -700,11 +700,6 @@ fn a_content_built_into_a_spare_holds_only_what_was_built() {
     );
     assert_eq!(built.effect_layers().len(), 1, "one effect, one layer");
     assert_eq!(built.slots().count(), 0, "no slot is left");
-    assert_eq!(
-        built.commands(),
-        u64::try_from(other.commands().len()).expect("a small list"),
-        "only the run's commands"
-    );
 }
 
 /// An emptied content keeps its layer room only up to a bound: the content a
