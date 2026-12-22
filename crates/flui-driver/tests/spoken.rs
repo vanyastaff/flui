@@ -101,7 +101,7 @@ impl<R: ScreenReader> Ear<R> {
     /// them, after what the last call heard.
     pub fn hears(&mut self, step: &str, expected: &str) {
         let expected = words(expected).collect::<Vec<String>>();
-        let deadline = Instant::now() + Duration::from_secs(8);
+        let deadline = Instant::now() + PATIENCE;
         loop {
             let (said, _) = self.said_since(self.heard);
             let mut heard = said.split(' ');
@@ -120,12 +120,10 @@ impl<R: ScreenReader> Ear<R> {
                 ended.is_none(),
                 "{step}: the screen reader ended: {ended:?}"
             );
-            if Instant::now() >= deadline {
-                let (said, end) = self.said_since(self.heard);
-                eprintln!("TRIAL MISS {step}: to say {expected:?}, said {said:?}");
-                self.heard = end;
-                return;
-            }
+            assert!(
+                Instant::now() < deadline,
+                "{step}: the screen reader is to say {expected:?}, and said {said:?}"
+            );
             std::thread::sleep(Duration::from_millis(50));
         }
     }
