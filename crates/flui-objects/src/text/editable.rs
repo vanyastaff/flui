@@ -10,7 +10,7 @@
 //!
 //! The box is a viewport over the text. A field of one line lays the text out
 //! on one unbounded line and scrolls it sideways; a field of many lines
-//! ([`FieldLines`], ADR-0483) wraps it at the box's width and scrolls it
+//! ([`FieldLines`], ADR-0485) wraps it at the box's width and scrolls it
 //! vertically through a [`ScrollPosition`], which a scrollable above it can
 //! move. Either way layout scrolls by the least that shows a caret that moved,
 //! and every query answers in the box's own coordinates, less the scroll.

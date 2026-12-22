@@ -1,5 +1,5 @@
 //! A field of many lines: how tall it is, how its text scrolls inside it and
-//! how a caret moves through it by line (ADR-0483).
+//! how a caret moves through it by line (ADR-0485).
 
 use std::ops::{Bound, Range, RangeBounds};
 

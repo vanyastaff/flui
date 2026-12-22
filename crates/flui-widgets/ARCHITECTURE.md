@@ -1605,7 +1605,7 @@ colours differ by 3:1 cover at least a 2 px band along the edge).
 
 A field keeps the measurement of its full document while a displacement shows
 the caret: sideways in a field of one line, down its lines in one of many
-(ADR-0483). Pointer queries add that displacement; IME
+(ADR-0485). Pointer queries add that displacement; IME
 rectangles subtract it and intersect the actual allocated viewport. Exact
 queries outside it return `PointOutside`. Glyphs, selection, composition and
 caret paint share the viewport clip. The `text_editing` rows

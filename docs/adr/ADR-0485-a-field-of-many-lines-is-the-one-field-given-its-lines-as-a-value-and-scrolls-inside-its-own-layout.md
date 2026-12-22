@@ -1,4 +1,4 @@
-# ADR-0483: A field of many lines is the one field, given its lines as a value, and scrolls inside its own layout
+# ADR-0485: A field of many lines is the one field, given its lines as a value, and scrolls inside its own layout
 
 - **Status:** Implemented (2026-12-22)
 - **Date:** 2026-12-22

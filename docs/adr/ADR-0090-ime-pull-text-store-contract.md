@@ -280,7 +280,7 @@ set is unverified.
 - UTF-16 conversion becomes one tested helper. The macOS backend's own converter is replaced by
   it, and its `nil`/`NSNotFound` answers become real answers.
 - The store contract is line-agnostic; a field of many lines renders and edits by
-  [ADR-0483](ADR-0483-a-field-of-many-lines-is-the-one-field-given-its-lines-as-a-value-and-scrolls-inside-its-own-layout.md).
+  [ADR-0485](ADR-0485-a-field-of-many-lines-is-the-one-field-given-its-lines-as-a-value-and-scrolls-inside-its-own-layout.md).
 - Android IME may need GameActivity rather than the current `native-activity`
   (`crates/flui-native/Cargo.toml:162`); that is a hypothesis to test when the Android backend
   implements the store, not a decision here. **Amended (2026-10-17):** rejected by

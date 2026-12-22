@@ -1361,7 +1361,7 @@ changes, and its `ImageConfiguration` have no counterpart, and the background is
 composition and caret to the allocated viewport. A field of one line
 (`FieldLines::ONE`) displaces its text sideways by an offset of its own; a field
 of many wraps at its width and displaces it down its lines by the
-`ScrollPosition` it is lent, which `perform_layout` corrects (ADR-0483 §2, the
+`ScrollPosition` it is lent, which `perform_layout` corrects (ADR-0485 §2, the
 rows of `harness/editable_lines.rs`). Painting subtracts the displacement;
 pointer lookup adds it back. Caret movement reveals the active caret without
 changing the allocated size.

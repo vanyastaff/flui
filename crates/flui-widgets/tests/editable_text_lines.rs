@@ -1,4 +1,4 @@
-//! `EditableText` of many lines (ADR-0483): what Enter, a paste and a screen
+//! `EditableText` of many lines (ADR-0485): what Enter, a paste and a screen
 //! reader write into it, how it grows and scrolls, which keys move its caret
 //! by line and by page on each platform, and what a finger, a mouse and a
 //! wheel do over it.

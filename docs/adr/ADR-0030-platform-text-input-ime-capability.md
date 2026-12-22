@@ -17,7 +17,7 @@
   [ADR-0323](ADR-0323-a-value-stays-on-the-owner-thread-unless-its-signature-names-what-crosses.md) §4
   and [ADR-0327](ADR-0327-the-native-host-is-owner-local-and-runs-its-io-on-the-runtime-its-creator-hands-it.md) §1
   for the `Send + Sync` bound and `Arc` handle on `PlatformTextInput` only: it is owner-local (`Rc<dyn PlatformTextInput>`);
-  [ADR-0483](ADR-0483-a-field-of-many-lines-is-the-one-field-given-its-lines-as-a-value-and-scrolls-inside-its-own-layout.md)
+  [ADR-0485](ADR-0485-a-field-of-many-lines-is-the-one-field-given-its-lines-as-a-value-and-scrolls-inside-its-own-layout.md)
   for §6's last item only: a field may hold many lines
 - **Amended by:** [ADR-0082](ADR-0082-platform-api-contract-crate.md) (§2: `PlatformTextInput`
   now lives in `flui-platform`, re-exported at its old `flui-native` path; its contract is
@@ -133,7 +133,7 @@ composition continues.
   platform the composition sits at the origin.
 - The composing region may span wrapped lines: its rect is the union of its boxes, and a host that
   asks for a character gets that character's own line
-  ([ADR-0483](ADR-0483-a-field-of-many-lines-is-the-one-field-given-its-lines-as-a-value-and-scrolls-inside-its-own-layout.md)).
+  ([ADR-0485](ADR-0485-a-field-of-many-lines-is-the-one-field-given-its-lines-as-a-value-and-scrolls-inside-its-own-layout.md)).
 
 ### 7. The candidate window follows the composition
 

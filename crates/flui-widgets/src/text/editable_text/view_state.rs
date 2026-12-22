@@ -660,7 +660,7 @@ impl ViewState<EditableText> for EditableTextState {
             return field;
         }
         // The text scrolls inside the editable, which shares the position; a
-        // finger drags it, and a mouse or a pen selects (ADR-0483).
+        // finger drags it, and a mouse or a pen selects (ADR-0485).
         Scrollable::new(move |_position| field.clone())
             .controller(self.scroll.clone())
             .allowed_devices(PointerKindSet::TOUCH | PointerKindSet::TRACKPAD)

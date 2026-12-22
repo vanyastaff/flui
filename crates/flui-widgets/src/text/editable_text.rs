@@ -458,7 +458,7 @@ impl EditableText {
     ///   the field to submit with.
     /// - Up, Down, Page Up and Page Down move the caret by the lines on
     ///   screen, keeping its x through shorter ones; Home and End, and the
-    ///   chords with Cmd or Ctrl, follow the platform (ADR-0483).
+    ///   chords with Cmd or Ctrl, follow the platform (ADR-0485).
     /// - A mouse or a pen drag selects; a finger scrolls the field and places
     ///   the caret with a tap.
     ///
