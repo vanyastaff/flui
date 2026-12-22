@@ -344,27 +344,38 @@ pub(crate) fn a_space_at_the_end_is_measured_at_every_width() {
     );
 }
 
-/// A paragraph the context keeps, laid out in a wider box that moves none of
-/// its lines, paints in that box, and the kept one still in its own.
-pub(crate) fn a_kept_layout_moved_to_a_wider_box_paints_in_it() {
+/// A width that moves no line of left-aligned text keeps what it was painted
+/// as, the painter's own or one it shares with the rows of the same text, so
+/// a drag builds no paragraph for it. Centred text is painted again in its new
+/// place.
+pub(crate) fn a_width_that_moves_no_line_keeps_the_painting() {
     let mut ctx = TextContext::new(&fonts());
-    let label = || painter(TextSpan::new("A label"));
-    let laid_out = |ctx: &mut TextContext, width: f64| {
-        let mut painter = label();
-        painter.layout(ctx, width, width).expect("lays out");
-        painter
+    let mut rows: Vec<TextPainter> = (0..4).map(|_| painter(TextSpan::new("A label"))).collect();
+    let mut lay_out = |row: &mut TextPainter, width: f64| {
+        row.layout(&mut ctx, width, width).expect("lays out");
+        painted(row)
     };
-    // The second layout is kept; the third shares it, and its painting.
-    let kept = (0..3).map(|_| laid_out(&mut ctx, WIDE)).last();
-    let mut moved = kept.expect("three layouts");
-    let shared = painted(&moved);
-    let before = text_context_rebreaks(&ctx);
-    moved.layout(&mut ctx, 400.0, 400.0).expect("lays out");
-    assert_eq!(text_context_rebreaks(&ctx), before, "no line moves");
-    assert_eq!(painted(&moved).size().width, 400.0);
-    let again = painted(&laid_out(&mut ctx, WIDE));
-    assert!(Arc::ptr_eq(&again, &shared), "the kept painting stays");
-    assert_eq!(again.size().width, WIDE);
+    let first: Vec<_> = rows.iter_mut().map(|row| lay_out(row, WIDE)).collect();
+    assert!(!Arc::ptr_eq(&first[0], &first[3]), "the first is its own");
+    assert!(
+        Arc::ptr_eq(&first[2], &first[3]),
+        "the later ones share one"
+    );
+    for width in [WIDE + 10.0, NARROW] {
+        for (row, first) in rows.iter_mut().zip(&first) {
+            assert!(Arc::ptr_eq(&lay_out(row, width), first), "at {width}");
+            assert_eq!(row.width(), width);
+        }
+    }
+
+    let mut centred = painter(TextSpan::new("A label")).with_text_align(TextAlign::Center);
+    let first = lay_out(&mut centred, WIDE);
+    let moved = lay_out(&mut centred, WIDE + 10.0);
+    let x = |paragraph: &ShapedParagraph| {
+        let run = paragraph.runs().next().expect("a run");
+        run.glyphs()[0].x
+    };
+    assert!((x(&moved) - x(&first) - 5.0).abs() < 0.01, "half of 10 px");
 }
 
 /// A recolour kept on the layout is kept when the layout is broken again:

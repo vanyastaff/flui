@@ -16,7 +16,7 @@
 //!   keeps by their whole spec, shared with the next layout of the same one.
 //! - `caret` — the caret, selection, hit-test, line and word queries on a
 //!   [`ParagraphLayout`], in the painted box's coordinates.
-//! - `stable_widths` — breaking shaped text into lines again, with the range of
+//! - `stable_widths`: breaking shaped text into lines again, with the range of
 //!   widths that breaks the same ones.
 
 mod caret;

@@ -463,8 +463,8 @@ fn text_rewrap_contract() {
                 tr::a_space_at_the_end_is_measured_at_every_width,
             ),
             (
-                "a_kept_layout_moved_to_a_wider_box_paints_in_it",
-                tr::a_kept_layout_moved_to_a_wider_box_paints_in_it,
+                "a_width_that_moves_no_line_keeps_the_painting",
+                tr::a_width_that_moves_no_line_keeps_the_painting,
             ),
             (
                 "a_recoloured_layout_broken_again_paints_its_new_colours",

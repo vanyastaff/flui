@@ -18,7 +18,8 @@
 //!
 //! The search pays for itself only in a drag, so it looks the way the width
 //! moved and stops at the first line that moves before the width a drag at that
-//! speed comes to next.
+//! speed comes to next. Lines that all fit need none: they are the same at every
+//! width the longest fits in.
 
 use parley::Layout;
 use parley::layout::{BreakLines, BreakReason, BreakerState, LineBreakData, YieldData};
@@ -54,21 +55,27 @@ pub(super) struct StableWidths {
 }
 
 impl StableWidths {
-    /// What `layout` shows of a breaking at `width` with nothing tried: a line
-    /// that ends its text or at a hard break is the same at every wider width,
-    /// unless it ends in spaces that did not fit.
-    pub(super) fn of(layout: &Layout<SpanBrush>, width: f32) -> Self {
-        let widens = |line: parley::layout::Line<'_, SpanBrush>| {
-            is_wrapped(line.break_reason()) || line.metrics().hanging_advance > 0.0
-        };
+    /// What `layout` shows of a breaking at `width` with nothing tried. Lines
+    /// that end the text or at a hard break, and leave no spaces hanging, all
+    /// fit: they are the same at every width the longest fits in. `em` is the
+    /// paragraph's font size.
+    pub(super) fn of(layout: &Layout<SpanBrush>, width: f32, em: f32) -> Self {
+        let mut longest = 0.0_f32;
+        for line in layout.lines() {
+            let metrics = line.metrics();
+            if is_wrapped(line.break_reason()) || metrics.hanging_advance > 0.0 {
+                return Self {
+                    current: width,
+                    min: width,
+                    max: width,
+                };
+            }
+            longest = longest.max(metrics.inline_min_coord + metrics.advance);
+        }
         Self {
             current: width,
-            min: width,
-            max: if layout.lines().any(widens) {
-                width
-            } else {
-                f32::INFINITY
-            },
+            min: width.min(longest + em * TOLERANCE_EMS),
+            max: f32::INFINITY,
         }
     }
 
@@ -133,10 +140,10 @@ pub(super) fn break_lines(
         }
     }
     breaker.finish(width);
-    let mut stable = StableWidths::of(layout, width);
+    let mut stable = StableWidths::of(layout, width, em);
     match bound {
         Some(far) if grows => stable.max = stable.max.max(far),
-        Some(far) => stable.min = far,
+        Some(far) => stable.min = stable.min.min(far),
         None => {}
     }
     stable
