@@ -328,7 +328,9 @@ impl ParagraphLayout {
     }
 
     /// The paragraph as the display list carries it: its kept lines' glyph
-    /// runs, each naming its face by blob, with the metrics' size.
+    /// runs, each naming its face by blob. It is as high as the metrics say, and
+    /// as wide unless the lines sit at the left of the box whatever its width:
+    /// then it is as wide as they are ([`ShapedParagraph::size`]).
     ///
     /// `root` is the colour the paragraph command paints with; a run whose
     /// span colour equals it carries none of its own, so a root-only recolour
@@ -1038,7 +1040,7 @@ impl TextContext {
             (shaped, stable_widths)
         } else {
             let shaped = self.shape_spans(paragraph, paragraph.spans, SpanSources::Own)?;
-            let stable_widths = StableWidths::of(&shaped.layout, width, paragraph.font_size);
+            let stable_widths = StableWidths::of(&shaped.layout, width);
             (shaped, stable_widths)
         };
         let mut ellipsized = false;
@@ -1066,6 +1068,10 @@ impl TextContext {
         let widths = shaped.layout.calculate_content_widths();
         let content_widths = (f64::from(widths.min), f64::from(widths.max));
         let placed_in_box = align_allocated_lines(&mut shaped.layout, paragraph, alignment_width);
+        #[cfg(any(test, feature = "testing"))]
+        {
+            self.rebroken += u64::from(placed_in_box);
+        }
         let mut layout = ParagraphLayout {
             shaping: HeldShaping::Own(Shaping {
                 layout: shaped.layout,

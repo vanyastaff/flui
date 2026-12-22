@@ -451,8 +451,8 @@ fn text_rewrap_contract() {
                 tr::a_layout_broken_again_lays_out_what_a_fresh_one_does,
             ),
             (
-                "a_width_that_moves_no_line_breaks_nothing",
-                tr::a_width_that_moves_no_line_breaks_nothing,
+                "a_dragged_paragraph_is_broken_about_when_its_lines_move",
+                tr::a_dragged_paragraph_is_broken_about_when_its_lines_move,
             ),
             (
                 "a_dragged_layout_lays_out_what_a_fresh_one_does",
@@ -465,6 +465,10 @@ fn text_rewrap_contract() {
             (
                 "a_width_that_moves_no_line_keeps_the_painting",
                 tr::a_width_that_moves_no_line_keeps_the_painting,
+            ),
+            (
+                "a_text_that_fits_moves_where_a_fresh_one_does",
+                tr::a_text_that_fits_moves_where_a_fresh_one_does,
             ),
             (
                 "a_line_past_the_limit_widens_nothing",

@@ -14,12 +14,16 @@
 //! last opportunity before the first cluster past the width, so its end only
 //! moves forward as the width grows, and two widths that end it at one place
 //! end it there at every width between them. Both bounds are widths the
-//! breaker was run at, so they hold whatever reshaping does to a line's edges.
+//! breaker was run at, so they hold whatever reshaping does to a line's edges
+//! and wherever a cluster steps back; only lines that all fit have none above.
 //!
 //! The search pays for itself only in a drag, so it looks the way the width
 //! moved and stops at the first line that moves before the width a drag at that
-//! speed comes to next. Lines that all fit need none: they are the same at every
-//! width the longest fits in.
+//! speed comes to next.
+//!
+//! The range is of the breaking alone. Text its alignment places by the box is
+//! broken again for each box all the same, since Parley aligns only as a
+//! breaking ends (`align_allocated_lines`), and a cut paragraph is shaped again.
 
 use parley::Layout;
 use parley::layout::{BreakLines, BreakReason, BreakerState, LineBreakData, YieldData};
@@ -53,25 +57,17 @@ pub(super) struct StableWidths {
 impl StableWidths {
     /// What `layout` shows of a breaking at `width` with nothing tried. Lines
     /// that end the text or at a hard break, and leave no spaces hanging, all
-    /// fit: they are the same at every width the longest fits in. `em` is the
-    /// paragraph's font size.
-    pub(super) fn of(layout: &Layout<SpanBrush>, width: f32, em: f32) -> Self {
-        let mut longest = 0.0_f32;
-        for line in layout.lines() {
-            let metrics = line.metrics();
-            if is_wrapped(line.break_reason()) || metrics.hanging_advance > 0.0 {
-                return Self {
-                    current: width,
-                    min: width,
-                    max: width,
-                };
-            }
-            longest = longest.max(metrics.inline_min_coord + metrics.advance);
-        }
+    /// fit, and no wider box moves them. How narrow a box they fit takes a
+    /// breaking to find: letters set closer than they are wide reach past the
+    /// end of the line they add up to.
+    pub(super) fn of(layout: &Layout<SpanBrush>, width: f32) -> Self {
+        let all_fit = layout
+            .lines()
+            .all(|line| !is_wrapped(line.break_reason()) && line.metrics().hanging_advance <= 0.0);
         Self {
             current: width,
-            min: width.min(longest + em * TOLERANCE_EMS),
-            max: f32::INFINITY,
+            min: width,
+            max: if all_fit { f32::INFINITY } else { width },
         }
     }
 
@@ -141,7 +137,7 @@ pub(super) fn break_lines(
     }
     // Parley places the lines when the breaker goes.
     drop(breaker);
-    let mut stable = StableWidths::of(layout, width, em);
+    let mut stable = StableWidths::of(layout, width);
     match bound {
         Some(far) if grows => stable.max = stable.max.max(far),
         Some(far) => stable.min = stable.min.min(far),

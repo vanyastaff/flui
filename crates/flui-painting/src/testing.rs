@@ -95,8 +95,9 @@ pub fn text_context_shapings(text: &TextContext) -> u64 {
     text.shaped
 }
 
-/// How many times `text` has broken text it had shaped into lines again, at
-/// another width. A width that moves no line is not counted: the layout stays.
+/// How many times `text` has broken text it had shaped into lines again: for a
+/// width outside the ones found to leave the lines as they are, and once more
+/// for each box its alignment places the lines by.
 #[must_use]
 pub fn text_context_rebreaks(text: &TextContext) -> u64 {
     text.rebroken

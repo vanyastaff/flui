@@ -246,8 +246,9 @@ fn dragged(step: f64) -> impl Iterator<Item = f64> {
 /// each time a line ends elsewhere or measures another width, and not once per
 /// width. Letters that overlap end
 /// a word every few pixels, where a search seldom reaches the next width: that
-/// text is broken again at a quarter of the widths.
-pub(crate) fn a_width_that_moves_no_line_breaks_nothing() {
+/// text is broken again at a quarter of the widths. Centred text is broken once
+/// more at every width, to be placed in its box.
+pub(crate) fn a_dragged_paragraph_is_broken_about_when_its_lines_move() {
     let aligned = |align| edge_cases().into_iter().map(move |case| (align, case));
     for (align, (name, text)) in aligned(TextAlign::Start).chain(aligned(TextAlign::Center)) {
         let mut ctx = TextContext::new(&fonts());
@@ -275,9 +276,14 @@ pub(crate) fn a_width_that_moves_no_line_breaks_nothing() {
             "tight letters" => widths / 4,
             _ => 2 * moves + 4,
         };
+        let placed = if align == TextAlign::Center {
+            widths
+        } else {
+            0
+        };
         assert!(
-            (moves..=most).contains(&rebreaks),
-            "{name}: {rebreaks} breakings for {moves} moves over {widths} widths"
+            (placed + moves..=placed + most).contains(&rebreaks),
+            "{name}, {align:?}: {rebreaks} breakings for {moves} moves over {widths} widths"
         );
     }
 }
@@ -320,6 +326,59 @@ pub(crate) fn a_dragged_layout_lays_out_what_a_fresh_one_does() {
     }
 }
 
+/// Text whose lines all fit wraps, or is cut, at a narrower width where a fresh
+/// layout's does. The width of a line does not tell where: letters set closer
+/// than they are wide reach past the end of the line they add up to, and an
+/// ellipsis widens the line it ends.
+pub(crate) fn a_text_that_fits_moves_where_a_fresh_one_does() {
+    let spaced = |text: &str, letters, words| {
+        let style = TextStyle::new()
+            .with_letter_spacing(letters)
+            .with_word_spacing(words);
+        painter(TextSpan::new(text).with_style(style))
+    };
+    let cases: [(&str, &dyn Fn() -> TextPainter); 4] = [
+        ("a label", &|| spaced("We will", 0.0, 0.0)),
+        ("tight letters", &|| spaced("We will", -4.0, 0.0)),
+        ("tight words", &|| spaced("Hello i", 0.0, -20.0)),
+        ("a cut line", &|| {
+            painter(TextSpan::new("a long first line\nb"))
+                .with_max_lines(Some(1))
+                .with_ellipsis(Some("…".to_owned()))
+        }),
+    ];
+    for (name, set) in cases {
+        for align in [TextAlign::Start, TextAlign::Center] {
+            let set = || set().with_text_align(align);
+            let text_len = set().text().expect("a text").to_plain_text().len();
+            let fonts = fonts();
+            let (mut ctx, mut fresh_ctx) = (TextContext::new(&fonts), TextContext::new(&fonts));
+            let mut dragged = set();
+            dragged.layout(&mut ctx, 0.0, WIDE).expect("lays out");
+            let mut lines = Vec::new();
+            for at in 0..600 {
+                let width = 160.0 - f64::from(at) * 0.25;
+                let mut jumped = set();
+                jumped.layout(&mut ctx, 0.0, WIDE).expect("lays out");
+                let mut fresh = set();
+                fresh.layout(&mut fresh_ctx, 0.0, width).expect("lays out");
+                let fresh = everything(&fresh, &mut fresh_ctx, text_len);
+                for moved in [&mut dragged, &mut jumped] {
+                    moved.layout(&mut ctx, 0.0, width).expect("lays out");
+                    assert_eq!(
+                        everything(moved, &mut ctx, text_len),
+                        fresh,
+                        "{name}, {align:?}, at {width}"
+                    );
+                }
+                lines.push((dragged.line_metrics().len(), dragged.size().width.to_bits()));
+            }
+            lines.dedup();
+            assert!(lines.len() > 1, "{name}: a narrower width moves its lines");
+        }
+    }
+}
+
 /// A space that ends the text hangs past the width by as much of it as does
 /// not fit, so the paragraph grows with the width while its line ends in one
 /// place.
@@ -346,9 +405,9 @@ pub(crate) fn a_space_at_the_end_is_measured_at_every_width() {
 }
 
 /// A width that moves no line of left-aligned text keeps what it was painted
-/// as, the painter's own or one it shares with the rows of the same text, so
-/// a drag builds no paragraph for it. Centred text is painted again in its new
-/// place.
+/// as, the painter's own or one it shares with the rows of the same text: a
+/// wider one always, a narrower one once a breaking found how far it can go.
+/// Centred text is painted again in its new place.
 pub(crate) fn a_width_that_moves_no_line_keeps_the_painting() {
     let mut ctx = TextContext::new(&fonts());
     let mut rows: Vec<TextPainter> = (0..4).map(|_| painter(TextSpan::new("A label"))).collect();
@@ -362,13 +421,20 @@ pub(crate) fn a_width_that_moves_no_line_keeps_the_painting() {
         Arc::ptr_eq(&first[2], &first[3]),
         "the later ones share one"
     );
-    let barely = first[0].size().width + 1.0;
-    for width in [WIDE + 10.0, NARROW, barely] {
-        for (row, first) in rows.iter_mut().zip(&first) {
-            assert!(Arc::ptr_eq(&lay_out(row, width), first), "at {width}");
-            assert_eq!(row.width(), width);
+    let mut kept_at = |widths: &[f64], painted: &[Arc<ShapedParagraph>]| {
+        for &width in widths {
+            for (row, painted) in rows.iter_mut().zip(painted) {
+                assert!(Arc::ptr_eq(&lay_out(row, width), painted), "at {width}");
+                assert_eq!(row.width(), width);
+            }
         }
-    }
+        rows.iter_mut()
+            .map(|row| lay_out(row, WIDE - 1.0))
+            .collect::<Vec<_>>()
+    };
+    let barely = first[0].size().width + 1.0;
+    let narrower = kept_at(&[WIDE + 10.0, WIDE], &first);
+    kept_at(&[NARROW, barely, WIDE + 10.0], &narrower);
 
     let mut centred = painter(TextSpan::new("A label")).with_text_align(TextAlign::Center);
     let first = lay_out(&mut centred, WIDE);

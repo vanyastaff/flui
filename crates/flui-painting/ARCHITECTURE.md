@@ -195,17 +195,18 @@ collection's generation) and `reclaim` drop it.
 `shape_cache_contract` holds the key, the admission, the shared painting and
 both resets.
 
-A paragraph laid out at another width keeps its shaping, and its lines too
-where the width moves none of them (`parley_text/stable_widths.rs`). Each
-breaking in Parley starts a reshaper of its own, which reads the face again at
-the first edge the font kerns across, so the breaking that moves the lines
-also finds how far the width can go on the same way before they move again,
-and a width in that range breaks nothing. Left-aligned text then keeps its
-`ShapedParagraph` too, the same `Arc`: a painting is as wide as its lines and
-not as the box, unless the alignment places them by the box. `text_rewrap_contract`
-holds that a dragged paragraph is broken again about when its lines move, that
-its painting outlives a width that moves none, and that it lays out at every
-width what a fresh one does.
+A paragraph laid out at another width keeps its shaping, unless an ellipsis
+cut it, and the breaking of its lines where the width is known to move none of
+them (`parley_text/stable_widths.rs`). Each breaking in Parley starts a
+reshaper of its own, which reads the face again at the first edge the font
+kerns across, so the breaking that moves the lines also finds how far the
+width can go on the same way before they move again. In that range left-aligned
+text of a left-to-right paragraph keeps its lines and its `ShapedParagraph`,
+the same `Arc`: that painting is as wide as its lines and not as the box. Text
+its alignment places by the box is broken once more for each box, since Parley
+aligns lines only as a breaking ends. `text_rewrap_contract` holds how often a
+dragged paragraph is broken in each case, that a left-aligned one keeps its
+painting, and that every one lays out at every width what a fresh one does.
 
 `TextPainter::paint` records `DrawOp::Paragraph { paragraph, offset, color }`
 with the very `Arc<ShapedParagraph>` its cache holds (ADR-0065, ADR-0416 §4):

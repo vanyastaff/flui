@@ -1,4 +1,4 @@
 ### Changed
 
-- Text laid out at another width is broken into lines and painted again only where the width moves a line. A window resized a pixel at a time lays out a wrapped message in about a sixth of the time it took, and a drag that moves its lines at every step costs what it did.
-- `ShapedParagraph::size` is the box of the paragraph's lines: left-aligned text laid out in a wider box reports the width of its widest line there and no longer the box's. `TextPainter::size` still reports the box.
+- Left-aligned text of a left-to-right paragraph keeps its lines and its `ShapedParagraph` while a drag of the window's edge moves none of them, where each new width broke it into lines and painted it again. Text placed by the box (centred, right-aligned, justified, right-to-left) is still broken once for each width, and text cut by an ellipsis shaped again.
+- `ShapedParagraph::size` of such left-aligned text is the box of its lines: laid out in a wider box, it reports the width of its widest line and no longer the box's. `TextPainter::size` still reports the box.
