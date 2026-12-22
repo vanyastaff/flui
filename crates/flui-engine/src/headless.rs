@@ -1447,11 +1447,6 @@ impl RetainedCapture {
     }
 }
 
-/// How long a capture waits for its readback before reporting the GPU stalled.
-///
-/// Generous against a software rasterizer on a loaded CI runner, and far below
-/// nextest's ten-minute kill, so a stall is a failure the caller sees, not a
-/// process that never returns.
 use crate::device::readback::{READBACK_TIMEOUT, readback_wait_outcome};
 
 /// The poll that drains a capture's device: every submission so far, at most

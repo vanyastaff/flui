@@ -218,10 +218,10 @@ test-group = 'gpu-readback'
 priority = 90
 
 # On a Windows machine without a GPU, a hosted runner included, WARP draws the readbacks on the
-# CPU, and this test runs every case of the clip contract in turn.
+# CPU: the first draw of an antialiased clip takes over a minute, and these two tests draw several.
 [[profile.default.overrides]]
 platform = 'cfg(windows)'
-filter = 'package(flui-engine) & test(=tests::clip_layer_readback::clip_layers_read_back_as_the_clip_contract_specifies)'
+filter = 'package(flui-engine) & (test(=tests::clip_layer_readback::clip_layers_read_back_as_the_clip_contract_specifies) | test(=painter::tests::painter_images_and_offscreen_results_read_back_as_specified))'
 slow-timeout = { period = "300s", terminate-after = 8 }
 
 # flui-native's clipboard tests write the one system clipboard and read it
