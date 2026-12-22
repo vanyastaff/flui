@@ -127,7 +127,8 @@ A change that is not seen from above stops there. A node that is unmarked and st
 walks only its children on the way to a mark. If each contributes what it did, the node does too, and
 its other children are not even looked up. A child contributes what it did when it has the same nodes
 in the same order at the same rects in the window, the same part in the sets and tables above, the
-same barrier, and the same reach as far as a clip above asks. Its new nodes take the places of the
+same barrier, and the same reach as far as a clip above asks, and when it has not become a control an
+annotation above can name. Its new nodes take the places of the
 last ones in the arena, under the same ids and parents. Otherwise the node is assembled from all its
 children, those walked ahead included. With more than eight children on the way to a mark a node is
 assembled at once. Build systems call this early cutoff (Mokhov et al.), and it is what
@@ -137,6 +138,9 @@ changed in a page of 5 000 rows costs what it does in a page of 500.
 
 The kept nodes stay in the arena under their ids, with their handlers and their mirrors. A walked
 node is formed anew, as today. Records are staged with the pass and join the table when it commits.
+The records of the nodes marked for the pass leave it then, those no walk came to among them: an
+excluded panel hides a mark from the walk, and the pass that shows the panel again finds no record from
+before the change.
 The table is taken out for the time the arena changes, so a panic there leaves none and the next
 pass walks everything, and it is emptied when semantics is turned off or the owner is replaced.
 
@@ -184,7 +188,9 @@ subtree declared, not what reconciliation left of it.
 
 An incremental update may add nodes, remove them and change children lists. It resolves focus and
 relations against the tree the adapter holds once the update is applied, so a node it adds can take
-the focus or name another, and the mirror forgets every node and text run no list names any more.
+the focus or name another. A node the root does not reach is not sent, and the mirror forgets every
+node and text run no list names any more, with what lies below it: put back unchanged, it is new to the
+adapter.
 The full publish, which validates the rooted shape, stays for a tree with an edge its own operations
 did not make, an unaddressable node or an aliased identity, for a changed root, and for a new
 adapter.
@@ -197,10 +203,15 @@ AT-SPI adapter registers a node with the desktop when it is told that the node i
 (`accesskit_atspi_common`, `adapter.rs:275-293`). A row the step brings into reach has not changed in
 its container's space, so it would be listed and never registered.
 
-Before publication, the owner goes over the children of each clipping node something changed in and
-finds those that came into reach or left it. Such a child publishes its transform 2⁻²⁰ of a pixel
-away from the last one: a change of its data that no reader sees, and the only kind AccessKit's
-model has for this. A child too close to the edge to be sure of is sent each time.
+Before publication, the owner goes over the children of each changed node, and over those among which a
+changed one lies elsewhere than the adapter has it, and finds the ones that came into reach or left it.
+A node that stopped clipping is one of these: all its children are in reach. A label that changes in
+a row of a long list moves nothing and costs no look at the rows beside it. A child that came into
+reach or left it publishes the right side of its bounds 2⁻²⁰ of a pixel inwards, and in its place the
+next time: a change of its data that no reader sees, since the whole pixels the node covers stay the
+same, and the only kind AccessKit's model has for this. A child too close to the edge to be sure of is
+sent each time. What was told is recorded once the update is delivered, so an adapter that failed is
+told of the same rows again.
 
 ### What a frame costs after it
 

@@ -1,9 +1,13 @@
 ### Added
 
-- **`flui-semantics`**: `SemanticsNode::origin`, where a node's coordinate space lies in its
-  parent's, and `SemanticsTree::window_origin`, `window_rect` and `window_reveal_rect`, which give
-  a node's place in window coordinates
+- **`flui-semantics`**: `SemanticsNode::origin` and `set_origin`, where a node's coordinate space lies
+  in its parent's; `SemanticsNode::enter_space`, which moves a node's geometry from window coordinates
+  into its own space; a public `SemanticsNode::reveal_rect`; `SemanticsTree::set_origin`; and
+  `SemanticsTree::window_origin`, `window_rect` and `window_reveal_rect`, which give a node's place in
+  window coordinates
   ([ADR-0483](/docs/adr/ADR-0483-an-unchanged-subtree-keeps-its-semantics-nodes-and-a-move-is-its-containers-transform.md)).
+- **`flui-semantics`**: `SemanticsTree::take_all_but`, `take_below`, `insert_over` and `replace_over`
+  replace a tree, or one node of it, around the subtrees that stay in it under their ids.
 - **`flui-testing`**: `Frame::semantics_assembly` reads how many render nodes the last semantics
   pass described and how much of the last tree it kept.
   `HeadlessHost::set_semantics_full_walk_check` turns off the comparison of each pass with a full
@@ -28,6 +32,11 @@
 
 ### Removed
 
-- **`flui-semantics`**: `SemanticsNode::transform`, which nothing set.
+- **`flui-semantics`**: `SemanticsNode::transform` and `set_transform`, which nothing set: a node's place
+  in its parent's space is `SemanticsNode::set_origin`.
+- **`flui-rendering`**: `RenderUpdateImpact::SEMANTICS_GEOMETRY`,
+  `needs_semantics_geometry_update` and `PipelineOwner::mark_needs_semantics_geometry`: a node that
+  moved reports `SEMANTICS`. `SemanticsAssemblyKind`: a pass has one form, and `SemanticsAssembly` says
+  how much it walked and kept.
 - **`flui-testing`**: `A11yNode::bounds`. A node's bounds alone are not a place in the window: read
   `A11yTree::window_bounds`.
