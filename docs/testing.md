@@ -1424,6 +1424,13 @@ of its own for is in its `Words`.
   `FLUI_NVDA` names, on settings of the test's own; without `FLUI_NVDA` it is skipped. A second
   NVDA ends the first, so the test fails where the user already runs one. The nightly `nvda` job
   makes the copy from the release it names and runs the test.
+- `cli_live_talkback::the_counter_is_used_by_ear_through_talkback`, in `crates/flui-cli/tests/`,
+  uses the counter `flui create` makes on an Android emulator: TalkBack is found to say the count
+  and the button, presses it, and says the new count. The keys come from a keyboard the test plugs
+  in through `uinput`, since TalkBack never sees one that `adb shell input` sends, and what is said
+  is read from TalkBack's own log. It writes TalkBack's settings as root, so
+  `FLUI_CLI_TALKBACK_EMULATOR` names an emulator nobody uses, of an image with TalkBack
+  (`google_apis`). The nightly `talkback` job runs it.
 
 ### Text fields and IME
 
