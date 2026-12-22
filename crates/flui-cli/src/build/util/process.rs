@@ -188,6 +188,27 @@ mod tests {
         state: char,
     }
 
+    /// A tool that is not there is told by the command as it was shown, which
+    /// holds no secret.
+    #[test]
+    fn a_tool_that_cannot_start_is_told_by_its_shown_command() {
+        let refused = run_captured(
+            Path::new("/nonexistent/signer"),
+            &["hunter2".into()],
+            "signer <password>",
+            Some(OsStr::new("hunter2")),
+            Duration::from_secs(5),
+        );
+        let Err(BuildError::CommandFailed {
+            command, stderr, ..
+        }) = refused
+        else {
+            panic!("the tool is not there: {refused:?}");
+        };
+        assert_eq!(command, "signer <password>");
+        assert!(!stderr.contains("hunter2"), "{stderr}");
+    }
+
     #[tokio::test]
     async fn dropping_the_run_future_kills_the_child() {
         let temp_dir = tempfile::tempdir().expect("temporary directory");

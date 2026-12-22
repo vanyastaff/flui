@@ -329,12 +329,29 @@ mod tests {
             bundle_config().0,
             b"\x0a\x08\x12\x061.18.3\x12\x06\x12\x04\x08\x01\x10\x02"
         );
-        let abis = ["arm64-v8a", "x86_64"];
+        let abis = ["armeabi-v7a", "arm64-v8a", "x86", "x86_64"];
         assert_eq!(
             native_libraries(abis.into_iter()).expect("known ABIs").0,
-            b"\x0a\x15\x0a\x0dlib/arm64-v8a\x12\x04\x0a\x02\x08\x03\
+            b"\x0a\x17\x0a\x0flib/armeabi-v7a\x12\x04\x0a\x02\x08\x02\
+              \x0a\x15\x0a\x0dlib/arm64-v8a\x12\x04\x0a\x02\x08\x03\
+              \x0a\x0f\x0a\x07lib/x86\x12\x04\x0a\x02\x08\x04\
               \x0a\x12\x0a\x0alib/x86_64\x12\x04\x0a\x02\x08\x05"
         );
+    }
+
+    /// Seven bits to a byte: the last value of one byte, the first of two, and
+    /// each bit of the low seven.
+    #[test]
+    fn an_integer_takes_a_byte_for_each_seven_bits() {
+        for (value, bytes) in [
+            (0, &[0x00][..]),
+            (0x7f, &[0x7f]),
+            (0x80, &[0x80, 0x01]),
+            (0xff, &[0xff, 0x01]),
+            (300, &[0xac, 0x02]),
+        ] {
+            assert_eq!(Message::default().varint(1, value).0[1..], *bytes);
+        }
     }
 
     /// A length past 127 takes two bytes, the low seven bits first.

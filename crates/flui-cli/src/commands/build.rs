@@ -1447,6 +1447,7 @@ mod tests {
                 _ => panic!("--aab {aab}, {abis:?}: {answer:?}"),
             }
         }
+        assert_eq!(options(false, &[]).android_abis(), ["arm64-v8a"]);
         assert_eq!(
             options(false, &["x86_64", "arm64-v8a", "x86_64"]).android_abis(),
             ["x86_64", "arm64-v8a"]

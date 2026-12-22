@@ -1063,5 +1063,7 @@ mod tests {
             gradle_bundle(dir.path(), Profile::Release).expect("signed"),
             bundle
         );
+        std::fs::write(&bundle, "no archive").expect("a file cut short");
+        assert!(gradle_bundle(dir.path(), Profile::Release).is_err());
     }
 }
