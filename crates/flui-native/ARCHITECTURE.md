@@ -665,8 +665,10 @@ trait depends on `flui-platform` instead.
   (`owner::android::bridge_slot`), which a closing window empties only of
   its own bridge.
 
-  A bridge builds its tree only while assistive technology listens. Every
-  adapter starts it on the first question a client asks. Where the platform
+  A bridge builds its tree only while assistive technology listens. An
+  adapter starts it on the first question a client asks, and on Android as
+  soon as a service is reported, so that a reader that asks once and leaves
+  (`uiautomator dump`) finds it built. Where the platform
   says the last one left (AT-SPI's screen-reader state, UIKit's
   assistive-technology status, Android's `AccessibilityManager.isEnabled()`
   turning false), `BridgeShared::deactivate` marks the bridge ended, drops
@@ -674,7 +676,7 @@ trait depends on `flui-platform` instead.
   end is not kept) and tells the composition root, whatever the bridge's
   state: a root whose listener panicked part way through an activation
   holds what it committed, and only a `false` takes it back. The root drops
-  its semantics owner and builds no update until a client asks again; then
+  its semantics owner and builds no update until a client returns; then
   the whole tree is built once.
 
   On Android the fact that a service is enabled has one writer:

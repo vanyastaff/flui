@@ -1,4 +1,5 @@
 use crate::BuildTarget;
+use crate::build::android::PackageFormats;
 use crate::build::apple_signing::{self, BundlePlan, BundlePlatform};
 use crate::build::error::BuildError;
 use crate::build::msix::{self, DeclaredPackage, Logo, LogoSource, ToolSearch};
@@ -70,6 +71,10 @@ pub(crate) struct BuildOptions {
     pub(crate) dry_run: bool,
     /// Windows: package the application as MSIX.
     pub(crate) msix: bool,
+    /// Android: also make the app bundle Google Play takes.
+    pub(crate) aab: bool,
+    /// Android: the ABIs built, each once, or 64-bit ARM when empty.
+    pub(crate) abis: Vec<String>,
 }
 
 impl BuildOptions {
@@ -87,6 +92,21 @@ impl BuildOptions {
         self.unit.binary()
     }
 
+    /// The ABIs an Android build compiles, in the order given, each once:
+    /// 64-bit ARM when none is named.
+    fn android_abis(&self) -> Vec<String> {
+        if self.abis.is_empty() {
+            return vec!["arm64-v8a".to_owned()];
+        }
+        let mut abis = Vec::new();
+        for abi in &self.abis {
+            if !abis.contains(abi) {
+                abis.push(abi.clone());
+            }
+        }
+        abis
+    }
+
     /// The cargo unit's kind and name, for the `build.start` JSON event.
     fn unit_descriptor(&self) -> (&'static str, Option<String>) {
         if self.library {
@@ -101,13 +121,13 @@ impl BuildOptions {
 }
 
 /// How a package artifact is signed: its `signing` in the `--json` result,
-/// one value per state (`debug-key`, `application-key` for an APK; `signed`,
+/// one value per state (`debug-key`, `application-key` for an APK or an app bundle; `signed`,
 /// `ad-hoc`, `unsigned` for an Apple bundle; `signed`, `unsigned`,
 /// `test-package` for an MSIX package).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(untagged)]
 enum ArtifactSigning {
-    Apk(crate::build::android_signing::PackageSigning),
+    Android(crate::build::android_signing::PackageSigning),
     Apple(apple_signing::Signature),
     Msix(msix::Signing),
 }
@@ -115,7 +135,7 @@ enum ArtifactSigning {
 impl std::fmt::Display for ArtifactSigning {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Apk(signing) => signing.fmt(formatter),
+            Self::Android(signing) => signing.fmt(formatter),
             Self::Apple(signing) => signing.fmt(formatter),
             Self::Msix(signing) => signing.fmt(formatter),
         }
@@ -125,7 +145,7 @@ impl std::fmt::Display for ArtifactSigning {
 /// One artifact a build produced: reported in human output (path + size) and
 /// in the `build.done` JSON event.
 struct Artifact {
-    /// `"binary"` | `"app-bundle"` | `"apk"` | `"msix"` | `"xcframework"` | `"wasm"` |
+    /// `"binary"` | `"app-bundle"` | `"apk"` | `"aab"` | `"msix"` | `"xcframework"` | `"wasm"` |
     /// `"dir"`.
     ///
     /// This is the stable, machine-facing tag: it never changes shape based
@@ -303,6 +323,27 @@ fn validate_options(target: BuildTarget, options: &BuildOptions) -> CliResult<()
             "--msix is a Windows-only option; pass it with `flui build windows --msix`".into(),
         ));
     }
+    if target != BuildTarget::Android {
+        for (given, flag) in [(options.aab, "--aab"), (!options.abis.is_empty(), "--abi")] {
+            if given {
+                return Err(CliError::Usage(format!(
+                    "{flag} is an Android-only option; pass it with `flui build android {flag}`"
+                )));
+            }
+        }
+    }
+    if options.aab {
+        // https://developer.android.com/google/play/requirements/64-bit
+        for (narrow, wide) in [("armeabi-v7a", "arm64-v8a"), ("x86", "x86_64")] {
+            let built = |abi: &str| options.android_abis().iter().any(|built| built == abi);
+            if built(narrow) && !built(wide) {
+                return Err(CliError::Usage(format!(
+                    "Google Play takes no app bundle with {narrow} libraries and no {wide} ones; \
+                     add `--abi {wide}`"
+                )));
+            }
+        }
+    }
     if options.dry_run && (options.library || options.universal) {
         return Err(CliError::Usage(
             "--dry-run shows how an application bundle is signed; --lib and --universal build \
@@ -468,12 +509,19 @@ fn build_android(options: &BuildOptions, output: Option<&PathBuf>) -> CliResult<
     ensure_flui_project(&workspace_root)?;
 
     let spinner = ui::spinner();
-    spinner.start("Building Android APK...");
+    spinner.start("Building Android package...");
 
     let profile = if options.release {
         Profile::Release
     } else {
         Profile::Debug
+    };
+
+    let abis = options.android_abis();
+    let packages = if options.aab {
+        PackageFormats::ApkAndBundle
+    } else {
+        PackageFormats::Apk
     };
 
     // Before SDK discovery: a refused `flui.toml` needs no SDK to report.
@@ -484,7 +532,7 @@ fn build_android(options: &BuildOptions, output: Option<&PathBuf>) -> CliResult<
     let mut builder = BuilderContextBuilder::new(workspace_root)
         .floors(floors)
         .platform(Platform::Android {
-            targets: vec!["arm64-v8a".to_string()],
+            targets: abis.clone(),
         })
         .profile(profile);
 
@@ -499,7 +547,7 @@ fn build_android(options: &BuildOptions, output: Option<&PathBuf>) -> CliResult<
     ui::emit("build.phase", &serde_json::json!({ "name": "validate" }));
     spinner.start("Validating Android environment...");
     android_builder
-        .validate_environment("arm64-v8a", profile)
+        .validate_environment(&abis, profile, packages)
         .context("Android environment validation failed")?;
 
     ui::emit("build.phase", &serde_json::json!({ "name": "build_rust" }));
@@ -511,16 +559,19 @@ fn build_android(options: &BuildOptions, output: Option<&PathBuf>) -> CliResult<
         "build.phase",
         &serde_json::json!({ "name": "build_platform" }),
     );
-    spinner.start("Building APK...");
-    let package = block_on(android_builder.build_platform(&ctx, &artifacts))
-        .context("failed to build APK")?;
+    spinner.start("Packaging...");
+    let package = block_on(android_builder.build_platform(&ctx, &artifacts, packages))
+        .context("failed to package the application")?;
 
-    spinner.stop(format!("{} Android APK built", style("✓").green()));
+    spinner.stop(format!("{} Android package built", style("✓").green()));
 
-    Ok(vec![
-        Artifact::new("apk", package.apk.app_binary, package.apk.size_bytes)
-            .signed(ArtifactSigning::Apk(package.signing)),
-    ])
+    let signing = ArtifactSigning::Android(package.signing);
+    Ok(std::iter::once(("apk", package.apk))
+        .chain(package.bundle.map(|bundle| ("aab", bundle)))
+        .map(|(kind, built)| {
+            Artifact::new(kind, built.app_binary, built.size_bytes).signed(signing)
+        })
+        .collect())
 }
 
 fn build_ios(options: &BuildOptions, output: Option<&PathBuf>) -> CliResult<Vec<Artifact>> {
@@ -1353,6 +1404,56 @@ mod tests {
         }
     }
 
+    /// `--aab` and `--abi` are refused, naming the flag, for every platform but
+    /// Android, and a bundle Google Play takes no update from, 32-bit
+    /// libraries without the 64-bit ones, before any build work.
+    #[test]
+    fn android_packages_are_refused_where_no_store_takes_them() {
+        let options = |aab: bool, abis: &[&str]| BuildOptions {
+            aab,
+            abis: abis.iter().map(|abi| (*abi).to_owned()).collect(),
+            ..BuildOptions::default()
+        };
+        for target in [
+            BuildTarget::Linux,
+            BuildTarget::Macos,
+            BuildTarget::Windows,
+            BuildTarget::Desktop,
+            BuildTarget::Ios,
+            BuildTarget::Web,
+        ] {
+            for (flag, given) in [
+                ("--aab", options(true, &[])),
+                ("--abi", options(false, &["x86_64"])),
+            ] {
+                let refused = validate_options(target, &given);
+                assert!(
+                    matches!(&refused, Err(CliError::Usage(message)) if message.contains(flag)),
+                    "{target}: {refused:?}"
+                );
+            }
+        }
+        for (aab, abis, missing) in [
+            (true, &[][..], None),
+            (true, &["armeabi-v7a", "arm64-v8a"], None),
+            (true, &["armeabi-v7a"], Some("--abi arm64-v8a")),
+            (true, &["arm64-v8a", "x86"], Some("--abi x86_64")),
+            (false, &["armeabi-v7a"], None),
+        ] {
+            let answer = validate_options(BuildTarget::Android, &options(aab, abis));
+            match (&answer, missing) {
+                (Ok(()), None) => {}
+                (Err(CliError::Usage(message)), Some(missing)) if message.contains(missing) => {}
+                _ => panic!("--aab {aab}, {abis:?}: {answer:?}"),
+            }
+        }
+        assert_eq!(options(false, &[]).android_abis(), ["arm64-v8a"]);
+        assert_eq!(
+            options(false, &["x86_64", "arm64-v8a", "x86_64"]).android_abis(),
+            ["x86_64", "arm64-v8a"]
+        );
+    }
+
     /// A `--json` result says how an APK was signed, so a CI job sees a
     /// release signed with the debug key, whether an Apple bundle is signed,
     /// signed ad hoc or unsigned, and whether an MSIX package is signed,
@@ -1361,10 +1462,10 @@ mod tests {
     #[test]
     fn the_json_result_says_how_a_package_was_signed() {
         let apk = Artifact::new("apk", "notes-release.apk".into(), 1)
-            .signed(ArtifactSigning::Apk(PackageSigning::DebugKey));
+            .signed(ArtifactSigning::Android(PackageSigning::DebugKey));
         assert_eq!(apk.to_json()["signing"], "debug-key");
         let keyed = Artifact::new("apk", "notes-release.apk".into(), 1)
-            .signed(ArtifactSigning::Apk(PackageSigning::ApplicationKey));
+            .signed(ArtifactSigning::Android(PackageSigning::ApplicationKey));
         assert_eq!(keyed.to_json()["signing"], "application-key");
         for (signing, json, shown) in [
             (

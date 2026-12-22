@@ -11,6 +11,8 @@
 
 /// Android platform build support
 pub(crate) mod android;
+/// The app bundle (AAB) a store takes, written without Gradle.
+mod android_bundle;
 /// The 16 KB page alignment of Android native libraries.
 mod android_elf;
 /// APK packaging with the SDK build-tools (no Gradle).

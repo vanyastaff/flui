@@ -138,7 +138,8 @@ tungstenite = { version = "0.30", default-features = false, features = ["handsha
 # (no password editor, no fuzzy matcher).
 console = "0.16"
 dialoguer = { version = "0.12", default-features = false }
-zip = { workspace = true }
+# `deflate`: an app bundle is an upload, whose libraries go in compressed.
+zip = { workspace = true, features = ["deflate-flate2-zlib-rs"] }
 
 # `flui doctor --manifest`: reads an AndroidManifest.xml or an XML property
 # list FLUI did not write, to list what the linked crates declare and it lacks.
