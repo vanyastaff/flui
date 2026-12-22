@@ -66,8 +66,10 @@ pub(crate) struct ResidentMesh {
 
 An entry becomes resident when it is hit on two consecutive ticks (ADR-0461 §2) and its vertex
 count reaches `RESIDENT_MESH_VERTICES`, so a mesh drawn once, or re-tessellated by a scale that
-crosses a bucket every frame, never is. Recording is device-free: it marks the entry wanted, and
-the replay's prepare, which holds the queue, creates and writes the buffers once. The entry's
+crosses a bucket every frame, never is. Recording is device-free: it marks the entry wanted, with
+the box of its positions, and the replay's prepare, which holds the queue, creates and writes the
+buffers once. Each `ResidentMeshBatch` carries that box, so what sizes a layer's target or bounds a
+pass (ADR-0482) reads a resident draw from the recording alone, before any buffer exists. The entry's
 charge in the ledger counts both halves, and evicting the entry drops both; a hit marks the entry
 used at the current tick when it is recorded and when a cached recording that names it is spliced.
 

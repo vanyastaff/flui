@@ -1119,7 +1119,11 @@ impl DrawBatcher {
             }
         } else if let Some(hit) = self.path_cache.get_for_solid(&key) {
             match hit {
-                crate::record::path_cache::SolidPathHit::Resident { slot, generation } => {
+                crate::record::path_cache::SolidPathHit::Resident {
+                    slot,
+                    generation,
+                    bounds: mesh_bounds,
+                } => {
                     let transform = state.current_transform();
                     let affine = [
                         transform.x_axis.x,
@@ -1144,6 +1148,7 @@ impl DrawBatcher {
                             crate::record::command_ir::ResidentMeshBatch {
                                 slot,
                                 generation,
+                                mesh_bounds,
                                 pipeline_key,
                                 scissor: state.current_scissor(),
                                 clip: state.active_clip(),
