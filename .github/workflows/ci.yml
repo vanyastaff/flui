@@ -716,6 +716,11 @@ jobs:
       # The AT-SPI suite (`tests/linux_atspi.rs`) starts a session bus and the
       # accessibility bus of its own (`dbus-daemon`, at-spi2-core), and
       # `FLUI_REQUIRE_ATSPI` turns a missing one into a failure.
+      # The driver's `orca::` case has the real Orca read an app on such buses, its
+      # speech kept in its log with no speech server; `FLUI_REQUIRE_ORCA` does the
+      # same for it.
+      # Its `input_methods::` cases type Chinese through the real IBus and Fcitx5, each
+      # with its Pinyin engine; `FLUI_REQUIRE_INPUT_METHODS` does the same for them.
       #
       # Mesa's lavapipe (Vulkan) and llvmpipe (GL, through EGL) are the GPU the
       # readback suites render on: without an adapter they skip, and the
@@ -723,15 +728,21 @@ jobs:
       # as a failure (ADR-0244 §1).
       #
       # Weston, sway and libwayland are the Wayland host's, started in the next step.
-      - name: Ensure Xvfb, openbox, libxcb + xkbcommon, at-spi2-core, lavapipe, llvmpipe and Weston are available (flui-native X11, Wayland and AT-SPI tests, GPU readbacks)
+      - name: Ensure Xvfb, openbox, libxcb + xkbcommon, at-spi2-core, Orca, IBus, Fcitx5, lavapipe, llvmpipe and Weston are available (flui-native X11, Wayland and AT-SPI tests, GPU readbacks)
         uses: ./.github/actions/apt-install
         with:
           packages: >-
-            xvfb openbox libxcb1 libxkbcommon-x11-0 libxkbcommon0 dbus at-spi2-core
+            xvfb openbox libxcb1 libxkbcommon-x11-0 libxkbcommon0 dbus at-spi2-core orca
+            ibus ibus-libpinyin fcitx5 fcitx5-pinyin
             mesa-vulkan-drivers libegl-mesa0 libgl1-mesa-dri weston sway libwayland-client0
 
-      - name: Require the AT-SPI bus
-        run: echo "FLUI_REQUIRE_ATSPI=1" >> "$GITHUB_ENV"
+      - name: Require the AT-SPI bus, Orca and the input methods
+        run: |
+          {
+            echo "FLUI_REQUIRE_ATSPI=1"
+            echo "FLUI_REQUIRE_ORCA=1"
+            echo "FLUI_REQUIRE_INPUT_METHODS=1"
+          } >> "$GITHUB_ENV"
 
       # A test process that dies on a signal leaves nextest only "aborted
       # with signal 11", and a crash inside the software Vulkan driver does
@@ -792,8 +803,8 @@ jobs:
       # process, so a test that mutates a genuinely process-global resource
       # needs a lock scoped to its module (AGENTS.md). The perf binaries run
       # only in perf.yml, on request (ADR-0396 §2), and a pull request leaves
-      # out the driver's `x11_desktop::` cases, which main runs. The binaries the
-      # `gpu` part runs whole are left to it. The two
+      # out the driver's `x11_desktop::`, `orca::` and `input_methods::` cases, which
+      # main runs. The binaries the `gpu` part runs whole are left to it. The two
       # parts split what is left by nextest's count partition.
       - name: cargo nextest run (the workspace but flui-native)
         if: startsWith(matrix.part, 'workspace-')
@@ -805,7 +816,7 @@ jobs:
           left_out='group(nested-cargo) | group(trybuild) | binary(perf)'
           left_out="$left_out | binary_id(flui-engine) | binary_id(flui-engine::golden) | binary_id(flui-engine::painter_warm_path_allocation)"
           if [ "$LANE" != full ]; then
-            left_out="$left_out | (binary_id(flui-driver::driver_it) & test(/^x11_desktop::/))"
+            left_out="$left_out | (binary_id(flui-driver::driver_it) & test(/^(x11_desktop|orca|input_methods)::/))"
           fi
           cargo nextest run --workspace --exclude flui-native --locked --no-fail-fast \
             --lib --bins --tests --features "$TEST_FEATURES" \

@@ -136,7 +136,7 @@ fn a_secondary_tap_has_no_semantic_form() {
         options
     };
     let refused = t.with(semantic()).try_secondary_tap(&find::text("Note"));
-    let Err(TestError::Agent {
+    let Err(TestError::NotSupported {
         error, diagnosis, ..
     }) = &refused
     else {

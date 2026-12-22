@@ -35,9 +35,12 @@ use super::{
 };
 use crate::owner::linux::x11::{KeysAsTyped, LoopText, WindowRef, WindowScale, X11Key};
 use crate::text::TextInput;
-use crate::text::linux::input_context::ANSWER_TIMEOUT;
 use crate::text::linux::x11::bus::{Bus, Reach};
 use crate::text::linux::x11::{WindowText, X11Ime};
+
+/// How long a key waits for its answer here: less than an application's, as
+/// one case waits it out.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// The key the stand-in commits "あ" for, and swallows.
 const COMMITS: u8 = 38;
@@ -354,7 +357,10 @@ impl Rig {
             display: None,
             name,
         });
-        let ime = X11Ime::with_bus(None, Bus::start(runtime.handle(), reach, Box::new(|| {})));
+        let ime = X11Ime::with_bus(
+            None,
+            Bus::start(runtime.handle(), reach, ANSWER_TIMEOUT, Box::new(|| {})),
+        );
         let window = WindowRef {
             xid,
             id: WindowId::try_from_raw(1).expect("a nonzero window id"),

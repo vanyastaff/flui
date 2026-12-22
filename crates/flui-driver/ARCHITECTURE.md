@@ -19,7 +19,14 @@ app's trees, frames and input, and this crate composes that with what only the O
   when the connection was first used, kept for the session: every call, wait, input and end
   addresses it, a call whose parameters name no window is sent to it and one naming another is
   refused (`invalid_argument`), and once it closes each operation answers `gone`, the end's
-  release counting a closed window as holding nothing.
+  release counting a closed window as holding nothing. An app launched a moment ago has no window
+  yet: the first use asks for one until the session's wait for the app is spent
+  (`a_starting_app_is_asked_until_it_shows_a_window`). `Tester::attach` puts the scenario tester
+  over the driver, and the driver names no check in `Connection::end_checks`, since it reads
+  neither a ledger nor an exact frame. `tests/device.rs` lists scenarios once with `scenarios!`
+  and runs them headless, over the in-process target, and in the app's window through the agent's
+  input and the X server's
+  (`one_list_of_scenarios_runs_in_the_window_and_through_the_x_server`).
 - **Virtual time on the headless target.** The headless app's host runs on a thread of its own and
   pumps no frame by itself: a call that waits asks for one frame at a time, each 16 ms of the
   host's clock unless the launch names a longer period (`Launch::frame_period`, a window

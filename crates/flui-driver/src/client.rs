@@ -27,6 +27,11 @@ use crate::driver::Driver;
 use crate::error::{Awaited, Error, Result};
 
 impl Connection for Driver {
+    fn window(&mut self) -> Result<WindowId, CallError> {
+        self.connection_window()
+            .map_err(|error| call_error(self, None, error))
+    }
+
     fn call<M: WindowMethod>(&mut self, mut params: M::Params) -> Result<M::Output, CallError> {
         let window = self
             .connection_window()
@@ -64,6 +69,12 @@ impl Connection for Driver {
     fn now(&self) -> ClockReading {
         // The driver reads no frame number it could hold exact.
         ClockReading::new(self.clock(), self.virtual_clock())
+    }
+
+    /// None of them: a device holds no exact frame to settle or audit at, and its ledger and its
+    /// runtime are the application's own. A test's end there releases the input it held.
+    fn end_checks(&self) -> EndChecks {
+        EndChecks::none()
     }
 
     fn finish(&mut self, checks: &EndChecks) -> Vec<UnpassedCheck> {
