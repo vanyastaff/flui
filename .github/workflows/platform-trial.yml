@@ -1,7 +1,6 @@
 name: Platform trial
 
-# Temporary: how long WARP takes to compile and first draw the clip mask, by the shape of its
-# shader. Deleted before the pull request is ready.
+# Temporary: WARP on the optimized shaders a release build has (`WGPU_DEBUG=0`). Deleted before the pull request is ready.
 
 on:
   push:
@@ -22,6 +21,12 @@ env:
   CARGO_TERM_COLOR: never
   RUSTUP_HOME: ${{ github.workspace }}/../flui-nightly-rustup
   WGPU_BACKEND: dx12
+  WGPU_DEBUG: "0"
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+  RUST_BACKTRACE: 1
+  FLUI_REQUIRE_GPU: "1"
 
 jobs:
   shader:
@@ -33,9 +38,7 @@ jobs:
       matrix:
         warp: [system, 1.0.23]
         shaders:
-          - before current all
-          - all_pathpre corners corners_nopathpre
-          - single nobreak nopathpre
+          - before current all_pathpre corners
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -60,6 +63,33 @@ jobs:
         env:
           SHADERS: ${{ matrix.shaders }}
         run: |
-          export RUST_MIN_STACK=16777216
           exe=$(find target -name 'warp-shader.exe' | head -1)
           for shader in $SHADERS; do "$exe" "shaders/$shader.wgsl" || echo "$shader failed: $?"; done
+
+  engine:
+    name: aborting tests on warp ${{ matrix.warp }}
+    runs-on: windows-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        warp: [system, 1.0.23]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        with:
+          tool: cargo-nextest@0.9
+      - uses: ./.github/actions/warp
+        if: ${{ matrix.warp != 'system' }}
+        with:
+          selection: -p flui-engine --features testing --lib
+      - name: Build
+        run: cargo nextest run -p flui-engine --features testing --lib --locked --no-run
+      - name: Run
+        timeout-minutes: 80
+        run: |
+          cargo nextest run -p flui-engine --features testing --lib --locked --no-fail-fast --test-threads 1 \
+            -E 'test(/clip_layers_read_back_as_the_clip_contract_specifies/) | test(/warm_up_tests::/) | test(/atlas_blend_readback::/) | test(/mode_filter_readback::/) | test(=painter::tests::painter_images_and_offscreen_results_read_back_as_specified) | test(/bicubic_high_quality_applies/) | test(/texture_generations::/)'
