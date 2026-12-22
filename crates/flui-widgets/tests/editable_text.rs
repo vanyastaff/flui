@@ -3378,6 +3378,14 @@ pub(crate) fn a_push_platform_is_told_the_focused_fields_status() {
                 .obscure_text(obscured),
         )
     };
+    let many = |text_input| {
+        SizedBox::new(60.0, 30.0).child(
+            EditableText::new(controller.clone(), Rc::clone(&focus))
+                .text_input(text_input)
+                .obscure_text(false)
+                .lines(flui_widgets::FieldLines::many(..)),
+        )
+    };
     let email = TextInputOptions::new(TextInputPurpose::Email);
     let mut harness = crate::common::harness::mount_with_push_ime(field(email, false));
     harness.tick();
@@ -3417,6 +3425,14 @@ pub(crate) fn a_push_platform_is_told_the_focused_fields_status() {
         harness.field_status_calls().last(),
         Some(&protected.with_text_input(send)),
         "and the Enter key's label"
+    );
+
+    harness.swap_root(many(send));
+    harness.tick();
+    assert_eq!(
+        harness.field_status_calls().last(),
+        Some(&attached.with_text_input(send).with_single_line(false)),
+        "and that it takes many lines"
     );
 }
 

@@ -16850,6 +16850,18 @@ fn family_text_and_image() {
                 "editable_lines_scroll_no_text_that_fits",
                 editable_lines::harness_editable_lines_scroll_no_text_that_fits,
             ),
+            (
+                "editable_lines_wrap_at_the_same_width_in_every_measurement",
+                editable_lines::harness_editable_lines_wrap_at_the_same_width_in_every_measurement,
+            ),
+            (
+                "editable_lines_show_a_caret_whose_offset_stands",
+                editable_lines::harness_editable_lines_show_a_caret_whose_offset_stands,
+            ),
+            (
+                "editable_lines_publish_each_line_where_it_is_painted",
+                editable_lines::harness_editable_lines_publish_each_line_where_it_is_painted,
+            ),
         ],
     );
 }

@@ -11,8 +11,9 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
-use flui_foundation::geometry::Rect;
-use flui_interaction::focus::FocusNode;
+use flui_foundation::geometry::{Point, Rect};
+use flui_interaction::events::{Key, KeyState, NamedKey};
+use flui_interaction::focus::{FocusNode, KeyEventResult};
 use flui_interaction::gesture::GestureSettings;
 use flui_objects::{RenderEditable, RenderFollowerLayer};
 use flui_painting::typography::{TextPosition, TextStyle};
@@ -817,6 +818,124 @@ pub(crate) fn a_field_at_its_end_leaves_the_scroll_to_the_list_around_it() {
     scene.t.finish();
 }
 
+/// A key pressed after an edit no frame has shown yet reads the new text:
+/// Home and End go to the ends of its line, Down to the end of the short one below.
+pub(crate) fn a_key_pressed_before_an_edit_is_shown_reads_the_new_text() {
+    for (key, at) in [("Home", 3), ("End", 6), ("ArrowDown", 8)] {
+        let mut scene = Scene::on(TargetPlatform::Linux, "one line", FieldLines::many(..))
+            .focused()
+            .caret_at(0);
+        scene.controller.set_text("ab\ncde\nf");
+        scene.controller.set_caret_byte_offset(4);
+        scene.t.press_keys(&[key]);
+        assert_eq!(scene.controller.caret_byte_offset(), at, "{key}");
+        scene.t.finish();
+    }
+}
+
+/// At a wrap the caret is shown before what it was moved to: End leaves it
+/// at the end of the first line, and a selection taken back to the wrap or
+/// a deletion after it puts it at the start of the second.
+pub(crate) fn a_caret_that_leaves_the_end_of_a_wrapped_line_goes_to_the_next() {
+    let words = "wrapping words fill internationalisation characteristically";
+    let second = "wrapping words fill ".len();
+    for (keys, text) in [
+        (
+            vec!["Shift+ArrowRight", "Shift+ArrowLeft"],
+            words.to_owned(),
+        ),
+        (vec!["Delete"], words.replacen("inter", "nter", 1)),
+        (
+            vec!["Control+Delete"],
+            words.replacen("internationalisation ", "", 1),
+        ),
+    ] {
+        let mut scene = Scene::on(TargetPlatform::Linux, words, FieldLines::many(..))
+            .focused()
+            .caret_at(0);
+        let first = scene.caret().top();
+        scene.t.press_keys(&["End"]);
+        assert_eq!(scene.controller.caret_byte_offset(), second);
+        assert_eq!(scene.caret().top(), first, "End stays on its line");
+        scene.t.press_keys(&keys);
+        assert_eq!(scene.controller.text(), text, "{keys:?}");
+        assert_eq!(scene.controller.selection(), second..second, "{keys:?}");
+        let caret = scene.caret();
+        assert!(
+            caret.top() > first && caret.left() < 1.0,
+            "{keys:?} leaves the caret at the start of the second line: {caret:?}"
+        );
+        scene.t.finish();
+    }
+}
+
+/// A key that would scroll an Apple field past its end goes on to what is
+/// around the field, and one that scrolls it does not.
+pub(crate) fn a_field_at_its_end_leaves_the_page_key_to_what_is_around_it() {
+    let unused = Rc::new(RefCell::new(Vec::new()));
+    let heard = Rc::clone(&unused);
+    let mut scene = Scene::with(
+        &numbered(6),
+        Some(TargetPlatform::MacOS),
+        |field| field.lines(FieldLines::many(4..=4)),
+        move |field| {
+            Focus::new(field)
+                .on_key_event(move |_ctx, event| {
+                    if matches!(event.state, KeyState::Down(_)) {
+                        heard.borrow_mut().push(event.key.clone());
+                    }
+                    KeyEventResult::Ignored
+                })
+                .boxed()
+        },
+    )
+    .focused()
+    .caret_at(0);
+    scene.t.press_keys(&["PageDown"]);
+    scene.settle();
+    assert!(scene.scrolled() > line_height(), "the field scrolls");
+    assert!(unused.borrow().is_empty(), "with the key");
+    scene.t.press_keys(&["PageDown"]);
+    assert_eq!(
+        *unused.borrow(),
+        [Key::Named(NamedKey::PageDown)],
+        "a field at its end leaves it"
+    );
+    scene.t.finish();
+}
+
+/// A submit callback that clears the field makes an edit of the program's,
+/// not of the user's, whichever Enter submitted.
+pub(crate) fn clearing_a_field_as_it_submits_is_no_edit_of_the_users() {
+    let sends = TextInputOptions::TEXT.enter_action(EnterAction::SendMessage);
+    for (lines, input) in [
+        (FieldLines::ONE, TextInputOptions::TEXT),
+        (FieldLines::many(..), sends),
+    ] {
+        let owner: Rc<OnceCell<TextEditingController>> = Rc::default();
+        let clears = Rc::clone(&owner);
+        let mut scene = Scene::with(
+            "hi",
+            None,
+            |field| {
+                field
+                    .lines(lines)
+                    .text_input(input)
+                    .on_submitted(move |_ctx, _text| {
+                        clears.get().expect("set below").set_text("");
+                    })
+            },
+            ViewExt::boxed,
+        )
+        .focused();
+        owner.set(scene.controller.clone()).expect("set once");
+        scene.t.press_keys(&["Enter"]);
+        assert_eq!(scene.controller.text(), "", "{lines:?}");
+        assert_eq!(scene.changed.get(), 0, "{lines:?}");
+        scene.t.finish();
+    }
+}
+
 /// The handle of an end scrolled out of the field is not there to drag, and
 /// the selection stays; scrolled back, it drags the end again.
 pub(crate) fn a_handle_leaves_with_the_end_scrolled_out_of_the_field() {
@@ -978,4 +1097,35 @@ pub(crate) fn the_input_method_finds_a_character_on_its_line() {
             "line {hidden} is out of the field"
         );
     }
+}
+
+/// The input method finds the caret of an empty line between two others by
+/// a point on it.
+pub(crate) fn the_input_method_finds_an_empty_line() {
+    let controller = TextEditingController::with_text("ab\n\ncd");
+    let focus = FocusNode::with_debug_label("empty line field");
+    let mut harness = crate::common::harness::mount_with_ime(
+        Column::new((SizedBox::width(WIDTH).child(
+            EditableText::new(controller.clone(), Rc::clone(&focus))
+                .text_style(style())
+                .lines(FieldLines::many(..)),
+        ),))
+        .boxed(),
+    );
+    let _ = focus.request_focus();
+    harness.tick();
+    let (between, found) = ask(&harness, |session| {
+        let of = |start: usize| {
+            let range = Utf16Range::try_new(Utf16Offset::new(start), Utf16Offset::new(start + 1))
+                .expect("a forward range");
+            session.rect_for_range(range).expect("laid out").bounds
+        };
+        let (above, under) = (of(0), of(4));
+        let between = Point::new(
+            above.center().x,
+            f64::midpoint(above.center().y, under.center().y),
+        );
+        (between, session.index_at_point(between, PointMode::NEAREST))
+    });
+    assert_eq!(found, Ok(Utf16Offset::new(3)), "at {between:?}");
 }

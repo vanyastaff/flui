@@ -13,11 +13,11 @@ use flui_foundation::geometry::{Offset, Rect, Size};
 use flui_objects::{FieldLines, LineStep, RenderEditable};
 use flui_painting::DrawOp;
 use flui_painting::styling::Color;
-use flui_painting::typography::{TextPosition, TextSpan, TextStyle};
+use flui_painting::typography::{TextAffinity, TextPosition, TextSpan, TextStyle};
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::testing::{
-    FrameRun, Probe, RenderTester, box_node, check_predictions, update_render_object,
+    BoxQueryRun, FrameRun, Probe, RenderTester, box_node, check_predictions, update_render_object,
 };
 use flui_rendering::view::{OffsetWriteCause, ScrollPosition, ViewportOffset};
 
@@ -531,4 +531,106 @@ pub(super) fn harness_editable_lines_scroll_no_text_that_fits() {
     );
     assert!((height(&run) - 3.0 * line_height()).abs() < EPS);
     assert_eq!(position.max_scroll_extent(), 0.0);
+}
+
+/// The text wraps at the width the field gives it, and a layout, a dry one
+/// (which `laid_out` compares) and an intrinsic height agree on it to a
+/// fraction of a pixel.
+pub(super) fn harness_editable_lines_wrap_at_the_same_width_in_every_measurement() {
+    let text = "wrapped words";
+    let natural = laid_out(
+        field(text, FieldLines::many(..)).without_force_line(),
+        loose(f64::INFINITY),
+    );
+    let fits = natural.box_geometry(natural.root()).width;
+    for (width, lines) in [(fits + 0.25, 1.0), (fits - 0.25, 2.0)] {
+        let mut run = laid_out(
+            field(text, FieldLines::many(..)),
+            BoxConstraints::loose(Size::new(width, f64::INFINITY)),
+        );
+        let root = run.root();
+        for (measured, height) in [
+            ("laid out", height(&run)),
+            ("least", run.min_intrinsic_height(root, width)),
+            ("most", run.max_intrinsic_height(root, width)),
+        ] {
+            assert!(
+                (height / line_height() - lines).abs() < EPS,
+                "{measured} at {width}, {lines} lines: {height}"
+            );
+        }
+    }
+}
+
+/// An edit that leaves the caret's offset where it was, as a forward delete
+/// does, and a caret that changes sides of a soft wrap bring a caret someone
+/// scrolled away from back into view.
+pub(super) fn harness_editable_lines_show_a_caret_whose_offset_stands() {
+    let text = numbered(10);
+    let line = line_height();
+    let changes: [fn(&mut RenderEditable) -> RenderUpdateImpact; 2] = [
+        |editable| editable.set_text(TextSpan::new(numbered(10).split_off(1))),
+        |editable| editable.set_caret_affinity(TextAffinity::Upstream),
+    ];
+    for change in changes {
+        let (position, writer) = ScrollPosition::with_writer(0.0);
+        let mut run = laid_out(
+            field(&text, FieldLines::ONE)
+                .with_lines(FieldLines::many(3..=3), Some(position.clone()))
+                .with_reveals_caret(true),
+            loose(f64::INFINITY),
+        );
+        writer.set_pixels(5.0 * line, OffsetWriteCause::Programmatic);
+        run.pump();
+        assert!(!in_view(&run));
+        let root = run.root();
+        update_render_object::<RenderEditable>(run.owner_mut(), root, change);
+        run.pump();
+        assert!(in_view(&run) && position.pixels() == 0.0);
+    }
+}
+
+/// A screen reader is told each line where the scrolled field paints it: as
+/// wide as its characters, as tall as its line, one below the other.
+pub(super) fn harness_editable_lines_publish_each_line_where_it_is_painted() {
+    let text = "one\ntwo\nthree\nfour";
+    let line = line_height();
+    let scrolled = 1.5 * line;
+    let run = RenderTester::mount(box_node(field(text, FieldLines::ONE).with_lines(
+        FieldLines::many(2..=2),
+        Some(ScrollPosition::fixed(scrolled)),
+    )))
+    .with_constraints(loose(f64::INFINITY))
+    .with_semantics_enabled()
+    .run_to_semantics();
+    let widths = laid_out(field(text, FieldLines::many(..)), loose(f64::INFINITY));
+    let owner = run.semantics_owner().expect("semantics enabled");
+    let content = owner
+        .tree()
+        .iter()
+        .find_map(|(_, node)| node.config().text_content())
+        .expect("the field publishes its text");
+    let lines: Vec<&str> = text.split('\n').collect();
+    assert_eq!(content.runs().len(), lines.len());
+    let mut start = 0;
+    for (index, (published, words)) in content.runs().iter().zip(&lines).enumerate() {
+        let end = start + words.len();
+        let painted = read(&widths, |editable| {
+            editable.local_rect_for_range(start..end)
+        })
+        .expect("laid out");
+        let rect = published.rect();
+        for (told, expected) in [
+            (rect.left(), painted.left()),
+            (rect.right(), painted.right()),
+            (rect.top(), index as f64 * line - scrolled),
+            (rect.bottom(), (index + 1) as f64 * line - scrolled),
+        ] {
+            assert!(
+                (told - expected).abs() < 0.05,
+                "{words:?}: {rect:?}, {painted:?}"
+            );
+        }
+        start = end + 1;
+    }
 }

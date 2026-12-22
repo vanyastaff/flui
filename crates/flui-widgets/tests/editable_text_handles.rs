@@ -513,6 +513,27 @@ pub(crate) fn a_long_press_selects_a_word_whose_handles_move_its_ends() {
     scene.t.finish();
 }
 
+/// A long press that puts a caret puts it where it rests, with no word
+/// selected, before the touch moves or leaves.
+pub(crate) fn a_long_press_at_rest_puts_a_caret_where_it_asks_for_one() {
+    let mut scene = Scene::with(|field| {
+        field
+            .caret_handle(CaretHandle::NEVER)
+            .long_press(flui_widgets::LongPressSelection::Caret)
+    });
+    let _ = scene.field_focus.request_focus();
+    scene.settle();
+    let at = scene.along(width_of("alpha be"));
+    let finger = HeldPointer::touch();
+    finger.press(&mut scene.t, at);
+    scene.t.pump_for(Duration::from_millis(800));
+    assert_eq!(scene.selection(), 8..8);
+    finger.release(&mut scene.t);
+    scene.settle();
+    assert_eq!(scene.selection(), 8..8);
+    scene.t.finish();
+}
+
 /// A key, even one that leaves the selection alone, a mouse press or the
 /// focus leaving takes the handles away.
 ///

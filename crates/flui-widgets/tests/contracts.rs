@@ -319,10 +319,15 @@ fn many_line_editing() {
             ("editable_text_lines::a_selection_dragged_past_the_field_scrolls_it", crate::editable_text_lines::a_selection_dragged_past_the_field_scrolls_it),
             ("editable_text_lines::only_a_focus_from_outside_the_field_scrolls_to_the_caret", crate::editable_text_lines::only_a_focus_from_outside_the_field_scrolls_to_the_caret),
             ("editable_text_lines::a_field_at_its_end_leaves_the_scroll_to_the_list_around_it", crate::editable_text_lines::a_field_at_its_end_leaves_the_scroll_to_the_list_around_it),
+            ("editable_text_lines::a_key_pressed_before_an_edit_is_shown_reads_the_new_text", crate::editable_text_lines::a_key_pressed_before_an_edit_is_shown_reads_the_new_text),
+            ("editable_text_lines::a_caret_that_leaves_the_end_of_a_wrapped_line_goes_to_the_next", crate::editable_text_lines::a_caret_that_leaves_the_end_of_a_wrapped_line_goes_to_the_next),
+            ("editable_text_lines::a_field_at_its_end_leaves_the_page_key_to_what_is_around_it", crate::editable_text_lines::a_field_at_its_end_leaves_the_page_key_to_what_is_around_it),
+            ("editable_text_lines::clearing_a_field_as_it_submits_is_no_edit_of_the_users", crate::editable_text_lines::clearing_a_field_as_it_submits_is_no_edit_of_the_users),
             ("editable_text_lines::a_handle_leaves_with_the_end_scrolled_out_of_the_field", crate::editable_text_lines::a_handle_leaves_with_the_end_scrolled_out_of_the_field),
             ("editable_text_lines::the_plain_and_the_form_field_take_lines", crate::editable_text_lines::the_plain_and_the_form_field_take_lines),
             ("editable_text_lines::the_input_method_hears_whether_the_field_takes_many_lines", crate::editable_text_lines::the_input_method_hears_whether_the_field_takes_many_lines),
             ("editable_text_lines::the_input_method_finds_a_character_on_its_line", crate::editable_text_lines::the_input_method_finds_a_character_on_its_line),
+            ("editable_text_lines::the_input_method_finds_an_empty_line", crate::editable_text_lines::the_input_method_finds_an_empty_line),
         ],
     );
 }
@@ -868,6 +873,7 @@ fn editable_text_handles() {
             ("editable_text_handles::a_caret_handle_follows_the_field_or_its_default", crate::editable_text_handles::a_caret_handle_follows_the_field_or_its_default),
             ("editable_text_handles::a_caret_handle_hides_after_its_timeout", crate::editable_text_handles::a_caret_handle_hides_after_its_timeout),
             ("editable_text_handles::a_long_press_selects_a_word_whose_handles_move_its_ends", crate::editable_text_handles::a_long_press_selects_a_word_whose_handles_move_its_ends),
+            ("editable_text_handles::a_long_press_at_rest_puts_a_caret_where_it_asks_for_one", crate::editable_text_handles::a_long_press_at_rest_puts_a_caret_where_it_asks_for_one),
             ("editable_text_handles::a_handle_drag_shows_the_magnifier_over_the_dragged_end", crate::editable_text_handles::a_handle_drag_shows_the_magnifier_over_the_dragged_end),
             ("editable_text_handles::a_handle_drag_s_magnifier_follows_the_finger_and_each_step_clicks", crate::editable_text_handles::a_handle_drag_s_magnifier_follows_the_finger_and_each_step_clicks),
             ("editable_text_handles::a_long_press_moves_the_caret_or_extends_the_word_under_the_magnifier", crate::editable_text_handles::a_long_press_moves_the_caret_or_extends_the_word_under_the_magnifier),
