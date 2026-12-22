@@ -41,7 +41,12 @@ constraints than the window's is written inside a `flui::testing::fixture::Const
 scenario meant for every target is a function generic over `scenario::Connection`, and
 `flui::testing::scenarios! { root: counter, window: WindowSpec::phone(), [increments] }` lists
 such scenarios once: a headless `#[test]` of each, named after it, and an `each` that visits them
-over another connection. The
+over another connection, a running application's among them:
+`Tester::attach(connection, spec)` drives the window a `flui_driver::Driver` holds and refuses one
+that is not the spec's (`TestError::WindowMismatch`), and its `finish` checks what that connection
+can check, on a device the release of held input alone. `flui-driver`'s own list
+(`crates/flui-driver/tests/device.rs`) runs headless, in the app's window and through the X server.
+The
 `flui::testing::{Tester, find}` at the module's root are the tester this replaces, deprecated
 until their users move ([gaps](gaps.md#accepted-adr-sections-not-built-yet)).
 `flui::testing::rendering::{RenderTester,

@@ -75,6 +75,27 @@ mod session;
 pub use self::service::{Limits, Refused, Service, ServiceConfig};
 pub use self::session::{Session, Status};
 
+/// The protocol's name for `platform`, whose conventions a window follows; `None` for one the
+/// protocol does not name yet. The agent answers `window.placement` with it, and a client holds
+/// that answer against the platform it expects.
+#[must_use]
+pub fn wire_platform(
+    platform: flui_platform::TargetPlatform,
+) -> Option<flui_protocol::session::Platform> {
+    use flui_platform::TargetPlatform;
+    use flui_protocol::session::Platform;
+    Some(match platform {
+        TargetPlatform::Android => Platform::Android,
+        TargetPlatform::iOS => Platform::Ios,
+        TargetPlatform::Linux => Platform::Linux,
+        TargetPlatform::MacOS => Platform::Macos,
+        TargetPlatform::Windows => Platform::Windows,
+        TargetPlatform::Fuchsia => Platform::Fuchsia,
+        TargetPlatform::Unknown => Platform::Neutral,
+        _ => return None,
+    })
+}
+
 /// Emits what `event` traces, contained: a subscriber is user code, and one that panics must not
 /// take down the transport the conversation runs on, nor the work it accepted.
 fn trace(event: impl FnOnce()) {

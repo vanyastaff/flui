@@ -374,30 +374,11 @@ impl<C: Target> Tester<C> {
     /// The step's error for a call of the target that failed and names no find: an unanswered
     /// call poisons the tester.
     pub(super) fn failed(&mut self, step: &Step, error: CallError) -> TestError {
-        match error {
-            CallError::Unanswered {
-                may_have_run,
-                released,
-            } => {
-                self.report.unanswered(step.verb, may_have_run);
-                TestError::Unanswered {
-                    may_have_run,
-                    released,
-                    diagnosis: Box::new(self.diagnosis(step, Vec::new(), Vec::new())),
-                }
-            }
-            CallError::Failed(object) => TestError::Agent {
-                diagnosis: Box::new(self.diagnosis(step, Vec::new(), Vec::new())),
-                error: object,
-            },
-            other => TestError::Agent {
-                error: Box::new(flui_protocol::error::ErrorObject::new(
-                    ErrorCode::Platform,
-                    other.to_string(),
-                )),
-                diagnosis: Box::new(self.diagnosis(step, Vec::new(), Vec::new())),
-            },
+        if let CallError::Unanswered { may_have_run, .. } = error {
+            self.report.unanswered(step.verb, may_have_run);
         }
+        let diagnosis = self.diagnosis(step, Vec::new(), Vec::new());
+        TestError::of_call(error, diagnosis)
     }
 }
 
@@ -586,8 +567,8 @@ impl<C: Connection> Tester<C> {
     ///
     /// # Errors
     ///
-    /// As [`Self::try_tap`], and [`TestError::Agent`] with `not_supported` when the policy
-    /// requires the semantic path.
+    /// As [`Self::try_tap`], and [`TestError::NotSupported`] when the policy requires the
+    /// semantic path.
     #[track_caller]
     pub fn try_secondary_tap(&mut self, find: &Find<One>) -> Result<(), TestError> {
         let step = self.step("secondary_tap", Location::caller());
@@ -1196,7 +1177,8 @@ impl<C: Target> Tester<C> {
                 skipped: Some(skipped),
             };
         }
-        let unpassed = self.connection.end(&EndChecks::default());
+        let checks = self.connection.checks();
+        let unpassed = self.connection.end(&checks);
         TestReport {
             unpassed,
             soft,
@@ -1649,13 +1631,19 @@ fn nearest(find: &Locator, tree: &Tree) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::num::NonZeroU64;
+
+    use flui_protocol::client::CallError;
     use flui_protocol::locator::STRICT_CANDIDATES;
+    use flui_protocol::tree::WindowId;
     use flui_view::{BoxedView, IntoView as _, ViewExt as _};
     use flui_widgets::{Column, Text};
 
     use super::super::find;
     use super::super::headless::Headless;
-    use super::super::testing::{FramelessConnection, PanickingCapture, RecordingConnection};
+    use super::super::testing::{
+        FramelessConnection, PanickingCapture, RecordingConnection, WindowlessConnection,
+    };
     use super::super::window::TestWindow;
     use super::{CaptureSite, StepCapture, TestError, Tester};
 
@@ -1682,6 +1670,39 @@ mod tests {
             "the strict read is bounded, the read of all is not"
         );
         t.finish();
+    }
+
+    /// A call without an answer leaves nobody knowing what the application did: the end of the
+    /// test checks nothing, and says which call it was and that it may have run.
+    #[test]
+    fn an_unanswered_call_ends_the_test_unchecked() {
+        let silent = CallError::Unanswered {
+            may_have_run: true,
+            released: false,
+        };
+        let window = WindowId::new(NonZeroU64::MIN);
+        let mut t = Tester::over(WindowlessConnection::new(silent), window);
+        let unanswered = t.try_read(&find::text("Hello"));
+        assert!(
+            matches!(
+                unanswered,
+                Err(TestError::Unanswered {
+                    may_have_run: true,
+                    released: false,
+                    ..
+                })
+            ),
+            "{unanswered:?}"
+        );
+        drop(unanswered);
+        let report = t.try_finish().expect_err("nothing was checked");
+        assert_eq!(
+            report.skipped.as_deref(),
+            Some(
+                "the tester is poisoned: read had no answer; a call that had no answer may have \
+                 run in the application"
+            )
+        );
     }
 
     /// A connection that reads no frame in process, as a device's does, writes no capture of a

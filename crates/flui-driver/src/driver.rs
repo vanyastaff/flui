@@ -7,7 +7,7 @@
 
 use std::fmt;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use flui_protocol::error::HandleKind;
 use flui_protocol::events::Event;
@@ -46,6 +46,9 @@ const AGENT_REPLY: Duration = Duration::from_secs(5);
 /// the call names no timeout.
 pub(crate) const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// How often an app that shows no window yet is asked again for its first.
+const WINDOW_RETRY: Duration = Duration::from_millis(50);
+
 /// One target driven through one connection: the app's methods go to its agent as they are, the
 /// driver's are composed from them, and a lane's need one attached.
 ///
@@ -81,6 +84,10 @@ pub struct Driver {
     /// The window the driver drives as a [`flui_protocol::client::Connection`], resolved at the
     /// connection's first call and kept for the session.
     connection_window: Option<WindowId>,
+    /// How long that first call holds out for the app's first window with content: as long as the
+    /// session waited for the app itself, and not at all in process, where no window opens while
+    /// the caller waits.
+    window_wait: Duration,
 }
 
 impl Driver {
@@ -154,6 +161,7 @@ impl Driver {
             Isolation::HeadlessBrowser,
             AGENT_REPLY + SOCKET_MARGIN,
         )
+        .waiting_for_a_window(wait)
         .with_lane(lane)
     }
 
@@ -177,7 +185,8 @@ impl Driver {
                 Some(process),
                 Isolation::Shared,
                 AGENT_REPLY + SOCKET_MARGIN,
-            )),
+            )
+            .waiting_for_a_window(launch.connect_timeout())),
             Err(error) => match process.exit_code() {
                 Some(code) => Err(Error::process_gone(
                     format!(
@@ -222,7 +231,8 @@ impl Driver {
             None,
             Isolation::Shared,
             AGENT_REPLY + SOCKET_MARGIN,
-        ))
+        )
+        .waiting_for_a_window(wait))
     }
 
     fn new(
@@ -249,7 +259,14 @@ impl Driver {
             command_depth: 0,
             kept_events: Events::default(),
             connection_window: None,
+            window_wait: Duration::ZERO,
         }
+    }
+
+    /// This session, whose first use of its window holds out for it at most `wait`.
+    fn waiting_for_a_window(mut self, wait: Duration) -> Self {
+        self.window_wait = wait;
+        self
     }
 
     /// The session's input policy: synthetic unless asked otherwise (ADR-0238 §5).
@@ -898,12 +915,23 @@ impl Driver {
     }
 
     /// The window the connection drives: the first window with content when the connection is
-    /// first used, kept afterwards, so a window the app opens later never takes its place.
+    /// first used, kept afterwards, so a window the app opens later never takes its place. An app
+    /// still starting is asked again until it shows one or the session's wait for it passes.
     pub(crate) fn connection_window(&mut self) -> Result<WindowId> {
         if let Some(window) = self.connection_window {
             return Ok(window);
         }
-        let window = self.main_window()?.id();
+        let asked = Instant::now();
+        let window = loop {
+            let first = self.main_window().map(|window| window.id());
+            match first {
+                Ok(window) => break window,
+                Err(Error::NotFound { .. }) if asked.elapsed() < self.window_wait => {
+                    std::thread::sleep(WINDOW_RETRY);
+                }
+                Err(error) => return Err(error),
+            }
+        };
         self.connection_window = Some(window);
         Ok(window)
     }

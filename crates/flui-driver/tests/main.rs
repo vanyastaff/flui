@@ -14,6 +14,7 @@ mod chrome_host;
 mod chrome_lane;
 mod connection;
 mod coordinates;
+mod device;
 mod failure_matrix;
 mod fixtures;
 mod gesture_conformance;
