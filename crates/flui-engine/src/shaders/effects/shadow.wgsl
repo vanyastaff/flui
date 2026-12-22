@@ -160,8 +160,9 @@ fn rowIntegratedCoverage(
 }
 
 /// Coverage of the box `b` with corner radii `rx`, `ry` (`[tl, tr, br, bl]`) at `p`, blurred
-/// by `sigma`; all in device pixels of the shape's axes. A sharp box is the exact product of
-/// its edges; any rounded corner integrates rows.
+/// by `sigma`; all in device pixels of the shape's axes. A sharp box, and a rounded one where no
+/// corner is in reach, is the exact product of its edges; near a rounded corner it integrates
+/// rows.
 fn blurredBoxCoverage(
     p: vec2<f32>,
     b: vec2<f32>,

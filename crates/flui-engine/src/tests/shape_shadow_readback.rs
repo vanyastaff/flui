@@ -672,36 +672,48 @@ fn a_point_deep_inside_a_blurred_shape_is_covered_fully() {
 }
 
 /// Four sigma from every corner along one axis a rounded shape blurs as the box of its size,
-/// within a level of 255, and nearer a corner its arc still shows, within [`TOLERANCE`] of the
-/// convolution: a shape with one large corner at each of the four places, a rounded rectangle and
-/// a superellipse at sigma 8, and a card turned a quarter at a scale of 2.
+/// within a level of 255, and nearer a corner its arc still shows, within the levels each case
+/// states of the convolution: a shape with one large corner at each of the four places, a rounded
+/// rectangle and a superellipse at sigma 8, a card turned a quarter at a scale of 2, and corners
+/// narrow along the longer side and long across it, upright and turned, whose shallow arcs the
+/// box misses the most.
 ///
-/// Red-check: the box drawn at zero sigma from the corners fails the rounded rectangle, and a
-/// corner left out of the largest radius fails the shape with its corner there.
+/// Red-check: the box drawn from one sigma of the corners on is 8 levels off the narrow corners,
+/// and a corner left out of the largest radius fails the shape with its corner there. Rows drawn
+/// at every pixel pass: they differ from the box by a quarter of a level, and only the time of
+/// `shadow_fill/list_row` in `benches/render_throughput.rs` shows them.
 #[test]
 fn a_rounded_shape_blurs_as_its_box_away_from_its_corners() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
     };
+    // The last of each case: the levels its eight rows are from the convolution near a corner,
+    // rounded up with the output's rounding.
     let one_corner = |place: usize| {
         let mut corners = [SHARP; 4];
         corners[place] = elliptical(30.0, 24.0);
-        (Shape::corners(120.0, 100.0, corners), 4.0, UPRIGHT)
+        (Shape::corners(120.0, 100.0, corners), 4.0, UPRIGHT, 4.0)
     };
     let turned_doubled = Placement {
         scale: (2.0, 2.0),
         ..QUARTER_TURN
     };
+    let round = Shape::new(116.0, 100.0, circular(12.0));
+    let quartic = Shape::superellipse(116.0, 100.0, 12.0);
+    let card = Shape::new(58.0, 50.0, circular(6.0));
+    let narrow = Shape::new(120.0, 100.0, elliptical(6.0, 45.0));
     let cases = [
         one_corner(0),
         one_corner(1),
         one_corner(2),
         one_corner(3),
-        (Shape::new(116.0, 100.0, circular(12.0)), 8.0, UPRIGHT),
-        (Shape::superellipse(116.0, 100.0, 12.0), 8.0, UPRIGHT),
-        (Shape::new(58.0, 50.0, circular(6.0)), 3.0, turned_doubled),
+        (round, 8.0, UPRIGHT, 2.0),
+        (quartic, 8.0, UPRIGHT, 2.0),
+        (card, 3.0, turned_doubled, 2.0),
+        (narrow, 4.0, UPRIGHT, 2.0),
+        (narrow.quarter_turned_back(), 4.0, UPRIGHT, 2.0),
     ];
-    for (shape, sigma, placement) in cases {
+    for (shape, sigma, placement, rows_tolerance) in cases {
         let device_sigma = sigma * placement.sigma_scale();
         let drawn_shape = shape.scaled(placement.scale.0, placement.scale.1);
         let widest = |radius: fn(Corner) -> f64| {
@@ -714,8 +726,8 @@ fn a_rounded_shape_blurs_as_its_box_away_from_its_corners() {
         let reach_x = drawn_shape.width * 0.5 - widest(|arc| arc.rx) - 4.0 * device_sigma;
         let reach_y = drawn_shape.height * 0.5 - widest(|arc| arc.ry) - 4.0 * device_sigma;
         assert!(
-            reach_x > 1.0 && reach_y > 1.0,
-            "precondition: {shape:?} has pixels away from its corners along both axes"
+            reach_x > 1.0 || reach_y > 1.0,
+            "precondition: {shape:?} has pixels away from its corners"
         );
         let past_reach = |x: usize, y: usize| {
             let (qx, qy) = placement.unturned(x as f64, y as f64);
@@ -735,7 +747,7 @@ fn a_rounded_shape_blurs_as_its_box_away_from_its_corners() {
             &unlike_box[..unlike_box.len().min(4)]
         );
         // Every other pixel of every other row: an arc drawn wrong spans several of each.
-        let far = departures(&red, TOLERANCE, |x, y| {
+        let far = departures(&red, rows_tolerance, |x, y| {
             (past_reach(x, y) && x % 2 == 0 && y % 2 == 0)
                 .then(|| 255.0 * (1.0 - placement.blurred_coverage(shape, sigma, x, y)))
         });

@@ -80,7 +80,7 @@ pixel of a rounded corner.
 ## Decision
 
 Chosen: option 4, because it is the only option within 8.2 levels on every circular, quartic and
-moderate elliptical corner, pills and circles included, with one route for every pixel an arc reaches.
+moderate elliptical corner, pills and circles included, with one route wherever an arc reaches.
 Option 3 is 21.5 levels off on a pill, and the bench of the consequences below does not tell its
 frame time from option 4's.
 
@@ -141,13 +141,14 @@ clip.
   `render_throughput` on the RTX 3070 Ti, 60 list rows of 920 by 28 at σ 3 take 193 µs where rows
   at every pixel took 387 µs, and ovals, which never take the product, 379 µs either way.
 - Bad, because a pixel near a rounded corner evaluates 18 `erf7` and 8 `exp` where the distance
-  form evaluated one `erf`, and so does every pixel of a shape with no side eight σ longer than its
-  corners. Measured with rows at every pixel, in `shadow_fill` (60 shadows of 160 by 120 at σ 12 on
-  a 1920 by 1080 target, an RTX 3070 Ti through DX12, one run each), a frame of rounded rectangles
-  took 465 µs against 258 µs for the distance form and 383 µs for option 3, and a frame of ovals
-  504 µs against 350 µs and 541 µs. The sharp rectangles, whose code options 3 and 4 share, took
-  343 and 218 µs: the host ran other builds, so a difference under about 60% is within its noise,
-  and only the distance form's lead on rounded rectangles is past it.
+  form evaluated one `erf`, and so does every pixel of a shape neither of whose sides is eight σ
+  longer than twice its largest radius along it. Measured with rows at every pixel, in
+  `shadow_fill` (60 shadows of 160 by 120 at σ 12 on a 1920 by 1080 target, an RTX 3070 Ti through
+  DX12, one run each), a frame of rounded rectangles took 465 µs against 258 µs for the distance
+  form and 383 µs for option 3, and a frame of ovals 504 µs against 350 µs and 541 µs. The sharp
+  rectangles, whose code options 3 and 4 share, took 343 and 218 µs: the host ran other builds, so
+  a difference under about 60% is within its noise, and only the distance form's lead on rounded
+  rectangles is past it.
 - Bad, because a shear is approximate (§3), and a thin elliptical shape at σ below a pixel is
   17.5 levels off at its tip; twelve rows take that to 10.3 at 26 `erf7` and 12 `exp` a pixel.
 
@@ -161,15 +162,17 @@ a convolution computed in the test, within the tolerances that file names:
   the side, a superellipse a circular arc would miss, four unequal corners upright and turned, a
   turned non-uniform scale, a scale of 2 and a turned oval.
 - `a_sheared_shape_blurs_within_its_bound` holds §3's bound at a shear of 0.25.
-- `a_rounded_shape_blurs_as_its_box_away_from_its_corners` holds where §2 passes from the product
-  to the rows, for one large corner at each place and under a turned scale.
+- `a_rounded_shape_blurs_as_its_box_away_from_its_corners` holds that the product is not taken where
+  an arc shows: it fails when the reach of §2 is one σ or one corner's radius is left out. Rows at
+  every pixel pass it, since the two agree there.
 - `a_point_deep_inside_a_blurred_shape_is_covered_fully` holds the extent's mass of §2.
 - `an_inset_shadow_lights_its_hole_by_its_convolution` holds §4, upright and turned.
 - `a_quarter_turn_turns_the_shadow` holds the rows' orientation.
 - `path_shadow_readback::a_rectangle_spelled_as_lines_shadows_like_the_analytic_rectangle`
   holds the two routes of ADR-0428 to one rectangle.
 
-The cost is the `shadow_fill` group of `crates/flui-engine/benches/render_throughput.rs`.
+The cost, and that the product is taken at all, is the `shadow_fill` group of
+`crates/flui-engine/benches/render_throughput.rs`; no test holds either.
 
 ## Pros and cons of the options
 
@@ -194,10 +197,10 @@ The cost is the `shadow_fill` group of `crates/flui-engine/benches/render_throug
 - Bad, because a pill or a circle is 21.5 levels off, two formulas meet where a corner outgrows
   the short half side, and the quadrant rule picks one corner per quadrant.
 
-### 4. Rows for every rounded corner
+### 4. Rows where a rounded corner reaches
 
 - Good, because it is within 8.2 levels on circular, quartic and moderate elliptical corners, its
-  mean error a sixth of option 3's on circular corners, with one route and any corner.
+  mean error a sixth of option 3's on circular corners, with one route for any corner's arc.
 - Bad, because a pixel of a rounded corner evaluates 18 `erf7` and 8 `exp` against option 3's
   10 and 4 `pow`.
 
