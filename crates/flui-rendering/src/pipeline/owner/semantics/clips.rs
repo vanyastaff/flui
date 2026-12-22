@@ -308,10 +308,15 @@ fn clip_stands(
     if misses(&then, &reach_then) && misses(&now, &reach_now) {
         return true;
     }
+    // Rounding tells apart edges that moved together. Where nothing moved a clip that differs
+    // at all is another one: it may begin to show what it hid.
+    let kept_up = |now: f64, then: f64, moved: f64| {
+        let apart = (now - then - moved).abs();
+        apart == 0.0 || moved != 0.0 && apart <= NEGLIGIBLE
+    };
     let axis = |span: fn(&Rect<f64>) -> Span, moved: f64| {
         let (now, then) = (span(&now), span(&then));
-        (now.start - then.start - moved).abs() <= NEGLIGIBLE
-            && (now.end - then.end - moved).abs() <= NEGLIGIBLE
+        kept_up(now.start, then.start, moved) && kept_up(now.end, then.end, moved)
             || now.covers(span(&reach_now)) && then.covers(span(&reach_then))
     };
     axis(Span::across, moved.dx) && axis(Span::down, moved.dy)

@@ -1,6 +1,9 @@
 # ADR-0226: Semantics reading order and sibling barriers
 
-Status: Accepted (2026-10-17)
+- **Status:** Accepted (2026-10-17)
+- **Date:** 2026-10-17
+- **Revised:** 2026-12-22: a node with a key, or whose barrier changed, is assembled with its siblings;
+  no graft falls back to a full assembly ([ADR-0483](ADR-0483-an-unchanged-subtree-keeps-its-semantics-nodes-and-a-move-is-its-containers-transform.md) §2).
 
 ## Context
 

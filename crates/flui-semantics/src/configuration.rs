@@ -1489,6 +1489,8 @@ impl SemanticsConfiguration {
     /// children instead of that text's (ADR-0214 §2 as amended): a link of
     /// a selectable paragraph, or the text between its links, holds its own.
     /// The regions of one text cover its runs in order, without overlap.
+    /// Runs are laid out in the space of the text, so the node that holds them is
+    /// left in it, its [`origin`](crate::SemanticsNode::origin) zero.
     /// `None` clears it.
     pub fn set_hosted_runs(&mut self, runs: Option<std::ops::Range<usize>>) {
         self.attributes.rare_mut().hosted_runs = runs;

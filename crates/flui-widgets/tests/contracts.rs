@@ -780,6 +780,7 @@ fn selection_area_text_runs() {
             ("selection_area::a_document_selection_snaps_into_its_texts_or_is_withheld", crate::selection_area::a_document_selection_snaps_into_its_texts_or_is_withheld),
             ("selection_area::links_in_a_selection_area_keep_their_own_nodes", crate::selection_area::links_in_a_selection_area_keep_their_own_nodes),
             ("selection_area::links_in_selectable_text_hold_their_own_runs", crate::selection_area::links_in_selectable_text_hold_their_own_runs),
+            ("selection_area::the_runs_a_link_holds_lie_on_it_wherever_the_text_moved", crate::selection_area::the_runs_a_link_holds_lie_on_it_wherever_the_text_moved),
             ("selection_area::a_wrapped_link_holds_a_run_on_each_line", crate::selection_area::a_wrapped_link_holds_a_run_on_each_line),
             ("selection_area::a_clipped_link_leaves_its_runs_with_the_text", crate::selection_area::a_clipped_link_leaves_its_runs_with_the_text),
             ("selection_area::a_link_inside_a_cluster_leaves_the_runs_with_the_text", crate::selection_area::a_link_inside_a_cluster_leaves_the_runs_with_the_text),

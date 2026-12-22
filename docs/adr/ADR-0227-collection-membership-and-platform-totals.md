@@ -1,6 +1,9 @@
 # ADR-0227: Collection membership and platform totals
 
-Status: Accepted (2026-10-17)
+- **Status:** Accepted (2026-10-17)
+- **Date:** 2026-10-17
+- **Revised:** 2026-12-22: a subtree that stays is held to the sets and tables of its place again, in
+  place of the rule for when a local graft was allowed ([ADR-0483](ADR-0483-an-unchanged-subtree-keeps-its-semantics-nodes-and-a-move-is-its-containers-transform.md) §5).
 
 ## Context
 

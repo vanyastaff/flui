@@ -1323,17 +1323,37 @@ fn a_node_that_becomes_a_cell_is_held_to_its_table() {
     }
 }
 
-/// Says when it was destroyed, and fails at it once `fails` is set.
-struct Capture {
-    fails: Rc<Cell<bool>>,
+/// What the captures of a [`FreshHandler`] and the host's callback saw, in order.
+#[derive(Debug, Default)]
+struct Teardown {
+    fails: Cell<bool>,
+    events: RefCell<Vec<&'static str>>,
 }
+
+impl Teardown {
+    /// Has the host hear what `run` publishes, and the next destructor fail.
+    fn arm(self: &Rc<Self>, run: &mut FrameRun) {
+        let host = Rc::clone(self);
+        run.owner_mut()
+            .set_semantics_update_callback(Rc::new(move |update: &TreeUpdate| {
+                let mut labels = update.nodes.iter().map(|(_, node)| node.label());
+                if labels.any(|label| label == Some("after")) {
+                    host.events.borrow_mut().push("delivered");
+                }
+            }));
+        self.fails.set(true);
+    }
+}
+
+/// Fails when it is destroyed, once, after [`Teardown::arm`].
+struct Capture(Rc<Teardown>);
 
 impl Drop for Capture {
     fn drop(&mut self) {
-        assert!(
-            !self.fails.replace(false),
-            "the capture's destructor failed"
-        );
+        if self.0.fails.replace(false) {
+            self.0.events.borrow_mut().push("destroyed");
+            panic!("the capture's destructor failed");
+        }
     }
 }
 
@@ -1341,7 +1361,7 @@ impl Drop for Capture {
 #[derive(Debug)]
 struct FreshHandler {
     label: &'static str,
-    fails: Rc<Cell<bool>>,
+    teardown: Rc<Teardown>,
 }
 
 impl flui_foundation::inspect::Inspect for FreshHandler {
@@ -1366,9 +1386,7 @@ impl RenderBox for FreshHandler {
     fn describe_semantics_configuration(&self, config: &mut SemanticsConfiguration) {
         config.set_semantics_boundary(true);
         config.set_label(self.label);
-        let capture = Capture {
-            fails: Rc::clone(&self.fails),
-        };
+        let capture = Capture(Rc::clone(&self.teardown));
         config.add_assistive_focus_handler(Rc::new(move |_| {
             let _ = &capture;
         }));
@@ -1386,14 +1404,14 @@ fn a_pass_that_starts_over_drops_no_handler_before_it_has_published() {
         configuration: Some(button),
         ..Default::default()
     };
-    let fails = Rc::new(Cell::new(false));
+    let teardown = Rc::<Teardown>::default();
     let mut run = page([
         box_node(SemanticsContainer::default().with_configuration(labelled("Send")))
             .child(box_node(control))
             .child(leaf("leaves")),
         box_node(FreshHandler {
             label: "before",
-            fails: Rc::clone(&fails),
+            teardown: Rc::clone(&teardown),
         })
         .label("fresh"),
     ]);
@@ -1408,10 +1426,10 @@ fn a_pass_that_starts_over_drops_no_handler_before_it_has_published() {
     let fresh = run.id("fresh");
     edit_render_object::<FreshHandler, _>(run.owner_mut(), fresh, |node| node.label = "after");
     run.owner_mut().mark_needs_semantics(fresh);
-    fails.set(true);
+    teardown.arm(&mut run);
     let failure = flui_foundation::panic::catch(|| run.pump());
     assert!(failure.is_err(), "the destructor's failure is the frame's");
-    assert!(!fails.get(), "a destructor failed");
+    assert_eq!(*teardown.events.borrow(), ["delivered", "destroyed"]);
     assert_eq!(labels(&run), ["Send Go", "after"]);
 }
 
@@ -1431,43 +1449,36 @@ fn a_node_that_is_replaced_drops_its_handlers_after_the_tree_is_published() {
         }),
     ];
     for (name, change) in changes {
-        let fails = Rc::new(Cell::new(false));
+        let teardown = Rc::<Teardown>::default();
         let mut run = page([
             group("group", ["a", "b"]),
             box_node(FreshHandler {
                 label: "before",
-                fails: Rc::clone(&fails),
+                teardown: Rc::clone(&teardown),
             })
             .label("fresh"),
         ]);
-        let updates = updates(&mut run);
         let fresh = run.id("fresh");
         edit_render_object::<FreshHandler, _>(run.owner_mut(), fresh, |node| node.label = "after");
         run.owner_mut().mark_needs_semantics(fresh);
         change(&mut run);
-        fails.set(true);
+        teardown.arm(&mut run);
         let failure = flui_foundation::panic::catch(|| run.pump());
         assert!(
             failure.is_err(),
             "{name}: the destructor's failure is the frame's"
         );
-        assert!(!fails.get(), "{name}: a destructor failed");
+        assert_eq!(
+            *teardown.events.borrow(),
+            ["delivered", "destroyed"],
+            "{name}"
+        );
         assert_eq!(
             labels(&run).last().map(String::as_str),
             Some("after"),
             "{name}"
         );
         assert_eq!(published(&run, "fresh").0.label(), Some("after"), "{name}");
-        let delivered = updates.borrow();
-        assert!(
-            delivered.iter().any(|update| {
-                update
-                    .nodes
-                    .iter()
-                    .any(|(_, node)| node.label() == Some("after"))
-            }),
-            "{name}: the update left before the destructor ran"
-        );
     }
 }
 

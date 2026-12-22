@@ -2,6 +2,8 @@
 
 - **Status:** Accepted (2026-11-12)
 - **Date:** 2026-11-12
+- **Revised:** 2026-12-22: the built arena's peak is stated for a pass that walks twice, in place of a
+  graft that fell back to a rebuild ([ADR-0483](ADR-0483-an-unchanged-subtree-keeps-its-semantics-nodes-and-a-move-is-its-containers-transform.md) §5).
 - **Related:** [ADR-0266](ADR-0266-one-owner-thread-ui-runtimes-isolate.md) (the arena is
   owner-thread state of one pipeline owner);
   [ADR-0323](ADR-0323-a-value-stays-on-the-owner-thread-unless-its-signature-names-what-crosses.md)

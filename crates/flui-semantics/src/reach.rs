@@ -139,7 +139,7 @@ impl ReachTable {
             let Some(node) = tree.get(id) else {
                 continue;
             };
-            let looked_through = looks_through(node);
+            let looked_through = !is_seen(tree, id, node);
             if !looked_through {
                 parents.push(id);
             }
@@ -261,7 +261,7 @@ fn clips_for_readers(tree: &SemanticsTree, id: SemanticsId) -> bool {
 fn reader_parent(tree: &SemanticsTree, id: SemanticsId) -> Option<SemanticsId> {
     let mut current = tree.parent(id)?;
     for _ in 0..tree.len() {
-        if !looks_through(tree.get(current)?) {
+        if is_seen(tree, current, tree.get(current)?) {
             return Some(current);
         }
         current = tree.parent(current)?;
@@ -269,7 +269,13 @@ fn reader_parent(tree: &SemanticsTree, id: SemanticsId) -> Option<SemanticsId> {
     None
 }
 
-/// Whether the filter leaves `node` out and its children in.
+/// Whether a reader comes to `node`, which is `id`'s, before what is below it. The root is the
+/// window to it, whatever the node says of itself (`to_published_node`).
+fn is_seen(tree: &SemanticsTree, id: SemanticsId, node: &SemanticsNode) -> bool {
+    tree.root() == Some(id) || !looks_through(node)
+}
+
+/// Whether the filter leaves `node` out and its children in, unless it is the root.
 fn looks_through(node: &SemanticsNode) -> bool {
     !node.config().is_focused() && is_transparent_to_readers(node.config().attributes())
 }

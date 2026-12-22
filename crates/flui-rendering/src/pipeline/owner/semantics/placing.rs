@@ -64,6 +64,9 @@ pub(super) fn place(
 
 /// Places `node` under a node whose space lies at `above` in the window; the root under none.
 /// A kept child put in place in this pass lies where `in_place` says.
+///
+/// The space of a region is its host's: it has no children to ask for another, and no record that
+/// would keep one. The text runs a region holds are laid out in the host's space and rest on that.
 fn place_under(
     node: &mut BuiltSemanticsNode<'_>,
     above: Option<Offset>,

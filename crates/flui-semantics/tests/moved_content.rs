@@ -463,7 +463,7 @@ fn a_node_that_only_left_its_parent_is_sent_again_when_it_is_listed_again() {
 /// looks through, or hands them to one that clips nothing.
 #[test]
 fn rows_come_into_reach_when_what_clipped_them_no_longer_does() {
-    let under = |published: &mut Published, over: &dyn Fn(&mut SemanticsNode)| {
+    let under = |published: &mut Published, page: &str, over: &dyn Fn(&mut SemanticsNode)| {
         let tree = published.owner.tree_mut();
         let rows: Vec<SemanticsId> = (0..12)
             .filter_map(|index| {
@@ -479,7 +479,7 @@ fn rows_come_into_reach_when_what_clipped_them_no_longer_does() {
         let mut container = list(0.0, 0.0);
         over(&mut container);
         let container = tree.insert_over(container, &rows);
-        let root = tree.insert_over(node(ROOT, "page"), &[container]);
+        let root = tree.insert_over(node(ROOT, page), &[container]);
         tree.set_root(Some(root));
     };
     let changes: [&dyn Fn(&mut SemanticsNode); 3] = [
@@ -493,16 +493,43 @@ fn rows_come_into_reach_when_what_clipped_them_no_longer_does() {
             list.set_clips_children(false);
         },
     ];
-    for change in changes {
+    // The root is the window to a reader, with a name of its own or without.
+    for (change, page) in changes
+        .into_iter()
+        .flat_map(|change| [(change, "page"), (change, "")])
+    {
         let mut published = Published::new();
-        under(&mut published, &|_| {});
+        under(&mut published, page, &|_| {});
         published.deliver();
         // The rows past the edge are out of reach, and then in it, and out again.
-        under(&mut published, change);
+        under(&mut published, page, change);
         published.deliver();
-        under(&mut published, &|_| {});
+        under(&mut published, page, &|_| {});
         published.deliver();
     }
+}
+
+/// A node that takes the place of another under an identity of its own is named by the list it is
+/// in, though nothing else changed about the node that has the list.
+#[test]
+fn a_node_with_another_identity_is_listed_by_the_parent_it_had() {
+    let mut published = Published::new();
+    show_rows(&mut published, 0..3, 0.0);
+    published.deliver();
+    for (was, now) in [(1, 20), (20, 21)] {
+        let id = published.id(FIRST_ROW + was);
+        drop(published.owner.tree_mut().replace_over(id, row(now), &[]));
+        published.deliver();
+    }
+    let rows: Vec<SemanticsId> = [0, 21, 2].map(|row| published.id(FIRST_ROW + row)).into();
+    let tree = published.owner.tree_mut();
+    let list = tree.find_by_accessibility_id(RenderId::new(LIST).into());
+    let list = list.expect("the list is in the tree");
+    drop(tree.take_below(list, &rows));
+    let mut other = self::list(40.0, 0.0);
+    other = std::mem::take(&mut other).with_source_render_id(RenderId::new(3));
+    drop(tree.replace_over(list, other, &rows));
+    published.deliver();
 }
 
 /// A new adapter takes the tree as it stands, moved since the last flush or

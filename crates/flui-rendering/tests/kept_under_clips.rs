@@ -176,6 +176,25 @@ fn a_node_is_described_again_when_one_of_the_nodes_a_child_gave_it_left_its_rect
     }
 }
 
+/// Nothing moved, and the clip widened by no more than rounding may add to an edge that did.
+#[test]
+fn a_node_a_clip_begins_to_show_is_described_however_little_the_clip_grew() {
+    const NEGLIGIBLE: f64 = 1.0 / 1_048_576.0;
+    let mut run = under(
+        |holder| holder.paint_clip = Some(Rect::from_ltrb(0.0, 0.0, 200.0, 50.0 + NEGLIGIBLE)),
+        no_node([moved("below").child(leaf("low")), leaf("other")]),
+    );
+    move_to(&mut run, "below", down(50.0));
+    run.pump();
+    assert_eq!(labels(&run), ["other", "beside"]);
+
+    edit_container(&mut run, "holder", |holder| {
+        holder.paint_clip = Some(Rect::from_ltrb(0.0, 0.0, 200.0, 50.0 + 2.0 * NEGLIGIBLE));
+    });
+    run.pump();
+    assert_eq!(labels(&run), ["low", "other", "beside"]);
+}
+
 /// A clip below another reaches as far as its own rect, whatever lies under it.
 #[test]
 fn what_a_clip_below_another_leaves_is_cut_by_both() {

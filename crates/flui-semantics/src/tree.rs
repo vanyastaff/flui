@@ -986,19 +986,26 @@ impl SemanticsTree {
     /// Puts `node`, which has no links yet, in the place of `id`: under the
     /// parent `id` has, as the parent of `children`, which [`Self::take_below`]
     /// left or [`Self::insert_over`] added. Returns the node that was there.
+    ///
+    /// Under another identity than `id` had, the parent is published again too: its list names
+    /// the node by it.
     pub fn replace_over(
         &mut self,
         id: SemanticsId,
         mut node: SemanticsNode,
         children: &[SemanticsId],
     ) -> Option<SemanticsNode> {
-        node.set_parent(self.get(id)?.parent());
+        let parent = self.get(id)?.parent();
+        node.set_parent(parent);
         node.mark_dirty();
         let stable = node.accessibility_id();
         let was = std::mem::replace(self.nodes.get_mut(id.get() - 1)?, node);
         self.dirty.insert(id);
         self.memberships.get_mut().remove(&id);
         if was.accessibility_id() != stable {
+            if let Some(parent) = parent {
+                self.mark_dirty(parent);
+            }
             if let Some(was) = was.accessibility_id() {
                 self.forget_stable(was.as_u64(), id);
             }

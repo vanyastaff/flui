@@ -146,7 +146,8 @@ pass walks everything, and it is emptied when semantics is turned off or the own
 
 One tolerance, 2⁻²⁰ of a logical pixel, decides whether two edges meet, whether a clip leaves
 anything of a rect, and whether a node moved. The walk and the table compare with the same one, so
-rounding does not make them disagree.
+rounding does not make them disagree. A clip above a subtree that did not move is compared exactly: it
+was not computed another way, and one a little wider may begin to show a node it hid.
 
 ### 3. A mark says that something changed, not what
 
@@ -191,6 +192,8 @@ relations against the tree the adapter holds once the update is applied, so a no
 the focus or name another. A node the root does not reach is not sent, and the mirror forgets every
 node and text run no list names any more, with what lies below it: put back unchanged, it is new to the
 adapter.
+A node put in the place of another under an identity of its own is named by a list, so the node that
+has the list is published with it.
 The full publish, which validates the rooted shape, stays for a tree with an edge its own operations
 did not make, an unaddressable node or an aliased identity, for a changed root, and for a new
 adapter.
@@ -207,7 +210,8 @@ Before publication, the owner goes over the children of each changed node, and o
 changed one lies elsewhere than the adapter has it, and finds the ones that came into reach or left it.
 A node that stopped clipping is one of these: all its children are in reach. A label that changes in
 a row of a long list, in the window or hidden past its edge, moves nothing and costs no look at the
-rows beside it.
+rows beside it. The root counts as a node a reader sees whatever it says of itself, since an unnamed one
+is published as the window: under a list a reader looks through, its rows are the root's.
 
 A child that came into reach or left it is published with `is_page_breaking_object`, and without it
 the next time. No adapter reads the flag, so the node's data differs from what the adapter has, which
