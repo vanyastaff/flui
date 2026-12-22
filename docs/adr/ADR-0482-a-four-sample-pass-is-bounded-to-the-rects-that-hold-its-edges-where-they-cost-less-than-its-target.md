@@ -5,7 +5,7 @@
 - **Supersedes:** [ADR-0454](ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md)
   for the area a `Four` pass covers only: its rejection of option 10, and §3's rule that the
   attachment of a pass with a tessellated edge has the size of its target (of its damage rect in a
-  partial frame)
+  partial frame); and, for a rect, its rule that a refused scratch refuses the frame: it is a downgrade
 - **Related:** [ADR-0464](ADR-0464-a-retained-frame-draws-into-its-retained-image-in-place-inside-its-one-submission.md)
   (the rect-sized pass, `PartialFourSample`, this record reuses),
   [ADR-0461](ADR-0461-flui-engines-memory-has-one-ledger-one-ceiling-and-one-maintenance-pass.md)

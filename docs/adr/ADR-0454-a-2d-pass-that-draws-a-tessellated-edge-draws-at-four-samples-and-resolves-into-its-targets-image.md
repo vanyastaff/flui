@@ -23,7 +23,8 @@
   - [ADR-0482](ADR-0482-a-four-sample-pass-is-bounded-to-the-rects-that-hold-its-edges-where-they-cost-less-than-its-target.md)
     for the area a `Four` pass covers only: the rejection of option 10, and §3's attachment of the
     target's size (of the damage rect's in a partial frame). A pass draws at four samples over up to
-    four rects that hold its edges where they cost less.
+    four rects that hold its edges where they cost less, and a rect whose scratch the ledger refuses
+    is a downgrade, not a refused frame.
 - **Supersedes:** [ADR-0103](ADR-0103-portable-independent-primitive-coverage.md), its sentences
   on the SSAA tile only (SSAA `Plus` resolving an independent geometry plane, the tile skipped
   before admission, SSAA destinations carrying their backing textures); the portable isolation of
