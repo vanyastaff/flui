@@ -9,15 +9,14 @@
 //! [`MAX_READERS`] wait at once over every offer, which bounds the threads
 //! too; a read past them is refused at once, as the X11 host refuses it.
 
-use std::os::fd::{AsFd, BorrowedFd};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::sync::Arc;
 
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::sync::CrossThreadMutex;
-use flui_platform::{ClipboardError, ClipboardRead, capability::Resolver};
+use flui_platform::{ClipboardError, capability::Resolver};
 
 use crate::clipboard::linux::MAX_READERS;
-use crate::clipboard::text::TextForm;
 
 /// The readers of one read under way; `None` once it was answered. Shared
 /// with the thread that waits for the answer, so a lock and not a cell.
@@ -98,20 +97,20 @@ impl<Offer: PartialEq, Reader: Send> Reads<Offer, Reader> {
 }
 
 /// Start the read `end` answers. `receive` asks the offer's owner to write
-/// the text into the descriptor it is handed, and a thread named `thread`
-/// reads it as `form`, bounded in time and size, and answers every reader
-/// that waited with it. Where no pipe or no thread can be had, the readers
-/// are refused or abandoned.
-pub(super) fn start(
-    end: Answer<Resolver<ClipboardRead>>,
-    form: TextForm,
+/// its content into the descriptor it is handed, and a thread named `thread`
+/// takes it from the other end with `read`, which bounds it in time and
+/// size, and answers every reader that waited with it. Where no pipe or no
+/// thread can be had, the readers are refused or abandoned.
+pub(super) fn start<T: Clone + Send + 'static>(
+    end: Answer<Resolver<Result<T, ClipboardError>>>,
     thread: &str,
     receive: impl FnOnce(BorrowedFd<'_>),
+    read: impl FnOnce(OwnedFd) -> Result<T, ClipboardError> + Send + 'static,
 ) {
     let (reader, writer) = match rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC) {
         Ok(ends) => ends,
         Err(error) => {
-            answer(end, &Err(ClipboardError::Unavailable));
+            answer(end, Err(ClipboardError::Unavailable));
             tracing::warn!(%error, "no pipe for a selection read");
             return;
         }
@@ -122,10 +121,7 @@ pub(super) fn start(
     drop(writer);
     let spawned = std::thread::Builder::new()
         .name(thread.to_owned())
-        .spawn(move || {
-            let text = super::read_selection(reader).and_then(|bytes| form.answer(bytes));
-            answer(end, &text);
-        });
+        .spawn(move || answer(end, read(reader)));
     // The closure, and the readers in it, is dropped: each read ends as
     // abandoned by its provider.
     if let Err(error) = spawned {
@@ -133,14 +129,22 @@ pub(super) fn start(
     }
 }
 
-/// Answer every reader of `end` with `text`. A delivery that panics (the
-/// owner's wake hook) leaves the others answered, and the first failure
-/// goes on.
-fn answer(end: Answer<Resolver<ClipboardRead>>, text: &ClipboardRead) {
+/// Answer every reader of `end` with `content`, copied for each but the
+/// last. A delivery that panics (the owner's wake hook) leaves the others
+/// answered, and the first failure goes on.
+fn answer<T: Clone + Send + 'static>(
+    end: Answer<Resolver<Result<T, ClipboardError>>>,
+    content: Result<T, ClipboardError>,
+) {
     let mut failure = FirstPanic::new();
-    for reader in end.readers() {
+    let mut readers = end.readers();
+    let last = readers.pop();
+    for reader in readers {
         // A retired owner has nobody left to answer.
-        failure.contain(|| reader.resolve(text.clone()));
+        failure.contain(|| reader.resolve(content.clone()));
+    }
+    if let Some(last) = last {
+        failure.contain(|| last.resolve(content));
     }
     failure.resume();
 }

@@ -35,13 +35,9 @@ pub trait NativeClipboard {
     fn read_text(&self, answer: Resolver<ClipboardRead>);
 
     /// Read the first format in `ask` that the clipboard holds, enforcing
-    /// `ask.limits()` before copying (ADR-0312 §7).
-    ///
-    /// Default body answers `Ok(None)` so plain-text hosts keep compiling until
-    /// they implement multi-format reads.
-    fn read(&self, _ask: ClipboardAsk, answer: Resolver<ClipboardPayloadRead>) {
-        let _ = answer.resolve(Ok(None));
-    }
+    /// `ask.limits()` before copying (ADR-0312 §7): `Ok(None)` when it holds
+    /// none of them.
+    fn read(&self, ask: ClipboardAsk, answer: Resolver<ClipboardPayloadRead>);
 
     /// Replace the clipboard's text with `write`'s, kept out of the
     /// clipboard's history and cloud sync when it is concealed as far as

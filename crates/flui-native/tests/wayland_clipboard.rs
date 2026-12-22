@@ -24,7 +24,7 @@ mod wayland_clients;
 
 #[cfg(target_os = "linux")]
 mod cases {
-    use std::sync::mpsc;
+    use std::sync::{Arc, mpsc};
     use std::time::{Duration, Instant};
 
     use flui_native::testing::clipboard::{
@@ -32,7 +32,10 @@ mod cases {
     };
     use flui_native::testing::wayland::selection_offers_concealed_hint;
     use flui_native::{ExpiredClear, ExpiredEntry, Platform as _};
-    use flui_platform::{ClipboardExpiry, ClipboardWrite};
+    use flui_platform::transfer::data::{TransferLimits, TransferPayload};
+    use flui_platform::{
+        ClipboardAsk, ClipboardError, ClipboardExpiry, ClipboardFormat, ClipboardWrite,
+    };
     use flui_testing::window_commands::AdmitAndApply as _;
 
     use super::wayland_clients::{Client, STEP};
@@ -164,12 +167,37 @@ mod cases {
         // of its offer: the four that may wait share its answer, and the
         // rest are refused at once, with no thread waiting on each.
         assert_eq!(
-            first.reads_at_once(10, "written by the second", |answer| {
-                first.platform.clipboard().read_text(answer);
-            }),
+            first.reads_at_once(
+                10,
+                |text: &Arc<str>| &**text == "written by the second",
+                |answer| {
+                    first.platform.clipboard().read_text(answer);
+                }
+            ),
             (4, 6),
             "(answered, refused)"
         );
+        // Reads by format share a read the same way, and one held to other
+        // limits is another read, answered for itself.
+        let ask = |max_bytes| {
+            let formats = vec![ClipboardFormat::Html, ClipboardFormat::Text];
+            ClipboardAsk::new(formats, TransferLimits::default().with_max_bytes(max_bytes))
+        };
+        assert_eq!(
+            first.reads_at_once(
+                10,
+                |payload| matches!(payload, TransferPayload::Text(text) if text == "written by the second"),
+                |answer| first.platform.clipboard().read(ask(21), answer),
+            ),
+            (4, 6),
+            "(answered, refused) by format"
+        );
+        assert!(matches!(
+            first.answer("the read past its limit", |answer| {
+                first.platform.clipboard().read(ask(20), answer);
+            }),
+            Err(ClipboardError::TooLarge)
+        ));
         // The scenario every host runs: a concealed write pastes back and
         // stays out of the history (ADR-0152 §6). It runs under the input
         // the keyboard's return brought: Weston drops a selection set under

@@ -70,6 +70,9 @@ fn run_table(table: &str, cases: &[(&str, fn())]) {
 #[path = "capability.rs"]
 mod capability;
 
+#[path = "http_admission.rs"]
+mod http_admission;
+
 #[path = "http_authority.rs"]
 mod http_authority;
 

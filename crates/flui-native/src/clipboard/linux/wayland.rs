@@ -58,7 +58,7 @@ use flui_platform::{
     ClipboardAsk, ClipboardEntryId, ClipboardError, ClipboardFormat, ClipboardPayloadRead,
     ClipboardRead, ClipboardWrite, ClipboardWritten, Concealment, ExpiryClearing,
     capability::Resolver,
-    transfer::data::{TransferLimits, TransferPayload},
+    transfer::data::{Mime, TransferLimits, TransferPayload},
 };
 use wayland_client::backend::ObjectId;
 use wayland_client::protocol::wl_callback::{self, WlCallback};
@@ -73,7 +73,8 @@ use self::reads::{Admitted, Reads};
 use super::owners::Owners;
 use crate::clipboard::text::{CONCEALED_HINT, CONCEALED_HINT_VALUE, TextForm};
 use crate::host::{
-    ExpiredClear, ExpiredEntry, MAX_TEXT, NativeClipboard, NativePrimarySelection, owned_text,
+    ExpiredClear, ExpiredEntry, MAX_TEXT, NativeClipboard, NativePrimarySelection,
+    admit_payload_bytes, admit_text, owned_text,
 };
 use crate::owner::linux::wayland::{LastInput, SeatInput, WaylandClipboard, WaylandState};
 use crate::transfer::linux::wayland::pipe::{self, PipeError};
@@ -90,8 +91,6 @@ const TRANSFER_TIMEOUT: Duration = Duration::from_secs(5);
 /// faster than it reads is answered with nothing past this.
 const MAX_WRITERS: usize = 4;
 
-/// The selection's bytes through `reader`, at most [`MAX_TEXT`], a failure
-/// told as the clipboard tells it.
 /// Additional non-text MIME representations carried by a Wayland clipboard write.
 type ExtraPayloads = Arc<[(String, Arc<[u8]>)]>;
 
@@ -114,7 +113,9 @@ fn extra_from_payloads(payloads: Vec<TransferPayload>) -> ExtraPayloads {
     Arc::from(out)
 }
 
-fn read_selection_capped(reader: OwnedFd, limit: usize) -> Result<Vec<u8>, ClipboardError> {
+/// The selection's bytes through `reader`, at most `limit` and within
+/// [`TRANSFER_TIMEOUT`], a failure told as the clipboard tells it.
+fn read_selection(reader: OwnedFd, limit: usize) -> Result<Vec<u8>, ClipboardError> {
     pipe::read(reader, Instant::now() + TRANSFER_TIMEOUT, limit).map_err(|error| match error {
         PipeError::Timeout => {
             tracing::debug!("a clipboard read timed out");
@@ -128,41 +129,60 @@ fn read_selection_capped(reader: OwnedFd, limit: usize) -> Result<Vec<u8>, Clipb
     })
 }
 
-fn read_selection(reader: OwnedFd) -> Result<Vec<u8>, ClipboardError> {
-    read_selection_capped(reader, MAX_TEXT)
+/// What a read by format takes from an offer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PayloadForm {
+    Text(TextForm),
+    Html,
+    Media(Mime),
 }
 
-/// Match the first requested format in `ask` against the MIME types offered by
-/// a Wayland data offer.
-fn match_ask_offered(
-    ask: &ClipboardAsk,
-    offer: &OfferTold,
-) -> Option<(ClipboardFormat, Option<TextForm>, String)> {
-    let offered = offer.types();
-    for fmt in ask.formats() {
-        match fmt {
-            ClipboardFormat::Text => {
-                if let Some((form, mime)) = preferred(offer) {
-                    return Some((ClipboardFormat::Text, Some(form), mime));
-                }
+impl PayloadForm {
+    /// The first format of `ask` that `offer` holds, and the MIME type its
+    /// owner offered it under.
+    fn first_offered(ask: &ClipboardAsk, offer: &OfferTold) -> Option<(Self, String)> {
+        let spelling = |mime: &str| {
+            offer
+                .types()
+                .iter()
+                .find(|offered| offered.eq_ignore_ascii_case(mime))
+                .cloned()
+        };
+        ask.formats().iter().find_map(|format| match format {
+            ClipboardFormat::Text => preferred(offer).map(|(form, mime)| (Self::Text(form), mime)),
+            ClipboardFormat::Html => spelling("text/html").map(|mime| (Self::Html, mime)),
+            ClipboardFormat::Media(wanted) => {
+                spelling(wanted.as_str()).map(|mime| (Self::Media(wanted.clone()), mime))
             }
-            ClipboardFormat::Html => {
-                if let Some(mime) = offered.iter().find(|m| m.eq_ignore_ascii_case("text/html")) {
-                    return Some((ClipboardFormat::Html, None, mime.clone()));
-                }
-            }
-            ClipboardFormat::Media(want) => {
-                if let Some(mime) = offered
-                    .iter()
-                    .find(|m| m.eq_ignore_ascii_case(want.as_str()))
-                {
-                    return Some((ClipboardFormat::Media(want.clone()), None, mime.clone()));
-                }
-            }
-            _ => {}
-        }
+            _ => None,
+        })
     }
-    None
+
+    /// The payload an offer's owner writes through `reader` in this form,
+    /// refused past `limits` before it is decoded. Text is held to
+    /// [`MAX_TEXT`] too, as every read of text is.
+    fn read(self, reader: OwnedFd, limits: TransferLimits) -> ClipboardPayloadRead {
+        let limit = usize::try_from(limits.max_bytes).unwrap_or(usize::MAX);
+        let payload = match self {
+            Self::Text(form) => {
+                let bytes = read_selection(reader, limit.min(MAX_TEXT))?;
+                let decoded = form.decoded_len(&bytes);
+                admit_text(decoded)?;
+                admit_payload_bytes(decoded as u64, limits)?;
+                TransferPayload::Text(form.decode(bytes))
+            }
+            Self::Html => {
+                let bytes = read_selection(reader, limit)?;
+                let html = String::from_utf8(bytes).map_err(|_| ClipboardError::Malformed)?;
+                TransferPayload::Html(html)
+            }
+            Self::Media(mime) => TransferPayload::Custom {
+                mime,
+                bytes: Arc::from(read_selection(reader, limit)?),
+            },
+        };
+        Ok(Some(payload))
+    }
 }
 
 /// Answer a rich read from FLUI's own Wayland clipboard selection.
@@ -174,12 +194,12 @@ fn read_owned_payload(
     for fmt in ask.formats() {
         match fmt {
             ClipboardFormat::Text => {
-                crate::host::admit_payload_bytes(text.len() as u64, ask.limits())?;
+                admit_payload_bytes(text.len() as u64, ask.limits())?;
                 return Ok(Some(TransferPayload::Text(text.to_string())));
             }
             ClipboardFormat::Html => {
                 if let Some((_, bytes)) = extra.iter().find(|(m, _)| m == "text/html") {
-                    crate::host::admit_payload_bytes(bytes.len() as u64, ask.limits())?;
+                    admit_payload_bytes(bytes.len() as u64, ask.limits())?;
                     let html = std::str::from_utf8(bytes)
                         .map_err(|_| ClipboardError::Malformed)?
                         .to_owned();
@@ -191,7 +211,7 @@ fn read_owned_payload(
                     .iter()
                     .find(|(m, _)| m.eq_ignore_ascii_case(want.as_str()))
                 {
-                    crate::host::admit_payload_bytes(bytes.len() as u64, ask.limits())?;
+                    admit_payload_bytes(bytes.len() as u64, ask.limits())?;
                     return Ok(Some(TransferPayload::Custom {
                         mime: want.clone(),
                         bytes: Arc::clone(bytes),
@@ -202,39 +222,6 @@ fn read_owned_payload(
         }
     }
     Ok(None)
-}
-
-/// Read a Wayland offer pipe up to `limits.max_bytes` and decode into a
-/// [`TransferPayload`].
-fn read_wayland_payload_pipe(
-    reader: OwnedFd,
-    fmt: ClipboardFormat,
-    form: Option<TextForm>,
-    limits: TransferLimits,
-) -> ClipboardPayloadRead {
-    let cap = usize::try_from(limits.max_bytes).unwrap_or(usize::MAX);
-    let bytes = read_selection_capped(reader, cap)?;
-    match fmt {
-        ClipboardFormat::Text => {
-            let text = match form {
-                Some(form) => form
-                    .answer(bytes)?
-                    .map_or_else(String::new, |s| s.to_string()),
-                None => String::from_utf8(bytes).map_err(|_| ClipboardError::Malformed)?,
-            };
-            crate::host::admit_payload_bytes(text.len() as u64, limits)?;
-            Ok(Some(TransferPayload::Text(text)))
-        }
-        ClipboardFormat::Html => {
-            let html = String::from_utf8(bytes).map_err(|_| ClipboardError::Malformed)?;
-            Ok(Some(TransferPayload::Html(html)))
-        }
-        ClipboardFormat::Media(mime) => Ok(Some(TransferPayload::Custom {
-            mime,
-            bytes: Arc::from(bytes),
-        })),
-        _ => Ok(None),
-    }
 }
 
 /// The seats' clipboard: the loop's clipboard hook. See the module docs.
@@ -271,30 +258,38 @@ struct Shared {
 struct State {
     /// The text the application owns each seat's selection with.
     owned: Owners<WlSeat, Owned>,
-    /// The reads of other clients' selections under way.
+    /// The plain-text reads of other clients' selections under way.
     reads: SelectionReads,
+    /// The reads by format of other clients' selections under way.
+    payload_reads: PayloadReads,
     /// The loop released the clipboard: nothing it is asked can succeed.
     released: bool,
 }
 
-/// The reads of one selection under way, each of the offer it asked.
+/// The plain-text reads of one selection under way, each of the offer it
+/// asked.
 type SelectionReads = Reads<ObjectId, Resolver<ClipboardRead>>;
 
-/// Read `offer`'s text as `form` for `reader`. `admit` admits the read
-/// among those under way, on the owner thread: a read of the offer already
-/// under way answers this one too, and only the first of an offer starts
-/// one, which `receive` asks the offer's owner for and a thread named
-/// `thread` reads. Past the most that wait, the read is refused at once.
-fn read_offer(
-    admitted: Admitted<Resolver<ClipboardRead>>,
-    form: TextForm,
+/// The reads by format under way, each of the offer it asked, the form it
+/// asked for and the limits it is held to: reads that agree on all three
+/// share one.
+type PayloadReads = Reads<(ObjectId, PayloadForm, TransferLimits), Resolver<ClipboardPayloadRead>>;
+
+/// Read an offer's content for the reader `admitted` holds, among the reads
+/// under way: one that joined waits for that read's answer, and only the
+/// first of its kind starts one, which `receive` asks the offer's owner for
+/// and `read` takes from the pipe on a thread named `thread`. Past the most
+/// that wait, the read is refused at once.
+fn read_offer<T: Clone + Send + 'static>(
+    admitted: Admitted<Resolver<Result<T, ClipboardError>>>,
     thread: &str,
     receive: impl FnOnce(BorrowedFd<'_>),
+    read: impl FnOnce(OwnedFd) -> Result<T, ClipboardError> + Send + 'static,
 ) {
     match admitted {
         // A read that joined waits on the one under way.
         Admitted::Joined => {}
-        Admitted::Started(end) => reads::start(end, form, thread, receive),
+        Admitted::Started(end) => reads::start(end, thread, receive, read),
         Admitted::Refused(reader) => {
             // A retired owner has nobody left to answer. The read is settled
             // before the diagnostic, which runs user code.
@@ -305,6 +300,11 @@ fn read_offer(
             );
         }
     }
+}
+
+/// The text an offer's owner writes through `reader` in `form`.
+fn read_text_as(form: TextForm, reader: OwnedFd) -> ClipboardRead {
+    read_selection(reader, MAX_TEXT).and_then(|bytes| form.answer(bytes))
 }
 
 impl DeviceListener for Shared {
@@ -606,9 +606,12 @@ impl NativeClipboard for SeatClipboard {
                     .admit(offer.id(), answer);
                 // The type as the owner offered it: an owner may match what
                 // it is asked for exactly.
-                read_offer(admitted, form, "flui-wayland-clipboard", |pipe| {
-                    offer.receive(mime, pipe);
-                });
+                read_offer(
+                    admitted,
+                    "flui-wayland-clipboard",
+                    |pipe| offer.receive(mime, pipe),
+                    move |pipe| read_text_as(form, pipe),
+                );
             }
         }
     }
@@ -617,7 +620,7 @@ impl NativeClipboard for SeatClipboard {
         enum RichRead {
             Now(ClipboardPayloadRead),
             Owned(Arc<str>, ExtraPayloads),
-            Offer(WlDataOffer, ClipboardFormat, Option<TextForm>, String),
+            Offer(WlDataOffer, PayloadForm, String),
         }
         let last_seat = self.last_input.latest().map(|input| input.seat);
         let selection = self.devices.selection(last_seat.as_ref());
@@ -634,10 +637,10 @@ impl NativeClipboard for SeatClipboard {
                         .as_ref()
                         .and_then(|selection| selection.offer.as_ref())
                         .and_then(|offer| {
-                            let (fmt, form, mime) = self
+                            let (form, mime) = self
                                 .devices
-                                .told(offer, |offered| match_ask_offered(&ask, offered))??;
-                            Some(RichRead::Offer(offer.clone(), fmt, form, mime))
+                                .told(offer, |told| PayloadForm::first_offered(&ask, told))??;
+                            Some(RichRead::Offer(offer.clone(), form, mime))
                         })
                         .unwrap_or(RichRead::Now(Ok(None)))
                 }
@@ -650,29 +653,20 @@ impl NativeClipboard for SeatClipboard {
             RichRead::Owned(text, extra) => {
                 let _ = answer.resolve(read_owned_payload(&text, &extra, &ask));
             }
-            RichRead::Offer(offer, fmt, form, mime) => {
-                use std::os::fd::AsFd as _;
-                let (reader, writer) =
-                    match rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC) {
-                        Ok(ends) => ends,
-                        Err(error) => {
-                            let _ = answer.resolve(Err(ClipboardError::Unavailable));
-                            tracing::warn!(%error, "no pipe for a rich clipboard read");
-                            return;
-                        }
-                    };
-                offer.receive(mime, writer.as_fd());
-                drop(writer);
+            RichRead::Offer(offer, form, mime) => {
                 let limits = ask.limits();
-                let spawned = std::thread::Builder::new()
-                    .name("flui-wayland-rich-clip".to_owned())
-                    .spawn(move || {
-                        let outcome = read_wayland_payload_pipe(reader, fmt, form, limits);
-                        let _ = answer.resolve(outcome);
-                    });
-                if let Err(error) = spawned {
-                    tracing::warn!(%error, "no thread for a rich clipboard read");
-                }
+                let admitted = self
+                    .shared
+                    .state
+                    .borrow_mut()
+                    .payload_reads
+                    .admit((offer.id(), form.clone(), limits), answer);
+                read_offer(
+                    admitted,
+                    "flui-wayland-clipboard-payload",
+                    |pipe| offer.receive(mime, pipe),
+                    move |pipe| form.read(pipe, limits),
+                );
             }
         }
     }

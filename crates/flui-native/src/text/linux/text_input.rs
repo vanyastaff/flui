@@ -188,7 +188,8 @@ pub(crate) trait TextInputWire {
     fn set_cursor_rectangle(&self, rect: Bounds<f64>);
     /// `commit`: what was sent since becomes current.
     fn commit(&self);
-    /// How many `commit`s were sent on this object.
+    /// How many `commit`s were sent on this object, counted round past
+    /// `u32::MAX` as a `done` counts them.
     fn commits(&self) -> u32;
 }
 
@@ -391,6 +392,13 @@ pub(crate) struct TextInputClient {
     /// The sessions' mint. Exhausted, it enables no more: the field goes
     /// without the input method ([`Self::enable_on`]).
     sessions: IdMint<NonZeroU64>,
+    /// The commit on the wire that first told the input method of the focused
+    /// field, or that ended the composition it had there: a `done` that
+    /// counted fewer was made for the text before that, and applies nothing.
+    /// `None` until the field's first `enable` is sent. A later `enable` of
+    /// the same field keeps it, so a string the input method committed while
+    /// the field changed its content type is not lost.
+    since: Cell<Option<u32>>,
     /// The content type the input method was last told under this
     /// `enable`.
     content: Cell<Option<ContentType>>,
@@ -428,6 +436,17 @@ fn send_state(wire: &dyn TextInputWire, session: &dyn TextStoreRead, cause: Chan
     }
     send_caret(wire, session);
     wire.commit();
+}
+
+/// The number the next `commit` on `wire` will have, as a `done` counts them.
+fn next_commit(wire: &dyn TextInputWire) -> u32 {
+    wire.commits().wrapping_add(1)
+}
+
+/// Whether the commit `serial` came before the commit `other`. The counts
+/// wrap, so the shorter way round tells the order.
+fn precedes(serial: u32, other: u32) -> bool {
+    (serial.wrapping_sub(other) as i32) < 0
 }
 
 /// Send the caret's rectangle: the composition's, else the selection's.
@@ -551,6 +570,7 @@ impl TextInputClient {
             enabled: Cell::new(false),
             session: Cell::new(None),
             sessions: IdMint::new(),
+            since: Cell::new(None),
             content: Cell::new(None),
             composing: Cell::new(false),
             pending_restatus: Cell::new(false),
@@ -613,6 +633,7 @@ impl TextInputClient {
         }
         self.enabled.set(false);
         *self.pending.borrow_mut() = Pending::default();
+        self.since.set(None);
         {
             // The store's `status` is application code, which may move
             // focus: a request it makes waits in the queue until this
@@ -701,12 +722,23 @@ impl TextInputClient {
     /// answer: the commits sent by an earlier held edit's state do not make
     /// this one's stale, so the last edit's state is the one the input
     /// method holds.
+    ///
+    /// The protocol applies a `done` whatever it counted. One that counted
+    /// less than the focused field's first commit was composed for the field
+    /// that had focus before, so its text never reaches this one.
     pub(crate) fn done(&self, wire: &dyn TextInputWire, serial: u32) {
         if !self.serves(wire) {
             return;
         }
         let pending = std::mem::take(&mut *self.pending.borrow_mut());
         if !self.enabled.get() {
+            return;
+        }
+        if self
+            .since
+            .get()
+            .is_some_and(|since| precedes(serial, since))
+        {
             return;
         }
         let current = wire.commits() == serial;
@@ -780,6 +812,9 @@ impl TextInputClient {
         // A batch the input method sent before this `enable` was for the
         // field it served then: its `done` applies nothing here.
         *self.pending.borrow_mut() = Pending::default();
+        if self.since.get().is_none() {
+            self.since.set(Some(next_commit(&**wire)));
+        }
         wire.enable();
         let content = ContentType::of_store(&**store);
         self.content.set(Some(content));
@@ -919,6 +954,7 @@ impl TextInputClient {
         // What the input method sent since its last `done` was for the field
         // losing focus: it never reaches the next one.
         *self.pending.borrow_mut() = Pending::default();
+        self.since.set(None);
         if let Some(previous) = self.focused() {
             // The input method's composition belongs to the field losing
             // focus: it is committed there, and the input method is reset by
@@ -954,9 +990,8 @@ impl TextInputClient {
         // never reset or told this one's text.
         let session = self.session.get();
         let grant = LockGrant::read_write(move |edit| {
-            if edit.composition().is_some()
-                && let Err(error) = edit.set_composition(None)
-            {
+            let composed = edit.composition().is_some();
+            if composed && let Err(error) = edit.set_composition(None) {
                 tracing::debug!(?error, "a completed preedit could not be ended");
             }
             let Some(client) = this.upgrade() else {
@@ -980,6 +1015,9 @@ impl TextInputClient {
                 // The input method is reset: what it sent before, and the
                 // `done` that closes it, belong to the composition just ended.
                 *client.pending.borrow_mut() = Pending::default();
+                if composed {
+                    client.since.set(Some(next_commit(&*wire)));
+                }
                 wire.enable();
                 wire.set_content_type(content);
                 send_state(&*wire, edit, ChangeCause::Other);

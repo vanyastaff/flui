@@ -3634,6 +3634,44 @@ fn a_system_command_states_the_users_placement_and_ends_it() {
     );
 }
 
+/// A maximize the user works, and the restore after it, are never reported
+/// half-done: no snapshot says the window is normal at the maximized
+/// rectangle, which a remembered placement would keep as the normal one, nor
+/// maximized at the normal rectangle.
+fn a_users_maximize_and_restore_are_never_reported_half_done() {
+    let platform = platform();
+    let window = open(&platform, options());
+    settle();
+    let normal = window.state().outer.size();
+    let seen = Arc::new(CrossThreadMutex::new(Vec::new()));
+    let log = Arc::clone(&seen);
+    on_changes(&window, move |_, _, next| {
+        log.lock().push((next.mode, next.outer.size()));
+    });
+    let command = |command: u32| send(&window, WM_SYSCOMMAND, command as usize, 0);
+    command(windows::Win32::UI::WindowsAndMessaging::SC_MAXIMIZE);
+    let maximized = window.state().outer.size();
+    assert_eq!(window.state().mode, WindowMode::Maximized);
+    command(windows::Win32::UI::WindowsAndMessaging::SC_RESTORE);
+    assert_eq!(window.state().mode, WindowMode::Normal);
+    let seen = seen.lock().clone();
+    assert!(
+        seen.iter().any(|(mode, _)| *mode == WindowMode::Maximized),
+        "the maximize is reported: {seen:?}"
+    );
+    for (mode, size) in &seen {
+        let wanted = if *mode == WindowMode::Maximized {
+            maximized
+        } else {
+            normal
+        };
+        assert!(
+            near(size.width, wanted.width) && near(size.height, wanted.height),
+            "{mode:?} at {size:?}: {seen:?}"
+        );
+    }
+}
+
 /// The restore the window sends itself before entering fullscreen from
 /// maximized is the application's command: no report of it says the user.
 fn the_applications_own_restore_is_not_the_users() {
@@ -4156,6 +4194,10 @@ fn native_window_commands() {
         (
             "a_system_command_states_the_users_placement_and_ends_it",
             a_system_command_states_the_users_placement_and_ends_it,
+        ),
+        (
+            "a_users_maximize_and_restore_are_never_reported_half_done",
+            a_users_maximize_and_restore_are_never_reported_half_done,
         ),
         (
             "the_applications_own_restore_is_not_the_users",
