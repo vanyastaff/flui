@@ -59,9 +59,10 @@ keeps a position both answerable in the edited line and right in every other.
 - a run left over on the new side takes an identity from the source, and one left over on the old
   side gives its own back.
 
-An inbound `SetTextSelection` names the runs the field has now. A position taken before an edit of
-its line is the same character index of that line after it; one past the line's end, or in a run that
-is gone, is refused as before (`ActionDecodeError::InvalidTextPosition`).
+An inbound `SetTextSelection` names the runs the text has now. A position taken before an edit of its
+line is the same character index of that line after it. One in a run that is gone is refused as
+before (`ActionDecodeError::InvalidTextPosition`), and so is one past the end of a field's line; a
+document reads that one as the line's end (ADR-0214 §4).
 
 ### Consequences
 

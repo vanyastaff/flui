@@ -137,7 +137,11 @@ _ctypes.COMError: (-2147220991, 'An event was unable to invoke any of the subscr
     assert!(failed[0].starts_with("error executing script: <bound method EditableText"));
     assert!(failed[0].ends_with("any of the subscribers')"));
     assert_eq!(failed[0].lines().count(), 5);
-    assert!(failed_scripts("Speaking ['error executing script']\n").is_empty());
+    assert_eq!(
+        failed_scripts("Speaking ['error executing script']\n"),
+        [""; 0],
+        "what NVDA says is no record of its own"
+    );
     assert_eq!(
         failed_scripts("error executing script: cut off").len(),
         1,
