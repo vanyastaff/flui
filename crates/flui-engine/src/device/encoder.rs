@@ -26,7 +26,7 @@ pub use flui_foundation::GpuWork;
 use smallvec::SmallVec;
 
 use super::debug_group::{DebugGroups, GroupDepth};
-use super::samples::{Samples, StrokeDepth};
+use super::samples::{PassDepth, Samples, SingleCoverage, StrokeDepth};
 use crate::pixel_space::TexelRect;
 
 fn bump(count: &mut u64) {
@@ -254,6 +254,7 @@ impl FrameEncoder {
             work: &mut self.work,
             samples: Samples::One,
             stroke_depth: StrokeDepth::Absent,
+            coverage_steps: 0,
             empty_draw: None,
             resolved,
             narrowed: false,
@@ -445,6 +446,8 @@ pub(crate) struct CountedPass<'e> {
     /// Whether this pass carries a transient `Depth16Unorm` stroke depth
     /// attachment (ADR-0481 §2).
     stroke_depth: StrokeDepth,
+    /// The single-coverage draws the pass issued ([`Self::step_single_coverage`]).
+    coverage_steps: u16,
     /// The draw a four-sample pass issues when it ends without one; taken
     /// by the pass's first draw.
     empty_draw: Option<wgpu::RenderPipeline>,
@@ -522,16 +525,30 @@ impl CountedPass<'_> {
             .set_scissor_rect(rect.x(), rect.y(), rect.width(), rect.height());
     }
 
-    pub(crate) fn set_viewport(
-        &mut self,
-        x: f32,
-        y: f32,
-        w: f32,
-        h: f32,
-        min_depth: f32,
-        max_depth: f32,
-    ) {
-        self.pass.set_viewport(x, y, w, h, min_depth, max_depth);
+    /// Maps clip space onto the first `size` texels of the attachment, over the
+    /// whole depth range. wgpu's own default is the whole attachment, which a
+    /// pooled texture makes larger than what the pass draws.
+    pub(crate) fn set_viewport(&mut self, (width, height): (u32, u32)) {
+        self.pass
+            .set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
+    }
+
+    /// Lifts the next draw, one over `size` texels in depth state `depth`, a
+    /// step above every single-coverage draw of the pass before it, so its
+    /// triangles cover a sample once and still cover what those drew
+    /// (ADR-0481 §2). A draw in another state neither tests nor writes depth,
+    /// so it draws at whatever step the viewport is left at.
+    pub(crate) fn step_single_coverage(&mut self, depth: PassDepth, (width, height): (u32, u32)) {
+        if depth != PassDepth::SingleCoverage {
+            return;
+        }
+        self.coverage_steps = self
+            .coverage_steps
+            .checked_add(1)
+            .expect("BUG: pass_end caps single-coverage steps at u16::MAX");
+        let z = SingleCoverage::depth_for_step(self.coverage_steps);
+        self.pass
+            .set_viewport(0.0, 0.0, width as f32, height as f32, z, z);
     }
 
     pub(crate) fn draw(&mut self, vertices: Range<u32>, instances: Range<u32>) {

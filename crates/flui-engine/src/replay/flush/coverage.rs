@@ -1,19 +1,28 @@
 //! Destination-sensitive primitive replay with independent geometric coverage.
 use super::{
-    GpuReplay, GradientMesh, PreparedResidentMeshes, PreparedTess, scissor_texels,
-    set_clamped_scissor,
+    GpuReplay, GradientMesh,
+    ordered::{
+        PreparedSegment, QuadReplayState, ensure_gradients, gradient_arena, gradient_run,
+        scissor_covers_clip,
+    },
+    path_meshes::ResidentGeometry,
+    scissor_texels,
 };
 use crate::{
     device::{
         RenderTarget,
+        encoder::CountedPass,
         samples::{PassDepth, Samples, SingleCoverage, StrokeDepth},
     },
     error::Result,
     pipelines::effects::GradientKind,
     pipelines::variants::needs_portable,
     pixel_space::{AttachmentOrigin, TexelRect},
-    record::command_ir::{DrawRun, DrawSegment, RecordedRun, ScissorRect},
-    replay::portable_coverage::PreparedCoverage,
+    record::{
+        clip_chain::ClipChain,
+        command_ir::{DrawRun, DrawSegment, RecordedRun, ScissorRect},
+    },
+    replay::{clip::MaskFootprint, portable_coverage::PreparedCoverage},
     replay::{
         pipeline_set::PipelineSet,
         sample_pass::{PassGpu, RenderTargetPass as _, TessellatedEdges},
@@ -53,29 +62,14 @@ pub(super) fn run_needs_portable(
                     .iter()
                     .any(|batch| needs_portable(device, batch.pipeline_key.blend_mode()))
         }
-        DrawRun::LinearGradient(range) => {
-            gradient_needs_portable(device, range, &segment.linear_gradient_runs)
-        }
-        DrawRun::RadialGradient(range) => {
-            gradient_needs_portable(device, range, &segment.radial_gradient_runs)
-        }
-        DrawRun::SweepGradient(range) => {
-            gradient_needs_portable(device, range, &segment.sweep_gradient_runs)
-        }
-        _ => false,
+        // All gradient shaders apply SDF edge AA, including zero-radius
+        // rectangles. Neither corner radii nor the clip chain can rule out
+        // partial coverage; Paint::anti_alias is not carried by gradient
+        // instances.
+        gradient => segment
+            .gradient_spans(gradient)
+            .any(|(_, span)| needs_portable(device, span.blend)),
     }
-}
-
-fn gradient_needs_portable(
-    device: &wgpu::Device,
-    range: &std::ops::Range<usize>,
-    runs: &[crate::record::command_ir::GradientRun],
-) -> bool {
-    // All gradient shaders apply SDF edge AA, including zero-radius rectangles.
-    // Neither corner radii nor the clip chain can rule out partial coverage;
-    // Paint::anti_alias is not carried by gradient instances.
-    crate::record::command_ir::spans_within(runs, range.clone())
-        .any(|(_, run)| needs_portable(device, run.blend))
 }
 
 // Bounds come from the geometry sent to the vertex stage, scaled by the same
@@ -132,14 +126,10 @@ fn crop(
     })
 }
 
-fn mapping_binding(
-    device: &wgpu::Device,
-    layout: &wgpu::BindGroupLayout,
-    region: TexelRect,
-    viewport: (u32, u32),
-    resources: &mut GpuResources,
-) -> wgpu::BindGroup {
-    let data = [
+/// The uniform an isolation pipeline maps `region` of a `viewport` onto its
+/// whole attachment with.
+fn crop_mapping(region: TexelRect, viewport: (u32, u32)) -> [f32; 8] {
+    [
         region.x() as f32,
         region.y() as f32,
         region.width() as f32,
@@ -148,7 +138,17 @@ fn mapping_binding(
         viewport.1 as f32,
         0.0,
         0.0,
-    ];
+    ]
+}
+
+fn mapping_binding(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    region: TexelRect,
+    viewport: (u32, u32),
+    resources: &mut GpuResources,
+) -> wgpu::BindGroup {
+    let data = crop_mapping(region, viewport);
     let slice = resources
         .uniform_pool_mut()
         .alloc(bytemuck::cast_slice(&data));
@@ -171,16 +171,7 @@ fn image_isolation_binding(
     viewport: (u32, u32),
     resources: &mut GpuResources,
 ) -> wgpu::BindGroup {
-    let data = [
-        region.x() as f32,
-        region.y() as f32,
-        region.width() as f32,
-        region.height() as f32,
-        viewport.0 as f32,
-        viewport.1 as f32,
-        0.0,
-        0.0,
-    ];
+    let data = crop_mapping(region, viewport);
     let none_entry = crate::record::clip_table::GpuClipEntry::NONE;
     let clip_bytes = if clip_table.is_unclipped_only() {
         bytemuck::bytes_of(&none_entry)
@@ -258,7 +249,7 @@ fn isolation_pass<'a>(
             },
         }),
     ];
-    let mut pass = if let Some(ref view) = depth_view {
+    let mut pass = if let Some(view) = &depth_view {
         encoder.begin_stroke_depth_pass(&wgpu::RenderPassDescriptor {
             label: Some("Isolate paint and geometric coverage"),
             color_attachments: &color_attachments,
@@ -284,17 +275,10 @@ fn isolation_pass<'a>(
             multiview_mask: None,
         })
     };
-    if pass.stroke_depth() == StrokeDepth::Present {
-        let z = SingleCoverage::depth_for_step(1);
-        pass.set_viewport(
-            0.0,
-            0.0,
-            crop.region.width() as f32,
-            crop.region.height() as f32,
-            z,
-            z,
-        );
-    }
+    pass.step_single_coverage(
+        PassDepth::single_coverage(pass.stroke_depth()),
+        (crop.region.width(), crop.region.height()),
+    );
     pass.set_scissor(crop.scissor.addressed_from(crop.region));
     pass
 }
@@ -306,16 +290,8 @@ impl GpuReplay {
     )]
     pub(super) fn flush_coverage_run(
         &mut self,
-        segment: &DrawSegment,
-        run: &DrawRun,
-        clip: Option<&crate::record::clip_chain::ClipChain>,
-        tess: Option<&PreparedTess>,
-        resident_meshes: Option<&PreparedResidentMeshes>,
-        path_cache: Option<&crate::record::path_cache::PathCache>,
-        buffers: &[Option<wgpu::Buffer>; 9],
-        gradient_mesh: Option<&GradientMesh>,
-        stops: Option<&wgpu::BindGroup>,
-        clip_table_binding: &crate::resources::uniform_pool::DynamicUniformBinding,
+        inputs: &PreparedSegment<'_>,
+        index: usize,
         viewport: (u32, u32),
         device: &Arc<wgpu::Device>,
         pipelines: &mut PipelineSet,
@@ -324,6 +300,10 @@ impl GpuReplay {
         target: RenderTarget<'_>,
         partial_rect: Option<flui_layer::DamageRect>,
     ) -> Result<()> {
+        let segment = inputs.segment;
+        let RecordedRun {
+            kind: run, clip, ..
+        } = &segment.runs[index];
         if let DrawRun::CachedImage(range) = run {
             for draw in &segment.cached_images[range.clone()] {
                 let crate::record::command_ir::CachedImageDraw {
@@ -420,12 +400,8 @@ impl GpuReplay {
                     if let Some(binding) = &filter_binding {
                         pass.set_bind_group(3, binding, &[]);
                     }
-                    pass.set_vertex_buffer(0, self.unit_quad_buffer.slice(..));
+                    self.bind_unit_quad(&mut pass);
                     pass.set_vertex_buffer(1, buffer.slice(..));
-                    pass.set_index_buffer(
-                        self.unit_quad_index_buffer.slice(..),
-                        wgpu::IndexFormat::Uint16,
-                    );
                     pass.draw_indexed(0..6, 0, 0..1);
                 }
                 scratch.composite(
@@ -441,25 +417,25 @@ impl GpuReplay {
             return Ok(());
         }
         if let DrawRun::Tess(range) = run {
-            let Some(tess) = tess else {
+            let Some(tess) = inputs.tess else {
                 return Ok(());
             };
             for index in range.clone() {
                 let batch = &segment.tess_batches[index];
                 let mode = batch.pipeline_key.blend_mode();
                 if !needs_portable(device, mode) {
-                    self.flush_tessellated_geometry(
-                        segment,
-                        index..index + 1,
+                    self.draw_native_run(
+                        inputs,
+                        &DrawRun::Tess(index..index + 1),
                         clip,
-                        Some(tess),
                         viewport,
-                        device,
-                        pipelines,
-                        resources,
+                        PassGpu {
+                            device,
+                            pipelines,
+                            resources,
+                        },
                         encoder,
                         target,
-                        wgpu::LoadOp::Load,
                         partial_rect,
                     )?;
                     continue;
@@ -494,8 +470,7 @@ impl GpuReplay {
                     pipelines.ensure_shape_isolation(device, stroke_depth);
                     pass.set_pipeline(pipelines.shape_cache_mut().isolation(stroke_depth));
                     pass.set_bind_group(0, &self.viewport_bind_group, &[]);
-                    let clip_slot = tess.batch_clip_slots[index] as usize;
-                    tess.clip_bindings[clip_slot].bind(1, &mut pass);
+                    tess.clips.bind(index, &mut pass);
                     pass.set_bind_group(2, &mapping, &[]);
                     pass.set_vertex_buffer(0, tess.vertex_buffer.slice(..));
                     pass.set_index_buffer(tess.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
@@ -518,44 +493,36 @@ impl GpuReplay {
             return Ok(());
         }
         if let DrawRun::ResidentMesh(range) = run {
-            let (Some(resident), Some(path_cache_ref)) = (resident_meshes, path_cache) else {
+            let Some(resident) = inputs.resident_meshes else {
                 return Ok(());
             };
             for index in range.clone() {
                 let batch = &segment.resident_mesh_batches[index];
                 let mode = batch.pipeline_key.blend_mode();
                 if !needs_portable(device, mode) {
-                    self.flush_resident_meshes(
-                        segment,
-                        index..index + 1,
+                    self.draw_native_run(
+                        inputs,
+                        &DrawRun::ResidentMesh(index..index + 1),
                         clip,
-                        Some(resident),
-                        path_cache,
                         viewport,
-                        device,
-                        pipelines,
-                        resources,
+                        PassGpu {
+                            device,
+                            pipelines,
+                            resources,
+                        },
                         encoder,
                         target,
-                        wgpu::LoadOp::Load,
                         partial_rect,
                     )?;
                     continue;
                 }
-                let Some((positions, _)) = path_cache_ref.cpu_mesh(batch.slot, batch.generation)
-                else {
+                let Some(positions) = resident.positions(batch) else {
                     continue;
                 };
-                let inst_start = batch.instance_start as usize;
-                let inst_end = inst_start.saturating_add(batch.instance_count as usize);
-                let points = segment.resident_mesh_instances[inst_start..inst_end]
+                let points = segment
+                    .mesh_instances(batch)
                     .iter()
-                    .flat_map(|inst| {
-                        let [m00, m01, m10, m11, tx, ty] = inst.affine;
-                        positions
-                            .iter()
-                            .map(move |&[x, y]| [m00 * x + m10 * y + tx, m01 * x + m11 * y + ty])
-                    });
+                    .flat_map(|draw| positions.iter().map(|&position| draw.place(position)));
                 let Some(crop) = crop(
                     points,
                     self.uniform_size,
@@ -565,64 +532,63 @@ impl GpuReplay {
                 ) else {
                     continue;
                 };
+                let Some(geometry) = resident.geometry(index, batch) else {
+                    continue;
+                };
                 let region = crop.region;
                 let scratch =
                     PreparedCoverage::prepare(device, resources, target, region, encoder)?;
-                let clip_slot = resident.batch_clip_slots[index] as usize;
-                if let Some(mesh) = path_cache_ref.resident_mesh(batch.slot, batch.generation)
-                    && let Some(instance_buffer) = resident.instance_buffer.as_ref()
+                let shapes = match geometry {
+                    ResidentGeometry::Mesh { .. } => pipelines.resident_shape_cache_mut(),
+                    ResidentGeometry::Baked { .. } => pipelines.shape_cache_mut(),
+                };
+                let mapping = mapping_binding(
+                    device,
+                    shapes.isolation_bind_group_layout(),
+                    region,
+                    viewport,
+                    resources,
+                );
                 {
-                    let mapping = mapping_binding(
-                        device,
-                        pipelines
-                            .resident_shape_cache_mut()
-                            .isolation_bind_group_layout(),
-                        region,
-                        viewport,
-                        resources,
-                    );
                     let mut pass =
                         isolation_pass(encoder, resources, &scratch, &crop, batch.single_coverage);
                     let stroke_depth = pass.stroke_depth();
-                    pipelines.ensure_resident_shape_isolation(device, stroke_depth);
-                    pass.set_pipeline(pipelines.resident_shape_cache_mut().isolation(stroke_depth));
+                    pass.set_pipeline(match geometry {
+                        ResidentGeometry::Mesh { .. } => {
+                            pipelines.ensure_resident_shape_isolation(device, stroke_depth);
+                            pipelines.resident_shape_cache_mut().isolation(stroke_depth)
+                        }
+                        ResidentGeometry::Baked { .. } => {
+                            pipelines.ensure_shape_isolation(device, stroke_depth);
+                            pipelines.shape_cache_mut().isolation(stroke_depth)
+                        }
+                    });
                     pass.set_bind_group(0, &self.viewport_bind_group, &[]);
-                    resident.clip_bindings[clip_slot].bind(1, &mut pass);
+                    resident.clips.bind(index, &mut pass);
                     pass.set_bind_group(2, &mapping, &[]);
-                    pass.set_vertex_buffer(0, mesh.positions.slice(..));
-                    pass.set_vertex_buffer(1, instance_buffer.slice(..));
-                    pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
-                    pass.draw_indexed(
-                        0..mesh.index_count,
-                        0,
-                        batch.instance_start..batch.instance_start + batch.instance_count,
-                    );
-                } else if let Some(fallback) = resident.fallback.as_ref()
-                    && let Some((index_start, index_count)) = fallback.ranges[index]
-                {
-                    let mapping = mapping_binding(
-                        device,
-                        pipelines.shape_cache_mut().isolation_bind_group_layout(),
-                        region,
-                        viewport,
-                        resources,
-                    );
-                    let mut pass =
-                        isolation_pass(encoder, resources, &scratch, &crop, batch.single_coverage);
-                    let stroke_depth = pass.stroke_depth();
-                    pipelines.ensure_shape_isolation(device, stroke_depth);
-                    pass.set_pipeline(pipelines.shape_cache_mut().isolation(stroke_depth));
-                    pass.set_bind_group(0, &self.viewport_bind_group, &[]);
-                    resident.clip_bindings[clip_slot].bind(1, &mut pass);
-                    pass.set_bind_group(2, &mapping, &[]);
-                    pass.set_vertex_buffer(0, fallback.vertex_buffer.slice(..));
-                    pass.set_index_buffer(
-                        fallback.index_buffer.slice(..),
-                        wgpu::IndexFormat::Uint32,
-                    );
-                    pass.draw_indexed(index_start..index_start + index_count, 0, 0..1);
-                } else {
-                    continue;
+                    match geometry {
+                        ResidentGeometry::Mesh { mesh, instances } => {
+                            pass.set_vertex_buffer(0, mesh.positions.slice(..));
+                            pass.set_vertex_buffer(1, instances.slice(..));
+                            pass.set_index_buffer(
+                                mesh.indices.slice(..),
+                                wgpu::IndexFormat::Uint32,
+                            );
+                            pass.draw_indexed(0..mesh.index_count, 0, batch.instances());
+                        }
+                        ResidentGeometry::Baked {
+                            vertex_buffer,
+                            index_buffer,
+                            indices,
+                        } => {
+                            pass.set_vertex_buffer(0, vertex_buffer.slice(..));
+                            pass.set_index_buffer(
+                                index_buffer.slice(..),
+                                wgpu::IndexFormat::Uint32,
+                            );
+                            pass.draw_indexed(indices, 0, 0..1);
+                        }
+                    }
                 }
                 scratch.composite(
                     pipelines.portable_coverage(device),
@@ -636,196 +602,33 @@ impl GpuReplay {
             }
             return Ok(());
         }
-        let (kind, range, runs, buffer) = match run {
-            DrawRun::LinearGradient(range) => (
-                GradientKind::Linear,
-                range,
-                &segment.linear_gradient_runs,
-                &buffers[4],
-            ),
-            DrawRun::RadialGradient(range) => (
-                GradientKind::Radial,
-                range,
-                &segment.radial_gradient_runs,
-                &buffers[5],
-            ),
-            DrawRun::SweepGradient(range) => (
-                GradientKind::Sweep,
-                range,
-                &segment.sweep_gradient_runs,
-                &buffers[6],
-            ),
-            _ => return Ok(()),
-        };
-        let (Some(buffer), Some(stops)) = (buffer, stops) else {
+        let Some((kind, slot)) = gradient_arena(run) else {
             return Ok(());
         };
-        for (piece, run) in crate::record::command_ir::spans_within(runs, range.clone()) {
-            let (start, end) = (piece.start, piece.end);
+        let (Some(buffer), Some(stops)) = (&inputs.buffers[slot], inputs.stop_binding) else {
+            return Ok(());
+        };
+        for (piece, run) in segment.gradient_spans(run) {
             // Isolation is per instance: a shared mode does not make overlapping
             // operations one operator. Native runs retain their instancing.
             if !needs_portable(device, run.blend) {
-                let edges = TessellatedEdges::from_present(run.mesh.is_some());
-                let stroke_depth =
-                    StrokeDepth::from_present(run.single_coverage == SingleCoverage::Required);
-                if edges == TessellatedEdges::Present
-                    && let Some(rect) = partial_rect
-                {
-                    if let Some(partial_four) = target.prepare_partial_four_sample(
-                        encoder,
-                        PassGpu {
-                            device,
-                            pipelines,
-                            resources,
-                        },
-                        "Native gradient between coverage operations",
-                        rect,
-                        stroke_depth,
-                        wgpu::LoadOp::Load,
-                    )? {
-                        let pass_vp = partial_four.att_size();
-                        let rect_origin = partial_four.origin_in(self.attachment_origin);
-                        let prev_origin =
-                            std::mem::replace(&mut self.attachment_origin, rect_origin);
-                        let prev_uniform_size = std::mem::replace(&mut self.uniform_size, pass_vp);
-                        let bg_res = if let Some(clip) = clip {
-                            let footprint = crate::replay::clip::MaskFootprint::from_scissor(
-                                run.scissor,
-                                pass_vp,
-                                self.attachment_origin,
-                            );
-                            // Matches `scissor_covers_clip` in `ordered.rs`:
-                            // linear, radial and sweep gradient runs enforce
-                            // integral-rect clips through their scissor regions.
-                            self.prepare_clip_binding(
-                                segment, clip, true, footprint, pass_vp, device, pipelines,
-                                resources, encoder,
-                            )
-                        } else {
-                            self.prepare_unclipped_binding(device, pipelines, resources)
-                        };
-                        let rect_bg = match bg_res {
-                            Ok(bg) => bg,
-                            Err(err) => {
-                                self.attachment_origin = prev_origin;
-                                self.uniform_size = prev_uniform_size;
-                                partial_four.abort(resources);
-                                return Err(err);
-                            }
-                        };
-                        {
-                            let mut pass = partial_four
-                                .open_pass(encoder, "Native gradient between coverage operations");
-                            let samples = pass.samples();
-                            let depth =
-                                PassDepth::for_draw(pass.stroke_depth(), run.single_coverage);
-                            pipelines.ensure_gradient(device, kind, run.blend, samples, depth);
-                            pass.set_pipeline(
-                                pipelines.gradients.get(kind, run.blend, samples, depth),
-                            );
-                            pass.set_bind_group(0, &rect_bg, &[]);
-                            pass.set_bind_group(1, stops, &[]);
-                            clip_table_binding.bind(2, &mut pass);
-                            pass.set_vertex_buffer(1, buffer.slice(..));
-                            let indices =
-                                self.bind_gradient_geometry(&mut pass, run, gradient_mesh);
-                            let (min_d, max_d) = if depth == PassDepth::SingleCoverage {
-                                let z = SingleCoverage::depth_for_step(1);
-                                (z, z)
-                            } else {
-                                (0.0, 1.0)
-                            };
-                            pass.set_viewport(
-                                0.0,
-                                0.0,
-                                pass_vp.0 as f32,
-                                pass_vp.1 as f32,
-                                min_d,
-                                max_d,
-                            );
-                            if set_clamped_scissor(
-                                &mut pass,
-                                run.scissor,
-                                pass_vp,
-                                self.attachment_origin,
-                            ) {
-                                pass.draw_indexed(indices, 0, start as u32..end as u32);
-                            }
-                        }
-                        partial_four.finish(
-                            target
-                                .texture
-                                .expect("BUG: partial four-sample pass requires a texture"),
-                            encoder,
-                            resources,
-                        );
-                        self.attachment_origin = prev_origin;
-                        self.uniform_size = prev_uniform_size;
-                        continue;
-                    }
-                    let mut pass = target.begin_single_sample_pass_with_depth(
-                        encoder,
-                        resources,
-                        "Native gradient between coverage operations",
-                        wgpu::LoadOp::Load,
-                        stroke_depth,
-                    );
-                    let samples = pass.samples();
-                    let depth = PassDepth::for_draw(pass.stroke_depth(), run.single_coverage);
-                    pipelines.ensure_gradient(device, kind, run.blend, samples, depth);
-                    pass.set_pipeline(pipelines.gradients.get(kind, run.blend, samples, depth));
-                    pass.set_bind_group(0, &self.viewport_bind_group, &[]);
-                    pass.set_bind_group(1, stops, &[]);
-                    clip_table_binding.bind(2, &mut pass);
-                    pass.set_vertex_buffer(1, buffer.slice(..));
-                    let indices = self.bind_gradient_geometry(&mut pass, run, gradient_mesh);
-                    let (min_d, max_d) = if depth == PassDepth::SingleCoverage {
-                        let z = SingleCoverage::depth_for_step(1);
-                        (z, z)
-                    } else {
-                        (0.0, 1.0)
-                    };
-                    pass.set_viewport(0.0, 0.0, viewport.0 as f32, viewport.1 as f32, min_d, max_d);
-                    if set_clamped_scissor(&mut pass, run.scissor, viewport, self.attachment_origin)
-                    {
-                        pass.draw_indexed(indices, 0, start as u32..end as u32);
-                    }
-                    continue;
-                }
-                let mut pass = target.begin_pass(
-                    encoder,
+                self.draw_native_run(
+                    inputs,
+                    &gradient_run(kind, piece),
+                    clip,
+                    viewport,
                     PassGpu {
                         device,
                         pipelines,
                         resources,
                     },
-                    "Native gradient between coverage operations",
-                    edges,
-                    stroke_depth,
-                    wgpu::LoadOp::Load,
+                    encoder,
+                    target,
+                    partial_rect,
                 )?;
-                let samples = pass.samples();
-                let depth = PassDepth::for_draw(pass.stroke_depth(), run.single_coverage);
-                pipelines.ensure_gradient(device, kind, run.blend, samples, depth);
-                pass.set_pipeline(pipelines.gradients.get(kind, run.blend, samples, depth));
-                pass.set_bind_group(0, &self.viewport_bind_group, &[]);
-                pass.set_bind_group(1, stops, &[]);
-                clip_table_binding.bind(2, &mut pass);
-                pass.set_vertex_buffer(1, buffer.slice(..));
-                let indices = self.bind_gradient_geometry(&mut pass, run, gradient_mesh);
-                let (min_d, max_d) = if depth == PassDepth::SingleCoverage {
-                    let z = SingleCoverage::depth_for_step(1);
-                    (z, z)
-                } else {
-                    (0.0, 1.0)
-                };
-                pass.set_viewport(0.0, 0.0, viewport.0 as f32, viewport.1 as f32, min_d, max_d);
-                if set_clamped_scissor(&mut pass, run.scissor, viewport, self.attachment_origin) {
-                    pass.draw_indexed(indices, 0, start as u32..end as u32);
-                }
                 continue;
             }
-            for index in start..end {
+            for index in piece {
                 let corners = match kind {
                     GradientKind::Linear => {
                         segment.linear_gradient_batch.instances[index].device_corners()
@@ -868,7 +671,7 @@ impl GpuReplay {
                     pass.set_bind_group(1, stops, &[]);
                     pass.set_bind_group(2, &mapping, &[]);
                     pass.set_vertex_buffer(1, buffer.slice(..));
-                    let indices = self.bind_gradient_geometry(&mut pass, run, gradient_mesh);
+                    let indices = self.bind_gradient_geometry(&mut pass, run, inputs.gradient_mesh);
                     pass.draw_indexed(indices, 0, index as u32..index as u32 + 1);
                 }
                 scratch.composite(
@@ -885,6 +688,173 @@ impl GpuReplay {
         Ok(())
     }
 
+    /// Draws `run`, whose blend modes the device draws directly, in a pass of
+    /// its own between the operations of its recorded run that isolate their
+    /// coverage. `partial_rect` is the rect a partial frame redraws: edges
+    /// take their four samples over it alone.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the encoder and the pass's GPU state are independent borrows of the frame"
+    )]
+    fn draw_native_run(
+        &mut self,
+        inputs: &PreparedSegment<'_>,
+        run: &DrawRun,
+        clip: &ClipChain,
+        viewport: (u32, u32),
+        gpu: PassGpu<'_>,
+        encoder: &mut crate::device::encoder::FrameEncoder,
+        target: RenderTarget<'_>,
+        partial_rect: Option<flui_layer::DamageRect>,
+    ) -> Result<()> {
+        const LABEL: &str = "Native run between coverage operations";
+        const LOAD: wgpu::LoadOp<wgpu::Color> = wgpu::LoadOp::Load;
+
+        let PassGpu {
+            device,
+            pipelines,
+            resources,
+        } = gpu;
+        let segment = inputs.segment;
+        let edges = TessellatedEdges::from_present(segment.run_draws_tessellated_edges(run));
+        let stroke_depth = StrokeDepth::from_present(segment.run_single_coverage_steps(run) > 0);
+        let bounded = partial_rect.filter(|_| edges == TessellatedEdges::Present);
+        if let Some(rect) = bounded {
+            let gpu = PassGpu {
+                device,
+                pipelines,
+                resources,
+            };
+            if let Some(rect_pass) =
+                target.prepare_partial_four_sample(encoder, gpu, LABEL, rect, stroke_depth, LOAD)?
+            {
+                let size = rect_pass.att_size();
+                let origin = rect_pass.origin_in(self.attachment_origin);
+                return self.over_attachment(origin, size, |replay| {
+                    let footprint = MaskFootprint::from_run(segment, run, size, origin);
+                    let binding = replay.prepare_clip_binding(
+                        segment,
+                        clip,
+                        scissor_covers_clip(run),
+                        footprint,
+                        size,
+                        device,
+                        pipelines,
+                        resources,
+                        encoder,
+                    );
+                    let binding = match binding {
+                        Ok(binding) => binding,
+                        Err(err) => {
+                            rect_pass.abort(resources);
+                            return Err(err);
+                        }
+                    };
+                    let mut pass = rect_pass.open_pass(encoder, LABEL);
+                    pass.set_bind_group(0, &binding, &[]);
+                    replay.replay_native_run(inputs, run, size, device, pipelines, &mut pass);
+                    drop(pass);
+                    rect_pass.finish(
+                        target.texture.expect(
+                            "BUG: a rect-sized four-sample pass was prepared from a texture",
+                        ),
+                        encoder,
+                        resources,
+                    );
+                    Ok(())
+                });
+            }
+        }
+        let mut pass = if bounded.is_some() {
+            target.begin_single_sample_pass_with_depth(
+                encoder,
+                resources,
+                LABEL,
+                LOAD,
+                stroke_depth,
+            )
+        } else {
+            let gpu = PassGpu {
+                device,
+                pipelines,
+                resources,
+            };
+            target.begin_pass(encoder, gpu, LABEL, edges, stroke_depth, LOAD)?
+        };
+        pass.set_bind_group(0, &self.viewport_bind_group, &[]);
+        self.replay_native_run(inputs, run, viewport, device, pipelines, &mut pass);
+        Ok(())
+    }
+
+    /// Draws `run` over the `size` texels of `pass`, which has just opened.
+    fn replay_native_run(
+        &self,
+        inputs: &PreparedSegment<'_>,
+        run: &DrawRun,
+        size: (u32, u32),
+        device: &wgpu::Device,
+        pipelines: &mut PipelineSet,
+        pass: &mut CountedPass<'_>,
+    ) {
+        let segment = inputs.segment;
+        pass.set_viewport(size);
+        match run {
+            DrawRun::Tess(range) => {
+                if let Some(tess) = inputs.tess {
+                    self.replay_tessellated_geometry(
+                        segment,
+                        range.clone(),
+                        tess,
+                        size,
+                        device,
+                        pipelines,
+                        pass,
+                    );
+                }
+            }
+            DrawRun::ResidentMesh(range) => {
+                if let Some(resident) = inputs.resident_meshes {
+                    self.replay_resident_meshes(
+                        segment,
+                        range.clone(),
+                        resident,
+                        size,
+                        device,
+                        pipelines,
+                        pass,
+                    );
+                }
+            }
+            gradient => {
+                let Some((kind, slot)) = gradient_arena(gradient) else {
+                    return;
+                };
+                let Some(buffer) = &inputs.buffers[slot] else {
+                    return;
+                };
+                ensure_gradients(
+                    device,
+                    segment,
+                    gradient,
+                    pipelines,
+                    pass.samples(),
+                    pass.stroke_depth(),
+                );
+                self.bind_unit_quad(pass);
+                pass.set_vertex_buffer(1, buffer.slice(..));
+                self.replay_gradient_run(
+                    inputs,
+                    kind,
+                    gradient,
+                    size,
+                    pipelines,
+                    pass,
+                    &mut QuadReplayState::default(),
+                );
+            }
+        }
+    }
+
     /// Bind the geometry `run`'s instances are drawn over in a fresh pass —
     /// its mesh, or the unit quad — and return the index range to draw.
     fn bind_gradient_geometry(
@@ -898,11 +868,7 @@ impl GpuReplay {
                 .bind(pass);
             return range.clone();
         }
-        pass.set_vertex_buffer(0, self.unit_quad_buffer.slice(..));
-        pass.set_index_buffer(
-            self.unit_quad_index_buffer.slice(..),
-            wgpu::IndexFormat::Uint16,
-        );
+        self.bind_unit_quad(pass);
         0..6
     }
 }

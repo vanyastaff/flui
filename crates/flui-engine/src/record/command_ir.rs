@@ -228,6 +228,12 @@ const _: () = assert!(std::mem::size_of::<TexturedMeshVertex>() == 32);
 const _: () = assert!(std::mem::size_of::<DrawItem>() <= 448);
 
 impl ResidentMeshDraw {
+    /// Where the transform puts a local mesh position, in device pixels.
+    pub(crate) fn place(&self, [x, y]: [f32; 2]) -> [f32; 2] {
+        let [m00, m01, m10, m11, tx, ty] = self.affine;
+        [m00 * x + m10 * y + tx, m01 * x + m11 * y + ty]
+    }
+
     /// Vertex buffer layout for slot 0 of the instanced shape pipeline:
     /// untransformed `[f32; 2]` positions stepped per vertex (8 bytes).
     pub(crate) const fn position_layout() -> wgpu::VertexBufferLayout<'static> {
@@ -290,6 +296,13 @@ pub(crate) struct ResidentMeshBatch {
     pub(crate) instance_count: u32,
     /// Whether this batch needs a single-coverage depth step (ADR-0481 §2).
     pub(crate) single_coverage: crate::device::samples::SingleCoverage,
+}
+
+impl ResidentMeshBatch {
+    /// The batch's instances in [`DrawSegment::resident_mesh_instances`].
+    pub(crate) const fn instances(&self) -> std::ops::Range<u32> {
+        self.instance_start..self.instance_start + self.instance_count
+    }
 }
 
 // ─── Offscreen / layer snapshots ─────────────────────────────────────────────
@@ -571,9 +584,6 @@ impl DrawSegment {
     /// that holds indices, or a gradient run with a span that carries a mesh.
     /// A pass that draws such a run opens at four samples (ADR-0454 §3).
     pub(crate) fn run_draws_tessellated_edges(&self, run: &DrawRun) -> bool {
-        let meshed = |runs: &[GradientRun], range: &std::ops::Range<usize>| {
-            spans_within(runs, range.clone()).any(|(_, run)| run.mesh.is_some())
-        };
         match run {
             DrawRun::Tess(range) => self.tess_batches[range.clone()]
                 .iter()
@@ -581,9 +591,10 @@ impl DrawSegment {
             DrawRun::ResidentMesh(range) => self.resident_mesh_batches[range.clone()]
                 .iter()
                 .any(|batch| batch.instance_count > 0),
-            DrawRun::LinearGradient(range) => meshed(&self.linear_gradient_runs, range),
-            DrawRun::RadialGradient(range) => meshed(&self.radial_gradient_runs, range),
-            DrawRun::SweepGradient(range) => meshed(&self.sweep_gradient_runs, range),
+            DrawRun::LinearGradient(_) | DrawRun::RadialGradient(_) | DrawRun::SweepGradient(_) => {
+                self.gradient_spans(run)
+                    .any(|(_, span)| span.mesh.is_some())
+            }
             DrawRun::Rect(_)
             | DrawRun::EllipticalRect(_)
             | DrawRun::Circle(_)
@@ -593,6 +604,27 @@ impl DrawSegment {
             | DrawRun::ExternalImage(_)
             | DrawRun::Glyph(_) => false,
         }
+    }
+
+    /// The instances `batch`, one of the segment's, draws.
+    pub(crate) fn mesh_instances(&self, batch: &ResidentMeshBatch) -> &[ResidentMeshDraw] {
+        let range = batch.instances();
+        &self.resident_mesh_instances[range.start as usize..range.end as usize]
+    }
+
+    /// The pieces of a gradient `run`, each with the span it draws under, in
+    /// order; nothing for a run of another family.
+    pub(crate) fn gradient_spans(
+        &self,
+        run: &DrawRun,
+    ) -> impl Iterator<Item = (std::ops::Range<usize>, &GradientRun)> {
+        let (spans, range): (&[GradientRun], _) = match run {
+            DrawRun::LinearGradient(range) => (&self.linear_gradient_runs, range.clone()),
+            DrawRun::RadialGradient(range) => (&self.radial_gradient_runs, range.clone()),
+            DrawRun::SweepGradient(range) => (&self.sweep_gradient_runs, range.clone()),
+            _ => (&[], 0..0),
+        };
+        spans_within(spans, range)
     }
 
     /// Create an empty draw segment with pre-allocated batch capacities.
@@ -813,7 +845,6 @@ impl DrawSegment {
             }
         }
         let region = |region: &ScissorRegion| region.scissor;
-        let gradient = |run: &GradientRun| run.scissor;
         match run {
             DrawRun::Rect(range) => pieces(&self.rect_scissors, range, region, visit),
             DrawRun::EllipticalRect(range) => {
@@ -823,14 +854,10 @@ impl DrawSegment {
             DrawRun::Arc(range) => pieces(&self.arc_scissors, range, region, visit),
             DrawRun::Shadow(range) => pieces(&self.shadow_scissors, range, region, visit),
             DrawRun::Glyph(range) => pieces(&self.glyph_scissors, range, region, visit),
-            DrawRun::LinearGradient(range) => {
-                pieces(&self.linear_gradient_runs, range, gradient, visit);
-            }
-            DrawRun::RadialGradient(range) => {
-                pieces(&self.radial_gradient_runs, range, gradient, visit);
-            }
-            DrawRun::SweepGradient(range) => {
-                pieces(&self.sweep_gradient_runs, range, gradient, visit);
+            DrawRun::LinearGradient(_) | DrawRun::RadialGradient(_) | DrawRun::SweepGradient(_) => {
+                for (_, span) in self.gradient_spans(run) {
+                    visit(span.scissor);
+                }
             }
             DrawRun::Tess(range) => {
                 for batch in &self.tess_batches[range.clone()] {
@@ -922,20 +949,10 @@ impl DrawSegment {
                 .iter()
                 .filter(|b| b.single_coverage == SingleCoverage::Required)
                 .count(),
-            DrawRun::LinearGradient(range) => {
-                spans_within(&self.linear_gradient_runs, range.clone())
-                    .filter(|(_, r)| r.single_coverage == SingleCoverage::Required)
-                    .count()
-            }
-            DrawRun::RadialGradient(range) => {
-                spans_within(&self.radial_gradient_runs, range.clone())
-                    .filter(|(_, r)| r.single_coverage == SingleCoverage::Required)
-                    .count()
-            }
-            DrawRun::SweepGradient(range) => spans_within(&self.sweep_gradient_runs, range.clone())
-                .filter(|(_, r)| r.single_coverage == SingleCoverage::Required)
+            _ => self
+                .gradient_spans(run)
+                .filter(|(_, span)| span.single_coverage == SingleCoverage::Required)
                 .count(),
-            _ => 0,
         }
     }
 

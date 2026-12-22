@@ -162,8 +162,9 @@ pub(super) struct GpuReplay {
     pub(super) viewport_bind_group: wgpu::BindGroup,
     /// Static bind group with all-unclipped `ClipTable` (`clip_table[0] = GpuClipEntry::NONE`).
     pub(super) identity_clip_table_bind_group: wgpu::BindGroup,
-    /// Lazily created static bind group for unclipped tessellated draws (`ResolvedClip::NONE`).
-    pub(super) identity_tess_clip_bind_group: Option<wgpu::BindGroup>,
+    /// The clip binding of a path batch with no clip (`ResolvedClip::NONE`), made by the first
+    /// flush that draws one.
+    pub(super) unclipped_path_bind_group: Option<wgpu::BindGroup>,
     /// Transient frame-wide ramp texture of gradient stops.
     pub(super) gradient_stops: flush::ordered::GradientStopRamp,
     /// Painter's-Order Early-Z depth attachment LRU and compact instance arenas.
@@ -293,7 +294,7 @@ impl GpuReplay {
         Self {
             viewport_bind_group,
             identity_clip_table_bind_group,
-            identity_tess_clip_bind_group: None,
+            unclipped_path_bind_group: None,
             gradient_stops: flush::ordered::GradientStopRamp::new(),
             early_z: flush::early_z::EarlyZState::new(),
             clips,
@@ -381,7 +382,7 @@ impl GpuReplay {
         self.glyph_bind_group = None;
         self.gradient_stops.release_scratch();
         self.early_z.release_scratch();
-        self.identity_tess_clip_bind_group = None;
+        self.unclipped_path_bind_group = None;
     }
 
     pub(super) fn finish_external_frame(
@@ -902,10 +903,10 @@ impl GpuReplay {
                         geometry,
                         stroke_depth,
                     );
-                    if stroke_depth == crate::device::samples::StrokeDepth::Present {
-                        let z = crate::device::samples::SingleCoverage::depth_for_step(1);
-                        pass.set_viewport(0.0, 0.0, pass_vp.0 as f32, pass_vp.1 as f32, z, z);
-                    }
+                    pass.step_single_coverage(
+                        crate::device::samples::PassDepth::single_coverage(stroke_depth),
+                        pass_vp,
+                    );
                     if !flush::set_clamped_scissor(
                         &mut pass,
                         pass_scissor,
@@ -1034,10 +1035,10 @@ impl GpuReplay {
                             return Err(error);
                         }
                     };
-                    if stroke_depth == crate::device::samples::StrokeDepth::Present {
-                        let z = crate::device::samples::SingleCoverage::depth_for_step(1);
-                        pass.set_viewport(0.0, 0.0, pass_vp.0 as f32, pass_vp.1 as f32, z, z);
-                    }
+                    pass.step_single_coverage(
+                        crate::device::samples::PassDepth::single_coverage(stroke_depth),
+                        pass_vp,
+                    );
                     if !flush::set_clamped_scissor(
                         &mut pass,
                         pass_scissor,

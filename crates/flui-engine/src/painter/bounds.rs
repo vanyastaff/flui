@@ -369,7 +369,7 @@ fn segment_bounds(segment: &DrawSegment, padded: bool) -> ContentBounds {
         vertices,
         indices: _,
         tess_batches: _,
-        resident_mesh_instances,
+        resident_mesh_instances: _,
         resident_mesh_batches,
         glyph_batch,
         glyph_scissors: _,
@@ -412,8 +412,7 @@ fn segment_bounds(segment: &DrawSegment, padded: bool) -> ContentBounds {
 
         for batch in resident_mesh_batches {
             let [left, top, right, bottom] = batch.mesh_bounds;
-            let start = batch.instance_start as usize;
-            for draw in &resident_mesh_instances[start..start + batch.instance_count as usize] {
+            for draw in segment.mesh_instances(batch) {
                 let [m00, m01, m10, m11, tx, ty] = draw.affine;
                 union_aabb(transform_quad_aabb(
                     [left, top, right - left, bottom - top],
