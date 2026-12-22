@@ -746,28 +746,6 @@ fn a_request_dropped_unanswered_answers_gone() {
     );
 }
 
-/// The queue holds write text up to its byte bound, besides a lone write of
-/// any size; past it a write is refused, and an answered write gives its
-/// bytes back.
-#[test]
-fn the_queue_holds_write_text_up_to_its_byte_bound() {
-    static QUEUED: AtomicUsize = AtomicUsize::new(0);
-    let lone = Reservation::try_new(&QUEUED, MAX_QUEUED_BYTES * 2).expect("a lone write");
-    assert!(Reservation::try_new(&QUEUED, 1).is_none(), "past the bound");
-    drop(lone);
-    let half = Reservation::try_new(&QUEUED, MAX_QUEUED_BYTES / 2).expect("half");
-    let rest = Reservation::try_new(&QUEUED, MAX_QUEUED_BYTES - MAX_QUEUED_BYTES / 2)
-        .expect("up to the bound");
-    assert!(Reservation::try_new(&QUEUED, 1).is_none(), "past the bound");
-    drop(half);
-    assert!(
-        Reservation::try_new(&QUEUED, 1).is_some(),
-        "bytes given back"
-    );
-    drop(rest);
-    assert_eq!(QUEUED.load(Ordering::Acquire), 0);
-}
-
 /// The text is encoded into the clipboard's memory whole, NUL-terminated,
 /// a pair of surrogates and an empty text included.
 #[test]

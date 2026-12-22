@@ -36,12 +36,12 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use flui_platform::{
-    ClipboardRead, ClipboardWrite, ClipboardWritten, Concealment, ExpiryClearing,
-    capability::Resolver,
+    ClipboardAsk, ClipboardFormat, ClipboardPayloadRead, ClipboardRead, ClipboardWrite,
+    ClipboardWritten, Concealment, ExpiryClearing, capability::Resolver,
 };
 use rustix::event::{EventfdFlags, eventfd};
 
-use self::selection::{Command, Generation, Name, Notice, Owed, OwedClear, Selections};
+use self::selection::{Command, Generation, Name, Notice, Owed, OwedClear, Reader, Selections};
 use crate::clipboard::linux::offered::{SelectionText, answer_with, ask, drop_retired};
 use crate::error::PlatformError;
 use crate::host;
@@ -208,7 +208,24 @@ fn ring(bell: &OwnedFd) {
 
 impl host::NativeClipboard for X11Clipboard {
     fn read_text(&self, answer: Resolver<ClipboardRead>) {
-        self.send(Command::Read(Name::Clipboard, Owed::new(answer)));
+        self.send(Command::Read(
+            Name::Clipboard,
+            Reader::Text(Owed::new(answer)),
+        ));
+    }
+
+    /// The thread reads text alone: an ask that lists no text format is
+    /// answered `Ok(None)` without a word to the selection's owner.
+    fn read(&self, ask: ClipboardAsk, answer: Resolver<ClipboardPayloadRead>) {
+        if !ask.formats().contains(&ClipboardFormat::Text) {
+            // A retired owner has nobody left to answer.
+            let _ = answer.resolve(Ok(None));
+            return;
+        }
+        self.send(Command::Read(
+            Name::Clipboard,
+            Reader::Payload(Owed::new(answer), ask.limits()),
+        ));
     }
 
     /// Answered once the clipboard thread owns the selection with the write,
@@ -276,7 +293,10 @@ impl host::NativePrimarySelection for X11Clipboard {
         match self.current() {
             // Asked with nothing held: the closure may call back in.
             Some(text) => answer_with(text, answer),
-            None => self.send(Command::Read(Name::Primary, Owed::new(answer))),
+            None => self.send(Command::Read(
+                Name::Primary,
+                Reader::Text(Owed::new(answer)),
+            )),
         }
     }
 }

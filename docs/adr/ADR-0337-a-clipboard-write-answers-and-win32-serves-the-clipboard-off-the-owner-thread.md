@@ -227,7 +227,7 @@ can act on it and keeps the owner thread free of another process's waits.
   `a_read_of_text_never_rendered_in_time_answers_timeout`,
   `a_burst_of_clipboard_writes_is_answered_in_full`, `a_concealed_write_stays_out_of_the_windows_history`,
   `the_queue_bound_ends_at_a_requests_turn`, `a_request_dropped_unanswered_answers_gone`,
-  `the_queue_holds_write_text_up_to_its_byte_bound`,
+  `a_queue_holds_writes_up_to_its_byte_bound`,
   `a_writes_text_is_encoded_straight_into_its_memory`.
 - `clipboard::linux::wayland::tests::a_write_answers_ok_only_where_the_clipboard_serves_it`,
   `owner::linux::wayland::user_input::tests::the_keyboard_leaving_ends_the_last_input_for_a_selection_alone`,

@@ -24,10 +24,11 @@ use super::control::{
     OwnerWindow,
 };
 use super::{
-    ClassWindows, CreatedWindow, HostDisplays, HostDrag, WindowChrome, WindowClass, WindowHooks,
-    WindowInputs, WindowRef, WindowTexts, WindowsHost,
+    ClassWindows, CreatedWindow, HostDisplays, HostDrag, WindowBridges, WindowChrome, WindowClass,
+    WindowHooks, WindowInputs, WindowRef, WindowTexts, WindowsHost,
 };
 use crate::error::PlatformError;
+use crate::host::{Absent, Accessibility, WindowAccessibility, position};
 use crate::owner::OpenWindows;
 use crate::owner::app_delivery::AppDelivery;
 use crate::owner::notices::testing::NoNotices;
@@ -67,6 +68,7 @@ impl<C: ClassHooks> WindowsHost for QuietHost<C> {
             input: Rc::new(NoInputs),
             text: Rc::new(NoTexts),
             chrome: Rc::new(NoChrome),
+            accessibility: Rc::new(NoBridges),
             modal_loops: Rc::default(),
         }
     }
@@ -329,5 +331,14 @@ pub(crate) fn created_window() -> CreatedWindow {
         apartment: super::com_apartment::ComApartment::enter()
             .expect("the test thread enters its COM apartment"),
         drag: Rc::new(NoDrag),
+    }
+}
+
+/// Bridges no assistive technology reaches.
+pub(crate) struct NoBridges;
+
+impl WindowBridges for NoBridges {
+    fn open(&self, window: WindowRef) -> Rc<dyn WindowAccessibility> {
+        <Absent<position::Accessibility> as Accessibility<WindowRef>>::for_window(&window)
     }
 }
