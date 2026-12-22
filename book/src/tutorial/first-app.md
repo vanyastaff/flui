@@ -57,6 +57,9 @@ fn main() -> Result<(), LaunchError> {
 }
 ```
 
+`AppConfig::icon` takes the picture of the application's windows, which `decode_window_icon` (feature
+`images`) reads from an `.ico` or a PNG file.
+
 The builder also registers plugins and capability providers; each method has the bare name of
 what it sets.
 

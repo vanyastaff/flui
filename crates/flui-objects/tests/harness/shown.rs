@@ -28,6 +28,10 @@
 //! children: its paint, hit testing, semantics visit and actual baseline read
 //! it. Its shared row is driven by a [`FirstThatFitsKeeper`] over three such
 //! children, `target` in the one it shows.
+//!
+//! `RenderSingleChildViewport` is an overflow box with no clip to set and a semantics clip of its
+//! own, so its shared row is driven by a [`SingleChildViewportKeeper`], and what it adds to an
+//! overflow box is in `single_child_viewport.rs`.
 
 use std::cell::Cell;
 use std::collections::BTreeSet;
@@ -46,12 +50,12 @@ use flui_objects::{
     HeaderFrameRecord, HeaderPrototypes, RenderAlign, RenderAnimatedInset, RenderAnimatedSize,
     RenderClipRect, RenderColoredBox, RenderConstrainedBox, RenderConstraintsTransformBox,
     RenderFirstThatFits, RenderFittedBox, RenderGrid, RenderIgnorePointer, RenderIndexedStack,
-    RenderInputRegion, RenderPinnedHeaderSliver, RenderSemanticsAnnotations, RenderSizedBox,
-    RenderSliverCarousel, RenderSliverClip, RenderSliverClipRRect, RenderSliverFixedExtentList,
-    RenderSliverGrid, RenderSliverList, RenderSliverResizingHeader, RenderSliverToBoxAdapter,
-    RenderSliverVariedExtentList, RenderStack, RenderToolbarItems, RenderTreeSliver,
-    RenderViewport, RenderWrap, SizeMotion, SizeMotionHandle, ToolbarItemsSplit, TrackSize,
-    TreeIndentation,
+    RenderInputRegion, RenderPinnedHeaderSliver, RenderSemanticsAnnotations,
+    RenderSingleChildViewport, RenderSizedBox, RenderSliverCarousel, RenderSliverClip,
+    RenderSliverClipRRect, RenderSliverFixedExtentList, RenderSliverGrid, RenderSliverList,
+    RenderSliverResizingHeader, RenderSliverToBoxAdapter, RenderSliverVariedExtentList,
+    RenderStack, RenderToolbarItems, RenderTreeSliver, RenderViewport, RenderWrap, SizeMotion,
+    SizeMotionHandle, ToolbarItemsSplit, TrackSize, TreeIndentation,
 };
 use flui_painting::paint::Clip;
 use flui_painting::styling::{BorderRadius, BorderRadiusExt, Color};
@@ -811,6 +815,58 @@ pub(super) fn harness_first_that_fits_hits_and_publishes_a_child_only_where_it_p
     hits_and_publishes_a_child_only_where_it_paints::<RenderFirstThatFits>(
         FirstThatFitsKeeper,
         first_that_fits,
+    );
+}
+
+// ============================================================================
+// The viewport over one box
+// ============================================================================
+
+/// `RenderSingleChildViewport` as the shared row drives it: an overflow box whose clip is no
+/// property of it, unscrolled over the content the overflow boxes hold.
+#[derive(Clone, Copy)]
+struct SingleChildViewportKeeper;
+
+impl Keeper for SingleChildViewportKeeper {
+    fn name(self) -> &'static str {
+        "single_child_viewport"
+    }
+
+    fn label(self) -> &'static str {
+        "box"
+    }
+
+    fn mount(self, host: Host, subject: TreeNode) -> FrameRun {
+        mount(host, subject)
+    }
+
+    fn reported_clip(self, run: &FrameRun) -> Option<Rect> {
+        let id = run.id("box");
+        run.owner()
+            .render_object::<RenderSingleChildViewport>(id)
+            .expect("the keeper is a viewport over one box")
+            .describe_approximate_paint_clip(0, run.box_geometry(id))
+    }
+
+    fn shown_clip(self, _run: &FrameRun, target: Rect) -> Option<Rect> {
+        assert_eq!(target, TARGET, "target lies where the content puts it");
+        Some(BOX)
+    }
+
+    fn empty(self, run: &mut FrameRun) {
+        remove_the_child(run);
+    }
+}
+
+pub(super) fn harness_single_child_viewport_hits_and_publishes_a_child_only_where_it_paints() {
+    hits_and_publishes_a_child_only_where_it_paints::<RenderSingleChildViewport>(
+        SingleChildViewportKeeper,
+        || {
+            tight_box(
+                box_node(RenderSingleChildViewport::new(AxisDirection::TopToBottom))
+                    .child(content(leaf_of(TARGET))),
+            )
+        },
     );
 }
 

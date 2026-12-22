@@ -81,9 +81,9 @@ use flui_foundation::geometry::{Point, Rect, Size, WindowMetrics};
 use flui_platform::input::regions::{InputRegion, InputRegionKind};
 use flui_platform::{
     AdmissionError, AppTitleBar, ApplyError, AspectRatio, Availability, CursorGrab, EventTime,
-    FrameRateHint, FrameRequest, PlatformWindow, SizeConstraints, Unsupported, UnsupportedReason,
-    WindowCapability, WindowCommand, WindowExtent, WindowFocus, WindowFrame, WindowLevel,
-    WindowMaterial, WindowMode, WindowPosition, WindowState,
+    FrameRateHint, FrameRequest, IconImage, PlatformWindow, SizeConstraints, Unsupported,
+    UnsupportedReason, WindowCapability, WindowCommand, WindowExtent, WindowFocus, WindowFrame,
+    WindowLevel, WindowMaterial, WindowMode, WindowPosition, WindowState,
 };
 
 use crate::window_commands::AdmitAndApply;
@@ -346,6 +346,12 @@ fn sample_commands(state: &WindowState) -> Vec<WindowCommand> {
             std::num::NonZeroU32::MIN.saturating_add(2),
         ))),
         WindowCommand::SetAspectRatio(None),
+        WindowCommand::SetIcon(Some(
+            IconImage::try_new(1, vec![255; 4])
+                .expect("BUG: one pixel is an image")
+                .into(),
+        )),
+        WindowCommand::SetIcon(None),
     ];
     commands.splice(1..1, position);
     commands

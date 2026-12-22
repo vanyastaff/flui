@@ -79,7 +79,9 @@ pub(crate) mod window_setup;
 pub(crate) use looper::{ActivityFlags, ActivityRef, ActivityWindow, AndroidLoop};
 
 #[cfg(target_os = "android")]
-pub(crate) use hooks::{ActivityInput, ActivityPreferences, AndroidHost, HostDisplays};
+pub(crate) use hooks::{
+    ActivityInput, ActivityPreferences, AndroidHost, EventInputs, HostDisplays,
+};
 
 /// What the host's table fills for the loop.
 #[cfg(target_os = "android")]
@@ -154,6 +156,10 @@ mod hooks {
         fn input() -> Box<dyn ActivityInput>;
     }
 
+    /// What one of the Activity's events means; two inputs fit without
+    /// allocating.
+    pub(crate) type EventInputs = smallvec::SmallVec<[PlatformInput; 2]>;
+
     /// The input the Activity's queue carries, which the table makes
     /// ([`AndroidHost::input`]): the loop drains the queue and hands each
     /// event here, dispatches what comes back to its window, and asks for
@@ -166,7 +172,7 @@ mod hooks {
             app: &AndroidApp,
             event: &android_activity::input::MotionEvent<'_>,
             scale: flui_foundation::geometry::DevicePixelRatio,
-        ) -> Vec<PlatformInput>;
+        ) -> EventInputs;
 
         /// Whether `event` is a hover of TalkBack's explore by touch: its
         /// `MotionEvent` action code and position in pixels, which the loop
@@ -187,14 +193,14 @@ mod hooks {
         ) -> Option<PlatformInput>;
 
         /// What the decoding held that is due by the end of a drain.
-        fn finish_drain(&self) -> Vec<PlatformInput>;
+        fn finish_drain(&self) -> EventInputs;
 
         /// End every contact: the Activity paused, lost focus or is
         /// destroyed.
-        fn focus_lost(&self) -> Vec<PlatformInput>;
+        fn focus_lost(&self) -> EventInputs;
 
         /// End every contact: the native window it was drawn on is gone.
-        fn capture_lost(&self) -> Vec<PlatformInput>;
+        fn capture_lost(&self) -> EventInputs;
 
         /// Read the system's scroll factors again for `app` at `api`: a
         /// setting or the configuration changed, or the Activity resumed.

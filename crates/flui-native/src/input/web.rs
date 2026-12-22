@@ -473,9 +473,9 @@ pub(crate) mod events {
     use super::keys::key_composition;
     use super::pinch::{CtrlWheel, GestureEventKind, GestureTracker, WheelRoute, WheelStep};
     use crate::input::assembly::{
-        Assembled, ContactRegistry, DecodeError, GesturePhase, GestureReading, MoveBatch,
-        NativeCancel, NativeClock, NativeContact, NativeReading, NativeSurface, PenAngles,
-        RawSensors, ReadingAction, ReadingTime, decode,
+        Assembled, ClockChoice, ContactRegistry, DecodeError, GesturePhase, GestureReading,
+        MoveBatch, NativeCancel, NativeClock, NativeContact, NativeReading, NativeSurface,
+        NativeTime, PenAngles, RawSensors, ReadingAction, ReadingTime, decode,
     };
     use crate::owner::web::event::{answer, client_position, holds_pointer_lock, pointer_position};
     use flui_platform::DispatchEventResult;
@@ -515,14 +515,15 @@ pub(crate) mod events {
             registration: &mut dyn CanvasRegistration,
         ) -> Result<Rc<dyn CanvasKeys>, crate::OpenWindowError> {
             let accepting = registration.accepting();
+            let clock = page_clock();
             let contacts = Rc::new(RefCell::new(
-                ContactRegistry::new(NativeClock::epoch_only())
-                    .with_reserved_contact(MOUSE_CONTACT),
+                ContactRegistry::new(clock).with_reserved_contact(MOUSE_CONTACT),
             ));
             let pinch = Rc::new(Pinch {
                 delivery: Rc::clone(delivery),
                 accepting: accepting.clone(),
                 contacts: Rc::clone(&contacts),
+                clock,
                 wheel: RefCell::default(),
                 gesture: RefCell::default(),
                 focal: Cell::new(None),
@@ -603,10 +604,11 @@ pub(crate) mod events {
                 return;
             }
             let ke: &web_sys::KeyboardEvent = event.unchecked_ref();
+            let time = event_time(&self.pinch.clock, event);
             // Read before the held keys are borrowed: a DOM getter may
             // dispatch. A zero key code (a synthetic event's) names no key.
             let key_code = Some(ke.key_code()).filter(|code| *code != 0);
-            let input = match convert_keyboard_event(ke, state, self.composing.get()) {
+            let input = match convert_keyboard_event(ke, state, time, self.composing.get()) {
                 PlatformInput::Keyboard(key) => {
                     PlatformInput::Keyboard(self.pressed_as.borrow_mut().settle(key_code, key))
                 }
@@ -616,7 +618,7 @@ pub(crate) mod events {
             if !self.accepting.get() {
                 return;
             }
-            self.pinch.flush(event_time(event.time_stamp()));
+            self.pinch.flush(time);
             if !self.accepting.get() {
                 return;
             }
@@ -652,7 +654,10 @@ pub(crate) mod events {
                         .target()
                         .is_some_and(|target| target.dyn_ref::<web_sys::Window>().is_some());
                     if page_lost {
-                        loss.cancel(event_time(event.time_stamp()), NativeCancel::FocusLost);
+                        loss.cancel(
+                            event_time(&loss.pinch.clock, &event),
+                            NativeCancel::FocusLost,
+                        );
                     }
                 }),
             )?;
@@ -667,7 +672,10 @@ pub(crate) mod events {
             "visibilitychange",
             Rc::new(move |event: web_sys::Event| {
                 if hidden.hidden() {
-                    loss.cancel(event_time(event.time_stamp()), NativeCancel::FocusLost);
+                    loss.cancel(
+                        event_time(&loss.pinch.clock, &event),
+                        NativeCancel::FocusLost,
+                    );
                 }
             }),
         )
@@ -958,7 +966,7 @@ pub(crate) mod events {
         event: &web_sys::Event,
         inputs: Assembled,
     ) -> Option<DispatchEventResult> {
-        pinch.flush(event_time(event.time_stamp()));
+        pinch.flush(event_time(&pinch.clock, event));
         let mut pressed = None;
         for input in inputs {
             if !pinch.accepting.get() {
@@ -1046,10 +1054,30 @@ pub(crate) mod events {
         }
     }
 
-    /// A DOM `timeStamp` (milliseconds on the page's high-resolution timeline)
-    /// on the event timeline.
-    fn event_time(millis: f64) -> EventTime {
-        EventTime::from_nanos((millis * 1_000_000.0) as u64)
+    /// The page's high-resolution timeline, which DOM events are stamped on and
+    /// `performance.now()` reads, placed on the event timeline.
+    fn page_clock() -> NativeClock {
+        let now_ms = web_sys::window()
+            .and_then(|window| window.performance())
+            .map_or(0.0, |performance| performance.now());
+        NativeClock::anchored(
+            std::time::Duration::try_from_secs_f64(now_ms / 1_000.0).unwrap_or_default(),
+            None,
+        )
+    }
+
+    /// The `timeStamp` of a DOM event, milliseconds on [`page_clock`], as the
+    /// time of a reading.
+    fn reading_time(event: &web_sys::Event) -> ReadingTime {
+        ReadingTime::coarse(NativeTime::UptimeSeconds(event.time_stamp() / 1_000.0))
+    }
+
+    /// The time of a DOM event on the event timeline, as the registry stamps a
+    /// reading of it.
+    fn event_time(clock: &NativeClock, event: &web_sys::Event) -> EventTime {
+        clock
+            .stamp(reading_time(event), ClockChoice::Coarse)
+            .unwrap_or_else(EventTime::now)
     }
 
     fn register_keyboard_events(
@@ -1094,6 +1122,9 @@ pub(crate) mod events {
         delivery: Rc<WindowDelivery>,
         accepting: Accepting,
         contacts: Rc<RefCell<ContactRegistry>>,
+        /// The clock the contacts are stamped on, for the times the pinch and the
+        /// keys read outside a borrow of them.
+        clock: NativeClock,
         wheel: RefCell<CtrlWheel>,
         gesture: RefCell<GestureTracker>,
         /// The last focal point, which an End or a cancellation keeps.
@@ -1206,7 +1237,7 @@ pub(crate) mod events {
                 let deadline = pinch.wheel.borrow().deadline();
                 if let Some(deadline) = deadline {
                     let now =
-                        performance_now().max(deadline.checked_add(NANOSECOND).unwrap_or(deadline));
+                        EventTime::now().max(deadline.checked_add(NANOSECOND).unwrap_or(deadline));
                     pinch.flush(now);
                 }
             }))
@@ -1226,7 +1257,7 @@ pub(crate) mod events {
                     dx: we.delta_x(),
                     dy: we.delta_y(),
                     scale: pixel_ratio(),
-                    time: event_time(we.time_stamp()),
+                    time: event_time(&pinch.clock, &e),
                 };
                 let ended = {
                     let mut wheel = pinch.wheel.borrow_mut();
@@ -1246,6 +1277,7 @@ pub(crate) mod events {
                     WheelRoute::Scroll => {
                         if let Some(input) = convert_wheel_event(
                             we,
+                            step.time,
                             &target,
                             &pinch.contacts,
                             inversion_key.as_ref(),
@@ -1277,7 +1309,7 @@ pub(crate) mod events {
                         let deadline = pinch.wheel.borrow().deadline();
                         if let Some(deadline) = deadline {
                             timer.arm(
-                                deadline.saturating_duration_since(performance_now()) + TIMER_SLACK,
+                                deadline.saturating_duration_since(EventTime::now()) + TIMER_SLACK,
                             );
                         }
                     }
@@ -1291,15 +1323,6 @@ pub(crate) mod events {
     /// How much later than a deadline its timer is armed for, so a timer the
     /// browser runs at the deadline's millisecond does not find it pending.
     const TIMER_SLACK: std::time::Duration = std::time::Duration::from_millis(1);
-
-    /// The page's high-resolution time now, on the event timeline.
-    fn performance_now() -> EventTime {
-        web_sys::window()
-            .and_then(|window| window.performance())
-            .map_or(EventTime::from_nanos(0), |performance| {
-                event_time(performance.now())
-            })
-    }
 
     // ==================== WebKit Gesture Events ====================
 
@@ -1349,7 +1372,7 @@ pub(crate) mod events {
                 name,
                 Rc::new(move |e: web_sys::Event| {
                     let values: &GestureEventValues = e.unchecked_ref();
-                    let time = event_time(e.time_stamp());
+                    let time = event_time(&pinch.clock, &e);
                     pinch.flush(time);
                     // WebKit on a touch screen reports a two-finger pinch as gesture
                     // events beside the touches themselves, which the application
@@ -1659,9 +1682,7 @@ pub(crate) mod events {
             pointer_label(pe),
             pointer_kind(pe),
             action,
-            ReadingTime::epoch(EventTime::from_nanos(
-                (pe.time_stamp() * 1_000_000.0) as u64,
-            )),
+            reading_time(pe),
         )
         .on(SURFACE)
         .at_logical(point.x, point.y)
@@ -1803,7 +1824,7 @@ pub(crate) mod events {
                 SURFACE,
                 None,
                 MOUSE_CONTACT,
-                ReadingTime::epoch(event_time(pe.time_stamp())),
+                reading_time(pe),
                 delta,
                 MotionAcceleration::System,
             )
@@ -1824,6 +1845,7 @@ pub(crate) mod events {
     /// phase is guessed.
     fn convert_wheel_event(
         we: &web_sys::WheelEvent,
+        time: EventTime,
         canvas: &web_sys::HtmlCanvasElement,
         contacts: &RefCell<ContactRegistry>,
         inversion_key: Option<&JsValue>,
@@ -1831,7 +1853,6 @@ pub(crate) mod events {
         let delta = super::wheel::step(we.delta_mode(), we.delta_x(), we.delta_y()).ok()?;
         // DOM getters run before the registry is borrowed: they can reenter.
         let position = PointerPosition::try_new(wheel_position(we, canvas)).ok()?;
-        let time = event_time(we.time_stamp());
         let modifiers = extract_modifiers_from_mouse(we);
         // Before the mouse's first pointer event its contact is not open yet.
         let pointer = contacts
@@ -1879,11 +1900,12 @@ pub(crate) mod events {
         }
     }
 
-    /// A DOM key event as the window delivers it; `composing` is whether the
-    /// window's own text input composes now.
+    /// A DOM key event of `time` as the window delivers it; `composing` is whether
+    /// the window's own text input composes now.
     pub(super) fn convert_keyboard_event(
         ke: &web_sys::KeyboardEvent,
         state: KeyState,
+        time: EventTime,
         composing: bool,
     ) -> PlatformInput {
         let modifiers = observed_modifiers(
@@ -1903,7 +1925,7 @@ pub(crate) mod events {
                 state,
                 key,
                 Code::from_w3c(&ke.code()).unwrap_or(Code::Unidentified),
-                EventTime::from_nanos((ke.time_stamp() * 1_000_000.0) as u64),
+                time,
             )
             .with_location(crate::input::keys::location_of_number(ke.location()))
             .with_modifiers(modifiers)

@@ -574,11 +574,51 @@ fn position_mapping_preserves_readings_and_refuses_partial_output() {
     }
 }
 
+/// A movement kept from another conversion, or left by a refused one, says
+/// nothing of the next: mapping into it answers what mapping afresh does.
+fn mapping_into_a_kept_movement_answers_what_mapping_afresh_does() {
+    let mouse_move = |xs: &[f64], buttons| {
+        let (current, history) = xs.split_last().expect("a current reading");
+        let at = |x: &f64| PointerSample::new(T0, position(*x, 2.0));
+        PointerMove::new(mouse(), buttons, at(current))
+            .with_coalesced(history.iter().map(at).collect())
+            .with_predicted(history.iter().map(at).collect())
+    };
+    let doubled = |reading: PointerPosition| {
+        let at = reading.get();
+        if at.x < 0.0 {
+            Err("position cannot be represented")
+        } else {
+            Ok(position(at.x * 2.0, at.y))
+        }
+    };
+    let secondary = PointerButtons::only(PointerButton::SECONDARY);
+    let mut kept = mouse_move(&[7.0, 8.0], PointerButtons::NONE);
+    for (case, movement) in [
+        (
+            "longer",
+            mouse_move(&[1.0, 2.0, 3.0, 4.0], secondary)
+                .with_modifiers(flui_platform::input::keyboard::Modifiers::SHIFT),
+        ),
+        ("shorter", mouse_move(&[5.0, 6.0], PointerButtons::NONE)),
+        ("refused", mouse_move(&[5.0, -1.0, 6.0], secondary)),
+        ("without history", mouse_move(&[9.0], secondary)),
+    ] {
+        let afresh = movement.try_map_positions(doubled);
+        let reused = movement.try_map_positions_into(&mut kept, doubled);
+        assert_eq!(reused.map(|()| kept.clone()), afresh, "{case}");
+    }
+}
+
 #[test]
 fn input_vocabulary_contract() {
     run_table(
         "input_vocabulary_contract",
         &[
+            (
+                "mapping_into_a_kept_movement_answers_what_mapping_afresh_does",
+                mapping_into_a_kept_movement_answers_what_mapping_afresh_does,
+            ),
             (
                 "position_mapping_preserves_readings_and_refuses_partial_output",
                 position_mapping_preserves_readings_and_refuses_partial_output,

@@ -59,6 +59,7 @@ use flui_foundation::geometry::{Axis, Vec2};
 use flui_foundation::panic::PanicRecovery;
 use flui_foundation::{ChangeNotifier, Listenable, ListenerCallback};
 use flui_foundation::{InputSequenceId, TextDirection};
+use flui_objects::StackFit;
 #[cfg(test)]
 use flui_platform::TargetPlatform;
 use flui_platform::input::keyboard::NamedKey;
@@ -930,7 +931,12 @@ impl ViewState<RefreshBody> for RefreshBodyState {
         };
         view.alternatives
             .clone()
-            .child(Stack::new(vec![view.content.clone(), overlay.boxed()]))
+            // The content keeps the constraints of the whole indicator: a scroll view
+            // shorter than the window would leave the room below it out of the pull.
+            .child(
+                Stack::new(vec![view.content.clone(), overlay.boxed()])
+                    .fit(StackFit::Passthrough),
+            )
     }
 }
 

@@ -256,8 +256,8 @@ pub(crate) fn capabilities(
         on_this_device
     };
     // xdg-shell has no levels, resize steps or proportion, so those stay
-    // the platform's absence. The cursor image and the grabs are the
-    // compositor's to offer (`pointer_reported`).
+    // the platform's absence. The icon (`icon_reported`), the cursor image and
+    // the grabs are the compositor's to offer (`pointer_reported`).
     capabilities.into_capabilities()
 }
 
@@ -286,6 +286,22 @@ pub(crate) const fn pointer_reported(
         WindowCapability::Native
     } else {
         on_this_device
+    };
+    capabilities.into_capabilities()
+}
+
+/// `capabilities` with an icon of the window's own where the compositor
+/// takes one (`offered`, `xdg-toplevel-icon`); one without the protocol lacks
+/// what the platform has.
+pub(crate) const fn icon_reported(
+    capabilities: WindowCapabilities,
+    offered: bool,
+) -> WindowCapabilities {
+    let mut capabilities = capabilities.into_parts();
+    capabilities.sets_icon = if offered {
+        WindowCapability::Native
+    } else {
+        WindowCapability::Absent(CapabilityAbsence::NOT_ON_THIS_DEVICE)
     };
     capabilities.into_capabilities()
 }
@@ -766,8 +782,9 @@ mod tests {
     /// everything, named: a capability the contract gains does not
     /// compile here until this host says whether its window has it, and
     /// none is had for not being taken away. The presentation report is
-    /// the compositor's (`presented::reported`), and so are the cursor
-    /// image and the grabs (`pointer_reported`).
+    /// the compositor's (`presented::reported`), and so are the icon
+    /// (`icon_reported`), the cursor image and the grabs
+    /// (`pointer_reported`).
     #[test]
     fn a_wayland_window_has_the_capabilities_it_names() {
         use WindowCapability::{Emulated, Native};
@@ -811,6 +828,7 @@ mod tests {
                 keeps_on_bottom: WindowCapability::NOT_ON_THIS_PLATFORM,
                 sets_resize_increments: WindowCapability::NOT_ON_THIS_PLATFORM,
                 sets_aspect_ratio: WindowCapability::NOT_ON_THIS_PLATFORM,
+                sets_icon: WindowCapability::NOT_ON_THIS_PLATFORM,
                 reports_presentation: WindowCapability::NOT_ON_THIS_PLATFORM,
                 reports_keyboard_inset: WindowCapability::NOT_ON_THIS_PLATFORM,
                 reports_system_gestures: WindowCapability::NOT_ON_THIS_PLATFORM,
@@ -824,7 +842,7 @@ mod tests {
         );
     }
 
-    /// A window's cursor image and grabs are what its compositor offers
+    /// A window's icon, cursor image and grabs are what its compositor offers
     /// the pointer: an image where it has shared memory, a confined
     /// pointer where it has pointer constraints, a locked one where it
     /// also reports relative motion.
@@ -883,6 +901,10 @@ mod tests {
             assert_eq!(reported.cursor_image, image, "{case}: cursor image");
             assert_eq!(reported.confines_cursor, confines, "{case}: confines");
             assert_eq!(reported.locks_cursor, locks, "{case}: locks");
+        }
+        for (offered, icon) in [(true, Native), (false, absent)] {
+            let reported = icon_reported(base, offered).into_parts();
+            assert_eq!(reported.sets_icon, icon, "icons offered: {offered}");
         }
     }
 

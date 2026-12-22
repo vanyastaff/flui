@@ -92,6 +92,7 @@ use crate::host::{
     host_text, text_fits,
 };
 use crate::owner::panic_boundary::{AfterPanic, os_entry};
+use crate::owner::windows::deadline_wait::timeout_milliseconds;
 
 /// The Win32 clipboard: a handle to the process's clipboard thread.
 ///
@@ -555,12 +556,7 @@ fn serve(window: HWND, wake: &OwnedHandle, requests: &mpsc::Receiver<Request>) {
             report(failure);
         }
         let timeout = retry_at.map_or(INFINITE, |at| {
-            // Rounded up, so a wait shorter than a millisecond cannot spin;
-            // `INFINITE` is reserved for an idle wait.
-            let left = at.saturating_duration_since(Instant::now());
-            let milliseconds = left.as_nanos().saturating_add(999_999) / 1_000_000;
-            u32::try_from(milliseconds.min(u128::from(INFINITE - 1)))
-                .expect("BUG: a bounded wait fits u32")
+            timeout_milliseconds(at.saturating_duration_since(Instant::now()))
         });
         // SAFETY: `wake` is the live event the thread holds a share of; the
         // wait returns for it, a message, or the timeout, each of which the

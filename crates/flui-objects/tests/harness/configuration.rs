@@ -647,6 +647,13 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         ))
         .child(adapter())
     }),
+    ("RenderSingleChildViewport", || {
+        box_node(RenderSingleChildViewport::with_offset(
+            AxisDirection::TopToBottom,
+            past_the_end(),
+        ))
+        .child(leaf())
+    }),
     ("RenderWrap", || {
         box_node(RenderWrap::new().with_run_spacing(10.0))
             .child(leaf())
@@ -821,6 +828,7 @@ const LAYOUT_FACTS: &[(&str, &str, &str)] = &[
     ("RenderViewport", "scroll_offset", "0"),
     ("RenderShrinkWrappingViewport", "scroll_offset", "0"),
     ("RenderShrinkWrappingViewport", "shrink_wrap_extent", "40"),
+    ("RenderSingleChildViewport", "scroll_offset", "0"),
     ("RenderWrap", "has_visual_overflow", "false"),
     ("RenderWrap", "shown", "3"),
     ("RenderAnimatedSize", "state", "Stable"),

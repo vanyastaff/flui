@@ -55,9 +55,9 @@ outside a scroll view costs nothing for what scrolls in it?
 Chosen option: 1, because it removes the walk at the type that causes it, with no change for an
 application and no new rule in the paint walk.
 
-§1 `RenderViewport` and `RenderShrinkWrappingViewport` return `true` from
-`RenderBox::is_repaint_boundary`. Both are constant answers, as the paint walk and the scheduler
-require (`paint_subtree_impl`'s boundary assertion, issue #995).
+§1 `RenderViewport`, `RenderShrinkWrappingViewport` and `RenderSingleChildViewport` return
+`true` from `RenderBox::is_repaint_boundary`. Each is a constant answer, as the paint walk and the
+scheduler require (`paint_subtree_impl`'s boundary assertion, issue #995).
 
 §2 Nothing else changes in the walk. A viewport's content records into the viewport's own content
 and slot (ADR-0253); the viewport's clip opens inside that content, so ADR-0411 leaves out the
@@ -88,7 +88,7 @@ does not descend.
   with `Baselines::hold_scaling`: equal work and heap counts, and in `perf.yml`'s `perf-gates`
   instructions within 5%.
 - `harness_viewport_is_a_repaint_boundary` (`crates/flui-objects/tests/render_object_harness.rs`)
-  pins §1 for both viewports.
+  pins §1 for each viewport.
 
 ## Pros and cons of the options
 

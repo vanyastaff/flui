@@ -194,6 +194,16 @@ pub struct Capabilities {
         )
     )]
     pub sets_aspect_ratio: Capability,
+    /// Showing an icon of the application's; read as
+    /// [`reports_keyboard_inset`](Self::reports_keyboard_inset) is.
+    #[cfg_attr(
+        feature = "serde",
+        serde(
+            default = "Capability::platform_absence",
+            skip_serializing_if = "Capability::is_platform_absence"
+        )
+    )]
+    pub sets_icon: Capability,
     /// Reporting that its frames reached the screen.
     pub reports_presentation: Capability,
     /// Reporting where the soft keyboard covers it; a recording made before

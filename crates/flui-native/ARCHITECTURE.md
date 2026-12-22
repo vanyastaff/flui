@@ -248,7 +248,8 @@ trait depends on `flui-platform` instead.
   `owner::notices::testing::NoNotices`), and a test that needs a host's real windows is that
   feature's.
 - **Each platform's loop is a module of `owner/` (ADR-0151 §10).**
-  `owner::windows` is the Win32 message loop and its wake deadlines, the
+  `owner::windows` is the Win32 message loop and its wake deadlines
+  (`deadline_wait`, a high-resolution timer), the
   owner's message-only window (`control`), the thread's COM apartment, FLUI's
   window class with its raw window procedure, and the hidden top-level window
   that hears the system's broadcasts (`broadcast`); `owner::apple` is
@@ -1576,7 +1577,14 @@ trait depends on `flui-platform` instead.
   destroys it and flushes the connection on whichever thread the request ended, so no handle
   names the window between requests. The window's close destroys every export a request still
   holds (`Exports::close`, before the role objects go), so none outlives its toplevel. A compositor with no exporter and a closed window answer no
-  window; an X11 window answers `x11:<XID>` at once. The window tells its AT-SPI bridge each change of the
+  window; an X11 window answers `x11:<XID>` at once.
+  Where the compositor offers `xdg-toplevel-icon` the window hands it its icon (`wayland::icon`):
+  a buffer at each size the compositor's `icon_size` events named, or at an icon theme's sizes
+  when it named none, for scale 1 and scale 2, all in one pool, and the icon object goes before
+  its buffers, since the other order is the protocol's `no_buffer` error. The compositor applies
+  it with the surface's next commit: the first frame's at open, one without a frame for
+  `SetIcon` (`a_window_shows_its_icon_at_the_sizes_the_compositor_prefers`).
+  The window tells its AT-SPI bridge each change of the
   compositor's activation, which `UnixAccessibility::focus_changed` passes to
   the adapter (the X11 window already called it), and where its content is
   (`WindowAccessibility::bounds_changed`): the compositor tells a client
@@ -2155,6 +2163,20 @@ older sent timestamps, epoch rebasing and saturation: there is no public API
 that advances the OS uptime by 49.7 days. These checks do not establish physical
 mouse delivery, pen/touch translation, or other backend clocks.
 
+### Every host's input clock is anchored once
+
+A host's input owner reads the clock its OS stamps input on beside the event
+timeline as it starts (`NativeClock::anchored`): `GetTickCount64` with the
+performance counter on Windows, the system uptime on Apple's platforms,
+`CLOCK_MONOTONIC` on Wayland, X11 and Android, `performance.now()` on the Web.
+From then on a stamp is placed against that one pair, so two stamps keep the
+distance the OS gave them. `EventTime` counts from the process's
+epoch on every host, which is what lets an input be compared with a frame's `vsync`
+and with a deadline. Android's stamps count from the device's start and the
+page's from the page's own load, so a stamp taken as it comes would sit days or
+seconds ahead of the frames (`an_uptime_stamp_lands_on_the_event_timeline`, and
+`an_input_is_stamped_on_the_timeline_the_owner_reads` in a browser).
+
 ### A Win32 mouse is one pointer whichever message carries it
 
 Under `EnableMouseInPointer` a mouse's presses arrive as `WM_POINTER` with the
@@ -2224,6 +2246,13 @@ system still sends one message per pointer of the frame. Each is retrieved and
 the frame is delivered on the first, by its frame id; `SkipPointerFrameMessages`
 is not used, because the system then held back the next frame of the pointers
 whose messages it discarded (`two_injected_touches_arrive_as_one_pointer_frame`).
+
+Every message's packets are read into buffers its window keeps
+(`input::windows::raw::pointer::PointerReads` over `input::windows::history::History`,
+one flat buffer per packet kind), and assembled from there without a copy per
+pointer: a frame of two touches with batched samples asks the heap for the frame and
+for each move's samples, which the application receives
+(`a_frame_of_two_touches_allocates_only_what_it_delivers`).
 
 The private `native_pointer_decoding_contracts` rows
 `coalesced_burst_is_ordered_by_performance_count` and
@@ -3031,6 +3060,12 @@ third-party modal loop do not wait on this private event; fallback delivery
 resumes when FLUI regains its loop. OLE's drag loop does not wait on it either,
 but the wake knocks at its pacing, whose delivery drives the owner's turn.
 
+A deadline is a high-resolution waitable timer's (`owner::windows::deadline_wait`),
+since a millisecond timeout ends at the system clock's next tick, up to 15.6 ms
+late; a system without that timer (before Windows 10 1803) waits by the timeout.
+`a_short_deadline_is_met_without_waiting_for_a_clock_tick` holds the median
+lateness to 2 ms.
+
 Every other message the host posts to a window of its owner thread carries
 accepted work: a hidden or minimized window's frame request, the deliveries
 another thread raised for a window, a close the handler granted behind a
@@ -3313,6 +3348,13 @@ posts a window makes to itself, the surface target, the pacer of a modal loop.
   out of its slot, run with no borrow held, and put back only if the slot is
   still empty. A handler registered while it ran — including by itself — wins,
   the rule `OwnerSignal::drive_in` already follows.
+- **Icon.** The context keeps the application's icon beside the two handles made of it, one at
+  `SM_CXSMICON` for the caption and one at `SM_CXICON` for the taskbar, both at the window's DPI,
+  and makes both again when the DPI changes: Win32 would scale one handle to every size
+  (`a_window_shows_its_icon_at_the_sizes_of_its_dpi`). A handle is replaced by `WM_SETICON`
+  before the old one is destroyed, and the window's retirement gives it back its class's icon
+  before the context goes. The class carries the executable's first `RT_GROUP_ICON`, the one
+  Explorer shows (`a_modules_icon_is_the_first_of_its_resources`).
 - **Quit order.** The run's teardown destroys the owner window, tells the
   application's handler it quits (once, its panic contained), then releases
   the handler: it drops contained, or stays alive when the teardown runs
@@ -4805,6 +4847,12 @@ window not mapped yet asks its mode in its own `_NET_WM_STATE`, which the window
 manager reads as it maps it, so a window opened in a mode is mapped only once
 the property holds it. Logical numbers become 16-bit X11 coordinates and
 extents only when they are finite and fit (`window::linux::x11::placement`).
+
+The icon is `_NET_WM_ICON`, written before the window is mapped, at an icon theme's sizes up to
+256 pixels beside the sizes the application drew (`hints::net_wm_icon`), since a window manager
+takes the nearest and scales it. `SetIcon(None)` removes the property, and the window manager
+shows the icon of the desktop entry the window's class names
+(`a_window_carries_its_icon_at_a_themes_sizes`).
 
 A window answers what its window manager asks beyond its close, a policy the
 Wayland host holds too (`xdg_wm_base.ping`): it lists `_NET_WM_PING` and sends

@@ -399,11 +399,7 @@ impl X11Input {
         // The server's time is milliseconds of the monotonic clock: the
         // registry places it on the event timeline from the two read
         // together now.
-        let clock = NativeClock::new(
-            EventTime::from_nanos(event_timestamp_ns()),
-            monotonic(),
-            None,
-        );
+        let clock = NativeClock::anchored(monotonic(), None);
         let layout = keyboard.as_ref().map_or_default(CoreKeyboard::layout_name);
         let state = State {
             pointers: X11Pointers::new(clock),

@@ -682,6 +682,10 @@ move by whole device pixels, every row keeps its device size, and a chunk that i
 repainted replays its recording. Under a scale above the ratio layer the step is not whole and
 rows can differ by a pixel while they scroll.
 
+`RenderSingleChildViewport` lays out one box and holds no `ViewportCore`. It places that box at
+the same position by the same rule, against the extent the box has in that layout, since the box
+is measured before it is placed.
+
 The other place is a transform: layout keeps the exact offset and the viewport's content
 translation snaps. WebRender snaps there, in its spatial tree, before the offset enters a
 transform (`snap_offset` and `set_scroll_offsets`, `spatial_node.rs:231-276`), and Firefox has
@@ -943,7 +947,7 @@ The grid change:
 The later changes:
 
 - Scroll: `harness_a_viewport_lays_out_at_a_whole_device_pixel_of_its_offset` (harness row,
-  *new*: both viewports, a position at the content's end, content that grew at the old end,
+  *new*: the three viewports, a position at the content's end, content that grew at the old end,
   and an offset type of the harness whose `pixels()` does not snap) and
   `harness_a_ratio_change_lays_out_the_nodes_that_read_it` (harness row, *new*: a read in
   layout, in dry layout and in an intrinsic, each followed by a change of ratio).

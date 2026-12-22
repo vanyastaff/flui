@@ -188,6 +188,7 @@ pub(crate) struct WindowAtoms {
     wm_state: xproto::Atom,
     wm_change_state: xproto::Atom,
     net_wm_name: xproto::Atom,
+    net_wm_icon: xproto::Atom,
     utf8_string: xproto::Atom,
     net_wm_pid: xproto::Atom,
     net_wm_state: xproto::Atom,
@@ -236,12 +237,13 @@ impl WindowAtoms {
     /// [`PlatformError::Init`](crate::PlatformError::Init) when the server
     /// does not answer.
     pub(crate) fn intern(connection: &X11Connection) -> Result<Self, crate::PlatformError> {
-        const NAMES: [&[u8]; 29] = [
+        const NAMES: [&[u8]; 30] = [
             b"WM_PROTOCOLS",
             b"WM_DELETE_WINDOW",
             b"WM_STATE",
             b"WM_CHANGE_STATE",
             b"_NET_WM_NAME",
+            b"_NET_WM_ICON",
             b"UTF8_STRING",
             b"_NET_WM_PID",
             b"_NET_WM_STATE",
@@ -296,6 +298,7 @@ impl WindowAtoms {
             wm_state,
             wm_change_state,
             net_wm_name,
+            net_wm_icon,
             utf8_string,
             net_wm_pid,
             net_wm_state,
@@ -327,6 +330,7 @@ impl WindowAtoms {
             wm_state,
             wm_change_state,
             net_wm_name,
+            net_wm_icon,
             utf8_string,
             net_wm_pid,
             net_wm_state,

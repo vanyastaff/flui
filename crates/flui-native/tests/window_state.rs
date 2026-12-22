@@ -854,6 +854,40 @@ fn opening_options_are_reflected_in_the_first_snapshot() {
     assert_eq!(state.normal_geometry, Some(normal));
 }
 
+/// A window shows the icon it opened with, another one it is given and none,
+/// and an icon is no fact of the snapshot: the revision stays. On a platform
+/// without window icons the option is left out and the command refused.
+fn a_window_shows_the_icon_it_was_last_given() {
+    let icon = |pixel: u8| {
+        flui_platform::WindowIcon::from(
+            flui_platform::IconImage::try_new(1, vec![pixel; 4]).expect("one pixel"),
+        )
+    };
+    let opened = |platform: &HeadlessPlatform| {
+        Opened::on(platform, WindowOptions::default().icon(Some(icon(1))))
+            .expect("a headless window opens")
+    };
+    let window = opened(&HeadlessPlatform::new());
+    assert_eq!(mock(&window).icon(), Some(icon(1)));
+    for given in [Some(icon(2)), None] {
+        let (before, after) = applied(&window, WindowCommand::SetIcon(given.clone()));
+        assert_eq!(before.revision, after.revision);
+        assert_eq!(mock(&window).icon(), given);
+    }
+
+    let mut without = WindowCapabilities::ALL.into_parts();
+    without.sets_icon = flui_platform::WindowCapability::NOT_ON_THIS_PLATFORM;
+    let window =
+        opened(&HeadlessPlatform::new().with_window_capabilities(without.into_capabilities()));
+    assert_eq!(mock(&window).icon(), None);
+    assert_eq!(
+        window.admit_and_apply(WindowCommand::SetIcon(Some(icon(1)))),
+        Err(CommandRefusal::Admission(AdmissionError::Unsupported(
+            NOT_HERE
+        )))
+    );
+}
+
 /// Record the snapshot read inside every `state_changed` of `window`'s handler
 /// from here on.
 fn listen(window: &Opened) -> Arc<CrossThreadMutex<Vec<WindowState>>> {
@@ -1095,6 +1129,10 @@ fn window_state_contract() {
             (
                 "opening_options_are_reflected_in_the_first_snapshot",
                 opening_options_are_reflected_in_the_first_snapshot as fn(),
+            ),
+            (
+                "a_window_shows_the_icon_it_was_last_given",
+                a_window_shows_the_icon_it_was_last_given as fn(),
             ),
             (
                 "window_facts_arrive_only_in_the_snapshot",

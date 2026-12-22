@@ -976,3 +976,46 @@ fn focusable_measured_list_reveals_unbuilt_row_below_sticky_header() {
     );
     t.finish();
 }
+
+/// A list with sticky rows that takes its content's size, in a scroll view that is the row of
+/// another list, does not add its header to what the outer list keeps clear: focus on a nested
+/// row that already stands in full at the outer list's edge scrolls nothing.
+#[test]
+fn a_nested_lists_sticky_header_does_not_hold_back_the_outer_list() {
+    for kind in LISTS {
+        let pressed = Pressed::default();
+        let controller = ScrollController::new();
+        let outer = ListView::builder(2, 400.0, move |index| {
+            Some(match index {
+                0 => SingleChildScrollView::new()
+                    .child(sections_of(kind, 20, headers([0]), &pressed).shrink_wrap(true))
+                    .boxed(),
+                _ => SizedBox::new(200.0, 400.0).boxed(),
+            })
+        })
+        .controller(controller.clone());
+        let mut t = show(outer);
+        controller.jump_to(5.0 * ROW).expect("no build is running");
+        t.pump();
+        assert_eq!(
+            t.rect(&find::button("Row 5")).y,
+            0.0,
+            "{kind:?}: premise: the row stands at the outer list's edge"
+        );
+
+        t.semantics_action(
+            &find::button("Row 6"),
+            flui_protocol::wire::ActionName::Focus,
+        );
+        t.expect(&find::button("Row 6"), matcher::focused());
+        t.press_keys(&["Shift+Tab"]);
+        t.expect(&find::button("Row 5"), matcher::focused());
+        t.settle();
+        assert_eq!(
+            controller.pixels(),
+            5.0 * ROW,
+            "{kind:?}: the outer list has nothing to move for a row in full view"
+        );
+        t.finish();
+    }
+}

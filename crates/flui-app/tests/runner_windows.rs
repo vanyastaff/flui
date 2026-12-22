@@ -20,6 +20,7 @@ use flui_app::{
     FrameFailureHandlerFactory, FrameFailureKind,
 };
 use flui_native::testing::HeadlessPlatform;
+use flui_platform::{IconImage, WindowIcon};
 use flui_view::{
     BuildContext, CloseGuard, CloseHold, CloseReason, IntoView, LifecycleContext, NewWindow,
     OpenError, OpenState, OpenWindow, StatefulView, View, ViewState, Windows,
@@ -132,6 +133,47 @@ pub(crate) fn on_ready_opens_a_window_through_windows() {
     });
     let run = HeadlessRun::start(application, SizedBox::new(10.0, 10.0));
     assert_open(&run, &kept);
+    drop(run);
+}
+
+/// Every window of an application opens with its icon, and a window given
+/// another through its handle leaves the others theirs.
+pub(crate) fn every_window_opens_with_the_applications_icon() {
+    let icon = |pixel: u8| {
+        WindowIcon::from(IconImage::try_new(1, vec![pixel; 4]).expect("one pixel is an image"))
+    };
+    let kept = Kept::default();
+    let run = HeadlessRun::start(
+        Application::new().config(AppConfig::new().icon(icon(1))),
+        Opener {
+            kept: Rc::clone(&kept),
+        },
+    );
+    assert_open(&run, &kept);
+    let shown = || {
+        let mut shown: Vec<Option<u8>> = run
+            .open_windows()
+            .iter()
+            .map(|window| window.icon().map(|icon| icon.images()[0].rgba()[0]))
+            .collect();
+        shown.sort_unstable();
+        shown
+    };
+    assert_eq!(shown(), [Some(1), Some(1)]);
+
+    let give = |icon| {
+        kept.borrow()
+            .as_ref()
+            .and_then(OpenWindow::handle)
+            .expect("the opened window has a handle")
+            .set_icon(icon)
+            .expect("a headless window takes an icon");
+        run.run_owner_turn();
+    };
+    give(Some(icon(2)));
+    assert_eq!(shown(), [Some(1), Some(2)]);
+    give(None);
+    assert_eq!(shown(), [None, Some(1)]);
     drop(run);
 }
 
