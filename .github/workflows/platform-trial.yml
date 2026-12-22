@@ -1,7 +1,6 @@
 name: Platform trial
 
-# Temporary: answers which lanes a hosted runner can carry, before
-# nightly-platforms.yml gains them. Deleted before the pull request opens.
+# Temporary: which WARP runs the readbacks that abort. Deleted before the pull request opens.
 
 on:
   push:
@@ -25,57 +24,20 @@ env:
   CARGO_PROFILE_TEST_DEBUG: line-tables-only
   RUST_BACKTRACE: 1
   RUSTUP_HOME: ${{ github.workspace }}/../flui-nightly-rustup
-  SCENARIO: cli_live_agent::an_agent_presses_the_counter_on_a_live_device
 
 jobs:
-  ios:
-    runs-on: macos-latest
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/rust-toolchain
-        with:
-          targets: aarch64-apple-ios-sim
-      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
-        with:
-          tool: cargo-nextest@0.9
-      - run: cargo fetch --locked
-      - name: Boot an iPhone Simulator
-        run: |
-          set -euo pipefail
-          udid=$(xcrun simctl list devices available --json | jq -r '
-            [.devices | to_entries[]
-             | select(.key | startswith("com.apple.CoreSimulator.SimRuntime.iOS-"))
-             | .value[] | select(.name | startswith("iPhone"))] | last | .udid')
-          [ -n "$udid" ] && [ "$udid" != null ]
-          xcrun simctl boot "$udid"
-          xcrun simctl bootstatus "$udid" -b
-          echo "FLUI_CLI_LIVE_DEVICE=$udid" >> "$GITHUB_ENV"
-          echo "SIMULATOR_ARCHS=[$(xcrun simctl getenv "$udid" SIMULATOR_ARCHS)]"
-          xcrun simctl list runtimes --json | jq -c ".runtimes[] | [.identifier, .supportedArchitectures]"
-      - name: Counter scenario on the Simulator
-        timeout-minutes: 60
-        run: cargo nextest run -p flui-cli --locked --no-capture --test cli_it -E "test(=$SCENARIO)"
-      - name: The command's own tests
-        if: ${{ !cancelled() }}
-        run: cargo nextest run -p flui-cli --locked --bin flui -E 'test(/ios/)'
-      - name: What the Simulator's app said
-        if: ${{ !cancelled() }}
-        run: |
-          xcrun simctl spawn "$FLUI_CLI_LIVE_DEVICE" log show --last 60m --style compact \
-            --predicate 'process CONTAINS "flui"' | tail -n 150 || true
-          ls ~/Library/Logs/DiagnosticReports | tail || true
-
-  wayland:
-    name: wayland (${{ matrix.compositor }})
-    runs-on: ubuntu-26.04
-    timeout-minutes: 75
+  warp:
+    name: warp beside the binary (${{ matrix.version }})
+    runs-on: windows-latest
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
-        compositor: [sway, mutter, kwin]
+        include:
+          - version: 1.0.20
+            sha256: e5fe5de661ce98b58ef9cfb736e73c0a7a2623d3bbf5f14839b2d55566d87e40
+          - version: 1.0.23
+            sha256: 700769c2beeea43561f0a0e4337532fbd712be37db8a005ab72f17823f34f3f5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -84,110 +46,31 @@ jobs:
       - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
           tool: cargo-nextest@0.9
-      - uses: ./.github/actions/apt-install
-        with:
-          packages: >-
-            libwayland-client0 libxkbcommon0 dbus wayland-utils mesa-vulkan-drivers libegl-mesa0 libgl1-mesa-dri
-            ${{ matrix.compositor == 'kwin' && 'kwin-wayland' || matrix.compositor }}
-      - name: Start the compositor
-        env:
-          COMPOSITOR: ${{ matrix.compositor }}
+      - name: The version under trial
         run: |
-          set -euo pipefail
-          dir="$RUNNER_TEMP/compositor"
-          mkdir -p "$dir"
-          chmod 700 "$dir"
-          log="$RUNNER_TEMP/compositor.log"
-          case "$COMPOSITOR" in
-            weston) set -- weston --backend=headless --socket=flui --idle-time=0 ;;
-            sway)
-              printf '%s\n' 'for_window [title="a floating frame"] floating enable' > "$dir/sway.conf"
-              export WLR_BACKENDS=headless WLR_RENDERER=pixman
-              set -- sway --config "$dir/sway.conf" ;;
-            mutter)
-              set -- dbus-run-session -- mutter --headless --wayland --no-x11 \
-                --virtual-monitor 1280x1024 --wayland-display flui ;;
-            kwin)
-              sudo setcap -r "$(readlink -f "$(command -v kwin_wayland)")" || true
-              set -- dbus-run-session -- kwin_wayland --virtual --width 1280 --height 1024 \
-                --no-lockscreen --socket flui ;;
-          esac
-          env -u DISPLAY -u WAYLAND_DISPLAY XDG_RUNTIME_DIR="$dir" nohup "$@" > "$log" 2>&1 &
-          socket=
-          for _ in $(seq 1 200); do
-            socket="$(find "$dir" -maxdepth 1 -type s \( -name flui -o -name 'wayland-*' \) -printf '%f\n' | head -n 1)"
-            [ -n "$socket" ] && break
-            sleep 0.1
-          done
-          [ -n "$socket" ] || { cat "$log"; exit 1; }
-          {
-            echo "XDG_RUNTIME_DIR=$dir"
-            echo "WAYLAND_DISPLAY=$socket"
-            echo "FLUI_REQUIRE_WAYLAND=1"
-          } >> "$GITHUB_ENV"
-          XDG_RUNTIME_DIR="$dir" WAYLAND_DISPLAY="$socket" timeout 10 wayland-info | grep '^interface' || cat "$log"
-      - name: The window cases against it
+          sed -i -e "s/VERSION: 1.0.23/VERSION: ${{ matrix.version }}/" -e "s/SHA256: .*/SHA256: ${{ matrix.sha256 }}/" \
+            .github/actions/warp/action.yml
+          git diff
+      - uses: ./.github/actions/warp
+        with:
+          selection: -p flui-engine --features testing --lib
+      - name: Which WARP a readback loads
+        shell: pwsh
+        run: |
+          $env:FLUI_REQUIRE_GPU = "1"; $env:WGPU_BACKEND = "dx12"
+          Start-Process cargo -NoNewWindow -ArgumentList 'nextest','run','-p','flui-engine','--features','testing','--lib','--locked','--test-threads','1','-E','test(/warm_up_tests::/)'
+          for ($i = 0; $i -lt 200; $i++) {
+            $m = Get-Process flui_engine* -ErrorAction SilentlyContinue | ForEach-Object { $_.Modules } | Where-Object ModuleName -eq 'd3d10warp.dll' | Select-Object -First 1
+            if ($m) { $m.FileName; $m.FileVersionInfo | Format-List FileVersion, ProductVersion; break }
+            Start-Sleep -Milliseconds 300
+          }
+          if (-not $m) { "no process loaded it while watched" }
+          Start-Sleep 60
+      - name: The tests that abort
+        timeout-minutes: 70
+        env:
+          FLUI_REQUIRE_GPU: "1"
+          WGPU_BACKEND: dx12
         run: >-
-          cargo nextest run -p flui-native --locked --all-features --no-fail-fast
-          --test-threads 1 --success-output final -E 'test(/^wayland_window::/)'
-      - name: What the compositor said
-        if: ${{ !cancelled() }}
-        run: tail -n 60 "$RUNNER_TEMP/compositor.log"
-
-  web:
-    name: web (${{ matrix.browser }})
-    runs-on: ${{ matrix.browser == 'safari' && 'macos-latest' || 'ubuntu-26.04' }}
-    timeout-minutes: 75
-    strategy:
-      fail-fast: false
-      matrix:
-        browser: [safari]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/rust-toolchain
-        with:
-          targets: wasm32-unknown-unknown
-      - name: The locked wasm-bindgen
-        id: wasm_bindgen
-        run: |
-          version=$(cargo metadata --locked --format-version 1 --all-features \
-            | jq -r '[.packages[] | select(.name == "wasm-bindgen") | .version] | unique | .[0]')
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
-        with:
-          tool: cargo-nextest@0.9,wasm-bindgen-cli@${{ steps.wasm_bindgen.outputs.version }}
-      - name: What the image has
-        run: |
-          for tool in google-chrome chromedriver firefox geckodriver safaridriver; do
-            command -v "$tool" && "$tool" --version || echo "no $tool"
-          done
-          echo "${CHROMEWEBDRIVER:-} ${GECKOWEBDRIVER:-}"
-      - name: The DOM suite in the browser
-        env:
-          BROWSER: ${{ matrix.browser }}
-          CARGO_BUILD_WARNINGS: warn
-          WASM_BINDGEN_TEST_TIMEOUT: "120"
-        run: |
-          set -euo pipefail
-          case "$BROWSER" in
-            chrome) export CHROMEDRIVER="${CHROMEWEBDRIVER:+$CHROMEWEBDRIVER/}chromedriver" ;;
-            firefox) export GECKODRIVER="${GECKOWEBDRIVER:+$GECKOWEBDRIVER/}geckodriver" ;;
-            safari)
-              sudo safaridriver --enable
-              export SAFARIDRIVER=/usr/bin/safaridriver ;;
-          esac
-          for driver in CHROMEDRIVER GECKODRIVER SAFARIDRIVER; do
-            [ -n "${!driver:-}" ] && { path=$(command -v "${!driver}"); export "$driver=$path"; echo "$driver=$path"; }
-          done || true
-          unset CHROMEWEBDRIVER GECKOWEBDRIVER
-          cargo test -p flui-native --locked --target wasm32-unknown-unknown --test web_browser
-      - name: The counter in the browser
-        if: ${{ !cancelled() && matrix.browser != 'safari' }}
-        env:
-          FLUI_CLI_LIVE_DEVICE: browser:${{ matrix.browser }}
-        run: |
-          cargo fetch --locked
-          xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" \
-            cargo nextest run -p flui-cli --locked --no-capture --test cli_it -E "test(=$SCENARIO)"
+          cargo nextest run -p flui-engine --features testing --lib --locked --no-fail-fast --test-threads 1
+          -E 'test(/warm_up_tests::/) | test(/atlas_blend_readback::/) | test(/mode_filter_readback::/) | test(=painter::tests::painter_images_and_offscreen_results_read_back_as_specified) | test(/bicubic_high_quality_applies/) | test(/clip_layers_read_back_as_the_clip_contract_specifies/) | test(/texture_generations::/) | test(/doorbell/)'

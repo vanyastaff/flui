@@ -1,32 +1,45 @@
-name: Install WARP
+name: Put WARP beside test binaries
 description: >-
-  Puts the WARP that Microsoft ships as a NuGet package beside the test binaries of a build, where
-  Direct3D 12 loads it from in place of the one of the runner's Windows. A hosted Windows runner
-  has no GPU, so WARP draws every readback, and the version its image carries ends the process with
-  a corrupted heap in several of them (https://github.com/vanyastaff/flui/issues/3966).
+  Builds the test binaries a `cargo nextest` selection names and puts beside each the WARP that
+  Microsoft ships as a NuGet package: Direct3D 12 loads it from the directory of the executable in
+  place of the one of the runner's Windows. A hosted Windows runner has no GPU, so WARP draws every
+  readback, and the version its image carries ends the process with a corrupted heap in several of
+  them (https://github.com/vanyastaff/flui/issues/3966).
 
 inputs:
-  directory:
-    description: The directory of the test binaries, relative to the workspace.
-    default: target/debug/deps
+  selection:
+    description: The arguments of `cargo nextest` that select the binaries, as the run passes them.
+    required: true
 
 runs:
   using: composite
   steps:
     # A new version changes both values: the package's version and the SHA-256 of its file.
-    - name: Download, check and unpack
+    - name: Build, download, check and copy
       shell: bash
       env:
-        VERSION: WARP_VERSION
-        SHA256: WARP_SHA256
-        DIRECTORY: ${{ inputs.directory }}
+        VERSION: 1.0.23
+        SHA256: 700769c2beeea43561f0a0e4337532fbd712be37db8a005ab72f17823f34f3f5
+        SELECTION: ${{ inputs.selection }}
       run: |
         set -euo pipefail
-        package="$RUNNER_TEMP/warp-$VERSION.zip"
-        curl -sSfL --retry 5 --retry-all-errors -o "$package" \
-          "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.warp/$VERSION/microsoft.direct3d.warp.$VERSION.nupkg"
-        echo "$SHA256  $package" | sha256sum --check
-        7z x -y "-o$RUNNER_TEMP/warp" "$package" build/native/bin/x64/d3d10warp.dll > /dev/null
-        mkdir -p "$DIRECTORY"
-        cp "$RUNNER_TEMP/warp/build/native/bin/x64/d3d10warp.dll" "$DIRECTORY/"
-        echo "::notice::WARP $VERSION from NuGet in $DIRECTORY"
+        dll="$RUNNER_TEMP/warp/build/native/bin/x64/d3d10warp.dll"
+        if [ ! -f "$dll" ]; then
+          package="$RUNNER_TEMP/warp-$VERSION.zip"
+          curl -sSfL --retry 5 --retry-all-errors -o "$package" \
+            "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.warp/$VERSION/microsoft.direct3d.warp.$VERSION.nupkg"
+          echo "$SHA256  $package" | sha256sum --check
+          7z x -y "-o$RUNNER_TEMP/warp" "$package" build/native/bin/x64/d3d10warp.dll > /dev/null
+        fi
+        # Cargo gives each binary a directory of its own, whose name only the build knows.
+        # shellcheck disable=SC2086 # the selection is several arguments
+        cargo nextest list $SELECTION --locked --list-type binaries-only --message-format json \
+          > "$RUNNER_TEMP/binaries.json"
+        copied=0
+        while IFS= read -r binary; do
+          directory=$(dirname "$(cygpath -u "$binary")")
+          cp "$dll" "$directory/"
+          echo "WARP $VERSION in $directory"
+          copied=$((copied + 1))
+        done < <(jq -r '."rust-binaries"[]."binary-path"' "$RUNNER_TEMP/binaries.json" | tr -d '\r')
+        [ "$copied" -gt 0 ]
