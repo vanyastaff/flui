@@ -1873,7 +1873,11 @@ what App Store Connect checks first (`an_ios_release_is_archived_with_what_app_s
 under `FLUI_CLI_LIVE_IPA=1`). Its `linux-packages` job builds an AppImage and a Flatpak of the
 counter, starts the first as a file and the second from `flatpak install`, and presses Increment in
 both by the keyboard, on an Xvfb with openbox
-(`a_linux_release_runs_as_an_appimage_and_as_a_flatpak`, under `FLUI_CLI_LIVE_LINUX=1`). A red run on
+(`a_linux_release_runs_as_an_appimage_and_as_a_flatpak`, under `FLUI_CLI_LIVE_LINUX=1`). Its `msix`
+job signs an MSIX package of the counter with a certificate it makes and trusts, installs it, starts
+it from its Start entry and presses Increment by UI Automation
+(`a_windows_release_installs_from_its_package`, under `FLUI_CLI_LIVE_MSIX=1`; it needs an
+administrator, for the certificate). A red run on
 main keeps the "Store packages are red on main" issue open.
 
 `WGPU_BACKEND=vulkan|gl|metal|dx12`

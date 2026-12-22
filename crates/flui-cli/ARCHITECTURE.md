@@ -430,8 +430,9 @@ the compile only an executable whose name is not UTF-8, a tool's own failure, or
 system's, remains (`the_plan_refuses_what_the_project_decides`,
 `without_a_packager_the_plan_is_refused`, `an_msix_identity_refusal_comes_before_the_compile`,
 `an_executable_name_that_is_not_utf8_is_refused`). `AppxManifest.xml` names one full-trust
-application with `runFullTrust`, targets Windows 10 1809 (build 17763, the first to install MSIX
-itself; FLUI's own floor stays lower for the unpackaged application), and declares each URL
+application with `runFullTrust`, installs from the higher of `[platforms.windows] min` and Windows 10
+1809 (build 17763, the first to install MSIX itself; FLUI's own floor stays lower for the unpackaged
+application; `a_package_installs_from_the_windows_floor_the_project_asks_for`), and declares each URL
 scheme as a `uap:Protocol` (`a_protocol_name_is_at_most_2048_characters`) and each file type as a
 `uap:FileTypeAssociation` named by its extension, which the declarations already keep to lower-case
 letters and digits, one type per extension, with `desktop2:AllowSilentDefaultTakeOver`, so the

@@ -908,8 +908,9 @@ leaving the rest of the file alone. A `flui.toml` that still names
 for `windows` (a build number), `macos` and `ios` (a release in quotes) and
 `android` (an API level); a value below FLUI's, or any `min` for `web` or
 `linux`, fails the build. `flui build` writes the higher of the two into the
-APK, the `Info.plist` and the deployment target rustc links with, and the app
-refuses to start below it. A plain `cargo build` uses FLUI's floor alone.
+APK, the `Info.plist`, the deployment target rustc links with and the MSIX
+manifest (at least 17763, the first Windows that installs a package by itself),
+and the app refuses to start below it. A plain `cargo build` uses FLUI's floor alone.
 
 `flui build web` writes the page (`index.html`) on every build, and puts the
 code it loads (`app.js`, `app_bg.wasm`, `flui.js`, `flui.css`) under

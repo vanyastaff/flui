@@ -174,7 +174,7 @@ evidence = "The idle sub-checks are owed because the Wayland protocol says a ser
 id = "version-floor-declared-packaged-refused-below-it"
 feature = 'Version floor: declared, packaged, refused below it'
 status = { windows = "partial", macos = "partial", wayland = "partial", x11 = "partial", ios = "partial", android = "partial", web = "partial", headless = "na" }
-note = '[ADR-0244](adr/ADR-0244-os-version-floors-and-gates.md) sets a floor per environment, and `flui build` packages it (raised by `[platforms.<environment>] min` in `flui.toml`) everywhere but in the manifest of a Windows executable (an MSIX states its `MinVersion`). Windows, macOS, iOS and Android refuse a release below it at start, and Linux a compositor without `xdg_wm_base` or an X server without RandR 1.5, as `LaunchError::UnsupportedSystem`; the GPU falls back to GLES 3.0, WebGL2 or WARP and reports `NoSupportedGpu` with a reason per backend when none answers (run on llvmpipe GL only), and none has run on its floor.'
+note = '[ADR-0244](adr/ADR-0244-os-version-floors-and-gates.md) sets a floor per environment, and `flui build` packages it (raised by `[platforms.<environment>] min` in `flui.toml`) everywhere but in an unpackaged Windows executable. Windows, macOS, iOS and Android refuse a release below it at start, and Linux a compositor without `xdg_wm_base` or an X server without RandR 1.5, as `LaunchError::UnsupportedSystem`; the GPU falls back to GLES 3.0, WebGL2 or WARP and reports `NoSupportedGpu` with a reason per backend when none answers (run on llvmpipe GL only), and none has run on its floor.'
 evidence = '[ADR-0244](adr/ADR-0244-os-version-floors-and-gates.md) sets a floor per environment, listed in the [version map](version-map.md) generated from `platform-support.toml`; the backends refuse a release below it, or a missing Linux protocol, at start (`floor_refusal_contract`), and none has run on its floor version. Headless has no OS version'
 
 [[group.section.row]]
@@ -1322,7 +1322,7 @@ note = 'A `static` or `thread_local!` outside tests is immutable data, a private
 quality = 'Version floors declared, packaged and gated by types; no version check in application code'
 status = "partial"
 enforced_by = '`platform-support.toml`, the `platform_floor` test of `flui-cli`, `Since<F>` gates (ADR-0244)'
-note = 'Declared, generated and refused at start; GPU fallback compiled and run on llvmpipe GL; packaged by `flui build` except the Windows manifest ([Version floors and the GPU fallback not run on devices](gaps.md#version-floors-and-the-gpu-fallback-not-run-on-devices))'
+note = 'Declared, generated and refused at start; GPU fallback compiled and run on llvmpipe GL; packaged by `flui build` except in an unpackaged Windows executable ([Version floors and the GPU fallback not run on devices](gaps.md#version-floors-and-the-gpu-fallback-not-run-on-devices))'
 
 [[quality.row]]
 quality = 'One monotonic clock for every input, frame and presentation timestamp'
