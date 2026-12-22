@@ -107,8 +107,8 @@ pub struct WindowsWindow {
     installed: super::proc::InstalledWindow,
 
     /// What the table's positions made for this window at construction: its
-    /// accessibility bridge (UIA subclasses `hwnd` then, so a client that
-    /// asks at any later point is answered; detached before the window is
+    /// accessibility bridge (kept by the class's hook from then on, so a client
+    /// that asks at any later point is answered; detached before the window is
     /// destroyed), its actuator (the pen in range of it), its handle to its
     /// TSF connection, and its system chrome (none on Windows).
     facets: WindowFacets,
@@ -600,7 +600,6 @@ impl WindowsWindow {
                 window_id,
                 capabilities: windows.capabilities(),
                 windows: Rc::downgrade(&windows),
-                accessibility: std::cell::OnceCell::new(),
                 window_state: Rc::downgrade(&state),
                 snapshot: Arc::clone(&snapshot),
                 exit_policy,
@@ -681,19 +680,14 @@ impl WindowsWindow {
                 displays,
                 snapshot,
                 installed,
-                // On the creating (owning) thread, as Win32 subclassing
-                // requires; `hwnd` was validated just above.
+                // On the owner thread, before the hooks learn of the window:
+                // the accessibility bridge answers from its first message on.
                 facets: positions.for_window(&this),
                 drag_source: Rc::clone(&drag).drag_source(this),
                 delivery: Rc::clone(&delivery),
                 frame_post,
                 apartment: Rc::clone(&apartment),
             });
-            // SAFETY: `context_ptr` was just installed on `hwnd` on this owner
-            // thread and stays valid until `WM_NCDESTROY`.
-            let _ = (&*context_ptr)
-                .accessibility
-                .set(Rc::downgrade(&window.facets.accessibility));
             // The wrapper owns the window from here: a panic out of a hook
             // (or anything after it) drops it, which destroys the window and
             // retires its context.
@@ -2212,7 +2206,7 @@ impl Clone for WindowsWindow {
             // Same window, same identity token.
             installed: self.installed,
             // The clone shares the same window, so it shares what was made
-            // for it: one bridge (one subclass hook per HWND, never two), and
+            // for it: one bridge (one answer to UIA per HWND, never two), and
             // one actuator, so a newer request replaces an older one
             // whichever wrapper made it.
             facets: self.facets.clone(),
@@ -2232,11 +2226,10 @@ impl Drop for WindowsWindow {
 
             match super::proc::handle_names(self.hwnd, self.installed) {
                 HandleNames::ItsWindow => {
-                    // Detach the bridge (UIA's subclass) BEFORE destroying
-                    // the window — Win32 wants subclasses removed while the
-                    // window still exists, on the thread that created it,
-                    // where the wrapper is. Any capability `Arc` still held
-                    // elsewhere degrades to a no-op.
+                    // The bridge lets go of its adapter before the window is
+                    // destroyed: a client that asks a window being destroyed
+                    // gets the default procedure's answer. Any capability
+                    // `Rc` still held elsewhere degrades to a no-op.
                     self.facets.accessibility.detach();
 
                     // The handle still names THIS wrapper's window (a

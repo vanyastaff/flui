@@ -81,7 +81,7 @@ impl TextInputWire for Wire {
     }
 
     fn commit(&self) {
-        self.commits.set(self.commits.get() + 1);
+        self.commits.set(self.commits.get().wrapping_add(1));
         self.sent.borrow_mut().push(Sent::Commit);
     }
 
@@ -970,6 +970,64 @@ fn a_batch_sent_before_focus_moved_never_reaches_the_next_field() {
     assert_eq!(next.composition(), None);
 }
 
+/// The compositor's answer to one field is on its way as focus moves: it
+/// counts the commits it saw, fewer than the next field's first one. The
+/// count wraps, and an answer on the other side of the wrap is as late.
+#[test]
+fn a_batch_on_its_way_as_focus_moved_never_reaches_the_next_field() {
+    for commits_before in [0, u32::MAX - 2] {
+        let first = InMemoryTextStore::new("");
+        let next = InMemoryTextStore::new("");
+        let wire = Rc::new(Wire::default());
+        wire.commits.set(commits_before);
+        let client = TextInputClient::new();
+        client.entered(Rc::clone(&wire) as Rc<dyn TextInputWire>);
+        client.focus_store(Some(as_store(&first)));
+        let seen = wire.commits();
+        client.focus_store(Some(as_store(&next)));
+
+        client.commit_string(&*wire, Some("typed".into()));
+        client.done(&*wire, seen);
+        assert_eq!(next.text(), "", "the string was the first field's");
+
+        client.commit_string(&*wire, Some("mine".into()));
+        client.done(&*wire, wire.commits());
+        assert_eq!(next.text(), "mine", "the next field takes its own");
+    }
+}
+
+/// A field whose status changes is enabled afresh, and a string committed
+/// before the input method saw it is still that field's.
+#[test]
+fn a_string_on_its_way_as_the_status_changed_is_kept() {
+    let store = InMemoryTextStore::new("");
+    let (client, wire) = serving(&store);
+    let seen = wire.commits();
+    store.set_text_input(TextInputOptions::new(TextInputPurpose::Url));
+    assert!(wire.commits() > seen, "the field was enabled afresh");
+    client.commit_string(&*wire, Some("typed".into()));
+    client.done(&*wire, seen);
+    assert_eq!(store.text(), "typed");
+}
+
+/// The preedit a completion ended stays as the field's text: what the input
+/// method had sent toward it, answered before it saw the reset, never adds
+/// to it.
+#[test]
+fn a_string_on_its_way_toward_an_ended_preedit_is_dropped() {
+    let store = InMemoryTextStore::new("");
+    let (client, wire) = serving(&store);
+    client.preedit(&*wire, Some("ni".into()), 2, 2);
+    client.done(&*wire, wire.commits());
+    let seen = wire.commits();
+    assert_eq!(
+        client.complete_composition(&as_store(&store)),
+        Ok(CompositionEnd::Committed)
+    );
+    client.commit_string(&*wire, Some("你".into()));
+    client.done(&*wire, seen);
+    assert_eq!(store.text(), "ni");
+}
 #[test]
 fn a_completion_resets_what_the_input_method_sent_toward_it() {
     let store = InMemoryTextStore::new("");

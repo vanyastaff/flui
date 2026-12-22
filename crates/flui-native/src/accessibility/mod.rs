@@ -152,9 +152,11 @@ mod tests {
                 "UI Automation",
                 &["windows"],
                 Some(|shared| {
-                    super::windows::WindowsAccessibility::deactivate_if_unheard(
-                        shared, false, false,
-                    );
+                    super::windows::WindowsAccessibility::over(
+                        Arc::clone(shared),
+                        ::windows::Win32::Foundation::HWND::default(),
+                    )
+                    .listeners_changed(false, false);
                 }),
             ),
             #[cfg(target_os = "macos")]

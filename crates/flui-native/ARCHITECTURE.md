@@ -685,10 +685,22 @@ trait depends on `flui-platform` instead.
   outside its borrow, and a stop that arrives while a call is inside the
   adapter takes effect as that call returns. A placeholder takes only a
   whole tree: a fragment reaching one is dropped and the root asked for the
-  whole tree again (`BridgeShared::request_whole_tree`). UI Automation,
+  whole tree again (`BridgeShared::request_whole_tree`).
+
+  On Windows the bridge is a hook of FLUI's window class (`UiaWindows`), which
+  answers `WM_GETOBJECT` through `accesskit_windows::Adapter`. On
+  `WM_SETTINGCHANGE` it reads `SPI_GETSCREENREADER` and
+  `UiaClientsAreListening`; when neither reports a listener it puts an adapter
+  no client asked yet in the place of the old one and ends the tree, so the
+  next client starts it again. AccessKit's adapter asks for a tree once in its
+  life and has no way back, which is why the adapter is replaced, not reset.
+  The adapter is out of its cell for each call into it: a message UIA sends
+  the window from inside one finds no adapter and gets the default
+  procedure's answer.
+
   NSAccessibility and the browser are not read for a departure: a window
   there builds its tree for its life once asked
-  ([gaps](../../docs/gaps.md#a-windows-or-macos-window-builds-its-accessibility-tree-for-its-life)).
+  ([gaps](../../docs/gaps.md#a-macos-window-builds-its-accessibility-tree-for-its-life)).
   Tests: `each_native_adapter_ends_its_tree_when_its_platform_says_nobody_listens`
   (the per-host table, held to the parity row),
   `the_last_service_stopping_ends_the_tree_and_tells_the_root_once`,
@@ -700,8 +712,9 @@ trait depends on `flui-platform` instead.
   Every adapter publishes through `BridgeShared::publish`, which retains a
   whole tree for a late activation and decides what the adapter is handed.
   AccessKit calls the activation handler while it holds its own state (the
-  subclass `RefCell` under UIA, the view's under NSAccessibility, the adapter
-  mutex under AT-SPI), and the handler tells the composition root there; a
+  view's `RefCell` under NSAccessibility, the adapter mutex under AT-SPI) or
+  while the bridge has the adapter out for the call (UIA), and the handler
+  tells the composition root there; a
   publish the listener makes on that thread, from inside the activation, is
   therefore retained and not handed on, and the activation answers it. A
   publish another thread makes meanwhile reaches the adapter, which

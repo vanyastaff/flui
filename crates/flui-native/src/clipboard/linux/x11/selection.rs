@@ -117,6 +117,7 @@ use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::{
     ClipboardEntryId, ClipboardError, ClipboardRead, ClipboardWrite, ClipboardWritten,
     capability::Resolver,
+    transfer::data::{TransferLimits, TransferPayload},
 };
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
@@ -135,7 +136,9 @@ use x11rb::{COPY_DEPTH_FROM_PARENT, COPY_FROM_PARENT, CURRENT_TIME, NONE};
 
 use crate::clipboard::linux::MAX_READERS;
 use crate::clipboard::text::{CONCEALED_HINT, CONCEALED_HINT_VALUE, TextForm};
-use crate::host::{ExpiredClear, ExpiredEntry, MAX_TEXT, admit_text, owned_text};
+use crate::host::{
+    ExpiredClear, ExpiredEntry, MAX_TEXT, admit_text, owned_text, text_read_as_payload,
+};
 
 /// How long a transfer may wait for its peer: a whole read, the next chunk
 /// of an `INCR` write, or the owner thread's text for the primary
@@ -237,8 +240,8 @@ pub(super) enum Command {
     /// The owner thread's text for an offer the thread asked about; `None`
     /// when the offer is no longer the application's or holds no text.
     Answer(Generation, Option<String>),
-    /// Answer with the selection's text.
-    Read(Name, Owed<Option<Arc<str>>>),
+    /// Answer the reader with the selection's text.
+    Read(Name, Reader),
     /// Let go of the clipboard if it still holds this expiring entry, once
     /// the write asked before it owned or failed (ADR-0363).
     ClearExpired(ExpiredEntry, OwedClear),
@@ -299,6 +302,30 @@ impl<V: 'static> Drop for Owed<V> {
         if let Some(resolver) = self.0.take() {
             // A retired owner has nobody left to answer.
             let _ = resolver.resolve(Err(ClipboardError::Gone));
+        }
+    }
+}
+
+/// Who reads a selection, answered with the text the read found.
+pub(super) enum Reader {
+    /// A plain-text read.
+    Text(Owed<Option<Arc<str>>>),
+    /// A read by format that asked for text, which takes no more bytes than
+    /// its limits say.
+    Payload(Owed<Option<TransferPayload>>, TransferLimits),
+}
+
+impl Reader {
+    /// Answer with `text`. A retired owner has nobody left to answer.
+    fn settle(self, text: ClipboardRead) {
+        match self {
+            Self::Text(answer) => {
+                let _ = answer.take().resolve(text);
+            }
+            Self::Payload(answer, limits) => {
+                let payload = text_read_as_payload(text, limits);
+                let _ = answer.take().resolve(payload);
+            }
         }
     }
 }
@@ -769,10 +796,10 @@ struct Selection {
     /// last one's time is the pending write's.
     clocks: usize,
     /// The reads waiting for the read under way, or for one to start.
-    readers: Vec<Resolver<ClipboardRead>>,
+    readers: Vec<Reader>,
     /// The reads sent after a pending write: they answer what the write
     /// leaves, so they join no read that began before it.
-    after_write: Vec<Resolver<ClipboardRead>>,
+    after_write: Vec<Reader>,
     reading: Option<Reading>,
     /// Which of [`Self::destinations`] the reads are converted into now.
     destination: usize,
@@ -906,8 +933,7 @@ impl Selection {
         self.reading = None;
         let mut failure = FirstPanic::new();
         for reader in std::mem::take(&mut self.readers) {
-            // A retired owner has nobody left to answer.
-            failure.contain(|| reader.resolve(text.clone()));
+            failure.contain(|| reader.settle(text.clone()));
         }
         failure.resume();
     }
@@ -936,7 +962,7 @@ impl Selection {
         {
             // A retired owner has nobody left to answer.
             failure.contain(|| {
-                let _ = reader.resolve(Err(ClipboardError::Gone));
+                reader.settle(Err(ClipboardError::Gone));
             });
         }
         for answer in std::mem::take(&mut self.written) {
@@ -1347,21 +1373,19 @@ impl Selections {
             Command::Offer(offer) => self.claim(Name::Primary, Content::Offered(offer))?,
             Command::Withdraw(offer) => self.withdraw(offer)?,
             Command::Answer(offer, text) => self.answered(offer, text)?,
-            Command::Read(name, answer) => {
-                let answer = answer.take();
+            Command::Read(name, reader) => {
                 // Past a few handles' reads waiting, a read is refused rather
                 // than queue behind them.
                 let selection = self.split(name).3;
                 if selection.readers.len() + selection.after_write.len() >= MAX_READERS {
-                    // A retired owner has nobody left to answer.
-                    let _ = answer.resolve(Err(ClipboardError::Unavailable));
+                    reader.settle(Err(ClipboardError::Unavailable));
                     self.diagnostics.push(Diagnostic::ReadPastReaders);
                     return Ok(true);
                 }
                 // A read after a write answers what the write left: it waits
                 // for the write to own the selection or fail to.
                 if self.split(name).3.pending.is_some() {
-                    self.split(name).3.after_write.push(answer);
+                    self.split(name).3.after_write.push(reader);
                 } else {
                     // A clear queued behind this read would answer it from
                     // what the window no longer owns. A server that does not
@@ -1370,7 +1394,7 @@ impl Selections {
                         self.lost(name);
                     }
                     let (connection, window, _, selection) = self.split(name);
-                    selection.readers.push(answer);
+                    selection.readers.push(reader);
                     selection.serve(connection, window)?;
                 }
             }

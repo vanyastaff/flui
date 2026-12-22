@@ -324,9 +324,12 @@ impl super::SeatClipboard {
             Read::Ask(text) => answer_with(text, answer),
             Read::Offer(offer, form, mime) => {
                 let admitted = self.primary.borrow_mut().reads.admit(offer.id(), answer);
-                super::read_offer(admitted, form, "flui-wayland-primary", |pipe| {
-                    offer.receive(mime, pipe);
-                });
+                super::read_offer(
+                    admitted,
+                    "flui-wayland-primary",
+                    |pipe| offer.receive(mime, pipe),
+                    move |pipe| super::read_text_as(form, pipe),
+                );
             }
         }
     }

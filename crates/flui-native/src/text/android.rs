@@ -273,6 +273,8 @@ pub(crate) mod ime {
         publications: IdMint<NonZeroU64>,
         /// The last publication that replaced the view's text.
         text_base: Option<Publication>,
+        /// The last publication that gave the view a field.
+        field_base: Option<Publication>,
         /// The last report replayed or dropped.
         seen: Option<ReportId>,
         /// The composition the store holds as far as the owner has seen it:
@@ -321,6 +323,9 @@ pub(crate) mod ime {
                         .next()
                         .expect("BUG: a view publishes fewer than 2^64 snapshots"),
                 );
+                if change == Change::Focus {
+                    state.field_base = Some(publication);
+                }
                 if change.replaces_text() {
                     state.text_base = Some(publication);
                 }
@@ -356,6 +361,14 @@ pub(crate) mod ime {
                 }
                 Err(_) => Replayed::Refused,
             }
+        }
+
+        /// Whether the field the view edited at `base` is still the one it was
+        /// last given: no focus change came since, whatever became of its text.
+        /// `None` is a view that took no snapshot yet.
+        #[must_use]
+        pub fn serves_same_field(&self, base: Option<Publication>) -> bool {
+            base >= self.0.lock().field_base
         }
 
         /// Whether a context-menu edit command stamped with `base` is still
@@ -1030,12 +1043,16 @@ mod input {
             })
         }
 
+        /// The action is for the field the view edits now, on the Java main
+        /// thread: one whose focus moved on before the owner's turn would
+        /// submit another field, so it is dropped.
         fn editor_action(&self, _action: i32, uptime_ms: i64) -> InputMethodReply {
+            let base = self.mirror.lock().current_base();
             InputMethodReply {
                 composing: None,
                 work: Box::new(move |window: &dyn ActivityWindow| {
-                    if let Some(input) = input_of(window) {
-                        input.editor_action();
+                    if !input_of(window).is_some_and(|input| input.editor_action(base)) {
+                        return;
                     }
                     // The action arrives as Enter, which a field answers as it
                     // answers a keyboard's.
@@ -1520,6 +1537,12 @@ mod input {
             self.drain();
         }
 
+        /// The focused field, while it is the one the view edited at `base`.
+        fn field_of(&self, base: Option<super::ime::Publication>) -> Option<Rc<dyn TextStore>> {
+            self.focused()
+                .filter(|_| self.publisher.ledger.serves_same_field(base))
+        }
+
         /// The input method performs its editor action (`performEditorAction`):
         /// the action acts on the text the input method shows, so a composition
         /// still open in the focused store is committed first. An input method
@@ -1527,9 +1550,13 @@ mod input {
         /// Keyboard's Done does); the field would otherwise take the action's
         /// Enter for the input method's own and ignore it. The commit is queued
         /// like an edit, so the key that follows lands after it.
-        fn editor_action(&self) {
-            let Some(store) = self.focused() else {
-                return;
+        ///
+        /// Whether that key is still for the field the action was made in, the
+        /// one the view edited at `base`: focus may have moved on since, or
+        /// moves as the commit runs.
+        fn editor_action(&self, base: Option<super::ime::Publication>) -> bool {
+            let Some(store) = self.field_of(base) else {
+                return false;
             };
             let publisher = self.publisher.clone();
             let status = self.status(&*store);
@@ -1551,6 +1578,7 @@ mod input {
                 }
             }
             self.drain();
+            self.field_of(base).is_some()
         }
 
         /// `requestCursorUpdates(mode)`.
