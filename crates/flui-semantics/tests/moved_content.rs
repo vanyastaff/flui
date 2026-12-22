@@ -3,7 +3,7 @@
 //! tree, as every adapter applies it, and compared with a whole publication of
 //! the same tree.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
@@ -15,7 +15,7 @@ use flui_foundation::geometry::{Offset, Rect};
 use flui_foundation::{RenderId, SemanticsId};
 use flui_semantics::{
     AccessibilityNodeId, SemanticsAnchor, SemanticsNode, SemanticsOwner, SemanticsRelation,
-    SemanticsRole, TreeUpdate,
+    SemanticsRole, TreeUpdate, tree_to_update,
 };
 use rustc_hash::FxHashMap;
 
@@ -77,6 +77,8 @@ impl TreeChangeHandler for Registered {
 struct Published {
     owner: SemanticsOwner,
     received: Rc<RefCell<Vec<TreeUpdate>>>,
+    /// The adapter panics on what it is handed.
+    refuses: Rc<Cell<bool>>,
     adapter: Option<(Tree, Registered)>,
     /// Every node the adapter holds, as it was sent.
     held: FxHashMap<NodeId, accesskit::Node>,
@@ -86,11 +88,15 @@ impl Published {
     fn new() -> Self {
         let received: Rc<RefCell<Vec<TreeUpdate>>> = Rc::default();
         let sink = Rc::clone(&received);
+        let refuses: Rc<Cell<bool>> = Rc::default();
+        let refusing = Rc::clone(&refuses);
         Self {
             owner: SemanticsOwner::new(Rc::new(move |update: &TreeUpdate| {
                 sink.borrow_mut().push(update.clone());
+                assert!(!refusing.get(), "the adapter refuses the update");
             })),
             received,
+            refuses,
             adapter: None,
             held: FxHashMap::default(),
         }
@@ -154,6 +160,29 @@ impl Published {
             Some(full.focus),
             "and its focus"
         );
+
+        // Telling an adapter of a node moves it by less than a reader sees.
+        let plain = tree_to_update(self.owner.tree(), None).expect("the tree has a root");
+        for (id, node) in plain.nodes {
+            let told = &self.held[&id];
+            let pixels = |node: &accesskit::Node| {
+                let bounds = node.bounds().expect("every node has bounds");
+                [
+                    bounds.x0.floor(),
+                    bounds.y0.floor(),
+                    bounds.x1.ceil(),
+                    bounds.y1.ceil(),
+                ]
+            };
+            assert_eq!(
+                pixels(told),
+                pixels(&node),
+                "{id:?} covers the pixels it did"
+            );
+            if id != full.tree.as_ref().expect("a whole tree").root {
+                assert_eq!(told.transform(), node.transform());
+            }
+        }
 
         let mut kept = Registered::default();
         kept.add_subtree(&tree.state().root());
@@ -356,17 +385,141 @@ fn a_node_an_update_adds_takes_the_focus_and_names_another() {
     assert_eq!(focused.label().as_deref(), Some("Rename"));
 }
 
-/// A child listed after it was published as nobody's is not held by the
-/// adapter, so the update that lists it carries the whole tree.
+/// A child that was clean and nobody's when the tree was published was never
+/// sent, so the update that lists it carries the whole tree.
 #[test]
-fn a_child_attached_after_it_was_clean_reaches_the_adapter() {
+fn a_clean_child_the_adapter_never_had_comes_with_the_whole_tree() {
     let mut published = Published::new();
     show_rows(&mut published, 0..2, 0.0);
     let loose = published.owner.insert(node(90, "loose"));
     published.deliver();
 
-    let list = published.id(LIST);
-    published.owner.add_child(list, loose);
-    let (sent, _) = published.deliver();
+    let rows = [published.id(FIRST_ROW), published.id(FIRST_ROW + 1), loose];
+    let tree = published.owner.tree_mut();
+    drop(tree.take_all_but(&rows));
+    let list = tree.insert_over(list(40.0, 0.0), &rows);
+    let root = tree.insert_over(node(ROOT, "page"), &[list]);
+    tree.set_root(Some(root));
+    let (sent, whole) = published.deliver();
+    assert!(whole, "{sent:?}");
     assert!(sent.contains(&"loose".to_owned()), "{sent:?}");
+}
+
+/// A node no list names any more is gone from the adapter, whether it left the
+/// arena or only its parent, with all below it: listed again as it was, it is
+/// sent again, and until then it takes no focus and names nothing.
+#[test]
+fn a_node_that_only_left_its_parent_is_sent_again_when_it_is_listed_again() {
+    let mut published = Published::new();
+    let anchor = SemanticsAnchor::new();
+    let tree = published.owner.tree_mut();
+    let inside = tree.insert(node(80, "inside"));
+    let mut dialog = node(81, "Rename");
+    dialog.config_mut().add_anchor(anchor.clone());
+    dialog.config_mut().set_focused(true);
+    let dialog = tree.insert_over(dialog, &[inside]);
+    let mut field = SemanticsNode::new().with_source_render_id(RenderId::new(82));
+    field.config_mut().set_role(SemanticsRole::TextInput);
+    field
+        .config_mut()
+        .add_relation(SemanticsRelation::LabelledBy, anchor);
+    let field = tree.insert(field);
+    let root = tree.insert_over(node(ROOT, "page"), &[dialog, field]);
+    tree.set_root(Some(root));
+    published.deliver();
+
+    // They moved too, which is no reason to send a node no list names.
+    published.owner.remove_child(root, dialog);
+    let tree = published.owner.tree_mut();
+    tree.set_origin(dialog, Offset::new(0.0, 8.0));
+    tree.set_origin(inside, Offset::new(0.0, 8.0));
+    let (sent, whole) = published.deliver();
+    assert!(!whole, "{sent:?}");
+    assert!(
+        !sent.contains(&"Rename".to_owned()),
+        "no list names it: {sent:?}"
+    );
+
+    published.owner.add_child(root, dialog);
+    let (sent, _) = published.deliver();
+    for label in ["Rename", "inside"] {
+        assert!(sent.contains(&label.to_owned()), "{sent:?}");
+    }
+}
+
+/// Rows the filter left out past the edge of their container come in without
+/// having moved when it stops clipping them: it says so, becomes one a reader
+/// looks through, or hands them to one that clips nothing.
+#[test]
+fn rows_come_into_reach_when_what_clipped_them_no_longer_does() {
+    let under = |published: &mut Published, over: &dyn Fn(&mut SemanticsNode)| {
+        let tree = published.owner.tree_mut();
+        let rows: Vec<SemanticsId> = (0..12)
+            .filter_map(|index| {
+                tree.find_by_accessibility_id(RenderId::new(FIRST_ROW + index).into())
+            })
+            .collect();
+        drop(tree.take_all_but(&rows));
+        let rows: Vec<SemanticsId> = if rows.is_empty() {
+            (0..12).map(|index| tree.insert(row(index))).collect()
+        } else {
+            rows
+        };
+        let mut container = list(0.0, 0.0);
+        over(&mut container);
+        let container = tree.insert_over(container, &rows);
+        let root = tree.insert_over(node(ROOT, "page"), &[container]);
+        tree.set_root(Some(root));
+    };
+    let changes: [&dyn Fn(&mut SemanticsNode); 3] = [
+        &|list| list.set_clips_children(false),
+        &|list| {
+            list.config_mut().set_role(SemanticsRole::None);
+            list.config_mut().set_label("");
+        },
+        &|list| *list = std::mem::take(list).with_source_render_id(RenderId::new(3)),
+    ];
+    for change in changes {
+        let mut published = Published::new();
+        under(&mut published, &|_| {});
+        published.deliver();
+        // The rows past the edge are out of reach, and then in it, and out again.
+        under(&mut published, change);
+        published.deliver();
+        under(&mut published, &|_| {});
+        published.deliver();
+    }
+}
+
+/// An adapter that panics on an update has none of it: the retry tells of the
+/// same rows, those whose reach is the adapter's own to judge among them.
+#[test]
+fn a_retry_tells_of_the_rows_the_failed_update_did() {
+    let mut published = Published::new();
+    show_rows(&mut published, 0..30, 0.0);
+    published.deliver();
+
+    // A row's height on: a row that was beyond the edge now touches it.
+    show_rows(&mut published, 0..30, ROW_HEIGHT);
+    published.refuses.set(true);
+    let failure = flui_foundation::panic::catch(|| published.owner.flush());
+    assert!(failure.is_err(), "the adapter refused the update");
+    let refused: BTreeSet<NodeId> = published
+        .received
+        .borrow_mut()
+        .drain(..)
+        .flat_map(|update| update.nodes.into_iter().map(|(id, _)| id))
+        .collect();
+    published.refuses.set(false);
+
+    published.owner.flush();
+    let retried: BTreeSet<NodeId> = published
+        .received
+        .borrow()
+        .iter()
+        .flat_map(|update| update.nodes.iter().map(|&(id, _)| id))
+        .collect();
+    assert!(refused.len() > 1, "the list and rows at its edges");
+    assert_eq!(retried, refused);
+    published.deliver();
 }

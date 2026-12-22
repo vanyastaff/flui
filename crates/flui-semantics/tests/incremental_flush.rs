@@ -12,7 +12,7 @@
 //! - a pass that changes one node publishes **that node**, not the tree.
 //!
 //! Every fixture drives the owner the way a pass that keeps nothing does
-//! (`rebuild_semantics_owner`): clear the arena, reinsert every node, root
+//! (ADR-0483 §2): clear the arena, reinsert every node, root
 //! it, flush. The tests deliberately use only API that predates the diff so
 //! they can run — and fail — against the pre-diff implementation.
 

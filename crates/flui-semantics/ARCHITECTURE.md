@@ -304,9 +304,11 @@ whose children list it changes included, and resolves what they name against the
 holds once the update is applied (ADR-0483 §6). A tree with an edge its own operations did not
 make, an unaddressable node or an aliased identity takes the validated full publish, since a diff
 could carry the unattached alias's payload under the published id; so does a changed root. Every
-other change stays O(dirty). Everything an update names stays inside the set the adapter holds:
-focus is resolved among published nodes, a relation names only published targets, and a clean
-relation source the adapter does not hold is not re-translated.
+other change costs what is dirty, the children of the dirty nodes and those of the clipping nodes a
+dirty one moved in, gone over for the ones that came into reach (ADR-0483 §7). Everything an update
+names stays inside the set the adapter holds: focus is resolved among published nodes, a relation
+names only published targets, and neither a dirty node nor a clean relation source the root does not
+reach is translated.
 
 **Actions resolve over the set publication carries.** `resolve_action` walks the same rooted,
 addressable nodes of the current tree, so a request naming a node that left that set

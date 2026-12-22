@@ -29,7 +29,6 @@ use crate::attributes::{RareAttributes, SemanticsAttributes};
 use crate::collection::{Collection, SetSize, SortDirection};
 use crate::identity::AccessibilityNodeId;
 use crate::node::SemanticsNode;
-use crate::reach::ReachTable;
 use crate::relation::{SemanticsAnchor, SemanticsRelation};
 use crate::role::{LiveSetting, SemanticsRole};
 use crate::states::{AutoComplete, Current, HasPopup, Invalid, States, Toggled};
@@ -837,22 +836,7 @@ pub(crate) fn to_node(data: &PublishView<'_>) -> Node {
         });
     }
 
-    let (x0, y0, x1, y1) = (
-        data.rect.left(),
-        data.rect.top(),
-        data.rect.right(),
-        data.rect.bottom(),
-    );
-    if x0.is_finite() && y0.is_finite() && x1.is_finite() && y1.is_finite() {
-        node.set_bounds(Rect { x0, y0, x1, y1 });
-    } else {
-        node.set_bounds(Rect {
-            x0: 0.0,
-            y0: 0.0,
-            x1: 0.0,
-            y1: 0.0,
-        });
-    }
+    node.set_bounds(published_bounds(&data.rect));
 
     // A child wholly outside a node that clips is off screen, as Flutter's
     // `isHidden` marks content past a scrollable's viewport. AccessKit's
@@ -1035,7 +1019,7 @@ pub(crate) fn to_published_node(
 ) -> Node {
     let mut node = to_node(data);
     apply_relations(&mut node, data, anchors);
-    let origin = Affine::translate((data.origin.dx, data.origin.dy));
+    let origin = published_space(data.origin);
     let space = if is_root {
         Affine::scale(device_pixel_ratio) * origin
     } else {
@@ -1055,6 +1039,32 @@ pub(crate) fn to_published_node(
         node.clear_clips_children();
     }
     node
+}
+
+/// `rect` as a published node has it; one that is not finite has no area.
+fn published_bounds(rect: &flui_foundation::geometry::Rect<f64>) -> Rect {
+    let (x0, y0, x1, y1) = (rect.left(), rect.top(), rect.right(), rect.bottom());
+    if x0.is_finite() && y0.is_finite() && x1.is_finite() && y1.is_finite() {
+        Rect { x0, y0, x1, y1 }
+    } else {
+        Rect::ZERO
+    }
+}
+
+/// The transform into the parent's space of a node whose own lies at `origin` there.
+fn published_space(origin: flui_foundation::geometry::Offset) -> Affine {
+    Affine::translate((origin.dx, origin.dy))
+}
+
+/// Whether `node`, as published under another than the window, lies where one with `rect` in a
+/// space at `origin` does.
+pub(crate) fn lies_at(
+    node: &Node,
+    origin: flui_foundation::geometry::Offset,
+    rect: &flui_foundation::geometry::Rect<f64>,
+) -> bool {
+    node.transform().copied().unwrap_or(Affine::IDENTITY) == published_space(origin)
+        && node.bounds() == Some(published_bounds(rect))
 }
 
 /// The nodes declaring each anchor (ADR-0205).
@@ -1357,16 +1367,16 @@ pub fn tree_to_update(
     tree: &crate::tree::SemanticsTree,
     focus: Option<flui_foundation::SemanticsId>,
 ) -> Option<TreeUpdate> {
-    tree_to_scaled_update(tree, focus, 1.0, &ReachTable::default())
+    tree_to_scaled_update(tree, focus, 1.0, |node| tree.publish_view(node))
 }
 
 /// [`tree_to_update`] with the root scaled from logical to physical pixels, and
-/// the nodes `reach` tells an adapter of anew shifted.
-pub(crate) fn tree_to_scaled_update(
-    tree: &crate::tree::SemanticsTree,
+/// each node as `view` has it.
+pub(crate) fn tree_to_scaled_update<'t>(
+    tree: &'t crate::tree::SemanticsTree,
     focus: Option<flui_foundation::SemanticsId>,
     device_pixel_ratio: f64,
-    reach: &ReachTable,
+    view: impl Fn(&'t SemanticsNode) -> Option<PublishView<'t>>,
 ) -> Option<TreeUpdate> {
     let stable_id = |id: flui_foundation::SemanticsId| -> Option<NodeId> {
         tree.get(id)
@@ -1406,11 +1416,11 @@ pub(crate) fn tree_to_scaled_update(
     let nodes: Vec<(NodeId, Node)> = rooted
         .into_iter()
         .filter_map(|node| {
-            // `publish_view` skips an unaddressable node (returns `None`),
+            // The view skips an unaddressable node (it is `None`),
             // resolves the children into the same stable space with the
             // identical skip rule, and works from the reference already in
             // hand — no second arena lookup per node on the publish path.
-            let data = reach.view(tree, node)?;
+            let data = view(node)?;
             let node_id = NodeId(data.id.as_u64());
             let published =
                 to_published_node(&data, node_id == root_node_id, device_pixel_ratio, &anchors);
