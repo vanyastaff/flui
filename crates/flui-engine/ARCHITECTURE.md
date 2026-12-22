@@ -915,7 +915,7 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   tessellated edges and prices them against the target, by the adapter's type. The runs then draw
   once at one sample over the target, without those edges, and again in a rect-sized
   `PartialFourSample` for each rect, seeded with what the target held before the pass. An adapter
-  that keeps transient attachments in tile memory draws the whole target
+  that keeps transient attachments in tile memory, or does not say, draws the whole target
   (`edge_rects_readback.rs`, `benches/edge_rects.rs`).
 - **Reflected and scaled bounds stay local.** The baked rectangle route needs a positive
   axis-aligned scale; rounded rectangles bake only translation; the affine route rebases the

@@ -1498,6 +1498,7 @@ impl super::GpuReplay {
             inputs.segment,
             runs,
             inputs.path_cache,
+            viewport_size,
             whole,
             self.attachment_origin,
         )
@@ -1543,6 +1544,12 @@ impl super::GpuReplay {
             {
                 Ok(Some(rect_pass)) => prepared.push(rect_pass),
                 Ok(None) => refused = true,
+                // The attachment fit and its scratch did not: the one-sample
+                // pass draws this rect's edges too.
+                Err(crate::error::Error::PreparedResourceLimit { .. }) => {
+                    encoder.count_sample_downgrade();
+                    refused = true;
+                }
                 Err(err) => {
                     for rect_pass in prepared {
                         rect_pass.abort(resources);

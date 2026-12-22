@@ -16,7 +16,7 @@ use flui_painting::{
 use crate::{
     device::encoder::FrameEncoder,
     painter::FramePainter,
-    replay::edge_rects::{EdgeRects, EdgeShape},
+    replay::edge_rects::{EdgePolicy, EdgeRects, EdgeShape, RectCost},
     tests::support::{create_sampleable_target, readback_pixels, try_test_device_and_queue},
 };
 
@@ -46,7 +46,7 @@ impl Bench {
         shape: EdgeShape,
         draw: &dyn Fn(&mut FramePainter),
     ) -> (GpuWork, Vec<[u8; 4]>) {
-        self.painter.pin_edge_shape(shape);
+        *self.painter.edge_policy_mut() = pinned(shape);
         let mut work = GpuWork::default();
         for _ in 0..3 {
             work = self.frame(wgpu::LoadOp::Clear(wgpu::Color::WHITE), draw);
@@ -99,12 +99,13 @@ fn wedge_at(painter: &mut FramePainter, x: f64, y: f64, paint: &Paint) {
     painter.draw_path(&wedge(Rect::from_xywh(x, y, 40.0, 40.0)), paint);
 }
 
-/// A circle of 300 corners, past what a path keeps in memory of the CPU.
-fn many_sided(x: f64, y: f64, radius: f64) -> Path {
+/// A circle about the origin; from 256 corners on, a path drawn again is
+/// drawn from its resident mesh.
+fn many_sided(corners: u32) -> Path {
     let mut path = Path::new();
-    for corner in 0..300_u32 {
-        let turn = std::f64::consts::TAU * f64::from(corner) / 300.0;
-        let at = Point::new(x + radius * turn.cos(), y + radius * turn.sin());
+    for corner in 0..corners {
+        let turn = std::f64::consts::TAU * f64::from(corner) / f64::from(corners);
+        let at = Point::new(40.0 * turn.cos(), 40.0 * turn.sin());
         if corner == 0 {
             path.move_to(at);
         } else {
@@ -113,6 +114,18 @@ fn many_sided(x: f64, y: f64, radius: f64) -> Path {
     }
     path.close();
     path
+}
+
+/// `shape` with one GPU's weights, so a case takes the same rects on each.
+fn pinned(shape: EdgeShape) -> EdgePolicy {
+    EdgePolicy {
+        shape,
+        cost: RectCost::SHARED_MEMORY,
+    }
+}
+
+fn shaded(shader: Shader) -> Paint {
+    Paint::fill(Color::BLACK).with_shader(shader)
 }
 
 /// Translucent analytic shapes under and over the whole page, so a rect that
@@ -151,7 +164,7 @@ fn assert_same(name: &str, whole: &[[u8; 4]], rects: &[[u8; 4]]) {
 /// One frame each: what it draws, and the four-sample passes its rects take.
 type Case = (&'static str, u64, fn(&mut FramePainter));
 
-const CASES: [Case; 9] = [
+const CASES: [Case; 12] = [
     ("a path over a page", 1, |painter| {
         page(painter);
         wedge_at(painter, 40.0, 30.0, &translucent());
@@ -171,7 +184,7 @@ const CASES: [Case; 9] = [
         painter.translate(Offset::new(300.0, 200.0));
         painter.rotate(0.43);
         painter.scale(1.35, 0.65);
-        painter.draw_path(&many_sided(0.0, 0.0, 40.0), &translucent());
+        painter.draw_path(&many_sided(300), &translucent());
         painter.restore();
     }),
     ("a gradient path", 1, |painter| {
@@ -186,6 +199,48 @@ const CASES: [Case; 9] = [
                 TileMode::Clamp,
             )),
         );
+    }),
+    ("a radial gradient path", 1, |painter| {
+        page(painter);
+        painter.draw_path(
+            &wedge(Rect::from_xywh(300.0, 60.0, 90.0, 70.0)),
+            &shaded(Shader::radial_gradient(
+                Offset::new(330.0, 80.0),
+                50.0,
+                vec![Color::RED, Color::BLUE],
+                None,
+                TileMode::Clamp,
+                None,
+                None,
+            )),
+        );
+    }),
+    ("a sweep gradient path", 1, |painter| {
+        page(painter);
+        painter.draw_path(
+            &wedge(Rect::from_xywh(300.0, 60.0, 90.0, 70.0)),
+            &shaded(Shader::sweep_gradient(
+                Offset::new(330.0, 80.0),
+                vec![Color::RED, Color::BLUE],
+                None,
+                TileMode::Clamp,
+                0.0,
+                std::f64::consts::TAU,
+            )),
+        );
+    }),
+    ("a path at the corner of a far group", 1, |painter| {
+        page(painter);
+        painter.save_layer(
+            Some(Rect::from_xywh(330.0, 340.0, 140.0, 140.0)),
+            &Paint::fill(Color::rgba(0, 0, 0, 128)),
+        );
+        painter.draw_rect(
+            Rect::from_xywh(330.0, 340.0, 140.0, 140.0),
+            &Paint::fill(Color::rgba(250, 200, 0, 160)),
+        );
+        wedge_at(painter, 331.5, 341.25, &translucent());
+        painter.restore_layer();
     }),
     ("a translucent stroke that crosses itself", 1, |painter| {
         page(painter);
@@ -295,7 +350,7 @@ fn edge_rects_of_a_loaded_root_keep_what_it_held() {
         return;
     };
     let mut over = |shape| {
-        bench.painter.pin_edge_shape(shape);
+        *bench.painter.edge_policy_mut() = pinned(shape);
         bench.frame(wgpu::LoadOp::Clear(wgpu::Color::WHITE), &page);
         bench.frame(wgpu::LoadOp::Load, &|painter| {
             wedge_at(painter, 60.0, 60.0, &translucent());
@@ -365,7 +420,7 @@ fn a_refused_rect_draws_its_edges_at_one_sample() {
         .painter
         .memory_mut()
         .set_explicit_budget(Some(8 * 1024));
-    bench.painter.pin_edge_shape(EdgeShape::Rects);
+    *bench.painter.edge_policy_mut() = pinned(EdgeShape::Rects);
     let work = bench.frame(wgpu::LoadOp::Clear(wgpu::Color::WHITE), &|painter| {
         wedge_at(painter, 8.0, 8.0, &Paint::fill(Color::BLUE));
     });
@@ -380,6 +435,58 @@ fn a_refused_rect_draws_its_edges_at_one_sample() {
             .all(|pixel| *pixel == blue || *pixel == [255; 4]),
         "one sample gives no edge a fraction"
     );
+}
+
+/// A rect whose attachment the ledger takes and whose scratch it refuses
+/// draws its edges aliased, not the frame an error.
+#[test]
+fn a_refused_scratch_draws_its_edges_at_one_sample() {
+    let Some(mut bench) = Bench::new("a refused edge rect scratch") else {
+        return;
+    };
+    // Four budgets hold the 65,536 B of a 64x64 attachment at four samples and
+    // not the 16,384 B of its scratch beside it.
+    bench
+        .painter
+        .memory_mut()
+        .set_explicit_budget(Some(19 * 1024));
+    *bench.painter.edge_policy_mut() = pinned(EdgeShape::Rects);
+    let work = bench.frame(wgpu::LoadOp::Clear(wgpu::Color::WHITE), &|painter| {
+        wedge_at(painter, 8.0, 8.0, &Paint::fill(Color::BLUE));
+    });
+    assert_eq!(work.texture_creations, 1, "precondition: the attachment");
+    assert_eq!(work.sample_downgrades, 1);
+    assert_eq!(work.multisample_passes, 0);
+    assert_eq!(
+        bench.pixels()[(24 * SIZE + 20) as usize],
+        [0, 0, 255, 255],
+        "the path is drawn"
+    );
+}
+
+/// A pass of more triangles than are worth searching draws whole, until the
+/// path is drawn from its resident mesh, whose box is known.
+#[test]
+fn a_dense_path_is_bounded_once_its_mesh_is_resident() {
+    let Some(mut bench) = Bench::new("edge rects of a dense path") else {
+        return;
+    };
+    let path = many_sided(10_000);
+    let draw = |painter: &mut FramePainter| {
+        painter.save();
+        painter.translate(Offset::new(100.0, 100.0));
+        painter.draw_path(&path, &translucent());
+        painter.restore();
+    };
+    *bench.painter.edge_policy_mut() = pinned(EdgeShape::Rects);
+    let clear = wgpu::LoadOp::Clear(wgpu::Color::WHITE);
+    let baked = bench.frame(clear, &draw);
+    let baked_pixels = bench.pixels();
+    bench.frame(clear, &draw);
+    let resident = bench.frame(clear, &draw);
+    assert_eq!(baked.resolved_bytes, u64::from(SIZE * SIZE * 4));
+    assert_eq!(resident.resolved_bytes, 128 * 128 * 4);
+    assert_same("a dense path", &baked_pixels, &bench.pixels());
 }
 
 /// The caret of a partial frame that repaints most of its window.
@@ -412,7 +519,7 @@ fn a_partial_frame_bounds_its_samples_to_the_edges_in_its_damage() {
     let mut capture = renderer.retained_capture((SIZE, SIZE)).expect("a capture");
     capture.require_intermediate();
     let mut partial = |shape| {
-        capture.pin_edge_shape(shape);
+        *capture.edge_policy_mut() = pinned(shape);
         capture.mark_full_repaint();
         capture
             .render_scene(&window_scene(Color::BLACK))

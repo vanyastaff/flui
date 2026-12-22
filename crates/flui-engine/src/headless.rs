@@ -1387,10 +1387,10 @@ impl RetainedCapture {
         self.frame.mark_dirty(rect, self.size);
     }
 
-    /// As [`FramePainter::pin_edge_shape`].
+    /// As [`FramePainter::edge_policy_mut`].
     #[cfg(feature = "testing")]
-    pub(crate) fn pin_edge_shape(&mut self, shape: crate::replay::edge_rects::EdgeShape) {
-        self.painter.pin_edge_shape(shape);
+    pub(crate) fn edge_policy_mut(&mut self) -> &mut crate::replay::edge_rects::EdgePolicy {
+        self.painter.edge_policy_mut()
     }
 
     /// As [`FrameProtocol::pin_region_shape`](crate::frame::protocol::FrameProtocol::pin_region_shape).

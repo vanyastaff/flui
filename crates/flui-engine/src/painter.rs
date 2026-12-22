@@ -1457,10 +1457,10 @@ impl FramePainter {
         &self.replay_resources
     }
 
-    /// Draws every pass with tessellated edges in `shape` from now on.
+    /// Where passes with tessellated edges draw at four samples from now on.
     #[cfg(feature = "testing")]
-    pub(crate) fn pin_edge_shape(&mut self, shape: crate::replay::edge_rects::EdgeShape) {
-        self.replay.edges.shape = shape;
+    pub(crate) fn edge_policy_mut(&mut self) -> &mut crate::replay::edge_rects::EdgePolicy {
+        &mut self.replay.edges
     }
 
     #[cfg(all(test, feature = "testing"))]

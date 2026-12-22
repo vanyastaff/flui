@@ -63,7 +63,8 @@ pub(crate) struct ClipReplayState {
     disabled_clip_buffer: wgpu::Buffer,
     /// Keyed by the uniform size, the attachment origin and the bits of the
     /// output headroom: every input of [`viewport_uniform`].
-    unclipped_bindings: SmallLru<((u32, u32), AttachmentOrigin, u32), wgpu::BindGroup, 8>,
+    /// A pass takes one for its target and one for each rect it is bounded to.
+    unclipped_bindings: SmallLru<((u32, u32), AttachmentOrigin, u32), wgpu::BindGroup, 32>,
     // Every cached mask is produced earlier in the same submit encoder. One
     // clip can hold masks over different crops, and crops its interior holds
     // whole; a request reuses any whose crop contains its own and answers it
@@ -1080,7 +1081,7 @@ mod clip_state_tests {
     };
 
     #[test]
-    fn clip_replay_state_caches_eight_unclipped_bindings_and_reclaims_tape() {
+    fn clip_replay_state_caches_32_unclipped_bindings_and_reclaims_tape() {
         let (device, queue) = crate::tests::support::noop_device_and_queue();
         let pipelines = PipelineSet::new(
             PipelineDevice::uncached(&device),
@@ -1091,8 +1092,8 @@ mod clip_state_tests {
         let mut pool = TexturePool::with_capacity(Arc::clone(&device), 8);
         let mut replay = GpuReplay::new(&device, &pipelines, 64, 64);
 
-        let mut bindings = Vec::with_capacity(8);
-        for i in 0..8_u32 {
+        let mut bindings = Vec::with_capacity(32);
+        for i in 0..32_u32 {
             replay.uniform_size = (64 + i * 8, 64);
             replay.attachment_origin = AttachmentOrigin::ROOT;
             bindings.push(
@@ -1109,11 +1110,11 @@ mod clip_state_tests {
             .expect("slot 0 hit");
         assert_eq!(hit_0, bindings[0]);
 
-        // Insert a 9th size (`256x64`), evicting LRU slot 1 (`72x64`).
-        replay.uniform_size = (256, 64);
+        // Insert a 33rd size (`512x64`), evicting LRU slot 1 (`72x64`).
+        replay.uniform_size = (512, 64);
         let _ = replay
             .prepare_unclipped_binding(&device, &pipelines, &mut resources)
-            .expect("9th binding");
+            .expect("33rd binding");
 
         replay.uniform_size = (64, 64);
         assert_eq!(

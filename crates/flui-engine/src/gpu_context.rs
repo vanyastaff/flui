@@ -1186,7 +1186,7 @@ impl GpuContext {
     #[cfg(feature = "testing")]
     pub(crate) fn pin_edge_shape(&mut self, shape: crate::replay::edge_rects::EdgeShape) {
         if let Some(painter) = &mut self.painter {
-            painter.pin_edge_shape(shape);
+            painter.edge_policy_mut().shape = shape;
         }
     }
 

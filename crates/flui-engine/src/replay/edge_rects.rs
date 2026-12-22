@@ -16,7 +16,7 @@ use smallvec::SmallVec;
 use crate::{
     pixel_space::{AttachmentOrigin, RootRect},
     record::{
-        command_ir::{DrawRun, DrawSegment, ScissorRect, spans_within},
+        command_ir::{DrawRun, DrawSegment, GradientRun, ScissorRect, spans_within},
         path_cache::PathCache,
     },
     replay::sample_pass::partial_attachment_size,
@@ -39,12 +39,13 @@ pub(crate) enum EdgeShape {
 impl EdgeShape {
     /// The whole target on an adapter that keeps a transient attachment in
     /// tile memory: its four samples cost no bandwidth there, and a second
-    /// pass costs a load and a store of the target.
+    /// pass costs a load and a store of the target. An adapter that does not
+    /// say (WebGPU, GLES) may be one.
     pub(crate) fn on(adapter: &wgpu::AdapterInfo) -> Self {
-        if adapter.transient_saves_memory == Some(true) {
-            Self::Whole
-        } else {
+        if adapter.transient_saves_memory == Some(false) {
             Self::Cheaper
+        } else {
+            Self::Whole
         }
     }
 
@@ -79,7 +80,7 @@ impl RectCost {
     };
 
     /// On a GPU that shares the system's memory, and on a software one.
-    const SHARED_MEMORY: Self = Self {
+    pub(crate) const SHARED_MEMORY: Self = Self {
         pass: 100_000,
         texel: 2,
     };
@@ -129,6 +130,7 @@ struct Bounds {
 }
 
 impl Bounds {
+    /// The box of `points`; one that is not finite makes an edge of it so.
     fn of(points: impl IntoIterator<Item = [f32; 2]>) -> Self {
         points.into_iter().fold(
             Self {
@@ -137,11 +139,15 @@ impl Bounds {
                 right: f32::NEG_INFINITY,
                 bottom: f32::NEG_INFINITY,
             },
-            |b, [x, y]| Self {
-                left: b.left.min(x),
-                top: b.top.min(y),
-                right: b.right.max(x),
-                bottom: b.bottom.max(y),
+            |b, [x, y]| {
+                let x = if x.is_nan() { f32::INFINITY } else { x };
+                let y = if y.is_nan() { f32::INFINITY } else { y };
+                Self {
+                    left: b.left.min(x),
+                    top: b.top.min(y),
+                    right: b.right.max(x),
+                    bottom: b.bottom.max(y),
+                }
             },
         )
     }
@@ -156,6 +162,8 @@ pub(crate) struct EdgeRects {
     last: usize,
     whole: DamageRect,
     origin: AttachmentOrigin,
+    /// The size of the target, which bounds a rect's attachment.
+    size: (u32, u32),
     limit: u64,
     cost: RectCost,
 }
@@ -163,6 +171,11 @@ pub(crate) struct EdgeRects {
 impl EdgeRects {
     /// The most rects one pass is bounded to.
     pub(crate) const MAX: usize = 4;
+
+    /// The most triangles one pass is searched for: past it the walk costs the
+    /// frame more than a rect may save, and the pass draws whole. A path drawn
+    /// again unchanged is one box, its resident mesh's, however large.
+    const MAX_TRIANGLES: usize = 8192;
 
     /// The rects a pass over `segment.runs[runs]` bounds its four samples to,
     /// in the texels of a target whose texel (0, 0) is root pixel `origin` and
@@ -174,18 +187,29 @@ impl EdgeRects {
         segment: &DrawSegment,
         runs: Range<usize>,
         path_cache: Option<&PathCache>,
+        size: (u32, u32),
         whole: DamageRect,
         origin: AttachmentOrigin,
     ) -> Option<Self> {
         let mut plan = Self {
             rects: SmallVec::new(),
             last: 0,
+            size,
             whole,
             origin,
             limit: policy.shape.limit(whole),
             cost: policy.cost,
         };
+        let mut triangles = 0;
         for run in &segment.runs[runs] {
+            if let DrawRun::Tess(range) = &run.kind {
+                for batch in &segment.tess_batches[range.clone()] {
+                    triangles += batch.index_count as usize / 3;
+                }
+                if triangles > Self::MAX_TRIANGLES {
+                    return None;
+                }
+            }
             plan.add_run(segment, &run.kind, path_cache)?;
         }
         plan.merge_neighbours();
@@ -238,51 +262,24 @@ impl EdgeRects {
                 }
                 Some(())
             }
-            DrawRun::LinearGradient(range) => {
-                for (piece, run) in spans_within(&segment.linear_gradient_runs, range.clone()) {
-                    if run.mesh.is_some() {
-                        for inst in &segment.linear_gradient_batch.instances[piece] {
-                            self.add_quad(
-                                inst.bounds,
-                                inst.transform,
-                                inst.transform_translate,
-                                run.scissor,
-                            )?;
-                        }
-                    }
-                }
-                Some(())
-            }
-            DrawRun::RadialGradient(range) => {
-                for (piece, run) in spans_within(&segment.radial_gradient_runs, range.clone()) {
-                    if run.mesh.is_some() {
-                        for inst in &segment.radial_gradient_batch.instances[piece] {
-                            self.add_quad(
-                                inst.bounds,
-                                inst.transform,
-                                inst.transform_translate,
-                                run.scissor,
-                            )?;
-                        }
-                    }
-                }
-                Some(())
-            }
-            DrawRun::SweepGradient(range) => {
-                for (piece, run) in spans_within(&segment.sweep_gradient_runs, range.clone()) {
-                    if run.mesh.is_some() {
-                        for inst in &segment.sweep_gradient_batch.instances[piece] {
-                            self.add_quad(
-                                inst.bounds,
-                                inst.transform,
-                                inst.transform_translate,
-                                run.scissor,
-                            )?;
-                        }
-                    }
-                }
-                Some(())
-            }
+            DrawRun::LinearGradient(range) => self.add_gradient_meshes(
+                &segment.linear_gradient_runs,
+                range,
+                &segment.linear_gradient_batch.instances,
+                |quad| (quad.bounds, quad.transform, quad.transform_translate),
+            ),
+            DrawRun::RadialGradient(range) => self.add_gradient_meshes(
+                &segment.radial_gradient_runs,
+                range,
+                &segment.radial_gradient_batch.instances,
+                |quad| (quad.bounds, quad.transform, quad.transform_translate),
+            ),
+            DrawRun::SweepGradient(range) => self.add_gradient_meshes(
+                &segment.sweep_gradient_runs,
+                range,
+                &segment.sweep_gradient_batch.instances,
+                |quad| (quad.bounds, quad.transform, quad.transform_translate),
+            ),
             DrawRun::Rect(_)
             | DrawRun::EllipticalRect(_)
             | DrawRun::Circle(_)
@@ -294,21 +291,32 @@ impl EdgeRects {
         }
     }
 
-    /// Adds the quad a gradient mesh lies in.
-    fn add_quad(
+    /// Adds the quads the meshes among `runs` lie in; `quad` reads an
+    /// instance's box, linear map and translation.
+    fn add_gradient_meshes<I>(
         &mut self,
-        [left, top, width, height]: [f32; 4],
-        [m11, m12, m21, m22]: [f32; 4],
-        [tx, ty, _, _]: [f32; 4],
-        scissor: ScissorRect,
+        runs: &[GradientRun],
+        range: &Range<usize>,
+        instances: &[I],
+        quad: impl Fn(&I) -> ([f32; 4], [f32; 4], [f32; 4]),
     ) -> Option<()> {
-        let Some(scissor) = self.cut(scissor) else {
-            return Some(());
-        };
-        let (right, bottom) = (left + width, top + height);
-        let corners = [[left, top], [right, top], [left, bottom], [right, bottom]]
-            .map(|[x, y]| [m11 * x + m21 * y + tx, m12 * x + m22 * y + ty]);
-        self.add(Bounds::of(corners), scissor)
+        for (piece, run) in spans_within(runs, range.clone()) {
+            if run.mesh.is_none() {
+                continue;
+            }
+            let Some(scissor) = self.cut(run.scissor) else {
+                continue;
+            };
+            for instance in &instances[piece] {
+                let ([left, top, width, height], [m11, m12, m21, m22], [tx, ty, ..]) =
+                    quad(instance);
+                let (right, bottom) = (left + width, top + height);
+                let corners = [[left, top], [right, top], [left, bottom], [right, bottom]]
+                    .map(|[x, y]| [m11 * x + m21 * y + tx, m12 * x + m22 * y + ty]);
+                self.add(Bounds::of(corners), scissor)?;
+            }
+        }
+        Some(())
     }
 
     /// The texels of `whole` a draw under `scissor` can write.
@@ -373,8 +381,7 @@ impl EdgeRects {
     }
 
     fn cost_of(&self, rect: DamageRect) -> u64 {
-        self.cost
-            .of(rect, (self.whole.right(), self.whole.bottom()))
+        self.cost.of(rect, self.size)
     }
 
     /// Joins each two rects one pass covers for no more than two.
@@ -417,6 +424,7 @@ mod tests {
             last: 0,
             whole: texels(0.0, 0.0, f64::from(size.0), f64::from(size.1), size),
             origin: AttachmentOrigin::new(0, 0),
+            size,
             limit: policy
                 .shape
                 .limit(texels(0.0, 0.0, f64::from(size.0), f64::from(size.1), size)),
@@ -434,7 +442,9 @@ mod tests {
     }
 
     fn on(device_type: wgpu::DeviceType) -> EdgePolicy {
-        EdgePolicy::on(&wgpu::AdapterInfo::new(device_type, wgpu::Backend::Vulkan))
+        let mut adapter = wgpu::AdapterInfo::new(device_type, wgpu::Backend::Vulkan);
+        adapter.transient_saves_memory = Some(false);
+        EdgePolicy::on(&adapter)
     }
 
     /// The rects of icons of `side` px at `places` in a window of `size`.
@@ -508,30 +518,65 @@ mod tests {
         assert_eq!(rects_of(on(DiscreteGpu), UHD, 24.0, &spread), None);
     }
 
-    /// An adapter whose transient attachments stay in tile memory keeps one
-    /// pass over the whole target.
+    /// An adapter whose transient attachments stay in tile memory, or that
+    /// does not say whether they do, keeps one pass over the whole target.
     #[test]
     fn a_tile_memory_adapter_keeps_the_whole_target() {
         let mut adapter =
             wgpu::AdapterInfo::new(wgpu::DeviceType::IntegratedGpu, wgpu::Backend::Metal);
-        assert_eq!(EdgeShape::on(&adapter), EdgeShape::Cheaper);
-        adapter.transient_saves_memory = Some(false);
-        assert_eq!(EdgeShape::on(&adapter), EdgeShape::Cheaper);
-        adapter.transient_saves_memory = Some(true);
-        assert_eq!(EdgeShape::on(&adapter), EdgeShape::Whole);
+        for (saves, shape) in [
+            (Some(true), EdgeShape::Whole),
+            (None, EdgeShape::Whole),
+            (Some(false), EdgeShape::Cheaper),
+        ] {
+            adapter.transient_saves_memory = saves;
+            assert_eq!(EdgeShape::on(&adapter), shape, "{saves:?}");
+        }
     }
 
-    /// A vertex that is not a number bounds nothing, so the pass draws whole.
+    /// A vertex that is not finite has no place, so the pass draws whole.
     #[test]
     fn a_non_finite_edge_bounds_no_rect() {
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            for vertex in [[bad, 4.0], [4.0, bad]] {
+                let mut plan = planner(on(wgpu::DeviceType::IntegratedGpu), (1920, 1080));
+                let whole = plan.whole;
+                let bounds = Bounds::of([[0.0, 0.0], vertex, [8.0, 8.0]]);
+                assert_eq!(plan.add(bounds, whole), None, "{vertex:?}");
+            }
+        }
+    }
+
+    /// Two rects that grow towards each other become one once it costs less.
+    #[test]
+    fn rects_that_grow_together_are_joined() {
         let mut plan = planner(on(wgpu::DeviceType::IntegratedGpu), (1920, 1080));
         let whole = plan.whole;
-        let bounds = Bounds {
-            left: 0.0,
-            top: 0.0,
-            right: f32::INFINITY,
-            bottom: 8.0,
-        };
-        assert_eq!(plan.add(bounds, whole), None);
+        for left in [0.0, 900.0, 700.0] {
+            let icon = Bounds::of([[left, 0.0], [left + 64.0, 64.0]]);
+            plan.add(icon, whole).expect("three icons cost less");
+        }
+        assert_eq!(plan.rects().len(), 2, "precondition: two rects held apart");
+        plan.merge_neighbours();
+        assert_eq!(
+            plan.rects(),
+            [texels(0.0, 0.0, 964.0, 64.0, (1920, 1080))],
+            "one rect over the three"
+        );
+    }
+
+    /// A scissor is in root pixels and a rect in the target's texels: one that
+    /// starts before the target loses the part outside it.
+    #[test]
+    fn a_scissor_is_cut_in_the_targets_own_texels() {
+        let size = (300, 300);
+        let mut plan = planner(on(wgpu::DeviceType::IntegratedGpu), size);
+        plan.origin = AttachmentOrigin::new(1000, 2000);
+        assert_eq!(
+            plan.cut(Some(RootRect::new(990, 2010, 50, 20))),
+            Some(texels(0.0, 10.0, 40.0, 20.0, size))
+        );
+        assert_eq!(plan.cut(Some(RootRect::new(0, 0, 300, 300))), None);
+        assert_eq!(plan.cut(None), Some(plan.whole));
     }
 }

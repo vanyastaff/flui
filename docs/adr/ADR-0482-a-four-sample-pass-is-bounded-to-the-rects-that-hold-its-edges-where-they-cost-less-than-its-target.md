@@ -57,7 +57,7 @@ tessellated edges, and once more at four samples over each rect, in a `PartialFo
 attachment of the rect rounded up to 64 px, resolved into a pool scratch whose rect is copied into
 the target). Every rect is seeded from the target before the one-sample pass, or cleared when the
 pass clears, so a rect blends its runs once, over what the target held before them. A rect whose
-attachment the ledger refuses counts a downgrade, and the one-sample pass then draws the
+attachment or scratch the ledger refuses counts a downgrade, and the one-sample pass then draws the
 tessellated runs too, aliased, as ADR-0454's downgrade does. A pass whose edges are all cut away
 opens no four-sample pass.
 
@@ -70,11 +70,15 @@ frame).
 | `DeviceType::DiscreteGpu` | 3 000 000 | 4 |
 | every other type | 100 000 | 2 |
 
-**The whole target stays** where `AdapterInfo::transient_saves_memory` is `Some(true)`
-(`EdgeShape::on`): the four samples live in tile memory there, and a second pass costs a load and a
-store of the target. It also stays for a target the rects cannot be copied into or seeded from, a
-format without four samples, and an edge whose box is not known (a non-finite vertex, a resident
-mesh the cache no longer holds).
+**The whole target stays** unless `AdapterInfo::transient_saves_memory` is `Some(false)`
+(`EdgeShape::on`): where the four samples live in tile memory a second pass costs a load and a
+store of the target, and WebGPU and GLES do not say. It also stays for:
+
+- a target the rects cannot be copied into or seeded from, and a format without four samples;
+- an edge whose box is not known (a non-finite vertex, a resident mesh the cache no longer holds);
+- a pass of more than 8192 triangles drawn from CPU vertices (`EdgeRects::MAX_TRIANGLES`), whose walk
+  costs more than it saves; a resident mesh is one box, however large;
+- a run whose blend replay draws in a pass of its own (`replay/flush/coverage.rs`).
 
 ### Consequences
 
@@ -85,11 +89,15 @@ mesh the cache no longer holds).
   65 536 B in `Rgba8Unorm`, instead of 132 710 400 B at 3840x2160.
 - Bad, because the pass's runs are encoded once for the target and once for each rect, 20 to 25 us
   of CPU time a rect in the bench below.
-- Bad, because a rect needs a scratch to resolve into, where a whole-target pass that clears needs
-  none: the ledger's refusal of that scratch refuses the frame, as ADR-0454 §3 has it for a seed.
+- Bad, because a clipped pass resolves its clip masks once for the target and once for each rect.
+- Bad, because an attachment and its scratches are found by their exact size: a path whose box grows
+  creates them again at each 64 px step, where a whole-target attachment is created once.
+- Bad, because a browser and a GLES device keep the whole target, an integrated desktop GPU there
+  included.
 - Bad, because the weights are fitted on two GPUs, and an adapter's type stands for its bandwidth.
 - Neutral, because a rotated image quad takes the sample mask's coverage at its edge only where it
   crosses a rect; outside, it is drawn as in a pass without a path.
+- Neutral, because a gradient's dither pattern starts at a rect's corner inside it, within 1/255.
 
 ### Confirmation
 
@@ -100,10 +108,13 @@ mesh the cache no longer holds).
   (`crates/flui-engine/src/tests/edge_rects_readback.rs`) hold the pixels to a whole-target pass
   within 1/255, for each kind of tessellated run, clips, blend modes, a loading pass, a group's own
   target and a partial frame, and the resolved bytes below it.
-- `a_refused_rect_draws_its_edges_at_one_sample` and
-  `edges_outside_the_target_open_no_four_sample_pass`, in the same module, hold the two exits.
-- `a_pass_takes_the_shape_measured_faster`, `a_tile_memory_adapter_keeps_the_whole_target` and
-  `a_non_finite_edge_bounds_no_rect` (`crates/flui-engine/src/replay/edge_rects.rs`) hold the price.
+- `a_refused_rect_draws_its_edges_at_one_sample`, `a_refused_scratch_draws_its_edges_at_one_sample`,
+  `a_dense_path_is_bounded_once_its_mesh_is_resident` and
+  `edges_outside_the_target_open_no_four_sample_pass`, in the same module, hold the exits.
+- `a_pass_takes_the_shape_measured_faster`, `rects_that_grow_together_are_joined`,
+  `a_scissor_is_cut_in_the_targets_own_texels`, `a_tile_memory_adapter_keeps_the_whole_target` and
+  `a_non_finite_edge_bounds_no_rect` (`crates/flui-engine/src/replay/edge_rects.rs`) hold the rects and
+  their price.
 - `crates/flui-engine/benches/edge_rects.rs` compares the two shapes and the engine's choice.
   Measured on 2026-12-21 on Windows 11 under Direct3D 12, a full frame that clears, 400 rects under
   the icons, medians of 40 interleaved rounds, CPU plus GPU time in microseconds:

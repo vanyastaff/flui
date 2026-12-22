@@ -551,7 +551,7 @@ fn a_faulted_retained_frame_clears_valid_and_recovers_with_a_full_frame() {
 
 /// Regression test: a clipped partial four-sample segment defers `ROOT` clip
 /// compilation and deduplicates shared `(clip, covers)` snapshots inside
-/// `prepare_partial_pass_bindings`, so it does not double-compile clip masks
+/// `prepare_rect_bindings`, so it does not double-compile clip masks
 /// (ADR-0454 §3, ADR-0464 §4).
 #[test]
 fn a_clipped_partial_four_sample_frame_compiles_its_clip_mask_once() {
