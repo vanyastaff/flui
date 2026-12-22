@@ -2166,6 +2166,13 @@ resolved once from the configured axis, `reverse` and the ambient `Directionalit
 scrollable orients its gestures by the same value. `standard_scroll_views_scroll_themselves`
 drags and wheels each of them, forward and reversed, with no `Scrollable` of the caller's.
 
+`SingleChildScrollView` is as large as its child, as far as its parent allows, on both axes: its
+viewport is `RenderSingleChildViewport`, which measures the one box before it sizes itself
+([a viewport over one box takes the box's size](../flui-objects/ARCHITECTURE.md#a-viewport-over-one-box-takes-the-boxs-size)).
+So it is a row of a `ListView`, whose rows are measured with no bound along the list, or a child of a
+`Column`, with no `SizedBox` around it. The views over slivers fill a bounded parent and refuse an
+unbounded cross axis; `shrink_wrap` lifts the bound on their main axis alone.
+
 ### A scroll view asks its `ScrollBehavior` what its configuration leaves open
 
 `ScrollViewConfig` holds only what the author said: `physics` and `devices` are `None` until a

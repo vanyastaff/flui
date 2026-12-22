@@ -5,11 +5,11 @@
 [replace_one_of_3000_equal_rows]
 allocated_bytes = 1865917
 allocations = 3159
-builds_run = 25
+builds_run = 24
 damage_full = 0
 damage_rects = 1
 elements_mounted = 4
-elements_rebuilt = 25
+elements_rebuilt = 24
 elements_unmounted = 4
 frames_produced = 1
 hit_test_nodes_visited = 0
@@ -18,8 +18,8 @@ layers_produced = 2
 layers_reused = 30
 layout_passes = 1
 layout_roots = 3
-nodes_laid_out = 5
-nodes_painted = 65
+nodes_laid_out = 4
+nodes_painted = 64
 paragraphs_shaped = 1
 reallocations = 30
 render_objects_created = 2

@@ -1,0 +1,336 @@
+//! `RenderSingleChildViewport`: the viewport over one box, sized to that box
+//! within its parent's constraints.
+//!
+//! The two viewports beside it scroll slivers, and a sliver is told its cross
+//! extent before it lays out, so each of them needs a bounded cross axis and
+//! `RenderViewport` a bounded main one. A box can be measured first. This
+//! viewport lays its child out unbounded along the scroll axis, under its own
+//! constraints across it, and takes the child's size as far as its parent
+//! allows: on an axis the parent leaves unbounded (the height of a list's row,
+//! the width of a row's cell) it is as large as its content, and there is
+//! nothing to scroll along it.
+
+use flui_foundation::Single;
+use flui_foundation::geometry::{Axis, Offset, Point, Rect, Size};
+use flui_foundation::inspect::{Fields, Inspect, Unit};
+use flui_painting::paint::Clip;
+use flui_rendering::{
+    RenderResult, RenderUpdateImpact,
+    constraints::{AxisDirection, BoxConstraints},
+    context::{BoxDryLayoutContext, BoxIntrinsicsContext, BoxLayoutContext, PaintContext},
+    parent_data::BoxParentData,
+    pipeline::LocalRenderInvalidationHandle,
+    traits::{RenderBox, SemanticsClip},
+    view::{ScrollPosition, ViewportLayout as _, ViewportOffset},
+};
+
+use super::core::{DEFAULT_CACHE_EXTENT, grow_along_axis};
+use super::subscribed_offset::SubscribedOffset;
+use crate::shown::OverflowClip;
+
+/// A box that shows a window into one larger box and scrolls it by a
+/// [`ViewportOffset`].
+///
+/// Its size is the child's, constrained by its parent, on both axes; without a
+/// child it is the smallest its parent allows. The child is free to be any size
+/// along the scroll axis, and what does not fit is what there is to scroll.
+///
+/// It answers no baseline: the child's would move in a baseline-aligned parent
+/// as the content scrolls.
+#[derive(Debug)]
+pub struct RenderSingleChildViewport<O = ScrollPosition> {
+    axis_direction: AxisDirection,
+    scroll: SubscribedOffset<O>,
+    /// The scroll offset the last layout placed the child at.
+    scroll_offset: f64,
+    /// Whether paint and the paint clip cut the child to this box.
+    overflow: OverflowClip,
+}
+
+impl RenderSingleChildViewport<ScrollPosition> {
+    /// Creates a viewport with a fixed offset at zero.
+    #[inline]
+    #[must_use]
+    pub fn new(axis_direction: AxisDirection) -> Self {
+        Self::with_offset(axis_direction, ScrollPosition::fixed(0.0))
+    }
+}
+
+impl<O: ViewportOffset + 'static> RenderSingleChildViewport<O> {
+    /// Creates a viewport that shows its child at `offset`.
+    #[inline]
+    #[must_use]
+    pub const fn with_offset(axis_direction: AxisDirection, offset: O) -> Self {
+        Self {
+            axis_direction,
+            scroll: SubscribedOffset::new(offset),
+            scroll_offset: 0.0,
+            overflow: OverflowClip::new(),
+        }
+    }
+
+    /// Returns the viewport offset object.
+    #[inline]
+    #[must_use]
+    pub const fn offset(&self) -> &O {
+        &self.scroll.offset
+    }
+
+    /// Replaces the viewport offset object wholesale. See
+    /// [`RenderViewport::set_offset`](super::RenderViewport::set_offset) for
+    /// the identity-check contract a caller injecting an external offset must
+    /// follow, and for the attached-listener re-registration this shares.
+    #[inline]
+    pub fn set_offset(&mut self, offset: O) -> RenderUpdateImpact {
+        self.scroll.replace(offset)
+    }
+
+    /// Sets the direction the content extends in from its scroll origin.
+    #[inline]
+    pub fn set_axis_direction(&mut self, axis_direction: AxisDirection) -> RenderUpdateImpact {
+        if self.axis_direction == axis_direction {
+            return RenderUpdateImpact::NONE;
+        }
+        self.axis_direction = axis_direction;
+        RenderUpdateImpact::LAYOUT
+    }
+
+    fn main_axis_extent(&self, size: Size) -> f64 {
+        match self.axis_direction.axis() {
+            Axis::Horizontal => size.width,
+            Axis::Vertical => size.height,
+        }
+    }
+
+    /// The child's constraints: this box's own across the scroll axis, none
+    /// along it.
+    fn content_constraints(&self, constraints: &BoxConstraints) -> BoxConstraints {
+        match self.axis_direction.axis() {
+            Axis::Horizontal => BoxConstraints::new(
+                0.0,
+                f64::INFINITY,
+                constraints.min_height,
+                constraints.max_height,
+            ),
+            Axis::Vertical => BoxConstraints::new(
+                constraints.min_width,
+                constraints.max_width,
+                0.0,
+                f64::INFINITY,
+            ),
+        }
+    }
+
+    /// Where a child of size `content` stands in a box of size `size` when it
+    /// is scrolled by `pixels`: a reverse axis measures from the far edge.
+    fn content_offset(&self, pixels: f64, content: Size, size: Size) -> Offset {
+        match self.axis_direction {
+            AxisDirection::TopToBottom => Offset::new(0.0, -pixels),
+            AxisDirection::BottomToTop => Offset::new(0.0, pixels + size.height - content.height),
+            AxisDirection::LeftToRight => Offset::new(-pixels, 0.0),
+            AxisDirection::RightToLeft => Offset::new(pixels + size.width - content.width, 0.0),
+        }
+    }
+
+    /// Lays the child out and publishes what there is to scroll; returns this
+    /// box's size with whether the child leaves it.
+    fn lay_out(
+        &mut self,
+        ctx: &mut BoxLayoutContext<'_, Single, BoxParentData>,
+    ) -> RenderResult<(Size, bool)> {
+        let constraints = *ctx.constraints();
+        let mut proposal = self.scroll.offset.begin_layout();
+        let content = if ctx.has_children() {
+            ctx.layout_child(0, self.content_constraints(&constraints))?
+        } else {
+            Size::ZERO
+        };
+        let size = constraints.constrain(content);
+
+        // A stand-in, or a child still being built, does not have the
+        // content's extent: published, it would clamp the user's offset to a
+        // place the real content never had. The offset keeps the extents it
+        // has until the child lays out for real. The child is laid out the
+        // same at every offset, so one these dimensions move needs no second
+        // pass.
+        if !ctx.descendant_layout_degraded() {
+            let viewport_extent = self.main_axis_extent(size);
+            // Published while the child is being built too: a builder behind a
+            // relayout boundary does not lay this viewport out again, and the
+            // round of listeners a new extent asks for does.
+            let _ = proposal.apply_viewport_dimension(viewport_extent);
+            if !ctx.descendant_layout_provisional() {
+                let left_to_scroll = self.main_axis_extent(content) - viewport_extent;
+                let _ = proposal.apply_content_dimensions(0.0, left_to_scroll.max(0.0));
+            }
+        }
+        self.scroll.offset.accept_layout(proposal)?;
+
+        self.scroll_offset = self.scroll.offset.pixels();
+        if !ctx.has_children() {
+            return Ok((size, false));
+        }
+        let place = self.content_offset(self.scroll_offset, content, size);
+        ctx.position_child(0, place);
+        Ok((size, OverflowClip::leaves(size, place, content)))
+    }
+
+    /// The height to ask the child's intrinsic width at. Across the scroll
+    /// axis it is none: layout gives the child no extent along that axis, so
+    /// the extent this box would have there does not wrap the content.
+    fn extent_for_width(&self, height: f64) -> f64 {
+        match self.axis_direction.axis() {
+            Axis::Horizontal => height,
+            Axis::Vertical => f64::INFINITY,
+        }
+    }
+
+    /// The width to ask the child's intrinsic height at, by the rule of
+    /// [`extent_for_width`](Self::extent_for_width).
+    fn extent_for_height(&self, width: f64) -> f64 {
+        match self.axis_direction.axis() {
+            Axis::Horizontal => f64::INFINITY,
+            Axis::Vertical => width,
+        }
+    }
+}
+
+impl Default for RenderSingleChildViewport<ScrollPosition> {
+    fn default() -> Self {
+        Self::new(AxisDirection::TopToBottom)
+    }
+}
+
+impl<O: ViewportOffset + 'static> Inspect for RenderSingleChildViewport<O> {
+    fn kind(&self) -> &'static str {
+        "RenderSingleChildViewport"
+    }
+
+    fn kind_args(&self, args: &mut dyn FnMut(&'static str)) {
+        args(std::any::type_name::<O>());
+    }
+
+    fn inspect(&self, out: &mut Fields<'_>) {
+        out.field("axis_direction", &self.axis_direction);
+    }
+}
+
+impl<O: ViewportOffset + 'static> RenderBox for RenderSingleChildViewport<O> {
+    type Arity = Single;
+    type ParentData = BoxParentData;
+
+    /// The default `hit_test` misses outside the size before anything else,
+    /// and the type has no hit-test transform or expanded hit area (ADR-0440).
+    const HIT_TEST_STAYS_IN_SIZE: bool = true;
+
+    /// A repaint boundary (ADR-0441): its content records apart from the
+    /// boundary above it, so a repaint outside the scroll view neither walks
+    /// nor composes the child it holds.
+    fn is_repaint_boundary(&self) -> bool {
+        true
+    }
+
+    fn inspect_layout(&self, out: &mut Fields<'_>) {
+        out.field("scroll_offset", &self.scroll_offset)
+            .unit(Unit::LogicalPx);
+    }
+
+    // `SubscribedOffset` holds the offset subscription, the same for every
+    // viewport.
+    fn attach(&mut self, handle: LocalRenderInvalidationHandle) {
+        self.scroll.attach(handle);
+    }
+
+    fn detach(&mut self) {
+        self.scroll.detach();
+    }
+
+    fn perform_layout(
+        &mut self,
+        ctx: &mut BoxLayoutContext<'_, Single, Self::ParentData>,
+    ) -> RenderResult<Size> {
+        self.overflow.begin();
+        let laid_out = self.lay_out(ctx);
+        self.overflow.commit(ctx, laid_out)
+    }
+
+    fn compute_min_intrinsic_width(
+        &self,
+        height: f64,
+        ctx: &mut BoxIntrinsicsContext<'_>,
+    ) -> RenderResult<f64> {
+        if ctx.child_count() == 0 {
+            return Ok(0.0);
+        }
+        ctx.child_min_intrinsic_width(0, self.extent_for_width(height))
+    }
+
+    fn compute_max_intrinsic_width(
+        &self,
+        height: f64,
+        ctx: &mut BoxIntrinsicsContext<'_>,
+    ) -> RenderResult<f64> {
+        if ctx.child_count() == 0 {
+            return Ok(0.0);
+        }
+        ctx.child_max_intrinsic_width(0, self.extent_for_width(height))
+    }
+
+    fn compute_min_intrinsic_height(
+        &self,
+        width: f64,
+        ctx: &mut BoxIntrinsicsContext<'_>,
+    ) -> RenderResult<f64> {
+        if ctx.child_count() == 0 {
+            return Ok(0.0);
+        }
+        ctx.child_min_intrinsic_height(0, self.extent_for_height(width))
+    }
+
+    fn compute_max_intrinsic_height(
+        &self,
+        width: f64,
+        ctx: &mut BoxIntrinsicsContext<'_>,
+    ) -> RenderResult<f64> {
+        if ctx.child_count() == 0 {
+            return Ok(0.0);
+        }
+        ctx.child_max_intrinsic_height(0, self.extent_for_height(width))
+    }
+
+    fn compute_dry_layout(
+        &self,
+        constraints: BoxConstraints,
+        ctx: &mut BoxDryLayoutContext<'_>,
+    ) -> RenderResult<Size> {
+        if ctx.child_count() == 0 {
+            return Ok(constraints.smallest());
+        }
+        let content = ctx.child_dry_layout(0, self.content_constraints(&constraints))?;
+        Ok(constraints.constrain(content))
+    }
+
+    fn paint(&self, ctx: &mut PaintContext<'_, Single>) {
+        if let Some(bounds) = self.overflow.clip(Clip::HardEdge, ctx.size()) {
+            ctx.with_clip_rect(bounds, Clip::HardEdge, PaintContext::<Single>::paint_child);
+        } else {
+            ctx.paint_child();
+        }
+    }
+
+    fn describe_approximate_paint_clip(&self, _child_slot: usize, size: Size) -> Option<Rect> {
+        self.overflow.clip(Clip::HardEdge, size)
+    }
+
+    /// This box grown along the scroll axis by the cache extent a
+    /// [`RenderViewport`](super::RenderViewport) keeps by default, so what
+    /// assistive technology reaches past the edge is the same in every scroll
+    /// view.
+    fn describe_semantics_clip(&self, _child_slot: usize, size: Size) -> Option<SemanticsClip> {
+        Some(SemanticsClip::ScrollCache(grow_along_axis(
+            Rect::from_origin_size(Point::ZERO, size),
+            self.axis_direction.axis(),
+            DEFAULT_CACHE_EXTENT,
+        )))
+    }
+}

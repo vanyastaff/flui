@@ -16,8 +16,9 @@ recorded so far.
 |---|---|---|
 | `RenderSliverFixedExtentList` | [`src/sliver/sliver_fixed_extent_list.rs`](src/sliver/sliver_fixed_extent_list.rs) | Index math + request-strategy retain band; see mapping decision below. |
 | `RenderSliverGrid` | [`src/sliver/sliver_grid.rs`](src/sliver/sliver_grid.rs) | Delegate-windowed geometry + the same finite-domain scroll-window policy. |
-| `RenderViewport` | [`src/sliver/viewport/viewport.rs`](src/sliver/viewport/viewport.rs) | `center`/`anchor` layout over the shared `ViewportCore` ([`src/sliver/viewport/core.rs`](src/sliver/viewport/core.rs)): offset subscription, child walk, paint, hit testing, clips. |
+| `RenderViewport` | [`src/sliver/viewport/viewport.rs`](src/sliver/viewport/viewport.rs) | `center`/`anchor` layout over the shared `ViewportCore` ([`src/sliver/viewport/core.rs`](src/sliver/viewport/core.rs)): child walk, paint, hit testing, clips. |
 | `RenderShrinkWrappingViewport` | [`src/sliver/viewport/shrink_wrapping.rs`](src/sliver/viewport/shrink_wrapping.rs) | Main axis sized to its slivers, over the same `ViewportCore`. |
+| `RenderSingleChildViewport` | [`src/sliver/viewport/single_child.rs`](src/sliver/viewport/single_child.rs) | One box, no slivers; takes that box's size within its constraints. All three viewports hold their offset and its relayout subscription as a `SubscribedOffset` ([`src/sliver/viewport/subscribed_offset.rs`](src/sliver/viewport/subscribed_offset.rs)). |
 
 ---
 
@@ -222,17 +223,42 @@ registration can attempt cancellation. After a failure, outgoing ownership is
 destroyed under the same `FirstPanic` containment (ADR-0281 §3).
 `harness_viewport_owner_release_cancels_offset_callbacks` and
 `harness_viewport_replacement_finishes_subscription_migration_after_failure`
-cover both viewport types, competing failures, stale callbacks and recovery.
+cover the three viewport types, competing failures, stale callbacks and recovery.
 
 ### A viewport is a repaint boundary
 
-`RenderViewport` and `RenderShrinkWrappingViewport` answer `true` from
-`is_repaint_boundary`, as Flutter's `RenderViewportBase` does (ADR-0441). A
-scroll view's slivers record into the viewport's own content, so a repaint above
+`RenderViewport`, `RenderShrinkWrappingViewport` and `RenderSingleChildViewport`
+answer `true` from `is_repaint_boundary`, as Flutter's viewports do (ADR-0441). A
+scroll view's content records apart from the boundary above it, so a repaint above
 the viewport places its slot without walking the rows the clip hides, and a
 repaint inside it stays in its content. `harness_viewport_is_a_repaint_boundary`
-checks both types and that a sibling's repaint paints as many nodes over 400 rows
+checks each type and that a sibling's repaint paints as many nodes over 400 rows
 as over 4.
+
+### A viewport over one box takes the box's size
+
+A sliver is told its cross extent before it lays out, so a viewport of slivers
+needs a bounded cross axis, and `RenderViewport`, which fills its main axis, a
+bounded main one: under an unbounded axis it refuses the layout with
+`InvalidGeometry`. A list's row is unbounded along the list, and so is a child of
+a column, so a scroll view built over a sliver viewport could be neither without a
+box of a fixed size around it.
+
+`RenderSingleChildViewport` lays its one box out unbounded along the scroll axis,
+under its own constraints across it, and takes the size that comes back within
+its constraints on both axes. The rule is one for every constraint, so a scroll
+view does not change its size by jumping from filling to fitting when an axis
+becomes unbounded, and an axis with no bound has nothing to scroll along it.
+Flutter 3.50.1's `_RenderSingleChildViewport` sizes itself the same way.
+Two answers are FLUI's own. The intrinsic extent across the scroll axis is
+asked of the child with no extent along it, since layout gives the child none.
+What its semantics keep past the edge is the cache extent of a sliver viewport.
+
+It answers no baseline: the child's moves with the scroll, and a parent that
+aligns by it would move with it. `harness_single_child_viewport_*` pin the size
+under each kind of constraint, the placement in the four directions, the clip and
+the predictions, and `a_scroll_view_is_an_item_of_each_scrolling_host` the scroll
+view as an item of each list, the grid and a column.
 
 ### Delegate subscriptions own cancellation and revoke callbacks before callouts
 
@@ -575,8 +601,8 @@ slot a panicking `listen` left empty.
 ### An overflow clip is one answer, written when layout commits
 
 `RenderStack`, `RenderIndexedStack`, `RenderWrap`, `RenderGrid`, `RenderFittedBox`,
-`RenderAnimatedSize`, `RenderConstraintsTransformBox` and `RenderAnimatedInset`
-keep whether they must clip to their size in one `OverflowClip`
+`RenderAnimatedSize`, `RenderConstraintsTransformBox`, `RenderAnimatedInset` and
+`RenderSingleChildViewport` keep whether they must clip to their size in one `OverflowClip`
 (`src/shown.rs`), and nothing else writes it. `perform_layout` begins with
 `begin`, runs the object's own `lay_out`, which returns its size with the
 answer, and ends with `commit`. An early
@@ -592,7 +618,8 @@ says what its split and its room keep.
 `paint` pushes the clip, and
 `describe_approximate_paint_clip` returns the same rectangle, so the semantics
 walk and the input-region walk cut a child where paint does, as they do under a
-`RenderClipRect`. No object overrides the semantics clip: a child wholly outside
+`RenderClipRect`. The viewport alone overrides the semantics clip, to keep its cache extent;
+under the others a child wholly outside
 publishes what it would publish under `RenderClipRect` (nothing alone, hidden
 under a scrollable). The public `has_visual_overflow()` reads the record, so it
 is `true` before the first layout and after a pass that commits no answer, and

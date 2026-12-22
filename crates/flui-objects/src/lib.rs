@@ -28,7 +28,8 @@
 //! - `scene3d`: [`RenderScene3dView`], a 3D scene over its box, hit where a mesh is, its child
 //!   shown on a mesh
 //! - `sliver` — the `RenderSliver*` objects other than [`RenderSliverSubtreeAnchor`], and
-//!   [`RenderViewport`] and [`RenderShrinkWrappingViewport`] (the Box viewports that drive them)
+//!   the Box viewports: [`RenderViewport`] and [`RenderShrinkWrappingViewport`], which drive them,
+//!   and [`RenderSingleChildViewport`], which scrolls one box
 //!
 //! # Flat public surface
 //!
@@ -143,16 +144,17 @@ pub use sliver::{
 };
 pub use sliver::{
     FloatingHeaderSnapConfiguration, OverScrollHeaderStretchConfiguration,
-    RenderShrinkWrappingViewport, RenderSliverAnimatedOpacity, RenderSliverConstrainedCrossAxis,
-    RenderSliverCrossAxisGroup, RenderSliverFillRemaining, RenderSliverFillRemainingAndOverscroll,
-    RenderSliverFillRemainingWithScrollable, RenderSliverFillViewport, RenderSliverFixedExtentList,
-    RenderSliverFloatingPersistentHeader, RenderSliverFloatingPinnedPersistentHeader,
-    RenderSliverFractionalPadding, RenderSliverGrid, RenderSliverIgnorePointer,
-    RenderSliverLayoutBuilder, RenderSliverList, RenderSliverMainAxisGroup, RenderSliverOffstage,
-    RenderSliverOpacity, RenderSliverPadding, RenderSliverPinnedPersistentHeader,
-    RenderSliverScrollingPersistentHeader, RenderSliverSemanticsAnnotations,
-    RenderSliverToBoxAdapter, RenderViewport, SliverCrossAxisExtentError,
-    SliverPaddingFractionError, SnapAction, SnapCommand, StretchTrigger,
+    RenderShrinkWrappingViewport, RenderSingleChildViewport, RenderSliverAnimatedOpacity,
+    RenderSliverConstrainedCrossAxis, RenderSliverCrossAxisGroup, RenderSliverFillRemaining,
+    RenderSliverFillRemainingAndOverscroll, RenderSliverFillRemainingWithScrollable,
+    RenderSliverFillViewport, RenderSliverFixedExtentList, RenderSliverFloatingPersistentHeader,
+    RenderSliverFloatingPinnedPersistentHeader, RenderSliverFractionalPadding, RenderSliverGrid,
+    RenderSliverIgnorePointer, RenderSliverLayoutBuilder, RenderSliverList,
+    RenderSliverMainAxisGroup, RenderSliverOffstage, RenderSliverOpacity, RenderSliverPadding,
+    RenderSliverPinnedPersistentHeader, RenderSliverScrollingPersistentHeader,
+    RenderSliverSemanticsAnnotations, RenderSliverToBoxAdapter, RenderViewport,
+    SliverCrossAxisExtentError, SliverPaddingFractionError, SnapAction, SnapCommand,
+    StretchTrigger,
 };
 pub use sliver::{
     FloatingHeaderSnapMode, HeaderFrameRecord, HeaderLayout, HeaderPrototypes,

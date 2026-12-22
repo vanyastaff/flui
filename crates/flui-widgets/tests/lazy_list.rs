@@ -27,10 +27,12 @@ use std::rc::Rc;
 use crate::common::{LaidOut, lay_out, tight};
 use flui_foundation::geometry::Size;
 use flui_objects::{RenderConstrainedBox, RenderSliverList};
+use flui_rendering::delegates::SliverGridDelegateWithFixedCrossAxisCount;
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::{Tester, find};
-use flui_view::ViewExt;
+use flui_view::{BoxedView, ViewExt};
 use flui_widgets::prelude::*;
+use flui_widgets::{ItemExtentDelegate, ItemExtentDimensions};
 
 /// `view` under the 200 × 200 fixture the lists here lay out in.
 fn constrained(view: impl IntoView) -> Constrain {
@@ -669,4 +671,173 @@ pub(crate) fn a_pinned_row_stays_announced_until_its_pin_is_released() {
         "the released row leaves the tree"
     );
     t.finish();
+}
+
+/// Where a scroll view stands as an item, for
+/// [`a_scroll_view_is_an_item_of_each_scrolling_host`].
+#[derive(Clone, Copy, Debug)]
+enum ItemHost {
+    /// `ListView::builder`, whose rows are measured.
+    MeasuredList,
+    /// The same with no repaint boundary around each row.
+    MeasuredListWithoutBoundaries,
+    /// `ListView::new`, whose rows are all one extent.
+    FixedExtentList,
+    /// `ListView::varied_extent`, whose rows are the extents its delegate states.
+    VariedExtentList,
+    /// `GridView::builder`, one tile to a run.
+    Grid,
+    /// A `Column` in a scroll view, whose children are measured with no list around them.
+    ScrolledColumn,
+}
+
+impl ItemHost {
+    const ALL: [Self; 6] = [
+        Self::MeasuredList,
+        Self::MeasuredListWithoutBoundaries,
+        Self::FixedExtentList,
+        Self::VariedExtentList,
+        Self::Grid,
+        Self::ScrolledColumn,
+    ];
+
+    /// Whether the host leaves an item's extent along `axis` to the item.
+    fn measures(self) -> bool {
+        matches!(
+            self,
+            Self::MeasuredList | Self::MeasuredListWithoutBoundaries | Self::ScrolledColumn
+        )
+    }
+
+    /// This host scrolling along `axis` over the two items `item` builds, each 60 along it where
+    /// the host states the extent.
+    fn over(self, axis: Axis, item: impl Fn(usize) -> BoxedView + 'static) -> BoxedView {
+        const ITEMS: usize = 2;
+        let build = move |index: usize| (index < ITEMS).then(|| item(index));
+        let all = |build: &dyn Fn(usize) -> Option<BoxedView>| -> Vec<BoxedView> {
+            (0..ITEMS).filter_map(build).collect()
+        };
+        match self {
+            Self::MeasuredList => ListView::builder(ITEMS, 60.0, build)
+                .scroll_direction(axis)
+                .boxed(),
+            Self::MeasuredListWithoutBoundaries => ListView::builder(ITEMS, 60.0, build)
+                .repaint_boundaries(false)
+                .scroll_direction(axis)
+                .boxed(),
+            Self::FixedExtentList => ListView::new(60.0, all(&build))
+                .scroll_direction(axis)
+                .boxed(),
+            Self::VariedExtentList => ListView::varied_extent(ITEMS, SixtyEach, build)
+                .scroll_direction(axis)
+                .boxed(),
+            Self::Grid => GridView::builder(
+                SliverGridDelegateWithFixedCrossAxisCount::new(1).with_main_axis_extent(60.0),
+                ITEMS,
+                build,
+            )
+            .scroll_direction(axis)
+            .boxed(),
+            Self::ScrolledColumn => {
+                let line = match axis {
+                    Axis::Vertical => Column::new(all(&build)).boxed(),
+                    Axis::Horizontal => Row::new(all(&build)).boxed(),
+                };
+                SingleChildScrollView::new()
+                    .scroll_direction(axis)
+                    .child(line)
+                    .boxed()
+            }
+        }
+    }
+}
+
+/// An extent of 60 for every item.
+#[derive(Debug)]
+struct SixtyEach;
+
+impl ItemExtentDelegate for SixtyEach {
+    fn extent(&self, _index: usize, _dimensions: &ItemExtentDimensions) -> f64 {
+        60.0
+    }
+
+    fn should_relayout(&self, _old: &dyn ItemExtentDelegate) -> bool {
+        false
+    }
+}
+
+/// A scroll view with no size of its own around it is an item of every scrolling host, along
+/// the host's axis or across it: its cards are laid out at their size, painted and published to
+/// semantics, and what does not fit is there to scroll. A host that measures its items finds the
+/// scroll view as large as its cards.
+pub(crate) fn a_scroll_view_is_an_item_of_each_scrolling_host() {
+    for host in ItemHost::ALL {
+        for (host_axis, item_axis) in [
+            (Axis::Vertical, Axis::Horizontal),
+            (Axis::Vertical, Axis::Vertical),
+            (Axis::Horizontal, Axis::Vertical),
+            (Axis::Horizontal, Axis::Horizontal),
+        ] {
+            let case = format!("{host:?} along {host_axis:?}, items along {item_axis:?}");
+            let controllers = [ScrollController::new(), ScrollController::new()];
+            let of_item = controllers.clone();
+            // Three cards of 90 along the item's own axis and 40 across it.
+            let mut t = show(host.over(host_axis, move |item| {
+                let size = match item_axis {
+                    Axis::Horizontal => Size::new(90.0, 40.0),
+                    Axis::Vertical => Size::new(40.0, 90.0),
+                };
+                let cards: Vec<BoxedView> = (0..3)
+                    .map(|card| {
+                        SizedBox::new(size.width, size.height)
+                            .child(Text::new(format!("{item}.{card}")))
+                            .boxed()
+                    })
+                    .collect();
+                let line = match item_axis {
+                    Axis::Horizontal => Row::new(cards).boxed(),
+                    Axis::Vertical => Column::new(cards).boxed(),
+                };
+                SingleChildScrollView::new()
+                    .controller(of_item[item].clone())
+                    .scroll_direction(item_axis)
+                    .child(line)
+                    .boxed()
+            }));
+            t.pump();
+
+            let drawn: Vec<String> = t
+                .frame()
+                .draw_list()
+                .texts()
+                .into_iter()
+                .map(str::to_owned)
+                .collect();
+            assert!(
+                drawn.iter().any(|text| text == "0.0"),
+                "{case}: the first card is painted, of {drawn:?}"
+            );
+            assert!(
+                announces(&mut t, "0.0"),
+                "{case}: the first card is published to semantics"
+            );
+
+            // What the item's own axis leaves it: the window across the host, the stated extent
+            // or the cards' own along it.
+            let along = match (host_axis == item_axis, host.measures()) {
+                (false, _) => 200.0,
+                (true, false) => 60.0,
+                (true, true) => 270.0,
+            };
+            assert_eq!(
+                (
+                    controllers[0].viewport_dimension_pixels(),
+                    controllers[0].max_scroll_extent(),
+                ),
+                (along, 270.0 - along),
+                "{case}: the item's extent along its own axis, and what is left to scroll"
+            );
+            t.finish();
+        }
+    }
 }

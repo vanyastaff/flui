@@ -142,14 +142,14 @@ impl<O: ViewportOffset + 'static> RenderViewport<O> {
     #[inline]
     #[must_use]
     pub const fn offset(&self) -> &O {
-        &self.core.offset
+        &self.core.scroll.offset
     }
 
     /// Mutable access to the viewport offset object.
     #[inline]
     #[must_use]
     pub const fn offset_mut(&mut self) -> &mut O {
-        &mut self.core.offset
+        &mut self.core.scroll.offset
     }
 
     /// Replaces the viewport offset object wholesale.
@@ -170,7 +170,7 @@ impl<O: ViewportOffset + 'static> RenderViewport<O> {
     /// before the first failure resumes. An unattached node subscribes at attach.
     #[inline]
     pub fn set_offset(&mut self, offset: O) -> RenderUpdateImpact {
-        self.core.set_offset(offset)
+        self.core.scroll.replace(offset)
     }
 
     /// Sets how overflowing content is clipped when this viewport paints.
@@ -519,9 +519,13 @@ impl<O: ViewportOffset + 'static> RenderViewport<O> {
         self.core.layout.child_count = ctx.child_count();
         // Native constraints are accepted independently of descendant measurement.
         // Their fractional-page mapping survives a rejected content proposal.
-        let pixels_before_pass = self.core.offset.pixels();
-        let _ = self.core.offset.apply_viewport_dimension(main_axis_extent);
-        let mut layout_offset = self.core.offset.begin_layout();
+        let pixels_before_pass = self.core.scroll.offset.pixels();
+        let _ = self
+            .core
+            .scroll
+            .offset
+            .apply_viewport_dimension(main_axis_extent);
+        let mut layout_offset = self.core.scroll.offset.begin_layout();
         self.core.layout.scroll_offset = layout_offset.pixels();
 
         if ctx.child_count() == 0 {
@@ -532,7 +536,7 @@ impl<O: ViewportOffset + 'static> RenderViewport<O> {
             layout.sliver_obstruction_extents.clear();
             layout.has_visual_overflow = false;
             let _ = layout_offset.apply_content_dimensions(0.0, 0.0);
-            self.core.offset.accept_layout(layout_offset)?;
+            self.core.scroll.offset.accept_layout(layout_offset)?;
             return Ok(size);
         }
 
@@ -604,7 +608,7 @@ impl<O: ViewportOffset + 'static> RenderViewport<O> {
         if degraded || provisional {
             // Undo any offset movement `apply_viewport_dimension` made above, and keep the
             // pass's corrections: the proposal that holds them is not accepted.
-            let drift = pixels_before_pass - self.core.offset.pixels();
+            let drift = pixels_before_pass - self.core.scroll.offset.pixels();
             self.core.keep_corrections(drift + corrected);
             if degraded {
                 tracing::warn!(
@@ -633,7 +637,7 @@ impl<O: ViewportOffset + 'static> RenderViewport<O> {
             );
         }
 
-        if !degraded && let Err(error) = self.core.offset.accept_layout(layout_offset) {
+        if !degraded && let Err(error) = self.core.scroll.offset.accept_layout(layout_offset) {
             // The offset was written while its descendants were measured: the proposal is
             // refused, and its corrections are relative, so they hold at the new offset.
             self.core.keep_corrections(corrected);
@@ -684,14 +688,14 @@ impl<O: ViewportOffset + 'static> RenderBox for RenderViewport<O> {
     }
 
     // The viewport subscribes to its `ViewportOffset` in `attach` and tears
-    // the subscription down in `detach`; `ViewportCore::attach` says what
+    // the subscription down in `detach`; `SubscribedOffset::attach` says what
     // fires the mark and why it can never re-enter `perform_layout`.
     fn attach(&mut self, handle: LocalRenderInvalidationHandle) {
-        self.core.attach(handle);
+        self.core.scroll.attach(handle);
     }
 
     fn detach(&mut self) {
-        self.core.detach();
+        self.core.scroll.detach();
     }
 
     fn perform_layout(

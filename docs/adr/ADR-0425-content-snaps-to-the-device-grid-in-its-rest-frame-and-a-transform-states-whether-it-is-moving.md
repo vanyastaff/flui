@@ -682,6 +682,10 @@ move by whole device pixels, every row keeps its device size, and a chunk that i
 repainted replays its recording. Under a scale above the ratio layer the step is not whole and
 rows can differ by a pixel while they scroll.
 
+`RenderSingleChildViewport` lays out one box and holds no `ViewportCore`. It places that box at
+the same position by the same rule, against the extent the box has in that layout, since the box
+is measured before it is placed.
+
 The other place is a transform: layout keeps the exact offset and the viewport's content
 translation snaps. WebRender snaps there, in its spatial tree, before the offset enters a
 transform (`snap_offset` and `set_scroll_offsets`, `spatial_node.rs:231-276`), and Firefox has

@@ -111,6 +111,7 @@
 //! | `RenderSliverFractionalPadding` | `harness_sliver_fractional_padding_*` | yes | yes | no | yes | viewport fraction, refused fraction |
 //! | `RenderViewport` | `harness_viewport_*` | yes | — | — | yes | — |
 //! | `RenderShrinkWrappingViewport` | `harness_shrink_wrapping_viewport_*` | yes | — | — | yes | — |
+//! | `RenderSingleChildViewport` | `harness_single_child_viewport_*` | yes | yes | yes | yes | dry layout, intrinsics, semantics clip, stand-in |
 //! | `RenderWrap` | `harness_render_wrap_*`, `harness_wrap_*` | yes | yes | yes | yes | shown clip |
 //! | `RenderOverflowBar` | `harness_overflow_bar_*` | yes | yes | — | yes | dry layout, intrinsics, baseline, rtl, updates |
 //! | `RenderFirstThatFits` | `harness_first_that_fits_*` | yes | yes | yes | yes | dry layout, baseline, shown record |
@@ -192,6 +193,8 @@ mod overflow_bar;
 mod predictions;
 #[path = "harness/shown.rs"]
 mod shown;
+#[path = "harness/single_child_viewport.rs"]
+mod single_child_viewport;
 #[path = "harness/sliver_clip.rs"]
 mod sliver_clip;
 #[path = "harness/sliver_decorated.rs"]
@@ -391,6 +394,7 @@ const RENDER_OBJECT_TYPES: &[&str] = &[
     "RenderSliverFractionalPadding",
     "RenderViewport",
     "RenderShrinkWrappingViewport",
+    "RenderSingleChildViewport",
     "RenderWrap",
     "RenderOverflowBar",
     "RenderFirstThatFits",
@@ -11407,29 +11411,40 @@ fn harness_viewport_stacks_two_slivers() {
 }
 
 /// A viewport is a repaint boundary (ADR-0441): a repaint beside it paints the
-/// same nodes whatever the viewport holds, since its slivers record into its
-/// own content and the repaint above only places its slot. Both viewport types,
-/// over a list of 4 rows and of 400.
+/// same nodes whatever the viewport holds, since its content records apart and
+/// the repaint above only places its slot. Every viewport type, over 4 rows and
+/// over 400.
 fn harness_viewport_is_a_repaint_boundary() {
-    let shrink = |sliver: TreeNode| shrink_wrapping_viewport(sliver);
-    let viewports: [(&str, &dyn Fn(TreeNode) -> TreeNode); 2] = [
-        ("viewport", &viewport),
-        ("shrink_wrapping_viewport", &shrink),
+    let rows = |count: usize| -> Vec<TreeNode> {
+        (0..count)
+            .map(|_| box_node(RenderColoredBox::red(300.0, 20.0)))
+            .collect()
+    };
+    let filling = |count: usize| viewport(fixed_extent_list(20.0, rows(count)));
+    let shrink_wrapping =
+        |count: usize| shrink_wrapping_viewport(fixed_extent_list(20.0, rows(count)));
+    let single_child = |count: usize| {
+        box_node(RenderSingleChildViewport::new(AxisDirection::TopToBottom)).child(
+            rows(count)
+                .into_iter()
+                .fold(box_node(RenderFlex::column()), TreeNode::child),
+        )
+    };
+    let viewports: [(&str, &dyn Fn(usize) -> TreeNode); 3] = [
+        ("viewport", &filling),
+        ("shrink_wrapping_viewport", &shrink_wrapping),
+        ("single_child_viewport", &single_child),
     ];
     for (kind, viewport) in viewports {
         let repainted_beside = |rows: usize| {
-            let list = fixed_extent_list(
-                20.0,
-                (0..rows)
-                    .map(|_| box_node(RenderColoredBox::red(300.0, 20.0)))
-                    .collect(),
-            );
             let mut run = RenderTester::mount(
                 box_node(RenderFlex::column())
                     .child(box_node(RenderColoredBox::green(300.0, 10.0)).label("beside"))
                     .child(
-                        box_node(RenderSizedBox::fixed(300.0, 100.0))
-                            .child(viewport(list).label("scrolled")),
+                        box_node(RenderConstrainedBox::new(BoxConstraints::tight(Size::new(
+                            300.0, 100.0,
+                        ))))
+                        .child(viewport(rows).label("scrolled")),
                     ),
             )
             .with_constraints(loose(400.0))
@@ -14048,24 +14063,57 @@ impl flui_rendering::view::ViewportOffset for ObservedViewportOffset {
     }
 }
 
+/// The viewports, each of which keeps the same subscription on its offset.
+#[derive(Clone, Copy, Debug)]
+enum ViewportKind {
+    Filling,
+    ShrinkWrapping,
+    SingleChild,
+}
+
+impl ViewportKind {
+    const ALL: [Self; 3] = [Self::Filling, Self::ShrinkWrapping, Self::SingleChild];
+
+    /// A childless viewport of this kind over `offset`.
+    fn over(self, offset: ObservedViewportOffset) -> TreeNode {
+        let (axis, cross) = (AxisDirection::TopToBottom, AxisDirection::LeftToRight);
+        match self {
+            Self::Filling => box_node(RenderViewport::with_offset(axis, cross, offset)),
+            Self::ShrinkWrapping => box_node(RenderShrinkWrappingViewport::with_offset(
+                axis, cross, offset,
+            )),
+            Self::SingleChild => box_node(RenderSingleChildViewport::with_offset(axis, offset)),
+        }
+    }
+
+    /// Replaces the offset of `run`'s root, a viewport of this kind.
+    fn replace_offset(self, run: &mut FrameRun, offset: ObservedViewportOffset) {
+        use flui_rendering::testing::update_render_object;
+
+        let root = run.root();
+        let owner = run.owner_mut();
+        match self {
+            Self::Filling => update_render_object::<RenderViewport<ObservedViewportOffset>>(
+                owner,
+                root,
+                |viewport| viewport.set_offset(offset),
+            ),
+            Self::ShrinkWrapping => update_render_object::<
+                RenderShrinkWrappingViewport<ObservedViewportOffset>,
+            >(owner, root, |viewport| {
+                viewport.set_offset(offset)
+            }),
+            Self::SingleChild => update_render_object::<
+                RenderSingleChildViewport<ObservedViewportOffset>,
+            >(owner, root, |viewport| viewport.set_offset(offset)),
+        }
+    }
+}
+
 fn harness_viewport_owner_release_cancels_offset_callbacks() {
-    for shrink in [false, true] {
+    for kind in ViewportKind::ALL {
         let source = Rc::new(ViewportCallbacks::default());
-        let offset = ObservedViewportOffset::new(source.clone());
-        let root = if shrink {
-            box_node(RenderShrinkWrappingViewport::with_offset(
-                AxisDirection::TopToBottom,
-                AxisDirection::LeftToRight,
-                offset,
-            ))
-        } else {
-            box_node(RenderViewport::with_offset(
-                AxisDirection::TopToBottom,
-                AxisDirection::LeftToRight,
-                offset,
-            ))
-        };
-        let run = RenderTester::mount(root)
+        let run = RenderTester::mount(kind.over(ObservedViewportOffset::new(source.clone())))
             .with_size(Size::new(100.0, 100.0))
             .run_frame();
         assert_eq!(source.callbacks.borrow().len(), 1);
@@ -14073,54 +14121,23 @@ fn harness_viewport_owner_release_cancels_offset_callbacks() {
         assert_eq!(
             source.callbacks.borrow().len(),
             0,
-            "released viewport retains its callback: shrink={shrink}"
+            "released viewport retains its callback: {kind:?}"
         );
     }
 }
 
 fn harness_viewport_replacement_finishes_subscription_migration_after_failure() {
-    fn replace(run: &mut FrameRun, shrink: bool, source: Rc<ViewportCallbacks>) {
-        let root = run.root();
-        let offset = ObservedViewportOffset::new(source);
-        if shrink {
-            flui_rendering::testing::update_render_object::<
-                RenderShrinkWrappingViewport<ObservedViewportOffset>,
-            >(run.owner_mut(), root, |viewport| {
-                viewport.set_offset(offset)
-            });
-        } else {
-            flui_rendering::testing::update_render_object::<RenderViewport<ObservedViewportOffset>>(
-                run.owner_mut(),
-                root,
-                |viewport| viewport.set_offset(offset),
-            );
-        }
-    }
-    for shrink in [false, true] {
+    for kind in ViewportKind::ALL {
         for (old_fails, new_fails) in [(false, false), (true, false), (false, true), (true, true)] {
             let old = Rc::new(ViewportCallbacks::default());
             let new = Rc::new(ViewportCallbacks::default());
-            let offset = ObservedViewportOffset::new(old.clone());
-            let root = if shrink {
-                box_node(RenderShrinkWrappingViewport::with_offset(
-                    AxisDirection::TopToBottom,
-                    AxisDirection::LeftToRight,
-                    offset,
-                ))
-            } else {
-                box_node(RenderViewport::with_offset(
-                    AxisDirection::TopToBottom,
-                    AxisDirection::LeftToRight,
-                    offset,
-                ))
-            };
-            let mut run = RenderTester::mount(root)
+            let mut run = RenderTester::mount(kind.over(ObservedViewportOffset::new(old.clone())))
                 .with_size(Size::new(100.0, 100.0))
                 .run_frame();
             old.fail_remove.set(old_fails);
             new.fail_add.set(new_fails);
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                replace(&mut run, shrink, new.clone());
+                kind.replace_offset(&mut run, ObservedViewportOffset::new(new.clone()));
             }));
             if old_fails || new_fails {
                 assert_eq!(
@@ -14151,7 +14168,7 @@ fn harness_viewport_replacement_finishes_subscription_migration_after_failure() 
                 "revoked old callbacks cannot wake the replacement"
             );
             let recovered = Rc::new(ViewportCallbacks::default());
-            replace(&mut run, shrink, recovered.clone());
+            kind.replace_offset(&mut run, ObservedViewportOffset::new(recovered.clone()));
             assert_eq!(recovered.callbacks.borrow().len(), 1);
             assert!(run.pump().painted);
             drop(run);
@@ -14790,6 +14807,7 @@ const FAMILY_FILES: &[(&str, &str)] = family_files![
     overflow_bar,
     predictions,
     shown,
+    single_child_viewport,
     sliver_clip,
     sliver_decorated,
     sliver_geometry,
@@ -17569,6 +17587,10 @@ fn family_shown() {
                 shown::harness_animated_inset_hits_and_publishes_a_child_only_where_it_paints,
             ),
             (
+                "single_child_viewport_hits_and_publishes_a_child_only_where_it_paints",
+                shown::harness_single_child_viewport_hits_and_publishes_a_child_only_where_it_paints,
+            ),
+            (
                 "first_that_fits_hits_and_publishes_a_child_only_where_it_paints",
                 shown::harness_first_that_fits_hits_and_publishes_a_child_only_where_it_paints,
             ),
@@ -18630,6 +18652,47 @@ fn family_viewport() {
             (
                 "shrink_wrapping_viewport_sizes_to_sliver_extent_under_unbounded_main_axis",
                 harness_shrink_wrapping_viewport_sizes_to_sliver_extent_under_unbounded_main_axis,
+            ),
+        ],
+    );
+}
+
+#[test]
+fn family_single_child_viewport() {
+    run_family(
+        "single_child_viewport",
+        &[
+            (
+                "single_child_viewport_takes_the_size_of_its_child",
+                single_child_viewport::harness_single_child_viewport_takes_the_size_of_its_child,
+            ),
+            (
+                "single_child_viewport_scrolls_its_child",
+                single_child_viewport::harness_single_child_viewport_scrolls_its_child,
+            ),
+            (
+                "single_child_viewport_turns_with_its_direction",
+                single_child_viewport::harness_single_child_viewport_turns_with_its_direction,
+            ),
+            (
+                "single_child_viewport_follows_the_size_of_its_content",
+                single_child_viewport::harness_single_child_viewport_follows_the_size_of_its_content,
+            ),
+            (
+                "single_child_viewport_keeps_its_offset_over_a_stand_in",
+                single_child_viewport::harness_single_child_viewport_keeps_its_offset_over_a_stand_in,
+            ),
+            (
+                "single_child_viewport_clips_over_a_stand_in",
+                single_child_viewport::harness_single_child_viewport_clips_over_a_stand_in,
+            ),
+            (
+                "single_child_viewport_asks_its_child_as_it_lays_it_out",
+                single_child_viewport::harness_single_child_viewport_asks_its_child_as_it_lays_it_out,
+            ),
+            (
+                "single_child_viewport_publishes_what_its_cache_reaches",
+                single_child_viewport::harness_single_child_viewport_publishes_what_its_cache_reaches,
             ),
         ],
     );

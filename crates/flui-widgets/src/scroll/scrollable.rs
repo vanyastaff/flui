@@ -21,8 +21,8 @@
 //!
 //! # Scrolling is a layout event, not a build event
 //!
-//! `RenderViewport` subscribes to the offset and marks itself needing layout
-//! (`crates/flui-objects/src/sliver/viewport/core.rs`), so a scroll re-lays out the
+//! The viewport subscribes to the offset and marks itself needing layout
+//! (`crates/flui-objects/src/sliver/viewport/subscribed_offset.rs`), so a scroll re-lays out the
 //! viewport and rebuilds nothing. The one thing that needs the controller's
 //! notify is servicing an `animate_to`/`jump_to` command, a listener installed
 //! alongside the fling ones (`install_command_listener`).
@@ -201,8 +201,8 @@ pub(crate) type ViewportBuilder = Rc<dyn Fn(ScrollPosition) -> BoxedView>;
 /// [`ScrollView`] builders.
 ///
 /// Scrolling rebuilds nothing. A write of the controller's offset writer
-/// notifies the shared [`ScrollPosition`], and `RenderViewport` — which
-/// subscribes to it directly — marks itself needing layout; no element in
+/// notifies the shared [`ScrollPosition`], and the viewport, which
+/// subscribes to it directly, marks itself needing layout; no element in
 /// the subtree is dirtied. See this module's docs.
 ///
 /// A `flui_view::environment::VsyncScope` must be above the `Scrollable` in the
@@ -399,8 +399,8 @@ pub struct ScrollableState {
     /// controller swap moves it, removed in `dispose`.
     ///
     /// This is the *only* thing `Scrollable` still needs a scroll notify for.
-    /// The viewport's own re-layout comes from the render side, where
-    /// `RenderViewport` subscribes to the offset directly.
+    /// The viewport's own re-layout comes from the render side: it
+    /// subscribes to the offset directly.
     ///
     /// Stored *with* the listenable it was installed on, not just its id:
     /// `did_update_view` reassigns `scroll_controller` before the installers
@@ -632,8 +632,8 @@ impl ScrollableState {
     }
 
     /// Installs the binding's post-frame capability on the scroll
-    /// controller's shared `ScrollPosition`, so `RenderViewport::
-    /// perform_layout`'s committed content extents (`apply_viewport_dimension`/
+    /// controller's shared `ScrollPosition`, so the content extents a viewport's
+    /// layout commits (`apply_viewport_dimension`/
     /// `apply_content_dimensions`) can flush a coalesced notification after
     /// layout instead of never notifying at all.
     ///
@@ -913,10 +913,10 @@ impl ViewState<Scrollable> for ScrollableState {
         let devices = applied.devices;
         let fling_controller = self.fling_controller.controller().clone();
 
-        // The viewport re-lays itself out from the render side:
-        // `RenderViewport` subscribes to the offset and marks needs-layout
-        // (`crates/flui-objects/src/sliver/viewport/core.rs`). So this build runs when the
-        // *configuration* changes, never per scroll pixel — the
+        // The viewport re-lays itself out from the render side: it
+        // subscribes to the offset and marks needs-layout
+        // (`crates/flui-objects/src/sliver/viewport/subscribed_offset.rs`). So this build runs
+        // when the *configuration* changes, never per scroll pixel: the
         // `AnimatedBuilder` that used to wrap it rebuilt the viewport and
         // every sliver view underneath on every offset write. What genuinely
         // needed the notify — servicing an `animate_to`/`jump_to` command —
@@ -1090,8 +1090,8 @@ impl ScrollableState {
     ///
     /// The composed viewport's offset IS this controller's shared
     /// `ScrollPosition`, so a gesture write is observed directly (no push
-    /// from this rebuild) and `RenderViewport::perform_layout`'s committed
-    /// content extents flush back into the same position — see
+    /// from this rebuild) and the content extents the viewport's layout
+    /// commits flush back into the same position: see
     /// `ScrollPosition`'s docs and `Viewport::new`.
     fn viewport_content(&self, view: &Scrollable) -> BoxedView {
         let scroll_controller = &self.scroll_controller;
@@ -1591,6 +1591,9 @@ struct RevealMove {
 /// - Counts preceding siblings inside a `RenderSliverMainAxisGroup`.
 /// - Counts preceding slivers in the matching `RenderViewport` via
 ///   `max_scroll_obstruction_extent_before`.
+///
+/// The viewport of a `SingleChildScrollView` holds one box, which nothing in it covers, so the walk
+/// ends without a match there: no obstruction.
 fn obstruction_before_target(
     pipeline: Option<&WeakPipelineCell>,
     controller: &ScrollController,
