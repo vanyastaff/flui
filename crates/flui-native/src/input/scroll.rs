@@ -7,11 +7,10 @@
 //! valuator increments and wheel buttons; the DOM's `deltaMode`; Android's
 //! axis factors; AppKit's precise deltas), and in its own direction
 //! ([`WheelDirection`]); [`wheel_step`] turns each axis to FLUI's direction
-//! and refuses an amount that is not finite. What a refused step becomes is
-//! the backend's: AppKit and Wayland deliver a zero step in the event's unit,
-//! the Web, Android and X11 drop the event.
+//! and answers for an amount that is not finite: a step inside a gesture moves
+//! nothing and keeps its phase, any other is no step.
 
-use flui_platform::input::pointer::{InputValueError, ScrollDelta, ScrollUnit};
+use flui_platform::input::pointer::{ScrollDelta, ScrollPhase, ScrollUnit};
 
 use crate::input::assembly::WHEEL_DETENT;
 
@@ -87,17 +86,21 @@ impl DetentSteps {
     }
 }
 
-/// The step a wheel event makes: `x` and `y` in `unit`, each turned to FLUI's
-/// direction.
+/// The step a wheel event makes in `phase`: `x` and `y` in `unit`, each turned
+/// to FLUI's direction.
 ///
-/// # Errors
-/// [`InputValueError`] when an amount is not finite.
+/// An amount that is not finite moves nothing. Inside a gesture the step is
+/// then zero, since recognizers still need its phase; a wheel's own step says
+/// nothing else, and is `None`.
 pub(crate) fn wheel_step(
+    phase: Option<ScrollPhase>,
     unit: ScrollUnit,
     x: WheelAmount,
     y: WheelAmount,
-) -> Result<ScrollDelta, InputValueError> {
+) -> Option<ScrollDelta> {
     ScrollDelta::try_new(unit, x.in_flui_direction(), y.in_flui_direction())
+        .ok()
+        .or_else(|| phase.map(|_| ScrollDelta::zero(unit)))
 }
 
 /// The table of the one wheel rule, which every backend's wheel step is held
@@ -107,7 +110,9 @@ pub(crate) fn wheel_step(
 #[cfg(test)]
 mod mapping {
     use flui_platform::PlatformInput;
-    use flui_platform::input::pointer::{PointerEvent, ScrollDelta};
+    use flui_platform::input::pointer::{
+        PointerEvent, ScrollDelta, ScrollPhase, ScrollPrecision, ScrollUnit,
+    };
     use flui_platform::{EventTime, input::keyboard::Modifiers};
 
     use crate::input::android::scroll::AxisPolicy;
@@ -191,7 +196,7 @@ mod mapping {
     /// The DOM's `WheelEvent` for the turn, in lines: its deltas point FLUI's
     /// way, and a still axis may be `-0`.
     fn dom((x, y): (f64, f64)) -> Option<ScrollDelta> {
-        crate::input::web::wheel::step(1, x, y).ok()
+        crate::input::web::wheel::step(1, x, y)
     }
 
     /// An amount as a platform whose amounts move the content reports it: the
@@ -206,8 +211,9 @@ mod mapping {
     }
 
     /// AppKit's `scrollingDeltaX`/`Y` for the turn, from a notched wheel.
-    fn appkit((x, y): (f64, f64)) -> ScrollDelta {
-        crate::input::apple::wheel::step(false, moving_the_content(x), moving_the_content(y)).0
+    fn appkit((x, y): (f64, f64)) -> Option<ScrollDelta> {
+        let (x, y) = (moving_the_content(x), moving_the_content(y));
+        Some(crate::input::apple::wheel::step(None, false, x, y)?.0)
     }
 
     /// The moves of an X11 device's two scroll valuators for the turn, read
@@ -227,9 +233,9 @@ mod mapping {
 
     /// A Wayland wheel frame's `value120` for the turn: 120 to a notch,
     /// pointing FLUI's way.
-    fn wayland((x, y): (f64, f64)) -> ScrollDelta {
+    fn wayland((x, y): (f64, f64)) -> Option<ScrollDelta> {
         let steps = |amount: f64| (amount * f64::from(WHEEL_DETENT)) as i32;
-        wayland::value120_step([steps(x), steps(y)]).0
+        Some(wayland::value120_step([steps(x), steps(y)])?.0)
     }
 
     /// Every backend whose wheel step runs on this host takes each turn alike.
@@ -245,9 +251,9 @@ mod mapping {
                 ("Win32", win32(amounts)),
                 ("DOM", dom(amounts)),
                 ("Android", android(amounts)),
-                ("AppKit", Some(appkit(amounts))),
+                ("AppKit", appkit(amounts)),
                 ("X11", x11(amounts)),
-                ("Wayland", Some(wayland(amounts))),
+                ("Wayland", wayland(amounts)),
             ];
             for (backend, delta) in steps {
                 let Some(delta) = delta else {
@@ -264,17 +270,27 @@ mod mapping {
         }
     }
 
-    /// An amount that is not finite is refused: the Web, Android and X11 drop
-    /// the event, AppKit delivers a zero step in the event's unit. Wayland's
+    /// An amount that is not finite is no turn of a wheel on any backend, and a
+    /// step of zero inside a gesture, whose phase still arrives. Wayland's
     /// `value120` is a whole number and cannot be anything but finite.
     #[test]
-    fn a_turn_that_is_not_finite_steps_nothing() {
+    fn an_amount_that_is_not_finite_moves_nothing_and_keeps_a_phase() {
         for amount in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             assert_eq!(dom((amount, 0.0)), None, "DOM: {amount}");
             assert_eq!(android((0.0, amount)), None, "Android: {amount}");
             assert_eq!(x11((0.0, amount)), None, "X11: {amount}");
-            let zero = appkit((amount, 0.0));
-            assert_eq!((zero.x(), zero.y()), (0.0, 0.0), "AppKit: {amount}");
+            assert_eq!(appkit((amount, 0.0)), None, "AppKit: {amount}");
+            let notches = crate::input::apple::wheel::notched_points(0.0, amount);
+            assert_eq!(notches, None, "UIKit: {amount}");
+            let ended = Some(ScrollPhase::Ended);
+            assert_eq!(
+                crate::input::apple::wheel::step(ended, true, amount, 1.0),
+                Some((
+                    ScrollDelta::zero(ScrollUnit::Pixels),
+                    ScrollPrecision::Precise
+                )),
+                "AppKit's fingers: {amount}"
+            );
         }
     }
 }

@@ -16,7 +16,7 @@ use flui_platform::input::capabilities::PointerKindSet;
 use flui_platform::input::keyboard::Modifiers;
 use flui_platform::input::pointer::{
     MotionAcceleration, MotionDelta, PointerButton, PointerButtons, PointerEvent, PointerKind,
-    ScrollDelta, ScrollInversion, ScrollPrecision, ScrollUnit, TouchpadHoldPhase,
+    ScrollDelta, ScrollInversion, ScrollPhase, ScrollPrecision, ScrollUnit, TouchpadHoldPhase,
 };
 use flui_platform::{EventTime, PlatformInput};
 use smallvec::SmallVec;
@@ -1055,22 +1055,13 @@ impl SeatAssembly {
                 }
             }
             Some(AxisSource::Continuous) if axes.turned => {
-                let delta = step(ScrollUnit::Pixels, axes.values);
-                self.scroll(
-                    device,
-                    surface,
-                    None,
-                    delta,
-                    ScrollPrecision::Precise,
-                    time,
-                    out,
-                );
+                let step = precise_step(None, axes.values);
+                self.scroll(device, surface, None, step, time, out);
             }
             Some(AxisSource::Wheel | AxisSource::WheelTilt) | None
                 if axes.turned || axes.value120.iter().any(Option::is_some) =>
             {
-                let (delta, precision) = wheel(&axes);
-                self.scroll(device, surface, None, delta, precision, time, out);
+                self.scroll(device, surface, None, wheel(&axes), time, out);
             }
             _ => {}
         }
@@ -1088,33 +1079,28 @@ impl SeatAssembly {
         let phase =
             self.scrolling
                 .phase(surface, Some(device), ScrollReading::fingers(phase, true));
-        let delta = step(ScrollUnit::Pixels, values);
-        self.scroll(
-            device,
-            surface,
-            phase,
-            delta,
-            ScrollPrecision::Precise,
-            time,
-            out,
-        );
+        let step = precise_step(phase, values);
+        self.scroll(device, surface, phase, step, time, out);
     }
 
-    #[expect(clippy::too_many_arguments, reason = "one scroll step, field by field")]
+    /// Delivers `step` in `phase`; `None` is an amount that was no step.
     fn scroll(
         &self,
         device: NativeDevice,
         surface: NativeSurface,
-        phase: Option<flui_platform::input::pointer::ScrollPhase>,
-        delta: ScrollDelta,
-        precision: ScrollPrecision,
+        phase: Option<ScrollPhase>,
+        step: Option<(ScrollDelta, ScrollPrecision)>,
         time: WireTime,
         out: &mut Out,
     ) {
+        let Some((delta, precision)) = step else {
+            return;
+        };
         let reading = ContactScroll {
             surface,
             device: Some(device),
             contact: MOUSE,
+            position: None,
             phase,
             delta,
             precision,
@@ -1680,45 +1666,53 @@ fn touch_reading(
 
 /// A scroll step of `values` (horizontal, vertical) in `unit`, in FLUI's
 /// direction: a Wayland axis value grows the scroll offset as FLUI's delta
-/// does. A value that is not finite steps zero.
-fn step(unit: ScrollUnit, values: [f64; 2]) -> ScrollDelta {
+/// does.
+fn step(phase: Option<ScrollPhase>, unit: ScrollUnit, values: [f64; 2]) -> Option<ScrollDelta> {
     wheel_step(
+        phase,
         unit,
         WheelAmount::offset(values[0]),
         WheelAmount::offset(values[1]),
     )
-    .unwrap_or_else(|_| ScrollDelta::zero(unit))
+}
+
+/// The step of fingers or of a wheel without notches, in pixels.
+fn precise_step(
+    phase: Option<ScrollPhase>,
+    values: [f64; 2],
+) -> Option<(ScrollDelta, ScrollPrecision)> {
+    Some((
+        step(phase, ScrollUnit::Pixels, values)?,
+        ScrollPrecision::Precise,
+    ))
 }
 
 /// The step of a wheel frame's `value120` (horizontal, vertical): detents,
 /// precise when they are not whole.
-pub(crate) fn value120_step(value120: [i32; 2]) -> (ScrollDelta, ScrollPrecision) {
+pub(crate) fn value120_step(value120: [i32; 2]) -> Option<(ScrollDelta, ScrollPrecision)> {
     let steps = value120.map(DetentSteps::new);
     let precision = if steps.iter().all(|steps| steps.is_whole()) {
         ScrollPrecision::Notched
     } else {
         ScrollPrecision::Precise
     };
-    (
-        step(ScrollUnit::Detents, steps.map(DetentSteps::detents)),
-        precision,
-    )
+    let detents = steps.map(DetentSteps::detents);
+    Some((step(None, ScrollUnit::Detents, detents)?, precision))
 }
 
 /// A wheel frame's step: detents from `value120` (precise when they are not
 /// whole), else from the discrete notches, else the values in pixels.
-fn wheel(axes: &AxisFrame) -> (ScrollDelta, ScrollPrecision) {
+fn wheel(axes: &AxisFrame) -> Option<(ScrollDelta, ScrollPrecision)> {
     if axes.value120.iter().any(Option::is_some) {
         return value120_step(axes.value120.map(|value| value.unwrap_or(0)));
     }
-    if axes.discrete.iter().any(Option::is_some) {
+    let delta = if axes.discrete.iter().any(Option::is_some) {
         let detents = axes.discrete.map(|value| f64::from(value.unwrap_or(0)));
-        return (step(ScrollUnit::Detents, detents), ScrollPrecision::Notched);
-    }
-    (
-        step(ScrollUnit::Pixels, axes.values),
-        ScrollPrecision::Notched,
-    )
+        step(None, ScrollUnit::Detents, detents)
+    } else {
+        step(None, ScrollUnit::Pixels, axes.values)
+    };
+    Some((delta?, ScrollPrecision::Notched))
 }
 
 #[cfg(test)]

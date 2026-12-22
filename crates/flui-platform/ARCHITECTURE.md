@@ -750,25 +750,17 @@ framework never re-checks finiteness downstream.
 scroll units, button sets, generated key spellings, key-down kinds, the dead
 key) and `flui-native`'s backend conformance table.
 
-### Bounded measured history retains checked ownership
+### One rule folds a move into the next
 
-`PointerMove::retain_latest_coalesced` removes an oldest prefix from its
-already-checked chronological readings without exposing a mutable vector or
-revalidating copied data. `flui-interaction`'s resampler uses it after canonical
-coalescing to enforce its queue's retained-history bound. Zero is a valid bound;
-the current reading, predictions and complete pointer metadata stay unchanged.
-`bounded_coalesced_history_keeps_latest_readings_and_predictions` in
-`input_vocabulary_contract` pins zero, one and multiple retained readings,
-including distinct sensor readings sharing a coarse timestamp.
-
-`PointerMove::try_coalesce_from` transfers the retiring movement's checked
-history storage to the receiving dispatch; only the older history becomes empty.
-The borrowed `try_coalesce` operation keeps its source intact. Both refuse a
-complete pointer-identity mismatch before any mutation. Checked history bounds
-allow already chronological concatenation to skip filtering and sorting;
-overlapping or out-of-order packets still use canonical filtering and stable
-sorting. `coalescing_transfers_only_checked_history_ownership` pins ordered,
-overlapping, equal-time sensor and future-reading cases through the public API.
+`PointerMove::try_coalesce_from` is how a queue drops a move for a later one: `flui-runtime`'s held
+input, `flui-interaction`'s frame queue and its resampler. The later move takes the earlier one's
+checked history with its storage and keeps the latest `COALESCED_HISTORY_LIMIT` readings, so a
+stalled frame neither copies nor grows it. A complete pointer-identity mismatch is refused before
+any mutation. Histories already in order are joined without filtering or sorting; overlapping or
+out-of-order packets go through both. `input_vocabulary_contract` holds it:
+`coalescing_transfers_only_checked_history_ownership` for ordered, overlapping, equal-time sensor
+and future readings, and `a_folded_history_keeps_the_latest_readings_in_its_storage` for the bound
+and the storage.
 
 ### Data-transfer delivery shares the foundation claim slot
 

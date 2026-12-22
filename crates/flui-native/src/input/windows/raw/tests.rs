@@ -125,7 +125,7 @@ mod native_pointer_contracts {
     };
     use super::super::*;
     use super::message_clock;
-    use crate::input::assembly::MoveBatch;
+    use crate::input::assembly::{MoveBatch, NativeContact};
     use flui_platform::input::pointer::{PointerEvent, PointerRole, PointerSample, Pressure};
 
     /// Two device pixels per logical pixel.

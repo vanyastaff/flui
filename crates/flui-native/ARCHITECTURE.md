@@ -1047,9 +1047,9 @@ trait depends on `flui-platform` instead.
   them, the headless one too, projects through it), `scroll` (the one wheel step: a
   platform's amounts in the unit it picks, each axis turned to FLUI's
   direction by whether it moves the offset or the content, an idle axis
-  `+0.0` whichever zero the platform reported, a non-finite amount refused,
-  which AppKit and Wayland deliver as a zero step and the Web, Android and X11
-  drop; Win32's and Wayland's distances counted in steps of 1/120 detent are
+  `+0.0` whichever zero the platform reported, a non-finite amount a step of zero
+  inside a gesture, whose phase still arrives, and no step outside one;
+  Win32's and Wayland's distances counted in steps of 1/120 detent are
   read by one `DetentSteps`) and `event_timestamp_ns` (public at the crate root).
   `input::keys::mapping` reads one table of keys through the Win32 scancode
   table, the AppKit keycode table, the DOM's number and the keyboard-types
@@ -5559,12 +5559,12 @@ capture installed when it was created, identified by session rather than by
 index, for as long as that capture's guard lives; the sink runs with its own
 reentrant calls skipped, and a panicking sink is dropped and leaves the
 registry unchanged. A call made on the registry from outside a reading is
-journaled by its caller: a mouse wheel turn (`ContactRegistry::wheel`), a
-scroll step from an open contact with its phase already resolved
-(`ContactRegistry::scroll`: Android's wheel and two-finger scroll), and a
+journaled by its caller: a Win32 wheel turn (`ContactRegistry::wheel`), a
+scroll step on every other host, its phase already resolved and its place the
+event's own where the event has one (`ContactRegistry::scroll`), and a
 touchpad viewport's callback or abandonment (`TouchpadAssembler`), whose
-pinch readings are decoded unjournaled because replaying the viewport row
-derives them again. The codec reads every number back to the bits it was
+pinch readings and pans are assembled unjournaled because replaying the
+viewport row derives them again. The codec reads every number back to the bits it was
 written from (serde_json's `float_roundtrip`): a cumulative pinch scale read
 one ulp off replays a different transform than the device delivered.
 
