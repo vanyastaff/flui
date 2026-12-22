@@ -354,7 +354,9 @@ pub(crate) enum Warmed { Library(PipelineLibrary), Set(wgpu::TextureFormat, Box<
 
 - **One worker per context, fed by orders.** `GpuContext::warm_pipelines(format, scope)` starts
   the worker (`PipelineWarmup`, thread `flui-pipeline-warmup`) at the first order and sends every
-  later one down a channel, with the registered list (§1).
+  later one down a channel, with the registered list (§1). The worker, the raster thread and the
+  thread a device is asked for on have a stack of `PIPELINE_STACK_BYTES`: a driver compiles on the
+  thread that creates the pipeline, and WARP recurses past Rust's 2 MiB.
 - **Every frame orders the format it draws in.** `GpuContext::take_painter` orders before it
   takes anything: `EveryKey` for a window's frame, `FirstFrame` for an offscreen slot's, since a
   test or a capture draws a few frames and pays for what they use. It is the one place where the

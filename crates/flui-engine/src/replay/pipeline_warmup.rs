@@ -33,7 +33,10 @@ use std::{collections::VecDeque, sync::Arc, sync::mpsc};
 use flui_foundation::panic::{FirstPanic, discard_payload};
 
 use crate::{
-    device::{domain::DeviceDomain, pipeline_device::PipelineDevice},
+    device::{
+        domain::DeviceDomain,
+        pipeline_device::{PIPELINE_STACK_BYTES, PipelineDevice},
+    },
     pipelines::{WarmupScope, discard_logged, registered::Programs, store::PipelineStore},
     replay::{
         pipeline_deferred::DeferredPipeline, pipeline_library::PipelineLibrary,
@@ -156,6 +159,7 @@ impl PipelineWarmup {
         let (hand_over, built) = mpsc::channel();
         std::thread::Builder::new()
             .name("flui-pipeline-warmup".to_owned())
+            .stack_size(PIPELINE_STACK_BYTES)
             .spawn(move || work(&domain, store.as_ref(), can_mipmap_wide, &taken, &hand_over))
             .ok()
             .map(|worker| Self {

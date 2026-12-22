@@ -217,6 +217,13 @@ filter = 'binary_id(flui-engine::golden) | (binary_id(flui::facade_it) & test(/^
 test-group = 'gpu-readback'
 priority = 90
 
+# On a Windows machine without a GPU, a hosted runner included, WARP draws the readbacks on the
+# CPU, and this test runs every case of the clip contract in turn.
+[[profile.default.overrides]]
+platform = 'cfg(windows)'
+filter = 'package(flui-engine) & test(=tests::clip_layer_readback::clip_layers_read_back_as_the_clip_contract_specifies)'
+slow-timeout = { period = "300s", terminate-after = 8 }
+
 # flui-native's clipboard tests write the one system clipboard and read it
 # back (on Windows and macOS, and under Xvfb on Linux; on Windows the clipboard
 # is the window station's, which the run's desktop shares with the user, so it

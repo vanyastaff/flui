@@ -8,7 +8,10 @@ use std::{any::Any, sync::mpsc};
 use flui_foundation::panic::{FirstPanic, discard_payload};
 
 use crate::{
-    device::request::{DeviceRequestId, DeviceWaker},
+    device::{
+        pipeline_device::PIPELINE_STACK_BYTES,
+        request::{DeviceRequestId, DeviceWaker},
+    },
     error::{Error, Result},
 };
 
@@ -45,6 +48,7 @@ impl<T: Send + 'static> DeviceWorker<T> {
         let (hand_over, answer) = mpsc::sync_channel(1);
         std::thread::Builder::new()
             .name("flui-device-request".to_owned())
+            .stack_size(PIPELINE_STACK_BYTES)
             .spawn(move || {
                 let mut caught = FirstPanic::new();
                 let asked = caught.contain(request);
