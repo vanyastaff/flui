@@ -84,16 +84,15 @@ impl HeadlessInputDevices {
     pub fn attach(&self, kind: PointerKind) -> Option<DeviceId> {
         use flui_platform::input::pointer::PointerEvent;
         let state = self.state.upgrade()?;
-        let (change, windows, present) = {
+        let (change, windows) = {
             let mut state = state.borrow_mut();
             let time = EventTime::from_nanos(crate::input::event_timestamp_ns());
             let change = state.devices.attach(kind, time)?;
             let windows = state.windows.deliveries_of_all();
-            (change, windows, state.devices.present())
+            (change, windows)
         };
         for callbacks in windows {
             callbacks.dispatch_input(PlatformInput::Pointer(PointerEvent::DeviceAdded(change)));
-            callbacks.set_input_capabilities(callbacks.input_capabilities().with_present(present));
         }
         Some(change.device)
     }
@@ -131,18 +130,17 @@ impl HeadlessInputDevices {
         let Some(state) = self.state.upgrade() else {
             return false;
         };
-        let (removed, windows, present) = {
+        let (removed, windows) = {
             let mut state = state.borrow_mut();
             let time = EventTime::from_nanos(crate::input::event_timestamp_ns());
             let Some(removed) = state.devices.remove(id, time) else {
                 return false;
             };
             let windows = state.windows.deliveries_of_all();
-            (removed, windows, state.devices.present())
+            (removed, windows)
         };
         for callbacks in windows {
             callbacks.dispatch_input(PlatformInput::Pointer(PointerEvent::DeviceRemoved(removed)));
-            callbacks.set_input_capabilities(callbacks.input_capabilities().with_present(present));
         }
         true
     }

@@ -153,7 +153,7 @@ mod hooks {
 
         /// The input of `app`'s queue: the loop hands it each event it
         /// drains and answers the table's input position.
-        fn input() -> Box<dyn ActivityInput>;
+        fn input() -> Rc<dyn ActivityInput>;
     }
 
     /// What one of the Activity's events means; two inputs fit without
@@ -166,6 +166,9 @@ mod hooks {
     /// the contacts a lifecycle step strands to be ended. Nothing here runs
     /// user code.
     pub(crate) trait ActivityInput: Send + Sync {
+        /// The kinds of the devices the events read so far came from.
+        fn devices_present(&self) -> flui_platform::input::capabilities::PointerKindSet;
+
         /// What `event` means for a window at `scale`, read from `app`.
         fn motion(
             &self,

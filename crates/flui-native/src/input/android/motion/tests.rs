@@ -14,6 +14,7 @@ use crate::input::assembly::{Assembled, ContactRegistry, NativeCancel, NativeClo
 use flui_foundation::geometry::DevicePixelRatio;
 use flui_platform::EventTime;
 use flui_platform::PlatformInput;
+use flui_platform::input::capabilities::PointerKindSet;
 use flui_platform::input::keyboard::Modifiers;
 use flui_platform::input::pointer::{
     CancelReason, MotionAcceleration, PanZoomPhase, PenTool, PointerButton, PointerButtons,
@@ -348,6 +349,60 @@ fn touchpad_clicks_swipes_and_touches_stay_what_they_are() {
         event.as_pointer(),
         Some(PointerEvent::Down(press)) if press.pointer.kind == PointerKind::Touch
     )));
+}
+
+/// A device Android names before it says what it is counts from its first
+/// reading, a tablet's one digitizer as both the finger and the pen it reads,
+/// and no more once its removal is discovered.
+fn the_devices_present_are_what_the_events_came_from() {
+    let mut feed = Feed::new();
+    assert_eq!(feed.motion.devices_present(), PointerKindSet::empty());
+    let _ = feed.event(
+        SOURCE_TOUCHSCREEN,
+        MotionAction::Down,
+        1,
+        0,
+        &[pointer(0, Tool::Finger, at(1.0, 1.0))],
+    );
+    assert_eq!(feed.motion.devices_present(), PointerKindSet::TOUCH);
+    let _ = feed.event(
+        SOURCE_TOUCHSCREEN,
+        MotionAction::Up,
+        2,
+        0,
+        &[pointer(0, Tool::Finger, at(1.0, 1.0))],
+    );
+    let _ = feed.pen(MotionAction::Down, 3, at(1.0, 1.0));
+    assert_eq!(
+        feed.motion.devices_present(),
+        PointerKindSet::TOUCH | PointerKindSet::PEN
+    );
+    let gone = feed.motion.decode(
+        &Motion {
+            device: 4,
+            source: SOURCE_STYLUS,
+            action: MotionAction::Move,
+            action_index: 0,
+            action_button: 0,
+            buttons: 0,
+            canceled: false,
+            modifiers: Modifiers::NONE,
+            time: Some(EventTime::from_nanos(4_000_000)),
+            pointers: &[pointer(0, Tool::Stylus, at(2.0, 2.0))],
+        },
+        SCALE,
+        &|_, _| None,
+        DeviceDiscovery::Removed,
+        feed.now,
+    );
+    assert!(
+        matches!(
+            gone.last(),
+            Some(PlatformInput::Pointer(PointerEvent::DeviceRemoved(_)))
+        ),
+        "{gone:?}"
+    );
+    assert_eq!(feed.motion.devices_present(), PointerKindSet::empty());
 }
 
 /// Tools, buttons, pen angles and sensor presence by the device's motion
@@ -842,6 +897,10 @@ fn android_motion_translation() {
             (
                 "touchpad_clicks_swipes_and_touches_stay_what_they_are",
                 touchpad_clicks_swipes_and_touches_stay_what_they_are,
+            ),
+            (
+                "the_devices_present_are_what_the_events_came_from",
+                the_devices_present_are_what_the_events_came_from,
             ),
             (
                 "readings_follow_the_device_and_its_ranges",

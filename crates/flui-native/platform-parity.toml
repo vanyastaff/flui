@@ -775,8 +775,8 @@ evidence = "The canvas sets `touch-action: none` inline, so a page's stylesheet 
 id = "input-device-availability"
 feature = 'Input device availability'
 status = { windows = "partial", macos = "partial", wayland = "partial", x11 = "partial", ios = "partial", android = "partial", web = "partial", headless = "yes" }
-note = 'Headless, Wayland and X11 report presence changes, the other hosts only their initial table so far; none ran on its environment.'
-evidence = 'Per-window `InputCapabilities` with `Availability` (native, emulated, unavailable) and the devices present, as an initial snapshot then ordered changes; headless, Wayland and X11 report presence changes, the other hosts only their initial table so far; none ran on its environment'
+note = 'Headless, Wayland, X11, Windows and Android report the devices present as they come and go; macOS, iOS and the Web name no device, so none is present there; none ran on its environment.'
+evidence = "Per-window `InputCapabilities` with `Availability` (native, emulated, unavailable) and the devices present, as an initial snapshot then ordered changes. The devices are the ones of the registry that names them in events, read by every window's delivery, so a change is heard right behind the event that brought it (`window_handler_obligation_table`). Wayland's seat and X11's device list say what is attached at open; Windows lists its digitizers and touchpads at open (`GetPointerDevices`) and gives its mouse no device; Android knows a device from its first event. The AppKit, UIKit and DOM readings name no device, so nothing is present there; no digitizer was plugged into a real machine"
 
 [[group.section.row]]
 id = "input-latency-mode-and-high-rate-sampling-raw-updates-coalesced-and-predicted-samples-one-monotonic-clock"

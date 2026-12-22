@@ -216,16 +216,20 @@ impl InputWindow {
     fn new(window: &CreatedWindow) -> Self {
         let message_clock = raw::MessageClock::new();
         let click_settings = raw::click_settings(&*window.preferences, window.scale.dpi());
+        let mut registry = raw::pointer_registry(message_clock.native(), click_settings);
+        // What is attached as the window opens is in its first capabilities,
+        // so no input announces it.
+        let time = flui_platform::EventTime::from_nanos(message_clock.message_time());
+        for (device, kind) in raw::attached_devices() {
+            let _ = registry.add_device(device, kind, time);
+        }
         Self {
             window: window.window(),
             delivery: Rc::clone(&window.delivery),
             app_hooks: Rc::clone(&window.app_hooks),
             preferences: Rc::clone(&window.preferences),
             scale: window.scale.clone(),
-            registry: RefCell::new(raw::pointer_registry(
-                message_clock.native(),
-                click_settings,
-            )),
+            registry: RefCell::new(registry),
             message_clock,
             hovered: Cell::new(false),
             caption_hover: Cell::new(None),
@@ -276,6 +280,11 @@ impl WindowMessages for InputWindows {
     /// (`input::availability::windows`).
     fn created(&self, window: &CreatedWindow) {
         let input = Rc::new(InputWindow::new(window));
+        input
+            .delivery
+            .read_devices_through(Rc::downgrade(&input), |input| {
+                input.registry.borrow().devices().present()
+            });
         let replaced = self.windows.put(window.window(), Rc::clone(&input));
         if let Some(replaced) = replaced {
             debug_assert!(false, "BUG: a window identity is announced once");
@@ -1638,31 +1647,69 @@ mod raw {
         unsafe { GetPointerType(raw, &raw mut native_kind) }.is_ok() && native_kind == PT_MOUSE
     }
 
+    /// The kind of an attached digitizer; `None` for one no longer there.
     pub(super) fn native_device_kind(
         handle: windows::Win32::Foundation::HANDLE,
     ) -> Option<PointerKind> {
-        use windows::Win32::UI::{
-            Controls::{
-                POINTER_DEVICE_INFO, POINTER_DEVICE_TYPE_EXTERNAL_PEN,
-                POINTER_DEVICE_TYPE_INTEGRATED_PEN, POINTER_DEVICE_TYPE_TOUCH,
-                POINTER_DEVICE_TYPE_TOUCH_PAD,
-            },
-            Input::Pointer::GetPointerDevice,
-        };
+        use windows::Win32::UI::{Controls::POINTER_DEVICE_INFO, Input::Pointer::GetPointerDevice};
         let mut info = POINTER_DEVICE_INFO::default();
         // SAFETY: the notification carries the device handle and the initialized
         // output lives through the query. Stale/removed handles are refused by Windows.
         unsafe {
             GetPointerDevice(handle, &raw mut info).ok()?;
         }
-        Some(match info.pointerDeviceType {
+        Some(digitizer_kind(&info))
+    }
+
+    /// The most digitizers a window reads as it opens: a desktop has one or
+    /// two, and one past this is known from its first reading.
+    const MAX_DIGITIZERS: u32 = 32;
+
+    /// The digitizers attached now, each with its kind; none where Windows
+    /// does not list them. One that arrives between the two calls is not
+    /// among them: its `WM_POINTERDEVICECHANGE` announces it.
+    pub(super) fn attached_devices() -> Vec<(NativeDevice, PointerKind)> {
+        use windows::Win32::UI::{
+            Controls::POINTER_DEVICE_INFO, Input::Pointer::GetPointerDevices,
+        };
+        let mut count = 0_u32;
+        // SAFETY: an initialized count owned by this call; without an array
+        // Windows writes the count alone.
+        if unsafe { GetPointerDevices(&raw mut count, None) }.is_err() || count == 0 {
+            return Vec::new();
+        }
+        count = count.min(MAX_DIGITIZERS);
+        let mut infos = vec![POINTER_DEVICE_INFO::default(); count as usize];
+        // SAFETY: `infos` holds `count` initialized entries and outlives the
+        // call, which writes no more than the count it is given.
+        if unsafe { GetPointerDevices(&raw mut count, Some(infos.as_mut_ptr())) }.is_err() {
+            return Vec::new();
+        }
+        infos
+            .iter()
+            .take(count as usize)
+            .map(|info| {
+                (
+                    NativeDevice(info.device.0 as usize as u64),
+                    digitizer_kind(info),
+                )
+            })
+            .collect()
+    }
+
+    fn digitizer_kind(info: &windows::Win32::UI::Controls::POINTER_DEVICE_INFO) -> PointerKind {
+        use windows::Win32::UI::Controls::{
+            POINTER_DEVICE_TYPE_EXTERNAL_PEN, POINTER_DEVICE_TYPE_INTEGRATED_PEN,
+            POINTER_DEVICE_TYPE_TOUCH, POINTER_DEVICE_TYPE_TOUCH_PAD,
+        };
+        match info.pointerDeviceType {
             POINTER_DEVICE_TYPE_INTEGRATED_PEN | POINTER_DEVICE_TYPE_EXTERNAL_PEN => {
                 PointerKind::Pen { tool: PenTool::Tip }
             }
             POINTER_DEVICE_TYPE_TOUCH => PointerKind::Touch,
             POINTER_DEVICE_TYPE_TOUCH_PAD => PointerKind::Trackpad,
             _ => PointerKind::Unknown,
-        })
+        }
     }
 
     /// The device a `WM_POINTERDEVICECHANGE` names.

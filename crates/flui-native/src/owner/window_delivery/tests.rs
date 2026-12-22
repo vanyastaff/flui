@@ -11,8 +11,12 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
-use flui_platform::input::capabilities::InputCapabilities;
+use flui_platform::input::capabilities::{InputCapabilities, PointerKindSet};
 use flui_platform::input::keyboard::{Code, Key, KeyEvent, KeyPress, KeyState, NamedKey};
+use flui_platform::input::pointer::{
+    CancelReason, PenTool, PointerCancel, PointerEvent, PointerId, PointerKind, PointerSignal,
+    PointerSource,
+};
 use flui_platform::{
     Availability, CloseDecision, DispatchEventResult, EventTime, FrameRequest, ImeEvent,
     PlatformInput, SurfaceChange,
@@ -20,6 +24,7 @@ use flui_platform::{
 use flui_testing::window_handler::{HandlerCall, RecordingWindowHandler};
 
 use super::{NativeFate, WindowDelivery};
+use crate::input::assembly::{DeviceRegistry, NativeDevice};
 use crate::owner::frame_timing::frame_request_now;
 
 fn ime() -> PlatformInput {
@@ -122,6 +127,188 @@ fn a_capability_change_is_ordered_with_the_input() {
     assert!(
         matches!(inputs[2], PlatformInput::Capabilities(c) if c == InputCapabilities::UNAVAILABLE)
     );
+}
+
+/// One device the tests' registry knows, by the label a host gives it.
+const DEVICE: NativeDevice = NativeDevice(7);
+const PEN: PointerKind = PointerKind::Pen { tool: PenTool::Tip };
+
+/// A delivery that reads its devices from a registry, its snapshot
+/// delivered.
+fn window_with_devices() -> (
+    Rc<WindowDelivery>,
+    Rc<RecordingWindowHandler>,
+    Rc<RefCell<DeviceRegistry>>,
+) {
+    let (delivery, handler) = window();
+    let registry = Rc::new(RefCell::new(DeviceRegistry::default()));
+    delivery.read_devices_through(Rc::downgrade(&registry), |registry| {
+        registry.borrow().present()
+    });
+    delivery.deliver_capability_snapshot();
+    let _ = handler.take_calls();
+    (delivery, handler, registry)
+}
+
+/// The pen comes: the event the host delivers for it.
+fn added(registry: &RefCell<DeviceRegistry>) -> PlatformInput {
+    let change = registry
+        .borrow_mut()
+        .add_device(DEVICE, PEN, EventTime::from_nanos(1))
+        .expect("a device not known yet");
+    PlatformInput::Pointer(PointerEvent::DeviceAdded(change))
+}
+
+/// The pen goes: the event the host delivers for it.
+fn removed(registry: &RefCell<DeviceRegistry>) -> PlatformInput {
+    let change = registry
+        .borrow_mut()
+        .remove_device(DEVICE, EventTime::from_nanos(2))
+        .expect("the device is known");
+    PlatformInput::Pointer(PointerEvent::DeviceRemoved(change))
+}
+
+/// What the handler heard, by name; capabilities as the kinds present.
+fn heard(handler: &RecordingWindowHandler) -> Vec<String> {
+    handler
+        .take_calls()
+        .into_iter()
+        .map(|call| match call {
+            HandlerCall::Input(PlatformInput::Capabilities(capabilities)) => {
+                format!("present {:?}", capabilities.present())
+            }
+            HandlerCall::Input(PlatformInput::Pointer(event)) => match event {
+                PointerEvent::DeviceAdded(_) => "added".to_owned(),
+                PointerEvent::DeviceRemoved(_) => "removed".to_owned(),
+                PointerEvent::Cancel(_) => "cancelled".to_owned(),
+                PointerEvent::Leave(_) => "left".to_owned(),
+                other => format!("{other:?}"),
+            },
+            other => format!("{other:?}"),
+        })
+        .collect()
+}
+
+fn present(kinds: PointerKindSet) -> String {
+    format!("present {kinds:?}")
+}
+
+/// A device that comes or goes changes what the handler was told is present,
+/// right behind its own event and with nothing said by the host: the cancels
+/// that end a removed device's contacts come before both, and an event that
+/// changes nothing says nothing.
+fn the_devices_present_follow_the_events_of_their_registry() {
+    let (delivery, handler, registry) = window_with_devices();
+    let pen = PointerSource::new(PointerId::try_from(5_u64).expect("nonzero"), PEN);
+    let at = EventTime::from_nanos(2);
+    delivery.dispatch_input(added(&registry));
+    delivery.dispatch_input(PlatformInput::Pointer(PointerEvent::Leave(
+        PointerSignal::new(pen, at),
+    )));
+    let removal = removed(&registry);
+    assert_eq!(
+        delivery.input_capabilities().present(),
+        PointerKindSet::empty(),
+        "a read says what is there now"
+    );
+    delivery.dispatch_input(PlatformInput::Pointer(PointerEvent::Cancel(
+        PointerCancel::new(pen, at, CancelReason::DeviceRemoved),
+    )));
+    delivery.dispatch_input(removal);
+    assert_eq!(
+        heard(&handler),
+        [
+            "added".to_owned(),
+            present(PointerKindSet::PEN),
+            "left".to_owned(),
+            "cancelled".to_owned(),
+            "removed".to_owned(),
+            present(PointerKindSet::empty()),
+        ]
+    );
+}
+
+/// A handler that panics on a device's event still hears what is present
+/// after it, and its panic resumes.
+fn a_panic_on_a_devices_event_keeps_what_is_present() {
+    let (delivery, handler, registry) = window_with_devices();
+    handler.react_to_input(|input| {
+        assert!(
+            matches!(input, PlatformInput::Capabilities(_)),
+            "the event fails"
+        );
+        DispatchEventResult::default()
+    });
+    let event = added(&registry);
+    let payload = catch_unwind(AssertUnwindSafe(|| delivery.dispatch_input(event)))
+        .expect_err("the event's panic resumes");
+    assert_eq!(
+        flui_foundation::panic::payload_text(payload.as_ref()),
+        Some("the event fails")
+    );
+    assert_eq!(
+        heard(&handler),
+        ["added".to_owned(), present(PointerKindSet::PEN)]
+    );
+}
+
+/// What the backend can deliver changes without forgetting the devices, and
+/// saying the same again says nothing.
+fn a_change_of_what_is_available_keeps_the_devices() {
+    let (delivery, handler, registry) = window_with_devices();
+    delivery.dispatch_input(added(&registry));
+    let _ = handler.take_calls();
+    let table = InputCapabilities::builder()
+        .pen(Availability::Native)
+        .build();
+    delivery.set_input_capabilities(table);
+    delivery.set_input_capabilities(table);
+    let told = table.with_present(PointerKindSet::PEN);
+    assert_eq!(delivery.input_capabilities(), told);
+    let inputs = handler.inputs();
+    assert!(
+        matches!(inputs[..], [.., PlatformInput::Capabilities(c)] if c == told),
+        "{inputs:?}"
+    );
+    assert_eq!(handler.take_calls().len(), 1, "one change, told once");
+}
+
+/// A device that arrives while the handler runs, behind a change of what is
+/// available the handler caused itself: whatever the queue holds, the last
+/// thing the handler hears is what is there.
+fn the_last_capabilities_heard_are_the_current_ones() {
+    let (delivery, handler, registry) = window_with_devices();
+    let table = InputCapabilities::builder()
+        .pen(Availability::Native)
+        .build();
+    let raised = Cell::new(false);
+    let (weak, devices) = (Rc::downgrade(&delivery), Rc::clone(&registry));
+    handler.react_to_input(move |_| {
+        if !raised.replace(true) {
+            let delivery = weak.upgrade().expect("the window is open");
+            delivery.set_input_capabilities(table);
+            delivery.dispatch_input(added(&devices));
+        }
+        DispatchEventResult::default()
+    });
+    let pen = PointerSource::new(PointerId::try_from(5_u64).expect("nonzero"), PEN);
+    delivery.dispatch_input(PlatformInput::Pointer(PointerEvent::Leave(
+        PointerSignal::new(pen, EventTime::from_nanos(1)),
+    )));
+    let told: Vec<_> = handler
+        .inputs()
+        .into_iter()
+        .filter_map(|input| match input {
+            PlatformInput::Capabilities(capabilities) => Some(capabilities),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        told.last(),
+        Some(&table.with_present(PointerKindSet::PEN)),
+        "{told:?}"
+    );
+    assert_eq!(told.last(), Some(&delivery.input_capabilities()));
 }
 
 /// Each method of the handler raises a delivery of every kind from inside
@@ -776,6 +963,22 @@ fn window_handler_obligation_table() {
         (
             "a capability change is ordered with the input",
             a_capability_change_is_ordered_with_the_input,
+        ),
+        (
+            "the devices present follow the events of their registry",
+            the_devices_present_follow_the_events_of_their_registry,
+        ),
+        (
+            "a panic on a device's event keeps what is present",
+            a_panic_on_a_devices_event_keeps_what_is_present,
+        ),
+        (
+            "a change of what is available keeps the devices",
+            a_change_of_what_is_available_keeps_the_devices,
+        ),
+        (
+            "the last capabilities heard are the current ones",
+            the_last_capabilities_heard_are_the_current_ones,
         ),
         (
             "a delivery raised inside a method waits for it",
