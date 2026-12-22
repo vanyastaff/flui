@@ -38,8 +38,8 @@ use crate::build::error::{BuildError, BuildResult};
 use crate::build::util::environment::newest_version_dir_where;
 use crate::build::util::process;
 
-/// What the packager needs to know about the app.
-pub(crate) struct ApkSpec<'a> {
+/// What a package states and carries, an APK and an app bundle alike.
+pub(crate) struct PackageSpec<'a> {
     /// The scaffolded manifest (`platforms/android/app/src/main/AndroidManifest.xml`).
     pub(crate) manifest: &'a Path,
     /// Reverse-DNS application id; injected into the manifest for `aapt2`.
@@ -49,22 +49,29 @@ pub(crate) struct ApkSpec<'a> {
     /// The dex files the linked crates declare, in the order they are
     /// numbered (`classes.dex`, `classes2.dex`, …).
     pub(crate) dex: &'a [PathBuf],
-    /// Scratch directory for the intermediate archives.
-    pub(crate) work_dir: &'a Path,
-    /// Where the signed APK is written.
-    pub(crate) output: &'a Path,
-    /// The `minSdk` the APK declares: FLUI's floor, or the application's
+    /// The `minSdk` the package declares: FLUI's floor, or the application's
     /// when `flui.toml` raises it (ADR-0244 §10).
     pub(crate) min_sdk: u32,
-    /// The `versionCode` the APK declares, from `[app] version`.
+    /// The `versionCode` the package declares, from `[app] version`.
     pub(crate) version_code: u32,
-    /// The `versionName` the APK declares, from `[app] version`.
+    /// The `versionName` the package declares, from `[app] version`.
     pub(crate) version_name: &'a str,
-    /// The key the APK is signed with.
+    /// The key the package is signed with.
     pub(crate) signing: &'a SigningKey,
-    /// The application's assets, which the APK carries under
+    /// The application's assets, which the package carries under
     /// `assets/flui_assets/<key>` (ADR-0384 §3).
     pub(crate) assets: &'a [crate::build::assets::PackagedAsset],
+}
+
+/// What `aapt2 link` writes.
+pub(super) enum LinkFormat {
+    /// An APK of the binary manifest and, when the application has any, the
+    /// assets staged in a directory.
+    Apk { assets: Option<PathBuf> },
+    /// The manifest and the resource table as protobuf files of a directory,
+    /// the form an app bundle holds them in. The bundle takes the assets from
+    /// the project itself.
+    ProtoDirectory,
 }
 
 /// The SDK pieces the packager runs, resolved once.
@@ -149,60 +156,71 @@ impl BuildTools {
         })
     }
 
-    /// Build, align and sign `spec.output`, then remove the unsigned
-    /// intermediates of `spec.work_dir`.
-    pub(crate) async fn package(&self, spec: &ApkSpec<'_>) -> BuildResult<()> {
-        std::fs::create_dir_all(spec.work_dir)?;
-        let manifest = spec.work_dir.join("AndroidManifest.xml");
-        std::fs::write(
-            &manifest,
-            manifest_for_aapt2(&std::fs::read_to_string(spec.manifest)?, spec.package)?,
-        )?;
-        let base = spec.work_dir.join("base.apk");
-        let aligned = spec.work_dir.join("aligned.apk");
+    /// Build, align and sign the APK of `spec` at `output`, then remove
+    /// `work_dir`, the build's own directory for the unsigned intermediates.
+    pub(crate) async fn package(
+        &self,
+        spec: &PackageSpec<'_>,
+        work_dir: &Path,
+        output: &Path,
+    ) -> BuildResult<()> {
+        std::fs::create_dir_all(work_dir)?;
+        let base = work_dir.join("base.apk");
+        let aligned = work_dir.join("aligned.apk");
         // `aapt2 link -A` puts the directory's contents under the APK's
         // `assets/`, where `AAssetManager` reads them.
-        let assets = (!spec.assets.is_empty()).then(|| spec.work_dir.join("assets"));
+        let assets = (!spec.assets.is_empty()).then(|| work_dir.join("assets"));
         if let Some(assets) = &assets {
             crate::build::assets::stage(spec.assets, assets)?;
         }
 
-        process::run(Command::new(&self.aapt2).args(self.link_args(
-            &manifest,
-            &base,
-            assets.as_deref(),
-            spec,
-        )))
-        .await?;
+        self.link(spec, work_dir, &base, &LinkFormat::Apk { assets })
+            .await?;
         add_code(&base, spec.native_libs, spec.dex)?;
         process::run(Command::new(&self.zipalign).args(zipalign_args(&base, &aligned))).await?;
 
-        if let SigningKey::Debug { keystore, .. } = spec.signing
-            && !keystore.is_file()
-        {
-            self.create_debug_keystore(keystore).await?;
-        }
-        if let Some(parent) = spec.output.parent() {
+        self.ensure_debug_keystore(spec.signing).await?;
+        if let Some(parent) = output.parent() {
             std::fs::create_dir_all(parent)?;
         }
         let mut sign = Command::new(&self.apksigner);
-        sign.args(sign_args(spec.signing, spec.output, &aligned));
+        sign.args(sign_args(spec.signing, output, &aligned));
         if let Some(java_home) = &self.java_home {
             sign.env("JAVA_HOME", java_home);
         }
         process::run(&mut sign).await?;
         // The aligned archive is the APK without its signature: left in the
         // output directory, it is one more APK no device installs.
-        std::fs::remove_dir_all(spec.work_dir)?;
+        std::fs::remove_dir_all(work_dir)?;
         Ok(())
+    }
+
+    /// Link the manifest of `spec` into `output` as `format`, writing the
+    /// manifest `aapt2` reads in `work_dir`.
+    pub(super) async fn link(
+        &self,
+        spec: &PackageSpec<'_>,
+        work_dir: &Path,
+        output: &Path,
+        format: &LinkFormat,
+    ) -> BuildResult<()> {
+        let manifest = work_dir.join("AndroidManifest.xml");
+        std::fs::write(
+            &manifest,
+            manifest_for_aapt2(&std::fs::read_to_string(spec.manifest)?, spec.package)?,
+        )?;
+        process::run(
+            Command::new(&self.aapt2).args(self.link_args(&manifest, output, format, spec)),
+        )
+        .await
     }
 
     fn link_args(
         &self,
         manifest: &Path,
         output: &Path,
-        assets: Option<&Path>,
-        spec: &ApkSpec<'_>,
+        format: &LinkFormat,
+        spec: &PackageSpec<'_>,
     ) -> Vec<OsString> {
         let mut args: Vec<OsString> = vec![
             "link".into(),
@@ -221,14 +239,30 @@ impl BuildTools {
             "-o".into(),
             output.as_os_str().to_owned(),
         ];
-        if let Some(assets) = assets {
-            args.push("-A".into());
-            args.push(assets.as_os_str().to_owned());
+        match format {
+            LinkFormat::Apk { assets: None } => {}
+            LinkFormat::Apk {
+                assets: Some(assets),
+            } => {
+                args.push("-A".into());
+                args.push(assets.as_os_str().to_owned());
+            }
+            LinkFormat::ProtoDirectory => {
+                args.extend(["--proto-format".into(), "--output-to-dir".into()]);
+            }
         }
         args
     }
 
-    async fn create_debug_keystore(&self, keystore: &Path) -> BuildResult<()> {
+    /// The SDK user's debug keystore, created when `key` is the debug key and
+    /// no tool has made it yet.
+    pub(super) async fn ensure_debug_keystore(&self, key: &SigningKey) -> BuildResult<()> {
+        let SigningKey::Debug { keystore, .. } = key else {
+            return Ok(());
+        };
+        if keystore.is_file() {
+            return Ok(());
+        }
         if let Some(parent) = keystore.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -397,7 +431,7 @@ fn manifest_for_aapt2(manifest: &str, package: &str) -> BuildResult<String> {
 }
 
 /// The archive entry for a native library.
-fn lib_entry_name(abi: &str, lib: &Path) -> BuildResult<String> {
+pub(super) fn lib_entry_name(abi: &str, lib: &Path) -> BuildResult<String> {
     let file = lib
         .file_name()
         .and_then(|name| name.to_str())
@@ -407,7 +441,7 @@ fn lib_entry_name(abi: &str, lib: &Path) -> BuildResult<String> {
 
 /// The archive entry of the `index`th dex (from 0): `classes.dex`,
 /// `classes2.dex`, …, the names the platform's class loader reads.
-fn dex_entry_name(index: usize) -> String {
+pub(super) fn dex_entry_name(index: usize) -> String {
     match index {
         0 => "classes.dex".to_owned(),
         n => format!("classes{}.dex", n + 1),
@@ -553,13 +587,12 @@ mod tests {
             keystore: PathBuf::from("debug.keystore"),
             for_release: false,
         };
-        let spec = ApkSpec {
+        let spec = PackageSpec {
             manifest: Path::new("AndroidManifest.xml"),
             package: "com.example.notes",
             native_libs: &[],
             dex: &[],
-            work_dir: Path::new("work"),
-            output: Path::new("notes.apk"),
+
             min_sdk: 26,
             version_code: 10_203,
             version_name: "1.2.3-beta.1",
@@ -569,7 +602,9 @@ mod tests {
         let args = tools.link_args(
             Path::new("AndroidManifest.xml"),
             Path::new("base.apk"),
-            Some(Path::new("work/assets")),
+            &LinkFormat::Apk {
+                assets: Some(PathBuf::from("work/assets")),
+            },
             &spec,
         );
         let target = TARGET_SDK.to_string();
@@ -590,6 +625,16 @@ mod tests {
             states("-A", "work/assets"),
             "the APK carries the staged assets under its `assets/`: {args:?}"
         );
+        // The bundle's manifest states what the APK's does, as protobuf.
+        let bundled = tools.link_args(
+            Path::new("AndroidManifest.xml"),
+            Path::new("base.apk"),
+            &LinkFormat::ProtoDirectory,
+            &spec,
+        );
+        let shared = args.len() - ["-A", "work/assets"].len();
+        assert_eq!(bundled[..shared], args[..shared]);
+        assert_eq!(bundled[shared..], ["--proto-format", "--output-to-dir"]);
     }
 
     /// The manifest `aapt2` links names the package and keeps the libraries

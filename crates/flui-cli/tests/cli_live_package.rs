@@ -1,0 +1,261 @@
+//! A store's package installed and started where its users have it.
+//!
+//! `flui create` a counter, package it as a release does, install the package
+//! with the platform's own tools and press Increment in the running
+//! application. Each scenario is gated behind the variable that names its
+//! device, because it builds, installs and launches a real application;
+//! `.github/workflows/store-packages.yml` sets it on each runner.
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use serde_json::Value;
+use tempfile::TempDir;
+
+use crate::cli_live_agent::{counter_project, flui};
+
+/// How long an installed application may take to show its window, and the
+/// count to change after the press.
+const SETTLE: Duration = Duration::from_secs(120);
+
+/// The name of the project `flui create` writes.
+const PROJECT: &str = "flui_live_package";
+
+/// The stdout of `command`, which must succeed.
+fn stdout_of(command: &mut Command) -> String {
+    let output = command
+        .output()
+        .unwrap_or_else(|error| panic!("{command:?}: {error}"));
+    assert!(
+        output.status.success(),
+        "{command:?} exited with {}:\n{}{}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+/// An Android device and the tools that reach it.
+struct Device {
+    serial: String,
+    /// `bundletool-all.jar`, which makes and installs the APKs Google Play
+    /// would serve this device.
+    bundletool: PathBuf,
+}
+
+impl Device {
+    /// The device `FLUI_CLI_LIVE_BUNDLE` names and the jar `BUNDLETOOL_JAR`
+    /// does.
+    fn from_env() -> Option<Self> {
+        Some(Self {
+            serial: std::env::var("FLUI_CLI_LIVE_BUNDLE").ok()?,
+            bundletool: std::env::var_os("BUNDLETOOL_JAR")
+                .expect("FLUI_CLI_LIVE_BUNDLE needs BUNDLETOOL_JAR, the path of bundletool-all.jar")
+                .into(),
+        })
+    }
+
+    fn adb(&self, args: &[&str]) -> String {
+        stdout_of(Command::new("adb").args(["-s", &self.serial]).args(args))
+    }
+
+    fn bundletool(&self, args: &[&str]) -> String {
+        stdout_of(
+            Command::new("java")
+                .arg("-jar")
+                .arg(&self.bundletool)
+                .args(args),
+        )
+    }
+
+    /// The accessibility nodes on screen, or `None` while UI Automator finds
+    /// no idle window to read.
+    fn nodes(&self) -> Option<Vec<Node>> {
+        const DUMP: &str = "/data/local/tmp/flui-window.xml";
+        let dumped = Command::new("adb")
+            .args(["-s", &self.serial, "shell", "uiautomator", "dump", DUMP])
+            .output()
+            .expect("run adb");
+        if !String::from_utf8_lossy(&dumped.stdout).contains(DUMP) {
+            return None;
+        }
+        let xml = self.adb(&["exec-out", "cat", DUMP]);
+        let document = roxmltree::Document::parse(&xml)
+            .unwrap_or_else(|error| panic!("UI Automator's dump: {error}\n{xml}"));
+        Some(document.descendants().filter_map(Node::read).collect())
+    }
+
+    /// The first node `wanted` accepts within [`SETTLE`]; a failure shows the
+    /// last nodes read and what the application logged.
+    fn wait_for(&self, what: &str, wanted: impl Fn(&Node) -> bool) -> Node {
+        let deadline = Instant::now() + SETTLE;
+        loop {
+            let nodes = self.nodes();
+            if let Some(found) = nodes.iter().flatten().find(|node| wanted(node)) {
+                return found.clone();
+            }
+            assert!(
+                Instant::now() < deadline,
+                "no {what} within {SETTLE:?}; on screen: {nodes:#?}\n{}",
+                self.adb(&["logcat", "-d", "-t", "400"])
+            );
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    }
+}
+
+/// One accessibility node: what it says and where it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Node {
+    package: String,
+    label: String,
+    center: (i32, i32),
+}
+
+impl Node {
+    fn read(node: roxmltree::Node<'_, '_>) -> Option<Self> {
+        let label = ["text", "content-desc"]
+            .into_iter()
+            .filter_map(|name| node.attribute(name))
+            .find(|value| !value.is_empty())?;
+        // `[left,top][right,bottom]`
+        let edges: Vec<i32> = node
+            .attribute("bounds")?
+            .split(|separator: char| !separator.is_ascii_digit() && separator != '-')
+            .filter_map(|edge| edge.parse().ok())
+            .collect();
+        let &[left, top, right, bottom] = edges.as_slice() else {
+            return None;
+        };
+        Some(Self {
+            package: node.attribute("package")?.to_owned(),
+            label: label.to_owned(),
+            center: (i32::midpoint(left, right), i32::midpoint(top, bottom)),
+        })
+    }
+}
+
+/// Gives `project` an upload key of its own, as `[signing.android]` names one,
+/// and answers the password of its keystore.
+fn sign_with_an_upload_key(project: &Path) -> &'static str {
+    const PASSWORD: &str = "a-throwaway-password";
+    stdout_of(Command::new("keytool").current_dir(project).args([
+        "-genkeypair",
+        "-keystore",
+        "upload.jks",
+        "-storepass",
+        PASSWORD,
+        "-alias",
+        "upload",
+        "-keyalg",
+        "RSA",
+        "-keysize",
+        "4096",
+        "-validity",
+        "10000",
+        "-dname",
+        "CN=FLUI store package test",
+    ]));
+    let mut manifest = std::fs::File::options()
+        .append(true)
+        .open(project.join("flui.toml"))
+        .expect("flui.toml");
+    manifest
+        .write_all(b"\n[signing.android]\nkeystore = \"upload.jks\"\nalias = \"upload\"\n")
+        .expect("name the key");
+    PASSWORD
+}
+
+/// The app bundle of a release, taken the way it reaches a user: Google's own
+/// `bundletool` accepts it, makes the APKs Google Play would serve this device
+/// and installs them, and the application draws, answers a tap and reads the
+/// new count on a kernel with 16 KB pages, where a library aligned to 4 KB
+/// does not load.
+#[test]
+fn a_release_bundle_runs_on_a_device_with_16_kb_pages() {
+    let Some(device) = Device::from_env() else {
+        eprintln!(
+            "skipping a_release_bundle_runs_on_a_device_with_16_kb_pages: set FLUI_CLI_LIVE_BUNDLE \
+             to the adb serial of a device with 16 KB pages, and BUNDLETOOL_JAR"
+        );
+        return;
+    };
+    assert_eq!(
+        device.adb(&["shell", "getconf", "PAGE_SIZE"]).trim(),
+        "16384",
+        "{} is no device with 16 KB pages",
+        device.serial
+    );
+
+    let workdir = TempDir::new().expect("scaffold workdir");
+    let project = counter_project(workdir.path(), PROJECT);
+    let password = sign_with_an_upload_key(&project);
+    let built = stdout_of(
+        flui()
+            .current_dir(&project)
+            .env("CARGO_NET_OFFLINE", "true")
+            .env("FLUI_ANDROID_KEYSTORE_PASSWORD", password)
+            .args(["--json", "build", "android", "--release", "--aab"])
+            .args(["--abi", "arm64-v8a", "--abi", "x86_64"]),
+    );
+    let bundle = built
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|event| event["event"] == "build.done")
+        .and_then(|event| {
+            let artifacts = event["artifacts"].as_array()?;
+            artifacts
+                .iter()
+                .find(|artifact| artifact["kind"] == "aab")
+                .cloned()
+        })
+        .unwrap_or_else(|| panic!("the build reported no app bundle:\n{built}"));
+    assert_eq!(bundle["signing"], "application-key", "{bundle}");
+    eprintln!("app bundle: {bundle}");
+    let bundle = bundle["path"].as_str().expect("a path");
+
+    let verified = stdout_of(Command::new("jarsigner").args(["-verify", bundle]));
+    assert!(verified.contains("jar verified."), "{verified}");
+    let flag = |name: &str, value: &str| format!("--{name}={value}");
+    device.bundletool(&["validate", &flag("bundle", bundle)]);
+    let config = device.bundletool(&["dump", "config", &flag("bundle", bundle)]);
+    assert!(config.contains("PAGE_ALIGNMENT_16K"), "{config}");
+
+    let apks = workdir.path().join("counter.apks");
+    let apks = apks.to_str().expect("a UTF-8 temporary directory");
+    let on_device = flag("device-id", &device.serial);
+    device.bundletool(&[
+        "build-apks",
+        &flag("bundle", bundle),
+        &flag("output", apks),
+        "--connected-device",
+        &on_device,
+    ]);
+    device.bundletool(&["install-apks", &flag("apks", apks), &on_device]);
+
+    let listing = device.bundletool(&["dump", "manifest", &flag("bundle", bundle)]);
+    let Some((package, _)) = listing
+        .split_once("package=\"")
+        .and_then(|(_, rest)| rest.split_once('"'))
+    else {
+        panic!("the bundle's manifest names no package:\n{listing}");
+    };
+    let installed = device.adb(&["shell", "pm", "path", package]);
+    assert!(
+        installed.contains("split_config.x86_64.apk") && !installed.contains("arm64"),
+        "the device was served another ABI's libraries, or every ABI's:\n{installed}"
+    );
+
+    let component = format!("{package}/dev.flui.platform.FluiActivity");
+    let started = device.adb(&["shell", "am", "start", "-W", "-n", &component]);
+    assert!(started.contains("Status: ok"), "{started}");
+    let shows =
+        |label: &'static str| move |node: &Node| node.package == package && node.label == label;
+    device.wait_for("count of 0", shows("0"));
+    let increment = device.wait_for("Increment button", shows("Increment"));
+    let (x, y) = increment.center;
+    device.adb(&["shell", "input", "tap", &x.to_string(), &y.to_string()]);
+    device.wait_for("count of 1", shows("1"));
+}

@@ -2170,7 +2170,7 @@ impl AndroidSession {
     /// Environment problems end the session; a compile failure returns
     /// `None` and the loop keeps watching.
     fn build(&self) -> CliResult<Option<PathBuf>> {
-        use crate::build::AndroidBuilder;
+        use crate::build::android::{AndroidBuilder, PackageFormats};
         let native_abis = self.adb_ok(
             &["shell", "getprop", "ro.product.cpu.abilist"],
             Duration::from_secs(10),
@@ -2180,7 +2180,7 @@ impl AndroidSession {
             .trim()
             .split(',')
             .map(str::trim)
-            .find(|abi| matches!(*abi, "arm64-v8a" | "armeabi-v7a" | "x86_64" | "x86"))
+            .find(|abi| crate::build::android::ABIS.contains(abi))
             .ok_or_else(|| CliError::Unsupported {
                 what: format!("Android device {}", self.device.serial),
                 reason: format!("no supported native ABI in {native_abis:?}"),
@@ -2192,12 +2192,13 @@ impl AndroidSession {
         let builder = AndroidBuilder::new(&self.root).map_err(environment_error)?;
         builder
             .validate_environment(
-                abi,
+                &[abi.to_owned()],
                 if self.release {
                     Profile::Release
                 } else {
                     Profile::Debug
                 },
+                PackageFormats::Apk,
             )
             .map_err(environment_error)?;
         let floors = crate::config::project_floors(&self.root)?;
@@ -2225,8 +2226,11 @@ impl AndroidSession {
                 .runtime
                 .block_on(builder.build_rust(&ctx))
                 .and_then(|artifacts| {
-                    self.runtime
-                        .block_on(builder.build_platform(&ctx, &artifacts))
+                    self.runtime.block_on(builder.build_platform(
+                        &ctx,
+                        &artifacts,
+                        PackageFormats::Apk,
+                    ))
                 });
             match result {
                 Ok(delivered) => {

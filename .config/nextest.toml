@@ -126,6 +126,13 @@ slow-timeout = { period = "600s", terminate-after = 3 }
 filter = 'binary_id(flui-cli::cli_it) & (test(=cli_live_agent::an_agent_presses_the_counter_on_a_live_device) | test(=cli_live_agent::an_edited_counter_keeps_its_count_across_two_images) | test(=cli_live_agent::the_dylib_of_every_official_package_fits_a_windows_dll))'
 slow-timeout = { period = "600s", terminate-after = 6 }
 
+# The store package scenario builds a counter's release for two Android ABIs from
+# cold, installs it and drives it (`FLUI_CLI_LIVE_BUNDLE`, set only by
+# store-packages.yml). Without the variable it returns at once.
+[[profile.default.overrides]]
+filter = 'binary_id(flui-cli::cli_it) & test(=cli_live_package::a_release_bundle_runs_on_a_device_with_16_kb_pages)'
+slow-timeout = { period = "600s", terminate-after = 6 }
+
 # The reload timing builds a counter twice from cold on Windows, once for the static build and
 # once for the development dylib, about 16 minutes each on a 4-core runner; it runs only where
 # `FLUI_TIME_RELOADS` is `1` (nightly-platforms.yml's `reload-timing`).

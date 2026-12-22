@@ -334,6 +334,15 @@ enum Commands {
         /// Windows: package the application as MSIX, its identity from flui.toml
         #[arg(long)]
         msix: bool,
+
+        /// Android: also make an app bundle (.aab), the form Google Play takes,
+        /// signed with the APK's key
+        #[arg(long)]
+        aab: bool,
+
+        /// Android: build for this ABI (repeat for several) [default: arm64-v8a]
+        #[arg(long = "abi", value_name = "ABI", value_parser = build::android::ABIS)]
+        abis: Vec<String>,
     },
 
     /// Run tests
@@ -959,6 +968,8 @@ fn main() {
             simulator,
             dry_run,
             msix,
+            aab,
+            abis,
         } => commands::build::execute(
             platform,
             commands::build::BuildOptions {
@@ -969,6 +980,8 @@ fn main() {
                 unit,
                 dry_run,
                 msix,
+                aab,
+                abis,
             },
             output,
         ),
