@@ -19,9 +19,9 @@
 //! enabled ([`ProvidedTree::services_changed`], the only writer of that
 //! fact). While one is, the first question that reaches the adapter (a node
 //! provider call, a touch-exploration hover) runs its activation, which tells
-//! the composition root and answers the tree it retained. When the report
+//! the composition root and answers the tree kept for it. When the report
 //! turns to none, the adapter goes back to its first state, which holds no
-//! tree and drops every update, the bridge drops its retained tree, and the
+//! tree and drops every update, the bridge keeps no tree, and the
 //! root is told, which stops building the tree; the next question after a
 //! service is enabled again starts it, and the root builds the whole tree
 //! once.
@@ -380,22 +380,23 @@ mod tests {
         .expect("the adapter is free")
     }
 
-    /// The last service stops: the adapter's tree and the bridge's retained
-    /// one are dropped, the root is told once, and nothing the owner posted
+    /// The last service stops: the adapter's tree is dropped and the bridge keeps
+    /// none, the root is told once, and nothing the owner posted
     /// before it heard is applied. A repeated report tells nobody.
     /// Red-check: let the stop only tell the root (the adapter keeps its
     /// tree and applies the update posted after the stop).
     #[test]
     fn the_last_service_stopping_ends_the_tree_and_tells_the_root_once() {
         let (tree, shared, heard) = heard_tree();
-        let _ = shared.publish(whole("Submit"));
+        let _ = shared.publish(&whole("Submit"));
         ask(&tree);
         assert!(shared.is_active() && holds_tree(&tree));
         assert!(matches!(tree.apply(whole("Count 1")), Ok(Some(()))));
 
         tree.services_changed(false);
         assert!(!holds_tree(&tree), "the adapter's tree is dropped");
-        assert!(shared.retained().is_none(), "the retained tree is dropped");
+        let _ = shared.publish(&whole("racing the stop"));
+        assert!(!shared.keeps_an_answer(), "no tree outlives the stop");
         assert!(!shared.is_active(), "a publish is posted no more");
         assert!(
             matches!(tree.apply(whole("Count 2")), Ok(None)),
@@ -450,7 +451,7 @@ mod tests {
         let heard: Heard = Arc::new(CrossThreadMutex::new(Vec::new()));
         let log = Arc::clone(&heard);
         shared.set_activation_listener(Arc::new(move |active| log.lock().push(active)));
-        let _ = shared.publish(whole("Submit"));
+        let _ = shared.publish(&whole("Submit"));
         let tree = ProvidedTree::<HeldTree>::new(Arc::clone(&shared));
 
         ask(&tree);
@@ -518,9 +519,9 @@ mod tests {
                 })
             });
             log.lock()
-                .push((reached, bridge.is_active(), bridge.retained().is_some()));
+                .push((reached, bridge.is_active(), bridge.keeps_an_answer()));
         }));
-        let _ = shared.publish(whole("Submit"));
+        let _ = shared.publish(&whole("Submit"));
         ask(&tree);
 
         tree.services_changed(false);
@@ -579,12 +580,12 @@ mod tests {
 
     /// A service enabled again asks again: the root is told, the activation
     /// answers no stale tree, and the whole tree the root then builds once
-    /// replaces the placeholder. Red-check: keep the retained tree at the
+    /// replaces the placeholder. Red-check: keep a tree published before the
     /// stop (the activation answers `Submit`).
     #[test]
     fn a_service_starting_again_gets_the_whole_tree_built_for_it() {
         let (tree, shared, heard) = heard_tree();
-        let _ = shared.publish(whole("Submit"));
+        let _ = shared.publish(&whole("Submit"));
         ask(&tree);
         tree.services_changed(false);
 
@@ -593,10 +594,11 @@ mod tests {
         assert_eq!(*heard.lock(), [true, false, true]);
         assert!(holds_tree(&tree) && shown(&tree).is_none(), "a placeholder");
 
-        let update = shared
-            .publish(whole("Count 0"))
+        let update = whole("Count 0");
+        let handed = shared
+            .publish(&update)
             .expect("a publish outside the activation is handed on");
-        assert!(matches!(tree.apply(update), Ok(Some(()))));
+        assert!(matches!(tree.apply(handed.take()), Ok(Some(()))));
         assert_eq!(tree.with(|provided| provided.adapter.applied), Ok(1));
     }
 

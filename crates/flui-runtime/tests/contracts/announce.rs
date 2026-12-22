@@ -46,8 +46,8 @@ struct Bridge {
 }
 
 impl flui_semantics::platform::PlatformAccessibility for Bridge {
-    fn publish(&self, update: accesskit::TreeUpdate) {
-        self.updates.borrow_mut().push(update);
+    fn publish(&self, update: &accesskit::TreeUpdate) {
+        self.updates.borrow_mut().push(update.clone());
     }
     fn is_active(&self) -> bool {
         true

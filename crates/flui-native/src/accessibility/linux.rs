@@ -33,15 +33,14 @@
 //!
 //! [`ActivationHandler::request_initial_tree`]: accesskit::ActivationHandler::request_initial_tree
 
-use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use accesskit::{NodeId, TreeUpdate};
+use accesskit::TreeUpdate;
 use flui_foundation::geometry::Bounds;
 use flui_foundation::sync::CrossThreadMutex;
 
-use crate::accessibility::bridge::{Action, Activation, BridgeShared, Deactivation};
+use crate::accessibility::bridge::{Action, Activation, BridgeShared, Deactivation, Handed};
 use crate::host::ScreenBounds;
 use flui_semantics::{
     platform::AccessibilityActionListener, platform::AccessibilityActivationListener,
@@ -59,8 +58,8 @@ use flui_semantics::{
 /// three calls, behind a trait so the bridge's side of each is checked
 /// without a bus.
 trait AtSpiAdapter: Send {
-    /// Hand `update` to the adapter if an assistive technology is attached.
-    fn publish(&mut self, update: TreeUpdate);
+    /// Let the adapter take `handed` if an assistive technology is attached.
+    fn publish(&mut self, handed: Handed<'_>);
 
     /// Whether the window is the active one.
     fn window_focused(&mut self, focused: bool);
@@ -72,9 +71,9 @@ trait AtSpiAdapter: Send {
 }
 
 impl AtSpiAdapter for accesskit_unix::Adapter {
-    fn publish(&mut self, update: TreeUpdate) {
-        // A factory: with nobody listening the update is simply dropped.
-        self.update_if_active(move || update);
+    fn publish(&mut self, handed: Handed<'_>) {
+        // A factory: with nobody listening nothing is copied.
+        self.update_if_active(move || handed.take());
     }
 
     fn window_focused(&mut self, focused: bool) {
@@ -100,43 +99,12 @@ fn accesskit_rect(bounds: Bounds<i32>) -> accesskit::Rect {
     )
 }
 
-/// What names the window to a screen reader: its title, which AT-SPI has no
-/// window of its own to read from, given to the root of its tree.
-#[derive(Default)]
-struct WindowName {
-    title: String,
-    /// The root of the last whole tree published: an update of a few nodes
-    /// names no root, and may carry it.
-    root: Option<NodeId>,
-}
-
-impl WindowName {
-    /// `update`, its root named by the title unless the application named it.
-    fn given_to(&mut self, mut update: TreeUpdate) -> TreeUpdate {
-        if let Some(tree) = &update.tree {
-            self.root = Some(tree.root);
-        }
-        if !self.title.is_empty()
-            && let Some((_, root)) = update
-                .nodes
-                .iter_mut()
-                .find(|(id, _)| Some(*id) == self.root)
-            && root.label().is_none()
-            && root.labelled_by().is_empty()
-        {
-            root.set_label(self.title.as_str());
-        }
-        update
-    }
-}
-
 /// AT-SPI accessibility for one window.
 pub struct UnixAccessibility {
     shared: Arc<BridgeShared>,
     /// The adapter needs `&mut` to publish, and its AT-SPI D-Bus backend
     /// stays synchronized behind a lock (`docs/gaps.md`, ADR-0327 §1).
     adapter: CrossThreadMutex<Box<dyn AtSpiAdapter>>,
-    name: RefCell<WindowName>,
 }
 
 impl UnixAccessibility {
@@ -164,7 +132,6 @@ impl UnixAccessibility {
         Self {
             shared,
             adapter: CrossThreadMutex::new(adapter),
-            name: RefCell::default(),
         }
     }
 }
@@ -192,14 +159,7 @@ impl crate::host::WindowAccessibility for UnixAccessibility {
     /// becomes the active one, and lists the windows by it. The tree on the
     /// bus carries the last title, so the whole tree is asked for again.
     fn title_changed(&self, title: &str) {
-        {
-            let mut name = self.name.borrow_mut();
-            if name.title == title {
-                return;
-            }
-            title.clone_into(&mut name.title);
-        }
-        self.shared.request_whole_tree();
+        self.shared.name_root(title);
     }
 
     /// Tell the bus where the window is: a screen reader's mouse review, a
@@ -232,25 +192,14 @@ impl std::fmt::Debug for UnixAccessibility {
 }
 
 impl PlatformAccessibility for UnixAccessibility {
-    fn publish(&self, update: TreeUpdate) {
-        let update = self.name.borrow_mut().given_to(update);
-        // Self-contained updates are retained even while inactive: a screen
-        // reader started later asks for an initial tree, and answering it
-        // from here shows the real interface immediately instead of an empty
-        // window until something next changes. Incremental updates are not
-        // retained — see `BridgeShared` for why a fragment must never answer
-        // an activation. One published from inside the activation, on the
-        // AT-SPI thread that holds the adapter's state, is that activation's
-        // answer and goes no further (`BridgeShared::publish`).
-        //
-        // Exactly one clone, and it buys that retention. `update_if_active`
-        // takes a factory, so the owned value moves into the adapter only when
-        // something is attached; with nobody listening the closure never runs
-        // and the value is simply dropped.
-        let Some(update) = self.shared.publish(update) else {
+    fn publish(&self, update: &TreeUpdate) {
+        // One published from inside the activation, on the AT-SPI thread that
+        // holds the adapter's state, is that activation's answer and goes no
+        // further (`BridgeShared::publish`).
+        let Some(handed) = self.shared.publish(update) else {
             return;
         };
-        self.adapter.lock().publish(update);
+        self.adapter.lock().publish(handed);
     }
 
     fn is_active(&self) -> bool {
@@ -307,12 +256,12 @@ mod tests {
         }
     }
 
-    /// The activation handler answers with the retained tree, which is the
+    /// The activation handler answers with the tree published last, which is the
     /// path a screen reader started after the application takes.
     #[test]
-    fn activation_answers_with_the_retained_tree() {
+    fn activation_answers_with_the_tree_published_before_it() {
         let accessibility = UnixAccessibility::new();
-        accessibility.publish(tree_update("Submit"));
+        accessibility.publish(&tree_update("Submit"));
 
         let mut activation = Activation(Arc::clone(&accessibility.shared));
         let initial = activation
@@ -335,7 +284,7 @@ mod tests {
     struct ToldLog(Arc<CrossThreadMutex<Told>>);
 
     impl AtSpiAdapter for ToldLog {
-        fn publish(&mut self, _: TreeUpdate) {}
+        fn publish(&mut self, _: Handed<'_>) {}
 
         fn window_focused(&mut self, focused: bool) {
             self.0.lock().focus.push(focused);
@@ -427,44 +376,6 @@ mod tests {
         assert_eq!(asked.load(Ordering::SeqCst), 2, "a new title");
     }
 
-    /// The title names the root alone: not another node of its update, not a
-    /// root that a label or the nodes labelling it name already.
-    #[test]
-    fn a_title_names_only_a_root_without_a_name() {
-        let update = |configure: fn(&mut Node)| {
-            let mut root = Node::new(Role::Window);
-            configure(&mut root);
-            TreeUpdate {
-                nodes: vec![(NodeId(2), Node::new(Role::Button)), (NodeId(1), root)],
-                tree: Some(TreeInfo::new(NodeId(1))),
-                tree_id: TreeId::ROOT,
-                focus: NodeId(1),
-            }
-        };
-        let names = |title: &str, configure: fn(&mut Node)| {
-            let mut name = WindowName {
-                title: title.to_owned(),
-                root: None,
-            };
-            name.given_to(update(configure))
-                .nodes
-                .iter()
-                .map(|(_, node)| node.label().map(str::to_owned))
-                .collect::<Vec<Option<String>>>()
-        };
-        let named = |name: &str| Some(name.to_owned());
-        assert_eq!(names("Draft", |_| {}), [None, named("Draft")]);
-        assert_eq!(names("", |_| {}), [None, None]);
-        assert_eq!(
-            names("Draft", |root| root.set_label("Editor")),
-            [None, named("Editor")]
-        );
-        assert_eq!(
-            names("Draft", |root| root.set_labelled_by(vec![NodeId(2)])),
-            [None, None]
-        );
-    }
-
     /// The listeners are the composition root's code, run inside AccessKit's
     /// AT-SPI entry: a panic in one is contained by the handler, which answers
     /// as if no listener ran, and the bridge stays usable. Red-check: call the
@@ -472,7 +383,7 @@ mod tests {
     #[test]
     fn a_panicking_listener_stays_inside_its_handler() {
         let accessibility = UnixAccessibility::new();
-        accessibility.publish(tree_update("Submit"));
+        accessibility.publish(&tree_update("Submit"));
         accessibility.set_activation_listener(Arc::new(|_| panic!("activation listener")));
         accessibility.set_action_listener(Arc::new(|_| panic!("action listener")));
 

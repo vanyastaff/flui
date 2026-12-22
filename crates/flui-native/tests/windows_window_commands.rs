@@ -2382,7 +2382,7 @@ fn a_tree_published_inside_the_activation_answers_it() {
         let root = NodeId(1);
         let mut node = Node::new(Role::Window);
         node.set_label("inside the activation".to_string());
-        publisher.publish(TreeUpdate {
+        publisher.publish(&TreeUpdate {
             nodes: vec![(root, node)],
             tree: Some(TreeInfo::new(root)),
             tree_id: TreeId::ROOT,

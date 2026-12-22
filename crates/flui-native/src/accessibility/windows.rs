@@ -366,7 +366,7 @@ impl std::fmt::Debug for WindowsAccessibility {
 }
 
 impl PlatformAccessibility for WindowsAccessibility {
-    fn publish(&self, update: TreeUpdate) {
+    fn publish(&self, update: &TreeUpdate) {
         if tracing::enabled!(tracing::Level::TRACE) {
             let nodes: Vec<_> = update
                 .nodes
@@ -380,11 +380,10 @@ impl PlatformAccessibility for WindowsAccessibility {
                 "publishing an accessibility update"
             );
         }
-        // Retained when self-contained; inside the activation's own call the
-        // adapter is taken out, and the update is its answer instead
-        // ([`BridgeShared::publish`]).
-        if let Some(update) = self.shared.publish(update) {
-            self.with_adapter(|adapter| adapter.update_if_active(move || update));
+        // Inside the activation's own call the adapter is taken out, and the
+        // update is its answer instead ([`BridgeShared::publish`]).
+        if let Some(handed) = self.shared.publish(update) {
+            self.with_adapter(|adapter| adapter.update_if_active(move || handed.take()));
         }
     }
 

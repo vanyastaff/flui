@@ -670,7 +670,7 @@ trait depends on `flui-platform` instead.
   says the last one left (AT-SPI's screen-reader state, UIKit's
   assistive-technology status, Android's `AccessibilityManager.isEnabled()`
   turning false), `BridgeShared::deactivate` marks the bridge ended, drops
-  the retained tree under the same lock (a whole tree published after the
+  the tree kept for an activation under the same lock (a whole tree published after the
   end is not kept) and tells the composition root, whatever the bridge's
   state: a root whose listener panicked part way through an activation
   holds what it committed, and only a `false` takes it back. The root drops
@@ -715,18 +715,29 @@ trait depends on `flui-platform` instead.
   `a_deactivation_reaches_a_root_that_half_took_the_activation`,
   `semantics_stop_with_the_last_listener_and_restart_whole` (flui-runtime).
 
-  Every adapter publishes through `BridgeShared::publish`, which retains a
-  whole tree for a late activation and decides what the adapter is handed.
+  Every adapter publishes through `BridgeShared::publish`, which decides what
+  the adapter is handed. The composition root lends each update, and the
+  adapter copies it inside its own factory (`Handed::take`), which AccessKit
+  runs only while an assistive technology is attached. `Holding`, one record
+  under one lock, says what the adapter holds: a fragment is handed on only to
+  an adapter that holds the tree it changes, since AccessKit panics on one that
+  reaches a placeholder, and a whole tree published before anyone asked is kept
+  for the first activation until a fragment changes it. Nothing is kept while
+  an assistive technology is attached.
+
   AccessKit calls the activation handler while it holds its own state (the
   view's `RefCell` under NSAccessibility, the adapter mutex under AT-SPI) or
   while the bridge has the adapter out for the call (UIA), and the handler
   tells the composition root there; a
   publish the listener makes on that thread, from inside the activation, is
-  therefore retained and not handed on, and the activation answers it. A
+  therefore not handed on, and the activation answers it. A
   publish another thread makes meanwhile reaches the adapter, which
   serializes it. The bridge keeps each activating thread's own depth, so
   activations of one bridge on two threads, ending in either order, never
-  clear or leave each other's marks. Tests: `a_tree_published_from_inside_the_activation_is_its_answer`,
+  clear or leave each other's marks. Tests: `a_fragment_follows_the_tree_it_changes_to_the_adapter`,
+  `a_fragment_offered_to_an_adapter_that_started_over_changes_nothing`,
+  `an_adapter_whose_activation_panicked_still_takes_the_tree`,
+  `a_tree_published_from_inside_the_activation_is_its_answer`,
   `a_publish_on_another_thread_during_the_activation_reaches_the_adapter`,
   `overlapping_activations_on_two_threads_keep_each_others_marks`,
   `a_tree_published_inside_the_activation_answers_it` (UIA on a real window).
@@ -2523,7 +2534,7 @@ and writes only what changed between two specs.
   screen reader runs. Until one does, the page holds a 1×1, clipped
   `flui-a11y-placeholder` button labelled "Enable accessibility". Its `click`, or
   Enter or Space on it, puts the host in its place and tells the activation
-  listener, after mirroring the tree retained from before. Nothing
+  listener, after mirroring the tree published before it. Nothing
   deactivates it.
 - **The host is `position: fixed` over the canvas, with `opacity: 0` and `pointer-events:
   none`.** The canvas alone paints, the pointer keeps reaching it and FLUI keeps hit-testing it.

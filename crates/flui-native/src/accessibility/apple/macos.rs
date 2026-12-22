@@ -157,11 +157,11 @@ impl std::fmt::Debug for MacosAccessibility {
 }
 
 impl PlatformAccessibility for MacosAccessibility {
-    fn publish(&self, update: TreeUpdate) {
-        // Retained when self-contained; inside the activation's own call the
-        // adapter's view state is borrowed, and the update is its answer
-        // instead (`BridgeShared::publish`).
-        let Some(update) = self.shared.publish(update) else {
+    fn publish(&self, update: &TreeUpdate) {
+        // Inside the activation's own call the adapter's view state is
+        // borrowed, and the update is its answer instead
+        // (`BridgeShared::publish`).
+        let Some(handed) = self.shared.publish(update) else {
             return;
         };
         // AccessKit's contract: `QueuedEvents` are raised OUTSIDE the
@@ -172,7 +172,7 @@ impl PlatformAccessibility for MacosAccessibility {
             let mut adapter = self.adapter.borrow_mut();
             adapter
                 .as_mut()
-                .and_then(|adapter| adapter.update_if_active(move || update))
+                .and_then(|adapter| adapter.update_if_active(move || handed.take()))
         };
         if let Some(events) = events {
             events.raise();
