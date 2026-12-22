@@ -301,7 +301,7 @@ impl ScrollController {
     /// are unknown until the first layout — so the first
     /// `apply_content_dimensions` call a `Scrollable`/`Viewport` in
     /// [`position`](Self::position) mode commits during layout brings it into
-    /// `[min_scroll_extent, max_scroll_extent]`.
+    /// `[min_scroll_extent, max_scroll_extent]`. A NaN is zero.
     #[must_use]
     pub fn with_initial_scroll_offset(initial_scroll_offset: f64) -> Self {
         let (position, writer) = ScrollPosition::with_writer(initial_scroll_offset);

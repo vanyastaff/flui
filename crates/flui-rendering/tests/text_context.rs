@@ -1511,13 +1511,14 @@ fn scroll_position_refuses_a_stale_proposal() {
 fn unchanged_nonfinite_offset_is_not_new_input() {
     use flui_rendering::view::{FixedViewportOffset, ScrollPosition, ViewportOffset};
     fn unchanged<O: ViewportOffset>(mut offset: O) {
+        offset.correct_by(f64::NAN);
         let proposal = offset.begin_layout();
         offset
             .accept_layout(proposal)
             .expect("unchanged admitted input is not a transient change");
     }
-    unchanged(FixedViewportOffset::new(f64::NAN));
-    unchanged(ScrollPosition::fixed(f64::NAN));
+    unchanged(FixedViewportOffset::zero());
+    unchanged(ScrollPosition::fixed(0.0));
 }
 
 fn shrink_wrapped_page_resize_measures_the_mapped_position() {

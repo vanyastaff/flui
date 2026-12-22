@@ -285,6 +285,27 @@ pub(crate) fn a_position_applies_its_first_extents_although_they_equal_its_initi
     );
 }
 
+/// A position seeded with a NaN starts at zero, before any extents and after them: a NaN names no
+/// place, and no extents could clamp it into their range. An infinite seed names an end, which the
+/// first extents give.
+pub(crate) fn a_position_seeded_with_a_nan_starts_at_zero() {
+    for (seed, start, bounded) in [
+        (f64::NAN, 0.0, 0.0),
+        (f64::INFINITY, f64::INFINITY, 300.0),
+        (f64::NEG_INFINITY, f64::NEG_INFINITY, 0.0),
+    ] {
+        let (written, _writer) = ScrollPosition::with_writer(seed);
+        for (constructor, mut position) in [
+            ("fixed", ScrollPosition::fixed(seed)),
+            ("with_writer", written),
+        ] {
+            assert_eq!(position.pixels(), start, "{constructor}({seed})");
+            let _ = position.apply_content_dimensions(0.0, 300.0);
+            assert_eq!(position.pixels(), bounded, "{constructor}({seed}), bounded");
+        }
+    }
+}
+
 /// A sliver reports its painted area in its own paint coordinates; the
 /// viewport's scroll places it in the window.
 pub(crate) fn a_sliver_reports_its_painted_area_as_an_input_region() {

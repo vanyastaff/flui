@@ -20,3 +20,6 @@
   list it was refused its layout and showed nothing, unless a box of a fixed size held it.
 - **`flui-widgets`**: revealing a row of a shrink-wrapped list inside another list no longer scrolls
   the outer list by the height of the inner one's sticky header.
+- **`flui-rendering`**, **`flui-widgets`**: a scroll view whose controller is seeded with a NaN
+  (`ScrollController::with_initial_scroll_offset`, `ScrollPosition::fixed` and `with_writer`) starts
+  at zero. The NaN used to outlive every layout, and the content was placed nowhere.

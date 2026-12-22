@@ -1186,6 +1186,10 @@ fn scroll_physics_and_activity() {
                 crate::scroll::a_rebuilt_scroll_view_measures_from_its_new_edge,
             ),
             (
+                "scroll::a_scroll_view_shows_its_content_from_a_seed_that_is_not_finite",
+                crate::scroll::a_scroll_view_shows_its_content_from_a_seed_that_is_not_finite,
+            ),
+            (
                 "scroll::a_scroll_configuration_answers_what_a_scroll_view_leaves_open",
                 crate::scroll::a_scroll_configuration_answers_what_a_scroll_view_leaves_open,
             ),

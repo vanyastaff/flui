@@ -583,6 +583,50 @@ pub(crate) fn a_rebuilt_scroll_view_measures_from_its_new_edge() {
     t.finish();
 }
 
+/// A scroll view whose controller is seeded with a value that is not finite shows its content:
+/// from the start for a NaN, which names no place, and from the end nearest to an infinite one.
+pub(crate) fn a_scroll_view_shows_its_content_from_a_seed_that_is_not_finite() {
+    use flui_view::BoxedView;
+    use flui_widgets::{Column, ListView};
+
+    // Ten rows of 40 in a window of 100: 300 left to scroll.
+    fn row(index: usize) -> BoxedView {
+        SizedBox::new(100.0, 40.0)
+            .child(Text::new(format!("row {index}")))
+            .boxed()
+    }
+    type Build = fn(ScrollController) -> BoxedView;
+    let of_one_box: Build = |controller| {
+        SingleChildScrollView::new()
+            .controller(controller)
+            .child(Column::new((0..10).map(row).collect::<Vec<_>>()))
+            .boxed()
+    };
+    let of_a_list: Build = |controller| {
+        ListView::new(40.0, (0..10).map(row).collect::<Vec<_>>())
+            .controller(controller)
+            .boxed()
+    };
+    for (what, build, seed, row, pixels) in [
+        ("a scroll view", of_one_box, f64::NAN, "row 0", 0.0),
+        ("a list", of_a_list, f64::NAN, "row 0", 0.0),
+        ("a scroll view", of_one_box, f64::INFINITY, "row 9", 300.0),
+        ("a scroll view", of_one_box, f64::NEG_INFINITY, "row 0", 0.0),
+    ] {
+        let controller = ScrollController::with_initial_scroll_offset(seed);
+        let mut t = Tester::mount(
+            Constrain::tight(Size::new(100.0, 100.0)).child(build(controller.clone())),
+        );
+        assert_eq!(controller.pixels(), pixels, "{what} seeded with {seed}");
+        let shown = t.rect(&find::text(row));
+        assert!(
+            (0.0..100.0).contains(&shown.y),
+            "{what} seeded with {seed}: {row} is in the window, at {shown:?}"
+        );
+        t.finish();
+    }
+}
+
 /// Every standard scroll view scrolls itself: a drag and a wheel tick move
 /// the controller it is given with no `Scrollable` around it, and `reverse`
 /// turns which way a drag moves it.
