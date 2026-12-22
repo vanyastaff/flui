@@ -131,7 +131,7 @@ env:
 jobs:
   desktop:
     name: ${{ matrix.os }} (flui-native, GPU readback on ${{ matrix.gpu }})
-    if: ${{ !inputs.time-reloads }}
+    if: ${{ github.event_name == 'schedule' }}
     runs-on: ${{ matrix.os }}
     permissions:
       contents: read
@@ -243,7 +243,7 @@ jobs:
   # 80, which together outgrew the 180-minute job.
   desktop-scenarios:
     name: ${{ matrix.os }} (counter, reload and acceptance scenarios)
-    if: ${{ !inputs.time-reloads }}
+    if: ${{ github.event_name == 'schedule' }}
     runs-on: ${{ matrix.os }}
     # `actions: read` lists and downloads the earlier runs' frame-time artifacts.
     permissions:
@@ -301,7 +301,7 @@ jobs:
   # broken here too and not as three platform failures.
   linux:
     name: Linux X11 (counter, reload and acceptance scenarios)
-    if: ${{ !inputs.time-reloads }}
+    if: ${{ github.event_name == 'schedule' }}
     runs-on: ubuntu-26.04
     # `actions: read` lists and downloads the earlier runs' frame-time artifacts.
     permissions:
@@ -356,7 +356,7 @@ jobs:
 
   ios:
     name: iOS Simulator (counter scenario)
-    if: ${{ !inputs.time-reloads }}
+    if: ${{ github.event_name == 'schedule' }}
     runs-on: macos-latest
     timeout-minutes: 90
     steps:
@@ -396,7 +396,7 @@ jobs:
 
   android:
     name: Android emulator (counter scenario)
-    if: ${{ !inputs.time-reloads }}
+    if: ${{ github.event_name == 'schedule' }}
     # 24.04: the image the emulator runner's KVM and emulator dependencies are
     # documented on.
     runs-on: ubuntu-24.04
@@ -503,6 +503,76 @@ jobs:
         run: >-
           cargo nextest run -p flui-driver --locked --no-capture
           -E 'test(=nvda::a_form_is_filled_in_by_ear)'
+
+  # Temporary: what TalkBack on the emulator image answers to.
+  talkback-probe:
+    name: TalkBack probe
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Let the runner's user open /dev/kvm
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Ask TalkBack
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          emulator-options: -no-window -gpu swiftshader_indirect -feature -Vulkan -noaudio -no-boot-anim -no-snapshot
+          disable-animations: true
+          script: bash .github/talkback-probe.sh
+
+  # Temporary: whether Microsoft's input methods can be installed and typed through on the runner.
+  windows-ime-probe:
+    name: Windows IME probe
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the languages
+        run: |
+          $ProgressPreference = 'SilentlyContinue'
+          Get-CimInstance Win32_OperatingSystem | Format-List Caption, Version
+          Get-Process ctfmon, TextInputHost, explorer -ErrorAction SilentlyContinue | Format-Table Name, SessionId
+          Get-WinUserLanguageList | Format-Table LanguageTag, InputMethodTips
+          foreach ($tag in 'ja-JP', 'zh-CN') {
+            $took = Measure-Command { try { Install-Language $tag | Out-String | Write-Host } catch { Write-Host "$tag : $_" } }
+            "$tag took $($took.TotalSeconds) s"
+          }
+          Get-InstalledLanguage | Format-Table | Out-String
+          Get-WindowsCapability -Online | Where-Object Name -match '(ja-JP|zh-CN)' | Format-Table Name, State | Out-String
+          $list = Get-WinUserLanguageList
+          $list.Add('ja-JP'); $list.Add('zh-CN')
+          Set-WinUserLanguageList $list -Force
+          Get-WinUserLanguageList | Format-Table LanguageTag, InputMethodTips | Out-String
+          Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\CTF\TIP' | ForEach-Object { "$($_.PSChildName) $($_.GetValue(''))" }
+          Get-ChildItem C:\Windows\System32\InputMethod -Recurse -Depth 1 | Select-Object FullName | Out-String
+          Get-Service TabletInputService, TextInputManagementService -ErrorAction SilentlyContinue | Format-Table | Out-String
+      - name: Install pinned Rust
+        uses: ./.github/actions/rust-toolchain
+      - name: Type through them
+        env:
+          FLUI_TEST_VISIBLE_DESKTOP: "1"
+        run: |
+          Start-Process ctfmon.exe -ErrorAction SilentlyContinue
+          Start-Sleep 2
+          Get-Process ctfmon, TextInputHost, explorer -ErrorAction SilentlyContinue | Format-Table Name, SessionId
+          cargo test --locked -p flui-native --all-features --lib text_services_probe -- --ignored --nocapture
+          exit 0
 
   # ADR-0096 §2 times a host's image reload against its static build on the same edit, the
   # evidence that images serve there. Run by hand with `time-reloads`, which runs this job

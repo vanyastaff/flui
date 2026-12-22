@@ -151,6 +151,10 @@ impl Drop for Nvda {
         }
         let _ = self.process.kill();
         let _ = self.process.wait();
+        eprintln!(
+            "TRIAL LOG\n{}",
+            std::fs::read_to_string(self.log()).unwrap_or_default()
+        );
     }
 }
 
