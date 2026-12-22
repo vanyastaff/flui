@@ -7541,13 +7541,16 @@ fn harness_custom_paint_regions_project_clip_and_rebind_owner() {
         regions: regions.clone(),
         size: Rc::new(Cell::new(Size::ZERO)),
     });
-    let mut run = RenderTester::mount(box_node(RenderClipRect::new(Clip::HardEdge)).child(
-        box_node(RenderCustomPaint::new(
-            Some(painter),
-            None,
-            Size::new(10.0, 10.0),
-        )),
-    ))
+    let mut run = RenderTester::mount(
+        box_node(RenderClipRect::new(Clip::HardEdge)).child(
+            box_node(RenderCustomPaint::new(
+                Some(painter),
+                None,
+                Size::new(10.0, 10.0),
+            ))
+            .label("paint"),
+        ),
+    )
     .with_constraints(loose(100.0))
     .with_semantics_enabled()
     .run_frame();
@@ -7607,15 +7610,15 @@ fn harness_custom_paint_regions_project_clip_and_rebind_owner() {
         );
     }
     regions.borrow_mut()[0].transform = Matrix4::scaling(f64::MAX, f64::MAX, 1.0);
-    let root = run.root();
-    run.owner_mut().mark_needs_semantics(root);
+    let paint = run.id("paint");
+    run.owner_mut().mark_needs_semantics(paint);
     run.pump();
     assert!(
         semantics_content(&run).is_empty(),
         "unrepresentable region bounds are not published"
     );
     regions.borrow_mut()[0].transform = Matrix4::translation(3.0, 4.0, 0.0);
-    run.owner_mut().mark_needs_semantics(root);
+    run.owner_mut().mark_needs_semantics(paint);
     run.pump();
     assert_eq!(
         semantics_content(&run),

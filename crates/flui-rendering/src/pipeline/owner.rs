@@ -759,8 +759,7 @@ mod tests {
         }
     }
 
-    /// The pipeline-level idle contract: `run_semantics` reassembles the
-    /// whole arena whenever anything is marked (flui-semantics ARCHITECTURE.md, semantics assembly), but a pass whose
+    /// The pipeline-level idle contract: a mark has the marked node described again, but a pass whose
     /// assembly reproduces the same tree must deliver NOTHING to the
     /// platform — the owner's flush diffs per-node payloads against the
     /// last delivered update. Before that diff, every marked-but-unchanged

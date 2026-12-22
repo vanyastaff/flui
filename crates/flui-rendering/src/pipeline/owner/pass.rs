@@ -9,6 +9,7 @@ use flui_layer::SceneWriter;
 
 use crate::constraints::BoxConstraints;
 use crate::error::RenderResult;
+use crate::pipeline::handle::DirtyKind;
 use crate::pipeline::phase::{Compositing, Layout, PaintPhase, PipelinePhase, Semantics};
 
 use super::PipelineOwner;
@@ -136,7 +137,8 @@ impl<'o> FramePass<'o, PaintPhase> {
     /// [`RenderError::PaintBeforeLayout`](crate::error::RenderError::PaintBeforeLayout)
     /// when layout work is still queued, or the paint walk's first error.
     pub fn run_paint(&mut self, writer: &mut SceneWriter<'_>) -> RenderResult<()> {
-        self.owner.drain_pending_paint_marks();
+        self.owner
+            .drain_marks_of_this_frame(&[DirtyKind::Paint, DirtyKind::CompositedLayerUpdate]);
         self.owner.flush_paint(writer)
     }
 
@@ -147,12 +149,15 @@ impl<'o> FramePass<'o, PaintPhase> {
 }
 
 impl FramePass<'_, Semantics> {
-    /// Assembles the semantics of every node that asked for it.
+    /// Assembles the semantics of every node that asked for it, in this frame's layout and paint
+    /// included.
     ///
     /// # Errors
     ///
     /// The first error of the assembly.
     pub fn run_semantics(&mut self) -> RenderResult<()> {
+        self.owner
+            .drain_marks_of_this_frame(&[DirtyKind::Semantics]);
         self.owner.flush_semantics()
     }
 }
