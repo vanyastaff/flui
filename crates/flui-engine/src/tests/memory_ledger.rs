@@ -144,6 +144,10 @@ fn a_float_image_is_charged_at_eight_bytes_a_pixel() {
 /// `Recordings` and `Paths`) agree within 5% with `wgpu`'s internal HAL buffer
 /// and texture memory counters once submissions retire (ADR-0461 Confirmation).
 ///
+/// `wgpu` counts what the driver placed, and Direct3D 12 places a texture or a
+/// buffer at 64 KiB and a four-sample texture at 4 MiB, so each class here holds
+/// megabytes: in a scene of small ones the rounding alone would pass 5%.
+///
 /// Red-check: double-count or omit an image atlas page, multisample attachment,
 /// offscreen target, or buffer pool allocation in `MemoryLedger`, and the
 /// ledger total diverges past 5% from `device.get_internal_counters()`.
@@ -160,8 +164,8 @@ fn ledger_gpu_bytes_match_wgpu_internal_counters_within_five_percent() {
     // 16x16 RGBA8 icon -> 2048x2048 atlas page (16 MiB).
     let icon = Image::from_rgba8(16, 16, vec![200; 16 * 16 * 4]);
     base_canvas.draw_image(icon, Rect::from_xywh(0.0, 0.0, 16.0, 16.0), None);
-    // 1024x1024 standalone RGBA8 image (4 MiB).
-    let standalone = Image::from_rgba8(1024, 1024, vec![120; 1024 * 1024 * 4]);
+    // 2048x2048 standalone RGBA8 image (16 MiB).
+    let standalone = Image::from_rgba8(2048, 2048, vec![120; 2048 * 2048 * 4]);
     base_canvas.draw_image(standalone, Rect::from_xywh(32.0, 0.0, 128.0, 128.0), None);
     // Linear gradient -> transient gradient-stop ramp texture + uniform buffers.
     let gradient = Shader::simple_linear(
@@ -179,19 +183,28 @@ fn ledger_gpu_bytes_match_wgpu_internal_counters_within_five_percent() {
         "Memory ledger counter parity",
         Offset::new(16.0, 320.0),
     );
-    // Tessellated path -> vertex/index buffers + 4x multisample attachment.
-    let mut triangle = Path::new();
-    triangle.move_to(Point::new(400.0, 40.0));
-    triangle.line_to(Point::new(520.0, 40.0));
-    triangle.line_to(Point::new(460.0, 160.0));
-    triangle.close();
-    base_canvas.draw_path(&triangle, &Paint::fill(Color::rgb(40, 120, 220)));
+    // Tessellated path -> vertex/index buffers + a 4x multisample attachment as
+    // large as the target (16 MiB), since its edges cross all of it (ADR-0482).
+    let mut bolt = Path::new();
+    bolt.move_to(Point::new(0.0, 0.0));
+    bolt.line_to(Point::new(1024.0, 400.0));
+    bolt.line_to(Point::new(560.0, 480.0));
+    bolt.line_to(Point::new(1024.0, 1024.0));
+    bolt.line_to(Point::new(0.0, 640.0));
+    bolt.line_to(Point::new(440.0, 520.0));
+    bolt.close();
+    base_canvas.draw_path(&bolt, &Paint::fill(Color::rgb(40, 120, 220)));
 
-    // Opacity layer -> pooled layer texture (1024x512 = 2 MiB).
+    // Opacity layer of two draws that overlap -> pooled layer texture
+    // (1024x512 = 2 MiB).
     let mut layer_canvas = Canvas::new();
     layer_canvas.draw_rect(
         Rect::from_xywh(0.0, 512.0, 1024.0, 512.0),
         &Paint::fill(Color::rgb(80, 180, 90)),
+    );
+    layer_canvas.draw_rect(
+        Rect::from_xywh(256.0, 640.0, 512.0, 256.0),
+        &Paint::fill(Color::rgb(200, 90, 60)),
     );
 
     let mut builder = SceneBuilder::new();
@@ -218,7 +231,8 @@ fn ledger_gpu_bytes_match_wgpu_internal_counters_within_five_percent() {
         .saturating_sub(memory.holder(MemoryHolderKind::Paths));
     assert!(
         memory.holder(MemoryHolderKind::OffscreenTargets) == 1024 * 1024 * 4
-            && memory.holder(MemoryHolderKind::Images) >= (2048 * 2048 + 1024 * 1024) * 4
+            && memory.holder(MemoryHolderKind::Images) >= 2 * 2048 * 2048 * 4
+            && memory.holder(MemoryHolderKind::LayerTextures) >= 1024 * 512 * 4
             && memory.holder(MemoryHolderKind::Glyphs) > 0
             && memory.holder(MemoryHolderKind::Buffers) > 0
             && memory.holder(MemoryHolderKind::Uniforms) > 0,
@@ -233,6 +247,11 @@ fn ledger_gpu_bytes_match_wgpu_internal_counters_within_five_percent() {
     // positive byte totals; backends without HAL byte counters (NOOP, GL, Metal)
     // leave both at zero.
     if hal_total > 0 {
+        assert_eq!(
+            memory.holder(MemoryHolderKind::MultisampleAttachments),
+            1024 * 1024 * 4 * 4,
+            "the path's edges take a four-sample pass over the whole target"
+        );
         let hal_bytes = u64::try_from(hal_total).expect("positive HAL byte total");
         let diff = ledger_gpu_bytes.abs_diff(hal_bytes);
         let max_allowed = hal_bytes / 20;
