@@ -5805,9 +5805,25 @@ the order (`the_first_event_after_open_reaches_the_handler`,
 `capability_change_is_ordered_with_input`,
 `input_raised_from_input_is_delivered_after_it`) and the panic
 (`a_panic_on_the_snapshot_is_resumed`); `window_handler_obligation_table`
-pins each method's obligation on the delivery itself. Presence changes reach a window from the headless device handle and the
-Wayland seats' registry; the native Win32, AppKit, UIKit, Android and web
-backends report their initial table without presence changes yet.
+pins each method's obligation on the delivery itself.
+
+Which devices are present is read, never sent: a host gives its `WindowDelivery`
+a reader over its `DeviceRegistry` (`WindowDelivery::read_devices_through`), and
+the delivery compares what it reads with what the handler was last told after
+each pointer event but a cancel, so a change is told right behind the event that
+brought it. A device that came or went while a reading was decoded is an event
+of every window that shares the registry (`input::assembly::is_device_change`):
+X11 and Wayland have one registry for a connection, Android one for the
+activity, headless one for the platform and Win32 one for each window. A device counts as
+every kind it was read as, so an Android tablet's one digitizer is touch and
+pen. X11 and Wayland list their devices at open, Win32 its digitizers and
+touchpads (`GetPointerDevices`), and Android learns of a device from its first
+event; AppKit, UIKit and DOM readings name no device, so nothing is present
+there ([gaps](../../docs/gaps.md#pointer-and-keyboard-gaps)). The rows
+`the_devices_present_follow_the_events_of_their_registry` and
+`the_last_capabilities_heard_are_the_current_ones` of
+`window_handler_obligation_table` pin the order, and
+`a_device_a_gesture_brings_is_every_windows` the windows.
 
 ### Every backend's haptics table is a pure function
 

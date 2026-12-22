@@ -25,7 +25,7 @@ use crate::input::assembly::{
     Assembled, ContactRegistry, ContactScroll, DecodeError, GestureComponent, GestureDelta,
     GesturePhase, GestureReading, MAX_TOUCHES, NativeCancel, NativeClock, NativeContact,
     NativeDevice, NativeReading, NativeSurface, NativeTime, PenAngles, RawSensors, ReadingAction,
-    ReadingTime, ScrollPhases, ScrollReading, SwipeReading, decode, framed,
+    ReadingTime, ScrollPhases, ScrollReading, SwipeReading, decode, framed, is_device_change,
 };
 use crate::input::scroll::{DetentSteps, WheelAmount, wheel_step};
 
@@ -506,6 +506,19 @@ pub enum Routed {
     Everywhere(PlatformInput),
 }
 
+impl Routed {
+    /// Where `input`, from a reading of `surface`, goes: a device the reading
+    /// brought (a touchpad's, at its first pinch) is every window's to hear
+    /// of.
+    fn from_surface(surface: NativeSurface, input: PlatformInput) -> Self {
+        if is_device_change(&input) {
+            Self::Everywhere(input)
+        } else {
+            Self::To(surface, input)
+        }
+    }
+}
+
 /// The owned button the kernel's button `code` is (`BTN_LEFT` and its kin,
 /// `linux/input-event-codes.h`). Buttons past the five named ones share the
 /// vocabulary's non-actuating band, 26 codes to a turn.
@@ -789,7 +802,11 @@ impl SeatAssembly {
             tracing::debug!(%error, "a Wayland reading was not assembled");
             DecodeError::into_inputs(error)
         });
-        out.extend(inputs.into_iter().map(|input| Routed::To(surface, input)));
+        out.extend(
+            inputs
+                .into_iter()
+                .map(|input| Routed::from_surface(surface, input)),
+        );
     }
 
     fn device_added(&mut self, device: NativeDevice, kind: PointerKind, time: WireTime) -> Out {
@@ -995,7 +1012,7 @@ impl SeatAssembly {
                             delta,
                             MotionAcceleration::None,
                         )
-                        .map(|input| Routed::To(surface, input)),
+                        .map(|input| Routed::from_surface(surface, input)),
                 );
             }
         }
@@ -1232,7 +1249,7 @@ impl SeatAssembly {
             out.extend(
                 framed(frame)
                     .into_iter()
-                    .map(|input| Routed::To(surface, input)),
+                    .map(|input| Routed::from_surface(surface, input)),
             );
         }
     }

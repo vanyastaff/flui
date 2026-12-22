@@ -217,11 +217,6 @@ impl TrackedWindows for HeadlessWindows {
                 Point::new(0.0, 0.0),
             ),
         };
-        // The capability snapshot reflects the devices already attached
-        // (ADR-0213 §3).
-        let input = state
-            .input_availability
-            .with_present(state.devices.present());
         let mut window = HeadlessHostWindow::new(
             window_id,
             options,
@@ -237,9 +232,14 @@ impl TrackedWindows for HeadlessWindows {
                 opening,
                 owner,
             },
-            WindowDelivery::new(handler, input),
+            WindowDelivery::new(handler, state.input_availability),
         );
 
+        window
+            .delivery
+            .read_devices_through(window.platform_state.clone(), |state| {
+                state.borrow().devices.present()
+            });
         window.drag = state.window_drag_source(Arc::clone(&window.held));
         if let (Some(signal), Some(turn)) =
             (state.owner_signal.upgrade(), state.owner_turn.upgrade())

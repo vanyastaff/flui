@@ -51,29 +51,37 @@ pub(crate) fn decode_derived(
     contacts.assemble(reading, None)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ObservedKind {
-    Unreported,
-    Reported(PointerKind),
-    Mixed,
+/// The kinds a device's readings reported so far.
+#[derive(Debug, Clone, Copy)]
+struct ObservedKinds {
+    /// Every kind reported.
+    all: PointerKindSet,
+    /// The last one reported, which names a pen's tool too;
+    /// [`PointerKind::Unknown`] before any.
+    last: PointerKind,
 }
 
-impl ObservedKind {
+impl ObservedKinds {
+    const NONE: Self = Self {
+        all: PointerKindSet::empty(),
+        last: PointerKind::Unknown,
+    };
+
     fn observe(&mut self, kind: PointerKind) {
         if kind == PointerKind::Unknown {
             return;
         }
-        match *self {
-            Self::Unreported => *self = Self::Reported(kind),
-            Self::Reported(previous) if previous != kind => *self = Self::Mixed,
-            Self::Reported(_) | Self::Mixed => {}
-        }
+        self.all |= PointerKindSet::of(kind);
+        self.last = kind;
     }
 
-    fn reported(self) -> PointerKind {
-        match self {
-            Self::Reported(kind) => kind,
-            Self::Unreported | Self::Mixed => PointerKind::Unknown,
+    /// The one kind reported, a pen with the tool it last had;
+    /// [`PointerKind::Unknown`] before any or after several.
+    fn only(self) -> PointerKind {
+        if self.all == PointerKindSet::of(self.last) {
+            self.last
+        } else {
+            PointerKind::Unknown
         }
     }
 }
@@ -82,7 +90,7 @@ impl ObservedKind {
 struct DeviceEntry {
     native: NativeDevice,
     id: DeviceId,
-    kind: ObservedKind,
+    kinds: ObservedKinds,
     clock: Option<ClockChoice>,
 }
 
@@ -125,24 +133,24 @@ impl DeviceRegistry {
         self.entry(native).map(|entry| entry.id)
     }
 
-    /// The kind `native`'s readings report: [`PointerKind::Unknown`] before
+    /// The one kind `native`'s readings report: [`PointerKind::Unknown`] before
     /// any reading or after readings of different kinds.
     #[must_use]
     pub fn kind(&self, native: NativeDevice) -> Option<PointerKind> {
-        self.entry(native).map(|entry| entry.kind.reported())
+        self.entry(native).map(|entry| entry.kinds.only())
     }
 
-    /// The kinds of the devices present: what
+    /// The kinds of the devices present, what
     /// [`InputCapabilities::present`](flui_platform::input::capabilities::InputCapabilities::present)
     /// reports, from the same registry that mints the events' device ids. A
-    /// device whose kind is not known yet, or whose readings disagree, counts
-    /// as no kind.
+    /// device read as several kinds (a panel that takes fingers and a pen)
+    /// counts as each; one whose kind is not known yet as none.
     #[must_use]
     pub fn present(&self) -> PointerKindSet {
         self.devices
             .iter()
             .fold(PointerKindSet::empty(), |present, entry| {
-                present | PointerKindSet::of(entry.kind.reported())
+                present | entry.kinds.all
             })
     }
 
@@ -174,7 +182,7 @@ impl DeviceRegistry {
         time: EventTime,
     ) -> Option<PointerDeviceChange> {
         self.remove(native)
-            .map(|entry| PointerDeviceChange::new(entry.id, entry.kind.reported(), time))
+            .map(|entry| PointerDeviceChange::new(entry.id, entry.kinds.only(), time))
     }
 
     fn entry(&self, native: NativeDevice) -> Option<&DeviceEntry> {
@@ -192,19 +200,19 @@ impl DeviceRegistry {
     /// Admit `native` reporting `kind`; the identity, and whether it is new.
     fn admit(&mut self, native: NativeDevice, kind: PointerKind) -> Option<(DeviceId, bool)> {
         if let Some(entry) = self.entry_mut(native) {
-            entry.kind.observe(kind);
+            entry.kinds.observe(kind);
             return Some((entry.id, false));
         }
         // Hardware never takes a reserved contactless device id (ADR-0207 §4):
         // the mint ends below them.
         let next = self.ids.next().ok()?;
-        let mut observed = ObservedKind::Unreported;
-        observed.observe(kind);
+        let mut kinds = ObservedKinds::NONE;
+        kinds.observe(kind);
         let id = DeviceId::new(next);
         self.devices.push(DeviceEntry {
             native,
             id,
-            kind: observed,
+            kinds,
             clock: None,
         });
         Some((id, true))

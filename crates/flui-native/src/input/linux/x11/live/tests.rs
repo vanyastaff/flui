@@ -357,3 +357,107 @@ fn a_forwarded_key_reaches_its_window_as_the_input_method_made_it() {
     assert_eq!(keys[0].state, KeyState::Down(KeyPress::First));
     assert_eq!(keys[1].state, KeyState::Up);
 }
+
+/// A touchpad becomes a device at its first pinch: every window of the server
+/// hears of it and has it among the devices present, not only the window the
+/// pinch was over.
+#[test]
+fn a_device_a_gesture_brings_is_every_windows() {
+    use flui_platform::input::capabilities::PointerKindSet;
+    use flui_platform::input::pointer::{PointerEvent, PointerKind};
+    use flui_testing::window_handler::RecordingWindowHandler;
+    use x11rb::connection::Connection as _;
+    use x11rb::protocol::xinput::{ConnectionExt as _, Device, DeviceType, GesturePinchBeginEvent};
+    use x11rb::protocol::xproto::{ConnectionExt as _, CreateWindowAux, WindowClass};
+
+    let Ok(connection) = X11Connection::connect() else {
+        eprintln!("no X server answers: nothing to run");
+        return;
+    };
+    let xcb = connection.xcb();
+    let input = X11Input::new(&connection, Rc::new(KeysAsTyped));
+    let pointer = xcb
+        .xinput_xi_query_device(Device::ALL_MASTER)
+        .ok()
+        .and_then(|cookie| cookie.reply().ok())
+        .and_then(|reply| {
+            let mut infos = reply.infos.into_iter();
+            infos.find(|info| info.type_ == DeviceType::MASTER_POINTER)
+        });
+    let Some(master) = pointer.map(|info| info.deviceid) else {
+        eprintln!("the X server has no XInput 2 pointer: nothing to run");
+        return;
+    };
+    let open = |id: u64| {
+        let xid = xcb.generate_id().expect("an X id");
+        xcb.create_window(
+            x11rb::COPY_DEPTH_FROM_PARENT,
+            xid,
+            connection.root(),
+            0,
+            0,
+            10,
+            10,
+            0,
+            WindowClass::INPUT_ONLY,
+            0,
+            &CreateWindowAux::new(),
+        )
+        .expect("request")
+        .check()
+        .expect("the server makes a window");
+        let handler = RecordingWindowHandler::new();
+        let delivery = Rc::new(WindowDelivery::new(
+            handler.clone(),
+            InputCapabilities::UNAVAILABLE,
+        ));
+        input.window_opened(InputTarget {
+            window: WindowRef {
+                xid,
+                id: WindowId::try_from_raw(id).expect("a nonzero window id"),
+            },
+            delivery: Rc::clone(&delivery),
+            scale: WindowScale::new(flui_foundation::geometry::DevicePixelRatio::ONE),
+        });
+        delivery.deliver_capability_snapshot();
+        (xid, delivery, handler)
+    };
+    let pinched = open(1);
+    let other = open(2);
+    let before = other.1.input_capabilities().present();
+    assert!(!before.contains(PointerKindSet::TRACKPAD));
+
+    input.event(&x11rb::protocol::Event::XinputGesturePinchBegin(
+        GesturePinchBeginEvent {
+            deviceid: master,
+            sourceid: master,
+            event: pinched.0,
+            detail: 2,
+            ..Default::default()
+        },
+    ));
+
+    for (name, (_, delivery, handler)) in [("the pinched", &pinched), ("the other", &other)] {
+        let inputs = handler.inputs();
+        assert!(
+            inputs.iter().any(|input| matches!(
+                input,
+                PlatformInput::Pointer(PointerEvent::DeviceAdded(change))
+                    if change.kind == PointerKind::Trackpad
+            )),
+            "{name} window heard no device: {inputs:?}"
+        );
+        assert!(
+            inputs.iter().any(|input| matches!(
+                input,
+                PlatformInput::Capabilities(now)
+                    if now.present() == before | PointerKindSet::TRACKPAD
+            )),
+            "{name} window was not told what is present: {inputs:?}"
+        );
+        assert_eq!(
+            delivery.input_capabilities().present(),
+            before | PointerKindSet::TRACKPAD
+        );
+    }
+}

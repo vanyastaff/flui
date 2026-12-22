@@ -365,8 +365,8 @@ struct SeatKeymap {
 }
 
 /// What the delivery side keeps: the assembly, each seat's keymap and
-/// keyboard, the layout last named, and the capabilities the windows were
-/// last given.
+/// keyboard, the layout last named, and what the windows were last told their
+/// input can deliver.
 struct Delivering {
     assembly: SeatAssembly,
     keymaps: Vec<(SeatKey, SeatKeymap)>,
@@ -409,7 +409,9 @@ pub(super) struct Shared {
     recorder: Rc<Recorder>,
     objects: RefCell<Objects>,
     windows: RefCell<Vec<Attached>>,
-    delivering: RefCell<Delivering>,
+    /// Shared with each window's delivery, which reads the devices present in
+    /// it.
+    delivering: Rc<RefCell<Delivering>>,
     /// The application's keyboard layout callback.
     layout_callback: Rc<LayoutCallback>,
     /// The device labels minted.
@@ -662,7 +664,7 @@ impl SeatInput {
             recorder: Rc::default(),
             objects: RefCell::default(),
             windows: RefCell::default(),
-            delivering: RefCell::new(Delivering::new(clock)),
+            delivering: Rc::new(RefCell::new(Delivering::new(clock))),
             layout_callback: Rc::default(),
             labels: RefCell::default(),
             seat_keys: RefCell::default(),
@@ -771,22 +773,18 @@ impl SeatInput {
         }
     }
 
-    /// Give every window the capabilities the devices present and the
-    /// globals bound make now, when they changed, each in `failure`.
+    /// Give every window what the globals bound make its input deliver now,
+    /// when that changed, each in `failure`. The devices present each reads
+    /// itself ([`WindowDelivery::read_devices_through`]).
     fn refresh_capabilities(&self, failure: &mut FirstPanic) {
-        let globals = self.shared.globals();
-        let changed = {
-            let mut delivering = self.shared.delivering.borrow_mut();
-            let capabilities =
-                availability::wayland(globals).with_present(delivering.assembly.present());
-            (capabilities != delivering.capabilities).then(|| {
-                delivering.capabilities = capabilities;
-                capabilities
-            })
-        };
-        let Some(capabilities) = changed else {
+        let capabilities = availability::wayland(self.shared.globals());
+        let held = std::mem::replace(
+            &mut self.shared.delivering.borrow_mut().capabilities,
+            capabilities,
+        );
+        if held == capabilities {
             return;
-        };
+        }
         let deliveries = self.deliveries();
         for delivery in deliveries {
             failure.contain(|| delivery.set_input_capabilities(capabilities));
@@ -1285,6 +1283,11 @@ impl WaylandInput for SeatInput {
     }
 
     fn attach(&self, window: SeatWindow) {
+        window
+            .delivery
+            .read_devices_through(Rc::downgrade(&self.shared.delivering), |delivering| {
+                delivering.borrow().assembly.present()
+            });
         let capabilities = self.shared.delivering.borrow().capabilities;
         window.delivery.set_input_capabilities(capabilities);
         if let Some(text) = &window.text {

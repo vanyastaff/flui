@@ -438,7 +438,8 @@ pub(crate) trait KeyTypist {
 /// and closes and sets its cursor through it. Every method runs on the owner
 /// thread, and none runs user code with a borrow of its own held.
 pub(crate) trait LoopInput: KeyTypist {
-    /// The input capabilities a window opening now has.
+    /// What a window's input can deliver here; the devices present it reads
+    /// from the input itself once it is open ([`Self::window_opened`]).
     fn capabilities(&self) -> InputCapabilities;
 
     /// `target` opened: its input is selected and delivered to it from now

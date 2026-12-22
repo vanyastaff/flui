@@ -101,6 +101,17 @@ pub fn framed(contacts: impl IntoIterator<Item = Assembled>) -> Assembled {
         .map_or_default(|frame| smallvec::smallvec![PlatformInput::PointerFrame(frame)])
 }
 
+/// Whether `input` says a device came or went, which every window whose
+/// contacts share its registry hears, whichever window the reading that
+/// brought it was for.
+pub(crate) fn is_device_change(input: &PlatformInput) -> bool {
+    use flui_platform::input::pointer::PointerEvent;
+    matches!(
+        input,
+        PlatformInput::Pointer(PointerEvent::DeviceAdded(_) | PointerEvent::DeviceRemoved(_))
+    )
+}
+
 /// The input surface a contact belongs to: a backend's window, or `0` for a
 /// backend whose registry serves one window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]

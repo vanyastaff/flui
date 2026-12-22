@@ -804,6 +804,12 @@ impl host::Window<AndroidLoop> for AndroidWindow {
         window
             .delivery
             .publish_through_owner(&window, AndroidWindow::read_state);
+        // The devices outlast the window: one opened later starts with those
+        // the Activity heard from before.
+        window.delivery.read_devices_through(
+            Rc::downgrade(&owner.input),
+            <dyn crate::owner::android::ActivityInput>::devices_present,
+        );
         let previous = owner
             .window
             .borrow_mut()
