@@ -2769,10 +2769,12 @@ mod tests {
     /// whichever way the adapter heard of it.
     #[test]
     fn a_row_that_is_gone_or_in_reach_leaves_nothing_in_the_table_of_reach() {
+        type Publish = fn(&mut SemanticsOwner);
+
         let place = |top: f64, height: f64| {
             flui_foundation::geometry::Rect::from_ltwh(0.0, top, 100.0, height)
         };
-        let publishes: [(&str, fn(&mut SemanticsOwner)); 3] = [
+        let publishes: [(&str, Publish); 3] = [
             ("change by change", |owner| {
                 owner.flush();
             }),

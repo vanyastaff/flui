@@ -12,7 +12,7 @@
 
 use flui_foundation::SemanticsId;
 use flui_foundation::geometry::{Offset, Rect};
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 
 use crate::accesskit_translation::{PublishView, is_transparent_to_readers, lies_at};
 use crate::identity::AccessibilityNodeId;
@@ -23,6 +23,10 @@ use crate::tree::SemanticsTree;
 /// arithmetic, which scales by the device pixel ratio, to put it on either
 /// side of it.
 const UNSURE: f64 = 1.0 / 1_048_576.0;
+
+/// The most entries [`ReachTable::commit`] keeps room for: emptying a table costs
+/// its room, so one grown by a jump over a long list is let go.
+const KEPT_TELLING_ROOM: usize = 256;
 
 /// Where a child lies against the rect of the node that clips it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,7 +70,9 @@ type Listed = (SemanticsId, AccessibilityNodeId, Side);
 /// What [`ReachTable::settle`] fills and empties, kept for its capacity.
 #[derive(Debug, Default)]
 struct SettleLists {
-    parents: FxHashSet<SemanticsId>,
+    /// Sorted for its repeats: a set emptied each time costs the room it once took,
+    /// which the first publication makes that of the whole tree.
+    parents: Vec<SemanticsId>,
     children: Vec<Listed>,
     /// The nodes [`list_children`] has yet to come to, each with where its
     /// space lies.
@@ -135,14 +141,16 @@ impl ReachTable {
             };
             let looked_through = looks_through(node);
             if !looked_through {
-                parents.insert(id);
+                parents.push(id);
             }
             if looked_through || !is_read_as_held(node, &held, focus) {
                 parents.extend(reader_parent(tree, id));
             }
         }
+        parents.sort_unstable();
+        parents.dedup();
         let mut gone_over = 0_usize;
-        for id in parents.drain() {
+        for id in parents.drain(..) {
             let clips = clips_for_readers(tree, id);
             // Nothing the adapter was told of can have come in otherwise.
             if !clips && self.told.is_empty() {
@@ -198,6 +206,9 @@ impl ReachTable {
             } else {
                 self.told.insert(id, told);
             }
+        }
+        if self.telling.capacity() > KEPT_TELLING_ROOM {
+            self.telling = FxHashMap::default();
         }
     }
 
@@ -350,5 +361,23 @@ fn side(rect: &Rect<f64>, edge: &Rect<f64>) -> Side {
         Side::Outside
     } else {
         Side::Unsure
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A publication pays for what it tells, not for the most one ever told.
+    #[test]
+    fn the_table_of_what_is_told_lets_go_of_the_room_a_jump_took() {
+        let mut table = ReachTable::default();
+        for id in 1..=10_000 {
+            let id = AccessibilityNodeId::from_u64(id).expect("it is not zero");
+            assert!(table.tell(id, Reach::Beyond));
+        }
+        table.commit(|_| true);
+        assert_eq!(table.told.len(), 10_000);
+        assert!(table.telling.capacity() <= KEPT_TELLING_ROOM);
     }
 }

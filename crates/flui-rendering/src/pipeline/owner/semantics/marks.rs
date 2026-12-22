@@ -22,6 +22,10 @@ use super::{
     build_semantics_fragments, present_child, presents_children,
 };
 
+/// The most nodes above a mark [`MarkedPaths::find`] keeps room for: each pass goes over the table
+/// and empties it, which costs its room, so one grown by a pass that marked a whole tree is let go.
+const KEPT_PATHS_ROOM: usize = 256;
+
 /// The nodes marked since the last pass, and the way from the root to each.
 #[derive(Debug, Default)]
 pub(super) struct MarkedPaths {
@@ -34,7 +38,11 @@ impl MarkedPaths {
     /// Holds the paths to `marked` in `tree`, and no others.
     pub(super) fn find(&mut self, tree: &RenderTree, marked: impl IntoIterator<Item = RenderId>) {
         self.marked.clear();
-        self.towards.clear();
+        if self.towards.capacity() > KEPT_PATHS_ROOM {
+            self.towards = FxHashMap::default();
+        } else {
+            self.towards.clear();
+        }
         for id in marked {
             let mut unseen = self.marked.insert(id) && !self.towards.contains_key(&id);
             let mut child = id;

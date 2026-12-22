@@ -664,7 +664,7 @@ fn a_list_scrolled_across_tells_of_the_children_at_its_sides() {
     let root = tree.insert_over(node(ROOT, "page"), &[over]);
     tree.set_root(Some(root));
     published.deliver();
-    for scrolled in [30.0, 170.0, 400.0, 560.0, 395.0, 0.0] {
+    for scrolled in [30.0, 170.0, 400.0, 395.0, 0.0, 560.0, 0.0] {
         let tree = published.owner.tree_mut();
         drop(tree.replace_over(over, list(scrolled), &columns));
         let (_, whole) = published.deliver();
