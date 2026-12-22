@@ -32,7 +32,9 @@ mod cases {
     use flui_foundation::geometry::{Size, WindowMetrics};
     use flui_native::testing::appkit;
     use flui_native::{HostWindow, MacOSPlatform, Platform as _};
-    use flui_platform::{PlatformWindow, WindowCommand, WindowMaterial, WindowOptions};
+    use flui_platform::{
+        CloseDecision, PlatformWindow, WindowCommand, WindowMaterial, WindowOptions,
+    };
     use flui_testing::window_commands::AdmitAndApply as _;
     use flui_testing::window_conformance::{self, Readback, WindowFixture};
     use flui_testing::window_handler::{HandlerCall, RecordingWindowHandler};
@@ -88,6 +90,10 @@ mod cases {
         (
             "a_closed_window_frees_its_view",
             a_closed_window_frees_its_view,
+        ),
+        (
+            "a_close_the_handler_refuses_keeps_the_window",
+            a_close_the_handler_refuses_keeps_the_window,
         ),
         (
             "the_pointer_entering_and_leaving_reaches_the_view",
@@ -701,6 +707,27 @@ mod cases {
             view.load().is_none(),
             "the closed window's FLUI view outlived it"
         );
+    }
+
+    /// The title bar's close button asks the handler each time: a window it
+    /// keeps stays shown, and closes once it is let go.
+    fn a_close_the_handler_refuses_keeps_the_window() {
+        let mut fixture = open("a refused close");
+        fixture
+            .handler
+            .react_to_close_request(|| CloseDecision::KeepOpen);
+        fixture.close();
+        assert_eq!(fixture.handler.count(&HandlerCall::CloseRequested), 1);
+        assert_eq!(fixture.handler.count(&HandlerCall::Closed), 0);
+        assert!(fixture.ns_window.isVisible(), "the kept window is shown");
+
+        fixture
+            .handler
+            .react_to_close_request(|| CloseDecision::Close);
+        fixture.close();
+        assert_eq!(fixture.handler.count(&HandlerCall::CloseRequested), 2);
+        assert_eq!(fixture.handler.count(&HandlerCall::Closed), 1);
+        assert!(!fixture.ns_window.isVisible(), "the closed window is gone");
     }
 
     /// The tracking area's `mouseEntered:` and `mouseExited:` reach the view

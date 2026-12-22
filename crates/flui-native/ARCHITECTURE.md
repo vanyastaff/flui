@@ -4205,12 +4205,12 @@ quit handler from it and the runner runs the teardown.
 0.6/0.3 (already there via `wgpu-hal`), while `accesskit_macos` 0.27 and
 `accesskit_ios` 0.3 still pull 0.5.2/0.2.2. The duplicate resolves when
 AccessKit's adapters move, not by anything here. A real device is not
-covered — the simulator slice is, by a manual run — and no CI job boots a
-simulator; `cross-typecheck` gained an `aarch64-apple-ios` clippy line so a
-broken iOS build is at least loud.
+covered. `cross-typecheck` lints `aarch64-apple-ios`, and the nightly run builds
+for a Simulator and boots one for the counter scenario: that run alone compiles
+the module only a Simulator has (`window/apple/ios/simulator_metal.rs`).
 
-**Replacement coverage.** A manual simulator run (a Metal device and a rendered
-frame from the app's own log, plus a screenshot) for the
+**Replacement coverage.** The counter scenario on a Simulator
+(`an_agent_presses_the_counter_on_a_live_device`) for the
 end-to-end path, and three host-run unit tests on `display.rs`'s bounds
 arithmetic. The engine-side portability fix this uncovered, the requested
 device limits lowered to the adapter's own (`negotiated_limits`) because the

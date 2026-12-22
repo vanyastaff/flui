@@ -800,12 +800,19 @@ without the marker is the application's and is never replaced or removed.
 ### Native iOS selection and launch
 
 `build ios` means a native executable application; `--lib` opts into static-library
-XCFramework delivery. Exact simulator UDIDs are resolved before Cargo. The booted
-device's `SIMULATOR_ARCHS` must be one recognized architecture, consistent with
-runtime supportedArchitectures when present. There is no host-run fallback.
+XCFramework delivery. Exact simulator UDIDs are resolved before Cargo. The app is built
+for one architecture the booted device's `SIMULATOR_ARCHS` lists and its runtime's
+`supportedArchitectures`, where it names them, supports: the Mac's own first, since a device
+that runs Intel code too lists both (`a_simulator_that_runs_two_architectures_gets_the_macs_own`).
+There is no host-run fallback.
 Commands have deadlines and drain both output streams. Install and launch use
 the validated bundle's identity and selected UDID, without shutting down devices.
-Config SemVer maps to numeric Apple keys while the full value remains in FLUIVersion.
+A run launches the app and leaves it; with `--agent` it stays attached
+(`simctl launch --console`), since the session's socket and token go when the command does. Ctrl-C
+and `SIGTERM` are held for the whole run, the build included, so the session's files go with it,
+and they alone end the app by its bundle identifier: after an exit of its own the identifier may
+name the copy another run started
+(`a_stopped_run_ends_its_app_and_an_app_that_ended_by_itself_leaves_the_next_copy_alone`).
 The unavailable-device integration test guards against accidental host execution;
 SDK-required build-pipeline tests (`src/build/tests/`) verify actual application bundle delivery.
 

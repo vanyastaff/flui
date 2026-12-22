@@ -164,10 +164,11 @@ decides_readiness = true
 
 [[group.section]]
 name = 'App lifecycle'
+held_nightly = true
 
 [[group.section.row]]
 id = "event-loop-startup-and-wake-ups"
-nightly = { windows = "an_agent_presses_the_counter_on_a_live_device", macos = "an_agent_presses_the_counter_on_a_live_device", wayland = "an_agent_presses_the_counter_on_a_live_device", x11 = "an_agent_presses_the_counter_on_a_live_device", android = "an_agent_presses_the_counter_on_a_live_device", web = "an_agent_presses_the_counter_on_a_live_device" }
+nightly = { windows = "an_agent_presses_the_counter_on_a_live_device", macos = "an_agent_presses_the_counter_on_a_live_device", wayland = "an_agent_presses_the_counter_on_a_live_device", x11 = "an_agent_presses_the_counter_on_a_live_device", ios = "an_agent_presses_the_counter_on_a_live_device", android = "an_agent_presses_the_counter_on_a_live_device", web = "an_agent_presses_the_counter_on_a_live_device" }
 feature = 'Event loop, startup and wake-ups'
 status = { windows = "yes", macos = "yes", wayland = "yes", x11 = "yes", ios = "yes", android = "yes", web = "yes", headless = "yes" }
 note = 'Runs: a manual Windows run, the macOS live check, an application of `flui-app` on the native Wayland host under Weston and the native X11 host under Xvfb (`native_linux`, in CI), the iOS Simulator, the Android emulator, the Web counter. Owed: idle checks on hidden and occluded windows, which may get no frame callbacks on Wayland; a window whose callbacks go unanswered is asked for frames on a doubling grace up to its ceiling, which only the pure model shows (`unanswered_callbacks_back_off_to_the_ceiling_until_one_is_answered`), and a compositor run that withholds callbacks is owed. Every native loop delivers a due wake deadline once per frame generation (`WakeDeadline`), and both Apple hosts look at it again after each run of a window: the AppKit pump and the Android loop hold it in pure tests only (`a_look_delivers_a_due_deadline_once_per_frame_generation`, `each_window_run_asks_the_pump_for_a_look`, `a_window_frame_raises_the_loop_count`, `a_declined_frame_does_not_keep_the_loop_awake`, `a_deadline_delivered_while_stopped_blocks_the_loop`), and a run on a Mac and on an Android device showing that a frame the handler declines does not keep the loop awake is owed. On a Galaxy S21 (Android 15, 2026-11-16) `android-activity` logs a spurious looper callback about sixty times a second ([gaps](gaps.md#android-activity-logs-a-spurious-looper-callback-sixty-times-a-second)).'
@@ -175,6 +176,7 @@ evidence = "The idle sub-checks are owed because the Wayland protocol says a ser
 
 [[group.section.row]]
 id = "version-floor-declared-packaged-refused-below-it"
+unheld = { windows = "no runner carries a release below the floor", macos = "no runner carries a release below the floor", wayland = "every compositor on a runner has `xdg_wm_base`", x11 = "Xvfb has RandR 1.5", ios = "the image carries no Simulator below the floor", android = "the emulator runs a release above the floor", web = "every browser on a runner draws" }
 feature = 'Version floor: declared, packaged, refused below it'
 status = { windows = "partial", macos = "partial", wayland = "partial", x11 = "partial", ios = "partial", android = "partial", web = "partial", headless = "na" }
 note = '[ADR-0244](adr/ADR-0244-os-version-floors-and-gates.md) sets a floor per environment, and `flui build` packages it (raised by `[platforms.<environment>] min` in `flui.toml`) everywhere but in an unpackaged Windows executable. Windows, macOS, iOS and Android refuse a release below it at start, and Linux a compositor without `xdg_wm_base` or an X server without RandR 1.5, as `LaunchError::UnsupportedSystem`; the GPU falls back to GLES 3.0, WebGL2 or WARP and reports `NoSupportedGpu` with a reason per backend when none answers (run on llvmpipe GL only), and none has run on its floor.'
@@ -182,12 +184,15 @@ evidence = '[ADR-0244](adr/ADR-0244-os-version-floors-and-gates.md) sets a floor
 
 [[group.section.row]]
 id = "quit-exit-request-last-window-policy"
+nightly = { windows = "contract::test_window_lifecycle_contract", wayland = "wayland_window::a_wayland_run_ends_with_its_last_window", x11 = "the_loop_ends_with_its_last_window" }
+unheld = { macos = "no test yet", android = "the counter scenario is the only run on the emulator", web = "no test yet" }
 feature = 'Quit, exit request, last-window policy'
 status = { windows = "partial", macos = "partial", wayland = "yes", x11 = "yes", ios = "na", android = "partial", web = "partial", headless = "yes" }
 note = "A quit the user asks for asks the application, which asks every window (ADR-0350 §1): headless runs it (`runner_close`); macOS Cmd+Q and close ran before that change, and a Mac run of the Dock's Quit refused by a window with unsaved work, then granted, is owed (the AppKit path is type-checked only); Win32, X11 and Wayland hear no application-wide quit, each close reaching one window; a manual Linux run checks the exit code; iOS has no quit API"
 
 [[group.section.row]]
 id = "close-request-with-veto"
+nightly = { windows = "contract::test_window_lifecycle_contract", macos = "a_close_the_handler_refuses_keeps_the_window", wayland = "the_frame_buttons_maximize_and_close_the_window", x11 = "the_window_managers_close_asks_the_handler" }
 feature = 'Close request with veto'
 status = { windows = "partial", macos = "partial", wayland = "partial", x11 = "yes", ios = "na", android = "na", web = "missing", headless = "yes" }
 note = "The window's handler answers a close the user asks for with `KeepOpen` or `Close`; an application's own close command asks nothing. The Web has no `beforeunload`. The macOS run came before the quit order of ADR-0350 §1, which is type-checked only."
@@ -195,24 +200,31 @@ evidence = "X11 gave both answers to a window manager's `WM_DELETE_WINDOW` under
 
 [[group.section.row]]
 id = "reopen-with-no-windows-dock-click"
+unheld = { macos = "only a click in the Dock sends it" }
 feature = 'Reopen with no windows (Dock click)'
 status = { windows = "na", macos = "yes", wayland = "na", x11 = "na", ios = "na", android = "na", web = "na", headless = "yes" }
 note = "a manual macOS run; headless reports one through `HeadlessHostEvents::reopen` (`a_reopen_during_a_deferred_quit_opens_when_the_quit_is_abandoned`)"
 
 [[group.section.row]]
 id = "development-restart-keeps-the-window"
+nightly = { windows = "an_edited_counter_keeps_its_count_across_two_images", macos = "an_edited_counter_keeps_its_count_across_two_images", x11 = "an_edited_counter_keeps_its_count_across_two_images" }
+unheld = { wayland = "the Wayland leg runs the counter scenario alone" }
 feature = 'Development restart in the process keeps the main window'
 status = { windows = "partial", macos = "partial", wayland = "partial", x11 = "partial", ios = "missing", android = "missing", web = "missing", headless = "yes" }
 note = "A version of another layout retires the application and composes the one its entry hands over into the main window the loop kept ([ADR-0393](adr/ADR-0393-a-development-reload-applies-one-of-three-tiers-chosen-from-the-shape-of-the-edit.md) §4): headless runs it (`runner_restart`, in CI). The desktop runner is the same code on every desktop host, and none has run it on a real surface: owed on each, a restart in which the window does not close or flash, the GPU context and its pipelines are not built again (the window's raster slot is), and the first frame of the later application is drawn in full. `ImageReloadHook` implements `run_entry`, and on Linux, macOS and Windows `flui run` of an application whose library holds `#[flui::main]` starts the launcher on its images. iOS, Android and the web have no hand-over ([gaps](gaps.md#accepted-adr-sections-not-built-yet))."
 
 [[group.section.row]]
 id = "development-reload-keeps-state"
+nightly = { windows = "an_edited_counter_keeps_its_count_across_two_images", macos = "an_edited_counter_keeps_its_count_across_two_images", x11 = "an_edited_counter_keeps_its_count_across_two_images" }
+unheld = { wayland = "the Wayland leg runs the counter scenario alone" }
 feature = 'Development reload of a one-crate application keeps its state'
 status = { windows = "partial", macos = "yes", wayland = "partial", x11 = "yes", ios = "missing", android = "missing", web = "missing", headless = "partial" }
 note = "`flui run` builds each edit of the application's library as an image the running process loads, and the element tree adopts its elements with their `State` ([ADR-0394](adr/ADR-0394-application-code-reloads-as-an-image-the-element-tree-adopts.md)). Linux, macOS and Windows read an image's code ranges and run the image session. The nightly Linux X11 and macOS legs run `an_edited_counter_keeps_its_count_across_two_images`: a `flui create` counter with a render object of its own, Increment pressed, two edits of its label saved with the count kept, an edit of the size its render object lays out at shown at the new size, an edit that doubles the state of a view a macro declares in a body refused by its size and restarted, then a field added to its state and restarted with the count at 0. Wayland is the same session unrun. Headless holds the adoption within one image. On Windows, where an image reload was timed 42–52% shorter than the static build (ADR-0096 §2), the nightly leg runs the same scenario, with the launcher and the dylib started from copies staged together and the dylib's exports counted against the DLL's budget (`the_dylib_of_every_official_package_fits_a_windows_dll`); iOS waits on the Simulator's image copy, and Android and the web have no loader ([gaps](gaps.md#no-widget-hot-reload-on-android-and-the-web))."
 
 [[group.section.row]]
 id = "focus-and-active-state"
+nightly = { windows = "windows_window_commands::native_window_commands", macos = "the_appkit_window_conforms", wayland = "wayland_window::the_wayland_window_conforms", x11 = "the_x11_window_conforms" }
+unheld = { ios = "the counter scenario is the only run on the Simulator", android = "the counter scenario is the only run on the emulator", web = "no test yet" }
 feature = 'Focus and active state'
 status = { windows = "partial", macos = "partial", wayland = "partial", x11 = "partial", ios = "partial", android = "partial", web = "partial", headless = "yes" }
 note = 'Android reports its window focused while it has the input focus (`onWindowFocusChanged`) and the Activity is in the foreground (`onResume` to `onPause`), so a paused Activity reads `Inactive` before its focus report comes (ADR-0366); focus never stands for visibility or the execution state.'
@@ -220,6 +232,8 @@ evidence = 'Galaxy S21 run (2026-10-18, SM-G991U, Android 15, release probe prin
 
 [[group.section.row]]
 id = "visibility-minimize-occlusion"
+nightly = { windows = "windows_window_commands::native_window_commands", macos = "a_minimized_window_is_still_shown", wayland = "wayland_window::an_occluded_window_is_given_its_frame_once_shown", x11 = "a_covered_window_reads_occluded_and_shown", web = "web_browser::a_hidden_page_ends_its_presses_before_a_visibility_callback_closes_it" }
+unheld = { ios = "the counter scenario is the only run on the Simulator", android = "the counter scenario is the only run on the emulator" }
 feature = 'Visibility, minimize, occlusion'
 status = { windows = "partial", macos = "yes", wayland = "partial", x11 = "yes", ios = "yes", android = "partial", web = "partial", headless = "yes" }
 note = 'Shown, minimized and occluded are three facts of the snapshot on every host (`visible`, `mode`, `occluded`), and a minimized or covered window stays shown. Whether a covering by other windows reaches `occluded` is the `reports_occlusion` capability of each window (ADR-0357): native on macOS, on X11 without a compositing manager and on Wayland from `xdg_toplevel` version 6 (its `suspended`), and emulated on Windows (built from the desktop z-order off the owner thread in Per-Monitor V2 physical pixels; a window with a window region never counts as covering); absent on X11 under a compositing manager, which reads every redirected window unobscured, and on iOS, Android and the Web; set by the test on headless. X11 hears a compositing manager come and go through XFixes, one that quits or crashes included. Windows states a window not seen when it is hidden, minimized, cloaked, covered by opaque windows above it (while no press, pointer capture, cursor grab, size-move loop or outgoing OLE drag is active), or its session locked or without a display (a remote client disconnected, the console taken by another session); a real disconnected remote session, Win+L and a desktop switch have not run on Windows. On Windows and macOS, whose compositors keep the last frame of a covered window (`OccludedSurface::Kept`), a covered window draws one owed frame once quiet with work waiting (`flui-runtime`), so its uncovering shows current content, and none while the session is locked or asleep; the frame is asked of that window as a timed request, which the host serves for it alone, so the frames of a shown window beside it never ask for it again (ADR-0389); macOS owed on a Mac (the display pass for a covered window at its timed request, display sleep and the screen saver without a lock, a fast user switch). No other host owes one: X11 without a compositing manager keeps no image of an obscured window, and Wayland holds the frames of a suspended toplevel. Wayland reports a window occluded while the compositor suspends it or keeps it on no output once shown, never minimized.'
@@ -227,6 +241,7 @@ evidence = "Windows sees minimize and restore, a DWM cloak (another virtual desk
 
 [[group.section.row]]
 id = "suspend-resume-gpu-surface-loss"
+unheld = { ios = "the counter scenario is the only run on the Simulator", android = "the counter scenario is the only run on the emulator", web = "no test yet" }
 feature = 'Suspend, resume, GPU-surface loss'
 status = { windows = "na", macos = "na", wayland = "na", x11 = "na", ios = "partial", android = "partial", web = "partial", headless = "yes" }
 note = "Android runs its window while the Activity is on screen (`onStart` to `onStop`), paused or not, and suspends it and releases its surface on `onStop` (ADR-0366): a paused Activity that stays visible keeps drawing, taking input and serving its owner, and while stopped the loop answers every input event as unhandled. Pure rule tested on the Linux CI host (`a_paused_activity_that_stays_visible_keeps_running`), the loop type-checked only. Owed on a device: frames continuing in split screen below API 29, in picture-in-picture and under a translucent Activity; a touch held through Home answered without the system reporting the application not responding. The pinned toolchain (1.100.0) on the Windows build host has no Android target and adding one needs `rustup`, so no device run was made. The Web's page events ran against a fake page, not yet in Chrome. On iOS a device rebuild and a refused surface asked for again on their pace have not run on a device, nor has the scene lifecycle since the window keeps it in main-thread cells that its surface targets read through a main-thread owner (background and return, a scene detached and reattached, on an iPad with two scenes)."
@@ -234,6 +249,7 @@ evidence = 'Android runs its window from `onStart` to `onStop` and reads `onResu
 
 [[group.section.row]]
 id = "configuration-changes-reach-the-running-app-no-activity-recreation"
+unheld = { android = "the counter scenario is the only run on the emulator" }
 feature = 'Configuration changes reach the running app (no Activity recreation)'
 status = { windows = "na", macos = "na", wayland = "na", x11 = "na", ios = "na", android = "partial", web = "na", headless = "na" }
 note = "Android's generated manifest declares the changes the host follows; dark mode, font scale, bold text, density and rotation ran on a Galaxy S21 without a second `android_main`. The manifest also declares `locale` and `layoutDirection`, so a language change reaches the host as `ConfigChanged`; the Activity surviving a language change on a device is owed."
@@ -241,6 +257,8 @@ evidence = 'Android recreates an Activity for every configuration change its man
 
 [[group.section.row]]
 id = "sleep-wake-screen-lock"
+nightly = { windows = "windows_host_events::native_host_events", wayland = "lifecycle::linux::logind::bus_tests::logind_lock_and_unlock_reach_the_owner", x11 = "lifecycle::linux::logind::bus_tests::logind_lock_and_unlock_reach_the_owner" }
+unheld = { macos = "a runner neither sleeps nor locks" }
 feature = 'Sleep, wake, screen lock'
 status = { windows = "partial", macos = "partial", wayland = "partial", x11 = "partial", ios = "na", android = "na", web = "na", headless = "yes" }
 note = 'Windows, macOS and Linux deliver them; none ran through a real sleep or lock, and [#1736](https://github.com/vanyastaff/flui/issues/1736) lists the macOS run. Headless reports each through `HeadlessHostEvents::notice` (`a_session_lock_clears_an_expiring_entry`).'
@@ -248,6 +266,8 @@ evidence = "Windows reads `WM_POWERBROADCAST` (suspend, automatic resume) and `W
 
 [[group.section.row]]
 id = "session-end-log-off-shutdown-with-veto"
+nightly = { windows = "windows_host_events::native_host_events" }
+unheld = { macos = "a runner does not log off", wayland = "no session manager on a runner", x11 = "no session manager on a runner", ios = "the counter scenario is the only run on the Simulator", android = "the counter scenario is the only run on the emulator", web = "no test yet" }
 feature = 'Session end (log off, shutdown) with veto'
 status = { windows = "partial", macos = "partial", wayland = "partial", x11 = "partial", ios = "partial", android = "partial", web = "partial", headless = "yes" }
 note = 'Delivered on every environment, with a veto only on Windows, macOS and headless; none ran through a real log-off or shutdown. Headless asks through `HeadlessHostEvents::session_end` (`a_session_end_query_asks_each_window_guard`, `a_refused_session_end_is_released_when_its_window_closes`).'
@@ -255,6 +275,8 @@ evidence = 'Windows answers `WM_QUERYENDSESSION` through the host hook: a block 
 
 [[group.section.row]]
 id = "memory-pressure"
+nightly = { windows = "lifecycle::windows::tests::host_event_sources", wayland = "lifecycle::linux::pressure::tests::pressure_loop_posts_the_level_of_the_trigger_raised", x11 = "lifecycle::linux::pressure::tests::pressure_loop_posts_the_level_of_the_trigger_raised" }
+unheld = { macos = "no test yet", ios = "the counter scenario is the only run on the Simulator", android = "the counter scenario is the only run on the emulator" }
 feature = 'Memory pressure'
 status = { windows = "partial", macos = "partial", wayland = "partial", x11 = "partial", ios = "partial", android = "partial", web = "na", headless = "yes" }
 note = "Delivered on Windows, macOS, iOS, Android and Linux, and by the headless host (`HeadlessHostEvents::notice`, `the_shared_memory_is_reclaimed_once_however_many_windows_there_are`); only Android's levels were driven on a device, through the earlier lifecycle reads. Android's present path, `onTrimMemory` through `FluiActivity`'s queue in `FluiHost`, is type-checked only; owed on a device: `am send-trim-memory` in the foreground and in the background, a level queued before `android_main` runs, and an API 23–25 image."
@@ -262,24 +284,30 @@ evidence = "Windows reports `Critical` when the system's low-memory event fires 
 
 [[group.section.row]]
 id = "bring-the-app-forward-request-attention"
+nightly = { windows = "windows_foreground::an_activation_takes_the_foreground_only_when_it_is_handed_over", wayland = "wayland_window::optional::an_activation_asks_the_compositor_with_a_token" }
 feature = 'Bring the app forward, request attention'
 status = { windows = "partial", macos = "missing", wayland = "partial", x11 = "missing", ios = "na", android = "na", web = "na", headless = "missing" }
 note = 'Windows: `WindowCommand::Activate` brings the window forward where the foreground rules allow and flashes its taskbar button where they refuse, run against a second process; attention has no request of its own. Wayland asks with an `xdg-activation` token (sway marks the window urgent), run under a headless sway ([which compositor runs which case](testing.md#which-compositor-runs-which-wayland-case)).'
 
 [[group.section.row]]
 id = "single-instance-forward-arguments"
+nightly = { wayland = "owner::linux::single_instance::bus_tests::a_second_process_forwards_its_arguments_and_ends", x11 = "owner::linux::single_instance::bus_tests::a_second_process_forwards_its_arguments_and_ends" }
+unheld = { windows = "no test yet" }
 feature = 'Single instance, forward arguments'
 status = { windows = "partial", macos = "na", wayland = "partial", x11 = "partial", ios = "na", android = "na", web = "na", headless = "na" }
 note = "Linux: `CurrentHost::start_single` owns the application id on the session bus and serves `org.freedesktop.Application`, as GApplication does; a later launch hands the first its links, its files as absolute `file:` URIs and its launcher's token, then ends with code 0, and the first hears them as a running launch and brings the window activated last forward with the token (Wayland `xdg_activation_v1`, X11 at the startup id's time). Run with two processes on a private bus (`a_second_process_forwards_its_arguments_and_ends`); not run from a desktop launcher yet. Windows: the first process holds a mutex and serves a named pipe, both named by the application id and the session and granted to the current user's SID alone with a mandatory label at the first's integrity level that refuses any access from below it, the pipe rejecting remote clients; a later launch hands its foreground right and its links and absolute paths, as a bounded frame (`a_launch_crosses_the_pipe_as_it_left`, `a_malformed_frame_is_refused_whole`), only to a pipe served by its own user at its own integrity level or above, and the first brings its shown window highest in the screen's order forward; built from the documentation and not run on Windows yet. `flui-app` asks for it, with flui's `single-instance` feature, when the application declares a URL scheme (`Application::single_instance`). macOS, iOS and Android keep one instance themselves; each Web page is an application of its own; the headless host has no second launch."
 
 [[group.section.row]]
 id = "deep-links-url-schemes-file-associations"
+nightly = { wayland = "owner::linux::single_instance::bus_tests::a_second_process_forwards_its_arguments_and_ends", x11 = "owner::linux::single_instance::bus_tests::a_second_process_forwards_its_arguments_and_ends" }
+unheld = { windows = "no test yet", macos = "no test yet", ios = "the counter scenario is the only run on the Simulator", android = "the counter scenario is the only run on the emulator", web = "no test yet" }
 feature = 'Deep links, URL schemes, file associations'
 status = { windows = "partial", macos = "partial", wayland = "partial", x11 = "partial", ios = "partial", android = "partial", web = "partial", headless = "partial" }
 note = "The application handler hears `opened(&OwnerPlatform, Opened)`, bounded, and `flui-app`'s runner routes it: files to `Application::on_open_files`, each URL to the window it addresses, else the one focused last, where `UiRuntime::open_url` admits it by the declared schemes and domains and opens it in that window's Router; a link that launched the application opens the first Router on it. The headless host reports one (`HeadlessHostEvents::open`). The Windows, Wayland and X11 hosts report the URLs and existing files of their launch arguments (a `file:` URI as a file) as a cold launch (`launch_arguments_open_their_urls_and_existing_files`), not run from a registered scheme on a desktop yet; a link or file reaching a running Linux application comes from a later launch through single instance (`a_second_process_forwards_its_arguments_and_ends`), and one reaching a running Windows application comes the same way, not run on Windows yet. An unpackaged Windows application writes the keys of its declared URL schemes and the ProgIDs of its file types, offered in each extension's `OpenWithProgids`, under `HKCU\\Software\\Classes` after its first frame, marked with its application id, never over a key without that mark (`only_this_applications_keys_are_written`, `a_file_type_is_written_and_offered_once`, `unregistering_withdraws_the_file_types_offers`), not run on Windows yet; a packaged one leaves its schemes and file types to its MSIX manifest, which `flui build windows --msix` writes (`the_manifest_matches_its_golden`); no link or file has opened a packaged one on Windows yet. The Web reports the page's address (`location.href`) as the cold link, and `UiRuntime::open_url` admits the URLs of the page's own origin (scheme, host and port) beside the declarations (`web_the_page_address_is_the_link_it_launched_with`, on Node; not run in a browser yet); the page's later history is under system back and history. macOS reports the links and documents AppKit hands `application:openURLs:`, as a cold launch until `applicationDidFinishLaunching:` and running after (`apple_urls_split_into_links_and_documents`), not run on a Mac yet. iOS reports the URL contexts and web browsing activities (universal links) of a scene for its window: what the scene connects with as a cold launch, later ones while it runs (`apple_urls_split_into_links_and_documents`, `a_user_activity_opens_only_a_web_page`), not run on a simulator yet. Android reports the data of a `VIEW` intent (a link of the application's scheme, a verified app link, a document) and the streams of a share, from `onCreate` as a cold launch and from `onNewIntent` while it runs, for the application; a `content:` document is opened for reading through the content resolver on a worker thread, never the owner's, and heard as the descriptor its `OpenedFile` holds, with the name the provider shows; the intents arrive in order, each once every document opened or was refused with its reason, a document still opening past the intent's deadline cancelled (`an_intent_opens_its_link_or_documents`, `a_provider_document_opens_through_the_resolver_or_is_left_out`, `a_held_descriptor_stays_open_until_its_last_file_drops`, `a_slow_provider_holds_no_owner_turn`, `a_stalled_provider_holds_no_later_document`, `a_late_answer_reaches_no_other_intents_document`, `every_accepted_document_ends_with_one_outcome`), not run on an emulator yet; a run on an Android device opening a cloud provider's document is owed: the pinned toolchain (1.100.0) on the Windows build host has no Android target, adding one needs `rustup`, and the 1.99.0 toolchain that has it cannot build the workspace. With no window, a link the application declares opens the main window through the reopen route on Windows, macOS, Wayland, X11 and headless, a link for a window that closed or that no installation is opening is refused, and a link opened into a window whose installation failed waits for the next window ([ADR-0339](adr/ADR-0339-an-opened-url-has-one-destination-decided-at-the-runner.md), `runner_open`, headless). Still owed on devices: the macOS keep-running path (the last window closed, then a link from another application opens the main window on it), an iOS scene link that arrives while its scene installs, an Android link that arrives before the Activity's window, and an Android share or link from another application, with FLUI running and with FLUI not running: the instance Android starts in the sender's task forwards the intent to the application's own task with the read grant and finishes, the running Activity hears it through `onNewIntent` and reads the shared document, and the launcher icon then brings FLUI forward (ADR-0366 §2, `owner::android::admission`)"
 
 [[group.section.row]]
 id = "activity-results-for-capability-providers"
+unheld = { android = "the counter scenario is the only run on the emulator" }
 feature = 'Activity results for capability providers'
 status = { windows = "na", macos = "na", wayland = "na", x11 = "na", ios = "na", android = "partial", web = "na", headless = "na" }
 note = "Android: a provider reaches the Activity through `ProviderContext::activity` and starts an `Intent` it fills with `Activity::launch_for_result`; `FluiActivity.onActivityResult` answers through `FluiHost`'s queue, each answer routed by its request's token and the Activity's epoch, and an answer that reaches a recreated Activity (or a process restored after death, through the saved state) waits for `Activity::reattach` under the request's key (ADR-0154 §9, ADR-0340 §2). The routing runs in Linux CI beside its model. Owed on a device: a document picked through the Storage Access Framework, one started while the Activity is stopped, two in flight, a cancelled result code, an answer after \"Don't keep activities\" recreates the Activity, an answer queued before `android_main` runs, an API 23–25 image, and a ticket dropped while a translucent started activity is on top, which a paused Activity that stays visible now serves at once (ADR-0366 §1; under a full-screen one the Activity is stopped and the drop runs when it is shown again, [gaps](gaps.md#a-stopped-android-activity-runs-no-owner-jobs)); the first consumer is `flui-system`'s Android file picker."
@@ -293,6 +321,8 @@ note = 'macOS window restoration, iOS scene restoration, Android state after pro
 
 [[group.section.row]]
 id = "activation-obeys-the-os-focus-rules-wayland-xdg-activation-token-windows-foreground-rights-handed-to-the-activated-process"
+nightly = { windows = "windows_foreground::an_activation_takes_the_foreground_only_when_it_is_handed_over", wayland = "wayland_window::optional::an_activation_asks_the_compositor_with_a_token", x11 = "the_window_reopened_for_a_later_launch_comes_forward" }
+unheld = { macos = "no test yet" }
 feature = 'Activation obeys the OS focus rules (Wayland `xdg-activation` token, Windows foreground rights handed to the activated process)'
 status = { windows = "partial", macos = "partial", wayland = "partial", x11 = "partial", ios = "na", android = "na", web = "na", headless = "na" }
 note = "Windows: an activation never takes the foreground from another application and comes forward once that application hands the right over, run with two processes; opening a link or file hands the right to the handler process the shell started; a later launch of a single-instance application hands it to the running instance before it hands over its launch (`single-instance-forward-arguments`, not run yet). The Wayland token's whole path runs under a headless sway, Weston having no `xdg_activation_v1` ([which compositor runs which case](testing.md#which-compositor-runs-which-wayland-case)). A Wayland token names the seat and serial of the user input behind the activation. macOS cooperative activation (`NSApplication.yieldActivation(to:)`, macOS 14) is not audited."
@@ -300,27 +330,33 @@ evidence = "Windows run (2026-10-28, Windows 11 build 26300, `an_activation_take
 
 [[group.section.row]]
 id = "app-identity-aumid-bundle-id-desktop-file"
+nightly = { wayland = "wayland_window::optional::a_window_carries_the_application_id_it_was_started_with", x11 = "x11_window::cases::a_window_carries_the_application_id_it_was_started_with" }
 feature = 'App identity (AUMID, bundle ID, `.desktop` file)'
 status = { windows = "unaudited", macos = "unaudited", wayland = "partial", x11 = "partial", ios = "na", android = "na", web = "na", headless = "na" }
 note = 'Linux: a window carries the application id the host was started with as its Wayland app id and as its X11 `WM_CLASS` and `_GTK_APPLICATION_ID` (without one, the stem of the executable), read back by another client under a headless sway 1.9 and on Xvfb with openbox (`a_window_carries_the_application_id_it_was_started_with`, [ADR-0351](adr/ADR-0351-a-linux-window-and-its-desktop-entry-carry-the-application-id.md)); owed: a GNOME and a KDE session matching the window to its installed desktop entry. Windows sets no AppUserModelID and macOS takes the bundle identifier; neither is audited. Notifications, URL schemes, the tray, jump lists and portals need it'
 
 [[group.section]]
 name = 'Windows'
+held_nightly = true
 
 [[group.section.row]]
 id = "open-and-close-a-window"
+nightly = { windows = "windows_window_commands::native_window_commands", macos = "a_closed_window_frees_its_view", wayland = "wayland_window::the_wayland_window_conforms", x11 = "the_x11_window_conforms", ios = "an_agent_presses_the_counter_on_a_live_device", android = "an_agent_presses_the_counter_on_a_live_device", web = "web_browser::the_window_keeps_its_canvas_and_hosts_in_order_and_takes_them_out" }
 feature = 'Open and close a window'
 status = { windows = "yes", macos = "yes", wayland = "yes", x11 = "yes", ios = "yes", android = "yes", web = "yes", headless = "yes" }
-note = 'iOS: the scene supplies the window; Android: one native window, which the application cannot close (`closes` is `Unavailable`)'
+note = 'iOS: the scene supplies the window; Android: one native window, which the application cannot close (`closes` is `Unavailable`); the nightly scenario of both opens the window and closes none'
 
 [[group.section.row]]
 id = "multiple-windows"
+nightly = { windows = "windows_window_commands::native_window_commands", macos = "the_appkit_window_conforms", wayland = "wayland_window::the_wayland_window_conforms", x11 = "a_frame_handlers_panic_leaves_the_other_windows_their_frames" }
 feature = 'Multiple windows'
 status = { windows = "partial", macos = "partial", wayland = "partial", x11 = "partial", ios = "missing", android = "missing", web = "na", headless = "yes" }
 note = 'No iPad scenes, no Android multi-window'
 
 [[group.section.row]]
 id = "show-without-a-blank-first-frame"
+nightly = { windows = "windows_window_commands::native_window_commands", wayland = "wayland_window::a_window_waits_for_its_first_frame_unoccluded" }
+unheld = { macos = "no test yet", x11 = "no test yet" }
 feature = 'Show without a blank first frame'
 status = { windows = "partial", macos = "yes", wayland = "partial", x11 = "partial", ios = "na", android = "na", web = "na", headless = "yes" }
 note = 'Windows and X11 create the window hidden and show it after the first presented frame; Wayland maps with the first buffer, so nothing is deferred, and `show` is refused.'
@@ -335,12 +371,15 @@ evidence = 'The generated Web page sets no background before the wasm loads, and
 
 [[group.section.row]]
 id = "title"
+nightly = { windows = "windows_window_commands::native_window_commands", macos = "the_appkit_window_conforms", wayland = "wayland_window::the_wayland_window_conforms", x11 = "the_x11_window_conforms" }
+unheld = { web = "no test yet" }
 feature = 'Title'
 status = { windows = "partial", macos = "partial", wayland = "partial", x11 = "partial", ios = "na", android = "na", web = "partial", headless = "yes" }
 note = "Win32, macOS and the Web page set it too, through the same `WindowCommand::SetTitle`. Linux: Wayland sets `xdg_toplevel`'s title and X11 `_NET_WM_NAME` and `WM_NAME`. The window conformance sets a title on Win32, AppKit, X11 and Wayland windows and compares the snapshot, which holds the one last set (`flui_testing::window_conformance`); no run reads the title bar back."
 
 [[group.section.row]]
 id = "minimize-maximize-restore-state-readback"
+nightly = { windows = "windows_window_commands::native_window_commands", macos = "the_appkit_window_conforms", wayland = "wayland_window::the_wayland_window_conforms", x11 = "the_x11_window_conforms" }
 feature = 'Minimize, maximize, restore, state readback'
 status = { windows = "partial", macos = "partial", wayland = "partial", x11 = "partial", ios = "na", android = "na", web = "na", headless = "yes" }
 note = "Linux reads the mode back, on X11 from `WM_STATE` and `_NET_WM_STATE`, on Wayland from the compositor's configures, which never report minimized; sway, which tiles, carries out no maximize. macOS: the AppKit window conformance kit passes on an M1, macOS 27.0, 2026-10-27 (nextest flui-native 233/233); the green button, Cmd-M and the Dock have not run by hand ([#1736](https://github.com/vanyastaff/flui/issues/1736))."
@@ -348,6 +387,8 @@ evidence = "Linux: the native Wayland host asks `xdg_toplevel` for every mode th
 
 [[group.section.row]]
 id = "fullscreen"
+nightly = { windows = "windows_window_commands::native_window_commands", macos = "a_window_zoomed_before_full_screen_returns_to_normal", wayland = "wayland_window::the_wayland_window_conforms", x11 = "a_fullscreen_window_changes_mode_in_one_step" }
+unheld = { web = "a browser takes fullscreen only from a user's own input" }
 feature = 'Fullscreen'
 status = { windows = "partial", macos = "partial", wayland = "partial", x11 = "partial", ios = "na", android = "na", web = "partial", headless = "yes" }
 note = "Linux asks the compositor or window manager for fullscreen (`xdg_toplevel.set_fullscreen`, `_NET_WM_STATE_FULLSCREEN`) and reads it back. No host has a key for fullscreen. A `SetMode` into or out of fullscreen, and a `SetSize` out of it, changes the published mode once on every desktop host, the steps the window system takes on the way not published: run on Win32 and headless, on X11 under openbox on Xvfb and on Wayland against the test's own compositor answering in two configures (WSL Ubuntu 24.04, 2026-11-18); owed under a desktop's window manager or compositor (mutter, KWin, Weston), whose steps may outlast the wait. On X11, Wayland and AppKit a minimized window asked for fullscreen or maximized publishes the modes it passes through as it is shown again (openbox: normal, then the mode asked): no mode is held over a window on its way out of minimized ([gaps](gaps.md#a-window-system-slower-than-the-mode-wait-publishes-its-steps)). AppKit waits out its full-screen transition, the user's green button included, the frame it puts back after it, and a zoom: type-checked only, owed on a Mac (a window zoomed before full screen leaving by the green button and by `SetMode(Maximized)` reads `Fullscreen` then `Maximized`, never `Normal`; one leaving by `SetMode(Normal)` never reads `Maximized`; a `SetSize` or `SetPosition` of a zoomed window reads `Normal` at once)."
@@ -355,6 +396,8 @@ evidence = 'Linux: `SetMode(Fullscreen)` asks the compositor (`xdg_toplevel.set_
 
 [[group.section.row]]
 id = "position-size-move-and-resize-events"
+nightly = { windows = "windows_window_commands::native_window_commands", macos = "the_appkit_window_conforms", wayland = "wayland_window::the_wayland_window_conforms", x11 = "a_decorated_window_is_placed_and_measured_by_its_frame" }
+unheld = { web = "no test yet" }
 feature = 'Position, size, move and resize events'
 status = { windows = "partial", macos = "partial", wayland = "partial", x11 = "partial", ios = "na", android = "na", web = "partial", headless = "yes" }
 note = "A position is a point of the display it names, in that display's logical pixels (ADR-0364): Win32 and X11 convert it through that display's origin and scale, checked against the real system on one monitor (`a_position_set_on_a_normal_window_moves_it`, Windows 11 build 26300, 2026-11-17) and under openbox on Xvfb; owed on Windows: two monitors of different DPI, a `SetPosition` from a window on each landing on one pixel and the published position read back, and a monitor unplugged under a window (`ApplyError::DisplayGone`); macOS converts through the screen's corner in points, type-checked only, its second display owed with the rest of [#1736](https://github.com/vanyastaff/flui/issues/1736). Wayland can't read or set a position by design; it holds the size a window opens at within the compositor's `configure_bounds`, checked against the test's own compositor (`wayland_scripted`) and owed a run under one that sends them (mutter, KWin), while Win32 and X11 open past the work area ([gaps](gaps.md#window-control-has-run-only-on-windows-an-x11-test-server-and-the-appkit-conformance-kit)). X11 ran on an Xvfb server. macOS: the AppKit window conformance kit passes on an M1, macOS 27.0, 2026-10-27 (nextest flui-native 233/233); a drag, the y-axis by hand and a second display have not run ([#1736](https://github.com/vanyastaff/flui/issues/1736))."
@@ -362,6 +405,7 @@ evidence = "Linux: X11 sets and reads the outer position and size through the wi
 
 [[group.section.row]]
 id = "size-constraints-resizable-and-other-flags"
+nightly = { windows = "windows_window_commands::native_window_commands", macos = "a_size_outside_the_constraints_is_held_to_them", wayland = "wayland_window::the_wayland_window_conforms", x11 = "the_x11_window_conforms" }
 feature = 'Size constraints, resizable and other flags'
 status = { windows = "partial", macos = "partial", wayland = "partial", x11 = "partial", ios = "na", android = "na", web = "na", headless = "yes" }
 note = "Windows holds limits and flags at the operating system (checked against the real system, not by dragging an edge); Linux hands them to the compositor or window manager (`xdg_toplevel`'s minimum and maximum size, `WM_NORMAL_HINTS`), run in the window conformance on Weston and under openbox on Xvfb with no edge dragged. macOS: the AppKit window conformance kit passes on an M1, macOS 27.0, 2026-10-27 (nextest flui-native 233/233); no edge was dragged against the limits by hand ([#1736](https://github.com/vanyastaff/flui/issues/1736))."
@@ -376,6 +420,8 @@ evidence = "Windows' size-move loop is checked by `native_window_commands` with 
 
 [[group.section.row]]
 id = "save-and-restore-window-placement"
+nightly = { windows = "window::windows::geometry_tests::open_real_window" }
+unheld = { macos = "no test yet", wayland = "no test yet", x11 = "no test yet" }
 feature = 'Save and restore window placement'
 status = { windows = "partial", macos = "partial", wayland = "partial", x11 = "partial", ios = "na", android = "na", web = "na", headless = "yes" }
 note = "`AppConfig::restore_placement`, kept in the application's `StorageCapability` and read before the first window opens, which waits for it at most `RECALL_BOUND` through the owner's turn deadline. Windows opens at the remembered position, size and mode (content size, `SetWindowPlacement`) and ran in a real window with the earlier blocking read; owed on Windows, macOS, X11 and Wayland: a restart cycle of a real window through the application's storage (read in time, read past the bound, a close written and read back), which no test or example drives yet. After a read that did not answer, only a change whose report says the user is placing the window overwrites what storage holds: Win32 says so inside its size-move loop and for the caption commands the user works, not for a Win+Arrow or Win+Shift+Arrow snap, and it counts an application command applied in a turn of that loop as the user's; the other hosts cannot tell yet ([gaps](gaps.md#only-win32-says-when-the-user-places-a-window-and-not-for-every-placement))."
@@ -390,18 +436,22 @@ evidence = "Compositors without server-side decorations need client-side ones. T
 
 [[group.section.row]]
 id = "backdrop-material-transparency-corners"
+nightly = { windows = "window::windows::backdrop::material_tests::window_material_on_win32", macos = "an_appkit_backdrop_goes_behind_the_content_and_comes_away" }
 feature = 'Backdrop material, transparency, corners'
 status = { windows = "partial", macos = "partial", wayland = "missing", x11 = "missing", ios = "na", android = "na", web = "na", headless = "missing" }
 note = "The contract's material (`WindowCommand::SetMaterial`, `WindowMaterial::{Opaque, System}`, `WindowCapabilities::material`): a Win32 window opens on Mica (`System`) and changes it from build 22621 on, and below that build the capability is unavailable on this device and admission answers `NotOnThisDevice`; ran in a Win32 window on Windows 11 (build 26300), the desktop window manager's attribute read back after each change. macOS draws `System` as `NSVisualEffectView`'s window-background material, type-checked only. Linux and Web report the material `Unavailable`. A window whose snapshot reports `backdrop` clears its frames to transparent on a surface configured with premultiplied alpha, and to its background colour on any other (ADR-0469); the transparent frame over Mica (the window's default included) and over an AppKit material has not run on Windows 11 or macOS, only the snapshot's `backdrop` read back from the desktop window manager on Windows. On Windows the corners and title-bar theme are creation options (`Win32WindowOptions`), and `flui::native::windows` sets the backdrop, corners, theme and an opaque title bar colour or answers why not, from a widget through `flui::native::NativeWindowCapability`; ran in a Win32 window. macOS draws an `NSVisualEffectView` material or Liquid Glass (`NSGlassEffectView`, macOS 26, found by name) behind the content through `flui::native::macos` (`AppKitWindow::set_backdrop`, ADR-0254 §3), which ran on macOS 27 (M1, 2026-10-27), while its other commands (tabs, level, collection behavior, shadow, the alpha a deferred reveal keeps) and `examples/native_window.rs` on macOS are type-checked only, a Mac run of them owed; the contract's material on macOS is type-checked only, and the cell stays 🟡 for it and for transparency"
 
 [[group.section.row]]
 id = "owned-modal-and-popup-windows-always-on-top"
+nightly = { windows = "windows_window_commands::native_window_commands", macos = "the_appkit_window_conforms", x11 = "a_window_keeps_the_level_it_asks_for" }
+unheld = { wayland = "no test yet" }
 feature = 'Owned, modal and popup windows; always on top'
 status = { windows = "partial", macos = "partial", wayland = "partial", x11 = "partial", ios = "na", android = "na", web = "na", headless = "yes" }
 note = "Always-on-top (`WindowLevel`) and owned/transient top-level windows (`WindowOptions::owner`: Win32 owner `HWND`, AppKit `addChildWindow`, Wayland `xdg_toplevel.set_parent`, X11 `WM_TRANSIENT_FOR`, headless `HeadlessHostWindow::owner`) are wired; anchored OS popup sub-surfaces (`xdg_popup` + `xdg_positioner`) and modal disabling remain open, so menus, tooltips and dropdowns still stay inside their parent window."
 
 [[group.section.row]]
 id = "window-icon"
+nightly = { windows = "windows_window_commands::native_window_commands", wayland = "a_window_shows_its_icon_at_the_sizes_the_compositor_prefers", x11 = "a_window_carries_its_icon_at_a_themes_sizes" }
 feature = 'Window icon'
 status = { windows = "partial", macos = "na", wayland = "partial", x11 = "yes", ios = "na", android = "na", web = "na", headless = "yes" }
 note = "`AppConfig::icon`, `WindowOptions::icon` and `WindowCommand::SetIcon` give a window its picture, and each host draws from it every size its window system shows (`WindowIcon::at_side`): Win32 one `WM_SETICON` handle for the caption and one for the taskbar, made again when the window's DPI changes; X11 `_NET_WM_ICON` at an icon theme's sizes; Wayland `xdg-toplevel-icon` at the sizes the compositor announces, for scale 1 and 2, where it has the protocol (`NotOnThisDevice` elsewhere). A window without one shows the executable's icon on Windows and the desktop entry's on Linux. X11 ran against Xvfb and openbox (`a_window_carries_its_icon_at_a_themes_sizes`), Wayland against the scripted compositor (`a_window_shows_its_icon_at_the_sizes_the_compositor_prefers`), and the Win32 handles under Wine. A run on Windows (`a_window_shows_its_icon_at_the_sizes_of_its_dpi`) and one on a Wayland desktop that shows icons (KWin) are owed. macOS and the phones show the application's icon and have none for a window."
@@ -605,7 +655,7 @@ evidence = "No Linux test reaches the iOS display link or the Android choreograp
 
 [[group.section.row]]
 id = "gpu-surface"
-nightly = { windows = "an_agent_presses_the_counter_on_a_live_device", macos = "an_agent_presses_the_counter_on_a_live_device", wayland = "an_agent_presses_the_counter_on_a_live_device", x11 = "an_agent_presses_the_counter_on_a_live_device", android = "an_agent_presses_the_counter_on_a_live_device", web = "an_agent_presses_the_counter_on_a_live_device" }
+nightly = { windows = "an_agent_presses_the_counter_on_a_live_device", macos = "an_agent_presses_the_counter_on_a_live_device", wayland = "an_agent_presses_the_counter_on_a_live_device", x11 = "an_agent_presses_the_counter_on_a_live_device", ios = "an_agent_presses_the_counter_on_a_live_device", android = "an_agent_presses_the_counter_on_a_live_device", web = "an_agent_presses_the_counter_on_a_live_device" }
 feature = 'GPU surface'
 status = { windows = "yes", macos = "yes", wayland = "yes", x11 = "yes", ios = "yes", android = "yes", web = "yes", headless = "na" }
 note = 'Rendered in every run above'
@@ -645,9 +695,12 @@ note = 'Android folds the cutout into the safe area; no fold posture'
 
 [[group.section]]
 name = 'Input'
+held_nightly = true
 
 [[group.section.row]]
 id = "mouse-buttons-hover-capture"
+nightly = { windows = "contract::test_window_lifecycle_contract", macos = "the_pointer_entering_and_leaving_reaches_the_view", wayland = "a_compositor_seat_reaches_the_window", x11 = "xtest_pointer_buttons_and_wheel_reach_the_window", web = "web_browser::a_press_the_page_loses_is_cancelled" }
+unheld = { ios = "the Simulator has no pointer", android = "the counter scenario is the only run on the emulator" }
 feature = 'Mouse: buttons, hover, capture'
 status = { windows = "yes", macos = "yes", wayland = "yes", x11 = "yes", ios = "partial", android = "partial", web = "yes", headless = "yes" }
 note = 'The iPad pointer hovers, scrolls, pinches, rotates and reads its secondary button, type-checked only, never run on an iPad; Android ran no hardware mouse, hover or capture.'
@@ -655,6 +708,8 @@ evidence = "The iPad pointer hovers, scrolls with phases, pinches, rotates and r
 
 [[group.section.row]]
 id = "touch"
+nightly = { windows = "contract::test_window_lifecycle_contract", wayland = "touches_and_a_pinch_through_the_wire_are_recorded", web = "web_browser::a_touch_pinch_is_delivered_once" }
+unheld = { x11 = "XTest sends no touch", ios = "the counter scenario is the only run on the Simulator", android = "the counter scenario is the only run on the emulator" }
 feature = 'Touch'
 status = { windows = "partial", macos = "na", wayland = "partial", x11 = "partial", ios = "yes", android = "yes", web = "partial", headless = "yes" }
 note = 'Linux translates `wl_touch` and XInput 2 touches, held by their translation tests only; no touch device ran on either: Xvfb lists no device with a touch class and XTest sends no touch, so the real X11 window passed the backend conformance table (`the_x11_window_input_conforms`) without its touch rows. Owed: a touch screen under a GNOME and a KDE session, its touches recorded with `native-capture` as the X11 golden that `x11_xtest_mouse_and_wheel` is for the mouse.'
@@ -662,6 +717,8 @@ evidence = "Runs: a manual Windows run (a synthetic touch from `InjectSyntheticP
 
 [[group.section.row]]
 id = "pen-and-stylus"
+nightly = { windows = "contract::test_window_lifecycle_contract", wayland = "a_pen_through_the_wire_is_recorded", web = "web_browser::a_pen_reporting_only_tilt_planes_keeps_its_orientation" }
+unheld = { macos = "no tablet on a runner", x11 = "XTest sends no pen", ios = "no Pencil on a Simulator", android = "no stylus on the emulator" }
 feature = 'Pen and stylus'
 status = { windows = "partial", macos = "partial", wayland = "partial", x11 = "partial", ios = "partial", android = "partial", web = "partial", headless = "yes" }
 note = "macOS translates AppKit tablet proximity and point events (tip, eraser, pressure, tilt, twist, tangential pressure), held by unit tests and type-checked only (unrun on a tablet Mac); Wayland (`tablet-v2`) has its pen over the wire from the compositor the tests script, recorded and replayed (`a_pen_through_the_wire_is_recorded`), and X11 (XInput 2 pens) is held by its decoder only: XTest's devices report only x and y and Xvfb loads no tablet driver, so the real X11 window's conformance run (`the_x11_window_input_conforms`) leaves the pen row to the decoder. Owed: a tablet under sway, GNOME, KDE and macOS, an X11 run recorded with `native-capture` as its golden. No hardware pen has run on Windows, Android or the Web."
@@ -669,6 +726,8 @@ evidence = "macOS translates `NSEvent` tablet proximity and point events (`table
 
 [[group.section.row]]
 id = "precise-scrolling-with-phases-and-momentum"
+nightly = { macos = "input::apple::macos::events::tests::native_scroll_phases_preserve_momentum_and_unphased_wheels", web = "web_browser::a_wheel_scroll_is_answered_with_its_dispatch_result" }
+unheld = { windows = "no touchpad on a runner", wayland = "no touchpad on a runner", x11 = "no touchpad on a runner", ios = "no touchpad on a runner", android = "no touchpad on a runner" }
 feature = 'Precise scrolling with phases and momentum'
 status = { windows = "partial", macos = "partial", wayland = "partial", x11 = "partial", ios = "partial", android = "partial", web = "partial", headless = "yes" }
 note = "Windows' precision-touchpad pan is implemented but no touchpad has run; Android's two-finger scroll ran only from a `uinput` touchpad. the iPad trackpad's scroll is type-checked only, never run on an iPad; the Web has no phases."
@@ -676,6 +735,7 @@ evidence = "Windows: a DirectManipulation viewport per window delivers the preci
 
 [[group.section.row]]
 id = "touchpad-pan-as-a-drag-or-a-scroll"
+unheld = { windows = "no touchpad on a runner", macos = "no touchpad on a runner", wayland = "no touchpad on a runner", x11 = "no touchpad on a runner", ios = "no touchpad on a runner", android = "no touchpad on a runner" }
 feature = 'Touchpad pan as a drag or a scroll'
 status = { windows = "partial", macos = "partial", wayland = "partial", x11 = "partial", ios = "partial", android = "partial", web = "missing", headless = "yes" }
 note = 'Runs on every host that sends phased precise scroll (see the row above); headless runs it with synthetic packets, no touchpad has. the iPad trackpad is type-checked only; the Web has no phases.'
@@ -683,6 +743,8 @@ evidence = "a precise, phased scroll that begins over a `GestureDetector` with a
 
 [[group.section.row]]
 id = "trackpad-pinch-and-rotate"
+nightly = { macos = "input::apple::macos::events::tests::native_pinch_and_rotation_share_one_cumulative_gesture", wayland = "touches_and_a_pinch_through_the_wire_are_recorded", web = "web_browser::a_ctrl_wheel_pinch_reaches_the_application_as_a_pan_zoom" }
+unheld = { windows = "no touchpad on a runner", x11 = "no touchpad on a runner", ios = "no touchpad on a runner", android = "no touchpad on a runner" }
 feature = 'Trackpad pinch and rotate'
 status = { windows = "partial", macos = "partial", wayland = "partial", x11 = "partial", ios = "partial", android = "partial", web = "partial", headless = "yes" }
 note = 'Windows, Android and the Web decode a pinch, none from a hardware trackpad; the iPad decodes a pinch and a rotation, type-checked only; Wayland (`pointer-gestures`) and X11 (XInput 2.4 gestures) decode a pinch, held by their decoders only: on X11 only the input driver of a touchpad sends a pinch, which Xvfb does not load and XTest cannot stand in for, so the conformance run of the real X11 window (`the_x11_window_input_conforms`) leaves the pinch rows to the decoder. Owed: a libinput touchpad under a GNOME and a KDE session, an X11 run recorded with `native-capture` as its golden.'
@@ -690,6 +752,8 @@ evidence = "Windows decodes the precision touchpad's pinch from its DirectManipu
 
 [[group.section.row]]
 id = "touchpad-hold-stops-a-fling"
+nightly = { wayland = "a_touchpad_swipe_and_hold_reach_the_window_through_the_wire" }
+unheld = { windows = "no touchpad on a runner", macos = "no touchpad on a runner" }
 feature = 'Touchpad hold stops a fling'
 status = { windows = "partial", macos = "partial", wayland = "partial", x11 = "na", ios = "missing", android = "missing", web = "na", headless = "yes" }
 note = "Windows, macOS and Wayland deliver resting fingers as `TouchpadHold`: Wayland through the wire from a scripted compositor, Windows and macOS held by their decoders; no touchpad has run. X11 has no hold in XInput 2.4 and the Web has no such event; UIKit and Android report none."
@@ -697,6 +761,7 @@ evidence = "Fingers resting on a touchpad are `PointerEvent::TouchpadHold` (`Beg
 
 [[group.section.row]]
 id = "fling-and-overscroll-feel-like-the-platform"
+unheld = { macos = "the measure is a native list beside it", ios = "the measure is a native list beside it", android = "the measure is a native list beside it" }
 feature = "Fling and overscroll feel like the platform's own"
 status = { windows = "unaudited", macos = "partial", wayland = "unaudited", x11 = "unaudited", ios = "partial", android = "partial", web = "unaudited", headless = "na" }
 note = "The default `ScrollBehavior` picks `BouncingScrollPhysics` on macOS and iOS and `ClampingScrollPhysics` elsewhere; a fling coasts on a friction simulation on both, where Android's own lists decelerate on `OverScroller`'s spline and stretch at the edge (Android 12 and later). Not measured against a native list on any device. Owed: a fling of a FLUI list beside a `UIScrollView` on an iPhone and beside a `RecyclerView` on an Android phone, distance and duration from the same release velocity."
@@ -704,6 +769,8 @@ evidence = "Fling physics and overscroll are where a toolkit's lists stop feelin
 
 [[group.section.row]]
 id = "touchpad-swipe-is-a-gesture"
+nightly = { wayland = "a_touchpad_swipe_and_hold_reach_the_window_through_the_wire" }
+unheld = { x11 = "no touchpad on a runner" }
 feature = 'Touchpad swipe is a gesture'
 status = { windows = "missing", macos = "missing", wayland = "partial", x11 = "partial", ios = "na", android = "missing", web = "na", headless = "yes" }
 note = "Wayland and X11 deliver a swipe of three fingers or more as `TouchpadSwipe`: Wayland through the wire from a scripted compositor, X11 held by its decoder (owed on X11: a libinput touchpad under a GNOME and a KDE session, recorded with `native-capture` as its golden, since Xvfb loads no touchpad driver and XTest sends no gesture). Windows keeps such swipes for the shell, AppKit reports only a finished direction, and Android's system navigation takes them."
@@ -717,6 +784,8 @@ note = 'Not in the contract'
 
 [[group.section.row]]
 id = "keyboard-keys-modifiers-repeat-dead-keys"
+nightly = { windows = "contract::test_window_lifecycle_contract", wayland = "a_seat_too_old_to_tell_its_repeat_repeats_a_held_key", x11 = "xtest_keys_reach_the_focused_window" }
+unheld = { macos = "no test yet", ios = "the counter scenario is the only run on the Simulator", android = "the counter scenario is the only run on the emulator", web = "no test yet" }
 feature = 'Keyboard: keys, modifiers, repeat, dead keys'
 status = { windows = "yes", macos = "partial", wayland = "partial", x11 = "partial", ios = "partial", android = "partial", web = "partial", headless = "yes" }
 note = "iOS/iPadOS translates `UIPress`/`UIKey` hardware keyboard events via USB HID usage tables (held by unit tests and type-checked only, unrun on an iPad/Simulator); Android ran hardware key events through a manual Android run, with no repeat, dead key or physical keyboard. Wayland repeats at 25 a second after 600 ms on a seat older than `repeat_info` (version 4), checked against the test's own compositor offering a version 3 seat (`wayland_scripted`)."
@@ -724,6 +793,7 @@ evidence = "iOS/iPadOS hardware keyboard translation (`ios_keys::translate_press
 
 [[group.section.row]]
 id = "keyboard-focus-tour"
+unheld = { windows = "the tour runs headless alone", macos = "the tour runs headless alone", wayland = "the tour runs headless alone", x11 = "the tour runs headless alone", ios = "the tour runs headless alone", android = "the tour runs headless alone", web = "the tour runs headless alone" }
 feature = 'Keyboard focus: Tab order, list keys, held Enter, focus kept across window switches'
 status = { windows = "partial", macos = "partial", wayland = "partial", x11 = "partial", ios = "partial", android = "partial", web = "partial", headless = "yes" }
 note = "The focus model, traversal, focusable lists and the focus ring run in the framework above every host, and the acceptance application's keyboard module runs them headless. Owed on Windows: the native tour of the acceptance application through flui-driver (first Tab, every screen's order with UI Automation's `HasKeyboardFocus`, End and Page Down in the notes list, Enter held on a row, editing a title and saving it, Alt+Left and XButton1, Alt+Tab away and back, Retry); the other hosts are not run natively."
@@ -731,13 +801,16 @@ evidence = '`tab_order_covers_every_screen`, `the_notes_list_moves_by_row_page_a
 
 [[group.section.row]]
 id = "keyboard-layout-and-its-changes"
+nightly = { wayland = "input::linux::wayland::dispatch::tests::a_layout_switch_reads_no_keymap", x11 = "a_panicking_layout_callback_costs_no_key_of_its_turn" }
+unheld = { windows = "no test switches the layout" }
 feature = 'Keyboard layout and its changes'
 position = "input"
 status = { windows = "partial", macos = "missing", wayland = "partial", x11 = "partial", ios = "missing", android = "missing", web = "missing", headless = "missing" }
-note = 'macOS, iOS, Android and the Web read no layout and report none; Wayland and X11 read it through XKB and report its changes, not run with a layout switched'
+note = 'macOS, iOS, Android and the Web read no layout and report none; Wayland and X11 read it through XKB and report its changes. X11 names the layout `setxkbmap` switched to on Xvfb (`a_panicking_layout_callback_costs_no_key_of_its_turn`); Wayland names it from a keymap and the group changes a test hands it (`a_layout_switch_reads_no_keymap`), never switched by a compositor'
 
 [[group.section.row]]
 id = "gamepad-and-d-pad-a-controller-s-buttons-and-sticks-a-remote-s-keys-moving-focus-by-direction"
+unheld = { android = "no gamepad on the emulator" }
 feature = "Gamepad and D-pad: a controller's buttons and sticks, a remote's keys, moving focus by direction"
 status = { windows = "missing", macos = "missing", wayland = "missing", x11 = "missing", ios = "missing", android = "partial", web = "missing", headless = "partial" }
 note = "No gamepad source on any host (XInput or GameInput, `GCController`, Android `SOURCE_GAMEPAD` axes, the Web Gamepad API, evdev); Android's D-pad arrives as the arrow keys and Enter through the key table, and the arrows drive directional focus, never run on a TV."
@@ -745,24 +818,30 @@ evidence = 'No gamepad vocabulary in the contract and no source on any host. And
 
 [[group.section.row]]
 id = "cursor-shapes"
+nightly = { wayland = "a_theme_cursor_is_drawn_again_when_its_window_changes_scale", x11 = "a_window_shows_the_cursor_it_asks_for" }
+unheld = { windows = "no test yet", macos = "no test yet", ios = "the Simulator has no pointer", android = "the counter scenario is the only run on the emulator", web = "no test yet" }
 feature = 'Cursor shapes'
 status = { windows = "partial", macos = "partial", wayland = "partial", x11 = "partial", ios = "partial", android = "partial", web = "partial", headless = "yes" }
 note = "Android (API 24+, `PointerIcon.getSystemIcon` / `TYPE_NULL` for hidden) and iPadOS (`UIPointerInteraction` / `UIPointerStyle` for system default, text beams and hidden) apply system and hidden cursors (`window::mobile_cursor`, unit-tested and cross-typechecked only, device run owed; custom `Cursor::Image` remains `NotOnThisPlatform`). A cursor image of the application (`Cursor::Image`) and no cursor (`Cursor::Hidden`) are built on Windows, macOS, Wayland, X11 and the Web, and a widget asks for either through `MouseRegion::cursor` (`mouse_region_cursor_reaches_the_window_through_the_ui_runtime`); a window that shows no image shows the arrow over such a region ([gaps](gaps.md#the-pointer-grabs-and-the-cursor-images-have-run-on-no-device)); none has run on a device but the headless host. macOS makes and sets every cursor through typed AppKit calls (ADR-0369), type-checked only: a Mac run of the icons, an image cursor and a hidden one is owed. Wayland without `cursor-shape` draws the cursor theme's image, through a viewport where the window's scale does not divide the image's size; that ran on Weston 13 at scale 3 (2026-11-16), and against the test's own compositor, which enforces the buffer-scale rule on cursor surfaces and changes the window's scale while it runs (`wayland_scripted`); a run under KWin before `cursor-shape` is owed"
 
 [[group.section.row]]
 id = "pointer-grab-confined-and-locked"
+nightly = { windows = "windows_window_commands::native_window_commands", macos = "the_appkit_window_conforms", wayland = "wayland_input::cases::a_focused_window_holds_the_pointer_as_it_asks", x11 = "x11_input::a_focused_window_holds_the_pointer_as_it_asks" }
+unheld = { ios = "the Simulator has no pointer", android = "the counter scenario is the only run on the emulator", web = "a browser locks the pointer only from a user's own input" }
 feature = 'Pointer grab: confined and locked, with raw motion'
 status = { windows = "partial", macos = "partial", wayland = "partial", x11 = "partial", ios = "partial", android = "partial", web = "partial", headless = "yes" }
 note = 'A grab holds only while the window has the keyboard focus and ends with it (ADR-0354 §2). Windows confines and locks with its cursor clip and raw input (`a_grab_is_held_while_focused_and_let_go_with_the_focus`, which takes the foreground itself, a lock following the client area through a move and a resize and keeping to the part a display shows when the window moves mostly off it, a grab let go when no display shows the window, and the conformance check `a_grab_ends_with_the_focus` reading the cursor clip), never with a physical mouse or a remote session; macOS and the Web lock only (no confine API), type-checked, never run (Quartz does not say whether the mouse is detached, so the AppKit fixture reads no grab of its own: owed on a Mac); X11 confines and locks with a pointer grab and XInput 2 raw motion, run on Xvfb under openbox, where XTest motion is not held to the grab and the conformance check reads the grab of the server from a second connection; Wayland confines and locks through `zwp_pointer_constraints_v1` and `zwp_relative_pointer_manager_v1` where the compositor offers them, run on Weston only, where the conformance fixture reads no grab of its own (no compositor tells another client of a constraint); iOS and Android lock only: an iPad from iPadOS 14 through `prefersPointerLocked` of the root controller, for a scene that fills its screen (another is refused), one owner for the process holding who has the lock and the one set of `GCMouse` handlers, on every mouse connected during a lock too, motion taken on the main thread only, the handler FLUI found put back on each mouse that still carries its own, the hold let go with the scene or the focus, and a lock the system lets go of asked for again while the window still asks (`ios_pointer_lock_ledger`), and an Activity from API 26 through the pointer capture of `FluiView`, its motion the `SOURCE_MOUSE_RELATIVE` events of the native queue, one owner on the Java main thread bringing the held capture to the wanted one with at most one unanswered call, the focus heard from `FluiView` both ways with the answers of the system (no call while unfocused, a request then dropped and nothing taken when the focus returns, a held capture ended by the false of the system before or after the focus report), each answer attributed to the window it believes holds or asked, and a call dropped without any answer while the window keeps the focus (no such case known) holding later commands until the next focus change (`a_captured_mouse_moves_by_raw_motion_and_clicks_where_it_rests`, `android_pointer_capture`); each publishes the lock when the system grants it; both type-checked only, never run on a device (owed: the iPad lock with a trackpad and a mouse, a mouse connected during a lock, two scenes, and the sign and unit of the `GCMouse` deltas; the Android capture with a mouse and the unit of its motion)'
 
 [[group.section.row]]
 id = "window-level-resize-steps-and-proportion"
+nightly = { windows = "windows_window_commands::native_window_commands", macos = "the_appkit_window_conforms", x11 = "a_window_keeps_the_level_it_asks_for" }
 feature = 'Window level, resize steps and proportion'
 status = { windows = "partial", macos = "partial", wayland = "na", x11 = "partial", ios = "na", android = "na", web = "na", headless = "yes" }
 note = 'Windows keeps a window on top with `WS_EX_TOPMOST` (granted to a window of the foreground) and below by the host, and holds the steps and the proportion in `WM_SIZING` (`a_frame_drag_keeps_the_steps_and_the_proportion`, `a_level_is_what_win32_holds`), never with a user drag; macOS uses `NSWindow.level`, `contentResizeIncrements` and `contentAspectRatio` (AppKit holds one of the two at a time), type-checked only; X11 writes `_NET_WM_STATE_ABOVE`/`BELOW` and `WM_NORMAL_HINTS`, run on Xvfb; xdg-shell, UIKit, Android and the browser have no levels, steps or proportion'
 
 [[group.section.row]]
 id = "system-back-and-history"
+unheld = { ios = "the counter scenario is the only run on the Simulator", android = "the counter scenario is the only run on the emulator", web = "no test yet" }
 feature = 'System back and history'
 status = { windows = "na", macos = "na", wayland = "na", x11 = "na", ios = "partial", android = "partial", web = "partial", headless = "yes" }
 note = "Android registers an API 33+ `OnBackInvokedCallback` proxy through `FluiCallback` only while the active route tree handles Back (`UrlOwnerSlot::handles_back`, including root `PopScope(can_pop: false)`) and the Activity has its window, delivering each invocation as `WindowHandler::back_requested` after the turn's input, leaving root-route Back to the system's predictive back-to-home animation, and binds `NamedKey::GoBack` to `BackIntent` below API 33; the Web mirrors `Router` locations into `window.history` with a single-entry sentinel and intercepts `popstate`; iOS routes pop on their transition's edge swipe; device and browser runs owed ([gaps](gaps.md#system-back-has-not-run-on-a-device-or-in-a-browser))"
@@ -770,6 +849,7 @@ evidence = "Headless drives system Back and `SystemNavigationState` across `Rout
 
 [[group.section.row]]
 id = "browser-gesture-suppression"
+nightly = { web = "web_browser::the_browser_leaves_every_touch_on_the_canvas_to_the_application" }
 feature = 'Browser gesture suppression'
 status = { windows = "na", macos = "na", wayland = "na", x11 = "na", ios = "na", android = "na", web = "partial", headless = "na" }
 note = 'The canvas sets `touch-action: none` inline; the page `flui build` writes sets `overscroll-behavior: none` on `html` and `body` (a page that brings its own canvas sets its own); it never ran in Safari or on a phone.'
@@ -777,13 +857,17 @@ evidence = "The canvas sets `touch-action: none` inline, so a page's stylesheet 
 
 [[group.section.row]]
 id = "input-device-availability"
+nightly = { wayland = "input::linux::wayland::wire::tests::a_device_that_goes_ends_its_contacts", x11 = "a_master_pointer_comes_and_goes_with_the_hierarchy" }
+unheld = { windows = "no test yet", macos = "no test yet", ios = "the counter scenario is the only run on the Simulator", android = "the counter scenario is the only run on the emulator", web = "no test yet" }
 feature = 'Input device availability'
 status = { windows = "partial", macos = "partial", wayland = "partial", x11 = "partial", ios = "partial", android = "partial", web = "partial", headless = "yes" }
-note = 'Headless, Wayland, X11, Windows and Android report the devices present as they come and go; macOS, iOS and the Web name no device, so none is present there; none ran on its environment.'
+note = 'Headless, Wayland, X11, Windows and Android report the devices present as they come and go; macOS, iOS and the Web name no device, so none is present there. X11 heard a master pointer the server added and removed on Xvfb; no host has heard a real device plugged in or out.'
 evidence = "Per-window `InputCapabilities` with `Availability` (native, emulated, unavailable) and the devices present, as an initial snapshot then ordered changes. The devices are the ones of the registry that names them in events, read by every window's delivery, so a change is heard right behind the event that brought it (`window_handler_obligation_table`). Wayland's seat and X11's device list say what is attached at open; Windows lists its digitizers and touchpads at open (`GetPointerDevices`) and gives its mouse no device; Android knows a device from its first event. The AppKit, UIKit and DOM readings name no device, so nothing is present there; no digitizer was plugged into a real machine"
 
 [[group.section.row]]
 id = "input-latency-mode-and-high-rate-sampling-raw-updates-coalesced-and-predicted-samples-one-monotonic-clock"
+nightly = { windows = "contract::test_window_lifecycle_contract", x11 = "a_burst_of_motion_is_one_move_through_it" }
+unheld = { android = "the counter scenario is the only run on the emulator", web = "no test yet" }
 feature = 'Input latency mode and high-rate sampling (raw updates, coalesced and predicted samples, one monotonic clock)'
 status = { windows = "partial", macos = "unaudited", wayland = "missing", x11 = "partial", ios = "unaudited", android = "partial", web = "partial", headless = "yes" }
 note = '`AppConfig::input_latency` sets `WindowOptions::input_latency`; Android takes unbuffered pointer dispatch for a `Low` window from API 30 (type-checked).'
@@ -791,6 +875,8 @@ evidence = "`AppConfig::input_latency` sets `WindowOptions::input_latency` for e
 
 [[group.section.row]]
 id = "event-timestamps-converted-without-wrap-or-base-skew-win32-getmessagetime-32-bit-ms-wayland-undefined-base-android-uptime-ms"
+nightly = { windows = "input::windows::raw::tests::message_clock_contract::message_clock_preserves_wrapping_samples_and_window_epochs", macos = "input::assembly::tests::pointer_assembly_contracts", wayland = "input::linux::wayland::wire::tests::a_stamp_off_the_monotonic_clock_takes_the_arrival", x11 = "input::linux::x11::decode::tests::a_burst_keeps_the_spacing_of_the_servers_times", web = "an_input_is_stamped_on_the_timeline_the_owner_reads" }
+unheld = { ios = "the counter scenario is the only run on the Simulator", android = "the counter scenario is the only run on the emulator" }
 feature = 'Event timestamps converted without wrap or base skew (Win32 `GetMessageTime` 32-bit ms, Wayland undefined base, Android uptime ms)'
 status = { windows = "partial", macos = "partial", wayland = "partial", x11 = "partial", ios = "partial", android = "partial", web = "partial", headless = "na" }
 note = 'Windows pointer ticks, the Apple uptime seconds and the Wayland and X11 millisecond stamps are rebased onto `EventTime` without a wrap, a Linux stamp only within a trusted skew of its arrival; the uptime nanoseconds of Android and the `timeStamp` of the Web are rebased from one reading of both clocks as the input starts. Nothing ran across a wrap or a clock-base change.'
@@ -921,22 +1007,28 @@ evidence = "AT-SPI and UIAccessibility end the tree through AccessKit's deactiva
 
 [[group.section]]
 name = 'Clipboard and drag and drop'
+held_nightly = true
 
 [[group.section.row]]
 id = "plain-text-clipboard"
+nightly = { windows = "clipboard::windows::tests::a_write_and_a_read_while_the_clipboard_is_held_for_a_moment_land_once_it_is_let_go", macos = "clipboard::apple::macos::tests::test_concurrent_access_is_crash_free_and_serialized", wayland = "the_selection_crosses_between_clients", x11 = "clipboard::linux::x11::tests::the_clipboard_crosses_between_connections" }
+unheld = { ios = "the counter scenario is the only run on the Simulator", android = "the counter scenario is the only run on the emulator", web = "a page reads the clipboard only from a user's own input" }
 feature = 'Plain-text clipboard'
 status = { windows = "yes", macos = "partial", wayland = "yes", x11 = "yes", ios = "partial", android = "partial", web = "partial", headless = "yes" }
-nightly = { windows = "a_concealed_write_stays_out_of_the_windows_history" }
 note = "Every write answers whether the clipboard took it (ADR-0337). Windows reads and writes `CF_UNICODETEXT` on a clipboard thread of its own, retrying a clipboard another process holds until its patience runs out, so neither a held clipboard nor an owner that renders late holds the owner thread, run on Windows 11 within one process (2026-11-15: `a_concealed_write_stays_out_of_the_windows_history` wrote and read back, `clipboard::windows::tests` held the clipboard from another thread and rendered late from another window); Wayland reads and writes its seats' selection through `wl_data_device`, run between two clients of Weston 13; X11 owns and reads `CLIPBOARD` on a connection of its own, run between two clipboards on Xvfb; Android reads and writes `ClipboardManager` through JNI, type-checked, no device run; the Web reads `navigator.clipboard` asynchronously, unrun in a browser, and falls back to its own writes; macOS and iOS read and write on a pasteboard thread of their own, so an item another application provides lazily holds no owner thread, type-checked and run over a scripted pasteboard (`apple_clipboard_worker_never_blocks_owner_thread_on_slow_provider`), no device run ([gaps](gaps.md#clipboard-is-broken-on-two-environments)); Android reads the first item's own text and opens no content provider, so a clip that is a URI or an intent reads as no text, and a paste from the keyboard takes the same text within the same `MAX_TEXT` (`a_clipboard_read_takes_the_items_text_and_reads_no_provider`, `a_java_paste_reads_no_provider_and_holds_the_reads_limit`, on Linux). A run on an Android device pasting a text clip, a URI clip and one past the limit is owed: the pinned toolchain (1.100.0) on the Windows build host has no Android target, adding one needs `rustup`, and the 1.99.0 toolchain that has it cannot build the workspace"
 
 [[group.section.row]]
 id = "rich-clipboard-images-html-files"
+nightly = { windows = "clipboard::windows::tests::windows_clipboard_round_trips_html_and_custom_mime_and_enforces_limits", x11 = "clipboard::linux::x11::tests::a_read_by_format_answers_the_text_within_its_limit" }
+unheld = { macos = "no test yet", wayland = "no test yet", ios = "the counter scenario is the only run on the Simulator", web = "a page reads the clipboard only from a user's own input" }
 feature = 'Rich clipboard (images, HTML, files)'
 status = { windows = "partial", macos = "partial", wayland = "partial", x11 = "partial", ios = "partial", android = "missing", web = "partial", headless = "yes" }
 note = 'A read asks for formats best first under a byte limit, and a write carries more representations beside its text (`ClipboardAsk`, `ClipboardFormat::{Text, Html, Media}`, `ClipboardWrite::with`, ADR-0312 §7). Windows frames HTML as `CF_HTML`, keeps `image/png` in the registered `PNG` format and any other media type in a format registered under its MIME name, round-tripped on the real clipboard within one process (`windows_clipboard_round_trips_html_and_custom_mime_and_enforces_limits`), never with another application; it writes no `CF_HDROP`, so a file list does not reach Explorer. macOS and iOS read and write the pasteboard types of each format (`public.html`, the type of a MIME) on the Apple clipboard lane, whose format order and byte limit run over a scripted pasteboard (`apple_clipboard_worker_never_blocks_owner_thread_on_slow_provider`); no run crosses a rich format through `NSPasteboard` or `UIPasteboard`. Wayland offers each representation as a MIME type of its selection and reads the first asked one a source offers, under the byte limit of the read; two clients of Weston crossed text read by format, one past its limit refused (`the_selection_crosses_between_clients`), not HTML or an image yet. The Web reads and writes `ClipboardItem`s through `navigator.clipboard`, unrun in a browser; its page fallback runs on Linux (`a_rich_page_write_is_read_back_with_limits`). X11 answers the text of a read by format under its limit (`a_read_by_format_answers_the_text_within_its_limit`, on Xvfb) and neither offers nor reads another format; Android answers text only ([gaps](gaps.md#clipboard-is-broken-on-two-environments)). Headless serves the formats from memory (`memory_clipboard_serves_rich_formats_and_enforces_limits`).'
 
 [[group.section.row]]
 id = "drop-into-the-app"
+nightly = { windows = "drag::windows::tests::ole_drag_and_drop_on_real_windows", wayland = "wayland_drag::cases::an_accepted_drop_is_fetched_and_finished", x11 = "drag::linux::x11::tests::an_accepted_drop_is_fetched_and_finished", web = "web_browser::an_html_drag_over_the_canvas_is_offered_and_dropped" }
+unheld = { android = "the counter scenario is the only run on the emulator" }
 feature = 'Drop into the app'
 position = "drag"
 status = { windows = "partial", macos = "missing", wayland = "yes", x11 = "yes", ios = "missing", android = "partial", web = "partial", headless = "yes" }
@@ -945,6 +1037,8 @@ evidence = "`flui-runtime` delivers OS drags to the receivers under the pointer 
 
 [[group.section.row]]
 id = "drag-out-of-the-app"
+nightly = { windows = "drag::windows::tests::ole_drag_and_drop_on_real_windows", wayland = "a_session_from_the_window_drops_on_another_client", x11 = "an_xtest_drag_from_the_window_drops_on_another_client", web = "web_browser::dragstart_runs_a_waiting_session_and_refuses_otherwise" }
+unheld = { android = "the counter scenario is the only run on the emulator" }
 feature = 'Drag out of the app'
 position = "drag"
 status = { windows = "partial", macos = "missing", wayland = "yes", x11 = "yes", ios = "missing", android = "partial", web = "partial", headless = "yes" }
@@ -953,6 +1047,8 @@ evidence = "Sessions run in their window on pointer capture and escalate to an O
 
 [[group.section.row]]
 id = "concealed-clipboard-entries-kept-out-of-clipboard-history-and-cloud-sync"
+nightly = { windows = "clipboard::windows::tests::a_concealed_write_stays_out_of_the_windows_history", macos = "clipboard::apple::macos::tests::a_concealed_write_stays_out_of_the_macos_history", wayland = "a_change_of_concealment_under_one_input_sets_a_new_source", x11 = "clipboard::linux::x11::tests::a_concealed_write_offers_the_password_manager_hint" }
+unheld = { ios = "the counter scenario is the only run on the Simulator", android = "the counter scenario is the only run on the emulator" }
 feature = 'Concealed clipboard entries (kept out of clipboard history and cloud sync)'
 status = { windows = "partial", macos = "partial", wayland = "partial", x11 = "partial", ios = "partial", android = "partial", web = "missing", headless = "yes" }
 note = "`ClipboardWrite::concealed` (ADR-0152 §6); each host answers its `Concealment`. X11 and Wayland offer KDE's hint and Android its sensitive extra, which only what reads them honours, so those cells stay 🟡 by design; the Web has no mark and fails the scenario as [Secure text entry and concealed clipboard entries are partial](gaps.md#secure-text-entry-and-concealed-clipboard-entries-are-partial). Owed: a concealed write watched from the clipboard history or sync on Windows, and written on a Mac, an iOS device and an Android device."
@@ -960,6 +1056,8 @@ evidence = "one scenario, `flui_native::testing::clipboard::a_concealed_write_st
 
 [[group.section.row]]
 id = "concealed-clipboard-entries-clear-themselves-at-their-time-and-on-session-lock"
+nightly = { windows = "clipboard::windows::tests::an_expiring_entry_clears_only_while_the_clipboard_still_holds_it", x11 = "clipboard::linux::x11::tests::an_expiring_entry_is_given_up_only_while_the_clipboard_still_holds_it" }
+unheld = { macos = "no test yet", wayland = "no test yet", ios = "the counter scenario is the only run on the Simulator", android = "the counter scenario is the only run on the emulator" }
 feature = 'Concealed clipboard entries clear themselves at their time and on session lock, if still there'
 status = { windows = "partial", macos = "partial", wayland = "partial", x11 = "partial", ios = "partial", android = "partial", web = "missing", headless = "yes" }
 note = "`ClipboardWrite::expires_after` (ADR-0363); the composition root owes each expiring write a clear at its time through the turn deadline, at a session lock or sleep, and at the loop's end, and each host clears only the entry it recorded while the system's token still matches (`ExpiryClearing` says what a host does). Win32, X11 and Wayland check and clear in one step of the system; macOS, iOS and Android in two calls, where a copy made between them is cleared too. iOS and Android hear no lock (`AtTime`, `AtTimeOrInFront`); an Android application without input focus cannot see the clipboard, so its clear waits until the application is next in front; the Web has no conditional clear (`Unavailable`). A clipboard manager or a compositor's own clipboard that copied the entry while it was offered keeps its copy. Owed: on Windows, a session lock (`WM_WTSSESSION_CHANGE`) clearing a real entry; on X11 and Wayland, logind's `Lock` and `PrepareForSleep` doing so in a desktop session; on macOS, the change-count clear and `com.apple.screenIsLocked`; on iOS, the expiration date removing the item after the process ended; on Android, the clear on a device from API 24, 28 and 29 up, in the foreground and the background."

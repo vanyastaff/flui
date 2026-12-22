@@ -260,6 +260,7 @@ flui run --agent                         # debug build, on this desktop
 flui run --agent --release               # release build with the `driver` feature
 flui run --agent --device emulator-5554  # debug build, on an Android device
 flui run --agent --device browser:chrome --headless  # debug build, in a page
+flui run --agent --device 90D572B1-...   # debug build, on an iOS Simulator
 ```
 
 `flui run --agent` gives the app a private local endpoint (a Unix socket in a
@@ -278,8 +279,12 @@ connection to the page: Firefox through WebDriver BiDi (one too old to report a
 navigation's commit is refused with the version the link needs), Chrome,
 Chromium, Edge, Brave and Opera through the DevTools protocol, neither needing a
 driver of its own. A reload ends the page's connections and `flui mcp` connects
-again. It refuses Safari, which has neither protocol without `safaridriver`, and
-the iOS Simulator. With `--json` it emits `run.agent.ready {endpoint, session, run?}`,
+again. On an iOS Simulator, which shares the Mac's file system, the app binds
+the desktop's socket: `simctl launch` hands it the endpoint and the token as
+`SIMCTL_CHILD_` variables, and the command stays with the app, its output and its
+exit, until either ends. That run builds the app once and does not rebuild it on
+saves. The command refuses Safari, which has neither protocol without
+`safaridriver`. With `--json` it emits `run.agent.ready {endpoint, session, run?}`,
 with `forwarded` (the port's address) on Android and `relayed` (the endpoint
 this command serves) in a browser; the token stays out of the stream.
 
@@ -343,7 +348,7 @@ replaced the process because the app did not apply the build (`no_outcome`,
 the app: a run that rebuilds on each save serves it at a run endpoint of its
 own, private as the app's and admitting the same token, and names it `run` in
 the session file (ADR-0401) before `run.agent.ready`. A run that does not rebuild on saves
-(`--no-hot-reload`, `--release`) names none, and
+(`--no-hot-reload`, `--release`, an iOS Simulator) names none, and
 `app_reload` answers `not_supported` there. No mechanism restarts the app in its
 process yet, so `restart` is applied as `process_restart`.
 

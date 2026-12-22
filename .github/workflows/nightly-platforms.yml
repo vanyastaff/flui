@@ -31,8 +31,7 @@ name: Nightly platforms
 # The counter scenario is one test, `an_agent_presses_the_counter_on_a_live_device`
 # in crates/flui-cli/tests/cli_live_agent.rs: it creates the counter app, runs
 # it with `flui run --agent --device $FLUI_CLI_LIVE_DEVICE`, and through
-# `flui mcp` presses Increment and reads the count change. Where FLUI cannot
-# drive the device yet it fails as that device's docs/gaps.md entry.
+# `flui mcp` presses Increment and reads the count change.
 #
 # The reload scenario, `an_edited_counter_keeps_its_count_across_two_images` in the same file,
 # runs on the desktop legs: it presses Increment, saves two edits

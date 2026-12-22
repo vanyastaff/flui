@@ -1879,15 +1879,17 @@ window cases run there on four compositors
 X11 under Xvfb, on each of the compositors, in Chrome and Firefox, on a
 booted iOS Simulator and on an x86_64 Android emulator under KVM, the counter
 scenario `an_agent_presses_the_counter_on_a_live_device` (`flui-cli`'s
-`tests/cli_live_agent.rs`), which `FLUI_CLI_LIVE_DEVICE` points at a device
-and which fails as the device's `docs/gaps.md` entry where FLUI cannot drive
-it yet. No pull request starts the workflow: its hosted Macs and Windows machines are few, and
+`tests/cli_live_agent.rs`), which `FLUI_CLI_LIVE_DEVICE` points at a device.
+No pull request starts the workflow: its hosted Macs and Windows machines are few, and
 every open pull request waits for the same ones. The owner starts a lane on a branch where a
 change needs it before the merge: Actions, "Nightly platforms", "Run workflow", with `lane` a job
 of the workflow or `all`. It saves no cache, so ci.yml's entries keep the repository's 10 GB,
 and a red run on main keeps the "Nightly platforms are red on main" issue
-open. A parity row these runs pass names its run in its `nightly` table
-(`crates/flui-native/platform-parity.toml`), rendered as ✅ᴺ.
+open. A parity row names the test that holds it on each system in its `nightly` table
+(`crates/flui-native/platform-parity.toml`), and the document marks the cell with ᴺ. In the
+sections of the application's life, windows, input and the clipboard a cell without such a test
+says why in the row's `unheld` table: `parity_document_matches_its_source` refuses one that says
+neither, and `every_nightly_test_is_one_test_of_the_sources` a name that is not one test's.
 Interactive checks no runner can make (a real IME, a pen, two monitors, a
 store) remain local runs on a device. `FLUI_REQUIRE_GPU=1` turns a missing adapter or device
 in the engine and facade readback suites into a failure instead of successful
