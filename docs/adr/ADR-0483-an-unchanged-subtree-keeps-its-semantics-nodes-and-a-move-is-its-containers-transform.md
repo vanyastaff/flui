@@ -260,11 +260,12 @@ scroll beside it repeats with semantics off too.
   and the two trees are compared in window coordinates: a difference panics and names the node. Every
   test in the workspace that turns semantics on runs it, but for the perf scenarios that count the
   heap, which count a frame's own work.
-- `crates/flui-rendering/tests/kept_semantics.rs` holds a case for each condition of §2, with the count
-  of described render nodes, and each fails with its condition removed.
+- `crates/flui-rendering/tests/kept_semantics.rs` and, for the clips above a subtree,
+  `kept_under_clips.rs` hold a case for each condition of §2, with the count of described render
+  nodes or what is left of a cut one, and each fails with its condition removed.
   `perf_scaling_a_semantics_change_inside_a_boundary_costs_the_same_on_any_tree_size`
   (`crates/flui-rendering/tests/perf.rs`) holds the heap use of a label change to one number on both
-  sizes.
+  sizes and, where instructions are counted, those to within 5%.
 - `crates/flui-rendering/tests/described_scroll_position.rs` publishes what a layout commits to a scroll
   position in the frame of that layout, and a write although a listener of it panics.
 - `crates/flui-widgets/tests/perf.rs` holds the described and delivered nodes of a scrolled frame of
