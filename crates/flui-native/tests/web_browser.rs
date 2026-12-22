@@ -192,6 +192,12 @@ export function dragEnd(dropEffect) {
     drag.dropEffect = dropEffect;
     canvas().dispatchEvent(new DragEvent('dragend', { bubbles: true, dataTransfer: drag }));
 }
+// The engine of the browser the page runs in, by its user agent, and whether it has `EditContext`.
+export function browserEngine() {
+    const agent = navigator.userAgent;
+    return /Chrome\//.test(agent) ? 'chromium' : /Firefox\//.test(agent) ? 'gecko' : 'webkit';
+}
+export function editContextExists() { return 'EditContext' in globalThis; }
 let hiddenEditContext;
 // Open the next window as a browser without EditContext would.
 export function hideEditContext() { hiddenEditContext = globalThis.EditContext; delete globalThis.EditContext; }
@@ -445,6 +451,10 @@ extern "C" {
     fn hide_edit_context();
     #[wasm_bindgen(js_name = restoreEditContext)]
     fn restore_edit_context();
+    #[wasm_bindgen(js_name = browserEngine)]
+    fn browser_engine() -> String;
+    #[wasm_bindgen(js_name = editContextExists)]
+    fn edit_context_exists() -> bool;
     #[wasm_bindgen(js_name = focusCanvas)]
     fn focus_canvas() -> bool;
     #[wasm_bindgen(js_name = editContextText)]
@@ -793,7 +803,13 @@ fn a_wheel_scroll_is_answered_with_its_dispatch_result() {
 #[wasm_bindgen_test]
 async fn a_ctrl_wheel_pinch_reaches_the_application_as_a_pan_zoom() {
     let window = CanvasWindow::open();
-    assert_eq!(window.trackpad_gestures(), Some(Availability::Emulated));
+    // Safari reports a trackpad pinch as gesture events of its own as well.
+    let expected = if browser_engine() == "webkit" {
+        Availability::Native
+    } else {
+        Availability::Emulated
+    };
+    assert_eq!(window.trackpad_gestures(), Some(expected));
     let first = dispatched(&wheel(true, 0, 0.0, -100.0 * 1.25_f64.ln(), 40.0, 30.0));
     let last = dispatched(&wheel(true, 0, 0.0, -100.0 * 1.2_f64.ln(), 41.0, 30.0));
     assert!(
@@ -1462,24 +1478,38 @@ fn as_store(store: &Rc<InMemoryTextStore>) -> Rc<dyn TextStore> {
     Rc::clone(store) as Rc<dyn TextStore>
 }
 
+/// Whether this browser has `EditContext`, which serves a field on the canvas itself; one without
+/// it serves the field through the hidden textarea. Chromium has it, so a Chromium that reports
+/// none fails here instead of passing as a browser that never had it.
+fn has_edit_context() -> bool {
+    let has = edit_context_exists();
+    assert!(has || browser_engine() != "chromium", "Chromium has it");
+    has
+}
+
 /// Where the browser has `EditContext`, the focused field's store is served
 /// through one on the canvas: it starts with the store's text and
 /// selection, the browser's text updates edit the store, the update made
 /// while composing is the store's composition until `compositionend`, and
 /// the application's own edit reaches the browser's copy. Unfocusing the
-/// field takes the context off the canvas.
+/// field takes the context off the canvas. A browser without one serves the
+/// store through the textarea, whose behaviour
+/// `a_textarea_serves_the_field_without_edit_context` holds.
 #[wasm_bindgen_test]
 fn an_edit_context_serves_the_focused_field() {
+    if !has_edit_context() {
+        let canvas = HostedCanvas::open();
+        let store = InMemoryTextStore::new("hello");
+        canvas.host.focus_store(Some(as_store(&store)));
+        assert_eq!(editor().expect("the textarea").value, "hello");
+        return;
+    }
     for application_commit in [false, true] {
         let canvas = HostedCanvas::open();
         assert!(focus_canvas());
         let store = InMemoryTextStore::new("hello");
         canvas.host.focus_store(Some(as_store(&store)));
-        assert_eq!(
-            edit_context_text().as_deref(),
-            Some("hello"),
-            "Chrome has EditContext"
-        );
+        assert_eq!(edit_context_text().as_deref(), Some("hello"));
 
         text_update(5, 5, " world", 11, 11);
         assert_eq!(store.text(), "hello world");
@@ -1532,14 +1562,19 @@ fn escape_while_the_field_composes_is_the_input_methods() {
     assert!(focus_canvas());
     let store = InMemoryTextStore::new("");
     canvas.host.focus_store(Some(as_store(&store)));
+    let compose: fn(&str) = if has_edit_context() {
+        edit_context_composition
+    } else {
+        editor_composition
+    };
 
-    edit_context_composition("compositionstart");
+    compose("compositionstart");
     assert!(
         !key_at_focus("Escape", None),
         "the input method's default stays"
     );
     assert_eq!(canvas.last_key().composition, ImeComposition::Active);
-    edit_context_composition("compositionend");
+    compose("compositionend");
     key_at_focus("Escape", None);
     assert_eq!(canvas.last_key().composition, ImeComposition::Inactive);
     key_at_focus("Escape", Some(229));
@@ -2108,8 +2143,9 @@ fn the_hidden_editor_states_each_purpose_and_enter_action() {
 
 /// An `EditContext` serving a field on the page's own canvas writes its
 /// `inputmode` and `enterkeyhint`, and the page's own values come back once
-/// the field goes; closing the window leaves a canvas that had no `style`
-/// attribute with none.
+/// the field goes (a browser without `EditContext` never writes them there);
+/// closing the window leaves a canvas that had no `style` attribute with
+/// none.
 #[wasm_bindgen_test]
 fn a_page_canvas_gets_back_the_inputmode_and_the_style_it_had() {
     use flui_platform::text::store::{EnterAction, TextInputOptions, TextInputPurpose};
@@ -2120,12 +2156,16 @@ fn a_page_canvas_gets_back_the_inputmode_and_the_style_it_had() {
         TextInputOptions::new(TextInputPurpose::Email).enter_action(EnterAction::Next),
     );
     canvas.host.focus_store(Some(as_store(&store)));
+    let on_the_canvas = has_edit_context();
     assert_eq!(
         canvas_attribute("inputmode").as_deref(),
-        Some("email"),
-        "the field's"
+        Some(if on_the_canvas { "email" } else { "decimal" }),
+        "the field's, where the canvas serves it"
     );
-    assert_eq!(canvas_attribute("enterkeyhint").as_deref(), Some("next"));
+    assert_eq!(
+        canvas_attribute("enterkeyhint").as_deref(),
+        on_the_canvas.then_some("next")
+    );
     canvas.host.focus_store(None);
     assert_eq!(
         canvas_attribute("inputmode").as_deref(),

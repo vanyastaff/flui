@@ -983,6 +983,18 @@ fn form(value: &str, focus: NodeId) -> TreeUpdate {
     update
 }
 
+/// The text of the store served on the canvas, by its `EditContext` or, in a browser without
+/// one, by the hidden editor, which is empty while a field's own element serves the store.
+fn served_on_the_canvas() -> Option<String> {
+    if super::has_edit_context() {
+        super::edit_context_text()
+    } else {
+        super::editor()
+            .map(|editor| editor.value)
+            .filter(|text| !text.is_empty())
+    }
+}
+
 /// A window whose tree, published with the field focused, is mirrored, and
 /// the field's store, served.
 fn served_form(
@@ -1027,7 +1039,7 @@ fn a_focused_text_field_is_edited_through_its_element() {
         "iOS Safari zooms into a focused field below 16 px: {}",
         state.font_size
     );
-    assert_eq!(super::edit_context_text(), None, "no editor on the canvas");
+    assert_eq!(served_on_the_canvas(), None, "no editor on the canvas");
     assert!(super::editor().is_none(), "and none beside it");
 
     field_composition("name", "compositionstart");
@@ -1098,7 +1110,12 @@ async fn a_control_the_focus_moved_to_keeps_it_from_the_fallback_editor() {
 /// `EditContext` or, without one, by the hidden editor, which has the focus.
 #[wasm_bindgen_test]
 async fn the_canvas_keeps_the_focus_a_field_left() {
-    for edit_context in [true, false] {
+    let through: &[bool] = if super::has_edit_context() {
+        &[true, false]
+    } else {
+        &[false]
+    };
+    for &edit_context in through {
         let hidden = (!edit_context).then(super::EditContextHidden::hide);
         let store = flui_testing::text_store_kit::InMemoryTextStore::new("ab");
         let (canvas, accessibility) = served_form(&store);
@@ -1183,7 +1200,7 @@ async fn a_field_keeps_the_line_breaks_it_cannot_show() {
             ("ab", true),
             "{start:?}"
         );
-        assert_eq!(super::edit_context_text(), None, "served by the field");
+        assert_eq!(served_on_the_canvas(), None, "served by the field");
         select_field("name", 1, 1, "none");
         assert_eq!(store.text(), "a\nb", "a selection keeps it, from {start:?}");
         assert_eq!(store.selection().range().start().get(), 2, "past it");
@@ -1281,7 +1298,7 @@ async fn the_store_goes_back_to_the_canvas_when_the_field_goes() {
     accessibility.publish(form("a", OTHER));
     super::wait(0).await;
     assert_eq!(
-        super::edit_context_text().as_deref(),
+        served_on_the_canvas().as_deref(),
         Some("ab"),
         "served on the canvas"
     );
@@ -1294,7 +1311,7 @@ async fn the_store_goes_back_to_the_canvas_when_the_field_goes() {
 
     accessibility.publish(form("ab", FIELD));
     super::wait(0).await;
-    assert_eq!(super::edit_context_text(), None, "back on the field");
+    assert_eq!(served_on_the_canvas(), None, "back on the field");
     hold_field("name");
     let mut root = Node::new(Role::Window);
     root.set_bounds(Rect::new(0.0, 0.0, 300.0, 200.0));
@@ -1307,7 +1324,7 @@ async fn the_store_goes_back_to_the_canvas_when_the_field_goes() {
     super::wait(0).await;
     assert!(field("name").is_none(), "the field is removed");
     assert_eq!(
-        super::edit_context_text().as_deref(),
+        served_on_the_canvas().as_deref(),
         Some("ab"),
         "served on the canvas again"
     );
