@@ -137,6 +137,10 @@ impl Node {
     }
 }
 
+/// The upload key's keystore, in the project, and its alias there.
+const KEYSTORE: &str = "upload.jks";
+const UPLOAD_KEY: &str = "upload";
+
 /// Gives `project` an upload key of its own, as `[signing.android]` names one,
 /// and answers the password of its keystore.
 fn sign_with_an_upload_key(project: &Path) -> &'static str {
@@ -144,11 +148,11 @@ fn sign_with_an_upload_key(project: &Path) -> &'static str {
     stdout_of(Command::new("keytool").current_dir(project).args([
         "-genkeypair",
         "-keystore",
-        "upload.jks",
+        KEYSTORE,
         "-storepass",
         PASSWORD,
         "-alias",
-        "upload",
+        UPLOAD_KEY,
         "-keyalg",
         "RSA",
         "-keysize",
@@ -163,7 +167,10 @@ fn sign_with_an_upload_key(project: &Path) -> &'static str {
         .open(project.join("flui.toml"))
         .expect("flui.toml");
     manifest
-        .write_all(b"\n[signing.android]\nkeystore = \"upload.jks\"\nalias = \"upload\"\n")
+        .write_all(
+            format!("\n[signing.android]\nkeystore = \"{KEYSTORE}\"\nalias = \"{UPLOAD_KEY}\"\n")
+                .as_bytes(),
+        )
         .expect("name the key");
     PASSWORD
 }
@@ -226,10 +233,18 @@ fn a_release_bundle_runs_on_a_device_with_16_kb_pages() {
     let apks = workdir.path().join("counter.apks");
     let apks = apks.to_str().expect("a UTF-8 temporary directory");
     let on_device = flag("device-id", &device.serial);
+    let keystore = project.join(KEYSTORE);
     device.bundletool(&[
         "build-apks",
         &flag("bundle", bundle),
         &flag("output", apks),
+        // Without a key `bundletool` leaves the APKs unsigned, and no device installs them.
+        &flag(
+            "ks",
+            keystore.to_str().expect("a UTF-8 temporary directory"),
+        ),
+        &flag("ks-pass", &format!("pass:{password}")),
+        &flag("ks-key-alias", UPLOAD_KEY),
         "--connected-device",
         &on_device,
     ]);
