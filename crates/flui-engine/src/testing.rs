@@ -2213,6 +2213,23 @@ pub struct ScriptedWindowSlot<'a> {
     next_epoch: u64,
 }
 
+/// What a pass with tessellated edges draws at four samples (ADR-0482), for
+/// [`ScriptedWindowSlot::pin_edges`].
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "the shapes a bench compares, matched whole by it"
+)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PinnedEdges {
+    /// The rects that hold its edges or its whole target, whichever the
+    /// engine predicts cheaper.
+    Cheaper,
+    /// Its whole target.
+    Whole,
+    /// The rects that hold its edges.
+    Rects,
+}
+
 impl std::fmt::Debug for ScriptedWindowSlot<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ScriptedWindowSlot")
@@ -2468,6 +2485,26 @@ impl<'a> ScriptedWindowSlot<'a> {
                 if let Some(window) = context.scripted_window_mut(slot) {
                     window.pin_region_shape(shape);
                 }
+                Ok(())
+            })
+            .expect("scripted window slot is idle");
+    }
+
+    /// Draws every pass with tessellated edges in `shape` from now on. The
+    /// first frame makes the painter this pins, so a call before it is lost.
+    ///
+    /// # Panics
+    /// Panics if `renderer` is currently busy.
+    pub fn pin_edges(&mut self, shape: PinnedEdges) {
+        use crate::replay::edge_rects::EdgeShape;
+        let shape = match shape {
+            PinnedEdges::Cheaper => EdgeShape::Cheaper,
+            PinnedEdges::Whole => EdgeShape::Whole,
+            PinnedEdges::Rects => EdgeShape::Rects,
+        };
+        self.renderer
+            .with_testing_context(|context, _| {
+                context.pin_edge_shape(shape);
                 Ok(())
             })
             .expect("scripted window slot is idle");

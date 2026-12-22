@@ -71,6 +71,8 @@ pub(crate) struct ClipReplayState {
     bindings: rustc_hash::FxHashMap<ClipBindingKey, Vec<(MaskCrop, CropBinding)>>,
     tape: ClipTape,
     pub(super) segment_bindings: Vec<wgpu::BindGroup>,
+    /// The per-run bindings of the rect-sized pass being replayed.
+    pub(super) rect_bindings: Vec<wgpu::BindGroup>,
     pub(super) segment_uses:
         rustc_hash::FxHashMap<(ClipChain, bool), super::flush::ordered::ClipUse>,
     frame_masks: Vec<PooledTexture>,
@@ -142,6 +144,7 @@ impl ClipReplayState {
                 bindings: rustc_hash::FxHashMap::default(),
                 tape: ClipTape::default(),
                 segment_bindings: Vec::new(),
+                rect_bindings: Vec::new(),
                 segment_uses: rustc_hash::FxHashMap::default(),
                 frame_masks: Vec::new(),
                 mask_pipeline: None,
@@ -169,6 +172,8 @@ impl ClipReplayState {
         self.bindings.shrink_to_fit();
         self.segment_bindings.clear();
         self.segment_bindings.shrink_to_fit();
+        self.rect_bindings.clear();
+        self.rect_bindings.shrink_to_fit();
         self.segment_uses.clear();
         self.segment_uses.shrink_to_fit();
         self.frame_masks.shrink_to_fit();
@@ -185,6 +190,7 @@ impl ClipReplayState {
     pub(super) fn retained_scratch_capacity(&self) -> usize {
         self.bindings.capacity()
             + self.segment_bindings.capacity()
+            + self.rect_bindings.capacity()
             + self.segment_uses.capacity()
             + self.tape.nodes.capacity()
             + self.tape.edges.capacity()

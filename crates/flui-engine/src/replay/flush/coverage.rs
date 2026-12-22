@@ -684,8 +684,9 @@ impl GpuReplay {
                         wgpu::LoadOp::Load,
                     )? {
                         let pass_vp = partial_four.att_size();
+                        let rect_origin = partial_four.origin_in(self.attachment_origin);
                         let prev_origin =
-                            std::mem::replace(&mut self.attachment_origin, partial_four.origin());
+                            std::mem::replace(&mut self.attachment_origin, rect_origin);
                         let prev_uniform_size = std::mem::replace(&mut self.uniform_size, pass_vp);
                         let bg_res = if let Some(clip) = clip {
                             let footprint = crate::replay::clip::MaskFootprint::from_scissor(

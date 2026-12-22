@@ -53,6 +53,8 @@ pub(crate) struct ResidentMesh {
     pub(crate) positions: wgpu::Buffer,
     /// Triangle indices (`u32`, 4 bytes each).
     pub(crate) indices: wgpu::Buffer,
+    /// The local box of the positions, `[left, top, right, bottom]`.
+    pub(crate) bounds: [f32; 4],
     /// Number of indices in [`Self::indices`].
     pub(crate) index_count: u32,
     /// Placement generation checked on splice and at replay (ADR-0461 §3).
@@ -482,6 +484,17 @@ impl<S: BuildHasher> PathCache<S> {
             let Ok(index_count) = u32::try_from(entry.indices.len()) else {
                 continue;
             };
+            let bounds = entry.vertices.iter().fold(
+                [
+                    f32::INFINITY,
+                    f32::INFINITY,
+                    f32::NEG_INFINITY,
+                    f32::NEG_INFINITY,
+                ],
+                |[left, top, right, bottom], &[x, y]| {
+                    [left.min(x), top.min(y), right.max(x), bottom.max(y)]
+                },
+            );
             let pos_bytes: &[u8] = bytemuck::cast_slice(&entry.vertices);
             let idx_bytes: &[u8] = bytemuck::cast_slice(&entry.indices);
             let gpu_bytes = pos_bytes.len().saturating_add(idx_bytes.len());
@@ -508,6 +521,7 @@ impl<S: BuildHasher> PathCache<S> {
             let mesh = ResidentMesh {
                 positions,
                 indices,
+                bounds,
                 index_count,
                 generation,
             };

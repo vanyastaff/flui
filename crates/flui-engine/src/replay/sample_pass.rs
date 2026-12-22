@@ -1,5 +1,5 @@
 //! How a pass on a content target opens, and at which sample count
-//! (ADR-0454 §3).
+//! (ADR-0454 §3), over the whole target or over a rect of it (ADR-0482).
 //!
 //! A pass whose runs hold tessellated geometry draws at four samples into an
 //! attachment of the [`SampleAttachments`](crate::resources::sample_attachments)
@@ -25,8 +25,7 @@ use crate::{
     resources::{GpuResources, texture_pool::PooledTexture},
 };
 
-/// Size quantum in texels for a partial frame's rect-sized four-sample
-/// attachment (ADR-0454 §3).
+/// Size quantum in texels of a rect-sized four-sample attachment (ADR-0454 §3).
 const PARTIAL_ATTACHMENT_QUANTUM: u32 = 64;
 
 /// Rounds `rect`'s extent up to a multiple of [`PARTIAL_ATTACHMENT_QUANTUM`],
@@ -49,8 +48,9 @@ pub(crate) fn partial_attachment_size(
     (width, height)
 }
 
-/// Prepared state of a partial frame's rect-sized four-sample pass
-/// (ADR-0454 §3, ADR-0464 §1 & §4).
+/// Prepared state of a four-sample pass over a rect of its target: a partial
+/// frame's damage rect, or a rect that holds edges
+/// (ADR-0454 §3, ADR-0464 §1 & §4, ADR-0482).
 ///
 /// The four-sample attachment and its single-sample resolve scratch are sized
 /// to `att_size` (`rect` rounded up to 64 px). A first pass on `rect` clears
@@ -75,8 +75,10 @@ impl PartialFourSample {
         self.att_size
     }
 
-    pub(crate) fn origin(&self) -> AttachmentOrigin {
-        AttachmentOrigin::new(i64::from(self.rect.left()), i64::from(self.rect.top()))
+    /// The root pixel of the attachment's texel (0, 0) in a target whose own
+    /// is at `target`.
+    pub(crate) fn origin_in(&self, target: AttachmentOrigin) -> AttachmentOrigin {
+        target.offset(i64::from(self.rect.left()), i64::from(self.rect.top()))
     }
 
     /// Opens the rect-sized four-sample render pass resolving into
@@ -325,7 +327,7 @@ impl RenderTargetPass for RenderTarget<'_> {
         ))
     }
 
-    /// Prepares a partial frame's rect-sized four-sample pass (ADR-0454 §3,
+    /// Prepares a four-sample pass over `rect` of this target (ADR-0454 §3,
     /// ADR-0464 §1 & §4, ADR-0481 §3), or returns `Ok(None)` and counts a
     /// sample downgrade when four samples cannot be served.
     fn prepare_partial_four_sample(
