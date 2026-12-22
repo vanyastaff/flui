@@ -84,7 +84,8 @@ pub(crate) struct ReachTable {
     /// once it is delivered, so a retry tells the same again.
     telling: FxHashMap<AccessibilityNodeId, Told>,
     lists: SettleLists,
-    /// How many children the last [`Self::settle`] looked at.
+    /// How many nodes the last [`Self::settle`] went over among the children of
+    /// the nodes it looked at.
     #[cfg(any(test, feature = "testing"))]
     looked_at: usize,
 }
@@ -140,10 +141,7 @@ impl ReachTable {
                 parents.extend(reader_parent(tree, id));
             }
         }
-        #[cfg(any(test, feature = "testing"))]
-        {
-            self.looked_at = 0;
-        }
+        let mut gone_over = 0_usize;
         for id in parents.drain() {
             let clips = clips_for_readers(tree, id);
             // Nothing the adapter was told of can have come in otherwise.
@@ -151,11 +149,7 @@ impl ReachTable {
                 continue;
             }
             children.clear();
-            list_children(tree, id, &mut children, &mut pending);
-            #[cfg(any(test, feature = "testing"))]
-            {
-                self.looked_at += children.len();
-            }
+            list_children(tree, id, &mut children, &mut pending, &mut gone_over);
             for (index, &(child, identity, _)) in children.iter().enumerate() {
                 let next_to_it = index.saturating_sub(1)..(index + 2).min(children.len());
                 let reach = if clips {
@@ -167,6 +161,10 @@ impl ReachTable {
                     anew.push(child);
                 }
             }
+        }
+        #[cfg(any(test, feature = "testing"))]
+        {
+            self.looked_at = gone_over;
         }
         for id in anew.drain(..) {
             tree.mark_dirty(id);
@@ -215,7 +213,7 @@ impl ReachTable {
         self.told.retain(|&id, _| has(id));
     }
 
-    /// How many children the last flush looked at to find those that came into
+    /// How many nodes the last flush went over to find those that came into
     /// reach.
     #[cfg(any(test, feature = "testing"))]
     pub(crate) fn looked_at(&self) -> usize {
@@ -288,12 +286,14 @@ fn is_read_as_held<'a>(
 }
 
 /// The children of `parent` as the filter lists them, in order, with where
-/// each lies against its rect.
+/// each lies against its rect. Adds to `gone_over` every node it came to, those
+/// the filter leaves out or looks through included.
 fn list_children(
     tree: &SemanticsTree,
     parent: SemanticsId,
     children: &mut Vec<Listed>,
     pending: &mut Vec<(SemanticsId, Offset)>,
+    gone_over: &mut usize,
 ) {
     let Some(node) = tree.get(parent) else {
         return;
@@ -311,6 +311,7 @@ fn list_children(
             return;
         }
         left -= 1;
+        *gone_over += 1;
         // One without an identity is not published, nor is anything below it.
         let Some((node, identity)) = tree
             .get(id)
