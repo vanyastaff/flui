@@ -41,7 +41,7 @@ use web_time::Instant;
 use x11rb::protocol::Event;
 use x11rb::protocol::xproto::{self, ConnectionExt as _, NotifyDetail, NotifyMode};
 
-use super::input_context::{KeyHold, Told, chars_before, deletion};
+use super::input_context::{ANSWER_TIMEOUT, KeyHold, Told, chars_before, deletion};
 use super::text_input::{ChangeCause, ContentType, TextInputClient, TextInputWire};
 use crate::executor::NativeExecutor;
 use crate::host::Text;
@@ -364,7 +364,6 @@ struct Attached {
     typist: rc::Weak<dyn KeyTypist>,
 }
 
-#[derive(Default)]
 struct Ime {
     windows: Vec<Attached>,
     hold: KeyHold<X11Key>,
@@ -427,15 +426,21 @@ impl X11Ime {
                 tracing::debug!(%error, "cannot wake the X11 loop for the input method");
             }
         });
-        let bus = Bus::start(&executor.handle(), Reach::Session, wake);
+        let bus = Bus::start(&executor.handle(), Reach::Session, ANSWER_TIMEOUT, wake);
         Rc::new(Self::with_bus(Some(Arc::clone(connection)), bus))
     }
 
     fn with_bus(connection: Option<Arc<X11Connection>>, bus: Bus) -> Self {
+        let hold = KeyHold::new(bus.inbox().answer_timeout);
         Self {
             connection,
             bus: Arc::new(bus),
-            state: RefCell::default(),
+            state: RefCell::new(Ime {
+                windows: Vec::new(),
+                hold,
+                focused: None,
+                next: ContextId::default(),
+            }),
         }
     }
 
@@ -615,8 +620,8 @@ impl X11Ime {
         }
     }
 
-    /// Apply what the bus heard.
-    fn apply(&self, heard: Heard, failure: &mut FirstPanic) {
+    /// Apply what the bus heard, taken at `now`.
+    fn apply(&self, heard: Heard, now: Instant, failure: &mut FirstPanic) {
         let context = heard.context();
         if let Heard::Spilled(_) = heard {
             // The context's stream has a gap: it goes as one that left a key
@@ -659,7 +664,8 @@ impl X11Ime {
                         .by_context(context)
                         .is_none_or(|held| held.wire.current());
                     let forwarded = ime.hold.forwarded(*ticket);
-                    ime.hold.answer(*ticket, *taken && (current || forwarded));
+                    ime.hold
+                        .answer(*ticket, *taken && (current || forwarded), now);
                     return None;
                 }
                 Heard::Lost(_) => {
@@ -931,8 +937,8 @@ impl LoopText for X11Ime {
                 time,
             };
             if !self.bus.send(wire.context.get(), request) {
-                // The bus takes no more now: the key goes as typed.
-                ime.hold.answer(ticket, false);
+                // The bus takes no more now: the key goes as typed with those
+                // its context holds, as that context is replaced below.
                 refused = Some(window);
             }
         });
@@ -954,7 +960,7 @@ impl LoopText for X11Ime {
     fn deliver(&self, now: Instant) {
         let mut failure = FirstPanic::new();
         while let Some(heard) = self.bus.inbox().take() {
-            self.apply(heard, &mut failure);
+            self.apply(heard, now, &mut failure);
             // An answer delivers the keys it let through before what the
             // input method sent after it.
             self.deliver_ready(&mut failure);
@@ -990,7 +996,7 @@ impl LoopText for X11Ime {
         let (hold, windows) = self.ime(|ime| {
             ime.focused = None;
             (
-                std::mem::take(&mut ime.hold),
+                std::mem::replace(&mut ime.hold, KeyHold::new(self.bus.inbox().answer_timeout)),
                 std::mem::take(&mut ime.windows),
             )
         });

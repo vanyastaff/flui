@@ -30,9 +30,7 @@ use x11rb::protocol::xproto::{self, ConnectionExt as _};
 use self::link::{Display, Link, Received};
 use self::wire::{AttrDecl, AttrValue, FORWARD_SYNCHRONOUS, KEY_PRESS, KEY_RELEASE, Message};
 use super::Fence;
-use super::bus::{
-    CREATE_TIMEOUT, Command, ContextId, Heard, Inbox, KEY_CALL_TIMEOUT, MAX_WAITING, Request,
-};
+use super::bus::{CREATE_TIMEOUT, Command, ContextId, Heard, Inbox, MAX_WAITING, Request};
 use crate::text::linux::input_context::Ticket;
 
 /// How long the server has to answer each step of opening the input method.
@@ -419,12 +417,8 @@ impl Session {
                         held.waiting.push(request);
                     } else {
                         // As on the bus: what the field told the context
-                        // before it was made is no longer whole.
-                        if let Some(answer @ Heard::Answer(..)) =
-                            Heard::unanswered(context, &request)
-                        {
-                            self.inbox.post(answer);
-                        }
+                        // before it was made is no longer whole. A key dropped
+                        // goes as typed with the context retired.
                         self.inbox.post(Heard::Spilled(context));
                     }
                     return true;
@@ -589,7 +583,7 @@ impl Session {
             return false;
         }
         held.syncs
-            .push_back((Instant::now() + KEY_CALL_TIMEOUT, entry));
+            .push_back((Instant::now() + self.inbox.call_timeout(), entry));
         true
     }
 
