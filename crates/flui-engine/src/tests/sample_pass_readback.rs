@@ -742,6 +742,7 @@ fn a_refused_attachment_draws_at_one_sample() {
         (width, height),
     );
     painter.memory_mut().set_explicit_budget(Some(budget));
+    draw_whole(&mut painter);
     let (texture, _view) = crate::tests::support::create_sampleable_target(
         &device,
         "large float root",
@@ -932,6 +933,13 @@ fn painter_with_budget(
     );
     painter.memory_mut().set_explicit_budget(Some(budget));
     painter
+}
+
+/// Has every pass with tessellated edges draw at four samples over its whole
+/// target, whose attachment and seed scratch the ledger's cases weigh
+/// (ADR-0482 bounds the pass to the path here, which fits any of them).
+fn draw_whole(painter: &mut FramePainter) {
+    painter.edge_policy_mut().shape = crate::replay::edge_rects::EdgeShape::Whole;
 }
 
 /// A 16 px wedge at `x`, in `color`.
@@ -1148,6 +1156,7 @@ fn the_seed_scratch_is_reserved_once_per_scratch_the_pool_creates() {
     // A 16 MiB attachment and a 4 MiB scratch under a 22 MiB hard limit.
     let side = 1024;
     let mut painter = painter_with_budget(&device, &queue, 22 * MIB / 4, side);
+    draw_whole(&mut painter);
     let (texture, _view) = crate::tests::support::create_sampleable_target(
         &device,
         "seeded passes",
@@ -1185,6 +1194,7 @@ fn a_refused_seed_scratch_refuses_the_frame() {
     // does not fit beside it.
     let side = 1024;
     let mut painter = painter_with_budget(&device, &queue, 18 * MIB / 4, side);
+    draw_whole(&mut painter);
     let (texture, _view) = crate::tests::support::create_sampleable_target(
         &device,
         "refused seed",

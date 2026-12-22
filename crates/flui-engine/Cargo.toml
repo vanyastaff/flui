@@ -291,6 +291,11 @@ harness = false
 required-features = ["testing"]
 
 [[bench]]
+name = "edge_rects"
+harness = false
+required-features = ["testing"]
+
+[[bench]]
 name = "region_cost"
 harness = false
 required-features = ["testing"]

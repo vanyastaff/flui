@@ -210,6 +210,8 @@ pub(super) struct GpuReplay {
     /// the top of [`Self::submit`] so every `flush_segment`, including
     /// the ones an offscreen layer reaches, samples the same pages.
     pub(super) glyph_bind_group: Option<wgpu::BindGroup>,
+    /// Where a pass with tessellated edges draws at four samples (ADR-0482).
+    pub(super) edges: edge_rects::EdgePolicy,
 }
 
 // `submit` and all flush methods accept `device`, `queue`, `pipelines`,
@@ -317,6 +319,7 @@ impl GpuReplay {
             yuv_conversions: rustc_hash::FxHashMap::default(),
             texture_batch: InstanceBatch::new(1024),
             glyph_bind_group: None,
+            edges: edge_rects::EdgePolicy::on(&device.adapter_info()),
         }
     }
 
@@ -1173,6 +1176,7 @@ pub(crate) mod clip;
 pub(crate) mod clip_mask;
 mod composite;
 pub(crate) use composite::GroupCompositeSpec;
+pub(crate) mod edge_rects;
 pub(crate) mod filter_chain;
 pub(crate) mod flush;
 mod image_filter;

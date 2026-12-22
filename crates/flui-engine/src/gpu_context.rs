@@ -1181,6 +1181,15 @@ impl GpuContext {
         self.slots.get_mut(slot)?.target.window_mut()
     }
 
+    /// Draws every pass with tessellated edges in `shape` from now on, once a
+    /// frame has made the painter.
+    #[cfg(feature = "testing")]
+    pub(crate) fn pin_edge_shape(&mut self, shape: crate::replay::edge_rects::EdgeShape) {
+        if let Some(painter) = &mut self.painter {
+            painter.edge_policy_mut().shape = shape;
+        }
+    }
+
     /// Polls the device and collects any completed GPU timestamps on `slot`.
     #[cfg(feature = "testing")]
     pub(crate) fn collect_slot_timestamps(&mut self, slot: SlotId) -> Result<()> {

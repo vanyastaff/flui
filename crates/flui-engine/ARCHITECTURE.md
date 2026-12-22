@@ -897,7 +897,7 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   (`rounded_rect_route_quality`,
   `degenerate_rounded_paths_preserve_contour_coverage`).
 - **A pass with a tessellated edge draws at four samples.** `RenderTarget::begin_pass`
-  (`frame/sample_pass.rs`) opens a pass at `Samples::Four` when its runs hold a tessellated
+  (`replay/sample_pass.rs`) opens a pass at `Samples::Four` when its runs hold a tessellated
   batch or a gradient over a mesh (`DrawSegment::run_draws_tessellated_edges`), on an attachment
   of `SampleAttachments` (`resources/sample_attachments.rs`: shared by size and format, a holder
   of the memory ledger, pinned while the open frame holds an entry and transient after, aged out
@@ -909,6 +909,14 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   (ADR-0461 §3). Every other pass draws at `One`, and a pipeline is found by its
   `PipelineKey` and the pass's `Samples` (ADR-0454; `every_run_kind_draws_in_a_four_sample_pass`,
   `path_coverage_readback.rs`).
+- **A four-sample pass covers its edges, not its target, where that costs less**
+  ([ADR-0482](../../docs/adr/ADR-0482-a-four-sample-pass-is-bounded-to-the-rects-that-hold-its-edges-where-they-cost-less-than-its-target.md)).
+  `EdgeRects::plan` (`replay/edge_rects.rs`) finds up to four rects that hold a pass's
+  tessellated edges and prices them against the target, by the adapter's type. The runs then draw
+  once at one sample over the target, without those edges, and again in a rect-sized
+  `PartialFourSample` for each rect, seeded with what the target held before the pass. An adapter
+  that keeps transient attachments in tile memory, or does not say, draws the whole target
+  (`edge_rects_readback.rs`, `benches/edge_rects.rs`).
 - **Reflected and scaled bounds stay local.** The baked rectangle route needs a positive
   axis-aligned scale; rounded rectangles bake only translation; the affine route rebases the
   origin in `f64` (`reflected_shapes_and_scaled_radii_match_baked`). Lengths use `hypot`
@@ -1271,8 +1279,9 @@ and a glyph run is a primitive family of the segment.
   ([ADR-0464](../../docs/adr/ADR-0464-a-retained-frame-draws-into-its-retained-image-in-place-inside-its-one-submission.md),
   superseding [ADR-0100](../../docs/adr/ADR-0100-prepared-gpu-work-and-retained-frame-commit.md)'s
   candidate copy). `RetainedTarget` holds one image per slot: a partial frame repaints its damage
-  rects in place (opening a 64 px-rounded four-sample attachment and copying only the rect back
-  when a pass holds tessellated edges, ADR-0454 §3), clears `valid` immediately before submission,
+  rects in place (opening a 64 px-rounded four-sample attachment over the damage rect, or over the
+  rects in it that hold edges, and copying only those back
+  when a pass holds tessellated edges, ADR-0454 §3, ADR-0482), clears `valid` immediately before submission,
   and restores `valid` only on a clean error-scope verdict (ADR-0460 §1); a pre-submission failure
   writes nothing and leaves the image intact, a fault clears `valid` and forces a full retry, and
   an invalidated source returns `MissingRetainedSource`. Every configuration of the surface (a

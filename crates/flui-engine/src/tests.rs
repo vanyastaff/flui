@@ -49,6 +49,8 @@ mod cubic_resample_readback;
 #[cfg(feature = "testing")]
 mod dashed_stroke_readback;
 #[cfg(feature = "testing")]
+mod edge_rects_readback;
+#[cfg(feature = "testing")]
 mod elliptical_stroke_readback;
 #[cfg(feature = "testing")]
 mod fragment_program_readback;

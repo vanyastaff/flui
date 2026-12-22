@@ -7,7 +7,11 @@ use super::{
     Arc, DrawRun, DrawSegment, GpuResources, GradientKind, GradientMesh, PipelineSet, ScissorRect,
     scissor_texels,
 };
+use std::ops::Range;
+
 use flui_foundation::MemoryHolderKind;
+use flui_layer::DamageRect;
+use smallvec::SmallVec;
 
 use crate::{
     device::samples::{PassDepth, Samples, SingleCoverage, StrokeDepth},
@@ -17,7 +21,10 @@ use crate::{
         effects::{LinearGradientInstance, RadialGradientInstance, SweepGradientInstance},
     },
     replay::clip::MaskFootprint,
-    replay::sample_pass::{PassGpu, RenderTargetPass as _, TessellatedEdges},
+    replay::edge_rects::{EdgeRects, EdgeShape},
+    replay::sample_pass::{
+        PartialFourSample, PassGpu, RenderTargetPass as _, TessellatedEdges, serves_four_samples,
+    },
     resources::{
         memory::{DrawTick, DroppedBytes, Evicted, HolderReport, MemoryClass, MemoryHolder},
         uniform_pool::DynamicUniformBinding,
@@ -65,6 +72,22 @@ impl QuadReplayState {
         }
         true
     }
+}
+
+/// A segment and what one flush uploaded for it: everything its runs read,
+/// whichever pass replays them.
+#[derive(Clone, Copy)]
+struct PreparedSegment<'a> {
+    segment: &'a DrawSegment,
+    tess: Option<&'a super::PreparedTess>,
+    resident_meshes: Option<&'a super::PreparedResidentMeshes>,
+    path_cache: Option<&'a crate::record::path_cache::PathCache>,
+    cached_images: Option<&'a super::PreparedCachedImages>,
+    external_images_buffer: Option<&'a wgpu::Buffer>,
+    buffers: &'a [Option<wgpu::Buffer>; 9],
+    gradient_mesh: Option<&'a super::GradientMesh>,
+    stop_binding: Option<&'a wgpu::BindGroup>,
+    effective_clip_table: &'a DynamicUniformBinding,
 }
 
 /// One distinct clip of a segment: the attachment pixels its draws can write,
@@ -933,6 +956,18 @@ impl super::GpuReplay {
                     &pipelines.clip_table_bind_group_layout,
                 )
             };
+            let inputs = PreparedSegment {
+                segment,
+                tess: tess.as_ref(),
+                resident_meshes: resident_meshes.as_ref(),
+                path_cache,
+                cached_images: cached_images.as_ref(),
+                external_images_buffer: external_images_buffer.as_ref(),
+                buffers: &buffers,
+                gradient_mesh: gradient_mesh.as_ref(),
+                stop_binding: stop_binding.as_ref(),
+                effective_clip_table: &effective_clip_table,
+            };
             let mut cursor = 0;
             while cursor < segment.runs.len() {
                 let run = &segment.runs[cursor].kind;
@@ -1078,14 +1113,63 @@ impl super::GpuReplay {
                                     .iter()
                                     .any(|run| run.single_coverage_steps > 0),
                         );
+                        let run_load = match partial_rect.as_deref() {
+                            Some(pr) if pr.needs_clear => wgpu::LoadOp::Clear(pr.clear.wgpu()),
+                            None if cursor == 0 => initial_load,
+                            Some(_) | None => wgpu::LoadOp::Load,
+                        };
+                        if edges == TessellatedEdges::Present
+                            && let Some(rects) = self.bounded_edges(
+                                &inputs,
+                                pass_start..pass_end,
+                                partial_rect.as_deref().map(|pr| pr.rect),
+                                viewport_size,
+                                run_load,
+                                target,
+                                device,
+                                pipelines,
+                            )
+                        {
+                            if !root_bindings_ready {
+                                self.compile_run_bindings(
+                                    segment,
+                                    0..segment.runs.len(),
+                                    viewport_size,
+                                    device,
+                                    pipelines,
+                                    resources,
+                                    encoder,
+                                    &mut reused_bindings,
+                                )?;
+                                root_bindings_ready = true;
+                            }
+                            if !all_unclipped {
+                                self.viewport_bind_group = reused_bindings[cursor].clone();
+                            }
+                            let partial_clear = partial_rect.as_deref_mut().and_then(|pr| {
+                                std::mem::take(&mut pr.needs_clear).then_some((pr.rect, pr.clear))
+                            });
+                            self.replay_bounded_pass(
+                                &inputs,
+                                pass_start..pass_end,
+                                &rects,
+                                stroke_depth,
+                                run_load,
+                                partial_clear,
+                                (!all_unclipped).then_some(reused_bindings.as_slice()),
+                                viewport_size,
+                                device,
+                                pipelines,
+                                resources,
+                                encoder,
+                                target,
+                            )?;
+                            cursor = pass_end;
+                            continue;
+                        }
                         if edges == TessellatedEdges::Present
                             && let Some(pr) = partial_rect.as_deref_mut()
                         {
-                            let rect_load = if pr.needs_clear {
-                                wgpu::LoadOp::Clear(pr.clear.wgpu())
-                            } else {
-                                wgpu::LoadOp::Load
-                            };
                             if let Some(partial_four) = target.prepare_partial_four_sample(
                                 encoder,
                                 PassGpu {
@@ -1096,92 +1180,20 @@ impl super::GpuReplay {
                                 "Ordered Geometry Runs",
                                 pr.rect,
                                 stroke_depth,
-                                rect_load,
+                                run_load,
                             )? {
                                 pr.needs_clear = false;
-                                let pass_vp = partial_four.att_size();
-                                let prev_origin = std::mem::replace(
-                                    &mut self.attachment_origin,
-                                    partial_four.origin(),
-                                );
-                                let prev_uniform_size =
-                                    std::mem::replace(&mut self.uniform_size, pass_vp);
-                                let prev_vp_bg = self.viewport_bind_group.clone();
-                                let rect_bindings_res = self.prepare_partial_pass_bindings(
-                                    segment,
+                                self.replay_rect_pass(
+                                    &inputs,
                                     pass_start..pass_end,
-                                    all_unclipped,
-                                    pass_vp,
+                                    partial_four,
                                     device,
                                     pipelines,
                                     resources,
                                     encoder,
-                                );
-                                let (rect_vp_bg, rect_bindings) = match rect_bindings_res {
-                                    Ok(prepared) => prepared,
-                                    Err(err) => {
-                                        self.attachment_origin = prev_origin;
-                                        self.uniform_size = prev_uniform_size;
-                                        self.viewport_bind_group = prev_vp_bg;
-                                        partial_four.abort(resources);
-                                        return Err(err);
-                                    }
-                                };
-                                self.viewport_bind_group = rect_vp_bg;
-                                {
-                                    let mut pass =
-                                        partial_four.open_pass(encoder, "Ordered Geometry Runs");
-                                    ensure_pass_runs(
-                                        device,
-                                        segment,
-                                        pass_start..pass_end,
-                                        pipelines,
-                                        pass.samples(),
-                                        pass.stroke_depth(),
-                                    );
-                                    pass.set_viewport(
-                                        0.0,
-                                        0.0,
-                                        pass_vp.0 as f32,
-                                        pass_vp.1 as f32,
-                                        0.0,
-                                        1.0,
-                                    );
-                                    let initial_bg = rect_bindings
-                                        .as_deref()
-                                        .map_or(&self.viewport_bind_group, |b| &b[0]);
-                                    pass.set_bind_group(0, initial_bg, &[]);
-                                    self.replay_ordered_pass_runs(
-                                        segment,
-                                        &mut cursor,
-                                        pass_start,
-                                        pass_end,
-                                        rect_bindings.as_deref(),
-                                        tess.as_ref(),
-                                        resident_meshes.as_ref(),
-                                        path_cache,
-                                        cached_images.as_ref(),
-                                        external_images_buffer.as_ref(),
-                                        &buffers,
-                                        gradient_mesh.as_ref(),
-                                        stop_binding.as_ref(),
-                                        &effective_clip_table,
-                                        pass_vp,
-                                        device,
-                                        pipelines,
-                                        &mut pass,
-                                    );
-                                }
-                                partial_four.finish(
-                                    target
-                                        .texture
-                                        .expect("BUG: partial four-sample pass requires a texture"),
-                                    encoder,
-                                    resources,
-                                );
-                                self.attachment_origin = prev_origin;
-                                self.uniform_size = prev_uniform_size;
-                                self.viewport_bind_group = prev_vp_bg;
+                                    target,
+                                )?;
+                                cursor = pass_end;
                                 continue;
                             }
                             if !root_bindings_ready {
@@ -1240,20 +1252,11 @@ impl super::GpuReplay {
                             );
                             pass.set_bind_group(0, &self.viewport_bind_group, &[]);
                             self.replay_ordered_pass_runs(
-                                segment,
+                                &inputs,
                                 &mut cursor,
                                 0,
                                 pass_end,
                                 (!all_unclipped).then_some(reused_bindings.as_slice()),
-                                tess.as_ref(),
-                                resident_meshes.as_ref(),
-                                path_cache,
-                                cached_images.as_ref(),
-                                external_images_buffer.as_ref(),
-                                &buffers,
-                                gradient_mesh.as_ref(),
-                                stop_binding.as_ref(),
-                                &effective_clip_table,
                                 viewport_size,
                                 device,
                                 pipelines,
@@ -1333,20 +1336,11 @@ impl super::GpuReplay {
                         );
                         pass.set_bind_group(0, &self.viewport_bind_group, &[]);
                         self.replay_ordered_pass_runs(
-                            segment,
+                            &inputs,
                             &mut cursor,
                             0,
                             pass_end,
                             (!all_unclipped).then_some(reused_bindings.as_slice()),
-                            tess.as_ref(),
-                            resident_meshes.as_ref(),
-                            path_cache,
-                            cached_images.as_ref(),
-                            external_images_buffer.as_ref(),
-                            &buffers,
-                            gradient_mesh.as_ref(),
-                            stop_binding.as_ref(),
-                            &effective_clip_table,
                             viewport_size,
                             device,
                             pipelines,
@@ -1454,40 +1448,311 @@ impl super::GpuReplay {
         compile_res
     }
 
-    /// Prepares the viewport and per-run clip bindings for a rect-sized
-    /// four-sample partial pass over `runs_range` at the current
-    /// `self.attachment_origin` and `self.uniform_size` (ADR-0454 §3).
+    /// The rects `segment.runs[runs]` bounds its four samples to, or `None`
+    /// when the pass opens at four samples over `whole` (ADR-0482).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "device and pipelines are independent borrows of the frame's GPU state"
+    )]
+    fn bounded_edges(
+        &self,
+        inputs: &PreparedSegment<'_>,
+        runs: Range<usize>,
+        whole: Option<DamageRect>,
+        viewport_size: (u32, u32),
+        load: wgpu::LoadOp<wgpu::Color>,
+        target: crate::device::RenderTarget<'_>,
+        device: &wgpu::Device,
+        pipelines: &PipelineSet,
+    ) -> Option<EdgeRects> {
+        if self.edges.shape == EdgeShape::Whole || self.uniform_size != viewport_size {
+            return None;
+        }
+        // Checked before any pass opens: a target no rect can be copied from
+        // or into draws whole, and counts its downgrade there.
+        let copies = if matches!(load, wgpu::LoadOp::Load) {
+            wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST
+        } else {
+            wgpu::TextureUsages::COPY_DST
+        };
+        if !target.texture?.usage().contains(copies)
+            || !serves_four_samples(pipelines.surface_format(), device.features())
+        {
+            return None;
+        }
+        let whole = match whole {
+            Some(rect) => rect,
+            None => DamageRect::try_enclosing(
+                flui_foundation::geometry::Rect::from_ltrb(
+                    0.0,
+                    0.0,
+                    f64::from(viewport_size.0),
+                    f64::from(viewport_size.1),
+                ),
+                viewport_size,
+            )
+            .ok()??,
+        };
+        EdgeRects::plan(
+            self.edges,
+            inputs.segment,
+            runs,
+            inputs.path_cache,
+            viewport_size,
+            whole,
+            self.attachment_origin,
+        )
+    }
+
+    /// Replays `inputs.segment.runs[runs]` at one sample over the target, then
+    /// at four over each of `rects` (ADR-0482). `clear` is the colour a partial
+    /// frame's rect still waits for; `bindings` are the segment's clip
+    /// bindings at this target's origin.
+    ///
+    /// Every rect's seed is copied before the one-sample pass, so a rect
+    /// blends its runs once, over what the target held before them.
     #[expect(
         clippy::too_many_arguments,
         reason = "device, pipelines, resources and encoder are independent borrows of the frame's GPU state"
     )]
-    fn prepare_partial_pass_bindings(
+    fn replay_bounded_pass(
         &mut self,
-        segment: &DrawSegment,
-        runs_range: std::ops::Range<usize>,
-        all_unclipped: bool,
-        pass_vp: (u32, u32),
+        inputs: &PreparedSegment<'_>,
+        runs: Range<usize>,
+        rects: &EdgeRects,
+        stroke_depth: StrokeDepth,
+        load: wgpu::LoadOp<wgpu::Color>,
+        partial_clear: Option<(DamageRect, crate::device::clear::ClearColor)>,
+        bindings: Option<&[wgpu::BindGroup]>,
+        viewport_size: (u32, u32),
         device: &Arc<wgpu::Device>,
-        pipelines: &PipelineSet,
+        pipelines: &mut PipelineSet,
         resources: &mut GpuResources,
         encoder: &mut crate::device::encoder::FrameEncoder,
-    ) -> crate::error::Result<(wgpu::BindGroup, Option<Vec<wgpu::BindGroup>>)> {
-        let vp_bg = self.prepare_unclipped_binding(device, pipelines, resources)?;
-        if all_unclipped {
-            return Ok((vp_bg, None));
+        target: crate::device::RenderTarget<'_>,
+    ) -> crate::error::Result<()> {
+        const LABEL: &str = "Ordered Geometry Runs";
+        let mut prepared = SmallVec::<[PartialFourSample; EdgeRects::MAX]>::new();
+        let mut refused = false;
+        for &rect in rects.rects() {
+            let gpu = PassGpu {
+                device,
+                pipelines,
+                resources,
+            };
+            match target.prepare_partial_four_sample(encoder, gpu, LABEL, rect, stroke_depth, load)
+            {
+                Ok(Some(rect_pass)) => prepared.push(rect_pass),
+                Ok(None) => refused = true,
+                // The attachment fit and its scratch did not: the one-sample
+                // pass draws this rect's edges too.
+                Err(crate::error::Error::PreparedResourceLimit { .. }) => {
+                    encoder.count_sample_downgrade();
+                    refused = true;
+                }
+                Err(err) => {
+                    for rect_pass in prepared {
+                        rect_pass.abort(resources);
+                    }
+                    return Err(err);
+                }
+            }
         }
-        let mut bindings = Vec::new();
-        self.compile_run_bindings(
-            segment,
-            runs_range,
-            pass_vp,
+        if let Some((rect, clear)) = partial_clear {
+            self.draw_background_clear_for_rect(
+                device,
+                pipelines,
+                resources,
+                viewport_size,
+                encoder,
+                target,
+                rect,
+                clear,
+            );
+        }
+        let base_load = if partial_clear.is_some() {
+            wgpu::LoadOp::Load
+        } else {
+            load
+        };
+        // The one-sample pass leaves the edges to the rects, unless the
+        // ledger refused one: that rect's edges draw here, aliased.
+        let draws_outside_rects = refused
+            || inputs.segment.runs[runs.clone()]
+                .iter()
+                .any(|run| !matches!(run.kind, DrawRun::Tess(_) | DrawRun::ResidentMesh(_)));
+        if draws_outside_rects || !matches!(base_load, wgpu::LoadOp::Load) {
+            let base = PreparedSegment {
+                tess: inputs.tess.filter(|_| refused),
+                resident_meshes: inputs.resident_meshes.filter(|_| refused),
+                gradient_mesh: inputs.gradient_mesh.filter(|_| refused),
+                ..*inputs
+            };
+            let base_depth = if refused {
+                stroke_depth
+            } else {
+                StrokeDepth::Absent
+            };
+            let mut pass = target.begin_single_sample_pass_with_depth(
+                encoder, resources, LABEL, base_load, base_depth,
+            );
+            if pass.stroke_depth() == StrokeDepth::Present {
+                ensure_pass_runs(
+                    device,
+                    inputs.segment,
+                    runs.clone(),
+                    pipelines,
+                    pass.samples(),
+                    pass.stroke_depth(),
+                );
+            }
+            let (width, height) = viewport_size;
+            pass.set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
+            pass.set_bind_group(0, &self.viewport_bind_group, &[]);
+            let mut cursor = runs.start;
+            self.replay_ordered_pass_runs(
+                &base,
+                &mut cursor,
+                0,
+                runs.end,
+                bindings,
+                viewport_size,
+                device,
+                pipelines,
+                &mut pass,
+            );
+        }
+        let mut rect_passes = prepared.into_iter();
+        while let Some(rect_pass) = rect_passes.next() {
+            if let Err(err) = self.replay_rect_pass(
+                inputs,
+                runs.clone(),
+                rect_pass,
+                device,
+                pipelines,
+                resources,
+                encoder,
+                target,
+            ) {
+                for rect_pass in rect_passes {
+                    rect_pass.abort(resources);
+                }
+                return Err(err);
+            }
+        }
+        Ok(())
+    }
+
+    /// Replays `inputs.segment.runs[runs]` in `rect_pass`, whose texel (0, 0)
+    /// is its rect's corner in the target, and copies the rect back into the
+    /// target (ADR-0454 §3).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "device, pipelines, resources and encoder are independent borrows of the frame's GPU state"
+    )]
+    fn replay_rect_pass(
+        &mut self,
+        inputs: &PreparedSegment<'_>,
+        runs: Range<usize>,
+        rect_pass: PartialFourSample,
+        device: &Arc<wgpu::Device>,
+        pipelines: &mut PipelineSet,
+        resources: &mut GpuResources,
+        encoder: &mut crate::device::encoder::FrameEncoder,
+        target: crate::device::RenderTarget<'_>,
+    ) -> crate::error::Result<()> {
+        let size = rect_pass.att_size();
+        let origin = rect_pass.origin_in(self.attachment_origin);
+        let target_origin = std::mem::replace(&mut self.attachment_origin, origin);
+        let target_size = std::mem::replace(&mut self.uniform_size, size);
+        let mut bindings = std::mem::take(&mut self.clips.rect_bindings);
+        let unclipped = self.prepare_rect_bindings(
+            inputs.segment,
+            runs.clone(),
+            size,
             device,
             pipelines,
             resources,
             encoder,
             &mut bindings,
-        )?;
-        Ok((vp_bg, Some(bindings)))
+        );
+        let result = match unclipped {
+            Ok(unclipped) => {
+                {
+                    let mut pass = rect_pass.open_pass(encoder, "Ordered Geometry Runs");
+                    ensure_pass_runs(
+                        device,
+                        inputs.segment,
+                        runs.clone(),
+                        pipelines,
+                        pass.samples(),
+                        pass.stroke_depth(),
+                    );
+                    pass.set_viewport(0.0, 0.0, size.0 as f32, size.1 as f32, 0.0, 1.0);
+                    pass.set_bind_group(0, bindings.first().unwrap_or(&unclipped), &[]);
+                    let mut cursor = runs.start;
+                    self.replay_ordered_pass_runs(
+                        inputs,
+                        &mut cursor,
+                        runs.start,
+                        runs.end,
+                        (!bindings.is_empty()).then_some(bindings.as_slice()),
+                        size,
+                        device,
+                        pipelines,
+                        &mut pass,
+                    );
+                }
+                rect_pass.finish(
+                    target
+                        .texture
+                        .expect("BUG: a rect-sized four-sample pass was prepared from a texture"),
+                    encoder,
+                    resources,
+                );
+                Ok(())
+            }
+            Err(err) => {
+                rect_pass.abort(resources);
+                Err(err)
+            }
+        };
+        bindings.clear();
+        self.clips.rect_bindings = bindings;
+        self.attachment_origin = target_origin;
+        self.uniform_size = target_size;
+        result
+    }
+
+    /// The unclipped binding of a pass over `size` texels at the current
+    /// `self.attachment_origin` and `self.uniform_size`, and in `out` one
+    /// binding a run of `runs` when any of them is clipped.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "device, pipelines, resources and encoder are independent borrows of the frame's GPU state"
+    )]
+    fn prepare_rect_bindings(
+        &mut self,
+        segment: &DrawSegment,
+        runs: Range<usize>,
+        size: (u32, u32),
+        device: &Arc<wgpu::Device>,
+        pipelines: &PipelineSet,
+        resources: &mut GpuResources,
+        encoder: &mut crate::device::encoder::FrameEncoder,
+        out: &mut Vec<wgpu::BindGroup>,
+    ) -> crate::error::Result<wgpu::BindGroup> {
+        out.clear();
+        let unclipped = self.prepare_unclipped_binding(device, pipelines, resources)?;
+        if segment.runs[runs.clone()]
+            .iter()
+            .any(|run| !run.clip.is_empty())
+        {
+            self.compile_run_bindings(
+                segment, runs, size, device, pipelines, resources, encoder, out,
+            )?;
+        }
+        Ok(unclipped)
     }
 
     /// Replays `segment.runs[*cursor..pass_end]` inside an already-opened
@@ -1498,25 +1763,28 @@ impl super::GpuReplay {
     )]
     fn replay_ordered_pass_runs(
         &self,
-        segment: &DrawSegment,
+        inputs: &PreparedSegment<'_>,
         cursor: &mut usize,
         bindings_base: usize,
         pass_end: usize,
         bindings: Option<&[wgpu::BindGroup]>,
-        tess: Option<&super::PreparedTess>,
-        resident_meshes: Option<&super::PreparedResidentMeshes>,
-        path_cache: Option<&crate::record::path_cache::PathCache>,
-        cached_images: Option<&super::PreparedCachedImages>,
-        external_images_buffer: Option<&wgpu::Buffer>,
-        buffers: &[Option<wgpu::Buffer>; 9],
-        gradient_mesh: Option<&super::GradientMesh>,
-        stop_binding: Option<&wgpu::BindGroup>,
-        effective_clip_table: &DynamicUniformBinding,
         viewport_size: (u32, u32),
         device: &Arc<wgpu::Device>,
         pipelines: &mut PipelineSet,
         pass: &mut crate::device::encoder::CountedPass<'_>,
     ) {
+        let PreparedSegment {
+            segment,
+            tess,
+            resident_meshes,
+            path_cache,
+            cached_images,
+            external_images_buffer,
+            buffers,
+            gradient_mesh,
+            stop_binding,
+            effective_clip_table,
+        } = *inputs;
         let mut state = QuadReplayState::default();
         let mut last_clip_cursor = *cursor;
         let mut stroke_step = 0_u16;
@@ -1802,6 +2070,11 @@ impl super::GpuReplay {
         let pass_depth = pass.stroke_depth();
         let mut custom_depth_vp = false;
         for (piece, run) in spans_within(runs, range.clone()) {
+            // A bounded pass lends its one-sample pass no mesh: the rects
+            // draw it (ADR-0482).
+            if run.mesh.is_some() && mesh.is_none() {
+                continue;
+            }
             let depth = PassDepth::for_draw(pass_depth, run.single_coverage);
             if state.gradient_pipeline != Some((kind, run.blend, depth)) {
                 pass.set_pipeline(
@@ -1826,7 +2099,7 @@ impl super::GpuReplay {
             // run draws over the unit quad, rebinding it after a mesh.
             let indices = if let Some(range) = &run.mesh {
                 if !state.mesh_bound {
-                    mesh.expect("BUG: a segment with a mesh run uploads its gradient mesh")
+                    mesh.expect("BUG: a mesh run with no mesh is skipped above")
                         .bind(pass);
                     state.mesh_bound = true;
                 }

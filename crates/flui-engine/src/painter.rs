@@ -1457,6 +1457,12 @@ impl FramePainter {
         &self.replay_resources
     }
 
+    /// Where passes with tessellated edges draw at four samples from now on.
+    #[cfg(feature = "testing")]
+    pub(crate) fn edge_policy_mut(&mut self) -> &mut crate::replay::edge_rects::EdgePolicy {
+        &mut self.replay.edges
+    }
+
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn lower_frame_for_test(
         &mut self,

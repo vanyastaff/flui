@@ -20,6 +20,11 @@
     for double-blended stroke overlaps only: §1's "no other variant" clause gains the `Depth16Unorm`
     pass pipelines, §3's `RenderTarget::begin_pass`, `CountedPass` and `SampleAttachments` gain the
     pass's `StrokeDepth` and `Samples`, and the Consequence on overlapping stroke triangles goes.
+  - [ADR-0482](ADR-0482-a-four-sample-pass-is-bounded-to-the-rects-that-hold-its-edges-where-they-cost-less-than-its-target.md)
+    for the area a `Four` pass covers only: the rejection of option 10, and §3's attachment of the
+    target's size (of the damage rect's in a partial frame). A pass draws at four samples over up to
+    four rects that hold its edges where they cost less, and a rect whose scratch the ledger refuses
+    is a downgrade, not a refused frame.
 - **Supersedes:** [ADR-0103](ADR-0103-portable-independent-primitive-coverage.md), its sentences
   on the SSAA tile only (SSAA `Plus` resolving an independent geometry plane, the tile skipped
   before admission, SSAA destinations carrying their backing textures); the portable isolation of
@@ -516,9 +521,9 @@ it stays as it is.
   On an Intel UHD Graphics 770 (20 samples) the sparse frame takes 1.77 ms and 4.99 ms and the
   pathless one 0.37 ms and 0.46 ms: one 16x16 icon costs a full frame that loads its target up to
   1.4 ms and 4.5 ms there. A tile frame costs at least the pathless one, so these are upper bounds
-  of what the pass costs the sparse frame over the tile: they hold its bar on the RTX 3070 Ti and do
-  not settle it on the UHD Graphics 770, where options 10 and 3 are owed a weighing
-  ([docs/gaps.md](../gaps.md#accepted-adr-sections-not-built-yet)). The dense frame's bar
+  of what the pass costs the sparse frame over the tile: they hold its bar on the RTX 3070 Ti and
+  do not settle it on the UHD Graphics 770, for which [ADR-0482](ADR-0482-a-four-sample-pass-is-bounded-to-the-rects-that-hold-its-edges-where-they-cost-less-than-its-target.md)
+  bounds the pass to its edges and records the bar held. The dense frame's bar
   is not checked: the `3fbc92e64b` and `045982d477` baselines and lavapipe were not run.
 - `path_edges_match_the_coverage_oracle` in `crates/flui-engine/src/tests/path_coverage_readback.rs`:
   a 6x6 px fill, a 300 px fill rotated 17°, a self-intersecting star under even-odd and nonzero,
