@@ -538,7 +538,8 @@ pub(crate) fn terminal_scroll_motion_uses_the_admitted_fling_profile() {
 // ============================================================================
 
 /// A scroll view rebuilt along another axis, reversed or under another text direction measures its
-/// content from the new edge in the render object it had.
+/// content from the new edge in the render object it had, and one rebuilt as it was lays nothing
+/// out.
 pub(crate) fn a_rebuilt_scroll_view_measures_from_its_new_edge() {
     let view = |axis: Axis, reverse: bool, text: TextDirection| {
         Constrain::tight(Size::new(200.0, 200.0)).child(Directionality::new(
@@ -572,6 +573,12 @@ pub(crate) fn a_rebuilt_scroll_view_measures_from_its_new_edge() {
             "{axis:?}, reversed: {reverse}, {text:?}"
         );
         assert_eq!(viewport(&mut t), mounted, "the viewport is not remounted");
+        t.replace_root(view(axis, reverse, text));
+        assert_eq!(
+            t.frame().report().pipeline.nodes_laid_out,
+            0,
+            "{axis:?}, reversed: {reverse}, {text:?}: an equal rebuild lays nothing out"
+        );
     }
     t.finish();
 }

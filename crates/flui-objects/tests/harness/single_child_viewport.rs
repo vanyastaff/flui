@@ -499,3 +499,17 @@ pub(super) fn harness_single_child_viewport_publishes_what_its_cache_reaches() {
         "the window ends at 100 and its cache at 350"
     );
 }
+
+/// The inspector shows the direction the viewport scrolls in and the offset type it reads.
+pub(super) fn harness_single_child_viewport_describes_its_configuration() {
+    let position = ScrollPosition::fixed(30.0);
+    let run = scrolled(AxisDirection::LeftToRight, &position);
+    let tree = run.render_snapshot();
+    let node = tree
+        .find_by_kind("RenderSingleChildViewport")
+        .unique()
+        .expect("one viewport");
+    let direction = node.field("axis_direction").expect("described");
+    assert_eq!(direction.value.to_string(), "LeftToRight");
+    assert_eq!(node.kind_args, [std::any::type_name::<ScrollPosition>()]);
+}

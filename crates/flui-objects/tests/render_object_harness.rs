@@ -14000,6 +14000,7 @@ struct ViewportCallbacks {
     callbacks: std::cell::RefCell<Vec<Rc<dyn Fn()>>>,
     fail_remove: Cell<bool>,
     fail_add: Cell<bool>,
+    fail_drop: Cell<bool>,
 }
 
 impl std::fmt::Debug for ObservedViewportOffset {
@@ -14015,6 +14016,15 @@ impl ObservedViewportOffset {
             position: flui_rendering::view::FixedViewportOffset::zero(),
             source,
         }
+    }
+}
+
+impl Drop for ObservedViewportOffset {
+    fn drop(&mut self) {
+        assert!(
+            !self.source.fail_drop.replace(false),
+            "viewport offset drop"
+        );
     }
 }
 
@@ -14108,6 +14118,37 @@ impl ViewportKind {
             >(owner, root, |viewport| viewport.set_offset(offset)),
         }
     }
+
+    /// Binds `run`'s root, a viewport of this kind, to `handle`, or unbinds it with `None`, as
+    /// the tree does where the node enters or leaves it.
+    fn rebind(
+        self,
+        run: &mut FrameRun,
+        handle: Option<flui_rendering::pipeline::LocalRenderInvalidationHandle>,
+    ) {
+        use flui_rendering::traits::RenderBox;
+        use flui_rendering::{RenderUpdateImpact, pipeline::LocalRenderInvalidationHandle};
+
+        fn call<R: RenderBox>(run: &mut FrameRun, handle: Option<LocalRenderInvalidationHandle>) {
+            let root = run.root();
+            flui_rendering::testing::update_render_object::<R>(run.owner_mut(), root, |viewport| {
+                match handle {
+                    Some(handle) => RenderBox::attach(viewport, handle),
+                    None => RenderBox::detach(viewport),
+                }
+                RenderUpdateImpact::NONE
+            });
+        }
+        match self {
+            Self::Filling => call::<RenderViewport<ObservedViewportOffset>>(run, handle),
+            Self::ShrinkWrapping => {
+                call::<RenderShrinkWrappingViewport<ObservedViewportOffset>>(run, handle);
+            }
+            Self::SingleChild => {
+                call::<RenderSingleChildViewport<ObservedViewportOffset>>(run, handle);
+            }
+        }
+    }
 }
 
 fn harness_viewport_owner_release_cancels_offset_callbacks() {
@@ -14122,6 +14163,99 @@ fn harness_viewport_owner_release_cancels_offset_callbacks() {
             source.callbacks.borrow().len(),
             0,
             "released viewport retains its callback: {kind:?}"
+        );
+    }
+}
+
+/// A viewport holds one callback on its offset from the time it is bound to the time it is
+/// unbound. One that leaves its tree without being released, as a node moved to another owner
+/// does, keeps none, and takes none on an offset it is given meanwhile.
+fn harness_viewport_subscribes_while_it_is_bound() {
+    for kind in ViewportKind::ALL {
+        let source = Rc::new(ViewportCallbacks::default());
+        let held = |source: &ViewportCallbacks| source.callbacks.borrow().len();
+        let mut run = RenderTester::mount(kind.over(ObservedViewportOffset::new(source.clone())))
+            .with_size(Size::new(100.0, 100.0))
+            .run_frame();
+        let handle = run
+            .owner()
+            .local_render_invalidation_handle(run.root())
+            .expect("the root is attached");
+
+        kind.rebind(&mut run, Some(handle.clone()));
+        assert_eq!(held(&source), 1, "{kind:?}: bound again, one callback");
+        kind.rebind(&mut run, None);
+        assert_eq!(held(&source), 0, "{kind:?}: unbound, none");
+
+        let next = Rc::new(ViewportCallbacks::default());
+        kind.replace_offset(&mut run, ObservedViewportOffset::new(next.clone()));
+        assert_eq!(held(&next), 0, "{kind:?}: an offset given while unbound");
+        kind.rebind(&mut run, Some(handle));
+        assert_eq!(held(&next), 1, "{kind:?}: the offset it is bound with");
+    }
+}
+
+/// What the offset's own code raises while a viewport subscribes, unsubscribes or lets the offset
+/// go reaches the caller, and leaves neither a layout lost nor a callback that wakes the viewport.
+fn harness_viewport_reports_what_its_offset_raises() {
+    fn raised(act: impl FnOnce()) -> String {
+        caught_failure(std::panic::catch_unwind(std::panic::AssertUnwindSafe(act)))
+    }
+    for kind in ViewportKind::ALL {
+        let source = Rc::new(ViewportCallbacks::default());
+        let mut run = RenderTester::mount(kind.over(ObservedViewportOffset::new(source.clone())))
+            .with_size(Size::new(100.0, 100.0))
+            .run_frame();
+        let handle = run
+            .owner()
+            .local_render_invalidation_handle(run.root())
+            .expect("the root is attached");
+
+        source.fail_remove.set(true);
+        assert_eq!(
+            raised(|| kind.rebind(&mut run, None)),
+            "viewport cancellation",
+            "{kind:?}: unbinding"
+        );
+        source.fail_add.set(true);
+        assert_eq!(
+            raised(|| kind.rebind(&mut run, Some(handle.clone()))),
+            "viewport registration",
+            "{kind:?}: binding"
+        );
+        kind.rebind(&mut run, Some(handle));
+        run.pump();
+
+        source.fail_drop.set(true);
+        let next = Rc::new(ViewportCallbacks::default());
+        assert_eq!(
+            raised(|| kind.replace_offset(&mut run, ObservedViewportOffset::new(next.clone()))),
+            "viewport offset drop",
+            "{kind:?}: replacing"
+        );
+        assert!(
+            run.pump().painted,
+            "{kind:?}: the offset that took its place is laid out"
+        );
+
+        // A registration that fails and cannot be taken back leaves its callback on the offset.
+        let stuck = Rc::new(ViewportCallbacks::default());
+        stuck.fail_add.set(true);
+        stuck.fail_remove.set(true);
+        assert_eq!(
+            raised(|| kind.replace_offset(&mut run, ObservedViewportOffset::new(stuck.clone()))),
+            "viewport registration",
+            "{kind:?}: replacing with one that refuses the callback"
+        );
+        run.pump();
+        let left: Vec<_> = stuck.callbacks.borrow().clone();
+        assert_eq!(left.len(), 1, "{kind:?}: premise: the callback stayed");
+        for callback in left {
+            callback();
+        }
+        assert!(
+            !run.pump().painted,
+            "{kind:?}: a callback of a refused registration wakes nothing"
         );
     }
 }
@@ -18634,6 +18768,14 @@ fn family_viewport() {
                 harness_viewport_owner_release_cancels_offset_callbacks,
             ),
             (
+                "viewport_subscribes_while_it_is_bound",
+                harness_viewport_subscribes_while_it_is_bound,
+            ),
+            (
+                "viewport_reports_what_its_offset_raises",
+                harness_viewport_reports_what_its_offset_raises,
+            ),
+            (
                 "viewport_replacement_finishes_subscription_migration_after_failure",
                 harness_viewport_replacement_finishes_subscription_migration_after_failure,
             ),
@@ -18697,6 +18839,10 @@ fn family_single_child_viewport() {
             (
                 "single_child_viewport_publishes_what_its_cache_reaches",
                 single_child_viewport::harness_single_child_viewport_publishes_what_its_cache_reaches,
+            ),
+            (
+                "single_child_viewport_describes_its_configuration",
+                single_child_viewport::harness_single_child_viewport_describes_its_configuration,
             ),
         ],
     );

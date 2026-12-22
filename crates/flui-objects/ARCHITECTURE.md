@@ -221,7 +221,9 @@ cancels, subscribes and retires outgoing ownership through `FirstPanic`.
 Since callback identity is available before registration, even an unacknowledged
 registration can attempt cancellation. After a failure, outgoing ownership is
 destroyed under the same `FirstPanic` containment (ADR-0281 §3).
-`harness_viewport_owner_release_cancels_offset_callbacks` and
+`harness_viewport_owner_release_cancels_offset_callbacks`,
+`harness_viewport_subscribes_while_it_is_bound`,
+`harness_viewport_reports_what_its_offset_raises` and
 `harness_viewport_replacement_finishes_subscription_migration_after_failure`
 cover the three viewport types, competing failures, stale callbacks and recovery.
 
