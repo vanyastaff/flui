@@ -630,8 +630,11 @@ trait depends on `flui-platform` instead.
   directories (ADR-0151 §10).** Each holds its model beside one file per
   platform, and the four are features: a platform file names only its own model,
   `owner/`, `version/` and other features' models. The models are
-  `clipboard::patience` (the schedule on which the Win32 clipboard tries
-  again to open a clipboard another process holds), `drag::offers` (the offer table every data-transfer source mints its
+  `clipboard::lane` (the queue of a clipboard that a thread of its own serves:
+  Win32's and the Apple hosts'), `clipboard::patience` (the schedule on which
+  the Win32 clipboard tries again to open a clipboard another process holds),
+  `clipboard::cf_html` (the form HTML takes on Windows, in the clipboard and in
+  a drag), `drag::offers` (the offer table every data-transfer source mints its
   ids in, `TransferUri`,
   a URI list as the hosts that read paths or URIs write it, and what a media
   type offers and its bytes carry, shared
@@ -3213,7 +3216,8 @@ apartment and the message-only windows are unchanged.
 
 Every `WindowsClipboard` read and write is a request to one `flui-clipboard`
 thread per process (ADR-0337 §3), started with the first request and never
-stopped. The owner thread only queues, into a channel bounded at
+stopped. The owner thread only queues, into the queue the Apple hosts' pasteboard
+thread serves from too (`clipboard::lane`), bounded at
 `MAX_WAITING` requests and `MAX_QUEUED_BYTES` of write text (a write that comes
 to an empty queue is taken whatever its size); a request past either is refused
 `Unavailable` at once. The thread
@@ -3224,8 +3228,8 @@ answers what the write left. Each answer goes to its request's resolver after
 the clipboard is closed again. A read whose readers all went away is still
 performed: a handle's shared read waits for it whatever its readers do. A
 request's patience to open counts from its turn; the wait for its turn is
-bounded apart (`clipboard::patience::LONGEST_QUEUED`), past which it answers
-`Timeout`. Waiting is a state of its own (`patience::Waiting`), which the turn
+bounded apart (`clipboard::lane::LONGEST_QUEUED`), past which it answers
+`Timeout`. Waiting is a state of its own (`lane::Queued`), which the turn
 consumes: a request attempting is never measured against the bound again.
 That bounds the turn, not the answer: a request whose turn comes
 just inside it still waits its own call to Win32, so the worst case is
@@ -3244,12 +3248,11 @@ just inside it still waits its own call to Win32, so the worst case is
   drop, its channel closes and every later request answers `Gone`, as every
   request does when the thread could not start. A full queue answers
   `Unavailable`, worth a retry.
-- **A write is made before the clipboard is emptied.** Every format's global
-  memory is allocated and filled first, the text encoded into it directly, so
-  a write that cannot be made leaves the clipboard as it was; after
-  `EmptyClipboard` only `SetClipboardData` itself can fail, which leaves the
-  clipboard without text.
-
+- **A write is made before the clipboard is emptied.** Every format is
+  registered and its global memory allocated and filled first, the text encoded
+  into it directly, so a write that cannot be made whole leaves the clipboard as
+  it was; after `EmptyClipboard` only `SetClipboardData` itself can fail, which
+  leaves the clipboard with what went before the refused format.
 - **Two waits are another process's.** `OpenClipboard` fails while another
   window holds the clipboard (clipboard managers and `rdpclip.exe` open it
   after every change): the request tries again on `clipboard::patience`'s
@@ -6117,7 +6120,7 @@ target's `Drop` does. A source that serves longer says so
 returns, and the operation ends, with the drop's effect, on a thread of its own
 once the target concluded the drop and the last read let go of the object. For
 any other source `Drop` waits for the requests made from inside its event, at
-most `reads::READ_TIMEOUT`, in `CoWaitForMultipleHandles` with the thread's
+most `host::TRANSFER_TIMEOUT`, in `CoWaitForMultipleHandles` with the thread's
 messages dispatched and under the owner window's modal pacing (next), so windows
 keep drawing; a request made later is served as long as the source still
 answers. `drag::windows::foreign::tests` run both kinds of source from a thread
@@ -6521,11 +6524,11 @@ reads such content:
   the limit and at most two at once: the UTF-8 array Java encodes (`FluiView.utf8`), the bytes JNI
   copies out of it, and the shared text the answer holds.
 - **A drop's reads have places and deadlines.** On Android and Windows each read of a drop another
-  application serves runs on a thread of its own, at most `reads::MAX_READS` at once
-  (`host::MAX_PROVIDER_READS`) and `reads::MAX_WAITING` waiting, past which a request is `Busy`
+  application serves runs on a thread of its own, at most `host::MAX_TRANSFERS` at once
+  and `host::MAX_WAITING_TRANSFERS` waiting, past which a request is `Busy`
   (`drag::reads`, with no OS call, so every host checks it; the host names what a read calls and how
   one is stopped, `ReadSource`). A request is answered `SourceGone` when its offer retires first and
-  `TimedOut` `reads::READ_TIMEOUT` after it was asked for, its wait for a place included (a waiting
+  `TimedOut` `host::TRANSFER_TIMEOUT` after it was asked for, its wait for a place included (a waiting
   request times out where it waits). Its read is then stopped by a cancel worker, so neither the
   owner thread nor the watch over the deadlines waits on the source, and keeps its place until its
   thread is out of the source: a source that never answers holds four threads. A thread that cannot
@@ -6554,7 +6557,7 @@ reads such content:
   start). The poll wakes for the earliest deadline (`LoopTurn::open_deadline`). One worker runs
   while it keeps up; `ContentProvider.openFile` ignores the cancellation unless a provider
   overrides it, so once every worker is inside an abandoned open, a job waiting starts another, up
-  to `MAX_WORKERS` (`host::MAX_PROVIDER_READS`, the bound of the drop reads too); past them the
+  to `host::MAX_TRANSFERS`, the bound of the drop reads too; past them the
   jobs are refused at their own deadlines. What a worker finishes after the platform retired it
   drops itself. An intent is heard after the trim levels `FluiHost` queued in the same turn: a
   trim level never waits for another application's provider.

@@ -30,7 +30,7 @@
 //!   the old one first means the new one). A concealed write never goes
 //!   out through a source without the hint: where the compositor keeps
 //!   such a source, the write is not put on the clipboard, with a warning. Each `send` is written by a thread of its own, at most
-//!   [`MAX_WRITERS`] at once, from the text encoded once per form;
+//!   [`MAX_TRANSFERS`] at once, from the text encoded once per form;
 //!   `cancelled` (another client took the selection) ends that seat's
 //!   ownership.
 //! - **No input in focus.** A write with no user input in focus to set it
@@ -76,20 +76,13 @@ use crate::host::{
     ExpiredClear, ExpiredEntry, MAX_TEXT, NativeClipboard, NativePrimarySelection,
     admit_payload_bytes, admit_text, owned_text,
 };
+use crate::host::{MAX_TRANSFERS, TRANSFER_TIMEOUT};
 use crate::owner::linux::wayland::{LastInput, SeatInput, WaylandClipboard, WaylandState};
 use crate::transfer::linux::wayland::pipe::{self, PipeError};
 use crate::transfer::linux::wayland::{DataDevices, DeviceListener, OfferTold};
 
 mod primary;
 mod reads;
-
-/// How long a read waits for the selection's owner to write its text, and a
-/// write for the reader to take it. An owner that hangs answers nothing.
-const TRANSFER_TIMEOUT: Duration = Duration::from_secs(5);
-/// The most `send`s the application answers at once. Each holds a thread
-/// until its reader has the text or the deadline passes; a client asking
-/// faster than it reads is answered with nothing past this.
-const MAX_WRITERS: usize = 4;
 
 /// Additional non-text MIME representations carried by a Wayland clipboard write.
 type ExtraPayloads = Arc<[(String, Arc<[u8]>)]>;
@@ -464,7 +457,7 @@ impl SeatClipboard {
     pub(crate) fn new(last_input: LastInput, devices: DataDevices) -> Self {
         let shared = Rc::new(Shared {
             state: RefCell::default(),
-            writers: pipe::Writers::new(MAX_WRITERS),
+            writers: pipe::Writers::new(MAX_TRANSFERS),
         });
         let listener: rc::Weak<Shared> = Rc::downgrade(&shared);
         devices.listen(listener);
@@ -1071,7 +1064,7 @@ impl Dispatch<WlDataSource, SourceData> for WaylandState {
                     return;
                 };
                 let Some(permit) = clipboard.shared.writers.permit() else {
-                    tracing::debug!("a clipboard request past {MAX_WRITERS} at once was refused");
+                    tracing::debug!("a clipboard request past {MAX_TRANSFERS} at once was refused");
                     return;
                 };
                 let spawned = std::thread::Builder::new()

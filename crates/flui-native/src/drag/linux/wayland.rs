@@ -26,7 +26,7 @@
 //! - **Fetching.** A request asks the offer to write the representation's
 //!   type into a pipe (`receive`), which a thread of its own reads, bounded
 //!   by the request's limit and [`TRANSFER_TIMEOUT`]. At most
-//!   [`MAX_FETCHES`] read at once and more wait their turn; a fetch whose
+//!   [`MAX_TRANSFERS`] read at once and more wait their turn; a fetch whose
 //!   offer retires answers [`TransferError::SourceGone`] at once, and keeps
 //!   its place until the loop's turn after its thread ends. The thread only
 //!   reads: it hands its outcome back (`SourceGone` if it unwinds first) and
@@ -55,7 +55,6 @@ use std::rc::{self, Rc};
 use rustc_hash::FxHashMap;
 use std::os::fd::AsFd as _;
 use std::sync::Arc;
-use std::time::Duration;
 
 use flui_foundation::geometry::Point;
 use flui_foundation::panic::{FirstPanic, discard_payload};
@@ -76,24 +75,13 @@ use wayland_client::protocol::wl_seat::WlSeat;
 use web_time::Instant;
 
 use crate::drag::offers::{Kind, OfferTable, representations, too_large};
+use crate::host::{MAX_TRANSFERS, MAX_WAITING_TRANSFERS, TRANSFER_TIMEOUT};
 use crate::owner::linux::wayland::{DragWindow, LastInput, WaylandDrag};
 use crate::owner::window_delivery::WindowDelivery;
 use crate::transfer::linux::wayland::pipe::{self, PipeError};
 use crate::transfer::linux::wayland::{DataDevices, DragListener, DragWire, OfferTold};
 
 mod source;
-
-/// How long a fetch waits for the source to write its answer.
-const TRANSFER_TIMEOUT: Duration = Duration::from_secs(5);
-
-/// The most fetches reading at once, a thread each; more wait.
-/// At most this many fetches run at once on a seat; more wait in `waiting`.
-const MAX_FETCHES: usize = 4;
-
-/// At most this many requests wait for a fetch slot; a request past this cap
-/// is refused [`TransferError::Busy`]. Dropped requests are pruned before
-/// checking the cap so cancelled waiters do not starve new ones.
-const MAX_WAITING: usize = 64;
 
 /// `wl_data_offer.set_actions` and `finish` exist from version 3.
 const ACTIONS_VERSION: u32 = 3;
@@ -239,7 +227,7 @@ struct State {
     windows: Vec<(WindowId, wayland_client::protocol::wl_surface::WlSurface)>,
     hover: Option<Hover>,
     offers: FxHashMap<DataTransferId, Offer>,
-    /// The fetches reading, at most [`MAX_FETCHES`].
+    /// The fetches reading, at most [`MAX_TRANSFERS`].
     fetches: Vec<Fetch>,
     /// Requests waiting for a fetch to end.
     waiting: VecDeque<Wanted>,
@@ -348,7 +336,7 @@ impl State {
 /// once its pipe is read, posts its ticket and outcome here and wakes the
 /// loop, whose turn answers the request and starts the next waiting fetch
 /// ([`SeatDrag::deliver`]). It holds one outcome per fetch at most, so
-/// [`MAX_FETCHES`]; once the drag is released it keeps none.
+/// [`MAX_TRANSFERS`]; once the drag is released it keeps none.
 struct Fetched {
     /// Wakes the loop, which delivers the outcomes.
     wake: Box<dyn Fn() + Send + Sync>,
@@ -470,7 +458,7 @@ impl DragListener for SeatDrag {
 impl SeatDrag {
     /// Start the waiting requests the fetches have room for.
     fn start_waiting(&self, state: &mut State, after: &mut After) {
-        while state.fetches.len() < MAX_FETCHES {
+        while state.fetches.len() < MAX_TRANSFERS {
             let Some(wanted) = state.waiting.pop_front() else {
                 return;
             };
@@ -545,7 +533,7 @@ impl SeatDrag {
     ) -> Rc<Self> {
         let drag = Rc::new(Self {
             state: RefCell::default(),
-            writers: pipe::Writers::new(source::MAX_WRITERS),
+            writers: pipe::Writers::new(MAX_TRANSFERS),
             fetched: Arc::new(Fetched {
                 wake,
                 mailbox: Mutex::default(),
@@ -1046,7 +1034,7 @@ impl DragTransport for SeatDrag {
                     index: representation,
                 }));
             };
-            // Prune cancelled waiters before enforcing `MAX_WAITING`, dropping
+            // Prune cancelled waiters before enforcing `MAX_WAITING_TRANSFERS`, dropping
             // cancelled completers after the borrow ends (ADR-0287).
             let mut pruned_completers = Vec::new();
             let mut kept = std::collections::VecDeque::with_capacity(state.waiting.len());
@@ -1058,7 +1046,7 @@ impl DragTransport for SeatDrag {
                 }
             }
             state.waiting = kept;
-            let busy = state.waiting.len() >= MAX_WAITING;
+            let busy = state.waiting.len() >= MAX_WAITING_TRANSFERS;
             let request = if busy {
                 TransferRequest::ready(Err(TransferError::Busy))
             } else {

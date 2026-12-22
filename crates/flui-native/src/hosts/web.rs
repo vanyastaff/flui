@@ -31,7 +31,7 @@ impl Host for Web {
     type Loop = WebLoop;
     type Window = WebWindow;
     type Displays = WebLoop;
-    type Input = WebLoop;
+    type Input = Absent<position::Input>;
     type Text = WebTextInput;
     type Accessibility = WebAccessibility;
     type Clipboard = WebLoop;

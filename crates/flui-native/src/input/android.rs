@@ -1455,7 +1455,7 @@ use smallvec::SmallVec;
 use crate::{
     input::assembly::{Assembled, ContactRegistry, NativeCancel, NativeClock},
     input::keys::adapter,
-    owner::android::{ActivityInput, AndroidLoop},
+    owner::android::ActivityInput,
     version::gate::android::AndroidApi,
 };
 #[cfg(target_os = "android")]
@@ -1708,20 +1708,6 @@ impl ActivityInput for AndroidInput {
         // normalization for compatibility with supported API21 devices.
         let reading = scroll_factors(app, api).ok();
         self.scroll_factors.lock().observe(reading);
-    }
-}
-
-/// The input position of the Android host's table: the loop answers it.
-#[cfg(target_os = "android")]
-impl crate::host::Input<AndroidLoop> for AndroidLoop {
-    fn keyboard_layout(_: &AndroidLoop) -> String {
-        // Android reports no keyboard layout identifier: empty means unknown.
-        String::new()
-    }
-
-    fn on_keyboard_layout_change(_: &AndroidLoop, callback: Box<dyn FnMut()>) {
-        // Nothing signals a layout change, so the callback is never called.
-        drop(callback);
     }
 }
 
