@@ -111,6 +111,8 @@ pub use app::{
     AppConfig, Application, DiagnosticsProfile, LaunchError, MotionOverride, PointerResampling,
     RootRenderElement, RootRenderView, UnsupportedSystem, run_app,
 };
+#[cfg(feature = "images")]
+pub use app::{WindowIconDecodeError, decode_window_icon};
 pub use flui_engine::{
     DebugOverlays, FrameLatency, GpuBackend, MAX_REGISTERED_PROGRAMS, PresentGrant, PresentedMode,
     ProgramDraws, ProgramUse, SwapMode,

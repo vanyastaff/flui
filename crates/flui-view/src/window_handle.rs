@@ -203,6 +203,18 @@ impl WindowHandle {
         self.submit(WindowCommand::SetTitle(title.into()))
     }
 
+    /// Show `icon` for the window in its title bar, the taskbar and the window
+    /// switcher; `None` gives back the application's own.
+    ///
+    /// # Errors
+    /// [`Unsupported`](flui_platform::AdmissionError::Unsupported) where a
+    /// window has no icon of its own
+    /// ([`WindowCapabilities::sets_icon`](flui_platform::WindowCapabilities::sets_icon));
+    /// otherwise as [`Self::set_title`].
+    pub fn set_icon(&self, icon: Option<flui_platform::WindowIcon>) -> Result<(), SubmitError> {
+        self.submit(WindowCommand::SetIcon(icon))
+    }
+
     /// Move the window's outer top-left corner to a point of a display, in
     /// that display's logical pixels from its top-left corner: a position the
     /// window's [`state`](Self::state) published, or one built on a display of

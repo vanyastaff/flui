@@ -48,9 +48,9 @@ pub(crate) use event_loop::ShownCursor;
 pub(crate) use event_loop::{
     CursorGlobals, DragWindow, FramePointer, LastInput, LiveOutputs, LoopWaker, LoopWindow,
     MAX_OUTPUTS, PresentationTime, SUSPENSION_VERSION, SeatInput, SeatText, SeatWindow,
-    SeatWindowText, TextEvent, TextRecorder, TextWire, WaylandClipboard, WaylandDisplays,
-    WaylandDrag, WaylandHost, WaylandInput, WaylandLoop, WaylandState, WindowSeed, WindowTable,
-    bindable,
+    SeatWindowText, TextEvent, TextRecorder, TextWire, ToplevelIcons, WaylandClipboard,
+    WaylandDisplays, WaylandDrag, WaylandHost, WaylandInput, WaylandLoop, WaylandState, WindowSeed,
+    WindowTable, bindable,
 };
 #[cfg(all(target_os = "linux", feature = "wayland"))]
 pub(crate) use outputs::{OnOutputs, OutputFacts};

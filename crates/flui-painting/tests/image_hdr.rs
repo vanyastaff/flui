@@ -66,6 +66,11 @@ fn bytes(image: &Image) -> &[u8] {
 fn linear_pixel(image: &Image, index: usize) -> [f64; 3] {
     assert_eq!(image.range(), &ImageRange::Hdr);
     assert_eq!(image.pixels(), ImagePixels::Rgba16Float);
+    assert_eq!(
+        image.srgb8_pixels(),
+        None,
+        "HDR light is not clamped to sRGB"
+    );
     let at = index * 8;
     let data = bytes(image);
     std::array::from_fn(|channel| {

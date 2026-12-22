@@ -8,8 +8,9 @@
 //! why not, and the answer is shown under the buttons. On any other system
 //! the example says there is nothing to show.
 //!
-//! Run with: cargo run --example native_window --features native
+//! Run with: cargo run --example native_window --features native,images
 
+use flui::app::{AppConfig, decode_window_icon};
 use flui::native::{NativeWindow, NativeWindowCapability};
 use flui::platform::Unsupported;
 use flui::prelude::*;
@@ -185,6 +186,10 @@ mod system {
     }
 }
 
-fn main() -> Result<(), LaunchError> {
-    run_app(NativeWindowView)
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let icon = decode_window_icon(include_bytes!("../assets/brand/flui.ico"))?;
+    Application::new()
+        .config(AppConfig::new().title("Native window").icon(icon))
+        .run(NativeWindowView)?;
+    Ok(())
 }

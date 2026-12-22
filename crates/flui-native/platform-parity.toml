@@ -400,8 +400,8 @@ note = "Always-on-top (`WindowLevel`) and owned/transient top-level windows (`Wi
 [[group.section.row]]
 id = "window-icon"
 feature = 'Window icon'
-status = { windows = "missing", macos = "na", wayland = "missing", x11 = "missing", ios = "na", android = "na", web = "na", headless = "missing" }
-note = '`WM_SETICON`, `xdg-toplevel-icon`, `_NET_WM_ICON`'
+status = { windows = "partial", macos = "na", wayland = "partial", x11 = "yes", ios = "na", android = "na", web = "na", headless = "yes" }
+note = "`AppConfig::icon`, `WindowOptions::icon` and `WindowCommand::SetIcon` give a window its picture, and each host draws from it every size its window system shows (`WindowIcon::at_side`): Win32 one `WM_SETICON` handle for the caption and one for the taskbar, made again when the window's DPI changes; X11 `_NET_WM_ICON` at an icon theme's sizes; Wayland `xdg-toplevel-icon` at the sizes the compositor announces, for scale 1 and 2, where it has the protocol (`NotOnThisDevice` elsewhere). A window without one shows the executable's icon on Windows and the desktop entry's on Linux. X11 ran against Xvfb and openbox (`a_window_carries_its_icon_at_a_themes_sizes`), Wayland against the scripted compositor (`a_window_shows_its_icon_at_the_sizes_the_compositor_prefers`), and the Win32 handles under Wine. A run on Windows (`a_window_shows_its_icon_at_the_sizes_of_its_dpi`) and one on a Wayland desktop that shows icons (KWin) are owed. macOS and the phones show the application's icon and have none for a window."
 
 [[group.section.row]]
 id = "exclude-a-window-from-screen-capture"

@@ -95,6 +95,9 @@ impl PlatformWindow for X11Window {
                 self.write_title(&title);
                 self.record.borrow_mut().title = title;
             }
+            WindowCommand::SetIcon(icon) => self
+                .write_icon(icon.as_ref())
+                .map_err(|error| ApplyError::failed(error.to_string()))?,
             WindowCommand::SetPosition(at) => self.place(at)?,
             WindowCommand::SetSize(size) => self.resize(size.get())?,
             WindowCommand::SetConstraints(constraints) => {

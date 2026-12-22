@@ -18,6 +18,9 @@
 //! - [`sizing`]: the pure half too: the steps and the proportion a window
 //!   keeps while the user drags its frame, which Win32 has neither of;
 //! - `cursor`: the cursor the window shows and how it holds the pointer;
+//! - `icon`: the icon the window shows, and the one it shows without the
+//!   application's; `pixel_icon`: an icon or a cursor made of pixels, which
+//!   `icon` and `cursor` own;
 //! - `holds`: the window context's grab and `WM_SIZING` handling, over
 //!   `cursor` and `sizing`;
 //! - `window`: [`WindowsWindow`], the handle a host hands out, how it opens
@@ -65,9 +68,13 @@ pub(crate) mod frame_timing;
 mod geometry;
 #[cfg(windows)]
 mod holds;
+#[cfg(windows)]
+pub(crate) mod icon;
 pub(crate) mod limits;
 #[cfg(any(windows, test))]
 pub(crate) mod occlusion;
+#[cfg(windows)]
+mod pixel_icon;
 #[cfg(windows)]
 pub(crate) mod proc;
 #[cfg(any(windows, test))]

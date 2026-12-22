@@ -218,6 +218,7 @@ pub(crate) const fn window_capabilities(
     // Win32 has neither: `WM_SIZING` holds the dragged rectangle (`sizing`).
     capabilities.sets_resize_increments = Emulated;
     capabilities.sets_aspect_ratio = Emulated;
+    capabilities.sets_icon = Native;
     capabilities.cursor_image = Availability::Native;
     // From the frame statistics of the swap chain the renderer presents
     // through, which it hands the surface target before each present.
@@ -617,6 +618,7 @@ impl WindowsWindow {
                 mode: std::cell::Cell::new(NativeMode::Normal),
                 last_size: std::cell::Cell::new(initial_size),
                 cursor: std::cell::RefCell::new(super::cursor::NativeCursor::ARROW),
+                icon: std::cell::RefCell::new(None),
                 pointer_hold: std::cell::Cell::new(None),
                 kept_below: std::cell::Cell::new(false),
                 resize_increments: std::cell::Cell::new(None),
@@ -731,6 +733,14 @@ impl WindowsWindow {
                 Self::recompute_frame(hwnd);
             }
 
+            // Before the window is first seen, so the taskbar never shows
+            // another icon. A window without its icon still opens.
+            if let Some(icon) = options.icon {
+                let shown = this.with_context("icon", |ctx| ctx.show_icon(hwnd, Some(icon)));
+                if let Some(Err(error)) = shown {
+                    tracing::warn!(handle = ?hwnd, %error, "the window opens without its icon");
+                }
+            }
             // The window is still hidden: put it where and in the mode it
             // opens, then show it now, later (first frame) or never (hidden).
             Self::prepare_opening(hwnd, options.mode, normal);
@@ -1698,6 +1708,14 @@ impl PlatformWindow for WindowsWindow {
                     ctx.aspect_ratio.set(ratio);
                 })
                 .ok_or(ApplyError::Closed);
+            }
+            // No fact of the snapshot: nothing to publish.
+            WindowCommand::SetIcon(icon) => {
+                return super::proc::with_window_context(self.hwnd, "set_icon", |ctx| {
+                    ctx.show_icon(self.hwnd, icon)
+                })
+                .ok_or(ApplyError::Closed)?
+                .map_err(ApplyError::Platform);
             }
             other => return Err(crate::window::state::not_carried_out(&other)),
         }

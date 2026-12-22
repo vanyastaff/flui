@@ -530,6 +530,11 @@ impl X11Windows {
             .publish_through_owner(&window, X11Window::publish_at_the_turns_read);
 
         window.write_properties(position, &self.class, &self.process);
+        if let Some(icon) = &options.icon
+            && let Err(error) = window.write_icon(Some(icon))
+        {
+            tracing::warn!(%error, "an X11 window opens without its icon");
+        }
         if opens_in != WindowMode::Normal {
             window.seed_mode(opens_in);
         }

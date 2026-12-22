@@ -261,6 +261,16 @@ this one path (ADR-0151 §9).
   is a fact, `WindowState::backdrop`). A live resize is
   `WindowInteraction::UserResizing`, and `WindowInteraction::is_user` is the one reading of "the
   user changed it".
+- **An icon is one picture, and a host shows it at no size it did not draw.** `WindowIcon`
+  holds square `IconImage`s of straight-alpha sRGB pixels, no side twice, each checked where it
+  is built (`1..=IconImage::MAX_SIDE`, sides before pixels); `at_side` answers any size, as
+  drawn or as the mean of the area each pixel covers in linear light, weighted by alpha, since a
+  window system that scales an icon itself drops its thin lines
+  (`a_reduced_pixel_is_the_mean_of_the_area_it_covers`). A host asks for the sizes its window
+  system shows and works from `within` the largest of them. `WindowOptions::icon` and
+  `SetIcon(Some)`/`SetIcon(None)` are admitted against `sets_icon`; without an icon a window
+  shows the application's own (the executable's, the desktop entry's). The icon is no snapshot
+  fact: no window system changes it under the application.
 - **A window is opened with its handler (ADR-0254 §4).** `WindowHandler` has
   one required method per obligation (`input`, `state_changed`,
   `frame_requested`, `close_requested`, `closed`, `surface_changed`) and no
