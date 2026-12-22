@@ -7,7 +7,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
-use accesskit::NodeId;
+use accesskit::{Affine, NodeId};
 use accesskit_consumer::{
     FilterResult, NodeRef, Tree, TreeChangeHandler, common_filter_with_root_exception as filter,
 };
@@ -185,6 +185,14 @@ impl Published {
             } else {
                 assert_eq!(told, node);
             }
+        }
+
+        for node in self.held.values() {
+            assert_ne!(
+                node.transform(),
+                Some(&Affine::IDENTITY),
+                "a node in its parent's space names none"
+            );
         }
 
         let mut kept = Registered::default();
@@ -611,5 +619,126 @@ fn a_retry_after_the_content_moved_back_tells_nothing_of_where_it_was() {
     for scrolled in [0.0, 300.0] {
         show_rows(&mut published, 0..30, scrolled);
         published.deliver();
+    }
+}
+
+/// A hidden row a reader's focus is on is next to its neighbours until the
+/// focus leaves it, which moves nothing.
+#[test]
+fn a_hidden_row_is_left_out_once_it_loses_the_focus() {
+    let mut published = Published::new();
+    show_rows(&mut published, 0..12, 25.0);
+    published.deliver();
+    let id = published.id(FIRST_ROW + 5);
+    for focused in [true, false, true, false] {
+        let mut row = row(5);
+        row.config_mut().set_hidden(true);
+        row.config_mut().set_focused(focused);
+        drop(published.owner.tree_mut().replace_over(id, row, &[]));
+        published.deliver();
+    }
+}
+
+/// The edges of a list that scrolls across are its sides, for its last child
+/// too, alone in the window past the end.
+#[test]
+fn a_list_scrolled_across_tells_of_the_children_at_its_sides() {
+    let across =
+        |rect: Rect<f64>| Rect::from_ltwh(rect.top(), rect.left(), rect.height(), rect.width());
+    let list = |scrolled: f64| {
+        let mut list = list(0.0, scrolled);
+        list.set_origin(Offset::new(-scrolled, 0.0));
+        list.set_rect(across(list.rect()));
+        list
+    };
+    let mut published = Published::new();
+    let tree = published.owner.tree_mut();
+    let columns: Vec<SemanticsId> = (0..12)
+        .map(|index| {
+            let mut column = row(index);
+            column.set_rect(across(column.rect()));
+            tree.insert(column)
+        })
+        .collect();
+    let over = tree.insert_over(list(0.0), &columns);
+    let root = tree.insert_over(node(ROOT, "page"), &[over]);
+    tree.set_root(Some(root));
+    published.deliver();
+    for scrolled in [30.0, 170.0, 400.0, 560.0, 395.0, 0.0] {
+        let tree = published.owner.tree_mut();
+        drop(tree.replace_over(over, list(scrolled), &columns));
+        let (_, whole) = published.deliver();
+        assert!(!whole, "nothing was added");
+    }
+}
+
+/// A row under a group in a group, which a reader looks through both, is next
+/// to its neighbours in the list: one that moves away takes them out of reach.
+#[test]
+fn a_row_that_moves_under_nested_groups_changes_the_reach_of_the_next() {
+    let mut published = Published::new();
+    let tree = published.owner.tree_mut();
+    let rows: Vec<SemanticsId> = (0..12).map(|index| tree.insert(row(index))).collect();
+    let group = |render| {
+        let mut group = SemanticsNode::new().with_source_render_id(RenderId::new(render));
+        group.set_rect(Rect::from_ltwh(0.0, 0.0, 300.0, 600.0));
+        group
+    };
+    let inner = tree.insert_over(group(3), &rows);
+    let outer = tree.insert_over(group(4), &[inner]);
+    let over = tree.insert_over(list(0.0, 25.0), &[outer]);
+    let root = tree.insert_over(node(ROOT, "page"), &[over]);
+    tree.set_root(Some(root));
+    published.deliver();
+    for top in [5_000.0, 200.0] {
+        let mut moved = row(4);
+        moved.set_rect(Rect::from_ltwh(0.0, top, 300.0, ROW_HEIGHT));
+        drop(published.owner.tree_mut().replace_over(rows[4], moved, &[]));
+        let (sent, _) = published.deliver();
+        assert!(sent.contains(&"row 5".to_owned()), "{sent:?}");
+    }
+}
+
+/// A row next to one that touches an edge may be in reach or not by the
+/// adapter's own arithmetic, so it is told of with each update of its list.
+#[test]
+fn a_row_the_adapter_judges_for_itself_is_sent_each_time() {
+    let mut published = Published::new();
+    show_rows(&mut published, 0..12, ROW_HEIGHT);
+    published.deliver();
+    for (scrolled, touches) in [(ROW_HEIGHT, true), (ROW_HEIGHT + 5.0, false)] {
+        for time in ["on its way", "at rest", "at rest still"] {
+            show_rows(&mut published, 0..12, scrolled);
+            let (sent, _) = published.deliver();
+            // Row 5 touches the lower edge, next to row 4 in the window.
+            assert!(
+                touches == sent.contains(&"row 6".to_owned()) || time == "on its way",
+                "{time} at {scrolled}: {sent:?}"
+            );
+        }
+    }
+}
+
+/// A rect with one side that is not finite has no area for the adapter.
+#[test]
+fn a_rect_with_a_side_that_is_not_finite_has_no_area() {
+    for side in 0..4 {
+        let mut sides = [0.0, 0.0, 300.0, ROW_HEIGHT];
+        sides[side] = f64::NAN;
+        let [left, top, right, bottom] = sides;
+        let mut published = Published::new();
+        show_rows(&mut published, 0..1, 0.0);
+        let id = published.id(FIRST_ROW);
+        let mut row = row(0);
+        row.set_rect(Rect::new(left, top, right, bottom));
+        let identity = row.accessibility_id().expect("it has a source");
+        drop(published.owner.tree_mut().replace_over(id, row, &[]));
+        published.owner.flush();
+        let bounds = published.received.borrow()[0]
+            .nodes
+            .iter()
+            .find(|(id, _)| id.0 == identity.as_u64())
+            .and_then(|(_, node)| node.bounds());
+        assert_eq!(bounds, Some(accesskit::Rect::ZERO), "side {side}");
     }
 }

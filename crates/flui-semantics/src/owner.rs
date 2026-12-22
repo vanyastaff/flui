@@ -2764,6 +2764,65 @@ mod tests {
         assert!(examined(10, false, &shift) > 10, "the row and its siblings");
     }
 
+    /// The table of what was told holds the nodes past an edge the adapter has
+    /// and no other, so a list does not leave there each row it let go,
+    /// whichever way the adapter heard of it.
+    #[test]
+    fn a_row_that_is_gone_or_in_reach_leaves_nothing_in_the_table_of_reach() {
+        let place = |top: f64, height: f64| {
+            flui_foundation::geometry::Rect::from_ltwh(0.0, top, 100.0, height)
+        };
+        let publishes: [(&str, fn(&mut SemanticsOwner)); 3] = [
+            ("change by change", |owner| {
+                owner.flush();
+            }),
+            ("whole", |owner| {
+                let root = owner.root().expect("the tree has a root");
+                assert!(owner.get_mut(root).is_some(), "which any edge may leave by");
+                owner.flush();
+            }),
+            ("to a new adapter", |owner| {
+                owner.set_callback(Rc::new(|_: &crate::TreeUpdate| {}));
+            }),
+        ];
+        for (how, publish) in publishes {
+            for gone in [true, false] {
+                let mut owner = SemanticsOwner::new(Rc::new(|_: &crate::TreeUpdate| {}));
+                let mut rows = Vec::new();
+                for (render, top) in (3..13).zip((0..).map(|index| f64::from(index) * 20.0)) {
+                    let mut row = SemanticsNode::new().with_source_render_id(RenderId::new(render));
+                    row.config_mut().set_label("row");
+                    row.set_rect(place(top, 20.0));
+                    rows.push(owner.insert(row));
+                }
+                let list = |height: f64| {
+                    let mut list = SemanticsNode::new().with_source_render_id(RenderId::new(2));
+                    list.config_mut().set_label("list");
+                    list.set_rect(place(0.0, height));
+                    list.set_clips_children(true);
+                    list
+                };
+                let tree = owner.tree_mut();
+                let over = tree.insert_over(list(20.0), &rows);
+                let root = SemanticsNode::new().with_source_render_id(RenderId::new(1));
+                let root = tree.insert_over(root, &[over]);
+                tree.set_root(Some(root));
+                owner.flush();
+                assert!(!owner.reach.is_empty(), "rows lie past the edge");
+
+                if gone {
+                    for &row in &rows {
+                        drop(owner.remove(row));
+                    }
+                } else {
+                    drop(owner.tree_mut().replace_over(over, list(200.0), &rows));
+                }
+                publish(&mut owner);
+                assert!(owner.reach.is_empty(), "{how}, gone: {gone}");
+            }
+        }
+    }
+
     /// An incremental flush hands its lists back to the mirror empty, so the
     /// next flush fills what this one grew, and the mirror then holds exactly
     /// the nodes the adapter was given: moved there, not copied.

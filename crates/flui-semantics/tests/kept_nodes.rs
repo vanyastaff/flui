@@ -133,3 +133,23 @@ fn an_origin_that_is_not_finite_is_the_parents() {
         assert_eq!(tree.window_origin(b), Offset::new(3.0, 4.0));
     }
 }
+
+#[test]
+fn a_replaced_node_is_found_by_its_own_identity() {
+    let Chain { mut tree, a, b, .. } = Chain::new();
+    let find = |tree: &SemanticsTree, render: usize| {
+        tree.find_by_accessibility_id(RenderId::new(render).into())
+    };
+    assert!(tree.replace_over(a, node(9), &[]).is_some());
+    assert_eq!((find(&tree, 9), find(&tree, 2)), (Some(a), None));
+    assert!(tree.replace_over(b, node(3), &[]).is_some());
+    assert_eq!(find(&tree, 3), Some(b));
+}
+
+#[test]
+fn a_tree_that_keeps_nothing_is_empty() {
+    let Chain { mut tree, .. } = Chain::new();
+    assert_eq!(tree.take_all_but(&[]).len(), 5);
+    assert_eq!((tree.root(), tree.len()), (None, 0));
+    assert_eq!(tree.find_by_accessibility_id(RenderId::new(1).into()), None);
+}

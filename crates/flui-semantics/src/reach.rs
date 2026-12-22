@@ -213,6 +213,12 @@ impl ReachTable {
         self.told.retain(|&id, _| has(id));
     }
 
+    /// Whether every node the adapter has is in reach and without the flag.
+    #[cfg(test)]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.told.is_empty()
+    }
+
     /// How many nodes the last flush went over to find those that came into
     /// reach.
     #[cfg(any(test, feature = "testing"))]
