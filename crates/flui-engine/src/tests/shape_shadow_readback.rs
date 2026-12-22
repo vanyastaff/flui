@@ -352,8 +352,7 @@ impl Placement {
     }
 }
 
-fn red_channel(canvas: Canvas) -> Vec<u8> {
-    let renderer = crate::tests::support::renderer_or_skip().expect("checked by the caller");
+fn red_channel(renderer: &crate::HeadlessRenderer, canvas: Canvas) -> Vec<u8> {
     let mut builder = SceneBuilder::new();
     builder.add_picture(canvas.finish());
     renderer
@@ -379,7 +378,12 @@ fn white_canvas() -> Canvas {
 /// `MaskFilter::blur(Normal)` under a conformal placement, and through
 /// `Canvas::draw_shadow` under a non-conformal one (where `MaskFilter` routes
 /// to per-axis path coverage blur, ADR-0455 §2).
-fn render(shape: Shape, sigma: f64, placement: Placement) -> Vec<u8> {
+fn render(
+    renderer: &crate::HeadlessRenderer,
+    shape: Shape,
+    sigma: f64,
+    placement: Placement,
+) -> Vec<u8> {
     let mut canvas = white_canvas();
     placement.apply(&mut canvas);
     if placement.is_conformal() {
@@ -391,7 +395,7 @@ fn render(shape: Shape, sigma: f64, placement: Placement) -> Vec<u8> {
     } else {
         canvas.draw_shadow(&shape.shadow_path(), Color::BLACK, sigma);
     }
-    red_channel(canvas)
+    red_channel(renderer, canvas)
 }
 
 /// Every pixel of `red` farther than `tolerance` from `expected` of it, as
@@ -457,9 +461,9 @@ const MIXED_CORNERS: [Corner; 4] = [circular(12.0), SHARP, elliptical(16.0, 6.0)
 /// `rowIntegratedCoverage` fails the four-corner cards.
 #[test]
 fn shape_blurs_match_the_convolution_of_each_shape() {
-    if crate::tests::support::renderer_or_skip().is_none() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
-    }
+    };
     let turned_scaled = Placement {
         turn: 30.0_f64.to_radians(),
         scale: (1.5, 0.75),
@@ -579,7 +583,7 @@ fn shape_blurs_match_the_convolution_of_each_shape() {
     ];
     let mut failures = Vec::new();
     for (name, shape, sigma, placement) in cases {
-        let red = render(shape, sigma, placement);
+        let red = render(&renderer, shape, sigma, placement);
         let far = blur_departures(&red, shape, sigma, placement, TOLERANCE);
         if !far.is_empty() {
             failures.push((name, far.len(), far[..far.len().min(4)].to_vec()));
@@ -611,15 +615,15 @@ fn shape_blurs_match_the_convolution_of_each_shape() {
 /// moves this shear's frame by 3 percent and still passes.
 #[test]
 fn a_sheared_shape_blurs_within_its_bound() {
-    if crate::tests::support::renderer_or_skip().is_none() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
-    }
+    };
     let shape = Shape::new(40.0, 24.0, circular(6.0));
     let sheared = Placement {
         shear: 0.25,
         ..UPRIGHT
     };
-    let red = render(shape, 4.0, sheared);
+    let red = render(&renderer, shape, 4.0, sheared);
     let far = blur_departures(&red, shape, 4.0, sheared, SHEAR_TOLERANCE);
     assert!(
         far.is_empty(),
@@ -637,16 +641,16 @@ fn a_sheared_shape_blurs_within_its_bound() {
 /// the inside 0.27 percent, a level of 255.
 #[test]
 fn a_point_deep_inside_a_blurred_shape_is_covered_fully() {
-    if crate::tests::support::renderer_or_skip().is_none() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
-    }
+    };
     let sigma = 4.0;
     for shape in [
         Shape::new(100.0, 60.0, elliptical(50.0, 30.0)),
         Shape::new(100.0, 60.0, circular(20.0)),
         Shape::new(100.0, 60.0, SHARP),
     ] {
-        let red = render(shape, sigma, UPRIGHT);
+        let red = render(&renderer, shape, sigma, UPRIGHT);
         let inside = departures(&red, 0.0, |x, y| {
             let (qx, qy) = UPRIGHT.unturned(x as f64, y as f64);
             shape.contains_by(5.0 * sigma, qx, qy).then_some(0.0)
@@ -667,6 +671,84 @@ fn a_point_deep_inside_a_blurred_shape_is_covered_fully() {
     }
 }
 
+/// Four sigma from every corner along one axis a rounded shape blurs as the box of its size,
+/// within a level of 255, and nearer a corner its arc still shows, within [`TOLERANCE`] of the
+/// convolution: a shape with one large corner at each of the four places, a rounded rectangle and
+/// a superellipse at sigma 8, and a card turned a quarter at a scale of 2.
+///
+/// Red-check: the box drawn at zero sigma from the corners fails the rounded rectangle, and a
+/// corner left out of the largest radius fails the shape with its corner there.
+#[test]
+fn a_rounded_shape_blurs_as_its_box_away_from_its_corners() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let one_corner = |place: usize| {
+        let mut corners = [SHARP; 4];
+        corners[place] = elliptical(30.0, 24.0);
+        (Shape::corners(120.0, 100.0, corners), 4.0, UPRIGHT)
+    };
+    let turned_doubled = Placement {
+        scale: (2.0, 2.0),
+        ..QUARTER_TURN
+    };
+    let cases = [
+        one_corner(0),
+        one_corner(1),
+        one_corner(2),
+        one_corner(3),
+        (Shape::new(116.0, 100.0, circular(12.0)), 8.0, UPRIGHT),
+        (Shape::superellipse(116.0, 100.0, 12.0), 8.0, UPRIGHT),
+        (Shape::new(58.0, 50.0, circular(6.0)), 3.0, turned_doubled),
+    ];
+    for (shape, sigma, placement) in cases {
+        let device_sigma = sigma * placement.sigma_scale();
+        let drawn_shape = shape.scaled(placement.scale.0, placement.scale.1);
+        let widest = |radius: fn(Corner) -> f64| {
+            drawn_shape
+                .corners
+                .map(radius)
+                .into_iter()
+                .fold(0.0, f64::max)
+        };
+        let reach_x = drawn_shape.width * 0.5 - widest(|arc| arc.rx) - 4.0 * device_sigma;
+        let reach_y = drawn_shape.height * 0.5 - widest(|arc| arc.ry) - 4.0 * device_sigma;
+        assert!(
+            reach_x > 1.0 && reach_y > 1.0,
+            "precondition: {shape:?} has pixels away from its corners along both axes"
+        );
+        let past_reach = |x: usize, y: usize| {
+            let (qx, qy) = placement.unturned(x as f64, y as f64);
+            qx.abs() > reach_x && qy.abs() > reach_y
+        };
+        let red = render(&renderer, shape, sigma, placement);
+        let unlike_box = departures(&red, 1.0, |x, y| {
+            let (half_w, half_h) = (shape.width * 0.5, shape.height * 0.5);
+            let lit = box_coverage(placement, half_w, half_h, sigma, x, y);
+            (!past_reach(x, y)).then_some(255.0 * (1.0 - lit))
+        });
+        assert!(
+            unlike_box.is_empty(),
+            "{shape:?}: {} pixels away from the corners are not the box's, first (x, y, drawn, \
+             box): {:?}",
+            unlike_box.len(),
+            &unlike_box[..unlike_box.len().min(4)]
+        );
+        // Every other pixel of every other row: an arc drawn wrong spans several of each.
+        let far = departures(&red, TOLERANCE, |x, y| {
+            (past_reach(x, y) && x % 2 == 0 && y % 2 == 0)
+                .then(|| 255.0 * (1.0 - placement.blurred_coverage(shape, sigma, x, y)))
+        });
+        assert!(
+            far.is_empty(),
+            "{shape:?}: {} pixels near a corner past the tolerance, first (x, y, drawn, \
+             convolution): {:?}",
+            far.len(),
+            &far[..far.len().min(4)]
+        );
+    }
+}
+
 /// An inset shadow lights its hole by the hole's convolution: inside a white
 /// card with four different corners, a black inset shadow offset by (4, 3)
 /// with a spread of 3 and sigma 4 is the convolution of the hole (the card
@@ -678,9 +760,9 @@ fn a_point_deep_inside_a_blurred_shape_is_covered_fully() {
 /// dropped, fails the upright card.
 #[test]
 fn an_inset_shadow_lights_its_hole_by_its_convolution() {
-    if crate::tests::support::renderer_or_skip().is_none() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
-    }
+    };
     let (spread, sigma, offset) = (3.0, 4.0, (4.0, 3.0));
     let card = Shape::corners(
         72.0,
@@ -714,7 +796,7 @@ fn an_inset_shadow_lights_its_hole_by_its_convolution() {
             spread,
             Color::BLACK,
         );
-        let red = red_channel(canvas);
+        let red = red_channel(&renderer, canvas);
         let far = departures(&red, TOLERANCE, |x, y| {
             let (qx, qy) = placement.unturned(x as f64, y as f64);
             card.contains_by(1.5, qx, qy)
@@ -744,9 +826,9 @@ fn an_inset_shadow_lights_its_hole_by_its_convolution() {
 /// the four-corner card.
 #[test]
 fn a_quarter_turn_turns_the_shadow() {
-    if crate::tests::support::renderer_or_skip().is_none() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
-    }
+    };
     let sigma = 6.0;
     let side = SIDE as usize;
     for shape in [
@@ -759,8 +841,8 @@ fn a_quarter_turn_turns_the_shadow() {
             [circular(8.0), SHARP, elliptical(14.0, 5.0), circular(3.0)],
         ),
     ] {
-        let upright = render(shape, sigma, UPRIGHT);
-        let turned = render(shape.quarter_turned_back(), sigma, QUARTER_TURN);
+        let upright = render(&renderer, shape, sigma, UPRIGHT);
+        let turned = render(&renderer, shape.quarter_turned_back(), sigma, QUARTER_TURN);
         let moved: Vec<(usize, usize, u8, u8)> = (0..side * side)
             .filter(|&index| {
                 (i32::from(upright[index]) - i32::from(turned[index])).abs() > TURN_TOLERANCE
@@ -856,8 +938,7 @@ fn black_canvas(placement: Placement) -> Canvas {
 }
 
 /// The RGBA pixels of `canvas`'s frame.
-fn rgba(canvas: Canvas) -> Vec<[u8; 4]> {
-    let renderer = crate::tests::support::renderer_or_skip().expect("checked by the caller");
+fn rgba(renderer: &crate::HeadlessRenderer, canvas: Canvas) -> Vec<[u8; 4]> {
     let mut builder = SceneBuilder::new();
     builder.add_picture(canvas.finish());
     renderer
@@ -884,9 +965,9 @@ fn rgba(canvas: Canvas) -> Vec<[u8; 4]> {
 /// the turned squashed rectangle's blur.
 #[test]
 fn a_shaded_shape_keeps_its_mask_blur() {
-    if crate::tests::support::renderer_or_skip().is_none() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
-    }
+    };
     let sigma = 6.0;
     let gradient = flui_painting::paint::Shader::simple_linear(
         Offset::new(-20.0, 0.0),
@@ -928,7 +1009,7 @@ fn a_shaded_shape_keeps_its_mask_blur() {
         let mut canvas = white_canvas();
         placement.apply(&mut canvas);
         draw(&mut canvas);
-        let pixels = rgba(canvas);
+        let pixels = rgba(&renderer, canvas);
         let red = pixels.iter().map(|pixel| pixel[0]).collect::<Vec<u8>>();
         let coverage_at = |x: usize, y: usize| {
             if placement.is_conformal() {
@@ -971,7 +1052,7 @@ fn a_shaded_shape_keeps_its_mask_blur() {
                 &mut plain,
                 &Paint::fill(Color::BLACK).with_mask_filter(filter),
             );
-            let plain_red = red_channel(plain);
+            let plain_red = red_channel(&renderer, plain);
             let vs_plain = departures(&red, TOLERANCE, |x, y| {
                 Some(f64::from(plain_red[y * side + x]))
             });
@@ -1011,7 +1092,11 @@ fn a_shaded_shape_keeps_its_mask_blur() {
         rect.rect(),
         &Paint::fill(Color::BLUE).with_mask_filter(filter),
     );
-    let far = rgba_departures(&rgba(shaded_canvas), &rgba(plain_canvas), TOLERANCE as u8);
+    let far = rgba_departures(
+        &rgba(&renderer, shaded_canvas),
+        &rgba(&renderer, plain_canvas),
+        TOLERANCE as u8,
+    );
     assert!(
         far.is_empty(),
         "turned squashed rectangle: {} pixels depart from plain blur, first: {:?}",
@@ -1032,9 +1117,9 @@ fn a_shaded_shape_keeps_its_mask_blur() {
 /// `paint.color` instead of the shader paints it white: each fails.
 #[test]
 fn a_shaded_path_is_its_gradient_times_its_blurred_coverage() {
-    if crate::tests::support::renderer_or_skip().is_none() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
-    }
+    };
     let sigma = 4.0;
     let scaled = Placement {
         scale: (2.0, 0.5),
@@ -1070,7 +1155,7 @@ fn a_shaded_path_is_its_gradient_times_its_blurred_coverage() {
                 .with_shader(gradient)
                 .with_mask_filter(filter),
         );
-        let pixels = rgba(canvas);
+        let pixels = rgba(&renderer, canvas);
 
         // The gradient's position at the device pixel centre, and what lands
         // there.
@@ -1116,6 +1201,7 @@ fn a_shaded_path_is_its_gradient_times_its_blurred_coverage() {
 /// asserts both draw the same pixels within [`TOLERANCE`]: a shader through
 /// the blurred coverage is the plain blurred draw of its colour.
 fn assert_shaded_as_plain(
+    renderer: &crate::HeadlessRenderer,
     name: &str,
     paint: impl Fn(Color) -> Paint,
     shaded: impl Fn(&mut Canvas, &Paint),
@@ -1128,7 +1214,7 @@ fn assert_shaded_as_plain(
     );
     let mut plain_canvas = black_canvas(UPRIGHT);
     plain(&mut plain_canvas, &paint(Color::BLUE));
-    let (shaded, plain) = (rgba(shaded_canvas), rgba(plain_canvas));
+    let (shaded, plain) = (rgba(renderer, shaded_canvas), rgba(renderer, plain_canvas));
     let far = rgba_departures(&shaded, &plain, TOLERANCE as u8);
     assert!(
         far.is_empty(),
@@ -1159,9 +1245,9 @@ fn a_shaded_stroke_keeps_its_blur_past_its_miters() {
     use flui_foundation::geometry::Point;
     use flui_painting::paint::{Path, StrokeJoin};
 
-    if crate::tests::support::renderer_or_skip().is_none() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
-    }
+    };
     let mitred = |width: f64, limit: f64| {
         move |color: Color| {
             Paint::stroke(color, width)
@@ -1172,6 +1258,7 @@ fn a_shaded_stroke_keeps_its_blur_past_its_miters() {
     };
     let rect = Rect::from_ltrb(-24.0, -24.0, 24.0, 24.0);
     assert_shaded_as_plain(
+        &renderer,
         "rectangle",
         mitred(24.0, 4.0),
         |canvas, paint| canvas.draw_rect(rect, paint),
@@ -1182,7 +1269,13 @@ fn a_shaded_stroke_keeps_its_blur_past_its_miters() {
     vee.line_to(Point::new(0.0, 0.0));
     vee.line_to(Point::new(-44.0, 8.0));
     let draw_vee = |canvas: &mut Canvas, paint: &Paint| canvas.draw_path(&vee, paint);
-    assert_shaded_as_plain("acute path", mitred(12.0, 8.0), draw_vee, draw_vee);
+    assert_shaded_as_plain(
+        &renderer,
+        "acute path",
+        mitred(12.0, 8.0),
+        draw_vee,
+        draw_vee,
+    );
 }
 
 /// An oval, a rounded superellipse, a stroked oval and a line drawn through
@@ -1196,9 +1289,9 @@ fn a_shaded_oval_superellipse_and_line_keep_their_blur() {
     use flui_foundation::geometry::Point;
     use flui_painting::paint::Path;
 
-    if crate::tests::support::renderer_or_skip().is_none() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
-    }
+    };
     let fill = |color: Color| Paint::fill(color).with_mask_filter(blur(4.0));
     let stroke =
         |width: f64| move |color: Color| Paint::stroke(color, width).with_mask_filter(blur(4.0));
@@ -1206,18 +1299,21 @@ fn a_shaded_oval_superellipse_and_line_keep_their_blur() {
     let superellipse =
         RSuperellipse::from_rect_circular(Rect::from_ltrb(-30.0, -20.0, 30.0, 20.0), 12.0);
     assert_shaded_as_plain(
+        &renderer,
         "oval",
         fill,
         |canvas, paint| canvas.draw_oval(oval, paint),
         |canvas, paint| canvas.draw_path(&Path::oval(oval), paint),
     );
     assert_shaded_as_plain(
+        &renderer,
         "stroked oval",
         stroke(8.0),
         |canvas, paint| canvas.draw_oval(oval, paint),
         |canvas, paint| canvas.draw_path(&Path::oval(oval), paint),
     );
     assert_shaded_as_plain(
+        &renderer,
         "rounded superellipse",
         fill,
         |canvas, paint| canvas.draw_rsuperellipse(superellipse, paint),
@@ -1226,7 +1322,7 @@ fn a_shaded_oval_superellipse_and_line_keep_their_blur() {
     let draw_line = |canvas: &mut Canvas, paint: &Paint| {
         canvas.draw_line(Point::new(-30.0, 0.0), Point::new(30.0, 0.0), paint);
     };
-    assert_shaded_as_plain("line", stroke(10.0), draw_line, draw_line);
+    assert_shaded_as_plain(&renderer, "line", stroke(10.0), draw_line, draw_line);
 }
 
 /// A circle of radius zero, filled or stroked, through a shader and a mask
@@ -1240,9 +1336,9 @@ fn a_shaded_oval_superellipse_and_line_keep_their_blur() {
 fn a_shaded_circle_of_no_radius_draws_as_without_its_blur() {
     use flui_foundation::geometry::Point;
 
-    if crate::tests::support::renderer_or_skip().is_none() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
-    }
+    };
     let shaded = |paint: Paint| paint.with_shader(flat_shader(Color::BLUE));
     for (name, paint) in [
         ("filled", shaded(Paint::fill(Color::RED))),
@@ -1251,7 +1347,7 @@ fn a_shaded_circle_of_no_radius_draws_as_without_its_blur() {
         let draw = |paint: &Paint| {
             let mut canvas = black_canvas(UPRIGHT);
             canvas.draw_circle(Point::new(0.0, 0.0), 0.0, paint);
-            rgba(canvas)
+            rgba(&renderer, canvas)
         };
         let blurred = draw(&paint.clone().with_mask_filter(blur(4.0)));
         let far = rgba_departures(&blurred, &draw(&paint), 0);
@@ -1274,9 +1370,9 @@ fn a_shaded_circle_of_no_radius_draws_as_without_its_blur() {
 fn a_blurred_line_takes_its_sigma_per_axis() {
     use flui_foundation::geometry::Point;
 
-    if crate::tests::support::renderer_or_skip().is_none() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
-    }
+    };
     let sigma = 3.0;
     let placement = Placement {
         scale: (2.0, 0.5),
@@ -1288,7 +1384,7 @@ fn a_blurred_line_takes_its_sigma_per_axis() {
         Point::new(20.0, 0.0),
         &Paint::stroke(Color::RED, 16.0).with_mask_filter(blur(sigma)),
     );
-    let pixels = rgba(canvas);
+    let pixels = rgba(&renderer, canvas);
     let red = pixels.iter().map(|pixel| pixel[0]).collect::<Vec<u8>>();
     let far = departures(&red, TOLERANCE, |x, y| {
         Some(255.0 * box_coverage(placement, 20.0, 8.0, sigma, x, y))
@@ -1314,9 +1410,9 @@ fn a_blurred_line_takes_its_sigma_per_axis() {
 fn a_wide_path_blur_samples_each_axis_at_its_own_texel() {
     use flui_foundation::geometry::Point;
 
-    if crate::tests::support::renderer_or_skip().is_none() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
-    }
+    };
     let sigma = 4.0;
     let placement = Placement {
         scale: (4.0, 0.5),
@@ -1334,7 +1430,7 @@ fn a_wide_path_blur_samples_each_axis_at_its_own_texel() {
         &path,
         &Paint::fill(Color::RED).with_mask_filter(blur(sigma)),
     );
-    let red = rgba(canvas)
+    let red = rgba(&renderer, canvas)
         .iter()
         .map(|pixel| pixel[0])
         .collect::<Vec<u8>>();
@@ -1369,9 +1465,9 @@ fn a_wide_path_blur_samples_each_axis_at_its_own_texel() {
 fn a_shaded_blur_keeps_its_paint_alpha_and_blend() {
     use flui_painting::paint::BlendMode;
 
-    if crate::tests::support::renderer_or_skip().is_none() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
-    }
+    };
     let sigma = 6.0;
     let shape = Shape::new(40.0, 40.0, SHARP);
     let cases = [
@@ -1404,7 +1500,7 @@ fn a_shaded_blur_keeps_its_paint_alpha_and_blend() {
             );
             UPRIGHT.apply(&mut canvas);
             canvas.draw_rect(shape.rect(), paint);
-            rgba(canvas)
+            rgba(&renderer, canvas)
         };
         let paint = Paint::fill(Color::RED.with_alpha(alpha))
             .with_blend_mode(blend)
@@ -1452,9 +1548,9 @@ fn a_shaded_blur_keeps_its_paint_alpha_and_blend() {
 fn a_blurred_fragment_program_keeps_its_uv_on_its_box() {
     use flui_painting::paint::{FragmentProgram, Shader};
 
-    if crate::tests::support::renderer_or_skip().is_none() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
-    }
+    };
     let program = FragmentProgram::try_new(
         "uv_ramp",
         "fn flui_fragment(_fc: vec2<f32>, uv: vec2<f32>) -> vec4<f32> {
@@ -1472,7 +1568,7 @@ fn a_blurred_fragment_program_keeps_its_uv_on_its_box() {
             .with_shader(Shader::fragment(program.shader()))
             .with_mask_filter(blur(sigma)),
     );
-    let pixels = rgba(canvas);
+    let pixels = rgba(&renderer, canvas);
     let side = SIDE as usize;
     let box_left = CENTRE + left;
     let far = (34..=94_usize)
@@ -1503,9 +1599,9 @@ fn a_blurred_fragment_program_keeps_its_uv_on_its_box() {
 /// (ADR-0463 §2), its green square with it.
 #[test]
 fn a_shaded_blur_under_a_nearly_singular_transform_renders() {
-    if crate::tests::support::renderer_or_skip().is_none() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
-    }
+    };
     let mut canvas = Canvas::new();
     canvas.draw_rect(
         Rect::from_xywh(0.0, 0.0, 16.0, 16.0),
@@ -1521,7 +1617,7 @@ fn a_shaded_blur_under_a_nearly_singular_transform_renders() {
             .with_mask_filter(blur(8.0)),
     );
     canvas.restore();
-    let pixels = rgba(canvas);
+    let pixels = rgba(&renderer, canvas);
     assert_eq!(pixels[SIDE as usize * 8 + 8], [0, 255, 0, 255]);
 }
 
@@ -1533,9 +1629,9 @@ fn a_shaded_blur_under_a_nearly_singular_transform_renders() {
 /// hairline's blur.
 #[test]
 fn a_shaded_blur_of_a_negative_stroke_is_a_hairline() {
-    if crate::tests::support::renderer_or_skip().is_none() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
-    }
+    };
     let draw = |width: f64| {
         let mut paint = Paint::stroke(Color::RED, 1.0)
             .with_shader(flat_shader(Color::BLUE))
@@ -1543,7 +1639,7 @@ fn a_shaded_blur_of_a_negative_stroke_is_a_hairline() {
         paint.stroke_width = width;
         let mut canvas = black_canvas(UPRIGHT);
         canvas.draw_rect(Rect::from_ltrb(-24.0, -24.0, 24.0, 24.0), &paint);
-        rgba(canvas)
+        rgba(&renderer, canvas)
     };
     let hairline = draw(0.0);
     let far = rgba_departures(&draw(-10.0), &hairline, 0);
@@ -1575,9 +1671,9 @@ fn anisotropic_and_sheared_shapes_take_per_axis_mask_sigma() {
     use flui_foundation::geometry::Point;
     use flui_painting::paint::{Path, PathCommand};
 
-    if crate::tests::support::renderer_or_skip().is_none() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
-    }
+    };
     let sigma = 4.0;
     let paint = Paint::fill(Color::RED).with_mask_filter(blur(sigma));
     let squashed = Placement {
@@ -1621,7 +1717,7 @@ fn anisotropic_and_sheared_shapes_take_per_axis_mask_sigma() {
     //    across and 2 down (`box_coverage`).
     let mut rect_canvas = black_canvas(squashed);
     rect_canvas.draw_rect(box_rect, &paint);
-    let rect_red = rgba(rect_canvas)
+    let rect_red = rgba(&renderer, rect_canvas)
         .iter()
         .map(|pixel| pixel[0])
         .collect::<Vec<u8>>();
@@ -1669,7 +1765,11 @@ fn anisotropic_and_sheared_shapes_take_per_axis_mask_sigma() {
             draw_shape(&mut shape_canvas, &paint);
             let mut path_canvas = black_canvas(placement);
             path_canvas.draw_path(path, &paint);
-            let diff = rgba_departures(&rgba(shape_canvas), &rgba(path_canvas), 2);
+            let diff = rgba_departures(
+                &rgba(&renderer, shape_canvas),
+                &rgba(&renderer, path_canvas),
+                2,
+            );
             assert!(
                 diff.is_empty(),
                 "{shape_name} under {placement_name}: {} pixels differ from unhinted path, first: {:?}",

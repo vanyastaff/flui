@@ -173,6 +173,15 @@ fn blurredBoxCoverage(
     if (all(rx <= vec4<f32>(0.0)) || all(ry <= vec4<f32>(0.0))) {
         return blurredRectCoverage(p, b, sigma * SHADOW_SQRT_2);
     }
+    // Four sigma from every corner along one axis the arcs are out of the Gaussian's reach (they
+    // hold 3.2e-5 of its mass), so the shape blurs as its box does.
+    let square = b - vec2<f32>(
+        max(max(rx.x, rx.y), max(rx.z, rx.w)),
+        max(max(ry.x, ry.y), max(ry.z, ry.w)),
+    );
+    if (any(abs(p) + vec2<f32>(4.0 * sigma) <= square)) {
+        return blurredRectCoverage(p, b, sigma * SHADOW_SQRT_2);
+    }
     return rowIntegratedCoverage(p, b, rx, ry, sigma, is_superellipse);
 }
 
