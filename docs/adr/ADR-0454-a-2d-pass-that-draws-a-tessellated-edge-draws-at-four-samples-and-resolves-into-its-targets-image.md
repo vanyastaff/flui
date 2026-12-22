@@ -522,7 +522,7 @@ it stays as it is.
   1.4 ms and 4.5 ms there. A tile frame costs at least the pathless one, so these are upper bounds
   of what the pass costs the sparse frame over the tile: they hold its bar on the RTX 3070 Ti and
   do not settle it on the UHD Graphics 770, for which [ADR-0482](ADR-0482-a-four-sample-pass-is-bounded-to-the-rects-that-hold-its-edges-where-they-cost-less-than-its-target.md)
-  bounds the pass to its edges. The dense frame's bar
+  bounds the pass to its edges and records the bar held. The dense frame's bar
   is not checked: the `3fbc92e64b` and `045982d477` baselines and lavapipe were not run.
 - `path_edges_match_the_coverage_oracle` in `crates/flui-engine/src/tests/path_coverage_readback.rs`:
   a 6x6 px fill, a 300 px fill rotated 17°, a self-intersecting star under even-odd and nonzero,

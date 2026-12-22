@@ -48,7 +48,7 @@ icons in opposite corners cheap, and gives way to option 1 where that is faster.
 
 **The rects.** `EdgeRects::plan` (`replay/edge_rects.rs`) walks the tessellated runs of a pass and
 adds the box of each triangle, resident mesh instance and gradient mesh quad, cut by its scissor,
-to one of at most `EdgeRects::MAX` (4) rects: the one it grows least, or a new one while that is
+to one of at most `EdgeRects::MAX` (4) rects: the one whose area it grows least, or a new one while that is
 cheaper. It stops as soon as the rects cost more than the whole target, so a page full of paths
 pays for a part of the walk. Two rects that cost no less apart are joined.
 
@@ -78,8 +78,8 @@ mesh the cache no longer holds).
 
 ### Consequences
 
-- Good, because a full frame with one 16x16 icon takes 4.5 ms instead of 8.6 ms at 3840x2160 and
-  2.1 ms instead of 3.5 ms at 1920x1080 on a UHD Graphics 770, and 0.59 ms instead of 0.65 ms at
+- Good, because a full frame with one 16x16 icon takes 4.2 ms instead of 7.7 ms at 3840x2160 and
+  2.5 ms instead of 4.1 ms at 1920x1080 on a UHD Graphics 770, and 0.52 ms instead of 0.62 ms at
   3840x2160 on an RTX 3070 Ti (CPU plus GPU).
 - Good, because a four-sample attachment has the size of its edges: 64 x 64 texels for that icon,
   65 536 B in `Rgba8Unorm`, instead of 132 710 400 B at 3840x2160.
@@ -110,16 +110,23 @@ mesh the cache no longer holds).
 
   | Icons | Window | UHD 770: whole, rects, choice | RTX 3070 Ti: whole, rects, choice |
   |---|---|---|---|
-  | one, 16 px | 1280x720 | 2003, 1345, 1305 | 506, 543, 502 |
-  | one, 16 px | 1920x1080 | 3457, 2112, 2053 | 481, 495, 482 |
-  | one, 16 px | 3840x2160 | 8560, 4541, 4453 | 650, 597, 594 |
-  | one, 600 px | 3840x2160 | 7472, 4411, 4426 | 412, 379, 376 |
-  | four corners, 24 px | 1920x1080 | 2975, 1992, 1988 | 330, 378, 328 |
-  | four corners, 24 px | 3840x2160 | 7534, 4296, 4223 | 414, 421, 417 |
-  | 20 in a column, 24 px | 3840x2160 | 7489, 4197, 4190 | 360, 334, 334 |
-  | 5 x 5 over the page, 24 px | 3840x2160 | 7653, 9469, 7674 | 428, 583, 435 |
+  | one, 16 px | 1280x720 | 2009, 1350, 1333 | 426, 438, 408 |
+  | one, 16 px | 1920x1080 | 4123, 2523, 2465 | 283, 283, 285 |
+  | one, 16 px | 3840x2160 | 7726, 4158, 4154 | 615, 516, 519 |
+  | one, 600 px | 3840x2160 | 7784, 4434, 4451 | 592, 514, 512 |
+  | four corners, 24 px | 1920x1080 | 3418, 2207, 2182 | 285, 334, 286 |
+  | four corners, 24 px | 3840x2160 | 7591, 4296, 4237 | 702, 715, 715 |
+  | 20 in a column, 24 px | 3840x2160 | 7706, 4297, 4258 | 663, 631, 565 |
+  | 5 x 5 over the page, 24 px | 3840x2160 | 7553, 6293, 6258 | 748, 1030, 753 |
 
-  The choice is within 2 % of the faster shape in all 27 rows the bench prints on each GPU.
+  The choice is within 2 % of the faster shape in all 27 rows the bench prints on the UHD 770 and in
+  25 on the RTX 3070 Ti, whose clock moves between rounds: in the other two (16 % and 25 %) the
+  choice encoded the same passes as the faster shape.
+- ADR-0454's bar for its sparse frame (`path_scene` of
+  `crates/flui-engine/benches/render_throughput.rs`, which loads its target): one 16x16 icon may
+  cost 0.25 ms at 1920x1080 and 1 ms at 3840x2160. On the UHD Graphics 770 the frame takes 0.88 ms
+  with the icon and 0.63 ms without it at 1920x1080, and 0.90 ms and 0.80 ms at 3840x2160 (Criterion,
+  20 samples, medians); on the RTX 3070 Ti it takes 0.30 ms and 0.19 ms at 3840x2160.
 
 ## Pros and cons of the options
 

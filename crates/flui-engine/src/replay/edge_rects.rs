@@ -350,14 +350,16 @@ impl EdgeRects {
         {
             return Some(());
         }
-        let grown = self
+        // The rect that grows least, by its own area: the attachment's rounding
+        // hides which of two far rects a small triangle is nearer to.
+        let nearest = self
             .rects
             .iter()
             .enumerate()
-            .map(|(at, held)| (self.cost_of(held.union(rect)) - self.cost_of(*held), at))
-            .min();
-        match grown {
-            Some((growth, at)) if self.rects.len() == Self::MAX || growth <= self.cost_of(rect) => {
+            .min_by_key(|(_, held)| held.union(rect).area() - held.area())
+            .map(|(at, held)| (at, self.cost_of(held.union(rect)) - self.cost_of(*held)));
+        match nearest {
+            Some((at, growth)) if self.rects.len() == Self::MAX || growth <= self.cost_of(rect) => {
                 self.rects[at] = self.rects[at].union(rect);
                 self.last = at;
             }
@@ -445,15 +447,16 @@ mod tests {
         let mut plan = planner(policy, size);
         let whole = plan.whole;
         for &(left, top) in places {
-            plan.add(
-                Bounds {
+            // An icon arrives as its triangles do, a small one first.
+            for side in [side / 4.0, side] {
+                let bounds = Bounds {
                     left,
                     top,
                     right: left + side,
                     bottom: top + side,
-                },
-                whole,
-            )?;
+                };
+                plan.add(bounds, whole)?;
+            }
         }
         plan.merge_neighbours();
         Some(plan.rects().len())
@@ -494,9 +497,14 @@ mod tests {
         // Two strips cost what the whole target does there.
         assert_eq!(rects_of(on(DiscreteGpu), UHD, 24.0, &corners), Some(2));
         let spread: Vec<_> = (0..25_u8)
-            .map(|at| (f32::from(at % 5) * 900.0 + 24.0, f32::from(at / 5) * 500.0))
+            .map(|at| {
+                (
+                    f32::from(at % 5) * 942.0 + 24.0,
+                    f32::from(at / 5) * 522.0 + 24.0,
+                )
+            })
             .collect();
-        assert_eq!(rects_of(on(IntegratedGpu), UHD, 24.0, &spread), None);
+        assert_eq!(rects_of(on(IntegratedGpu), UHD, 24.0, &spread), Some(4));
         assert_eq!(rects_of(on(DiscreteGpu), UHD, 24.0, &spread), None);
     }
 

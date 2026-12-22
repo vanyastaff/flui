@@ -214,7 +214,8 @@ const CASES: [Case; 9] = [
             &Paint::fill(Color::rgba(0, 0, 0, 90)),
         );
     }),
-    ("a blend a pass's target weighs", 1, |painter| {
+    // A mode other than `SrcOver` ends the segment, so each path has its pass.
+    ("a blend a pass's target weighs", 2, |painter| {
         page(painter);
         wedge_at(
             painter,
@@ -229,8 +230,9 @@ const CASES: [Case; 9] = [
             &translucent().with_blend_mode(BlendMode::Plus),
         );
     }),
-    // An advanced blend ends the segment, so the second path's pass loads.
-    ("a pass that loads", 2, |painter| {
+    // An advanced blend draws in a pass of its own, at four samples as the mesh
+    // it is, and ends the segment, so the second path's pass loads.
+    ("a pass that loads", 3, |painter| {
         page(painter);
         wedge_at(painter, 40.0, 40.0, &translucent());
         painter.draw_rect(
