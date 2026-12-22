@@ -53,14 +53,19 @@ impl HeadlessAccessibility {
 impl PlatformAccessibility for HeadlessAccessibility {
     /// Fold `update` into the published tree as an adapter does: an update
     /// carrying tree data replaces it, any other replaces the nodes it names,
-    /// adds the rest, and drops those no longer reachable from the root.
+    /// adds the rest, and drops those no longer reachable from the root, which only an update that
+    /// lists other children can leave.
     fn publish(&self, update: accesskit::TreeUpdate) {
         let mut published = self.published.borrow_mut();
         match published.as_mut() {
             Some(tree) if update.tree.is_none() => {
+                let mut reshaped = false;
                 for (id, node) in update.nodes {
                     match tree.nodes.iter_mut().find(|(known, _)| *known == id) {
-                        Some(slot) => slot.1 = node,
+                        Some(slot) => {
+                            reshaped |= slot.1.children() != node.children();
+                            slot.1 = node;
+                        }
                         None => tree.nodes.push((id, node)),
                     }
                 }
@@ -68,7 +73,7 @@ impl PlatformAccessibility for HeadlessAccessibility {
                 // An adapter drops the nodes no longer reachable from the
                 // root, so the kept tree tracks the live one instead of
                 // accumulating every node ever published.
-                if let Some(root) = tree.tree.as_ref().map(|data| data.root) {
+                if reshaped && let Some(root) = tree.tree.as_ref().map(|data| data.root) {
                     let mut reachable = FxHashSet::<accesskit::NodeId>::from_iter([root]);
                     let mut pending = vec![root];
                     while let Some(id) = pending.pop() {

@@ -171,6 +171,8 @@ mod harness_snapshot;
 mod child_sized_header;
 #[path = "harness/configuration.rs"]
 mod configuration;
+#[path = "harness/editable_lines.rs"]
+mod editable_lines;
 #[path = "harness/first_that_fits.rs"]
 mod first_that_fits;
 #[path = "harness/flex_hit.rs"]
@@ -263,10 +265,10 @@ use flui_rendering::{
     testing::{
         BoxQueryRun, FrameRun, ParentDataSeed, Probe, RenderTester, TreeNode,
         assert_descendant_properties, assert_has_committed_geometry, assert_has_committed_size,
-        box_node, sliver_node,
+        box_node, sliver_node, update_render_object,
     },
     traits::{RenderBox, TextBaseline},
-    view::{ScrollDirection, ScrollPosition},
+    view::{OffsetWriteCause, ScrollDirection, ScrollPosition, ViewportOffset},
 };
 use flui_semantics::{SemanticsConfiguration, SemanticsRole, Toggled};
 use live_paint::{
@@ -2337,7 +2339,7 @@ fn harness_paragraph_describes_one_run_as_text_and_several_as_runs() {
 /// publishes its laid-out text as runs; the same paragraph not selectable
 /// publishes none (ADR-0214).
 fn harness_paragraph_publishes_runs_only_while_selectable() {
-    use flui_semantics::SemanticsAnchor;
+    use flui_semantics::{SemanticsAnchor, TextRun};
 
     let anchor = SemanticsAnchor::new();
     for (selectable, expected_runs) in [(Some(anchor.clone()), 2_usize), (None, 0)] {
@@ -2361,6 +2363,20 @@ fn harness_paragraph_publishes_runs_only_while_selectable() {
             expected_runs,
             "one run per line while selectable, none otherwise"
         );
+        if let Some(content) = config.text_content() {
+            let lines: Vec<usize> = content.runs().iter().map(TextRun::line).collect();
+            assert_eq!(lines, [0, 1], "each run names its line");
+            assert!(
+                content
+                    .runs()
+                    .iter()
+                    .all(|run| run.character_positions()[0] == 0.0),
+                "a run counts its characters from its own edge"
+            );
+            let boxes: Vec<_> = content.runs().iter().map(TextRun::rect).collect();
+            assert_eq!((boxes[0].left(), boxes[0].top()), (0.0, 0.0));
+            assert!((boxes[1].top() - boxes[0].bottom()).abs() < 0.01);
+        }
         assert_eq!(
             config.is_merging_semantics_of_descendants(),
             selectable.is_some()
@@ -4258,14 +4274,14 @@ fn harness_container_transform_change_patches_only_a_kept_layer() {
             RenderUpdateImpact::COMPOSITED_LAYER_UPDATE
         } else {
             RenderUpdateImpact::PAINT
-        } | RenderUpdateImpact::SEMANTICS_GEOMETRY;
+        } | RenderUpdateImpact::SEMANTICS;
         assert_eq!(impact, expected, "{case}");
     }
     // A transform with no child paints nothing, so it owns no layer to patch.
     let mut childless = RenderTransform::new(turn);
     assert_eq!(
         childless.set_transform(Matrix4::rotation_z(0.2)),
-        RenderUpdateImpact::PAINT | RenderUpdateImpact::SEMANTICS_GEOMETRY,
+        RenderUpdateImpact::PAINT | RenderUpdateImpact::SEMANTICS,
         "a childless transform repaints"
     );
 }
@@ -5119,19 +5135,14 @@ fn harness_animated_transform_completion_keeps_semantics_after_wake_failure() {
         .with_semantics_enabled()
         .run_frame()
     }
-    fn geometry(
-        run: &FrameRun,
-    ) -> (
-        flui_foundation::geometry::Rect<f64>,
-        Option<flui_foundation::geometry::Matrix4>,
-    ) {
+    fn geometry(run: &FrameRun) -> Option<flui_foundation::geometry::Rect<f64>> {
         let owner = run.owner().semantics_owner().expect("semantics enabled");
-        let (_, node) = owner
+        let (id, _) = owner
             .tree()
             .iter()
             .find(|(_, node)| node.label() == Some("Animated target"))
             .expect("accessible target");
-        (node.rect(), node.transform().copied())
+        owner.tree().window_rect(id)
     }
     let controller = ticking_controller(100, 0.5);
     let mut run = mount(&controller);
@@ -6135,12 +6146,15 @@ fn harness_animated_align_nested_publication_rides_the_running_request() {
 fn harness_animated_inset_clips_its_child_semantics() {
     fn moving_rect(run: &FrameRun) -> Rect {
         let owner = run.owner().semantics_owner().expect("semantics enabled");
-        let (_, node) = owner
+        let (id, _) = owner
             .tree()
             .iter()
             .find(|(_, node)| node.label() == Some("Moving"))
             .expect("the inset child is accessible");
-        node.rect()
+        owner
+            .tree()
+            .window_rect(id)
+            .expect("a live node has a rect")
     }
     let controller = ticking_controller(100, 0.0);
     let mut run = RenderTester::mount(
@@ -6745,6 +6759,55 @@ fn harness_semantics_annotations_builds_semantics_node_and_passes_layout() {
     assert_eq!(node.config().toggled(), Some(Toggled::Off));
 }
 
+/// Its scroll position marks it: neither a scroll nor new extents touch the node otherwise. One it
+/// no longer describes does not.
+#[test]
+fn harness_semantics_annotations_are_published_with_their_scroll_position() {
+    let described =
+        |position: &ScrollPosition| Some((position.clone(), AxisDirection::TopToBottom));
+    let (mut first, writes_first) = ScrollPosition::with_writer(0.0);
+    let (second, writes_second) = ScrollPosition::with_writer(5.0);
+    let mut annotations =
+        RenderSemanticsAnnotations::from_configuration(labelled("List")).with_container(true);
+    let _before_mount = annotations.set_scroll_source(described(&first));
+    let mut run = RenderTester::mount(
+        box_node(annotations)
+            .label("semantics")
+            .child(box_node(RenderSizedBox::new(Some(40.0), Some(20.0)))),
+    )
+    .with_constraints(loose(200.0))
+    .with_semantics_enabled()
+    .run_frame();
+    let published = |run: &FrameRun| {
+        let owner = run.owner().semantics_owner().expect("semantics enabled");
+        let root = owner.root().expect("root semantics node");
+        let config = owner.get(root).expect("root id must resolve").config();
+        (config.scroll_position(), config.scroll_extent_max())
+    };
+
+    first.apply_content_dimensions(0.0, 300.0);
+    run.pump();
+    assert_eq!(published(&run), (Some(0.0), Some(300.0)));
+    writes_first.set_pixels(40.0, OffsetWriteCause::UserInput);
+    run.pump();
+    assert_eq!(published(&run), (Some(40.0), Some(300.0)));
+
+    let node = run.id("semantics");
+    update_render_object::<RenderSemanticsAnnotations>(run.owner_mut(), node, |annotations| {
+        annotations.set_scroll_source(described(&second))
+    });
+    run.pump();
+    assert_eq!(published(&run).0, Some(5.0));
+    writes_first.set_pixels(60.0, OffsetWriteCause::UserInput);
+    assert!(
+        !run.owner().has_dirty_nodes(),
+        "a position it no longer describes marks nothing"
+    );
+    writes_second.set_pixels(9.0, OffsetWriteCause::UserInput);
+    run.pump();
+    assert_eq!(published(&run).0, Some(9.0));
+}
+
 #[derive(Debug)]
 struct RegionPainter {
     regions: Rc<std::cell::RefCell<Vec<flui_semantics::SemanticsRegion>>>,
@@ -6960,7 +7023,10 @@ fn semantics_content(
             out.push((
                 label.to_owned(),
                 node.accessibility_id().expect("addressable content"),
-                node.rect(),
+                owner
+                    .tree()
+                    .window_rect(id)
+                    .expect("a live node has a rect"),
             ));
         }
         for &child in node.children() {
@@ -7153,7 +7219,7 @@ fn harness_rejected_semantics_drafts_preserve_the_error_and_destroy_the_callback
     }
 }
 
-fn harness_a_moved_region_painter_retires_its_draft_handlers_after_the_phase() {
+fn harness_a_moved_region_painter_retires_the_handlers_it_replaces_after_the_phase() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let invalid = Rc::new(Cell::new(false));
     let dropped = [Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0))];
@@ -7183,29 +7249,42 @@ fn harness_a_moved_region_painter_retires_its_draft_handlers_after_the_phase() {
     // captures panic when they are destroyed.
     invalid.set(true);
     let transform = run.id("transform");
-    flui_rendering::testing::update_render_object::<RenderTransform>(
-        run.owner_mut(),
-        transform,
-        |node| node.set_transform(Matrix4::translation(10.0, 0.0, 0.0)),
-    );
-    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run.try_pump()));
+    let move_to = |run: &mut flui_rendering::testing::FrameRun, x| {
+        flui_rendering::testing::update_render_object::<RenderTransform>(
+            run.owner_mut(),
+            transform,
+            |node| node.set_transform(Matrix4::translation(x, 0.0, 0.0)),
+        );
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run.try_pump()))
+    };
+    let published = |run: &flui_rendering::testing::FrameRun| {
+        semantics_content(run)
+            .into_iter()
+            .filter(|(label, _, _)| label == "Draft region")
+            .map(|(_, _, rect)| rect.left())
+            .collect::<Vec<_>>()
+    };
     assert!(
-        outcome.is_err(),
+        matches!(move_to(&mut run, 10.0), Ok(Ok(_))),
+        "the painter is asked once, so no handler is left over"
+    );
+    assert_eq!(published(&run), [10.0, 11.0]);
+    assert_eq!(dropped[0].load(Ordering::Relaxed), 0);
+
+    assert!(
+        move_to(&mut run, 20.0).is_err(),
         "the destroyed capture's panic reaches the caller"
     );
     assert!(
         !run.owner().is_assembling_semantics(),
         "the phase closed before any capture was destroyed"
     );
-    let drafts = semantics_content(&run)
-        .into_iter()
-        .filter(|(label, _, _)| label == "Draft region")
-        .count();
     assert_eq!(
-        drafts, 2,
-        "the move published the re-described regions before their rejected twins retired"
+        published(&run),
+        [20.0, 21.0],
+        "the move published the regions before the ones they replace retired"
     );
-    assert!(dropped[0].load(Ordering::Relaxed) > 0);
+    assert_eq!(dropped[0].load(Ordering::Relaxed), 1);
     // The published handlers carry panicking captures too; they retire with
     // the owner.
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(run)));
@@ -7531,13 +7610,16 @@ fn harness_custom_paint_regions_project_clip_and_rebind_owner() {
         regions: regions.clone(),
         size: Rc::new(Cell::new(Size::ZERO)),
     });
-    let mut run = RenderTester::mount(box_node(RenderClipRect::new(Clip::HardEdge)).child(
-        box_node(RenderCustomPaint::new(
-            Some(painter),
-            None,
-            Size::new(10.0, 10.0),
-        )),
-    ))
+    let mut run = RenderTester::mount(
+        box_node(RenderClipRect::new(Clip::HardEdge)).child(
+            box_node(RenderCustomPaint::new(
+                Some(painter),
+                None,
+                Size::new(10.0, 10.0),
+            ))
+            .label("paint"),
+        ),
+    )
     .with_constraints(loose(100.0))
     .with_semantics_enabled()
     .run_frame();
@@ -7597,15 +7679,15 @@ fn harness_custom_paint_regions_project_clip_and_rebind_owner() {
         );
     }
     regions.borrow_mut()[0].transform = Matrix4::scaling(f64::MAX, f64::MAX, 1.0);
-    let root = run.root();
-    run.owner_mut().mark_needs_semantics(root);
+    let paint = run.id("paint");
+    run.owner_mut().mark_needs_semantics(paint);
     run.pump();
     assert!(
         semantics_content(&run).is_empty(),
         "unrepresentable region bounds are not published"
     );
     regions.borrow_mut()[0].transform = Matrix4::translation(3.0, 4.0, 0.0);
-    run.owner_mut().mark_needs_semantics(root);
+    run.owner_mut().mark_needs_semantics(paint);
     run.pump();
     assert_eq!(
         semantics_content(&run),
@@ -14939,6 +15021,7 @@ macro_rules! family_files {
 const FAMILY_FILES: &[(&str, &str)] = family_files![
     child_sized_header,
     configuration,
+    editable_lines,
     first_that_fits,
     flex_hit,
     flutter_corpus,
@@ -16946,6 +17029,70 @@ fn family_text_and_image() {
                 "editable_composing_underline_is_the_span_underline_of_its_bytes",
                 harness_editable_composing_underline_is_the_span_underline_of_its_bytes,
             ),
+            (
+                "editable_lines_bound_its_height",
+                editable_lines::harness_editable_lines_bound_its_height,
+            ),
+            (
+                "editable_lines_count_in_the_height_of_its_text",
+                editable_lines::harness_editable_lines_count_in_the_height_of_its_text,
+            ),
+            (
+                "editable_lines_wrap_at_its_width",
+                editable_lines::harness_editable_lines_wrap_at_its_width,
+            ),
+            (
+                "editable_lines_place_a_caret_as_one_line_does",
+                editable_lines::harness_editable_lines_place_a_caret_as_one_line_does,
+            ),
+            (
+                "editable_lines_show_a_caret_in_the_frame_that_moves_it",
+                editable_lines::harness_editable_lines_show_a_caret_in_the_frame_that_moves_it,
+            ),
+            (
+                "editable_lines_stay_put_until_they_take_input",
+                editable_lines::harness_editable_lines_stay_put_until_they_take_input,
+            ),
+            (
+                "editable_lines_follow_a_position_written_elsewhere",
+                editable_lines::harness_editable_lines_follow_a_position_written_elsewhere,
+            ),
+            (
+                "editable_lines_change_while_mounted",
+                editable_lines::harness_editable_lines_change_while_mounted,
+            ),
+            (
+                "editable_lines_listen_while_attached",
+                editable_lines::harness_editable_lines_listen_while_attached,
+            ),
+            (
+                "editable_lines_step_keeps_its_x",
+                editable_lines::harness_editable_lines_step_keeps_its_x,
+            ),
+            (
+                "editable_lines_highlight_what_is_in_view",
+                editable_lines::harness_editable_lines_highlight_what_is_in_view,
+            ),
+            (
+                "editable_lines_mark_a_break_past_the_end_of_its_line",
+                editable_lines::harness_editable_lines_mark_a_break_past_the_end_of_its_line,
+            ),
+            (
+                "editable_lines_scroll_no_text_that_fits",
+                editable_lines::harness_editable_lines_scroll_no_text_that_fits,
+            ),
+            (
+                "editable_lines_wrap_at_the_same_width_in_every_measurement",
+                editable_lines::harness_editable_lines_wrap_at_the_same_width_in_every_measurement,
+            ),
+            (
+                "editable_lines_show_a_caret_whose_offset_stands",
+                editable_lines::harness_editable_lines_show_a_caret_whose_offset_stands,
+            ),
+            (
+                "editable_lines_publish_each_line_where_it_is_painted",
+                editable_lines::harness_editable_lines_publish_each_line_where_it_is_painted,
+            ),
         ],
     );
 }
@@ -17263,8 +17410,8 @@ fn family_semantics() {
                 harness_accepted_semantics_drafts_retire_filtered_callbacks,
             ),
             (
-                "a_moved_region_painter_retires_its_draft_handlers_after_the_phase",
-                harness_a_moved_region_painter_retires_its_draft_handlers_after_the_phase,
+                "a_moved_region_painter_retires_the_handlers_it_replaces_after_the_phase",
+                harness_a_moved_region_painter_retires_the_handlers_it_replaces_after_the_phase,
             ),
             (
                 "custom_paint_repaint_refreshes_region_geometry_identity_and_actions",

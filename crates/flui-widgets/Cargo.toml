@@ -224,6 +224,10 @@ harness = false
 name = "mounted_motion_allocations"
 harness = false
 
+[[bench]]
+name = "scroll_frame"
+harness = false
+
 [package.metadata.flui]
 tier = "K"
 tier-kind = "internal"

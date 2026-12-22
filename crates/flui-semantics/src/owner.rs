@@ -8,6 +8,7 @@ use std::{
     sync::Arc,
 };
 
+use flui_foundation::geometry::Rect;
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::{RenderId, SemanticsId};
 use flui_protocol::tree::TreeRevision;
@@ -282,9 +283,9 @@ pub struct SemanticsOwner {
     /// [`Self::schedule_full_publish`] deliberately forgets it): the next
     /// flush is then a self-contained full update. While `Some`, a flush
     /// diffs each dirty node's translation against this mirror and publishes
-    /// only what actually changed — which is what keeps a rebuild-everything
-    /// assembly pass (flui-semantics ARCHITECTURE.md, semantics assembly) from republishing an entire tree because one
-    /// checkbox toggled.
+    /// only what actually changed: a pass that forms a node anew dirties it
+    /// whether or not it came out the same (flui-semantics ARCHITECTURE.md,
+    /// semantics assembly). It holds exactly the nodes the adapter does.
     published: Option<PublishedState>,
 
     /// Forces the next flush to publish the complete tree even if the diff
@@ -330,6 +331,8 @@ pub struct SemanticsOwner {
     /// maintained like [`Self::focus_claimants`] so an incremental flush can
     /// resolve relations without scanning the arena (ADR-0205).
     relations: RelationIndex,
+    /// Which children past a clipping edge the adapter was told are in reach.
+    reach: crate::reach::ReachTable,
 
     /// How many arena entries the last flush inspected as publish/diff
     /// candidates — the scaling oracle for the O(dirty) claim: a
@@ -342,8 +345,10 @@ pub struct SemanticsOwner {
     /// flush reports the dirty set's live, still-dirty survivors —
     /// including unpublishable ones, whose focus claims it must examine —
     /// plus every anchored node it resolves relations against and every clean
-    /// relation source it re-translates, so an incremental
-    /// flush is O(dirty + anchors + relation sources) and says so.
+    /// relation source it re-translates, so an incremental flush is
+    /// O(dirty + anchors + relation sources) and says so. The children
+    /// looked at to find those that came into reach are counted beside it
+    /// ([`Self::examined_last_flush`]).
     #[cfg(any(test, feature = "testing"))]
     examined_last_flush: usize,
 
@@ -658,6 +663,11 @@ impl PublishedState {
         }
     }
 
+    /// Whether the adapter holds the node `id`.
+    fn holds(&self, id: crate::AccessibilityNodeId) -> bool {
+        self.nodes.contains_key(&accesskit::NodeId(id.as_u64()))
+    }
+
     /// Records what every published node in `tree` offered, after a full
     /// update delivered them.
     fn record_offers(&mut self, tree: &SemanticsTree) {
@@ -787,6 +797,7 @@ impl SemanticsOwner {
             full_publish_pending: false,
             focus_claimants: FxHashSet::default(),
             relations: RelationIndex::default(),
+            reach: crate::reach::ReachTable::default(),
             device_pixel_ratio: 1.0,
             #[cfg(any(test, feature = "testing"))]
             examined_last_flush: 0,
@@ -816,6 +827,7 @@ impl SemanticsOwner {
             full_publish_pending: false,
             focus_claimants: FxHashSet::default(),
             relations: RelationIndex::default(),
+            reach: crate::reach::ReachTable::default(),
             device_pixel_ratio: 1.0,
             #[cfg(any(test, feature = "testing"))]
             examined_last_flush: 0,
@@ -839,6 +851,7 @@ impl SemanticsOwner {
             full_publish_pending: false,
             focus_claimants: FxHashSet::default(),
             relations: RelationIndex::default(),
+            reach: crate::reach::ReachTable::default(),
             device_pixel_ratio: 1.0,
             #[cfg(any(test, feature = "testing"))]
             examined_last_flush: 0,
@@ -874,6 +887,10 @@ impl SemanticsOwner {
     /// previous callback stays installed and the mirror still describes what
     /// its adapter holds, so action resolution keeps checking against it.
     pub fn set_callback(&mut self, callback: SemanticsUpdateCallback) {
+        if self.enabled {
+            // As a flush does: the tree may have changed since the last one.
+            self.settle_reach();
+        }
         if self.enabled
             && let Some((update, announced)) = self.full_update(None, None)
         {
@@ -903,6 +920,8 @@ impl SemanticsOwner {
             #[cfg(debug_assertions)]
             self.check_identifier_clashes();
             self.tree.mark_all_clean();
+            self.retain_reach();
+            self.commit_reach();
             // The new adapter holds this route, which raises nothing.
             self.routes.reseed(&self.tree);
         } else {
@@ -1351,7 +1370,10 @@ impl SemanticsOwner {
             let mut path = Vec::new();
             let mut steps = Vec::new();
             let mut current = Some(target_id);
-            let mut target_rect = node.reveal_rect();
+            let mut target_rect = self
+                .tree
+                .window_reveal_rect(target_id)
+                .unwrap_or(Rect::ZERO);
             let mut target_render_object = render_object;
             let mut ancestors = FxHashSet::default();
             while let Some(id) = current {
@@ -1373,7 +1395,7 @@ impl SemanticsOwner {
                         .config()
                         .action_handler(SemanticsAction::ScrollIntoView)
                 {
-                    let viewport_rect = ancestor.reveal_rect();
+                    let viewport_rect = self.tree.window_reveal_rect(id).unwrap_or(Rect::ZERO);
                     steps.push((
                         Rc::clone(handler),
                         Reveal {
@@ -1736,9 +1758,10 @@ impl SemanticsOwner {
     ///
     /// The observable contract: an idle frame publishes nothing and returns in
     /// O(1); only nodes whose content actually changed serialize into the
-    /// update. The *mechanism* is a diff because FLUI rebuilds the semantics
-    /// arena every assembly pass (flui-semantics ARCHITECTURE.md, semantics assembly)
-    /// rather than mutating persistent nodes: a rebuild marks every node dirty, so the dirty bit alone cannot
+    /// update. The *mechanism* is a diff: an assembly pass forms anew every
+    /// node it describes and keeps the rest
+    /// (flui-semantics ARCHITECTURE.md, semantics assembly), and a node formed
+    /// anew is dirty though it came out the same, so the dirty bit alone cannot
     /// say what changed. The diff therefore compares each dirty node's
     /// translation, keyed by its stable [`AccessibilityNodeId`], against a
     /// private mirror of the last delivered update — payload equality is
@@ -1788,6 +1811,7 @@ impl SemanticsOwner {
                 _ => true,
             };
 
+        self.settle_reach();
         let routes = self.pending_routes(needs_full);
         // Without a sink the change is spoken in the update that shows it,
         // by that update alone: a failed attempt leaves nothing queued, and
@@ -1804,8 +1828,11 @@ impl SemanticsOwner {
             self.publish_incremental(spoken.as_deref())
         };
         // Delivered, or unchanged and so already held: a panic above, or a
-        // tree the full path refused, leaves the routes as last shown, so the
-        // retry raises the change.
+        // tree the full path refused, leaves the routes and the reach of each
+        // node as last told, so the retry raises the change.
+        if delivered.is_some() {
+            self.commit_reach();
+        }
         if delivered.is_some()
             && let Some(routes) = routes
         {
@@ -1819,6 +1846,31 @@ impl SemanticsOwner {
             }
         }
         delivered.unwrap_or(0)
+    }
+
+    /// Finds which nodes past a clipping edge the publication that follows has to
+    /// tell of, and marks them dirty (ADR-0483 §7).
+    fn settle_reach(&mut self) {
+        let published = self.published.as_ref();
+        self.reach.settle(
+            &mut self.tree,
+            |id| published?.nodes.get(&accesskit::NodeId(id.as_u64())),
+            published.map(|state| state.focus),
+        );
+    }
+
+    /// Records what the delivered publication told of them.
+    fn commit_reach(&mut self) {
+        let published = self.published.as_ref();
+        self.reach
+            .commit(|id| published.is_some_and(|state| state.holds(id)));
+    }
+
+    /// Forgets what was told of the nodes a whole publication left out.
+    fn retain_reach(&mut self) {
+        let published = self.published.as_ref();
+        self.reach
+            .retain(|id| published.is_some_and(|state| state.holds(id)));
     }
 
     /// The routes the flush in progress shows (ADR-0204 §5), with the change
@@ -1871,6 +1923,7 @@ impl SemanticsOwner {
             &self.tree,
             focus,
             self.device_pixel_ratio,
+            |node| self.reach.view(&self.tree, node),
         )?;
         let prepared = self.announcements.as_ref().map(|announcements| {
             let prepared = announcements.prepare(transient);
@@ -1957,6 +2010,7 @@ impl SemanticsOwner {
         let mut mirror = PublishedState::mirror_of(update);
         mirror.record_offers(&self.tree);
         self.published = Some(mirror);
+        self.retain_reach();
         self.full_publish_pending = false;
         self.focus_claimants = Self::scan_focus_claimants(&self.tree);
         self.relations = RelationIndex::scan(&self.tree);
@@ -1989,8 +2043,8 @@ impl SemanticsOwner {
     /// technology filters it, that the last check did not find: a clash is
     /// reported once for as long as it lasts, and again if it comes back.
     ///
-    /// Debug builds only, after a publication that reshaped the tree (always
-    /// a full one) or changed an identifier, since the check reads the whole
+    /// Debug builds only, after a publication that reshaped the tree or changed
+    /// an identifier, since the check reads the whole
     /// tree. A clash that only a change of clipping brings into or out of view
     /// is found by the next such publication; an agent read
     /// ([`Self::read_wire`]) always reports the tree it reads.
@@ -2064,16 +2118,17 @@ impl SemanticsOwner {
     /// Diffs dirty nodes against the mirror and publishes only the changes.
     ///
     /// Cost is O(dirty + removed), not O(arena): the tree's maintained
-    /// dirty set bounds what is re-translated, its removal log bounds the
-    /// mirror prune, and focus comes from the incrementally-maintained
-    /// claimant set — no step sweeps every live node. (An earlier shape of
-    /// this method walked the whole arena per flush to collect a live-id
-    /// set and derive focus; that walk was the last O(tree) cost on the
-    /// publish path.)
+    /// dirty set bounds what is re-translated, its removal log and the lists
+    /// that changed bound the mirror prune, and focus comes from the
+    /// incrementally-maintained claimant set. Each dirty node also walks to the
+    /// root, to tell whether the adapter is to have it. What came into reach was
+    /// found before ([`crate::reach::ReachTable::settle`]), at the cost of the
+    /// children of each dirty node and of each clipping node a dirty one moved in.
     ///
     /// Returns the number of changed nodes delivered (`Some(0)` when the diff
     /// is empty and focus is unchanged, so nothing is delivered), or `None`
-    /// when the full publish a reshaped tree escalates to is refused.
+    /// when the update cannot say the tree's new shape itself and the full
+    /// publish it escalates to is refused.
     fn publish_incremental(&mut self, transient: Option<&str>) -> Option<usize> {
         let state = self
             .published
@@ -2136,11 +2191,24 @@ impl SemanticsOwner {
         } else {
             self.relations.anchor_index(&self.tree)
         };
-        // A relation names only nodes the adapter holds: an anchored node the
-        // last publication did not carry (an unattached one) is no target, or
-        // the consumer would resolve an id it never received.
+        // The root reaches a node an edge of the tree's own leads to. What it does
+        // not reach is not published: no list would name it, and the adapter drops
+        // it with the list that did. Where edges were made by hand, the full
+        // publish finds the shape.
+        let checked_edges = !self.tree.has_unchecked_edges();
+        let is_rooted =
+            |sid: SemanticsId| !checked_edges || Self::is_rooted_in_tree(&self.tree, sid);
+        // A relation names only nodes the adapter holds once it has this update.
         for targets in anchors.values_mut() {
-            targets.retain(|target| held(&target.id).is_some());
+            targets.retain(|target| {
+                if checked_edges {
+                    AccessibilityNodeId::from_u64(target.id.0)
+                        .and_then(|id| self.tree.find_by_accessibility_id(id))
+                        .is_some_and(is_rooted)
+                } else {
+                    held(&target.id).is_some()
+                }
+            });
         }
         // Resolving relations reads every anchored node: counted, so the
         // oracle reports this pass's real cost.
@@ -2181,17 +2249,11 @@ impl SemanticsOwner {
                 continue;
             };
             let id = accesskit::NodeId(identity.as_u64());
-            // Skip unattached/orphaned dirty nodes that were never published:
-            // pushing them into `changed` would trigger a spurious full publish
-            // even though no attached ancestor references them.
-            if held(&id).is_none()
-                && !self.tree.has_unchecked_edges()
-                && !Self::is_rooted_in_tree(&self.tree, sid)
-            {
+            if !is_rooted(sid) {
                 continue;
             }
             offer_updates.push((id, OfferRecord::of(node)));
-            let Some(data) = self.tree.publish_view(node) else {
+            let Some(data) = self.reach.view(&self.tree, node) else {
                 continue;
             };
             findings.extend(findings_of(node));
@@ -2227,14 +2289,14 @@ impl SemanticsOwner {
             {
                 examined += 1;
             }
-            let Some(data) = self.tree.publish_view(node) else {
+            let Some(data) = self.reach.view(&self.tree, node) else {
                 continue;
             };
             let id = accesskit::NodeId(data.id.as_u64());
             // A source the last publication did not carry (an unattached node)
             // is not in the tree the adapter holds; re-translating it would
             // publish a node no parent lists.
-            if held(&id).is_none() {
+            if held(&id).is_none() || !is_rooted(sid) {
                 continue;
             }
             let mut translated = crate::accesskit_translation::to_published_node(
@@ -2269,15 +2331,31 @@ impl SemanticsOwner {
             self.examined_last_flush = examined;
         }
 
-        // The diff carries content changes only. A node the adapter does not
-        // hold yet, or one whose children changed, reshapes the tree, and an
-        // edge built through the public node APIs can leave a node under two
-        // parents or in a cycle: the full publish validates the whole rooted
-        // shape before anything reaches the adapter.
-        let reshaped = changed.iter().any(|(id, node)| {
+        // A node the adapter does not hold yet, or one whose children changed,
+        // reshapes the tree. The update says so itself while the shape is known
+        // to be a tree of addressable nodes: every edge was made by the tree's own
+        // operations, and each child a changed node lists is held or comes with
+        // it. Otherwise the full publish validates the whole rooted shape before
+        // anything reaches the adapter.
+        let relisted = |id: &accesskit::NodeId, node: &accesskit::Node| {
             held(id).is_none_or(|published| published.children() != node.children())
-        });
-        if reshaped {
+        };
+        let reshaped = changed.iter().any(|(id, node)| relisted(id, node));
+        let sent: FxHashSet<accesskit::NodeId> = if reshaped {
+            changed.iter().map(|&(id, _)| id).collect()
+        } else {
+            FxHashSet::default()
+        };
+        let shape_is_known = || {
+            checked_edges
+                && self.tree.every_node_is_addressable()
+                && changed
+                    .iter()
+                    .filter(|(id, node)| relisted(id, node))
+                    .flat_map(|(_, node)| node.children())
+                    .all(|child| sent.contains(child) || held(child).is_some())
+        };
+        if reshaped && !shape_is_known() {
             changed.clear();
             offer_updates.clear();
             state.scratch = PublishScratch {
@@ -2293,14 +2371,19 @@ impl SemanticsOwner {
         // fall back to the root.
         let tree = &self.tree;
         self.focus_claimants.retain(|&sid| tree.contains(sid));
-        // Only claimants the adapter holds count: an unattached node marked
-        // focused must not make a published one ambiguous.
-        let mut claimants = self.focus_claimants.iter().filter_map(|&sid| {
-            tree.get(sid)
-                .and_then(SemanticsNode::accessibility_id)
-                .map(|identity| accesskit::NodeId(identity.as_u64()))
-                .filter(|id| held(id).is_some())
-        });
+        // Only claimants the adapter holds once it has this update count: an
+        // unattached node marked focused must not make a published one ambiguous.
+        let mut claimants = self
+            .focus_claimants
+            .iter()
+            .copied()
+            .filter(|&sid| is_rooted(sid))
+            .filter_map(|sid| {
+                tree.get(sid)
+                    .and_then(SemanticsNode::accessibility_id)
+                    .map(|identity| accesskit::NodeId(identity.as_u64()))
+                    .filter(|id| held(id).is_some() || sent.contains(id))
+            });
         let focus = match (claimants.next(), claimants.next()) {
             (Some(single), None) => single,
             (Some(_), Some(_)) => {
@@ -2312,14 +2395,42 @@ impl SemanticsOwner {
             (None, _) => state.root,
         };
 
+        // The adapter drops what no list names once it has the update, with all
+        // below that no other list took over: nodes that left the arena, ones that
+        // only left the rooted tree, and text runs, which have no node there.
+        let mut dropped: FxHashSet<accesskit::NodeId> = pruned.clone();
+        if reshaped {
+            let listed: FxHashSet<accesskit::NodeId> = changed
+                .iter()
+                .flat_map(|(_, node)| node.children().iter().copied())
+                .collect();
+            let mut parents: Vec<accesskit::NodeId> = changed
+                .iter()
+                .map(|&(id, _)| id)
+                .chain(pruned.iter().copied())
+                .collect();
+            while let Some(parent) = parents.pop() {
+                let children = state
+                    .nodes
+                    .get(&parent)
+                    .map_or(&[][..], |node| node.children());
+                for &child in children {
+                    if !listed.contains(&child) && dropped.insert(child) {
+                        parents.push(child);
+                    }
+                }
+            }
+        }
+
         if changed.is_empty() && focus == state.focus {
             // Everything the dirty bits pointed at translated identically —
             // a rebuild that reproduced the same tree. The adapter hears
             // nothing; the dirt is simply consumed. A rebuilt handler behind
             // an unchanged action is still that action.
             let _ = self.tree.take_removed_accessibility_ids();
-            for id in &pruned {
+            for id in &dropped {
                 state.forget(*id);
+                self.reach.forget(*id);
             }
             for (id, record) in offer_updates.drain(..) {
                 state.update_offers(id, record);
@@ -2350,9 +2461,10 @@ impl SemanticsOwner {
         }
 
         #[cfg(debug_assertions)]
-        let identifiers_changed = update.nodes.iter().any(|(id, node)| {
-            state.nodes.get(id).map(accesskit::Node::author_id) != Some(node.author_id())
-        });
+        let clashes_may_differ = reshaped
+            || update.nodes.iter().any(|(id, node)| {
+                state.nodes.get(id).map(accesskit::Node::author_id) != Some(node.author_id())
+            });
         // The mirror describes delivery, not the attempted update. A failed
         // callback leaves the dirty nodes available to retry unchanged input.
         // Delivered, the nodes move into the mirror: the adapter read them by
@@ -2360,8 +2472,9 @@ impl SemanticsOwner {
         let delivered = update.nodes.len();
         state.nodes.extend(update.nodes.drain(..));
         let _ = self.tree.take_removed_accessibility_ids();
-        for id in &pruned {
+        for id in &dropped {
             state.forget(*id);
+            self.reach.forget(*id);
         }
         for (id, record) in offer_updates.drain(..) {
             state.update_offers(id, record);
@@ -2375,21 +2488,21 @@ impl SemanticsOwner {
         self.tree.mark_all_clean();
         self.queue_diagnostics(findings);
         #[cfg(debug_assertions)]
-        if identifiers_changed {
+        if clashes_may_differ {
             self.check_identifier_clashes();
         }
         self.revision = self.next_revision();
         Some(delivered)
     }
 
-    /// How many arena entries the last flush inspected — the scaling
-    /// oracle for the O(dirty) publish claim. A full publish inspects
-    /// every arena entry; an incremental one only the dirty set's live
-    /// survivors. See the field doc for why "inspected" is the honest
-    /// unit on both paths.
+    /// How many arena entries the last flush inspected: the scaling oracle for
+    /// the O(dirty) publish claim. A full publish inspects every arena entry; an
+    /// incremental one the dirty set's live survivors, the anchored nodes and the
+    /// relation sources. Both add the children looked at to find those that came
+    /// into reach, each once more than its own publication reads it.
     #[cfg(any(test, feature = "testing"))]
     pub fn examined_last_flush(&self) -> usize {
-        self.examined_last_flush
+        self.examined_last_flush + self.reach.looked_at()
     }
 
     /// Queues what a publication left unpublished, once per node and
@@ -2468,9 +2581,9 @@ impl SemanticsOwner {
         }
     }
 
-    /// Whether `sid` reaches `tree.root()` along reciprocal addressable
-    /// `parent()`/`children()` links, bounded by `tree.len()` to stay
-    /// cycle-safe.
+    /// Whether `sid` reaches `tree.root()` along addressable parents, in a tree
+    /// whose edges its own operations made, so a node its child names as its
+    /// parent lists that child. Bounded by `tree.len()` to stay cycle-safe.
     fn is_rooted_in_tree(tree: &SemanticsTree, sid: SemanticsId) -> bool {
         let Some(root) = tree.root() else {
             return false;
@@ -2488,7 +2601,7 @@ impl SemanticsOwner {
             let Some(parent) = tree.get(parent_id) else {
                 return false;
             };
-            if parent.accessibility_id().is_none() || !parent.children().contains(&current) {
+            if parent.accessibility_id().is_none() {
                 return false;
             }
             current = parent_id;
@@ -2607,6 +2720,109 @@ mod tests {
             1 + 1 + sources.len(),
             "one dirty node, the anchored title and every clean relation source"
         );
+    }
+
+    /// The children of a clipping node are gone over for those that came into
+    /// reach when one of them moved, not when one changed in its place.
+    #[test]
+    fn a_change_in_place_costs_no_look_at_the_nodes_beside_it() {
+        let place = |top: f64| flui_foundation::geometry::Rect::from_ltwh(0.0, top, 100.0, 20.0);
+        let examined = |rows: usize, hidden: bool, change: &dyn Fn(&mut SemanticsNode)| {
+            let mut owner = SemanticsOwner::new(Rc::new(|_: &crate::TreeUpdate| {}));
+            let root = owner.insert(SemanticsNode::new().with_source_render_id(RenderId::new(1)));
+            let mut list = SemanticsNode::new().with_source_render_id(RenderId::new(2));
+            list.config_mut().set_label("list");
+            list.set_rect(place(0.0));
+            list.set_clips_children(true);
+            let list = owner.insert(list);
+            owner.add_child(root, list);
+            let mut first = None;
+            for (index, top) in (0..rows).zip((0..).map(|index| f64::from(index) * 20.0)) {
+                let mut row = SemanticsNode::new().with_source_render_id(RenderId::new(index + 3));
+                row.config_mut().set_label("row");
+                row.config_mut().set_hidden(hidden);
+                row.set_rect(place(top));
+                let row = owner.insert(row);
+                owner.add_child(list, row);
+                first.get_or_insert(row);
+            }
+            owner.set_root(Some(root));
+            owner.flush();
+
+            let first = first.expect("the list has rows");
+            change(owner.get_mut(first).expect("the row is live"));
+            owner.mark_dirty(first);
+            owner.flush();
+            owner.examined_last_flush()
+        };
+        let relabel = |row: &mut SemanticsNode| row.config_mut().set_label("renamed");
+        for hidden in [false, true] {
+            assert_eq!(examined(10, hidden, &relabel), 1, "hidden: {hidden}");
+            assert_eq!(examined(1_000, hidden, &relabel), 1, "hidden: {hidden}");
+        }
+        let shift = |row: &mut SemanticsNode| row.set_rect(place(500.0));
+        assert!(examined(10, false, &shift) > 10, "the row and its siblings");
+    }
+
+    /// The table of what was told holds the nodes past an edge the adapter has
+    /// and no other, so a list does not leave there each row it let go,
+    /// whichever way the adapter heard of it.
+    #[test]
+    fn a_row_that_is_gone_or_in_reach_leaves_nothing_in_the_table_of_reach() {
+        type Publish = fn(&mut SemanticsOwner);
+
+        let place = |top: f64, height: f64| {
+            flui_foundation::geometry::Rect::from_ltwh(0.0, top, 100.0, height)
+        };
+        let publishes: [(&str, Publish); 3] = [
+            ("change by change", |owner| {
+                owner.flush();
+            }),
+            ("whole", |owner| {
+                let root = owner.root().expect("the tree has a root");
+                assert!(owner.get_mut(root).is_some(), "which any edge may leave by");
+                owner.flush();
+            }),
+            ("to a new adapter", |owner| {
+                owner.set_callback(Rc::new(|_: &crate::TreeUpdate| {}));
+            }),
+        ];
+        for (how, publish) in publishes {
+            for gone in [true, false] {
+                let mut owner = SemanticsOwner::new(Rc::new(|_: &crate::TreeUpdate| {}));
+                let mut rows = Vec::new();
+                for (render, top) in (3..13).zip((0..).map(|index| f64::from(index) * 20.0)) {
+                    let mut row = SemanticsNode::new().with_source_render_id(RenderId::new(render));
+                    row.config_mut().set_label("row");
+                    row.set_rect(place(top, 20.0));
+                    rows.push(owner.insert(row));
+                }
+                let list = |height: f64| {
+                    let mut list = SemanticsNode::new().with_source_render_id(RenderId::new(2));
+                    list.config_mut().set_label("list");
+                    list.set_rect(place(0.0, height));
+                    list.set_clips_children(true);
+                    list
+                };
+                let tree = owner.tree_mut();
+                let over = tree.insert_over(list(20.0), &rows);
+                let root = SemanticsNode::new().with_source_render_id(RenderId::new(1));
+                let root = tree.insert_over(root, &[over]);
+                tree.set_root(Some(root));
+                owner.flush();
+                assert!(!owner.reach.is_empty(), "rows lie past the edge");
+
+                if gone {
+                    for &row in &rows {
+                        drop(owner.remove(row));
+                    }
+                } else {
+                    drop(owner.tree_mut().replace_over(over, list(200.0), &rows));
+                }
+                publish(&mut owner);
+                assert!(owner.reach.is_empty(), "{how}, gone: {gone}");
+            }
+        }
     }
 
     /// An incremental flush hands its lists back to the mirror empty, so the

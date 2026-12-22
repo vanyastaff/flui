@@ -1240,6 +1240,12 @@ pub(crate) fn a_secondary_click_opens_the_popup_on_the_selection() {
     assert_eq!(scene.laid.clipboard().text().as_deref(), Some("beta"));
     assert!(scene.popup().is_empty(), "a chosen item closes the popup");
 
+    scene.controller.set_selection(6, 10);
+    scene.settle();
+    scene.secondary_click(scene.along(width_of("alpha beta")));
+    assert_eq!(scene.controller.selection(), 6..10, "a click on its end");
+    scene.key(NamedKey::Escape);
+
     scene.secondary_click(scene.along(width_of("alpha beta ga")));
     assert!(!scene.controller.has_selection(), "the caret moved there");
     assert_eq!(scene.popup(), strings(&["Paste", "Select all"]));

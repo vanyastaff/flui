@@ -2,7 +2,7 @@
 //!
 //! A backdrop filter runs any image filter chain a layer filter runs, over one
 //! copy of the backdrop (ADR-0468): the chain is lowered to device passes at
-//! record, and its reads and frames are planned in [`plan`] at lowering and
+//! record, and its reads and frames are planned in [`backdrop_plan`](crate::record::backdrop_plan) at lowering and
 //! replay against the attachment's live backing.
 use flui_foundation::geometry::Rect;
 use flui_painting::paint::{BlendMode, ImageFilter};

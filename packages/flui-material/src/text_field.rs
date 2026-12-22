@@ -1,4 +1,4 @@
-//! [`TextField`] — the Material single-line text field: an
+//! [`TextField`]: the Material text field, an
 //! [`EditableText`] wrapped directly in an [`InputDecorator`], with live
 //! focus/enabled/error plumbing and a press target spanning the whole
 //! decorated area.
@@ -78,7 +78,9 @@ use flui_sdk::interaction::FocusNode;
 use flui_sdk::platform::text_store::TextInputOptions;
 use flui_sdk::view::RebuildHandle;
 use flui_sdk::view::prelude::*;
-use flui_sdk::widgets::{EditableText, Listener, SubmitCallback, TextEditingController};
+use flui_sdk::widgets::{
+    EditableText, FieldLines, Listener, SubmitCallback, TextEditingController,
+};
 
 use crate::input_decorator::{InputDecoration, InputDecorator};
 use crate::theme::Theme;
@@ -87,7 +89,7 @@ use crate::theme::Theme;
 // TextField
 // ============================================================================
 
-/// The Material single-line text field — [`EditableText`] decorated by
+/// The Material text field: [`EditableText`] decorated by
 /// [`InputDecorator`], with live focus/enabled/error plumbing. See the
 /// module docs for exactly what's wired and what's deferred.
 ///
@@ -120,9 +122,8 @@ use crate::theme::Theme;
 ///
 /// # Deferred
 ///
-/// Everything [`EditableText`] itself defers applies here too (multi-line,
-/// input formatters, overflow scrolling) — see its own module docs.
-/// Additionally, narrowed at this layer:
+/// What [`EditableText`] does not support, this field does not either (see its
+/// docs). Additionally, narrowed at this layer:
 /// - **Per-field selection colors** — every field highlights with the
 ///   `Theme`'s `selection`, which reaches it as the inherited
 ///   `DefaultSelectionStyle`; `TextField` exposes no override of its own.
@@ -140,6 +141,8 @@ pub struct TextField {
     autofocus: bool,
     /// Forwarded to [`EditableText::obscure_text`] — a password field.
     obscure_text: bool,
+    /// Forwarded to [`EditableText::lines`].
+    lines: FieldLines,
     /// Forwarded to [`EditableText::text_input`].
     text_input: TextInputOptions,
     /// Forwarded to [`EditableText::required`] — see [`Self::required`].
@@ -177,6 +180,7 @@ impl std::fmt::Debug for TextField {
             .field("enabled", &self.enabled)
             .field("autofocus", &self.autofocus)
             .field("obscure_text", &self.obscure_text)
+            .field("lines", &self.lines)
             .field("text_input", &self.text_input)
             .field("required", &self.required)
             .field("identifier", &self.identifier)
@@ -196,13 +200,21 @@ impl TextField {
     /// so the real characters never reach the render object or anything below
     /// it.
     ///
-    /// Deliberately narrow: there is no `obscuringCharacter` override, and no
-    /// `!obscureText || maxLines == 1` invariant to check — this field is
-    /// single-line by construction. The character override is available one
-    /// layer down on `EditableText` until a caller needs it here.
+    /// An obscured field shows one line, whatever [`lines`](Self::lines) asks.
+    /// There is no `obscuringCharacter` override: the one on `EditableText` is
+    /// a layer down until a caller needs it here.
     #[must_use]
     pub fn obscure_text(mut self, obscure: bool) -> Self {
         self.obscure_text = obscure;
+        self
+    }
+
+    /// How many lines the field shows (default [`FieldLines::ONE`]). Forwards
+    /// to [`EditableText::lines`], whose doc says what Enter and the arrow keys
+    /// do in a field of many lines.
+    #[must_use]
+    pub fn lines(mut self, lines: FieldLines) -> Self {
+        self.lines = lines;
         self
     }
 
@@ -249,6 +261,7 @@ impl TextField {
             enabled: None,
             autofocus: false,
             obscure_text: false,
+            lines: FieldLines::ONE,
             text_input: TextInputOptions::TEXT,
             required: false,
             identifier: None,
@@ -498,6 +511,7 @@ impl ViewState<TextField> for MaterialTextFieldState {
             .autofocus(view.autofocus)
             .caret_color(caret_color)
             .obscure_text(view.obscure_text)
+            .lines(view.lines)
             .text_input(view.text_input)
             .invalid(has_error)
             .required(view.required);

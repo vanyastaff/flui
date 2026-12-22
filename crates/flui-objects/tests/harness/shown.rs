@@ -42,7 +42,7 @@ use std::time::Duration;
 use flui_animation::{
     ConstantAnimation, MotionSpec, ProxyAnimation, SharedCurve, SpringDescription, curves,
 };
-use flui_foundation::geometry::{Axis, Matrix4, Offset, Point, RRect, Rect, RelativeRect, Size};
+use flui_foundation::geometry::{Axis, Offset, Point, RRect, Rect, RelativeRect, Size};
 use flui_foundation::inspect::{Fields, Inspect};
 use flui_foundation::{Leaf, RenderId};
 use flui_objects::{
@@ -455,17 +455,6 @@ fn mount(host: Host, subject: TreeNode) -> FrameRun {
         .run_frame()
 }
 
-fn map_rect(transform: &Matrix4, rect: Rect) -> Rect {
-    let (left, top) = transform.transform_point(rect.left(), rect.top());
-    let (right, bottom) = transform.transform_point(rect.right(), rect.bottom());
-    Rect::from_ltrb(
-        left.min(right),
-        top.min(bottom),
-        left.max(right),
-        top.max(bottom),
-    )
-}
-
 /// One published semantics node: its label, its rectangle in the root's
 /// coordinates, and whether it is hidden.
 type Published = (String, Rect, bool);
@@ -475,28 +464,27 @@ fn published(run: &FrameRun) -> Vec<Published> {
     fn walk(
         owner: &flui_semantics::SemanticsOwner,
         id: flui_foundation::SemanticsId,
-        to_root: Matrix4,
         out: &mut Vec<Published>,
     ) {
         let node = owner.get(id).expect("rooted semantics node");
-        let to_root = node
-            .transform()
-            .map_or(to_root, |transform| to_root * *transform);
         if let Some(label) = node.label() {
             out.push((
                 label.to_owned(),
-                map_rect(&to_root, node.rect()),
+                owner
+                    .tree()
+                    .window_rect(id)
+                    .expect("a live node has a rect"),
                 node.config().is_hidden(),
             ));
         }
         for &child in node.children() {
-            walk(owner, child, to_root, out);
+            walk(owner, child, out);
         }
     }
     let owner = run.owner().semantics_owner().expect("semantics enabled");
     let mut out = Vec::new();
     if let Some(root) = owner.root() {
-        walk(owner, root, Matrix4::IDENTITY, &mut out);
+        walk(owner, root, &mut out);
     }
     out
 }

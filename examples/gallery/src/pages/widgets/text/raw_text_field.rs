@@ -1,6 +1,7 @@
 use flui::geometry::EdgeInsets;
 use flui::platform::text_store::{TextInputOptions, TextInputPurpose};
 use flui::prelude::*;
+use flui::widgets::FieldLines;
 
 use crate::page::{Page, Story};
 use crate::pages::widgets::text::editable_text::{Build, Field, Wiring};
@@ -19,7 +20,7 @@ fn named(label: &str, field: RawTextField) -> BoxedView {
 }
 
 /// One setting each, with the text its controller starts with.
-const SETTINGS: [(&str, (&str, Build)); 10] = [
+const SETTINGS: [(&str, (&str, Build)); 11] = [
     (
         "holding text",
         ("Raw field", |wiring| named("Note", field(wiring))),
@@ -37,6 +38,12 @@ const SETTINGS: [(&str, (&str, Build)); 10] = [
         ".identifier(..)",
         ("Identified", |wiring| {
             named("Code", field(wiring).identifier("raw-code-field"))
+        }),
+    ),
+    (
+        ".lines(FieldLines::many(2..=4))",
+        ("Two lines at rest\nand four at most", |wiring| {
+            named("Comment", field(wiring).lines(FieldLines::many(2..=4)))
         }),
     ),
     (

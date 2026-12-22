@@ -1,5 +1,5 @@
-//! `RenderGraph`-scheduled execution for `3D-in-2D` PBR scenes ([`Scene3d`])
-//! and `2D-in-3D` perspective `Mat4` card groups ([`CardScene3d`]).
+//! `RenderGraph`-scheduled execution for `3D-in-2D` PBR scenes ([`Scene3d`](flui_painting::scene3d::Scene3d))
+//! and `2D-in-3D` perspective `Mat4` card groups ([`CardScene3d`](flui_painting::scene3d::CardScene3d)).
 //!
 //! Shader modules are compiled upfront and 3D render pipelines are built lazily
 //! on first 3D draw and cached for the lifetime of [`PipelineSet`].

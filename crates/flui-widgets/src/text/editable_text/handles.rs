@@ -11,7 +11,7 @@ use std::ops::Range;
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
-use super::obscuring::{source_offset_at_global, source_word_range_at_global};
+use super::obscuring::{source_position_at_global, source_word_range_at_global};
 use super::{CompositionCommit, EditableText, PlatformSelection};
 #[cfg(doc)]
 use crate::DefaultSelectionControls;
@@ -245,7 +245,7 @@ pub(super) struct FieldHandles {
     /// The controller's selection, caret and revision the handles were last
     /// shown or moved for: any other change, an edit of the text that keeps
     /// the offsets included, takes them away.
-    expected: RefCell<Option<(Range<usize>, usize, u64)>>,
+    expected: RefCell<Option<(Range<usize>, TextPosition, u64)>>,
     /// While the handles change the controller themselves, the revision
     /// their own change makes. A change a listener makes in reply has a
     /// later revision and counts as an outside edit.
@@ -783,12 +783,12 @@ impl FieldHandles {
     ) -> bool {
         let (press, side) = match self.press_selects.get() {
             LongPressSelection::Caret => {
-                let Some(at) = self.source_offset_at(global) else {
+                let Some(at) = self.source_position_at(global) else {
                     return false;
                 };
                 *self.press.borrow_mut() = Some(Press::Caret);
                 failure.contain(|| {
-                    self.move_controller(|controller| controller.set_caret_byte_offset(at));
+                    self.move_controller(|controller| controller.move_caret_to(at, false));
                 });
                 (Press::Caret, HandleSide::Collapsed)
             }
@@ -822,8 +822,8 @@ impl FieldHandles {
         };
         let side = match press {
             Press::Caret => {
-                if let Some(at) = self.source_offset_at(global) {
-                    self.move_controller(|controller| controller.set_caret_byte_offset(at));
+                if let Some(at) = self.source_position_at(global) {
+                    self.move_controller(|controller| controller.move_caret_to(at, false));
                 }
                 HandleSide::Collapsed
             }
@@ -1003,24 +1003,25 @@ impl FieldHandles {
         let held = global + grip;
         let before = self.controller_state();
         let mut failure = FirstPanic::new();
-        if let (Some(at), Some((selection, _, _))) = (self.source_offset_at(held), &before) {
+        if let (Some(at), Some((selection, _, _))) = (self.source_position_at(held), &before) {
             failure.contain(|| match side {
-                HandleSide::Start if at < selection.end => {
-                    self.move_controller(|controller| controller.set_selection(selection.end, at));
+                HandleSide::Start if at.offset < selection.end => {
+                    self.move_controller(|controller| controller.select_to(selection.end, at));
                 }
-                HandleSide::End if at > selection.start => {
+                HandleSide::End if at.offset > selection.start => {
                     self.move_controller(|controller| {
-                        controller.set_selection(selection.start, at);
+                        controller.select_to(selection.start, at);
                     });
                 }
                 HandleSide::Collapsed => {
-                    self.move_controller(|controller| controller.set_caret_byte_offset(at));
+                    self.move_controller(|controller| controller.move_caret_to(at, false));
                 }
                 _ => {}
             });
         }
-        let moved =
-            |state: Option<(Range<usize>, usize, u64)>| state.map(|(s, caret, _)| (s, caret));
+        let moved = |state: Option<(Range<usize>, TextPosition, u64)>| {
+            state.map(|(s, caret, _)| (s, caret))
+        };
         if moved(self.controller_state()) != moved(before) {
             let haptics = self.haptics.borrow().clone();
             failure.contain(|| play_step(haptics.as_ref()));
@@ -1045,12 +1046,12 @@ impl FieldHandles {
         }
     }
 
-    fn source_offset_at(&self, global: Offset<f64>) -> Option<usize> {
+    fn source_position_at(&self, global: Offset<f64>) -> Option<TextPosition> {
         let parts = self.parts.borrow();
         let parts = parts.as_ref()?;
         let obscuring = parts.obscure.get().then(|| parts.obscuring_character.get());
         let source = obscuring.map(|_| parts.controller.borrow().text());
-        source_offset_at_global(
+        source_position_at_global(
             parts.pipeline.as_ref()?,
             &parts.inner_anchor,
             global,
@@ -1150,12 +1151,12 @@ impl FieldHandles {
         }
     }
 
-    fn controller_state(&self) -> Option<(Range<usize>, usize, u64)> {
+    fn controller_state(&self) -> Option<(Range<usize>, TextPosition, u64)> {
         let parts = self.parts.borrow();
         let controller = parts.as_ref()?.controller.borrow();
         Some((
             controller.selection(),
-            controller.caret_byte_offset(),
+            controller.caret_position(),
             controller.revision(),
         ))
     }
@@ -1480,16 +1481,20 @@ fn toolbar(handles: &Rc<FieldHandles>) -> Option<BoxedView> {
 /// a non-empty one, else its caret.
 fn shown_end(editable: &flui_objects::RenderEditable, side: HandleSide) -> TextPosition {
     let selection = editable.selection().filter(|range| !range.is_empty());
-    end_position(side, selection.cloned(), editable.caret_byte_offset())
+    end_position(side, selection.cloned(), editable.caret_position())
 }
 
 /// Where `side`'s end of `selection` (non-empty) sits, or the caret at
 /// `caret` without one: the start before its first byte, the end after its
 /// last.
-fn end_position(side: HandleSide, selection: Option<Range<usize>>, caret: usize) -> TextPosition {
+fn end_position(
+    side: HandleSide,
+    selection: Option<Range<usize>>,
+    caret: TextPosition,
+) -> TextPosition {
     match (side, selection) {
         (HandleSide::Start, Some(range)) => TextPosition::downstream(range.start),
         (HandleSide::End, Some(range)) => TextPosition::upstream(range.end),
-        _ => TextPosition::downstream(caret),
+        _ => caret,
     }
 }

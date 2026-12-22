@@ -352,7 +352,7 @@ pub(crate) fn plan_frame(
 /// it has to come first, because the content inside the damage blends over
 /// the background, not over what the previous frame left there. It is a draw
 /// in a pipeline of its own with blending off
-/// ([`FramePainter::clear_background`](crate::painter::FramePainter::clear_background)),
+/// ([`background_clear`](crate::replay::background_clear)),
 /// not a fill: a fill blends, so a transparent background would leave the
 /// retained pixels under it, and `BlendMode::Src` takes the coverage blend
 /// that needs dual-source blending (ADR-0469 §2).

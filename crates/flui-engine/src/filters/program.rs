@@ -201,7 +201,7 @@ pub(crate) fn build_program_bind_group(
     })
 }
 
-/// Encodes one [`ImageFilterPass::Program`] pass into `target`.
+/// Encodes one [`ImageFilterPass::Program`](crate::record::command_ir::ImageFilterPass::Program) pass into `target`.
 ///
 /// Returns `true` when the pass encoded, or `false` when it failed closed
 /// (missing slot image or pipeline compilation failure, ADR-0467 §3).

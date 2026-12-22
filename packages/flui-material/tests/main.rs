@@ -627,6 +627,10 @@ fn text_input_contracts() {
             text_field::an_autofocus_field_takes_the_focus_on_mount,
         ),
         (
+            "text_field::a field of many lines stands tall and takes breaks",
+            text_field::a_field_of_many_lines_stands_tall_and_takes_breaks,
+        ),
+        (
             "text_form_field::validator error reaches the input decorator error line",
             text_form_field::validator_error_reaches_the_input_decorator_error_line,
         ),

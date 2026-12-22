@@ -92,21 +92,17 @@ fn semantics_assembly_matrix() {
         ("semantics_assembly::a_change_below_a_named_control_keeps_the_annotation_on_its_node", crate::semantics_assembly::a_change_below_a_named_control_keeps_the_annotation_on_its_node),
         ("semantics_assembly::a_table_shape_the_role_drops_bounds_no_cell", crate::semantics_assembly::a_table_shape_the_role_drops_bounds_no_cell),
         ("semantics_assembly::nonfinite_reading_order_is_refused_before_publication", crate::semantics_assembly::nonfinite_reading_order_is_refused_before_publication),
-        ("semantics_assembly::re_assembling_marked_subtrees_refuses_like_the_whole_tree", crate::semantics_assembly::re_assembling_marked_subtrees_refuses_like_the_whole_tree),
+        ("semantics_assembly::describing_marked_subtrees_again_refuses_like_the_whole_tree", crate::semantics_assembly::describing_marked_subtrees_again_refuses_like_the_whole_tree),
         ("semantics_assembly::a_panicking_semantics_callback_leaves_the_phase", crate::semantics_assembly::a_panicking_semantics_callback_leaves_the_phase),
         ("semantics_assembly::a_failing_semantics_transition_keeps_it", crate::semantics_assembly::a_failing_semantics_transition_keeps_it),
         ("semantics_assembly::a_removed_root_empties_the_semantics_tree", crate::semantics_assembly::a_removed_root_empties_the_semantics_tree),
-        ("semantics_assembly::a_vacated_root_assembles_afresh_once_and_the_next_edit_grafts", crate::semantics_assembly::a_vacated_root_assembles_afresh_once_and_the_next_edit_grafts),
-        ("semantics_assembly::a_graft_pass_plans_from_its_own_marks_alone", crate::semantics_assembly::a_graft_pass_plans_from_its_own_marks_alone),
-        ("semantics_assembly::a_refused_collection_check_leaves_the_next_graft_alone", crate::semantics_assembly::a_refused_collection_check_leaves_the_next_graft_alone),
         ("semantics_assembly::a_rebuilt_field_forgets_the_runs_it_no_longer_has", crate::semantics_assembly::a_rebuilt_field_forgets_the_runs_it_no_longer_has),
-        ("semantics_assembly::a_moved_subtree_is_placed_in_its_slot_without_its_parent", crate::semantics_assembly::a_moved_subtree_is_placed_in_its_slot_without_its_parent),
         ("semantics_assembly::excludes_semantics_subtree_drops_descendant_content", crate::semantics_assembly::excludes_semantics_subtree_drops_descendant_content),
         ("semantics_assembly::explicit_child_nodes_forms_direct_contributors", crate::semantics_assembly::explicit_child_nodes_forms_direct_contributors),
         ("semantics_assembly::merge_semantics_boundary_collapses_plain_children_into_one_node", crate::semantics_assembly::merge_semantics_boundary_collapses_plain_children_into_one_node),
         ("semantics_assembly::nested_merge_semantics_keeps_its_own_node", crate::semantics_assembly::nested_merge_semantics_keeps_its_own_node),
         ("semantics_assembly::sibling_insert_and_reorder_preserve_existing_accessibility_ids", crate::semantics_assembly::sibling_insert_and_reorder_preserve_existing_accessibility_ids),
-        ("semantics_assembly::a_handler_that_panics_in_a_graft_leaves_containment_to_a_rebuild", crate::semantics_assembly::a_handler_that_panics_in_a_graft_leaves_containment_to_a_rebuild),
+        ("semantics_assembly::a_handler_that_panics_as_it_is_replaced_leaves_the_next_pass_whole", crate::semantics_assembly::a_handler_that_panics_as_it_is_replaced_leaves_the_next_pass_whole),
     ];
     for &(name, case) in cases {
         if let Err(payload) = std::panic::catch_unwind(case) {

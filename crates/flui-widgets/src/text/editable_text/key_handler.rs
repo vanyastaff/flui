@@ -17,6 +17,7 @@ use flui_platform::text::store::{EnterAction, TextInputOptions};
 use flui_view::prelude::*;
 
 use super::SubmitCallback;
+use super::line_keys::{LineKeys, enter_breaks_line};
 use crate::interaction::actions::{
     Action, ActionOutcome, ActivateIntent, ActivationPressIntent, DismissIntent,
 };
@@ -146,6 +147,16 @@ pub(super) fn is_reserved_alt_arrow(modifiers: Modifiers, platform: TargetPlatfo
             .all(|modifier| !modifiers.contains(modifier))
 }
 
+/// What a key acts by, each cell as the field's last build left it.
+pub(super) struct KeyRules {
+    /// The platform whose conventions the field follows.
+    pub(super) platform: Rc<Cell<TargetPlatform>>,
+    /// The direction of the field's text.
+    pub(super) direction: Rc<Cell<TextDirection>>,
+    /// The keys that act by the lines of a field of many.
+    pub(super) line_keys: LineKeys,
+}
+
 /// Build the key-event handler closure for `controller`.
 ///
 /// Only `KeyState::Down` events (which cover key-repeat) are acted upon, and
@@ -165,16 +176,15 @@ pub(super) fn build_key_handler(
     on_submitted: Rc<RefCell<Option<SubmitCallback>>>,
     text_input: Rc<Cell<TextInputOptions>>,
     writer: WriterSource,
-    platform: Rc<Cell<TargetPlatform>>,
-    direction: Rc<Cell<TextDirection>>,
+    rules: KeyRules,
 ) -> KeyEventHandler {
     Rc::new(move |event| {
         // Cloned out, so no borrow of the cell is held while the edit's
         // listeners run: one may rebuild the field onto another controller.
         let controller = controller.borrow().clone();
         // The platform the field followed at its last build.
-        let platform = platform.get();
-        let direction = direction.get();
+        let platform = rules.platform.get();
+        let direction = rules.direction.get();
         if !focus_node.can_request_focus() {
             return KeyEventResult::Ignored;
         }
@@ -183,6 +193,15 @@ pub(super) fn build_key_handler(
             return KeyEventResult::Ignored;
         }
         let modifiers = command_modifiers(event.modifiers);
+        // The keys that act by the lines of a field of many.
+        if let Key::Named(named) = &event.key
+            && let Some(result) =
+                rules
+                    .line_keys
+                    .answer(&controller, *named, modifiers, platform, direction)
+        {
+            return result;
+        }
         match &event.key {
             // A command chord is not text. Leave it unconsumed so
             // `FocusManager::dispatch_key_event`'s leaf->root walk reaches the
@@ -322,12 +341,15 @@ pub(super) fn build_key_handler(
                 if is_command_chord(modifiers) {
                     return KeyEventResult::Ignored;
                 }
-                // Shift+Enter is reserved for a future multiline newline,
-                // not submit — this substrate has no multiline support yet
-                // (see the type doc's `# DEFERRED (v1)` list), so today
-                // this is simply `Ignored`, but the reservation is
-                // deliberate: a later multiline field must not find
-                // Shift+Enter's meaning already claimed by submit.
+                // The label the key showed, read before the callback, which
+                // may rebuild the field with another.
+                let action = text_input.get().enter_action;
+                if enter_breaks_line(rules.line_keys.lines.get(), action, modifiers) {
+                    controller.insert_str("\n");
+                    return KeyEventResult::Handled;
+                }
+                // With Shift, Enter asks for a line break, which a field of
+                // one line has none of: the key is left to the ancestors.
                 if modifiers.contains(Modifiers::SHIFT) {
                     return KeyEventResult::Ignored;
                 }
@@ -341,9 +363,6 @@ pub(super) fn build_key_handler(
                 // is still held is the same drop-under-guard hazard as for a
                 // `Mutex`/`RwLock`, applied here to a `RefCell`.
                 let callback = on_submitted.borrow().clone();
-                // The label the key showed, read before the callback, which
-                // may rebuild the field with another.
-                let action = text_input.get().enter_action;
                 let moves_focus = matches!(action, EnterAction::Next | EnterAction::Previous);
                 if callback.is_none() && !moves_focus {
                     return KeyEventResult::Ignored;
