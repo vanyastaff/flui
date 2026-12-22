@@ -2,8 +2,8 @@
 # counts, not timings.
 
 [radio_alone]
-allocations = 61
-bytes = 8608
+allocations = 60
+bytes = 8734
 elements = 4
 reallocations = 2
 render_nodes = 2
