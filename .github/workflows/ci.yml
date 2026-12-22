@@ -816,7 +816,7 @@ jobs:
           left_out='group(nested-cargo) | group(trybuild) | binary(perf)'
           left_out="$left_out | binary_id(flui-engine) | binary_id(flui-engine::golden) | binary_id(flui-engine::painter_warm_path_allocation)"
           if [ "$LANE" != full ]; then
-            left_out="$left_out | (binary_id(flui-driver::driver_it) & test(/^(x11_desktop|orca|input_methods)::/))"
+            left_out="$left_out | (binary_id(flui-driver::driver_it) & test(/^x11_desktop::/))"
           fi
           cargo nextest run --workspace --exclude flui-native --locked --no-fail-fast \
             --lib --bins --tests --features "$TEST_FEATURES" \
