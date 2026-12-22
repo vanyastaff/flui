@@ -8,11 +8,13 @@ use std::{
 
 use flui_interaction::focus::{FocusAttachment, FocusNode};
 use flui_interaction::text_input::ClipboardHandle;
+use flui_objects::FieldLines;
 use flui_platform::capability::Abandoned;
 use flui_platform::text::store::OwnerCalls;
 use flui_platform::{ClipboardError, ClipboardRead, ClipboardWritten};
 use flui_view::EventContext;
 
+use super::line_keys::admitted;
 use super::{CompositionCommit, EditObserver};
 use crate::interaction::actions::{
     Action, ActionOutcome, CopySelectionTextIntent, PasteTextIntent,
@@ -33,6 +35,9 @@ pub(super) struct ClipboardTextAction {
     /// The field's current node; its `can_request_focus` tracks `enabled`.
     pub(super) focus_node: Rc<RefCell<Rc<FocusNode>>>,
     pub(super) obscure: Rc<Cell<bool>>,
+    /// The lines the field shows as of a paste, whose breaks a field of one
+    /// drops.
+    pub(super) lines: Rc<Cell<FieldLines>>,
     pub(super) clipboard: Option<ClipboardHandle>,
     /// What a middle press pastes.
     pub(super) primary: Rc<PrimarySelectionOwner>,
@@ -221,6 +226,7 @@ impl ClipboardTextAction {
         let authority = self.clone();
         let controller = self.controller();
         let edits = self.edits.clone();
+        let lines = Rc::clone(&self.lines);
         move |text| {
             if !authority.still_edits(&controller) {
                 return;
@@ -229,20 +235,15 @@ impl ClipboardTextAction {
             let Ok(Ok(Some(text))) = text else {
                 return;
             };
-            // A single-line field: line breaks are dropped, `\r` included,
-            // so a Windows `\r\n` leaves nothing behind.
-            let line: String = text
-                .chars()
-                .filter(|&character| character != '\n' && character != '\r')
-                .collect();
-            if line.is_empty() {
+            let text = admitted(&text, lines.get());
+            if text.is_empty() {
                 return;
             }
             // The caret move and the insertion are one edit, so a listener
             // that panics at its notification cannot lose the paste.
             edits.around(|| match at {
-                Some(at) => controller.insert_str_at(at, &line),
-                None => controller.insert_str(&line),
+                Some(at) => controller.insert_str_at(at, &text),
+                None => controller.insert_str(&text),
             });
         }
     }
@@ -307,6 +308,7 @@ mod tests {
             controller: Rc::new(RefCell::new(controller.clone())),
             focus_node: Rc::new(RefCell::new(focus_node)),
             obscure: Rc::new(Cell::new(true)),
+            lines: Rc::new(Cell::new(FieldLines::ONE)),
             clipboard: Some(clipboard),
             primary: Rc::new(PrimarySelectionOwner::default()),
             edits: EditObserver {

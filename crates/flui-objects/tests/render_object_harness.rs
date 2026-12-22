@@ -170,6 +170,8 @@ mod harness_snapshot;
 mod child_sized_header;
 #[path = "harness/configuration.rs"]
 mod configuration;
+#[path = "harness/editable_lines.rs"]
+mod editable_lines;
 #[path = "harness/first_that_fits.rs"]
 mod first_that_fits;
 #[path = "harness/flex_hit.rs"]
@@ -2333,7 +2335,7 @@ fn harness_paragraph_describes_one_run_as_text_and_several_as_runs() {
 /// publishes its laid-out text as runs; the same paragraph not selectable
 /// publishes none (ADR-0214).
 fn harness_paragraph_publishes_runs_only_while_selectable() {
-    use flui_semantics::SemanticsAnchor;
+    use flui_semantics::{SemanticsAnchor, TextRun};
 
     let anchor = SemanticsAnchor::new();
     for (selectable, expected_runs) in [(Some(anchor.clone()), 2_usize), (None, 0)] {
@@ -2357,6 +2359,20 @@ fn harness_paragraph_publishes_runs_only_while_selectable() {
             expected_runs,
             "one run per line while selectable, none otherwise"
         );
+        if let Some(content) = config.text_content() {
+            let lines: Vec<usize> = content.runs().iter().map(TextRun::line).collect();
+            assert_eq!(lines, [0, 1], "each run names its line");
+            assert!(
+                content
+                    .runs()
+                    .iter()
+                    .all(|run| run.character_positions()[0] == 0.0),
+                "a run counts its characters from its own edge"
+            );
+            let boxes: Vec<_> = content.runs().iter().map(TextRun::rect).collect();
+            assert_eq!((boxes[0].left(), boxes[0].top()), (0.0, 0.0));
+            assert!((boxes[1].top() - boxes[0].bottom()).abs() < 0.01);
+        }
         assert_eq!(
             config.is_merging_semantics_of_descendants(),
             selectable.is_some()
@@ -14845,6 +14861,7 @@ macro_rules! family_files {
 const FAMILY_FILES: &[(&str, &str)] = family_files![
     child_sized_header,
     configuration,
+    editable_lines,
     first_that_fits,
     flex_hit,
     flutter_corpus,
@@ -16850,6 +16867,70 @@ fn family_text_and_image() {
             (
                 "editable_composing_underline_is_the_span_underline_of_its_bytes",
                 harness_editable_composing_underline_is_the_span_underline_of_its_bytes,
+            ),
+            (
+                "editable_lines_bound_its_height",
+                editable_lines::harness_editable_lines_bound_its_height,
+            ),
+            (
+                "editable_lines_count_in_the_height_of_its_text",
+                editable_lines::harness_editable_lines_count_in_the_height_of_its_text,
+            ),
+            (
+                "editable_lines_wrap_at_its_width",
+                editable_lines::harness_editable_lines_wrap_at_its_width,
+            ),
+            (
+                "editable_lines_place_a_caret_as_one_line_does",
+                editable_lines::harness_editable_lines_place_a_caret_as_one_line_does,
+            ),
+            (
+                "editable_lines_show_a_caret_in_the_frame_that_moves_it",
+                editable_lines::harness_editable_lines_show_a_caret_in_the_frame_that_moves_it,
+            ),
+            (
+                "editable_lines_stay_put_until_they_take_input",
+                editable_lines::harness_editable_lines_stay_put_until_they_take_input,
+            ),
+            (
+                "editable_lines_follow_a_position_written_elsewhere",
+                editable_lines::harness_editable_lines_follow_a_position_written_elsewhere,
+            ),
+            (
+                "editable_lines_change_while_mounted",
+                editable_lines::harness_editable_lines_change_while_mounted,
+            ),
+            (
+                "editable_lines_listen_while_attached",
+                editable_lines::harness_editable_lines_listen_while_attached,
+            ),
+            (
+                "editable_lines_step_keeps_its_x",
+                editable_lines::harness_editable_lines_step_keeps_its_x,
+            ),
+            (
+                "editable_lines_highlight_what_is_in_view",
+                editable_lines::harness_editable_lines_highlight_what_is_in_view,
+            ),
+            (
+                "editable_lines_mark_a_break_past_the_end_of_its_line",
+                editable_lines::harness_editable_lines_mark_a_break_past_the_end_of_its_line,
+            ),
+            (
+                "editable_lines_scroll_no_text_that_fits",
+                editable_lines::harness_editable_lines_scroll_no_text_that_fits,
+            ),
+            (
+                "editable_lines_wrap_at_the_same_width_in_every_measurement",
+                editable_lines::harness_editable_lines_wrap_at_the_same_width_in_every_measurement,
+            ),
+            (
+                "editable_lines_show_a_caret_whose_offset_stands",
+                editable_lines::harness_editable_lines_show_a_caret_whose_offset_stands,
+            ),
+            (
+                "editable_lines_publish_each_line_where_it_is_painted",
+                editable_lines::harness_editable_lines_publish_each_line_where_it_is_painted,
             ),
         ],
     );

@@ -123,6 +123,8 @@ mod editable_text_clipboard;
 )]
 #[path = "editable_text_handles.rs"]
 mod editable_text_handles;
+#[path = "editable_text_lines.rs"]
+mod editable_text_lines;
 #[expect(
     deprecated,
     reason = "ADR-0400: moves to Tester with its lay_out harness"

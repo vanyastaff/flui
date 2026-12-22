@@ -296,6 +296,43 @@ fn reorderable_grid() {
     );
 }
 
+/// `EditableText` of many lines: its breaks, its size and scroll, its keys by line and page,
+/// its pointers, and what assistive technology and an input method read of it.
+#[test]
+fn many_line_editing() {
+    run_cases(
+        "many_line_editing",
+        &[
+            ("editable_text_lines::enter_breaks_the_line_and_the_field_grows_to_its_most_lines", crate::editable_text_lines::enter_breaks_the_line_and_the_field_grows_to_its_most_lines as fn()),
+            ("editable_text_lines::an_enter_key_with_an_action_submits_and_shift_enter_breaks", crate::editable_text_lines::an_enter_key_with_an_action_submits_and_shift_enter_breaks),
+            ("editable_text_lines::up_and_down_keep_their_column_and_end_by_platform", crate::editable_text_lines::up_and_down_keep_their_column_and_end_by_platform),
+            ("editable_text_lines::up_and_down_step_out_of_a_selection_by_platform", crate::editable_text_lines::up_and_down_step_out_of_a_selection_by_platform),
+            ("editable_text_lines::end_and_home_go_to_the_ends_of_a_wrapped_line", crate::editable_text_lines::end_and_home_go_to_the_ends_of_a_wrapped_line),
+            ("editable_text_lines::shift_selects_to_the_ends_by_platform", crate::editable_text_lines::shift_selects_to_the_ends_by_platform),
+            ("editable_text_lines::page_keys_move_the_caret_or_scroll_by_platform", crate::editable_text_lines::page_keys_move_the_caret_or_scroll_by_platform),
+            ("editable_text_lines::a_paste_keeps_its_breaks_in_a_field_of_many_lines", crate::editable_text_lines::a_paste_keeps_its_breaks_in_a_field_of_many_lines),
+            ("editable_text_lines::a_screen_reader_reads_and_writes_a_field_of_many_lines", crate::editable_text_lines::a_screen_reader_reads_and_writes_a_field_of_many_lines),
+            ("editable_text_lines::a_finger_scrolls_the_field_and_a_tap_places_the_caret", crate::editable_text_lines::a_finger_scrolls_the_field_and_a_tap_places_the_caret),
+            ("editable_text_lines::a_tap_commits_a_composition_begun_under_the_finger", crate::editable_text_lines::a_tap_commits_a_composition_begun_under_the_finger),
+            ("editable_text_lines::a_finger_that_stops_a_fling_places_no_caret", crate::editable_text_lines::a_finger_that_stops_a_fling_places_no_caret),
+            ("editable_text_lines::a_key_typed_during_a_fling_keeps_its_caret_in_view", crate::editable_text_lines::a_key_typed_during_a_fling_keeps_its_caret_in_view),
+            ("editable_text_lines::a_mouse_selects_across_lines_and_a_wheel_scrolls", crate::editable_text_lines::a_mouse_selects_across_lines_and_a_wheel_scrolls),
+            ("editable_text_lines::a_selection_dragged_past_the_field_scrolls_it", crate::editable_text_lines::a_selection_dragged_past_the_field_scrolls_it),
+            ("editable_text_lines::only_a_focus_from_outside_the_field_scrolls_to_the_caret", crate::editable_text_lines::only_a_focus_from_outside_the_field_scrolls_to_the_caret),
+            ("editable_text_lines::a_field_at_its_end_leaves_the_scroll_to_the_list_around_it", crate::editable_text_lines::a_field_at_its_end_leaves_the_scroll_to_the_list_around_it),
+            ("editable_text_lines::a_key_pressed_before_an_edit_is_shown_reads_the_new_text", crate::editable_text_lines::a_key_pressed_before_an_edit_is_shown_reads_the_new_text),
+            ("editable_text_lines::a_caret_that_leaves_the_end_of_a_wrapped_line_goes_to_the_next", crate::editable_text_lines::a_caret_that_leaves_the_end_of_a_wrapped_line_goes_to_the_next),
+            ("editable_text_lines::a_field_at_its_end_leaves_the_page_key_to_what_is_around_it", crate::editable_text_lines::a_field_at_its_end_leaves_the_page_key_to_what_is_around_it),
+            ("editable_text_lines::clearing_a_field_as_it_submits_is_no_edit_of_the_users", crate::editable_text_lines::clearing_a_field_as_it_submits_is_no_edit_of_the_users),
+            ("editable_text_lines::a_handle_leaves_with_the_end_scrolled_out_of_the_field", crate::editable_text_lines::a_handle_leaves_with_the_end_scrolled_out_of_the_field),
+            ("editable_text_lines::the_plain_and_the_form_field_take_lines", crate::editable_text_lines::the_plain_and_the_form_field_take_lines),
+            ("editable_text_lines::the_input_method_hears_whether_the_field_takes_many_lines", crate::editable_text_lines::the_input_method_hears_whether_the_field_takes_many_lines),
+            ("editable_text_lines::the_input_method_finds_a_character_on_its_line", crate::editable_text_lines::the_input_method_finds_a_character_on_its_line),
+            ("editable_text_lines::the_input_method_finds_an_empty_line", crate::editable_text_lines::the_input_method_finds_an_empty_line),
+        ],
+    );
+}
+
 /// The editable-text capability: selection gestures, obscuring, IME, clipboard, keys.
 #[test]
 fn text_editing() {
@@ -352,6 +389,7 @@ fn text_editing() {
             ("editable_text_platform_selection::an_obscured_field_offers_the_platform_no_copy_or_cut", crate::editable_text_platform_selection::an_obscured_field_offers_the_platform_no_copy_or_cut),
             ("editable_text::a_field_measures_and_hit_tests_the_current_text_scale", crate::editable_text::a_field_measures_and_hit_tests_the_current_text_scale),
             ("editable_text::a_pointer_down_and_a_paste_commit_the_composition_first", crate::editable_text::a_pointer_down_and_a_paste_commit_the_composition_first),
+            ("editable_text::a_selection_set_while_composing_shows_the_caret_the_input_method_hid", crate::editable_text::a_selection_set_while_composing_shows_the_caret_the_input_method_hid),
             ("editable_text::moving_focus_off_a_composing_field_commits_it_in_either_mount_order", crate::editable_text::moving_focus_off_a_composing_field_commits_it_in_either_mount_order),
             ("editable_text::a_press_reentered_by_its_commit_is_not_a_second_contact", crate::editable_text::a_press_reentered_by_its_commit_is_not_a_second_contact),
             ("editable_text::an_obscured_field_never_hands_its_real_text_to_the_render_object", crate::editable_text::an_obscured_field_never_hands_its_real_text_to_the_render_object),
@@ -437,6 +475,10 @@ fn text_store_kit_conformance() {
             (
                 "text_store_kit::obscured_editable_text_conforms_to_kit_v1",
                 crate::text_store_kit::obscured_editable_text_conforms_to_kit_v1,
+            ),
+            (
+                "text_store_kit::an_editable_text_of_many_lines_conforms_to_the_kit",
+                crate::text_store_kit::an_editable_text_of_many_lines_conforms_to_the_kit,
             ),
         ],
     );
@@ -833,10 +875,12 @@ fn editable_text_handles() {
             ("editable_text_handles::a_caret_handle_follows_the_field_or_its_default", crate::editable_text_handles::a_caret_handle_follows_the_field_or_its_default),
             ("editable_text_handles::a_caret_handle_hides_after_its_timeout", crate::editable_text_handles::a_caret_handle_hides_after_its_timeout),
             ("editable_text_handles::a_long_press_selects_a_word_whose_handles_move_its_ends", crate::editable_text_handles::a_long_press_selects_a_word_whose_handles_move_its_ends),
+            ("editable_text_handles::a_long_press_at_rest_puts_a_caret_where_it_asks_for_one", crate::editable_text_handles::a_long_press_at_rest_puts_a_caret_where_it_asks_for_one),
             ("editable_text_handles::a_handle_drag_shows_the_magnifier_over_the_dragged_end", crate::editable_text_handles::a_handle_drag_shows_the_magnifier_over_the_dragged_end),
             ("editable_text_handles::a_handle_drag_s_magnifier_follows_the_finger_and_each_step_clicks", crate::editable_text_handles::a_handle_drag_s_magnifier_follows_the_finger_and_each_step_clicks),
             ("editable_text_handles::a_long_press_moves_the_caret_or_extends_the_word_under_the_magnifier", crate::editable_text_handles::a_long_press_moves_the_caret_or_extends_the_word_under_the_magnifier),
             ("editable_text_handles::a_key_a_mouse_or_the_focus_leaving_hides_the_handles", crate::editable_text_handles::a_key_a_mouse_or_the_focus_leaving_hides_the_handles),
+            ("editable_text_handles::a_press_on_the_caret_hides_its_handle_only_from_a_mouse", crate::editable_text_handles::a_press_on_the_caret_hides_its_handle_only_from_a_mouse),
             ("editable_text_handles::a_long_press_in_an_obscured_field_selects_all_of_it", crate::editable_text_handles::a_long_press_in_an_obscured_field_selects_all_of_it),
             ("editable_text_handles::an_edit_that_keeps_the_offsets_still_hides_the_handles", crate::editable_text_handles::an_edit_that_keeps_the_offsets_still_hides_the_handles),
             ("editable_text_handles::a_finger_resting_on_the_caret_handle_keeps_it", crate::editable_text_handles::a_finger_resting_on_the_caret_handle_keeps_it),

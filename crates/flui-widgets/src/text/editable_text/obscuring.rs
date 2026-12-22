@@ -8,6 +8,7 @@ use crate::text::controller::TextEditingController;
 #[cfg(doc)]
 use flui_objects::RenderEditable;
 use flui_painting::text_boundaries::graphemes;
+use flui_painting::typography::TextPosition;
 use std::ops::Range;
 
 use flui_foundation::geometry::Offset;
@@ -67,7 +68,7 @@ pub(in crate::text) fn obscure(text: &str, offsets: &mut [usize], mask: char) ->
     masked
 }
 
-/// The SOURCE byte offset a point in the root's coordinate space falls on,
+/// The SOURCE position a point in the root's coordinate space falls on,
 /// or `None` when the field is not mounted, not laid out, or the point misses
 /// it.
 ///
@@ -94,13 +95,13 @@ pub(in crate::text) fn obscure(text: &str, offsets: &mut [usize], mask: char) ->
 /// walks `source`'s grapheme clusters to answer a SOURCE byte offset, and
 /// walking the masked string instead just answers back the masked offset
 /// it was given, silently corrupting every obscured-field tap).
-pub(super) fn source_offset_at_global(
+pub(super) fn source_position_at_global(
     owner: &PipelineCell,
     inner_anchor: &flui_objects::SubtreeAnchor,
     global: Offset<f64>,
     obscuring: Option<char>,
     source_text: &str,
-) -> Option<usize> {
+) -> Option<TextPosition> {
     // A pointer event can land in a callback a frame phase happens to drive;
     // "the tree is busy" is a real answer here — the gesture does nothing for
     // that event — which is why the helper uses `try_with`.
@@ -108,9 +109,13 @@ pub(super) fn source_offset_at_global(
         let (x, y) = to_root
             .try_inverse()?
             .unproject_to_plane(global.dx, global.dy)?;
-        let masked = editable.byte_offset_for_local_offset(Offset::new(x, y))?;
+        let masked = editable.position_at_local_offset(Offset::new(x, y))?;
         Some(match obscuring {
-            Some(mask) => source_offset_for_masked_offset(source_text, masked, mask),
+            Some(mask) => TextPosition::downstream(source_offset_for_masked_offset(
+                source_text,
+                masked.offset,
+                mask,
+            )),
             None => masked,
         })
     })
@@ -118,7 +123,7 @@ pub(super) fn source_offset_at_global(
 
 /// The SOURCE byte range of the word under a point in the root's
 /// coordinate space — the double-tap counterpart of
-/// [`source_offset_at_global`]; see its doc for the coordinate mapping
+/// [`source_position_at_global`]; see its doc for the coordinate mapping
 /// and masked/source distinction, both shared verbatim here.
 ///
 /// Delegates to [`RenderEditable::word_range_at_local_offset`]
@@ -135,7 +140,7 @@ pub(super) fn source_offset_at_global(
 /// segments, such as for a caret sitting exactly on a segment boundary.
 ///
 /// `source_text` must be the CONTROLLER's own source string — see
-/// [`source_offset_at_global`]'s doc for why `RenderEditable::plain_text()`
+/// [`source_position_at_global`]'s doc for why `RenderEditable::plain_text()`
 /// (the masked string on an obscured field) is the wrong input here too.
 pub(super) fn source_word_range_at_global(
     owner: &PipelineCell,

@@ -335,7 +335,7 @@ impl RenderParagraph {
             text,
             self.painter.line_layouts(),
             self.painter.text_direction().unwrap_or(TextDirection::Ltr),
-            0.0,
+            Offset::ZERO,
             |start, line| {
                 let caret = self
                     .painter

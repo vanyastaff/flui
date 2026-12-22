@@ -139,6 +139,10 @@ fn caret_contract() {
                 cc::a_soft_wrap_caret_follows_its_affinity,
             ),
             (
+                "lines_answer_their_bounds_and_the_line_of_a_caret",
+                cc::lines_answer_their_bounds_and_the_line_of_a_caret,
+            ),
+            (
                 "truncated_carets_stay_in_kept_lines",
                 cc::truncated_carets_stay_in_kept_lines,
             ),

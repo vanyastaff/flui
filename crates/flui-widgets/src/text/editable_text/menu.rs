@@ -12,6 +12,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use flui_foundation::geometry::Offset;
+use flui_painting::typography::TextPosition;
 use flui_view::prelude::*;
 
 use flui_interaction::focus::FocusNode;
@@ -78,7 +79,7 @@ pub(super) fn secondary_press(
     ctx: &mut EventContext<'_>,
     menu: &MenuHost,
     position: Offset<f64>,
-    at: Option<usize>,
+    at: Option<TextPosition>,
     field: (&Rc<RefCell<TextEditingController>>, &Rc<FocusNode>),
     commit: &CompositionCommit,
 ) {
@@ -91,9 +92,9 @@ pub(super) fn secondary_press(
     let controller = controller.borrow().clone();
     let selection = controller.selection();
     if let Some(at) = at
-        && (selection.is_empty() || !(selection.start..=selection.end).contains(&at))
+        && (selection.is_empty() || !(selection.start..=selection.end).contains(&at.offset))
     {
-        calls.run(|| controller.set_caret_byte_offset(at));
+        calls.run(|| controller.move_caret_to(at, false));
     }
     calls.run(|| {
         menu.open(ctx, MenuCause::SecondaryClick, Some(position));

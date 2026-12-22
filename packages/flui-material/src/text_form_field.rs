@@ -18,7 +18,7 @@ use flui_sdk::platform::text_store::TextInputOptions;
 use flui_sdk::view::element::ElementKind;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::__private::{TextFormFieldConfig, TextFormFieldCore};
-use flui_sdk::widgets::{AutovalidateMode, FormFieldHandle, TextEditingController};
+use flui_sdk::widgets::{AutovalidateMode, FieldLines, FormFieldHandle, TextEditingController};
 
 use crate::input_decorator::InputDecoration;
 use crate::text_field::TextField;
@@ -147,6 +147,14 @@ impl TextFormField {
         self
     }
 
+    /// How many lines the input shows (default [`FieldLines::ONE`]); see
+    /// [`EditableText::lines`](flui_sdk::widgets::EditableText::lines).
+    #[must_use]
+    pub fn lines(mut self, lines: FieldLines) -> Self {
+        self.config.lines = lines;
+        self
+    }
+
     /// What the field asks of the input method and the on-screen keyboard
     /// (default [`TextInputOptions::TEXT`]).
     #[must_use]
@@ -227,6 +235,7 @@ impl ViewState<TextFormField> for TextFormFieldState {
                 .enabled(input.enabled)
                 .autofocus(input.autofocus)
                 .obscure_text(input.obscure_text)
+                .lines(input.lines)
                 .text_input(input.text_input)
                 .on_changed(input.on_changed());
             if let Some(node) = &input.focus_node {
