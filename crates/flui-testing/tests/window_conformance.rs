@@ -126,7 +126,6 @@ impl PlatformWindow for Faulty {
             Fault::SnapshotWithoutFacts => state.metrics = None,
             Fault::ClaimsWhatItCannot => state.capabilities = WindowCapabilities::ALL,
             Fault::HidesWhenMinimized => state.visible &= state.mode != WindowMode::Minimized,
-            Fault::PublishesNoGrab { .. } => state.cursor_grab = flui_platform::CursorGrab::None,
             Fault::RepublishesOnEveryRead => {
                 state.capabilities = state
                     .capabilities
@@ -345,9 +344,6 @@ enum Fault {
     /// still holds the grab the window took: a host that reads the focus
     /// change and never lets the pointer go (a Win32 cursor clip left behind).
     KeepsTheGrabWithoutFocus,
-    /// Publishes no grab its window system holds; `waiting` where the fixture says the window
-    /// system waits for a pointer.
-    PublishesNoGrab { waiting: bool },
 }
 
 impl Fixture {
@@ -384,7 +380,6 @@ impl Fixture {
                 | Fault::DisclaimsPresentation
                 | Fault::HidesWhenMinimized
                 | Fault::DropsFactsWithABadReport
-                | Fault::PublishesNoGrab { .. }
                 | Fault::RepublishesOnEveryRead),
             ) => Rc::new(Faulty::new(Rc::clone(&model) as _, fault, Rc::clone(&kept))),
             _ => Rc::clone(&model) as _,
@@ -467,10 +462,6 @@ impl WindowFixture for Fixture {
     /// The grab the simulated window system holds.
     fn held_grab(&self) -> Option<flui_platform::CursorGrab> {
         Some(self.mock().window_system().cursor_grab)
-    }
-
-    fn grab_waits_for_a_pointer(&self) -> bool {
-        matches!(self.fault, Some(Fault::PublishesNoGrab { waiting: true }))
     }
 
     /// The simulated window system moves the focus elsewhere; with
@@ -803,20 +794,6 @@ fn a_grab_kept_after_the_focus_went_is_caught() {
     assert_eq!(checks, ["a_grab_ends_with_the_focus"]);
 }
 
-/// A window that publishes no grab it was given is caught, unless its window
-/// system holds the grab back until a pointer comes over the window.
-fn a_grab_no_window_system_holds_back_is_published() {
-    assert_eq!(
-        caught(Fault::PublishesNoGrab { waiting: false }),
-        ["a_grab_ends_with_the_focus"]
-    );
-    assert_eq!(
-        caught(Fault::PublishesNoGrab { waiting: true }),
-        [""; 0],
-        "a Wayland compositor whose pointer rests elsewhere"
-    );
-}
-
 /// A headless window that holds the pointer lets it go with the focus, and
 /// its snapshot says so at the revision the focus went.
 fn a_headless_grab_ends_with_the_focus() {
@@ -906,10 +883,6 @@ fn window_conformance_checks() {
             (
                 "a_window_hidden_by_minimizing_is_caught_whatever_its_readback_says",
                 a_window_hidden_by_minimizing_is_caught_whatever_its_readback_says as fn(),
-            ),
-            (
-                "a_grab_no_window_system_holds_back_is_published",
-                a_grab_no_window_system_holds_back_is_published as fn(),
             ),
             (
                 "a_grab_kept_after_the_focus_went_is_caught",

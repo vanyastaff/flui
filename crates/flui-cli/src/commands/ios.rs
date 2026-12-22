@@ -1,5 +1,4 @@
 //! Native simulator selection and one-shot application launch.
-use crate::agent::Session;
 use crate::build::{AppBundle, BuildUnit, BuilderContextBuilder, IosBuilder, Platform, Profile};
 use crate::error::{CliError, CliResult, ResultExt};
 use crate::proc;
@@ -107,66 +106,41 @@ pub(super) fn resolve_simulator(udid: &str) -> CliResult<Simulator> {
             })
         })
         .ok_or_else(|| invalid("selected runtime disappeared from inventory"))?;
-    let triple = architecture_triple(
-        &architecture,
-        runtime.get("supportedArchitectures"),
-        std::env::consts::ARCH,
-    )?;
+    let triple = architecture_triple(&architecture, runtime.get("supportedArchitectures"))?;
     Ok(Simulator {
         udid: udid.into(),
         triple: triple.into(),
         version,
     })
 }
-/// The Rust target an app for the simulator is built for. The device's `SIMULATOR_ARCHS` lists
-/// what it runs, more than one where it runs Intel code too (an Apple silicon Mac's runtime with
-/// Rosetta); of those its runtime supports, the Mac's own (`host`, as
-/// [`std::env::consts::ARCH`] spells it) is built, else the first.
 fn architecture_triple(
-    listed: &[u8],
+    bytes: &[u8],
     supported: Option<&serde_json::Value>,
-    host: &str,
 ) -> CliResult<&'static str> {
-    const TRIPLES: [(&str, &str, &str); 2] = [
-        ("arm64", "aarch64", "aarch64-apple-ios-sim"),
-        ("x86_64", "x86_64", "x86_64-apple-ios"),
-    ];
-    let listed = std::str::from_utf8(listed)
+    let architecture = std::str::from_utf8(bytes)
         .map_err(|_| invalid("SIMULATOR_ARCHS is not UTF-8"))?
         .trim();
-    let supported = supported
-        .map(|supported| {
-            supported
-                .as_array()
-                .filter(|values| !values.is_empty())
-                .and_then(|values| {
-                    values
-                        .iter()
-                        .map(serde_json::Value::as_str)
-                        .collect::<Option<Vec<_>>>()
-                })
-                .ok_or_else(|| invalid("runtime supportedArchitectures metadata is malformed"))
-        })
-        .transpose()?;
-    let runs = listed
-        .split_whitespace()
-        .filter_map(|name| TRIPLES.iter().find(|(known, ..)| *known == name))
-        .filter(|(name, ..)| supported.as_ref().is_none_or(|names| names.contains(name)))
-        .collect::<Vec<_>>();
-    runs.iter()
-        .find(|(_, arch, _)| *arch == host)
-        .or(runs.first())
-        .map(|(_, _, triple)| *triple)
-        .ok_or_else(|| {
-            let supported = supported.map_or_else(
-                || "names none".to_owned(),
-                |names| format!("supports {}", names.join(" ")),
-            );
-            invalid(format!(
-                "no architecture to build for: the simulator's SIMULATOR_ARCHS is {listed:?} and \
-                 its runtime {supported}; an app runs as arm64 or x86_64"
-            ))
-        })
+    let triple = match architecture {
+        "arm64" => "aarch64-apple-ios-sim",
+        "x86_64" => "x86_64-apple-ios",
+        _ => {
+            return Err(invalid(
+                "SIMULATOR_ARCHS must contain exactly one supported architecture (arm64 or x86_64)",
+            ));
+        }
+    };
+    if let Some(supported) = supported {
+        let supported = supported
+            .as_array()
+            .filter(|values| !values.is_empty() && values.iter().all(serde_json::Value::is_string))
+            .ok_or_else(|| invalid("runtime supportedArchitectures metadata is malformed"))?;
+        if !supported.iter().any(|value| value == architecture) {
+            return Err(invalid(
+                "selected device architecture conflicts with its runtime supportedArchitectures",
+            ));
+        }
+    }
+    Ok(triple)
 }
 pub(super) fn configured_bundle(root: &Path) -> CliResult<Option<AppBundle>> {
     let path = root.join("flui.toml");
@@ -220,12 +194,7 @@ pub(super) fn check_runtime(simulator: &Simulator, app: &Path) -> CliResult<()> 
     }
     Ok(())
 }
-pub(super) fn run(
-    udid: &str,
-    release: bool,
-    profile: Option<&str>,
-    agent: Option<&Session>,
-) -> CliResult<()> {
+pub(super) fn run(udid: &str, release: bool, profile: Option<&str>) -> CliResult<()> {
     if profile.is_some_and(|profile| profile != "debug" && profile != "release") {
         return Err(invalid("iOS run supports debug/release profiles only"));
     }
@@ -235,7 +204,6 @@ pub(super) fn run(
     let floors = crate::config::project_floors(&root)?;
     let mut context = BuilderContextBuilder::new(root)
         .floors(floors)
-        .agent_driver(agent.and_then(Session::driver_feature).map(str::to_owned))
         .platform(Platform::Ios {
             targets: vec![simulator.triple.clone()],
         })
@@ -258,19 +226,12 @@ pub(super) fn run(
     let identifier = info["CFBundleIdentifier"]
         .as_str()
         .ok_or_else(|| invalid("missing bundle identifier"))?;
-    install(
+    let output = install_and_launch(
         &simulator.udid,
         &delivered.app_binary,
         identifier,
         simctl,
         plist,
-    )?;
-    if let Some(session) = agent {
-        return follow_with_agent(&simulator.udid, identifier, session);
-    }
-    let output = simctl(
-        &["launch", &simulator.udid, identifier],
-        Duration::from_secs(30),
     )?;
     crate::ui::success(format!(
         "Launched {identifier} on {}: {}",
@@ -283,46 +244,13 @@ pub(super) fn run(
     Ok(())
 }
 
-/// Start the installed app with `session`'s endpoint and token and stay with it, since the
-/// session goes when the command does: the app's output, then its exit, or Ctrl-C ending it.
-fn follow_with_agent(udid: &str, identifier: &str, session: &Session) -> CliResult<()> {
-    session.clear_endpoint();
-    let followed = super::run::run_to_exit(
-        attached_launch(udid, identifier, session),
-        "Could not launch the application on the simulator",
-    );
-    // `simctl` ending does not end the app, and an app left running keeps an agent whose
-    // socket the session removed. One that already exited is refused here, which is no failure.
-    if let Err(error) = simctl(&["terminate", udid, identifier], Duration::from_secs(30)) {
-        crate::ui::debug(format!("the application was not running: {error}"));
-    }
-    followed
-}
-
-/// `simctl launch` that stays until the app exits, with the app's output as its own. A copy
-/// of the app already running is ended first: `simctl` would bring it forward with the
-/// environment it was started with, and no agent.
-fn attached_launch(udid: &str, identifier: &str, session: &Session) -> Command {
-    let mut command = Command::new("xcrun");
-    command.args([
-        "simctl",
-        "launch",
-        "--console",
-        "--terminate-running-process",
-        udid,
-        identifier,
-    ]);
-    session.apply_to_simulator(&mut command);
-    command
-}
-
-fn install(
+fn install_and_launch(
     udid: &str,
     app: &Path,
     identifier: &str,
     mut command: impl FnMut(&[&str], Duration) -> CliResult<Vec<u8>>,
     inspect: impl Fn(&Path) -> CliResult<serde_json::Value>,
-) -> CliResult<()> {
+) -> CliResult<Vec<u8>> {
     let app = app
         .to_str()
         .ok_or_else(|| invalid("application path must be UTF-8"))?;
@@ -339,98 +267,5 @@ fn install(
             "installed application identity does not match the staged bundle",
         ));
     }
-    Ok(())
-}
-
-#[cfg(all(test, unix))]
-mod tests {
-    use std::ffi::OsStr;
-
-    use super::{architecture_triple, attached_launch};
-    use crate::agent::Session;
-
-    /// The app is built for an architecture the device lists and its runtime supports, the Mac's
-    /// own first, and a device that names none is refused with what it said.
-    #[test]
-    fn a_simulator_that_runs_two_architectures_gets_the_macs_own() {
-        let both = serde_json::json!(["x86_64", "arm64"]);
-        let arm = serde_json::json!(["arm64"]);
-        let cases = [
-            ("arm64\n", Some(&arm), "aarch64", "aarch64-apple-ios-sim"),
-            ("x86_64\n", None, "x86_64", "x86_64-apple-ios"),
-            (
-                "arm64 x86_64",
-                Some(&both),
-                "aarch64",
-                "aarch64-apple-ios-sim",
-            ),
-            (
-                "x86_64 arm64",
-                Some(&both),
-                "aarch64",
-                "aarch64-apple-ios-sim",
-            ),
-            ("arm64 x86_64", Some(&both), "x86_64", "x86_64-apple-ios"),
-            (
-                "x86_64 arm64",
-                Some(&arm),
-                "x86_64",
-                "aarch64-apple-ios-sim",
-            ),
-            ("arm64e arm64", None, "aarch64", "aarch64-apple-ios-sim"),
-        ];
-        for (listed, supported, host, triple) in cases {
-            assert_eq!(
-                architecture_triple(listed.as_bytes(), supported, host)
-                    .unwrap_or_else(|error| panic!("{listed:?} on {host}: {error}")),
-                triple,
-                "{listed:?} on {host}"
-            );
-        }
-        for (listed, supported) in [("", None), ("armv7", None), ("x86_64", Some(&arm))] {
-            let refused = architecture_triple(listed.as_bytes(), supported, "aarch64")
-                .expect_err("no architecture in common");
-            assert!(
-                refused.to_string().contains(&format!("{listed:?}")),
-                "{refused}"
-            );
-        }
-        let malformed = serde_json::json!([1]);
-        assert!(architecture_triple(b"arm64", Some(&malformed), "aarch64").is_err());
-    }
-
-    /// The launch hands the app the session's endpoint and token in `simctl`'s spelling for
-    /// the child's environment, and replaces a copy already running, which has neither.
-    #[test]
-    fn the_simulators_app_is_launched_afresh_with_the_sessions_endpoint_and_token() {
-        let session = Session::create_unlisted().expect("a session opens");
-        let command = attached_launch("UDID", "com.example.app", &session);
-
-        assert_eq!(command.get_program(), "xcrun");
-        assert_eq!(
-            command.get_args().collect::<Vec<_>>(),
-            [
-                "simctl",
-                "launch",
-                "--console",
-                "--terminate-running-process",
-                "UDID",
-                "com.example.app"
-            ]
-        );
-        let given = |name: &str| {
-            command
-                .get_envs()
-                .find(|(key, _)| *key == OsStr::new(name))
-                .and_then(|(_, value)| value)
-        };
-        assert_eq!(
-            given("SIMCTL_CHILD_FLUI_AGENT_ENDPOINT"),
-            Some(OsStr::new(session.app_endpoint()))
-        );
-        assert_eq!(
-            given("SIMCTL_CHILD_FLUI_AGENT_TOKEN"),
-            Some(OsStr::new(&session.credentials().token))
-        );
-    }
+    command(&["launch", udid, identifier], Duration::from_secs(30))
 }

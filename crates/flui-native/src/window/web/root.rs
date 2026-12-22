@@ -188,13 +188,10 @@ impl Drop for PageRoot {
                 self.canvas
                     .style()
                     .set_css_text(style.as_deref().unwrap_or_default());
-                if style.is_none() {
-                    // WebKit writes a changed `style` attribute only when it is read, and
-                    // removes only a written one: unread, an empty one would come back.
-                    let _ = self.canvas.get_attribute("style");
-                    if let Err(error) = self.canvas.remove_attribute("style") {
-                        tracing::debug!(?error, "the page canvas kept a style attribute");
-                    }
+                if style.is_none()
+                    && let Err(error) = self.canvas.remove_attribute("style")
+                {
+                    tracing::debug!(?error, "the page canvas kept a style attribute");
                 }
             }
         }

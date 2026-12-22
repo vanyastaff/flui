@@ -376,11 +376,6 @@ fn arguments(dialect: Dialect, profile: &Path, headless: bool) -> Vec<String> {
                 "--no-first-run".to_owned(),
                 "--no-default-browser-check".to_owned(),
                 "--disable-search-engine-choice-screen".to_owned(),
-                // A machine with no GPU (a runner, a container) has no WebGPU, and Chrome refuses
-                // WebGL there too unless its software rasterizer is asked for: the app would draw
-                // nothing and publish no tree. It changes nothing where a GPU answers, and the
-                // page it draws is the developer's own.
-                "--enable-unsafe-swiftshader".to_owned(),
             ]);
             if headless {
                 arguments.push("--headless=new".to_owned());
@@ -470,10 +465,6 @@ mod tests {
         assert_eq!(chromium[0], "--remote-debugging-port=0");
         assert!(chromium.contains(&"--user-data-dir=/tmp/profile".to_owned()));
         assert!(chromium.contains(&"--headless=new".to_owned()));
-        assert!(
-            chromium.contains(&"--enable-unsafe-swiftshader".to_owned()),
-            "an app draws where the machine has no GPU"
-        );
         let firefox = arguments(Dialect::Bidi, profile, false);
         assert!(
             firefox

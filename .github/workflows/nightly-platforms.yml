@@ -243,9 +243,17 @@ jobs:
         with:
           tool: cargo-nextest@0.9
 
-      - name: Install WARP
+      - name: Build the readbacks and put WARP beside them
         if: matrix.os == 'windows-latest'
         uses: ./.github/actions/warp
+        with:
+          selection: -p flui-engine --features testing --lib --test painter_warm_path_allocation
+
+      - name: Build the facade's readbacks and put WARP beside them
+        if: matrix.os == 'windows-latest' && startsWith(matrix.part, '1/')
+        uses: ./.github/actions/warp
+        with:
+          selection: -p flui --no-default-features --test facade_it
 
       # As ci.yml's `test` job runs them on Linux. `FLUI_REQUIRE_GPU` turns a missing adapter
       # into a failure. A Windows runner has no GPU, so Direct3D 12 answers with WARP, the
