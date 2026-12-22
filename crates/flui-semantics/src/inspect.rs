@@ -159,11 +159,9 @@ impl Inspect for SemanticsNode {
         "SemanticsNode"
     }
 
-    /// What its configuration says ([`SemanticsConfiguration`]'s description), then its
-    /// transform.
+    /// What its configuration says ([`SemanticsConfiguration`]'s description).
     fn inspect(&self, out: &mut Fields<'_>) {
         self.config().inspect(out);
-        out.field("transform", &self.transform());
     }
 }
 
@@ -181,9 +179,8 @@ impl InspectTree for SemanticsTree {
         let node = self.get(id)?;
         Some(NodeView {
             object: node,
-            // Assembly sets no transform and keeps a node's rect in window coordinates; a node
-            // given a transform has its rect in the space that transform maps from. Either way
-            // the rect is a fact of the node, not the view's bounds.
+            // A node's rect is in a space of its own, which its ancestors' origins place:
+            // `facts` says where it lies in the window.
             rect: None,
             links: Links {
                 render: node.source_render_id(),
@@ -201,14 +198,15 @@ impl InspectTree for SemanticsTree {
         children.iter().copied().map(InspectId::from)
     }
 
-    /// Its geometry as assembly published it: its rect, the unclipped rect a reveal scrolls
-    /// to, and whether it clips its children.
+    /// Its geometry in the window, whichever nodes' origins add up to it: its rect, the
+    /// unclipped rect a reveal scrolls to, and whether it clips its children.
     fn facts(&self, id: InspectId, out: &mut Fields<'_>) {
         if let Link::Semantics(id) = id.link()
             && let Some(node) = self.get(id)
         {
-            out.field("rect", &node.rect());
-            out.field("reveal_rect", &node.reveal_rect());
+            let origin = self.window_origin(id);
+            out.field("rect", &node.rect().translate_offset(origin));
+            out.field("reveal_rect", &node.reveal_rect().translate_offset(origin));
             out.field("clips_children", &node.clips_children())
                 .default(&false);
         }

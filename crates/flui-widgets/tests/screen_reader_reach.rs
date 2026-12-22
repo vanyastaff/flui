@@ -304,10 +304,9 @@ fn check(laid: &LaidOut, rows: &[Content], moved: bool) -> Result<(), TestCaseEr
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(256))]
 
-    /// Built, moved and moved back: each move re-places what it can and
-    /// assembles the rest, the second one deciding from the containment the
-    /// first one's grafts kept, and the debug check holds each re-placed tree
-    /// to a rebuild.
+    /// Built, moved and moved back: each pass keeps what it can and describes the
+    /// rest, the second one deciding from the containment the first one recorded,
+    /// and the debug check holds each tree to one assembled whole.
     #[test]
     fn content_painted_in_view_stays_in_a_readers_reach(
         rows in prop::collection::vec(content(), 1..6),

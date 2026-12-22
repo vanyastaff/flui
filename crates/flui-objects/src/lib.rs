@@ -23,7 +23,8 @@
 //! - `interaction` — hit-test and visibility proxies (absorb/ignore pointer, listener, mouse
 //!   region, hit slop, content shape, input region, interactive, press pass-through, offstage,
 //!   metadata)
-//! - `text` — [`RenderEditable`], [`RenderIcon`], [`RenderParagraph`]
+//! - `text`: [`RenderEditable`] and the [`FieldLines`] it shows, [`RenderIcon`],
+//!   [`RenderParagraph`]
 //! - `image`: [`RenderImage`] and the [`DisplayDemand`] its layout writes, [`RenderTexture`]
 //! - `scene3d`: [`RenderScene3dView`], a 3D scene over its box, hit where a mesh is, its child
 //!   shown on a mesh
@@ -113,8 +114,8 @@ pub use interaction::{
 
 // --- flat re-exports (text) ---
 pub use text::{
-    RenderEditable, RenderIcon, RenderParagraph, ShownLinksListener, TextLinkFocus, TextLinkKey,
-    TextLinkRoute,
+    FieldLines, LineMove, LineStep, RenderEditable, RenderIcon, RenderParagraph,
+    ShownLinksListener, TextLinkFocus, TextLinkKey, TextLinkRoute,
 };
 
 // --- flat re-exports (image) ---

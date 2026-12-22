@@ -24,7 +24,7 @@ receiver actions, blocked/custom actions, unchanged publication and subsequent
 retry through the real frame pipeline. `registered_action_handlers` lends all raw
 handler ownership to assembly, independent of dispatch authorization. Rendering
 pins those handles before any fold can overwrite or filter them, through the
-complete pass verdict and across a graft fallback. Healthy temporary pins retire
+complete pass verdict and across a second walk. Healthy temporary pins retire
 after publication and phase completion; arbitrary description before return and
 old published-tree destruction retain their existing boundaries (ADR-0223).
 The public
@@ -257,7 +257,7 @@ and `a_forced_merge_keeps_custom_actions_with_their_handler` in `configuration.r
 conflict rows; `nested_merge_semantics_keeps_its_own_node` in
 `crates/flui-rendering/tests/semantics_assembly.rs`.
 
-### 3. Semantics assembly is mark-scoped with a whole-tree fallback, and the tree reaches the OS through AccessKit
+### 3. Semantics assembly is one walk that keeps what did not change, and the tree reaches the OS through AccessKit
 
 **Rule.** The `SemanticsOwner` lives on `PipelineOwner` as `Option<SemanticsOwner>`, created
 when semantics is enabled and disposed when it is disabled.
@@ -270,35 +270,27 @@ Assembly runs in the existing post-paint semantics phase (`run_semantics`,
   into one node; `excludes_semantics_subtree` and a per-child `visits_child_for_semantics`
   drop children from the walk.
 - Geometry composes each parent edge through `RenderNode::apply_paint_transform`,
-  using its committed child offset and current paint transform. Full assembly
-  and graft ancestor reconstruction use the same operation. Node bounds,
+  using its committed child offset and current paint transform. Node bounds,
   unclipped reveal bounds and parent clips are projected into root coordinates
   before clipping; there is no second source of node geometry.
-- A pass re-assembles only the subtrees that can observe the frame's semantics marks, grafting
-  each into the persistent semantics arena under its **anchor** — the nearest unmarked ancestor
-  that formed a node last pass. A formed node absorbs every pending fragment below it and its
-  own forming decision does not depend on its descendants, so re-assembling the anchor's subtree
-  reproduces everything a mark could influence. Anything the graft preconditions cannot prove
-  falls back to the whole-tree rebuild, which is the correctness baseline.
-- A mark that only moves a subtree (`RenderUpdateImpact::SEMANTICS_GEOMETRY`, reported by a
-  transform or translation setter) re-assembles the semantics nodes **inside** the moved
-  subtree, each in its own slot, instead of grafting under the anchor above it. The pass walks
-  the moved subtree to its outermost formed nodes; when a render node on that walk could
-  contribute to its parent (a boundary, a merge boundary, an annotation, a sibling barrier,
-  authored regions) or a moved node sits in a document that orders by geometry, the mark
-  becomes an ordinary semantics mark. In debug builds with the `testing` feature every
-  re-placing pass is compared with a full assembly and a difference panics;
-  `a_moved_transform_re_places_the_semantics_inside_it` is the widget table of the cases.
+- A node's rects are in a coordinate space of its own, whose place in its parent's is its
+  `origin` ([ADR-0483](../../docs/adr/ADR-0483-an-unchanged-subtree-keeps-its-semantics-nodes-and-a-move-is-its-containers-transform.md) §1).
+  Content that moves as a whole changes the origin of one node, and `SemanticsTree::window_rect`,
+  `window_reveal_rect` and `window_origin` give a reader window coordinates.
+- A pass walks from the root and keeps every subtree nothing changed in: its nodes stay in the
+  arena under their ids. A change that is not seen from above replaces the changed nodes in place
+  and leaves the rest of the tree unread (ADR-0483 §2). In debug builds with the `testing` feature
+  a pass that kept anything is compared with a walk that keeps nothing, and a difference panics.
 - `accesskit_translation.rs` maps the owner's tree to AccessKit updates with stable
   `AccessibilityNodeId`s; `flui-native` hosts the AccessKit adapters per backend.
 - `platform.rs` holds `PlatformAccessibility`, the capability those adapters implement and the
   UI runtime holds per window (ADR-0082 §2). It names only AccessKit types, never a semantics type:
   what crosses it is already translated.
 
-**Incrementality.** The observable `SemanticsNode` tree is the contract; incrementality is
-anchor-scoped re-assembly over the classic merge model, not a per-node fragment state machine.
-Freshness is mark-driven: geometry outside re-assembled subtrees keeps its last published
-value.
+**Incrementality.** The observable `SemanticsNode` tree is the contract; incrementality is what a
+walk of the render tree may leave out, decided from a record of what each subtree was computed
+from, not a per-node fragment state machine. Freshness is mark-driven: what is neither marked, laid
+out again nor under something that changed keeps its last published value.
 
 **Publication is a tree or nothing.** AccessKit assumes a tree, requires one node per id, and
 rejects a full update with a node no parent lists; the public node APIs can build a cycle, a
@@ -307,19 +299,22 @@ identity. The published set is the root's walk over addressable nodes: a node wi
 identity is not published and neither is its subtree, since its parent lists none of its
 children. A full update built from that walk refuses a node reached twice and two of its nodes
 sharing an identity; an unattached node is simply left out, even when it shares a published
-node's identity. An incremental flush carries content changes only. A change that reshapes the
-tree (a node the adapter does not hold, or changed children) escalates to the validated full
-publish, and so does every flush while any identity is aliased, since a diff could carry the
-unattached alias's payload under the published id. Content changes stay O(dirty); a reshaping
-change pays one full publish. Everything an update names stays inside the set it carries:
-focus is resolved among published nodes, a relation names only published targets, and a clean
-relation source the adapter does not hold is not re-translated.
+node's identity. An incremental flush carries every node that changed, those a change adds or
+whose children list it changes included, and resolves what they name against the tree the adapter
+holds once the update is applied (ADR-0483 §6). A tree with an edge its own operations did not
+make, an unaddressable node or an aliased identity takes the validated full publish, since a diff
+could carry the unattached alias's payload under the published id; so does a changed root. Every
+other change costs what is dirty, the children of the dirty nodes and those of the clipping nodes a
+dirty one moved in, gone over for the ones that came into reach (ADR-0483 §7). Everything an update
+names stays inside the set the adapter holds: focus is resolved among published nodes, a relation
+names only published targets, and neither a dirty node nor a clean relation source the root does not
+reach is translated.
 
 **Actions resolve over the set publication carries.** `resolve_action` walks the same rooted,
 addressable nodes of the current tree, so a request naming a node that left that set
 (unattached, or moved under a node with no identity) is `NodeNotFound` and reaches no handler.
 Two rooted nodes with the requested identity are `AmbiguousNode`, even while the adapter still
-shows the last update that held one of them: the arena is rebuilt every pass, so nothing ties
+shows the last update that held one of them: a pass forms the nodes it describes anew, so nothing ties
 the published identity back to either node, and running one would be a guess. The refusal
 lasts until the alias clears and the next flush publishes again.
 
@@ -466,7 +461,7 @@ sources from dirty nodes, like the focus claimants, and an incremental flush re-
 clean relation source against the fresh index. Targets are published sorted, so an unchanged
 relation diffs as unchanged.
 
-**Why the clean sources are re-translated.** A mark-scoped graft can remount a target under a new
+**Why the clean sources are re-translated.** A pass can form a target anew under another
 identity and leave its source's subtree untouched; diffing only dirty nodes would keep the old id.
 Sources are few, and the mirror diff discards the ones that did not change; an incremental flush is
 O(dirty + anchors + relation sources), and the scaling oracle counts all three

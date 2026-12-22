@@ -12,16 +12,16 @@
 //! - [`FragmentProgramPipelines`](crate::pipelines::fragment_program::FragmentProgramPipelines) and [`Scene3dPipelines`](crate::replay::scene3d::Scene3dPipelines)
 //!
 //! Background warm-up enumeration and absorption live in
-//! [`super::deferred`], multi-format selection in [`super::library::PipelineLibrary`],
-//! unit-quad instanced constructors in [`super::unit_quad`], and texture
-//! composite caches in [`super::textures`].
+//! [`pipeline_deferred`](super::pipeline_deferred), multi-format selection in [`PipelineLibrary`](super::pipeline_library::PipelineLibrary),
+//! unit-quad instanced constructors in [`unit_quad`](crate::pipelines::unit_quad), and texture
+//! composite caches in [`textures`](crate::pipelines::textures).
 //!
 //! ## Viewport bind-group layout identity
 //!
 //! [`PipelineVariants`] owns one
 //! viewport `BindGroupLayout` per set, exposed via
 //! [`PipelineSet::viewport_bind_group_layout`]. Every pipeline in a set binds
-//! that shared layout at group 0, and every set in a [`super::library::PipelineLibrary`]
+//! that shared layout at group 0, and every set in a [`PipelineLibrary`](super::pipeline_library::PipelineLibrary)
 //! declares identical entries so `GpuReplay`'s viewport and glyph-atlas bind
 //! groups remain valid across format switches (WebGPU group equivalence).
 

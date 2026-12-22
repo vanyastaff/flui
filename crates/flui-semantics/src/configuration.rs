@@ -1450,6 +1450,13 @@ impl SemanticsConfiguration {
         self.mark_annotated();
     }
 
+    /// Moves the text content's runs by `by`.
+    pub(crate) fn translate_text(&mut self, by: flui_foundation::geometry::Offset) {
+        if let Some(content) = &mut self.attributes.text {
+            std::sync::Arc::make_mut(content).translate(by);
+        }
+    }
+
     /// Removes the field's text runs, as when their geometry cannot be
     /// published.
     pub fn clear_text_content(&mut self) {
@@ -1482,6 +1489,8 @@ impl SemanticsConfiguration {
     /// children instead of that text's (ADR-0214 §2 as amended): a link of
     /// a selectable paragraph, or the text between its links, holds its own.
     /// The regions of one text cover its runs in order, without overlap.
+    /// Runs are laid out in the space of the text, so the node that holds them is
+    /// left in it, its [`origin`](crate::SemanticsNode::origin) zero.
     /// `None` clears it.
     pub fn set_hosted_runs(&mut self, runs: Option<std::ops::Range<usize>>) {
         self.attributes.rare_mut().hosted_runs = runs;

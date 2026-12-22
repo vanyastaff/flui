@@ -68,9 +68,8 @@ committed that loop's result were inconsistent with each other and with Flutter
    a child sees is the viewport's bounds shrunk by the previous sliver's overlap (Flutter's
    `describeApproximatePaintClip`); the semantics clip is the bounds extended by the cache extent
    along the axis. The assembler drops a node whose rect falls outside the semantics clip and
-   marks hidden a node it forms fully outside the paint clip, in both its full walk and its
-   graft; content past the paint clip that merges into an ancestor leaves the ancestor's own
-   rect to decide.
+   marks hidden a node it forms fully outside the paint clip; content past the paint clip that
+   merges into an ancestor leaves the ancestor's own rect to decide.
 5. **Shrink-wrap keeps Flutter's infinite window.** The issue asked that an unbounded main axis
    never reach the grid arithmetic; Flutter passes the infinite window and the lazy objects bound a
    sentinel count (ADR-0053). Laying out with a bounded window and growing would reintroduce the

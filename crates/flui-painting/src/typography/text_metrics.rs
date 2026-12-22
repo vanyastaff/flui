@@ -522,3 +522,18 @@ pub struct TextLineLayout {
     /// it ends.
     pub runs: Vec<TextLineRun>,
 }
+
+/// Where one laid-out line is and which text it holds, without the runs a
+/// [`TextLineLayout`] lists: what moving a caret by line asks for.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct TextLineBounds {
+    /// The y of the line box's top in the painted box.
+    pub top: f64,
+    /// The y of the line box's bottom in the painted box.
+    pub bottom: f64,
+    /// The line's text, its hard break left out. A line that ends at a soft
+    /// wrap ends where the next one starts: a caret there is on this line
+    /// upstream and on the next one downstream.
+    pub text: std::ops::Range<usize>,
+}

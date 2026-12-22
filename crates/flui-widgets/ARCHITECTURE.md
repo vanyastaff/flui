@@ -1603,14 +1603,28 @@ colours differ by 3:1 cover at least a 2 px band along the edge).
 
 ### Editable text separates its document from the visible viewport
 
-Single-line editing retains full document measurement while horizontal
-displacement reveals the caret. Pointer queries add that displacement; IME
+A field keeps the measurement of its full document while a displacement shows
+the caret: sideways in a field of one line, down its lines in one of many
+(ADR-0485). Pointer queries add that displacement; IME
 rectangles subtract it and intersect the actual allocated viewport. Exact
 queries outside it return `PointOutside`. Glyphs, selection, composition and
 caret paint share the viewport clip. The `text_editing` rows
 `long_input_reveals_the_caret_and_maps_visible_pointer_positions` and
 `editable_paint_places_long_text_under_the_viewport_clip` pin the producer and
 paint commands, including RTL and obscured cases.
+
+### A field of many lines scrolls through a position its own layout corrects
+
+`EditableText` owns a `ScrollPosition`, lends it to `RenderEditable` and puts a
+`Scrollable` around the field for the finger, the trackpad and the wheel
+(`editable_text/field_view.rs`). The field's layout corrects the position by the
+least that shows the caret's line, so the frame that paints an edit paints its
+caret in view; no callback after the frame scrolls. The scrollable is part of
+the control (`Scrollable::part_of_control`): no focus node and no semantics node
+of its own, since the field has both. The keys that move by line are one table
+by platform (`editable_text/line_keys.rs`); what they do is `RenderEditable`'s
+answer, since only the layout knows the lines. The family `many_line_editing`
+(`tests/editable_text_lines.rs`) pins each rule.
 
 ### Focused document selection uses the normal action chain
 
@@ -1645,11 +1659,14 @@ and records the result on its node, so they are the nearest declaration of
 the two intent types and an ancestor mapping never replaces them.
 **Unasserted:** no test pins this.
 
-### Paste drops `\r` as well as `\n`
+### Text from outside keeps the line breaks the field takes
 
-**Choice:** a paste into the single-line field removes both, since a stray
-carriage return is never text the user meant (denying only `\n` would leave a
-`\r` behind from a Windows `\r\n`). **Unasserted:** no test pins this.
+**Choice:** a paste and assistive technology's text pass one function
+(`admitted`, `editable_text/line_keys.rs`): a field of one line drops `\r` and
+`\n`, and a field of many lines stores each `\r\n` and `\r` as `\n`, so one
+Backspace removes a break whatever system the text came from. **Tests:**
+`a_paste_keeps_its_breaks_in_a_field_of_many_lines`,
+`a_screen_reader_reads_and_writes_a_field_of_many_lines`.
 
 ### An obscured field copies nothing
 

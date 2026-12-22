@@ -33,6 +33,7 @@ const SCENARIOS: &[&str] = &[
     "raw_button_over_text",
     "replace_one_of_3000_equal_rows",
     "scroll_steps_heard_by_a_listener",
+    "scrolled_page_steps",
     "semantics_action_over_text",
     "slide_transition_tick",
     "sort_3000_equal_rows",

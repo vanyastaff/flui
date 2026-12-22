@@ -12,6 +12,7 @@ use flui_painting::text_boundaries::{
     is_grapheme_boundary, next_grapheme_boundary, next_word_start, previous_grapheme_boundary,
     previous_word_start,
 };
+use flui_painting::typography::{TextAffinity, TextPosition};
 
 use flui_foundation::{ChangeNotifier, Listenable};
 use flui_interaction::text_input::{EditGeneration, committed_text};
@@ -42,6 +43,12 @@ pub(super) struct Selection {
     pub(super) anchor: usize,
     /// Where the caret is. The end a further extension moves.
     pub(super) caret: usize,
+    /// Which side of a soft wrap the caret is painted on when both its lines
+    /// share its offset. Upstream only where the layout answered the place (a
+    /// tap past the end of a wrapped line, End, a step between lines): an edit
+    /// or any other move leaves the caret downstream, at the start of the text
+    /// that follows it.
+    pub(super) affinity: TextAffinity,
 }
 
 impl ControllerInner {
@@ -59,6 +66,20 @@ impl ControllerInner {
         self.text.drain(range.clone());
         range.start
     }
+
+    /// A caret at `to`, moved onto a character's boundary. Its affinity holds
+    /// for the offset it was answered for only.
+    fn caret_at(&self, to: TextPosition) -> Selection {
+        let offset = clamp_to_grapheme_boundary(&self.text, to.offset);
+        Selection {
+            affinity: if offset == to.offset {
+                to.affinity
+            } else {
+                TextAffinity::Downstream
+            },
+            ..Selection::collapsed(offset)
+        }
+    }
 }
 
 impl Selection {
@@ -67,6 +88,7 @@ impl Selection {
         Self {
             anchor: offset,
             caret: offset,
+            affinity: TextAffinity::Downstream,
         }
     }
 
@@ -214,16 +236,11 @@ pub(super) struct ComposingState {
 /// cancellation — always drops the whole internal composing state, so the
 /// hidden-caret flag can never outlive the composition it describes.
 ///
-/// # DEFERRED (v1)
+/// # Not supported
 ///
-/// The following behaviors are absent in v1 and must not be faked:
-/// - **Multi-tap and shift-click selection**: a selection is tracked,
-///   rendered, honoured by every edit, produced by a tap or a drag on the
-///   field, and extended from the keyboard with Shift. Double-tap word
-///   selection has since landed (`EditableTextState::wrap_double_tap_word_select`,
-///   `flui-widgets`). Still absent: shift-click extension and triple-tap
-///   line selection — plus the selection handles and toolbar.
-/// - **Clipboard**: copy/paste/cut are not wired.
+/// - **Shift-click extension and triple-tap line selection.** A tap, a drag,
+///   a double tap, the touch handles and Shift with a key make every other
+///   selection.
 /// - **Input formatters**: no validation or transformation pipeline.
 ///
 /// # Left and right
@@ -432,6 +449,12 @@ impl TextEditingController {
         self.inner.borrow().selection.caret
     }
 
+    /// The caret with the side of a soft wrap it is painted on.
+    pub(super) fn caret_position(&self) -> TextPosition {
+        let selection = self.inner.borrow().selection;
+        TextPosition::new(selection.caret, selection.affinity)
+    }
+
     /// The selected span as a byte range into [`Self::text`], in ascending
     /// order.
     ///
@@ -500,10 +523,38 @@ impl TextEditingController {
     /// offset — which a pointer-move stream does constantly — does not
     /// rebuild the field on every event.
     pub fn set_selection(&self, anchor: usize, extent: usize) {
+        self.select_to(anchor, TextPosition::downstream(extent));
+    }
+
+    /// [`Self::set_selection`] to a place the field's layout answered, whose
+    /// affinity says which of two wrapped lines the caret is painted on.
+    pub(super) fn select_to(&self, anchor: usize, to: TextPosition) {
         self.app_edit(|guard| {
+            let anchor = clamp_to_grapheme_boundary(&guard.text, anchor);
             let next = Selection {
-                anchor: clamp_to_grapheme_boundary(&guard.text, anchor),
-                caret: clamp_to_grapheme_boundary(&guard.text, extent),
+                anchor,
+                ..guard.caret_at(to)
+            };
+            let moved = guard.selection != next;
+            guard.selection = next;
+            let unhid = clear_caret_hidden(guard);
+            moved || unhid
+        });
+    }
+
+    /// Moves the caret to a place the field's layout answered, leaving the
+    /// anchor when it `extend`s the selection and collapsing onto the caret
+    /// otherwise.
+    pub(super) fn move_caret_to(&self, to: TextPosition, extend: bool) {
+        self.app_edit(|guard| {
+            let caret = guard.caret_at(to);
+            let next = if extend {
+                Selection {
+                    anchor: guard.selection.anchor,
+                    ..caret
+                }
+            } else {
+                caret
             };
             let moved = guard.selection != next;
             guard.selection = next;
@@ -654,6 +705,7 @@ impl TextEditingController {
                     // Width of the grapheme starting at `caret`.
                     let next_boundary = next_grapheme_boundary(&guard.text, caret);
                     guard.text.drain(caret..next_boundary);
+                    guard.selection = Selection::collapsed(caret);
                     guard.composing = None;
                     true
                 }
@@ -713,6 +765,7 @@ impl TextEditingController {
             let moved = match next(guard) {
                 Some(caret) if caret != guard.selection.caret => {
                     guard.selection.caret = caret;
+                    guard.selection.affinity = TextAffinity::Downstream;
                     true
                 }
                 _ => false,
@@ -945,6 +998,7 @@ impl TextEditingController {
                 } else {
                     let next = next_word_start(&guard.text, caret);
                     guard.text.drain(caret..next);
+                    guard.selection = Selection::collapsed(caret);
                     guard.composing = None;
                     true
                 }

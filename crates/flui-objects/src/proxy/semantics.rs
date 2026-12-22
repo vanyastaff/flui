@@ -13,23 +13,6 @@ use flui_rendering::{
 use flui_semantics::{CustomActionId, NumericRange, SemanticsAction};
 use std::rc::Rc;
 
-struct ScrollSubscription {
-    position: ScrollPosition,
-    listener: std::rc::Rc<dyn Fn()>,
-}
-impl std::fmt::Debug for ScrollSubscription {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ScrollSubscription")
-            .field("position", &self.position)
-            .finish_non_exhaustive()
-    }
-}
-impl Drop for ScrollSubscription {
-    fn drop(&mut self) {
-        self.position.remove_listener(&self.listener);
-    }
-}
-
 use flui_interaction::pointer::LocalPayloadTarget;
 use flui_rendering::{parent_data::BoxParentData, traits::RenderBox};
 use flui_semantics::{AssistiveFocusHandler, SemanticsActionHandler, SemanticsConfiguration};
@@ -149,7 +132,8 @@ pub struct RenderSemanticsAnnotations {
     has_child: bool,
     action_route: Option<SemanticsActionRoute>,
     scroll: Option<(ScrollPosition, AxisDirection)>,
-    scroll_subscription: Option<Rc<ScrollSubscription>>,
+    /// Shared with the object's clones, ending when the last of them drops.
+    scroll_subscription: Option<Rc<flui_foundation::Subscription>>,
     invalidation: Option<LocalRenderInvalidationHandle>,
     /// Custom actions added after the configuration's own, each handler
     /// named by its place in `custom_base + index`.
@@ -257,15 +241,8 @@ impl RenderSemanticsAnnotations {
 
     fn subscribe_scroll(&mut self) {
         if let (Some((position, _)), Some(handle)) = (&self.scroll, &self.invalidation) {
-            let handle = handle.clone();
-            let listener: std::rc::Rc<dyn Fn()> = std::rc::Rc::new(move || {
-                let _ = handle.mark_needs_semantics();
-            });
-            position.add_listener(std::rc::Rc::clone(&listener));
-            self.scroll_subscription = Some(Rc::new(ScrollSubscription {
-                position: position.clone(),
-                listener,
-            }));
+            self.scroll_subscription =
+                Some(Rc::new(position.invalidate_semantics_of(handle.clone())));
         }
     }
 

@@ -410,7 +410,7 @@ pub(super) fn harness_a_moving_translation_owns_a_layer() {
 
         assert_eq!(
             set_matrix(&mut run, Matrix4::translation(20.0, 0.0, 0.0)),
-            RenderUpdateImpact::COMPOSITED_LAYER_UPDATE | RenderUpdateImpact::SEMANTICS_GEOMETRY,
+            RenderUpdateImpact::COMPOSITED_LAYER_UPDATE | RenderUpdateImpact::SEMANTICS,
             "{name}: a moving translation patches its layer"
         );
         let patched = pump(&mut run);
@@ -526,7 +526,7 @@ pub(super) fn harness_a_tracked_transform_is_hit_where_its_track_puts_it() {
     let impact = set_track(&mut run, Some(track));
     assert_eq!(
         impact,
-        RenderUpdateImpact::PAINT | RenderUpdateImpact::SEMANTICS_GEOMETRY,
+        RenderUpdateImpact::PAINT | RenderUpdateImpact::SEMANTICS,
         "a first track brings the layer"
     );
     assert_eq!(set_track(&mut run, Some(track)), RenderUpdateImpact::NONE);
@@ -586,7 +586,7 @@ pub(super) fn harness_a_tracked_transform_is_hit_where_its_track_puts_it() {
         .expect("a retarget");
     assert_eq!(
         set_track(&mut run, Some(back)),
-        RenderUpdateImpact::COMPOSITED_LAYER_UPDATE | RenderUpdateImpact::SEMANTICS_GEOMETRY
+        RenderUpdateImpact::COMPOSITED_LAYER_UPDATE | RenderUpdateImpact::SEMANTICS
     );
     assert!(
         pump(&mut run) <= PATCH_REPAINTS,
@@ -602,7 +602,7 @@ pub(super) fn harness_a_tracked_transform_is_hit_where_its_track_puts_it() {
     // Without a track the identity paints with no layer again.
     assert_eq!(
         set_track(&mut run, None),
-        RenderUpdateImpact::PAINT | RenderUpdateImpact::SEMANTICS_GEOMETRY
+        RenderUpdateImpact::PAINT | RenderUpdateImpact::SEMANTICS
     );
     pump(&mut run);
     assert!(layer_motions(&run).is_empty(), "no track, no layer");

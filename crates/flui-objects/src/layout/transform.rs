@@ -227,7 +227,7 @@ impl RenderTransform {
         } else {
             flui_rendering::RenderUpdateImpact::PAINT
         };
-        paint_or_layer | flui_rendering::RenderUpdateImpact::SEMANTICS_GEOMETRY
+        paint_or_layer | flui_rendering::RenderUpdateImpact::SEMANTICS
     }
 
     /// States whether a run or a gesture is changing the matrix; `AtRest` when never called
@@ -268,7 +268,7 @@ impl RenderTransform {
         } else {
             flui_rendering::RenderUpdateImpact::PAINT
         };
-        paint_or_layer | flui_rendering::RenderUpdateImpact::SEMANTICS_GEOMETRY
+        paint_or_layer | flui_rendering::RenderUpdateImpact::SEMANTICS
     }
 
     /// Updates the explicit pivot without replacing layout state.
@@ -283,7 +283,7 @@ impl RenderTransform {
         } else {
             flui_rendering::RenderUpdateImpact::PAINT
         };
-        paint_or_layer | flui_rendering::RenderUpdateImpact::SEMANTICS_GEOMETRY
+        paint_or_layer | flui_rendering::RenderUpdateImpact::SEMANTICS
     }
 
     /// Sets the alignment for the transform origin.
@@ -364,7 +364,7 @@ impl RenderTransform {
         } else {
             flui_rendering::RenderUpdateImpact::PAINT
         };
-        paint_or_layer | flui_rendering::RenderUpdateImpact::SEMANTICS_GEOMETRY
+        paint_or_layer | flui_rendering::RenderUpdateImpact::SEMANTICS
     }
 
     /// The translation the track adds at `at`, the identity without a track.

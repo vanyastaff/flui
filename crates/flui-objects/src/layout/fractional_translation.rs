@@ -151,8 +151,7 @@ impl RenderFractionalTranslation {
             return flui_rendering::RenderUpdateImpact::NONE;
         }
         self.translation = translation;
-        flui_rendering::RenderUpdateImpact::PAINT
-            | flui_rendering::RenderUpdateImpact::SEMANTICS_GEOMETRY
+        flui_rendering::RenderUpdateImpact::PAINT | flui_rendering::RenderUpdateImpact::SEMANTICS
     }
 
     /// Updates the hit-test transform flag, which schedules no pipeline pass.
