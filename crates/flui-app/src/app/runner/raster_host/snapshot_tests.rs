@@ -8,6 +8,7 @@ use flui_engine::{
     testing::{ScriptedSnapshot, SlotCall},
 };
 
+use super::snapshot::KEPT_IMAGE_DEADLINE;
 use super::tests::{window_frame, window_shown};
 
 /// At most four snapshot requests may be pending per window; a fifth is
@@ -336,4 +337,131 @@ fn an_idle_or_hidden_windows_pending_snapshot_completes_via_owner_turn_without_a
         assert_eq!(received.borrow().len(), 1);
         assert!(matches!(received.borrow()[0], SnapshotAnswer::Pixels(_)));
     }
+}
+
+/// A snapshot waiting for a frame its window never draws (it is hidden, a
+/// scene plugin draws it) is refused `NoImage` at the end of its wait, which
+/// the loop takes a turn at, and its place is free for another request.
+///
+/// Red-check: drop `refuse_overdue_snapshots` from `poll_and_drain_snapshots`,
+/// and four such snapshots have every later one refused `Busy` for good.
+#[test]
+fn a_snapshot_whose_window_draws_no_frame_is_refused_at_the_end_of_its_wait() {
+    let (mut ui_runtime, mut slot, slots) = window_shown();
+    let received: Rc<RefCell<Vec<SnapshotAnswer>>> = Rc::new(RefCell::new(Vec::new()));
+    let request = |slot: &super::RasterSlot| {
+        let out = Rc::clone(&received);
+        slot.host.try_with(|host| {
+            host.request_snapshot(
+                slot.address,
+                None,
+                Box::new(move |answer| out.borrow_mut().push(answer)),
+            );
+        });
+    };
+    let before = web_time::Instant::now();
+    for _ in 0..MAX_PENDING_SNAPSHOTS {
+        slots.script_snapshot(ScriptedSnapshot::Immediate(SnapshotAnswer::Refused(
+            SnapshotRefusal::NoImage,
+        )));
+        request(&slot);
+    }
+    let after = web_time::Instant::now();
+    let ends = slot
+        .host
+        .try_read(super::RasterHost::turn_deadline)
+        .flatten()
+        .expect("the loop takes a turn when the wait ends");
+    assert!(
+        (before + KEPT_IMAGE_DEADLINE..=after + KEPT_IMAGE_DEADLINE).contains(&ends),
+        "the wait of the first snapshot ends first"
+    );
+
+    slot.host.release_idle(before);
+    assert!(received.borrow().is_empty(), "the wait is not over");
+    slot.host.release_idle(after + KEPT_IMAGE_DEADLINE);
+    assert_eq!(
+        *received.borrow(),
+        vec![SnapshotAnswer::Refused(SnapshotRefusal::NoImage); MAX_PENDING_SNAPSHOTS]
+    );
+    assert_eq!(
+        slot.host
+            .try_read(super::RasterHost::snapshot_turn_at)
+            .flatten(),
+        None,
+        "nothing waits any more"
+    );
+
+    // No later frame is drawn in full for a snapshot nobody waits for.
+    assert!(window_frame(&mut slot, &mut ui_runtime));
+    assert!(
+        !slots
+            .calls()
+            .iter()
+            .any(|call| matches!(call, SlotCall::KeepNextImage(_)))
+    );
+    request(&slot);
+    assert!(
+        matches!(received.borrow().last(), Some(SnapshotAnswer::Pixels(_))),
+        "a new request takes a freed place: {:?}",
+        received.borrow().last()
+    );
+}
+
+/// A frame submitted before the frame a snapshot waits for may present after
+/// it was asked for, and leaves no image: the snapshot is sent again only
+/// after a frame drawn into the retained image (ADR-0472 §2).
+///
+/// Red-check: have `after_presented_for_snapshots` send again after any
+/// presented frame, and the one retry is spent on the earlier frame.
+#[test]
+fn a_frame_submitted_before_the_kept_one_does_not_answer_the_snapshot() {
+    use super::tests::{TestScene, settle_threaded, submit_threaded, threaded_host};
+
+    fn snapshots(slots: &flui_engine::testing::ScriptedSlots) -> usize {
+        slots
+            .calls()
+            .iter()
+            .filter(|call| matches!(call, SlotCall::Snapshot(..)))
+            .count()
+    }
+
+    let (host, slots, _wakes) = threaded_host();
+    let mut scene = TestScene::new(super::tests::AT);
+    slots.script_snapshot(ScriptedSnapshot::Immediate(SnapshotAnswer::Refused(
+        SnapshotRefusal::NoImage,
+    )));
+    let received: Rc<RefCell<Vec<SnapshotAnswer>>> = Rc::new(RefCell::new(Vec::new()));
+    let out = Rc::clone(&received);
+    host.try_with(|host| {
+        host.request_snapshot(
+            super::tests::address(),
+            None,
+            Box::new(move |answer| out.borrow_mut().push(answer)),
+        );
+    });
+    // The raster thread refuses the snapshot before it draws this frame, and
+    // the owner reads both answers in one drain.
+    let _earlier = submit_threaded(&host, &mut scene);
+    assert_eq!(settle_threaded(&host, 1).len(), 1);
+    assert_eq!(
+        snapshots(&slots),
+        1,
+        "the earlier frame sends nothing again"
+    );
+    assert!(received.borrow().is_empty());
+
+    let _kept = submit_threaded(&host, &mut scene);
+    assert_eq!(settle_threaded(&host, 1).len(), 1);
+    let waiting = std::time::Instant::now();
+    while received.borrow().is_empty() && waiting.elapsed() < super::tests::THREAD_WAIT {
+        host.release_idle(web_time::Instant::now());
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_eq!(snapshots(&slots), 2, "sent again once");
+    assert!(
+        matches!(received.borrow().as_slice(), [SnapshotAnswer::Pixels(_)]),
+        "{:?}",
+        received.borrow()
+    );
 }

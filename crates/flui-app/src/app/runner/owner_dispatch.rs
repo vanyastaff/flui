@@ -663,18 +663,27 @@ pub(super) fn dispatch_platform_frame(
 ) -> flui_platform::FrameOutcome {
     use flui_runtime::owner::Delivery;
 
-    // The window's grant rides its next frame request (ADR-0462 §3): every
-    // native window's frame comes through here, and the platform knows no
-    // swapchain to fill it from.
-    let grant = APP_RUNTIME.with(|slot| {
+    // What the raster host has for the window rides its next frame request:
+    // every native window's frame comes through here, and the platform knows
+    // no swapchain. The window's grant (ADR-0462 §3) is one. The other is a
+    // snapshot waiting for an image of what the window shows (ADR-0472 §2):
+    // the UI runtime draws its held scene over the whole window, as it does
+    // when the platform lost what the window showed, or an idle window would
+    // draw no frame and the snapshot would wait for the next change.
+    let raster_host = APP_RUNTIME.with(|slot| {
         slot.try_borrow()
             .ok()
-            .and_then(|runtime| runtime.raster_host.present_grant(dispatcher.address))
+            .map(|runtime| runtime.raster_host.clone())
     });
-    let request = match grant {
-        Some(grant) => request.present_grant(grant),
-        None => request,
-    };
+    let mut request = request;
+    if let Some(raster_host) = raster_host {
+        if let Some(grant) = raster_host.present_grant(dispatcher.address) {
+            request = request.present_grant(grant);
+        }
+        if raster_host.owes_kept_image(dispatcher.address) {
+            request = request.content_lost();
+        }
+    }
     let turn = OwnerTurn::Presentation(dispatcher, RuntimeTask::Frame(binding, request));
     match dispatch_owner_turn_delivery(turn) {
         Ok(Delivery::Driven | Delivery::Queued) => flui_platform::FrameOutcome::Produced,

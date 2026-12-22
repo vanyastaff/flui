@@ -340,7 +340,7 @@ impl RasterHost {
                 present_grant: None,
                 snapshot_tickets: flui_foundation::IdMint::new(),
                 pending_snapshots: Vec::new(),
-                keep_image_owed: false,
+                kept_image: super::snapshot::KeptImageFrame::default(),
             },
         );
         placed.redraws.follow(&placed.slots);

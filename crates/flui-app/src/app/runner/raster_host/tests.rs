@@ -23,7 +23,7 @@ use super::{
 
 pub(super) const SIZE: (u32, u32) = (640, 480);
 
-fn address() -> PresentationAddress {
+pub(super) fn address() -> PresentationAddress {
     PresentationAddress {
         ui_runtime_id: UiRuntimeId::new(1),
         presentation_id: PresentationId::new(1),
@@ -95,7 +95,7 @@ fn ten_by_ten_chunk(
 }
 
 /// A retained scene: a root slotting one 10x10 boundary placed at `at`.
-struct TestScene {
+pub(super) struct TestScene {
     owner: flui_layer::SceneOwner,
     child: flui_layer::SceneNodeId,
     /// The epoch of the frame last submitted, as the UI runtime mints it.
@@ -108,7 +108,7 @@ const PRODUCER_SURFACE: flui_layer::SurfaceKey = flui_layer::SurfaceKey {
 };
 
 impl TestScene {
-    fn new(at: Offset<f64>) -> Self {
+    pub(super) fn new(at: Offset<f64>) -> Self {
         use flui_layer::{BoundaryContent, SceneOp};
         let mut owner = flui_layer::SceneOwner::new();
         let child;
@@ -193,7 +193,7 @@ impl TestScene {
     }
 }
 
-const AT: Offset<f64> = Offset::new(100.0, 50.0);
+pub(super) const AT: Offset<f64> = Offset::new(100.0, 50.0);
 
 /// A boundary that changed reaches the executor as the rectangle it covers;
 /// only the window's first frame is full.
@@ -1915,7 +1915,7 @@ fn an_owner_replaced_device_is_never_given_up_to_the_application() {
 
 /// A host whose executor turns on its own raster thread over scripted slots,
 /// with one window attached whose redraw requests are counted.
-fn threaded_host() -> (
+pub(super) fn threaded_host() -> (
     SharedRasterHost,
     ScriptedSlots,
     Arc<std::sync::atomic::AtomicUsize>,
@@ -1976,7 +1976,7 @@ pub(in crate::app::runner) const THREAD_WAIT: std::time::Duration =
 
 /// Submit `scene`'s newest version through the shared host and answer its
 /// epoch and verdict.
-fn submit_threaded(
+pub(super) fn submit_threaded(
     shared: &SharedRasterHost,
     scene: &mut TestScene,
 ) -> (flui_foundation::FrameEpoch, SubmitVerdict) {
@@ -1989,7 +1989,7 @@ fn submit_threaded(
 }
 
 /// Drain the window's settlements until `count` arrived, or the wait ends.
-fn settle_threaded(shared: &SharedRasterHost, count: usize) -> Vec<FrameSettlement> {
+pub(super) fn settle_threaded(shared: &SharedRasterHost, count: usize) -> Vec<FrameSettlement> {
     let started = std::time::Instant::now();
     let mut settled = Vec::new();
     while settled.len() < count && started.elapsed() < THREAD_WAIT {
