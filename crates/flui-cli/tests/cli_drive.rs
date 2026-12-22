@@ -11,6 +11,7 @@ use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
 
 use flui_protocol::envelope::Greeting;
+use flui_protocol::framing::{BlobId, Frame};
 use flui_protocol::session::ClientRole;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -344,5 +345,89 @@ fn an_answer_nobody_reads_to_its_end_is_no_failure() {
         let full = std::fs::File::options().write(true).open("/dev/full");
         let full = full.expect("a device that is always full");
         assert_eq!(answered(Stdio::from(full), true).code(), Some(1));
+    }
+}
+
+/// A capture's answer names a payload and the payload is the PNG: it goes to the file `-o`
+/// names, byte for byte, and what is printed is what the file holds.
+#[test]
+fn a_screenshot_goes_to_the_file_the_command_names() {
+    // Whatever the app sent: the command writes it and does not read it.
+    let png = b"\x89PNG\r\n\x1a\n\0 pixels\n".to_vec();
+    let result = json!({
+        "source": "presented", "width": 800, "height": 600, "scale": 2.0, "frame": 7,
+        "blob": { "id": 1, "bytes": png.len(), "media": "image/png" },
+    });
+    for json_output in [false, true] {
+        let (project, listener) = app();
+        let mut args = vec!["window", "screenshot", "-o", "shot.png"];
+        if json_output {
+            args.push("--json");
+        }
+        let command = flui_drive(project.path(), &args);
+        let mut peer = Peer::serving(&listener, &["window.list", "window.screenshot"]);
+        assert_eq!(role(&peer), ClientRole::Observer);
+        let (id, _, _) = peer.request();
+        peer.answer(&id, &json!({ "windows": ["w1"] }));
+        let (id, method, params) = peer.request();
+        assert_eq!(method, "window.screenshot");
+        assert_eq!(params, json!({ "window": "w1" }));
+        peer.answer(&id, &result);
+        peer.send_frame(Frame::Payload {
+            id: BlobId::new(1),
+            bytes: png.clone(),
+        });
+        let output = command.wait_with_output().expect("the command ends");
+        assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+        let written = std::fs::read(project.path().join("shot.png")).expect("the file");
+        assert_eq!(written, png);
+        if json_output {
+            assert_eq!(
+                events(&output)[0]["file"],
+                "shot.png",
+                "{}",
+                text(&output.stdout)
+            );
+            assert_eq!(events(&output)[0]["result"], result);
+        } else {
+            assert_eq!(
+                text(&output.stdout),
+                "shot.png: 800 x 600 pixels of what the window presents\n"
+            );
+        }
+    }
+}
+
+/// An image with nowhere to go, and a file for an answer that is no image, are each refused
+/// before anything is asked: here there is no app to ask.
+#[test]
+fn a_file_is_named_for_an_image_and_for_nothing_else() {
+    let project = TempDir::new().expect("a directory");
+    let table: [(&[&str], &str); 3] = [
+        (
+            &["window", "screenshot"],
+            "name the PNG it goes to with `-o`",
+        ),
+        (
+            &[
+                "call",
+                "window.screenshot",
+                "--params",
+                r#"{"window":"w1"}"#,
+            ],
+            "name the PNG it goes to with `-o`",
+        ),
+        (
+            &["call", "window.list", "-o", "list.png"],
+            "`window.list` answers with no image to write with `-o`",
+        ),
+    ];
+    for (args, says) in table {
+        let output = flui_drive(project.path(), args)
+            .wait_with_output()
+            .expect("the command ends");
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        let said = text(&output.stderr);
+        assert!(said.contains(says), "{args:?}: {said}");
     }
 }

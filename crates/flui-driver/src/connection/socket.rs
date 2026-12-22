@@ -32,13 +32,12 @@ use std::time::{Duration, Instant};
 
 use flui_protocol::endpoint::PolledStream;
 use flui_protocol::events::Event;
-use flui_protocol::framing::LineReader;
+use flui_protocol::framing::{Frame, FrameReader, FramingError, MAX_PAYLOAD};
 use flui_protocol::session::{ClientRole, HelloReply};
 use interprocess::local_socket::Stream;
 use interprocess::local_socket::traits::Stream as _;
-use serde_json::Value;
 
-use super::{Call, Events, Heard, MAX_REPLY, Transport};
+use super::{Call, Events, Heard, MAX_REPLY, PendingReply, Reply, Transport};
 use crate::error::{Error, Result};
 
 /// How long the hello's answer may take.
@@ -77,9 +76,9 @@ impl std::fmt::Display for Endpoint {
     }
 }
 
-/// What the connection's thread hands over: a line without its newline, or why the conversation
+/// What the connection's thread hands over: a frame, or why the conversation
 /// ended.
-type Incoming = std::result::Result<Vec<u8>, String>;
+type Incoming = std::result::Result<Frame, String>;
 
 /// A conversation over a socket.
 pub(crate) struct SocketConnection {
@@ -92,9 +91,9 @@ pub(crate) struct SocketConnection {
     events: Events,
     /// Why the connection broke, once it did.
     broken: Option<String>,
-    /// Lines the thread handed over before it ended, read off its channel to learn why: the caller
+    /// Frames the thread handed over before it ended, read off its channel to learn why: the caller
     /// takes them before the break.
-    held: VecDeque<Vec<u8>>,
+    held: VecDeque<Frame>,
     opened: Instant,
 }
 
@@ -160,7 +159,7 @@ impl SocketConnection {
                     message: "the app did not answer the hello".into(),
                 });
             };
-            match super::hear(&line, None)? {
+            match PendingReply::default().hear(line)? {
                 Heard::Hello(hello) => {
                     self.hello = *hello;
                     return Ok(());
@@ -199,10 +198,7 @@ impl SocketConnection {
     /// The next line, waiting until `deadline` for it (not at all with `None`): `Ok(None)` when
     /// none came by then, `Err` with why once the connection broke and every line before the break
     /// was taken.
-    fn receive(
-        &mut self,
-        deadline: Option<Instant>,
-    ) -> std::result::Result<Option<Vec<u8>>, String> {
+    fn receive(&mut self, deadline: Option<Instant>) -> std::result::Result<Option<Frame>, String> {
         if let Some(line) = self.held.pop_front() {
             return Ok(Some(line));
         }
@@ -211,7 +207,7 @@ impl SocketConnection {
 
     /// The next line off the thread's channel, as [`Self::receive`] answers it: the one place the
     /// broken state is recorded, the first failure kept.
-    fn take(&mut self, deadline: Option<Instant>) -> std::result::Result<Option<Vec<u8>>, String> {
+    fn take(&mut self, deadline: Option<Instant>) -> std::result::Result<Option<Frame>, String> {
         if let Some(why) = &self.broken {
             return Err(why.clone());
         }
@@ -246,10 +242,11 @@ impl Transport for SocketConnection {
         &self.hello
     }
 
-    fn call(&mut self, call: Call) -> Result<Value> {
+    fn call(&mut self, call: Call) -> Result<Reply> {
         let id = self.next_id;
         self.next_id += 1;
         self.send(super::request_line(id, &call)?)?;
+        let mut awaited = PendingReply::answer_to(id);
         // The agent holds a request at most a day (a wait's longest timeout) past its reply bound.
         let deadline = Instant::now() + call.budget.min(super::MAX_BUDGET);
         loop {
@@ -258,7 +255,7 @@ impl Transport for SocketConnection {
                 Ok(None) => return Err(super::unanswered(&call)),
                 Err(why) => return Err(Error::process_gone(why, None)),
             };
-            match super::hear(&line, Some(id))? {
+            match awaited.hear(line)? {
                 Heard::Answer(answer) => return answer,
                 Heard::Event(event) => self.events.push(event),
                 Heard::Hello(_) => {
@@ -274,7 +271,7 @@ impl Transport for SocketConnection {
     fn take_events(&mut self) -> (Vec<Event>, u64) {
         // Lines already read go to the queue first, so nothing the app sent before is left out.
         while let Ok(Some(line)) = self.receive(None) {
-            if let Ok(Heard::Event(event)) = super::hear(&line, None) {
+            if let Ok(Heard::Event(event)) = PendingReply::default().hear(line) {
                 self.events.push(event);
             }
         }
@@ -409,17 +406,17 @@ fn write_whole(
 /// The connection's thread: send what the driver hands over, hand over what the app sends, until
 /// the driver leaves or the conversation ends. See the [module docs](self).
 fn converse(stream: &Io, to_send: &mpsc::Receiver<Vec<u8>>, lines: &SyncSender<Incoming>) {
-    let mut reader = LineReader::new(MAX_REPLY);
+    let mut reader = FrameReader::new(MAX_REPLY, MAX_PAYLOAD);
     let mut chunk = vec![0_u8; 64 << 10];
-    // A complete line the caller had no room for yet.
-    let mut waiting: Option<Vec<u8>> = None;
+    // A whole frame the caller had no room for yet.
+    let mut waiting: Option<Frame> = None;
     let mut ended: Option<String> = None;
     loop {
         // Hand over what is complete, while the caller has room.
         loop {
             let line = match waiting.take() {
                 Some(line) => line,
-                None => match reader.next_line() {
+                None => match reader.next_frame() {
                     Ok(Some(line)) => line,
                     Ok(None) => break,
                     // The reader's refusal ends the conversation, and `finish` names it.
@@ -490,8 +487,8 @@ fn converse(stream: &Io, to_send: &mpsc::Receiver<Vec<u8>>, lines: &SyncSender<I
 fn finish(
     stream: &Io,
     lines: &SyncSender<Incoming>,
-    waiting: Option<Vec<u8>>,
-    reader: &mut LineReader,
+    waiting: Option<Frame>,
+    reader: &mut FrameReader,
     chunk: &mut [u8],
     why: Option<String>,
 ) {
@@ -500,7 +497,7 @@ fn finish(
     let lost = loop {
         let line = match pending.take() {
             Some(line) => line,
-            None => match reader.next_line() {
+            None => match reader.next_frame() {
                 Ok(Some(line)) => line,
                 Ok(None) => {
                     // Once the bound is spent, one byte more tells whether the app sent anything
@@ -529,12 +526,13 @@ fn finish(
                         }
                     }
                 }
-                Err(_) => {
+                Err(FramingError::LineTooLong { .. }) => {
                     break Some(format!(
                         "the app sent a line longer than {MAX_REPLY} bytes, which is not handed \
                          over, nor what follows it"
                     ));
                 }
+                Err(error) => break Some(format!("{error}, and nothing after it is handed over")),
             },
         };
         if lines.send(Ok(line)).is_err() {

@@ -26,7 +26,7 @@ use serde_json::Value;
 
 use flui_foundation::panic::FirstPanic;
 
-use crate::connection::{Call, Events, Transport};
+use crate::connection::{Call, Events, Reply, Transport};
 use crate::error::{Error, Result};
 use crate::lane::{Lane, LaneWorker};
 use crate::launch::{AppProcess, Launch};
@@ -478,20 +478,63 @@ impl Driver {
     /// As [`Self::call`]; [`Error::InvalidArgument`] for a name the table does not have, or
     /// parameters that do not read as the method's.
     pub fn call_value(&mut self, method: &str, params: Value) -> Result<Value> {
+        self.call_with_payload(method, params)
+            .map(|(output, _)| output)
+    }
+
+    /// As [`Self::call_value`], with the bytes that followed the answer for a method that
+    /// announces some: the PNG of `window.screenshot`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::call_value`]; [`Error::Protocol`] when what follows the answer is not what it
+    /// announced.
+    pub fn call_with_payload(
+        &mut self,
+        method: &str,
+        params: Value,
+    ) -> Result<(Value, Option<Vec<u8>>)> {
         let row = method::find(method)
             .ok_or_else(|| Error::invalid_argument(format!("no method is named `{method}`")))?;
-        self.command(row.name, params, |driver, params| {
-            driver.dispatch_value(row, params)
-        })
+        let mut payload = None;
+        let output = self.command(row.name, params, |driver, params| {
+            let reply = driver.dispatch_value(row, params)?;
+            payload = reply.payload;
+            Ok(reply.result)
+        })?;
+        Ok((output, payload))
+    }
+
+    /// Call the agent's `M`, whose answer announces a payload, inside a command already running.
+    pub(crate) fn agent_payload<M: Method>(
+        &mut self,
+        params: M::Params,
+    ) -> Result<(M::Output, Vec<u8>)>
+    where
+        M::Params: Serialize,
+        M::Output: DeserializeOwned,
+    {
+        let repeats = M::repeats(&params);
+        let params = serde_json::to_value(params).map_err(|error| {
+            Error::invalid_argument(format!(
+                "the parameters of `{}` did not serialize: {error}",
+                M::NAME
+            ))
+        })?;
+        let reply = self.agent_reply(M::NAME, repeats, params, Duration::ZERO)?;
+        let payload = reply.payload.ok_or_else(|| Error::Protocol {
+            message: format!("the answer to `{}` announced no payload", M::NAME),
+        })?;
+        Ok((decode(M::NAME, reply.result)?, payload))
     }
 
     /// Send `row`'s method to whoever serves it.
-    fn dispatch_value(&mut self, row: &'static method::MethodRow, params: Value) -> Result<Value> {
+    fn dispatch_value(&mut self, row: &'static method::MethodRow, params: Value) -> Result<Reply> {
         match row.served_by {
             // A gesture's path is the driver's to choose: it hands the gesture to the agent with
             // that path as its `via`, or composes it from the agent's methods and its lane.
             ServedBy::Agent if crate::compose::decides_path(row.name) => {
-                crate::compose::call(self, row.name, params)
+                crate::compose::call(self, row.name, params).map(Reply::from)
             }
             ServedBy::Agent => {
                 if !self.serves(row.name) {
@@ -502,9 +545,9 @@ impl Driver {
                 }
                 let holds = holds_for(row.name, &params);
                 let repeats = crate::connection::call_repeats(row.name, &params);
-                self.agent_value(row.name, repeats, params, holds)
+                self.agent_reply(row.name, repeats, params, holds)
             }
-            ServedBy::Driver => crate::compose::call(self, row.name, params),
+            ServedBy::Driver => crate::compose::call(self, row.name, params).map(Reply::from),
             ServedBy::Supervisor => Err(Error::not_supported(
                 row.name,
                 format!(
@@ -530,6 +573,18 @@ impl Driver {
         params: Value,
         holds: Duration,
     ) -> Result<Value> {
+        self.agent_reply(method, repeats, params, holds)
+            .map(|reply| reply.result)
+    }
+
+    /// As [`Self::agent_value`], with the payload the answer announced.
+    fn agent_reply(
+        &mut self,
+        method: &'static str,
+        repeats: bool,
+        params: Value,
+        holds: Duration,
+    ) -> Result<Reply> {
         let call = Call {
             method,
             repeats,

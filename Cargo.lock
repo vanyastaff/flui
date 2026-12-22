@@ -2505,6 +2505,7 @@ dependencies = [
 name = "flui-protocol"
 version = "0.1.0-dev"
 dependencies = [
+ "base64",
  "flui-protocol",
  "schemars",
  "serde",
@@ -2565,6 +2566,7 @@ dependencies = [
  "flui-view",
  "flui-widgets",
  "libfuzzer-sys",
+ "png",
  "proptest",
  "rustc-hash 2.1.3",
  "serde",

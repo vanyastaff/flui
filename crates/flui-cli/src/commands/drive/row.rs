@@ -1,9 +1,12 @@
 //! The protocol's method table as `flui drive` reads it: beside each [`MethodRow`], what only a
-//! front end that writes a call by hand needs, its documentation, the schema of its parameters
-//! and what a call does to a hold.
+//! front end that writes a call by hand needs, its documentation, the schema of its parameters,
+//! what a call does to a hold and whether it answers with an image.
+
+use std::any::TypeId;
 
 use clap::Command;
 use flui_protocol::method::{self, Change, Method, MethodRow};
+use flui_protocol::window::Screenshot;
 use serde_json::Value;
 
 /// One method of the table.
@@ -17,6 +20,8 @@ pub(super) struct Row {
     /// What a call with these parameters does to the hold the row names, when the caller's lease
     /// holds nothing (ADR-0421 §3); why the parameters are not the method's, when they are not.
     pub(super) change: fn(&Value) -> Result<Change, String>,
+    /// Whether it answers with an image, whose PNG follows the answer.
+    pub(super) image: fn() -> bool,
     /// Gives the method's command its flags, once clap reaches it.
     pub(super) flags: fn(Command) -> Command,
 }
@@ -61,6 +66,7 @@ macro_rules! rows {
                         .map(|params| <method::$ty as Method>::change(&params, None))
                         .map_err(|error| error.to_string())
                 },
+                image: || TypeId::of::<$output>() == TypeId::of::<Screenshot>(),
                 flags: |command| super::command::with_flags(command, $name),
             }
         ),+];

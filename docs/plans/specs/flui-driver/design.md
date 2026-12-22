@@ -93,10 +93,12 @@ the tools and dev-dependencies only.
 
 ### Envelope
 
-NDJSON lines of at most 1 MiB on every byte transport. Binary payloads (captures) travel as
-separate length-prefixed frames announced by the result (`"blob": {"id", "bytes", "media"}`), so a
-PNG is never base64-inflated inside a JSON line. The BiDi transport carries blobs as base64 strings,
-since BiDi has no binary frame.
+NDJSON lines of at most 1 MiB on every byte transport. A binary payload (a capture's PNG) travels as
+one length-prefixed frame right behind the line of the result that announces it (`"blob": {"id", "bytes",
+"media"}`), so a PNG is never base64-inflated inside a JSON line. Its first byte is zero, which no line
+begins with, so a reader tells the two apart (`flui_protocol::framing::FrameReader`) and one that wants no
+payload passes over it. A page's script takes strings, so there the frame is its base64, since BiDi has
+no binary frame either.
 
 ```text
 → {"hello":{"token":"…","protocol":"0.5","client":"flui-driver/0.1.0"}}
@@ -235,7 +237,8 @@ pub struct InspectNode { pub id: InspectId, pub type_name: String, pub propertie
                          pub omitted_children: u32 }
 pub struct Screenshot { pub source: CaptureSource, pub width: u32, pub height: u32,
                         pub scale: f64, pub frame: Option<u64>,
-                        pub region: Option<LogicalRect>, pub blob: BlobRef }
+                        pub region: Option<LogicalRect>, pub blob: BlobRef,
+                        pub pixels: Pixels }   // RGBA8 in process; not in the JSON
 ```
 
 `Node` gains `identifier` (schema 0.5). `Tree` stays ADR-0080's. `outline` stays the agent-facing
@@ -358,6 +361,8 @@ decides. A hidden or minimised window answers the same way. Each window has four
 pending at most; a fifth answers `busy`. A window with no retained image draws one frame that
 keeps it and answers then; a map that does not complete answers `timeout`. The headless host
 answers `not_supported`. `window.rendered_screenshot` waits on a later record.
+The pixels leave the runtime as RGBA8 and the conversation encodes the PNG where it answers, so a host
+that gives each connection a thread draws frames meanwhile.
 
 ### Snapshot delta
 

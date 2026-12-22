@@ -14,6 +14,8 @@ app's trees, frames and input, and this crate composes that with what only the O
   `onLine`, each line a `script.message`, each request a `send` through `script.callFunction`),
   and the headless target runs the agent's own `flui_runtime::agent::Session` through
   `flui_testing::agent_service::HeadlessAgentService`, so the in-process answers are the ones a socket carries.
+  A payload is the frame right behind the answer that announced it: `connection::PendingReply` holds
+  the answer until its payload comes, and anything else there breaks the call as a protocol error.
   The transport trait, `connection::Transport`, is private. The driver is a
   `flui_protocol::client::Connection` (`client.rs`, ADR-0400 §1) over the window that had content
   when the connection was first used, kept for the session: every call, wait, input and end
@@ -443,8 +445,9 @@ app's trees, frames and input, and this crate composes that with what only the O
 - **A capture names its source, and a source the driver cannot read is named, never faked.**
   `pixels::Capture` carries its `CaptureSource`, backend, scale and frame. `os` comes from the
   lane (`Lane::capture_window`, one `pixels::Image` type for every lane); `presented` and
-  `rendered` are `not_supported` naming the method while the app does not serve it, and naming
-  `capture_payload` while the connections read no binary frame.
+  `rendered` are the app's own, the PNG that follows its answer, decoded by the bounded
+  `pixels::codec` and refused when its size is not the answer's; one the app does not serve is
+  `not_supported` naming the method.
 - **A baseline check passes only by matching.** `pixels::Baselines::compare` answers `Matched`
   or a status that fails (`Missing`, `SizeDiffers`, `Differs`, `Written`): a baseline an update
   wrote fails its check, and `FLUI_DRIVER_UPDATE_BASELINES` is refused under `CI`. A missing or

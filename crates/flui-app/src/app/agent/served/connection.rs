@@ -150,8 +150,8 @@ mod platform {
                 Err(TryRecvError::Empty) => {}
             }
             session.poll(now, waker);
-            while let Some(line) = session.transmit() {
-                if writer.write_all(&line).is_err() {
+            while let Some(frame) = session.transmit() {
+                if writer.write_all(&frame.into_bytes()).is_err() {
                     return;
                 }
             }
@@ -267,8 +267,8 @@ mod platform {
                 }
             }
             session.poll(now, waker);
-            while let Some(line) = session.transmit() {
-                if write_bytes(&stream, &line, transport).is_err() {
+            while let Some(frame) = session.transmit() {
+                if write_bytes(&stream, &frame.into_bytes(), transport).is_err() {
                     return;
                 }
             }
@@ -281,7 +281,7 @@ mod platform {
         }
     }
 
-    /// Write `bytes`, a whole line with its newline. Gives up when the agent stops, so a
+    /// Write `bytes`, a whole frame. Gives up when the agent stops, so a
     /// client that stops reading never holds up a detach, and after [`WRITE_TIMEOUT`] without
     /// progress.
     fn write_bytes(

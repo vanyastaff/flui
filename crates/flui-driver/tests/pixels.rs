@@ -9,10 +9,14 @@ use flui_driver::pixels::{
     BaselineOptions, BaselineStatus, Baselines, Capture, CaptureSource, DeviceRect, Image,
     MASK_COLOR, Tolerance, UpdateMode,
 };
+use flui_driver::protocol::framing::{BlobId, Frame};
 use flui_driver::protocol::geometry::{LogicalPoint, LogicalRect};
+use flui_driver::protocol::method::{self, Method as _};
 use flui_driver::protocol::tree::Rect;
-use flui_driver::testing::ScriptedLane;
+use flui_driver::testing::{Reply, ScriptedAgent, ScriptedLane};
 use flui_driver::{Awaited, Driver, Error, Isolation, Launch, Locator, TextMatch};
+
+use serde_json::json;
 
 use crate::fixtures::{Counter, Probe};
 
@@ -662,7 +666,7 @@ fn a_window_stable_for_n_frames_passes_and_a_moving_one_names_the_frame() {
 }
 
 #[test]
-fn the_apps_own_sources_are_named_as_not_supported_until_the_app_serves_them() {
+fn a_source_the_app_does_not_serve_is_named_as_not_supported() {
     let (mut driver, _) = counter_with_clock();
     let mut window = driver.main_window().expect("a window");
     for source in [CaptureSource::Presented, CaptureSource::Rendered] {
@@ -684,4 +688,118 @@ fn source_method(source: CaptureSource) -> &'static str {
         CaptureSource::Presented => "window.screenshot",
         _ => "window.rendered_screenshot",
     }
+}
+
+/// `image` as a PNG, written by the encoder and not by the driver.
+fn png_of(image: &Image) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut bytes, image.width(), image.height());
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().expect("a header");
+    writer.write_image_data(image.rgba()).expect("the pixels");
+    writer.finish().expect("a PNG");
+    bytes
+}
+
+/// What the driver makes of an app that answers `window.screenshot` with a 2 by 1 capture whose
+/// blob is number 1 of `announced` bytes, and sends `followed` behind the answer.
+fn captured(announced: usize, followed: Vec<u8>) -> flui_driver::Result<Capture> {
+    let agent = ScriptedAgent::start(
+        &[method::WindowList::NAME, method::WindowScreenshot::NAME],
+        Box::new(move |name, _| match name {
+            "window.list" => Reply::Result(json!({ "windows": ["w1"] })),
+            _ => Reply::ResultThenBytes {
+                result: json!({
+                    "source": "presented", "width": 2, "height": 1, "scale": 2.0, "frame": 7,
+                    "blob": { "id": 1, "bytes": announced, "media": "image/png" },
+                }),
+                bytes: followed.clone(),
+            },
+        }),
+    )
+    .expect("the stand-in binds its endpoint");
+    let mut driver = Driver::attach(&agent.endpoint(), agent.token(), Duration::from_secs(10))
+        .expect("the driver attaches");
+    driver
+        .main_window()
+        .expect("a window")
+        .capture(CaptureSource::Presented)
+}
+
+/// A capture by the app is the PNG that follows its answer, with what the answer says of it.
+#[test]
+fn the_apps_capture_is_the_png_behind_its_answer() {
+    let mut drawn = image(2, 1, WHITE);
+    drawn.set_pixel(1, 0, BLACK);
+    let png = png_of(&drawn);
+    let payload = Frame::Payload {
+        id: BlobId::new(1),
+        bytes: png.clone(),
+    };
+    let capture = captured(png.len(), payload.into_bytes()).expect("a capture");
+    assert_eq!(capture.image(), &drawn);
+    assert_eq!(capture.source(), CaptureSource::Presented);
+    assert_eq!(capture.backend(), "app");
+    assert_eq!(capture.frame_id(), Some(7));
+    assert!((capture.scale() - 2.0).abs() < f64::EPSILON);
+}
+
+/// What follows the answer is held to it: another payload, a line in its place, bytes that are
+/// no PNG and a PNG of another size are each a broken protocol, and an app that goes before it
+/// has sent the payload is gone.
+#[test]
+fn a_payload_that_is_not_what_the_answer_announced_is_no_capture() {
+    let png = png_of(&image(2, 1, WHITE));
+    let taller = png_of(&image(2, 2, WHITE));
+    let payload = |id: u64, bytes: &[u8]| {
+        Frame::Payload {
+            id: BlobId::new(id),
+            bytes: bytes.to_vec(),
+        }
+        .into_bytes()
+    };
+    let event = Frame::Line(br#"{"event":"tree_changed","window":"w1"}"#.to_vec()).into_bytes();
+    let table: [(&str, usize, Vec<u8>, &str); 5] = [
+        (
+            "another number",
+            png.len(),
+            payload(2, &png),
+            "announced payload 1",
+        ),
+        (
+            "another length",
+            png.len() + 1,
+            payload(1, &png),
+            "announced payload 1",
+        ),
+        (
+            "a line in its place",
+            png.len(),
+            event,
+            "announced payload 1",
+        ),
+        (
+            "no PNG",
+            3,
+            payload(1, b"abc"),
+            "the app's capture does not read",
+        ),
+        (
+            "another size",
+            taller.len(),
+            payload(1, &taller),
+            "announced a capture of 2 x 1 and sent one of 2 x 2",
+        ),
+    ];
+    for (name, announced, followed, says) in table {
+        let refused = captured(announced, followed).expect_err(name);
+        assert!(
+            matches!(&refused, Error::Protocol { message } if message.contains(says)),
+            "{name}: {refused:?}"
+        );
+    }
+    let cut = payload(1, &png)[..20].to_vec();
+    let refused = captured(png.len(), cut).expect_err("the app went first");
+    assert!(matches!(refused, Error::Gone { .. }), "{refused:?}");
 }

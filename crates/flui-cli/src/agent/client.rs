@@ -23,7 +23,7 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use flui_protocol::framing::LineReader;
+use flui_protocol::framing::{Frame, FrameReader, FramingError, MAX_PAYLOAD};
 use flui_protocol::session::{ClientRole, Hello};
 use flui_protocol::version::PROTOCOL_VERSION;
 use flui_protocol::{
@@ -305,7 +305,8 @@ fn send(
     }
 }
 
-/// Reads every line the app sends until it closes, a read fails or a line runs past
+/// Reads every line the app sends, passing over the payloads between them, which no request made
+/// here asks for, until it closes, a read fails or a line runs past
 /// [`MAX_REPLY`]; the end is reported once, on the lines' channel, after `ended` is set, so a
 /// request made once the end is queued is never written.
 fn receive(
@@ -313,18 +314,22 @@ fn receive(
     lines: &mpsc::SyncSender<Result<String, Failure>>,
     ended: &AtomicBool,
 ) {
-    let mut reader = LineReader::new(MAX_REPLY);
+    let mut reader = FrameReader::new(MAX_REPLY, MAX_PAYLOAD);
     let mut chunk = vec![0_u8; 64 << 10];
     loop {
         loop {
-            let line = match reader.next_line() {
-                Ok(Some(line)) => String::from_utf8(line).map_err(|_| {
+            let line = match reader.next_frame() {
+                Ok(Some(Frame::Line(line))) => String::from_utf8(line).map_err(|_| {
                     Failure::Transport("the app sent a line that is not UTF-8".into())
                 }),
+                Ok(Some(Frame::Payload { .. })) => continue,
                 Ok(None) => break,
-                Err(_) => Err(Failure::Transport(
+                Err(FramingError::LineTooLong { .. }) => Err(Failure::Transport(
                     "the reply is longer than the client reads".into(),
                 )),
+                Err(error) => Err(Failure::Transport(format!(
+                    "the app sent what no client reads: {error}"
+                ))),
             };
             let failed = line.is_err();
             if failed {

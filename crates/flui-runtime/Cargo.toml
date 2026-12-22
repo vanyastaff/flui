@@ -82,6 +82,9 @@ crossbeam-channel = { workspace = true }
 # The hash tables keyed by ids the process mints (`TypeId`, presentation
 # addresses, element references).
 rustc-hash = { workspace = true }
+# A capture as the agent sends it (`window.screenshot`, ADR-0472 §4): the version `image` already
+# builds.
+png = { workspace = true }
 # `SpawnError`'s messages.
 thiserror = { workspace = true }
 tracing = { workspace = true }

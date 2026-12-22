@@ -26,7 +26,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use flui_protocol::endpoint::PolledStream;
-use flui_protocol::framing::{LineReader, MAX_LINE};
+use flui_protocol::framing::{Frame, LineReader, MAX_LINE, MAX_PAYLOAD};
 use interprocess::local_socket::traits::Listener as _;
 use interprocess::local_socket::{Listener, Stream};
 
@@ -60,8 +60,9 @@ const MAX_ACCEPTS_PER_TURN: usize = MAX_CLIENTS * 2;
 const MAX_QUEUED: usize = 16;
 
 /// The most bytes kept for a client that does not read: one that falls further behind is
-/// closed at once, its page connection with it.
-pub(super) const MAX_UNWRITTEN: usize = 64 << 20;
+/// closed at once, its page connection with it. The longest payload and the lines around it fit.
+pub(super) const MAX_UNWRITTEN: usize = (64 + 16) << 20;
+const _: () = assert!(MAX_UNWRITTEN as u64 > MAX_PAYLOAD + (8 << 20));
 
 /// The pause after the first unanswered try of an abandon; it doubles with each try after.
 const ABANDON_BACKOFF: Duration = Duration::from_millis(100);
@@ -418,7 +419,7 @@ impl Turns {
     fn deliver(&mut self, event: LinkEvent) {
         match event {
             LinkEvent::Report(report) => {
-                let Some((id, line)) = read_report(&report) else {
+                let Some((id, message)) = read_report(&report) else {
                     return;
                 };
                 let Some(client) = self.clients.get_mut(&id) else {
@@ -432,16 +433,20 @@ impl Turns {
                 if *state == Connection::Ended {
                     return;
                 }
-                match line {
-                    Some(line) => {
-                        if client.unwritten.len() + line.len() + 1 > MAX_UNWRITTEN {
+                match message {
+                    Some(message) => {
+                        // What is no frame goes on as the page wrote it: the client is the one
+                        // that reads the protocol.
+                        let bytes = Frame::of_page_message(&message, MAX_PAYLOAD)
+                            .unwrap_or_else(|_| Frame::Line(message.into_bytes()))
+                            .into_bytes();
+                        if client.unwritten.len() + bytes.len() > MAX_UNWRITTEN {
                             // A client this far behind is given up on at once: a line written
                             // after a gap would read as one it was sent whole.
                             self.leave(id);
                             return;
                         }
-                        client.unwritten.extend_from_slice(line.as_bytes());
-                        client.unwritten.extend_from_slice(b"\n");
+                        client.unwritten.extend_from_slice(&bytes);
                     }
                     None => *state = Connection::Ended,
                 }

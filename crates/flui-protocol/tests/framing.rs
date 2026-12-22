@@ -1,21 +1,22 @@
 //! How a byte transport frames the protocol (ADR-0238 §2): lines of at most a reader's limit,
-//! and binary payloads behind a header of their id and length, each a little-endian `u64`,
+//! and binary payloads behind a header of a mark, their id and length, each a little-endian `u64`,
 //! refused when it announces more than the reader takes.
 
-use flui_protocol::{framing::BlobHeader, framing::BlobId, framing::FramingError};
+use flui_protocol::framing::{BlobHeader, BlobId, Frame, FrameReader, FramingError};
 
 #[test]
 fn a_payload_header_round_trips_and_refuses_what_the_reader_does_not_take() {
     let header = BlobHeader::new(BlobId::new(3), 0x0102_0304);
     let bytes = header.encode();
     assert_eq!(bytes.len(), BlobHeader::SIZE);
+    assert_eq!(bytes[0], BlobHeader::MARK);
     assert_eq!(
-        &bytes[..8],
+        &bytes[1..9],
         &3_u64.to_le_bytes(),
-        "the id comes first, little-endian"
+        "after the mark comes the id, little-endian"
     );
     assert_eq!(
-        &bytes[8..],
+        &bytes[9..],
         &0x0102_0304_u64.to_le_bytes(),
         "then the length"
     );
@@ -150,5 +151,154 @@ fn a_line_reader_takes_whole_lines_however_the_bytes_arrive() {
         let expected: Vec<Vec<u8>> = lines.iter().map(|line| line.to_vec()).collect();
         assert_eq!(taken, expected, "{case}: lines");
         assert_eq!(refused, *too_long, "{case}: refused as too long");
+    }
+}
+
+fn header(id: u64, len: u64) -> Vec<u8> {
+    BlobHeader::new(BlobId::new(id), len).encode().to_vec()
+}
+
+fn line(text: &str) -> Frame {
+    Frame::Line(text.as_bytes().to_vec())
+}
+
+fn payload(id: u64, bytes: &[u8]) -> Frame {
+    Frame::Payload {
+        id: BlobId::new(id),
+        bytes: bytes.to_vec(),
+    }
+}
+
+/// Lines and payloads come out in the order they were written, whatever a payload holds (a
+/// newline, another header) and however the reads cut the stream.
+#[test]
+fn a_frame_reader_tells_payloads_from_lines_however_the_bytes_arrive() {
+    let written = [
+        line(r#"{"id":1}"#),
+        payload(1, b"a\nb\0c"),
+        payload(2, b""),
+        line(r#"{"id":2}"#),
+        payload(3, &header(4, 9)),
+        line(r#"{"id":3}"#),
+    ];
+    let stream: Vec<u8> = written
+        .iter()
+        .cloned()
+        .flat_map(Frame::into_bytes)
+        .collect();
+    for step in 1..=stream.len() {
+        let mut reader = FrameReader::new(32, 32);
+        let mut read = Vec::new();
+        for chunk in stream.chunks(step) {
+            reader.push(chunk);
+            while let Some(frame) = reader
+                .next_frame()
+                .expect("every frame is within the limits")
+            {
+                read.push(frame);
+            }
+        }
+        assert_eq!(read, written, "read {step} bytes at a time");
+        assert_eq!(reader.buffered(), 0, "read {step} bytes at a time");
+    }
+}
+
+/// What was read of a frame is counted until the frame is taken, a payload's bytes once its header
+/// was read: a connection that ends with some left was cut inside a frame.
+#[test]
+fn a_frame_reader_counts_what_it_holds_of_a_frame_cut_short() {
+    let mut reader = FrameReader::new(32, 32);
+    let whole = payload(1, b"abcdef").into_bytes();
+    let header_len = whole.len() - 6;
+    reader.push(&whole[..header_len + 2]);
+    assert_eq!(reader.buffered(), header_len + 2, "nothing was taken yet");
+    assert_eq!(reader.next_frame(), Ok(None));
+    assert_eq!(reader.buffered(), 2, "the payload's bytes that came");
+    reader.push(b"cd");
+    assert_eq!(reader.buffered(), 4, "and those not looked at yet");
+    reader.push(b"ef{}");
+    assert_eq!(reader.next_frame(), Ok(Some(payload(1, b"abcdef"))));
+    assert_eq!(reader.buffered(), 2, "the line after it has no end yet");
+}
+
+/// A payload past the limit is refused from its header, before a byte of it is taken, and the
+/// stream stays refused; the frames before it were handed over.
+#[test]
+fn a_frame_reader_refuses_a_payload_from_its_header() {
+    let refused: &[(&str, Vec<u8>, FramingError)] = &[
+        (
+            "longer than the limit",
+            header(1, 33),
+            FramingError::PayloadTooLong {
+                len: 33,
+                max_len: 32,
+            },
+        ),
+        ("payload 0", header(0, 4), FramingError::ZeroId),
+        (
+            "a line longer than the limit",
+            b"{\"id\":\"0123456789\"}".to_vec(),
+            FramingError::LineTooLong { max_len: 8 },
+        ),
+    ];
+    for (case, bytes, error) in refused {
+        let mut reader = FrameReader::new(8, 32);
+        reader.push(b"{}\n");
+        reader.push(bytes);
+        assert_eq!(reader.next_frame(), Ok(Some(line("{}"))), "{case}");
+        assert_eq!(reader.next_frame(), Err(*error), "{case}");
+        reader.push(b"{}\n");
+        assert_eq!(reader.next_frame(), Err(*error), "{case}: it stays refused");
+    }
+}
+
+/// A page's script is handed strings: a line as it is, a payload as base64 of its whole frame,
+/// and each reads back as what was written.
+#[test]
+fn a_page_message_is_a_line_or_a_payload() {
+    for frame in [
+        line(r#"{"id":1,"result":"é"}"#),
+        payload(7, b"\0\n{binary}\xff"),
+        payload(8, b""),
+    ] {
+        let message = frame.clone().into_page_message();
+        assert!(!message.contains('\n'), "{message:?}");
+        assert_eq!(Frame::of_page_message(&message, 32), Ok(frame));
+    }
+    let message = |bytes: &[u8]| {
+        use base64::Engine as _;
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    };
+    let short = [header(1, 4), b"abc".to_vec()].concat();
+    let long = [header(1, 2), b"abc".to_vec()].concat();
+    let refused: &[(&str, String, FramingError)] = &[
+        ("neither", "hello".into(), FramingError::NotBase64),
+        ("empty", String::new(), FramingError::Cut),
+        ("shorter than it says", message(&short), FramingError::Cut),
+        ("longer than it says", message(&long), FramingError::Cut),
+        (
+            "no mark",
+            message(&[1; BlobHeader::SIZE]),
+            FramingError::NoMark,
+        ),
+        (
+            "over the limit, undecoded",
+            "!".repeat(72),
+            FramingError::PayloadTooLong {
+                len: 54,
+                max_len: 32,
+            },
+        ),
+        (
+            "over the limit by its header",
+            message(&[header(1, 33), vec![0; 33]].concat()),
+            FramingError::PayloadTooLong {
+                len: 33,
+                max_len: 32,
+            },
+        ),
+    ];
+    for (case, message, error) in refused {
+        assert_eq!(Frame::of_page_message(message, 32), Err(*error), "{case}");
     }
 }

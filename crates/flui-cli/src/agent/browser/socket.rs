@@ -7,15 +7,17 @@ use std::io;
 use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs as _};
 use std::time::{Duration, Instant};
 
+use flui_protocol::framing::MAX_PAYLOAD;
 use serde_json::{Map, Value};
 use tungstenite::protocol::WebSocketConfig;
 use tungstenite::{Message, WebSocket};
 
 use super::{Late, LinkError};
 
-/// The longest message read from the browser: a line of the protocol is at most 1 MiB, which
-/// JSON may escape to six times as much.
-const MAX_MESSAGE: usize = 16 << 20;
+/// The longest message read from the browser: the base64 of a payload of the protocol's longest,
+/// four characters for three bytes, and its envelope.
+const MAX_MESSAGE: usize = 96 << 20;
+const _: () = assert!(MAX_MESSAGE as u64 > MAX_PAYLOAD / 3 * 4 + (1 << 20));
 
 /// The most events kept while a request waits for its answer. A page that reports faster
 /// than the relay reads is no agent's page.

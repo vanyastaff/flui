@@ -39,7 +39,7 @@ use flui_protocol::{
     overlay::BuildStatusParams, overlay::DebugOverlaysParams, session::ClientRole, session::Empty,
     session::Placement, session::WindowHolds, session::WindowParams, tree::ReadParams, tree::Tree,
     tree::WindowId, wait::Condition, wait::FramesParams, wait::SettledParams, wait::WaitOutcome,
-    wait::WaitParams, window::BlobRef, window::CaptureSource, window::Screenshot,
+    wait::WaitParams, window::CaptureSource, window::Pixels, window::Screenshot,
     window::ScreenshotParams,
 };
 use flui_view::__runtime::{LeaseId, Reply, WindowCall};
@@ -595,8 +595,6 @@ impl Serve for method::WindowScreenshot {
             presentation_id: ctx.state.id(),
         };
         let reply = ctx.park();
-        let blob_id = ctx.runtime.next_blob_id.get();
-        ctx.runtime.next_blob_id.set(blob_id.saturating_add(1));
         let requested_region = params.region;
         handler(
             address,
@@ -611,11 +609,7 @@ impl Serve for method::WindowScreenshot {
                                     pixels.width,
                                     pixels.height,
                                     scale,
-                                    BlobRef::new(
-                                        flui_protocol::framing::BlobId::new(blob_id),
-                                        srgb_bytes.len() as u64,
-                                        "application/octet-stream",
-                                    ),
+                                    Pixels::rgba8(srgb_bytes),
                                 )
                                 .frame(Some(pixels.frame_epoch))
                                 .region(requested_region);

@@ -57,7 +57,11 @@ const ANY_WINDOW: &str = "w1";
 /// app answers; [`CliError::Refused`] when the app refuses the call, or answers a check that
 /// does not hold.
 pub(crate) fn execute(args: DriveArgs) -> CliResult<()> {
-    let Call { row, mut params } = args.call;
+    let Call {
+        row,
+        mut params,
+        output,
+    } = args.call;
     admit(row, &params)?;
     let session = args.session.as_deref();
     let answer = if row.method().served_by == ServedBy::Supervisor {
@@ -68,15 +72,27 @@ pub(crate) fn execute(args: DriveArgs) -> CliResult<()> {
             let window = only_window(&mut driver)?;
             name_window(row, &mut params, Some(&window));
         }
-        driver
-            .call_value(row.name, params)
-            .map_err(|error| refused(row, &error.to_wire(), error.to_string()))?
+        let (answer, image) = driver
+            .call_with_payload(row.name, params)
+            .map_err(|error| refused(row, &error.to_wire(), error.to_string()))?;
+        if let Some(file) = &output {
+            write_image(file, image.as_deref())?;
+        }
+        answer
     };
-    answer::print(row.name, &answer)?;
+    answer::print(row.name, &answer, output.as_deref())?;
     match answer::unmet(row.name, &answer) {
         Some(why) => Err(CliError::Refused(why)),
         None => Ok(()),
     }
+}
+
+/// Writes the PNG that followed an answer to `file`.
+fn write_image(file: &Path, image: Option<&[u8]>) -> CliResult<()> {
+    let image =
+        image.ok_or_else(|| CliError::Refused("the app answered with no image".to_owned()))?;
+    std::fs::write(file, image)
+        .map_err(|error| CliError::Refused(format!("could not write {}: {error}", file.display())))
 }
 
 /// Refuses a call before anything is connected: one that begins or ends a session, one whose
