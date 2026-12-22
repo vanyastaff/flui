@@ -67,19 +67,21 @@ fn shape_contains_idx(idx: u32, p: vec2<f32>) -> bool {
     if (!HAS_CURVES || kind == 0u) { return true; }
     let radii_x = nodes[idx].radii_x;
     let radii_y = nodes[idx].radii_y;
-    // One lane per corner. Asymmetric radii may extend past the midpoint, so a point can lie
-    // in more than one corner zone, and every one of them has to hold it.
-    let right = vec4<bool>(false, true, true, false);
-    let bottom = vec4<bool>(false, false, true, true);
-    let dx = select(lo.x + radii_x - p.x, p.x - (hi.x - radii_x), right);
-    let dy = select(lo.y + radii_y - p.y, p.y - (hi.y - radii_y), bottom);
-    let zone = (min(radii_x, radii_y) > vec4<f32>(0.0)) & (min(dx, dy) > vec4<f32>(0.0));
-    let qx = dx / select(vec4<f32>(1.0), radii_x, zone);
-    let qy = dy / select(vec4<f32>(1.0), radii_y, zone);
-    let x2 = qx * qx;
-    let y2 = qy * qy;
-    let reach = select(x2 + y2, x2 * x2 + y2 * y2, kind == 2u);
-    return !any(zone & (reach > vec4<f32>(1.0)));
+    // Evaluate each corner zone: asymmetric radii may extend past the midpoint.
+    for (var corner = 0u; corner < 4u; corner += 1u) {
+        let right = corner == 1u || corner == 2u;
+        let bottom = corner >= 2u;
+        let radius = vec2<f32>(radii_x[corner], radii_y[corner]);
+        if (any(radius <= vec2<f32>(0.0))) { continue; }
+        let center = vec2<f32>(select(lo.x+radius.x, hi.x-radius.x, right), select(lo.y+radius.y, hi.y-radius.y, bottom));
+        let delta = vec2<f32>(select(center.x-p.x, p.x-center.x, right), select(center.y-p.y, p.y-center.y, bottom));
+        if (all(delta > vec2<f32>(0.0))) {
+            let q = delta / radius;
+            let q2 = q*q;
+            if (select(q2.x+q2.y, dot(q2,q2), kind == 2u) > 1.0) { return false; }
+        }
+    }
+    return true;
 }
 fn is_active(lo: u32, hi: u32, idx: u32) -> bool {
     if (idx < 32u) {
@@ -110,75 +112,7 @@ fn is_active(lo: u32, hi: u32, idx: u32) -> bool {
     var active_count = 0u;
     var single_idx = 0u;
 
-    for (var i = 0u; i < node_count; i += 1u) {
-        let flags = nodes[i].flags;
-        let subtract = flags.y == 1u;
-        let hard = all_hard || flags.z != 0u;
-        let kind = flags.x;
-        let pc = node_point_idx(i, center);
-
-        var b_min = pc;
-        var b_max = pc;
-        if (!hard) {
-            // Evaluate all four corners of the 8x8 sample grid directly
-            // rather than extrapolating finite differences (which can cancel
-            // at large root translations near the 2^20 admission bound).
-            let c0 = node_point_idx(i, root_point(pixel + vec2<f32>(0.0625, 0.0625)));
-            let c1 = node_point_idx(i, root_point(pixel + vec2<f32>(0.9375, 0.0625)));
-            let c2 = node_point_idx(i, root_point(pixel + vec2<f32>(0.0625, 0.9375)));
-            let c3 = node_point_idx(i, root_point(pixel + vec2<f32>(0.9375, 0.9375)));
-            let m = nodes[i].inverse;
-            let corner_mag = max(max(abs(c0), abs(c1)), max(abs(c2), abs(c3)));
-            let xform_mag = abs(m.xy) * abs(center.x) + abs(m.zw) * abs(center.y) + abs(nodes[i].translation.xy);
-            let eps = max(vec2<f32>(1e-4), (corner_mag + xform_mag) * 1e-4);
-            b_min = min(min(c0, c1), min(c2, c3)) - eps;
-            b_max = max(max(c0, c1), max(c2, c3)) + eps;
-        }
-
-        if (HAS_PATHS && kind == 3u) {
-            if (hard) {
-                let hit = path_contains_idx(i, pc);
-                if (!select(hit, !hit, subtract)) { return 0.0; }
-                continue;
-            }
-        } else {
-            if (hard) {
-                let hit = shape_contains_idx(i, pc);
-                if (!select(hit, !hit, subtract)) { return 0.0; }
-                continue;
-            }
-            let bounds = nodes[i].bounds;
-            let lo = bounds.xy;
-            let hi = lo + bounds.zw;
-            if (any(b_max < lo) || any(b_min >= hi)) {
-                if (!subtract) { return 0.0; }
-                continue;
-            }
-            if (all(b_min >= lo) && all(b_max < hi)) {
-                if (!HAS_CURVES || kind == 0u) {
-                    if (subtract) { return 0.0; }
-                    continue;
-                }
-                let rx = nodes[i].radii_x;
-                let ry = nodes[i].radii_y;
-                let clear_x = b_min.x >= lo.x + max(rx.x, rx.w) && b_max.x <= hi.x - max(rx.y, rx.z);
-                let clear_y = b_min.y >= lo.y + max(ry.x, ry.y) && b_max.y <= hi.y - max(ry.z, ry.w);
-                if (clear_x || clear_y) {
-                    if (subtract) { return 0.0; }
-                    continue;
-                }
-            }
-        }
-
-        active_count += 1u;
-        single_idx = i;
-        if (i < 32u) {
-            active_lo |= (1u << i);
-        } else {
-            active_hi |= (1u << (i - 32u));
-        }
-    }
-
+    active_lo = 0xffffffffu; active_hi = 0xffffffffu; active_count = node_count;
     if (active_count == 0u) {
         return 1.0;
     }

@@ -265,9 +265,9 @@ jobs:
           FLUI_REQUIRE_GPU: "1"
           WGPU_BACKEND: ${{ matrix.gpu }}
           PART: ${{ matrix.part }}
-          # A readback builds its pipelines on the test's own thread, and WARP needs more than the
-          # 2 MiB Rust gives one: as much as the engine gives its threads (`PIPELINE_STACK_BYTES`).
-          RUST_MIN_STACK: "16777216"
+          # The shaders a release build has. wgpu asks a debug build's for no optimization, and WARP
+          # compiles one of those for up to two minutes at its first draw.
+          WGPU_DEBUG: "0"
         run: |
           status=0
           cargo nextest run -p flui-engine --features testing --lib --test painter_warm_path_allocation \

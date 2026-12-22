@@ -33,6 +33,9 @@ fn root_point(p: vec2<f32>) -> vec2<f32> {
     let m = mapping.attachment_to_root;
     return vec2<f32>(m.x*q.x + m.z*q.y, m.y*q.x + m.w*q.y) + mapping.translation.xy;
 }
+fn node_point(m: vec4<f32>, t: vec2<f32>, root: vec2<f32>) -> vec2<f32> {
+    return vec2<f32>(m.x*root.x + m.z*root.y, m.y*root.x + m.w*root.y) + t;
+}
 fn node_point_idx(idx: u32, root: vec2<f32>) -> vec2<f32> {
     let m = nodes[idx].inverse;
     return vec2<f32>(m.x*root.x + m.z*root.y, m.y*root.x + m.w*root.y) + nodes[idx].translation.xy;
@@ -107,18 +110,23 @@ fn is_active(lo: u32, hi: u32, idx: u32) -> bool {
     // Pre-pass: classify each node against this pixel's 8x8 sample box.
     // Pixels strictly outside (or inside a subtracted node) return 0.0
     // immediately; strictly satisfied nodes are omitted from the sample loop.
+    let r0 = root_point(pixel + vec2<f32>(0.0625, 0.0625));
+    let r1 = root_point(pixel + vec2<f32>(0.9375, 0.0625));
+    let r2 = root_point(pixel + vec2<f32>(0.0625, 0.9375));
+    let r3 = root_point(pixel + vec2<f32>(0.9375, 0.9375));
     var active_lo = 0u;
     var active_hi = 0u;
     var active_count = 0u;
     var single_idx = 0u;
 
-    var rejected = false;
     for (var i = 0u; i < node_count; i += 1u) {
         let flags = nodes[i].flags;
         let subtract = flags.y == 1u;
         let hard = all_hard || flags.z != 0u;
         let kind = flags.x;
-        let pc = node_point_idx(i, center);
+        let m = nodes[i].inverse;
+        let t = nodes[i].translation.xy;
+        let pc = node_point(m, t, center);
 
         var b_min = pc;
         var b_max = pc;
@@ -126,13 +134,12 @@ fn is_active(lo: u32, hi: u32, idx: u32) -> bool {
             // Evaluate all four corners of the 8x8 sample grid directly
             // rather than extrapolating finite differences (which can cancel
             // at large root translations near the 2^20 admission bound).
-            let c0 = node_point_idx(i, root_point(pixel + vec2<f32>(0.0625, 0.0625)));
-            let c1 = node_point_idx(i, root_point(pixel + vec2<f32>(0.9375, 0.0625)));
-            let c2 = node_point_idx(i, root_point(pixel + vec2<f32>(0.0625, 0.9375)));
-            let c3 = node_point_idx(i, root_point(pixel + vec2<f32>(0.9375, 0.9375)));
-            let m = nodes[i].inverse;
+            let c0 = node_point(m, t, r0);
+            let c1 = node_point(m, t, r1);
+            let c2 = node_point(m, t, r2);
+            let c3 = node_point(m, t, r3);
             let corner_mag = max(max(abs(c0), abs(c1)), max(abs(c2), abs(c3)));
-            let xform_mag = abs(m.xy) * abs(center.x) + abs(m.zw) * abs(center.y) + abs(nodes[i].translation.xy);
+            let xform_mag = abs(m.xy) * abs(center.x) + abs(m.zw) * abs(center.y) + abs(t);
             let eps = max(vec2<f32>(1e-4), (corner_mag + xform_mag) * 1e-4);
             b_min = min(min(c0, c1), min(c2, c3)) - eps;
             b_max = max(max(c0, c1), max(c2, c3)) + eps;
@@ -172,25 +179,25 @@ fn is_active(lo: u32, hi: u32, idx: u32) -> bool {
             }
             if (!crosses) {
                 let hit = select(winding != 0i, parity, flags.w == 1u);
-                if (!select(hit, !hit, subtract)) { rejected = true; break; }
+                if (!select(hit, !hit, subtract)) { return 0.0; }
                 continue;
             }
         } else {
             if (hard) {
                 let hit = shape_contains_idx(i, pc);
-                if (!select(hit, !hit, subtract)) { rejected = true; break; }
+                if (!select(hit, !hit, subtract)) { return 0.0; }
                 continue;
             }
             let bounds = nodes[i].bounds;
             let lo = bounds.xy;
             let hi = lo + bounds.zw;
             if (any(b_max < lo) || any(b_min >= hi)) {
-                if (!subtract) { rejected = true; break; }
+                if (!subtract) { return 0.0; }
                 continue;
             }
             if (all(b_min >= lo) && all(b_max < hi)) {
                 if (!HAS_CURVES || kind == 0u) {
-                    if (subtract) { rejected = true; break; }
+                    if (subtract) { return 0.0; }
                     continue;
                 }
                 let rx = nodes[i].radii_x;
@@ -198,7 +205,7 @@ fn is_active(lo: u32, hi: u32, idx: u32) -> bool {
                 let clear_x = b_min.x >= lo.x + max(rx.x, rx.w) && b_max.x <= hi.x - max(rx.y, rx.z);
                 let clear_y = b_min.y >= lo.y + max(ry.x, ry.y) && b_max.y <= hi.y - max(ry.z, ry.w);
                 if (clear_x || clear_y) {
-                    if (subtract) { rejected = true; break; }
+                    if (subtract) { return 0.0; }
                     continue;
                 }
             }
@@ -213,7 +220,6 @@ fn is_active(lo: u32, hi: u32, idx: u32) -> bool {
         }
     }
 
-    if (rejected) { return 0.0; }
     if (active_count == 0u) {
         return 1.0;
     }

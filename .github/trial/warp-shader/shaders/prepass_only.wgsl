@@ -67,19 +67,21 @@ fn shape_contains_idx(idx: u32, p: vec2<f32>) -> bool {
     if (!HAS_CURVES || kind == 0u) { return true; }
     let radii_x = nodes[idx].radii_x;
     let radii_y = nodes[idx].radii_y;
-    // One lane per corner. Asymmetric radii may extend past the midpoint, so a point can lie
-    // in more than one corner zone, and every one of them has to hold it.
-    let right = vec4<bool>(false, true, true, false);
-    let bottom = vec4<bool>(false, false, true, true);
-    let dx = select(lo.x + radii_x - p.x, p.x - (hi.x - radii_x), right);
-    let dy = select(lo.y + radii_y - p.y, p.y - (hi.y - radii_y), bottom);
-    let zone = (min(radii_x, radii_y) > vec4<f32>(0.0)) & (min(dx, dy) > vec4<f32>(0.0));
-    let qx = dx / select(vec4<f32>(1.0), radii_x, zone);
-    let qy = dy / select(vec4<f32>(1.0), radii_y, zone);
-    let x2 = qx * qx;
-    let y2 = qy * qy;
-    let reach = select(x2 + y2, x2 * x2 + y2 * y2, kind == 2u);
-    return !any(zone & (reach > vec4<f32>(1.0)));
+    // Evaluate each corner zone: asymmetric radii may extend past the midpoint.
+    for (var corner = 0u; corner < 4u; corner += 1u) {
+        let right = corner == 1u || corner == 2u;
+        let bottom = corner >= 2u;
+        let radius = vec2<f32>(radii_x[corner], radii_y[corner]);
+        if (any(radius <= vec2<f32>(0.0))) { continue; }
+        let center = vec2<f32>(select(lo.x+radius.x, hi.x-radius.x, right), select(lo.y+radius.y, hi.y-radius.y, bottom));
+        let delta = vec2<f32>(select(center.x-p.x, p.x-center.x, right), select(center.y-p.y, p.y-center.y, bottom));
+        if (all(delta > vec2<f32>(0.0))) {
+            let q = delta / radius;
+            let q2 = q*q;
+            if (select(q2.x+q2.y, dot(q2,q2), kind == 2u) > 1.0) { return false; }
+        }
+    }
+    return true;
 }
 fn is_active(lo: u32, hi: u32, idx: u32) -> bool {
     if (idx < 32u) {
@@ -110,7 +112,6 @@ fn is_active(lo: u32, hi: u32, idx: u32) -> bool {
     var active_count = 0u;
     var single_idx = 0u;
 
-    var rejected = false;
     for (var i = 0u; i < node_count; i += 1u) {
         let flags = nodes[i].flags;
         let subtract = flags.y == 1u;
@@ -170,25 +171,25 @@ fn is_active(lo: u32, hi: u32, idx: u32) -> bool {
             }
             if (!crosses) {
                 let hit = select(winding != 0i, parity, flags.w == 1u);
-                if (!select(hit, !hit, subtract)) { rejected = true; break; }
+                if (!select(hit, !hit, subtract)) { return 0.0; }
                 continue;
             }
         } else {
             if (hard) {
                 let hit = shape_contains_idx(i, pc);
-                if (!select(hit, !hit, subtract)) { rejected = true; break; }
+                if (!select(hit, !hit, subtract)) { return 0.0; }
                 continue;
             }
             let bounds = nodes[i].bounds;
             let lo = bounds.xy;
             let hi = lo + bounds.zw;
             if (any(b_max < lo) || any(b_min >= hi)) {
-                if (!subtract) { rejected = true; break; }
+                if (!subtract) { return 0.0; }
                 continue;
             }
             if (all(b_min >= lo) && all(b_max < hi)) {
                 if (!HAS_CURVES || kind == 0u) {
-                    if (subtract) { rejected = true; break; }
+                    if (subtract) { return 0.0; }
                     continue;
                 }
                 let rx = nodes[i].radii_x;
@@ -196,7 +197,7 @@ fn is_active(lo: u32, hi: u32, idx: u32) -> bool {
                 let clear_x = b_min.x >= lo.x + max(rx.x, rx.w) && b_max.x <= hi.x - max(rx.y, rx.z);
                 let clear_y = b_min.y >= lo.y + max(ry.x, ry.y) && b_max.y <= hi.y - max(ry.z, ry.w);
                 if (clear_x || clear_y) {
-                    if (subtract) { rejected = true; break; }
+                    if (subtract) { return 0.0; }
                     continue;
                 }
             }
@@ -211,38 +212,9 @@ fn is_active(lo: u32, hi: u32, idx: u32) -> bool {
         }
     }
 
-    if (rejected) { return 0.0; }
     if (active_count == 0u) {
         return 1.0;
     }
 
-    // Unified 8x8 sample loop: single path-membership call site keeps HLSL/FXC
-    // compile time bounded while iterating only active boundary nodes.
-    let start_i = select(0u, single_idx, active_count == 1u);
-    let end_i = select(node_count, single_idx + 1u, active_count == 1u);
-    var covered = 0u;
-    for (var s = 0u; s < samples; s += 1u) {
-        let sx = s & 7u;
-        let sy = s >> 3u;
-        let sample = root_point(pixel + (vec2<f32>(f32(sx), f32(sy)) + vec2<f32>(0.5)) / 8.0);
-        var inside = true;
-        for (var i = start_i; i < end_i; i += 1u) {
-            if (active_count > 1u && !is_active(active_lo, active_hi, i)) {
-                continue;
-            }
-            let local = node_point_idx(i, sample);
-            var hit = false;
-            if (HAS_PATHS && nodes[i].flags.x == 3u) {
-                hit = path_contains_idx(i, local);
-            } else {
-                hit = shape_contains_idx(i, local);
-            }
-            if (!select(hit, !hit, nodes[i].flags.y == 1u)) {
-                inside = false;
-                break;
-            }
-        }
-        covered += select(0u, 1u, inside);
-    }
-    return f32(covered) / f32(samples);
+    return f32(active_lo + active_hi + single_idx) * 0.5;
 }

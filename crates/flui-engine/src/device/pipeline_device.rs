@@ -3,15 +3,6 @@
 
 use std::cell::Cell;
 
-/// The stack of a thread of the engine's that creates pipelines.
-///
-/// A driver compiles on the thread that asks and walks the shader by
-/// recursion: the WARP Microsoft ships since 1.0.20 runs over the 2 MiB Rust
-/// gives a thread on FLUI's own shaders and ends the process. The size is
-/// address space; a page of it takes memory once it is touched.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) const PIPELINE_STACK_BYTES: usize = 16 * 1024 * 1024;
-
 /// A device, the pipeline cache its pipelines are created through, and
 /// where a build a frame asked for is counted (ADR-0456 §5).
 ///

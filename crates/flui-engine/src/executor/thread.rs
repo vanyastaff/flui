@@ -33,7 +33,6 @@ use super::{
     RasterBackend, RasterCommand, RasterExecutor, RasterSendError, RasterSender, SlotId, SlotPhase,
     shared::SharedState,
 };
-use crate::device::pipeline_device::PIPELINE_STACK_BYTES;
 
 /// The name the raster thread carries in debuggers and profilers.
 const THREAD_NAME: &str = "flui-raster";
@@ -85,7 +84,6 @@ impl<B: RasterBackend + Send + 'static> RasterExecutor<B> {
         let served = Arc::clone(&shared);
         let thread = thread::Builder::new()
             .name(THREAD_NAME.to_owned())
-            .stack_size(PIPELINE_STACK_BYTES)
             .spawn(move || {
                 // Told when the thread ends, an unwind past its last line
                 // included, so an owner waiting through the platform's wait

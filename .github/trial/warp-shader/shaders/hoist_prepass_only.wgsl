@@ -33,6 +33,9 @@ fn root_point(p: vec2<f32>) -> vec2<f32> {
     let m = mapping.attachment_to_root;
     return vec2<f32>(m.x*q.x + m.z*q.y, m.y*q.x + m.w*q.y) + mapping.translation.xy;
 }
+fn node_point(m: vec4<f32>, t: vec2<f32>, root: vec2<f32>) -> vec2<f32> {
+    return vec2<f32>(m.x*root.x + m.z*root.y, m.y*root.x + m.w*root.y) + t;
+}
 fn node_point_idx(idx: u32, root: vec2<f32>) -> vec2<f32> {
     let m = nodes[idx].inverse;
     return vec2<f32>(m.x*root.x + m.z*root.y, m.y*root.x + m.w*root.y) + nodes[idx].translation.xy;
@@ -107,6 +110,10 @@ fn is_active(lo: u32, hi: u32, idx: u32) -> bool {
     // Pre-pass: classify each node against this pixel's 8x8 sample box.
     // Pixels strictly outside (or inside a subtracted node) return 0.0
     // immediately; strictly satisfied nodes are omitted from the sample loop.
+    let r0 = root_point(pixel + vec2<f32>(0.0625, 0.0625));
+    let r1 = root_point(pixel + vec2<f32>(0.9375, 0.0625));
+    let r2 = root_point(pixel + vec2<f32>(0.0625, 0.9375));
+    let r3 = root_point(pixel + vec2<f32>(0.9375, 0.9375));
     var active_lo = 0u;
     var active_hi = 0u;
     var active_count = 0u;
@@ -117,7 +124,9 @@ fn is_active(lo: u32, hi: u32, idx: u32) -> bool {
         let subtract = flags.y == 1u;
         let hard = all_hard || flags.z != 0u;
         let kind = flags.x;
-        let pc = node_point_idx(i, center);
+        let m = nodes[i].inverse;
+        let t = nodes[i].translation.xy;
+        let pc = node_point(m, t, center);
 
         var b_min = pc;
         var b_max = pc;
@@ -125,21 +134,51 @@ fn is_active(lo: u32, hi: u32, idx: u32) -> bool {
             // Evaluate all four corners of the 8x8 sample grid directly
             // rather than extrapolating finite differences (which can cancel
             // at large root translations near the 2^20 admission bound).
-            let c0 = node_point_idx(i, root_point(pixel + vec2<f32>(0.0625, 0.0625)));
-            let c1 = node_point_idx(i, root_point(pixel + vec2<f32>(0.9375, 0.0625)));
-            let c2 = node_point_idx(i, root_point(pixel + vec2<f32>(0.0625, 0.9375)));
-            let c3 = node_point_idx(i, root_point(pixel + vec2<f32>(0.9375, 0.9375)));
-            let m = nodes[i].inverse;
+            let c0 = node_point(m, t, r0);
+            let c1 = node_point(m, t, r1);
+            let c2 = node_point(m, t, r2);
+            let c3 = node_point(m, t, r3);
             let corner_mag = max(max(abs(c0), abs(c1)), max(abs(c2), abs(c3)));
-            let xform_mag = abs(m.xy) * abs(center.x) + abs(m.zw) * abs(center.y) + abs(nodes[i].translation.xy);
+            let xform_mag = abs(m.xy) * abs(center.x) + abs(m.zw) * abs(center.y) + abs(t);
             let eps = max(vec2<f32>(1e-4), (corner_mag + xform_mag) * 1e-4);
             b_min = min(min(c0, c1), min(c2, c3)) - eps;
             b_max = max(max(c0, c1), max(c2, c3)) + eps;
         }
 
         if (HAS_PATHS && kind == 3u) {
-            if (hard) {
-                let hit = path_contains_idx(i, pc);
+            let range = nodes[i].path_range;
+            var winding = 0i;
+            var parity = false;
+            var crosses = false;
+            for (var k = 0u; k < range.y; k += 1u) {
+                let e = edges[range.x + k];
+                if (!hard) {
+                    let e_min = min(e.xy, e.zw);
+                    let e_max = max(e.xy, e.zw);
+                    if (all(e_max >= b_min) && all(e_min <= b_max)) {
+                        let d = e.zw - e.xy;
+                        let p_lo = vec2<f32>(select(b_min.x, b_max.x, d.y > 0.0), select(b_min.y, b_max.y, d.x < 0.0));
+                        let p_hi = vec2<f32>(select(b_max.x, b_min.x, d.y > 0.0), select(b_max.y, b_min.y, d.x < 0.0));
+                        let s_lo = d.x * (p_lo.y - e.y) - (p_lo.x - e.x) * d.y;
+                        let s_hi = d.x * (p_hi.y - e.y) - (p_hi.x - e.x) * d.y;
+                        if (s_lo <= 0.0 && s_hi >= 0.0) {
+                            crosses = true;
+                            break;
+                        }
+                    }
+                }
+                let up = e.y <= pc.y && e.w > pc.y;
+                let down = e.w <= pc.y && e.y > pc.y;
+                if (up || down) {
+                    let cross = (e.z - e.x) * (pc.y - e.y) - (pc.x - e.x) * (e.w - e.y);
+                    if ((up && cross > 0.0) || (down && cross < 0.0)) {
+                        parity = !parity;
+                        winding += select(-1i, 1i, up);
+                    }
+                }
+            }
+            if (!crosses) {
+                let hit = select(winding != 0i, parity, flags.w == 1u);
                 if (!select(hit, !hit, subtract)) { return 0.0; }
                 continue;
             }
@@ -185,33 +224,5 @@ fn is_active(lo: u32, hi: u32, idx: u32) -> bool {
         return 1.0;
     }
 
-    // Unified 8x8 sample loop: single path-membership call site keeps HLSL/FXC
-    // compile time bounded while iterating only active boundary nodes.
-    let start_i = select(0u, single_idx, active_count == 1u);
-    let end_i = select(node_count, single_idx + 1u, active_count == 1u);
-    var covered = 0u;
-    for (var s = 0u; s < samples; s += 1u) {
-        let sx = s & 7u;
-        let sy = s >> 3u;
-        let sample = root_point(pixel + (vec2<f32>(f32(sx), f32(sy)) + vec2<f32>(0.5)) / 8.0);
-        var inside = true;
-        for (var i = start_i; i < end_i; i += 1u) {
-            if (active_count > 1u && !is_active(active_lo, active_hi, i)) {
-                continue;
-            }
-            let local = node_point_idx(i, sample);
-            var hit = false;
-            if (HAS_PATHS && nodes[i].flags.x == 3u) {
-                hit = path_contains_idx(i, local);
-            } else {
-                hit = shape_contains_idx(i, local);
-            }
-            if (!select(hit, !hit, nodes[i].flags.y == 1u)) {
-                inside = false;
-                break;
-            }
-        }
-        covered += select(0u, 1u, inside);
-    }
-    return f32(covered) / f32(samples);
+    return f32(active_lo + active_hi + single_idx) * 0.5;
 }
