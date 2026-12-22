@@ -232,6 +232,7 @@ mod tests {
         assert!(matches!(missing, TestError::Agent { .. }), "{missing:?}");
         assert_eq!(missing.diagnosis().verb, "attach");
         assert_eq!(missing.diagnosis().step, 1);
+        assert_eq!(missing.diagnosis().outline, "(no window was attached)");
         assert_eq!(missing.diagnosis().caller.file(), file!());
         let unable = attach(refusal(ErrorCode::NotSupported));
         assert!(
