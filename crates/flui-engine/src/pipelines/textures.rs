@@ -44,7 +44,7 @@ pub(crate) struct TextureLayouts<'a> {
 }
 
 /// On-demand texture composition and coverage-isolation caches owned by a
-/// [`super::set::PipelineSet`].
+/// [`PipelineSet`](crate::replay::pipeline_set::PipelineSet).
 #[derive(Clone)]
 pub(crate) struct TextureCompositePipelines {
     composite_layout: wgpu::PipelineLayout,

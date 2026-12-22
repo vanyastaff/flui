@@ -6,7 +6,7 @@
 //! asked for and keeps it for the life of the device, so a draw never builds a
 //! pipeline it has built before; it also owns the viewport and clip bind-group
 //! layouts every variant is created against. [`PipelineKey::from_paint`]
-//! decides which variant a [`Paint`] needs, and the free functions are the mode
+//! decides which variant a [`Paint`](flui_painting::paint::Paint) needs, and the free functions are the mode
 //! tables for how a mode blends (`blend_state_for`, `coverage_blend_state_for`)
 //! and whether its coverage folds into alpha (`coverage_must_not_fold`,
 //! `needs_portable`). The name is `Variants`, not `Cache`, because

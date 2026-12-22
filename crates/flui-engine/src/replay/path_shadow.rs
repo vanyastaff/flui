@@ -11,7 +11,7 @@
 //!
 //! The tile covers the shadow's visible part padded by the blur's reach, so
 //! every tap of a visible pixel reads inside it and a texel past it is zero.
-//! A blur wider than [`MAX_SIGMA_TEXELS`] texels runs at a coarser texel (a
+//! A blur wider than [`MAX_SIGMA_TEXELS`](crate::record::stage_geometry::MAX_SIGMA_TEXELS) texels runs at a coarser texel (a
 //! whole number of device pixels per texel), which keeps the taps per pixel
 //! bounded; the composite samples the tile bilinearly back to device pixels.
 
