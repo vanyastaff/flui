@@ -923,6 +923,7 @@ mod toplevel {
                 #[cfg(any(test, feature = "testing"))]
                 shm: protocol.shm,
             });
+            window.facets.accessibility.title_changed(&options.title);
             // The input gives the window its capabilities before the handler
             // hears its snapshot, and its input from the compositor's first
             // event.
@@ -1987,6 +1988,7 @@ mod toplevel {
                     if let Some(roles) = self.roles.borrow().as_ref() {
                         roles.toplevel.set_title(title.clone());
                     }
+                    self.facets.accessibility.title_changed(&title);
                     self.applied.borrow_mut().title = title;
                     self.show_frame_change();
                 }

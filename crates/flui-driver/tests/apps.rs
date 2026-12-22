@@ -7,6 +7,7 @@
 //!   takes any pointer;
 //! - [`Notes`]: a note field and its length, for keys, chords, text and composition;
 //! - [`Roles`]: one node of each role of the Windows lane's role table, for the projection;
+//! - [`Form`]: a sign-up form, for a screen reader to speak;
 //! - [`Insets`]: a marker inside a `SafeArea` and one outside it, and the safe-area padding the
 //!   app reads, for the safe-area scenario.
 
@@ -14,10 +15,10 @@ use flui_foundation::geometry::EdgeInsets;
 use flui_view::environment::MediaQuery;
 use flui_view::prelude::*;
 use flui_view::{Signal, StatefulView, ViewState};
-use flui_widgets::prelude::HitTestBehavior;
+use flui_widgets::prelude::{HeadingLevel, HitTestBehavior, LiveSetting, NumericRange, Toggled};
 use flui_widgets::{
-    Column, Listener, RawButton, RawTextField, SafeArea, Semantics, SizedBox, Stack, Text,
-    TextEditingController,
+    Column, FieldLines, Listener, RawButton, RawTextField, SafeArea, Semantics, SizedBox, Slider,
+    Stack, Text, TextEditingController,
 };
 
 use flui_driver::lane::windows::roles::ROLES;
@@ -179,4 +180,86 @@ pub fn role_label(role: flui_driver::protocol::semantics::SemanticsRole) -> Stri
 /// app's carries over to the node it matched.
 pub fn role_identifier(role: flui_driver::protocol::semantics::SemanticsRole) -> String {
     format!("role.{}", role.name())
+}
+
+/// A sign-up form, for a screen reader to speak: a heading, a field of one line that the form
+/// opens in, an obscured one and one of many lines, a toggle, a slider and a button whose press
+/// a status announces.
+#[derive(Clone, StatefulView)]
+pub struct Form;
+
+pub struct FormState {
+    name: TextEditingController,
+    pin: TextEditingController,
+    message: TextEditingController,
+    updates: Signal<bool>,
+    volume: Signal<f64>,
+    status: Signal<&'static str>,
+}
+
+impl StatefulView for Form {
+    type State = FormState;
+
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        FormState {
+            name: TextEditingController::new(),
+            pin: TextEditingController::new(),
+            message: TextEditingController::new(),
+            updates: ctx.signal(false),
+            volume: ctx.signal(30.0),
+            status: ctx.signal("Not sent"),
+        }
+    }
+}
+
+impl ViewState<Form> for FormState {
+    fn build(&self, _view: &Form, ctx: &dyn BuildContext) -> impl IntoView {
+        let updates = self.updates;
+        let volume = self.volume;
+        let status = self.status;
+        let range = NumericRange::try_new(volume.get(ctx), 0.0, 100.0, 10.0)
+            .expect("BUG: the slider proposes values of its own range");
+        Column::new((
+            Semantics::new()
+                .heading_level(HeadingLevel::H1)
+                .child(Text::new("Sign up")),
+            Semantics::new()
+                .label("Name")
+                .hint("As it is on your card")
+                .child(
+                    RawTextField::new(self.name.clone())
+                        .identifier("name")
+                        .autofocus(true),
+                ),
+            Semantics::new().label("PIN").child(
+                RawTextField::new(self.pin.clone())
+                    .obscure_text(true)
+                    .identifier("pin"),
+            ),
+            Semantics::new().label("Message").child(
+                RawTextField::new(self.message.clone())
+                    .lines(FieldLines::many(3..=4))
+                    .identifier("message"),
+            ),
+            Semantics::new()
+                .toggled(Toggled::from_bool(updates.get(ctx)))
+                .child(
+                    RawButton::new(Text::new("Updates"))
+                        .identifier("updates")
+                        .on_pressed(move |ctx| updates.update(ctx, |on| *on = !*on)),
+                ),
+            Semantics::new().label("Volume").child(
+                Slider::new(range)
+                    .identifier("volume")
+                    .on_changed(move |ctx, to| volume.set(ctx, to)),
+            ),
+            RawButton::new(Text::new("Send"))
+                .identifier("send")
+                .on_pressed(move |ctx| status.set(ctx, "Message sent")),
+            Semantics::new()
+                .identifier("status")
+                .live_region(LiveSetting::Polite)
+                .label(status.get(ctx)),
+        ))
+    }
 }

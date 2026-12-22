@@ -521,7 +521,7 @@ trait depends on `flui-platform` instead.
   reaches the input as an opaque
   `SeatWindowText`, so neither the owner nor the input names the text
   feature's platform file. On X11 the input method is a D-Bus daemon,
-  IBus or Fcitx5 (the portal's names in a flatpak), asked in the order
+  IBus or Fcitx5, asked in the order
   `XMODIFIERS`, `GTK_IM_MODULE` and `QT_IM_MODULE` name: every key the loop
   reads goes through the owner's `LoopText` seam, which `text::linux::x11`
   implements and the table hands the input and the loop. A key of a window
@@ -539,7 +539,12 @@ trait depends on `flui-platform` instead.
   current field. The daemon is
   spoken to by a task of the host's executor (`x11::bus`) holding one
   context per window, whose replies and signals reach the loop in the
-  daemon's order through an inbox the doorbell wakes; the field is served
+  daemon's order through an inbox the doorbell wakes. IBus is reached
+  through its portal in and out of a flatpak: on its own bus it signs its
+  signals with a name D-Bus gives no peer, at which zbus closes the
+  connection. A context is sent one call at a time, its next once it
+  answered the last: IBus handles calls made at once in any order, so the
+  letters of a word typed fast would change places. The field is served
   by the same `text_input` client as on Wayland, over a wire that turns its
   requests into the daemon's calls and the daemon's signals into its
   batches. A window's text reaches the loop as an opaque `X11WindowText`.
@@ -563,8 +568,10 @@ trait depends on `flui-platform` instead.
   halves sit beside them (`text::ime::tests`, `text::android::ime::tests`,
   `text::web::ime::tests`, `text::windows::geometry::tests`,
   `text::linux::text_input::tests`, `text::linux::input_context::tests`);
-  `text::linux::x11::bus_tests` serves a window to a stand-in IBus on a
-  private `dbus-daemon`; `tests/wayland_text_input.rs` drives
+  `text::linux::x11::bus_tests` serves a window to a stand-in IBus portal on a
+  private `dbus-daemon`, and flui-driver's `input_methods` types Chinese into
+  an application through the real IBus and Fcitx5;
+  `tests/wayland_text_input.rs` drives
   the Wayland client from a real input method on sway.
   AppKit and UIKit use `text::apple::client` over that same store; neither
   keeps a document of its own. UIKit's before and after notices bracket the

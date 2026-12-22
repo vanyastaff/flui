@@ -33,10 +33,11 @@
 //!
 //! [`ActivationHandler::request_initial_tree`]: accesskit::ActivationHandler::request_initial_tree
 
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use accesskit::TreeUpdate;
+use accesskit::{NodeId, TreeUpdate};
 use flui_foundation::geometry::Bounds;
 use flui_foundation::sync::CrossThreadMutex;
 
@@ -99,12 +100,43 @@ fn accesskit_rect(bounds: Bounds<i32>) -> accesskit::Rect {
     )
 }
 
+/// What names the window to a screen reader: its title, which AT-SPI has no
+/// window of its own to read from, given to the root of its tree.
+#[derive(Default)]
+struct WindowName {
+    title: String,
+    /// The root of the last whole tree published: an update of a few nodes
+    /// names no root, and may carry it.
+    root: Option<NodeId>,
+}
+
+impl WindowName {
+    /// `update`, its root named by the title unless the application named it.
+    fn given_to(&mut self, mut update: TreeUpdate) -> TreeUpdate {
+        if let Some(tree) = &update.tree {
+            self.root = Some(tree.root);
+        }
+        if !self.title.is_empty()
+            && let Some((_, root)) = update
+                .nodes
+                .iter_mut()
+                .find(|(id, _)| Some(*id) == self.root)
+            && root.label().is_none()
+            && root.labelled_by().is_empty()
+        {
+            root.set_label(self.title.as_str());
+        }
+        update
+    }
+}
+
 /// AT-SPI accessibility for one window.
 pub struct UnixAccessibility {
     shared: Arc<BridgeShared>,
     /// The adapter needs `&mut` to publish, and its AT-SPI D-Bus backend
     /// stays synchronized behind a lock (`docs/gaps.md`, ADR-0327 §1).
     adapter: CrossThreadMutex<Box<dyn AtSpiAdapter>>,
+    name: RefCell<WindowName>,
 }
 
 impl UnixAccessibility {
@@ -132,6 +164,7 @@ impl UnixAccessibility {
         Self {
             shared,
             adapter: CrossThreadMutex::new(adapter),
+            name: RefCell::default(),
         }
     }
 }
@@ -153,6 +186,20 @@ impl crate::host::WindowAccessibility for UnixAccessibility {
     /// technology attaches, the adapter keeps it for its first tree.
     fn focus_changed(&self, focused: bool) {
         self.adapter.lock().window_focused(focused);
+    }
+
+    /// Name the window by its title: a screen reader says it as the window
+    /// becomes the active one, and lists the windows by it. The tree on the
+    /// bus carries the last title, so the whole tree is asked for again.
+    fn title_changed(&self, title: &str) {
+        {
+            let mut name = self.name.borrow_mut();
+            if name.title == title {
+                return;
+            }
+            title.clone_into(&mut name.title);
+        }
+        self.shared.request_whole_tree();
     }
 
     /// Tell the bus where the window is: a screen reader's mouse review, a
@@ -186,6 +233,7 @@ impl std::fmt::Debug for UnixAccessibility {
 
 impl PlatformAccessibility for UnixAccessibility {
     fn publish(&self, update: TreeUpdate) {
+        let update = self.name.borrow_mut().given_to(update);
         // Self-contained updates are retained even while inactive: a screen
         // reader started later asks for an initial tree, and answering it
         // from here shows the real interface immediately instead of an empty
@@ -351,6 +399,70 @@ mod tests {
         bridge.focus_changed(true);
         bridge.focus_changed(false);
         assert_eq!(told.lock().focus, [true, false]);
+    }
+
+    /// A tree published before the window has a title keeps no name, and an
+    /// equal title asks for nothing: the bridge asks the composition root for
+    /// the whole tree once a title, and only while a screen reader listens.
+    #[test]
+    fn a_title_is_asked_for_once_and_only_while_attached() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use crate::host::WindowAccessibility as _;
+
+        let bridge = UnixAccessibility::over(|_| Box::new(ToldLog(Arc::default())));
+        let asked = Arc::new(AtomicUsize::new(0));
+        let listener = Arc::clone(&asked);
+        bridge.set_activation_listener(Arc::new(move |_| {
+            listener.fetch_add(1, Ordering::SeqCst);
+        }));
+        bridge.title_changed("Draft");
+        assert_eq!(asked.load(Ordering::SeqCst), 0, "nobody listens");
+
+        let _ = Activation(Arc::clone(&bridge.shared)).request_initial_tree();
+        assert_eq!(asked.load(Ordering::SeqCst), 1, "the activation");
+        bridge.title_changed("Draft");
+        assert_eq!(asked.load(Ordering::SeqCst), 1, "the title stands");
+        bridge.title_changed("Report");
+        assert_eq!(asked.load(Ordering::SeqCst), 2, "a new title");
+    }
+
+    /// The title names the root alone: not another node of its update, not a
+    /// root that a label or the nodes labelling it name already.
+    #[test]
+    fn a_title_names_only_a_root_without_a_name() {
+        let update = |configure: fn(&mut Node)| {
+            let mut root = Node::new(Role::Window);
+            configure(&mut root);
+            TreeUpdate {
+                nodes: vec![(NodeId(2), Node::new(Role::Button)), (NodeId(1), root)],
+                tree: Some(TreeInfo::new(NodeId(1))),
+                tree_id: TreeId::ROOT,
+                focus: NodeId(1),
+            }
+        };
+        let names = |title: &str, configure: fn(&mut Node)| {
+            let mut name = WindowName {
+                title: title.to_owned(),
+                root: None,
+            };
+            name.given_to(update(configure))
+                .nodes
+                .iter()
+                .map(|(_, node)| node.label().map(str::to_owned))
+                .collect::<Vec<Option<String>>>()
+        };
+        let named = |name: &str| Some(name.to_owned());
+        assert_eq!(names("Draft", |_| {}), [None, named("Draft")]);
+        assert_eq!(names("", |_| {}), [None, None]);
+        assert_eq!(
+            names("Draft", |root| root.set_label("Editor")),
+            [None, named("Editor")]
+        );
+        assert_eq!(
+            names("Draft", |root| root.set_labelled_by(vec![NodeId(2)])),
+            [None, None]
+        );
     }
 
     /// The listeners are the composition root's code, run inside AccessKit's

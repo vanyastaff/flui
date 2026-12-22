@@ -289,6 +289,11 @@ pub trait WindowAccessibility: PlatformAccessibility {
     /// whether anybody is still listening and deactivates if not.
     fn setting_changed(&self) {}
 
+    /// The window's title is `title`, on its owner thread: as it opens and at
+    /// each change. A bridge whose platform names the window from the window
+    /// itself has nothing to do.
+    fn title_changed(&self, _title: &str) {}
+
     /// The window's rectangles on the screen changed, on its owner thread:
     /// an assistive technology places the window's nodes from them. A bridge
     /// whose adapter asks the OS where the window is (through the window or

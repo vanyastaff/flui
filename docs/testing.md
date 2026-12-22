@@ -439,13 +439,13 @@ before diagnosing an intermittent leak. This command returns advisory exit code
 - The `test` job runs the workspace scope as two parts (`workspace-1`, `workspace-2`, split by
   `--partition count:N/2`) with
   `-E 'not (group(nested-cargo) | group(trybuild) | binary(perf))'`, and on a pull request also
-  without the driver's `x11_desktop::` cases, which main runs; both parts leave the engine's unit
+  without the driver's `x11_desktop::`, `orca::` and `input_methods::` cases, which main runs; both parts leave the engine's unit
   tests, its goldens and its warm-path binary to the `gpu` part; the perf binaries run in
   `perf.yml` on request; `test-nested` runs
   `-p flui -p flui-cli` with `-E 'group(nested-cargo)'` and `test-trybuild`
   runs `-E 'group(trybuild)'` (ci.yml has the full lines). On main nothing is
   dropped: the three filtersets and `binary(perf)` are the whole suite; a pull request also
-  leaves out `x11_desktop::`. A local run
+  leaves out those three. A local run
   that wants the quick loop passes the first filterset alone; one that wants
   the nested tests passes `-E 'group(nested-cargo)'`, or
   `-E 'group(nested-cargo) | group(trybuild)'` for both.
@@ -711,8 +711,11 @@ only files under a `src/`: cargo-gamma mutates the sources of library and binary
 refuses a diff that names any other Rust file (a test, a bench, an example, a build script) rather
 than report a score for part of the change. It mutates the lines it has a mutator for, so a
 `const fn` body or a type definition produces no mutant, and an empty report is not a proof that
-every line is pinned. `gamma.toml` skips the tests that run rustc or cargo themselves (the trybuild
-suites and the generated projects), which would otherwise cost a full compile for every mutant.
+every line is pinned. It leaves out a module behind a `cfg` a build script sets, which rustc cannot
+name to it, so the script sets those the workspace has (`x11_host`, `driver_agent`) in `RUSTFLAGS`;
+a run by hand sets them too. `gamma.toml` skips the tests that run rustc or cargo themselves (the
+trybuild suites and the generated projects), which would otherwise cost a full compile for every
+mutant.
 
 The worktree goes to the review workflow as `mutants` and the report file as `preflight`. The
 workflow uses the run only when the worktree is checked out at the reviewed head with nothing in
@@ -1400,6 +1403,15 @@ AccessKit nodes, translated by the same `flui_semantics::tree_to_update` a
 platform adapter uses — so a test and a screen reader cannot disagree. Query by
 role rather than by node index.
 
+The real Orca reads an app in `crates/flui-driver/tests/orca.rs`
+(`orca::a_form_is_filled_in_by_ear`): the scenario app's form on an Xvfb, a session bus and an
+AT-SPI bus of the test's own, driven by keys through XTEST. Orca runs with no speech server and
+writes what it says to its debug log, where `Orca::hears` waits for the words of a step. A case
+names the application's own words and the few of Orca's that its versions share ("blank",
+"selected"), not a role's name, which changes between them. It needs the `orca` package, skips
+without it unless `FLUI_REQUIRE_ORCA` is set, and starts no second Orca beside one the user
+already runs. Main's `test` job runs it.
+
 ### Text fields and IME
 
 `flui_testing::text_store_kit` is the conformance kit for any widget that
@@ -1410,6 +1422,16 @@ KIT_VERSION)`. The kit holds frame transactions itself, through the
 supplies the commit anchor (`pump`). `InMemoryFixture` is the worked example, and
 `crates/flui-widgets/tests/text_store_kit.rs` runs the built-in `EditableText`
 through it.
+
+The real IBus and Fcitx5 write Chinese into the scenario app in
+`crates/flui-driver/tests/input_methods.rs` (`input_methods::chinese_is_written_through_ibus`,
+`input_methods::chinese_is_written_through_fcitx5`): each with its Pinyin engine and a home of its
+own, on an Xvfb and a session bus of the test's own, typed by keys through XTEST as fast as they
+go. A row names the field's value after its keys, and types "nihao" where the engine has to
+choose, since both offer 你好 first. The cases need `ibus` with `ibus-libpinyin`, and `fcitx5` with
+`fcitx5-pinyin`; each skips without its program unless `FLUI_REQUIRE_INPUT_METHODS` is set. Main's
+`test` job runs them. The stand-in IBus of `text::linux::x11::bus_tests` holds the rest: what a
+daemon does late, twice, too much of or not at all.
 
 ### Asserting on what was logged
 
@@ -1761,7 +1783,7 @@ needs. One row per job:
 | `checks` | `cargo fmt --all --check`, `typos`, `taplo fmt --check`, the lychee line, the steps "Changelog fragments", "The MSRV everywhere is the toolchain's", "Every tests/*.rs of an autotests = false crate compiles" and "No two ADRs share a number", `actionlint`, `zizmor .` | each step runs even when one before it failed; CI installs every tool, so none is skipped |
 | `plan` | — | CI only: a shell step over the pull request's changed files decides the lane |
 | `clippy` | `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo clippy -p flui-engine --all-targets --locked --features testing -- -D warnings`, then, on main only, `cargo clippy --workspace --lib --bins --locked -- -D warnings` (what an application builds) and `cargo clippy -p flui-native --locked --no-default-features [--features x11\|wayland\|testing] [--all-targets] -- -D warnings` | the last lints flui-native with default features off, once each for none, `x11`, `wayland` and `testing`, with and without `--all-targets`; from a Windows or macOS checkout add `--target x86_64-unknown-linux-gnu` |
-| `test` | the workspace nextest run above (the job is four parts: `workspace-1` and `workspace-2` split it by `--partition count:N/2`, `native`, `gpu`, which runs `flui-engine`'s unit tests for all of them; a pull request also leaves out the driver's `x11_desktop::` cases); `WAYLAND_DISPLAY='' FLUI_HEADLESS=1 xvfb-run -a -s '-screen 0 1280x1024x24 -noreset' cargo nextest run -p flui-native --locked --all-features --no-fail-fast -E 'not (group(trybuild) \| test(/^wayland_window::/))'`; the same without `xvfb-run` and with `-E 'test(/^wayland_window::/)'` against a Weston; `-E 'test(/^wayland_window::optional::/)'` with `--test-threads 1` under a headless sway (`FLUI_REQUIRE_COMPOSITOR`); with `FLUI_REQUIRE_GPU=1` and `WGPU_BACKEND=vulkan`, then `gl` (main only), `cargo nextest run -p flui-engine --features testing --lib --test painter_warm_path_allocation --locked --no-fail-fast` and `cargo nextest run -p flui --no-default-features --run-ignored all --test facade_it -E 'test(/^(composited_layer_update_readback::\|image_paint_readback::\|sliver_clip_readback::sliver_clip_readbacks$)/)' --locked --no-fail-fast`; then the goldens with `LP_NUM_THREADS=1`, `LP_NATIVE_VECTOR_WIDTH=256`, `WGPU_BACKEND=vulkan` and `FLUI_REQUIRE_GOLDENS=1`, `cargo nextest run -p flui-engine --features testing --test golden --locked --no-fail-fast --test-threads 1` and `cargo nextest run -p flui --features golden --test golden --locked --no-fail-fast --test-threads 1` ([Engine goldens](#engine-goldens)); then `cargo build --workspace --exclude flui-native --all-targets --locked --features flui/material,flui/cupertino,flui/native,flui/serde` (main only) | the GPU steps render on Mesa's lavapipe and llvmpipe, which the job installs; the all-targets build uses the test scope's packages and features, so it links the examples and benches without rebuilding the rest (a target whose `required-features` it leaves off is compiled by `feature-matrix`, not linked) (the facade's default feature set is linted by `feature-matrix`, not built here); the flui-native legs need `xvfb-run`, Weston and sway (Linux) |
+| `test` | the workspace nextest run above (the job is four parts: `workspace-1` and `workspace-2` split it by `--partition count:N/2`, `native`, `gpu`, which runs `flui-engine`'s unit tests for all of them; a pull request also leaves out the driver's `x11_desktop::`, `orca::` and `input_methods::` cases); `WAYLAND_DISPLAY='' FLUI_HEADLESS=1 xvfb-run -a -s '-screen 0 1280x1024x24 -noreset' cargo nextest run -p flui-native --locked --all-features --no-fail-fast -E 'not (group(trybuild) \| test(/^wayland_window::/))'`; the same without `xvfb-run` and with `-E 'test(/^wayland_window::/)'` against a Weston; `-E 'test(/^wayland_window::optional::/)'` with `--test-threads 1` under a headless sway (`FLUI_REQUIRE_COMPOSITOR`); with `FLUI_REQUIRE_GPU=1` and `WGPU_BACKEND=vulkan`, then `gl` (main only), `cargo nextest run -p flui-engine --features testing --lib --test painter_warm_path_allocation --locked --no-fail-fast` and `cargo nextest run -p flui --no-default-features --run-ignored all --test facade_it -E 'test(/^(composited_layer_update_readback::\|image_paint_readback::\|sliver_clip_readback::sliver_clip_readbacks$)/)' --locked --no-fail-fast`; then the goldens with `LP_NUM_THREADS=1`, `LP_NATIVE_VECTOR_WIDTH=256`, `WGPU_BACKEND=vulkan` and `FLUI_REQUIRE_GOLDENS=1`, `cargo nextest run -p flui-engine --features testing --test golden --locked --no-fail-fast --test-threads 1` and `cargo nextest run -p flui --features golden --test golden --locked --no-fail-fast --test-threads 1` ([Engine goldens](#engine-goldens)); then `cargo build --workspace --exclude flui-native --all-targets --locked --features flui/material,flui/cupertino,flui/native,flui/serde` (main only) | the GPU steps render on Mesa's lavapipe and llvmpipe, which the job installs; the all-targets build uses the test scope's packages and features, so it links the examples and benches without rebuilding the rest (a target whose `required-features` it leaves off is compiled by `feature-matrix`, not linked) (the facade's default feature set is linted by `feature-matrix`, not built here); the flui-native legs need `xvfb-run`, Weston and sway (Linux) |
 | `test-nested` | the nested-cargo nextest line above | generated projects and facade consumers, beside `test` and `test-trybuild`; main only |
 | `test-trybuild` | `cargo nextest run --workspace --exclude flui-native --locked --no-fail-fast --features flui/material,flui/cupertino,flui/native -E 'group(trybuild)'`, then `cargo nextest run -p flui-native --test compiler_guards --locked --no-fail-fast` | compile-fail suites in three shards (`facade`, `core`, `view`) on three runners, because every trybuild project builds under Cargo's lock on `target/tests/trybuild` and suites on one runner wait for each other; a shard adds its `--test` list and its binaries' `binary_id` filter from the job's matrix, so it builds only its own test targets with the whole run's features; locally the command above runs every suite |
 | `test-features` | the job's `cargo nextest run` lines | — |

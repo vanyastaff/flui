@@ -104,7 +104,7 @@ impl X11Window {
     }
 
     /// Set the title in `_NET_WM_NAME` (UTF-8) and `WM_NAME`, which older
-    /// window managers read.
+    /// window managers read, and name the window to a screen reader by it.
     pub(super) fn write_title(&self, title: &str) {
         let net_name = self.xcb().change_property8(
             PropMode::REPLACE,
@@ -123,6 +123,7 @@ impl X11Window {
         if let Err(error) = net_name.and(name) {
             tracing::debug!(%error, "cannot set an X11 window's title");
         }
+        self.facets.accessibility.title_changed(title);
     }
 
     /// Set `_MOTIF_WM_HINTS` to `decorated`.
