@@ -21,8 +21,9 @@ name: Nightly platforms
 #             under Xvfb.
 #   wayland — the native Wayland host on Weston, sway, Mutter and KWin, each
 #             without a display: the window cases and the counter scenario.
-#   ios     — the counter scenario on a booted iOS Simulator.
-#   android — the counter scenario on an Android emulator (x86_64, KVM).
+#   ios     — the counter scenario and the Simulator's own on a booted iOS Simulator.
+#   android — the counter scenario and the emulator's own on an Android emulator
+#             (x86_64, KVM).
 #   web     — in Chrome, Firefox and Safari: flui-native's DOM suite, and in
 #             the first two the counter scenario.
 #   nvda    — a form of the driver's scenario app filled in by ear through NVDA, on
@@ -32,6 +33,11 @@ name: Nightly platforms
 # in crates/flui-cli/tests/cli_live_agent.rs: it creates the counter app, runs
 # it with `flui run --agent --device $FLUI_CLI_LIVE_DEVICE`, and through
 # `flui mcp` presses Increment and reads the count change.
+#
+# The systems' scenarios, `an_android_emulator_reaches_the_application` and
+# `an_ios_simulator_reaches_the_application` in crates/flui-cli/tests/cli_live_device.rs, launch
+# tests/fixtures/host_events_app/ the same way and have the system act on it, through `adb` and
+# `simctl`: input, the home screen and back, a rotation, dark mode, a link, a copy.
 #
 # The reload scenario, `an_edited_counter_keeps_its_count_across_two_images` in the same file,
 # runs on the desktop legs: it presses Increment, saves two edits
@@ -497,7 +503,7 @@ jobs:
         run: tail -n 100 "$RUNNER_TEMP/compositor.log"
 
   ios:
-    name: iOS Simulator (counter scenario)
+    name: iOS Simulator (counter scenario, what the system does)
     if: ${{ !inputs.lane || inputs.lane == 'all' || inputs.lane == 'ios' }}
     runs-on: macos-latest
     timeout-minutes: 90
@@ -533,11 +539,14 @@ jobs:
           xcrun simctl bootstatus "$udid" -b
           echo "FLUI_CLI_LIVE_DEVICE=$udid" >> "$GITHUB_ENV"
 
-      - name: Counter scenario on the Simulator
-        run: cargo nextest run -p flui-cli --locked --no-capture --test cli_it -E "test(=$SCENARIO)"
+      # `--no-capture` runs one test at a time: the two drive one Simulator.
+      - name: Scenarios on the Simulator
+        run: |
+          cargo nextest run -p flui-cli --locked --no-capture --no-fail-fast --test cli_it \
+            -E "test(=$SCENARIO) | test(=cli_live_device::an_ios_simulator_reaches_the_application)"
 
   android:
-    name: Android emulator (counter scenario)
+    name: Android emulator (counter scenario, what the system does)
     if: ${{ !inputs.lane || inputs.lane == 'all' || inputs.lane == 'android' }}
     # 24.04: the image the emulator runner's KVM and emulator dependencies are
     # documented on.
@@ -578,7 +587,8 @@ jobs:
           cargo fetch --locked
           cargo nextest run -p flui-cli --locked --test cli_it --no-run
 
-      - name: Counter scenario on the emulator
+      # `--no-capture` runs one test at a time: the two drive one emulator.
+      - name: Scenarios on the emulator
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         env:
           FLUI_CLI_LIVE_DEVICE: emulator-5554
@@ -596,7 +606,7 @@ jobs:
           # `flui run` follows the app's own log only; a native crash is in
           # the crash buffer, printed when the scenario fails, and bounded
           # in case the device has gone.
-          script: cargo nextest run -p flui-cli --locked --no-capture --test cli_it -E "test(=$SCENARIO)" || { timeout 60 adb logcat -d -b crash; exit 1; }
+          script: cargo nextest run -p flui-cli --locked --no-capture --no-fail-fast --test cli_it -E "test(=$SCENARIO) | test(=cli_live_device::an_android_emulator_reaches_the_application)" || { timeout 60 adb logcat -d -b crash; exit 1; }
 
   # The web host in the three engines: flui-native's DOM suite, which main's CI runs in Chrome
   # alone, and the counter in the two browsers `flui run --agent` drives (Safari has no remote

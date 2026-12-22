@@ -41,7 +41,7 @@ pub(crate) fn flui() -> Command {
     command
 }
 
-fn repo_root() -> PathBuf {
+pub(crate) fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
         .nth(2)
@@ -74,7 +74,7 @@ impl Mcp {
     /// The window's semantics tree, retried until `found` picks something
     /// out of it or [`SETTLE`] passes, failing at once when `flui run`
     /// reports the app ended.
-    fn read_until<T>(
+    pub(crate) fn read_until<T>(
         &mut self,
         run: &mpsc::Receiver<Value>,
         what: &str,
@@ -128,7 +128,7 @@ impl Drop for Recorder {
 /// the whole tree: Ctrl-C first, so `flui run` stops the app the way a
 /// developer's Ctrl-C does (an Android session force-stops its package),
 /// then a kill of whatever is left.
-struct Session {
+pub(crate) struct Session {
     child: Child,
 }
 
@@ -183,9 +183,10 @@ impl Drop for Session {
 }
 
 /// Fails the scenario if `flui run` reported, since the last look, that the
-/// app ended, panicked or never ran: waiting longer for `what` cannot help.
-/// A panic at an entry of the operating system is contained and the app goes
-/// on, so its log is the one place that shows it.
+/// app ended, panicked, drew what its GPU refuses or never ran: waiting longer
+/// for `what` cannot help. A panic at an entry of the operating system is
+/// contained and the app goes on, and so it does without a pipeline its GPU
+/// refused, so its log is the one place that shows either.
 fn assert_running(run: &mpsc::Receiver<Value>, what: &str) {
     while let Ok(event) = run.try_recv() {
         if matches!(event["event"].as_str(), Some("run.app.exit" | "error")) {
@@ -196,6 +197,10 @@ fn assert_running(run: &mpsc::Receiver<Value>, what: &str) {
             !(event["event"] == "run.app.log" && line.contains(" panicked at ")),
             "the app panicked before the {what}: {line}"
         );
+        assert!(
+            !(event["event"] == "run.app.log" && line.contains("wgpu uncaptured error")),
+            "the GPU refused a call of the app before the {what}: {line}"
+        );
         // A failed build leaves `flui run` watching for an edit no scenario makes.
         assert!(
             !(event["event"] == "run.build.done" && event["ok"] == false),
@@ -205,7 +210,7 @@ fn assert_running(run: &mpsc::Receiver<Value>, what: &str) {
 }
 
 /// Every node of `tree`, depth first.
-fn nodes(tree: &Value) -> Vec<&Value> {
+pub(crate) fn nodes(tree: &Value) -> Vec<&Value> {
     fn walk<'a>(node: &'a Value, into: &mut Vec<&'a Value>) {
         into.push(node);
         for child in node["children"].as_array().into_iter().flatten() {
@@ -240,7 +245,7 @@ fn count(tree: &Value) -> Option<u64> {
 
 /// How `flui run` treats the project's edits.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Edits {
+pub(crate) enum Edits {
     /// `--no-hot-reload`: an edit does nothing to the running app.
     Ignored,
     /// The default: each saved edit reloads the app.
@@ -254,7 +259,7 @@ enum Edits {
 /// named with none. The channel comes first, so bound in this order it drops
 /// after the run on every exit and still takes the run's last events while
 /// the run stops (locals drop in reverse order).
-fn launch(
+pub(crate) fn launch(
     project: &Path,
     device: &str,
     edits: Edits,
@@ -314,7 +319,11 @@ fn launch(
 
 /// `flui mcp` in `project`, once the app it runs answers through its agent.
 /// `target_dir` is the one the app was launched to build into, if any.
-fn connect(project: &Path, target_dir: Option<&Path>, run: &mpsc::Receiver<Value>) -> Mcp {
+pub(crate) fn connect(
+    project: &Path,
+    target_dir: Option<&Path>,
+    run: &mpsc::Receiver<Value>,
+) -> Mcp {
     let mut mcp = Mcp::start(project, target_dir, &["--caps", "control"]);
     // The app builds and starts; it answers once it serves its agent.
     let deadline = Instant::now() + LAUNCH;
@@ -330,7 +339,7 @@ fn connect(project: &Path, target_dir: Option<&Path>, run: &mpsc::Receiver<Value
 }
 
 /// The handle of the button named `name` that accepts `invoke`.
-fn button(tree: &Value, name: &str) -> Option<String> {
+pub(crate) fn button(tree: &Value, name: &str) -> Option<String> {
     nodes(tree)
         .into_iter()
         .find(|node| {
