@@ -30,6 +30,15 @@ fn moved(name: &'static str) -> TreeNode {
     box_node(RenderTransform::new(Matrix4::IDENTITY)).label(name)
 }
 
+/// A box of no size with no node of its own over `children`, so that nothing of it hides how far
+/// they reach.
+fn no_node(children: impl IntoIterator<Item = TreeNode>) -> TreeNode {
+    let between = SemanticsContainer::default().with_side(0.0);
+    children
+        .into_iter()
+        .fold(box_node(between), TreeNode::child)
+}
+
 /// `child` in "content", which moves under the clip that `set` gives the holder.
 fn under(set: SetClip, child: TreeNode) -> FrameRun {
     let mut holder = SemanticsContainer::default()
@@ -58,7 +67,7 @@ fn a_child_past_its_edge() -> TreeNode {
 #[test]
 fn a_node_whose_child_reaches_further_is_described_again_where_the_child_is_cut() {
     for (clip, set) in HUNDRED {
-        let mut run = under(set, a_child_past_its_edge());
+        let mut run = under(set, no_node([a_child_past_its_edge(), leaf("other")]));
         // The node lies where it did and its child reaches from the sixtieth to the seventieth
         // pixel.
         move_to(&mut run, "reaches", down(60.0));
@@ -89,7 +98,7 @@ fn a_region_past_the_rect_of_its_host_is_cut_where_it_reaches() {
                 .with_boundary()
                 .with_side(40.0)
         };
-        let mut run = under(set, box_node(host).label("host"));
+        let mut run = under(set, no_node([box_node(host).label("host"), leaf("other")]));
         for (to, left) in [(5.0, 10.0), (35.0, 5.0), (36.0, 4.0), (20.0, 10.0)] {
             move_to(&mut run, "content", down(to));
             run.pump();
@@ -112,7 +121,9 @@ fn a_region_past_the_rect_of_its_host_is_cut_where_it_reaches() {
 #[test]
 fn what_a_clip_below_another_leaves_is_cut_by_both() {
     for (clip, set) in HUNDRED {
-        let mut inner = SemanticsContainer::default().with_child_offset(0.0, 30.0);
+        let mut inner = SemanticsContainer::default()
+            .with_side(0.0)
+            .with_child_offset(0.0, 30.0);
         inner.paint_clip = Some(Rect::from_ltrb(0.0, 0.0, 200.0, 40.0));
         let mut run = under(set, box_node(inner).label("inner").child(leaf("low")));
         for (to, left) in [(10.0, 10.0), (65.0, 5.0), (66.0, 4.0), (30.0, 10.0)] {
@@ -131,7 +142,9 @@ fn what_a_clip_below_another_leaves_is_cut_by_both() {
 #[test]
 fn a_row_in_a_scroll_cache_is_cut_by_the_bounds_above_the_scrollable() {
     let (_, bounds) = HUNDRED[1];
-    let mut list = SemanticsContainer::default().with_child_offset(0.0, 60.0);
+    let mut list = SemanticsContainer::default()
+        .with_side(0.0)
+        .with_child_offset(0.0, 60.0);
     list.paint_clip = Some(Rect::from_ltrb(0.0, 0.0, 200.0, 40.0));
     list.scroll_cache = Some(Rect::from_ltrb(0.0, 0.0, 200.0, 80.0));
     let mut run = under(bounds, box_node(list).label("list").child(leaf("cached")));
@@ -154,11 +167,15 @@ fn a_row_in_a_scroll_cache_is_cut_by_the_bounds_above_the_scrollable() {
 fn a_row_two_clips_part_over_is_gone_until_they_meet() {
     let inner = SemanticsContainer {
         paint_clip: Some(Rect::from_ltrb(0.0, 0.0, 200.0, 40.0)),
+        side: Some(0.0),
         ..Default::default()
     };
     let mut run = under(
         HUNDRED[0].1,
-        box_node(inner).label("inner").child(leaf("row")),
+        box_node(inner)
+            .label("inner")
+            .child(leaf("row"))
+            .child(leaf("other")),
     );
     for (to, shown) in [
         (10.0, true),
@@ -171,7 +188,7 @@ fn a_row_two_clips_part_over_is_gone_until_they_meet() {
         move_to(&mut run, "content", down(to));
         run.pump();
         let read: &[&str] = if shown {
-            &["row", "beside"]
+            &["row", "other", "beside"]
         } else {
             &["beside"]
         };

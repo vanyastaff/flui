@@ -242,6 +242,28 @@ fn listeners_hear_of_extents_whose_mark_failed_to_wake_the_host() {
     assert_eq!(published(&run), (Some(0.0), Some(700.0)));
 }
 
+/// A viewport may change its size and leave the extents as they were.
+#[test]
+fn listeners_hear_of_a_viewport_that_changed_its_size_alone() {
+    let mut position = ScrollPosition::fixed(0.0);
+    let _run = scrolled(&position);
+    let scheduler = UpdateScheduler::new();
+    let frame = OwnerFrame::try_new(&scheduler).expect("the scheduler has no live owner frame");
+    position.set_flush_handle(PostFrameHandle::new(&scheduler));
+    let heard = Rc::new(Cell::new(0));
+    let hears = Rc::clone(&heard);
+    let _listening = position
+        .listenable()
+        .listen(Rc::new(move || hears.set(hears.get() + 1)));
+    for (dimension, times) in [(50.0, 1), (50.0, 1), (60.0, 2)] {
+        position.apply_viewport_dimension(dimension);
+        frame
+            .drive_frame(flui_scheduler::Instant::now(), || {}, || {})
+            .expect("live owner frame");
+        assert_eq!(heard.get(), times, "a viewport of {dimension}");
+    }
+}
+
 /// A write tells the nodes that describe the position first. Their mark can
 /// fail to wake the host, and the listeners, which lay out what scrolled, hear
 /// of the pixels all the same.

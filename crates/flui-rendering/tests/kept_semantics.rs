@@ -282,6 +282,8 @@ fn a_lazy_row_with_a_place_of_its_own_is_not_given_the_hosts() {
         })
         .label(name)
     };
+    let mut button = labelled("Go");
+    button.set_role(SemanticsRole::Button);
     let holder = || {
         SemanticsContainer::default()
             .with_boundary()
@@ -303,7 +305,19 @@ fn a_lazy_row_with_a_place_of_its_own_is_not_given_the_hosts() {
                     .child(leaf("first"))
                     .child(placed("second", 5)),
             )
-            .child(group("plain", ["b", "c"])),
+            .child(group("plain", ["b", "c"]))
+            // The row is an annotation, and the control it names is its node.
+            .child(
+                box_node(SemanticsContainer::default().with_configuration(labelled("Send")))
+                    .child(
+                        box_node(SemanticsContainer {
+                            boundary: true,
+                            configuration: Some(button),
+                            ..Default::default()
+                        })
+                        .label("named"),
+                    ),
+            ),
         leaf("beside"),
     ]);
     let place = |run: &FrameRun, name| published(run, name).0.config().position_in_set();
@@ -315,6 +329,7 @@ fn a_lazy_row_with_a_place_of_its_own_is_not_given_the_hosts() {
             ("first", None),
             ("second", Some(5)),
             ("plain", Some(plain)),
+            ("named", Some(plain + 1)),
         ] {
             assert_eq!(place(run, name), expected, "{name}, {when}");
         }
@@ -622,6 +637,9 @@ fn a_child_its_parent_has_to_see_into_is_described_with_it() {
         mark(&mut run, "holder");
         run.pump();
         assert_eq!(walked(&run), (4, 0), "{name}: the holder and both children");
+        if name == "a sort key" {
+            assert_eq!(before, ["early", "late", "beside"]);
+        }
         assert_eq!(labels(&run), before, "{name}");
     }
 }
@@ -656,6 +674,11 @@ fn a_control_an_annotation_may_name_is_described_with_it() {
     });
     run.pump();
     assert_eq!(labels(&run), ["Post Go", "beside"]);
+
+    // The control was recorded below the annotation with a name that is not its own.
+    edit_container(&mut run, "annotation", |node| node.configuration = None);
+    run.pump();
+    assert_eq!(labels(&run), ["Go", "beside"]);
 }
 
 #[test]
@@ -1415,6 +1438,7 @@ fn a_node_that_is_replaced_drops_its_handlers_after_the_tree_is_published() {
             })
             .label("fresh"),
         ]);
+        let updates = updates(&mut run);
         let fresh = run.id("fresh");
         edit_render_object::<FreshHandler, _>(run.owner_mut(), fresh, |node| node.label = "after");
         run.owner_mut().mark_needs_semantics(fresh);
@@ -1432,6 +1456,16 @@ fn a_node_that_is_replaced_drops_its_handlers_after_the_tree_is_published() {
             "{name}"
         );
         assert_eq!(published(&run, "fresh").0.label(), Some("after"), "{name}");
+        let delivered = updates.borrow();
+        assert!(
+            delivered.iter().any(|update| {
+                update
+                    .nodes
+                    .iter()
+                    .any(|(_, node)| node.label() == Some("after"))
+            }),
+            "{name}: the update left before the destructor ran"
+        );
     }
 }
 
