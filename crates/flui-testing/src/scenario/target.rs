@@ -44,7 +44,7 @@ pub(super) mod sealed {
         /// [`CallError`] when the window refuses the sequence, with the error object the agent
         /// answers it with, or cannot answer.
         fn perform(&mut self, actions: &ActionSequence) -> Result<(), CallError>;
-        /// The checks the end of a test asks of the target: every one a [`Connection`] says it can
+        /// The checks the end of a test asks of the target: every one its connection says it can
         /// make ([`Connection::end_checks`](flui_protocol::client::Connection::end_checks)).
         fn checks(&self) -> EndChecks {
             EndChecks::default()
