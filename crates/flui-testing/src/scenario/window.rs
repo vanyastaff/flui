@@ -3,6 +3,9 @@
 
 use flui_foundation::geometry::{DevicePixelRatio, EdgeInsets};
 use flui_platform::{InvalidInsets, TargetPlatform, WindowInsets};
+use flui_protocol::geometry::LogicalInsets;
+use flui_protocol::session::Placement;
+use flui_runtime::agent::wire_platform;
 use flui_runtime::owner_turn::CloseRequestHandler;
 
 use crate::host::{AppRegistrations, HeadlessWindow};
@@ -106,6 +109,77 @@ impl WindowSpec {
         self.insets = WindowInsets::ZERO.try_with_safe_area(safe_area)?;
         Ok(self)
     }
+}
+
+/// How far, in logical pixels, a window's size or a safe-area edge may be from the spec's and
+/// still be it: half a pixel, what an OS that rounds a surface to whole device pixels moves it by.
+const LENGTH_TOLERANCE: f64 = 0.5;
+
+/// How far a window's scale may be from the spec's: an OS reports a scale such as 1.2 as a ratio
+/// of integers.
+const SCALE_TOLERANCE: f64 = 1e-3;
+
+impl WindowSpec {
+    /// What the window at `placement` has otherwise than this spec fixes it, a line for each
+    /// fact; empty when it is the window the spec describes. A spec that names no platform is
+    /// met by any, and a fact it fixes that the window does not say is a difference: it cannot
+    /// be held.
+    pub(super) fn differences(&self, placement: &Placement) -> Vec<String> {
+        let mut differences = Vec::new();
+        let (width, height) = (f64::from(self.width), f64::from(self.height));
+        let size = placement.size;
+        if !near(size.width, width, LENGTH_TOLERANCE)
+            || !near(size.height, height, LENGTH_TOLERANCE)
+        {
+            differences.push(format!(
+                "its size is {} x {}, not {width} x {height}",
+                size.width, size.height
+            ));
+        }
+        let scale = self.scale.get();
+        if !near(placement.scale, scale, SCALE_TOLERANCE) {
+            differences.push(format!("its scale is {}, not {scale}", placement.scale));
+        }
+        if let Some(platform) = self.platform
+            && placement.platform != wire_platform(platform)
+        {
+            let shown = placement.platform.map_or_else(
+                || "it does not say whose conventions it follows".to_owned(),
+                |shown| format!("it follows the conventions of {}", shown.name()),
+            );
+            differences.push(format!("{shown}, not of {}", platform.as_str()));
+        }
+        let reserved = self.insets.safe_area();
+        let reserved =
+            LogicalInsets::new(reserved.top, reserved.right, reserved.bottom, reserved.left);
+        if !near_insets(placement.safe_area.unwrap_or_default(), reserved) {
+            let shown = placement.safe_area.map_or_else(
+                || "it does not say its safe area".to_owned(),
+                |safe| format!("its safe area is {}", edges(safe)),
+            );
+            differences.push(format!("{shown}, not {}", edges(reserved)));
+        }
+        differences
+    }
+}
+
+fn near(left: f64, right: f64, tolerance: f64) -> bool {
+    (left - right).abs() <= tolerance
+}
+
+fn near_insets(left: LogicalInsets, right: LogicalInsets) -> bool {
+    near(left.top, right.top, LENGTH_TOLERANCE)
+        && near(left.right, right.right, LENGTH_TOLERANCE)
+        && near(left.bottom, right.bottom, LENGTH_TOLERANCE)
+        && near(left.left, right.left, LENGTH_TOLERANCE)
+}
+
+/// `insets` edge by edge, in the order CSS names them.
+fn edges(insets: LogicalInsets) -> String {
+    format!(
+        "top {}, right {}, bottom {}, left {}",
+        insets.top, insets.right, insets.bottom, insets.left
+    )
 }
 
 impl Default for WindowSpec {

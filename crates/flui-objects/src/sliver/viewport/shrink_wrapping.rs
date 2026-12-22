@@ -116,14 +116,14 @@ impl<O: ViewportOffset + 'static> RenderShrinkWrappingViewport<O> {
     #[inline]
     #[must_use]
     pub const fn offset(&self) -> &O {
-        &self.core.offset
+        &self.core.scroll.offset
     }
 
     /// Mutable access to the viewport offset object.
     #[inline]
     #[must_use]
     pub const fn offset_mut(&mut self) -> &mut O {
-        &mut self.core.offset
+        &mut self.core.scroll.offset
     }
 
     /// Replaces the viewport offset object wholesale. See
@@ -132,7 +132,7 @@ impl<O: ViewportOffset + 'static> RenderShrinkWrappingViewport<O> {
     /// follow, and for the attached-listener re-registration this shares.
     #[inline]
     pub fn set_offset(&mut self, offset: O) -> RenderUpdateImpact {
-        self.core.set_offset(offset)
+        self.core.scroll.replace(offset)
     }
 
     /// Sets how overflowing content is clipped when this viewport paints.
@@ -312,7 +312,7 @@ impl<O: ViewportOffset + 'static> RenderShrinkWrappingViewport<O> {
         let constraints = *ctx.constraints();
         self.debug_check_has_bounded_cross_axis(&constraints);
         self.core.layout.child_count = ctx.child_count();
-        let mut layout_offset = self.core.offset.begin_layout();
+        let mut layout_offset = self.core.scroll.offset.begin_layout();
         self.core.layout.scroll_offset = layout_offset.pixels();
 
         if ctx.child_count() == 0 {
@@ -323,7 +323,7 @@ impl<O: ViewportOffset + 'static> RenderShrinkWrappingViewport<O> {
             layout.has_visual_overflow = false;
             let _ = layout_offset.apply_viewport_dimension(0.0);
             let _ = layout_offset.apply_content_dimensions(0.0, 0.0);
-            self.core.offset.accept_layout(layout_offset)?;
+            self.core.scroll.offset.accept_layout(layout_offset)?;
             return Ok(size);
         }
 
@@ -412,7 +412,7 @@ impl<O: ViewportOffset + 'static> RenderShrinkWrappingViewport<O> {
         // offsets in parent data and resolving them at paint would need a
         // second layout of every child; resolving them at commit does not.
         let size = self.size_from_extents(cross_axis_extent, effective_extent);
-        if !degraded && let Err(error) = self.core.offset.accept_layout(layout_offset) {
+        if !degraded && let Err(error) = self.core.scroll.offset.accept_layout(layout_offset) {
             self.core.keep_corrections(corrected);
             return Err(error);
         }
@@ -460,14 +460,14 @@ impl<O: ViewportOffset + 'static> RenderBox for RenderShrinkWrappingViewport<O> 
             .unit(Unit::LogicalPx);
     }
 
-    // `ViewportCore::attach`/`detach` hold the offset subscription, the same
-    // for both viewports.
+    // `SubscribedOffset` holds the offset subscription, the same
+    // for every viewport.
     fn attach(&mut self, handle: LocalRenderInvalidationHandle) {
-        self.core.attach(handle);
+        self.core.scroll.attach(handle);
     }
 
     fn detach(&mut self) {
-        self.core.detach();
+        self.core.scroll.detach();
     }
 
     fn perform_layout(

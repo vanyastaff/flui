@@ -44,6 +44,11 @@ pub(super) mod sealed {
         /// [`CallError`] when the window refuses the sequence, with the error object the agent
         /// answers it with, or cannot answer.
         fn perform(&mut self, actions: &ActionSequence) -> Result<(), CallError>;
+        /// The checks the end of a test asks of the target: every one its connection says it can
+        /// make ([`Connection::end_checks`](flui_protocol::client::Connection::end_checks)).
+        fn checks(&self) -> EndChecks {
+            EndChecks::default()
+        }
         /// The end of the test: what the target can check and release (ADR-0400 §7).
         fn end(&mut self, checks: &EndChecks) -> Vec<UnpassedCheck>;
         /// The window's outline a diagnosis shows, cut to its first lines.
@@ -85,6 +90,10 @@ impl<C: Connection> sealed::Ends for C {
 
     fn perform(&mut self, actions: &ActionSequence) -> Result<(), CallError> {
         Connection::perform(self, actions).map(|_performed| ())
+    }
+
+    fn checks(&self) -> EndChecks {
+        self.end_checks()
     }
 
     fn end(&mut self, checks: &EndChecks) -> Vec<UnpassedCheck> {

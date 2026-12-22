@@ -10,9 +10,9 @@ use std::rc::Rc;
 use flui_foundation::geometry::Size;
 use flui_objects::RenderSizedBox;
 use flui_platform::{
-    AdmissionError, AppTitleBar, ControlsOffset, HostNotice, SubmitError, SystemControls,
-    WindowCapabilities, WindowCommand, WindowControl, WindowFrame, WindowGeometry, WindowMode,
-    WindowState,
+    AdmissionError, AppTitleBar, ControlsOffset, HostNotice, IconImage, SubmitError,
+    SystemControls, WindowCapabilities, WindowCommand, WindowControl, WindowFrame, WindowGeometry,
+    WindowIcon, WindowMode, WindowState,
 };
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::protocol::BoxProtocol;
@@ -165,6 +165,10 @@ fn commands_reach_the_control_checked_and_in_order() {
     let (_source, handle) = mount(Some(control));
     let handle = handle.expect("window");
     handle.set_title("A").expect("accepted");
+    let icon: WindowIcon = IconImage::try_new(1, vec![255; 4])
+        .expect("one pixel is an image")
+        .into();
+    handle.set_icon(Some(icon.clone())).expect("accepted");
     handle.set_mode(WindowMode::Maximized).expect("accepted");
     let frame = WindowFrame::AppTitleBar(AppTitleBar::new().with_system_controls(
         SystemControls::Offset(ControlsOffset::try_new(17.0, 9.0).expect("finite offset")),
@@ -187,6 +191,7 @@ fn commands_reach_the_control_checked_and_in_order() {
         *submitted.borrow(),
         [
             WindowCommand::SetTitle("A".into()),
+            WindowCommand::SetIcon(Some(icon)),
             WindowCommand::SetMode(WindowMode::Maximized),
             WindowCommand::SetFrame(frame),
             WindowCommand::Hide

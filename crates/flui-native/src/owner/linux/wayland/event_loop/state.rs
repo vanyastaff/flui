@@ -19,7 +19,9 @@ use wayland_protocols::xdg::decoration::zv1::client::zxdg_decoration_manager_v1:
 };
 use wayland_protocols::xdg::foreign::zv2::client::zxdg_exporter_v2::{self, ZxdgExporterV2};
 use wayland_protocols::xdg::shell::client::xdg_wm_base::{self, XdgWmBase};
+use wayland_protocols::xdg::toplevel_icon::v1::client::xdg_toplevel_icon_manager_v1::XdgToplevelIconManagerV1;
 
+use super::toplevel_icons::IconSizes;
 use super::{
     LiveOutputs, OutputName, PresentationClock, PresentationTime, WaylandClipboard, WaylandInput,
 };
@@ -55,6 +57,8 @@ const EXPORTER_VERSION: u32 = 1;
 const PRESENTATION_VERSION: u32 = 1;
 /// `xdg_activation_v1` has one version.
 const ACTIVATION_VERSION: u32 = 1;
+/// `xdg_toplevel_icon_manager_v1` has one version.
+const TOPLEVEL_ICON_VERSION: u32 = 1;
 
 /// What the owner's event queue dispatches into: the globals the loop
 /// binds itself. The window feature implements the dispatch of a window's
@@ -93,6 +97,7 @@ pub(super) struct LoopGlobals {
     pub(super) exporter: Option<ZxdgExporterV2>,
     pub(super) presentation: Option<PresentationTime>,
     pub(super) activation: Option<XdgActivationV1>,
+    pub(super) icons: Option<(XdgToplevelIconManagerV1, IconSizes)>,
 }
 
 impl LoopGlobals {
@@ -181,6 +186,15 @@ impl LoopGlobals {
                 clock.clone(),
             );
             self.presentation = Some(PresentationTime { manager, clock });
+        } else if interface == XdgToplevelIconManagerV1::interface().name && self.icons.is_none() {
+            let sizes = IconSizes::default();
+            let manager = registry.bind::<XdgToplevelIconManagerV1, IconSizes, WaylandState>(
+                name,
+                version.min(TOPLEVEL_ICON_VERSION),
+                queue,
+                sizes.clone(),
+            );
+            self.icons = Some((manager, sizes));
         }
     }
 }

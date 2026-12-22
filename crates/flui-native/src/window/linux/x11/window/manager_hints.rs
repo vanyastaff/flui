@@ -1,17 +1,18 @@
 //! What an X11 window tells its window manager to hold beyond its mode: its
 //! size hints (`WM_NORMAL_HINTS`: the limits, the resize steps and the
 //! proportion the user's resize keeps), its level (`_NET_WM_STATE_ABOVE`,
-//! `_NET_WM_STATE_BELOW`), its title (`_NET_WM_NAME`, `WM_NAME`) and its
-//! decorations (`_MOTIF_WM_HINTS`).
+//! `_NET_WM_STATE_BELOW`), its title (`_NET_WM_NAME`, `WM_NAME`), its icon
+//! (`_NET_WM_ICON`) and its decorations (`_MOTIF_WM_HINTS`).
 
+use x11rb::errors::ConnectionError;
 use x11rb::properties::{WmSizeHints, WmSizeHintsSpecification};
 use x11rb::protocol::xproto::{self, AtomEnum, ConnectionExt as _, PropMode};
 use x11rb::wrapper::ConnectionExt as _;
 
 use flui_foundation::geometry::Size;
-use flui_platform::WindowLevel;
+use flui_platform::{WindowIcon, WindowLevel};
 
-use super::super::hints::{motif_hints, resize_steps, size_limits};
+use super::super::hints::{motif_hints, net_wm_icon, resize_steps, size_limits};
 use super::super::mode::with_level;
 use super::{StateAction, X11Window};
 
@@ -104,7 +105,7 @@ impl X11Window {
     }
 
     /// Set the title in `_NET_WM_NAME` (UTF-8) and `WM_NAME`, which older
-    /// window managers read.
+    /// window managers read, and name the window to a screen reader by it.
     pub(super) fn write_title(&self, title: &str) {
         let net_name = self.xcb().change_property8(
             PropMode::REPLACE,
@@ -123,6 +124,24 @@ impl X11Window {
         if let Err(error) = net_name.and(name) {
             tracing::debug!(%error, "cannot set an X11 window's title");
         }
+        self.facets.accessibility.title_changed(title);
+    }
+
+    /// Set `_NET_WM_ICON`, or remove it for `None`, which leaves the window
+    /// manager the icon of the desktop entry the window's class names.
+    pub(super) fn write_icon(&self, icon: Option<&WindowIcon>) -> Result<(), ConnectionError> {
+        let icon_atom = self.atoms.net_wm_icon;
+        match icon {
+            Some(icon) => self.xcb().change_property32(
+                PropMode::REPLACE,
+                self.xid,
+                icon_atom,
+                AtomEnum::CARDINAL,
+                &net_wm_icon(icon),
+            ),
+            None => self.xcb().delete_property(self.xid, icon_atom),
+        }
+        .map(drop)
     }
 
     /// Set `_MOTIF_WM_HINTS` to `decorated`.

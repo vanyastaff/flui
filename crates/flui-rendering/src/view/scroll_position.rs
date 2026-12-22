@@ -601,11 +601,17 @@ impl Default for ScrollPosition {
 }
 
 impl ScrollPosition {
+    /// A seed that is not a number names no place, and no extents could clamp
+    /// it into their range: the position starts at zero.
     fn seeded(initial_pixels: f64) -> Self {
         Self {
             inner: Rc::new(Inner {
                 state: RefCell::new(State {
-                    pixels: initial_pixels,
+                    pixels: if initial_pixels.is_nan() {
+                        0.0
+                    } else {
+                        initial_pixels
+                    },
                     ..State::zero()
                 }),
                 notifier: ChangeNotifier::new(),
@@ -620,7 +626,7 @@ impl ScrollPosition {
 
     /// A position at `pixels` that nothing writes: only layout moves it,
     /// clamping it into the extents it reports and applying corrections.
-    /// The offset of a viewport that does not scroll, or of a test.
+    /// The offset of a viewport that does not scroll, or of a test. A NaN is zero.
     #[must_use]
     pub fn fixed(pixels: f64) -> Self {
         Self::seeded(pixels)
@@ -628,7 +634,8 @@ impl ScrollPosition {
 
     /// A position at `initial_pixels`, with no known extents and no flush
     /// handle installed, and its one [`ScrollOffsetWriter`]. Whoever holds
-    /// the writer owns the position's motion.
+    /// the writer owns the position's motion. An infinite value is clamped by the
+    /// first extents, and a NaN is zero.
     #[must_use]
     pub fn with_writer(initial_pixels: f64) -> (Self, ScrollOffsetWriter) {
         let position = Self::seeded(initial_pixels);

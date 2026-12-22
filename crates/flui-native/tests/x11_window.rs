@@ -48,8 +48,8 @@ mod cases {
         WindowRequest, X11Platform,
     };
     use flui_platform::{
-        CloseDecision, CursorGrab, PlatformWindow, WindowCommand, WindowHandler, WindowMode,
-        WindowOptions, WindowPlacement, WindowReveal,
+        CloseDecision, CursorGrab, IconImage, PlatformWindow, WindowCommand, WindowHandler,
+        WindowIcon, WindowMode, WindowOptions, WindowPlacement, WindowReveal,
     };
     use flui_testing::window_commands::AdmitAndApply as _;
     use flui_testing::window_conformance::{self, Readback, WindowFixture};
@@ -74,6 +74,10 @@ mod cases {
         (
             "a_window_carries_the_application_id_it_was_started_with",
             a_window_carries_the_application_id_it_was_started_with,
+        ),
+        (
+            "a_window_carries_its_icon_at_a_themes_sizes",
+            a_window_carries_its_icon_at_a_themes_sizes,
         ),
         (
             "a_decorated_window_is_placed_and_measured_by_its_frame",
@@ -1842,6 +1846,73 @@ mod cases {
     /// An application id parsed for the cases.
     fn app_id(id: &str) -> flui_foundation::AppId {
         flui_foundation::AppId::try_new(id).expect("a valid application id")
+    }
+
+    /// The pictures of `xid`'s `_NET_WM_ICON`, each as its side and its first
+    /// pixel: straight alpha, the alpha in the top byte.
+    fn icon_pictures(server: &RustConnection, xid: u32) -> Vec<(u32, u32)> {
+        let property = server
+            .get_property(
+                false,
+                xid,
+                atom(server, "_NET_WM_ICON"),
+                AtomEnum::CARDINAL,
+                0,
+                u32::MAX / 4,
+            )
+            .expect("request")
+            .reply()
+            .expect("the property");
+        let words: Vec<u32> = property.value32().map_or_default(Iterator::collect);
+        let mut rest = words.as_slice();
+        let mut pictures = Vec::new();
+        while let [width, height, pixels @ ..] = rest {
+            assert_eq!(width, height, "an icon's picture is a square");
+            let (picture, after) = pixels.split_at((width * height) as usize);
+            pictures.push((*width, picture[0]));
+            rest = after;
+        }
+        pictures
+    }
+
+    /// A window carries its icon at an icon theme's sizes from the moment a
+    /// window manager sees it, takes another one, and has none of its own once
+    /// told to show none, so its desktop entry's shows.
+    fn a_window_carries_its_icon_at_a_themes_sizes() {
+        const SIDES: [u32; 7] = [16, 24, 32, 48, 64, 128, 256];
+        let picture = |pixel: [u8; 4]| {
+            WindowIcon::from(
+                IconImage::try_new(512, pixel.repeat(512 * 512)).expect("a square of pixels"),
+            )
+        };
+        let fixture = X11Fixture::open_with_options(
+            WindowOptions::default()
+                .title("an icon")
+                .icon(Some(picture([255, 0, 0, 128]))),
+            RecordingWindowHandler::new(),
+        );
+        let shown = || icon_pictures(&fixture.server, fixture.xid);
+        assert_eq!(shown(), SIDES.map(|side| (side, 0x80ff_0000)));
+        let change = |icon| {
+            fixture
+                .window
+                .admit_and_apply(WindowCommand::SetIcon(icon))
+                .expect("an X11 window takes an icon");
+            // The change is sent with the loop's turn, on the host's own
+            // connection.
+            run_for(&fixture.platform, Duration::from_millis(20)).expect("the loop turns");
+        };
+        change(Some(picture([0, 0, 255, 255])));
+        assert_eq!(shown(), SIDES.map(|side| (side, 0xff00_00ff)));
+
+        change(None);
+        // openbox writes a picture of its own, 48 pixels wide, on a window that
+        // has none.
+        let left = shown();
+        assert!(
+            left.is_empty() || left.iter().map(|(side, _)| *side).eq([48]),
+            "the window's own icon is gone: {left:?}"
+        );
     }
 
     /// A window of a host started with an application id carries it as both

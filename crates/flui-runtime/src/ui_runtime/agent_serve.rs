@@ -37,10 +37,10 @@ use flui_protocol::{
     inspect::InspectParams, inspect::InspectReading, locator::LocateParams, locator::Locator,
     locator::Matches, locator::Target, log::LogJournal, log::LogParams, overlay::BuildState,
     overlay::BuildStatusParams, overlay::DebugOverlaysParams, session::ClientRole, session::Empty,
-    session::Placement, session::Platform, session::WindowHolds, session::WindowParams,
-    tree::ReadParams, tree::Tree, tree::WindowId, wait::Condition, wait::FramesParams,
-    wait::SettledParams, wait::WaitOutcome, wait::WaitParams, window::BlobRef,
-    window::CaptureSource, window::Screenshot, window::ScreenshotParams,
+    session::Placement, session::WindowHolds, session::WindowParams, tree::ReadParams, tree::Tree,
+    tree::WindowId, wait::Condition, wait::FramesParams, wait::SettledParams, wait::WaitOutcome,
+    wait::WaitParams, window::BlobRef, window::CaptureSource, window::Screenshot,
+    window::ScreenshotParams,
 };
 use flui_view::__runtime::{LeaseId, Reply, WindowCall};
 
@@ -54,6 +54,7 @@ use super::agent_inspect::InspectTarget;
 use super::agent_journal;
 use super::agent_log;
 use super::commands::DrainReport;
+use crate::agent::wire_platform;
 use crate::build_overlay::{BuildBanner, UnknownBuildState};
 use crate::presentation::PresentationState;
 
@@ -732,22 +733,6 @@ impl Serve for method::WindowPlacement {
             None => placement,
         }))
     }
-}
-
-/// The wire's name for the platform whose conventions a presentation follows; `None` for one a
-/// later contract adds that the wire does not name yet.
-fn wire_platform(platform: flui_platform::TargetPlatform) -> Option<Platform> {
-    use flui_platform::TargetPlatform;
-    Some(match platform {
-        TargetPlatform::Android => Platform::Android,
-        TargetPlatform::iOS => Platform::Ios,
-        TargetPlatform::Linux => Platform::Linux,
-        TargetPlatform::MacOS => Platform::Macos,
-        TargetPlatform::Windows => Platform::Windows,
-        TargetPlatform::Fuchsia => Platform::Fuchsia,
-        TargetPlatform::Unknown => Platform::Neutral,
-        _ => return None,
-    })
 }
 
 impl Serve for method::WindowSnapshot {

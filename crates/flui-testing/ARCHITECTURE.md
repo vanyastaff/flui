@@ -378,8 +378,12 @@ Its frame driver is `HeadlessHost`, which pumps a
   `a_window_opened_at_a_scale_presents_at_it_from_its_first_frame`). The root gets the
   window's tight constraints (the slot root around it, below, lays out nothing); a test that needs others writes `fixture::Constrain` around its
   view, which gives the child exactly the constraints it names, past the window's included
-  (`a_child_under_constrain_is_laid_out_under_the_constraints_it_names`). A device's window is
-  not compared with a spec yet ([gaps](../../docs/gaps.md#accepted-adr-sections-not-built-yet)).
+  (`a_child_under_constrain_is_laid_out_under_the_constraints_it_names`).
+  `Tester::attach` (`src/scenario/attach.rs`) takes a window opened elsewhere and holds its
+  `Placement` against the spec before the first step (`WindowSpec::differences`): another size,
+  scale or safe area, or another platform when the spec names one, is
+  `TestError::WindowMismatch` with each fact that differs
+  (`a_window_that_is_another_is_refused_by_the_fact_that_differs`).
 - **A scenario for every target is listed once.** `scenarios!` (`src/scenario/scenarios.rs`,
   a `macro_rules!` that names the testing kit only through `$crate`, so the facade's re-export
   expands alone; the root and the scenarios are named in the invoking module)
@@ -388,8 +392,14 @@ Its frame driver is `HeadlessHost`, which pumps a
   `Tester::mount_in(root(), TestWindow::new(window))` carrying the attributes written before the
   name, and `each`, which visits the list in order for any `C`
   (`each_visits_the_scenarios_in_the_order_listed`, `a_scenarios_test_is_named_after_it`, the
-  facade's `each_lists_the_scenarios_in_order`). No target runs `each` over a device yet
-  ([gaps](../../docs/gaps.md#accepted-adr-sections-not-built-yet)).
+  facade's `each_lists_the_scenarios_in_order`). `flui-driver`'s `tests/device.rs` runs one list
+  over its `Driver`, in process and in an application's window under Xvfb; the nightly platform
+  lanes run none yet ([gaps](../../docs/gaps.md#accepted-adr-sections-not-built-yet)).
+- **An end asks its connection only what it can check.** `Connection::end_checks` names the
+  checks a connection can make, every one by default; a `Driver` names none, since a device
+  holds no exact frame and reads no ledger, so its test's `finish` releases the held input and
+  passes, and a device scenario audits with `Tester::audit`
+  (`an_end_is_judged_by_the_checks_its_connection_can_make`).
 - **One count of a frame's work.** `HeadlessHost::pump_reported_into`
   (`src/host/frame_report.rs`) is the frame the widget harness's deprecated
   `pump_report` (through `pump_reported`, into a fresh report) and the

@@ -521,7 +521,7 @@ trait depends on `flui-platform` instead.
   reaches the input as an opaque
   `SeatWindowText`, so neither the owner nor the input names the text
   feature's platform file. On X11 the input method is a D-Bus daemon,
-  IBus or Fcitx5 (the portal's names in a flatpak), asked in the order
+  IBus or Fcitx5, asked in the order
   `XMODIFIERS`, `GTK_IM_MODULE` and `QT_IM_MODULE` name: every key the loop
   reads goes through the owner's `LoopText` seam, which `text::linux::x11`
   implements and the table hands the input and the loop. A key of a window
@@ -539,7 +539,12 @@ trait depends on `flui-platform` instead.
   current field. The daemon is
   spoken to by a task of the host's executor (`x11::bus`) holding one
   context per window, whose replies and signals reach the loop in the
-  daemon's order through an inbox the doorbell wakes; the field is served
+  daemon's order through an inbox the doorbell wakes. IBus is reached
+  through its portal in and out of a flatpak: on its own bus it signs its
+  signals with a name D-Bus gives no peer, at which zbus closes the
+  connection. A context is sent one call at a time, its next once it
+  answered the last: IBus handles calls made at once in any order, so the
+  letters of a word typed fast would change places. The field is served
   by the same `text_input` client as on Wayland, over a wire that turns its
   requests into the daemon's calls and the daemon's signals into its
   batches. A window's text reaches the loop as an opaque `X11WindowText`.
@@ -563,8 +568,10 @@ trait depends on `flui-platform` instead.
   halves sit beside them (`text::ime::tests`, `text::android::ime::tests`,
   `text::web::ime::tests`, `text::windows::geometry::tests`,
   `text::linux::text_input::tests`, `text::linux::input_context::tests`);
-  `text::linux::x11::bus_tests` serves a window to a stand-in IBus on a
-  private `dbus-daemon`; `tests/wayland_text_input.rs` drives
+  `text::linux::x11::bus_tests` serves a window to a stand-in IBus portal on a
+  private `dbus-daemon`, and flui-driver's `input_methods` types Chinese into
+  an application through the real IBus and Fcitx5;
+  `tests/wayland_text_input.rs` drives
   the Wayland client from a real input method on sway.
   AppKit and UIKit use `text::apple::client` over that same store; neither
   keeps a document of its own. UIKit's before and after notices bracket the
@@ -1569,7 +1576,14 @@ trait depends on `flui-platform` instead.
   destroys it and flushes the connection on whichever thread the request ended, so no handle
   names the window between requests. The window's close destroys every export a request still
   holds (`Exports::close`, before the role objects go), so none outlives its toplevel. A compositor with no exporter and a closed window answer no
-  window; an X11 window answers `x11:<XID>` at once. The window tells its AT-SPI bridge each change of the
+  window; an X11 window answers `x11:<XID>` at once.
+  Where the compositor offers `xdg-toplevel-icon` the window hands it its icon (`wayland::icon`):
+  a buffer at each size the compositor's `icon_size` events named, or at an icon theme's sizes
+  when it named none, for scale 1 and scale 2, all in one pool, and the icon object goes before
+  its buffers, since the other order is the protocol's `no_buffer` error. The compositor applies
+  it with the surface's next commit: the first frame's at open, one without a frame for
+  `SetIcon` (`a_window_shows_its_icon_at_the_sizes_the_compositor_prefers`).
+  The window tells its AT-SPI bridge each change of the
   compositor's activation, which `UnixAccessibility::focus_changed` passes to
   the adapter (the X11 window already called it), and where its content is
   (`WindowAccessibility::bounds_changed`): the compositor tells a client
@@ -3306,6 +3320,13 @@ posts a window makes to itself, the surface target, the pacer of a modal loop.
   out of its slot, run with no borrow held, and put back only if the slot is
   still empty. A handler registered while it ran — including by itself — wins,
   the rule `OwnerSignal::drive_in` already follows.
+- **Icon.** The context keeps the application's icon beside the two handles made of it, one at
+  `SM_CXSMICON` for the caption and one at `SM_CXICON` for the taskbar, both at the window's DPI,
+  and makes both again when the DPI changes: Win32 would scale one handle to every size
+  (`a_window_shows_its_icon_at_the_sizes_of_its_dpi`). A handle is replaced by `WM_SETICON`
+  before the old one is destroyed, and the window's retirement gives it back its class's icon
+  before the context goes. The class carries the executable's first `RT_GROUP_ICON`, the one
+  Explorer shows (`a_modules_icon_is_the_first_of_its_resources`).
 - **Quit order.** The run's teardown destroys the owner window, tells the
   application's handler it quits (once, its panic contained), then releases
   the handler: it drops contained, or stays alive when the teardown runs
@@ -4798,6 +4819,12 @@ window not mapped yet asks its mode in its own `_NET_WM_STATE`, which the window
 manager reads as it maps it, so a window opened in a mode is mapped only once
 the property holds it. Logical numbers become 16-bit X11 coordinates and
 extents only when they are finite and fit (`window::linux::x11::placement`).
+
+The icon is `_NET_WM_ICON`, written before the window is mapped, at an icon theme's sizes up to
+256 pixels beside the sizes the application drew (`hints::net_wm_icon`), since a window manager
+takes the nearest and scales it. `SetIcon(None)` removes the property, and the window manager
+shows the icon of the desktop entry the window's class names
+(`a_window_carries_its_icon_at_a_themes_sizes`).
 
 A window answers what its window manager asks beyond its close, a policy the
 Wayland host holds too (`xdg_wm_base.ping`): it lists `_NET_WM_PING` and sends

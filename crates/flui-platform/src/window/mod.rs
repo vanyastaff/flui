@@ -18,6 +18,7 @@ pub(crate) mod frame;
 pub(crate) mod frame_request;
 pub(crate) mod geometry;
 pub(crate) mod handler;
+pub(crate) mod icon;
 pub(crate) mod insets;
 pub(crate) mod options;
 pub mod os_options;

@@ -85,6 +85,9 @@ pub struct AppConfig {
     /// Window title.
     pub(crate) title: String,
 
+    /// The picture of the window; see [`Self::icon`].
+    pub(crate) icon: Option<flui_platform::WindowIcon>,
+
     /// Initial content size, in logical pixels.
     pub(crate) size: flui_platform::WindowExtent,
 
@@ -240,6 +243,7 @@ impl Default for AppConfig {
             diagnostics_profile: DiagnosticsProfile::default(),
             motion_override: MotionOverride::FollowSystem,
             title: "FLUI App".to_string(),
+            icon: None,
             size: window_extent(800, 600),
             min_size: None,
             max_size: None,
@@ -380,6 +384,22 @@ impl AppConfig {
         self
     }
 
+    /// Set the picture the window system shows for every window of the
+    /// application: in its title bar, the taskbar and the window switcher.
+    ///
+    /// One large picture is enough: a host draws the sizes its window system
+    /// asks for from it. [`decode_window_icon`](crate::decode_window_icon)
+    /// makes an icon of an image or an `.ico` file. Without one a window shows
+    /// the application's own: the executable's on Windows, the desktop entry's
+    /// on Linux, the bundle's on macOS, which has no other
+    /// (`WindowCapabilities::sets_icon`).
+    /// A window that needs another sets it through its `WindowHandle`.
+    #[must_use = "the builder returns the updated configuration; assign or chain it"]
+    pub fn icon(mut self, icon: impl Into<flui_platform::WindowIcon>) -> Self {
+        self.icon = Some(icon.into());
+        self
+    }
+
     /// Set the process-level identity used by native diagnostics sinks and the
     /// storage host.
     ///
@@ -484,6 +504,7 @@ impl AppConfig {
         });
         flui_platform::WindowOptions::default()
             .title(self.title.clone())
+            .icon(self.icon.clone())
             .size(self.size)
             .position(position)
             .resizable(self.resizable)

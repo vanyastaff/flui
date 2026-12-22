@@ -323,6 +323,7 @@ command_capabilities! {
     KeepOnBottom => keeps_on_bottom,
     SetResizeIncrements => sets_resize_increments,
     SetAspectRatio => sets_aspect_ratio,
+    SetIcon => sets_icon,
 }
 
 impl WindowCapabilities {
@@ -350,6 +351,7 @@ impl WindowCapabilities {
         keeps_on_bottom: WindowCapability::NOT_ON_THIS_PLATFORM,
         sets_resize_increments: WindowCapability::NOT_ON_THIS_PLATFORM,
         sets_aspect_ratio: WindowCapability::NOT_ON_THIS_PLATFORM,
+        sets_icon: WindowCapability::NOT_ON_THIS_PLATFORM,
         reports_presentation: WindowCapability::NOT_ON_THIS_PLATFORM,
         reports_keyboard_inset: WindowCapability::NOT_ON_THIS_PLATFORM,
         reports_system_gestures: WindowCapability::NOT_ON_THIS_PLATFORM,
@@ -388,6 +390,7 @@ impl WindowCapabilities {
         keeps_on_bottom: WindowCapability::Native,
         sets_resize_increments: WindowCapability::Native,
         sets_aspect_ratio: WindowCapability::Native,
+        sets_icon: WindowCapability::Native,
         reports_presentation: WindowCapability::Native,
         reports_keyboard_inset: WindowCapability::Native,
         reports_system_gestures: WindowCapability::Native,
@@ -608,6 +611,7 @@ impl WindowCapabilities {
             WindowCommand::SetLevel(WindowLevel::AlwaysOnBottom) => Slot::KeepOnBottom,
             WindowCommand::SetResizeIncrements(_) => Slot::SetResizeIncrements,
             WindowCommand::SetAspectRatio(_) => Slot::SetAspectRatio,
+            WindowCommand::SetIcon(_) => Slot::SetIcon,
         })
     }
 
@@ -695,6 +699,11 @@ pub struct CapabilityParts {
     /// [`WindowCommand::SetAspectRatio`]: the user's resize keeps a
     /// proportion. `Emulated` as the resize steps are.
     pub sets_aspect_ratio: WindowCapability,
+    /// [`WindowCommand::SetIcon`], and [`WindowOptions::icon`](crate::WindowOptions::icon)
+    /// at open: the window system shows the application's picture for this
+    /// window. Absent where a window has no picture of its own: the one shown is
+    /// the application's, from its bundle or package.
+    pub sets_icon: WindowCapability,
     /// [`FrameRequest::presented`](crate::FrameRequest::presented): the window
     /// reports when the frames presented into its surface reached the screen,
     /// on the event timeline.

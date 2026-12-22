@@ -77,6 +77,9 @@
 //! releases it as it ends, so the handle names the window only while a
 //! request needs it.
 //!
+//! Where it offers `xdg-toplevel-icon`, the window hands it the icon it opens
+//! with and each one after ([`icon`]), which the next commit shows.
+//!
 //! # The surface
 //!
 //! The `wl_surface` outlives the window's role: a surface target holds it, so
@@ -93,6 +96,7 @@ pub(crate) mod client_frame;
 pub(crate) mod configure;
 pub(crate) mod decoration;
 pub(crate) mod frame;
+pub(crate) mod icon;
 pub(crate) mod presented;
 pub(crate) mod scale;
 
@@ -111,10 +115,10 @@ mod toplevel {
     use flui_platform::input::capabilities::InputCapabilities;
     use flui_platform::{
         AdmittedCommand, ApplyError, CloseDecision, Cursor, CursorError, CursorGrab,
-        PlatformTextInput, PlatformWindow, SizeConstraints, Unsupported, UnsupportedReason,
-        WindowCapabilities, WindowCommand, WindowExecutionState, WindowFrame, WindowGeometry,
-        WindowHandler, WindowId, WindowInteraction, WindowLevel, WindowMode, WindowOptions,
-        WindowState,
+        PlatformFailure, PlatformTextInput, PlatformWindow, SizeConstraints, Unsupported,
+        UnsupportedReason, WindowCapabilities, WindowCommand, WindowExecutionState, WindowFrame,
+        WindowGeometry, WindowHandler, WindowIcon, WindowId, WindowInteraction, WindowLevel,
+        WindowMode, WindowOptions, WindowState,
     };
     use flui_platform::{PortalParent, PortalParentAnswer};
     use flui_semantics::platform::PlatformAccessibility;
@@ -152,10 +156,11 @@ mod toplevel {
     use super::client_frame::{self, Action, Frame, FramelessChrome, Look, Offers};
     use super::configure::{
         Activation, GeometryConfigure, Sizing, ToplevelStates, WmCapabilities, capabilities, clamp,
-        pointer_reported, protocol_extent,
+        icon_reported, pointer_reported, protocol_extent,
     };
     use super::decoration::{Decoration, Drawn, FrameDrawer};
     use super::frame::{Callbacks, ConfigureCommit, Overdue, Pacing, Sight, first_live};
+    use super::icon;
     use super::presented;
     use super::scale::{self, BufferScale, ScaleTold, ToldScale, buffer_scale};
     use crate::executor::NativeExecutor;
@@ -169,8 +174,8 @@ mod toplevel {
     use crate::owner::linux::wayland::wait::FrameHold;
     use crate::owner::linux::wayland::{
         DragWindow, LastInput, LiveOutputs, LoopWaker, LoopWindow, OutputFacts, OutputName,
-        PointerOffer, PresentationTime, SeatWindow, WaylandDisplays, WaylandDrag, WaylandInput,
-        WaylandLoop, WaylandState, WindowSeed, WindowTable,
+        PointerOffer, PresentationTime, SeatWindow, ToplevelIcons, WaylandDisplays, WaylandDrag,
+        WaylandInput, WaylandLoop, WaylandState, WindowSeed, WindowTable,
     };
     use crate::owner::window_delivery::{Publication, Retirement, WindowDelivery};
     use crate::text::WindowTextInput;
@@ -552,6 +557,9 @@ mod toplevel {
         /// What the window asks the compositor to activate it through; `None`
         /// where it takes no activation request.
         activation: Option<XdgActivationV1>,
+        /// What the window gives the compositor its icon through; `None` where
+        /// it takes none.
+        icons: Option<ToplevelIcons>,
         /// What the window exports itself through for a portal's request
         /// (`xdg-foreign`); `None` where the compositor offers no exporter.
         exporter: Option<ZxdgExporterV2>,
@@ -608,6 +616,8 @@ mod toplevel {
         /// The window's `xdg_toplevel` is version 6 or newer: the compositor
         /// tells it when it suspends it.
         tells_suspension: bool,
+        /// The compositor takes an icon of the window's own.
+        takes_icon: bool,
         closed: bool,
         /// The compositor answered a frame callback of the window's: it
         /// mapped the window at least once.
@@ -697,19 +707,22 @@ mod toplevel {
                     } else {
                         WindowInteraction::Unknown
                     },
-                    capabilities: pointer_reported(
-                        presented::reported(
-                            capabilities(
-                                applied.told.wm,
-                                decoration.absence(),
-                                decoration.app_title_bar_absence(),
-                                states,
-                                self.activation,
-                                self.tells_suspension,
+                    capabilities: icon_reported(
+                        pointer_reported(
+                            presented::reported(
+                                capabilities(
+                                    applied.told.wm,
+                                    decoration.absence(),
+                                    decoration.app_title_bar_absence(),
+                                    states,
+                                    self.activation,
+                                    self.tells_suspension,
+                                ),
+                                self.reports_presentation,
                             ),
-                            self.reports_presentation,
+                            self.pointer,
                         ),
-                        self.pointer,
+                        self.takes_icon,
                     ),
                     cursor_grab: self.cursor_grab,
                     // xdg-shell keeps no window above or below the others.
@@ -904,6 +917,7 @@ mod toplevel {
                 executor,
                 presentation: protocol.presentation,
                 activation: protocol.activation,
+                icons: protocol.icons,
                 exporter: protocol.exporter,
                 exports: Arc::default(),
                 last_input: protocol.last_input,
@@ -923,6 +937,7 @@ mod toplevel {
                 #[cfg(any(test, feature = "testing"))]
                 shm: protocol.shm,
             });
+            window.facets.accessibility.title_changed(&options.title);
             // The input gives the window its capabilities before the handler
             // hears its snapshot, and its input from the compositor's first
             // event.
@@ -950,6 +965,13 @@ mod toplevel {
             if let Err(error) = owner.roundtrip() {
                 window.release();
                 return Err(error);
+            }
+            // The sizes the compositor wants came before the configure; the
+            // window's first frame shows the icon with it.
+            if let Some(icon) = &options.icon
+                && let Err(error) = window.show_icon(Some(icon))
+            {
+                tracing::warn!(%error, "a Wayland window opens without its icon");
             }
             window.carry_out_protocol();
             // The window's first snapshot holds the first configure; the
@@ -1001,6 +1023,7 @@ mod toplevel {
                     .borrow()
                     .as_ref()
                     .is_some_and(|roles| roles.toplevel.version() >= SUSPENSION_VERSION),
+                takes_icon: self.icons.is_some(),
                 closed: self.closed.get(),
                 shown: self.record.frame_shown.load(Ordering::Acquire),
             }
@@ -1028,6 +1051,7 @@ mod toplevel {
                 pointer: PointerOffer::default(),
                 cursor_grab: CursorGrab::None,
                 tells_suspension: false,
+                takes_icon: false,
                 closed: false,
                 shown: false,
             }
@@ -1432,15 +1456,36 @@ mod toplevel {
             }
         }
 
+        /// Give the compositor `icon`, or back its own with `None`, for the
+        /// surface's next commit. Nothing where it takes none or the window
+        /// has closed.
+        ///
+        /// # Errors
+        /// [`PlatformFailure::Failed`] when the pixels find no shared memory.
+        fn show_icon(&self, icon: Option<&WindowIcon>) -> Result<(), PlatformFailure> {
+            let roles = self.roles.borrow();
+            let (Some(icons), Some(roles)) = (&self.icons, roles.as_ref()) else {
+                return Ok(());
+            };
+            icon::show(icons, &self.queue, &roles.toplevel, icon)
+        }
+
         /// Show what a command changed of the frame the window draws itself
         /// (its title, its buttons, whether there is one) with a commit.
         fn show_frame_change(&self) {
             if self.sync_frame() {
-                if self.viewported {
-                    self.commit_without_frame();
-                } else {
-                    self.record.redraw.store(true, Ordering::Release);
-                }
+                self.commit_or_draw();
+            }
+        }
+
+        /// Have what the surface was given since its last commit shown: with a
+        /// commit of the buffer it last drew, or by the frame that draws the
+        /// next one where the window has no viewport.
+        fn commit_or_draw(&self) {
+            if self.viewported {
+                self.commit_without_frame();
+            } else {
+                self.record.redraw.store(true, Ordering::Release);
             }
         }
 
@@ -1987,8 +2032,15 @@ mod toplevel {
                     if let Some(roles) = self.roles.borrow().as_ref() {
                         roles.toplevel.set_title(title.clone());
                     }
+                    self.facets.accessibility.title_changed(&title);
                     self.applied.borrow_mut().title = title;
                     self.show_frame_change();
+                }
+                WindowCommand::SetIcon(icon) => {
+                    self.show_icon(icon.as_ref())
+                        .map_err(ApplyError::Platform)?;
+                    self.commit_or_draw();
+                    return Ok(());
                 }
                 WindowCommand::SetSize(size) => {
                     let leave = {
@@ -2438,23 +2490,26 @@ mod toplevel {
                 told: None,
                 answered: false,
             };
-            pointer_reported(
-                presented::reported(
-                    capabilities(
-                        None,
-                        decoration.absence(),
-                        decoration.app_title_bar_absence(),
-                        ToplevelStates::default(),
-                        if owner.offers_activation() {
-                            Activation::Offered
-                        } else {
-                            Activation::Missing
-                        },
-                        owner.tells_suspension(),
+            icon_reported(
+                pointer_reported(
+                    presented::reported(
+                        capabilities(
+                            None,
+                            decoration.absence(),
+                            decoration.app_title_bar_absence(),
+                            ToplevelStates::default(),
+                            if owner.offers_activation() {
+                                Activation::Offered
+                            } else {
+                                Activation::Missing
+                            },
+                            owner.tells_suspension(),
+                        ),
+                        owner.offers_presentation(),
                     ),
-                    owner.offers_presentation(),
+                    owner.pointer_offer(),
                 ),
-                owner.pointer_offer(),
+                owner.shows_icons(),
             )
         }
 

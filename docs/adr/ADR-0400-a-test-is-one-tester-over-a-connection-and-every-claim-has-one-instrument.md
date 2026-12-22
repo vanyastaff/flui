@@ -114,6 +114,8 @@ every depth above it. A depth supplies a connection, not a harness:
 ```rust
 // flui_protocol::client
 pub trait Connection {
+    /// The window the connection drives; an application still starting is waited for.
+    fn window(&mut self) -> Result<WindowId, CallError>;
     /// One request to the connection's window; parameters that name another are refused. A read
     /// runs no frame; an act or a wait may run frames and move the clock while it is served.
     fn call<M: WindowMethod>(&mut self, params: M::Params) -> Result<M::Output, CallError>;
@@ -122,6 +124,8 @@ pub trait Connection {
     fn wait(&mut self, condition: &Condition, limit: Duration) -> Result<WaitOutcome, CallError>;
     fn perform(&mut self, actions: &ActionSequence) -> Result<Performed, CallError>;
     fn now(&self) -> ClockReading; // frame number, time, and whether the clock is virtual
+    /// The checks a test's end asks of this connection: every one, unless it cannot make some.
+    fn end_checks(&self) -> EndChecks { EndChecks::default() }
     /// The end of a test: what this connection can check and release (§7).
     fn finish(&mut self, checks: &EndChecks) -> Vec<UnpassedCheck>;
 }
@@ -182,7 +186,9 @@ flui::testing::scenarios! { root: counter, window: WindowSpec::phone(), [increme
 `attach` takes a `WindowSpec` (size, platform convention, scale, safe area). A headless
 connection builds the window to it; a `Device` reads the window's `Placement`, which gains the
 platform convention and the safe area, and refuses another with `TestError::WindowMismatch`
-(ADR-0238 §11: a scenario fixes its window). What only a real target has (`perform_via` on the
+(ADR-0238 §11: a scenario fixes its window). A spec that names no platform convention is met by
+a window of any, so one list runs on every target. `attach` panics as the other verbs do, and
+`try_attach` returns the error. What only a real target has (`perform_via` on the
 `os` path, `os_tree`, `release_input`, pixel predicates with their stated tolerance) is a method
 of `Device` itself, reached through `Tester::connection_mut`, so no crate needs an edge it lacks;
 a capability a lane lacks is `TestError::NotSupported`.
@@ -572,8 +578,10 @@ the `TestError`s still alive. Every exit reads it:
   it are skipped, what the earlier ones found is written to the test's output, and the held panic
   is resumed as the test's failure. `Connection::finish`
   carries the part a connection can perform: a `Device` releases both owners of held input (§2)
-  and checks nothing it cannot read (no ledger, no exact frame), so its report names those checks
-  `cannot_verify` and a device scenario audits with `Tester::audit`.
+  and checks nothing it cannot read (no ledger, no exact frame). It says so in
+  `Connection::end_checks`, which the test's end asks before it asks for the checks, so a
+  scenario's `finish` passes there and a device scenario audits with `Tester::audit`; a check
+  asked of it against that answer comes back `cannot_verify`.
 - Otherwise `Drop` releases (unmount, drops, the lease, the window) and checks nothing: the first
   failure is already on its way to the caller as a panic or as the error `?` returned, and the
   soft failures not yet raised are written to the test's output. A test that returns an error of

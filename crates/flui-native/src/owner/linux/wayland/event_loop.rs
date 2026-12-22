@@ -54,6 +54,7 @@ mod output_names;
 mod presentation;
 mod seat;
 mod state;
+mod toplevel_icons;
 mod waker;
 mod windows;
 
@@ -71,6 +72,7 @@ pub(crate) use seat::{
 };
 use state::LoopGlobals;
 pub(crate) use state::{MAX_OUTPUTS, SUSPENSION_VERSION, WaylandState, bindable};
+pub(crate) use toplevel_icons::ToplevelIcons;
 pub(crate) use waker::LoopWaker;
 pub(crate) use windows::{LoopWindow, WindowTable};
 
@@ -113,6 +115,9 @@ pub(crate) struct WaylandProtocol {
     /// `xdg_activation_v1`, through which a window asks the compositor to
     /// activate it; `None` where the compositor takes no such request.
     pub(crate) activation: Option<XdgActivationV1>,
+    /// `xdg_toplevel_icon_manager_v1`, which gives a window an icon of its
+    /// own; `None` where the compositor takes none.
+    pub(crate) icons: Option<ToplevelIcons>,
     /// The last user input the seats reported, which an activation token
     /// names.
     pub(crate) last_input: LastInput,
@@ -298,6 +303,7 @@ impl WaylandLoop {
             exporter,
             presentation,
             activation,
+            icons,
         } = state
             .starting
             .take()
@@ -308,6 +314,14 @@ impl WaylandLoop {
             tracing::error!("Wayland: the compositor announces no xdg_wm_base");
             crate::version::requirement::missing(crate::version::requirement::XDG_WM_BASE)
         })?;
+        // An icon's pixels are given in shared memory alone.
+        let icons = icons
+            .zip(shm.clone())
+            .map(|((manager, sizes), shm)| ToplevelIcons {
+                manager,
+                sizes,
+                shm,
+            });
         // A theme cursor is drawn with the loop's own globals.
         if let Some(shm) = &shm {
             input.cursor_globals(CursorGlobals {
@@ -372,6 +386,7 @@ impl WaylandLoop {
                 exporter,
                 presentation,
                 activation,
+                icons,
                 last_input,
                 live,
             },
@@ -521,6 +536,12 @@ impl WaylandLoop {
     /// (`xdg-activation`).
     pub(crate) fn offers_activation(&self) -> bool {
         self.protocol.activation.is_some()
+    }
+
+    /// Whether a window can have an icon of its own: the compositor takes one
+    /// (`xdg-toplevel-icon`).
+    pub(crate) fn shows_icons(&self) -> bool {
+        self.protocol.icons.is_some()
     }
 
     /// What the compositor offers a window's pointer: shared memory for

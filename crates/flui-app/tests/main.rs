@@ -242,6 +242,10 @@ fn runner_windows() {
                 runner_windows::on_ready_opens_a_window_through_windows as fn(),
             ),
             (
+                "runner_windows::every_window_opens_with_the_applications_icon",
+                runner_windows::every_window_opens_with_the_applications_icon as fn(),
+            ),
+            (
                 "runner_windows::dropping_the_open_window_closes_it",
                 runner_windows::dropping_the_open_window_closes_it as fn(),
             ),

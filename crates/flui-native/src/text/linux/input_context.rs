@@ -14,7 +14,6 @@
 //! bus and the X11 loop.
 
 use std::collections::VecDeque;
-use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use web_time::Instant;
@@ -25,10 +24,13 @@ use super::text_input::ContentType;
 mod tests;
 
 /// How long a key waits for the input method's answer before it is
-/// delivered as not taken. GTK waits about 100 ms where it waits at all; an
-/// engine that converts on a key (a kana-kanji lookup) may take longer, and
-/// typing does not feel a fifth of a second held behind it.
-pub(crate) const ANSWER_TIMEOUT: Duration = Duration::from_millis(200);
+/// delivered as not taken. An engine loads its dictionary at the first key
+/// it is given, or at the first field: from a cold disk the real Fcitx5 once
+/// took over a second, and a key that goes as typed meanwhile breaks the
+/// word. IBus's own GTK client waits ten seconds. A daemon that hangs holds
+/// the typing this long, until the context that replaces the silent one is
+/// given up on in its turn (`CREATE_TIMEOUT` of `x11::bus`).
+pub(crate) const ANSWER_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The most keys held at once. Past it the oldest key still waiting is
 /// delivered as not taken, so an input method that never answers holds
@@ -62,18 +64,20 @@ enum Fate {
 pub(crate) struct KeyHold<K> {
     queue: VecDeque<(K, Fate)>,
     next: u64,
-}
-
-impl<K> Default for KeyHold<K> {
-    fn default() -> Self {
-        Self {
-            queue: VecDeque::new(),
-            next: 0,
-        }
-    }
+    /// How long each key waits for its answer.
+    answer_timeout: Duration,
 }
 
 impl<K> KeyHold<K> {
+    /// No key held; each asked about waits `answer_timeout` for its answer.
+    pub(crate) fn new(answer_timeout: Duration) -> Self {
+        Self {
+            queue: VecDeque::new(),
+            next: 0,
+            answer_timeout,
+        }
+    }
+
     /// `key` waits for the input method's answer from `now`: the ticket its
     /// answer names. Past [`MAX_HELD_KEYS`] the oldest key still waiting
     /// stops waiting first, told to `evicted`: as with a key overdue, the
@@ -97,7 +101,7 @@ impl<K> KeyHold<K> {
             key,
             Fate::Asked {
                 ticket,
-                deadline: now + ANSWER_TIMEOUT,
+                deadline: now + self.answer_timeout,
                 forwarded: false,
             },
         ));
@@ -109,18 +113,25 @@ impl<K> KeyHold<K> {
         self.queue.push_back((key, Fate::Deliver));
     }
 
-    /// The input method's answer for `ticket`: whether it took the key.
-    /// `false` when no key waits on `ticket` (it timed out, or its context
-    /// went), and the answer is dropped.
-    pub(crate) fn answer(&mut self, ticket: Ticket, taken: bool) -> bool {
-        let Some((_, fate)) = self
-            .queue
-            .iter_mut()
-            .find(|(_, fate)| matches!(fate, Fate::Asked { ticket: held, .. } if *held == ticket))
-        else {
+    /// The input method's answer for `ticket`, heard at `now`: whether it
+    /// took the key. The keys behind it wait for their answers from then, as
+    /// it is asked about one at a time. `false` when no key waits on
+    /// `ticket` (it timed out, or its context went), and the answer is
+    /// dropped.
+    pub(crate) fn answer(&mut self, ticket: Ticket, taken: bool, now: Instant) -> bool {
+        let next_due = now + self.answer_timeout;
+        let mut waiting = self.queue.iter_mut().map(|(_, fate)| fate).skip_while(
+            |fate| !matches!(fate, Fate::Asked { ticket: held, .. } if *held == ticket),
+        );
+        let Some(answered) = waiting.next() else {
             return false;
         };
-        *fate = if taken { Fate::Taken } else { Fate::Deliver };
+        *answered = if taken { Fate::Taken } else { Fate::Deliver };
+        for behind in waiting {
+            if let Fate::Asked { deadline, .. } = behind {
+                *deadline = next_due;
+            }
+        }
         true
     }
 
@@ -214,29 +225,36 @@ impl<K> KeyHold<K> {
 // Which input method
 // ============================================================================
 
-/// An input method daemon an X11 client reaches over D-Bus.
+/// An input method an X11 client reaches over the session's D-Bus.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Daemon {
-    /// IBus, on its own bus.
+    /// IBus, through its portal.
     IBus,
-    /// Fcitx5, on the session bus.
+    /// Fcitx5, by its own name or through its portal.
     Fcitx5,
 }
 
-/// Where the input method is asked for an input context.
+/// An input method to try.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Endpoint {
     pub(crate) daemon: Daemon,
-    /// Through the daemon's portal on the session bus: inside a sandbox,
-    /// where the daemon's own bus and name are out of reach.
-    pub(crate) portal: bool,
+    /// Whether the environment names this one, rather than leaving it a guess.
+    pub(crate) named: bool,
+}
+
+impl Endpoint {
+    /// Whether the session bus is asked to start it where it does not run
+    /// yet. IBus's portal ends at once where no IBus runs, so starting it for
+    /// a session that names IBus starts nothing else.
+    pub(crate) fn starts_when_asked(self) -> bool {
+        self.named && self.daemon == Daemon::IBus
+    }
 }
 
 /// The endpoints to try, in order, as the environment names them: the input
 /// method `XMODIFIERS` names (`@im=fcitx`, `@im=ibus`), else the one
-/// `GTK_IM_MODULE` or `QT_IM_MODULE` names, else IBus first. Inside a
-/// sandbox (`sandboxed`) each is reached through its portal.
-pub(crate) fn endpoints(var: impl Fn(&str) -> Option<String>, sandboxed: bool) -> [Endpoint; 2] {
+/// `GTK_IM_MODULE` or `QT_IM_MODULE` names, else IBus first.
+pub(crate) fn endpoints(var: impl Fn(&str) -> Option<String>) -> [Endpoint; 2] {
     let named = |value: &str| {
         let value = value.to_ascii_lowercase();
         if value.contains("fcitx") {
@@ -247,7 +265,7 @@ pub(crate) fn endpoints(var: impl Fn(&str) -> Option<String>, sandboxed: bool) -
             None
         }
     };
-    let first = var("XMODIFIERS")
+    let asked = var("XMODIFIERS")
         .and_then(|modifiers| {
             modifiers
                 .split('@')
@@ -255,49 +273,16 @@ pub(crate) fn endpoints(var: impl Fn(&str) -> Option<String>, sandboxed: bool) -
         })
         .and_then(|name| named(&name))
         .or_else(|| var("GTK_IM_MODULE").and_then(|name| named(&name)))
-        .or_else(|| var("QT_IM_MODULE").and_then(|name| named(&name)))
-        .unwrap_or(Daemon::IBus);
+        .or_else(|| var("QT_IM_MODULE").and_then(|name| named(&name)));
+    let first = asked.unwrap_or(Daemon::IBus);
     let second = match first {
         Daemon::IBus => Daemon::Fcitx5,
         Daemon::Fcitx5 => Daemon::IBus,
     };
     [first, second].map(|daemon| Endpoint {
         daemon,
-        portal: sandboxed,
+        named: asked == Some(daemon),
     })
-}
-
-/// The file IBus writes its bus's address to, as `ibus_get_socket_path`
-/// finds it for an X11 client: `IBUS_ADDRESS_FILE`, else
-/// `<config>/ibus/bus/<machine id>-<host>-<display number>`, the host and
-/// number read from `DISPLAY` (`unix` and `0` where it names none).
-pub(crate) fn ibus_address_file(
-    var: impl Fn(&str) -> Option<String>,
-    machine_id: &str,
-    config_dir: &Path,
-) -> PathBuf {
-    if let Some(file) = var("IBUS_ADDRESS_FILE") {
-        return PathBuf::from(file);
-    }
-    let display = var("DISPLAY").unwrap_or_default();
-    let (host, rest) = display.split_once(':').unwrap_or((display.as_str(), ""));
-    let number = rest.split('.').next().filter(|number| !number.is_empty());
-    let host = if host.is_empty() { "unix" } else { host };
-    config_dir.join("ibus").join("bus").join(format!(
-        "{}-{host}-{}",
-        machine_id.trim(),
-        number.unwrap_or("0")
-    ))
-}
-
-/// The bus address an IBus address file names (`IBUS_ADDRESS=` line).
-pub(crate) fn ibus_address(file: &str) -> Option<String> {
-    file.lines()
-        .filter(|line| !line.starts_with('#'))
-        .find_map(|line| line.strip_prefix("IBUS_ADDRESS="))
-        .map(str::trim)
-        .filter(|address| !address.is_empty())
-        .map(str::to_owned)
 }
 
 // ============================================================================

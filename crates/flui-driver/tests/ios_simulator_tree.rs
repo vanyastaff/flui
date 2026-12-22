@@ -2915,7 +2915,10 @@ pub(crate) fn controls_page() -> HostScreen {
         ),
         tagged(subscribe, "subscribe"),
         tagged(
-            element("AXGenericElement", None, (112.0, 131.0, 776.0, 18.0)),
+            labelled(
+                element("AXGenericElement", None, (100.0, 123.0, 800.0, 34.0)),
+                "Comment",
+            ),
             "comment",
         ),
         tagged(

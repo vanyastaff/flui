@@ -78,7 +78,7 @@ setup = 'build-hot-reload-fixture'
 # its `test-nested` job `-E 'group(nested-cargo)'`, its `test-trybuild` job
 # `-E 'group(trybuild)'` and `perf.yml` (on request) `-E 'binary(perf)'`: complements by
 # construction, so no test runs twice, and on main none is left out (a pull request leaves out
-# the driver's `x11_desktop::` cases). `test-trybuild` runs the trybuild group in three
+# the driver's cases with a desktop of their own). `test-trybuild` runs the trybuild group in three
 # shards, whose binaries the job's matrix in .github/workflows/ci.yml lists;
 # together they must equal the group's filter, so a suite added here goes
 # into one shard there. `test-nested` builds only the packages its filter
@@ -173,13 +173,15 @@ slow-timeout = { period = "300s", terminate-after = 4 }
 priority = 100
 test-group = 'nested-cargo'
 
-# The pipeline warm-up tests build every pipeline of a format's key space on a
-# software rasterizer, which compiles each into the test's own memory: 2-5 GB for
-# each of five of them, on Vulkan and on GL (measured 2026-12-22). Four at once
-# pass a 16 GB machine, and the kernel kills one. Two at a time peak near 10 GB, and
-# they start first, since the longest takes minutes.
+# The tests that have the pipeline worker build a format's whole key space do it on
+# a software rasterizer, which compiles each pipeline into the test's own memory:
+# 2.3 to 5 GB for each of the ones over 20 s, on Vulkan and on GL (peak resident
+# memory of each alone, measured 2026-12-22; every other test over 6 s stays under 0.9 GB).
+# Four at once pass a 16 GB machine: the kernel kills one, or the runner is lost.
+# Two at a time peak near 10 GB, and they start first, since the longest takes
+# minutes. A module whose tests start that worker joins the filter.
 [[profile.default.overrides]]
-filter = 'binary_id(flui-engine) & test(/^gpu_context::warm_up_tests::/)'
+filter = 'binary_id(flui-engine) & test(/^(gpu_context::warm_up_tests|replay::pipeline_(deferred|warmup)::tests)::/)'
 test-group = 'gpu-key-space'
 priority = 90
 
@@ -188,9 +190,17 @@ priority = 90
 # each starts an Xvfb, a session bus and the AT-SPI bus of its own: a cold build gets the nested
 # budget, and they start with the nested builds.
 [[profile.default.overrides]]
-filter = 'binary_id(flui-driver::driver_it) & test(/^x11_desktop::/)'
+filter = 'binary_id(flui-driver::driver_it) & test(/^(x11_desktop|input_methods)::/)'
 slow-timeout = { period = "300s", terminate-after = 3 }
 priority = 100
+
+# The same desktop with the real Orca on it (`orca::`). Orca runs once per user and refuses to
+# start beside another, whatever buses each was given.
+[[profile.default.overrides]]
+filter = 'binary_id(flui-driver::driver_it) & test(/^orca::/)'
+slow-timeout = { period = "300s", terminate-after = 3 }
+priority = 100
+test-group = 'orca'
 
 # GPU readback tests, each of which builds its own `wgpu::Device`, run one at
 # a time off Linux: a developer's one GPU, or WARP on the nightly Windows
@@ -217,6 +227,8 @@ xdnd-selection = { max-threads = 1 }
 # The acceptance application's build, then its scenario on the same target
 # directory (see the overrides at the top).
 live-acceptance-app = { max-threads = 1 }
+# One Orca per user (see the override at the top).
+orca = { max-threads = 1 }
 # Named, not limited: see the trybuild and nested-cargo overrides at the top.
 nested-cargo = { max-threads = "num-cpus" }
 trybuild = { max-threads = "num-cpus" }

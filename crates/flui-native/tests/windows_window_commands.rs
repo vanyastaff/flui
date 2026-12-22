@@ -30,9 +30,9 @@ use flui_native::{HostWindow, Platform as _, WindowsPlatform};
 
 use crate::Opened;
 use flui_platform::{
-    ApplyError, DispatchEventResult, DisplayId, MAX_SURFACE_EXTENT, PlatformFailure,
-    PlatformWindow, SizeConstraints, WindowCommand, WindowExtent, WindowInteraction, WindowMode,
-    WindowOptions, WindowPosition, WindowReveal, WindowState,
+    ApplyError, DispatchEventResult, DisplayId, IconImage, MAX_SURFACE_EXTENT, PlatformFailure,
+    PlatformWindow, SizeConstraints, WindowCommand, WindowExtent, WindowIcon, WindowInteraction,
+    WindowMode, WindowOptions, WindowPosition, WindowReveal, WindowState,
 };
 use flui_testing::window_conformance::{self, Readback, WindowFixture};
 use windows::Win32::{
@@ -40,24 +40,26 @@ use windows::Win32::{
     Graphics::{
         Dwm::{DWMWA_CLOAK, DWMWA_CLOAKED, DwmGetWindowAttribute, DwmSetWindowAttribute},
         Gdi::{
-            ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL,
-            MONITORINFO, MonitorFromPoint, MonitorFromWindow,
+            BITMAP, ClientToScreen, DeleteObject, GetMonitorInfoW, GetObjectW,
+            MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromPoint,
+            MonitorFromWindow,
         },
     },
     UI::{
-        HiDpi::GetDpiForWindow,
+        HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi},
         Input::KeyboardAndMouse::{
             GetActiveWindow, GetFocus, SetFocus, VK_ESCAPE, VK_F11, VK_RETURN, VK_RIGHT,
         },
         WindowsAndMessaging::{
             CWPSTRUCT, CallNextHookEx, DispatchMessageW, GUI_INMOVESIZE, GUITHREADINFO,
-            GWL_EXSTYLE, GWL_STYLE, GetClientRect, GetGUIThreadInfo, GetWindowLongPtrW,
-            GetWindowRect, GetWindowThreadProcessId, HHOOK, HWND_TOPMOST, IsIconic,
-            IsWindowVisible, IsZoomed, MSG, PM_REMOVE, PeekMessageW, PostMessageW, SC_MOVE,
-            SC_SIZE, SW_MINIMIZE, SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-            SendMessageW, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, SetWindowsHookExW,
-            ShowWindow, TranslateMessage, UnhookWindowsHookEx, WA_ACTIVE, WA_INACTIVE,
-            WH_CALLWNDPROC, WH_GETMESSAGE, WM_ACTIVATE, WM_CLOSE, WM_DISPLAYCHANGE, WM_DPICHANGED,
+            GWL_EXSTYLE, GWL_STYLE, GetClientRect, GetGUIThreadInfo, GetIconInfo,
+            GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, HHOOK, HICON, HWND_TOPMOST,
+            ICON_BIG, ICON_SMALL, ICONINFO, IsIconic, IsWindowVisible, IsZoomed, MSG, PM_REMOVE,
+            PeekMessageW, PostMessageW, SC_MOVE, SC_SIZE, SM_CXICON, SM_CXSMICON, SW_MINIMIZE,
+            SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SendMessageW,
+            SetWindowLongPtrW, SetWindowPos, SetWindowTextW, SetWindowsHookExW, ShowWindow,
+            TranslateMessage, UnhookWindowsHookEx, WA_ACTIVE, WA_INACTIVE, WH_CALLWNDPROC,
+            WH_GETMESSAGE, WM_ACTIVATE, WM_CLOSE, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_GETICON,
             WM_GETOBJECT, WM_KEYDOWN, WM_SYSCOMMAND, WM_TIMER, WM_WTSSESSION_CHANGE, WS_CAPTION,
             WS_MAXIMIZEBOX, WS_THICKFRAME, WTS_CONSOLE_CONNECT, WTS_CONSOLE_DISCONNECT,
             WTS_REMOTE_CONNECT, WTS_REMOTE_DISCONNECT, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
@@ -1464,6 +1466,78 @@ fn a_dpi_change_that_keeps_the_client_size_still_delivers_the_scale() {
     assert!(near(scale, 1.5));
     dpi_changed(&window, 96, rect(&window));
     assert_eq!(*resizes.lock(), [1.5, 1.0], "delivered once each");
+}
+
+/// The width of the icon the window says it shows at `size` (`ICON_SMALL`,
+/// `ICON_BIG`); `None` while it has none of its own.
+fn icon_width(window: &Rc<dyn HostWindow>, size: u32) -> Option<i32> {
+    // SAFETY: a message to the live window on its own thread.
+    let handle = unsafe {
+        SendMessageW(
+            hwnd_of(window),
+            WM_GETICON,
+            Some(WPARAM(size as usize)),
+            Some(LPARAM(0)),
+        )
+    };
+    if handle.0 == 0 {
+        return None;
+    }
+    let mut info = ICONINFO::default();
+    let mut bitmap = BITMAP::default();
+    // SAFETY: the handle is an icon the window keeps alive; `info` and
+    // `bitmap` are stack local out-parameters, and the two bitmaps `info` is
+    // given are this function's to delete.
+    unsafe {
+        GetIconInfo(HICON(handle.0 as *mut _), &raw mut info).expect("the icon's bitmaps");
+        let read = GetObjectW(
+            info.hbmColor.into(),
+            std::mem::size_of::<BITMAP>() as i32,
+            Some((&raw mut bitmap).cast()),
+        );
+        assert_ne!(read, 0, "the colour bitmap's header");
+        let _ = DeleteObject(info.hbmColor.into());
+        let _ = DeleteObject(info.hbmMask.into());
+    }
+    Some(bitmap.bmWidth)
+}
+
+fn a_window_shows_its_icon_at_the_sizes_of_its_dpi() {
+    let picture = |pixel: u8| {
+        WindowIcon::from(
+            IconImage::try_new(256, vec![pixel; 256 * 256 * 4]).expect("a square of pixels"),
+        )
+    };
+    let sizes = |dpi: u32| {
+        // SAFETY: plain queries of system metrics at a DPI.
+        unsafe {
+            (
+                Some(GetSystemMetricsForDpi(SM_CXSMICON, dpi)),
+                Some(GetSystemMetricsForDpi(SM_CXICON, dpi)),
+            )
+        }
+    };
+    let platform = platform();
+    let window = open(&platform, options().icon(Some(picture(255))));
+    let shown = || {
+        (
+            icon_width(&window, ICON_SMALL),
+            icon_width(&window, ICON_BIG),
+        )
+    };
+    // SAFETY: a plain query of the live window.
+    let dpi = unsafe { GetDpiForWindow(hwnd_of(&window)) };
+    assert_eq!(shown(), sizes(dpi), "as it opens");
+
+    dpi_changed(&window, 192, rect(&window));
+    assert_eq!(shown(), sizes(192), "made again at another scale");
+
+    apply(&window, WindowCommand::SetIcon(None));
+    assert_eq!(shown(), (None, None), "its class's shows");
+    dpi_changed(&window, 144, rect(&window));
+    assert_eq!(shown(), (None, None), "no icon comes back with a scale");
+    apply(&window, WindowCommand::SetIcon(Some(picture(128))));
+    assert_eq!(shown(), sizes(144));
 }
 
 fn a_fullscreen_window_covers_its_monitor_through_a_dpi_change() {
@@ -4214,6 +4288,10 @@ fn native_window_commands() {
         (
             "a_run_of_zero_dpi_messages_is_reported_once",
             a_run_of_zero_dpi_messages_is_reported_once,
+        ),
+        (
+            "a_window_shows_its_icon_at_the_sizes_of_its_dpi",
+            a_window_shows_its_icon_at_the_sizes_of_its_dpi,
         ),
         (
             "activation_is_a_fact_apart_from_focus",

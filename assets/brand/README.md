@@ -9,7 +9,7 @@ describes), `Element`, `RenderObject` and `Layer`, which carries the finished in
 | `flui-icon-small.svg` | The icon below 64 px: three plates and one shape, which stay legible at 16 px |
 | `flui-icon-square.svg` | Stores that round the corners themselves (App Store, Google Play) |
 | `flui-mark-mono.svg` | One colour, no background |
-| `flui.ico` | Windows executables: 16 to 256 px |
+| `flui.ico` | Windows executables, and the windows of the examples on every desktop: 16 to 256 px |
 | `flui.icns` | macOS bundles: 16 to 1024 px |
 
 Colours: `#12343B` background, `#FFF4E6`, `#F2A541` and `#23787A` plates, `#5FA8A5` outline,

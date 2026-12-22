@@ -16,10 +16,20 @@ use crate::error::{ErrorCode, ErrorObject};
 use crate::input::{ActionSequence, InputPath};
 use crate::method::WindowMethod;
 use crate::report::{CheckFailure, UnpassedCheck};
+use crate::tree::WindowId;
 use crate::wait::{Condition, WaitOutcome};
 
 /// A connection to one window of an application: see the [module docs](self).
 pub trait Connection {
+    /// The window the connection drives: the one every call, wait, input and end addresses. An
+    /// application still starting has none yet, so its connection holds out until the first shows
+    /// content, for as long as it was opened to wait.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::call`]; [`ErrorCode::NotFound`] when no window showed content in time.
+    fn window(&mut self) -> Result<WindowId, CallError>;
+
     /// One request to the connection's window. Parameters that name no window are sent to it
     /// ([`Addressed::address`]). A read runs no frame; an act or a wait may run frames and move
     /// the clock for as long as serving it takes, and the connection's input path may compose
@@ -51,6 +61,15 @@ pub trait Connection {
 
     /// Where the connection's clock stands.
     fn now(&self) -> ClockReading;
+
+    /// The checks the end of a test asks of this connection ([`Self::finish`]): every one, unless
+    /// the connection cannot make some of them on any window. One that reaches an application
+    /// over a wire reads no drop ledger and no exact frame, so it leaves those out, and a test
+    /// that ends there is judged by what it could check. A check asked of [`Self::finish`]
+    /// against this answer is still named as cannot-verify.
+    fn end_checks(&self) -> EndChecks {
+        EndChecks::default()
+    }
 
     /// The end of a test (ADR-0400 §7): the connection performs and releases what it can of
     /// `checks`, and hands back every check that did not pass, a check it cannot make among
