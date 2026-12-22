@@ -107,41 +107,66 @@ pub(super) fn resolve_simulator(udid: &str) -> CliResult<Simulator> {
             })
         })
         .ok_or_else(|| invalid("selected runtime disappeared from inventory"))?;
-    let triple = architecture_triple(&architecture, runtime.get("supportedArchitectures"))?;
+    let triple = architecture_triple(
+        &architecture,
+        runtime.get("supportedArchitectures"),
+        std::env::consts::ARCH,
+    )?;
     Ok(Simulator {
         udid: udid.into(),
         triple: triple.into(),
         version,
     })
 }
+/// The Rust target an app for the simulator is built for. The device's `SIMULATOR_ARCHS` lists
+/// what it runs, more than one where it runs Intel code too (an Apple silicon Mac's runtime with
+/// Rosetta); of those its runtime supports, the Mac's own (`host`, as
+/// [`std::env::consts::ARCH`] spells it) is built, else the first.
 fn architecture_triple(
-    bytes: &[u8],
+    listed: &[u8],
     supported: Option<&serde_json::Value>,
+    host: &str,
 ) -> CliResult<&'static str> {
-    let architecture = std::str::from_utf8(bytes)
+    const TRIPLES: [(&str, &str, &str); 2] = [
+        ("arm64", "aarch64", "aarch64-apple-ios-sim"),
+        ("x86_64", "x86_64", "x86_64-apple-ios"),
+    ];
+    let listed = std::str::from_utf8(listed)
         .map_err(|_| invalid("SIMULATOR_ARCHS is not UTF-8"))?
         .trim();
-    let triple = match architecture {
-        "arm64" => "aarch64-apple-ios-sim",
-        "x86_64" => "x86_64-apple-ios",
-        _ => {
-            return Err(invalid(
-                "SIMULATOR_ARCHS must contain exactly one supported architecture (arm64 or x86_64)",
-            ));
-        }
-    };
-    if let Some(supported) = supported {
-        let supported = supported
-            .as_array()
-            .filter(|values| !values.is_empty() && values.iter().all(serde_json::Value::is_string))
-            .ok_or_else(|| invalid("runtime supportedArchitectures metadata is malformed"))?;
-        if !supported.iter().any(|value| value == architecture) {
-            return Err(invalid(
-                "selected device architecture conflicts with its runtime supportedArchitectures",
-            ));
-        }
-    }
-    Ok(triple)
+    let supported = supported
+        .map(|supported| {
+            supported
+                .as_array()
+                .filter(|values| !values.is_empty())
+                .and_then(|values| {
+                    values
+                        .iter()
+                        .map(serde_json::Value::as_str)
+                        .collect::<Option<Vec<_>>>()
+                })
+                .ok_or_else(|| invalid("runtime supportedArchitectures metadata is malformed"))
+        })
+        .transpose()?;
+    let runs = listed
+        .split_whitespace()
+        .filter_map(|name| TRIPLES.iter().find(|(known, ..)| *known == name))
+        .filter(|(name, ..)| supported.as_ref().is_none_or(|names| names.contains(name)))
+        .collect::<Vec<_>>();
+    runs.iter()
+        .find(|(_, arch, _)| *arch == host)
+        .or(runs.first())
+        .map(|(_, _, triple)| *triple)
+        .ok_or_else(|| {
+            let supported = supported.map_or_else(
+                || "names none".to_owned(),
+                |names| format!("supports {}", names.join(" ")),
+            );
+            invalid(format!(
+                "no architecture to build for: the simulator's SIMULATOR_ARCHS is {listed:?} and \
+                 its runtime {supported}; an app runs as arm64 or x86_64"
+            ))
+        })
 }
 pub(super) fn configured_bundle(root: &Path) -> CliResult<Option<AppBundle>> {
     let path = root.join("flui.toml");
@@ -321,8 +346,58 @@ fn install(
 mod tests {
     use std::ffi::OsStr;
 
-    use super::attached_launch;
+    use super::{architecture_triple, attached_launch};
     use crate::agent::Session;
+
+    /// The app is built for an architecture the device lists and its runtime supports, the Mac's
+    /// own first, and a device that names none is refused with what it said.
+    #[test]
+    fn a_simulator_that_runs_two_architectures_gets_the_macs_own() {
+        let both = serde_json::json!(["x86_64", "arm64"]);
+        let arm = serde_json::json!(["arm64"]);
+        let cases = [
+            ("arm64\n", Some(&arm), "aarch64", "aarch64-apple-ios-sim"),
+            ("x86_64\n", None, "x86_64", "x86_64-apple-ios"),
+            (
+                "arm64 x86_64",
+                Some(&both),
+                "aarch64",
+                "aarch64-apple-ios-sim",
+            ),
+            (
+                "x86_64 arm64",
+                Some(&both),
+                "aarch64",
+                "aarch64-apple-ios-sim",
+            ),
+            ("arm64 x86_64", Some(&both), "x86_64", "x86_64-apple-ios"),
+            (
+                "x86_64 arm64",
+                Some(&arm),
+                "x86_64",
+                "aarch64-apple-ios-sim",
+            ),
+            ("arm64e arm64", None, "aarch64", "aarch64-apple-ios-sim"),
+        ];
+        for (listed, supported, host, triple) in cases {
+            assert_eq!(
+                architecture_triple(listed.as_bytes(), supported, host)
+                    .unwrap_or_else(|error| panic!("{listed:?} on {host}: {error}")),
+                triple,
+                "{listed:?} on {host}"
+            );
+        }
+        for (listed, supported) in [("", None), ("armv7", None), ("x86_64", Some(&arm))] {
+            let refused = architecture_triple(listed.as_bytes(), supported, "aarch64")
+                .expect_err("no architecture in common");
+            assert!(
+                refused.to_string().contains(&format!("{listed:?}")),
+                "{refused}"
+            );
+        }
+        let malformed = serde_json::json!([1]);
+        assert!(architecture_triple(b"arm64", Some(&malformed), "aarch64").is_err());
+    }
 
     /// The launch hands the app the session's endpoint and token in `simctl`'s spelling for
     /// the child's environment, and replaces a copy already running, which has neither.

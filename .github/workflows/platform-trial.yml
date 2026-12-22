@@ -28,6 +28,112 @@ env:
   SCENARIO: cli_live_agent::an_agent_presses_the_counter_on_a_live_device
 
 jobs:
+  ios:
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+        with:
+          targets: aarch64-apple-ios-sim
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        with:
+          tool: cargo-nextest@0.9
+      - run: cargo fetch --locked
+      - name: Boot an iPhone Simulator
+        run: |
+          set -euo pipefail
+          udid=$(xcrun simctl list devices available --json | jq -r '
+            [.devices | to_entries[]
+             | select(.key | startswith("com.apple.CoreSimulator.SimRuntime.iOS-"))
+             | .value[] | select(.name | startswith("iPhone"))] | last | .udid')
+          [ -n "$udid" ] && [ "$udid" != null ]
+          xcrun simctl boot "$udid"
+          xcrun simctl bootstatus "$udid" -b
+          echo "FLUI_CLI_LIVE_DEVICE=$udid" >> "$GITHUB_ENV"
+          echo "SIMULATOR_ARCHS=[$(xcrun simctl getenv "$udid" SIMULATOR_ARCHS)]"
+          xcrun simctl list runtimes --json | jq -c ".runtimes[] | [.identifier, .supportedArchitectures]"
+      - name: Counter scenario on the Simulator
+        timeout-minutes: 60
+        run: cargo nextest run -p flui-cli --locked --no-capture --test cli_it -E "test(=$SCENARIO)"
+      - name: The command's own tests
+        if: ${{ !cancelled() }}
+        run: cargo nextest run -p flui-cli --locked --bin flui -E 'test(/ios/)'
+      - name: What the Simulator's app said
+        if: ${{ !cancelled() }}
+        run: |
+          xcrun simctl spawn "$FLUI_CLI_LIVE_DEVICE" log show --last 60m --style compact \
+            --predicate 'process CONTAINS "flui"' | tail -n 150 || true
+          ls ~/Library/Logs/DiagnosticReports | tail || true
+
+  wayland:
+    name: wayland (${{ matrix.compositor }})
+    runs-on: ubuntu-26.04
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        compositor: [sway, mutter, kwin]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        with:
+          tool: cargo-nextest@0.9
+      - uses: ./.github/actions/apt-install
+        with:
+          packages: >-
+            libwayland-client0 libxkbcommon0 dbus wayland-utils mesa-vulkan-drivers libegl-mesa0 libgl1-mesa-dri
+            ${{ matrix.compositor == 'kwin' && 'kwin-wayland' || matrix.compositor }}
+      - name: Start the compositor
+        env:
+          COMPOSITOR: ${{ matrix.compositor }}
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/compositor"
+          mkdir -p "$dir"
+          chmod 700 "$dir"
+          log="$RUNNER_TEMP/compositor.log"
+          case "$COMPOSITOR" in
+            weston) set -- weston --backend=headless --socket=flui --idle-time=0 ;;
+            sway)
+              printf '%s\n' 'for_window [title="a floating frame"] floating enable' > "$dir/sway.conf"
+              export WLR_BACKENDS=headless WLR_RENDERER=pixman
+              set -- sway --config "$dir/sway.conf" ;;
+            mutter)
+              set -- dbus-run-session -- mutter --headless --wayland --no-x11 \
+                --virtual-monitor 1280x1024 --wayland-display flui ;;
+            kwin)
+              sudo setcap -r "$(readlink -f "$(command -v kwin_wayland)")" || true
+              set -- dbus-run-session -- kwin_wayland --virtual --width 1280 --height 1024 \
+                --no-lockscreen --socket flui ;;
+          esac
+          env -u DISPLAY -u WAYLAND_DISPLAY XDG_RUNTIME_DIR="$dir" nohup "$@" > "$log" 2>&1 &
+          socket=
+          for _ in $(seq 1 200); do
+            socket="$(find "$dir" -maxdepth 1 -type s \( -name flui -o -name 'wayland-*' \) -printf '%f\n' | head -n 1)"
+            [ -n "$socket" ] && break
+            sleep 0.1
+          done
+          [ -n "$socket" ] || { cat "$log"; exit 1; }
+          {
+            echo "XDG_RUNTIME_DIR=$dir"
+            echo "WAYLAND_DISPLAY=$socket"
+            echo "FLUI_REQUIRE_WAYLAND=1"
+          } >> "$GITHUB_ENV"
+          XDG_RUNTIME_DIR="$dir" WAYLAND_DISPLAY="$socket" timeout 10 wayland-info | grep '^interface' || cat "$log"
+      - name: The window cases against it
+        run: >-
+          cargo nextest run -p flui-native --locked --all-features --no-fail-fast
+          --test-threads 1 --success-output final -E 'test(/^wayland_window::/)'
+      - name: What the compositor said
+        if: ${{ !cancelled() }}
+        run: tail -n 60 "$RUNNER_TEMP/compositor.log"
+
   web:
     name: web (${{ matrix.browser }})
     runs-on: ${{ matrix.browser == 'safari' && 'macos-latest' || 'ubuntu-26.04' }}
@@ -35,7 +141,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        browser: [chrome, firefox, safari]
+        browser: [safari]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

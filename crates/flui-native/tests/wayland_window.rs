@@ -22,7 +22,9 @@ use flui_native::testing::wayland::{
     fullscreen_on, offers_activation, outputs, present, run_for, suspend,
 };
 use flui_native::{ExitAnswer, HostWindow, Platform as _, WaylandPlatform};
+use flui_platform::PlatformInput;
 use flui_platform::WindowFrame;
+use flui_platform::input::pointer::PointerEvent;
 use flui_platform::{
     PlatformWindow, UnsupportedReason, WindowCapability, WindowCommand, WindowOptions,
 };
@@ -240,6 +242,23 @@ impl WindowFixture for WaylandFixture {
         None
     }
 
+    /// The compositor activates a constraint once the pointer is over the
+    /// window: whether its last `wl_pointer` crossing left it, or none came
+    /// (a headless compositor's pointer rests where it started).
+    fn grab_waits_for_a_pointer(&self) -> bool {
+        let over = self
+            .handler
+            .calls()
+            .iter()
+            .rev()
+            .find_map(|call| match call {
+                HandlerCall::Input(PlatformInput::Pointer(PointerEvent::Enter(_))) => Some(true),
+                HandlerCall::Input(PlatformInput::Pointer(PointerEvent::Leave(_))) => Some(false),
+                _ => None,
+            });
+        over != Some(true)
+    }
+
     /// A second window, which the compositor activates as it maps it (Weston
     /// and sway give a new toplevel the keyboard), takes the keyboard from the
     /// first. Where the compositor moves no activation (no seat), it is
@@ -284,9 +303,13 @@ impl WindowFixture for WaylandFixture {
     /// A frame drawn as the renderer would into a window of its own (the
     /// compositor shows no frame of a window an earlier check minimized, and
     /// Wayland cannot bring it back), then the next asked for, turning the
-    /// loop until a frame request carries the compositor's report of the
-    /// first, or two seconds pass: `presented` follows the compositor's
-    /// repaint, and the window's next frame request carries it.
+    /// loop until a frame request carries the compositor's report of one
+    /// drawn, or two seconds pass: `presented` follows the compositor's
+    /// repaint, and the window's next frame request carries it. Each request
+    /// without a report is answered with another frame, as a renderer
+    /// answers it: a compositor that tiles sizes the window as it maps,
+    /// and the commit that acknowledges the size replaces the first frame
+    /// before a refresh shows it (`discarded`).
     fn present_and_request_frame(&mut self) -> Option<flui_platform::FrameRequest> {
         let handler = RecordingWindowHandler::new();
         let window = self
@@ -300,11 +323,15 @@ impl WindowFixture for WaylandFixture {
         // A report of a frame shown before this one may still wait for a
         // request: the one wanted is this frame's.
         let presented_since = flui_platform::EventTime::now();
-        window.surface_target().pre_present_notify(
-            Some(flui_testing::window_conformance::fixture_frame(1)),
-            flui_platform::SwapChainStatistics::None,
-        );
-        let _ = present(window.as_ref());
+        let draw = |frame: u64| {
+            window.surface_target().pre_present_notify(
+                Some(flui_testing::window_conformance::fixture_frame(frame)),
+                flui_platform::SwapChainStatistics::None,
+            );
+            let _ = present(window.as_ref());
+        };
+        let mut drawn = 1;
+        draw(drawn);
         handler.take_calls();
         let deadline = Instant::now() + Duration::from_secs(2);
         let mut last = None;
@@ -330,6 +357,8 @@ impl WindowFixture for WaylandFixture {
                         );
                         break;
                     }
+                    drawn += 1;
+                    draw(drawn);
                 }
             }
         }
