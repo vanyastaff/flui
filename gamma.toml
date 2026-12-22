@@ -51,4 +51,6 @@ cargo-test-args = [
     # would redden the baseline); nextest, which gives each a desktop of its own, runs them
     "--skip",
     "windows_desktop::",
+    "--skip",
+    "nvda::",
 ]

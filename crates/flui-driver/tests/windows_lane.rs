@@ -1388,7 +1388,28 @@ fn only_input_with_both_of_the_lanes_marks_is_its_own() {
         ),
     ];
     for (row, observed, expected) in rows {
-        assert_eq!(activity::foreign(*observed), *expected, "{row}");
+        assert_eq!(activity::foreign(*observed, false), *expected, "{row}");
+    }
+}
+
+#[test]
+fn a_key_a_screen_reader_sends_on_is_not_the_persons() {
+    let key = |injected, extra| Observed::Key { injected, extra };
+    let click = Observed::Mouse {
+        motion: MouseMotion::Button,
+        injected: true,
+        extra: 0,
+    };
+    // A row: what was seen, then what the guard says of it with no screen reader and with one.
+    let rows = [
+        (key(true, LANE_TAG), None, None),
+        (key(true, 0), Some("a key press"), None),
+        (key(false, 0), Some("a key press"), Some("a key press")),
+        (click, Some("a mouse button"), Some("a mouse button")),
+    ];
+    for (observed, alone, beside) in rows {
+        assert_eq!(activity::foreign(observed, false), alone, "{observed:?}");
+        assert_eq!(activity::foreign(observed, true), beside, "{observed:?}");
     }
 }
 

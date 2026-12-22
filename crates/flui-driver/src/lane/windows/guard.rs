@@ -44,7 +44,7 @@ use windows::core::w;
 
 use crate::error::Result;
 use crate::lane::windows::activity::{self, MouseMotion, Observed};
-use crate::lane::windows::win32::lane_error;
+use crate::lane::windows::win32::{lane_error, screen_reader_runs};
 use crate::lane::{ActivityGuard, ForeignInput};
 
 /// What the mouse hook posts: `WPARAM` the motion and the injected flag, `LPARAM` the extra
@@ -285,7 +285,7 @@ fn watch(ready: &mpsc::Sender<Start>, report: &mpsc::Sender<&'static str>, echoe
             if activity::is_echo(observed) {
                 echoes.fetch_add(1, Ordering::AcqRel);
             }
-            if !sent && let Some(what) = activity::foreign(observed) {
+            if !sent && let Some(what) = activity::foreign(observed, screen_reader_runs()) {
                 sent = report.send(what).is_ok();
             }
         }

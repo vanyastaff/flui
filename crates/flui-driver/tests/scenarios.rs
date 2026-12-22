@@ -47,6 +47,8 @@ use flui_driver::protocol::verdict::Verdict;
 use flui_driver::protocol::wire::Role;
 use flui_driver::testing::ScriptedSimulatorScreen;
 use flui_driver::{Driver, Error, InputPath, Launch, Locator, Result, expect};
+#[cfg(any(target_os = "linux", windows))]
+use flui_driver::{InputPolicy, Scenario, WindowSpec, os_input::OsDevice};
 use flui_foundation::geometry::EdgeInsets;
 use flui_platform::{TargetPlatform, WindowInsets};
 use flui_view::environment::PlatformConvention;
@@ -56,6 +58,42 @@ use crate::apps::{Controls, Insets, Notes, Roles, role_identifier, role_label};
 
 /// The window every scenario app opens.
 pub const WINDOW: (u32, u32) = (800, 600);
+
+/// Makes what `driver` runs next the certification run of a scenario `name` that takes
+/// `devices`, so its input goes through the OS lane or nowhere.
+#[cfg(any(target_os = "linux", windows))]
+pub fn certify(driver: &mut Driver, name: &str, devices: &[OsDevice]) {
+    let scale = driver
+        .main_window()
+        .and_then(|mut window| window.placement())
+        .expect("a placement")
+        .scale;
+    driver
+        .declare(
+            Scenario::new(name)
+                .window(WindowSpec::new(
+                    f64::from(WINDOW.0),
+                    f64::from(WINDOW.1),
+                    scale,
+                ))
+                .takes(devices.iter().copied(), std::time::Duration::from_secs(20))
+                .certification(),
+        )
+        .expect("the window is the scenario's");
+    assert_eq!(driver.input_policy(), InputPolicy::require(InputPath::Os));
+}
+
+/// Presses `chords` for whatever holds the focus.
+#[cfg(any(target_os = "linux", windows))]
+pub fn press_keys(driver: &mut Driver, chords: &[&str]) {
+    let window = driver.main_window().expect("the app's window").id();
+    driver
+        .call_value(
+            "element.press_keys",
+            serde_json::json!({ "window": window, "keys": chords }),
+        )
+        .expect("the keys reach the app");
+}
 
 /// Where the element `identifier` takes a pointer, once it is actionable.
 pub fn point_of(driver: &mut Driver, identifier: &str) -> Result<LogicalPoint> {

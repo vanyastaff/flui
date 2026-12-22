@@ -10,6 +10,10 @@
 //!   input another program injects (a second `SendInput` caller, a remote-control tool) is the
 //!   person's too, as far as the run is concerned.
 //!
+//! A screen reader makes one exception, for keys. NVDA takes each key it has a command for and sends
+//! it on itself, without the tag, once the command has run; so while a screen reader says that it
+//! runs, an injected key is taken for one of the lane's sent on. A key from a device stays the person's.
+//!
 //! A mouse event Windows promotes from touch or pen carries the pointer signature instead of the
 //! tag, whether the lane's synthetic device or a digitizer sent the contact, so the mouse hook does
 //! not judge it: the pointer source check does. Touch and pen from a digitizer arrive as raw input
@@ -64,9 +68,10 @@ pub enum Observed {
     },
 }
 
-/// What `observed` was, for people, when it is not the lane's own; `None` for the lane's own.
+/// What `observed` was, for people, when it is not the lane's own; `None` for the lane's own, and
+/// for a key a screen reader sends on (`screen_reader`: one says that it runs).
 #[must_use]
-pub fn foreign(observed: Observed) -> Option<&'static str> {
+pub fn foreign(observed: Observed, screen_reader: bool) -> Option<&'static str> {
     match observed {
         Observed::Mouse {
             motion,
@@ -83,7 +88,8 @@ pub fn foreign(observed: Observed) -> Option<&'static str> {
             })
         }
         Observed::Key { injected, extra } => {
-            (!(injected && extra == LANE_TAG)).then_some("a key press")
+            let ours = injected && (screen_reader || extra == LANE_TAG);
+            (!ours).then_some("a key press")
         }
         Observed::Digitizer { pen, from_device } => {
             from_device.then_some(if pen { "a pen" } else { "a touch" })
