@@ -1,6 +1,6 @@
 name: Platform trial
 
-# Temporary: WARP on the optimized shaders a release build has (`WGPU_DEBUG=0`). Deleted before the pull request is ready.
+# Temporary: the test of every pipeline a release build makes, with the shader fix and without it. Deleted before the pull request is ready.
 
 on:
   push:
@@ -21,7 +21,6 @@ env:
   CARGO_TERM_COLOR: never
   RUSTUP_HOME: ${{ github.workspace }}/../flui-nightly-rustup
   WGPU_BACKEND: dx12
-  WGPU_DEBUG: "0"
   CARGO_INCREMENTAL: 0
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
   CARGO_PROFILE_TEST_DEBUG: line-tables-only
@@ -29,40 +28,29 @@ env:
   FLUI_REQUIRE_GPU: "1"
 
 jobs:
-  shader:
-    name: clip mask on warp ${{ matrix.warp }}, ${{ matrix.shaders }}
+  pipelines:
+    name: every release pipeline, ${{ matrix.shaders }}
     runs-on: windows-latest
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        warp: [system, 1.0.23]
-        shaders:
-          - before current hoist hoist_nobits
-          - samples_only prepass_only hoist_prepass_only
+        shaders: [fixed, before]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/rust-toolchain
-      - name: Build
-        working-directory: .github/trial/warp-shader
-        run: cargo build --locked
-      - name: Put WARP beside it
-        if: ${{ matrix.warp != 'system' }}
-        env:
-          VERSION: ${{ matrix.warp }}
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        with:
+          tool: cargo-nextest@0.9
+      - name: The shaders before the fix
+        if: matrix.shaders == 'before'
         run: |
-          curl -sSfL --retry 5 -o "$RUNNER_TEMP/warp.zip" "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.warp/$VERSION/microsoft.direct3d.warp.$VERSION.nupkg"
-          echo "700769c2beeea43561f0a0e4337532fbd712be37db8a005ab72f17823f34f3f5  $RUNNER_TEMP/warp.zip" | sha256sum --check
-          7z x -y "-o$RUNNER_TEMP/warp" "$RUNNER_TEMP/warp.zip" build/native/bin/x64/d3d10warp.dll > /dev/null
-          exe=$(find .github/trial/warp-shader/target -name 'warp-shader.exe' | head -1)
-          find .github/trial/warp-shader/target -name '*warp*shader*.exe' -printf '%h\n' | sort -u | while read -r d; do cp "$RUNNER_TEMP/warp/build/native/bin/x64/d3d10warp.dll" "$d/"; done
-          echo "$exe"
-      - name: Time
-        working-directory: .github/trial/warp-shader
-        env:
-          SHADERS: ${{ matrix.shaders }}
-        run: |
-          exe=$(find target -name 'warp-shader.exe' | head -1)
-          for shader in $SHADERS; do "$exe" "shaders/$shader.wgsl" || echo "$shader failed: $?"; done
+          git fetch --depth 1 origin main
+          git checkout FETCH_HEAD -- crates/flui-engine/src/pipelines/textures.rs crates/flui-engine/src/shaders/texture_instanced.wgsl
+      - uses: ./.github/actions/warp
+        with:
+          selection: -p flui-engine --features testing --lib
+      - name: Every pipeline
+        run: cargo nextest run -p flui-engine --features testing --lib --locked --no-fail-fast --test-threads 1 -E 'test(=tests::compositing_readback::a_release_build_makes_every_pipeline_on_direct3d_12)'
