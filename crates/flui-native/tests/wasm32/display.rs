@@ -1021,7 +1021,11 @@ async fn web_removes_every_display_listener_on_quit() {
     let running = Running::start();
     settle().await;
     assert_eq!(pixel_ratio_listeners(), 1);
-    assert_eq!(document_listeners(), 1, "visibilitychange");
+    assert_eq!(
+        document_listeners(),
+        2,
+        "visibilitychange, for the displays and for the preferences"
+    );
     assert_eq!(window_screen_listeners(), 1);
     assert_eq!(permission_listeners(), 1);
     assert_eq!(

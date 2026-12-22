@@ -852,14 +852,14 @@ trait depends on `flui-platform` instead.
   (`version::gate::apple::AppleVersion::read`).
 - **The preferences and the lifecycle are feature directories,
   `preferences/` and `lifecycle/` (ADR-0151 §10).**
-  - `preferences`: the model is `read` (the bounded read admission the Android
-    and AppKit sources take) and `locales` (preferred languages from the forms
+  - `preferences`: the model is `read` (the source the Android, AppKit and Web
+    hosts are) and `locales` (preferred languages from the forms
     the systems spell them in); the platform files are `windows` (WinRT and
     Win32, told of changes by the broadcast receiver), `apple::{macos, ios}`,
     `android` (`configuration`, and the rules `contrast` and `text_weight`),
-    `web` (`browser`, and the rule `media`), `linux` (the Settings portal,
-    whose watch names no host type, so the Wayland and X11 hosts both start it) and
-    `headless`.
+    `web` (`browser`, the rule `media`, and `text_scale`), `linux` (the Settings
+    portal and the rule `settings`; its watch names no host type, so the Wayland
+    and X11 hosts both start it) and `headless`.
   - `lifecycle`: the notice channel (`notice`) and the one position of the
     loops that hear the lifecycle themselves; the platform files are `windows`
     (`host_events`, and the rules `messages` and `memory_watch`),
@@ -2849,17 +2849,35 @@ not an actual OS preference change or a rendered native application's update.
 
 ### Native gesture sampling follows public API refresh limits
 
-Browser motion observation and owner delivery follow ADR-0196. One host-owned
-media query invalidates the existing signal; its callback runs on a later
-microtask and remains independent of canvas creation. The public WASM case
-`browser_motion_observations_wake_replace_and_retire_their_owner` covers the
-adapter's initial observation, delivery, replacement and retirement through a
-controlled JS boundary. It is not an actual OS-setting change test.
+The browser is read by the model the AppKit and Android sources are
+(`NoticedPreferences`, below): each media query's `change`, the window's
+`languagechange` and the size of the text-scale probe tell the source, wake the
+owner on a later microtask, and the owner's turn reads everything once. A turn
+with nothing said asks the browser nothing
+(`a_turn_asks_the_browser_only_after_an_event`). The regional formats have no
+event of their own; a reader changes them outside the page, so its return
+(`focus`, `visibilitychange`) is a notice too. No observation depends on a
+canvas.
 
-The same host observation set also reads motion. AppKit samples
-`NSWorkspace::accessibilityDisplayShouldReduceMotion` on its existing owner-lane
-timer. Shutdown and unwinding fence the
-signal before retiring that source. Initial native observations,
+The reader's text scale is no script value either. `preferences::web::text_scale`
+keeps one hidden element beside the page's body, as wide as `font-size: medium`
+and as high as `env(preferred-text-scale)`, and a `ResizeObserver` on it: the
+first is the font size chosen in the browser, the second the system's text scale
+on a phone, and on a page that opted in with
+`<meta name="text-scale" content="scale">` the two together. The page's own font
+sizes move neither, and an element a script removed is put back at the next read
+(`a_pages_own_font_size_is_not_the_readers_text_scale`,
+`a_changed_text_scale_wakes_the_owner`,
+`the_measured_element_survives_the_page_and_leaves_with_the_loop`, in a real
+browser).
+
+The WASM case `browser_motion_observations_wake_replace_and_retire_their_owner`
+covers the source's initial observation, delivery, replacement and retirement
+through a controlled JS boundary. It is not an actual OS-setting change test.
+
+The same host observation set also reads motion. AppKit reads
+`NSWorkspace::accessibilityDisplayShouldReduceMotion`. Shutdown and unwinding
+fence the signal before retiring that source. Initial native observations,
 foreign-thread refusal and reentrant retirement without a user window need a
 macOS main-thread process; local cross-compilation does not establish them.
 
@@ -2883,28 +2901,39 @@ at the cost of that one extra thread. A `zbus` service handler runs on that
 thread too, outside any Tokio runtime. Setting and service-owner subscriptions precede the initial read;
 the accepted snapshot is committed before waking the owner. Initial bootstrap
 waits at most 500ms before the bootstrap (`AppHandler::ready`); unavailable or stalled observations stay
-unknown and can recover later. No D-Bus call runs in the frame path. Successful
-unsigned `org.freedesktop.appearance/reduced-motion` values map 1 to Reduce and
-other values to NoPreference. A missing key permits the GNOME
-`org.gnome.desktop.interface/enable-animations` fallback, and with neither key
-motion is unobserved, as every other key without a value is; failed reads
-preserve the last accepted snapshot. The appearance `accent-color` is an sRGB
-`(ddd)`; a component outside `0..=1` is the portal specification's "unset", which
-clears an accepted accent rather than failing the read. GNOME's
-`overlay-scrolling` gives the scroll-bar visibility (ADR-0359). A key the portal
-answers it lacks keeps what it gave while the same portal answers, and withdraws
-it after `NameOwnerChanged` or on a new connection (`MissingKey`). Settings v1 uses
-its double-variant `Read` reply. The watch never polls. A refresh is retried on
-`READ_RETRIES`' doubling schedule (`flui_platform::Backoff`, counted so it
-runs out), which unrelated notifications cannot postpone,
-after a read that fails in a way that passes by itself (the call timed out, no
-reply, the portal's `Failed`), and after a refresh in which the portal answered
-no setting at all: `xdg-desktop-portal` folds a backend that has not started
-or has gone into `NotFound` for every key, and the backend's return changes no
-owner on the bus and sends no signal. A key missing beside others that answer,
-a portal without the Settings interface and a portal not on the bus
-(`ServiceUnknown`) wait for the next `SettingChanged` or `NameOwnerChanged`,
-each of which refreshes the same observation set and starts the schedule over.
+unknown and can recover later. No D-Bus call runs in the frame path.
+
+One `ReadAll` call reads every observed setting, and its answer is accepted as
+one snapshot, so no turn of the owner sees half a theme change. A
+`SettingChanged` signal is only a reason to read: `xdg-desktop-portal` passes on
+the signals of every backend, and the one that sent it need not be the one whose
+value the portal answers. A read answers every signal queued before it, so a
+change that signals ten settings costs one read as it starts and one as it ends
+(the `theme` case). Where two backends have a namespace the portal lists it
+twice, the preferred backend's first; the first value of a setting wins, as in
+the portal's own `ReadOne` (`second-backend`).
+
+`preferences::linux::settings` says what the values mean. Unsigned
+`org.freedesktop.appearance/reduced-motion` maps 1 to Reduce and other values to
+NoPreference; without it GNOME's `org.gnome.desktop.interface/enable-animations`
+answers, and with neither motion is unobserved, as every setting without a value
+is. The appearance `accent-color` is an sRGB `(ddd)`; a component outside `0..=1`
+is the portal specification's "unset", which clears an accepted accent. GNOME's
+`overlay-scrolling` gives the scroll-bar visibility (ADR-0359). A value of the
+wrong type or outside what a snapshot admits is refused and logged, and the
+setting keeps what it had. A setting the answer lacks keeps its value while the
+same portal answers, and loses it with the first answer after `NameOwnerChanged`
+or on a new connection (`Missing`).
+
+The watch never polls. A read is retried on `READ_RETRIES`' doubling schedule,
+which runs out, after one that fails in a way that passes by itself (the call
+timed out, no reply, the portal's `Failed`), and after an answer with no observed
+setting at all: the portal folds a backend that has not started or has gone into
+no settings, and the backend's return changes no owner on the bus and sends no
+signal. A setting missing beside others that answer, a portal without the
+Settings interface and a portal not on the bus (`ServiceUnknown`) wait for the
+next `SettingChanged` or `NameOwnerChanged`, each of which starts the schedule
+over.
 A session bus that does not answer, or a connection that ends before the portal
 answered on it, is tried again on `CONNECT_RETRIES`' schedule, which only a
 connection the portal answered on starts over, and once it runs out the watch
@@ -2912,14 +2941,13 @@ ends with the observation it has.
 Shutdown fences owner admission before cancelling the task, whose state holds
 no strong owner/source cycle.
 
-The same connection reads `org.freedesktop.appearance/color-scheme`: 1 is dark,
+The same read gives `org.freedesktop.appearance/color-scheme`: 1 is dark,
 everything else (no preference, prefers light, a missing key) light. It is kept
 beside the snapshot, not in it, because brightness is presentation-specific
 (ADR-0172): the owner's wake hands the accepted value to each window, and a
 window with no theme of its own (X11 always, Wayland without an app
 override) publishes it in its window state, a new revision only when it
-changed. One read failing neither discards nor delays the other's accepted
-value.
+changed. The two are accepted together, from one answer of the portal.
 
 The snapshot's `brightness` is the user's theme on every backend, never a
 value the backend chose for its own chrome, and the handler's `state_changed` announces
@@ -2940,7 +2968,7 @@ configuration's night mode on `ConfigChanged`, and the Web listens for
 The process-isolated `linux_preferences` table runs through public
 `X11Platform` owner capabilities with a private session bus. It checks initial
 sampling without a window, live changes, unknown values, unsupported observations,
-GNOME and legacy portal reads, service replacement, failed-read recovery without
+GNOME's keys, two backends, a whole theme change, service replacement, failed-read recovery without
 another notification, foreign-thread refusal and reentrant capture retirement.
 `libtest-mimic` keeps execution on the main thread and supplies the
 Cargo/nextest protocol. These tests execute Linux D-Bus and the X11 host, but do not change a desktop's
@@ -2989,17 +3017,19 @@ installation that fails or stops short reaches the owner once as
 long-press timeout is read from its secure setting, since `ViewConfiguration`'s
 copy can still be old when the observer fires.
 
-The Android and AppKit sources are one model, `preferences::read::NoticedPreferences`
+The Android, AppKit and Web sources are one model, `preferences::read::NoticedPreferences`
 (ADR-0378), over what each system supplies (`SystemReads`: the read, the clock,
 and `Retrying`, a timer while the application is active on AppKit, the loop's
-deadline on Android). The application's turn reads the source on every wake; the
+deadline on Android, the next notice in the browser, whose read has no way to
+fail). The application's turn reads the source on every wake; the
 source asks the system only when a notice came since its latest answer or a
 retry is due, and otherwise returns that answer. The Android loop decides which
 notices read in `poll::LoopReads::hear` (`ConfigChanged` and a view report read
 at once, `Start` at the next turn; `ConfigChanged` and `Start` tell the source
 first, and `JavaView::settings_changed` tells it as the view reports, before the
-owner wakes); each AppKit observer runs `notice_handler`, which notices and
-wakes the owner. A value counts as accepted only when the application confirms
+owner wakes); each AppKit observer runs `notice_handler` and each browser event
+`notice_and_wake`, which notice and wake the owner. A value counts as accepted
+only when the application confirms
 its delivery (`Platform::preferences_delivered`, which `refresh_preferences_with`
 calls after `update_preferences` succeeds; required on every host position and
 source, an explicit no-op where nothing waits), and only for the latest read's
