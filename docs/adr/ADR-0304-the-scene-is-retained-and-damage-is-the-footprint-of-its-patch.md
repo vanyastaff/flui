@@ -616,7 +616,7 @@ The cheaper is taken, the rects on a tie. One walk of the version, culled by eve
 once, prices the rects. The box replays at least the chunks they reach, so when those and the box's
 pixels already cost as much as the rects, the box is not walked; otherwise its walk stops at the
 chunk that brings it to their cost. Each walk still tests every child boundary, and every chunk
-under an effect of its own, once: over 3 600 boundaries planning took 0.2 to 0.7 ms of CPU in the
+under an effect of its own, once: over 3 600 boundaries planning took 0.3 to 0.8 ms of CPU in the
 `region_cost` bench. An effect costs only
 through the chunks under it: what a pass pays for each effect it reaches (a backdrop
 snapshot, a save-layer's offscreen, an opacity group) is not weighed, so the rule prices a region
