@@ -48,8 +48,8 @@ icons in opposite corners cheap, and gives way to option 1 where that is faster.
 
 **The rects.** `EdgeRects::plan` (`replay/edge_rects.rs`) walks the tessellated runs of a pass and
 adds the box of each triangle, resident mesh instance and gradient mesh quad, cut by its scissor,
-to one of at most `EdgeRects::MAX` (4) rects: the one whose area it grows least, or a new one while that is
-cheaper. It stops as soon as the rects cost more than the whole target, so a page full of paths
+to one of at most `EdgeRects::MAX` (4) rects: the one whose area it grows least, or a new one while
+that is cheaper. It stops as soon as the rects cost more than the whole target, so a page of paths
 pays for a part of the walk. Two rects that cost no less apart are joined.
 
 **The pass.** The runs of the pass draw once at one sample over the target, without their
@@ -77,7 +77,7 @@ store of the target, and WebGPU and GLES do not say. It also stays for:
 - a target the rects cannot be copied into or seeded from, and a format without four samples;
 - an edge whose box is not known (a non-finite vertex, a resident mesh the cache no longer holds);
 - a pass of more than 8192 triangles drawn from CPU vertices (`EdgeRects::MAX_TRIANGLES`), whose walk
-  costs more than it saves; a resident mesh is one box, however large;
+  may cost more than it saves; a resident mesh is one box, however large;
 - a run whose blend replay draws in a pass of its own (`replay/flush/coverage.rs`).
 
 ### Consequences
@@ -113,8 +113,8 @@ store of the target, and WebGPU and GLES do not say. It also stays for:
   `edges_outside_the_target_open_no_four_sample_pass`, in the same module, hold the exits.
 - `a_pass_takes_the_shape_measured_faster`, `rects_that_grow_together_are_joined`,
   `a_scissor_is_cut_in_the_targets_own_texels`, `a_tile_memory_adapter_keeps_the_whole_target` and
-  `a_non_finite_edge_bounds_no_rect` (`crates/flui-engine/src/replay/edge_rects.rs`) hold the rects and
-  their price.
+  `a_non_finite_edge_bounds_no_rect` (`crates/flui-engine/src/replay/edge_rects.rs`) hold the rects
+  and their price.
 - `crates/flui-engine/benches/edge_rects.rs` compares the two shapes and the engine's choice.
   Measured on 2026-12-21 on Windows 11 under Direct3D 12, a full frame that clears, 400 rects under
   the icons, medians of 40 interleaved rounds, CPU plus GPU time in microseconds:
