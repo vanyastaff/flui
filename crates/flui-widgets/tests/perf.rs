@@ -304,9 +304,16 @@ fn perf_a_scrolled_page_describes_and_delivers_only_what_changed() {
     // Four rows are cut: of ten render nodes each where a row is three texts, of fifty where it is a
     // shelf of cards, five of them in the window.
     const MOST: [(usize, u64); 4] = [(60, 12), (60, 12), (60, 12), (220, 20)];
-    let mut bounds = MOST.into_iter();
-    let described = scrolled_pages::PAGES.map(|(name, build)| {
-        let (most_described, most_delivered) = bounds.next().expect("a page has its bounds");
+    const COUNTS: [[&str; 2]; 4] = [
+        ["column_described", "column_delivered"],
+        ["list_described", "list_delivered"],
+        [
+            "list_beside_a_pane_described",
+            "list_beside_a_pane_delivered",
+        ],
+        ["feed_described", "feed_delivered"],
+    ];
+    let pages = scrolled_pages::PAGES.map(|(name, build)| {
         let controller = ScrollController::new();
         let mut t = Tester::mount_in(
             build(controller.clone()),
@@ -322,35 +329,54 @@ fn perf_a_scrolled_page_describes_and_delivers_only_what_changed() {
             let assembly = frame
                 .semantics_assembly()
                 .expect("a scrolled page is assembled");
-            let delivered = frame.report().pipeline.semantics_nodes_updated;
-            (assembly, delivered)
+            (assembly, frame.report().pipeline.semantics_nodes_updated)
         };
         // The jump leaves the rows of the mount; from there two steps bring no row in.
         scroll_to(644.0);
-        let most = [scrolled_pages::STEP, 1.5 * scrolled_pages::STEP]
-            .map(|step| {
-                let (assembly, delivered) = scroll_to(644.0 + step);
-                assert!(
-                    (1..=most_delivered).contains(&delivered),
-                    "{name}: a step that brings no row in delivers {delivered} nodes"
-                );
-                assert!(
-                    assembly.described <= most_described && assembly.kept > 20,
-                    "{name}: a step describes {assembly:?}"
-                );
-                assembly.described
-            })
-            .into_iter()
-            .max();
+        let steps =
+            [scrolled_pages::STEP, 1.5 * scrolled_pages::STEP].map(|step| scroll_to(644.0 + step));
         t.finish();
-        most
+        (name, steps)
     });
-    let [_, list, beside_a_pane, _] = described;
-    assert_eq!(
-        beside_a_pane,
-        list.map(|list| list + 1),
-        "the row that holds the list and the pane is all a pane of 200 rows adds"
-    );
+    let counts: Vec<(&str, u64)> = std::iter::zip(COUNTS, &pages)
+        .flat_map(|([described, delivered], (_, steps))| {
+            [
+                (
+                    described,
+                    steps
+                        .iter()
+                        .map(|(assembly, _)| assembly.described as u64)
+                        .sum(),
+                ),
+                (
+                    delivered,
+                    steps.iter().map(|&(_, delivered)| delivered).sum(),
+                ),
+            ]
+        })
+        .collect();
+    let _baseline = baseline::baselines().hold("scrolled_page_steps", &counts);
+
+    for ((name, steps), (most_described, most_delivered)) in std::iter::zip(&pages, MOST) {
+        for (assembly, delivered) in steps {
+            assert!(
+                (1..=most_delivered).contains(delivered),
+                "{name}: a step that brings no row in delivers {delivered} nodes"
+            );
+            assert!(
+                assembly.described <= most_described && assembly.kept > 20,
+                "{name}: a step describes {assembly:?}"
+            );
+        }
+    }
+    let [_, (_, list), (_, beside_a_pane), _] = &pages;
+    for ((list, _), (beside_a_pane, _)) in std::iter::zip(list, beside_a_pane) {
+        assert_eq!(
+            beside_a_pane.described,
+            list.described + 1,
+            "the row that holds the list and the pane is all a pane of 200 rows adds"
+        );
+    }
 }
 
 /// One-screen scrolls a scenario pumps before it measures a steady one: enough
