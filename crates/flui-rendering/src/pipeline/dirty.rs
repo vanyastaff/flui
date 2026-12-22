@@ -4,13 +4,15 @@
 //! queue pointers live together and "what dirty work is pending" reads as one
 //! concept.
 //!
-//! Each phase's vector has a stable sort discipline applied at flush time:
+//! What each phase does with the order of its vector:
 //!
-//! - **Layout / compositing-bits / semantics** sort shallow-first (root
+//! - **Layout / compositing-bits** sort it shallow-first (root
 //!   toward leaves) so ancestor layout can stamp constraints before
 //!   descendants are visited.
-//! - **Paint** sorts deep-first so leaves emit their layers before
+//! - **Paint** sorts it deep-first so leaves emit their layers before
 //!   ancestor compositing decisions are taken.
+//! - **Semantics** reads it as it was marked: one walk from the root goes to
+//!   the marked nodes (ADR-0483 §2).
 
 use flui_foundation::{RenderId, SlotIndex};
 use rustc_hash::FxHashSet;

@@ -992,6 +992,43 @@ fn a_mark_no_walk_came_to_leaves_nothing_known_of_its_node() {
     assert_eq!(labels(&run), ["speaks", "other", "beside"]);
 }
 
+/// The nodes above such a mark are known by nothing either: a group none of
+/// whose children said anything is described again when one of them does.
+#[test]
+fn a_mark_no_walk_came_to_leaves_nothing_known_of_the_nodes_above_it() {
+    let silent = |name| box_node(SemanticsLeaf::new(10.0)).label(name);
+    let mut run = page([
+        box_node(SemanticsContainer::default().with_boundary())
+            .label("panel")
+            .child(
+                box_node(SemanticsContainer::default())
+                    .child(silent("first"))
+                    .child(silent("second")),
+            )
+            .child(leaf("other")),
+        leaf("beside"),
+    ]);
+    // Once more, so that what stands under the panel is known.
+    relabel(&mut run, "other", "other");
+    run.pump();
+    assert_eq!(labels(&run), ["other", "beside"]);
+
+    edit_container(&mut run, "panel", |panel| panel.excludes_subtree = true);
+    run.pump();
+    let first = run.id("first");
+    edit_render_object::<SemanticsLeaf, _>(run.owner_mut(), first, |leaf| {
+        leaf.label = Some("speaks");
+        leaf.boundary = true;
+    });
+    run.owner_mut().mark_needs_semantics(first);
+    run.pump();
+    assert_eq!(labels(&run), ["beside"]);
+
+    edit_container(&mut run, "panel", |panel| panel.excludes_subtree = false);
+    run.pump();
+    assert_eq!(labels(&run), ["speaks", "other", "beside"]);
+}
+
 #[test]
 fn a_control_its_annotation_can_name_now_takes_the_name() {
     let annotation = || {
@@ -1234,4 +1271,61 @@ fn a_child_whose_layout_failed_is_described_again() {
     });
     run.pump();
     assert_eq!(labels(&run), ["second", "beside"]);
+}
+
+/// Runs `edit` with a host that fails to wake: the edit is made, and its panic
+/// is the caller's.
+#[track_caller]
+fn while_the_host_fails_to_wake(run: &mut FrameRun, edit: impl FnOnce(&mut FrameRun)) {
+    run.owner_mut()
+        .set_on_need_visual_update(|| panic!("the host failed to wake"));
+    let failure = flui_foundation::panic::catch(|| edit(run));
+    assert!(failure.is_err(), "the host's panic is the caller's");
+    run.owner_mut().set_on_need_visual_update(|| {});
+}
+
+/// An update marks its node for paint and for semantics. The host is woken
+/// after both, so a wake that fails loses neither, and the node, which has its
+/// new place already, is described there by the next pass.
+#[test]
+fn an_update_whose_wake_failed_is_described_by_the_next_pass() {
+    let mut run = page([
+        box_node(RenderTransform::new(Matrix4::IDENTITY))
+            .label("moved")
+            .child(leaf("a")),
+        leaf("b"),
+    ]);
+    let (_, before) = published(&run, "a");
+
+    while_the_host_fails_to_wake(&mut run, |run| {
+        move_to(run, "moved", Matrix4::translation(30.0, 0.0, 0.0));
+    });
+    relabel(&mut run, "b", "edited");
+    run.pump();
+    let (_, after) = published(&run, "a");
+    assert_eq!(after, before.translate_offset(Offset::new(30.0, 0.0)));
+    assert_eq!(labels(&run), ["a", "edited"]);
+}
+
+/// A child that changes parents marks both, and a host that fails to wake
+/// costs the one it left nothing.
+#[test]
+fn a_child_whose_move_failed_to_wake_the_host_leaves_its_old_parent() {
+    let moves: [fn(&mut FrameRun, [RenderId; 5]); 3] = [
+        |run, [_, b, b1, b2, a1]| {
+            run.owner_mut().set_render_children(b, &[b1, b2, a1]);
+        },
+        |run, [_, b, b1, b2, a1]| {
+            run.owner_mut()
+                .edit_render_children(|edit| edit.set_children(b, &[b1, b2, a1]));
+        },
+        |run, [_, b, _, _, a1]| run.owner_mut().adopt_render_child(b, a1),
+    ];
+    for change in moves {
+        let mut run = page([group("a", ["a1", "a2"]), group("b", ["b1", "b2"])]);
+        let ids = ["a", "b", "b1", "b2", "a1"].map(|name| run.id(name));
+        while_the_host_fails_to_wake(&mut run, |run| change(run, ids));
+        run.pump();
+        assert_eq!(labels(&run), ["a2", "b1", "b2", "a1"]);
+    }
 }

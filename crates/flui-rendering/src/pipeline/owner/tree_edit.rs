@@ -37,10 +37,8 @@ impl PipelineOwner {
         if !update.changed {
             return false;
         }
-        self.apply_render_update_impact(parent, MEMBERSHIP_IMPACT);
-        for donor in update.donors {
-            self.apply_render_update_impact(donor, MEMBERSHIP_IMPACT);
-        }
+        let changed = std::iter::once(parent).chain(update.donors);
+        self.apply_render_update_impacts(changed.map(|id| (id, MEMBERSHIP_IMPACT)));
         true
     }
 
@@ -65,17 +63,15 @@ impl PipelineOwner {
         };
         let output = edit(&mut batch);
         marks.merge();
-        for &(parent, membership) in &marks.parents {
-            if !self.render_tree.contains(parent) {
-                continue;
-            }
+        // A parent that is gone by now has nothing to mark.
+        self.apply_render_update_impacts(marks.parents.iter().map(|&(parent, membership)| {
             let impact = if membership {
                 MEMBERSHIP_IMPACT
             } else {
                 RenderUpdateImpact::LAYOUT
             };
-            self.apply_render_update_impact(parent, impact);
-        }
+            (parent, impact)
+        }));
         marks.reset();
         self.child_edit_marks = marks;
         output
@@ -361,20 +357,13 @@ impl PipelineOwner {
             self.render_tree.drop_child(former_parent_id, child_id);
         }
         self.render_tree.adopt_child(parent_id, child_id);
-        if let Some(former_parent_id) = former_parent.filter(|id| *id != parent_id) {
-            self.note_render_child_membership_changed(former_parent_id);
-        }
-        self.note_render_child_membership_changed(parent_id);
+        let changed = former_parent.into_iter().chain([parent_id]);
+        self.apply_render_update_impacts(changed.map(|id| (id, MEMBERSHIP_IMPACT)));
     }
 
     /// Invalidates every parent phase whose output depends on child membership.
     pub(crate) fn note_render_child_membership_changed(&mut self, parent_id: RenderId) {
-        self.apply_render_update_impact(
-            parent_id,
-            RenderUpdateImpact::LAYOUT
-                | RenderUpdateImpact::COMPOSITING_BITS
-                | RenderUpdateImpact::SEMANTICS,
-        );
+        self.apply_render_update_impact(parent_id, MEMBERSHIP_IMPACT);
     }
 
     /// Record a pure sibling-order change. Membership and semantics content

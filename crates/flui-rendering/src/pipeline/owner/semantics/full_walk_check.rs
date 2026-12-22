@@ -15,8 +15,8 @@ use super::placing::{place, replace_tree};
 use super::regions::{AssemblyCallbacks, AssemblyRegions, RegionIdentities};
 use super::{Walk, assemble_semantics_tree, reconcile_collections};
 
-/// How far apart, in logical pixels, the two trees may put an edge: rounding, and the distance a
-/// node that came into reach is published from its place, for each node above it.
+/// How far apart, in logical pixels, the two trees may put an edge: rounding, which each node above
+/// it adds to.
 const TOLERANCE: f64 = 1.0 / 4096.0;
 
 /// Assembles the whole tree beside `owner`'s and compares what the two publish, in window
@@ -110,7 +110,8 @@ fn reveal_rect(owner: &SemanticsOwner, id: AccessibilityNodeId) -> Option<Rect<f
 }
 
 /// The nodes of `update` by their ids, each with its bounds in the window and no transform, and
-/// without the owner's announcers, which only the owner that publishes has.
+/// without what only the owner that publishes has: its announcers, and the flag of a node its adapter
+/// was told of anew (ADR-0483 §7).
 fn in_window_coordinates(update: TreeUpdate, announcers: &[NodeId]) -> Vec<(NodeId, Node)> {
     let root = update.tree.as_ref().map(|tree| tree.root);
     let mut nodes: FxHashMap<NodeId, Node> = update.nodes.into_iter().collect();
@@ -128,6 +129,7 @@ fn in_window_coordinates(update: TreeUpdate, announcers: &[NodeId]) -> Vec<(Node
             node.set_bounds(space.transform_rect_bbox(bounds));
         }
         node.clear_transform();
+        node.clear_is_page_breaking_object();
         let children: Vec<NodeId> = node
             .children()
             .iter()

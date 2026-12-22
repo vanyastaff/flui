@@ -196,7 +196,7 @@ pub struct PipelineOwner {
     /// Dirty-work scheduling subsystem: dirty sets, mid-phase side queue,
     /// phase-guard flags, and the wake-on-mark notifier clone.
     ///
-    /// Disjoint from `render_tree`, so `scheduler.mark_needs_layout(
+    /// Disjoint from `render_tree`, so `scheduler.commit_needs_layout(
     /// &mut self.render_tree, id)` compiles as a split borrow.
     scheduler: DirtyTracker,
 

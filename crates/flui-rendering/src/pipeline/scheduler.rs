@@ -10,10 +10,10 @@
 //!   holds its own clone for the callback setters; both share one notifier).
 //!
 //! **Correctness contract (the wake-on-mark invariant):**
-//! Every *new* queue entry admits one visual wake so a quiescent platform event
-//! loop can produce the frame. Canonical `commit_*` helpers complete numeric
-//! admission first; mark wrappers or the scoped owner then deliver an owned
-//! snapshot outside the notifier lock. A duplicate mark
+//! *New* queue entries admit a visual wake, one for all the marks of an update, so
+//! a quiescent platform event loop can produce the frame. Canonical `commit_*`
+//! helpers complete numeric admission first; mark wrappers or the scoped owner then
+//! deliver an owned snapshot outside the notifier lock. A duplicate mark
 //! (the frame is already scheduled) fires *no* second wake. Mid-phase marks
 //! (while a phase flag is set) route into the matching
 //! `mid_layout_marks` side queue and are drained back into `dirty` at phase
@@ -251,22 +251,11 @@ impl DirtyTracker {
     /// previously poisoned node earns another layout attempt exactly here.
     ///
     /// The walk is idempotent, and stops where an earlier walk already
-    /// settled the path (see [`Self::commit_needs_layout`]). Missing `RenderId`s
+    /// settled the path. Missing `RenderId`s
     /// (post-removal stale references) are silent no-ops.
     ///
-    /// Delivers a visual wake only after a new boundary entry is committed.
-    pub(super) fn mark_needs_layout(
-        &mut self,
-        tree: &mut RenderTree,
-        id: RenderId,
-        on_invalidated: &mut dyn FnMut(RenderId),
-    ) {
-        if self.commit_needs_layout(tree, id, on_invalidated) {
-            self.notify_visual_update();
-        }
-    }
-
-    /// Commit the complete invalidation walk without entering user code.
+    /// Runs no code of the host: `true` when a new boundary entry was queued,
+    /// which the caller has to wake a frame for.
     ///
     /// A walk stamps every node it passes with the current layout-walk
     /// epoch, and a later walk that reaches a stamped node stops there: the
@@ -694,16 +683,9 @@ impl DirtyTracker {
         target.push(DirtyNode::new(node_id, depth))
     }
 
-    /// Adds a node to the semantics dirty list.
-    ///
-    /// Routes via `is_assembling_semantics`. Fires the wake on a new entry only.
-    pub(super) fn add_node_needing_semantics(&mut self, node_id: RenderId, depth: usize) {
-        if self.commit_node_needing_semantics(node_id, depth) {
-            self.notify_visual_update();
-        }
-    }
-
-    /// Admit semantics work without invoking the presentation wake.
+    /// Adds a node to the semantics dirty list of the running phase, without
+    /// waking a frame: `true` for a new entry, which the caller has to wake one
+    /// for.
     pub(super) fn commit_node_needing_semantics(
         &mut self,
         node_id: RenderId,
@@ -1429,7 +1411,7 @@ mod tests {
     //
     // These tests need a tree with parent links, so we build one via
     // PipelineOwner's insert API. The walk logic lives in
-    // DirtyTracker::mark_needs_layout; the tests exercise it through the thin
+    // DirtyTracker::commit_needs_layout; the tests exercise it through the thin
     // forwarder `owner.mark_needs_layout` and verify results on
     // `owner.scheduler.dirty`.
     // =========================================================================

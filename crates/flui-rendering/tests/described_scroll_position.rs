@@ -241,3 +241,31 @@ fn listeners_hear_of_extents_whose_mark_failed_to_wake_the_host() {
     run.pump();
     assert_eq!(published(&run), (Some(0.0), Some(700.0)));
 }
+
+/// A write tells the nodes that describe the position first. Their mark can
+/// fail to wake the host, and the listeners, which lay out what scrolled, hear
+/// of the pixels all the same.
+#[test]
+fn listeners_hear_of_a_write_whose_mark_failed_to_wake_the_host() {
+    let (position, writer) = ScrollPosition::with_writer(0.0);
+    let mut run = scrolled(&position);
+    let heard = Rc::new(Cell::new([0, 0]));
+    let counts = |index: usize| -> Rc<dyn Fn()> {
+        let heard = Rc::clone(&heard);
+        Rc::new(move || {
+            let mut counts = heard.get();
+            counts[index] += 1;
+            heard.set(counts);
+        })
+    };
+    let _listening = position.listenable().listen(counts(0));
+    ViewportOffset::add_listener(&position, counts(1));
+
+    run.owner_mut()
+        .set_on_need_visual_update(|| panic!("the host failed to wake"));
+    let failure = flui_foundation::panic::catch(|| {
+        writer.set_pixels(40.0, OffsetWriteCause::UserInput);
+    });
+    assert!(failure.is_err(), "the host's panic is the caller's");
+    assert_eq!(heard.get(), [1, 1]);
+}
