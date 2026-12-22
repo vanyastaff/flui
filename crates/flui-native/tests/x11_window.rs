@@ -2603,6 +2603,11 @@ mod cases {
             .window
             .admit_and_apply(WindowCommand::SetMode(WindowMode::Fullscreen))
             .expect("openbox takes fullscreen");
+        // The window's request is on a connection of its own: were the pager's
+        // two sent before it was served, the server could serve them first.
+        until("the window manager to take fullscreen", || {
+            state_names(server, fixture.xid).contains(&"_NET_WM_STATE_FULLSCREEN".to_owned())
+        });
         // EWMH: action 1 adds, 0 removes; source 2 is a pager's request.
         for data in [[0, fullscreen, 0, 2, 0], [1, horizontal, vertical, 2, 0]] {
             server
