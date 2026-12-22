@@ -97,7 +97,7 @@ pub(crate) fn execute(
     ui::info(format!("Target device: {}", style(target.label()).cyan()))?;
     // A run that rebuilds on saves serves its reloads too (ADR-0401 §2): a desktop application,
     // an Android device or a browser, with hot reload.
-    let serves_reloads = hot_reload && !release;
+    let serves_reloads = hot_reload && !release && target.rebuilds_on_saves();
     let (agent, run_endpoint) = if agent {
         let (session, run_endpoint) = start_agent_session(
             &selected,
@@ -112,11 +112,16 @@ pub(crate) fn execute(
     };
     ui::emit(
         "run.start",
-        &serde_json::json!({ "device": target.id(), "mode": mode, "hot_reload": hot_reload && !release }),
+        &serde_json::json!({ "device": target.id(), "mode": mode, "hot_reload": serves_reloads }),
     );
 
     if let Target::IosSimulator(udid) = &target {
-        return super::ios::run(udid, release, profile.as_deref());
+        let result = super::ios::run(udid, release, profile.as_deref(), agent.as_ref());
+        ui::emit(
+            "run.stop",
+            &serde_json::json!({ "interrupted": matches!(result, Err(CliError::Interrupted)) }),
+        );
+        return result;
     }
 
     // The overlay is the agent's, which a build keeps only with debug assertions: `dev`'s.
@@ -326,12 +331,14 @@ fn serve_reloads(session: &mut Session, watches_process: bool) -> CliResult<Opti
     Ok(Some(endpoint))
 }
 
-/// What `--agent` needs before anything is built: this desktop, an Android
-/// device or a browser with a remote protocol of its own, and an application.
-/// Then the session (endpoint, token, session file) it will launch the app
-/// with; an Android app's endpoint is an abstract socket that `adb forward`
-/// carries a loopback port to, a page's app's a global this command reaches
-/// through the browser. A debug build serves the agent as it is; a profile
+/// What `--agent` needs before anything is built: this desktop, an iOS
+/// Simulator, an Android device or a browser with a remote protocol of its
+/// own, and an application. Then the session (endpoint, token, session file)
+/// it will launch the app with; an Android app's endpoint is an abstract
+/// socket that `adb forward` carries a loopback port to, a page's app's a
+/// global this command reaches through the browser, and a simulator's app
+/// binds the desktop's Unix socket, since it runs on the Mac's own file
+/// system. A debug build serves the agent as it is; a profile
 /// without debug assertions builds with the `driver` feature. A run that `serves_reloads` names its
 /// run endpoint in the file before `run.agent.ready` reports it.
 fn start_agent_session(
@@ -349,15 +356,6 @@ fn start_agent_session(
             reason: "it has no remote protocol of its own (WebDriver BiDi or the DevTools \
                      protocol) to reach the page through; run it in Firefox, Chrome, Chromium \
                      or Edge (docs/gaps.md#the-driver-agent-cannot-reach-a-page-in-safari)"
-                .into(),
-        });
-    }
-    if let Target::IosSimulator(_) = target {
-        return Err(CliError::Unsupported {
-            what: format!("`flui run --agent` on {}", target.label()),
-            reason: "the iOS run launches the app once through `simctl` and carries no agent \
-                     endpoint to it; run it on this desktop, an Android device or a browser \
-                     (docs/gaps.md#the-driver-agent-cannot-reach-an-app-in-the-ios-simulator)"
                 .into(),
         });
     }
@@ -593,6 +591,12 @@ impl Target {
         matches!(self, Self::Host)
     }
 
+    /// Whether a run on it can rebuild and reload the app on saves: everywhere but the iOS
+    /// Simulator, whose run builds and launches the app once.
+    const fn rebuilds_on_saves(&self) -> bool {
+        !matches!(self, Self::IosSimulator(_))
+    }
+
     fn id(&self) -> String {
         match self {
             Self::Host => host_device_id(),
@@ -818,9 +822,15 @@ fn run_once(
     with_asset_root(&mut cmd, &root);
 
     ui::step("Building and running...")?;
+    run_to_exit(cmd, "Failed to spawn application")
+}
+
+/// Start `cmd`, whose process lives as long as the app, and wait for it: `run.app.start`, its
+/// output, then `run.app.exit`, or `run.app.stop` once Ctrl-C ended it.
+pub(super) fn run_to_exit(cmd: Command, failure: &str) -> CliResult<()> {
     let interrupted = install_interrupt_flag();
     // No `app.process`: this run ends with the app, and serves no run endpoint.
-    let mut child = spawn_child(cmd, "Failed to spawn application", None)?;
+    let mut child = spawn_child(cmd, failure, None)?;
     announce_started(&child, "Application started");
     loop {
         // The flag first: on a terminal Ctrl-C reaches the whole foreground

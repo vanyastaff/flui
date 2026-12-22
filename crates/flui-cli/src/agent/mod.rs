@@ -375,6 +375,14 @@ impl Session {
             .env(TOKEN_ENV, &self.credentials.token);
     }
 
+    /// Gives `cmd` (the `simctl launch` that starts the app on an iOS
+    /// Simulator) the endpoint and token as the app's own environment:
+    /// `simctl` hands the app each `SIMCTL_CHILD_` variable without the prefix.
+    pub(crate) fn apply_to_simulator(&self, cmd: &mut Command) {
+        cmd.env(format!("SIMCTL_CHILD_{ENDPOINT_ENV}"), &self.app_endpoint)
+            .env(format!("SIMCTL_CHILD_{TOKEN_ENV}"), &self.credentials.token);
+    }
+
     /// The `am start` arguments that hand an Android app the endpoint and the
     /// token as the launching intent's string extras.
     pub(crate) fn intent_extras(&self) -> [&str; 6] {

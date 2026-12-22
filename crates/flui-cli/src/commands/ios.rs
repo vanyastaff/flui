@@ -1,4 +1,5 @@
 //! Native simulator selection and one-shot application launch.
+use crate::agent::Session;
 use crate::build::{AppBundle, BuildUnit, BuilderContextBuilder, IosBuilder, Platform, Profile};
 use crate::error::{CliError, CliResult, ResultExt};
 use crate::proc;
@@ -194,7 +195,12 @@ pub(super) fn check_runtime(simulator: &Simulator, app: &Path) -> CliResult<()> 
     }
     Ok(())
 }
-pub(super) fn run(udid: &str, release: bool, profile: Option<&str>) -> CliResult<()> {
+pub(super) fn run(
+    udid: &str,
+    release: bool,
+    profile: Option<&str>,
+    agent: Option<&Session>,
+) -> CliResult<()> {
     if profile.is_some_and(|profile| profile != "debug" && profile != "release") {
         return Err(invalid("iOS run supports debug/release profiles only"));
     }
@@ -204,6 +210,7 @@ pub(super) fn run(udid: &str, release: bool, profile: Option<&str>) -> CliResult
     let floors = crate::config::project_floors(&root)?;
     let mut context = BuilderContextBuilder::new(root)
         .floors(floors)
+        .agent_driver(agent.and_then(Session::driver_feature).map(str::to_owned))
         .platform(Platform::Ios {
             targets: vec![simulator.triple.clone()],
         })
@@ -226,12 +233,19 @@ pub(super) fn run(udid: &str, release: bool, profile: Option<&str>) -> CliResult
     let identifier = info["CFBundleIdentifier"]
         .as_str()
         .ok_or_else(|| invalid("missing bundle identifier"))?;
-    let output = install_and_launch(
+    install(
         &simulator.udid,
         &delivered.app_binary,
         identifier,
         simctl,
         plist,
+    )?;
+    if let Some(session) = agent {
+        return follow_with_agent(&simulator.udid, identifier, session);
+    }
+    let output = simctl(
+        &["launch", &simulator.udid, identifier],
+        Duration::from_secs(30),
     )?;
     crate::ui::success(format!(
         "Launched {identifier} on {}: {}",
@@ -244,13 +258,46 @@ pub(super) fn run(udid: &str, release: bool, profile: Option<&str>) -> CliResult
     Ok(())
 }
 
-fn install_and_launch(
+/// Start the installed app with `session`'s endpoint and token and stay with it, since the
+/// session goes when the command does: the app's output, then its exit, or Ctrl-C ending it.
+fn follow_with_agent(udid: &str, identifier: &str, session: &Session) -> CliResult<()> {
+    session.clear_endpoint();
+    let followed = super::run::run_to_exit(
+        attached_launch(udid, identifier, session),
+        "Could not launch the application on the simulator",
+    );
+    // `simctl` ending does not end the app, and an app left running keeps an agent whose
+    // socket the session removed. One that already exited is refused here, which is no failure.
+    if let Err(error) = simctl(&["terminate", udid, identifier], Duration::from_secs(30)) {
+        crate::ui::debug(format!("the application was not running: {error}"));
+    }
+    followed
+}
+
+/// `simctl launch` that stays until the app exits, with the app's output as its own. A copy
+/// of the app already running is ended first: `simctl` would bring it forward with the
+/// environment it was started with, and no agent.
+fn attached_launch(udid: &str, identifier: &str, session: &Session) -> Command {
+    let mut command = Command::new("xcrun");
+    command.args([
+        "simctl",
+        "launch",
+        "--console",
+        "--terminate-running-process",
+        udid,
+        identifier,
+    ]);
+    session.apply_to_simulator(&mut command);
+    command
+}
+
+fn install(
     udid: &str,
     app: &Path,
     identifier: &str,
     mut command: impl FnMut(&[&str], Duration) -> CliResult<Vec<u8>>,
     inspect: impl Fn(&Path) -> CliResult<serde_json::Value>,
-) -> CliResult<Vec<u8>> {
+) -> CliResult<()> {
     let app = app
         .to_str()
         .ok_or_else(|| invalid("application path must be UTF-8"))?;
@@ -267,5 +314,48 @@ fn install_and_launch(
             "installed application identity does not match the staged bundle",
         ));
     }
-    command(&["launch", udid, identifier], Duration::from_secs(30))
+    Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::ffi::OsStr;
+
+    use super::attached_launch;
+    use crate::agent::Session;
+
+    /// The launch hands the app the session's endpoint and token in `simctl`'s spelling for
+    /// the child's environment, and replaces a copy already running, which has neither.
+    #[test]
+    fn the_simulators_app_is_launched_afresh_with_the_sessions_endpoint_and_token() {
+        let session = Session::create_unlisted().expect("a session opens");
+        let command = attached_launch("UDID", "com.example.app", &session);
+
+        assert_eq!(command.get_program(), "xcrun");
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            [
+                "simctl",
+                "launch",
+                "--console",
+                "--terminate-running-process",
+                "UDID",
+                "com.example.app"
+            ]
+        );
+        let given = |name: &str| {
+            command
+                .get_envs()
+                .find(|(key, _)| *key == OsStr::new(name))
+                .and_then(|(_, value)| value)
+        };
+        assert_eq!(
+            given("SIMCTL_CHILD_FLUI_AGENT_ENDPOINT"),
+            Some(OsStr::new(session.app_endpoint()))
+        );
+        assert_eq!(
+            given("SIMCTL_CHILD_FLUI_AGENT_TOKEN"),
+            Some(OsStr::new(&session.credentials().token))
+        );
+    }
 }
