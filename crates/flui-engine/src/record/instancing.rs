@@ -715,6 +715,8 @@ pub(crate) struct TextureInstance {
     /// anisotropic samples) or `4` (the nearest straight mip-0 texel, premultiplied). Bit 3
     /// over mode `2` or `3` ([`Self::with_bicubic_magnification`]) reads the Mitchell cubic of
     /// level zero where the draw magnifies along both axes (`FilterQuality::High`, ADR-0457 §1).
+    /// From bit 8 up mode `3` carries the texture's level count, which GLSL ES 3.0 and WebGL2
+    /// have no query for ([`Self::with_hardware_straight_source`]).
     pub clip_and_mode: [u32; 2],
 
     /// Source sub-rectangle clamp bounds `[u_min, v_min, u_max, v_max]` in texture UVs.
@@ -726,9 +728,10 @@ pub(crate) struct TextureInstance {
 
 static_assertions::const_assert_eq!(std::mem::size_of::<TextureInstance>(), 80);
 
-/// `SOURCE_BICUBIC` and `SOURCE_MODE_MASK` of `texture_instanced.wgsl`.
+/// The constants of the same names in `texture_instanced.wgsl`.
 const SOURCE_BICUBIC: u32 = 8;
 const SOURCE_MODE_MASK: u32 = 7;
+const SOURCE_LEVELS_SHIFT: u32 = 8;
 
 impl TextureInstance {
     /// Attach a segment `ClipTable` slot index (`0` = unclipped).
@@ -768,10 +771,11 @@ impl TextureInstance {
 
     /// Multi-level straight-alpha sources (mipmapped `Rgba8Unorm`/`Rgba16Float` pyramids and
     /// block-compressed `KTX2` textures, drawn at `Medium` or `High`) filter premultiplied
-    /// taps trilinearly across uncontaminated mip levels with up to 4x anisotropy.
+    /// taps trilinearly across the uncontaminated ones of the texture's `levels` mip levels,
+    /// with up to 4x anisotropy.
     #[must_use]
-    pub(crate) fn with_hardware_straight_source(self) -> Self {
-        self.with_straight_source(3)
+    pub(crate) fn with_hardware_straight_source(self, levels: u32) -> Self {
+        self.with_straight_source(3 | (levels << SOURCE_LEVELS_SHIFT))
     }
 
     /// Straight sources read at their nearest level-zero texel
@@ -1454,5 +1458,22 @@ impl<T> InstanceBatch<T> {
 impl<T> Default for InstanceBatch<T> {
     fn default() -> Self {
         Self::new(1024) // Default: 1024 instances per batch
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SOURCE_BICUBIC, SOURCE_LEVELS_SHIFT, SOURCE_MODE_MASK};
+    use crate::shaders::{TEXTURE_INSTANCED, wgsl_u32_const};
+
+    #[test]
+    fn the_source_mode_packs_where_the_texture_shader_unpacks() {
+        for (name, value) in [
+            ("SOURCE_BICUBIC", SOURCE_BICUBIC),
+            ("SOURCE_MODE_MASK", SOURCE_MODE_MASK),
+            ("SOURCE_LEVELS_SHIFT", SOURCE_LEVELS_SHIFT),
+        ] {
+            assert_eq!(wgsl_u32_const(TEXTURE_INSTANCED, name), value, "{name}");
+        }
     }
 }

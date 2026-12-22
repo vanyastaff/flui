@@ -66,10 +66,13 @@ fn request_test_adapter() -> Result<wgpu::Adapter, wgpu::RequestAdapterError> {
     }))
 }
 
+/// The device asks for no limit the adapter lacks, as the engine's own request
+/// does: a GLES 3.0 adapter has fewer storage buffers than wgpu's default.
 #[cfg(feature = "testing")]
 fn request_device(adapter: &wgpu::Adapter, label: &str) -> (wgpu::Device, wgpu::Queue) {
     pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some(label),
+        required_limits: wgpu::Limits::default().or_worse_values_from(&adapter.limits()),
         ..Default::default()
     }))
     .expect("GPU device creation succeeded when adapter was found")

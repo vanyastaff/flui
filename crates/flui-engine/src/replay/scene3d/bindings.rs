@@ -53,7 +53,7 @@ pub(super) struct BindGroupCache {
     /// one per shadow view a scene binds (the shadow map and its stand-in).
     scene: SmallVec<[(wgpu::Buffer, wgpu::TextureView, wgpu::BindGroup); 2]>,
     materials: FxHashMap<MaterialBinding, CachedMaterial>,
-    /// The WBOIT resolve group over the accumulation and revealage views.
+    /// The WBOIT resolve group over the accumulation and weight views.
     wboit_resolve: Option<(wgpu::TextureView, wgpu::TextureView, wgpu::BindGroup)>,
     /// Bind groups created, for the tests that hold a warm frame at none.
     created: u64,
@@ -224,17 +224,17 @@ impl BindGroupCache {
         group
     }
 
-    /// The WBOIT resolve group over the accumulation and revealage views.
+    /// The WBOIT resolve group over the accumulation and weight views.
     pub(super) fn wboit_resolve(
         &mut self,
         device: &wgpu::Device,
         layouts: &GroupLayouts<'_>,
         accum: &wgpu::TextureView,
-        reveal: &wgpu::TextureView,
+        weight: &wgpu::TextureView,
     ) -> wgpu::BindGroup {
-        if let Some((cached_accum, cached_reveal, group)) = &self.wboit_resolve
+        if let Some((cached_accum, cached_weight, group)) = &self.wboit_resolve
             && cached_accum == accum
-            && cached_reveal == reveal
+            && cached_weight == weight
         {
             return group.clone();
         }
@@ -250,12 +250,12 @@ impl BindGroupCache {
                     },
                     wgpu::BindGroupEntry {
                         binding: 1,
-                        resource: wgpu::BindingResource::TextureView(reveal),
+                        resource: wgpu::BindingResource::TextureView(weight),
                     },
                 ],
             },
         );
-        self.wboit_resolve = Some((accum.clone(), reveal.clone(), group.clone()));
+        self.wboit_resolve = Some((accum.clone(), weight.clone(), group.clone()));
         group
     }
 
