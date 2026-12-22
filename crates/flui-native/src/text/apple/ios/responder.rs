@@ -829,8 +829,8 @@ impl TextInputView {
 
     /// The position `by` units from `from`, if it lies in the document.
     fn moved(&self, from: Utf16Offset, by: NSInteger) -> Option<Retained<UITextPosition>> {
-        let to = Utf16Offset::new(from.get().checked_add_signed(by)?);
-        (to <= self.end()).then(|| positions::position(self.mtm(), to))
+        let to = self.client().moved(from, by)?;
+        Some(positions::position(self.mtm(), to))
     }
 
     /// The scalar before or after `at`, read from the field's store.
