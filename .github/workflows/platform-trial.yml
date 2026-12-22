@@ -32,6 +32,36 @@ env:
   DESKTOP_SCENARIOS: "test(=cli_live_agent::an_agent_presses_the_counter_on_a_live_device) | test(=cli_live_agent::an_edited_counter_keeps_its_count_across_two_images) | test(=cli_live_agent::the_dylib_of_every_official_package_fits_a_windows_dll) | test(=cli_live_agent::the_acceptance_app_builds_and_answers_on_the_desktop) | test(=cli_live_agent::an_agent_drives_the_acceptance_app_on_the_desktop) | test(=cli_live_agent::the_acceptance_app_records_its_frame_times)"
 
 jobs:
+  # The whole readback set on the WARP of the runner's Windows, with the shaders optimised as a
+  # release build has them, to set beside the nightly's parts on the NuGet WARP.
+  warp:
+    name: windows-latest (GPU readback on the system's WARP, optimised shaders)
+    runs-on: windows-latest
+    timeout-minutes: 200
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust
+        uses: ./.github/actions/rust-toolchain
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        with:
+          tool: cargo-nextest@0.9
+
+      - name: GPU readbacks on dx12
+        timeout-minutes: 180
+        env:
+          FLUI_REQUIRE_GPU: "1"
+          WGPU_BACKEND: dx12
+          WGPU_DEBUG: "0"
+        run: |
+          cargo nextest run -p flui-engine --features testing --lib --test painter_warm_path_allocation \
+            --locked --no-fail-fast --test-threads 1
+
   desktop:
     name: ${{ matrix.os }} (flui-native)
     runs-on: ${{ matrix.os }}

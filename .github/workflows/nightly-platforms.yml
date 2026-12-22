@@ -264,6 +264,9 @@ jobs:
         env:
           FLUI_REQUIRE_GPU: "1"
           WGPU_BACKEND: ${{ matrix.gpu }}
+          # Direct3D 12 draws with the shaders a release build has: in a debug build wgpu asks
+          # FXC for no optimization, and WARP runs that code many times slower.
+          WGPU_DEBUG: ${{ matrix.gpu == 'dx12' && '0' || '1' }}
           PART: ${{ matrix.part }}
         run: |
           status=0
