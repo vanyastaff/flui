@@ -368,7 +368,8 @@ mod tests {
     fn each_abi_is_named_once() {
         let abis = crate::build::android::ABIS;
         let once = native_libraries(abis.into_iter()).expect("every ABI has an alias");
-        let twice = native_libraries(abis.into_iter().chain(abis)).expect("the same ABIs");
+        let twice =
+            native_libraries(abis.into_iter().flat_map(|abi| [abi; 2])).expect("the same ABIs");
         assert_eq!(once, twice);
         assert!(native_libraries(["mips"].into_iter()).is_err());
     }
@@ -499,7 +500,7 @@ mod tests {
             "sdk/build-tools/36.0.0/aapt2",
             "case \"$*\" in *' --proto-format --output-to-dir') ;; *) exit 3 ;; esac\n\
              while [ \"$1\" != -o ]; do shift; done\n\
-             rmdir \"$2\" && mkdir \"$2\"\n\
+             rmdir \"$2\"\nmkdir \"$2\"\n\
              echo manifest > \"$2/AndroidManifest.xml\"; echo table > \"$2/resources.pb\"",
         );
         tool("sdk/build-tools/36.0.0/zipalign", "exit 1");

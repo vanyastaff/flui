@@ -200,7 +200,9 @@ mod tests {
             Duration::from_secs(5),
         );
         let Err(BuildError::CommandFailed {
-            command, stderr, ..
+            command,
+            exit_code: -1,
+            stderr,
         }) = refused
         else {
             panic!("the tool is not there: {refused:?}");
