@@ -116,6 +116,25 @@ fn many_sided(corners: u32) -> Path {
     path
 }
 
+/// A grid of `side` by `side` squares from (-40, -40) on, each 0.75 wide and 1.25 from the next.
+/// Its corners are at quarter pixels, an eighth of a pixel from every sample, so no rounding of a
+/// vertex moves a sample across an edge.
+fn grid_of_squares(side: u16) -> Path {
+    let mut path = Path::new();
+    for row in 0..side {
+        for column in 0..side {
+            let left = f64::from(column) * 1.25 - 40.0;
+            let top = f64::from(row) * 1.25 - 40.0;
+            path.move_to(Point::new(left, top));
+            path.line_to(Point::new(left + 0.75, top));
+            path.line_to(Point::new(left + 0.75, top + 0.75));
+            path.line_to(Point::new(left, top + 0.75));
+            path.close();
+        }
+    }
+    path
+}
+
 /// `shape` with one GPU's weights, so a case takes the same rects on each.
 fn pinned(shape: EdgeShape) -> EdgePolicy {
     EdgePolicy {
@@ -471,7 +490,7 @@ fn a_dense_path_is_bounded_once_its_mesh_is_resident() {
     let Some(mut bench) = Bench::new("edge rects of a dense path") else {
         return;
     };
-    let path = many_sided(10_000);
+    let path = grid_of_squares(65);
     let draw = |painter: &mut FramePainter| {
         painter.save();
         painter.translate(Offset::new(100.0, 100.0));

@@ -98,6 +98,11 @@ store of the target, and WebGPU and GLES do not say. It also stays for:
 - Neutral, because a rotated image quad takes the sample mask's coverage at its edge only where it
   crosses a rect; outside, it is drawn as in a pass without a path.
 - Neutral, because a gradient's dither pattern starts at a rect's corner inside it, within 1/255.
+- Neutral, because a rect places its vertices from its own corner, where `f32` rounds them apart from
+  the whole target's: a vertex at the boundary of two subpixel steps may take the other one, which
+  can move a sample. On lavapipe one edge pixel of 43 464 differed, by 13/255, over a triangle and
+  circles of 300, 2 000 and 10 000 corners drawn in 60 places each. It was on the last circle, whose
+  corners are 0.025 px apart.
 
 ### Confirmation
 
@@ -155,8 +160,8 @@ store of the target, and WebGPU and GLES do not say. It also stays for:
 
 ### 3. Up to four rects, or the whole target
 
-- Good, because it draws the same pixels, with no new pipeline and no new resource: the partial
-  frame's rect pass serves it.
+- Good, because it draws the whole target's pixels, but for the rounding of a vertex, with no new
+  pipeline and no new resource: the partial frame's rect pass serves it.
 - Bad, because it carries a price that has to be measured.
 
 ### 4. An atlas of small paths
