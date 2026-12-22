@@ -17,4 +17,5 @@ Colours: `#12343B` background, `#FFF4E6`, `#F2A541` and `#23787A` plates, `#5FA8
 
 Copies rendered from these files: the default logos of a Windows package
 (`crates/flui-cli/src/templates/windows/`), the book's favicon (`book/theme/`) and the gallery's
-`examples/gallery/assets/flui-icon.png`. A change to the icon renders them again.
+`examples/gallery/assets/flui-icon.png`. A change to the icon renders them again; a package logo is
+a 64-colour PNG under 4 KB, since every package without its own logos carries it.
