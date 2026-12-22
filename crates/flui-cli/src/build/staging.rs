@@ -342,6 +342,14 @@ impl Publication {
         self.runner.run(program, args)
     }
 
+    /// Give each tool run from now on up to `deadline`: one that waits for a
+    /// service outlasts [`TOOL_DEADLINE`].
+    // Only the macOS bundle publication waits for one.
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) fn allow(&mut self, deadline: Duration) {
+        self.runner.deadline = deadline;
+    }
+
     fn check_cancel(&self) -> BuildResult<()> {
         if self.cancel.as_ref().is_some_and(CancelToken::is_cancelled) {
             Err(cancelled())

@@ -224,6 +224,10 @@ pub(crate) enum CliError {
     #[error(transparent)]
     AppFloor(#[from] crate::build::app_floor::AppFloorError),
 
+    /// App Store Connect did not take what was uploaded.
+    #[error(transparent)]
+    AppStore(#[from] crate::app_store::Error),
+
     /// Build system error.
     #[error("build failed")]
     Build(#[from] crate::build::error::BuildError),

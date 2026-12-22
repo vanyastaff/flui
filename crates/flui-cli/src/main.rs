@@ -51,12 +51,14 @@ const STYLES: Styles = Styles::styled()
 
 mod agent;
 mod app_id;
+mod app_store;
 mod build;
 mod commands;
 mod config;
 mod declarations;
 mod dependency_skills;
 mod error;
+mod https;
 mod output_lines;
 mod proc;
 mod runner;
@@ -332,6 +334,11 @@ enum Commands {
         #[arg(long)]
         dry_run: bool,
 
+        /// macOS: have Apple notarise the signed .app, so that a downloaded copy
+        /// opens, with the API key [app_store] in flui.toml names
+        #[arg(long)]
+        notarize: bool,
+
         /// Windows: package the application as MSIX, its identity from flui.toml
         #[arg(long)]
         msix: bool,
@@ -474,6 +481,25 @@ enum Commands {
     Perf {
         #[command(subcommand)]
         subcommand: PerfSubcommand,
+    },
+
+    /// Upload a built application to its store
+    ///
+    /// `flui upload ios` hands the `.ipa` of `flui build ios --release --ipa`
+    /// to App Store Connect, from any host, with the API key `[app_store]` in
+    /// `flui.toml` names, and waits for App Store Connect to read it.
+    Upload {
+        /// The store's platform
+        #[arg(value_enum)]
+        target: UploadTarget,
+
+        /// The archive (default: the one the last build left)
+        #[arg(value_name = "FILE")]
+        archive: Option<PathBuf>,
+
+        /// Return once the archive is sent, before App Store Connect has read it
+        #[arg(long)]
+        no_wait: bool,
     },
 
     /// Clean build artifacts
@@ -727,6 +753,13 @@ impl Display for Platform {
     }
 }
 
+/// The stores `flui upload` hands an application to, by platform.
+#[derive(Clone, Copy, ValueEnum, Debug, PartialEq, Eq)]
+enum UploadTarget {
+    /// App Store Connect: the App Store and TestFlight
+    Ios,
+}
+
 /// Build targets for the FLUI application.
 #[derive(Clone, Copy, ValueEnum, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum BuildTarget {
@@ -972,6 +1005,7 @@ fn main() {
             library,
             simulator,
             dry_run,
+            notarize,
             msix,
             ipa,
             aab,
@@ -985,6 +1019,7 @@ fn main() {
                 simulator,
                 unit,
                 dry_run,
+                notarize,
                 msix,
                 ipa,
                 aab,
@@ -1081,6 +1116,12 @@ fn main() {
                 github,
             }),
         },
+
+        Commands::Upload {
+            target: UploadTarget::Ios,
+            archive,
+            no_wait,
+        } => commands::upload::execute(archive, no_wait),
 
         Commands::Clean { deep, platform } => commands::clean::execute(deep, platform),
 

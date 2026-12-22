@@ -1,6 +1,6 @@
 use crate::BuildTarget;
 use crate::build::android::PackageFormats;
-use crate::build::apple_signing::{self, BundlePlan, BundlePlatform};
+use crate::build::apple_signing::{self, BundlePlan, BundlePlatform, Notary, Signature};
 use crate::build::error::BuildError;
 use crate::build::msix::{self, DeclaredPackage, Logo, LogoSource, ToolSearch};
 use crate::build::platform::{BuildUnit as CargoBuildUnit, BuilderContext};
@@ -69,6 +69,8 @@ pub(crate) struct BuildOptions {
     /// nested code they sign first is looked for; compile, stage and sign
     /// nothing.
     pub(crate) dry_run: bool,
+    /// macOS: have Apple notarise the signed bundle.
+    pub(crate) notarize: bool,
     /// Windows: package the application as MSIX.
     pub(crate) msix: bool,
     /// iOS: also make the `.ipa` App Store Connect takes.
@@ -130,7 +132,7 @@ impl BuildOptions {
 #[serde(untagged)]
 enum ArtifactSigning {
     Android(crate::build::android_signing::PackageSigning),
-    Apple(apple_signing::Signature),
+    Apple(Signature),
     Msix(msix::Signing),
 }
 
@@ -333,6 +335,21 @@ fn validate_options(target: BuildTarget, options: &BuildOptions) -> CliResult<()
              `flui build macos` take it: pass it with `flui build ios --dry-run` or `flui build \
              macos --dry-run`, not with `flui build {target}`"
         )));
+    }
+    if options.notarize {
+        if target != BuildTarget::Macos {
+            return Err(CliError::Usage(
+                "--notarize is a macOS-only option; pass it with `flui build macos --notarize`"
+                    .into(),
+            ));
+        }
+        if options.universal || options.dry_run {
+            return Err(CliError::Usage(
+                "--notarize sends a signed .app to Apple; --universal delivers a bare executable \
+                 and --dry-run builds none"
+                    .into(),
+            ));
+        }
     }
     if options.msix && target != BuildTarget::Windows {
         return Err(CliError::Usage(
@@ -770,7 +787,7 @@ fn unbundled_signing_remark(
 fn macos_artifact(
     path: PathBuf,
     size_bytes: u64,
-    staged: Option<apple_signing::Signature>,
+    staged: Option<Signature>,
     config: Option<&crate::config::FluiConfig>,
     universal: bool,
 ) -> Artifact {
@@ -785,7 +802,7 @@ fn macos_artifact(
         artifact
     };
     match unbundled_signing_remark(config, universal) {
-        Some(_) => artifact.signed(ArtifactSigning::Apple(apple_signing::Signature::Unsigned)),
+        Some(_) => artifact.signed(ArtifactSigning::Apple(Signature::Unsigned)),
         None => artifact,
     }
 }
@@ -963,6 +980,12 @@ fn build_specific_platform(
     if target == BuildTarget::Macos && options.universal {
         return build_macos_universal(options, output);
     }
+    if options.notarize && !cfg!(target_os = "macos") {
+        return Err(CliError::Unsupported {
+            what: "--notarize on this host".into(),
+            reason: "only a Mac stages and signs the .app that Apple notarises".into(),
+        });
+    }
 
     let target_triple = target.target_triple();
     let workspace_root = std::env::current_dir()?;
@@ -1018,7 +1041,16 @@ fn build_specific_platform(
             show_plan(&planned, &ctx.output_dir)?;
             return Ok(Vec::new());
         }
-        let signing = planned.plan.signing();
+        let signing = if options.notarize {
+            let account = config.as_ref().and_then(|config| config.app_store.as_ref());
+            ctx.notary = Some(
+                Notary::resolve(&planned.plan, account, &ctx.workspace_root)
+                    .map_err(BuildError::from)?,
+            );
+            Signature::Notarised
+        } else {
+            planned.plan.signing()
+        };
         ctx.apple_signing = Some(planned.plan);
         Some(signing)
     } else if target == BuildTarget::Macos
@@ -1057,7 +1089,11 @@ fn build_specific_platform(
         "build.phase",
         &serde_json::json!({ "name": "build_platform" }),
     );
-    spinner.start("Copying artifacts...");
+    spinner.start(if options.notarize {
+        "Signing, then waiting for Apple's notary service..."
+    } else {
+        "Copying artifacts..."
+    });
     let final_artifacts =
         DesktopBuilder::build_platform(&ctx, &artifacts).context("failed to copy artifacts")?;
 
@@ -1478,6 +1514,32 @@ mod tests {
         );
     }
 
+    /// `--notarize` is refused, naming the flag, for every target but the one
+    /// that delivers a signed `.app`, before any build work.
+    #[test]
+    fn only_a_mac_application_is_notarised() {
+        let options = |universal: bool, dry_run: bool| BuildOptions {
+            notarize: true,
+            universal,
+            dry_run,
+            ..BuildOptions::default()
+        };
+        assert!(validate_options(BuildTarget::Macos, &options(false, false)).is_ok());
+        for (target, options) in [
+            (BuildTarget::Ios, options(false, false)),
+            (BuildTarget::Windows, options(false, false)),
+            (BuildTarget::Desktop, options(false, false)),
+            (BuildTarget::Macos, options(true, false)),
+            (BuildTarget::Macos, options(false, true)),
+        ] {
+            let answer = validate_options(target, &options);
+            assert!(
+                matches!(&answer, Err(CliError::Usage(message)) if message.contains("--notarize")),
+                "{target}: {answer:?}"
+            );
+        }
+    }
+
     /// `--aab` and `--abi` are refused, naming the flag, for every platform but
     /// Android, and a bundle Google Play takes no update from, 32-bit
     /// libraries without the 64-bit ones, before any build work.
@@ -1546,6 +1608,11 @@ mod tests {
                 Signature::Signed,
                 "signed",
                 "signed with the application's certificate",
+            ),
+            (
+                Signature::Notarised,
+                "notarised",
+                "signed with the application's certificate and notarised",
             ),
             (Signature::AdHoc, "ad-hoc", "signed ad hoc"),
             (Signature::Unsigned, "unsigned", "unsigned"),

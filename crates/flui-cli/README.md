@@ -95,6 +95,7 @@ clones it. Inside the FLUI checkout, generate against the local source instead:
 | `flui perf record <file>` | Measure the frame times of an app started with `flui run --agent` until Enter or the end of input, and append them to a records file. See [Frame times across runs](#frame-times-across-runs). |
 | `flui perf trend <file>` | Judge a records file against the records of earlier runs and warn for a scenario slower than its history. See [Frame times across runs](#frame-times-across-runs). |
 | `flui build <platform>` | Build for `desktop`, `macos`, `windows`, `linux`, `ios`, `android` or `web`; prints every artifact with its size. `flui build android --aab` also makes the app bundle Google Play takes, and `flui build windows --msix` an MSIX package. |
+| `flui upload ios` | Hands an `.ipa` to App Store Connect from any host and waits for its verdict. See [Uploading to App Store Connect](#uploading-to-app-store-connect). |
 | `flui test` | `cargo test` over every target, past one that fails, with `--unit`, `--integration`, `--release`, and harness args after `--`. |
 | `flui analyze` | Lints the workspace's agent skills (`SKILL.md` under `.agents/skills`, `.claude/skills` and `skills` at the workspace root; a link to a directory is not followed, and a link target must stay inside its skill), then `cargo clippy --workspace --all-targets -D warnings` (`--pedantic`, `--fix`). `--skills <PATH>…` lints only the skills under those paths, and fails on a path that holds none. |
 | `flui skills sync` | Copies the agent skills the app's FLUI dependencies ship (`skills/<skill>/SKILL.md` beside a package's manifest; a FLUI package is one named `flui` or `flui-…`, or one depending on `flui` or `flui-sdk`) into `.agents/skills`, as `<package>-<skill>` where the skill is not named after its package, and removes the copies of packages the app no longer depends on. A copy holds a `.flui-dependency` file naming its package and version; a directory without one is the app's own and is never replaced. `flui analyze` fails on a copy that differs from what the app resolves now. |
@@ -388,6 +389,7 @@ both on the acceptance application (ADR-0396 §4).
 ```bash
 flui build desktop --release                # this machine's binary
 flui build macos --release                  # .app bundle on a Mac, signed with [signing.apple]
+flui build macos --release --notarize       # the same, notarised by Apple, so a downloaded copy opens
 flui build macos --universal                # arm64 + x86_64 binary fused with lipo (not bundled or signed)
 flui build ios --release --ipa              # the archive App Store Connect and TestFlight take
 flui build ios --simulator <UDID>           # native app for one simulator
@@ -592,7 +594,23 @@ flui build ios --dry-run
 flui build macos --dry-run --json
 ```
 
-Notarisation is not built.
+### Notarising a macOS application
+
+Gatekeeper opens a downloaded application only when Apple has notarised it. `flui build macos
+--release --notarize` sends the signed bundle to Apple's notary service with `notarytool`, waits for
+it (up to two hours; most bundles take minutes), and staples the ticket to the `.app` before it is
+published. A bundle the service refuses is not published, and the error lists what it found. It
+needs a Mac, a "Developer ID Application" certificate as `[signing.apple] identity`, and an API key:
+
+```toml
+[app_store]
+key = "signing/AuthKey_2X9R4HXF34.p8"            # relative to flui.toml
+key_id = "2X9R4HXF34"
+issuer = "57246542-96fe-1a63-e053-0824d011072a"  # absent for an individual key
+```
+
+The key is the one App Store Connect issues under Users and Access, Integrations; Apple gives its
+file once. Keep the file out of git: in CI, write it from a secret before the build.
 
 ### The archive for App Store Connect
 
@@ -604,8 +622,25 @@ one: a PNG of 1024x1024 pixels with no alpha channel, checked before the compile
 
 The App Store takes a bundle signed with a distribution certificate and an App Store profile. With
 any other signature, or none, the archive is still written and the build says that no store takes
-it. `--ipa` is refused with `--lib` and `--simulator`, which build nothing a device runs. Upload the
-archive with Apple's Transporter; `flui` has no upload of its own yet.
+it. `--ipa` is refused with `--lib` and `--simulator`, which build nothing a device runs.
+
+### Uploading to App Store Connect
+
+```bash
+flui upload ios                    # the .ipa the last `flui build ios --ipa` left
+flui upload ios dist/Notes.ipa     # or this one
+flui upload ios --no-wait          # return once it is sent
+```
+
+The upload speaks the App Store Connect API itself, with the key `[app_store]` names, so it runs on
+any host: build on a Mac, upload from a Linux job. The application must exist in the account; its
+bundle identifier and the build's numbers are read from the archive. What App Store Connect refuses
+of every archive (no signature, no profile, no icon, a Simulator build) is refused before a byte is
+sent. A part of the archive the network loses is sent again.
+
+Then the command waits up to an hour for App Store Connect to read the build and prints its
+warnings, or fails with its reasons. A build it takes is ready for TestFlight; submitting a version
+for review stays on the App Store Connect site.
 
 ## Checking the environment
 
