@@ -1,11 +1,17 @@
 //! A node that describes a scroll position is published with the position of the frame, whoever
-//! changed it: layout tells no listener, and nothing else in the frame touches the node.
+//! changed it. What layout changes there is not seen from the node: its own layout did not run, and
+//! the position's listeners hear of it after the frame. The position marks the node itself.
+
+use std::cell::Cell;
+use std::rc::Rc;
 
 use flui_foundation::Leaf;
 use flui_foundation::geometry::Size;
 use flui_foundation::{Subscription, inspect::Inspect};
+use flui_objects::RenderConstrainedBox;
 use flui_rendering::{
     RenderUpdateImpact,
+    constraints::BoxConstraints,
     context::BoxLayoutContext,
     parent_data::BoxParentData,
     pipeline::LocalRenderInvalidationHandle,
@@ -13,11 +19,13 @@ use flui_rendering::{
     traits::RenderBox,
     view::{OffsetWriteCause, ScrollPosition, ViewportLayout, ViewportOffset},
 };
+use flui_scheduler::__runtime::DriveFrame as _;
+use flui_scheduler::{OwnerFrame, PostFrameHandle, UpdateScheduler};
 use flui_semantics::SemanticsConfiguration;
 
 use crate::semantics_assembly::{SemanticsContainer, constraints};
 
-/// Describes a position as a scroll view's node does, and lays its child out at one size.
+/// Describes a position as a scroll view's node does.
 #[derive(Debug)]
 struct ScrollNode {
     position: ScrollPosition,
@@ -123,7 +131,11 @@ fn scrolled(position: &ScrollPosition) -> FrameRun {
             .child(
                 box_node(node)
                     .label("node")
-                    .child(box_node(viewport).label("viewport")),
+                    // Tight, so that the viewport lays out and nothing above it does.
+                    .child(
+                        box_node(RenderConstrainedBox::new(BoxConstraints::tight(Size::new(10.0, 10.0))))
+                            .child(box_node(viewport).label("viewport")),
+                    ),
             )
             .child(box_node(SemanticsContainer::default().with_boundary())),
     )
@@ -189,7 +201,7 @@ fn a_write_is_published_though_a_listener_of_it_panics() {
     let mut run = scrolled(&position);
     let _failing = position
         .listenable()
-        .listen(std::rc::Rc::new(|| panic!("listener failure")));
+        .listen(Rc::new(|| panic!("listener failure")));
 
     let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         writer.set_pixels(40.0, OffsetWriteCause::UserInput);
@@ -197,4 +209,35 @@ fn a_write_is_published_though_a_listener_of_it_panics() {
     assert!(failure.is_err(), "the listener's panic is the caller's");
     run.pump();
     assert_eq!(published(&run), (Some(40.0), Some(100.0)));
+}
+
+/// The mark wakes the host, which can fail. The listeners still hear of the extents, after the
+/// frame: no later layout proposes the same ones again.
+#[test]
+fn listeners_hear_of_extents_whose_mark_failed_to_wake_the_host() {
+    let mut position = ScrollPosition::fixed(0.0);
+    let mut run = scrolled(&position);
+    let scheduler = UpdateScheduler::new();
+    position.set_flush_handle(PostFrameHandle::new(&scheduler));
+    let heard = Rc::new(Cell::new(0));
+    let hears = Rc::clone(&heard);
+    let _listening = position
+        .listenable()
+        .listen(Rc::new(move || hears.set(hears.get() + 1)));
+
+    run.owner_mut()
+        .set_on_need_visual_update(|| panic!("the host failed to wake"));
+    let failure = flui_foundation::panic::catch(|| position.apply_content_dimensions(0.0, 700.0));
+    assert!(failure.is_err(), "the host's panic is the caller's");
+    assert_eq!(heard.get(), 0, "not before the frame is over");
+
+    OwnerFrame::try_new(&scheduler)
+        .expect("the scheduler has no live owner frame")
+        .drive_frame(flui_scheduler::Instant::now(), || {}, || {})
+        .expect("live owner frame");
+    assert_eq!(heard.get(), 1);
+
+    run.owner_mut().set_on_need_visual_update(|| {});
+    run.pump();
+    assert_eq!(published(&run), (Some(0.0), Some(700.0)));
 }

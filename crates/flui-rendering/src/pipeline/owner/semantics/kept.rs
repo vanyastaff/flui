@@ -17,6 +17,7 @@ use crate::storage::RenderNode;
 
 use super::clips::{Reach, SemanticsClips, edges_meet};
 use super::collections::Membership;
+use super::marks::MarkedPaths;
 use super::regions::{AssemblyRegions, SemanticsSource};
 use super::{
     Inherited, LastPass, SemanticsAssemblyContext, SemanticsChild, SemanticsFragment,
@@ -378,6 +379,9 @@ impl KeptSubtrees {
 
     /// Whether `child`, whose parent nothing changed about, contributes to it what it did:
     /// `fragments`, recorded in `now`, look from above as the nodes in `arena` do.
+    ///
+    /// A control an annotation above may name does not stand: whether it takes the name, which a new
+    /// role, state or identifier decides, is asked where the annotation is assembled.
     pub(super) fn stands(
         &self,
         child: ChildPlace<'_>,
@@ -388,7 +392,14 @@ impl KeptSubtrees {
         let Some(was) = self.records.get(&child.id) else {
             return false;
         };
-        was.blocks_previous_siblings == now.blocks_previous_siblings
+        let may_be_named = child.surroundings.context.may_be_named_above
+            && matches!(
+                fragments.nodes.as_slice(),
+                [SemanticsFragment::Formed(SemanticsChild::Built(control))]
+                    if control.config.names_a_control(true, false)
+            );
+        !may_be_named
+            && was.blocks_previous_siblings == now.blocks_previous_siblings
             && was.nodes.len() == now.nodes.len()
             && child
                 .surroundings
@@ -438,24 +449,36 @@ impl KeptSubtrees {
 
     /// Takes over what a pass recorded, in place of what was known of the nodes it walked:
     /// `arena` is the tree it left.
+    ///
+    /// The pass spends every mark, those it did not come to among them: nothing is known any more
+    /// of a marked node its parent presents to no one, or of what is above it there.
     pub(super) fn commit(
         &mut self,
         regions: &mut AssemblyRegions<'_>,
+        marks: &MarkedPaths,
         memberships: &FxHashMap<AccessibilityNodeId, Membership>,
         arena: &SemanticsTree,
     ) {
-        if !self.records.is_empty() {
-            for id in regions.visited.as_slice() {
-                self.records.remove(id);
+        let mut standing = Vec::with_capacity_in(regions.standing.nodes.len(), regions.built);
+        for &(id, at) in &regions.standing.nodes {
+            if let Some(mut record) = self.records.remove(&id)
+                && record.complete(at, arena, memberships)
+            {
+                standing.push((id, record));
             }
         }
-        for &(id, at) in &regions.standing.nodes {
-            if let Some(record) = self.records.get_mut(&id)
-                && !record.complete(at, arena, memberships)
+        if !self.records.is_empty() {
+            for id in regions
+                .visited
+                .as_slice()
+                .iter()
+                .copied()
+                .chain(marks.nodes())
             {
                 self.records.remove(&id);
             }
         }
+        self.records.extend(standing);
         let staged = std::mem::replace(&mut regions.staged, Vec::new_in(regions.built));
         self.records
             .extend(staged.into_iter().filter_map(|(id, mut record)| {

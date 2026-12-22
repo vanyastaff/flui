@@ -2,7 +2,7 @@
 //!
 //! The question: how long `run_semantics` takes end to end (the walk, the arena update and the
 //! flush it drives) when one leaf is marked, over pages of 7, 113 and 560 labeled branches of
-//! eight leaves each, and when the root moved, which has every subtree looked up and none walked.
+//! eight leaves each, and when the root is marked, which has every subtree looked up and none walked.
 //!
 //! The companion to flui-semantics' `publish_cost` bench, one layer up: that one measures the
 //! owner's flush (translate, diff, publish).

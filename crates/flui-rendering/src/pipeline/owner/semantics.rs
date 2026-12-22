@@ -209,7 +209,12 @@ impl PipelineOwner {
                     &self.semantics_regions,
                     &mut regions.hit_rects,
                 );
-                kept.commit(&mut regions, &memberships, owner.tree());
+                kept.commit(
+                    &mut regions,
+                    &self.semantics_regions.marks,
+                    &memberships,
+                    owner.tree(),
+                );
                 self.semantics_regions.kept = kept;
                 #[cfg(any(test, feature = "testing"))]
                 {
@@ -506,6 +511,9 @@ struct SemanticsAssemblyContext {
     /// forms none. Such a node is neither recorded nor kept, since the place is written into it
     /// after it is formed.
     may_be_completed_above: bool,
+    /// Whether an annotation above gives its name to a control formed here, when the control is all
+    /// it holds and it can ([`sole_control_it_names`]).
+    may_be_named_above: bool,
 }
 
 /// What a node takes from the walk above it.
@@ -625,6 +633,7 @@ fn assemble_semantics_tree<'f>(
                         has_reveal_ancestor: false,
                         names_a_control: false,
                         may_be_completed_above: false,
+                        may_be_named_above: false,
                     },
                     blocks_user_actions: false,
                 },
@@ -722,7 +731,8 @@ fn assembly_decisions(
     let may_name_its_sole_control = config.has_been_annotated()
         && !boundary
         && !config.explicit_child_nodes()
-        && !children_merge_into_ancestor;
+        && !children_merge_into_ancestor
+        && !clipped.hidden;
     // One the semantics clip leaves nothing of forms no node.
     let forms_none = !forms_node || clipped.dropped;
 
@@ -738,6 +748,12 @@ fn assembly_decisions(
             merge_into_ancestor: children_merge_into_ancestor,
             may_be_completed_above: forms_none
                 && (context.may_be_completed_above || (!contributes && stamped_index.is_some())),
+            // Asked of a node that stands above the control; another lets it through to the next.
+            may_be_named_above: if contributes && !clipped.dropped {
+                may_name_its_sole_control
+            } else {
+                context.may_be_named_above
+            },
             has_reveal_ancestor: context.has_reveal_ancestor
                 || (config.effective_actions_as_bits()
                     & flui_semantics::SemanticsAction::ScrollIntoView.value()
@@ -1100,14 +1116,9 @@ fn build_semantics_fragments_impl<'f>(
         }));
     }
 
-    if let Some(mut control) = sole_control_it_names(
-        walk,
-        &config,
-        &decisions,
-        clipped.hidden,
-        &mut child_fragments,
-        regions,
-    ) {
+    if let Some(mut control) =
+        sole_control_it_names(walk, &config, &decisions, &mut child_fragments, regions)
+    {
         // It is recorded only where it has the name: below, it is another node.
         regions.forget_records_of(control.source, staged_before);
         // The annotation was the item's root: the position stamped on it is
@@ -1189,11 +1200,10 @@ fn sole_control_it_names<'f>(
     walk: Walk<'_>,
     config: &SemanticsConfiguration,
     decisions: &NodeAssemblyDecisions,
-    hidden_by_clip: bool,
     fragments: &mut FrameVec<'f, SemanticsFragment<'f>>,
     regions: &mut AssemblyRegions<'f>,
 ) -> Option<FrameBox<'f, BuiltSemanticsNode<'f>>> {
-    if !decisions.may_name_its_sole_control || hidden_by_clip {
+    if !decisions.may_name_its_sole_control {
         return None;
     }
     let [SemanticsFragment::Formed(child)] = fragments.as_mut_slice() else {

@@ -260,10 +260,10 @@ use flui_rendering::{
     testing::{
         BoxQueryRun, FrameRun, ParentDataSeed, Probe, RenderTester, TreeNode,
         assert_descendant_properties, assert_has_committed_geometry, assert_has_committed_size,
-        box_node, sliver_node,
+        box_node, sliver_node, update_render_object,
     },
     traits::{RenderBox, TextBaseline},
-    view::{ScrollDirection, ScrollPosition},
+    view::{OffsetWriteCause, ScrollDirection, ScrollPosition, ViewportOffset},
 };
 use flui_semantics::{SemanticsConfiguration, SemanticsRole, Toggled};
 use live_paint::{
@@ -6737,6 +6737,55 @@ fn harness_semantics_annotations_builds_semantics_node_and_passes_layout() {
     assert_eq!(node.config().role(), SemanticsRole::Button);
     assert_eq!(node.config().is_enabled(), Some(true));
     assert_eq!(node.config().toggled(), Some(Toggled::Off));
+}
+
+/// Its scroll position marks it: neither a scroll nor new extents touch the node otherwise. One it
+/// no longer describes does not.
+#[test]
+fn harness_semantics_annotations_are_published_with_their_scroll_position() {
+    let described =
+        |position: &ScrollPosition| Some((position.clone(), AxisDirection::TopToBottom));
+    let (mut first, writes_first) = ScrollPosition::with_writer(0.0);
+    let (second, writes_second) = ScrollPosition::with_writer(5.0);
+    let mut annotations =
+        RenderSemanticsAnnotations::from_configuration(labelled("List")).with_container(true);
+    let _before_mount = annotations.set_scroll_source(described(&first));
+    let mut run = RenderTester::mount(
+        box_node(annotations)
+            .label("semantics")
+            .child(box_node(RenderSizedBox::new(Some(40.0), Some(20.0)))),
+    )
+    .with_constraints(loose(200.0))
+    .with_semantics_enabled()
+    .run_frame();
+    let published = |run: &FrameRun| {
+        let owner = run.owner().semantics_owner().expect("semantics enabled");
+        let root = owner.root().expect("root semantics node");
+        let config = owner.get(root).expect("root id must resolve").config();
+        (config.scroll_position(), config.scroll_extent_max())
+    };
+
+    first.apply_content_dimensions(0.0, 300.0);
+    run.pump();
+    assert_eq!(published(&run), (Some(0.0), Some(300.0)));
+    writes_first.set_pixels(40.0, OffsetWriteCause::UserInput);
+    run.pump();
+    assert_eq!(published(&run), (Some(40.0), Some(300.0)));
+
+    let node = run.id("semantics");
+    update_render_object::<RenderSemanticsAnnotations>(run.owner_mut(), node, |annotations| {
+        annotations.set_scroll_source(described(&second))
+    });
+    run.pump();
+    assert_eq!(published(&run).0, Some(5.0));
+    writes_first.set_pixels(60.0, OffsetWriteCause::UserInput);
+    assert!(
+        !run.owner().has_dirty_nodes(),
+        "a position it no longer describes marks nothing"
+    );
+    writes_second.set_pixels(9.0, OffsetWriteCause::UserInput);
+    run.pump();
+    assert_eq!(published(&run).0, Some(9.0));
 }
 
 #[derive(Debug)]

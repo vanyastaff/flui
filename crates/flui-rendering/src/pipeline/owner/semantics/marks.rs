@@ -56,6 +56,15 @@ impl MarkedPaths {
         self.is_marked(id) || self.towards.contains_key(&id)
     }
 
+    /// Every marked node and every node above one.
+    pub(super) fn nodes(&self) -> impl Iterator<Item = RenderId> {
+        self.marked
+            .as_slice()
+            .iter()
+            .chain(self.towards.keys())
+            .copied()
+    }
+
     fn below(&self, id: RenderId) -> &[RenderId] {
         self.towards.get(&id).map_or(&[], SmallVec::as_slice)
     }

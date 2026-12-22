@@ -1211,19 +1211,16 @@ is the literal reading. It is rejected on two counts. It is redundant: the seman
 describes the marked root again and keeps of its subtree only what was not laid out since,
 which each node's layout generation says ([ADR-0483](../../docs/adr/ADR-0483-an-unchanged-subtree-keeps-its-semantics-nodes-and-a-move-is-its-containers-transform.md) §2).
 And it is expensive in a way that is easy to miss: each `add_node_needing_semantics` delivers
-the visual-update wake, whose production callback asks the platform to redraw, and the walk
-finds the way from the root to every marked node, so an N-node relayout would cost N redraw
-requests and O(N·depth) steps.
+the visual-update wake, whose production callback asks the platform to redraw, so an N-node
+relayout would cost N redraw requests.
 
 **Trade-off accepted:** one unconditional call per layout walk. `mark_needs_semantics` is a
 no-op while semantics is disabled, so a session with no accessibility client attached pays one
 predictable branch. A relayout describes again every node that laid out, even where its own
 geometry did not move.
 
-**Unasserted:** no test pins this. A test for it scrolls a viewport whose rows are *all* inside
-the cache band, so the frame materialises nothing new, and asserts on a build counter that no row
-rebuilt — without that assertion it measures a newly-built row's own semantics mark and passes
-with the change reverted.
+**Test.** `a_child_laid_out_again_is_described_again` (`tests/kept_semantics.rs`): a layout that
+marks nothing but itself is published in its frame.
 
 ### The hit-test path is driver-owned; the protocol carries no result accumulator
 

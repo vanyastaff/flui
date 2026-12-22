@@ -5,7 +5,8 @@
 //! the testing build does after each one, so a subtree kept against its condition panics the
 //! pass even where no assertion names what would be stale.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::num::NonZeroUsize;
 use std::rc::Rc;
 
 use flui_foundation::geometry::{Matrix4, Offset, Point, Rect, Size};
@@ -21,8 +22,9 @@ use flui_rendering::{
     traits::RenderBox,
 };
 use flui_semantics::{
-    SemanticsConfiguration, SemanticsNode, SemanticsOwner, SemanticsRegion, SemanticsRegionKey,
-    SemanticsSortKey, SetSize, TreeUpdate,
+    CellPosition, SemanticsAction, SemanticsConfiguration, SemanticsNode, SemanticsOwner,
+    SemanticsRegion, SemanticsRegionKey, SemanticsRole, SemanticsSortKey, SetSize, TableShape,
+    TreeUpdate,
 };
 
 use crate::semantics_assembly::{SemanticsContainer, SemanticsLeaf, constraints, labelled};
@@ -951,4 +953,285 @@ fn a_mark_under_an_excluded_subtree_is_not_walked_to() {
         "the way to the panel, and nothing in it"
     );
     assert_eq!(labels(&run), ["beside"]);
+}
+
+#[test]
+fn a_mark_no_walk_came_to_leaves_nothing_known_of_its_node() {
+    let hides = |hides: bool| {
+        move |panel: &mut SemanticsContainer| {
+            panel.excludes_subtree = hides;
+        }
+    };
+    let mut run = page([
+        box_node(SemanticsContainer::default().with_boundary())
+            .label("panel")
+            .child(
+                box_node(SemanticsContainer::default())
+                    .child(box_node(SemanticsLeaf::new(10.0)).label("silent"))
+                    .child(leaf("other")),
+            ),
+        leaf("beside"),
+    ]);
+    assert_eq!(labels(&run), ["other", "beside"]);
+
+    edit_container(&mut run, "panel", hides(true));
+    run.pump();
+    assert_eq!(labels(&run), ["beside"]);
+
+    let silent = run.id("silent");
+    edit_render_object::<SemanticsLeaf, _>(run.owner_mut(), silent, |leaf| {
+        leaf.label = Some("speaks");
+        leaf.boundary = true;
+    });
+    run.owner_mut().mark_needs_semantics(silent);
+    run.pump();
+    assert_eq!(labels(&run), ["beside"]);
+
+    edit_container(&mut run, "panel", hides(false));
+    run.pump();
+    assert_eq!(labels(&run), ["speaks", "other", "beside"]);
+}
+
+#[test]
+fn a_control_its_annotation_can_name_now_takes_the_name() {
+    let annotation = || {
+        let mut config = labelled("Send");
+        config.set_identifier("send");
+        config.add_action(SemanticsAction::Click, Rc::new(|_| {}));
+        config
+    };
+    let button = || {
+        let mut config = labelled("Go");
+        config.set_role(SemanticsRole::Button);
+        config
+    };
+    let mut no_control = button();
+    no_control.set_role(SemanticsRole::None);
+    let mut disabled = button();
+    disabled.set_enabled(Some(false));
+    let mut named = button();
+    named.set_identifier("go");
+
+    for (refused, control) in [
+        ("no control", no_control),
+        ("a disabled one", disabled),
+        ("one with an identifier of its own", named),
+    ] {
+        let mut run = page([
+            box_node(SemanticsContainer::default().with_configuration(annotation())).child(
+                // No node of its own, and nothing but the control below it.
+                box_node(SemanticsContainer::default())
+                    .child(box_node(SemanticsContainer::default()))
+                    .child(
+                        box_node(SemanticsContainer {
+                            boundary: true,
+                            configuration: Some(control),
+                            ..Default::default()
+                        })
+                        .label("control"),
+                    ),
+            ),
+            leaf("beside"),
+        ]);
+        assert_eq!(labels(&run), ["Send", "Go", "beside"], "{refused}");
+
+        edit_container(&mut run, "control", |node| {
+            node.configuration = Some(button());
+        });
+        run.pump();
+        assert_eq!(labels(&run), ["Send Go", "beside"], "it was {refused}");
+    }
+}
+
+#[test]
+fn a_node_that_becomes_a_cell_is_held_to_its_table() {
+    let mut table = SemanticsConfiguration::new();
+    table.set_role(SemanticsRole::Table);
+    table.set_table_shape(TableShape::new(SetSize::Known(2), SetSize::Known(2)));
+    let at = |row| {
+        let row = NonZeroUsize::new(row).expect("rows count from one");
+        CellPosition::new(row, NonZeroUsize::MIN)
+    };
+    let cell = |row| {
+        let mut config = labelled("cell");
+        config.set_role(SemanticsRole::Cell);
+        config.set_cell_position(at(row));
+        config
+    };
+    let mut run = page([
+        box_node(SemanticsContainer {
+            boundary: true,
+            configuration: Some(table),
+            ..Default::default()
+        })
+        .child(leaf("cell"))
+        .child(leaf("other")),
+        leaf("beside"),
+    ]);
+    let place = |run: &FrameRun| published(run, "cell").0.config().cell_position();
+    assert_eq!(place(&run), None);
+    for (row, held) in [(2, Some(at(2))), (5, None)] {
+        let id = run.id("cell");
+        edit_render_object::<SemanticsLeaf, _>(run.owner_mut(), id, |leaf| {
+            leaf.configuration = Some(cell(row));
+        });
+        run.owner_mut().mark_needs_semantics(id);
+        run.pump();
+        assert_eq!(place(&run), held, "a cell in row {row} of two");
+    }
+}
+
+/// Says when it was destroyed, and fails at it once `fails` is set.
+struct Capture {
+    fails: Rc<Cell<bool>>,
+}
+
+impl Drop for Capture {
+    fn drop(&mut self) {
+        assert!(
+            !self.fails.replace(false),
+            "the capture's destructor failed"
+        );
+    }
+}
+
+/// Describes itself with an assistive-focus handler no one else holds.
+#[derive(Debug)]
+struct FreshHandler {
+    label: &'static str,
+    fails: Rc<Cell<bool>>,
+}
+
+impl flui_foundation::inspect::Inspect for FreshHandler {
+    fn kind(&self) -> &'static str {
+        "FreshHandler"
+    }
+
+    fn inspect(&self, _: &mut flui_foundation::inspect::Fields<'_>) {}
+}
+
+impl RenderBox for FreshHandler {
+    type Arity = flui_foundation::Leaf;
+    type ParentData = flui_rendering::parent_data::BoxParentData;
+
+    fn perform_layout(
+        &mut self,
+        ctx: &mut BoxLayoutContext<'_, Self::Arity, Self::ParentData>,
+    ) -> flui_rendering::RenderResult<Size> {
+        Ok(ctx.constraints().constrain(Size::new(10.0, 10.0)))
+    }
+
+    fn describe_semantics_configuration(&self, config: &mut SemanticsConfiguration) {
+        config.set_semantics_boundary(true);
+        config.set_label(self.label);
+        let capture = Capture {
+            fails: Rc::clone(&self.fails),
+        };
+        config.add_assistive_focus_handler(Rc::new(move |_| {
+            let _ = &capture;
+        }));
+    }
+}
+
+/// The handlers a pass drops with what it does not use run no destructor before the tree is
+/// published, so one that fails there costs the frame nothing.
+#[test]
+fn a_pass_that_starts_over_drops_no_handler_before_it_has_published() {
+    let mut button = labelled("Go");
+    button.set_role(SemanticsRole::Button);
+    let control = SemanticsContainer {
+        boundary: true,
+        configuration: Some(button),
+        ..Default::default()
+    };
+    let fails = Rc::new(Cell::new(false));
+    let mut run = page([
+        box_node(SemanticsContainer::default().with_configuration(labelled("Send")))
+            .child(box_node(control))
+            .child(leaf("leaves")),
+        box_node(FreshHandler {
+            label: "before",
+            fails: Rc::clone(&fails),
+        })
+        .label("fresh"),
+    ]);
+    assert_eq!(labels(&run), ["Send", "Go", "leaves", "before"]);
+
+    // The kept control is left alone in its annotation, so the pass walks again.
+    let leaves = run.id("leaves");
+    edit_render_object::<SemanticsLeaf, _>(run.owner_mut(), leaves, |leaf| {
+        *leaf = SemanticsLeaf::new(10.0);
+    });
+    run.owner_mut().mark_needs_semantics(leaves);
+    let fresh = run.id("fresh");
+    edit_render_object::<FreshHandler, _>(run.owner_mut(), fresh, |node| node.label = "after");
+    run.owner_mut().mark_needs_semantics(fresh);
+    fails.set(true);
+    let failure = flui_foundation::panic::catch(|| run.pump());
+    assert!(failure.is_err(), "the destructor's failure is the frame's");
+    assert!(!fails.get(), "a destructor failed");
+    assert_eq!(labels(&run), ["Send Go", "after"]);
+}
+
+/// Lays out the text it is given, describes what it laid out, and fails after that when `fails`.
+#[derive(Debug)]
+struct LaidOutText {
+    given: &'static str,
+    laid_out: &'static str,
+    fails: bool,
+}
+
+impl flui_foundation::inspect::Inspect for LaidOutText {
+    fn kind(&self) -> &'static str {
+        "LaidOutText"
+    }
+
+    fn inspect(&self, _: &mut flui_foundation::inspect::Fields<'_>) {}
+}
+
+impl RenderBox for LaidOutText {
+    type Arity = flui_foundation::Leaf;
+    type ParentData = flui_rendering::parent_data::BoxParentData;
+
+    fn perform_layout(
+        &mut self,
+        ctx: &mut BoxLayoutContext<'_, Self::Arity, Self::ParentData>,
+    ) -> flui_rendering::RenderResult<Size> {
+        self.laid_out = self.given;
+        if self.fails {
+            return Err(flui_rendering::error::RenderError::contract_violation(
+                "LaidOutText",
+                "the layout failed after it took the text",
+            ));
+        }
+        Ok(ctx.constraints().constrain(Size::new(10.0, 10.0)))
+    }
+
+    fn describe_semantics_configuration(&self, config: &mut SemanticsConfiguration) {
+        config.set_semantics_boundary(true);
+        config.set_label(self.laid_out);
+    }
+}
+
+#[test]
+fn a_child_whose_layout_failed_is_described_again() {
+    let mut run = page([
+        box_node(LaidOutText {
+            given: "first",
+            laid_out: "",
+            fails: false,
+        })
+        .label("text"),
+        leaf("beside"),
+    ]);
+    assert_eq!(labels(&run), ["first", "beside"]);
+
+    let text = run.id("text");
+    update_render_object::<LaidOutText>(run.owner_mut(), text, |text| {
+        text.given = "second";
+        text.fails = true;
+        flui_rendering::RenderUpdateImpact::LAYOUT
+    });
+    run.pump();
+    assert_eq!(labels(&run), ["second", "beside"]);
 }

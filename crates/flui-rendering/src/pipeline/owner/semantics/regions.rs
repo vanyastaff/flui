@@ -178,7 +178,8 @@ pub(super) type ReplacedNodes = SmallVec<[flui_semantics::SemanticsNode; 1]>;
 /// So do those of the nodes that left the tree, once the tree is whole again.
 #[derive(Default)]
 pub(super) struct AssemblyCallbacks {
-    handlers: Vec<flui_semantics::SemanticsActionHandler>,
+    actions: Vec<flui_semantics::SemanticsActionHandler>,
+    assistive_focus: Vec<flui_semantics::AssistiveFocusHandler>,
     /// The nodes the pass took out of the tree.
     pub(super) replaced: ReplacedNodes,
     pub(super) rejected: bool,
@@ -186,8 +187,10 @@ pub(super) struct AssemblyCallbacks {
 
 impl AssemblyCallbacks {
     pub(super) fn retain(&mut self, config: &SemanticsConfiguration) {
-        self.handlers
+        self.actions
             .extend(config.registered_action_handlers().cloned());
+        self.assistive_focus
+            .extend(config.assistive_focus_handlers().iter().cloned());
     }
 }
 
@@ -200,7 +203,10 @@ impl Drop for AssemblyCallbacks {
         for mut node in std::mem::take(&mut self.replaced) {
             std::mem::take(node.config_mut()).retire(&mut recovery.scope());
         }
-        for handler in std::mem::take(&mut self.handlers) {
+        for handler in std::mem::take(&mut self.actions) {
+            recovery.retire(handler);
+        }
+        for handler in std::mem::take(&mut self.assistive_focus) {
             recovery.retire(handler);
         }
         recovery.finish();

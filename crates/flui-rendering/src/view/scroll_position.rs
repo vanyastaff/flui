@@ -486,12 +486,21 @@ impl Inner {
             .notify_listeners_with_recovery(recovery);
     }
 
+    /// Tells of extents a layout changed: the listeners after the frame, and then the nodes that
+    /// describe the position, for this frame's semantics. A mark wakes the host, whose failure
+    /// must not cost the listeners extents no later layout proposes again.
+    fn tell_of_new_extents(self: &Rc<Self>) {
+        let mut recovery = flui_foundation::panic::PanicRecovery::new();
+        recovery.run(|| self.schedule_metrics_flush());
+        self.described
+            .notify_listeners_with_recovery(&mut recovery.scope());
+        recovery.finish();
+    }
+
     /// Mark the extents dirty and, if a flush handle is installed and no
     /// flush is already queued, schedule one coalesced post-frame callback
-    /// that clears the flag and tells the listeners exactly once. The nodes that describe
-    /// the position are marked now, for this frame's semantics.
-    fn mark_metrics_dirty_and_maybe_schedule_flush(self: &Rc<Self>) {
-        self.described.notify_listeners();
+    /// that clears the flag and tells the listeners exactly once.
+    fn schedule_metrics_flush(self: &Rc<Self>) {
         let mut flush = self.flush.borrow_mut();
         flush.metrics_dirty = true;
         if flush.flush_pending {
@@ -1032,7 +1041,7 @@ impl ViewportOffset for ScrollPosition {
             changed
         };
         if changed {
-            self.inner.mark_metrics_dirty_and_maybe_schedule_flush();
+            self.inner.tell_of_new_extents();
         }
         Ok(())
     }
@@ -1053,7 +1062,7 @@ impl ViewportOffset for ScrollPosition {
             (changed, state.pixels.to_bits() == pixels)
         };
         if changed {
-            self.inner.mark_metrics_dirty_and_maybe_schedule_flush();
+            self.inner.tell_of_new_extents();
         }
         accepted
     }
@@ -1065,7 +1074,7 @@ impl ViewportOffset for ScrollPosition {
             .borrow_mut()
             .apply_content_dimensions(min_scroll_extent, max_scroll_extent);
         if changed {
-            self.inner.mark_metrics_dirty_and_maybe_schedule_flush();
+            self.inner.tell_of_new_extents();
         }
         accepted
     }
