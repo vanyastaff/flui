@@ -70,6 +70,8 @@ mod nested_boundary_capture;
 #[path = "boundary_contents.rs"]
 mod boundary_contents;
 
+#[path = "kept_semantics.rs"]
+mod kept_semantics;
 #[path = "paint_before_layout.rs"]
 mod paint_before_layout;
 #[path = "paint_fragment_snapshot.rs"]

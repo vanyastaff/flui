@@ -112,26 +112,6 @@ impl PipelineOwner {
             .add_node_needing_semantics(node_id, node.depth() as usize);
     }
 
-    /// Marks a live node whose subtree's semantics moved without any
-    /// configuration changing, when semantics are enabled: the pass then
-    /// re-places the semantics nodes inside the subtree instead of
-    /// re-assembling the one above it. Disabled semantics and stale IDs are
-    /// no-ops.
-    pub fn mark_needs_semantics_geometry(&mut self, node_id: RenderId) {
-        if !self.semantics_enabled() {
-            return;
-        }
-        let Some(node) = self.render_tree.get(node_id) else {
-            return;
-        };
-        if self
-            .scheduler
-            .commit_node_needing_semantics_geometry(node_id, node.depth() as usize)
-        {
-            self.scheduler.notify_visual_update();
-        }
-    }
-
     /// Applies the pipeline work returned by a render-object update.
     ///
     /// Work is scheduled in layout, compositing, paint, then semantics order.
@@ -160,8 +140,6 @@ impl PipelineOwner {
         }
         if impact.needs_semantics_update() {
             self.mark_needs_semantics(node_id);
-        } else if impact.needs_semantics_geometry_update() {
-            self.mark_needs_semantics_geometry(node_id);
         }
     }
 

@@ -31,14 +31,14 @@ positions remain canonical render-tree state
 Authored accessible regions cross the render/semantics boundary through the
 normal box/sliver adapters ([ADR-0223](../../docs/adr/ADR-0223-authored-semantics-regions.md)).
 The pipeline retains their presentation-local identity authority across semantics
-owner replacement. A pass stages all graft anchors, validates key scopes and
+owner replacement. A pass walks the whole tree, validates key scopes and
 reserves complete identity batches before mutating the current arena.
 `harness_custom_paint_region_failure_keeps_all_anchors_and_retries` observes
 mutation-free refusal and retry through `PipelineOwner::run_frame`.
 Rejected drafts release topology buffers and retain opaque configuration
 ownership under ADR-0127 while preserving the primary validation error.
 Raw action ownership is pinned before folding, including blocked/custom actions
-and temporary ancestor descriptions, and survives a graft-to-rebuild fallback.
+and temporary ancestor descriptions, and survives a second walk (ADR-0483 §5).
 This prevents an overwritten receiver or omitted contributor from destroying
 captures before the complete pass verdict. Healthy temporary pins retire after
 publication and phase completion; no second geometry/topology cache is created.
@@ -83,8 +83,8 @@ Assembly clears earlier contributions in presentation order before applying
 reading-order keys. Transparent wrappers forward the barrier; a formed boundary
 consumes its descendant barriers and forwards only its own directive. Filtered
 callback captures remain in the assembly operation's existing custody until the
-phase ends. A graft that would affect siblings outside its anchor falls back to
-full assembly. `a_semantics_barrier_crosses_proxies_but_stops_at_its_boundary`
+phase ends. A subtree whose barrier is not what it was is assembled together with
+its siblings. `a_semantics_barrier_crosses_proxies_but_stops_at_its_boundary`
 checks published content, updates and stale platform action refusal through real
 widgets. See ADR-0226.
 
@@ -93,8 +93,8 @@ widgets. See ADR-0226.
 Semantics assembly stably orders keyed sibling fragments by group name and
 finite numeric order before merging labels or forming explicit children.
 Unkeyed fragments follow keyed ones and retain their declarative order. Signed
-zeroes compare equally. A changed graft anchor key invalidates that graft and
-rebuilds from declarative order, so removing or equalizing keys cannot retain an
+zeroes compare equally. A keyed subtree is always assembled with its siblings, in
+declarative order, so removing or equalizing keys cannot retain an
 obsolete sorted order. Non-finite keys reject the draft before identity
 reservation or publication. The widget consumer
 `semantics_sort_keys_reorder_published_siblings_after_local_updates` and rendering
@@ -147,12 +147,11 @@ and relocation later reopens fresh intervals.
 
 ### Semantics geometry follows committed paint transforms
 
-Full semantics assembly and partial graft reconstruction compose parent edges
+The semantics walk composes parent edges from the root
 through `RenderNode::apply_paint_transform`, including the committed child
 offset. The resulting root transform projects node bounds, unclipped reveal
 geometry and parent clips. Recomputing only layout offsets leaves animation
-bounds behind the painted child; reconstructing only offsets above a graft
-also loses unchanged transformed ancestors.
+bounds behind the painted child.
 
 Projected corners and the resulting dimensions must remain finite. An
 unrepresentable node bound is omitted while its children are still visited;
@@ -160,7 +159,7 @@ an unrepresentable clip refuses coverage. Later finite geometry can publish
 again. Authored zero-size nodes retain the existing empty-bound behavior.
 
 `animated_slide_publishes_bounds_at_its_current_sample` observes public
-AccessKit bounds through running LTR/RTL transitions, including a graft beneath
+AccessKit bounds through running LTR/RTL transitions, including one beneath
 translated and scaled ancestors. `animated_scale_and_rotation_publish_clipped_bounds`
 checks centered scale/rotation with clips under a scaled ancestor.
 `unrepresentable_projected_bounds_are_withdrawn_and_recover` checks overflow and
@@ -257,8 +256,8 @@ AccessKit's filter then leaves a child wholly outside the node out of
 navigation, except the first one past each edge, which a reader moves to in
 order to reveal it; containment makes whatever it leaves out lie outside the
 clip, however the filter flattens the tree, and the agent's `visible` check
-narrows by every such ancestor. A graft that would change the containment or
-place of its anchor falls back to a full assembly. The clip a node lies under is
+narrows by every such ancestor. A subtree whose containment changed is assembled
+together with the nodes above it. The clip a node lies under is
 paint's own clip, less the room a pinned header takes: `describe_approximate_paint_clip`
 reports none where paint clips nothing, as a viewport whose content fits it does,
 and a viewport narrows it by a pinned header's room, as Flutter's viewport does,
@@ -425,8 +424,9 @@ its actual host. AccessKit's ancestor lookup cannot express an unknown nested
 set that stops a known outer total. The projection conservatively withholds
 managed ancestor totals that would give such a member an unrelated count. It
 retains the original declaration, so later replacement restores the count.
-Collection-sensitive grafts fall back to complete assembly; unrelated grafts
-inspect only their ancestors and replaced subtree. See ADR-0227.
+A subtree kept from the last pass is held to the sets and tables of its place
+again, and one that stands under others makes the pass walk a second time and keep
+nothing. See ADR-0227 and ADR-0483 §5.
 
 Widget rows
 `lazy_collection_totals_reach_the_real_consumer_after_incremental_updates`,
@@ -1207,18 +1207,18 @@ layout and nothing else.
 (`layout_dirty_root`) rather than once per laid-out node.
 
 **Alternatives considered:** recording every laid-out node in the arena and marking each, which
-is the literal reading — rejected on two counts. It is redundant: the arena walks the
-subtree of the dirty root, so every node that laid out is already under it, and `plan_graft_pass`
-re-assembles a marked node's whole subtree. And it is expensive in a way that is easy to miss:
-each `add_node_needing_semantics` delivers the visual-update wake, whose production callback asks
-the platform to redraw, and the graft resolves every marked node by walking its ancestor chain —
-so an N-node relayout would cost N redraw requests and O(N·depth) graft work.
+is the literal reading. It is rejected on two counts. It is redundant: the semantics walk
+describes the marked root again and keeps of its subtree only what was not laid out since,
+which each node's layout generation says ([ADR-0483](../../docs/adr/ADR-0483-an-unchanged-subtree-keeps-its-semantics-nodes-and-a-move-is-its-containers-transform.md) §2).
+And it is expensive in a way that is easy to miss: each `add_node_needing_semantics` delivers
+the visual-update wake, whose production callback asks the platform to redraw, and the walk
+finds the way from the root to every marked node, so an N-node relayout would cost N redraw
+requests and O(N·depth) steps.
 
 **Trade-off accepted:** one unconditional call per layout walk. `mark_needs_semantics` is a
 no-op while semantics is disabled, so a session with no accessibility client attached pays one
-predictable branch. A relayout of a subtree re-assembles that subtree even where a node's own
-geometry did not move — the graft's granularity is the anchor, not the node, which is the same
-bargain the existing graft already makes.
+predictable branch. A relayout describes again every node that laid out, even where its own
+geometry did not move.
 
 **Unasserted:** no test pins this. A test for it scrolls a viewport whose rows are *all* inside
 the cache band, so the frame materialises nothing new, and asserts on a build counter that no row
@@ -2061,7 +2061,7 @@ increment sites does), and `perf_scrolling_a_10k_list_one_screen_lays_out_only_t
 | `RenderInvalidationHandle` (`src/pipeline/handle.rs`) | `DirtySender` plus `RenderId` and `AttachmentEpoch` | Cross-thread dirty marks | The one part of the pipeline that leaves the owner thread: it marks one render object dirty for the attachment interval it was minted in. `Send + Sync`, pinned by `assert_impl_all!` in `handle.rs`. |
 | `RenderTree::nodes` (`src/storage/tree.rs`) | `NodeSlab` | `!Sync`: its nodes hold `Cell`s | No `unsafe impl`. |
 | Viewport listener list (`OffsetListeners`, `src/view/viewport_offset.rs`, held by `ScrollPosition`) | `Notifier` on the owner thread | Listener registry | Off layout/paint hot path. A fixed offset never notifies, so `FixedViewportOffset` has no list. |
-| `PipelineOwner::frame_arena` (`src/pipeline/owner.rs`) | `flui_foundation::arena::FrameArena` (`Cell` bump cursor) | Owner-thread scratch | ADR-0328. The semantics pass resets it as it begins and takes its fragment lists, conflict marks and reading-order scratch from it, and the nodes it builds (their child lists, the rebuilt root, the graft list) from `PipelineOwner::built_arena`, a second `FrameArena` reset with it, so a built list never sits above scratch the walk frees after it; each list borrows the arena, so none outlives the reset. `!Send`, like the owner. |
+| `PipelineOwner::frame_arena` (`src/pipeline/owner.rs`) | `flui_foundation::arena::FrameArena` (`Cell` bump cursor) | Owner-thread scratch | ADR-0328. The semantics pass resets it as it begins and takes its fragment lists, conflict marks and reading-order scratch from it, and the nodes it builds (their child lists, the nodes that take the place of the last ones, the staged records) from `PipelineOwner::built_arena`, a second `FrameArena` reset with it, so a built list never sits above scratch the walk frees after it; each list borrows the arena, so none outlives the reset. `!Send`, like the owner. |
 | `PipelineOwner::text` (`src/pipeline/text_context.rs`) | `Rc<RefCell<TextContext>>` | Owner-thread shared infrastructure | The UI runtime's text context, shared by its presentations' pipelines. Borrowed once per measurement, never across a child's layout; `!Send`, like the owner. See "Layout and paint contexts lend the UI runtime's text context". |
 
 The layout walk reaches a node only through an `EnteredNode` (`src/storage/node_slab.rs`), which holds the slot's in-flight bit while it lives and wraps the one pointer into the slot; `src/pipeline/owner/subtree_arena.rs` has no `unsafe`. The entry and the walk types holding it are `!Send + !Sync` by the language default, with no manual impl, pinned by `static_assertions::assert_not_impl_any!` on `EnteredNode`, `SubtreeArena` and `LayoutFrame`; confinement to the constructing thread is structural, with no runtime thread check.

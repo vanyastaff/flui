@@ -39,8 +39,10 @@ exclusion retain their meanings. Viewport paint clipping alone does not mark
 these revealable descendants hidden in AccessKit.
 
 Publication geometry remains clipped where paint bounds intersect it. Each
-semantics node separately retains its source's unclipped root-space logical
-rectangle for reveal. Geometry and the receiving ancestor's published
+semantics node separately retains its source's unclipped rectangle for reveal, in the
+node's own space as the published one is ([ADR-0483](ADR-0483-an-unchanged-subtree-keeps-its-semantics-nodes-and-a-move-is-its-containers-transform.md) §1);
+`SemanticsTree::window_reveal_rect` gives it in window coordinates. Geometry and the
+receiving ancestor's published
 `scroll_position` come from the same semantics assembly. AccessKit's root
 device-pixel-ratio transform remains the physical-coordinate boundary.
 

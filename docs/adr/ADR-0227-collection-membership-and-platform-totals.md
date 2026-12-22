@@ -34,11 +34,12 @@ in the affected branch; it is an explicit native representation limit, not full
 support for independently reset unknown counts. Raw authored scroll metadata
 outside managed collections is not rewritten.
 
-Collection-sensitive changes reassemble the containment context before
-publication. A local graft remains available when neither its ancestors nor its
-replaced/new subtree carries collection metadata. Declined grafts preserve the
-existing staged callback custody, atomic identity allocation and publication
-retry policy. Metadata reconciliation invokes no user code.
+A subtree that stays from the last pass is held to the sets and tables of its
+place again: under the ones it was held to it stands, and under others the pass
+walks a second time and keeps nothing
+([ADR-0483](ADR-0483-an-unchanged-subtree-keeps-its-semantics-nodes-and-a-move-is-its-containers-transform.md) §5).
+A second walk preserves the staged callback custody, atomic identity allocation
+and publication retry policy. Metadata reconciliation invokes no user code.
 
 The obsolete slot/per-child total fields are removed. Custom lazy render
 implementors must implement `set_semantic_set_size`; slot authors supply only

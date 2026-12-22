@@ -40,11 +40,11 @@ enum Side {
 /// Whether the filter leaves a child of a clipping node in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Reach {
-    InReach,
+    Within,
     /// A child or the sibling next to it touches the edge, so the adapter may
     /// judge it either way.
     Unsure,
-    OutOfReach,
+    Beyond,
 }
 
 /// What an adapter was last told of a child of a clipping node.
@@ -89,7 +89,7 @@ impl ReachTable {
     /// the children of clipping nodes at or above a dirty node are looked at.
     pub(crate) fn settle(&mut self, tree: &mut SemanticsTree) {
         let mut clipping: FxHashSet<SemanticsId> = FxHashSet::default();
-        for id in tree.dirty_nodes() {
+        for id in tree.dirty_ids() {
             clipping.extend(clips_for_readers(tree, id).then_some(id));
             clipping.extend(reader_parent(tree, id).filter(|&id| clips_for_readers(tree, id)));
         }
@@ -103,10 +103,10 @@ impl ReachTable {
                 let reach =
                     sides[next_to_it]
                         .iter()
-                        .fold(Reach::OutOfReach, |reach, &(_, side)| match (reach, side) {
-                            (Reach::InReach, _) | (_, Side::Inside) => Reach::InReach,
+                        .fold(Reach::Beyond, |reach, &(_, side)| match (reach, side) {
+                            (Reach::Within, _) | (_, Side::Inside) => Reach::Within,
                             (Reach::Unsure, _) | (_, Side::Unsure) => Reach::Unsure,
-                            (Reach::OutOfReach, Side::Outside) => Reach::OutOfReach,
+                            (Reach::Beyond, Side::Outside) => Reach::Beyond,
                         });
                 if let Some(identity) = tree.get(child).and_then(SemanticsNode::accessibility_id)
                     && self.tell(identity, reach)
@@ -124,12 +124,12 @@ impl ReachTable {
     /// it again.
     fn tell(&mut self, id: AccessibilityNodeId, reach: Reach) -> bool {
         let last = self.told.get(&id).copied().unwrap_or(Told {
-            reach: Reach::InReach,
+            reach: Reach::Within,
             shifted: false,
         });
         let anew = last.reach != reach || reach == Reach::Unsure;
         let shifted = last.shifted != anew;
-        if reach == Reach::InReach && !shifted {
+        if reach == Reach::Within && !shifted {
             self.told.remove(&id);
         } else if anew {
             self.told.insert(id, Told { reach, shifted });

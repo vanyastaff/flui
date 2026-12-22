@@ -28,8 +28,9 @@ After barrier resolution, assembly stably sorts sibling fragments before
 configuration folding. Keyed contributions precede unkeyed ones. Group names
 sort lexically, with the unnamed group first; numeric orders sort within a
 group. Equal orders, including signed zero, retain declarative order. Non-finite
-orders refuse the draft before publication. A graft whose own key changed, or
-whose barrier would affect siblings outside it, falls back to full assembly.
+orders refuse the draft before publication. A node with a key, or one whose barrier
+is not what it was, is assembled together with its siblings
+([ADR-0483](ADR-0483-an-unchanged-subtree-keeps-its-semantics-nodes-and-a-move-is-its-containers-transform.md) §2).
 
 Spoken text uses each span's explicit semantics label instead of its own text,
 then preserves the span's children. Empty overrides silence only that span's

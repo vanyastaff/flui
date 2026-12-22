@@ -433,13 +433,8 @@ pub struct DirtySets {
     /// why it is queued — see [`PaintKind`].
     pub needs_paint: PaintQueue,
 
-    /// Nodes needing semantics update (sorted shallow-first during flush).
+    /// Nodes needing semantics update.
     pub needs_semantics: DirtySet,
-
-    /// Nodes whose subtree's semantics only moved: a transform or a
-    /// translation changed, no configuration did (sorted shallow-first during
-    /// flush). An entry also in [`Self::needs_semantics`] is covered by it.
-    pub needs_semantics_geometry: DirtySet,
 }
 
 impl DirtySets {
@@ -461,7 +456,6 @@ impl DirtySets {
         self.needs_compositing.evict(removed);
         self.needs_paint.evict(removed);
         self.needs_semantics.evict(removed);
-        self.needs_semantics_geometry.evict(removed);
     }
 
     /// Returns the total number of dirty entries across every set.
@@ -471,7 +465,6 @@ impl DirtySets {
             + self.needs_paint.len()
             + self.needs_compositing.len()
             + self.needs_semantics.len()
-            + self.needs_semantics_geometry.len()
     }
 
     /// Returns `true` when any phase has at least one dirty entry.
@@ -488,7 +481,6 @@ impl DirtySets {
         self.needs_compositing.release_room();
         self.needs_paint.release_room();
         self.needs_semantics.release_room();
-        self.needs_semantics_geometry.release_room();
     }
 
     /// The bytes every set holds, used or not.
@@ -498,7 +490,6 @@ impl DirtySets {
             + self.needs_compositing.room_bytes()
             + self.needs_paint.room_bytes()
             + self.needs_semantics.room_bytes()
-            + self.needs_semantics_geometry.room_bytes()
     }
 
     /// Clears every dirty set. Vectors retain their capacity.
@@ -508,7 +499,6 @@ impl DirtySets {
         self.needs_paint.clear();
         self.needs_compositing.clear();
         self.needs_semantics.clear();
-        self.needs_semantics_geometry.clear();
     }
 }
 
@@ -574,7 +564,6 @@ mod room_tests {
         sets.needs_layout = grown_set(100);
         sets.needs_compositing = grown_set(200);
         sets.needs_semantics = grown_set(300);
-        sets.needs_semantics_geometry = grown_set(400);
         for raw in 1..=500 {
             sets.needs_paint
                 .enqueue(RenderId::new(raw), 0, PaintKind::Repaint);
@@ -585,13 +574,12 @@ mod room_tests {
                 sets.needs_compositing.room_bytes(),
                 sets.needs_paint.room_bytes(),
                 sets.needs_semantics.room_bytes(),
-                sets.needs_semantics_geometry.room_bytes(),
             ]
         };
         assert_eq!(sets.room_bytes(), each(&sets).iter().sum::<usize>());
         sets.clear();
         sets.release_room();
-        assert_eq!(each(&sets), [0; 5], "every set lets its room go");
+        assert_eq!(each(&sets), [0; 4], "every set lets its room go");
         assert_eq!(sets.room_bytes(), 0);
     }
 }

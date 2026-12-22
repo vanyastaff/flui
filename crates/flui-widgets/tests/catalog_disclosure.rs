@@ -280,7 +280,7 @@ pub(crate) fn disclosure_proposes_controlled_changes_and_retains_real_header_foc
     let body = tree
         .find_by_label("Body")
         .expect("expanded body is accessible");
-    let rect = body.bounds().expect("body has actual bounds");
+    let rect = tree.window_bounds(&body).expect("body has actual bounds");
     app.dispatch_pointer_down(rect.x0.midpoint(rect.x1), rect.y0.midpoint(rect.y1));
     app.dispatch_pointer_up(rect.x0.midpoint(rect.x1), rect.y0.midpoint(rect.y1));
     assert_eq!(taps.get(), 1, "expanded body receives actual input");

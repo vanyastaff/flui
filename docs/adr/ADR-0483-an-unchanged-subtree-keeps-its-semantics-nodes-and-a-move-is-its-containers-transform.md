@@ -19,19 +19,22 @@
   `compose/ui/ui/src/androidMain/kotlin/androidx/compose/ui/platform/AndroidComposeViewAccessibilityDelegateCompat.android.kt:334`
   and `:2658`; `accesskit` 0.25.2, `src/lib.rs:2513-2529` (`Node::transform`, `Node::bounds`);
   `accesskit_consumer` 0.39.3, `src/node.rs:299-345` and `src/filters.rs:54-90`;
-  `accesskit_atspi_common` 0.21.2, `src/node.rs:673-684` and `src/adapter.rs:275-293`
+  `accesskit_atspi_common` 0.21.2, `src/node.rs:673-684` and `src/adapter.rs:275-293`;
+  A. Mokhov, N. Mitchell, S. Peyton Jones, "Build Systems à la Carte", ICFP 2018
+  ([doi:10.1145/3236774](https://doi.org/10.1145/3236774))
 
 ## Context and problem statement
 
 While a window collects semantics, a frame that scrolls assembles and publishes every semantics
 node of the scrolled content, and for a lazy list every node of the window. One frame of a scroll
-by 12 pixels, 800 by 900, release build, desktop CPU, medians in microseconds:
+by 12 pixels, 800 by 900, release build, one core of a desktop CPU, medians of 1 000 frames in
+microseconds (`crates/flui-widgets/benches/scroll_frame.rs`):
 
-| Page | Nodes | Frame without semantics | Frame with semantics | Of it, assembly and arena | Of it, publication |
-|---|---|---|---|---|---|
-| A column of 200 rows in a scroll view | 603 | 63 | 1 684 | 729 | 760 |
-| A lazy list, 14 rows in view | 67 | 36 | 227 | 82 | 83 |
-| The same list beside a static pane of 200 rows | 101 | 553 | 1 058 | 466 | 95 |
+| Page | Nodes | Frame without semantics | Frame with semantics |
+|---|---|---|---|
+| A column of 200 rows in a scroll view | 603 | 52 | 792 |
+| A lazy list, 14 rows in view | 67 | 23 | 165 |
+| The same list beside a static pane of 200 rows | 101 | 392 | 819 |
 
 Three facts of the code cause it:
 
@@ -85,20 +88,20 @@ bounds and to its descendants, below the root's device-pixel scale. The root's o
 the Web mirror places the root's element at the page's corner and reads no transform there. Below
 the root its `placement`, like every other adapter, composes the transforms.
 
-### 2. The walk keeps a subtree nothing changed in
+### 2. The walk keeps a subtree nothing changed in, and stops where a change does
 
 Assembly has one form: a walk from the root. `KeptSubtrees`, a table keyed by the render node's
-generational id beside the owner, records what a child of a branching render node contributed: the
-identities of the nodes it formed, in order, where the space of each lies, whether it bars its
-earlier siblings, and what the result was computed from. The next walk takes the nodes from the
-table, without visiting the subtree, when all of this holds:
+generational id beside the owner, records what a child contributed: the identities of the nodes it
+formed, in order, where the space of each lies, whether it bars its earlier siblings, and what the
+result was computed from. The next walk takes the nodes from the table, without visiting the subtree,
+when all of this holds:
 
-- no render node in the subtree was marked since the record. A pass first removes the records of
-  each marked node and of its ancestors;
+- no render node in the subtree is marked. A pass first finds the marked nodes and the way from the
+  root to each (`MarkedPaths`);
 - the subtree's root was not laid out since. Its layout generation says so, which every layout
   advances, a leaf's included; its lazy host and its index there are the recorded ones;
-- it is walked under the same assembly context: explicit nodes, merging, a reveal ancestor, a control
-  that would take its name, blocked actions;
+- it is walked under the same assembly context: explicit nodes, merging, a reveal ancestor, blocked
+  actions;
 - its transform differs from the recorded one by a translation alone;
 - each clip above it leaves the same of it. On each axis the clip either moved with the subtree or
   covers its reach, then and now; or the clip misses the reach then and now; or it is empty then and
@@ -106,10 +109,31 @@ table, without visiting the subtree, when all of this holds:
   one, and that clip's own rect. A feed's row of cards, wider than the window, thus keeps its nodes;
 - its nodes are in the arena. A page a modal barrier covered lost them with nothing in it marked.
 
-A subtree is neither recorded nor taken while something above it may change its nodes or needs to
-see into it: it holds a fragment that formed no node, a sort key, or a region at its top; or a
-transparent lazy item or an annotation that may join its only control stands above it with no
-formed node between.
+A child has a record where its parent has other children. An only child is walked with its parent and
+gets one when either of the two is marked, and keeps it from then on: another mark is likely to
+follow, as in an animation, so from its second frame on a slide keeps all it moves with one lookup
+and stops at the node that moved. An only child of more than eight nodes gets none, since its record
+would cost each pass as much as the records of its own children do.
+
+A subtree is neither recorded nor taken while something above it needs to see into it: it holds a
+fragment that formed no node, a sort key, or a region at its top; or a transparent lazy item, which
+may hand its place to the first node below it, stands above it with no formed node between. An
+annotation that gives its name to the only control below it
+([ADR-0407](ADR-0407-an-annotation-names-the-control-it-holds.md)) forms that control anew, so a pass
+that finds the control among the kept walks again and keeps nothing, and it records none of the
+subtrees that hold a control named from above.
+
+A change that is not seen from above stops there. A node that is unmarked and stands where it stood
+walks only its children on the way to a mark. If each contributes what it did, the node does too, and
+its other children are not even looked up. A child contributes what it did when it has the same nodes
+in the same order at the same rects in the window, the same part in the sets and tables above, the
+same barrier, and the same reach as far as a clip above asks. Its new nodes take the places of the
+last ones in the arena, under the same ids and parents. Otherwise the node is assembled from all its
+children, those walked ahead included. With more than eight children on the way to a mark a node is
+assembled at once. Build systems call this early cutoff (Mokhov et al.), and it is what
+keeps the promise of
+[ADR-0396](ADR-0396-a-perf-scenario-is-one-workload-every-instrument-measures-and-its-costs-are-a-file-beside-it.md): a label
+changed in a page of 5 000 rows costs what it does in a page of 500.
 
 The kept nodes stay in the arena under their ids, with their handlers and their mirrors. A walked
 node is formed anew, as today. Records are staged with the pass and join the table when it commits.
@@ -171,18 +195,35 @@ finds those that came into reach or left it. Such a child publishes its transfor
 away from the last one: a change of its data that no reader sees, and the only kind AccessKit's
 model has for this. A child too close to the edge to be sure of is sent each time.
 
+### What a frame costs after it
+
+The frames of the table above, and of a lazy list whose rows are shelves of twelve cards that scroll
+on their own. Each number is the median over six runs, three for the shelves, that alternated with the
+code before:
+
+| Page | Without semantics | With semantics, before | With semantics, now |
+|---|---|---|---|
+| A column of 200 rows | 52 | 792 | 130 |
+| A lazy list | 23 | 165 | 84 |
+| The list beside a pane of 200 rows | 392 | 819 | 484 |
+| A lazy list of shelves | 35 | 477 | 130 |
+
+The runs of the lazy list lie between 68 and 112: the ones above the bar of 90 are those in which
+the frame without semantics took 36 to 41 as well. What the pane adds is its own painting, which a
+scroll beside it repeats with semantics off too.
+
 ### Consequences
 
 - Good, because a scroll costs the rows that cross an edge, plus one lookup for each row the walk
   passes over.
 - Good, because every other frame with semantics on gains the same: a hover in a window with a list
-  no longer assembles the window.
+  no longer assembles the window, and a changed label costs the same whatever stands beside it.
 - Good, because the adapters are handed the scrollable and the rows at its edges, not every row.
-- Bad, because the walk always starts at the root, so a mark deep in the tree describes its ancestors
-  again.
-- Bad, because the table holds about 200 bytes for each child of a branching render node.
-- Bad, because an eager page still pays a lookup per row: 10 000 rows cost about a millisecond. A
-  lazy list has no such rows.
+- Bad, because a change that is seen from above describes its ancestors again and looks each of their
+  other children up, which takes 0.3 µs a child.
+- Bad, because the table holds about 200 bytes for each child it records.
+- Bad, because a scrolled eager page still pays that for every row: a column of 2 000 rows costs 700 µs
+  a frame where 73 are its own. A lazy list has no such rows.
 - Bad, because a list whose item count changes walks the window once, since every row's position is
   held to the count.
 - Neutral, because on Linux a row that only moved emits no `BoundsChanged` of its own: its container
@@ -195,12 +236,16 @@ model has for this. A child too close to the edge to be sure of is sent each tim
 
 - In debug builds with the `testing` feature every pass is followed by an assembly without the table,
   and the two trees are compared in window coordinates: a difference panics and names the node. Every
-  test in the workspace that turns semantics on runs it.
-- `crates/flui-rendering/tests/semantics_assembly.rs` holds one case for each condition of §2, with
-  the count of described render nodes, and each fails with its condition removed.
+  test in the workspace that turns semantics on runs it, but for the perf scenarios, which count a
+  frame's own work.
+- `crates/flui-rendering/tests/kept_semantics.rs` holds a case for each condition of §2, with the count
+  of described render nodes, and each fails with its condition removed.
+  `perf_scaling_a_semantics_change_inside_a_boundary_costs_the_same_on_any_tree_size`
+  (`crates/flui-rendering/tests/perf.rs`) holds the heap use of a label change to one number on both
+  sizes.
 - `crates/flui-widgets/tests/perf.rs` holds the described and delivered nodes of a scrolled frame of
   the three pages and of a feed of card rows, and `benches/scroll_frame.rs` measures the times.
-- `crates/flui-semantics/tests/incremental_flush.rs` feeds each incremental update that reshapes the
+- `crates/flui-semantics/tests/moved_content.rs` feeds each incremental update that reshapes the
   tree to `accesskit_consumer::Tree` and compares it with a full one. A handler that registers nodes
   as the AT-SPI adapter does holds exactly the nodes the filter leaves in, after each step of a
   scroll.

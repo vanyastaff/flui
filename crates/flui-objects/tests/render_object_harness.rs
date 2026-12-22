@@ -4254,14 +4254,14 @@ fn harness_container_transform_change_patches_only_a_kept_layer() {
             RenderUpdateImpact::COMPOSITED_LAYER_UPDATE
         } else {
             RenderUpdateImpact::PAINT
-        } | RenderUpdateImpact::SEMANTICS_GEOMETRY;
+        } | RenderUpdateImpact::SEMANTICS;
         assert_eq!(impact, expected, "{case}");
     }
     // A transform with no child paints nothing, so it owns no layer to patch.
     let mut childless = RenderTransform::new(turn);
     assert_eq!(
         childless.set_transform(Matrix4::rotation_z(0.2)),
-        RenderUpdateImpact::PAINT | RenderUpdateImpact::SEMANTICS_GEOMETRY,
+        RenderUpdateImpact::PAINT | RenderUpdateImpact::SEMANTICS,
         "a childless transform repaints"
     );
 }
@@ -5115,19 +5115,14 @@ fn harness_animated_transform_completion_keeps_semantics_after_wake_failure() {
         .with_semantics_enabled()
         .run_frame()
     }
-    fn geometry(
-        run: &FrameRun,
-    ) -> (
-        flui_foundation::geometry::Rect<f64>,
-        Option<flui_foundation::geometry::Matrix4>,
-    ) {
+    fn geometry(run: &FrameRun) -> Option<flui_foundation::geometry::Rect<f64>> {
         let owner = run.owner().semantics_owner().expect("semantics enabled");
-        let (_, node) = owner
+        let (id, _) = owner
             .tree()
             .iter()
             .find(|(_, node)| node.label() == Some("Animated target"))
             .expect("accessible target");
-        (node.rect(), node.transform().copied())
+        owner.tree().window_rect(id)
     }
     let controller = ticking_controller(100, 0.5);
     let mut run = mount(&controller);
@@ -6131,12 +6126,15 @@ fn harness_animated_align_nested_publication_rides_the_running_request() {
 fn harness_animated_inset_clips_its_child_semantics() {
     fn moving_rect(run: &FrameRun) -> Rect {
         let owner = run.owner().semantics_owner().expect("semantics enabled");
-        let (_, node) = owner
+        let (id, _) = owner
             .tree()
             .iter()
             .find(|(_, node)| node.label() == Some("Moving"))
             .expect("the inset child is accessible");
-        node.rect()
+        owner
+            .tree()
+            .window_rect(id)
+            .expect("a live node has a rect")
     }
     let controller = ticking_controller(100, 0.0);
     let mut run = RenderTester::mount(
@@ -6956,7 +6954,10 @@ fn semantics_content(
             out.push((
                 label.to_owned(),
                 node.accessibility_id().expect("addressable content"),
-                node.rect(),
+                owner
+                    .tree()
+                    .window_rect(id)
+                    .expect("a live node has a rect"),
             ));
         }
         for &child in node.children() {
@@ -7149,7 +7150,7 @@ fn harness_rejected_semantics_drafts_preserve_the_error_and_destroy_the_callback
     }
 }
 
-fn harness_a_moved_region_painter_retires_its_draft_handlers_after_the_phase() {
+fn harness_a_moved_region_painter_retires_the_handlers_it_replaces_after_the_phase() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let invalid = Rc::new(Cell::new(false));
     let dropped = [Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0))];
@@ -7179,29 +7180,42 @@ fn harness_a_moved_region_painter_retires_its_draft_handlers_after_the_phase() {
     // captures panic when they are destroyed.
     invalid.set(true);
     let transform = run.id("transform");
-    flui_rendering::testing::update_render_object::<RenderTransform>(
-        run.owner_mut(),
-        transform,
-        |node| node.set_transform(Matrix4::translation(10.0, 0.0, 0.0)),
-    );
-    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run.try_pump()));
+    let move_to = |run: &mut flui_rendering::testing::FrameRun, x| {
+        flui_rendering::testing::update_render_object::<RenderTransform>(
+            run.owner_mut(),
+            transform,
+            |node| node.set_transform(Matrix4::translation(x, 0.0, 0.0)),
+        );
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run.try_pump()))
+    };
+    let published = |run: &flui_rendering::testing::FrameRun| {
+        semantics_content(run)
+            .into_iter()
+            .filter(|(label, _, _)| label == "Draft region")
+            .map(|(_, _, rect)| rect.left())
+            .collect::<Vec<_>>()
+    };
     assert!(
-        outcome.is_err(),
+        matches!(move_to(&mut run, 10.0), Ok(Ok(_))),
+        "the painter is asked once, so no handler is left over"
+    );
+    assert_eq!(published(&run), [10.0, 11.0]);
+    assert_eq!(dropped[0].load(Ordering::Relaxed), 0);
+
+    assert!(
+        move_to(&mut run, 20.0).is_err(),
         "the destroyed capture's panic reaches the caller"
     );
     assert!(
         !run.owner().is_assembling_semantics(),
         "the phase closed before any capture was destroyed"
     );
-    let drafts = semantics_content(&run)
-        .into_iter()
-        .filter(|(label, _, _)| label == "Draft region")
-        .count();
     assert_eq!(
-        drafts, 2,
-        "the move published the re-described regions before their rejected twins retired"
+        published(&run),
+        [20.0, 21.0],
+        "the move published the regions before the ones they replace retired"
     );
-    assert!(dropped[0].load(Ordering::Relaxed) > 0);
+    assert_eq!(dropped[0].load(Ordering::Relaxed), 1);
     // The published handlers carry panicking captures too; they retire with
     // the owner.
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(run)));
@@ -17102,8 +17116,8 @@ fn family_semantics() {
                 harness_accepted_semantics_drafts_retire_filtered_callbacks,
             ),
             (
-                "a_moved_region_painter_retires_its_draft_handlers_after_the_phase",
-                harness_a_moved_region_painter_retires_its_draft_handlers_after_the_phase,
+                "a_moved_region_painter_retires_the_handlers_it_replaces_after_the_phase",
+                harness_a_moved_region_painter_retires_the_handlers_it_replaces_after_the_phase,
             ),
             (
                 "custom_paint_repaint_refreshes_region_geometry_identity_and_actions",

@@ -68,6 +68,7 @@ phase walk lends them to its scratch collections, and the walk resets them as it
 ```rust
 // flui_foundation::arena
 pub type FrameVec<'f, T> = Vec<T, &'f FrameArena>;
+pub type FrameBox<'f, T> = Box<T, &'f FrameArena>;
 
 pub struct FrameArena { /* chunks, a bump cursor, the peaks of recent frames */ }
 
@@ -129,8 +130,8 @@ the reverse order it took it. A block freed while another sits above it (a list 
 past its size, the lists inside fragments a barrier discards) waits for the reset. A level that absorbs a child's node
 as its first fragment takes over that node's child list: a chain of absorbed nodes with no
 siblings hands one list up without copying it, and a level with fragments after it moves the list
-once, as it would copy it into a new one. The built arena's peak is the built tree, plus a failed graft's partial nodes when
-the pass falls back to a rebuild. Resetting at the start of a walk needs no frame-end hook, and a walk that
+once, as it would copy it into a new one. The built arena's peak is the built tree, plus the first walk's nodes when
+a pass walks twice ([ADR-0483](ADR-0483-an-unchanged-subtree-keeps-its-semantics-nodes-and-a-move-is-its-containers-transform.md) §5). Resetting at the start of a walk needs no frame-end hook, and a walk that
 unwound has dropped its collections before the next one resets. `flui-view`'s build phase has an
 arena of its own on the `BuildOwner`: the render-edge sync after a build takes its walk stack,
 its edge lists and each parent's desired child list from it, and resets it when the walk ends. A

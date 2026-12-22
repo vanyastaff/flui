@@ -133,7 +133,6 @@ impl PipelineOwner {
                 DirtyKind::Paint,
                 DirtyKind::Semantics,
                 DirtyKind::CompositedLayerUpdate,
-                DirtyKind::SemanticsGeometry,
             ] {
                 if queued.marks & super::super::local_invalidation::bit(kind) == 0 {
                     continue;
@@ -212,13 +211,6 @@ impl PipelineOwner {
                         && self.render_tree.get(id).is_some_and(|node| {
                             self.scheduler
                                 .commit_node_needing_semantics(id, node.depth() as usize)
-                        })
-                }
-                DirtyKind::SemanticsGeometry => {
-                    self.semantics_enabled()
-                        && self.render_tree.get(id).is_some_and(|node| {
-                            self.scheduler
-                                .commit_node_needing_semantics_geometry(id, node.depth() as usize)
                         })
                 }
                 DirtyKind::CompositedLayerUpdate => self.commit_needs_composited_layer_update(id),

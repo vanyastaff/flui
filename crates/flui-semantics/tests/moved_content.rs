@@ -113,14 +113,13 @@ impl Published {
                     .map(|(_, node)| node.label().unwrap_or("").to_owned()),
             );
             self.held.extend(update.nodes.iter().cloned());
-            match &mut self.adapter {
-                Some((tree, registered)) => tree.update_and_process_changes(update, registered),
-                None => {
-                    let tree = Tree::new(update, true);
-                    let mut registered = Registered::default();
-                    registered.add_subtree(&tree.state().root());
-                    self.adapter = Some((tree, registered));
-                }
+            if let Some((tree, registered)) = &mut self.adapter {
+                tree.update_and_process_changes(update, registered);
+            } else {
+                let tree = Tree::new(update, true);
+                let mut registered = Registered::default();
+                registered.add_subtree(&tree.state().root());
+                self.adapter = Some((tree, registered));
             }
         }
         self.check();

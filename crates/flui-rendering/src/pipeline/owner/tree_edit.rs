@@ -327,6 +327,7 @@ impl PipelineOwner {
         self.layout_poison.evict(subtree.members());
         self.paint_poison.evict(subtree.ids().iter().copied());
         self.baseline_reads.evict(subtree.members());
+        self.semantics_regions.kept.evict(subtree.ids());
         for &subtree_id in subtree.ids() {
             self.last_child_paint_orders.remove(&subtree_id);
         }

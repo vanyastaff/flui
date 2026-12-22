@@ -4275,11 +4275,8 @@ fn assert_reveal_label_fixture_is_visible(axis: flui_foundation::geometry::Axis)
 
 fn assert_reveal_target_visible(laid: &LaidOut) {
     let tree = laid.a11y_tree().expect("republished semantics");
-    let rect = tree
-        .find_by_label("reveal target")
-        .expect("same target")
-        .bounds()
-        .expect("actual target geometry");
+    let target = tree.find_by_label("reveal target").expect("same target");
+    let rect = tree.window_bounds(&target).expect("actual target geometry");
     assert!(
         rect.x0 >= -1e-9 && rect.y0 >= -1e-9 && rect.x1 <= 200.0 + 1e-9 && rect.y1 <= 200.0 + 1e-9,
         "requested node is visibly inside the receiving viewport: {rect:?}"
@@ -4301,11 +4298,10 @@ pub(crate) fn show_on_screen_reveals_offscreen_targets_on_both_axes_and_reverse(
             laid.enable_semantics();
             laid.tick();
             let before = laid.a11y_tree().expect("tree");
-            let rect = before
+            let target = before
                 .find_by_label("reveal target")
-                .expect("offscreen node")
-                .bounds()
-                .expect("node bounds");
+                .expect("offscreen node");
+            let rect = before.window_bounds(&target).expect("node bounds");
             assert!(
                 rect.x0 < 0.0 || rect.y0 < 0.0 || rect.x1 > 200.0 || rect.y1 > 200.0,
                 "premise: target is offscreen {axis:?}/{reversed}: {rect:?}"
@@ -4611,7 +4607,9 @@ pub(crate) fn show_on_screen_sibling_reentry_delivers_last_target_without_stale_
         let target = tree.find_by_label(label).expect("visible labelled sibling");
         assert!(!target.raw().is_hidden());
         assert!(target.supports_action(flui_testing::a11y::Action::ScrollIntoView));
-        let bounds = target.bounds().expect("actual visible geometry");
+        let bounds = tree
+            .window_bounds(&target)
+            .expect("actual visible geometry");
         assert!(bounds.y0 >= 0.0 && bounds.y1 <= 200.0);
     }
     for first_is_nearer in [true, false] {
@@ -4675,10 +4673,11 @@ pub(crate) fn show_on_screen_sibling_reentry_delivers_last_target_without_stale_
             "last sibling wins without reapplying cached geometry: {first_label} then {last_label}"
         );
         let current = laid.a11y_tree().expect("republished geometry");
-        let bounds = current
+        let target = current
             .find_by_label(last_label)
-            .expect("last target remains present")
-            .bounds()
+            .expect("last target remains present");
+        let bounds = current
+            .window_bounds(&target)
             .expect("actual last target geometry");
         assert!(
             bounds.y0 >= -1e-9 && bounds.y1 <= 200.0 + 1e-9,

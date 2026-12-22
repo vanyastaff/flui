@@ -425,7 +425,7 @@ fn commit(
         flui_rendering::RenderUpdateImpact::NONE
     };
     let impact = if in_flight || value_changed {
-        layer_impact | flui_rendering::RenderUpdateImpact::SEMANTICS_GEOMETRY
+        layer_impact | flui_rendering::RenderUpdateImpact::SEMANTICS
     } else {
         layer_impact
     };
@@ -534,13 +534,13 @@ impl RenderAnimatedTransform {
     }
 
     /// Sets the reading direction a [`TransformMotion::Slide`] mirrors `dx`
-    /// against. A change repaints and re-places the subtree's semantics; other motions
+    /// against. A change repaints and moves the subtree's semantics; other motions
     /// ignore it and report no impact.
     pub fn set_text_direction(&mut self, direction: TextDirection) -> RenderUpdateImpact {
         match self.kind {
             Kind::Slide(current) if current != direction => {
                 self.kind = Kind::Slide(direction);
-                RenderUpdateImpact::PAINT | RenderUpdateImpact::SEMANTICS_GEOMETRY
+                RenderUpdateImpact::PAINT | RenderUpdateImpact::SEMANTICS
             }
             _ => RenderUpdateImpact::NONE,
         }
@@ -566,9 +566,9 @@ impl RenderAnimatedTransform {
         self.track = track;
         self.drawn = self.track_in_pixels(self.cell.size());
         if before && self.owns_layer() {
-            RenderUpdateImpact::COMPOSITED_LAYER_UPDATE | RenderUpdateImpact::SEMANTICS_GEOMETRY
+            RenderUpdateImpact::COMPOSITED_LAYER_UPDATE | RenderUpdateImpact::SEMANTICS
         } else {
-            RenderUpdateImpact::PAINT | RenderUpdateImpact::SEMANTICS_GEOMETRY
+            RenderUpdateImpact::PAINT | RenderUpdateImpact::SEMANTICS
         }
     }
 

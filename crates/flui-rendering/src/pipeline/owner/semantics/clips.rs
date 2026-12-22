@@ -1,11 +1,35 @@
-//! The clips a render node imposes on the semantics of its children, and which children it
-//! presents to the semantics tree.
+//! The clips a render node imposes on the semantics of its children, which children it presents to
+//! the semantics tree, and whether the clips above a subtree still leave the same of it.
 
-use flui_foundation::geometry::{Matrix4, Rect, Size};
+use flui_foundation::geometry::{Matrix4, Offset, Point, Rect, Size};
 
 use crate::storage::RenderNode;
+use crate::traits::SemanticsClip;
 
 use super::transformed_rect;
+
+/// The distance, in logical pixels, below which two edges meet, a clip leaves nothing of a rect
+/// and a node has not moved. The walk and the records of the last one compare with the same
+/// one, so what rounding adds to a coordinate computed another way decides nothing.
+pub(super) const NEGLIGIBLE: f64 = 1.0 / 1_048_576.0;
+
+/// Whether nothing of `rect` can be seen: a side of it is negligible or not a number.
+pub(super) fn is_nothing(rect: &Rect<f64>) -> bool {
+    !(rect.width() > NEGLIGIBLE && rect.height() > NEGLIGIBLE)
+}
+
+/// Whether `outer` holds all of `inner`.
+pub(super) fn is_inside(inner: &Rect<f64>, outer: &Rect<f64>) -> bool {
+    outer.left() <= inner.left() + NEGLIGIBLE
+        && outer.top() <= inner.top() + NEGLIGIBLE
+        && outer.right() >= inner.right() - NEGLIGIBLE
+        && outer.bottom() >= inner.bottom() - NEGLIGIBLE
+}
+
+/// Whether the edges of two rects meet, each with its own.
+pub(super) fn edges_meet(a: &Rect<f64>, b: &Rect<f64>) -> bool {
+    is_inside(a, b) && is_inside(b, a)
+}
 
 /// The clips an ancestor chain imposes on a node, in ROOT coordinates.
 ///
@@ -13,7 +37,7 @@ use super::transformed_rect;
 /// Scroll caches limit ordinary publication but cannot erase a materialized
 /// descendant with a reveal ancestor. Authored bounds and occlusion retain
 /// their exclusion and hidden behavior independently of viewport clipping.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub(super) struct SemanticsClips {
     /// Outside this, a child is painted nowhere the user can see.
     pub(super) paint: Option<Rect<f64>>,
@@ -38,12 +62,12 @@ pub(super) struct ClippedRect {
 impl SemanticsClips {
     /// Narrows `rect` to what these clips leave of it.
     pub(super) fn apply(self, rect: Rect<f64>, revealable: bool) -> ClippedRect {
-        let was_empty = rect.is_empty();
+        let was_empty = is_nothing(&rect);
 
         // `Rect::intersect` reports a zero-area overlap as `Some(empty)`;
         // for a clip that is the same answer as no overlap at all.
         let intersect = |clip: &Rect<f64>, rect: &Rect<f64>| {
-            clip.intersect(rect).filter(|kept| !kept.is_empty())
+            clip.intersect(rect).filter(|kept| !is_nothing(kept))
         };
 
         let semantics = if revealable {
@@ -97,17 +121,6 @@ impl SemanticsClips {
         }
     }
 
-    /// Whether [`apply`](Self::apply) could mark a rect hidden under clips of
-    /// these kinds, wherever the rect and the clips land. A geometry move
-    /// shifts the clips inside the moved subtree against the ones above it,
-    /// so how they overlap this pass says nothing about the last one: only
-    /// which clips exist is the same in both. Without a paint clip nothing is
-    /// hidden; with one, content outside it is hidden unless a reveal ancestor
-    /// keeps it, and authored occlusion hides it even then.
-    pub(super) fn can_hide(self, revealable: bool) -> bool {
-        self.paint.is_some() && (!revealable || self.occlusion.is_some())
-    }
-
     /// The clips a child of this node inherits.
     ///
     /// Paint clips intersect. A scroll cache replaces only the cache; authored
@@ -116,23 +129,16 @@ impl SemanticsClips {
     pub(super) fn descend(
         self,
         local_paint: Option<Rect<f64>>,
-        local_semantics: Option<crate::traits::SemanticsClip>,
+        local_semantics: Option<SemanticsClip>,
     ) -> Self {
-        use crate::traits::SemanticsClip;
         let paint = intersect_clips(self.paint, local_paint);
         let semantics = match local_semantics {
             Some(SemanticsClip::Bounds(replacement)) => Some(replacement),
             Some(SemanticsClip::ScrollCache(_)) => self.semantics,
-            None => match (self.semantics, local_paint) {
-                // Disjoint means nothing survives, which is an EMPTY clip —
-                // `None` here would read as "no clip at all" and republish
-                // the whole subtree unclipped.
-                (Some(inherited), Some(narrowing)) => {
-                    Some(inherited.intersect(&narrowing).unwrap_or(Rect::ZERO))
-                }
-                (Some(inherited), None) => Some(inherited),
-                (None, _) => None,
-            },
+            // Without an inherited bound the local paint clip makes none.
+            None => self
+                .semantics
+                .and_then(|inherited| intersect_clips(Some(inherited), local_paint)),
         };
         let cache = match local_semantics {
             Some(SemanticsClip::ScrollCache(bounds)) => Some(bounds),
@@ -151,19 +157,204 @@ impl SemanticsClips {
             occlusion,
         }
     }
+
+    /// Whether a subtree under these clips reaches the same of what they ask about in `a` and `b`.
+    ///
+    /// Clips only gather on the way down, so what these do not ask about nothing above does.
+    pub(super) fn ask_the_same_of(&self, a: &Reach, b: &Reach) -> bool {
+        let asked = |clips: [Option<Rect<f64>>; 2]| clips.iter().any(Option::is_some);
+        (!asked([self.paint, self.cache]) || a.held.meets(&b.held))
+            && (!asked([self.semantics, self.occlusion])
+                || a.through_caches.meets(&b.through_caches))
+    }
+
+    /// Whether these clips leave of a subtree what `then` left of it, when the
+    /// subtree reached `reach` under those and has moved by `moved` since.
+    pub(super) fn leave_the_same_as(&self, then: &Self, reach: &Reach, moved: Offset) -> bool {
+        clip_stands(self.paint, then.paint, &reach.held, moved)
+            && clip_stands(self.cache, then.cache, &reach.held, moved)
+            && clip_stands(self.semantics, then.semantics, &reach.through_caches, moved)
+            && clip_stands(self.occlusion, then.occlusion, &reach.through_caches, moved)
+    }
 }
 
-/// Intersection where `None` means "no clip", not "empty".
+/// Intersection where `None` means "no clip", not "empty". Two clips that share nothing leave an
+/// EMPTY one: `None` would read as "no clip at all" and publish the whole subtree unclipped.
 fn intersect_clips(a: Option<Rect<f64>>, b: Option<Rect<f64>>) -> Option<Rect<f64>> {
     match (a, b) {
-        (Some(a), Some(b)) => a.intersect(&b).or(Some(Rect::ZERO)),
+        (Some(a), Some(b)) => a
+            .intersect(&b)
+            .filter(|both| !is_nothing(both))
+            .or(Some(Rect::ZERO)),
         (Some(only), None) | (None, Some(only)) => Some(only),
         (None, None) => None,
     }
 }
 
-/// The clips `node` imposes on the child in `child_slot`, moved from the
-/// node's own coordinates into the walk's root coordinates.
+/// The smallest rect around a set of rects; holds nothing until one is added.
+#[derive(Debug, Clone, Copy)]
+struct Extent(Rect<f64>);
+
+impl Extent {
+    const NOTHING: Self = Self(Rect {
+        min: Point::new(f64::INFINITY, f64::INFINITY),
+        max: Point::new(f64::NEG_INFINITY, f64::NEG_INFINITY),
+    });
+
+    /// Widens to hold `rect`, unless a clip leaves the same of it wherever it lies.
+    fn add(&mut self, rect: &Rect<f64>) {
+        if !is_nothing(rect) {
+            self.0 = self.0.union(rect);
+        }
+    }
+
+    fn is_nothing(&self) -> bool {
+        self.0.min.x > self.0.max.x
+    }
+
+    fn meets(&self, other: &Self) -> bool {
+        self.is_nothing() && other.is_nothing() || edges_meet(&self.0, &other.0)
+    }
+
+    fn moved(self, by: Offset) -> Self {
+        Self(self.0.translate_offset(by))
+    }
+}
+
+/// What of a subtree meets the clips above it, in ROOT coordinates: the rects below, down to the
+/// next clip that narrows these, and that clip's own rect in place of what lies under it.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Reach {
+    /// What meets the paint clip and the scroll cache.
+    held: Extent,
+    /// What meets the authored bounds and the occlusion, which the edge of a scrollable does not
+    /// narrow: the content past it as well.
+    through_caches: Extent,
+}
+
+impl Reach {
+    /// A subtree no clip can take anything from.
+    pub(super) const NOTHING: Self = Self {
+        held: Extent::NOTHING,
+        through_caches: Extent::NOTHING,
+    };
+
+    /// Adds a rect the clips are applied to.
+    pub(super) fn add_rect(&mut self, rect: &Rect<f64>) {
+        self.held.add(rect);
+        self.through_caches.add(rect);
+    }
+
+    /// Adds what a child reaches, whose slot imposes the clips given.
+    pub(super) fn add_child(
+        &mut self,
+        child: &Self,
+        slot_paint: Option<&Rect<f64>>,
+        slot_semantics: Option<&SemanticsClip>,
+    ) {
+        let under_cache = matches!(slot_semantics, Some(SemanticsClip::ScrollCache(_)));
+        match slot_paint {
+            Some(clip) => {
+                self.held.add(clip);
+                if under_cache {
+                    self.through_caches.0 = self.through_caches.0.union(&child.through_caches.0);
+                } else {
+                    self.through_caches.add(clip);
+                }
+            }
+            None => self.add(child),
+        }
+    }
+
+    /// Adds all of what `other` reaches.
+    fn add(&mut self, other: &Self) {
+        self.held.0 = self.held.0.union(&other.held.0);
+        self.through_caches.0 = self.through_caches.0.union(&other.through_caches.0);
+    }
+
+    /// The reach of the same subtree `by` further on.
+    pub(super) fn moved(&self, by: Offset) -> Self {
+        Self {
+            held: self.held.moved(by),
+            through_caches: self.through_caches.moved(by),
+        }
+    }
+}
+
+/// Whether the clip `now` leaves of `reach`, moved by `moved`, what `then` left of `reach`.
+///
+/// Both leave nothing of it; or on each axis the clip moved along with the subtree, or covered
+/// it and still does.
+fn clip_stands(
+    now: Option<Rect<f64>>,
+    then: Option<Rect<f64>>,
+    reach: &Extent,
+    moved: Offset,
+) -> bool {
+    let (now, then) = match (now, then) {
+        (None, None) => return true,
+        (Some(now), Some(then)) => (now, then),
+        _ => return false,
+    };
+    match (is_nothing(&now), is_nothing(&then)) {
+        (true, true) => return true,
+        (false, false) => {}
+        _ => return false,
+    }
+    if reach.is_nothing() {
+        return true;
+    }
+    let (reach_then, reach_now) = (reach.0, reach.moved(moved).0);
+    if misses(&then, &reach_then) && misses(&now, &reach_now) {
+        return true;
+    }
+    let axis = |span: fn(&Rect<f64>) -> Span, moved: f64| {
+        let (now, then) = (span(&now), span(&then));
+        (now.start - then.start - moved).abs() <= NEGLIGIBLE
+            && (now.end - then.end - moved).abs() <= NEGLIGIBLE
+            || now.covers(span(&reach_now)) && then.covers(span(&reach_then))
+    };
+    axis(Span::across, moved.dx) && axis(Span::down, moved.dy)
+}
+
+/// Whether `clip` leaves nothing of `reach`, and so nothing of any rect in it.
+fn misses(clip: &Rect<f64>, reach: &Rect<f64>) -> bool {
+    let shared = |clip: Span, reach: Span| clip.end.min(reach.end) - clip.start.max(reach.start);
+    shared(Span::across(clip), Span::across(reach)) <= NEGLIGIBLE
+        || shared(Span::down(clip), Span::down(reach)) <= NEGLIGIBLE
+}
+
+/// One axis of a rect.
+#[derive(Clone, Copy)]
+struct Span {
+    start: f64,
+    end: f64,
+}
+
+impl Span {
+    fn across(rect: &Rect<f64>) -> Self {
+        Self {
+            start: rect.left(),
+            end: rect.right(),
+        }
+    }
+
+    fn down(rect: &Rect<f64>) -> Self {
+        Self {
+            start: rect.top(),
+            end: rect.bottom(),
+        }
+    }
+
+    /// Whether this span takes nothing from `reach` and ends past it on one side at least. A clip
+    /// as long as its node's rect lies inside the rect, which
+    /// [`PendingSemanticsNode::clip_inside`](super::PendingSemanticsNode::clip_inside) reads.
+    fn covers(self, reach: Self) -> bool {
+        let (before, after) = (reach.start - self.start, self.end - reach.end);
+        before >= -NEGLIGIBLE && after >= -NEGLIGIBLE && (before > NEGLIGIBLE || after > NEGLIGIBLE)
+    }
+}
+
 /// Whether `node` presents the child in `child_slot` to the semantics tree.
 ///
 /// Dispatched the same way `child_clips_of` is, because it answers the same
@@ -186,7 +377,7 @@ pub(super) fn child_clips_of(
     node: &RenderNode,
     transform: Matrix4,
     child_slot: usize,
-) -> (Option<Rect<f64>>, Option<crate::traits::SemanticsClip>) {
+) -> (Option<Rect<f64>>, Option<SemanticsClip>) {
     // The node's own size is passed in rather than cached by each implementor.
     // A clip is always a function of the box it clips, so every implementor
     // would otherwise have to commit its own copy of a value the walk already
@@ -218,13 +409,11 @@ pub(super) fn child_clips_of(
     (
         paint.map(|rect| transformed_rect(transform, rect).unwrap_or(Rect::ZERO)),
         semantics.map(|clip| match clip {
-            crate::traits::SemanticsClip::Bounds(rect) => crate::traits::SemanticsClip::Bounds(
-                transformed_rect(transform, rect).unwrap_or(Rect::ZERO),
-            ),
-            crate::traits::SemanticsClip::ScrollCache(rect) => {
-                crate::traits::SemanticsClip::ScrollCache(
-                    transformed_rect(transform, rect).unwrap_or(Rect::ZERO),
-                )
+            SemanticsClip::Bounds(rect) => {
+                SemanticsClip::Bounds(transformed_rect(transform, rect).unwrap_or(Rect::ZERO))
+            }
+            SemanticsClip::ScrollCache(rect) => {
+                SemanticsClip::ScrollCache(transformed_rect(transform, rect).unwrap_or(Rect::ZERO))
             }
         }),
     )
