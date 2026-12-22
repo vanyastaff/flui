@@ -4,7 +4,7 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
-use crate::accessibility::windows::WindowsAccessibility;
+use crate::accessibility::windows::{UiaWindows, WindowsAccessibility};
 use crate::clipboard::windows::WindowsClipboard;
 use crate::display::windows::{DisplayBroadcasts, WindowsDisplays};
 use crate::drag::windows::{DropTargetRegistration, OleTransfer};
@@ -58,25 +58,30 @@ impl WindowsHost for Windows {
         crate::owner::launch_arguments::process_arguments()
     }
 
-    /// The text services, which hear a window's moves before its procedure
-    /// answers them and answer nothing themselves; the window's own messages;
-    /// the thread's one subscription to cloak changes, which answers nothing;
-    /// its input (the mouse, pointers, wheel, keyboard and keyboard layout,
-    /// and the precision touchpad's hit test and pacing timer); the session,
-    /// whose lock and unlock it answers; and the drop target, which answers
-    /// nothing. The hooks list disjoint messages
+    /// The accessibility bridges, which answer UI Automation's question for
+    /// the tree and hear the window's focus before its procedure answers it;
+    /// the text services, which hear a window's moves the same way and answer
+    /// nothing themselves; the window's own messages; the thread's one
+    /// subscription to cloak changes, which answers nothing; its input (the
+    /// mouse, pointers, wheel, keyboard and keyboard layout, and the precision
+    /// touchpad's hit test and pacing timer); the session, whose lock and
+    /// unlock it answers; and the drop target, which answers nothing. The
+    /// hooks list disjoint messages
     /// (`the_window_hooks_answer_disjoint_messages`); what none answers gets
-    /// the default procedure. A created window activates TSF, is watched for
-    /// cloaks, then gets its input with its touchpad viewport, then hears its
-    /// session, then registers its drop target. The text services are the
-    /// class's text, which the window hands out; the window's own hook is the
-    /// class's chrome, which the input asks whose caption buttons a window's
-    /// are.
+    /// the default procedure. A created window has its bridge already; it
+    /// activates TSF, is watched for cloaks, then gets its input with its
+    /// touchpad viewport, then hears its session, then registers its drop
+    /// target. The accessibility bridges are the class's accessibility, which
+    /// a window opens its own from; the text services are the class's text,
+    /// which the window hands out; the window's own hook is the class's
+    /// chrome, which the input asks whose caption buttons a window's are.
     fn window_class() -> WindowClass {
         let input = InputWindows::new();
         let text = Tsf::new();
+        let accessibility = Rc::new(UiaWindows::default());
         let window = Rc::new(WindowProc);
         let hooks: WindowHooks = Rc::new([
+            Rc::clone(&accessibility) as Rc<dyn WindowMessages>,
             Rc::clone(&text) as Rc<dyn WindowMessages>,
             Rc::clone(&window) as Rc<dyn WindowMessages>,
             Rc::new(CloakWatch::default()),
@@ -90,6 +95,7 @@ impl WindowsHost for Windows {
             input,
             text,
             chrome: window,
+            accessibility,
             modal_loops: Rc::default(),
         }
     }

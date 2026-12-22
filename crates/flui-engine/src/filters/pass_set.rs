@@ -4,7 +4,7 @@
 //!
 //! A frame that draws no filter, backdrop or advanced blend never waits for
 //! them; one that draws such a layer before the warm-up hands them over
-//! builds them through [`super::set::PipelineSet::ensure_filters`], counted
+//! builds them through [`PipelineSet::ensure_filters`](crate::replay::pipeline_set::PipelineSet::ensure_filters), counted
 //! as that frame's builds.
 
 use crate::{

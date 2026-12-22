@@ -2,9 +2,9 @@ use std::rc::Rc;
 
 use flui::interaction::FocusNode;
 use flui::painting::typography::TextStyle;
-use flui::platform::text_store::{TextInputOptions, TextInputPurpose};
+use flui::platform::text_store::{EnterAction, TextInputOptions, TextInputPurpose};
 use flui::prelude::*;
-use flui::widgets::{SelectionStyle, TextEditingController};
+use flui::widgets::{FieldLines, SelectionStyle, TextEditingController};
 
 use crate::page::{Page, Story};
 use crate::pages::{stage, swatch};
@@ -75,7 +75,7 @@ impl ViewState<Field> for Owned {
 }
 
 /// One setting each, with the text its controller starts with.
-const SETTINGS: [(&str, (&str, Build)); 15] = [
+const SETTINGS: [(&str, (&str, Build)); 16] = [
     (
         "holding text",
         ("Editable", |field| {
@@ -92,6 +92,18 @@ const SETTINGS: [(&str, (&str, Build)); 15] = [
                 .placeholder("Search mail")
                 .boxed()
         }),
+    ),
+    (
+        ".lines(FieldLines::many(3..=5))",
+        (
+            "A comment of a few lines: it wraps where the field ends,\n\nkeeps its breaks and scrolls past its fifth line.",
+            |field| {
+                EditableText::new(field.controller, field.focus)
+                    .semantic_label("Comment")
+                    .lines(FieldLines::many(3..=5))
+                    .boxed()
+            },
+        ),
     ),
     (
         ".semantic_hint(..)",
@@ -233,10 +245,28 @@ fn echoing(field: Wiring) -> BoxedView {
         .boxed()
 }
 
+/// A message that grows with its text: its Enter key sends it, and Shift with Enter breaks the
+/// line.
+fn message(field: Wiring) -> BoxedView {
+    let Wiring {
+        controller,
+        focus,
+        typed,
+        submitted,
+    } = field;
+    EditableText::new(controller, focus)
+        .semantic_label("Message")
+        .lines(FieldLines::many(..=6))
+        .text_input(TextInputOptions::TEXT.enter_action(EnterAction::SendMessage))
+        .on_changed(move |ctx, text: &str| typed.update(ctx, |line| text.clone_into(line)))
+        .on_submitted(move |ctx, text: &str| submitted.update(ctx, |line| text.clone_into(line)))
+        .boxed()
+}
+
 pub(super) const PAGE: Page = Page {
     slug: "editable-text",
     title: "EditableText",
-    summary: "Edits one run of text with no decoration: the input session, caret and selection a field builds on.",
+    summary: "Edits text of one line or of many with no decoration: the input session, caret and selection a field builds on.",
     shows: SHOWS,
     stories: &[
         Story {
@@ -258,6 +288,16 @@ pub(super) const PAGE: Page = Page {
                 stage::left(Field {
                     text: "",
                     build: echoing,
+                    echoes: true,
+                })
+            },
+        },
+        Story {
+            name: "Many lines whose Enter key sends",
+            build: || {
+                stage::left(Field {
+                    text: "Shift+Enter breaks\nthe line",
+                    build: message,
                     echoes: true,
                 })
             },

@@ -170,7 +170,7 @@ pub(crate) fn walk_scene<V: SceneVisitor>(
     walk_scene_with_scratch(version, cull, &mut scratch, visitor)
 }
 
-/// As [`walk_scene`], reusing `scratch`'s cull path and traversal stack across
+/// As `walk_scene`, reusing `scratch`'s cull path and traversal stack across
 /// frames so a warm walk of any depth allocates nothing (ADR-0463 §6).
 pub(crate) fn walk_scene_with_scratch<V: SceneVisitor>(
     version: &SceneVersion,

@@ -1,6 +1,6 @@
 //! The mounted `EditableText` against the text-store conformance kit
 //! (ADR-0090 §4): the built-in field passes the same kit a third-party field
-//! runs, plain and obscured.
+//! runs: plain, obscured and of many lines.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -8,7 +8,7 @@ use std::rc::Rc;
 use flui_interaction::focus::FocusNode;
 use flui_platform::text::store::TextStore;
 use flui_testing::text_store_kit::{self, FixtureCapabilities, KIT_VERSION, TextStoreFixture};
-use flui_widgets::{EditableText, TextEditingController};
+use flui_widgets::{EditableText, FieldLines, TextEditingController};
 
 use crate::common::harness::{Harness, mount_with_ime};
 
@@ -25,7 +25,7 @@ struct EditableTextFixture {
 }
 
 impl EditableTextFixture {
-    fn new(obscured: bool) -> Self {
+    fn new(obscured: bool, lines: FieldLines) -> Self {
         let controller = TextEditingController::new();
         let focus_node = FocusNode::with_debug_label("kit field");
         let changes = Rc::new(Cell::new(0));
@@ -34,6 +34,7 @@ impl EditableTextFixture {
         let mut harness = mount_with_ime(
             EditableText::new(controller.clone(), Rc::clone(&focus_node))
                 .obscure_text(obscured)
+                .lines(lines)
                 .on_changed(move |_ctx, _| {
                     counted.set(counted.get() + 1);
                     let hook = hooked.borrow().clone();
@@ -102,11 +103,23 @@ impl TextStoreFixture for EditableTextFixture {
 /// Runs the current conformance version (`KIT_VERSION`), not version 1:
 /// the name predates version 2.
 pub(crate) fn editable_text_conforms_to_kit_v1() {
-    text_store_kit::assert_conforms(&mut EditableTextFixture::new(false), KIT_VERSION);
+    text_store_kit::assert_conforms(
+        &mut EditableTextFixture::new(false, FieldLines::ONE),
+        KIT_VERSION,
+    );
 }
 
 /// Runs the current conformance version (`KIT_VERSION`), not version 1:
 /// the name predates version 2.
 pub(crate) fn obscured_editable_text_conforms_to_kit_v1() {
-    text_store_kit::assert_conforms(&mut EditableTextFixture::new(true), KIT_VERSION);
+    text_store_kit::assert_conforms(
+        &mut EditableTextFixture::new(true, FieldLines::ONE),
+        KIT_VERSION,
+    );
+}
+
+/// A field of many lines keeps the same store contract.
+pub(crate) fn an_editable_text_of_many_lines_conforms_to_the_kit() {
+    let mut fixture = EditableTextFixture::new(false, FieldLines::many(2..=4));
+    text_store_kit::assert_conforms(&mut fixture, KIT_VERSION);
 }

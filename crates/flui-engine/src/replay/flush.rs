@@ -72,7 +72,7 @@ struct PreparedTess {
     batch_clip_slots: smallvec::SmallVec<[u32; 8]>,
 }
 
-/// CPU-baked fallback buffers for any [`ResidentMeshBatch`] whose GPU buffers
+/// CPU-baked fallback buffers for any [`ResidentMeshBatch`](crate::record::command_ir::ResidentMeshBatch) whose GPU buffers
 /// were absent at flush (hard-limit refusal or dropped GPU half, ADR-0466).
 struct PreparedResidentFallback {
     vertex_buffer: wgpu::Buffer,

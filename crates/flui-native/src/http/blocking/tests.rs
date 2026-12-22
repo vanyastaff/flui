@@ -7,7 +7,9 @@ use std::sync::atomic::Ordering as AtomicOrdering;
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
-use flui_platform::http::{HeaderName, HeaderValue, Http, HttpError, HttpRequest, StatusCode};
+use flui_platform::http::{
+    HeaderName, HeaderValue, Http, HttpError, HttpRequest, Method, StatusCode,
+};
 
 use super::{BlockingClient, CHUNKS_IN_FLIGHT};
 use crate::testing::http::{Body, Scripted};
@@ -79,6 +81,27 @@ fn a_request_on_its_own_thread_answers_its_head_and_body() {
         .map(|_| ()),
         Err(HttpError::TooLarge { limit: 100 })
     );
+}
+
+/// A `HEAD` answers the head of a resource larger than the request accepts:
+/// its `Content-Length` is the resource's, and no body follows it.
+#[test]
+fn a_head_request_answers_the_length_of_a_resource_past_its_limit() {
+    let (mut declared, _) = Scripted::new(Body::Chunks(0));
+    declared.headers.append(
+        HeaderName::try_new("content-length").expect("a token"),
+        HeaderValue::try_new("1000").expect("a value"),
+    );
+    let request = HttpRequest::new(Method::Head, "https://example.test/large").body_limit(100);
+    let response = block_on(http(declared).send(request)).expect("the head is answered");
+    assert_eq!(
+        response
+            .headers()
+            .get("content-length")
+            .and_then(HeaderValue::to_str),
+        Some("1000")
+    );
+    assert_eq!(block_on(response.into_body().into_bytes()), Ok(Vec::new()));
 }
 
 /// The request's thread reads ahead only as far as the queue holds, and a

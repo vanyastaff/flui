@@ -83,7 +83,7 @@ struct BlurStep<'a> {
 }
 
 /// Blur `source` with `tile_mode` boundary semantics into `targets`, one per
-/// pass, sized by [`blur_target_sizes_with_terminal`]; the last holds the
+/// pass, sized by [`blur_target_sizes_with_terminal`](crate::record::stage_geometry::blur_target_sizes_with_terminal); the last holds the
 /// result.
 ///
 /// `content_bounds` is the input's support in root pixels: where a `Decal`

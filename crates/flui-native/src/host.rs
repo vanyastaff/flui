@@ -60,6 +60,8 @@ pub(crate) use clipboard::admit_payload_bytes;
 pub(crate) use clipboard::owned_text;
 #[cfg(windows)]
 pub(crate) use clipboard::text_fits;
+#[cfg(x11_host)]
+pub(crate) use clipboard::text_read_as_payload;
 #[cfg(any(windows, target_os = "android", target_os = "macos", target_os = "ios"))]
 pub(crate) use clipboard::{ClearDecision, ExpiringRecord};
 pub use clipboard::{
@@ -274,20 +276,14 @@ pub trait Accessibility<W: ?Sized> {
 /// hands out, and what it lets go of before the window is destroyed.
 pub trait WindowAccessibility: PlatformAccessibility {
     /// The window is about to be destroyed, on its owner thread: undo what
-    /// the bridge put on it (a subclass of its view or its procedure) while
-    /// the window still exists. A later call is a no-op.
+    /// the bridge put on it (a subclass of its view) while the window still
+    /// exists. A later call is a no-op.
     fn detach(&self);
 
     /// The window became the key window or stopped being it, on its owner
-    /// thread. A bridge whose adapter follows focus itself (through the
-    /// window procedure it subclasses) has nothing to do.
+    /// thread. A bridge that follows focus itself (through its hook on the
+    /// window class) has nothing to do.
     fn focus_changed(&self, focused: bool);
-
-    /// System accessibility settings may have changed on the owner thread
-    /// (for example `WM_SETTINGCHANGE` on Windows): a bridge whose host
-    /// reports assistive-technology departure through system settings checks
-    /// whether anybody is still listening and deactivates if not.
-    fn setting_changed(&self) {}
 
     /// The window's rectangles on the screen changed, on its owner thread:
     /// an assistive technology places the window's nodes from them. A bridge

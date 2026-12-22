@@ -17,7 +17,7 @@ use super::text_form_field_core::{TextFormFieldConfig, TextFormFieldCore};
 use crate::flex::Column;
 use crate::semantics::Semantics;
 use crate::support::{event_callback, ref_callback};
-use crate::text::{RawTextField, Text, TextEditingController};
+use crate::text::{FieldLines, RawTextField, Text, TextEditingController};
 use flui_objects::{CrossAxisAlignment, MainAxisSize};
 use flui_semantics::LiveSetting;
 
@@ -128,6 +128,14 @@ impl RawTextFormField {
         self
     }
 
+    /// How many lines the input shows (default [`FieldLines::ONE`]); see
+    /// [`EditableText::lines`](crate::EditableText::lines).
+    #[must_use]
+    pub fn lines(mut self, lines: FieldLines) -> Self {
+        self.config.lines = lines;
+        self
+    }
+
     /// What the field asks of the input method and the on-screen keyboard
     /// (default [`TextInputOptions::TEXT`]).
     #[must_use]
@@ -197,6 +205,7 @@ impl ViewState<RawTextFormField> for RawTextFormFieldState {
             let error = input.field.error_text();
             let mut field = RawTextField::new(input.controller.clone())
                 .obscure_text(input.obscure_text)
+                .lines(input.lines)
                 .text_input(input.text_input)
                 .enabled(input.enabled)
                 .autofocus(input.autofocus)

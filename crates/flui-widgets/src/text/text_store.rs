@@ -61,8 +61,9 @@ use flui_interaction::text_input::TextInputHandle;
 use flui_interaction::text_input::{
     CompositionLedger, EditGeneration, LockArbiter, committed_text,
 };
-use flui_objects::{RenderEditable, SubtreeAnchor};
+use flui_objects::{FieldLines, RenderEditable, SubtreeAnchor};
 use flui_painting::text_boundaries::graphemes;
+use flui_painting::typography::{TextAffinity, TextPosition};
 use flui_platform::text::store::{
     CommitGate, Composition, EditCommand, LockGrant, LockOutcome, LockTiming, OwnerCalls,
     PointMode, PressTarget, RangeRect, Selection, TextChange, TextInputOptions, TextStore,
@@ -255,6 +256,7 @@ pub(super) struct EditableTextStore {
     /// before it is mounted or in a window without an interaction lane.
     press_probe: Rc<RefCell<Option<PressProbe>>>,
     obscure: Rc<Cell<bool>>,
+    lines: Rc<Cell<FieldLines>>,
     text_input: Rc<Cell<TextInputOptions>>,
     obscuring_character: Rc<Cell<char>>,
     edits: EditObserver,
@@ -301,6 +303,7 @@ pub(super) struct FieldParts {
     pub(super) inner_anchor: SubtreeAnchor,
     pub(super) press_probe: Rc<RefCell<Option<PressProbe>>>,
     pub(super) obscure: Rc<Cell<bool>>,
+    pub(super) lines: Rc<Cell<FieldLines>>,
     pub(super) text_input: Rc<Cell<TextInputOptions>>,
     pub(super) obscuring_character: Rc<Cell<char>>,
     pub(super) edits: EditObserver,
@@ -328,6 +331,7 @@ impl EditableTextStore {
             inner_anchor: parts.inner_anchor,
             press_probe: parts.press_probe,
             obscure: parts.obscure,
+            lines: parts.lines,
             text_input: parts.text_input,
             obscuring_character: parts.obscuring_character,
             edits: parts.edits,
@@ -384,7 +388,8 @@ impl EditableTextStore {
         self.flush_now();
     }
 
-    /// The field's obscuring changed, so `status().protected` did.
+    /// What the field is changed (obscured, of one line or of many, what it
+    /// asks of the input method), so `status()` did.
     pub(super) fn status_changed(&self) {
         self.status_dirty.set(true);
         self.flush_now();
@@ -639,6 +644,7 @@ impl EditableTextStore {
             selection: controller::Selection {
                 anchor: doc.anchor,
                 caret: doc.caret,
+                affinity: TextAffinity::Downstream,
             },
             composing: doc.composing.map(|(range, caret_hidden)| ComposingState {
                 range,
@@ -813,6 +819,7 @@ fn text_change(old: &str, new: &str) -> TextChange {
 impl TextStore for EditableTextStore {
     fn status(&self) -> TextStoreStatus {
         TextStoreStatus::EDITABLE_SINGLE_LINE
+            .with_single_line(self.lines.get().is_one())
             .with_protected(self.obscure.get())
             .with_text_input(self.text_input.get())
     }
@@ -970,14 +977,6 @@ impl Session<'_> {
     }
 }
 
-/// The local rect of a rendered byte range: the caret at its start when it
-/// is empty; otherwise the span between the carets at its two ends, as tall
-/// as the range's boxes.
-///
-/// The horizontal extent comes from caret positions, not the glyph boxes, so
-/// a rect query and a point query ([`rendered_offset_at`]) agree even inside
-/// a cluster the shaper drew as several glyphs sharing one byte range, where
-/// the boxes of a sub-range span every glyph of the cluster.
 /// Combine `start` and `end` caret rects with the shaper's `boxes` union.
 ///
 /// On a single line, the horizontal extent comes from caret positions so
@@ -1005,12 +1004,21 @@ fn combine_range_rect(start: Rect, end: Rect, boxes: Rect) -> Rect {
     )
 }
 
+/// The local rect of a rendered byte range: the caret at its start when it
+/// is empty; otherwise the span between the carets at its two ends, as tall
+/// as the range's boxes.
+///
+/// The horizontal extent comes from caret positions, not the glyph boxes, so
+/// a rect query and a point query ([`rendered_offset_at`]) agree even inside
+/// a cluster the shaper drew as several glyphs sharing one byte range, where
+/// the boxes of a sub-range span every glyph of the cluster.
 fn local_rect(editable: &RenderEditable, rendered: Range<usize>) -> Option<Rect> {
     let start = editable.local_rect_for_range(rendered.start..rendered.start)?;
     if rendered.is_empty() {
         return Some(start);
     }
-    let end = editable.local_rect_for_range(rendered.end..rendered.end)?;
+    // Upstream, a range that ends where its line wraps ends on that line.
+    let end = editable.caret_rect_at(TextPosition::upstream(rendered.end))?;
     let boxes = editable.local_rect_for_range(rendered).unwrap_or(start);
     Some(combine_range_rect(start, end, boxes))
 }
@@ -1206,13 +1214,6 @@ pub(super) struct FieldPlacement {
     pub(super) visible: Option<Bounds<f64>>,
 }
 
-/// The rendered byte offset at a local point. A point inside a scalar's box
-/// (its caret-to-caret span on the line, where the field shows it:
-/// `visible`) answers the scalar's start, or with
-/// [`PointMode::round_to_nearest_edge`] the nearer of its two boundaries; a
-/// point outside every box answers the nearest scalar boundary with
-/// [`PointMode::nearest_when_outside`], and is outside the text otherwise.
-/// Always a scalar boundary of the rendered text.
 /// Pick the boundary nearest `(x, y)`, prioritising the line whose vertical
 /// band is closest to `y` before comparing horizontal distance to `x`.
 fn nearest_boundary(boundaries: &[(usize, Rect)], x: f64, y: f64) -> usize {
@@ -1236,6 +1237,13 @@ fn nearest_boundary(boundaries: &[(usize, Rect)], x: f64, y: f64) -> usize {
         .map_or(0, |&(byte, _)| byte)
 }
 
+/// The rendered byte offset at a local point. A point inside a scalar's box
+/// (its caret-to-caret span on the line, where the field shows it:
+/// `visible`) answers the scalar's start, or with
+/// [`PointMode::round_to_nearest_edge`] the nearer of its two boundaries; a
+/// point outside every box answers the nearest scalar boundary with
+/// [`PointMode::nearest_when_outside`], and is outside the text otherwise.
+/// Always a scalar boundary of the rendered text.
 fn rendered_offset_at(
     editable: &RenderEditable,
     point: Offset<f64>,
@@ -1243,14 +1251,26 @@ fn rendered_offset_at(
     mode: PointMode,
 ) -> Result<usize, TextStoreError> {
     let text = editable.plain_text();
-    let boundaries: Vec<(usize, Rect)> = text
+    // Only the line under the point can hold it or the boundary nearest to
+    // it, so a query costs one line of a long text. The line's end is asked
+    // upstream: downstream, a wrapped line's is the start of the next.
+    let line = editable
+        .position_at_local_offset(point)
+        .and_then(|position| editable.line_range_at(position))
+        .ok_or(TextStoreError::NoLayout)?;
+    let end = if line.is_empty() {
+        TextPosition::downstream(line.end)
+    } else {
+        TextPosition::upstream(line.end)
+    };
+    let boundaries: Vec<(usize, Rect)> = text[line.clone()]
         .char_indices()
-        .map(|(byte, _)| byte)
-        .chain([text.len()])
-        .map(|byte| {
+        .map(|(byte, _)| TextPosition::downstream(line.start + byte))
+        .chain([end])
+        .map(|position| {
             editable
-                .local_rect_for_range(byte..byte)
-                .map(|caret| (byte, caret))
+                .caret_rect_at(position)
+                .map(|caret| (position.offset, caret))
                 .ok_or(TextStoreError::NoLayout)
         })
         .collect::<Result<_, _>>()?;

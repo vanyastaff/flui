@@ -677,7 +677,7 @@ pub struct PresentationState {
     debug_overlay_debt: Cell<debug_overlays::DebugOverlayDebt>,
     /// The build a development tool reported last, drawn over the scene
     /// (`overlay.show_build_status`): reached alongside [`Self::debug_overlays`]
-    /// through the presentation's [`Annotations`](crate::ui_runtime::agent_serve::Annotations).
+    /// through the presentation's `Annotations`, which the development agent serves the call with.
     /// Owner thread only.
     pub(crate) build_banner: crate::build_overlay::BuildBanner,
     /// This presentation's own wake-only redraw mark (ADR-0043 §3's pump

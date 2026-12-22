@@ -15,7 +15,11 @@ use flui_platform::capability::{
     Completion, CompletionSource, OwnerJob, OwnerPoster, OwnerRetired, OwnerScope,
     PendingCompletions, Resolver,
 };
-use flui_platform::{ClipboardError, ClipboardExpiry, ClipboardRead, ClipboardWrite};
+use flui_platform::transfer::data::{TransferLimits, TransferPayload};
+use flui_platform::{
+    ClipboardAsk, ClipboardError, ClipboardExpiry, ClipboardFormat, ClipboardPayloadRead,
+    ClipboardRead, ClipboardWrite,
+};
 use x11rb::connection::Connection as _;
 use x11rb::protocol::xproto::{self, ConnectionExt as _};
 use x11rb::rust_connection::RustConnection;
@@ -144,15 +148,33 @@ impl Answers {
         )
     }
 
-    /// Start a read with `start` and wait for its answer, calling `turn`
-    /// for the owners' loops meanwhile.
+    /// Start a read with `start` and wait for its text, calling `turn` for
+    /// the owners' loops meanwhile.
     fn read_with(
         &self,
         start: impl FnOnce(Resolver<ClipboardRead>),
-        mut turn: impl FnMut(),
+        turn: impl FnMut(),
     ) -> Option<Arc<str>> {
-        let (mut completion, resolver): (Completion<ClipboardRead>, _) =
-            self.source.pending::<ClipboardRead>();
+        self.answered(start, turn).expect("the X11 read succeeds")
+    }
+
+    /// Read `clipboard` by format, waiting for its answer.
+    fn read_formats(
+        &self,
+        clipboard: &dyn NativeClipboard,
+        ask: ClipboardAsk,
+    ) -> ClipboardPayloadRead {
+        self.answered(|answer| clipboard.read(ask, answer), || {})
+    }
+
+    /// Start a request with `start` and wait for its answer, calling `turn`
+    /// for the owners' loops meanwhile.
+    fn answered<T: Send + 'static>(
+        &self,
+        start: impl FnOnce(Resolver<T>),
+        mut turn: impl FnMut(),
+    ) -> T {
+        let (mut completion, resolver): (Completion<T>, _) = self.source.pending::<T>();
         start(resolver);
         let deadline = Instant::now() + STEP;
         loop {
@@ -163,13 +185,48 @@ impl Answers {
                 job.run(&scope);
             }
             if let Some(outcome) = completion.poll() {
-                return outcome
-                    .expect("the read is answered, not abandoned")
-                    .expect("the X11 read succeeds");
+                return outcome.expect("the read is answered, not abandoned");
             }
             assert!(Instant::now() < deadline, "timed out waiting for the read");
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+}
+
+/// A read by format takes the text another connection offers, whatever else
+/// it asked for first; one over its byte limit is refused, and one that asks
+/// for no text answers nothing.
+#[test]
+fn a_read_by_format_answers_the_text_within_its_limit() {
+    let Some(_server) = server() else {
+        return;
+    };
+    let answers = Answers::new();
+    let owner = clipboard();
+    let reader = clipboard();
+    write_unobserved(&owner, ClipboardWrite::text("twelve bytes".to_owned()));
+    // The owner's own read is served after its write, so the selection is
+    // taken once it answers.
+    assert_eq!(answers.read(&owner).as_deref(), Some("twelve bytes"));
+
+    let rich = || ClipboardAsk::formats_only(vec![ClipboardFormat::Html, ClipboardFormat::Text]);
+    for clipboard in [&owner, &reader] {
+        for limit in [u64::MAX, 12] {
+            let limits = TransferLimits::default().with_max_bytes(limit);
+            let read = answers.read_formats(clipboard, rich().with_limits(limits));
+            assert!(
+                matches!(&read, Ok(Some(TransferPayload::Text(text))) if text == "twelve bytes"),
+                "{read:?} under a limit of {limit}"
+            );
+        }
+        let limits = TransferLimits::default().with_max_bytes(11);
+        let read = answers.read_formats(clipboard, rich().with_limits(limits));
+        assert!(matches!(read, Err(ClipboardError::TooLarge)), "{read:?}");
+        let read = answers.read_formats(
+            clipboard,
+            ClipboardAsk::formats_only(vec![ClipboardFormat::Html]),
+        );
+        assert!(matches!(read, Ok(None)), "{read:?}");
     }
 }
 
@@ -1074,7 +1131,7 @@ fn a_window_that_takes_a_gone_requestors_id_hears_only_its_own_answer() {
 fn hold_in_a_command(
     owner: &X11Clipboard,
 ) -> (std::sync::mpsc::Sender<()>, Completion<ClipboardRead>) {
-    use super::selection::{Command, Name, Owed};
+    use super::selection::{Command, Name, Owed, Reader};
 
     let (entered, held) = std::sync::mpsc::channel::<()>();
     let (release, released) = std::sync::mpsc::channel::<()>();
@@ -1087,7 +1144,10 @@ fn hold_in_a_command(
     });
     let source = CompletionSource::new(poster, PendingCompletions::new());
     let (read, answer) = source.pending::<ClipboardRead>();
-    owner.send(Command::Read(Name::Primary, Owed::new(answer)));
+    owner.send(Command::Read(
+        Name::Primary,
+        Reader::Text(Owed::new(answer)),
+    ));
     held.recv_timeout(STEP)
         .expect("the thread answers the read");
     (release, read)
@@ -1240,7 +1300,7 @@ fn every_requestor_owed_an_answer_as_the_thread_stops_is_told() {
 /// behind the owner thread's text, and the requestor still hears it.
 #[test]
 fn a_panic_in_the_thread_still_answers_what_it_decided() {
-    use super::selection::{Command, Name, Owed};
+    use super::selection::{Command, Name, Owed, Reader};
 
     let Some(_server) = server() else {
         return;
@@ -1264,7 +1324,10 @@ fn a_panic_in_the_thread_still_answers_what_it_decided() {
         PendingCompletions::new(),
     );
     let (_failed, answer) = failing.pending::<ClipboardRead>();
-    owner.send(Command::Read(Name::Primary, Owed::new(answer)));
+    owner.send(Command::Read(
+        Name::Primary,
+        Reader::Text(Owed::new(answer)),
+    ));
     drop(release);
     owner
         .thread
@@ -1534,7 +1597,7 @@ fn a_write_breaks_the_connection_only_when_it_sends_nothing() {
 #[test]
 fn commands_queued_behind_a_held_server_wait_once_at_most() {
     use super::connection::REPLY_TIMEOUT;
-    use super::selection::{Command, Name, Owed};
+    use super::selection::{Command, Name, Owed, Reader};
 
     let Some(private) = PrivateServer::start() else {
         return;
@@ -1568,7 +1631,10 @@ fn commands_queued_behind_a_held_server_wait_once_at_most() {
         let mut reads: Vec<Completion<ClipboardRead>> = (0..3)
             .map(|_| {
                 let (read, answer) = settling.pending::<ClipboardRead>();
-                owner.send(Command::Read(Name::Primary, Owed::new(answer)));
+                owner.send(Command::Read(
+                    Name::Primary,
+                    Reader::Text(Owed::new(answer)),
+                ));
                 read
             })
             .collect();
@@ -2109,7 +2175,7 @@ fn a_clipboard_whose_thread_ended_answers_gone() {
 /// as the thread ends, after its last drain) answers `Gone`.
 #[test]
 fn a_command_dropped_untaken_answers_gone() {
-    use super::selection::{Command, Owed};
+    use super::selection::{Command, Owed, Reader};
     let owner = crate::testing::clipboard::SettlingOwner::new();
     let (mut written, answer) = owner.pending::<flui_platform::ClipboardWritten>();
     drop(Command::Write(
@@ -2119,7 +2185,7 @@ fn a_command_dropped_untaken_answers_gone() {
     let (mut read, answer) = owner.pending::<ClipboardRead>();
     drop(Command::Read(
         super::selection::Name::Clipboard,
-        Owed::new(answer),
+        Reader::Text(Owed::new(answer)),
     ));
     for (what, answer) in [
         (

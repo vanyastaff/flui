@@ -204,8 +204,8 @@ and costs nothing on a frame without a panic.
   the walk hands the node's hit test no child. The node stays hittable: its slot is in its
   parent's order, it drew its fill, and its hit test is its own code, which did not fail.
 - **Semantics.** The semantics walk visits no child of a node in `PaintPoison`, beside its
-  placement and `visits_child_for_semantics` skips (`semantics.rs:850-870`,
-  `semantics/graft.rs:236-245`); the node keeps its own semantics node. A node that enters or
+  placement and `visits_child_for_semantics` skips (`presents_children` and `present_child` in
+  `semantics.rs`); the node keeps its own semantics node. A node that enters or
   leaves the table at the commit is marked for a semantics update, so the semantics pass of the
   same frame removes or restores its subtree.
 - **Focus.** Keyboard focus and text input belong to the view layer's focus tree, which this

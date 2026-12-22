@@ -597,3 +597,51 @@ fn labelled() -> InputDecoration {
         ..InputDecoration::default()
     }
 }
+
+/// `lines` reaches the field inside a `TextField` and a `TextFormField`: it
+/// stands three lines tall under its label before a character is typed, its
+/// decoration around it, grows to five and takes a break from Enter.
+pub fn a_field_of_many_lines_stands_tall_and_takes_breaks() {
+    use flui_material::TextFormField;
+    use flui_sdk::widgets::FieldLines;
+
+    let decoration = || InputDecoration {
+        label_text: Some("Comment".into()),
+        helper_text: Some("Any length".into()),
+        ..InputDecoration::default()
+    };
+    let height = |t: &mut Tester| rect_of::<RenderEditable>(t).height();
+    let mut one = Tester::mount_in(
+        Theme::new(
+            ThemeData::light(),
+            TextField::new(TextEditingController::new()).decoration(decoration()),
+        ),
+        window(300, 300),
+    );
+    let line = height(&mut one);
+    one.finish();
+
+    let (plain, form) = (TextEditingController::new(), TextEditingController::new());
+    let lines = FieldLines::many(3..=5);
+    let plain_field = TextField::new(plain.clone())
+        .decoration(decoration())
+        .lines(lines)
+        .boxed();
+    let form_field = TextFormField::new(form.clone())
+        .decoration(decoration())
+        .lines(lines)
+        .boxed();
+    for (controller, field) in [(plain, plain_field), (form, form_field)] {
+        // The page gives the field a loose height, as a column does.
+        let page = flui_sdk::widgets::Column::new((field,));
+        let mut t = Tester::mount_in(Theme::new(ThemeData::light(), page), window(300, 300));
+        assert!((height(&mut t) - 3.0 * line).abs() < 0.5, "three at rest");
+        let container = rect_of::<RenderDecoratedBox>(&mut t);
+        assert!(container.height() > 4.0 * line, "the label above them");
+        tap_at_centre(&mut t, container);
+        t.press_keys(&["a", "Enter", "b", "Enter", "Enter", "Enter", "c"]);
+        assert_eq!(controller.text(), "a\nb\n\n\nc");
+        assert!((height(&mut t) - 5.0 * line).abs() < 0.5, "it grew to five");
+        t.finish();
+    }
+}

@@ -10,6 +10,7 @@ use std::rc::{Rc, Weak};
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::Offset;
 use flui_foundation::panic::FirstPanic;
+use flui_painting::typography::TextPosition;
 use flui_scheduler::{FrameTiming, PostFrameHandle};
 use flui_view::prelude::*;
 
@@ -76,7 +77,7 @@ pub(crate) struct MenuHost {
     platform: Cell<Option<flui_platform::TargetPlatform>>,
     /// Where a secondary press went down, and the source offset there, until
     /// its tap wins the arena (or the next press replaces it).
-    secondary: Cell<Option<(Offset<f64>, Option<usize>)>>,
+    secondary: Cell<Option<(Offset<f64>, Option<TextPosition>)>>,
     /// Set while the toolbar shows.
     toolbar: Cell<bool>,
     /// The toolbar's subscriptions to its items' enablement.
@@ -199,12 +200,12 @@ impl MenuHost {
 
     /// A secondary press went down at `position`, over source offset `at`;
     /// the popup opens if its tap wins the arena.
-    pub(crate) fn secondary_down(&self, position: Offset<f64>, at: Option<usize>) {
+    pub(crate) fn secondary_down(&self, position: Offset<f64>, at: Option<TextPosition>) {
         self.secondary.set(Some((position, at)));
     }
 
     /// The secondary press whose tap just won, once.
-    pub(crate) fn take_secondary(&self) -> Option<(Offset<f64>, Option<usize>)> {
+    pub(crate) fn take_secondary(&self) -> Option<(Offset<f64>, Option<TextPosition>)> {
         self.secondary.take()
     }
 

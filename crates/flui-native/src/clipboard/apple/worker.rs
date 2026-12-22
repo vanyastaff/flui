@@ -10,11 +10,8 @@
 
 #![forbid(unsafe_code)]
 
-use std::sync::{
-    Arc, OnceLock,
-    atomic::{AtomicUsize, Ordering},
-    mpsc::{self, SyncSender, TrySendError},
-};
+use std::sync::mpsc::{self, SyncSender, TrySendError};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use flui_foundation::panic::{FirstPanic, discard_payload};
@@ -24,13 +21,11 @@ use flui_platform::{
     ClipboardWrite, ClipboardWritten, capability::Resolver, transfer::data::Mime,
 };
 
-use crate::host::{ExpiredClear, ExpiredEntry, MAX_TEXT};
+use crate::clipboard::queued::{QueuedBytes, Reservation};
+use crate::host::{ExpiredClear, ExpiredEntry};
 
 /// Maximum queued clipboard requests waiting on the lane, for the process.
 const MAX_WAITING: usize = 64;
-
-/// Maximum total queued write bytes before backpressure refuses new writes.
-const MAX_QUEUED_BYTES: usize = MAX_TEXT;
 
 /// Map a [`ClipboardFormat`] to its Apple Uniform Type Identifier (UTI).
 #[must_use]
@@ -74,7 +69,8 @@ enum Task {
     },
     Write {
         write: ClipboardWrite,
-        bytes: usize,
+        /// The bytes the write holds in the queue.
+        reserved: Reservation,
         answer: Resolver<ClipboardWritten>,
     },
     ClearExpired {
@@ -91,21 +87,15 @@ trait LaneClipboard: Send + Sync {
     fn run(&self, task: Task);
 }
 
-/// A clipboard's pasteboard operations and its count of queued write bytes.
+/// A clipboard's pasteboard operations.
 struct ClipboardState<O: ApplePasteboardOps> {
     /// Only the lane locks it, one task at a time, so the lock is never
     /// contended: it is how the clipboard's state reaches the lane's thread.
     ops: CrossThreadMutex<O>,
-    queued_bytes: Arc<AtomicUsize>,
 }
 
 impl<O: ApplePasteboardOps> LaneClipboard for ClipboardState<O> {
     fn run(&self, task: Task) {
-        // A write leaves the queue when it starts, so its bytes are released
-        // before the pasteboard runs it, and a panic in `ops` keeps none.
-        if let Task::Write { bytes, .. } = &task {
-            self.queued_bytes.fetch_sub(*bytes, Ordering::AcqRel);
-        }
         // The guard is released before an answer runs its waker, which is
         // code the lane does not own.
         match task {
@@ -117,7 +107,13 @@ impl<O: ApplePasteboardOps> LaneClipboard for ClipboardState<O> {
                 let read = self.ops.lock().read_payload(&ask);
                 let _ = answer.resolve(read);
             }
-            Task::Write { write, answer, .. } => {
+            Task::Write {
+                write,
+                reserved,
+                answer,
+            } => {
+                // A write leaves the queue when it starts.
+                drop(reserved);
                 let written = self.ops.lock().write(write);
                 let _ = answer.resolve(written);
             }
@@ -196,7 +192,7 @@ fn lane() -> Option<&'static SyncSender<Queued>> {
 pub(crate) struct AppleClipboardWorker {
     tx: Option<&'static SyncSender<Queued>>,
     state: Arc<dyn LaneClipboard>,
-    queued_bytes: Arc<AtomicUsize>,
+    queued_bytes: QueuedBytes,
 }
 
 impl std::fmt::Debug for AppleClipboardWorker {
@@ -211,14 +207,12 @@ impl AppleClipboardWorker {
     /// A clipboard whose pasteboard work `ops` runs on the process's lane,
     /// in order with every other Apple clipboard's.
     pub(crate) fn new<O: ApplePasteboardOps>(ops: O) -> Self {
-        let queued_bytes = Arc::new(AtomicUsize::new(0));
         Self {
             tx: lane(),
             state: Arc::new(ClipboardState {
                 ops: CrossThreadMutex::new(ops),
-                queued_bytes: Arc::clone(&queued_bytes),
             }),
-            queued_bytes,
+            queued_bytes: QueuedBytes::default(),
         }
     }
 
@@ -260,29 +254,25 @@ impl AppleClipboardWorker {
         }
     }
 
-    /// Enqueue a clipboard write, enforcing the queued-byte cap.
+    /// Enqueue a clipboard write; past the bytes the queue may hold
+    /// ([`MAX_QUEUED_BYTES`](crate::clipboard::queued::MAX_QUEUED_BYTES)) it
+    /// is refused as [`ClipboardError::Unavailable`].
     pub(crate) fn write(&self, write: ClipboardWrite, answer: Resolver<ClipboardWritten>) {
         let Some(tx) = &self.tx else {
             let _ = answer.resolve(Err(ClipboardError::Gone));
             return;
         };
-        let bytes = write_byte_len(&write);
-        if !reserve_bytes(&self.queued_bytes, bytes) {
+        let Some(reserved) = self.queued_bytes.reserve(&write) else {
             let _ = answer.resolve(Err(ClipboardError::Unavailable));
             return;
-        }
-        if let Some((code, task)) = self.send(
-            tx,
-            Task::Write {
-                write,
-                bytes,
-                answer,
-            },
-        ) {
-            self.queued_bytes.fetch_sub(bytes, Ordering::AcqRel);
-            if let Task::Write { answer, .. } = task {
-                let _ = answer.resolve(Err(code));
-            }
+        };
+        let task = Task::Write {
+            write,
+            reserved,
+            answer,
+        };
+        if let Some((code, Task::Write { answer, .. })) = self.send(tx, task) {
+            let _ = answer.resolve(Err(code));
         }
     }
 
@@ -320,39 +310,16 @@ impl AppleClipboardWorker {
     }
 }
 
-fn write_byte_len(write: &ClipboardWrite) -> usize {
-    let extra: usize = write
-        .payloads()
-        .iter()
-        .map(|p| usize::try_from(p.byte_len()).unwrap_or(usize::MAX))
-        .fold(0usize, usize::saturating_add);
-    write.as_text().len().saturating_add(extra)
-}
-
-fn reserve_bytes(queued: &AtomicUsize, bytes: usize) -> bool {
-    let mut current = queued.load(Ordering::Acquire);
-    loop {
-        let Some(next) = current.checked_add(bytes) else {
-            return false;
-        };
-        if next > MAX_QUEUED_BYTES {
-            return false;
-        }
-        match queued.compare_exchange_weak(current, next, Ordering::AcqRel, Ordering::Acquire) {
-            Ok(_) => return true,
-            Err(actual) => current = actual,
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Barrier};
     use std::time::{Duration, Instant};
 
     use flui_platform::transfer::data::{Mime, TransferLimits, TransferPayload};
 
     use super::*;
+    use crate::clipboard::queued::MAX_QUEUED_BYTES;
     use crate::testing::clipboard::SettlingOwner;
 
     struct BlockingOps {
@@ -566,6 +533,31 @@ mod tests {
                 .expect("not abandoned"),
             Ok(()),
             "the budget the panicked write held is free again"
+        );
+    }
+
+    /// A write past the byte bound that comes to an empty queue is taken:
+    /// refusing it as unavailable would have the application retry it for
+    /// ever.
+    #[test]
+    fn a_lone_write_past_the_byte_bound_reaches_the_pasteboard() {
+        let worker = AppleClipboardWorker::new(BlockingOps {
+            gate: Arc::new(Barrier::new(1)),
+            text: None,
+            html: None,
+        });
+        let owner = SettlingOwner::new();
+        let (mut written, answer) = owner.pending::<ClipboardWritten>();
+        worker.write(
+            ClipboardWrite::text("x".repeat(MAX_QUEUED_BYTES + 1)),
+            answer,
+        );
+        assert_eq!(
+            owner
+                .settle_within(&mut written, Duration::from_secs(5))
+                .expect("the write settles")
+                .expect("not abandoned"),
+            Ok(())
         );
     }
 

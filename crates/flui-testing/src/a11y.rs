@@ -246,6 +246,10 @@ impl A11yTree {
     /// Where an AccessKit adapter places `node`: its bounds under its own
     /// transform and every ancestor's, in physical pixels relative to the
     /// window's client area. `None` for a node without bounds.
+    ///
+    /// A screen reader draws its focus ring there and decides by it what a touch
+    /// lands on. The bounds of the node alone are in a space of its own, which a
+    /// scroll or a move of what holds it leaves as it was.
     #[must_use]
     pub fn window_bounds(&self, node: &A11yNode<'_>) -> Option<A11yRect> {
         let mut rect = node.raw().bounds()?;
@@ -367,17 +371,6 @@ impl<'a> A11yNode<'a> {
     #[must_use]
     pub fn supports_action(&self, action: Action) -> bool {
         self.node.supports_action(action)
-    }
-
-    /// The node's bounds, in the coordinate space the platform adapter reads.
-    ///
-    /// `None` when the assembler published no rect for this node. A screen
-    /// reader uses this to place its focus ring and to decide what a touch
-    /// lands on, so a rect that outgrows what is actually on screen is a
-    /// user-visible defect, not a cosmetic one.
-    #[must_use]
-    pub fn bounds(&self) -> Option<A11yRect> {
-        self.node.bounds()
     }
 
     /// The node's zero-based position within its set, if it has one.

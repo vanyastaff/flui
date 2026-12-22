@@ -742,6 +742,11 @@ impl PipelineOwner {
         // not have finished. The root keeps its flag then, and the retry lays
         // it out again; every other parent finished its frame.
         let unwound = walked.is_err();
+        // A layout that failed advanced no generation, yet the object may describe or show
+        // something else since.
+        self.semantics_regions
+            .kept
+            .evict(layout_failures.iter().map(|(_, failed, _, _)| failed));
         let poison_reports = self.layout_poison.note_failures(&layout_failures);
         for &(parent, failed, _, _) in &poison_reports {
             if let Some(node) = self.render_tree.get(failed) {
@@ -787,20 +792,16 @@ impl PipelineOwner {
         }
         self.layout_buffers.keep_laid_out(laid_out);
 
-        // A node that lays out re-publishes its semantics geometry. Without
-        // that, a frame that only
-        // re-laid-out publishes nothing, and a scroll — which is exactly that
-        // frame, since the viewport's offset listener requests layout and
-        // nothing else — leaves the accessibility tree describing where the
-        // content used to be.
+        // A node that lays out has its semantics assembled again. A frame that only
+        // laid out would otherwise publish nothing, and a scroll is exactly that
+        // frame, since the viewport's offset listener requests layout and nothing
+        // else: the accessibility tree would go on describing where the content
+        // used to be.
         //
-        // ONE entry, on the dirty root, not one per laid-out node. The arena
-        // walks the subtree of `id`, so every node that laid out is under it,
-        // and `plan_graft_pass` re-assembles a marked node's whole subtree —
-        // marking each descendant as well would be strictly redundant while
-        // costing a per-node ancestor walk in the graft, i.e. O(N·depth) for a
-        // deep relayout. A session with no accessibility client attached pays
-        // one predictable branch.
+        // ONE entry, on the dirty root, not one per laid-out node: each of the
+        // others advanced its layout generation, which the semantics pass compares
+        // before it keeps a subtree. A session with no accessibility client
+        // attached pays one predictable branch.
         if self.semantics_enabled()
             && let Some(node) = self.render_tree.get(id)
         {

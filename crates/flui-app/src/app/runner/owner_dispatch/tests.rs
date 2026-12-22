@@ -2186,6 +2186,13 @@ fn platform_replacement_contains_reentrant_retirement() {
         ) {
             drop(answer);
         }
+        fn read(
+            &self,
+            _: flui_platform::ClipboardAsk,
+            answer: flui_platform::capability::Resolver<flui_platform::ClipboardPayloadRead>,
+        ) {
+            drop(answer);
+        }
         fn write(
             &self,
             _: flui_platform::ClipboardWrite,

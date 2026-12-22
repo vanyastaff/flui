@@ -63,6 +63,7 @@ mod numeric_range;
 mod owner;
 pub mod platform;
 mod properties;
+mod reach;
 mod reading_order;
 mod regions;
 mod relation;

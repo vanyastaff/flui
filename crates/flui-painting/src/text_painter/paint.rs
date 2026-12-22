@@ -5,7 +5,7 @@
 use std::ops::Range;
 
 use crate::typography::{
-    LineMetrics, TextBox, TextDecoration, TextLineLayout, TextPosition, TextRange,
+    LineMetrics, TextBox, TextDecoration, TextLineBounds, TextLineLayout, TextPosition, TextRange,
 };
 use flui_foundation::geometry::Offset;
 
@@ -64,6 +64,44 @@ impl TextPainter {
     pub fn position_for_offset(&self, offset: Offset<f64>) -> TextPosition {
         let cache = self.laid_out("position_for_offset");
         cache.layout.position_at(offset)
+    }
+
+    /// The line the caret at `position` is painted on: at a soft wrap the one
+    /// that ends there upstream and the one that starts there downstream.
+    ///
+    /// # Panics
+    ///
+    /// Panics if [`layout`](super::TextPainter::layout) has not been
+    /// called.
+    #[must_use]
+    pub fn line_of(&self, position: TextPosition) -> usize {
+        self.laid_out("line_of").layout.line_of(position)
+    }
+
+    /// Where line `line` is and which text it holds, `None` past the last
+    /// one.
+    ///
+    /// # Panics
+    ///
+    /// Panics if [`layout`](super::TextPainter::layout) has not been
+    /// called.
+    #[must_use]
+    pub fn line_bounds(&self, line: usize) -> Option<TextLineBounds> {
+        self.laid_out("line_bounds").layout.line_bounds(line)
+    }
+
+    /// The lines whose boxes reach into `top..bottom` of the painted box:
+    /// what a viewport over the text shows.
+    ///
+    /// # Panics
+    ///
+    /// Panics if [`layout`](super::TextPainter::layout) has not been
+    /// called.
+    #[must_use]
+    pub fn lines_between(&self, top: f64, bottom: f64) -> Range<usize> {
+        self.laid_out("lines_between")
+            .layout
+            .lines_between(top, bottom)
     }
 
     /// Returns metrics for each kept line of the laid out text.
