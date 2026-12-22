@@ -195,23 +195,21 @@ impl ParagraphLayout {
     }
 
     /// Lays this paragraph out as `paragraph`, which differs from what it was
-    /// laid out from in its widths alone, when they move nothing: the lines
-    /// end where they do now, and none is placed by the box's width. What it
-    /// was painted as then paints it still. `false`, with nothing changed,
-    /// otherwise.
+    /// laid out from in its widths alone, both of them valid, when they move
+    /// nothing: the lines end where they do now, and none is placed by the
+    /// box's width. What it was painted as then paints it still. `false`, with
+    /// nothing changed, otherwise.
     pub(crate) fn move_to_widths(&mut self, paragraph: &ParagraphSpec<'_>) -> bool {
-        if validate_request(paragraph).is_err() {
-            return false;
-        }
         let width = paragraph.min_width.max(self.content_width());
         let stays_placed = !self.placed_in_box || width.to_bits() == self.alignment_width.to_bits();
-        let stays = stays_placed
-            && self.holds_whole(paragraph)
-            && self.stable_widths.move_to(break_width(paragraph));
-        if stays {
-            self.alignment_width = width;
+        if !stays_placed
+            || !self.holds_whole(paragraph)
+            || !self.stable_widths.move_to(break_width(paragraph))
+        {
+            return false;
         }
-        stays
+        self.alignment_width = width;
+        true
     }
 
     /// The width of the widest kept line.

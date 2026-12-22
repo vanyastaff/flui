@@ -467,6 +467,10 @@ fn text_rewrap_contract() {
                 tr::a_width_that_moves_no_line_keeps_the_painting,
             ),
             (
+                "a_line_past_the_limit_widens_nothing",
+                tr::a_line_past_the_limit_widens_nothing,
+            ),
+            (
                 "a_recoloured_layout_broken_again_paints_its_new_colours",
                 tr::a_recoloured_layout_broken_again_paints_its_new_colours,
             ),

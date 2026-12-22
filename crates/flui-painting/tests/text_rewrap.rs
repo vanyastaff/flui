@@ -248,9 +248,10 @@ fn dragged(step: f64) -> impl Iterator<Item = f64> {
 /// a word every few pixels, where a search seldom reaches the next width: that
 /// text is broken again at a quarter of the widths.
 pub(crate) fn a_width_that_moves_no_line_breaks_nothing() {
-    for (name, text) in edge_cases() {
+    let aligned = |align| edge_cases().into_iter().map(move |case| (align, case));
+    for (align, (name, text)) in aligned(TextAlign::Start).chain(aligned(TextAlign::Center)) {
         let mut ctx = TextContext::new(&fonts());
-        let mut painter = painter(text);
+        let mut painter = painter(text).with_text_align(align);
         painter.layout(&mut ctx, 0.0, NARROW).expect("lays out");
         let ends = |painter: &TextPainter| {
             painter
@@ -275,7 +276,7 @@ pub(crate) fn a_width_that_moves_no_line_breaks_nothing() {
             _ => 2 * moves + 4,
         };
         assert!(
-            rebreaks <= most,
+            (moves..=most).contains(&rebreaks),
             "{name}: {rebreaks} breakings for {moves} moves over {widths} widths"
         );
     }
@@ -361,7 +362,8 @@ pub(crate) fn a_width_that_moves_no_line_keeps_the_painting() {
         Arc::ptr_eq(&first[2], &first[3]),
         "the later ones share one"
     );
-    for width in [WIDE + 10.0, NARROW] {
+    let barely = first[0].size().width + 1.0;
+    for width in [WIDE + 10.0, NARROW, barely] {
         for (row, first) in rows.iter_mut().zip(&first) {
             assert!(Arc::ptr_eq(&lay_out(row, width), first), "at {width}");
             assert_eq!(row.width(), width);
@@ -371,11 +373,29 @@ pub(crate) fn a_width_that_moves_no_line_keeps_the_painting() {
     let mut centred = painter(TextSpan::new("A label")).with_text_align(TextAlign::Center);
     let first = lay_out(&mut centred, WIDE);
     let moved = lay_out(&mut centred, WIDE + 10.0);
+    assert_eq!(
+        moved.size().width,
+        WIDE + 10.0,
+        "centred text fills its box"
+    );
     let x = |paragraph: &ShapedParagraph| {
         let run = paragraph.runs().next().expect("a run");
         run.glyphs()[0].x
     };
     assert!((x(&moved) - x(&first) - 5.0).abs() < 0.01, "half of 10 px");
+}
+
+/// A line past the limit is not painted, so it widens neither the paragraph
+/// nor what it is painted as.
+pub(crate) fn a_line_past_the_limit_widens_nothing() {
+    let mut ctx = TextContext::new(&fonts());
+    let mut short = painter(TextSpan::new("short"));
+    let mut cut = painter(TextSpan::new("short\na line that is longer")).with_max_lines(Some(1));
+    for painter in [&mut short, &mut cut] {
+        painter.layout(&mut ctx, 0.0, WIDE).expect("lays out");
+    }
+    assert_eq!(cut.size(), short.size());
+    assert_eq!(painted(&cut).size(), painted(&short).size());
 }
 
 /// A recolour kept on the layout is kept when the layout is broken again:

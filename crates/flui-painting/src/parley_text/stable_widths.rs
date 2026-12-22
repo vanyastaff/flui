@@ -41,10 +41,6 @@ const TOLERANCE_EMS: f32 = 1.0 / 64.0;
 /// The widths tried at most for the bound of one line.
 const MAX_PROBES: u8 = 8;
 
-/// The least part of the way left to the drag's next width that a try goes by
-/// what the last one measured; where that is less, it goes half of the way.
-const LEAST_STRIDE: f32 = 0.125;
-
 /// The width a paragraph is laid out at, and the closed range of widths around
 /// it that break the same lines, all in logical pixels.
 #[derive(Clone, Copy, Debug)]
@@ -94,6 +90,10 @@ impl StableWidths {
 /// `Layout::break_all_lines` does, and finds how far the width can go on the
 /// same way with the lines as they are. `em` is the paragraph's font size, the
 /// scale it looks at.
+///
+/// The width Parley keeps of the layout and of each line is then the last one
+/// tried. Its alignment alone reads them, and `align_allocated_lines`, the one
+/// caller of that, breaks the lines at the widths it aligns in.
 pub(super) fn break_lines(
     layout: &mut Layout<SpanBrush>,
     before: StableWidths,
@@ -139,7 +139,8 @@ pub(super) fn break_lines(
             };
         }
     }
-    breaker.finish(width);
+    // Parley places the lines when the breaker goes.
+    drop(breaker);
     let mut stable = StableWidths::of(layout, width, em);
     match bound {
         Some(far) if grows => stable.max = stable.max.max(far),
@@ -215,26 +216,15 @@ impl LineBreaker<'_> {
     /// The widest width up to `limit` found to end the last line at `line`;
     /// `None` when the line moves before the next width.
     fn widest_same(&mut self, line: LineEnd, search: &Search, limit: f32) -> Option<f32> {
-        if limit < search.next {
-            return None;
-        }
         let mut wide = limit;
         for _ in 0..MAX_PROBES {
             let wider = self.break_again(wide)?;
             if wider == line {
-                self.lines.set_prior_line_width(search.width);
                 return Some(wide);
             }
-            // Just too narrow for the line that width broke, or half way where
-            // that is hardly nearer: short words, or spaces that end the text.
-            let left = wide - search.next;
-            let narrower = wide.min(wider.visible()) - search.tolerance;
-            wide = if wide - narrower < left * LEAST_STRIDE {
-                search.next + left / 2.0
-            } else {
-                narrower
-            };
-            if wide < search.next || left < search.tolerance {
+            // Just too narrow for the line that width broke.
+            wide = wide.min(wider.visible()) - search.tolerance;
+            if wide < search.next {
                 break;
             }
         }
@@ -250,17 +240,10 @@ impl LineBreaker<'_> {
             return None;
         }
         if self.break_again(narrow) == Some(line) {
-            self.lines.set_prior_line_width(search.width);
             return Some(narrow);
         }
         self.break_again(search.width);
         None
-    }
-
-    /// Ends the breaking, which was at `width` whatever its last try was at.
-    fn finish(mut self, width: f32) {
-        self.lines.state_mut().set_layout_max_advance(width);
-        self.lines.finish();
     }
 
     /// Breaks the next line at `width`; `None` after the last one.
