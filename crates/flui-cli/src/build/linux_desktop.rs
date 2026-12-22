@@ -20,14 +20,99 @@
 
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
+
 use crate::app_id::executable_class;
+use crate::build::app_icon::ScaledSide;
 use crate::build::platform::AppBundle;
 use crate::build::util::xml::xml_escape;
 use crate::declarations::Declarations;
 
+/// The icon a launcher shows, among the sizes staged.
+pub(crate) const LAUNCHER_ICON: ScaledSide = ScaledSide::Px256;
+
+/// The menu sections the desktop lists the application under
+/// (`[linux] categories`): registered categories, one of them a main one
+/// (<https://specifications.freedesktop.org/menu-spec/latest/category-registry.html>).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "Vec<String>", into = "Vec<String>")]
+pub(crate) struct Categories(Vec<String>);
+
+impl Categories {
+    /// The registry's main categories, one of which a menu files an entry by.
+    const MAIN: [&str; 13] = [
+        "AudioVideo",
+        "Audio",
+        "Video",
+        "Development",
+        "Education",
+        "Game",
+        "Graphics",
+        "Network",
+        "Office",
+        "Science",
+        "Settings",
+        "System",
+        "Utility",
+    ];
+}
+
+/// An application that names no section is filed under the accessories.
+impl Default for Categories {
+    fn default() -> Self {
+        Self(vec!["Utility".to_owned()])
+    }
+}
+
+impl TryFrom<Vec<String>> for Categories {
+    type Error = String;
+
+    fn try_from(names: Vec<String>) -> Result<Self, String> {
+        let formed = |name: &String| {
+            !name.is_empty()
+                && name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        };
+        if let Some(name) = names.iter().find(|name| !formed(name)) {
+            return Err(format!(
+                "[linux] categories: `{}` is not a category's name",
+                name.escape_debug()
+            ));
+        }
+        if !names.iter().any(|name| Self::MAIN.contains(&name.as_str())) {
+            return Err(format!(
+                "[linux] categories names no main category: add one of {}",
+                Self::MAIN.join(", ")
+            ));
+        }
+        Ok(Self(names))
+    }
+}
+
+impl From<Categories> for Vec<String> {
+    fn from(categories: Categories) -> Self {
+        categories.0
+    }
+}
+
+/// Where the icon theme keeps the application `id`'s icon of `side` pixels
+/// under `prefix`.
+pub(crate) fn icon_path(prefix: &Path, id: &str, side: ScaledSide) -> PathBuf {
+    let side = side as u32;
+    prefix
+        .join("share")
+        .join("icons")
+        .join("hicolor")
+        .join(format!("{side}x{side}"))
+        .join("apps")
+        .join(format!("{id}.png"))
+}
+
 /// The desktop entry for `bundle`, whose executable's file name is
 /// `executable`, and the MIME package when `declarations` gives the
-/// application a file type, written under `output_dir`. The paths written.
+/// application a file type, and the icon `bundle` carries at the sizes of the
+/// icon theme, written under `output_dir`. The paths written, the entry first.
 ///
 /// # Errors
 ///
@@ -45,7 +130,7 @@ pub(crate) fn stage(
     let entry_path = applications.join(format!("{class}.desktop"));
     std::fs::write(
         &entry_path,
-        desktop_entry(bundle.shown_name(), &class, executable, declarations),
+        desktop_entry(bundle, &class, executable, declarations),
     )?;
     written.push(entry_path);
     if let Some(package) = mime_package(declarations) {
@@ -54,6 +139,16 @@ pub(crate) fn stage(
         let package_path = packages.join(format!("{class}.xml"));
         std::fs::write(&package_path, package)?;
         written.push(package_path);
+    }
+    if let Some(icon) = &bundle.icon {
+        for side in [ScaledSide::Px128, ScaledSide::Px256, ScaledSide::Px512] {
+            let path = icon_path(output_dir, &class, side);
+            if let Some(directory) = path.parent() {
+                std::fs::create_dir_all(directory)?;
+            }
+            std::fs::write(&path, icon.scaled(side))?;
+            written.push(path);
+        }
     }
     Ok(written)
 }
@@ -70,9 +165,15 @@ fn window_class(bundle: &AppBundle, executable: &str) -> String {
     executable_class(&stem)
 }
 
-/// The desktop entry: its `MimeType` line only when the application opens a
+/// The desktop entry: its `Icon` only when the bundle carries one, which the
+/// theme keeps under the class; its `MimeType` only when the application opens a
 /// URL scheme or a file type.
-fn desktop_entry(name: &str, class: &str, executable: &str, declarations: &Declarations) -> String {
+fn desktop_entry(
+    bundle: &AppBundle,
+    class: &str,
+    executable: &str,
+    declarations: &Declarations,
+) -> String {
     let mut mime_types: Vec<String> = declarations
         .url_schemes()
         .map(|(scheme, _)| format!("x-scheme-handler/{scheme}"))
@@ -84,11 +185,25 @@ fn desktop_entry(name: &str, class: &str, executable: &str, declarations: &Decla
     );
     let mut entry = format!(
         "[Desktop Entry]\nType=Application\nName={name}\nExec={exec}\nTerminal=false\n\
-         StartupWMClass={class}\n",
-        name = string_value(name),
+         StartupWMClass={class}\nCategories={categories}\n",
+        name = string_value(bundle.shown_name()),
         exec = string_value(&format!("{} %U", exec_argument(executable))),
         class = string_value(class),
+        categories = bundle
+            .categories
+            .0
+            .iter()
+            .fold(String::new(), |mut list, name| {
+                list.push_str(name);
+                list.push(';');
+                list
+            }),
     );
+    if bundle.icon.is_some() {
+        entry.push_str("Icon=");
+        entry.push_str(&string_value(class));
+        entry.push('\n');
+    }
     if !mime_types.is_empty() {
         entry.push_str("MimeType=");
         for mime_type in mime_types {
@@ -170,7 +285,7 @@ fn exec_argument(argument: &str) -> String {
 mod tests {
     use std::path::Path;
 
-    use super::{exec_argument, stage, string_value};
+    use super::{Categories, exec_argument, stage, string_value};
     use crate::build::platform::AppBundle;
     use crate::declarations::Declarations;
 
@@ -205,7 +320,7 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(&written[0]).expect("the entry"),
             "[Desktop Entry]\nType=Application\nName=Notes\nExec=notes %U\nTerminal=false\n\
-             StartupWMClass=com.example.notes\n\
+             StartupWMClass=com.example.notes\nCategories=Utility;\n\
              MimeType=x-scheme-handler/notes;application/x-notes-note;\n"
         );
         let package = std::fs::read_to_string(&written[1]).expect("the package");
@@ -237,7 +352,7 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(&written[0]).expect("the entry"),
             "[Desktop Entry]\nType=Application\nName=Notes\nExec=notes %U\nTerminal=false\n\
-             StartupWMClass=com.example.notes\n",
+             StartupWMClass=com.example.notes\nCategories=Utility;\n",
             "no MimeType for an application that opens nothing"
         );
         assert!(!entry_only.path().join("share").join("mime").exists());
@@ -306,6 +421,52 @@ mod tests {
             .expect("the entries")
             .count();
         assert_eq!(entries, 3, "one entry per executable");
+    }
+
+    /// The icon stands in the theme under the name the entry gives it, a PNG
+    /// of each size, and the entry is filed under the sections the project
+    /// names.
+    #[test]
+    fn the_entry_names_the_icon_the_theme_keeps() {
+        let output = tempfile::tempdir().expect("a temporary directory");
+        let mut bundle = AppBundle::new("Notes", "com.example.notes".to_owned()).declared();
+        bundle.icon = Some(crate::build::app_icon::sample());
+        bundle.categories =
+            Categories::try_from(vec!["Office".to_owned(), "TextEditor".to_owned()])
+                .expect("categories");
+        let written = stage(output.path(), &bundle, "notes", &Declarations::default())
+            .expect("the files are written");
+        let entry = std::fs::read_to_string(&written[0]).expect("the entry");
+        assert!(entry.contains("\nIcon=com.example.notes\n"), "{entry}");
+        assert!(
+            entry.contains("\nCategories=Office;TextEditor;\n"),
+            "{entry}"
+        );
+        for side in [128, 256, 512] {
+            let icon = output.path().join(format!(
+                "share/icons/hicolor/{side}x{side}/apps/com.example.notes.png"
+            ));
+            let picture = image::open(&icon).expect("an icon");
+            assert_eq!((picture.width(), picture.height()), (side, side));
+        }
+    }
+
+    /// A menu files an entry by a main category; a list without one, or with a
+    /// name that would end the value, is refused.
+    #[test]
+    fn categories_name_a_main_one() {
+        for (names, taken) in [
+            (&["Office"][..], true),
+            (&["TextEditor", "Utility", "X-Example"], true),
+            (&["TextEditor"], false),
+            (&[], false),
+            (&["Office", "X;Exec=evil"], false),
+            (&["Office", ""], false),
+        ] {
+            let named: Vec<String> = names.iter().map(|name| (*name).to_owned()).collect();
+            assert_eq!(Categories::try_from(named).is_ok(), taken, "{names:?}");
+        }
+        assert_eq!(Vec::from(Categories::default()), ["Utility"]);
     }
 
     /// A name and an executable are each one value of their key, whatever

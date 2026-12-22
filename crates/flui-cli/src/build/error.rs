@@ -169,6 +169,10 @@ pub(crate) enum BuildError {
     #[error(transparent)]
     Notary(#[from] crate::build::apple_signing::NotaryError),
 
+    /// A Linux package cannot be made of the project
+    #[error(transparent)]
+    LinuxPackage(#[from] crate::build::linux_package::Error),
+
     /// I/O error occurred
     #[error("I/O error")]
     Io(#[from] std::io::Error),

@@ -1870,7 +1870,11 @@ there (`a_release_bundle_runs_on_a_device_with_16_kb_pages` in `tests/cli_live_p
 `flui-cli`, which `FLUI_CLI_LIVE_BUNDLE` points at a device and `BUNDLETOOL_JAR` at Google's tool). Its
 `ios-archive` job builds an unsigned `.ipa` of the counter on a Mac and reads back with Apple's tools
 what App Store Connect checks first (`an_ios_release_is_archived_with_what_app_store_connect_reads`,
-under `FLUI_CLI_LIVE_IPA=1`). A red run on main keeps the "Store packages are red on main" issue open.
+under `FLUI_CLI_LIVE_IPA=1`). Its `linux-packages` job builds an AppImage and a Flatpak of the
+counter, starts the first as a file and the second from `flatpak install`, and presses Increment in
+both by the keyboard, on an Xvfb with openbox
+(`a_linux_release_runs_as_an_appimage_and_as_a_flatpak`, under `FLUI_CLI_LIVE_LINUX=1`). A red run on
+main keeps the "Store packages are red on main" issue open.
 
 `WGPU_BACKEND=vulkan|gl|metal|dx12`
 is read by every engine test instance; `test` runs it

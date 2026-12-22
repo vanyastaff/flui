@@ -10,7 +10,7 @@
 //! version = "0.1.0"
 //! build = 12                       # optional: the store build number; a release of a pre-release needs it
 //! id = "com.example.my_app"
-//! icon = "assets/icon.png"         # optional: a 1024x1024 opaque PNG, which an iOS bundle carries
+//! icon = "assets/icon.png"         # optional: a 1024x1024 opaque PNG, which iOS and Linux show
 //!
 //! [build]
 //! target_platforms = ["macos", "ios", "web"]
@@ -51,6 +51,12 @@
 //! key = "signing/AuthKey_2X9R4HXF34.p8"
 //! key_id = "2X9R4HXF34"
 //! issuer = "57246542-96fe-1a63-e053-0824d011072a"
+//!
+//! # Optional: the menu sections a Linux desktop lists the application under,
+//! # and what a Flatpak asks of the sandbox beside a window and the GPU.
+//! [linux]
+//! categories = ["Office"]
+//! flatpak_permissions = ["--share=network"]
 //!
 //! # Optional: the path a web build is served from, its page's `<base href>`.
 //! [web]
@@ -93,6 +99,9 @@ pub(crate) struct FluiConfig {
     /// What a web build's page states: `[web] base_href`.
     #[serde(default, skip_serializing_if = "WebConfig::is_default")]
     pub(crate) web: WebConfig,
+    /// What a Linux desktop and a Flatpak sandbox are told: `[linux]`.
+    #[serde(default, skip_serializing_if = "LinuxConfig::is_default")]
+    pub(crate) linux: LinuxConfig,
     /// The files the application ships: `[assets] directories`.
     #[serde(default, skip_serializing_if = "AssetsConfig::is_empty")]
     pub(crate) assets: AssetsConfig,
@@ -140,6 +149,25 @@ pub(crate) struct SigningConfig {
 impl SigningConfig {
     fn is_empty(&self) -> bool {
         self.android.is_none() && self.apple.is_none() && self.windows.is_none()
+    }
+}
+
+/// `[linux]`: what only a Linux package states of the application.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LinuxConfig {
+    /// The menu sections the application is listed under.
+    #[serde(default)]
+    pub(crate) categories: crate::build::linux_desktop::Categories,
+    /// What the application asks of the Flatpak sandbox beside its window
+    /// (`--share=network`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) flatpak_permissions: Vec<crate::build::linux_package::FlatpakPermission>,
+}
+
+impl LinuxConfig {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
     }
 }
 
@@ -422,8 +450,8 @@ pub(crate) struct AppConfig {
     /// which every platform name is derived ([`AppId`]).
     pub(crate) id: AppId,
     /// The application's icon, a PNG relative to `flui.toml`
-    /// ([`AppIcon`](crate::build::app_icon::AppIcon)): an iOS bundle carries
-    /// it, no other package yet.
+    /// ([`AppIcon`](crate::build::app_icon::AppIcon)): an iOS bundle and a Linux
+    /// desktop show it, no other package yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) icon: Option<std::path::PathBuf>,
 }
@@ -598,6 +626,7 @@ mod tests {
             platforms: PlatformsConfig::default(),
             signing: SigningConfig::default(),
             web: WebConfig::default(),
+            linux: LinuxConfig::default(),
             assets: AssetsConfig::default(),
             app_store: None,
         }

@@ -7,7 +7,7 @@
 //! `.github/workflows/store-packages.yml` sets it on each runner.
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -37,20 +37,23 @@ fn stdout_of(command: &mut Command) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
-/// The artifact of `kind` that `build`, a `flui --json build`, reports.
-fn built(build: &mut Command, kind: &str) -> Value {
+/// The artifacts of `kinds` that `build`, a `flui --json build`, reports.
+fn built<const N: usize>(build: &mut Command, kinds: [&str; N]) -> [Value; N] {
     let said = stdout_of(build.env("CARGO_NET_OFFLINE", "true"));
-    said.lines()
+    let done = said
+        .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
         .find(|event| event["event"] == "build.done")
-        .and_then(|event| {
-            let artifacts = event["artifacts"].as_array()?;
-            artifacts
-                .iter()
-                .find(|artifact| artifact["kind"] == kind)
-                .cloned()
-        })
-        .unwrap_or_else(|| panic!("the build reported no {kind}:\n{said}"))
+        .unwrap_or_else(|| panic!("the build never ended:\n{said}"));
+    let artifacts = done["artifacts"].as_array().expect("the artifacts");
+    kinds.map(|kind| {
+        let made = artifacts
+            .iter()
+            .find(|artifact| artifact["kind"] == kind)
+            .unwrap_or_else(|| panic!("the build reported no {kind}:\n{said}"));
+        eprintln!("package: {made}");
+        made.clone()
+    })
 }
 
 /// An Android device and the tools that reach it.
@@ -215,16 +218,15 @@ fn a_release_bundle_runs_on_a_device_with_16_kb_pages() {
     let workdir = TempDir::new().expect("scaffold workdir");
     let project = counter_project(workdir.path(), PROJECT);
     let password = sign_with_an_upload_key(&project);
-    let bundle = built(
+    let [bundle] = built(
         flui()
             .current_dir(&project)
             .env("FLUI_ANDROID_KEYSTORE_PASSWORD", password)
             .args(["--json", "build", "android", "--release", "--aab"])
             .args(["--abi", "arm64-v8a", "--abi", "x86_64"]),
-        "aab",
+        ["aab"],
     );
     assert_eq!(bundle["signing"], "application-key", "{bundle}");
-    eprintln!("app bundle: {bundle}");
     let bundle = bundle["path"].as_str().expect("a path");
 
     let verified = stdout_of(Command::new("jarsigner").args(["-verify", bundle]));
@@ -279,6 +281,19 @@ fn a_release_bundle_runs_on_a_device_with_16_kb_pages() {
     device.wait_for("count of 1", shows("1"));
 }
 
+/// Gives `project` an icon, as `[app] icon` names one.
+fn name_an_icon(project: &Path) {
+    image::RgbImage::from_pixel(1024, 1024, image::Rgb([0x12, 0x5b, 0xd6]))
+        .save(project.join("icon.png"))
+        .expect("an icon");
+    let manifest = std::fs::read_to_string(project.join("flui.toml")).expect("flui.toml");
+    std::fs::write(
+        project.join("flui.toml"),
+        manifest.replacen("[app]\n", "[app]\nicon = \"icon.png\"\n", 1),
+    )
+    .expect("name the icon");
+}
+
 /// What App Store Connect reads of an iOS release before anyone installs it:
 /// the archive holds the application under `Payload/`, built for a device,
 /// its icon in an asset catalog `Info.plist` names, and the SDK that made it.
@@ -295,24 +310,15 @@ fn an_ios_release_is_archived_with_what_app_store_connect_reads() {
     }
     let workdir = TempDir::new().expect("scaffold workdir");
     let project = counter_project(workdir.path(), PROJECT);
-    image::RgbImage::from_pixel(1024, 1024, image::Rgb([0x12, 0x5b, 0xd6]))
-        .save(project.join("icon.png"))
-        .expect("an icon");
-    let manifest = std::fs::read_to_string(project.join("flui.toml")).expect("flui.toml");
-    std::fs::write(
-        project.join("flui.toml"),
-        manifest.replacen("[app]\n", "[app]\nicon = \"icon.png\"\n", 1),
-    )
-    .expect("name the icon");
+    name_an_icon(&project);
 
-    let archive = built(
+    let [archive] = built(
         flui()
             .current_dir(&project)
             .args(["--json", "build", "ios", "--release", "--ipa"]),
-        "ipa",
+        ["ipa"],
     );
     assert_eq!(archive["signing"], "unsigned", "{archive}");
-    eprintln!("archive: {archive}");
     let unpacked = workdir.path().join("unpacked");
     stdout_of(
         Command::new("ditto")
@@ -366,4 +372,141 @@ fn an_ios_release_is_archived_with_what_app_store_connect_reads() {
             .mode();
         assert_eq!(mode & 0o111, 0o111, "{mode:o}");
     }
+}
+
+/// A window of an application on the X11 desktop `DISPLAY` names, which runs
+/// a window manager that gives a new window the keyboard.
+struct Window {
+    id: String,
+}
+
+impl Window {
+    /// The window whose class is `class`, once `application` shows it.
+    fn of(class: &str, application: &mut Child) -> Self {
+        let deadline = Instant::now() + SETTLE;
+        loop {
+            let found = Command::new("xdotool")
+                .args(["search", "--onlyvisible", "--class", class])
+                .output()
+                .expect("run xdotool");
+            if let Some(id) = String::from_utf8_lossy(&found.stdout).lines().next() {
+                return Self { id: id.to_owned() };
+            }
+            let ended = application.try_wait().expect("the application's state");
+            assert!(ended.is_none(), "it ended with no window: {ended:?}");
+            assert!(
+                Instant::now() < deadline,
+                "no window of {class} within {SETTLE:?}"
+            );
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+
+    fn pixels(&self) -> Vec<u8> {
+        let shot = Command::new("import")
+            .args(["-window", &self.id, "-depth", "8", "rgb:-"])
+            .output()
+            .expect("run import");
+        assert!(shot.status.success(), "{shot:?}");
+        shot.stdout
+    }
+
+    /// What the window shows once it draws something `wanted` takes and two
+    /// captures half a second apart agree.
+    fn settled(&self, what: &str, wanted: impl Fn(&[u8]) -> bool) -> Vec<u8> {
+        let deadline = Instant::now() + SETTLE;
+        let mut last = self.pixels();
+        loop {
+            std::thread::sleep(Duration::from_millis(500));
+            let now = self.pixels();
+            if now == last && wanted(&now) {
+                return now;
+            }
+            last = now;
+            assert!(
+                Instant::now() < deadline,
+                "the window did not settle on {what} within {SETTLE:?}"
+            );
+        }
+    }
+}
+
+/// Starts `package`, presses Increment by the keyboard and closes the window:
+/// the application draws, answers the press with another picture and ends as
+/// one a user closed does.
+fn press_increment_and_close(package: &mut Command, class: &str) {
+    let mut application = package
+        .env_remove("WAYLAND_DISPLAY")
+        .spawn()
+        .unwrap_or_else(|error| panic!("{package:?}: {error}"));
+    let window = Window::of(class, &mut application);
+    let key = |key: &str| {
+        stdout_of(Command::new("xdotool").args(["key", key]));
+    };
+    let drawn = window.settled("a drawn counter", |shot| {
+        let first = &shot[..3];
+        shot.as_chunks::<3>().0.iter().any(|pixel| pixel != first)
+    });
+    key("Tab");
+    let focused = window.settled("a focused button", |shot| shot != drawn);
+    key("space");
+    window.settled("another count", |shot| shot != focused);
+    // The window manager's own chord, which asks the application to close.
+    key("alt+F4");
+    let deadline = Instant::now() + SETTLE;
+    let ended = loop {
+        if let Some(status) = application.try_wait().expect("the application's state") {
+            break status;
+        }
+        assert!(Instant::now() < deadline, "it outlived its window");
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    assert!(ended.success(), "{package:?} ended with {ended}");
+}
+
+/// The two packages a Linux application ships as outside a distribution run
+/// as their users have them: the AppImage started as a file, the Flatpak
+/// bundle installed with the runtime it names and started in its sandbox.
+/// Each draws, answers a press and closes.
+#[test]
+fn a_linux_release_runs_as_an_appimage_and_as_a_flatpak() {
+    if std::env::var_os("FLUI_CLI_LIVE_LINUX").is_none() {
+        eprintln!(
+            "skipping a_linux_release_runs_as_an_appimage_and_as_a_flatpak: set \
+             FLUI_CLI_LIVE_LINUX=1 on an X11 desktop with a window manager, appimagetool, \
+             flatpak, xdotool and ImageMagick"
+        );
+        return;
+    }
+    let workdir = TempDir::new().expect("scaffold workdir");
+    let project = counter_project(workdir.path(), PROJECT);
+    name_an_icon(&project);
+    let packages = built(
+        flui().current_dir(&project).args([
+            "--json",
+            "build",
+            "linux",
+            "--release",
+            "--appimage",
+            "--flatpak",
+        ]),
+        ["appimage", "flatpak"],
+    );
+    let [appimage, bundle] = packages
+        .each_ref()
+        .map(|package| Path::new(package["path"].as_str().expect("a path")));
+    let id = bundle
+        .file_stem()
+        .and_then(|id| id.to_str())
+        .expect("a bundle named by the application's id");
+
+    press_increment_and_close(&mut Command::new(appimage), id);
+
+    stdout_of(
+        Command::new("flatpak")
+            .args(["--user", "install", "--assumeyes", "--noninteractive"])
+            .arg(bundle),
+    );
+    press_increment_and_close(Command::new("flatpak").args(["--user", "run", id]), id);
+    stdout_of(Command::new("flatpak").args(["--user", "uninstall", "--assumeyes", id]));
 }

@@ -94,7 +94,7 @@ clones it. Inside the FLUI checkout, generate against the local source instead:
 | `flui record <file>` | Write the input of an app started with `flui run --agent` to a recording file until Ctrl-C; `--native <dir>` writes its backend streams too. See [Driving an app from an agent](#driving-an-app-from-an-agent). |
 | `flui perf record <file>` | Measure the frame times of an app started with `flui run --agent` until Enter or the end of input, and append them to a records file. See [Frame times across runs](#frame-times-across-runs). |
 | `flui perf trend <file>` | Judge a records file against the records of earlier runs and warn for a scenario slower than its history. See [Frame times across runs](#frame-times-across-runs). |
-| `flui build <platform>` | Build for `desktop`, `macos`, `windows`, `linux`, `ios`, `android` or `web`; prints every artifact with its size. `flui build android --aab` also makes the app bundle Google Play takes, and `flui build windows --msix` an MSIX package. |
+| `flui build <platform>` | Build for `desktop`, `macos`, `windows`, `linux`, `ios`, `android` or `web`; prints every artifact with its size. `flui build android --aab` also makes the app bundle Google Play takes, `flui build windows --msix` an MSIX package, and `flui build linux` an AppImage with `--appimage` and a Flatpak bundle with `--flatpak`. |
 | `flui upload ios` | Hands an `.ipa` to App Store Connect from any host and waits for its verdict. See [Uploading to App Store Connect](#uploading-to-app-store-connect). |
 | `flui test` | `cargo test` over every target, past one that fails, with `--unit`, `--integration`, `--release`, and harness args after `--`. |
 | `flui analyze` | Lints the workspace's agent skills (`SKILL.md` under `.agents/skills`, `.claude/skills` and `skills` at the workspace root; a link to a directory is not followed, and a link target must stay inside its skill), then `cargo clippy --workspace --all-targets -D warnings` (`--pedantic`, `--fix`). `--skills <PATH>…` lints only the skills under those paths, and fails on a path that holds none. |
@@ -398,6 +398,8 @@ flui build ios --dry-run                    # how the bundle is signed; compiles
 flui build android --release                # APK signed with [signing.android], no Gradle needed
 flui build android --release --aab          # and the app bundle for Google Play
 flui build windows --release --msix         # MSIX package, identity from flui.toml
+flui build linux --release --appimage       # one executable file for any distribution
+flui build linux --release --flatpak        # a sandboxed package `flatpak install` takes
 flui build web --release
 flui build desktop --example counter   # inside the FLUI checkout
 flui build desktop --package my-app-host
@@ -642,6 +644,31 @@ Then the command waits up to an hour for App Store Connect to read the build and
 warnings, or fails with its reasons. A build it takes is ready for TestFlight; submitting a version
 for review stays on the App Store Connect site.
 
+### Packages for Linux
+
+`flui build linux --appimage` writes `<name>-<arch>.AppImage`, a file a user makes executable and
+starts, and `--flatpak` writes `<id>.flatpak`, which `flatpak install` takes. Both hold the
+executable, its assets, the desktop entry and the icon, so `flui.toml` names `[app] id` and
+`[app] icon`; Flatpak also asks for an id of three labels or more. What is missing is said before
+the compile.
+
+- An AppImage is made by [`appimagetool`](https://github.com/AppImage/appimagetool), which downloads
+  the newest runtime an AppImage starts with; `FLUI_APPIMAGE_RUNTIME` names a file to use instead,
+  so that a CI build stays the same. The file carries no libraries: it runs where glibc is as new as
+  the build machine's, so build on the oldest distribution the application supports.
+- A Flatpak is made by `flatpak` itself, without a manifest or `flatpak-builder`, and runs on
+  `org.freedesktop.Platform` 26.08, which `flatpak install` fetches from Flathub. The sandbox gives
+  the application its window, on Wayland or X11, and the GPU. Everything else is asked for by name:
+
+```toml
+[linux]
+categories = ["Office"]                          # the menu sections; `Utility` without it
+flatpak_permissions = ["--share=network"]        # as `flatpak build-finish` takes them
+```
+
+Flathub builds its packages from a manifest of its own and asks for AppStream metadata, which
+`flui build` does not write.
+
 ## Checking the environment
 
 ```bash
@@ -785,7 +812,7 @@ display_name = "My App"    # optional: the name the application is shown by
 version = "0.1.0"
 build = 12                 # optional: the store build number (versionCode, CFBundleVersion)
 id = "com.example.my_app"
-icon = "assets/icon.png"   # optional: a 1024x1024 opaque PNG; an iOS bundle carries it
+icon = "assets/icon.png"   # optional: a 1024x1024 opaque PNG; iOS and Linux packages carry it
 
 [build]
 target_platforms = ["macos", "ios", "web"]

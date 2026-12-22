@@ -800,7 +800,32 @@ it back with Apple's own tools (`an_ios_release_is_archived_with_what_app_store_
 
 The icon is one file for the application, not one per platform: it is checked once
 (`build/app_icon.rs`) for the strictest reader, the App Store, which wants 1024 pixels and no alpha
-channel, and every smaller size scales down from it.
+channel, and every smaller size scales down from it: a Linux package has three
+(`the_entry_names_the_icon_the_theme_keeps`), averaged in linear light
+(`a_smaller_icon_keeps_the_light_of_the_whole_one`).
+
+### The two Linux packages are one tree, laid out here and packed by each format's tool
+
+`flui build linux --appimage` and `--flatpak` (`build/linux_package.rs`) share the tree the desktop
+reads: the executable and its assets in `bin`, the entry and the icon in `share`, as
+`linux_desktop.rs` stages them for an unpackaged build. An AppImage has it under `usr` with the entry
+and the icon again at its root; `AppRun` is a link to the executable rather than a script, so the
+process looks for its assets beside itself
+(`an_appimage_starts_the_executable_its_assets_are_beside`). A Flatpak has it under `files`, beside a
+`metadata` file. `flatpak-builder` would compile the application inside the SDK from a manifest that
+states the build a second time, so its three last steps are run instead: `build-finish`,
+`build-export` and `build-bundle`.
+
+The sandbox opens for a window and the GPU and nothing else. A project widens it by name in
+`[linux] flatpak_permissions`, and only an option of `build-finish` that changes the sandbox is
+taken, so none replaces the command or the runtime FLUI states
+(`a_permission_is_one_flatpak_knows`, `a_flatpak_asks_for_a_window_and_what_the_project_names`). The
+runtime branch is a constant: Flathub keeps one for two years, and the next replaces it here.
+
+An id, an icon or a tool that is missing is refused before the compile
+(`a_package_no_tool_would_make_is_refused_before_the_build`). `store-packages.yml` starts both
+packages of a release and presses the application in them
+(`a_linux_release_runs_as_an_appimage_and_as_a_flatpak`).
 
 ### An upload speaks the store's API; a notarisation runs Apple's tools
 

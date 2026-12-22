@@ -347,6 +347,14 @@ enum Commands {
         #[arg(long)]
         ipa: bool,
 
+        /// Linux: also make an AppImage, one executable file, with `appimagetool`
+        #[arg(long)]
+        appimage: bool,
+
+        /// Linux: also make a Flatpak bundle, with `flatpak`
+        #[arg(long)]
+        flatpak: bool,
+
         /// Android: also make an app bundle (.aab), the form Google Play takes,
         /// signed with the APK's key
         #[arg(long)]
@@ -1008,6 +1016,8 @@ fn main() {
             notarize,
             msix,
             ipa,
+            appimage,
+            flatpak,
             aab,
             abis,
         } => commands::build::execute(
@@ -1022,6 +1032,8 @@ fn main() {
                 notarize,
                 msix,
                 ipa,
+                appimage,
+                flatpak,
                 aab,
                 abis,
             },
