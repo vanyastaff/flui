@@ -675,6 +675,13 @@ fn a_cull_asked_in_walk_order_answers_as_one_asked_alone() {
     scene_damage::a_cull_asked_in_walk_order_answers_as_one_asked_alone();
 }
 
+/// A walk under a region's cull reaches what its rects' walks reach together
+/// (ADR-0304 §9).
+#[test]
+fn a_region_cull_reaches_what_its_rects_reach() {
+    scene_damage::a_region_cull_reaches_what_its_rects_reach();
+}
+
 /// A cull skips a run of chunks only where it would skip each of them alone,
 /// under one parent (ADR-0304 §9).
 #[test]

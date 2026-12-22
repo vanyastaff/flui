@@ -1924,9 +1924,10 @@ pub(crate) fn shared_chain_reads_damage_as_each_entry_read_alone() {
     );
 }
 
-/// Whether the chunk at `at` can land in `rect`, asked of a cull of its own.
+/// Whether the chunk at `at` can land in `rect`, asked of a cull of its own;
+/// `false` for an address that names no chunk.
 fn chunk_meets(version: &SceneVersion, rect: Rect<f64>, at: EntryAddress) -> bool {
-    version.subtree_cull(rect).chunks_missed(at) == 0
+    version.subtree_cull(rect).rects_met_by_chunk(at, &[rect]) == 1
 }
 
 /// Asks `cull` about each slot and chunk under `node` in paint order,
@@ -1963,11 +1964,26 @@ fn walk_cull(
                     entry: EntryIndex::try_from(position).expect("a small content"),
                 };
                 let walked = cull.chunks_missed(at) == 0;
-                let fresh = chunk_meets(version, rect, at);
+                let fresh = version.subtree_cull(rect).chunks_missed(at) == 0;
                 if walked != fresh {
                     return Err(format!("{at:?}: walked {walked}, fresh {fresh}"));
                 }
                 skipped.1 += u32::from(!walked);
+                // The rects a chunk meets, counted in walk order, are the
+                // rects whose own fresh cull it meets.
+                let rects = [
+                    rect,
+                    rect.translate_offset(Offset::new(rect.width() + 1.0, 0.0)),
+                    Rect::from_xywh(0.0, 0.0, 1.0, 1.0),
+                ];
+                let counted = cull.rects_met_by_chunk(at, &rects);
+                let fresh = rects
+                    .iter()
+                    .filter(|&&each| chunk_meets(version, each, at))
+                    .count();
+                if counted != fresh {
+                    return Err(format!("{at:?}: counted {counted}, fresh {fresh}"));
+                }
             }
             Entry::Effect { .. } => {}
         }
@@ -1975,9 +1991,93 @@ fn walk_cull(
     Ok(())
 }
 
+/// Every slot and chunk a walk under `cull` does not skip, in paint order.
+fn reached(version: &SceneVersion, mut cull: SubtreeCull<'_>) -> Vec<EntryAddress> {
+    fn walk(
+        version: &SceneVersion,
+        cull: &mut SubtreeCull<'_>,
+        node: SceneNodeId,
+        reached: &mut Vec<EntryAddress>,
+    ) {
+        let content = version.node(node).expect("an attached node").content();
+        for (position, entry) in content.entries().iter().enumerate() {
+            let at = EntryAddress {
+                node,
+                entry: EntryIndex::try_from(position).expect("a small content"),
+            };
+            match entry {
+                Entry::Slot { node: child, .. } => {
+                    if cull.meets(*child) {
+                        reached.push(at);
+                        walk(version, cull, *child, reached);
+                    }
+                }
+                Entry::Chunk { .. } => {
+                    if cull.chunks_missed(at) == 0 {
+                        reached.push(at);
+                    }
+                }
+                Entry::Effect { .. } => {}
+            }
+        }
+    }
+    let mut entries = Vec::new();
+    walk(version, &mut cull, version.root(), &mut entries);
+    entries
+}
+
+/// A walk under a region's cull reaches what the walks under its rects reach
+/// together, and nothing that lies only between them (ADR-0304 §9).
+pub(crate) fn a_region_cull_reaches_what_its_rects_reach() {
+    let mut narrower = 0_u32;
+    for case in 0..500_u64 {
+        let seed = 0x2545_F491_4F6C_DD1D ^ (case + 1).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        let mut rng = Rng(seed);
+        let mut owner = SceneOwner::new();
+        let mut model = Model {
+            ids: Vec::new(),
+            items: Vec::new(),
+            owners: 0,
+            leader: None,
+        };
+        initial(&mut rng, &mut owner, &mut model);
+        owner.apply(SURFACE).expect("the scene applies");
+        let version = owner.current();
+        let corner = |x: f64, y: f64| {
+            DamageRect::try_enclosing(Rect::from_xywh(x, y, 40.0, 40.0), SURFACE.size)
+                .expect("finite")
+                .expect("on the surface")
+        };
+        let mut region = Region::new(corner(0.0, 0.0));
+        region.insert(corner(300.0, 200.0));
+        region.insert(corner(700.0, 500.0));
+        assert_eq!(region.rects().len(), 3, "the rects stay apart");
+        let each: Vec<_> = region
+            .rects()
+            .iter()
+            .map(|rect| reached(version, version.subtree_cull(rect.to_rect())))
+            .collect();
+        let whole = reached(version, version.subtree_cull(region.bounds().to_rect()));
+        let together: Vec<_> = whole
+            .iter()
+            .copied()
+            .filter(|at| each.iter().any(|one| one.contains(at)))
+            .collect();
+        assert_eq!(
+            reached(version, version.region_cull(&region)),
+            together,
+            "case {case} (seed {seed:#x})"
+        );
+        narrower += u32::from(together.len() < whole.len());
+    }
+    assert!(narrower > 0, "no case held an entry only between the rects");
+}
+
 /// A cull asked in walk order, which keeps the chains of the path it walks,
 /// answers each slot and chunk as a cull asked about it alone (ADR-0304 §9);
-/// a chunk lands through its node's placement.
+/// a chunk lands through its node's placement, and an address that names no
+/// chunk meets nothing; the rects it counts a chunk meeting are the rects whose
+/// own cull it meets.
 pub(crate) fn a_cull_asked_in_walk_order_answers_as_one_asked_alone() {
     let mut skipped = (0_u32, 0_u32);
     for case in 0..2_000_u64 {
@@ -2005,7 +2105,8 @@ pub(crate) fn a_cull_asked_in_walk_order_answers_as_one_asked_alone() {
          one or asked a chunk it left out: {skipped:?}"
     );
 
-    // A chunk lands through its node's chain.
+    // A chunk lands through its node's chain, and an address that names no
+    // chunk of the version meets nothing.
     let mut owner = SceneOwner::new();
     let mut writer = owner.writer();
     let root = writer.current().root();
@@ -2044,6 +2145,24 @@ pub(crate) fn a_cull_asked_in_walk_order_answers_as_one_asked_alone() {
     );
     assert!(chunk_meets(version, drawn, at(root, 0)));
     assert!(!chunk_meets(version, moved, at(root, 0)));
+    let everywhere = Rect::from_xywh(0.0, 0.0, 200.0, 20.0);
+    let mut cull = version.subtree_cull(everywhere);
+    assert_eq!(
+        cull.rects_met_by_chunk(at(root, 1), &[everywhere]),
+        0,
+        "a slot is no chunk"
+    );
+    assert_eq!(
+        cull.rects_met_by_chunk(at(root, 2), &[everywhere]),
+        0,
+        "past the content's end"
+    );
+    let mut other = SceneOwner::new();
+    let stranger = other.writer().current().root();
+    assert!(
+        cull.rects_met_by_chunk(at(stranger, 0), &[everywhere]) == 0,
+        "a node of another lineage"
+    );
 }
 
 /// A node under a clip whose fractional edge covers a pixel in part is

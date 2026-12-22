@@ -13,7 +13,7 @@ use super::geometry::{Folded, Geometry, Links, Reach};
 use super::id::{Lineage, NodeKey, SceneNodeId, SceneVersionId};
 use super::owner::Placement;
 use super::table::{Spares, Table, TableCost};
-use crate::damage::DamageRegion;
+use crate::damage::{DamageRegion, Region};
 use crate::link::LayerLink;
 use crate::track::TrackTime;
 
@@ -540,11 +540,25 @@ impl SceneVersion {
         SubtreeCull {
             version: self,
             rect,
+            rects: SmallVec::new(),
             path: CullPath::Inline(SmallVec::new()),
             scratch: Links::new(),
             tests: 0,
             met: None,
         }
+    }
+
+    /// As [`Self::subtree_cull`], of which subtrees and chunks can reach any
+    /// rect of `region`: one walk reads what a walk per rect would, and skips
+    /// what lies between them.
+    #[must_use]
+    pub fn region_cull(&self, region: &Region) -> SubtreeCull<'_> {
+        let mut cull = self.subtree_cull(region.bounds().to_rect());
+        if let [_, _, ..] = region.rects() {
+            cull.rects
+                .extend(region.rects().iter().map(|rect| rect.to_rect()));
+        }
+        cull
     }
 
     /// As [`Self::subtree_cull`], reusing `scratch`'s path buffer across
@@ -561,6 +575,7 @@ impl SceneVersion {
         SubtreeCull {
             version: self,
             rect,
+            rects: SmallVec::new(),
             path: CullPath::Scratch(scratch.path),
             scratch: Links::new(),
             tests: 0,
@@ -696,6 +711,9 @@ impl CullPath {
 pub struct SubtreeCull<'v> {
     version: &'v SceneVersion,
     rect: Rect<f64>,
+    /// The rects of a region, whose bounding box `rect` is; empty when `rect`
+    /// is all the cull asks about.
+    rects: SmallVec<[Rect<f64>; Region::MAX]>,
     /// The folded chain of each node from the root down to the last one
     /// whose subtree met the rect.
     path: CullPath,
@@ -757,9 +775,9 @@ impl<'v> SubtreeCull<'v> {
     /// How many entries from `at` on a walk that has entered `at`'s node can
     /// skip as chunks that cannot land in the rect: a run of chunks under the
     /// parent of the chunk at `at`, each read through the effects above it in
-    /// its node and the node's chain. `0` when the chunk at `at` can land there,
-    /// or `at` names no chunk; a chunk of a node that is not attached is skipped
-    /// alone.
+    /// its node and the node's chain, as [`Self::rects_met_by_chunk`] reads
+    /// one. `0` when the chunk at `at` can land there, or `at` names no chunk;
+    /// a chunk of a node that is not attached is skipped alone.
     ///
     /// A block of the run's chunks whose union cannot land in the rect is
     /// skipped in one test, and one that can is asked about by the blocks
@@ -794,6 +812,7 @@ impl<'v> SubtreeCull<'v> {
             path,
             scratch,
             rect,
+            rects,
             tests,
             ..
         } = self;
@@ -811,7 +830,7 @@ impl<'v> SubtreeCull<'v> {
         let rect = *rect;
         let mut misses = |bounds: Bounds| {
             *tests = tests.saturating_add(1);
-            !meets(chain.content_reach(geometry, bounds), rect)
+            !meets_any(chain.content_reach(geometry, bounds), rect, rects)
         };
         let mut position = start;
         let mut stopped_meeting = false;
@@ -866,17 +885,61 @@ impl<'v> SubtreeCull<'v> {
 
     /// How many reaches the cull has tested: one for each slot
     /// [`Self::meets`] asked about whose node is attached, one for each block
-    /// and each chunk [`Self::chunks_missed`] tested, and none for the chunk it
-    /// answers from the run before. What a raster walk counts its cull's work by.
+    /// and each chunk [`Self::chunks_missed`] tested, none for the chunk it
+    /// answers from the run before, and one for each address
+    /// [`Self::rects_met_by_chunk`] asked about, however many rects. What a
+    /// raster walk counts its cull's work by.
     #[must_use]
     pub fn reaches_tested(&self) -> u64 {
         self.tests
     }
 
+    /// How many of `rects` the chunk at `at` can land in, through the effects
+    /// above it in its node and the node's chain, edges included: a reach
+    /// that is unbounded or not finite meets every rect, and an address that
+    /// names no chunk of this version meets none. What a raster planner asks
+    /// to count the passes a chunk would be drawn in under one pass per rect
+    /// (ADR-0304 §9).
+    pub fn rects_met_by_chunk(&mut self, at: EntryAddress, rects: &[Rect<f64>]) -> usize {
+        let reach = self.chunk_reach(at);
+        self.tests = self.tests.saturating_add(1);
+        rects.iter().filter(|&&rect| meets(reach, rect)).count()
+    }
+
+    /// Where the chunk at `at` can land, through the effects above it in its
+    /// node and the node's chain; [`Reach::Nothing`] for an address that
+    /// names no chunk of this version.
+    fn chunk_reach(&mut self, at: EntryAddress) -> Reach {
+        if at.node.lineage() != self.version.lineage() {
+            return Reach::Nothing;
+        }
+        let inner = self.version.inner();
+        let Some(record) = inner.record(at.node.key()) else {
+            return Reach::Nothing;
+        };
+        let Some(Entry::Chunk { chunk, parent }) = record.content().entries().get(at.entry.get())
+        else {
+            return Reach::Nothing;
+        };
+        let bounds = chunk.bounds();
+        let geometry = Geometry::shown(inner);
+        if !self.stand_in(geometry, at.node.key()) {
+            return Reach::Nothing;
+        }
+        let top = self
+            .path
+            .last()
+            .expect("BUG: standing in a node leaves it on the path");
+        match parent {
+            None => top.content_reach(geometry, bounds),
+            Some(_) => top.entry_reach(geometry, at.entry, bounds, &mut self.scratch),
+        }
+    }
+
     /// Whether `reach` meets the rect, edges included.
     fn meets_reach(&mut self, reach: Reach) -> bool {
         self.tests = self.tests.saturating_add(1);
-        meets(reach, self.rect)
+        meets_any(reach, self.rect, &self.rects)
     }
 
     /// Leaves `key` the last node on the path, rebuilding the path from the
@@ -1302,6 +1365,11 @@ mod annotations {
             (x.is_finite() && y.is_finite()).then_some(Point::new(x, y))
         }
     }
+}
+
+/// Whether `reach` meets `rect` and, unless `rects` is empty, one of them.
+fn meets_any(reach: Reach, rect: Rect<f64>, rects: &[Rect<f64>]) -> bool {
+    meets(reach, rect) && (rects.is_empty() || rects.iter().any(|&each| meets(reach, each)))
 }
 
 /// Whether `reach` meets `rect`, edges included; an unbounded or non-finite

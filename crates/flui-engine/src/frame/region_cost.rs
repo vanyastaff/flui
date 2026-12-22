@@ -9,10 +9,13 @@
 //!
 //! `Σ (commands + CHUNK_COST) + PIXEL_COST · area + PASS_COST`
 //!
-//! over the chunks a walk culled by its rect reaches, and takes the cheaper of
-//! the rects' passes together and the box's one ([`shape`]). The rects are
-//! priced first, and the walk under the box stops once the box costs as much,
-//! so planning two small distant rects never reads everything between them.
+//! over the chunks its rect reaches, and takes the cheaper of the rects' passes
+//! together and the box's one ([`shape`]). One walk prices every rect, culled by
+//! all of them at once. The box replays at least the chunks the rects reach, so
+//! when those and its pixels already cost as much as the rects, it is not
+//! walked; otherwise its walk stops at the chunk that brings it to their cost.
+//! A walk still tests each child boundary, and each chunk under an effect of
+//! its own, once.
 //!
 //! An effect costs only through the chunks under it: what a pass pays
 //! for each effect it reaches (a backdrop snapshot, a save-layer's
@@ -29,7 +32,11 @@
 
 use std::ops::ControlFlow;
 
+use flui_foundation::geometry::Rect;
 use flui_layer::{Chunk, DamageRect, Region, SceneVersion};
+use smallvec::SmallVec;
+
+use crate::layers::walk::walk_culled_chunks;
 
 /// What a pass pays for each chunk it replays beyond the chunk's own
 /// commands, in commands.
@@ -57,16 +64,37 @@ pub(crate) fn shape(version: &SceneVersion, region: &Region) -> RegionShape {
     if region.rects().len() <= 1 {
         return RegionShape::Rects;
     }
-    let rects: f64 = region
-        .rects()
-        .iter()
-        .map(|&rect| pass_cost(version, rect, f64::INFINITY))
-        .sum();
-    if pass_cost(version, region.bounds(), rects) < rects {
+    let RectsCost { rects, least_box } = rects_cost(version, region);
+    if least_box < rects && pass_cost(version, region.bounds(), rects) < rects {
         RegionShape::Bounds
     } else {
         RegionShape::Rects
     }
+}
+
+/// What one walk under a region's rects prices, in commands.
+struct RectsCost {
+    /// A pass per rect.
+    rects: f64,
+    /// The least one pass under the bounding box costs: its pixels and each
+    /// chunk some rect reaches, once.
+    least_box: f64,
+}
+
+fn rects_cost(version: &SceneVersion, region: &Region) -> RectsCost {
+    let rects: SmallVec<[Rect<f64>; Region::MAX]> =
+        region.rects().iter().map(|rect| rect.to_rect()).collect();
+    let mut cost = RectsCost {
+        rects: PASS_COST * rects.len() as f64 + PIXEL_COST * region.area() as f64,
+        least_box: PASS_COST + PIXEL_COST * region.bounds().area() as f64,
+    };
+    walk_culled_chunks(version, version.region_cull(region), |at, chunk, cull| {
+        let replay = replay_cost(chunk);
+        cost.rects += replay * cull.rects_met_by_chunk(at, &rects) as f64;
+        cost.least_box += replay;
+        ControlFlow::Continue(())
+    });
+    cost
 }
 
 /// What one pass over `rect` of `version` is predicted to cost, in commands,
@@ -74,14 +102,18 @@ pub(crate) fn shape(version: &SceneVersion, region: &Region) -> RegionShape {
 fn pass_cost(version: &SceneVersion, rect: DamageRect, limit: f64) -> f64 {
     let mut cost = PASS_COST + PIXEL_COST * rect.area() as f64;
     if cost < limit {
-        crate::layers::walk::walk_chunks_in_bounds(version, rect.to_rect(), |chunk| {
-            cost += replay_cost(chunk);
-            if cost < limit {
-                ControlFlow::Continue(())
-            } else {
-                ControlFlow::Break(())
-            }
-        });
+        walk_culled_chunks(
+            version,
+            version.subtree_cull(rect.to_rect()),
+            |_, chunk, _| {
+                cost += replay_cost(chunk);
+                if cost < limit {
+                    ControlFlow::Continue(())
+                } else {
+                    ControlFlow::Break(())
+                }
+            },
+        );
     }
     cost
 }

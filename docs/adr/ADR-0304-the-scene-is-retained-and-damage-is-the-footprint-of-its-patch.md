@@ -604,7 +604,7 @@ and blended twice.
 
 The choice is made each time the damage is closed over its backdrop readers, at most
 `Region::MAX` rounds a frame (`crates/flui-engine/src/frame/region_cost.rs`). A pass over a rect is
-priced from a walk of the version culled by that rect, in units of one replayed command:
+priced from the chunks that rect reaches, in units of one replayed command:
 
 ```text
 pass(rect) = Σ (commands + CHUNK_COST) over the chunks reached + PIXEL_COST · area + PASS_COST
@@ -612,10 +612,13 @@ per rect   = Σ pass(rect)
 box        = pass(bounding box)
 ```
 
-The cheaper is taken, the rects on a tie. The rects are priced first, and the walk under the box
-stops at the chunk that brings the box to their cost, so planning two small distant rects does not
-read the chunks between them. An effect costs
-only through the chunks under it: what a pass pays for each effect it reaches (a backdrop
+The cheaper is taken, the rects on a tie. One walk of the version, culled by every rect at
+once, prices the rects. The box replays at least the chunks they reach, so when those and the box's
+pixels already cost as much as the rects, the box is not walked; otherwise its walk stops at the
+chunk that brings it to their cost. Each walk still tests every child boundary, and every chunk
+under an effect of its own, once: over 3 600 boundaries planning took 0.2 to 0.7 ms of CPU in the
+`region_cost` bench. An effect costs only
+through the chunks under it: what a pass pays for each effect it reaches (a backdrop
 snapshot, a save-layer's offscreen, an opacity group) is not weighed, so the rule prices a region
 over many effects as if they were free. When the box is taken it is closed again, since it can
 meet readers the rects did not, until one rect is owed or the rects win; a closure that has not
@@ -624,18 +627,18 @@ between them, which no rect meets, is left as the last frame drew it. The preced
 whose raster cache redraws one bounding rect of the frame's damage, and Chromium, whose compositor
 keeps a few damage rects or their union. Neither rule alone fits what was measured: in the
 `region_cost` bench of `flui-engine` on an RTX 3070 Ti, two cells in opposite corners of a 60 × 60
-grid at 1200² cost 0.36 ms of CPU and GPU time per rect against 4.1 ms under the box, and eight
-spread rects over one chunk of 20 000 rects cost 6.7 ms per rect against 1.2 ms under the box, which
+grid at 1200² cost 0.24 ms of CPU and GPU time per rect against 3.5 ms under the box, and eight
+spread rects over one chunk of 20 000 rects cost 5.2 ms per rect against 0.85 ms under the box, which
 replays the chunk once instead of eight times.
 
 `CHUNK_COST` (40 commands), `PIXEL_COST` (0.015) and `PASS_COST` (2 000) are fitted to that bench
 under Direct3D 12 on an RTX 3070 Ti and an Intel UHD Graphics 770, over six flat scenes with five
-damages each; three scenes of rounded cards were kept out of the fit. The weights are a
+damages each; three scenes of rounded cards and one of nested boundaries were kept out of the fit. The weights are a
 compromise: a pixel costs the integrated GPU several times what it costs the discrete one. Between
-0.012 and 0.015 a pixel picks the same plans. Over the 45 cases the plan taken is more than 5%
-slower than the other in two on each GPU, at worst by 21% on the discrete one and 24% on the
-integrated one; the weights fitted on lavapipe, with no price for a chunk, miss in ten and six, at
-worst by a factor of 5.6 and 2.8. The cap `Region::MAX` is not fitted, and a tiling
+0.012 and 0.015 a pixel picks the same plans. Over the 50 cases the plan taken is more than 5%
+slower than the other in three on the discrete GPU and two on the integrated one, at worst by 28% on
+each; the weights fitted on lavapipe, with no price for a chunk, miss in twelve and six, at worst by
+a factor of 6.1 and 2.9. The cap `Region::MAX` is not fitted, and a tiling
 mobile GPU is owed a run ([docs/gaps.md](../gaps.md#accepted-adr-sections-not-built-yet)). A chunk that
 meets several rects and has no kept recording is recorded once per pass; recording it once and
 splicing it into the later passes is not built, since on the `raster_share` bench no chunk was recorded in more
@@ -836,7 +839,7 @@ consecutive versions. The patch damage must cover the diff damage.
   `region_frames_match_a_full_frame`, whose two damaged rects sit in opposite corners with
   translucent content between them, so a plan that clears the gap without redrawing it, or blends
   it twice, fails; `a_region_is_redrawn_the_way_predicted_cheaper`, whose cases fail with the
-  plan fixed to either shape, and `a_heavy_chunk_redraws_a_region_under_its_bounding_box`. The
+  plan fixed to either shape, and `a_region_redrawn_under_its_bounding_box_matches_a_full_frame`. The
   existing
   `latest_frame_wins_and_superseded_damage_folds_into_the_survivor`
   (`crates/flui-engine/tests/executor.rs`) and

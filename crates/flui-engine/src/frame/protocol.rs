@@ -511,7 +511,12 @@ impl FrameProtocol {
             if region.rects().len() == 1 {
                 return;
             }
-            if self.region_shape(version, &region) == RegionShape::Rects {
+            let predicted = || crate::frame::region_cost::shape(version, &region);
+            #[cfg(any(test, feature = "testing"))]
+            let shape = self.pinned_shape.unwrap_or_else(predicted);
+            #[cfg(not(any(test, feature = "testing")))]
+            let shape = predicted();
+            if shape == RegionShape::Rects {
                 return;
             }
             // Every rect overlaps the box, so the tracker folds them into it.
@@ -519,19 +524,6 @@ impl FrameProtocol {
         }
         // The closure kept growing past the rounds a region is closed in.
         self.damage.mark_full(flui_layer::FullReason::Unbounded);
-    }
-
-    /// How `region` of `version` is redrawn.
-    fn region_shape(
-        &self,
-        version: &flui_layer::SceneVersion,
-        region: &flui_layer::Region,
-    ) -> RegionShape {
-        #[cfg(any(test, feature = "testing"))]
-        if let Some(shape) = self.pinned_shape {
-            return shape;
-        }
-        crate::frame::region_cost::shape(version, region)
     }
 
     /// Redraws every region in `shape` from now on, or in the shape predicted

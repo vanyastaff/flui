@@ -5,8 +5,9 @@
 //! Each row is the median over interleaved rounds of the CPU time of one
 //! window frame (walk, replay, encode, submit) and of its GPU time. The fit
 //! at the end prices a command, a chunk, a pixel and a pass by least squares
-//! over the flat grids; the grids of cards are left out of it and only check
-//! the planner. A `planner` row ends with its time over the cheaper shape's.
+//! over the flat grids, from the chunks the engine counted; the grids of cards
+//! and of nested boundaries are left out of it and only check the planner. A
+//! `planner` row ends with its time over the cheaper shape's.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -34,6 +35,8 @@ struct Grid {
     root: usize,
     cells: u32,
     cell: Cell,
+    /// Whether each cell is a boundary of its own, not a chunk of the root's.
+    nested: bool,
 }
 
 /// What a cell of a [`Grid`] draws.
@@ -127,7 +130,19 @@ impl Grid {
             let mut canvas = Canvas::new();
             self.cell
                 .draw(&mut canvas, Rect::from_xywh(x, y, cell, cell));
-            content.chunk(chunk(canvas, index as usize + 1, &mut writer));
+            let chunk = chunk(canvas, index as usize + 1, &mut writer);
+            if self.nested {
+                let node = writer.mint_node();
+                let mut own = BoundaryContent::builder();
+                own.chunk(chunk);
+                writer.push(SceneOp::Publish {
+                    node,
+                    content: Arc::new(own.finish()),
+                });
+                content.slot(node);
+            } else {
+                content.chunk(chunk);
+            }
         }
         writer.push(SceneOp::Publish {
             node: root_node,
@@ -142,23 +157,10 @@ impl Grid {
         Scene::from_version(owner.current().clone())
     }
 
-    /// The chunks a pass under `bounds` reaches.
-    fn chunks(&self, bounds: [u32; 4]) -> f64 {
-        let root = self.root as f64;
-        (self.commands(bounds) - root) / self.cell.commands() + f64::from(u8::from(self.root > 0))
-    }
-
-    /// The commands a pass under `[l, t, r, b]` replays.
-    fn commands(&self, [l, t, r, b]: [u32; 4]) -> f64 {
-        let mut commands = self.root as f64;
-        if self.cells > 0 {
-            let cell = f64::from(self.side) / f64::from(self.cells);
-            let span = |low: u32, high: u32| {
-                (f64::from(high) / cell).ceil() - (f64::from(low) / cell).floor()
-            };
-            commands += self.cell.commands() * span(l, r) * span(t, b);
-        }
-        commands
+    /// The commands of `chunks` chunks replayed over `passes` passes.
+    fn commands(&self, chunks: u64, passes: usize) -> f64 {
+        let roots = if self.root > 0 { passes as f64 } else { 0.0 };
+        roots * self.root as f64 + (chunks as f64 - roots) * self.cell.commands()
     }
 }
 
@@ -166,11 +168,27 @@ struct Case {
     name: String,
     damage: DamageRegion,
     forced: bool,
-    /// Commands and chunks replayed, pixels redrawn, passes.
-    features: [f64; 4],
+    /// The pixels of the damage's rects together and of their bounding box.
+    areas: (u64, u64),
+    /// Chunks replayed, as the engine counted them.
+    chunks: u64,
     cpu: Vec<f64>,
     gpu: Vec<f64>,
-    passes: u64,
+    passes: usize,
+}
+
+impl Case {
+    /// Commands and chunks replayed, pixels redrawn, passes.
+    fn features(&self, grid: &Grid) -> [f64; 4] {
+        let (rects, bounds) = self.areas;
+        let pixels = if self.passes == 1 { bounds } else { rects };
+        [
+            grid.commands(self.chunks, self.passes),
+            self.chunks as f64,
+            pixels as f64,
+            self.passes as f64,
+        ]
+    }
 }
 
 fn rect([l, t, r, b]: [u32; 4]) -> DamageRect {
@@ -242,54 +260,70 @@ fn main() {
             root: 0,
             cells: 60,
             cell: Cell::Flat,
+            nested: false,
         },
         Grid {
             side: 1200,
             root: 0,
             cells: 10,
             cell: Cell::Flat,
+            nested: false,
         },
         Grid {
             side: 1200,
             root: 2_000,
             cells: 0,
             cell: Cell::Flat,
+            nested: false,
         },
         Grid {
             side: 1200,
             root: 20_000,
             cells: 0,
             cell: Cell::Flat,
+            nested: false,
         },
         Grid {
             side: 2160,
             root: 0,
             cells: 60,
             cell: Cell::Flat,
+            nested: false,
         },
         Grid {
             side: 2160,
             root: 300,
             cells: 10,
             cell: Cell::Flat,
+            nested: false,
         },
         Grid {
             side: 1600,
             root: 0,
             cells: 24,
             cell: Cell::Card,
+            nested: false,
         },
         Grid {
             side: 1400,
             root: 5_000,
             cells: 40,
             cell: Cell::Card,
+            nested: false,
         },
         Grid {
             side: 1080,
             root: 1_000,
             cells: 12,
             cell: Cell::Card,
+            nested: false,
+        },
+        Grid {
+            side: 1200,
+            root: 0,
+            cells: 60,
+            cell: Cell::Flat,
+            nested: true,
         },
     ];
     let mut fitted = Vec::new();
@@ -329,40 +363,21 @@ fn main() {
         for (name, rects) in &shapes {
             let whole = region(rects);
             assert_eq!(whole.rects().len(), rects.len(), "{name} stays apart");
-            let bounds = whole.bounds().to_rect();
-            let bound = [
-                bounds.left() as u32,
-                bounds.top() as u32,
-                bounds.right() as u32,
-                bounds.bottom() as u32,
-            ];
-            let per_rect = [
-                rects.iter().map(|&r| grid.commands(r)).sum(),
-                rects.iter().map(|&r| grid.chunks(r)).sum(),
-                whole.area() as f64,
-                rects.len() as f64,
-            ];
-            let boxed = [
-                grid.commands(bound),
-                grid.chunks(bound),
-                whole.bounds().area() as f64,
-                1.0,
-            ];
-            for (shape, damage, forced, features) in [
-                ("rects", DamageRegion::Region(whole), true, per_rect),
+            for (shape, damage, forced) in [
+                ("rects", DamageRegion::Region(whole), true),
                 (
                     "box",
-                    DamageRegion::Region(Region::new(rect(bound))),
+                    DamageRegion::Region(Region::new(whole.bounds())),
                     true,
-                    boxed,
                 ),
-                ("planner", DamageRegion::Region(whole), false, per_rect),
+                ("planner", DamageRegion::Region(whole), false),
             ] {
                 cases.push(Case {
                     name: format!("{name}: {shape}"),
                     damage,
                     forced,
-                    features,
+                    areas: (whole.area(), whole.bounds().area()),
+                    chunks: 0,
                     cpu: Vec::new(),
                     gpu: Vec::new(),
                     passes: 0,
@@ -379,6 +394,7 @@ fn measure(renderer: &HeadlessRenderer, grid: &Grid, scene: &Scene, cases: &mut 
     let mut slot = ScriptedWindowSlot::srgb8(renderer, (grid.side, grid.side)).expect("a slot");
     // The slot numbers its frames from 1, the first frame.
     let mut epoch = 1_u64;
+    let mut timed = false;
     slot.render(scene, DamageRegion::Full(FullReason::FirstFrame))
         .expect("first frame");
     for round in 0..WARM + ROUNDS {
@@ -392,7 +408,7 @@ fn measure(renderer: &HeadlessRenderer, grid: &Grid, scene: &Scene, cases: &mut 
             let start = Instant::now();
             slot.render(scene, case.damage).expect("a region frame");
             let cpu = start.elapsed().as_secs_f64() * 1e6;
-            let passes = slot.take_last_counters().map_or(0, |c| c.region_passes);
+            let counters = slot.take_last_counters().expect("the frame's counters");
             let deadline = Instant::now() + Duration::from_millis(500);
             let mut gpu = None;
             epoch += 1;
@@ -402,9 +418,15 @@ fn measure(renderer: &HeadlessRenderer, grid: &Grid, scene: &Scene, cases: &mut 
                     .filter(|time| time.epoch == flui_foundation::FrameEpoch::from_raw(epoch));
                 std::hint::spin_loop();
             }
+            timed |= gpu.is_some();
+            assert!(
+                timed || round < 2,
+                "the adapter writes no timestamps, so nothing prices its passes"
+            );
             if round >= WARM {
                 case.cpu.push(cpu);
-                case.passes = passes;
+                case.passes = counters.region_passes as usize;
+                case.chunks = counters.chunks_recorded + counters.recording_cache_hits;
                 if let Some(time) = gpu {
                     case.gpu.push(time.gpu.as_secs_f64() * 1e6);
                 }
@@ -417,18 +439,18 @@ fn measure(renderer: &HeadlessRenderer, grid: &Grid, scene: &Scene, cases: &mut 
 type Fitted = ([f64; 4], f64, f64);
 
 fn report(grid: &Grid, cases: &mut [Case], fitted: &mut Vec<Fitted>) {
-    let kind = if grid.cell == Cell::Card {
-        "card"
-    } else {
-        "flat"
+    let kind = match (grid.cell, grid.nested) {
+        (Cell::Card, _) => "card",
+        (Cell::Flat, true) => "nested",
+        (Cell::Flat, false) => "flat",
     };
     println!(
         "\n== {}², root chunk {}, {}x{} {kind} cells",
         grid.side, grid.root, grid.cells, grid.cells
     );
     println!(
-        "{:<26}{:>9}{:>11}{:>7}{:>10}{:>10}{:>10}{:>6}",
-        "case", "commands", "pixels", "passes", "cpu us", "gpu us", "sum us", "n"
+        "{:<26}{:>9}{:>8}{:>11}{:>7}{:>10}{:>10}{:>10}{:>6}",
+        "case", "commands", "chunks", "pixels", "passes", "cpu us", "gpu us", "sum us", "n"
     );
     // Each damage is three cases: the rects, the box and the planner's choice.
     for damage in cases.as_chunks_mut::<3>().0 {
@@ -436,19 +458,21 @@ fn report(grid: &Grid, cases: &mut [Case], fitted: &mut Vec<Fitted>) {
         for case in damage {
             let (cpu, gpu) = (median(&mut case.cpu), median(&mut case.gpu));
             let sum = cpu + gpu;
+            let features = case.features(grid);
             print!(
-                "{:<26}{:>9}{:>11}{:>7}{cpu:>10.1}{gpu:>10.1}{sum:>10.1}{:>6}",
+                "{:<26}{:>9}{:>8}{:>11}{:>7}{cpu:>10.1}{gpu:>10.1}{sum:>10.1}{:>6}",
                 case.name,
-                case.features[0],
-                case.features[2],
+                features[0],
+                features[1],
+                features[2],
                 case.passes,
                 case.gpu.len()
             );
             if case.forced {
                 println!();
                 cheaper = cheaper.min(sum);
-                if grid.cell == Cell::Flat {
-                    fitted.push((case.features, cpu, gpu));
+                if grid.cell == Cell::Flat && !grid.nested {
+                    fitted.push((features, cpu, gpu));
                 }
             } else {
                 println!("  x{:.2}", sum / cheaper);

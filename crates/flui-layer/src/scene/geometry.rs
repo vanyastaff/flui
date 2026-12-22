@@ -1610,6 +1610,23 @@ impl Folded {
         self.outward(geometry, local)
     }
 
+    /// Where `bounds`, in the space that holds `entry` of this node's
+    /// content, land on the surface: through the effects above the entry,
+    /// then this chain. `scratch` is a buffer the caller keeps between
+    /// calls.
+    pub(crate) fn entry_reach<'v>(
+        &self,
+        geometry: Geometry<'v>,
+        entry: EntryIndex,
+        bounds: Bounds,
+        scratch: &mut Links<'v>,
+    ) -> Reach {
+        match self.entry_chain(geometry, entry, scratch) {
+            Some(inner) => inner.outward(geometry, inner.mapped(bounds)),
+            None => self.content_reach(geometry, bounds),
+        }
+    }
+
     /// The chain the entries under `entry`'s parent land through: this one
     /// with the effects above `entry` inside it, or `None` when no effect
     /// above it changes this chain. [`Self::content_reach`] of it lands

@@ -515,12 +515,11 @@ it stays as it is.
 
   On an Intel UHD Graphics 770 (20 samples) the sparse frame takes 1.77 ms and 4.99 ms and the
   pathless one 0.37 ms and 0.46 ms: one 16x16 icon costs a full frame that loads its target up to
-  1.4 ms and 4.5 ms there, nearly all of it the copy and the resolve of the whole target. A tile
-  frame costs at least the pathless one, so these are upper bounds of what the pass costs over the
-  tile: they hold the bar on the RTX 3070 Ti and do not settle it on the UHD Graphics 770, where
-  options 10 and 3 are owed a weighing
-  ([docs/gaps.md](../gaps.md#accepted-adr-sections-not-built-yet)). The historical `3fbc92e64b` /
-  `045982d477` baselines and lavapipe runs were not collected on this host.
+  1.4 ms and 4.5 ms there. A tile frame costs at least the pathless one, so these are upper bounds
+  of what the pass costs the sparse frame over the tile: they hold its bar on the RTX 3070 Ti and do
+  not settle it on the UHD Graphics 770, where options 10 and 3 are owed a weighing
+  ([docs/gaps.md](../gaps.md#accepted-adr-sections-not-built-yet)). The dense frame's bar
+  is not checked: the `3fbc92e64b` and `045982d477` baselines and lavapipe were not run.
 - `path_edges_match_the_coverage_oracle` in `crates/flui-engine/src/tests/path_coverage_readback.rs`:
   a 6x6 px fill, a 300 px fill rotated 17°, a self-intersecting star under even-odd and nonzero,
   strokes 0.25, 0.5, 1 and 3 px wide at 0°, 17° and 45° in `SrcOver` with a shader (so they
@@ -703,8 +702,8 @@ it stays as it is.
 
 ## More information
 
-- What is not measured: the frame time of the dense and sparse scenes on lavapipe and on a
-  hardware driver at `3fbc92e64b`, `045982d477` and the code change; the start-up time of the
+- What is not measured: the frame time of the dense and sparse scenes on lavapipe, and on a
+  hardware driver at `3fbc92e64b` and `045982d477`; the start-up time of the
   longer deferred list; the cost of a seeding copy and draw on a tile-based GPU; the saving of
   `TRANSIENT_ATTACHMENT` on Metal and a mobile Vulkan driver; WebGL2 and GLES 3.0 runs. The
   Confirmation's measurement, tests and parity rows produce them.
