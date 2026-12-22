@@ -164,14 +164,12 @@ fn filter_level_coverage(
     // One call in a loop and not one a corner, so the shader holds the image's colour filter
     // five times and not fourteen: the WARP of Windows Server 2025 corrupts its heap
     // compiling the longer one.
-    var sum = vec4<f32>(0.0);
+    var taps: array<vec4<f32>, 4>;
     for (var i = 0; i < 4; i = i + 1) {
-        let corner = vec2<i32>(i & 1, i >> 1);
-        let share = select(vec2<f32>(1.0) - weight, weight, corner == vec2<i32>(1));
-        let texel = load_filtered_premultiplied_texel_at(base + corner, size, first, last, level, headroom, map_lod);
-        sum = sum + texel * share.x * share.y;
+        let corner = base + vec2<i32>(i & 1, i >> 1);
+        taps[i] = load_filtered_premultiplied_texel_at(corner, size, first, last, level, headroom, map_lod);
     }
-    return sum;
+    return mix(mix(taps[0], taps[1], weight.x), mix(taps[2], taps[3], weight.x), weight.y);
 }
 
 fn filter_straight_coverage(uv: vec2<f32>, bounds: vec4<f32>, headroom: f32) -> vec4<f32> {
