@@ -1631,13 +1631,19 @@ fn nearest(find: &Locator, tree: &Tree) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::num::NonZeroU64;
+
+    use flui_protocol::client::CallError;
     use flui_protocol::locator::STRICT_CANDIDATES;
+    use flui_protocol::tree::WindowId;
     use flui_view::{BoxedView, IntoView as _, ViewExt as _};
     use flui_widgets::{Column, Text};
 
     use super::super::find;
     use super::super::headless::Headless;
-    use super::super::testing::{FramelessConnection, PanickingCapture, RecordingConnection};
+    use super::super::testing::{
+        FramelessConnection, PanickingCapture, RecordingConnection, WindowlessConnection,
+    };
     use super::super::window::TestWindow;
     use super::{CaptureSite, StepCapture, TestError, Tester};
 
@@ -1664,6 +1670,39 @@ mod tests {
             "the strict read is bounded, the read of all is not"
         );
         t.finish();
+    }
+
+    /// A call without an answer leaves nobody knowing what the application did: the end of the
+    /// test checks nothing, and says which call it was and that it may have run.
+    #[test]
+    fn an_unanswered_call_ends_the_test_unchecked() {
+        let silent = CallError::Unanswered {
+            may_have_run: true,
+            released: false,
+        };
+        let window = WindowId::new(NonZeroU64::MIN);
+        let mut t = Tester::over(WindowlessConnection::new(silent), window);
+        let unanswered = t.try_read(&find::text("Hello"));
+        assert!(
+            matches!(
+                unanswered,
+                Err(TestError::Unanswered {
+                    may_have_run: true,
+                    released: false,
+                    ..
+                })
+            ),
+            "{unanswered:?}"
+        );
+        drop(unanswered);
+        let report = t.try_finish().expect_err("nothing was checked");
+        assert_eq!(
+            report.skipped.as_deref(),
+            Some(
+                "the tester is poisoned: read had no answer; a call that had no answer may have \
+                 run in the application"
+            )
+        );
     }
 
     /// A connection that reads no frame in process, as a device's does, writes no capture of a

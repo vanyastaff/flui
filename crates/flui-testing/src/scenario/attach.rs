@@ -100,6 +100,9 @@ mod tests {
     use flui_platform::TargetPlatform;
     use flui_protocol::client::CallError;
     use flui_protocol::error::{ErrorCode, ErrorObject};
+    use flui_protocol::geometry::{LogicalInsets, LogicalSize};
+    use flui_protocol::session::{Placement, Platform};
+    use flui_protocol::tree::WindowId;
     use flui_widgets::{RawTextField, Text, TextEditingController};
 
     use super::super::headless::Headless;
@@ -159,9 +162,61 @@ mod tests {
                 "{refused:?}"
             );
             let shown = refused.to_string();
-            assert!(shown.contains(named), "{shown} does not name {named}");
+            let named = format!("the scenario is written for another window{named}");
+            assert!(shown.contains(&named), "{shown} does not name {named}");
+            assert_eq!(refused.diagnosis().verb, "attach");
         }
         Tester::attach(hello(spec), spec).finish();
+    }
+
+    /// The spec's size and safe area hold within half a pixel along each side, and a fact the window does not
+    /// say is a difference where the spec fixes it.
+    #[test]
+    fn a_placement_differs_by_more_than_half_a_pixel_and_by_what_it_does_not_say() {
+        let spec = WindowSpec::new(390, 844);
+        let sized = |width: f64, height: f64| {
+            let window = WindowId::new(std::num::NonZeroU64::MIN);
+            Placement::new(window, LogicalSize::new(width, height), 1.0)
+        };
+        assert_eq!(spec.differences(&sized(390.5, 843.5)), Vec::<String>::new());
+        for (width, height) in [(391.0, 844.0), (390.0, 843.0)] {
+            assert_eq!(
+                spec.differences(&sized(width, height)),
+                [format!("its size is {width} x {height}, not 390 x 844")]
+            );
+        }
+        let fixed = spec
+            .platform(TargetPlatform::iOS)
+            .safe_area(EdgeInsets::new(47.0, 0.0, 34.0, 0.0));
+        assert_eq!(
+            fixed.differences(&sized(390.0, 844.0)),
+            [
+                "it does not say whose conventions it follows, not of ios",
+                "it does not say its safe area, not top 47, right 0, bottom 34, left 0",
+            ]
+        );
+        let safe = |top, right, bottom, left| {
+            fixed.differences(
+                &sized(390.0, 844.0)
+                    .platform(Platform::Ios)
+                    .safe_area(LogicalInsets::new(top, right, bottom, left)),
+            )
+        };
+        assert_eq!(safe(47.5, 0.5, 33.5, 0.0), Vec::<String>::new());
+        for (top, right, bottom, left) in [
+            (48.0, 0.0, 34.0, 0.0),
+            (47.0, 1.0, 34.0, 0.0),
+            (47.0, 0.0, 33.0, 0.0),
+            (47.0, 0.0, 34.0, 1.0),
+        ] {
+            assert_eq!(
+                safe(top, right, bottom, left),
+                [format!(
+                    "its safe area is top {top}, right {right}, bottom {bottom}, left {left}, \
+                     not top 47, right 0, bottom 34, left 0"
+                )]
+            );
+        }
     }
 
     /// An application that showed no window is no tester: each way the connection fails is its
@@ -176,6 +231,7 @@ mod tests {
         let missing = attach(refusal(ErrorCode::NotFound));
         assert!(matches!(missing, TestError::Agent { .. }), "{missing:?}");
         assert_eq!(missing.diagnosis().verb, "attach");
+        assert_eq!(missing.diagnosis().step, 1);
         assert_eq!(missing.diagnosis().caller.file(), file!());
         let unable = attach(refusal(ErrorCode::NotSupported));
         assert!(
