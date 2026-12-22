@@ -243,18 +243,9 @@ impl ParagraphLayout {
     }
 
     /// Where line `index` is and which text it holds, `None` past the last
-    /// kept line. A layout with no line answers one empty line box of the
-    /// paragraph's line height, as [`metrics`](Self::metrics) reports.
+    /// kept line.
     pub(crate) fn line_bounds(&self, index: usize) -> Option<TextLineBounds> {
-        let lines = self.placed_lines();
-        if lines.is_empty() && index == 0 {
-            return Some(TextLineBounds {
-                top: 0.0,
-                bottom: f64::from(self.line_height),
-                text: 0..0,
-            });
-        }
-        lines.get(index).map(|line| TextLineBounds {
+        self.placed_lines().get(index).map(|line| TextLineBounds {
             top: f64::from(line.top),
             bottom: f64::from(line.bottom),
             text: line.text_start..line.text_end,

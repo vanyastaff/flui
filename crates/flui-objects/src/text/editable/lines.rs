@@ -350,11 +350,7 @@ impl RenderEditable {
             LineStep::PageUp => (true, true),
             LineStep::PageDown => (false, true),
         };
-        let neighbour = if up {
-            line.checked_sub(1)?
-        } else {
-            line.checked_add(1)?
-        };
+        let neighbour = if up { line.checked_sub(1)? } else { line + 1 };
         let neighbour = self.painter.line_bounds(neighbour)?;
         let mut y = f64::midpoint(neighbour.top, neighbour.bottom);
         if page {
@@ -364,9 +360,9 @@ impl RenderEditable {
                 .as_ref()
                 .map_or(0.0, |many| many.position.viewport_dimension());
             let middle = f64::midpoint(bounds.top, bounds.bottom);
-            let by = (shown - height).max(0.0);
+            let by = shown - height;
             y = if up {
-                y.min(middle - by).max(0.0)
+                y.min(middle - by)
             } else {
                 y.max(middle + by)
             };

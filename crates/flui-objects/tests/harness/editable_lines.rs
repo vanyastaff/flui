@@ -13,7 +13,8 @@ use flui_foundation::geometry::{Offset, Rect, Size};
 use flui_objects::{FieldLines, LineStep, RenderEditable};
 use flui_painting::DrawOp;
 use flui_painting::styling::Color;
-use flui_painting::typography::{TextPosition, TextSpan};
+use flui_painting::typography::{TextPosition, TextSpan, TextStyle};
+use flui_rendering::RenderUpdateImpact;
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::testing::{
     FrameRun, Probe, RenderTester, box_node, check_predictions, update_render_object,
@@ -95,6 +96,7 @@ fn put_caret(run: &mut FrameRun, offset: usize) {
 pub(super) fn harness_editable_lines_bound_its_height() {
     let line = line_height();
     let unbounded = f64::INFINITY;
+    let above_two = (Bound::Excluded(2), Bound::Unbounded);
     let least_above_most = (Bound::Included(4), Bound::Included(2));
     for (lines, text_lines, offered, expected) in [
         (FieldLines::many(..), 1, unbounded, 1.0),
@@ -104,6 +106,7 @@ pub(super) fn harness_editable_lines_bound_its_height() {
         (FieldLines::many(2..=4), 9, unbounded, 4.0),
         (FieldLines::many(2..5), 9, unbounded, 4.0),
         (FieldLines::many(3..), 1, unbounded, 3.0),
+        (FieldLines::many(above_two), 1, unbounded, 3.0),
         (FieldLines::many(0..=0), 5, unbounded, 1.0),
         (FieldLines::many(least_above_most), 9, unbounded, 4.0),
         (FieldLines::many(4..=8), 9, 2.0 * line, 2.0),
@@ -117,6 +120,30 @@ pub(super) fn harness_editable_lines_bound_its_height() {
             (shown - expected).abs() < EPS,
             "{lines:?} over {text_lines} lines in {offered}: {shown} lines, not {expected}"
         );
+    }
+}
+
+/// The height its lines count in is the text's own: a field whose text takes
+/// another size or another scale is as tall as that many of the new lines.
+pub(super) fn harness_editable_lines_count_in_the_height_of_its_text() {
+    let mut run = laid_out(field("x", FieldLines::many(3..=3)), loose(f64::INFINITY));
+    let root = run.root();
+    let large = || TextSpan::styled("x", TextStyle::new().with_font_size(40.0));
+    let height_of = |run: &mut FrameRun, text: TextSpan, scale: f64| {
+        update_render_object::<RenderEditable>(run.owner_mut(), root, |editable| {
+            editable.set_text(text) | editable.set_text_scale_factor(scale)
+        });
+        run.pump();
+        height(run)
+    };
+    let one = |text: TextSpan, scale: f64| {
+        let field = RenderEditable::new(text, TextDirection::Ltr).with_text_scale_factor(scale);
+        height(&laid_out(field, loose(f64::INFINITY)))
+    };
+    for (scale, taller) in [(1.0, line_height()), (2.0, one(large(), 1.0))] {
+        let line = one(large(), scale);
+        assert!(line > 1.5 * taller, "{line} against {taller}");
+        assert!((height_of(&mut run, large(), scale) - 3.0 * line).abs() < EPS);
     }
 }
 
@@ -141,6 +168,27 @@ pub(super) fn harness_editable_lines_wrap_at_its_width() {
     );
 }
 
+/// A field of many lines places its carets where a field of one line does,
+/// from the left edge on. Only that one keeps a caret after the spaces its
+/// text ends in, since it scrolls sideways to it.
+pub(super) fn harness_editable_lines_place_a_caret_as_one_line_does() {
+    let left = |text: &str, lines: FieldLines, offset: usize| {
+        let run = laid_out(field(text, lines), loose(f64::INFINITY));
+        read(&run, |editable| {
+            editable.caret_rect_at(TextPosition::downstream(offset))
+        })
+        .expect("laid out")
+        .left()
+    };
+    for offset in 0..=3 {
+        let one = left("abc", FieldLines::ONE, offset);
+        assert!((left("abc", FieldLines::many(..), offset) - one).abs() < EPS);
+        assert_eq!(offset == 0, one == 0.0, "{offset}: {one}");
+    }
+    let spaces = left("ab    ", FieldLines::ONE, 6) - left("ab    ", FieldLines::ONE, 2);
+    assert!(spaces > 5.0, "past the spaces: {spaces}");
+}
+
 /// The frame that moves the caret paints it in view, scrolled by the least
 /// that shows its line; a caret that moves inside the view scrolls nothing.
 pub(super) fn harness_editable_lines_show_a_caret_in_the_frame_that_moves_it() {
@@ -154,6 +202,13 @@ pub(super) fn harness_editable_lines_show_a_caret_in_the_frame_that_moves_it() {
         loose(f64::INFINITY),
     );
     assert_eq!(position.pixels(), 0.0);
+    let shown = position.viewport_dimension() / line;
+    let below = position.max_scroll_extent() / line;
+    assert!((shown - 3.0).abs() < EPS && (below - 7.0).abs() < EPS);
+
+    // Line 5 is two lines below the view: it comes in at the bottom.
+    put_caret(&mut run, text.find("line 5").expect("a line"));
+    assert!((position.pixels() - 3.0 * line).abs() < EPS);
 
     put_caret(&mut run, text.len());
     assert!(in_view(&run), "{:?}", caret(&run));
@@ -167,6 +222,26 @@ pub(super) fn harness_editable_lines_show_a_caret_in_the_frame_that_moves_it() {
     put_caret(&mut run, text.find("line 5").expect("a line"));
     assert!((position.pixels() - 5.0 * line).abs() < EPS);
     assert!(caret(&run).top().abs() < EPS);
+
+    // A field that shrinks keeps a caret it showed in view.
+    put_caret(&mut run, text.find("line 7").expect("a line"));
+    let root = run.root();
+    update_render_object::<RenderEditable>(run.owner_mut(), root, |editable| {
+        editable.set_lines(FieldLines::many(1..=1), None)
+    });
+    run.pump();
+    assert!((position.pixels() - 7.0 * line).abs() < EPS);
+
+    // A field with room for less than a line shows the top of the caret's.
+    let (position, _writer) = ScrollPosition::with_writer(0.0);
+    let _run = laid_out(
+        field(&text, FieldLines::ONE)
+            .with_lines(FieldLines::many(..), Some(position.clone()))
+            .with_caret_byte_offset(text.len())
+            .with_reveals_caret(true),
+        loose(0.5 * line),
+    );
+    assert!((position.pixels() - 9.0 * line).abs() < EPS);
 }
 
 /// A field that does not take input stays where it is when its text and its
@@ -190,6 +265,17 @@ pub(super) fn harness_editable_lines_stay_put_until_they_take_input() {
     });
     run.pump();
     assert!(in_view(&run) && top(&run) < -line_height());
+
+    let impacts = |lines: FieldLines| {
+        let mut editable = field("x", lines);
+        [true, false].map(|reveals| editable.set_reveals_caret(reveals))
+    };
+    let none = RenderUpdateImpact::NONE;
+    assert_eq!(
+        impacts(FieldLines::many(..)),
+        [RenderUpdateImpact::LAYOUT, none]
+    );
+    assert_eq!(impacts(FieldLines::ONE), [none, none]);
 }
 
 /// A position someone else writes moves the text and every query with it,
@@ -231,6 +317,10 @@ pub(super) fn harness_editable_lines_follow_a_position_written_elsewhere() {
     let root = run.root();
     update_render_object::<RenderEditable>(run.owner_mut(), root, |editable| {
         editable.set_caret_size(2.0, None)
+            | editable.set_text(TextSpan::styled(
+                text.clone(),
+                TextStyle::new().with_color(HIGHLIGHT),
+            ))
     });
     run.pump();
     assert!((position.pixels() - 4.0 * line).abs() < EPS);
@@ -259,6 +349,18 @@ pub(super) fn harness_editable_lines_change_while_mounted() {
     writer.set_pixels(line, OffsetWriteCause::Programmatic);
     assert!(run.pump().painted, "the field listens to the position");
 
+    let (other, other_writer) = ScrollPosition::with_writer(0.0);
+    let shared = other.clone();
+    update_render_object::<RenderEditable>(run.owner_mut(), root, |editable| {
+        editable.set_lines(FieldLines::many(2..=2), Some(shared))
+    });
+    run.pump();
+    assert!((other.max_scroll_extent() - 4.0 * line).abs() < EPS);
+    other_writer.set_pixels(line, OffsetWriteCause::Programmatic);
+    assert!(run.pump().painted, "and to one that takes its place");
+    writer.set_pixels(2.0 * line, OffsetWriteCause::Programmatic);
+    assert!(!run.pump().painted, "which leaves the first alone");
+
     update_render_object::<RenderEditable>(run.owner_mut(), root, |editable| {
         editable.set_lines(FieldLines::ONE, None)
     });
@@ -273,6 +375,10 @@ pub(super) fn harness_editable_lines_change_while_mounted() {
 /// by what the field shows less a line.
 pub(super) fn harness_editable_lines_step_keeps_its_x() {
     let text = "a long first line\nab\na long third line";
+    let unlaid = field(text, FieldLines::many(..));
+    let first = TextPosition::downstream(0);
+    assert_eq!(unlaid.step_by_line(first, LineStep::LineDown, None), None);
+
     let run = laid_out(field(text, FieldLines::many(..)), loose(f64::INFINITY));
     read(&run, |editable| {
         let from = TextPosition::downstream("a long first".len());
@@ -370,9 +476,59 @@ pub(super) fn harness_editable_lines_highlight_what_is_in_view() {
     };
 
     let all = highlights(0.0, 0..text.len());
-    assert_eq!(tops(&all), [0, 1, 2], "{all:?}");
+    // Each line has its break marked, and all but the empty one their text.
+    assert_eq!((tops(&all), all.len()), (vec![0, 1, 2], 5), "{all:?}");
     let middle = highlights(20.0 * line, 0..text.len());
-    assert_eq!(tops(&middle), [0, 1, 2], "{middle:?}");
+    assert_eq!(
+        (tops(&middle), middle.len()),
+        (vec![0, 1, 2], 6),
+        "{middle:?}"
+    );
     let word = highlights(0.0, 0..5);
     assert_eq!((tops(&word), word.len()), (vec![0], 1), "{word:?}");
+}
+
+/// The mark of a selected break follows its line's text: right of it where
+/// the text reads left to right, left of it where it reads right to left.
+pub(super) fn harness_editable_lines_mark_a_break_past_the_end_of_its_line() {
+    for (direction, text) in [
+        (TextDirection::Ltr, "ab\ncd"),
+        (TextDirection::Rtl, "\u{5d0}\u{5d1}\n\u{5d2}\u{5d3}"),
+    ] {
+        let end = text.find('\n').expect("a break");
+        let run = laid_out(
+            RenderEditable::new(TextSpan::new(text), direction)
+                .with_lines(FieldLines::many(..), None)
+                .with_selection(Some(end..end + 1))
+                .with_selection_color(HIGHLIGHT),
+            loose(f64::INFINITY),
+        );
+        let marks = run.draw_list().rects_of(HIGHLIGHT);
+        let [mark] = marks[..] else {
+            panic!("{direction:?}: one mark for the break, not {marks:?}");
+        };
+        let caret = read(&run, |editable| {
+            editable.caret_rect_at(TextPosition::downstream(end))
+        })
+        .expect("laid out");
+        let at_text = match direction {
+            TextDirection::Ltr => mark.left(),
+            TextDirection::Rtl => mark.right(),
+        };
+        assert!(
+            mark.width() > 1.0 && (at_text - caret.left()).abs() < 1.0,
+            "{direction:?}: {mark:?} against a caret at {caret:?}"
+        );
+    }
+}
+
+/// A field taller than its text has nowhere to scroll.
+pub(super) fn harness_editable_lines_scroll_no_text_that_fits() {
+    let (position, _writer) = ScrollPosition::with_writer(0.0);
+    let run = laid_out(
+        field("one", FieldLines::ONE).with_lines(FieldLines::many(3..=3), Some(position.clone())),
+        loose(f64::INFINITY),
+    );
+    assert!((height(&run) - 3.0 * line_height()).abs() < EPS);
+    assert_eq!(position.max_scroll_extent(), 0.0);
 }

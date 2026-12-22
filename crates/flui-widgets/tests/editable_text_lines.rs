@@ -7,7 +7,7 @@
 //! input method is told: those hold the field's own text store, which the
 //! widget harness's recording host keeps.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -27,7 +27,7 @@ use flui_testing::scenario::gesture::{Gesture, Pointer, Wheel, tap_at};
 use flui_testing::scenario::{HeldPointer, TestWindow, Tester, WindowSpec, find, matcher};
 use flui_view::{BoxedView, BuildContext, ViewExt};
 use flui_widgets::{
-    CaretHandle, Column, EditableText, FieldLines, Focus, HandleInfo, RawTextField,
+    CaretHandle, Column, EditableText, FieldLines, Focus, HandleInfo, Listener, RawTextField,
     RawTextFormField, ScrollController, ScrollView, SelectionHandles, Semantics,
     SingleChildScrollView, SizedBox, TextEditingController, WidgetsApp,
 };
@@ -323,6 +323,26 @@ pub(crate) fn up_and_down_keep_their_column_and_end_by_platform() {
     }
 }
 
+/// Up and Down take a selection away: an Apple field steps from the end of
+/// it that lies that way, any other from its caret.
+pub(crate) fn up_and_down_step_out_of_a_selection_by_platform() {
+    let (first, last) = (start_of(2) + 1, start_of(5) + 1);
+    for (platform, up, down) in [(TargetPlatform::Linux, 4, 3), (TargetPlatform::MacOS, 1, 6)] {
+        let mut scene = Scene::on(platform, &numbered(8), FieldLines::many(..)).focused();
+        for (anchor, caret, key, line) in [
+            (first, last, "ArrowUp", up),
+            (last, first, "ArrowDown", down),
+        ] {
+            scene.controller.set_selection(anchor, caret);
+            scene.t.pump();
+            scene.t.press_keys(&[key]);
+            let at = start_of(line) + 1;
+            assert_eq!(scene.controller.selection(), at..at, "{key}, {platform:?}");
+        }
+        scene.t.finish();
+    }
+}
+
 /// End and Home go to the ends of the line the caret is painted on, a soft
 /// wrap included: End stays on the wrapped line, where typing goes in, and
 /// Control goes on to the ends of the text. A field on macOS does it with
@@ -369,6 +389,38 @@ pub(crate) fn end_and_home_go_to_the_ends_of_a_wrapped_line() {
     }
 }
 
+/// With Shift the keys that go to an end select to it. An Apple field keeps
+/// what was selected on the other side, any other turns around its anchor.
+pub(crate) fn shift_selects_to_the_ends_by_platform() {
+    let text = "abcdef\nghijkl\nmnopqr";
+    let (second, at, third) = (7, 10, 14);
+    for (platform, keys, expected) in [
+        (
+            TargetPlatform::Linux,
+            ["Shift+End", "Shift+Home", "Control+Shift+End"],
+            [at..third - 1, second..at, at..text.len()],
+        ),
+        (
+            TargetPlatform::MacOS,
+            [
+                "Meta+Shift+ArrowRight",
+                "Meta+Shift+ArrowLeft",
+                "Meta+Shift+ArrowDown",
+            ],
+            [at..third - 1, second..third - 1, second..text.len()],
+        ),
+    ] {
+        let mut scene = Scene::on(platform, text, FieldLines::many(..))
+            .focused()
+            .caret_at(at);
+        for (key, selected) in keys.into_iter().zip(expected) {
+            scene.t.press_keys(&[key]);
+            assert_eq!(scene.controller.selection(), selected, "{key}");
+        }
+        scene.t.finish();
+    }
+}
+
 /// Page Down moves the caret by what the field shows, and an Apple field
 /// scrolls instead and leaves the caret, which the next character brings
 /// back into view. Shift selects by a page on both.
@@ -405,6 +457,16 @@ pub(crate) fn page_keys_move_the_caret_or_scroll_by_platform() {
         (scene.scrolled() - 6.0 * line).abs() < 1.0,
         "the text's end"
     );
+    scene.t.press_keys(&["PageUp"]);
+    scene.settle();
+    let back = 6.0 * line - scene.scrolled();
+    assert!(
+        back > 2.0 * line && back < 4.0 * line,
+        "a page back: {back}"
+    );
+    scene.t.press_keys(&["Home"]);
+    scene.settle();
+    assert!(scene.scrolled().abs() < 0.5, "the text's start");
     scene.t.press_keys(&["x"]);
     assert!(scene.scrolled().abs() < 0.5, "typing shows the caret");
     scene.t.press_keys(&["Shift+PageDown"]);
@@ -488,8 +550,10 @@ pub(crate) fn a_finger_scrolls_the_field_and_a_tap_places_the_caret() {
         0..0,
         "the drag selects nothing"
     );
-
+    let handles = |scene: &mut Scene| scene.t.frame().render_all::<RenderFollowerLayer>().len();
+    assert_eq!(handles(&mut scene), 0, "nor does it show a handle");
     let at = scene.before(start_of(4) + 2);
+    let scrolled = scene.scrolled();
     scene.t.perform(&tap_at(at));
     scene.settle();
     assert_eq!(scene.controller.caret_byte_offset(), start_of(4) + 2);
@@ -497,10 +561,44 @@ pub(crate) fn a_finger_scrolls_the_field_and_a_tap_places_the_caret() {
         (scene.scrolled() - scrolled).abs() < 0.5,
         "a tap on a line in view scrolls nothing"
     );
+    assert_eq!(handles(&mut scene), 1, "the caret's handle");
+
+    let finger = HeldPointer::touch();
+    let from = below(at, line);
+    finger.press(&mut scene.t, from);
+    finger.move_to(&mut scene.t, below(from, -(2.0 * line)));
+    finger.move_to(&mut scene.t, from);
+    finger.release(&mut scene.t);
+    scene.settle();
     assert_eq!(
-        scene.t.frame().render_all::<RenderFollowerLayer>().len(),
-        1,
-        "the caret's handle"
+        scene.controller.caret_byte_offset(),
+        start_of(4) + 2,
+        "a finger that comes back from a drag places no caret"
+    );
+    scene.t.finish();
+}
+
+/// A composition that begins while a finger rests on a field of many lines
+/// is committed by the tap the finger ends in, and the caret goes to the
+/// character under it in the text as committed.
+pub(crate) fn a_tap_commits_a_composition_begun_under_the_finger() {
+    let mut scene = Scene::new(&numbered(3), FieldLines::many(..))
+        .focused()
+        .caret_at(start_of(1));
+    let finger = HeldPointer::touch();
+    let at = scene.before(start_of(2) + 2);
+    finger.press(&mut scene.t, at);
+    scene.t.compose("xy", None);
+    assert!(scene.controller.is_composing(), "the finger still rests");
+    // A finger is never still: this far is a tap yet.
+    finger.move_to(&mut scene.t, below(at, 3.0));
+    finger.release(&mut scene.t);
+    scene.settle();
+    assert!(!scene.controller.is_composing());
+    assert_eq!(scene.controller.text(), "line 0\nxyline 1\nline 2");
+    assert_eq!(
+        scene.controller.caret_byte_offset(),
+        start_of(2) + "xy".len() + 2
     );
     scene.t.finish();
 }
@@ -605,8 +703,29 @@ pub(crate) fn a_selection_dragged_past_the_field_scrolls_it() {
 /// press in the field leaves the text where the finger found it.
 pub(crate) fn only_a_focus_from_outside_the_field_scrolls_to_the_caret() {
     let line = line_height();
-    let scrolled_away = || {
-        let mut scene = Scene::new(&numbered(10), FieldLines::many(4..=4)).caret_at(0);
+    // The box around a field, a `RawTextField`'s, focuses it on the press.
+    let scrolled_away = |focused_by_its_box: bool| {
+        let node: Rc<OnceCell<Rc<FocusNode>>> = Rc::default();
+        let pressed = Rc::clone(&node);
+        let mut scene = Scene::with(
+            &numbered(10),
+            None,
+            |field| field.lines(FieldLines::many(4..=4)),
+            |field| {
+                Listener::new()
+                    .on_pointer_down(move |_ctx, _dispatch| {
+                        if let Some(node) = pressed.get() {
+                            let _ = node.request_focus();
+                        }
+                    })
+                    .child(field)
+                    .boxed()
+            },
+        )
+        .caret_at(0);
+        if focused_by_its_box {
+            node.set(Rc::clone(&scene.focus)).expect("set once");
+        }
         let at = scene.before(2);
         let wheel = Gesture::new()
             .wheel(Wheel::at(at).precise().scroll(0.0, 4.0 * line))
@@ -616,26 +735,40 @@ pub(crate) fn only_a_focus_from_outside_the_field_scrolls_to_the_caret() {
         assert!(scene.scrolled() > 3.0 * line);
         scene
     };
-    let mut scene = scrolled_away();
+    let mut scene = scrolled_away(false);
     let _ = scene.focus.request_focus();
     scene.settle();
     assert!(scene.scrolled().abs() < 0.5, "focus shows the caret");
     scene.t.finish();
 
-    let mut scene = scrolled_away();
-    let before = scene.scrolled();
+    for focused_by_its_box in [false, true] {
+        let mut scene = scrolled_away(focused_by_its_box);
+        let before = scene.scrolled();
+        let at = scene.before(start_of(5) + 1);
+        let finger = HeldPointer::touch();
+        finger.press(&mut scene.t, at);
+        scene.settle();
+        assert_eq!(scene.focus.has_primary_focus(), focused_by_its_box);
+        assert!(
+            (scene.scrolled() - before).abs() < 0.5,
+            "a press moves no text from under the finger"
+        );
+        finger.release(&mut scene.t);
+        scene.settle();
+        assert_eq!(scene.controller.caret_byte_offset(), start_of(5) + 1);
+        assert!((scene.scrolled() - before).abs() < 0.5);
+        scene.t.finish();
+    }
+
+    // The press that focused it leaves the caret out of view only until it
+    // moves.
+    let mut scene = scrolled_away(true);
     let at = scene.before(start_of(5) + 1);
-    let finger = HeldPointer::touch();
-    finger.press(&mut scene.t, at);
-    scene.settle();
-    assert!(
-        (scene.scrolled() - before).abs() < 0.5,
-        "a press moves no text from under the finger"
-    );
-    finger.release(&mut scene.t);
-    scene.settle();
-    assert_eq!(scene.controller.caret_byte_offset(), start_of(5) + 1);
-    assert!((scene.scrolled() - before).abs() < 0.5);
+    scene.touch_drag(at, below(at, -(1.5 * line)));
+    assert!(scene.focus.has_primary_focus() && scene.scrolled() > 3.0 * line);
+    scene.t.press_keys(&["x"]);
+    assert_eq!(scene.controller.caret_byte_offset(), 1);
+    assert!(scene.scrolled().abs() < 0.5, "typing shows the caret");
     scene.t.finish();
 }
 

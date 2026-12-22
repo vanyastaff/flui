@@ -430,6 +430,8 @@ mod tests {
                 Some(TextEnd { forward }),
             ),
             ([Linux, Windows], NamedKey::ArrowDown, control, None),
+            ([Linux, Windows], NamedKey::ArrowDown, meta, None),
+            ([Linux, Windows], NamedKey::ArrowRight, meta, None),
             ([iOS, MacOS], NamedKey::ArrowDown, Modifiers::ALT, None),
             (
                 [iOS, MacOS],
@@ -446,6 +448,7 @@ mod tests {
             ),
             ([iOS, MacOS], NamedKey::PageDown, shift, Some(page_down)),
             ([Linux, Windows], NamedKey::PageDown, none, Some(page_down)),
+            ([Linux, Windows], NamedKey::PageDown, control, None),
             (
                 [iOS, MacOS],
                 NamedKey::End,
@@ -506,6 +509,8 @@ mod tests {
             "a shorter line ends it"
         );
         assert_eq!(step_in_text(text, empty, true), empty + 1);
+        assert_eq!(step_in_text(text, empty + 1, false), empty);
+        assert_eq!(step_in_text(text, empty, false), second, "over one break");
         assert_eq!(step_in_text(text, 2, false), 2, "no line above");
         assert_eq!(step_in_text(text, text.len(), true), text.len());
     }

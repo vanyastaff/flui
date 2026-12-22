@@ -449,6 +449,11 @@ pub(crate) fn lines_answer_their_bounds_and_the_line_of_a_caret() {
     assert_eq!(painter.lines_between(0.0, height), 0..1);
     assert_eq!(painter.lines_between(height * 1.5, height * 2.5), 1..3);
     assert_eq!(painter.lines_between(height * 9.0, height * 10.0), 5..5);
+    assert_eq!(
+        painter.lines_between(boxes[1].0, boxes[1].1),
+        1..2,
+        "a line whose box only touches the edge is not in view"
+    );
 
     let empty = ltr("");
     let bounds = empty.line_bounds(0).expect("empty text has one line");

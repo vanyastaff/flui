@@ -1519,6 +1519,35 @@ pub(crate) fn a_pointer_down_and_a_paste_commit_the_composition_first() {
     );
 }
 
+/// A program that selects takes the caret back from the input method that
+/// hid it, though the selection is where it was, and the field shows it.
+pub(crate) fn a_selection_set_while_composing_shows_the_caret_the_input_method_hid() {
+    let controller = TextEditingController::with_text("ab");
+    let node = FocusNode::with_debug_label("composing field");
+    let mut harness = crate::common::harness::mount_with_ime(EditableText::new(
+        controller.clone(),
+        Rc::clone(&node),
+    ));
+    let _ = node.request_focus();
+    harness.tick();
+    harness.dispatch_ime(&flui_platform::ImeEvent::Preedit {
+        text: "東京".to_owned(),
+        cursor: None,
+    });
+    assert!(controller.caret_hidden_by_ime());
+    let heard = Rc::new(std::cell::Cell::new(0));
+    let hears = Rc::clone(&heard);
+    let listener = flui_foundation::Listenable::listen(
+        &controller,
+        Rc::new(move || hears.set(hears.get() + 1)),
+    );
+    let caret = controller.caret_byte_offset();
+    controller.set_selection(caret, caret);
+    assert!(!controller.caret_hidden_by_ime() && controller.is_composing());
+    assert_eq!(heard.get(), 1, "the field hears of it");
+    listener.detach();
+}
+
 /// Focus moving from a composing field to another commits the composition,
 /// whichever field mounted first, on a pull and on a push window: the
 /// composing controller keeps its text and no composing range, and typing

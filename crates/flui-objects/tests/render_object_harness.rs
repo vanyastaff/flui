@@ -2335,7 +2335,7 @@ fn harness_paragraph_describes_one_run_as_text_and_several_as_runs() {
 /// publishes its laid-out text as runs; the same paragraph not selectable
 /// publishes none (ADR-0214).
 fn harness_paragraph_publishes_runs_only_while_selectable() {
-    use flui_semantics::SemanticsAnchor;
+    use flui_semantics::{SemanticsAnchor, TextRun};
 
     let anchor = SemanticsAnchor::new();
     for (selectable, expected_runs) in [(Some(anchor.clone()), 2_usize), (None, 0)] {
@@ -2359,6 +2359,20 @@ fn harness_paragraph_publishes_runs_only_while_selectable() {
             expected_runs,
             "one run per line while selectable, none otherwise"
         );
+        if let Some(content) = config.text_content() {
+            let lines: Vec<usize> = content.runs().iter().map(TextRun::line).collect();
+            assert_eq!(lines, [0, 1], "each run names its line");
+            assert!(
+                content
+                    .runs()
+                    .iter()
+                    .all(|run| run.character_positions()[0] == 0.0),
+                "a run counts its characters from its own edge"
+            );
+            let boxes: Vec<_> = content.runs().iter().map(TextRun::rect).collect();
+            assert_eq!((boxes[0].left(), boxes[0].top()), (0.0, 0.0));
+            assert!((boxes[1].top() - boxes[0].bottom()).abs() < 0.01);
+        }
         assert_eq!(
             config.is_merging_semantics_of_descendants(),
             selectable.is_some()
@@ -16793,8 +16807,16 @@ fn family_text_and_image() {
                 editable_lines::harness_editable_lines_bound_its_height,
             ),
             (
+                "editable_lines_count_in_the_height_of_its_text",
+                editable_lines::harness_editable_lines_count_in_the_height_of_its_text,
+            ),
+            (
                 "editable_lines_wrap_at_its_width",
                 editable_lines::harness_editable_lines_wrap_at_its_width,
+            ),
+            (
+                "editable_lines_place_a_caret_as_one_line_does",
+                editable_lines::harness_editable_lines_place_a_caret_as_one_line_does,
             ),
             (
                 "editable_lines_show_a_caret_in_the_frame_that_moves_it",
@@ -16819,6 +16841,14 @@ fn family_text_and_image() {
             (
                 "editable_lines_highlight_what_is_in_view",
                 editable_lines::harness_editable_lines_highlight_what_is_in_view,
+            ),
+            (
+                "editable_lines_mark_a_break_past_the_end_of_its_line",
+                editable_lines::harness_editable_lines_mark_a_break_past_the_end_of_its_line,
+            ),
+            (
+                "editable_lines_scroll_no_text_that_fits",
+                editable_lines::harness_editable_lines_scroll_no_text_that_fits,
             ),
         ],
     );

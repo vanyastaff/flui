@@ -497,6 +497,19 @@ pub(crate) fn a_long_press_selects_a_word_whose_handles_move_its_ends() {
     scene.touch_drag(from, shifted(from, -start));
     assert_eq!(scene.selection(), 0..16);
     assert_eq!(scene.handles(), 2);
+
+    // Dragged onto the other end, neither takes the selection away.
+    let whole = width_of(WORDS);
+    let from = scene.handle_at(whole);
+    scene.touch_drag(from, shifted(from, -whole));
+    let left = scene.selection();
+    assert!(left.start == 0 && !left.is_empty(), "{left:?}");
+    scene.long_press(at);
+    assert_eq!(scene.selection(), 6..10);
+    let from = scene.handle_at(start);
+    scene.touch_drag(from, shifted(from, end - start));
+    let right = scene.selection();
+    assert!(right.end == 10 && !right.is_empty(), "{right:?}");
     scene.t.finish();
 }
 
@@ -529,6 +542,35 @@ pub(crate) fn a_key_a_mouse_or_the_focus_leaving_hides_the_handles() {
     let _ = scene.elsewhere.request_focus();
     scene.settle();
     assert_eq!(scene.handles(), 0, "the focus leaving");
+    scene.t.finish();
+}
+
+/// A press past the text's end, where the caret already stands, moves
+/// nothing, so only what pressed decides about the handle: a finger leaves
+/// it, a mouse takes it.
+pub(crate) fn a_press_on_the_caret_hides_its_handle_only_from_a_mouse() {
+    let mut scene = Scene::over(CaretHandle::on_tap());
+    let end = WORDS.len()..WORDS.len();
+    // Clear of the handle's own touch target.
+    let at = scene.along(width_of(WORDS) + 80.0);
+    scene.tap(at);
+    assert_eq!(scene.handles(), 1);
+    // Past the double-tap window.
+    scene.t.pump_for(Duration::from_secs(1));
+
+    let finger = HeldPointer::touch();
+    finger.press(&mut scene.t, at);
+    scene.settle();
+    assert_eq!(
+        (scene.selection(), scene.handles()),
+        (end.clone(), 1),
+        "a finger"
+    );
+    finger.release(&mut scene.t);
+    scene.t.pump_for(Duration::from_secs(1));
+
+    scene.click(at);
+    assert_eq!((scene.selection(), scene.handles()), (end, 0), "a mouse");
     scene.t.finish();
 }
 

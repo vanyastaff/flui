@@ -532,7 +532,6 @@ impl RenderEditable {
         }
         let Some(many) = &mut self.many else {
             self.painter.set_max_lines(None);
-            self.scroll_x = 0.0;
             let mut many = Box::new(LinesViewport::new(lines, position.unwrap_or_default()));
             let mut failure = FirstPanic::new();
             many.listen(self.handle.as_ref(), &mut failure);
