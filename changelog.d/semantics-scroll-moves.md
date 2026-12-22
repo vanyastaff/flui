@@ -14,6 +14,7 @@
   one, for a test that counts what a frame costs.
 - **`flui-rendering`**: `ScrollPosition::invalidate_semantics_of` marks a render object whose semantics
   describe the position each time it changes, in layout too.
+- **`flui-foundation`**: `arena::FrameBox`, a `Box` in a `FrameArena`, beside `FrameVec`.
 
 ### Changed
 
@@ -40,3 +41,9 @@
   how much it walked and kept.
 - **`flui-testing`**: `A11yNode::bounds`. A node's bounds alone are not a place in the window: read
   `A11yTree::window_bounds`.
+
+### Fixed
+
+- **`flui-rendering`**: an update, and a child list whose nodes change parents, is marked for every
+  phase it changes before the host is asked for a frame, once for all of it. A visual-update
+  callback that panics no longer loses the marks after the first.

@@ -206,12 +206,16 @@ its container's space, so it would be listed and never registered.
 Before publication, the owner goes over the children of each changed node, and over those among which a
 changed one lies elsewhere than the adapter has it, and finds the ones that came into reach or left it.
 A node that stopped clipping is one of these: all its children are in reach. A label that changes in
-a row of a long list moves nothing and costs no look at the rows beside it. A child that came into
-reach or left it publishes the right side of its bounds 2⁻²⁰ of a pixel inwards, and in its place the
-next time: a change of its data that no reader sees, since the whole pixels the node covers stay the
-same, and the only kind AccessKit's model has for this. A child too close to the edge to be sure of is
-sent each time. What was told is recorded once the update is delivered, so an adapter that failed is
-told of the same rows again.
+a row of a long list, in the window or hidden past its edge, moves nothing and costs no look at the
+rows beside it.
+
+A child that came into reach or left it is published with `is_page_breaking_object`, and without it
+the next time. No adapter reads the flag, so the node's data differs from what the adapter has, which
+is the only way AccessKit's model has to tell of it, and nothing a reader sees of the node does. A step
+of the bounds too small to see is no such change: the AT-SPI and Android adapters truncate a width, and
+the agent rounds it out, so either direction is a pixel to one of them. A child too close to the edge
+to be sure of is sent each time. What was told is recorded once the update is delivered, to a new
+adapter too, so one that failed is told of the same rows again.
 
 ### What a frame costs after it
 
@@ -254,8 +258,8 @@ scroll beside it repeats with semantics off too.
 
 - In debug builds with the `testing` feature every pass is followed by an assembly without the table,
   and the two trees are compared in window coordinates: a difference panics and names the node. Every
-  test in the workspace that turns semantics on runs it, but for the perf scenarios, which count a
-  frame's own work.
+  test in the workspace that turns semantics on runs it, but for the perf scenarios that count the
+  heap, which count a frame's own work.
 - `crates/flui-rendering/tests/kept_semantics.rs` holds a case for each condition of §2, with the count
   of described render nodes, and each fails with its condition removed.
   `perf_scaling_a_semantics_change_inside_a_boundary_costs_the_same_on_any_tree_size`
@@ -264,7 +268,8 @@ scroll beside it repeats with semantics off too.
 - `crates/flui-rendering/tests/described_scroll_position.rs` publishes what a layout commits to a scroll
   position in the frame of that layout, and a write although a listener of it panics.
 - `crates/flui-widgets/tests/perf.rs` holds the described and delivered nodes of a scrolled frame of
-  the three pages and of a feed of card rows, and `benches/scroll_frame.rs` measures the times.
+  the three pages and of a feed of card rows to a baseline file, and `benches/scroll_frame.rs`
+  measures the times.
 - `crates/flui-semantics/tests/moved_content.rs` feeds each incremental update that reshapes the
   tree to `accesskit_consumer::Tree` and compares it with a full one. A handler that registers nodes
   as the AT-SPI adapter does holds exactly the nodes the filter leaves in, after each step of a
