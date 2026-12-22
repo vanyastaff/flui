@@ -326,8 +326,8 @@ pub(crate) fn a_dragged_layout_lays_out_what_a_fresh_one_does() {
     }
 }
 
-/// Text whose lines all fit wraps, or is cut, at a narrower width where a fresh
-/// layout's does. The width of a line does not tell where: letters set closer
+/// Text whose lines all fit wraps, or is cut, where a fresh layout's does as its
+/// box narrows, and is whole again where a fresh one is as it widens. The width of a line does not tell where: letters set closer
 /// than they are wide reach past the end of the line they add up to, and an
 /// ellipsis widens the line it ends.
 pub(crate) fn a_text_that_fits_moves_where_a_fresh_one_does() {
@@ -356,8 +356,8 @@ pub(crate) fn a_text_that_fits_moves_where_a_fresh_one_does() {
             let mut dragged = set();
             dragged.layout(&mut ctx, 0.0, WIDE).expect("lays out");
             let mut lines = Vec::new();
-            for at in 0..600 {
-                let width = 160.0 - f64::from(at) * 0.25;
+            let narrower = (0..300).map(|at| 160.0 - f64::from(at) * 0.5);
+            for width in narrower.clone().chain(narrower.rev()) {
                 let mut jumped = set();
                 jumped.layout(&mut ctx, 0.0, WIDE).expect("lays out");
                 let mut fresh = set();
