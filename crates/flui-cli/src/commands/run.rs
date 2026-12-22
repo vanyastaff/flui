@@ -1286,12 +1286,14 @@ fn print_key_legend(strategy: &dyn ReloadStrategy) -> CliResult<()> {
     Ok(())
 }
 
-/// The process-wide "Ctrl-C was pressed" flag.
+/// The process-wide "the run was asked to stop" flag: Ctrl-C, or `SIGTERM` on Unix.
 static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 
-/// Ctrl-C sets [`INTERRUPTED`] instead of killing the CLI outright: the app
-/// must be stopped and reported first, or a recording ended. The listener is
-/// installed once per process; a later caller reuses it.
+/// Ctrl-C, and on Unix the `SIGTERM` a supervisor or `kill` sends, set [`INTERRUPTED`] instead of
+/// killing the CLI outright: the app must be stopped and reported first, or a recording ended.
+/// Ctrl-C reaches the app too, in the terminal's process group; `SIGTERM` reaches the CLI alone,
+/// which would leave the app running. The listener is installed once per process; a later caller
+/// reuses it.
 pub(crate) fn install_interrupt_flag() -> &'static AtomicBool {
     static INSTALL: Once = Once::new();
     INSTALL.call_once(|| {
@@ -1314,6 +1316,8 @@ pub(crate) fn install_interrupt_flag() -> &'static AtomicBool {
                     return;
                 };
                 runtime.block_on(async {
+                    #[cfg(unix)]
+                    tokio::spawn(flag_termination());
                     while tokio::signal::ctrl_c().await.is_ok() {
                         INTERRUPTED.store(true, Ordering::SeqCst);
                     }
@@ -1322,6 +1326,19 @@ pub(crate) fn install_interrupt_flag() -> &'static AtomicBool {
             .ok();
     });
     &INTERRUPTED
+}
+
+/// Sets [`INTERRUPTED`] at each `SIGTERM`; where the CLI cannot listen for one, it keeps its default
+/// and ends the CLI.
+#[cfg(unix)]
+async fn flag_termination() {
+    use tokio::signal::unix::{SignalKind, signal};
+
+    if let Ok(mut terminated) = signal(SignalKind::terminate()) {
+        while terminated.recv().await.is_some() {
+            INTERRUPTED.store(true, Ordering::SeqCst);
+        }
+    }
 }
 
 // ============================================================================

@@ -731,10 +731,11 @@ fn every_application_template_optimizes_its_dependencies_in_debug() {
 }
 
 /// Until the framework is on crates.io, a project created without `--local`
-/// depends on the git tag of this CLI's release, in its dependencies and in
+/// depends on the repository at the tag of this CLI's release, or at `main` for a CLI built between
+/// releases, whose tag does not exist, in its dependencies and in
 /// the testing features of its dev-dependencies.
 #[test]
-fn a_project_without_a_local_checkout_depends_on_the_release_tag() {
+fn a_project_without_a_local_checkout_depends_on_the_repository_at_the_clis_version() {
     let tmp = TempDir::new().expect("temp dir");
     flui()
         .args([
@@ -752,7 +753,12 @@ fn a_project_without_a_local_checkout_depends_on_the_release_tag() {
         .expect("manifest")
         .parse()
         .expect("TOML");
-    let tag = format!("v{}", flui_protocol::TRAIN_VERSION);
+    let version = flui_protocol::TRAIN_VERSION;
+    let (key, reference) = if version.ends_with("-dev") {
+        ("branch", "main".to_owned())
+    } else {
+        ("tag", format!("v{version}"))
+    };
     for table in ["dependencies", "dev-dependencies"] {
         let flui = &manifest[table]["flui"];
         assert_eq!(
@@ -761,8 +767,8 @@ fn a_project_without_a_local_checkout_depends_on_the_release_tag() {
             "{table}: {flui}"
         );
         assert_eq!(
-            flui.get("tag").and_then(toml::Value::as_str),
-            Some(tag.as_str()),
+            flui.get(key).and_then(toml::Value::as_str),
+            Some(reference.as_str()),
             "{table}: {flui}"
         );
     }
@@ -789,4 +795,45 @@ fn a_local_path_outside_a_flui_checkout_is_refused_before_anything_is_written() 
         .code(1)
         .stderr(predicate::str::contains("is not a FLUI workspace root"));
     assert!(!tmp.path().join("refused").exists());
+}
+
+/// A project created under a Rust older than FLUI builds with is told so in one line with its
+/// remedy: cargo, which would refuse the framework crate by crate, is not run.
+#[cfg(unix)]
+#[test]
+fn a_rust_older_than_flui_needs_is_named_instead_of_cargos_refusals() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let tmp = TempDir::new().expect("temp dir");
+    let tools = tmp.path().join("tools");
+    std::fs::create_dir_all(&tools).expect("directory");
+    for (tool, script) in [
+        (
+            "rustc",
+            "#!/bin/sh\necho 'rustc 1.9.0 (e4e8b6668 2016-05-18)'\n",
+        ),
+        ("cargo", "#!/bin/sh\necho 'cargo ran' >&2\nexit 101\n"),
+    ] {
+        let path = tools.join(tool);
+        std::fs::write(&path, script).expect("a stand-in");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("its mode");
+    }
+    let path = std::env::join_paths(std::iter::once(tools).chain(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    )))
+    .expect("a search path");
+    flui()
+        .args(["create", "outdated", "--template", "empty", "--path"])
+        .arg(tmp.path().join("apps"))
+        .env("PATH", path)
+        .assert()
+        .success()
+        .stderr(
+            predicate::str::contains("rustc 1.9.0 (e4e8b6668 2016-05-18) is older than")
+                .and(predicate::str::contains("rustup update"))
+                .and(predicate::str::contains(
+                    "'outdated', which does not compile yet",
+                ))
+                .and(predicate::str::contains("cargo ran").not()),
+        );
 }

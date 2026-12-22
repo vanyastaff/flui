@@ -1,11 +1,16 @@
+mod harness_report;
+
 use std::ffi::OsString;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::error::CliResult;
-use crate::runner::{CargoCommand, OutputStyle};
+use crate::runner::CargoCommand;
 use crate::ui;
 use console::style;
+use harness_report::{HarnessReport, Reported, Totals};
+use serde::Serialize;
 use serde_json::json;
 
 /// The variable that names the root a scenario tester writes the capture of a failed step under
@@ -48,7 +53,8 @@ pub(crate) fn execute(options: TestOptions) -> CliResult<()> {
     } = options;
     ui::intro(style(" flui test ").on_yellow().black())?;
 
-    let mut cmd = CargoCommand::test();
+    // Every target runs, so a run names every test that fails, not the first target's alone.
+    let mut cmd = CargoCommand::test().arg("--no-fail-fast");
     // A root the caller set wins; otherwise the root is the project's, named for its commit.
     let root = match std::env::var_os(CAPTURE_ROOT) {
         Some(root) => Some(PathBuf::from(root)),
@@ -93,30 +99,64 @@ pub(crate) fn execute(options: TestOptions) -> CliResult<()> {
         ui::info("Running integration tests only")?;
     }
 
-    // Streaming inherits the child's stdout directly — fine in human mode,
-    // but under `--json` our stdout must stay pure NDJSON, and `cargo
-    // test`'s own harness prints "running N tests" / "test result: ok"
-    // straight to stdout. Capture (and drop) it instead; the `test.done`
-    // event already carries everything a machine consumer needs.
-    let output_style = if ui::is_json() {
-        OutputStyle::Captured
+    // Under `--json` standard output is the event stream, so the run is read: a test is an event, and
+    // the rest, a compiler's diagnostics among it, is a person's text for standard error.
+    let mut report = HarnessReport::default();
+    let ran = if ui::is_json() {
+        let ran = cmd
+            .arg("--color=never")
+            .run_lines(|line| report.read(line, &mut tell));
+        report.end(&mut tell);
+        ran
     } else {
-        OutputStyle::Streaming
+        cmd.run()
     };
-
-    match cmd.output_style(output_style).run() {
+    match ran {
         Ok(_) => {
-            ui::emit("test.done", &json!({ "ok": true }));
+            ui::emit("test.done", &Done::new(None, report.totals()));
             ui::outro(style("All tests passed").green())?;
             Ok(())
         }
         Err(err) => {
             ui::emit(
                 "test.done",
-                &json!({ "ok": false, "exit_code": err.exit_code() }),
+                &Done::new(Some(err.exit_code()), report.totals()),
             );
             ui::outro_cancel("Tests failed")?;
             Err(err)
+        }
+    }
+}
+
+/// The `test.done` event: how the run ended.
+#[derive(Debug, Serialize)]
+struct Done {
+    ok: bool,
+    /// The code `flui` exits with, of a run that failed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    exit_code: Option<i32>,
+    #[serde(flatten)]
+    totals: Totals,
+}
+
+impl Done {
+    fn new(exit_code: Option<i32>, totals: Totals) -> Self {
+        Self {
+            ok: exit_code.is_none(),
+            exit_code,
+            totals,
+        }
+    }
+}
+
+/// Emit the event of what one line of the run told.
+fn tell(reported: Reported) {
+    match reported {
+        Reported::Case(case) => ui::emit("test.case", &case),
+        Reported::Failure(failure) => ui::emit("test.failure", &failure),
+        Reported::Text(line) => {
+            // A consumer that closed standard error still gets its events.
+            let _ = writeln!(std::io::stderr().lock(), "{line}");
         }
     }
 }

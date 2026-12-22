@@ -1,3 +1,4 @@
+use super::doctor;
 use crate::app_id::AppId;
 use crate::error::{CliResult, ResultExt};
 use crate::runner::{GitCommand, OutputStyle};
@@ -129,7 +130,7 @@ pub(crate) fn execute(
     } else {
         let spinner = ui::spinner();
         spinner.start("Running cargo check (this may take a while)...");
-        let check_passed = run_cargo_check(project_dir)?;
+        let check_passed = check_project(project_dir)?;
         if check_passed {
             spinner.stop(format!("{} Cargo check completed", style("✓").green()));
             "passed"
@@ -169,7 +170,14 @@ pub(crate) fn execute(
     };
     ui::note("Next Steps", next_steps)?;
 
-    ui::outro(style(format!("Successfully created '{project_name}'")).green())?;
+    ui::outro(if check == "failed" {
+        style(format!(
+            "Created '{project_name}', which does not compile yet"
+        ))
+        .yellow()
+    } else {
+        style(format!("Successfully created '{project_name}'")).green()
+    })?;
 
     Ok(())
 }
@@ -254,6 +262,22 @@ fn init_git_repo(dir: &Path) -> bool {
         .output_style(OutputStyle::Silent)
         .run()
         .is_ok_and(|result| result.success())
+}
+
+/// Whether the generated project compiles, saying what keeps it from compiling.
+///
+/// A compiler older than FLUI needs is named with its remedy, not run: cargo would refuse the
+/// project once for each crate of the framework.
+fn check_project(dir: &Path) -> CliResult<bool> {
+    if let Some(refused) = doctor::refused_rustc(dir) {
+        ui::warning(&refused.detail)?;
+        ui::remark(format!(
+            "Run `rustup update`, or `rustup override set {}` in the project.",
+            refused.minimum
+        ))?;
+        return Ok(false);
+    }
+    run_cargo_check(dir)
 }
 
 /// Run cargo check to validate the generated project.
