@@ -1934,8 +1934,7 @@ pub(crate) mod macos {
                 // The uptime and the epoch are read back to back: AppKit timestamps
                 // and `Instant` both count the same monotonic uptime.
                 let uptime = NSProcessInfo::processInfo().systemUptime();
-                let clock = NativeClock::new(
-                    EventTime::from_nanos(crate::input::event_timestamp_ns()),
+                let clock = NativeClock::anchored(
                     Duration::try_from_secs_f64(uptime).unwrap_or_default(),
                     None,
                 );
@@ -3325,8 +3324,7 @@ pub(crate) mod ios {
             // The uptime and the epoch are read back to back: UIKit timestamps and
             // `Instant` both count the same monotonic uptime.
             let uptime = NSProcessInfo::processInfo().systemUptime();
-            let clock = NativeClock::new(
-                EventTime::from_nanos(crate::input::event_timestamp_ns()),
+            let clock = NativeClock::anchored(
                 Duration::try_from_secs_f64(uptime).unwrap_or_default(),
                 None,
             );

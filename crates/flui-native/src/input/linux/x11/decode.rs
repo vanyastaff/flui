@@ -438,6 +438,8 @@ fn first_valuators<T: Clone>(listed: &[T]) -> Vec<T> {
 #[derive(Debug)]
 pub struct X11Pointers {
     contacts: ContactRegistry,
+    /// The earlier motions of a move, in buffers kept from one to the next.
+    batch: MoveBatch,
     devices: FxHashMap<XiSlave, Known>,
     masters: FxHashMap<XiMaster, Master>,
     /// The last value of each scroll valuator, by device and number.
@@ -454,6 +456,7 @@ impl X11Pointers {
     pub fn new(clock: NativeClock) -> Self {
         Self {
             contacts: ContactRegistry::new(clock),
+            batch: MoveBatch::new(),
             devices: FxHashMap::default(),
             masters: FxHashMap::default(),
             scrolled: FxHashMap::default(),
@@ -1022,19 +1025,15 @@ impl X11Pointers {
                 .with_sensors(pointers.sensors(motion))
         };
         let current = reading(self, last);
-        if passed.is_empty() {
-            self.assemble(&current, out);
-            return;
-        }
         let kept = passed
             .len()
             .saturating_sub(PointerMove::COALESCED_HISTORY_LIMIT);
-        let mut batch = MoveBatch::new();
         for motion in &passed[kept..] {
-            batch.push_coalesced(reading(self, motion));
+            let reading = reading(self, motion);
+            self.batch.push_coalesced(reading);
         }
         out.extend(
-            batch
+            self.batch
                 .decode(&mut self.contacts, &current)
                 .unwrap_or_else(DecodeError::into_inputs),
         );

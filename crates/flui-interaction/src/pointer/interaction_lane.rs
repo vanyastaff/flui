@@ -20,7 +20,9 @@ use flui_foundation::geometry::Matrix4;
 use flui_foundation::geometry::{Offset, Rect, Size};
 use flui_painting::paint::{Path, Shader};
 
-use super::hit_test::{EventPropagation, HitTestEntry, HitTestResult, transform_pointer_event};
+use super::hit_test::{
+    EventPropagation, HitTestEntry, HitTestResult, LocalEvent, transform_pointer_event,
+};
 use super::pointer_capture::{CaptureRequest, ContactCapture, PointerCapture, PointerCaptureError};
 use crate::containment::{FirstPanic, catch, caught};
 use crate::events::{
@@ -771,6 +773,9 @@ struct ResolvedHitEntry {
 
 struct ResolvedHitRoute {
     entries: Vec<ResolvedHitEntry>,
+    /// What an entry in a space of its own hears, kept between deliveries. Taken
+    /// out for one: a delivery a callback starts meanwhile localizes into its own.
+    local_event: Cell<LocalEvent>,
 }
 
 impl Drop for ResolvedHitRoute {
@@ -812,6 +817,7 @@ impl ResolvedHitRoute {
         let selected = (!matches!(event, PointerEvent::Down(_)))
             .then(|| capture.and_then(|capture| capture.delivery_target()))
             .flatten();
+        let mut local_event = self.local_event.take();
         for entry in &self.entries {
             if selected
                 .as_ref()
@@ -823,10 +829,10 @@ impl ResolvedHitRoute {
             if entry.owner.is_closed() || !entry.handler_cell.hears(event) {
                 continue;
             }
-            let local_event = match &entry.local_transform {
+            let local = match &entry.local_transform {
                 LocalEventTransform::Global => None,
                 LocalEventTransform::Local(local) => {
-                    let Some(event) = transform_pointer_event(event, local) else {
+                    let Some(event) = local_event.localize(event, local) else {
                         continue;
                     };
                     Some(event)
@@ -837,7 +843,7 @@ impl ResolvedHitRoute {
             // No localised event means the entry composed no transform, so its
             // own space IS the root's.
             let dispatch = PointerDispatch {
-                local: local_event.as_ref().unwrap_or(event),
+                local: local.unwrap_or(event),
                 global: event,
                 capture: capture.map(|contact| CaptureRequest {
                     contact,
@@ -864,6 +870,7 @@ impl ResolvedHitRoute {
                 "pointer target snapshot cleanup",
             );
         }
+        self.local_event.set(local_event);
         first_panic
     }
 }
@@ -2606,9 +2613,13 @@ impl InteractionDispatchHandle {
         };
 
         let route_id = RouteId(lane.route_ids.try_next()?);
-        lane.routes
-            .borrow_mut()
-            .insert(route_id, Rc::new(ResolvedHitRoute { entries }));
+        lane.routes.borrow_mut().insert(
+            route_id,
+            Rc::new(ResolvedHitRoute {
+                entries,
+                local_event: Cell::default(),
+            }),
+        );
         Ok(RouteResolution {
             token: ResolvedRouteToken {
                 lane_id: self.lane_id,
@@ -2847,20 +2858,20 @@ impl InteractionDispatchHandle {
         let pointer = crate::events::pointer_source(event).copied();
         let position = event.position();
         let mut first_panic = FirstPanic::new();
+        let mut local_event = LocalEvent::default();
         for entry in resolved {
             if let Some((cell, transform, latch)) = entry.pointer {
-                let local_event = match &transform {
-                    LocalEventTransform::Local(local) => transform_pointer_event(event, local),
+                let heard = match &transform {
+                    LocalEventTransform::Local(local) => local_event.localize(event, local),
                     LocalEventTransform::Global | LocalEventTransform::NonInvertible => None,
                 };
                 // An earlier callback may have closed this entry's owner.
                 if !latch.is_closed()
                     && !matches!(transform, LocalEventTransform::NonInvertible)
-                    && (!matches!(transform, LocalEventTransform::Local(_))
-                        || local_event.is_some())
+                    && (!matches!(transform, LocalEventTransform::Local(_)) || heard.is_some())
                 {
                     let handler = cell.snapshot();
-                    let dispatch = match local_event.as_ref() {
+                    let dispatch = match heard {
                         Some(local) => {
                             let dispatch = PointerDispatch::new(local, event);
                             match &transform {

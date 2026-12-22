@@ -248,7 +248,8 @@ trait depends on `flui-platform` instead.
   `owner::notices::testing::NoNotices`), and a test that needs a host's real windows is that
   feature's.
 - **Each platform's loop is a module of `owner/` (ADR-0151 §10).**
-  `owner::windows` is the Win32 message loop and its wake deadlines, the
+  `owner::windows` is the Win32 message loop and its wake deadlines
+  (`deadline_wait`, a high-resolution timer), the
   owner's message-only window (`control`), the thread's COM apartment, FLUI's
   window class with its raw window procedure, and the hidden top-level window
   that hears the system's broadcasts (`broadcast`); `owner::apple` is
@@ -2162,6 +2163,20 @@ older sent timestamps, epoch rebasing and saturation: there is no public API
 that advances the OS uptime by 49.7 days. These checks do not establish physical
 mouse delivery, pen/touch translation, or other backend clocks.
 
+### Every host's input clock is anchored once
+
+A host's input owner reads the clock its OS stamps input on beside the event
+timeline as it starts (`NativeClock::anchored`): `GetTickCount64` with the
+performance counter on Windows, the system uptime on Apple's platforms,
+`CLOCK_MONOTONIC` on Wayland, X11 and Android, `performance.now()` on the Web.
+From then on a stamp is placed against that one pair, so two stamps keep the
+distance the OS gave them. `EventTime` counts from the process's
+epoch on every host, which is what lets an input be compared with a frame's `vsync`
+and with a deadline. Android's stamps count from the device's start and the
+page's from the page's own load, so a stamp taken as it comes would sit days or
+seconds ahead of the frames (`an_uptime_stamp_lands_on_the_event_timeline`, and
+`an_input_is_stamped_on_the_timeline_the_owner_reads` in a browser).
+
 ### A Win32 mouse is one pointer whichever message carries it
 
 Under `EnableMouseInPointer` a mouse's presses arrive as `WM_POINTER` with the
@@ -2231,6 +2246,13 @@ system still sends one message per pointer of the frame. Each is retrieved and
 the frame is delivered on the first, by its frame id; `SkipPointerFrameMessages`
 is not used, because the system then held back the next frame of the pointers
 whose messages it discarded (`two_injected_touches_arrive_as_one_pointer_frame`).
+
+Every message's packets are read into buffers its window keeps
+(`input::windows::raw::pointer::PointerReads` over `input::windows::history::History`,
+one flat buffer per packet kind), and assembled from there without a copy per
+pointer: a frame of two touches with batched samples asks the heap for the frame and
+for each move's samples, which the application receives
+(`a_frame_of_two_touches_allocates_only_what_it_delivers`).
 
 The private `native_pointer_decoding_contracts` rows
 `coalesced_burst_is_ordered_by_performance_count` and
@@ -3037,6 +3059,12 @@ OwnerSignal retains its debt. The system's move, size and menu loops and a
 third-party modal loop do not wait on this private event; fallback delivery
 resumes when FLUI regains its loop. OLE's drag loop does not wait on it either,
 but the wake knocks at its pacing, whose delivery drives the owner's turn.
+
+A deadline is a high-resolution waitable timer's (`owner::windows::deadline_wait`),
+since a millisecond timeout ends at the system clock's next tick, up to 15.6 ms
+late; a system without that timer (before Windows 10 1803) waits by the timeout.
+`a_short_deadline_is_met_without_waiting_for_a_clock_tick` holds the median
+lateness to 2 ms.
 
 Every other message the host posts to a window of its owner thread carries
 accepted work: a hidden or minimized window's frame request, the deliveries

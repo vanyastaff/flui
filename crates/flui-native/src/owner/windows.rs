@@ -28,6 +28,7 @@ mod class_icon;
 pub(crate) mod com_apartment;
 pub(crate) mod com_state;
 pub(crate) mod control;
+pub(crate) mod deadline_wait;
 #[cfg(test)]
 mod modal_frame_tests;
 pub(crate) mod modal_loop;
@@ -72,17 +73,16 @@ use flui_platform::transfer::data::DragTransport;
 use flui_platform::transfer::drag::PlatformDragSource;
 use windows::{
     Win32::{
-        Foundation::{HWND, LPARAM, LRESULT, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT, WPARAM},
+        Foundation::{HWND, LPARAM, LRESULT, WPARAM},
         Graphics::Gdi::HBRUSH,
         System::LibraryLoader::GetModuleHandleW,
         UI::{
             HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext},
             WindowsAndMessaging::{
                 CS_OWNDC, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-                HCURSOR, HWND_MESSAGE, IDC_ARROW, LoadCursorW, MSG, MWMO_INPUTAVAILABLE,
-                MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, PostQuitMessage, QS_ALLINPUT,
-                RegisterClassW, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_QUIT,
-                WNDCLASSW,
+                HCURSOR, HWND_MESSAGE, IDC_ARROW, LoadCursorW, MSG, PM_REMOVE, PeekMessageW,
+                PostQuitMessage, RegisterClassW, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE,
+                WM_QUIT, WNDCLASSW,
             },
         },
     },
@@ -100,6 +100,7 @@ use crate::{
 };
 use broadcast::Subscriber;
 use com_apartment::ComApartment;
+use deadline_wait::{DeadlineWait, Woken};
 use flui_platform::{DisplayId, DisplaySnapshot};
 pub(crate) use modal_loop::ModalLoops;
 pub(crate) use window_table::{WindowDpi, WindowScale, WindowTable};
@@ -1239,8 +1240,8 @@ impl WindowsLoop {
         let shares = self.owner_control.shares("run message loop").ok();
         let frames = shares.as_ref().map(|shares| Rc::clone(&shares.frames));
         let preferences = shares.map(|shares| shares.preferences);
-        let fallback = Arc::clone(&self.owner_control.wake);
-        let wait_handles = [fallback.handle()];
+        let wake = Arc::clone(&self.owner_control.wake);
+        let wait = DeadlineWait::new();
         let frame_count = || frames.as_ref().map_or(0, |frames| frames.get());
 
         // SAFETY: `msg` is a stack-local, default-initialized `MSG` that
@@ -1249,7 +1250,7 @@ impl WindowsLoop {
         // `DispatchMessageW` read `&raw const msg` only after the peek
         // reported a filled message. No pointer into `msg` is held across a
         // call, so the re-entrancy below cannot alias it.
-        // `wait_handles` and its strong OwnedHandle owner outlive every native
+        // `wake` and `wait` own the handles waited on and outlive every native
         // wait, including reentrant shutdown; no handle closes while waiting.
         // The loop runs on the thread that created this
         // platform's windows, so every peek, wait and dispatch addresses that
@@ -1311,31 +1312,16 @@ impl WindowsLoop {
                             .and_then(|source| source.retry_deadline()),
                     )
                     .min();
-                let timeout = next_deadline.map_or(u32::MAX, |deadline| {
-                    let remaining = deadline.saturating_duration_since(web_time::Instant::now());
-                    // Round upwards so a submillisecond deadline cannot spin;
-                    // reserve Win32's INFINITE value for an actual idle wait.
-                    let milliseconds = remaining.as_nanos().saturating_add(999_999) / 1_000_000;
-                    u32::try_from(milliseconds.min(u128::from(u32::MAX - 1)))
-                        .expect("BUG: a bounded native timeout fits u32")
-                });
-                let outcome = MsgWaitForMultipleObjectsEx(
-                    Some(&wait_handles),
-                    timeout,
-                    QS_ALLINPUT,
-                    MWMO_INPUTAVAILABLE,
-                );
-                if outcome == WAIT_FAILED {
-                    return Err(PlatformError::EventLoop {
-                        message: windows::core::Error::from_thread().to_string(),
-                    });
-                }
-                if outcome == WAIT_OBJECT_0 {
-                    self.owner_control.drive_fallback();
-                } else if outcome != WAIT_TIMEOUT && outcome.0 != WAIT_OBJECT_0.0 + 1 {
-                    return Err(PlatformError::EventLoop {
-                        message: format!("unexpected Win32 message wait result: {}", outcome.0),
-                    });
+                match wait.wait(wake.handle(), next_deadline) {
+                    Ok(Woken::Owner) => self.owner_control.drive_fallback(),
+                    // The next turn takes the message, or the deadline once
+                    // it is due.
+                    Ok(Woken::Message | Woken::Deadline) => {}
+                    Err(error) => {
+                        return Err(PlatformError::EventLoop {
+                            message: error.to_string(),
+                        });
+                    }
                 }
             }
 
