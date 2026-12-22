@@ -141,6 +141,41 @@ fn a_region_past_the_rect_of_its_host_is_cut_where_it_reaches() {
     }
 }
 
+/// Of the two nodes a box gives the one above it, one moves out of that node's rect and one stays:
+/// what clips them all is told to hold its children only while both lie inside.
+#[test]
+fn a_node_is_described_again_when_one_of_the_nodes_a_child_gave_it_left_its_rect() {
+    let mut holder = SemanticsContainer::default()
+        .with_boundary()
+        .with_side(200.0);
+    holder.paint_clip = Some(Rect::from_ltrb(0.0, 0.0, 200.0, 200.0));
+    let group = SemanticsContainer::default()
+        .with_boundary()
+        .with_side(40.0);
+    // Itself past the node above, so that the move changes nothing of how far it reaches.
+    let two = box_node(SemanticsContainer::default().with_side(100.0))
+        .child(moved("shifts").child(leaf("a")))
+        .child(leaf("b"));
+    let mut run = page([
+        box_node(holder)
+            .label("holder")
+            .child(box_node(group).label("group").child(two).child(leaf("c")))
+            .child(leaf("d")),
+        leaf("beside"),
+    ]);
+    assert!(published(&run, "holder").0.clips_children());
+
+    for (to, holds) in [(10.0, true), (60.0, false), (70.0, false), (20.0, true)] {
+        move_to(&mut run, "shifts", down(to));
+        run.pump();
+        assert_eq!(
+            published(&run, "holder").0.clips_children(),
+            holds,
+            "moved to {to}"
+        );
+    }
+}
+
 /// A clip below another reaches as far as its own rect, whatever lies under it.
 #[test]
 fn what_a_clip_below_another_leaves_is_cut_by_both() {
