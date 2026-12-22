@@ -8,6 +8,8 @@
   pass described and how much of the last tree it kept.
   `HeadlessHost::set_semantics_full_walk_check` turns off the comparison of each pass with a full
   one, for a test that counts what a frame costs.
+- **`flui-rendering`**: `ScrollPosition::invalidate_semantics_of` marks a render object whose semantics
+  describe the position each time it changes, in layout too.
 
 ### Changed
 

@@ -151,6 +151,13 @@ own: `RenderUpdateImpact::SEMANTICS_GEOMETRY`, `mark_needs_semantics_geometry`, 
 them and the placement anchors are deleted, and their users report `SEMANTICS`. So are the anchor
 graft, its containment table and `SemanticsPlan::Graft`.
 
+The mark is owed by whoever changes what a description reads, in the frame that changes it: a walk of
+the whole tree no longer hides a missing one. A render object's own fields change through its
+setters, which report `SEMANTICS`. Shared state marks its reader where it is written. The one that
+layout writes is a `ScrollPosition`, whose listeners hear of new extents only after the frame, so it
+marks the node that describes it at once (`ScrollPosition::invalidate_semantics_of`), and the
+semantics phase takes the marks that layout and paint raised before it.
+
 ### 4. A move goes to the outermost node it moves whole
 
 Each child that was a child of the same node in the last tree says where that node's space would
@@ -243,6 +250,8 @@ scroll beside it repeats with semantics off too.
   `perf_scaling_a_semantics_change_inside_a_boundary_costs_the_same_on_any_tree_size`
   (`crates/flui-rendering/tests/perf.rs`) holds the heap use of a label change to one number on both
   sizes.
+- `crates/flui-rendering/tests/described_scroll_position.rs` publishes what a layout commits to a scroll
+  position in the frame of that layout, and a write although a listener of it panics.
 - `crates/flui-widgets/tests/perf.rs` holds the described and delivered nodes of a scrolled frame of
   the three pages and of a feed of card rows, and `benches/scroll_frame.rs` measures the times.
 - `crates/flui-semantics/tests/moved_content.rs` feeds each incremental update that reshapes the
