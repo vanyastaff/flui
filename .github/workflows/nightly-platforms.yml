@@ -11,7 +11,7 @@ name: Nightly platforms
 #             (Win32 on the run's own desktop, then the Win32 cases that
 #             need the input desktop on the runner's; AppKit) and the
 #             reader of an image's code ranges (Mach-O, PE).
-#   gpu     — on the same two, in parts: the GPU readback suites on Direct3D
+#   gpu     — on the same two: the GPU readback suites on Direct3D
 #             12, which a runner without a GPU answers with WARP (ADR-0244 §1),
 #             and on Metal.
 #   desktop-scenarios — on the same two, beside them: the counter and
@@ -98,7 +98,6 @@ on:
       - "crates/flui-cli/src/build/util/process.rs"
       - "crates/flui-driver/src/lane/windows/job.rs"
       - ".github/actions/frame-trend/action.yml"
-      - ".github/actions/warp/action.yml"
 
 permissions:
   contents: read
@@ -215,9 +214,9 @@ jobs:
         run: cargo nextest run -p flui-hot-reload --locked --lib -E 'test(/code_range/)'
 
   # The engine's and the facade's GPU readbacks, in a job of their own: on Windows WARP draws
-  # them on the CPU for about two hours in all, which the parts share.
+  # them on the CPU for about an hour.
   gpu:
-    name: ${{ matrix.os }} (GPU readback on ${{ matrix.gpu }}, part ${{ matrix.part }})
+    name: ${{ matrix.os }} (GPU readback on ${{ matrix.gpu }})
     if: ${{ !inputs.time-reloads }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 150
@@ -225,10 +224,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: windows-latest, gpu: dx12, part: 1/3 }
-          - { os: windows-latest, gpu: dx12, part: 2/3 }
-          - { os: windows-latest, gpu: dx12, part: 3/3 }
-          - { os: macos-latest, gpu: metal, part: 1/1 }
+          - { os: windows-latest, gpu: dx12, profile: warp, threads: 4 }
+          - { os: macos-latest, gpu: metal, profile: default, threads: 1 }
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -243,41 +240,24 @@ jobs:
         with:
           tool: cargo-nextest@0.9
 
-      - name: Build the readbacks and put WARP beside them
-        if: matrix.os == 'windows-latest'
-        uses: ./.github/actions/warp
-        with:
-          selection: -p flui-engine --features testing --lib --test painter_warm_path_allocation
-
-      - name: Build the facade's readbacks and put WARP beside them
-        if: matrix.os == 'windows-latest' && startsWith(matrix.part, '1/')
-        uses: ./.github/actions/warp
-        with:
-          selection: -p flui --no-default-features --test facade_it
-
       # As ci.yml's `test` job runs them on Linux. `FLUI_REQUIRE_GPU` turns a missing adapter
       # into a failure. A Windows runner has no GPU, so Direct3D 12 answers with WARP, the
-      # fallback ADR-0244 §1 names.
+      # fallback ADR-0244 §1 names, and nextest's `warp` profile gives its tests their time.
       - name: GPU readbacks on ${{ matrix.gpu }}
         # A step past its time fails; a job past its own is cancelled, which `report` passes over.
         timeout-minutes: 130
         env:
           FLUI_REQUIRE_GPU: "1"
           WGPU_BACKEND: ${{ matrix.gpu }}
-          # Direct3D 12 draws with the shaders a release build has: in a debug build wgpu asks
-          # FXC for no optimization, and WARP runs that code many times slower.
-          WGPU_DEBUG: ${{ matrix.gpu == 'dx12' && '0' || '1' }}
-          PART: ${{ matrix.part }}
+          NEXTEST_PROFILE: ${{ matrix.profile }}
+          NEXTEST_TEST_THREADS: ${{ matrix.threads }}
         run: |
           status=0
           cargo nextest run -p flui-engine --features testing --lib --test painter_warm_path_allocation \
-            --locked --no-fail-fast --test-threads 1 --partition "slice:$PART" || status=1
-          case "$PART" in
-            1/*)
-              cargo nextest run -p flui --no-default-features --run-ignored all \
-                --test facade_it -E 'test(/^(composited_layer_update_readback::|focus_ring_readback::|image_paint_readback::|sliver_clip_readback::sliver_clip_readbacks$)/)' --locked --no-fail-fast --test-threads 1 \
-                || status=1 ;;
-          esac
+            --locked --no-fail-fast || status=1
+          cargo nextest run -p flui --no-default-features --run-ignored all \
+            --test facade_it -E 'test(/^(composited_layer_update_readback::|focus_ring_readback::|image_paint_readback::|sliver_clip_readback::sliver_clip_readbacks$)/)' --locked --no-fail-fast \
+            || status=1
           exit "$status"
 
   # The desktop scenarios, beside the suites rather than after them: on Windows they take about 80

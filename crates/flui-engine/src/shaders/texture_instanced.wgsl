@@ -161,11 +161,17 @@ fn filter_level_coverage(
     let position = uv * f_size - vec2<f32>(0.5);
     let base = vec2<i32>(floor(position));
     let weight = fract(position);
-    let tl = load_filtered_premultiplied_texel_at(base, size, first, last, level, headroom, map_lod);
-    let tr = load_filtered_premultiplied_texel_at(base + vec2<i32>(1, 0), size, first, last, level, headroom, map_lod);
-    let bl = load_filtered_premultiplied_texel_at(base + vec2<i32>(0, 1), size, first, last, level, headroom, map_lod);
-    let br = load_filtered_premultiplied_texel_at(base + vec2<i32>(1, 1), size, first, last, level, headroom, map_lod);
-    return mix(mix(tl, tr, weight.x), mix(bl, br, weight.x), weight.y);
+    // One call in a loop and not one a corner, so the shader holds the image's colour filter
+    // five times and not fourteen: the WARP of Windows Server 2025 corrupts its heap
+    // compiling the longer one.
+    var sum = vec4<f32>(0.0);
+    for (var i = 0; i < 4; i = i + 1) {
+        let corner = vec2<i32>(i & 1, i >> 1);
+        let share = select(vec2<f32>(1.0) - weight, weight, corner == vec2<i32>(1));
+        let texel = load_filtered_premultiplied_texel_at(base + corner, size, first, last, level, headroom, map_lod);
+        sum = sum + texel * share.x * share.y;
+    }
+    return sum;
 }
 
 fn filter_straight_coverage(uv: vec2<f32>, bounds: vec4<f32>, headroom: f32) -> vec4<f32> {
