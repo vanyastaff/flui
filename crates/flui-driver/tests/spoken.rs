@@ -76,6 +76,18 @@ impl<R: ScreenReader> Ear<R> {
         (said, end)
     }
 
+    /// The first lines the reader wrote past byte `from` of its log.
+    fn written_since(&self, from: usize) -> String {
+        /// What a key takes at the most; the rest is of the time waited in vain.
+        const LINES: usize = 200;
+        let log = std::fs::read(&self.log).unwrap_or_default();
+        String::from_utf8_lossy(log.get(from..).unwrap_or_default())
+            .lines()
+            .take(LINES)
+            .collect::<Vec<&str>>()
+            .join("\n")
+    }
+
     /// Waits until the reader has nothing left to do, which its log shows by standing still, as a
     /// person hears it out before the next key. A key that finds it still taking in the window's
     /// activation moves its focus without a word.
@@ -122,7 +134,8 @@ impl<R: ScreenReader> Ear<R> {
             );
             assert!(
                 Instant::now() < deadline,
-                "{step}: the screen reader is to say {expected:?}, and said {said:?}"
+                "{step}: the screen reader is to say {expected:?}, and said {said:?}; it wrote:\n{}",
+                self.written_since(self.heard)
             );
             std::thread::sleep(Duration::from_millis(50));
         }
@@ -166,6 +179,9 @@ pub fn fill_in_the_form<R: ScreenReader>(driver: &mut Driver, ear: &mut Ear<R>) 
     let pin = step(&["Tab"], &format!("pin {hides}"));
     step(&["7"], typed);
     step(&["3"], typed);
+    // From before the last one: a position at the end of a line that gets shorter is lost
+    // (docs/gaps.md, "Accessibility bridge fidelity").
+    step(&["ArrowLeft"], erased);
     let past_pin = step(&["Backspace"], erased);
 
     // A field of many lines, read a line at a time.

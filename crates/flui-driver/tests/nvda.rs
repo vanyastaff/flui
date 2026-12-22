@@ -163,6 +163,7 @@ fn a_form_is_filled_in_by_ear() {
     let Some(nvda) = Nvda::start(&live) else {
         return;
     };
+    let log = nvda.log();
     let mut ear = Ear::new(nvda);
     let dir = tempfile::tempdir().expect("a temporary directory");
     let mut driver = session(&live, "form", &dir);
@@ -170,4 +171,10 @@ fn a_form_is_filled_in_by_ear() {
     ear.hears("the window takes the keyboard", "flui-driver scenario name");
     certify(&mut driver, "nvda", &[OsDevice::Keyboard]);
     fill_in_the_form(&mut driver, &mut ear);
+    let failed = nvda_log::failed_scripts(&std::fs::read_to_string(log).expect("NVDA's log"));
+    assert!(
+        failed.is_empty(),
+        "NVDA was cut short on a key by an error the app answered with:\n{}",
+        failed.join("\n")
+    );
 }
