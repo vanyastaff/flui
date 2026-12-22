@@ -1106,7 +1106,7 @@ pub(crate) fn the_input_method_finds_an_empty_line() {
     let focus = FocusNode::with_debug_label("empty line field");
     let mut harness = crate::common::harness::mount_with_ime(
         Column::new((SizedBox::width(WIDTH).child(
-            EditableText::new(controller.clone(), Rc::clone(&focus))
+            EditableText::new(controller, Rc::clone(&focus))
                 .text_style(style())
                 .lines(FieldLines::many(..)),
         ),))
