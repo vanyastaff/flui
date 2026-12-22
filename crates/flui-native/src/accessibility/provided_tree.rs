@@ -401,6 +401,8 @@ mod tests {
     #[test]
     fn the_last_service_stopping_ends_the_tree_and_tells_the_root_once() {
         let (tree, shared, heard) = heard_tree();
+        // A report that says what the last one did tells nobody.
+        tree.services_changed(true);
         let _ = shared.publish(whole("Submit"));
         ask(&tree);
         assert!(shared.is_active() && holds_tree(&tree));
