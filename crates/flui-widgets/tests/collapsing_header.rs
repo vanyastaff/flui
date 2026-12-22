@@ -326,6 +326,33 @@ pub(crate) fn collapsing_header_collapses_before_or_after_the_content() {
     }
 }
 
+/// A body narrower than the window is dragged from beside it: the body's scroll view fills what
+/// the header leaves, across the scroll as well.
+pub(crate) fn collapsing_header_takes_a_drag_beside_a_narrow_body() {
+    for device in DEVICES {
+        let list = ScrollController::new();
+        let mut t = show(
+            300.0,
+            300.0,
+            CollapsingHeader::new(
+                extents(),
+                SizedBox::new(300.0, EXPANDED),
+                SingleChildScrollView::new()
+                    .controller(list.clone())
+                    .child(SizedBox::new(100.0, 2000.0)),
+            ),
+        );
+        t.perform(&seq::slow(device, at(250.0, 290.0), at(250.0, 40.0)));
+        t.settle();
+        assert!(
+            list.pixels() > 50.0,
+            "{device:?}: the drag collapsed the header and moved the body with the rest, at {}",
+            list.pixels()
+        );
+        t.finish();
+    }
+}
+
 /// A scroll toward the start expands the header only once the content is
 /// back at its start by default, and before the content moves with
 /// `BeforeContent`; under the mid-drag hand-off preset the header expands
