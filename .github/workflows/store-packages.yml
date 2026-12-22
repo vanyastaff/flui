@@ -82,7 +82,7 @@ jobs:
         with:
           tool: cargo-nextest@0.9,cargo-ndk
 
-      # The image carries the SDK (`ANDROID_HOME`), a JDK and several NDKs.
+      # The image carries the SDK (`ANDROID_HOME`), a JDK and several NDK versions.
       - name: Point flui at the newest NDK
         run: echo "ANDROID_NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
 
