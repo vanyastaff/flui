@@ -26,7 +26,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use flui_protocol::events::Event;
-use flui_protocol::session::{AppDescription, HelloReply};
+use flui_protocol::session::{AppDescription, ClientRole, HelloReply};
 use flui_testing::agent_service::{HeadlessAgentService, HeadlessConversation};
 use flui_testing::host::{HeadlessHost, HeadlessWindow};
 use serde_json::Value;
@@ -101,7 +101,7 @@ impl InProcess {
             frame,
             elapsed: Duration::ZERO,
         };
-        connection.send(ToApp::Line(super::hello_line(&token)?))?;
+        connection.send(ToApp::Line(super::hello_line(&token, ClientRole::Driver)?))?;
         let mut hello = None;
         let mut refused = None;
         connection.run(0, None, |heard| match heard {

@@ -32,6 +32,8 @@ mod cli_create;
 mod cli_devices;
 #[path = "cli_doctor.rs"]
 mod cli_doctor;
+#[path = "cli_drive.rs"]
+mod cli_drive;
 #[path = "cli_errors.rs"]
 mod cli_errors;
 #[path = "cli_live_agent.rs"]

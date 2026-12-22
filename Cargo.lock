@@ -1971,6 +1971,7 @@ dependencies = [
  "roxmltree 0.21.2",
  "rustix 1.1.6",
  "rustls",
+ "schemars",
  "serde",
  "serde-saphyr",
  "serde_json",
