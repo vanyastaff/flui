@@ -25,7 +25,10 @@ use crate::{
     record::command_ir::BackgroundClearOp,
     replay::GpuReplay,
     replay::pipeline_set::PipelineSet,
-    resources::{GpuResources, uniform_pool::DynamicUniformBinding},
+    resources::{
+        GpuResources,
+        uniform_pool::{DynamicUniformBinding, RingBlock},
+    },
 };
 
 /// The clear's pipeline for one content format, and its bind group layout.
@@ -211,9 +214,11 @@ impl GpuReplay {
                 continue;
             };
             let pipeline = pipelines.background_clear(device);
-            let binding = resources
-                .uniform_pool_mut()
-                .alloc_background_clear(bytemuck::bytes_of(&clear.color), &pipeline.layout);
+            let binding = resources.uniform_pool_mut().alloc_block(
+                RingBlock::BackgroundClear,
+                bytemuck::bytes_of(&clear.color),
+                &pipeline.layout,
+            );
             prepared
                 .pipeline
                 .get_or_insert_with(|| pipeline.pipeline.clone());

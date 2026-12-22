@@ -14,6 +14,7 @@ use crate::record::pixel_shift::{GridExtent, PixelOrigin};
 use crate::record::state_stack::ResolvedClip;
 use crate::record::vertex::Vertex;
 use crate::resources::generation::Generation;
+use crate::resources::recency::EntryId;
 use crate::resources::texture_cache::TextureKey;
 
 /// An arena's length where a chunk began, and the extent of its last
@@ -130,7 +131,7 @@ impl ChunkRecording {
     /// references, checked against `PathCache` on splice (ADR-0466 §2).
     pub(crate) fn resident_mesh_placements(
         &self,
-    ) -> impl Iterator<Item = (u32, Generation)> + Clone + '_ {
+    ) -> impl Iterator<Item = (EntryId, Generation)> + Clone + '_ {
         self.resident_mesh_batches
             .iter()
             .map(|batch| (batch.slot, batch.generation))

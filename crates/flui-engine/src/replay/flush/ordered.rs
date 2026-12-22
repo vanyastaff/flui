@@ -27,7 +27,7 @@ use crate::{
     },
     resources::{
         memory::{DrawTick, DroppedBytes, Evicted, HolderReport, MemoryClass, MemoryHolder},
-        uniform_pool::DynamicUniformBinding,
+        uniform_pool::{DynamicUniformBinding, RingBlock},
     },
 };
 
@@ -951,7 +951,8 @@ impl super::GpuReplay {
             let effective_clip_table = if segment.clip_table.is_unclipped_only() {
                 DynamicUniformBinding::identity(self.identity_clip_table_bind_group.clone())
             } else {
-                resources.uniform_pool_mut().alloc_clip_table(
+                resources.uniform_pool_mut().alloc_block(
+                    RingBlock::ClipTable,
                     segment.clip_table.as_bytes(),
                     &pipelines.clip_table_bind_group_layout,
                 )
