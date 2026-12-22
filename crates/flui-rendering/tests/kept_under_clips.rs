@@ -16,13 +16,18 @@ use crate::semantics_assembly::{SemanticsContainer, labelled};
 
 type SetClip = fn(&mut SemanticsContainer);
 
-/// The first hundred pixels, as paint clips them and as authored bounds do.
-const HUNDRED: [(&str, SetClip); 2] = [
+/// The first hundred pixels, as paint clips them, as authored bounds do and as a viewport shows
+/// them with a cache around.
+const HUNDRED: [(&str, SetClip); 3] = [
     ("paint", |holder| {
         holder.paint_clip = Some(Rect::from_ltrb(0.0, 0.0, 200.0, 100.0));
     }),
     ("bounds", |holder| {
         holder.semantics_clip = Some(Rect::from_ltrb(0.0, 0.0, 200.0, 100.0));
+    }),
+    ("viewport", |holder| {
+        holder.paint_clip = Some(Rect::from_ltrb(0.0, 0.0, 200.0, 100.0));
+        holder.scroll_cache = Some(Rect::from_ltrb(0.0, -50.0, 200.0, 150.0));
     }),
 ];
 
@@ -68,18 +73,37 @@ fn a_child_past_its_edge() -> TreeNode {
 fn a_node_whose_child_reaches_further_is_described_again_where_the_child_is_cut() {
     for (clip, set) in HUNDRED {
         let mut run = under(set, no_node([a_child_past_its_edge(), leaf("other")]));
-        // The node lies where it did and its child reaches from the sixtieth to the seventieth
-        // pixel.
-        move_to(&mut run, "reaches", down(60.0));
-        run.pump();
-        for (to, left) in [(35.0, 5.0), (36.0, 4.0), (20.0, 10.0), (38.0, 2.0)] {
-            move_to(&mut run, "content", down(to));
+        let mut at = (0.0, 0.0);
+        // The child moves in its node, which lies where it did and looks the same from above but
+        // for how far it reaches; then all of it moves.
+        for (moved, to) in [
+            ("content", 5.0),
+            ("content", 6.0),
+            // Past its node both times, so that the node hides it no better than before.
+            ("reaches", 45.0),
+            ("content", 7.0),
+            ("reaches", 60.0),
+            ("content", 35.0),
+            ("reaches", 50.0),
+            ("content", 45.0),
+            ("content", 46.0),
+            ("reaches", 20.0),
+            ("content", 47.0),
+            ("reaches", 48.0),
+            ("content", 45.0),
+        ] {
+            move_to(&mut run, moved, down(to));
             run.pump();
+            if moved == "content" {
+                at.0 = to;
+            } else {
+                at.1 = to;
+            }
             assert_eq!(published(&run, "group").1.height(), 40.0);
             assert_eq!(
                 published(&run, "low").1.height(),
-                left,
-                "{clip}: what is left of the child moved to {to}"
+                (100.0_f64 - at.0 - at.1).min(10.0),
+                "{clip}: what is left of the child, the content and the child moved to {at:?}"
             );
         }
     }

@@ -674,6 +674,8 @@ fn a_control_an_annotation_may_name_is_described_with_it() {
     });
     run.pump();
     assert_eq!(labels(&run), ["Post Go", "beside"]);
+    // Its record under the row is of another node, so the pass has none to start over for.
+    assert_eq!(walked(&run), (4, 1));
 
     // The control was recorded below the annotation with a name that is not its own.
     edit_container(&mut run, "annotation", |node| node.configuration = None);
