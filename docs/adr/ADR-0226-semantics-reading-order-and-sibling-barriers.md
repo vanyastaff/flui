@@ -2,8 +2,10 @@
 
 - **Status:** Accepted (2026-10-17)
 - **Date:** 2026-10-17
+- **Superseded-by:** [ADR-0483](ADR-0483-an-unchanged-subtree-keeps-its-semantics-nodes-and-a-move-is-its-containers-transform.md) §2, for the
+  full assembly a graft with a changed key or barrier falls back to only.
 - **Revised:** 2026-12-22: a node with a key, or whose barrier changed, is assembled with its siblings;
-  no graft falls back to a full assembly ([ADR-0483](ADR-0483-an-unchanged-subtree-keeps-its-semantics-nodes-and-a-move-is-its-containers-transform.md) §2).
+  no graft falls back to a full assembly.
 
 ## Context
 

@@ -2,11 +2,15 @@
 
 - **Status:** Accepted (2026-12-22)
 - **Date:** 2026-12-22
-- **Related:** [ADR-0168](ADR-0168-descendant-reveal-through-scroll-ancestors.md) (the unclipped
-  geometry a reveal reads), [ADR-0223](ADR-0223-authored-semantics-regions.md) (identities and
-  handler custody across a pass), [ADR-0226](ADR-0226-semantics-reading-order-and-sibling-barriers.md)
-  (sort keys and barriers), [ADR-0227](ADR-0227-collection-membership-and-platform-totals.md) (set
-  positions and totals), [ADR-0328](ADR-0328-a-frame-s-scratch-memory-comes-from-the-owner-s-frame-arena.md)
+- **Supersedes:** [ADR-0168](ADR-0168-descendant-reveal-through-scroll-ancestors.md) "Addressability
+  and geometry" for the coordinate space of the reveal rectangle only;
+  [ADR-0223](ADR-0223-authored-semantics-regions.md) for the staging of graft anchors and the full
+  rebuild a graft falls back to only;
+  [ADR-0226](ADR-0226-semantics-reading-order-and-sibling-barriers.md) for the full assembly a graft
+  with a changed key or barrier falls back to only;
+  [ADR-0227](ADR-0227-collection-membership-and-platform-totals.md) for when a local graft remains
+  available beside collection metadata only
+- **Related:** [ADR-0328](ADR-0328-a-frame-s-scratch-memory-comes-from-the-owner-s-frame-arena.md)
   (the pass's scratch memory), [ADR-0407](ADR-0407-an-annotation-names-the-control-it-holds.md) (an
   annotation that joins the control below it)
 - **Sources:** `flutter/flutter@3.50.4`, `packages/flutter/lib/src/rendering/object.dart:6119-6153`,

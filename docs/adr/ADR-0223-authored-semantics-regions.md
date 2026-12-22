@@ -7,8 +7,10 @@
 - **Superseded-by:** [ADR-0281](ADR-0281-a-destructor-that-panics-during-an-unwind-aborts-as-in-std.md),
   only where a rejected configuration retains unproven callback owners without running their
   destructors: they are destroyed under the containment of the caller's recovery scope.
+- **Superseded-by:** [ADR-0483](ADR-0483-an-unchanged-subtree-keeps-its-semantics-nodes-and-a-move-is-its-containers-transform.md) §2 and §5,
+  for the staging of graft anchors and the full rebuild a graft falls back to only.
 - **Revised:** 2026-12-22: identities and handlers are held across a pass that keeps part of the tree
-  and one that walks twice, which replace the graft and its fallback ([ADR-0483](ADR-0483-an-unchanged-subtree-keeps-its-semantics-nodes-and-a-move-is-its-containers-transform.md) §5).
+  and one that walks twice, which replace the graft and its fallback.
 - **Related:** [ADR-0206](ADR-0206-typed-semantics-attributes.md)
 
 ## Context

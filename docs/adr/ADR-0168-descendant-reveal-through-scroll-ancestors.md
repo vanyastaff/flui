@@ -8,8 +8,10 @@
   only where failed callback ownership, remaining captures and later panic payloads are retained
   according to ADR-0127: payloads go to `discard_payload`, and the rest is destroyed under the
   reveal's containment.
+- **Superseded-by:** [ADR-0483](ADR-0483-an-unchanged-subtree-keeps-its-semantics-nodes-and-a-move-is-its-containers-transform.md) §1, for the
+  coordinate space of the reveal rectangle in "Addressability and geometry" only.
 - **Revised:** 2026-12-22: "Addressability and geometry" states the reveal rectangle in the node's
-  own space, no longer the root's ([ADR-0483](ADR-0483-an-unchanged-subtree-keeps-its-semantics-nodes-and-a-move-is-its-containers-transform.md) §1).
+  own space, no longer the root's.
 - **Related:** [ADR-0043](ADR-0043-presentation-bundled-trees-and-realm-globalkey-scope.md),
   [ADR-0054](ADR-0054-the-viewport-commits-one-result.md),
   [ADR-0127](ADR-0127-exceptional-path-retention.md)
