@@ -708,27 +708,38 @@ mod doorbell {
 
         // Nine 8.333 ms waits take >= 70 ms (proving `signalled` was cleared
         // and the thread did not spin) and < 120 ms (below the ~140 ms a
-        // 15.6 ms coarse clock tick takes on Windows).
+        // 15.6 ms coarse clock tick takes on Windows). A host whose own
+        // sleeps run longer paces the waits no better: a macOS guest on a
+        // hosted runner coalesces timers to tens of milliseconds, so there
+        // the waits are held to half again what nine sleeps took. Windows
+        // sleeps on a high-resolution timer, which leaves its bound at 120 ms.
+        const TRACK: Duration = Duration::from_micros(8_333);
         let mut paced = false;
-        let mut last_elapsed = Duration::ZERO;
+        let mut last = (Duration::ZERO, Duration::ZERO);
         for _ in 0..ATTEMPTS {
             let start = Instant::now();
             for _ in 0..9 {
-                bell.wait(Some(Duration::from_micros(8_333)));
+                std::thread::sleep(TRACK);
             }
-            last_elapsed = start.elapsed();
+            let bound = Duration::from_millis(120).max(start.elapsed() * 3 / 2);
+            let start = Instant::now();
+            for _ in 0..9 {
+                bell.wait(Some(TRACK));
+            }
+            let elapsed = start.elapsed();
+            last = (elapsed, bound);
             assert!(
-                last_elapsed >= Duration::from_millis(70),
-                "nine 120 Hz waits returned too early after a consumed ring: {last_elapsed:?}"
+                elapsed >= Duration::from_millis(70),
+                "nine 120 Hz waits returned too early after a consumed ring: {elapsed:?}"
             );
-            if last_elapsed < Duration::from_millis(120) {
+            if elapsed < bound {
                 paced = true;
                 break;
             }
         }
         assert!(
             paced,
-            "nine 120 Hz waits must not quantize to 15.6 ms ticks: {last_elapsed:?}"
+            "nine 120 Hz waits must not quantize to 15.6 ms ticks (took, bound): {last:?}"
         );
 
         // An intervening `ring()` interrupts a sub-`COARSE_TICK` (<= 16 ms)
@@ -741,7 +752,12 @@ mod doorbell {
             let ringer_ready = Arc::clone(&ready);
             let ringer = std::thread::spawn(move || {
                 ringer_ready.wait();
-                std::thread::sleep(Duration::from_millis(1));
+                // Spun, not slept: a coalesced sleep would ring past the
+                // deadline the wait is to be woken before.
+                let rung_from = Instant::now();
+                while rung_from.elapsed() < Duration::from_millis(1) {
+                    std::hint::spin_loop();
+                }
                 waiter_bell.ring();
             });
             ready.wait();
