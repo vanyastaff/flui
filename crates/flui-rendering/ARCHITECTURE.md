@@ -31,7 +31,7 @@ positions remain canonical render-tree state
 Authored accessible regions cross the render/semantics boundary through the
 normal box/sliver adapters ([ADR-0223](../../docs/adr/ADR-0223-authored-semantics-regions.md)).
 The pipeline retains their presentation-local identity authority across semantics
-owner replacement. A pass walks the whole tree, validates key scopes and
+owner replacement. A pass walks what changed (ADR-0483 §2), validates key scopes and
 reserves complete identity batches before mutating the current arena.
 `harness_custom_paint_region_failure_keeps_all_anchors_and_retries` observes
 mutation-free refusal and retry through `PipelineOwner::run_frame`.
@@ -263,7 +263,7 @@ reports none where paint clips nothing, as a viewport whose content fits it does
 and a viewport narrows it by a pinned header's room, as Flutter's viewport does,
 so a row wholly behind a translucent pinned header counts as past the edge. A list that fills only part of its viewport
 keeps the flag off ([gaps](../../docs/gaps.md#a-list-that-fills-part-of-its-viewport-publishes-its-whole-cache-to-a-screen-reader)); the root never publishes it. Assembly retains both clipped
-publication geometry and unclipped root-logical reveal geometry, paired with
+publication geometry and unclipped reveal geometry, both in the node's own space, paired with
 the ancestor's published scroll position. Callback snapshots leave the owner
 borrow before invocation or retirement; delivery belongs to `SemanticsOwner`.
 
