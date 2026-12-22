@@ -1450,6 +1450,13 @@ impl SemanticsConfiguration {
         self.mark_annotated();
     }
 
+    /// Moves the text content's runs by `by`.
+    pub(crate) fn translate_text(&mut self, by: flui_foundation::geometry::Offset) {
+        if let Some(content) = &mut self.attributes.text {
+            std::sync::Arc::make_mut(content).translate(by);
+        }
+    }
+
     /// Removes the field's text runs, as when their geometry cannot be
     /// published.
     pub fn clear_text_content(&mut self) {

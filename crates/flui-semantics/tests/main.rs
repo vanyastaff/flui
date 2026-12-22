@@ -27,6 +27,8 @@ mod identity_source;
 mod incremental_flush;
 #[path = "locate.rs"]
 mod locate;
+#[path = "moved_content.rs"]
+mod moved_content;
 #[path = "reading_order.rs"]
 mod reading_order;
 #[path = "route_change.rs"]

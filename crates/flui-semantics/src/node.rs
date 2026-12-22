@@ -4,7 +4,7 @@
 //! one or more render objects. Non-boundary render objects merge their
 //! semantics into the nearest boundary ancestor.
 
-use flui_foundation::geometry::{Matrix4, Rect};
+use flui_foundation::geometry::{Offset, Rect};
 use flui_foundation::{RenderId, SemanticsId};
 
 // Use our optimized types from flui-semantics
@@ -14,7 +14,7 @@ use crate::{configuration::SemanticsConfiguration, identity::AccessibilityNodeId
 /// region reached on less than its rect, which few are, keeps its hit rects
 /// behind a box.
 #[derive(Debug, Clone)]
-enum NodeOrigin {
+enum NodeSource {
     Render(RenderId),
     /// An authored region and the render object that authored it: a pointer
     /// that reaches the host reaches the region under it.
@@ -26,7 +26,7 @@ enum NodeOrigin {
     PartlyReached(Box<PartlyReached>),
 }
 
-/// A region and its host, as [`NodeOrigin::Region`], and where a pointer
+/// A region and its host, as [`NodeSource::Region`], and where a pointer
 /// reaches it, in the coordinates of the node's rect.
 #[derive(Debug, Clone)]
 struct PartlyReached {
@@ -78,16 +78,20 @@ pub struct SemanticsNode {
     children: Vec<SemanticsId>,
 
     // ========== Cross-tree Reference ==========
-    /// Render boundary or independently allocated authored content. Both
-    /// origins survive semantics-arena rebuilds under their identity authority.
-    origin: Option<NodeOrigin>,
+    /// Render boundary or independently allocated authored content. Both kinds
+    /// survive semantics-arena rebuilds under their identity authority.
+    source: Option<NodeSource>,
 
     // ========== Semantic Configuration ==========
     /// Full semantic configuration (label, flags, actions, etc.).
     config: SemanticsConfiguration,
 
     // ========== Geometry ==========
-    /// Bounding rectangle in global coordinates.
+    /// Where the node's coordinate space lies in its parent's; the root's
+    /// lies in the window's.
+    origin: Offset,
+    /// Bounding rectangle, in the node's own space, as every geometry the
+    /// node holds: content that moves whole moves one origin above it.
     rect: Rect<f64>,
     /// Unclipped geometry used only by ancestor reveal delivery: each
     /// [`Self::set_rect`] resets it to the rect, which
@@ -97,11 +101,6 @@ pub struct SemanticsNode {
     /// No child is painted outside `rect`, so a child wholly outside it is
     /// off screen (a scrollable's content past its viewport).
     clips_children: bool,
-
-    /// Transform matrix, boxed because almost all semantics nodes sit at the
-    /// identity transform (already resolved into global `rect`), saving 120
-    /// bytes per node in `SemanticsTree`'s slab.
-    transform: Option<Box<Matrix4>>,
 
     // ========== State ==========
     /// Whether this node is marked dirty and needs update.
@@ -114,12 +113,12 @@ impl SemanticsNode {
         Self {
             parent: None,
             children: Vec::new(),
-            origin: None,
+            source: None,
             config: SemanticsConfiguration::new(),
             rect: Rect::ZERO,
             reveal_rect: Rect::ZERO,
             clips_children: false,
-            transform: None,
+            origin: Offset::ZERO,
             dirty: true,
         }
     }
@@ -127,7 +126,7 @@ impl SemanticsNode {
     /// Associates this semantics boundary with its source render object.
     #[must_use]
     pub fn with_source_render_id(mut self, render_id: RenderId) -> Self {
-        self.origin = Some(NodeOrigin::Render(render_id));
+        self.source = Some(NodeSource::Render(render_id));
         self
     }
 
@@ -145,9 +144,9 @@ impl SemanticsNode {
         host: RenderId,
         hit_rects: Option<Vec<Rect<f64>>>,
     ) -> Self {
-        self.origin = Some(match hit_rects {
-            None => NodeOrigin::Region { id, host },
-            Some(hit_rects) => NodeOrigin::PartlyReached(Box::new(PartlyReached {
+        self.source = Some(match hit_rects {
+            None => NodeSource::Region { id, host },
+            Some(hit_rects) => NodeSource::PartlyReached(Box::new(PartlyReached {
                 id,
                 host,
                 hit_rects: hit_rects.into_boxed_slice(),
@@ -200,6 +199,11 @@ impl SemanticsNode {
         self.children.push(child);
     }
 
+    /// Lists `children`, whose parent links the tree has set.
+    pub(crate) fn set_children(&mut self, children: Vec<SemanticsId>) {
+        self.children = children;
+    }
+
     /// Removes a child node ID.
     pub fn remove_child(&mut self, child: SemanticsId) {
         self.children.retain(|&id| id != child);
@@ -215,8 +219,8 @@ impl SemanticsNode {
     /// Returns the render object that forms this semantics boundary.
     #[inline]
     pub fn source_render_id(&self) -> Option<RenderId> {
-        match &self.origin {
-            Some(NodeOrigin::Render(id)) => Some(*id),
+        match &self.source {
+            Some(NodeSource::Render(id)) => Some(*id),
             _ => None,
         }
     }
@@ -225,20 +229,20 @@ impl SemanticsNode {
     /// published identity; `None` for a render boundary or an unbound node.
     #[inline]
     pub(crate) fn hosted_region(&self) -> Option<(RenderId, AccessibilityNodeId)> {
-        match &self.origin {
-            Some(NodeOrigin::Region { id, host }) => Some((*host, id.accessibility_id())),
-            Some(NodeOrigin::PartlyReached(region)) => {
+        match &self.source {
+            Some(NodeSource::Region { id, host }) => Some((*host, id.accessibility_id())),
+            Some(NodeSource::PartlyReached(region)) => {
                 Some((region.host, region.id.accessibility_id()))
             }
-            Some(NodeOrigin::Render(_)) | None => None,
+            Some(NodeSource::Render(_)) | None => None,
         }
     }
 
     /// Where a pointer reaches this region node, in the coordinates of its
     /// rect, when that is less than its rect; `None` for any other node.
     pub(crate) fn hit_rects(&self) -> Option<&[Rect<f64>]> {
-        match &self.origin {
-            Some(NodeOrigin::PartlyReached(region)) => Some(&region.hit_rects),
+        match &self.source {
+            Some(NodeSource::PartlyReached(region)) => Some(&region.hit_rects),
             _ => None,
         }
     }
@@ -247,10 +251,10 @@ impl SemanticsNode {
     /// region, or `None` for an unbound manually-created node.
     #[inline]
     pub fn accessibility_id(&self) -> Option<AccessibilityNodeId> {
-        self.origin.as_ref().map(|origin| match origin {
-            NodeOrigin::Render(id) => AccessibilityNodeId::from(*id),
-            NodeOrigin::Region { id, .. } => id.accessibility_id(),
-            NodeOrigin::PartlyReached(region) => region.id.accessibility_id(),
+        self.source.as_ref().map(|source| match source {
+            NodeSource::Render(id) => AccessibilityNodeId::from(*id),
+            NodeSource::Region { id, .. } => id.accessibility_id(),
+            NodeSource::PartlyReached(region) => region.id.accessibility_id(),
         })
     }
 
@@ -295,7 +299,47 @@ impl SemanticsNode {
 
     // ========== Geometry ==========
 
-    /// Returns the bounding rectangle.
+    /// Where the node's coordinate space lies in its parent's.
+    ///
+    /// The node's rect, reveal rect, hit rects and text runs, and the origins
+    /// of its children, are in the node's own space.
+    /// [`SemanticsTree::window_origin`](crate::SemanticsTree::window_origin)
+    /// adds the origins up, and publication sets this one as the AccessKit
+    /// node's transform.
+    #[inline]
+    pub fn origin(&self) -> Offset {
+        self.origin
+    }
+
+    /// Moves the node's coordinate space, and with it the node and everything
+    /// below it.
+    pub fn set_origin(&mut self, origin: Offset) {
+        self.origin = origin;
+        self.dirty = true;
+    }
+
+    /// Puts the node, whose geometry is in the window's coordinates, into a
+    /// space of its own that lies at `window_origin` in the window.
+    ///
+    /// The rects and the text runs move back by as much;
+    /// [`Self::set_origin`] says where the space lies in the parent's.
+    pub fn enter_space(&mut self, window_origin: Offset) {
+        if window_origin == Offset::ZERO {
+            return;
+        }
+        let back = -window_origin;
+        self.rect = self.rect.translate_offset(back);
+        self.reveal_rect = self.reveal_rect.translate_offset(back);
+        if let Some(NodeSource::PartlyReached(region)) = &mut self.source {
+            for rect in &mut region.hit_rects {
+                *rect = rect.translate_offset(back);
+            }
+        }
+        self.config.translate_text(back);
+        self.dirty = true;
+    }
+
+    /// Returns the bounding rectangle, in the node's own space.
     #[inline]
     pub fn rect(&self) -> Rect<f64> {
         self.rect
@@ -308,13 +352,14 @@ impl SemanticsNode {
         self.dirty = true;
     }
 
-    /// Retain the render source's unclipped root-space logical geometry, after
-    /// [`Self::set_rect`].
+    /// Retain the render source's unclipped logical geometry, in the node's
+    /// own space, after [`Self::set_rect`].
     pub fn set_reveal_rect(&mut self, rect: Rect<f64>) {
         self.reveal_rect = rect;
     }
 
-    pub(crate) fn reveal_rect(&self) -> Rect<f64> {
+    /// The unclipped geometry a reveal scrolls to, in the node's own space.
+    pub fn reveal_rect(&self) -> Rect<f64> {
         self.reveal_rect
     }
 
@@ -332,18 +377,6 @@ impl SemanticsNode {
     #[must_use]
     pub fn clips_children(&self) -> bool {
         self.clips_children
-    }
-
-    /// Returns the transform matrix, if any.
-    #[inline]
-    pub fn transform(&self) -> Option<&Matrix4> {
-        self.transform.as_deref()
-    }
-
-    /// Sets the transform matrix.
-    pub fn set_transform(&mut self, transform: Option<Matrix4>) {
-        self.transform = transform.map(Box::new);
-        self.dirty = true;
     }
 
     // ========== State ==========
@@ -395,18 +428,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn semantics_node_boxes_transform_saving_one_hundred_twenty_bytes() {
-        let saved =
-            std::mem::size_of::<Option<Matrix4>>() - std::mem::size_of::<Option<Box<Matrix4>>>();
-        assert!(
-            saved >= 120,
-            "boxing Matrix4 must save at least 120 bytes per node, got {saved}"
-        );
+    fn semantics_node_holds_no_more_than_144_bytes_beside_its_configuration() {
         let overhead =
             std::mem::size_of::<SemanticsNode>() - std::mem::size_of::<SemanticsConfiguration>();
         assert!(
             overhead <= 144,
-            "SemanticsNode overhead above SemanticsConfiguration must be <= 144 bytes (down from 264), got {overhead}"
+            "SemanticsNode overhead above SemanticsConfiguration must be <= 144 bytes, got {overhead}"
         );
     }
 }

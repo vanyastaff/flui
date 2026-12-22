@@ -12,13 +12,12 @@
 //! roles never reach here: merging settled them
 //! ([`more_specific_role`](crate::configuration::more_specific_role)).
 //!
-//! # Full updates, not diffs
+//! # Nodes, not updates
 //!
-//! `TreeUpdate` documents that an update "should only include nodes that are new
-//! or changed". FLUI's assembly is a classic full rebuild (flui-semantics ARCHITECTURE.md, semantics assembly), so every
-//! pass yields every node and this emits all of them. Platform adapters suppress
-//! extraneous events, so that is correct but not free. Incremental diffing is a
-//! later optimisation and needs its own oracle; it is not smuggled in here.
+//! What is new or changed is not decided here: [`to_published_node`] translates
+//! one node, and the owner compares it with the one it delivered last
+//! ([`SemanticsOwner::flush`](crate::SemanticsOwner::flush)).
+//! [`tree_to_update`] is the whole rooted tree, which a new adapter needs.
 
 use accesskit::{Affine, Node, NodeId, Rect, Role, TextDirection, TreeId, TreeInfo, TreeUpdate};
 
@@ -30,6 +29,7 @@ use crate::attributes::{RareAttributes, SemanticsAttributes};
 use crate::collection::{Collection, SetSize, SortDirection};
 use crate::identity::AccessibilityNodeId;
 use crate::node::SemanticsNode;
+use crate::reach::ReachTable;
 use crate::relation::{SemanticsAnchor, SemanticsRelation};
 use crate::role::{LiveSetting, SemanticsRole};
 use crate::states::{AutoComplete, Current, HasPopup, Invalid, States, Toggled};
@@ -46,6 +46,9 @@ pub(crate) struct PublishView<'a> {
     pub(crate) attrs: &'a SemanticsAttributes,
     /// Effective action bits (`blocks_user_actions` already applied).
     pub(crate) actions: u64,
+    /// Where the node's coordinate space lies in its parent's.
+    pub(crate) origin: flui_foundation::geometry::Offset,
+    /// The node's bounds, in its own space.
     pub(crate) rect: flui_foundation::geometry::Rect<f64>,
     /// No child is painted outside `rect` (AccessKit's `clips_children`).
     pub(crate) clips_children: bool,
@@ -79,17 +82,23 @@ fn has_action(bits: u64, action: SemanticsAction) -> bool {
 /// a macOS accessibility client, where the counter's two `Text`s were absent from the
 /// `AXUIElement` tree while its button was present.
 #[must_use]
-pub(crate) fn resolve_role(data: &PublishView<'_>) -> Role {
-    if let Some(role) = explicit_role(data.attrs.effective_role()) {
+pub(crate) fn resolve_role(attrs: &SemanticsAttributes) -> Role {
+    if let Some(role) = explicit_role(attrs.effective_role()) {
         return role;
     }
     // Static text: a label, or runs a selectable text with links publishes
     // beneath its regions (ADR-0214 §2 as amended).
-    if data.attrs.text.is_some() || has_label(data.attrs) {
+    if attrs.text.is_some() || has_label(attrs) {
         Role::Label
     } else {
         Role::GenericContainer
     }
+}
+
+/// Whether assistive technology looks through a node with `attrs` to its
+/// children: AccessKit's filter keeps no [`Role::GenericContainer`].
+pub(crate) fn is_transparent_to_readers(attrs: &SemanticsAttributes) -> bool {
+    resolve_role(attrs) == Role::GenericContainer
 }
 
 /// The AccessKit role for a [`SemanticsRole`], or `None` when the node
@@ -676,6 +685,7 @@ pub(crate) fn to_node(data: &PublishView<'_>) -> Node {
             id: data.id,
             attrs,
             actions: data.actions,
+            origin: data.origin,
             rect: data.rect,
             clips_children: data.clips_children,
             children: data.children.clone(),
@@ -732,7 +742,7 @@ pub(crate) fn to_node(data: &PublishView<'_>) -> Node {
         // Resolved against the enclosing text's runs by `publish_view`.
         hosted_runs: _,
     } = data.attrs.rare();
-    let role = resolve_role(data);
+    let role = resolve_role(data.attrs);
     let mut node = Node::new(role);
 
     // ARIA 1.2 forbids a name on some text-level roles (a paragraph, code,
@@ -1003,6 +1013,11 @@ pub(crate) fn text_run_nodes(attrs: &SemanticsAttributes) -> Vec<(NodeId, Node)>
 /// found through a UI Automation client. The AppKit adapter reads
 /// a `Window` root the same way (`accesskit_macos`, `NodeWrapper::title`).
 ///
+/// The node's origin is its transform: AccessKit applies a node's transform to
+/// its bounds and to everything below it, which is what the origin of a
+/// semantics node's own space means, so content that moved whole is one
+/// changed node.
+///
 /// The root also carries the window's device pixel ratio as a scale
 /// transform. FLUI's tree stays in logical pixels, but every AccessKit
 /// adapter reads the transformed bounds as physical pixels relative to the
@@ -1020,12 +1035,15 @@ pub(crate) fn to_published_node(
 ) -> Node {
     let mut node = to_node(data);
     apply_relations(&mut node, data, anchors);
-    #[expect(
-        clippy::float_cmp,
-        reason = "exactly 1.0 is the identity AccessKit asks to leave unset"
-    )]
-    if is_root && device_pixel_ratio != 1.0 {
-        node.set_transform(Affine::scale(device_pixel_ratio));
+    let origin = Affine::translate((data.origin.dx, data.origin.dy));
+    let space = if is_root {
+        Affine::scale(device_pixel_ratio) * origin
+    } else {
+        origin
+    };
+    // AccessKit asks for the identity to be left unset.
+    if space != Affine::IDENTITY {
+        node.set_transform(space);
     }
     // Only a root that declares no role and has no name becomes the window.
     if is_root && data.attrs.role == SemanticsRole::None && node.role() == Role::GenericContainer {
@@ -1339,14 +1357,16 @@ pub fn tree_to_update(
     tree: &crate::tree::SemanticsTree,
     focus: Option<flui_foundation::SemanticsId>,
 ) -> Option<TreeUpdate> {
-    tree_to_scaled_update(tree, focus, 1.0)
+    tree_to_scaled_update(tree, focus, 1.0, &ReachTable::default())
 }
 
-/// [`tree_to_update`] with the root scaled from logical to physical pixels.
+/// [`tree_to_update`] with the root scaled from logical to physical pixels, and
+/// the nodes `reach` tells an adapter of anew shifted.
 pub(crate) fn tree_to_scaled_update(
     tree: &crate::tree::SemanticsTree,
     focus: Option<flui_foundation::SemanticsId>,
     device_pixel_ratio: f64,
+    reach: &ReachTable,
 ) -> Option<TreeUpdate> {
     let stable_id = |id: flui_foundation::SemanticsId| -> Option<NodeId> {
         tree.get(id)
@@ -1390,7 +1410,7 @@ pub(crate) fn tree_to_scaled_update(
             // resolves the children into the same stable space with the
             // identical skip rule, and works from the reference already in
             // hand — no second arena lookup per node on the publish path.
-            let data = tree.publish_view(node)?;
+            let data = reach.view(tree, node)?;
             let node_id = NodeId(data.id.as_u64());
             let published =
                 to_published_node(&data, node_id == root_node_id, device_pixel_ratio, &anchors);
@@ -1438,6 +1458,7 @@ mod tests {
             id: AccessibilityNodeId::from(render_id(1)),
             attrs,
             actions,
+            origin: flui_foundation::geometry::Offset::ZERO,
             rect: flui_foundation::geometry::Rect::ZERO,
             clips_children: false,
             children: SmallVec::new(),

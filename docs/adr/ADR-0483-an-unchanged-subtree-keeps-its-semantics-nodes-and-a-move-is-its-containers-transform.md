@@ -18,8 +18,8 @@
   `androidx/androidx@6640f95471fa`,
   `compose/ui/ui/src/androidMain/kotlin/androidx/compose/ui/platform/AndroidComposeViewAccessibilityDelegateCompat.android.kt:334`
   and `:2658`; `accesskit` 0.25.2, `src/lib.rs:2513-2529` (`Node::transform`, `Node::bounds`);
-  `accesskit_consumer` 0.39.3, `src/node.rs:299-345` and `src/filters.rs:66`;
-  `accesskit_atspi_common` 0.21.2, `src/node.rs:673-684`
+  `accesskit_consumer` 0.39.3, `src/node.rs:299-345` and `src/filters.rs:54-90`;
+  `accesskit_atspi_common` 0.21.2, `src/node.rs:673-684` and `src/adapter.rs:275-293`
 
 ## Context and problem statement
 
@@ -78,40 +78,47 @@ three pages, and it replaces both partial assemblies instead of adding to them.
 
 `SemanticsNode` holds `origin: Offset`, where its space lies in its parent's, and its `rect`,
 reveal rect, hit rects and text runs are in its own space. `SemanticsTree::window_origin(id)` adds
-the origins up, and every reader that needs window coordinates (a reveal, an agent's hit check)
-goes through it. The unused `SemanticsNode::transform` is deleted. Publication sets a non-zero origin as the
-AccessKit node's `transform`, which AccessKit applies to the node's own bounds and to its
-descendants, below the root's device-pixel scale. Every adapter already composes these transforms,
-the Web mirror's `placement` included.
+the origins up, and every reader that needs window coordinates (a reveal, an agent's hit check, an
+inspection) goes through it. The unused `SemanticsNode::transform` is deleted. Publication sets a
+non-zero origin as the AccessKit node's `transform`, which AccessKit applies to the node's own
+bounds and to its descendants, below the root's device-pixel scale. The root's origin stays zero:
+the Web mirror places the root's element at the page's corner and reads no transform there. Below
+the root its `placement`, like every other adapter, composes the transforms.
 
 ### 2. The walk keeps a subtree nothing changed in
 
-Assembly has one form: a walk from the root. `KeptSubtrees`, a table by render node slot beside the
-owner, records what a child of a branching render node contributed: the identities of the nodes it
-formed, in order, whether it bars its earlier siblings, whether each of its nodes has an area and is
-contained, the collection scopes it was reconciled under, and what the result was computed from.
-The next walk takes the nodes from the table, without visiting the subtree, when all of this holds:
+Assembly has one form: a walk from the root. `KeptSubtrees`, a table keyed by the render node's
+generational id beside the owner, records what a child of a branching render node contributed: the
+identities of the nodes it formed, in order, where the space of each lies, whether it bars its
+earlier siblings, and what the result was computed from. The next walk takes the nodes from the
+table, without visiting the subtree, when all of this holds:
 
 - no render node in the subtree was marked since the record. A pass first removes the records of
   each marked node and of its ancestors;
-- the subtree's root was not laid out since (its layout generation), and its position in a lazy host
-  is the recorded one;
-- it is walked under the same assembly context: explicit nodes, merging, a reveal ancestor, blocked
-  actions, and the kinds of clip above it;
+- the subtree's root was not laid out since. Its layout generation says so, which every layout
+  advances, a leaf's included; its lazy host and its index there are the recorded ones;
+- it is walked under the same assembly context: explicit nodes, merging, a reveal ancestor, a control
+  that would take its name, blocked actions;
 - its transform differs from the recorded one by a translation alone;
-- its reach (the union of the unclipped rects and of the inner paint clips in it) stands in the same
-  relation to each clip above it as when it was recorded, and the relation is wholly inside or
-  wholly outside. A subtree a clip cuts, or whose reach equals the clip, is walked.
+- each clip above it leaves the same of it. On each axis the clip either moved with the subtree or
+  covers its reach, then and now; or the clip misses the reach then and now; or it is empty then and
+  now. The reach is what meets the clip: the rects below, down to the next clip that narrows this
+  one, and that clip's own rect. A feed's row of cards, wider than the window, thus keeps its nodes;
+- its nodes are in the arena. A page a modal barrier covered lost them with nothing in it marked.
 
-A subtree is not recorded when something above it may still change its nodes or needs to see into
-it: it holds a fragment that formed no node, a sort key, or a region at its top; or a transparent
-lazy item or an annotation that may join its only control stands above it with no formed node
-between.
+A subtree is neither recorded nor taken while something above it may change its nodes or needs to
+see into it: it holds a fragment that formed no node, a sort key, or a region at its top; or a
+transparent lazy item or an annotation that may join its only control stands above it with no
+formed node between.
 
 The kept nodes stay in the arena under their ids, with their handlers and their mirrors. A walked
-node is formed anew, as today. Records are staged with the pass and join the table when it commits;
-the table is taken out for the time the arena changes, so a panic there leaves none and the next
-pass walks everything.
+node is formed anew, as today. Records are staged with the pass and join the table when it commits.
+The table is taken out for the time the arena changes, so a panic there leaves none and the next
+pass walks everything, and it is emptied when semantics is turned off or the owner is replaced.
+
+One tolerance, 2⁻²⁰ of a logical pixel, decides whether two edges meet, whether a clip leaves
+anything of a rect, and whether a node moved. The walk and the table compare with the same one, so
+rounding does not make them disagree.
 
 ### 3. A mark says that something changed, not what
 
@@ -122,24 +129,47 @@ graft, its containment table and `SemanticsPlan::Graft`.
 
 ### 4. A move goes to the outermost node it moves whole
 
-When a formed node's kept children moved, the displacement most of them share moves the node's own
-origin, and its rect in its own space moves back by as much. A child that moved otherwise (a pinned
-header among rows) gets the difference in its own origin. The displacement is measured from the
-record, never added up frame by frame, and a difference under 2⁻²⁰ of a pixel is none, so rounding
-neither drifts nor republishes. A scrollable's step is thus its own node, which changes anyway since
-it publishes the scroll position; a sliding page is its route's node.
+Each child that was a child of the same node in the last tree says where that node's space would
+have to lie for the child to have stayed put in it: where the child is in the window now, less where
+it was in the node's space. The answer most children give is the node's place. Rows that scrolled
+together all give one answer, whichever frames they were recorded in and whether they were kept or
+walked. A child that moved otherwise (a pinned header among rows) gets the difference in its own
+origin. Without a majority the last answer the count leaves standing is taken, which can cost a
+changed node and never a wrong one. A node no child speaks for keeps the origin it had, and a new
+one starts at its parent's.
+
+Positions come from the record, not from the last frame's position, so rounding does not add up. A
+scrollable's step is its own node, which changes anyway since it publishes the scroll position; a
+sliding page is its route's node.
 
 ### 5. Collections are reconciled over kept nodes
 
-`reconcile_collections` gives a kept subtree that holds a position, a set or a table the scopes of
+`reconcile_collections` gives a kept subtree that declares a position, a set or a table the scopes of
 its place. If they are the recorded ones, its nodes stand and what it withholds from the totals above
-is repeated from the record. If not, the pass walks again with no table.
+is repeated from the record. If not, the pass walks again with no table. The record holds what a
+subtree declared, not what reconciliation left of it.
 
 ### 6. A reshaped tree publishes what changed
 
-An incremental update may add nodes and change children lists. The full publish, which validates the
-rooted shape, stays for a tree with an edge its own operations did not make, an unaddressable node or
-an aliased identity, and for a new adapter.
+An incremental update may add nodes, remove them and change children lists. It resolves focus and
+relations against the tree the adapter holds once the update is applied, so a node it adds can take
+the focus or name another, and the mirror forgets every node and text run no list names any more.
+The full publish, which validates the rooted shape, stays for a tree with an edge its own operations
+did not make, an unaddressable node or an aliased identity, for a changed root, and for a new
+adapter.
+
+### 7. A row that comes into reach is sent
+
+AccessKit leaves out the children past the edge of a node that clips, except the first past each
+edge. It judges that on every read, but tells an adapter only of nodes whose own data changed. The
+AT-SPI adapter registers a node with the desktop when it is told that the node is no longer left out
+(`accesskit_atspi_common`, `adapter.rs:275-293`). A row the step brings into reach has not changed in
+its container's space, so it would be listed and never registered.
+
+Before publication, the owner goes over the children of each clipping node something changed in and
+finds those that came into reach or left it. Such a child publishes its transform 2⁻²⁰ of a pixel
+away from the last one: a change of its data that no reader sees, and the only kind AccessKit's
+model has for this. A child too close to the edge to be sure of is sent each time.
 
 ### Consequences
 
@@ -150,9 +180,11 @@ an aliased identity, and for a new adapter.
 - Good, because the adapters are handed the scrollable and the rows at its edges, not every row.
 - Bad, because the walk always starts at the root, so a mark deep in the tree describes its ancestors
   again.
-- Bad, because the table holds about 160 bytes for each formed node of an eager page.
+- Bad, because the table holds about 200 bytes for each child of a branching render node.
 - Bad, because an eager page still pays a lookup per row: 10 000 rows cost about a millisecond. A
   lazy list has no such rows.
+- Bad, because a list whose item count changes walks the window once, since every row's position is
+  held to the count.
 - Neutral, because on Linux a row that only moved emits no `BoundsChanged` of its own: its container
   does. A client that asks for the extents of the row gets the new ones, since the adapter composes
   the transforms when asked.
@@ -162,14 +194,16 @@ an aliased identity, and for a new adapter.
 ### Confirmation
 
 - In debug builds with the `testing` feature every pass is followed by an assembly without the table,
-  and the two published trees are compared with their transforms resolved: a difference panics and
-  names the node. Every test in the workspace that turns semantics on runs it.
+  and the two trees are compared in window coordinates: a difference panics and names the node. Every
+  test in the workspace that turns semantics on runs it.
 - `crates/flui-rendering/tests/semantics_assembly.rs` holds one case for each condition of §2, with
   the count of described render nodes, and each fails with its condition removed.
 - `crates/flui-widgets/tests/perf.rs` holds the described and delivered nodes of a scrolled frame of
-  the three pages, and `benches/scroll_frame.rs` measures the times.
+  the three pages and of a feed of card rows, and `benches/scroll_frame.rs` measures the times.
 - `crates/flui-semantics/tests/incremental_flush.rs` feeds each incremental update that reshapes the
-  tree to `accesskit_consumer::Tree` and compares it with a full one.
+  tree to `accesskit_consumer::Tree` and compares it with a full one. A handler that registers nodes
+  as the AT-SPI adapter does holds exactly the nodes the filter leaves in, after each step of a
+  scroll.
 
 ## Pros and cons of the options
 

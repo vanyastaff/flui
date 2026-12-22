@@ -4,6 +4,7 @@
 //! tree: slab storage, parent/child links, and the cascading [`SemanticsTree::remove`].
 
 use flui_foundation::SemanticsId;
+use flui_foundation::geometry::{Offset, Rect};
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use slab::Slab;
 use smallvec::SmallVec;
@@ -239,6 +240,14 @@ impl SemanticsTree {
     /// takes it while this holds.
     pub(crate) fn has_aliased_identities(&self) -> bool {
         self.aliased_identities != 0
+    }
+
+    /// Whether every node of the arena publishes under an identity no other
+    /// one has. With edges only the tree's operations made
+    /// ([`Self::has_unchecked_edges`]), the rooted nodes are then a tree an
+    /// adapter can be told of change by change.
+    pub(crate) fn every_node_is_addressable(&self) -> bool {
+        self.aliased_identities == 0 && self.stable_index.len() == self.nodes.len()
     }
 
     /// Whether the nodes in `rooted` publish under distinct stable
@@ -623,19 +632,23 @@ impl SemanticsTree {
             id: node.accessibility_id()?,
             attrs: node.config().attributes(),
             actions: node.config().effective_actions_as_bits(),
+            origin: node.origin(),
             rect: node.rect(),
             clips_children: node.clips_children(),
             children: {
                 // AccessKit requires a child list without repeats; its consumer
-                // panics on one. A repeat is an assembly defect, so the first
-                // occurrence is kept rather than the update made invalid.
+                // panics on one. Only an edge made outside the tree's operations,
+                // or two nodes under one identity, can repeat a child: an
+                // assembly defect, so the first occurrence is kept rather than
+                // the update made invalid.
                 let mut children: SmallVec<[crate::AccessibilityNodeId; 4]> = SmallVec::new();
+                let may_repeat = self.unchecked_edges || self.has_aliased_identities();
                 for id in node
                     .children()
                     .iter()
                     .filter_map(|&child| self.get(child).and_then(SemanticsNode::accessibility_id))
                 {
-                    if children.contains(&id) {
+                    if may_repeat && children.contains(&id) {
                         tracing::error!(?id, "BUG: a semantics node lists one child id twice");
                     } else {
                         children.push(id);
@@ -788,6 +801,136 @@ impl SemanticsTree {
             pending.extend(node.children().iter().rev().copied());
         }
         texts
+    }
+
+    // ========== Coordinates ==========
+
+    /// Where `id`'s coordinate space lies in the window's logical
+    /// coordinates: its origin and its ancestors', added up. Zero for a
+    /// missing id.
+    #[must_use]
+    pub fn window_origin(&self, id: SemanticsId) -> Offset {
+        std::iter::successors(self.get(id), |node| self.get(node.parent()?))
+            .take(self.len())
+            .fold(Offset::ZERO, |sum, node| sum + node.origin())
+    }
+
+    /// `id`'s rect in the window's logical coordinates.
+    #[must_use]
+    pub fn window_rect(&self, id: SemanticsId) -> Option<Rect<f64>> {
+        Some(
+            self.get(id)?
+                .rect()
+                .translate_offset(self.window_origin(id)),
+        )
+    }
+
+    /// `id`'s unclipped rect, which a reveal scrolls to, in the window's
+    /// logical coordinates.
+    #[must_use]
+    pub fn window_reveal_rect(&self, id: SemanticsId) -> Option<Rect<f64>> {
+        Some(
+            self.get(id)?
+                .reveal_rect()
+                .translate_offset(self.window_origin(id)),
+        )
+    }
+
+    /// Where a pointer reaches `id`, in the window's logical coordinates, when
+    /// that is less than its rect.
+    pub(crate) fn window_hit_rects(&self, id: SemanticsId) -> Option<Vec<Rect<f64>>> {
+        let rects = self.get(id)?.hit_rects()?;
+        let origin = self.window_origin(id);
+        Some(
+            rects
+                .iter()
+                .map(|rect| rect.translate_offset(origin))
+                .collect(),
+        )
+    }
+
+    /// Moves `id`'s coordinate space ([`SemanticsNode::set_origin`]); the
+    /// origin it already has changes nothing.
+    pub fn set_origin(&mut self, id: SemanticsId, origin: Offset) {
+        if self.get(id).is_some_and(|node| node.origin() != origin)
+            && let Some(node) = self.node_mut_internal(id)
+        {
+            node.set_origin(origin);
+        }
+    }
+
+    // ========== Replacing a tree around the subtrees it keeps ==========
+
+    /// Takes every node out but `kept` and what lies below them, and leaves
+    /// the tree without a root: each kept node stays under its id, with no
+    /// parent, for [`Self::insert_over`] to put under a new one. The kept
+    /// nodes are disjoint subtrees of the root's.
+    ///
+    /// The nodes taken out are the caller's to drop, since dropping one runs
+    /// its handlers' destructors.
+    pub fn take_all_but(&mut self, kept: &[SemanticsId]) -> Vec<SemanticsNode> {
+        self.memberships.get_mut().clear();
+        if kept.is_empty() {
+            let taken: Vec<SemanticsNode> = self.nodes.drain().collect();
+            self.removed_stable.extend(
+                taken
+                    .iter()
+                    .filter_map(SemanticsNode::accessibility_id)
+                    .map(AccessibilityNodeId::as_u64),
+            );
+            self.clear();
+            return taken;
+        }
+        for &id in kept {
+            if let Some(node) = self.nodes.get_mut(id.get() - 1) {
+                node.set_parent(None);
+            }
+        }
+        let mut taken = Vec::new();
+        let mut pending: Vec<SemanticsId> = self.root.take().into_iter().collect();
+        while let Some(id) = pending.pop() {
+            let Some(node) = self.nodes.try_remove(id.get() - 1) else {
+                continue;
+            };
+            self.dirty.remove(&id);
+            if let Some(stable) = node.accessibility_id() {
+                self.forget_stable(stable.as_u64(), id);
+            }
+            // Only a kept node has lost its parent.
+            pending.extend(
+                node.children()
+                    .iter()
+                    .copied()
+                    .filter(|&child| self.parent(child).is_some()),
+            );
+            taken.push(node);
+        }
+        taken
+    }
+
+    /// Inserts `node`, which has no links yet, as the parent of `children`,
+    /// in the order given.
+    ///
+    /// A child is as dirty as it was: nothing it publishes names its parent.
+    /// One that is missing or already has a parent is left out, with a
+    /// warning.
+    pub fn insert_over(&mut self, node: SemanticsNode, children: &[SemanticsId]) -> SemanticsId {
+        let id = self.insert(node);
+        let mut listed = Vec::with_capacity(children.len());
+        for &child in children {
+            match self.nodes.get_mut(child.get() - 1) {
+                Some(node) if node.parent().is_none() && child != id => {
+                    node.set_parent(Some(id));
+                    listed.push(child);
+                }
+                _ => tracing::warn!(
+                    ?child,
+                    "SemanticsTree::insert_over left out a child that is missing or has a parent"
+                ),
+            }
+        }
+        self.nodes[id.get() - 1].set_children(listed);
+        id
     }
 
     // ========== Dirty Tracking ==========
