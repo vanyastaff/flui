@@ -168,8 +168,8 @@ mod cases {
                 a_window_shows_its_icon_at_the_sizes_the_compositor_prefers,
             ),
             (
-                "a_compositor_without_icons_leaves_the_window_its_desktop_entrys",
-                a_compositor_without_icons_leaves_the_window_its_desktop_entrys,
+                "a_compositor_without_icons_leaves_the_desktop_files_icon",
+                a_compositor_without_icons_leaves_the_desktop_files_icon,
             ),
         ]
         .into_iter()
@@ -559,7 +559,7 @@ mod cases {
     /// A compositor that takes no icons (`xdg-toplevel-icon`) shows its desktop
     /// entry's: a window with one opens all the same, says it cannot set it,
     /// and refuses to.
-    fn a_compositor_without_icons_leaves_the_window_its_desktop_entrys() {
+    fn a_compositor_without_icons_leaves_the_desktop_files_icon() {
         let icon = picture(32, [255; 4]);
         let session = Session::open(
             Offer::default(),
