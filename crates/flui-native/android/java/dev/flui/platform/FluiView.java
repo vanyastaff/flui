@@ -245,8 +245,8 @@ public final class FluiView extends View {
      * is. The manager is asked now rather than the notice believed, so a
      * notice that arrives after the state moved on cannot end the tree of a
      * service still running, nor start one for a service gone. The native
-     * side builds the tree only while one is enabled, starting it with a
-     * service's first question to the node provider. Touch exploration alone
+     * side builds the tree from the report on, so that a service's first
+     * question to the node provider finds it. Touch exploration alone
      * is not asked: other services read the tree without it.
      */
     void servicesChanged() {

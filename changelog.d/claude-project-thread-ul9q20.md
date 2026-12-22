@@ -11,3 +11,6 @@
 - **`flui-cli`**: an Android application whose `display_name` starts with `?` or `@`, or holds a
   backslash, is shown by that name; `aapt2` read it as a resource reference and refused the build,
   or as an escape.
+- **`flui-native`**: on Android the accessibility tree is built as soon as a service is enabled. It
+  was built only after a service's first question, whose answer was an empty window, so a reader
+  that asks once and leaves, as `uiautomator dump` does, could miss an application's widgets.
