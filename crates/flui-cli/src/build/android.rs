@@ -322,11 +322,9 @@ fn scene_push_commands(
 
 impl AndroidBuilder {
     /// Refuse a build of `packages` with `profile` for `abis` that cannot run
-    /// here, before
-    /// anything compiles: no `cargo ndk`, no JDK for `apksigner` (or, for an app
-    /// bundle, no `jarsigner`), no Rust
-    /// target for an ABI, a version with no `versionCode`, a key that cannot
-    /// sign.
+    /// here, before anything compiles: no `cargo ndk`, no JDK for `apksigner`
+    /// (or, for an app bundle, no `jarsigner`), no Rust target for an ABI, a
+    /// version with no `versionCode`, a key that cannot sign.
     ///
     /// # Errors
     ///

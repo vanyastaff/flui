@@ -18,9 +18,9 @@
 //! 4. The JDK's `jarsigner` signs with the key the APK is signed with:
 //!    `apksigner` takes no bundle.
 //!
-//! The two messages are written field by field ([`Message`]): together they set
-//! seven fields of Google's schemas (`config.proto`, `files.proto` and
-//! `targeting.proto` of [bundletool](https://github.com/google/bundletool)).
+//! The two messages are written field by field ([`Message`]), after Google's
+//! schemas (`config.proto`, `files.proto` and `targeting.proto` of
+//! [bundletool](https://github.com/google/bundletool)).
 //! `the_messages_are_the_bytes_bundletool_writes` holds them to the bytes
 //! `bundletool build-bundle` writes for the same module.
 
