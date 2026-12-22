@@ -384,6 +384,7 @@ impl Fixture {
                 | Fault::DisclaimsPresentation
                 | Fault::HidesWhenMinimized
                 | Fault::DropsFactsWithABadReport
+                | Fault::PublishesNoGrab { .. }
                 | Fault::RepublishesOnEveryRead),
             ) => Rc::new(Faulty::new(Rc::clone(&model) as _, fault, Rc::clone(&kept))),
             _ => Rc::clone(&model) as _,

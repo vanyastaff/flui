@@ -653,13 +653,13 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - The likely shape is a third dialect of the CLI's `BrowserLink` once `safaridriver` serves WebDriver BiDi, or one over classic WebDriver that polls the page for its lines.
 - The check is `flui run --agent` in Safari on macOS, `flui mcp` reading the app and acting on it, and a reload reconnecting.
 
-### The driver agent cannot reach an app in the iOS Simulator
+### `flui run` reaches no iOS device
 
-> **Environments:** iOS · **Who it hurts:** Agents and tests that drive a FLUI app on iOS · **Parity:** none yet (the driver agent has no row)
+> **Environments:** iOS · **Who it hurts:** Agents, tests and developers that run a FLUI app on an iPhone or iPad · **Parity:** none yet (the driver agent has no row)
 
-- `flui run --device <simulator>` builds the app, installs it and launches it once through `simctl`, and hands it no agent endpoint or launch token, so `flui run --agent` on a Simulator is refused, naming this entry. The nightly iOS run of the counter scenario (`an_agent_presses_the_counter_on_a_live_device`) fails as this entry.
-- `flui-driver`'s iOS Simulator lane takes that shape (`lane::ios_simulator::launch`): the Simulator shares the Mac's file system, so the lane hands the app a Unix socket in a private directory of the host and its token as `SIMCTL_CHILD_` values of `simctl launch`, and the iOS runner serves the agent from them (`install_from_launch`). No Simulator has run it yet ([its own entry](#the-drivers-ios-simulator-lane-sends-no-input-and-has-not-read-a-simulator)), and the CLI starts no app through it. A device needs a transport of its own (a forwarded port, as on Android).
-- The check is the counter scenario passing on a Simulator, then on a device.
+- `flui run --device` takes an iOS Simulator and no device. On a Simulator, which shares the Mac's file system, `--agent` hands the app a Unix socket of the host and its token as `SIMCTL_CHILD_` values of `simctl launch`, and the nightly counter scenario (`an_agent_presses_the_counter_on_a_live_device`) presses the button through it. A device shares no file system: installing and launching go through `xcrun devicectl`, and the agent needs a transport of its own (a forwarded port, as on Android).
+- A Simulator run builds and launches the application once: an edit does not reach it, and `flui_reload` answers `not_supported` (ADR-0394 §6).
+- The check is the counter scenario passing on a device.
 
 ### The driver's iOS Simulator lane sends no input and has not read a Simulator
 

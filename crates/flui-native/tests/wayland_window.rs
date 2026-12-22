@@ -1167,14 +1167,12 @@ mod optional {
          the token back"
         );
         let came_forward = activated(fixture.window.as_ref());
-        if covered {
-            // The token names no user input (the test gives none), so the
-            // compositor is asked for the user's attention, never the focus.
-            assert!(
-                !came_forward,
-                "an activation with no user input behind it took the focus from the window in front"
-            );
-        } else {
+        // Whether the window comes forward is the compositor's rule, so it is
+        // told and not checked. The test gives no user input, and the token
+        // names the one thing the seats report, the focus the covering window
+        // took: sway and Mutter leave the window behind, KWin lets the
+        // application that has the focus hand it to another of its windows.
+        if !covered {
             Optional::Seat.missing(
                 case,
                 "no window is activated, so the token was not asked from behind a cover",
