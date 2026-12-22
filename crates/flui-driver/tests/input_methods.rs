@@ -13,12 +13,15 @@ use std::time::{Duration, Instant};
 use flui_driver::os_input::OsDevice;
 use flui_driver::{Driver, Locator, expect};
 
+use crate::input_method_recording::recorded;
 use crate::linux_desktop::{
     Children, Desktop, PATIENCE, available, certify, give_keyboard, press_keys,
 };
 
 /// An input method on a [`Desktop`], ended with it.
 struct InputMethod {
+    /// Its name and version, and the engine it composes with.
+    is: String,
     /// What names it in an application's environment.
     env: Vec<(&'static str, OsString)>,
     /// What the field shows while "nihao" is composed, and "ni".
@@ -94,6 +97,7 @@ fn ibus(desktop: &Desktop) -> InputMethod {
     }
     desktop.activation_env("IBUS_ADDRESS_FILE", &address.display().to_string());
     InputMethod {
+        is: format!("{} with libpinyin", ibus(&["version"])),
         env: vec![("XMODIFIERS", "@im=ibus".into())],
         composing: ["你好", "你"],
         _process: process,
@@ -122,7 +126,13 @@ fn fcitx5(desktop: &Desktop) -> InputMethod {
         assert!(Instant::now() < deadline, "Fcitx5 did not come up");
         std::thread::sleep(Duration::from_millis(50));
     }
+    let version = Command::new("fcitx5")
+        .arg("--version")
+        .output()
+        .expect("`fcitx5` runs");
+    let version = String::from_utf8_lossy(&version.stdout);
     InputMethod {
+        is: format!("Fcitx5 {} with its Pinyin engine", version.trim()),
         env: vec![("XMODIFIERS", "@im=fcitx".into())],
         composing: ["ni hao", "ni"],
         _process: process,
@@ -140,10 +150,18 @@ fn value_is(driver: &mut Driver, field: &str, value: &str, why: &str) {
     .unwrap_or_else(|error| panic!("{why}: {error}"));
 }
 
-/// A person writes Chinese in the message: composes, corrects, commits, breaks the line, gives up,
-/// takes the letters as they are, picks a candidate in the middle of a line, and leaves the field
-/// while composing.
-fn writes_chinese(program: &str, input_method: fn(&Desktop) -> InputMethod) {
+fn tap(driver: &mut Driver, field: &str) {
+    driver
+        .main_window()
+        .expect("a window")
+        .locate(Locator::identifier(field))
+        .tap()
+        .expect("a click on the field");
+}
+
+/// The form written in through `program`, and what it did recorded as `recording`. Skipped where
+/// `program` is not installed, which fails where `FLUI_REQUIRE_INPUT_METHODS` is set.
+fn chinese_is_written(program: &str, recording: &str, input_method: fn(&Desktop) -> InputMethod) {
     if !available(program) {
         assert!(
             std::env::var_os("FLUI_REQUIRE_INPUT_METHODS").is_none(),
@@ -160,16 +178,32 @@ fn writes_chinese(program: &str, input_method: fn(&Desktop) -> InputMethod) {
     value_is(&mut driver, "message", "", "the form shows");
     give_keyboard(&desktop.display);
     certify(&mut driver, program, &[OsDevice::Keyboard, OsDevice::Mouse]);
-    let tap = |driver: &mut Driver, field: &str| {
+    // The name has the focus as the form opens. It is left before the recording begins, which
+    // holds the whole of each field it is to replay.
+    press_keys(&mut driver, &["Tab", "Tab", "Tab"]);
+    expect(
         driver
             .main_window()
             .expect("a window")
-            .locate(Locator::identifier(field))
-            .tap()
-            .expect("a click on the field");
-    };
-    tap(&mut driver, "message");
-    let [nihao, ni] = method.composing;
+            .locate(Locator::identifier("updates")),
+    )
+    .to_be_focused()
+    .expect("the button takes the focus");
+    let [_, ni] = method.composing;
+    recorded(
+        &mut driver,
+        recording,
+        &method.is,
+        &[&format!("你好\nn你好{ni}i"), "你好"],
+        |driver| write_chinese(driver, program, method.composing),
+    );
+}
+
+/// A person writes Chinese in the message: composes, corrects, commits, breaks the line, gives up,
+/// takes the letters as they are, picks a candidate in the middle of a line, and leaves the field
+/// while composing.
+fn write_chinese(driver: &mut Driver, program: &str, [nihao, ni]: [&str; 2]) {
+    tap(driver, "message");
     for (keys, value, why) in [
         (&["n", "i", "h", "a", "o"][..], nihao.to_owned(), "composes"),
         (
@@ -194,19 +228,14 @@ fn writes_chinese(program: &str, input_method: fn(&Desktop) -> InputMethod) {
             "composes once more",
         ),
     ] {
-        press_keys(&mut driver, keys);
-        value_is(&mut driver, "message", &value, &format!("{program} {why}"));
+        press_keys(driver, keys);
+        value_is(driver, "message", &value, &format!("{program} {why}"));
     }
-    tap(&mut driver, "name");
-    press_keys(&mut driver, &["n", "i", "h", "a", "o", " "]);
+    tap(driver, "name");
+    press_keys(driver, &["n", "i", "h", "a", "o", " "]);
+    value_is(driver, "name", "你好", "the next field composes its own");
     value_is(
-        &mut driver,
-        "name",
-        "你好",
-        "the next field composes its own",
-    );
-    value_is(
-        &mut driver,
+        driver,
         "message",
         &format!("你好\nn你好{ni}i"),
         "what was composed stays in the field left, once",
@@ -215,10 +244,10 @@ fn writes_chinese(program: &str, input_method: fn(&Desktop) -> InputMethod) {
 
 #[test]
 fn chinese_is_written_through_ibus() {
-    writes_chinese("ibus-daemon", ibus);
+    chinese_is_written("ibus-daemon", "x11_ibus_pinyin", ibus);
 }
 
 #[test]
 fn chinese_is_written_through_fcitx5() {
-    writes_chinese("fcitx5", fcitx5);
+    chinese_is_written("fcitx5", "x11_fcitx5_pinyin", fcitx5);
 }
