@@ -451,6 +451,22 @@ fn text_rewrap_contract() {
                 tr::a_layout_broken_again_lays_out_what_a_fresh_one_does,
             ),
             (
+                "a_width_that_moves_no_line_breaks_nothing",
+                tr::a_width_that_moves_no_line_breaks_nothing,
+            ),
+            (
+                "a_dragged_layout_lays_out_what_a_fresh_one_does",
+                tr::a_dragged_layout_lays_out_what_a_fresh_one_does,
+            ),
+            (
+                "a_space_at_the_end_is_measured_at_every_width",
+                tr::a_space_at_the_end_is_measured_at_every_width,
+            ),
+            (
+                "a_kept_layout_moved_to_a_wider_box_paints_in_it",
+                tr::a_kept_layout_moved_to_a_wider_box_paints_in_it,
+            ),
+            (
                 "a_recoloured_layout_broken_again_paints_its_new_colours",
                 tr::a_recoloured_layout_broken_again_paints_its_new_colours,
             ),

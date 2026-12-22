@@ -10,7 +10,8 @@
 //! line; the width, the alignment and the line limit are therefore part of the
 //! key, and a paragraph laid out at another width is not found here: the
 //! painter that laid it out breaks its own shaping into lines again instead
-//! (`TextContext::relayout_measured`), as Skia does. The entry
+//! (`TextContext::relayout_measured`), as Skia does, or keeps its lines where
+//! the width moves none (`stable_widths`). The entry
 //! also keeps the paragraph its first painter built for the display list, which
 //! the later painters share.
 //!
@@ -112,7 +113,7 @@ pub(super) struct KeptShaping {
     shaping: Shaping,
     /// The paragraph built from the shaping for paint, over the root colour
     /// it was built for: a later layout with the shaped run colours under that
-    /// root shares it instead of collecting the glyphs again.
+    /// root, in a box as wide, shares it instead of collecting the glyphs again.
     painted: OnceLock<Painted>,
 }
 
@@ -176,18 +177,19 @@ impl HeldShaping {
     }
 
     /// The paragraph a kept shaping was first painted as, when that was under
-    /// `root`; otherwise the one `paint` builds, which a kept shaping not yet
-    /// painted remembers.
+    /// `root` in a box `width` wide; otherwise the one `paint` builds, which a
+    /// kept shaping not yet painted remembers.
     pub(super) fn painted(
         &self,
         root: Option<Color>,
+        width: f64,
         paint: impl FnOnce() -> ShapedParagraph,
     ) -> Arc<ShapedParagraph> {
         let Self::Shared(kept) = self else {
             return Arc::new(paint());
         };
         if let Some(painted) = kept.painted.get() {
-            if painted.root == root {
+            if painted.root == root && painted.paragraph.size().width == width {
                 return Arc::clone(&painted.paragraph);
             }
             return Arc::new(paint());

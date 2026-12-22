@@ -1,0 +1,273 @@
+//! The widths a paragraph can be broken at with every line ending where it
+//! ends now.
+//!
+//! A resize gives a paragraph a new width each frame, and most of those widths
+//! end every line where the last one did. Finding that out from Parley costs
+//! more than walking the lines: each `Layout::break_lines` starts a `Reshaper`
+//! of its own, which reads the face and builds its shape plan again at the
+//! first line edge the font kerns across (nearly every wrapped line in a face
+//! that kerns spaces, as Roboto does), and no public call takes one to reuse.
+//! So the breaking that moves the lines also finds how far the width can go on
+//! before they move again, and a width in that range breaks nothing.
+//!
+//! One range describes it because the breaker is greedy. A line ends at the
+//! last opportunity before the first cluster past the width, so its end only
+//! moves forward as the width grows, and two widths that end it at one place
+//! end it there at every width between them. Both bounds are widths the
+//! breaker was run at, so they hold whatever reshaping does to a line's edges.
+//!
+//! The search pays for itself only in a drag, so it looks the way the width
+//! moved and stops at the first line that moves before the width a drag at that
+//! speed comes to next.
+
+use parley::Layout;
+use parley::layout::{BreakLines, BreakReason, BreakerState, LineBreakData, YieldData};
+
+use super::shape::SpanBrush;
+
+/// How far past the width it broke at [`break_lines`] looks, in ems: a word or
+/// so, which a drag crosses in several frames.
+const REACH_EMS: f32 = 4.0;
+
+/// The same where a word is cut to fit: about a character, where the next one
+/// fits.
+const CHARACTER_EMS: f32 = 0.5;
+
+/// How near a bound comes to the width where a line moves, in ems: a quarter
+/// of a pixel at 16 px.
+const TOLERANCE_EMS: f32 = 1.0 / 64.0;
+
+/// The widths tried at most for the bound of one line.
+const MAX_PROBES: u8 = 8;
+
+/// The least part of the way left to the drag's next width that a try goes by
+/// what the last one measured; where that is less, it goes half of the way.
+const LEAST_STRIDE: f32 = 0.125;
+
+/// The width a paragraph is laid out at, and the closed range of widths around
+/// it that break the same lines, all in logical pixels.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct StableWidths {
+    current: f32,
+    min: f32,
+    max: f32,
+}
+
+impl StableWidths {
+    /// What `layout` shows of a breaking at `width` with nothing tried: a line
+    /// that ends its text or at a hard break is the same at every wider width,
+    /// unless it ends in spaces that did not fit.
+    pub(super) fn of(layout: &Layout<SpanBrush>, width: f32) -> Self {
+        let widens = |line: parley::layout::Line<'_, SpanBrush>| {
+            is_wrapped(line.break_reason()) || line.metrics().hanging_advance > 0.0
+        };
+        Self {
+            current: width,
+            min: width,
+            max: if layout.lines().any(widens) {
+                width
+            } else {
+                f32::INFINITY
+            },
+        }
+    }
+
+    /// Moves to `width` when breaking there ends every line where it ends now;
+    /// `false`, with nothing changed, when it may not.
+    pub(super) fn move_to(&mut self, width: f32) -> bool {
+        let holds = self.min <= width && width <= self.max;
+        if holds {
+            self.current = width;
+        }
+        holds
+    }
+}
+
+/// Breaks `layout`, laid out at `before`, into lines at `width`, as
+/// `Layout::break_all_lines` does, and finds how far the width can go on the
+/// same way with the lines as they are. `em` is the paragraph's font size, the
+/// scale it looks at.
+pub(super) fn break_lines(
+    layout: &mut Layout<SpanBrush>,
+    before: StableWidths,
+    width: f32,
+    em: f32,
+) -> StableWidths {
+    let step = width - before.current;
+    let search = Search {
+        width,
+        next: width + step,
+        tolerance: em * TOLERANCE_EMS,
+    };
+    let grows = step > 0.0;
+    let cuts_a_word = layout
+        .lines()
+        .any(|line| line.break_reason() == BreakReason::Emergency);
+    let reach = em
+        * if cuts_a_word {
+            CHARACTER_EMS
+        } else {
+            REACH_EMS
+        };
+    // The farthest width known to break every line so far as `width` does, or
+    // `None` once one is known to move before the drag's next width.
+    let mut bound = (step.abs() <= reach).then_some(if grows { width + reach } else { 0.0 });
+    let mut breaker = LineBreaker {
+        lines: layout.break_lines(),
+        line_start: BreakerState::default(),
+    };
+    loop {
+        if bound.is_some() {
+            breaker.save_line_start();
+        }
+        let Some(line) = breaker.break_at(width) else {
+            break;
+        };
+        if let Some(far) = bound {
+            bound = match grows {
+                // Spaces that end a text hang by what the width leaves of them.
+                true if !is_wrapped(line.reason) => (line.hanging <= 0.0).then_some(far),
+                true => breaker.widest_same(line, &search, far),
+                false => breaker.narrowest_same(line, &search, far),
+            };
+        }
+    }
+    breaker.finish(width);
+    let mut stable = StableWidths::of(layout, width);
+    match bound {
+        Some(far) if grows => stable.max = stable.max.max(far),
+        Some(far) => stable.min = far,
+        None => {}
+    }
+    stable
+}
+
+fn is_wrapped(reason: BreakReason) -> bool {
+    matches!(reason, BreakReason::Regular | BreakReason::Emergency)
+}
+
+/// What a line's bound is looked for with.
+struct Search {
+    /// The width the lines are broken at.
+    width: f32,
+    /// The width that comes next if it goes on as it moved last: a bound short
+    /// of it saves nothing.
+    next: f32,
+    tolerance: f32,
+}
+
+/// Where a line ends. A line's start and the advance to its end name the end:
+/// two opportunities at one advance fit at the same widths, and the breaker
+/// takes the later one at each.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct LineEnd {
+    reason: BreakReason,
+    advance: f32,
+    hanging: f32,
+}
+
+impl LineEnd {
+    fn of(line: &LineBreakData) -> Self {
+        Self {
+            reason: line.reason,
+            advance: line.metrics.advance,
+            hanging: line.metrics.hanging_advance,
+        }
+    }
+
+    /// The width the line needs: its trailing whitespace hangs past it.
+    fn visible(self) -> f32 {
+        self.advance - self.hanging
+    }
+}
+
+/// Parley's breaker with the start of a line saved, to break that line again at
+/// another width.
+struct LineBreaker<'a> {
+    lines: BreakLines<'a, SpanBrush>,
+    line_start: BreakerState,
+}
+
+impl LineBreaker<'_> {
+    /// Saves where the next line starts, for [`break_again`](Self::break_again).
+    fn save_line_start(&mut self) {
+        self.line_start.clone_from(self.lines.state());
+    }
+
+    /// Breaks the last line again from its saved start, at `other`, which leaves the
+    /// line `other` breaks in its place.
+    fn break_again(&mut self, other: f32) -> Option<LineEnd> {
+        // The state the breaker gives up holds the saved one, so breaking a
+        // line again allocates nothing.
+        let mut state = std::mem::take(self.lines.state_mut());
+        state.clone_from(&self.line_start);
+        self.lines.revert_to(state);
+        self.break_at(other)
+    }
+
+    /// The widest width up to `limit` found to end the last line at `line`;
+    /// `None` when the line moves before the next width.
+    fn widest_same(&mut self, line: LineEnd, search: &Search, limit: f32) -> Option<f32> {
+        if limit < search.next {
+            return None;
+        }
+        let mut wide = limit;
+        for _ in 0..MAX_PROBES {
+            let wider = self.break_again(wide)?;
+            if wider == line {
+                self.lines.set_prior_line_width(search.width);
+                return Some(wide);
+            }
+            // Just too narrow for the line that width broke, or half way where
+            // that is hardly nearer: short words, or spaces that end the text.
+            let left = wide - search.next;
+            let narrower = wide.min(wider.visible()) - search.tolerance;
+            wide = if wide - narrower < left * LEAST_STRIDE {
+                search.next + left / 2.0
+            } else {
+                narrower
+            };
+            if wide < search.next || left < search.tolerance {
+                break;
+            }
+        }
+        self.break_again(search.width);
+        None
+    }
+
+    /// The narrowest width down to `limit` found to end the last line at
+    /// `line`; `None` when the line moves before the next width.
+    fn narrowest_same(&mut self, line: LineEnd, search: &Search, limit: f32) -> Option<f32> {
+        let narrow = limit.max(line.visible() + search.tolerance);
+        if narrow > search.next {
+            return None;
+        }
+        if self.break_again(narrow) == Some(line) {
+            self.lines.set_prior_line_width(search.width);
+            return Some(narrow);
+        }
+        self.break_again(search.width);
+        None
+    }
+
+    /// Ends the breaking, which was at `width` whatever its last try was at.
+    fn finish(mut self, width: f32) {
+        self.lines.state_mut().set_layout_max_advance(width);
+        self.lines.finish();
+    }
+
+    /// Breaks the next line at `width`; `None` after the last one.
+    fn break_at(&mut self, width: f32) -> Option<LineEnd> {
+        let state = self.lines.state_mut();
+        state.set_layout_max_advance(width);
+        state.set_line_max_advance(width);
+        loop {
+            match self.lines.break_next()? {
+                YieldData::LineBreak(line) => return Some(LineEnd::of(&line)),
+                // No line is given a height, and no paragraph holds a floated
+                // box; Parley's own `break_remaining` passes both by.
+                YieldData::MaxHeightExceeded(_) | YieldData::FloatedBox(_) => {}
+            }
+        }
+    }
+}
