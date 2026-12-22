@@ -25,6 +25,10 @@ fn main() {
 }
 
 #[cfg(target_os = "macos")]
+#[path = "appkit_window/application.rs"]
+mod application;
+
+#[cfg(target_os = "macos")]
 mod cases {
     use std::rc::Rc;
     use std::time::{Duration, Instant};
@@ -45,7 +49,21 @@ mod cases {
         NSVisualEffectView, NSWindow, NSWindowOcclusionState,
     };
 
+    use super::application;
+
     pub(super) const CASES: &[(&str, fn())] = &[
+        (
+            "a_quit_is_asked_of_the_application_and_ends_the_loop_on_its_consent",
+            application::a_quit_is_asked_of_the_application_and_ends_the_loop_on_its_consent,
+        ),
+        (
+            "a_link_reaches_the_running_application",
+            application::a_link_reaches_the_running_application,
+        ),
+        (
+            "a_document_reaches_the_running_application",
+            application::a_document_reaches_the_running_application,
+        ),
         ("the_appkit_window_conforms", the_appkit_window_conforms),
         (
             "a_window_zoomed_before_full_screen_returns_to_normal",
