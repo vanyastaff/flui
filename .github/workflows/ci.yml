@@ -1,9 +1,9 @@
 name: CI
 
 # Runtime CI runs on Linux. A pull request that compiles anything runs the
-# Linux gate (clippy, test); main, the merge queue and a manual run add every
-# other check: the nested, feature-gated and compile-fail suites, rustdoc,
-# wasm32, the platform typechecks, the sizes, miri (ADR-0375); perf.yml holds
+# Linux gate (clippy, test, doc); main, the merge queue and a manual run add every
+# other check: the nested, feature-gated and compile-fail suites, wasm32,
+# the platform typechecks, the sizes, miri (ADR-0375, ADR-0483); perf.yml holds
 # the perf baselines on request. This
 # workflow compiles no other target for a pull request: what a change breaks there
 # shows on main, and nightly-platforms.yml runs each host's suites.
@@ -537,7 +537,7 @@ jobs:
   # clippy — workspace lint with -D warnings. Split out of `checks` so it runs
   # in PARALLEL with test/doc instead of gating them: clippy
   # compiles the whole workspace (minutes); the rest of `checks` is seconds.
-  # The pull-request gate (clippy, test) waits for `plan` alone,
+  # The pull-request gate (clippy, test, doc) waits for `plan` alone,
   # beside `checks`: a pull request `checks` fails is pushed again, which
   # cancels the run, and `ci` is red for it either way.
   # ─────────────────────────────────────────────────────────────────────────
@@ -630,7 +630,7 @@ jobs:
     #                             nextest's count partition
     #   native                    flui-native's suites, and on main the link
     #                             of every example and bench
-    #   gpu                       the GPU readbacks
+    #   gpu                       flui-engine's unit tests and the GPU readbacks
     # The perf scenarios run in perf.yml, on request only.
     strategy:
       fail-fast: false
@@ -792,7 +792,8 @@ jobs:
       # process, so a test that mutates a genuinely process-global resource
       # needs a lock scoped to its module (AGENTS.md). The perf binaries run
       # only in perf.yml, on request (ADR-0396 §2), and a pull request leaves
-      # out the driver's `x11_desktop::` cases, which main runs. The two
+      # out the driver's `x11_desktop::` cases, which main runs. The binaries the
+      # `gpu` part runs whole are left to it. The two
       # parts split what is left by nextest's count partition.
       - name: cargo nextest run (the workspace but flui-native)
         if: startsWith(matrix.part, 'workspace-')
@@ -801,7 +802,8 @@ jobs:
           LANE: ${{ needs.plan.outputs.lane }}
         run: |
           set -euo pipefail
-          left_out='group(nested-cargo) | group(trybuild) | binary(perf) | binary_id(flui-engine::golden)'
+          left_out='group(nested-cargo) | group(trybuild) | binary(perf)'
+          left_out="$left_out | binary_id(flui-engine) | binary_id(flui-engine::golden) | binary_id(flui-engine::painter_warm_path_allocation)"
           if [ "$LANE" != full ]; then
             left_out="$left_out | (binary_id(flui-driver::driver_it) & test(/^x11_desktop::/))"
           fi
@@ -880,9 +882,10 @@ jobs:
       # adapter), then the facade's
       # composited-layer, image-paint and sliver-clip readbacks, which need
       # the render pipeline and the headless renderer together and are
-      # `#[ignore]`d in runs without an adapter. One test at a time: each
-      # builds its own `wgpu::Device`, and a software rasterizer serializes
-      # submission. `FLUI_READBACK_DUMP_DIR` keeps each frame a readback
+      # `#[ignore]`d in runs without an adapter. Several at a time, each on a
+      # device of its own: a test keeps about one core busy, and one at a time the
+      # engine's take 35 minutes (the group `gpu-readback` in
+      # .config/nextest.toml). `FLUI_READBACK_DUMP_DIR` keeps each frame a readback
       # helper reads, which the upload below takes when a step fails.
       - name: GPU readbacks on Vulkan
         if: matrix.part == 'gpu'
@@ -892,11 +895,11 @@ jobs:
           FLUI_READBACK_DUMP_DIR: ${{ runner.temp }}/readback-frames/vulkan
         run: |
           cargo nextest run -p flui-engine --features testing --lib --test painter_warm_path_allocation \
-            --locked --no-fail-fast --test-threads 1
+            --locked --no-fail-fast
           cargo nextest run -p flui-engine --features testing --test engine_it \
-            -E 'test(/^thin_shape_coverage::/)' --locked --no-fail-fast --test-threads 1
+            -E 'test(/^thin_shape_coverage::/)' --locked --no-fail-fast
           cargo nextest run -p flui --no-default-features --run-ignored all \
-            --test facade_it -E 'test(/^(composited_layer_update_readback::|focus_ring_readback::|image_paint_readback::|sliver_clip_readback::sliver_clip_readbacks$)/)' --locked --no-fail-fast --test-threads 1
+            --test facade_it -E 'test(/^(composited_layer_update_readback::|focus_ring_readback::|image_paint_readback::|sliver_clip_readback::sliver_clip_readbacks$)/)' --locked --no-fail-fast
 
       # The goldens on the canonical adapter of ADR-0400 §6: lavapipe
       # on Vulkan with one rasteriser thread and a 256-bit vector width, held
@@ -938,9 +941,9 @@ jobs:
           FLUI_READBACK_DUMP_DIR: ${{ runner.temp }}/readback-frames/gl
         run: |
           cargo nextest run -p flui-engine --features testing --lib --test painter_warm_path_allocation \
-            --locked --no-fail-fast --test-threads 1
+            --locked --no-fail-fast
           cargo nextest run -p flui --no-default-features --run-ignored all \
-            --test facade_it -E 'test(/^(composited_layer_update_readback::|focus_ring_readback::|image_paint_readback::|sliver_clip_readback::sliver_clip_readbacks$)/)' --locked --no-fail-fast --test-threads 1
+            --test facade_it -E 'test(/^(composited_layer_update_readback::|focus_ring_readback::|image_paint_readback::|sliver_clip_readback::sliver_clip_readbacks$)/)' --locked --no-fail-fast
 
       # The frames the readback steps kept and the golden images of a frame
       # that differed or could not be verified, per step.
@@ -1223,30 +1226,27 @@ jobs:
           retention-days: 7
 
   # ─────────────────────────────────────────────────────────────────────────
-  # doc — RUSTDOCFLAGS=-D warnings enforces zero new doc warnings. Gated on
-  # `checks`. Ubuntu only — docs are platform-agnostic.
-  #
-  # The workspace has no rustdoc warning (intra-doc-link qualifications,
-  # HTML-tag escaping of bare generics, private-leak rewrites, bare-URL
-  # autolink conversions), and a new one turns main red: the job runs on
-  # main only (ADR-0370).
+  # doc: every crate's documentation with private items, warnings denied. No
+  # lint of rustc or clippy reads an intra-doc link, and a rename breaks the
+  # ones that name the old path, so pull requests run it too (ADR-0483).
+  # Linux only: the documentation is the same on every host.
   # ─────────────────────────────────────────────────────────────────────────
   doc:
     name: doc
-    needs: [checks, plan]
-    if: needs.plan.outputs.lane == 'full'
+    needs: [plan]
+    if: contains(fromJSON('["wide","full"]'), needs.plan.outputs.lane)
     runs-on: ubuntu-26.04
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # The contract's semver report builds its baseline from the base commit.
-          fetch-depth: 0
+          # The semver report of a push to main reads the commit before it.
+          # Written this way round because an expression takes 0 for false.
+          fetch-depth: ${{ github.event_name != 'push' && 1 || 0 }}
 
       - name: Install pinned Rust
         uses: ./.github/actions/rust-toolchain
-
 
       # Private items included, and every package's `testing` feature on: a
       # test-support module compiles only under
@@ -1266,17 +1266,18 @@ jobs:
       # The contract rides the release train until cargo-semver-checks shows it
       # stable for two trains in a row (ADR-0153). A report, not a gate: before
       # the first publication every change to the contract is a break.
+      # A pull request leaves the report to main.
       - name: Install cargo-semver-checks
-        if: github.event_name == 'pull_request' || github.event_name == 'push'
+        if: github.event_name == 'push'
         uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
           tool: cargo-semver-checks@0.51
 
       - name: cargo semver-checks flui-platform (report)
-        if: github.event_name == 'pull_request' || github.event_name == 'push'
+        if: github.event_name == 'push'
         continue-on-error: true
         env:
-          BASELINE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          BASELINE: ${{ github.event.before }}
         run: cargo semver-checks check-release -p flui-platform --baseline-rev "$BASELINE"
 
   # ─────────────────────────────────────────────────────────────────────────
@@ -2149,7 +2150,7 @@ jobs:
   # ci — the one required check: red when a job it needs failed or was
   # cancelled, when a job the lane runs skipped, or when there is no lane.
   #   docs   checks, plan
-  #   wide   checks, plan, deps, clippy, test
+  #   wide   checks, plan, deps, clippy, test, doc
   #   full   every job it needs; a run on main, the merge queue or a manual
   #          run takes no other lane
   # A job added to the workflow and left out of `needs` gates nothing: add it.
@@ -2176,7 +2177,7 @@ jobs:
           fi
           case "$LANE" in
             docs) required="checks plan" ;;
-            wide) required="checks plan deps clippy test" ;;
+            wide) required="checks plan deps clippy test doc" ;;
             full) required=$(jq -r 'keys | join(" ")' <<< "$NEEDS") ;;
             *) echo "::error::no lane: plan $(result plan)"; exit 1 ;;
           esac

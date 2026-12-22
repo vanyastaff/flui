@@ -686,7 +686,7 @@ impl TextureCache {
         self.load_image_with_options_inner(image, mip_chain, None)
     }
 
-    /// [`Self::load_image_with_options`] admitted under `ledger`'s hard limit
+    /// `load_image_with_options` admitted under `ledger`'s hard limit
     /// before creating any GPU texture.
     pub(crate) fn load_image_admitted<'a>(
         &'a mut self,

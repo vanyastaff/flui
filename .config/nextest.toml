@@ -73,7 +73,8 @@ setup = 'build-hot-reload-fixture'
 # so CI checks them on Linux only), the generated projects and facade
 # consumers in `nested-cargo` (a native `cargo` with its own feature graph:
 # host-specific). Everything else selects the groups, never the filters.
-# CI's `test` job runs `-E 'not (group(nested-cargo) | group(trybuild) | binary(perf))'`,
+# CI's `test` job runs `-E 'not (group(nested-cargo) | group(trybuild) | binary(perf))'`
+# (its `gpu` part takes the engine's binaries, its other parts the rest),
 # its `test-nested` job `-E 'group(nested-cargo)'`, its `test-trybuild` job
 # `-E 'group(trybuild)'` and `perf.yml` (on request) `-E 'binary(perf)'`: complements by
 # construction, so no test runs twice, and on main none is left out (a pull request leaves out
@@ -97,8 +98,8 @@ setup = 'build-hot-reload-fixture'
 # They start first (`priority`, nextest 0.9.91+: higher runs earlier, ties in
 # binary and test name order; https://nexte.st/docs/configuration/test-priorities/).
 # Otherwise lexicographic order starts some of them late and the run ends on
-# their tail. The serial `gpu-readback` chain (below) follows at 90: about
-# 90 s end to end, it is a critical path of its own if it starts late.
+# their tail. The serial `gpu-readback` chain off Linux (below) follows at 90:
+# it is a critical path of its own if it starts late.
 #
 # Budget: 300 s slow, killed after 20 min. Measured on CI's 4-core runner:
 # 64-265 s for a trybuild suite and ~180 s for each template build, varying
@@ -181,19 +182,15 @@ filter = 'binary_id(flui-driver::driver_it) & test(/^x11_desktop::/)'
 slow-timeout = { period = "300s", terminate-after = 3 }
 priority = 100
 
-# GPU readback tests share one software rasterizer (lavapipe locally, WARP on
-# the CI GPU job), and each builds its own `wgpu::Device`. Submitting from
-# several processes at once can saturate that single driver and make an
-# oracle mismatch out of contention rather than out of a real pixel
-# difference — three `tests::coverage_blend_readback` cases failed exactly that
-# way locally once the facade gained a readback test of its own, and all nine
-# passed immediately when re-run serially.
-#
-# The `test` job's GPU readback steps already pass `--test-threads 1` for this
-# reason. That flag does not help the `test` job, where these same tests run
-# (they are gated on `cfg(test)` alone, not on `testing`) alongside
-# thousands of others that SHOULD stay parallel. A test group is the targeted
-# form of the same rule: these run one at a time, everything else is untouched.
+# GPU readback tests, each of which builds its own `wgpu::Device`, run one at
+# a time off Linux: a developer's one GPU, or WARP on the nightly Windows
+# runner, serves every process, and what it does under several devices at once
+# is not measured. On Linux they run beside the rest: lavapipe and llvmpipe are
+# a library in each process, and a readback test keeps about one core busy (it
+# takes as long with 0, 1 or 4 raster threads). Measured 2026-12-22: the 88
+# tests of five readback modules passed four at a time on a 4-core machine that
+# was also building, and the coverage-blend test, on Vulkan and on GL, 24 times
+# of 24 at eight at a time.
 [test-groups]
 gpu-readback = { max-threads = 1 }
 system-clipboard = { max-threads = 1 }
@@ -213,6 +210,7 @@ nested-cargo = { max-threads = "num-cpus" }
 trybuild = { max-threads = "num-cpus" }
 
 [[profile.default.overrides]]
+platform = 'cfg(not(target_os = "linux"))'
 filter = 'binary_id(flui-engine::golden) | (binary_id(flui::facade_it) & test(/^(composited_layer_update_readback|focus_ring_readback|image_paint_readback|sliver_clip_readback)::/)) | (binary_id(flui-engine::painter_warm_path_allocation) & test(=warm_path_recording_has_no_per_draw_vertex_allocation)) | (binary_id(flui-engine) & (test(/^(tests::[a-z0-9_]+_readback|tests::layer_effect|headless::[a-z_]+_readback_tests)::/) | test(/^tests::blur_filter::foreground::/) | test(=painter::tests::painter_images_and_offscreen_results_read_back_as_specified) | test(=painter::tests::painter_vertices_use_effective_colors_for_compositing) | test(=painter::tests::painter_solid_shaders_use_effective_colors_for_compositing) | test(=device::domain::tests::prepared_quota_failure_and_retirement)))'
 test-group = 'gpu-readback'
 priority = 90

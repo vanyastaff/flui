@@ -197,8 +197,8 @@ conversation:
 - **A sweep starts with one.** A workspace-wide change is carried through one crate first, with
   its features, examples, shaders and tooling and its checks green, and then repeated across
   the rest.
-- Commits are `area: what changed`. On a pull request `ci.yml` runs one fixed gate, `clippy` and
-  `test` on Linux (ADR-0375): main checks wasm32, type-checks the Windows, macOS, iOS and Android
+- Commits are `area: what changed`. On a pull request `ci.yml` runs one fixed gate, `clippy`, `test`
+  and `doc` on Linux (ADR-0483): main checks wasm32, type-checks the Windows, macOS, iOS and Android
   backends and runs the nested, compile-fail and feature-gated suites, the sizes and miri,
   and Windows, macOS, the iOS Simulator and an Android emulator run nightly on main
   (`nightly-platforms.yml`). So a change to a native backend, a shader or a trybuild case is run
@@ -231,7 +231,8 @@ are checked by `cargo heli nextest run` of the crates that own them.
 
 - Each worktree keeps its own `target/`: a shared `CARGO_TARGET_DIR` links another worktree's
   sources.
-- nextest skips doctests (`cargo test --doc`); GPU readback suites stay at one test thread.
+- nextest skips doctests (`cargo test --doc`). GPU readbacks run one at a time off Linux and beside
+  the other tests on it (`.config/nextest.toml`); the goldens stay at one test thread everywhere.
 - On Windows nextest starts every test on a desktop of its own that nobody sees and no input
   reaches; `FLUI_TEST_VISIBLE_DESKTOP=1` starts them on yours, where the cases that need the
   foreground, the cursor or injected input run ([testing](docs/testing.md#the-windows-test-desktop)).

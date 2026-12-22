@@ -544,7 +544,7 @@ impl FramePainter {
     /// the same device built, drawing into targets of the library's selected
     /// format. Everything else (the glyph atlas, the image and path caches,
     /// the scratch pools) starts empty, the atlas serving
-    /// [`FontSource::Ordinary`](FontSource::Ordinary)
+    /// [`FontSource::Ordinary`]
     /// until [`Self::select_font_source`] names another.
     ///
     /// The library is taken out of `pipelines` only once everything that can
@@ -646,7 +646,7 @@ impl FramePainter {
     ///
     /// The painter holds the namespace because every window of a
     /// `GpuContext` draws through one painter, and a rebuilt painter starts
-    /// on [`FontSource::Ordinary`](FontSource::Ordinary):
+    /// on [`FontSource::Ordinary`]:
     /// a window's record of the source its last frame used says nothing of
     /// the atlas another window or a rebuild left.
     pub(crate) fn select_font_source(&mut self, source: FontSource, reset_fonts: bool) {
