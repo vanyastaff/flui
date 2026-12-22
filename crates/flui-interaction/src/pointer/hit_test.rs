@@ -1127,6 +1127,35 @@ fn transform_move_event(event: &PointerMove, transform: &Matrix4) -> Option<Poin
         .ok()
 }
 
+/// An event in the space of the route entry that hears it. One is kept for all
+/// the entries of a route, and for the route's next event: a move's histories
+/// are localized into the buffers of the one before, so only the first
+/// allocates them.
+#[derive(Default)]
+pub(crate) struct LocalEvent(Option<PointerEvent>);
+
+impl LocalEvent {
+    /// `event` through `transform`, a composed global-to-local transform.
+    /// `None` when a position of it cannot be localized.
+    pub(crate) fn localize(
+        &mut self,
+        event: &PointerEvent,
+        transform: &Matrix4,
+    ) -> Option<&PointerEvent> {
+        if let (PointerEvent::Move(source), Some(PointerEvent::Move(local))) = (event, &mut self.0)
+        {
+            source
+                .try_map_positions_into(local, |position| {
+                    transform_position(position, transform).ok_or(())
+                })
+                .ok()?;
+        } else {
+            self.0 = Some(transform_pointer_event(event, transform)?);
+        }
+        self.0.as_ref()
+    }
+}
+
 /// Refuse a local coordinate that cannot be represented by the checked vocabulary.
 fn transform_position(position: PointerPosition, transform: &Matrix4) -> Option<PointerPosition> {
     let point = position.get();

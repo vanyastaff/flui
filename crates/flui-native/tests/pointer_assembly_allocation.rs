@@ -11,7 +11,7 @@ use flui_foundation::geometry::DevicePixelRatio;
 use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
 use flui_native::input::assembly::{
     ContactRegistry, GestureComponent, GestureDelta, GesturePhase, GestureReading, MoveBatch,
-    NativeClock, NativeContact, NativeReading, ReadingAction, ReadingTime, decode,
+    NativeClock, NativeContact, NativeReading, ReadingAction, ReadingTime, decode, framed,
 };
 use flui_platform::EventTime;
 use flui_platform::input::pointer::{PointerButton, PointerKind};
@@ -131,4 +131,55 @@ fn pointer_assembly_allocates_nothing_per_event() {
         );
     });
     assert!(counted > 0, "the counter observes allocations");
+}
+
+/// Two touches of one frame, each with what the platform coalesced: the frame
+/// owns its events and each move its earlier samples, and nothing else asks
+/// the heap for anything. The buffers a host reads into are kept from one
+/// event to the next.
+#[test]
+fn a_frame_of_two_touches_allocates_only_what_it_delivers() {
+    const HISTORY: u64 = 9;
+    let mut contacts = ContactRegistry::new(NativeClock::epoch_only());
+    let mut batch = MoveBatch::new();
+    let mut frame = |contacts: &mut ContactRegistry, ms: u64| {
+        black_box(framed([1, 2].map(|contact| {
+            for older in 0..HISTORY {
+                batch.push_coalesced(reading(
+                    contact,
+                    PointerKind::Touch,
+                    ReadingAction::Move,
+                    ms + older,
+                ));
+            }
+            let current = reading(
+                contact,
+                PointerKind::Touch,
+                ReadingAction::Move,
+                ms + HISTORY,
+            );
+            batch.decode(contacts, &current).expect("decodes")
+        })))
+    };
+    for contact in [1, 2] {
+        let press = ReadingAction::Press(PointerButton::PRIMARY);
+        decode(
+            &mut contacts,
+            &reading(contact, PointerKind::Touch, press, 0),
+        )
+        .expect("decodes");
+    }
+    // Warm-up grows the batch to its working size.
+    let delivered = frame(&mut contacts, 10);
+    let [flui_platform::PlatformInput::PointerFrame(touches)] = delivered.as_slice() else {
+        panic!("one frame, got {delivered:?}")
+    };
+    assert_eq!(touches.len(), 2);
+    let frames = 100;
+    let asked = allocations(|| {
+        for index in 1..=frames {
+            drop(frame(&mut contacts, 10 + index * 20));
+        }
+    });
+    assert_eq!(asked, 3 * frames, "a frame's events and two moves' samples");
 }

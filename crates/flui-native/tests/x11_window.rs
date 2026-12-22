@@ -3405,7 +3405,14 @@ mod cases {
             Some("a frame's handler panics"),
             "the handler's own panic, not a timeout"
         );
-        assert!(drawn(before), "the panicking frame ended even");
+        // Another connection reads the counter, so the server may answer it
+        // before it takes the window's last request; no turn of the loop runs
+        // meanwhile, so no later frame ends this one.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !drawn(before) {
+            assert!(Instant::now() < deadline, "the panicking frame ended even");
+            std::thread::sleep(Duration::from_millis(5));
+        }
         drop(listed);
         run_for(&fixture.platform, Duration::from_millis(100)).expect("the loop turns");
     }

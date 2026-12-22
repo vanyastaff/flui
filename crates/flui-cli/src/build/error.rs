@@ -149,15 +149,16 @@ pub(crate) enum BuildError {
         platforms: PathBuf,
     },
 
-    /// Gradle wrote an APK that is not signed, which no device installs
+    /// Gradle wrote a package that is not signed, which no device installs and no
+    /// store takes
     #[error(
         "Gradle wrote the unsigned {}: the project's app/build.gradle.kts gives its release \
          build type no signing config",
-        .apk.display()
+        .package.display()
     )]
-    UnsignedApk {
-        /// The APK Gradle wrote
-        apk: PathBuf,
+    UnsignedPackage {
+        /// The APK or app bundle Gradle wrote
+        package: PathBuf,
     },
 
     /// An Apple bundle cannot be signed as `flui.toml` asks

@@ -115,9 +115,10 @@ enum ClockShape {
     /// Win32: the 32-bit millisecond tick with the 64-bit uptime read on
     /// arrival, and the performance counter on pointer messages.
     TickAndCounter,
-    /// AppKit and UIKit: seconds of uptime as `f64`.
+    /// AppKit, UIKit and the web: seconds of uptime as `f64`.
     UptimeSeconds,
-    /// Android, the web and headless: already on the event epoch.
+    /// Android, which places its uptime nanoseconds itself, and headless:
+    /// already on the event epoch.
     Epoch,
     /// Wayland: the compositor's 32-bit millisecond stamp with the monotonic
     /// clock read on arrival, and no counter.
@@ -550,7 +551,7 @@ fn android_without_view() -> Profile {
 
 fn web() -> Profile {
     Profile {
-        clock: ClockShape::Epoch,
+        clock: ClockShape::UptimeSeconds,
         kinds: ALL_KINDS,
         names_devices: false,
         capabilities: input_availability::web(false),

@@ -42,7 +42,7 @@ const LAUNCH: Duration = Duration::from_mins(45);
 /// and the count to change after the press.
 const SETTLE: Duration = Duration::from_secs(120);
 
-fn flui() -> Command {
+pub(crate) fn flui() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_flui"));
     command.env("NO_COLOR", "1");
     command
@@ -74,7 +74,7 @@ fn platform_of(device: &str) -> String {
 
 /// The counter project `name` generated against this checkout, with the workspace's
 /// lockfile so it builds offline.
-fn counter_project(workdir: &Path, name: &str) -> PathBuf {
+pub(crate) fn counter_project(workdir: &Path, name: &str) -> PathBuf {
     let repo_root = repo_root();
     let status = flui()
         .current_dir(&repo_root)

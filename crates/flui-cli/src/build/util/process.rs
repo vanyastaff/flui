@@ -2,7 +2,8 @@
 //!
 //! Gradle, `wasm-pack`, `xcodebuild`, `cargo ndk` and `adb` print their own
 //! progress; the builders let that output through to the terminal and only
-//! care whether the tool succeeded. Contrast [`crate::proc`], which captures
+//! care whether the tool succeeded; [`run_captured`] keeps a tool silent unless
+//! it fails. Contrast [`crate::proc`], which captures
 //! the output of short probes under a deadline, and [`super::cargo`], which
 //! reads cargo's JSON protocol line by line.
 //!
@@ -24,7 +25,10 @@
 //!   reaches; no production path drops this future, so Ctrl-C is the
 //!   cancellation that matters there.
 
+use std::ffi::{OsStr, OsString};
+use std::path::Path;
 use std::process::Stdio;
+use std::time::Duration;
 use tokio::process::Command;
 
 use crate::build::error::{BuildError, BuildResult};
@@ -80,6 +84,60 @@ pub(crate) async fn run(command: &mut Command) -> BuildResult<()> {
     }
 }
 
+/// Run `program` with `args` under `deadline`, its output kept from the
+/// terminal: a tool that reports nothing the user acts on, or on a stdout
+/// `--json` owns. A failure is reported as `shown`, with what the tool
+/// printed on either stream, `secret` cut from it wherever the tool echoed it.
+///
+/// # Errors
+///
+/// [`BuildError::CommandFailed`] when the tool cannot start, fails or runs
+/// past the deadline.
+pub(crate) fn run_captured(
+    program: &Path,
+    args: &[OsString],
+    shown: &str,
+    secret: Option<&OsStr>,
+    deadline: Duration,
+) -> BuildResult<()> {
+    crate::ui::debug(format!("running: {shown}"));
+    let output =
+        crate::proc::output_with_timeout(std::process::Command::new(program).args(args), deadline)
+            .map_err(|error| BuildError::CommandFailed {
+                command: shown.to_owned(),
+                exit_code: -1,
+                stderr: error.to_string(),
+            })?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let mut printed = [output.stdout, output.stderr]
+        .iter()
+        .map(|stream| String::from_utf8_lossy(stream).trim().to_owned())
+        .filter(|text| !text.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+    if let Some(secret) = secret.map(OsStr::to_string_lossy)
+        && !secret.is_empty()
+    {
+        printed = printed.replace(secret.as_ref(), "<password>");
+    }
+    Err(BuildError::CommandFailed {
+        command: shown.to_owned(),
+        exit_code: output.status.code().unwrap_or(-1),
+        stderr: printed,
+    })
+}
+
+/// `program` and `args` as one line, for a message.
+pub(crate) fn rendered(program: &Path, args: &[OsString]) -> String {
+    std::iter::once(program.as_os_str())
+        .chain(args.iter().map(OsString::as_os_str))
+        .map(OsStr::to_string_lossy)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// The Windows half of [`run`]: the tool in a kill-on-close job.
 #[cfg(windows)]
 mod in_job {
@@ -128,6 +186,29 @@ mod tests {
     struct ProcessSnapshot {
         starttime_ticks: u64,
         state: char,
+    }
+
+    /// A tool that is not there is told by the command as it was shown, which
+    /// holds no secret.
+    #[test]
+    fn a_tool_that_cannot_start_is_told_by_its_shown_command() {
+        let refused = run_captured(
+            Path::new("/nonexistent/signer"),
+            &["hunter2".into()],
+            "signer <password>",
+            Some(OsStr::new("hunter2")),
+            Duration::from_secs(5),
+        );
+        let Err(BuildError::CommandFailed {
+            command,
+            exit_code: -1,
+            stderr,
+        }) = refused
+        else {
+            panic!("the tool is not there: {refused:?}");
+        };
+        assert_eq!(command, "signer <password>");
+        assert!(!stderr.contains("hunter2"), "{stderr}");
     }
 
     #[tokio::test]

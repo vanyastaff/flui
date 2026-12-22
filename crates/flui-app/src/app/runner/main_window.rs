@@ -737,8 +737,6 @@ pub(super) fn shutdown_main_window() {
     // serves go, so its driver sees the connection end rather than each
     // window answer `gone`.
     super::terminal::contain_terminal("development agents' release", || drop(dev_agent));
-    #[cfg(native_journal)]
-    super::native_journal::end();
     if let Some(ingress) = ingress {
         ingress.close();
     }
@@ -812,12 +810,19 @@ impl Drop for LoopTeardown {
             watchdog.reached(step);
             log.borrow_mut().push(step);
         };
+        // The journal is the loop's own, begun before its platform. An owner's installation, which
+        // comes after, shuts down what an earlier loop left of its main window, and no more.
+        let end_main_window = || {
+            shutdown_main_window();
+            #[cfg(native_journal)]
+            super::native_journal::end();
+        };
         if std::thread::panicking() {
-            contain(shutdown_main_window);
+            contain(end_main_window);
             record(TeardownStep::MainWindow);
             contain(|| teardown_platform_ui_runtime_logged(&mut record));
         } else {
-            shutdown_main_window();
+            end_main_window();
             record(TeardownStep::MainWindow);
             teardown_platform_ui_runtime_logged(&mut record);
         }
@@ -2413,6 +2418,29 @@ mod tests {
             !super::super::dev_agents::is_serving(),
             "the loop's end released its hooks"
         );
+    }
+
+    /// The journal begun before the platform holds the whole run: installing the owner, which
+    /// shuts down what an earlier loop left of its main window, leaves it open, so the driver
+    /// agent is told that the loop journals; the loop's end ends it.
+    #[cfg(native_journal)]
+    #[test]
+    fn a_loops_journal_outlives_its_owners_installation_and_ends_with_the_loop() {
+        let _owner = OwnerHostClearGuard::arm();
+        let teardown = LoopTeardown::default();
+        super::super::journal_start::JournalStart::begin(Some(
+            flui_native::CurrentHost::Headless.backend(),
+        ))
+        .release_to_loop();
+        Box::new(HeadlessPlatform::new())
+            .run_raising(crate::app::runner::app_handler(|owner| {
+                install_owner_platform(owner);
+                Ok(())
+            }))
+            .expect("the headless platform runs");
+        assert!(super::super::journals_native(), "open past the install");
+        drop(teardown);
+        assert!(!super::super::journals_native(), "ended with the loop");
     }
 
     /// The run's storage directory reaches the UI runtimes the host builds:

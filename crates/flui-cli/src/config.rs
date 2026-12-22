@@ -27,7 +27,7 @@
 //! ios_profile = "signing/Notes.mobileprovision"
 //! macos_profile = "signing/Notes.provisionprofile"
 //!
-//! # Optional: the key a release APK is signed with; its passwords come from
+//! # Optional: the key a release APK and app bundle are signed with; its passwords come from
 //! # FLUI_ANDROID_KEYSTORE_PASSWORD (and FLUI_ANDROID_KEY_PASSWORD).
 //! [signing.android]
 //! keystore = "keys/upload.jks"
@@ -116,7 +116,7 @@ pub(crate) struct SigningConfig {
     /// bundle is signed with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) apple: Option<crate::build::apple_signing::Settings>,
-    /// `[signing.android]`: the release key of the APK.
+    /// `[signing.android]`: the release key of the APK and the app bundle.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) android: Option<AndroidReleaseKey>,
     /// `[signing.windows]`: the MSIX package's publisher and the certificate

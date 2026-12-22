@@ -37,7 +37,9 @@ fn run(package: &Path, args: &[&str], capture: Option<&str>) -> String {
         .args(args)
         .args(["--", "--nocapture"])
         .env_remove("FLUI_TEST_CAPTURE")
-        .env_remove("FLUI_TEST_CAPTURE_EVERY");
+        .env_remove("FLUI_TEST_CAPTURE_EVERY")
+        // On one thread libtest prints a test's name on the line its output starts on.
+        .env_remove("RUST_TEST_THREADS");
     if let Some(root) = capture {
         flui.env("FLUI_TEST_CAPTURE", root);
     }
