@@ -245,3 +245,45 @@ fn a_machine_reader_sees_why_the_tests_did_not_build() {
     assert_eq!(done["targets"], 0, "{done}");
     assert!(stderr.contains("cannot find value `missing`"), "{stderr}");
 }
+
+#[test]
+fn a_machine_reader_learns_that_every_test_passed() {
+    let package = package_with("passing", "#[test]\nfn passes() {}\n");
+    let (events, stderr, code) = events(package.path());
+    assert_eq!(code, Some(0), "{stderr}");
+    let [done] = of(&events, "test.done")[..] else {
+        panic!("one end: {events:?}");
+    };
+    assert_eq!(done["ok"], true, "{done}");
+    assert_eq!(done["passed"], 1, "{done}");
+}
+
+/// A test process that dies amid its report leaves its last failure open, which is told all the
+/// same, with what was read of it.
+#[test]
+fn a_machine_reader_learns_the_failure_a_report_was_cut_short_in() {
+    let package = package_with("cut", "");
+    let manifest = package.path().join("Cargo.toml");
+    let mut written = std::fs::read_to_string(&manifest).expect("a manifest");
+    written.push_str("\n[[test]]\nname = \"short\"\nharness = false\n");
+    std::fs::write(&manifest, written).expect("the manifest is written again");
+    std::fs::create_dir_all(package.path().join("tests")).expect("a test directory");
+    std::fs::write(
+        package.path().join("tests/short.rs"),
+        "fn main() {\n    println!(\"---- one stdout ----\\nthe last line\");\n    \
+         std::process::exit(101);\n}\n",
+    )
+    .expect("a test program");
+    let (events, stderr, code) = events(package.path());
+    assert_eq!(code, Some(4), "{stderr}");
+    let [failure] = of(&events, "test.failure")[..] else {
+        panic!("one failure: {events:?}");
+    };
+    assert_eq!(failure["name"], "one");
+    assert!(
+        failure["output"]
+            .as_str()
+            .is_some_and(|output| output.starts_with("the last line")),
+        "{failure}"
+    );
+}

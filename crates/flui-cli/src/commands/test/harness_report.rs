@@ -405,6 +405,40 @@ test tests::timed ... ok <0.012s>",
         );
     }
 
+    /// A second failure's heading ends the first one's output, and a target that went before it
+    /// ended a test leaves the test untold: the next target's output does not end it.
+    #[test]
+    fn what_was_left_open_does_not_run_into_what_follows() {
+        let (told, _) = read(
+            "\
+test tests::aborts ... gone
+     Running unittests src/lib.rs (target/debug/deps/app-01)
+ok
+---- tests::one stdout ----
+first
+---- tests::two stdout ----
+second",
+        );
+        let failure = |name: &str, output: &str| {
+            Reported::Failure(Failure {
+                target: unit_tests(),
+                name: name.to_owned(),
+                output: output.to_owned(),
+                truncated: false,
+            })
+        };
+        assert_eq!(
+            told,
+            [
+                text("test tests::aborts ... gone"),
+                text("     Running unittests src/lib.rs (target/debug/deps/app-01)"),
+                text("ok"),
+                failure("tests::one", "first"),
+                failure("tests::two", "second"),
+            ]
+        );
+    }
+
     /// The head of an output past the bound is kept, cut between characters, and says it was cut;
     /// a run killed amid a failure's output still tells what it read.
     #[test]
