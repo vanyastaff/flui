@@ -285,6 +285,29 @@ mod tests {
         }
     }
 
+    /// Two far rects are priced from the nine cells each reaches: a walk of
+    /// everything between them would count the grid's 3 600 cells.
+    #[test]
+    fn rects_are_priced_without_what_lies_between_them() {
+        let version = version(1200, 0, 60);
+        let mut region = Region::new(square(30, 30, 30));
+        region.insert(square(1140, 1140, 30));
+        let cost = super::rects_cost(&version, &region);
+        let cells = 18.0 * (2.0 + super::CHUNK_COST);
+        let rects = 2.0 * super::PASS_COST + super::PIXEL_COST * region.area() as f64 + cells;
+        let least = super::PASS_COST + super::PIXEL_COST * region.bounds().area() as f64 + cells;
+        assert!(
+            (cost.rects - rects).abs() < 1e-6,
+            "{} for {rects}",
+            cost.rects
+        );
+        assert!(
+            (cost.least_box - least).abs() < 1e-6,
+            "{} for {least}",
+            cost.least_box
+        );
+    }
+
     /// The walk under a box that costs as much as the rects stops there: its
     /// cost is past the limit by one chunk's replay at most, not by the 3 600
     /// chunks under the box.

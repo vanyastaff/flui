@@ -106,11 +106,13 @@ use crate::painter::walk_scratch::{WalkOpen as Open, WalkVisit as Visit};
 
 /// Walk only the chunks of `version` that `cull`, a cull of it, does not skip, in
 /// paint order, until `on_chunk` breaks.
-pub(crate) fn walk_culled_chunks<'v>(
+pub(crate) fn walk_culled_chunks<'v, F>(
     version: &'v SceneVersion,
     mut cull: SubtreeCull<'v>,
-    mut on_chunk: impl FnMut(EntryAddress, &flui_layer::Chunk, &mut SubtreeCull<'v>) -> ControlFlow<()>,
-) {
+    mut on_chunk: F,
+) where
+    F: FnMut(EntryAddress, &flui_layer::Chunk, &mut SubtreeCull<'v>) -> ControlFlow<()>,
+{
     let mut stack: SmallVec<[(SceneNodeId, usize); 16]> = SmallVec::new();
     stack.push((version.root(), 0));
     while let Some((id, mut position)) = stack.pop() {

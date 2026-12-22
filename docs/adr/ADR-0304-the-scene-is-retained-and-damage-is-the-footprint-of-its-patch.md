@@ -633,9 +633,11 @@ replays the chunk once instead of eight times.
 
 `CHUNK_COST` (40 commands), `PIXEL_COST` (0.015) and `PASS_COST` (2 000) are fitted to that bench
 under Direct3D 12 on an RTX 3070 Ti and an Intel UHD Graphics 770, over six flat scenes with five
-damages each; three scenes of rounded cards and one of nested boundaries were kept out of the fit. The weights are a
-compromise: a pixel costs the integrated GPU several times what it costs the discrete one. Between
-0.012 and 0.015 a pixel picks the same plans. Over the 50 cases the plan taken is more than 5%
+damages each; three scenes of rounded cards and one of nested boundaries were kept out of the
+fit. The weights are a compromise: a pixel costs the integrated GPU several times what it costs the discrete one. The
+fits give a chunk 33 to 57 commands, a pixel 0.002 on the discrete GPU and 0.016 on the integrated
+one, and a pass 1 200 to 3 000; a chunk from 20 to 60 and a pixel from 0.012 to 0.015 pick the same
+plans. Over the 50 cases the plan taken is more than 5%
 slower than the other in three on the discrete GPU and two on the integrated one, at worst by 28% on
 each; the weights fitted on lavapipe, with no price for a chunk, miss in twelve and six, at worst by
 a factor of 6.1 and 2.9. The cap `Region::MAX` is not fitted, and a tiling

@@ -2000,11 +2000,13 @@ fn reached(version: &SceneVersion, mut cull: SubtreeCull<'_>) -> Vec<EntryAddres
         reached: &mut Vec<EntryAddress>,
     ) {
         let content = version.node(node).expect("an attached node").content();
-        for (position, entry) in content.entries().iter().enumerate() {
+        let mut position = 0;
+        while let Some(entry) = content.entries().get(position) {
             let at = EntryAddress {
                 node,
                 entry: EntryIndex::try_from(position).expect("a small content"),
             };
+            position += 1;
             match entry {
                 Entry::Slot { node: child, .. } => {
                     if cull.meets(*child) {
@@ -2013,8 +2015,11 @@ fn reached(version: &SceneVersion, mut cull: SubtreeCull<'_>) -> Vec<EntryAddres
                     }
                 }
                 Entry::Chunk { .. } => {
-                    if cull.chunks_missed(at) == 0 {
+                    let missed = cull.chunks_missed(at);
+                    if missed == 0 {
                         reached.push(at);
+                    } else {
+                        position += missed - 1;
                     }
                 }
                 Entry::Effect { .. } => {}
