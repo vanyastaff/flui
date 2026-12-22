@@ -28,75 +28,60 @@ env:
   SCENARIO: cli_live_agent::an_agent_presses_the_counter_on_a_live_device
 
 jobs:
-  warp:
-    name: warp (${{ matrix.warp }})
-    runs-on: windows-latest
-    timeout-minutes: 90
+  web:
+    name: web (${{ matrix.browser }})
+    runs-on: ${{ matrix.browser == 'safari' && 'macos-latest' || 'ubuntu-26.04' }}
+    timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
-        warp: [1.0.20, 1.0.23]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/rust-toolchain
-      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
-        with:
-          tool: cargo-nextest@0.9
-      - name: WARP from NuGet
-        env:
-          WARP: ${{ matrix.warp }}
-        run: |
-          set -euo pipefail
-          curl -sSfL --retry 5 -o "$RUNNER_TEMP/warp.zip" \
-            "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.warp/$WARP/microsoft.direct3d.warp.$WARP.nupkg"
-          mkdir -p target/debug/deps
-          7z x -y "-o$RUNNER_TEMP/warp" "$RUNNER_TEMP/warp.zip" build/native/bin/x64/d3d10warp.dll
-          sha256sum "$RUNNER_TEMP/warp.zip" "$RUNNER_TEMP/warp/build/native/bin/x64/d3d10warp.dll"
-          cp "$RUNNER_TEMP/warp/build/native/bin/x64/d3d10warp.dll" target/debug/deps/
-      - name: The tests that abort
-        env:
-          FLUI_REQUIRE_GPU: "1"
-          WGPU_BACKEND: dx12
-        run: >-
-          cargo nextest run -p flui-engine --features testing --lib --locked --no-fail-fast --test-threads 1
-          -E 'test(/warm_up_tests::/) | test(/atlas_blend_readback::/) | test(/mode_filter_readback::/) | test(=painter::tests::painter_images_and_offscreen_results_read_back_as_specified) | test(/bicubic_high_quality_applies/) | test(/clip_layers_read_back_as_the_clip_contract_specifies/) | test(/texture_generations::/) | test(/doorbell/)'
-
-  ios:
-    runs-on: macos-latest
-    timeout-minutes: 90
+        browser: [chrome, firefox, safari]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/rust-toolchain
         with:
-          targets: aarch64-apple-ios-sim
+          targets: wasm32-unknown-unknown
+      - name: The locked wasm-bindgen
+        id: wasm_bindgen
+        run: |
+          version=$(cargo metadata --locked --format-version 1 --all-features \
+            | jq -r '[.packages[] | select(.name == "wasm-bindgen") | .version] | unique | .[0]')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
-          tool: cargo-nextest@0.9
-      - run: cargo fetch --locked
-      - name: Boot an iPhone Simulator
+          tool: cargo-nextest@0.9,wasm-bindgen-cli@${{ steps.wasm_bindgen.outputs.version }}
+      - name: What the image has
+        run: |
+          for tool in google-chrome chromedriver firefox geckodriver safaridriver; do
+            command -v "$tool" && "$tool" --version || echo "no $tool"
+          done
+          echo "${CHROMEWEBDRIVER:-} ${GECKOWEBDRIVER:-}"
+      - name: The DOM suite in the browser
+        env:
+          BROWSER: ${{ matrix.browser }}
+          CARGO_BUILD_WARNINGS: warn
+          WASM_BINDGEN_TEST_TIMEOUT: "120"
         run: |
           set -euo pipefail
-          udid=$(xcrun simctl list devices available --json | jq -r '
-            [.devices | to_entries[]
-             | select(.key | startswith("com.apple.CoreSimulator.SimRuntime.iOS-"))
-             | .value[] | select(.name | startswith("iPhone"))] | last | .udid')
-          [ -n "$udid" ] && [ "$udid" != null ]
-          xcrun simctl boot "$udid"
-          xcrun simctl bootstatus "$udid" -b
-          echo "FLUI_CLI_LIVE_DEVICE=$udid" >> "$GITHUB_ENV"
-      - name: Counter scenario on the Simulator
-        timeout-minutes: 60
-        run: cargo nextest run -p flui-cli --locked --no-capture --test cli_it -E "test(=$SCENARIO)"
-      - name: The command's own tests
-        if: ${{ !cancelled() }}
-        run: cargo nextest run -p flui-cli --locked --bin flui -E 'test(/ios/)'
-      - name: What the Simulator's app said
-        if: ${{ !cancelled() }}
+          case "$BROWSER" in
+            chrome) export CHROMEDRIVER="${CHROMEWEBDRIVER:+$CHROMEWEBDRIVER/}chromedriver" ;;
+            firefox) export GECKODRIVER="${GECKOWEBDRIVER:+$GECKOWEBDRIVER/}geckodriver" ;;
+            safari)
+              sudo safaridriver --enable
+              export SAFARIDRIVER=/usr/bin/safaridriver ;;
+          esac
+          for driver in CHROMEDRIVER GECKODRIVER SAFARIDRIVER; do
+            [ -n "${!driver:-}" ] && { path=$(command -v "${!driver}"); export "$driver=$path"; echo "$driver=$path"; }
+          done || true
+          unset CHROMEWEBDRIVER GECKOWEBDRIVER
+          cargo test -p flui-native --locked --target wasm32-unknown-unknown --test web_browser
+      - name: The counter in the browser
+        if: ${{ !cancelled() && matrix.browser != 'safari' }}
+        env:
+          FLUI_CLI_LIVE_DEVICE: browser:${{ matrix.browser }}
         run: |
-          xcrun simctl spawn "$FLUI_CLI_LIVE_DEVICE" log show --last 60m --style compact \
-            --predicate 'process CONTAINS "flui"' | tail -n 150 || true
-          ls ~/Library/Logs/DiagnosticReports | tail || true
+          cargo fetch --locked
+          xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" \
+            cargo nextest run -p flui-cli --locked --no-capture --test cli_it -E "test(=$SCENARIO)"
