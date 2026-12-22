@@ -3,9 +3,9 @@
 
 [scrolled_page_steps]
 column_delivered = 10
-column_described = 83
+column_described = 81
 feed_delivered = 34
-feed_described = 306
+feed_described = 289
 list_beside_a_pane_delivered = 14
 list_beside_a_pane_described = 110
 list_delivered = 14
