@@ -56,6 +56,13 @@ export function goBack() { history.back(); }
 // The entry the test page was loaded with, put back at its own address.
 export function restoreAddress(address) { history.replaceState(null, '', address); }
 export function cursorShown() { return getComputedStyle(canvas()).cursor; }
+// The sides of the image a cursor's `url("…")` holds, once the browser has decoded it.
+export async function cursorImageSides(cursor) {
+    const image = new Image();
+    image.src = cursor.match(/^url\("([^"]*)"\)/)[1];
+    await image.decode();
+    return `${image.naturalWidth}x${image.naturalHeight}`;
+}
 export function keyWith(type, key, code, shift, repeat) {
     canvas().dispatchEvent(new KeyboardEvent(type, {
         bubbles: true, cancelable: true, key, code, shiftKey: shift, repeat,
@@ -101,6 +108,8 @@ extern "C" {
     fn restore_address(address: &str);
     #[wasm_bindgen(js_name = cursorShown)]
     fn cursor_shown() -> String;
+    #[wasm_bindgen(js_name = cursorImageSides, catch)]
+    async fn cursor_image_sides(cursor: &str) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(js_name = keyWith)]
     fn key_with(kind: &str, key: &str, code: &str, shift: bool, repeat: bool);
     #[wasm_bindgen(js_name = hasRawUpdates)]
@@ -315,9 +324,9 @@ fn a_key_reaches_the_window_with_its_modifiers_and_its_repeat() {
 }
 
 /// The canvas shows the cursor the window asks for: a system one by its
-/// name, none, and an image as the browser parsed it, with its hotspot.
+/// name, none, and an image the browser decodes, with its hotspot.
 #[wasm_bindgen_test]
-fn the_canvas_shows_the_cursor_the_window_asks_for() {
+async fn the_canvas_shows_the_cursor_the_window_asks_for() {
     let canvas = HostedCanvas::open();
     let shown = |cursor: Cursor| {
         canvas.window.set_cursor(&cursor).expect("a page's cursor");
@@ -325,12 +334,16 @@ fn the_canvas_shows_the_cursor_the_window_asks_for() {
     };
     assert_eq!(shown(CursorIcon::Text.into()), "text");
     assert_eq!(shown(Cursor::Hidden), "none");
-    let image = CursorImage::try_new(2, 2, (1, 0), [255_u8; 16]).expect("four pixels");
+    let image = CursorImage::try_new(3, 2, (1, 0), [255_u8; 24]).expect("six pixels");
     let value = shown(Cursor::Image(image));
     assert!(
         value.starts_with("url(\"data:image/png;base64,") && value.contains("1 0"),
         "{value}"
     );
+    let sides = cursor_image_sides(&value)
+        .await
+        .expect("the browser decodes the cursor's image");
+    assert_eq!(sides.as_string().as_deref(), Some("3x2"));
     assert_eq!(shown(CursorIcon::Default.into()), "default");
 }
 
