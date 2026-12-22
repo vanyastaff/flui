@@ -484,16 +484,13 @@ fn surface_selection_and_layer_compositing_read_back_as_specified() {
     shader_mask_layer_root_gpu_pixel_readback_reflects_mask();
 }
 
+/// A Direct3D 12 device whose shaders FXC optimizes, as in an application's release build.
+///
+/// Shader optimization is independent of the Rust build profile. In particular, `DEBUG`, which
+/// wgpu sets for a debug build, would add `D3DCOMPILE_SKIP_OPTIMIZATION` and hide the pipelines
+/// only the optimizer refuses.
 #[cfg(target_os = "windows")]
-fn optimized_fxc_tessellated_clip_readback() {
-    use flui_foundation::geometry::{Point, RSuperellipse, Radius, Rect};
-    use flui_layer::{PictureLayer, SceneBuilder};
-    use flui_painting::paint::{BlendMode, Clip, ClipOp};
-    use flui_painting::{Canvas, paint::Paint, styling::Color};
-
-    // Shader optimization is independent of the Rust build profile. In
-    // particular, DEBUG would add D3DCOMPILE_SKIP_OPTIMIZATION and hide
-    // release-only FXC failures even when the readback itself succeeds.
+fn optimized_fxc_device(label: &str) -> (Arc<wgpu::Device>, Arc<wgpu::Queue>) {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
         backends: wgpu::Backends::DX12,
         flags: wgpu::InstanceFlags::VALIDATION | wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL,
@@ -512,16 +509,76 @@ fn optimized_fxc_tessellated_clip_readback() {
             None,
         ),
     ))
-    .expect("optimized FXC contract requires an actual DX12 adapter");
+    .expect("the optimized FXC contract requires a Direct3D 12 adapter");
     assert_eq!(adapter.get_info().backend, wgpu::Backend::Dx12);
     let capabilities = crate::device::adapter::GpuCapabilities::detect(&adapter);
     let (device, queue) = pollster::block_on(crate::device::adapter::request_flui_device(
         &adapter,
         &capabilities,
-        "optimized FXC clip contract",
+        label,
     ))
-    .expect("optimized FXC contract requires an actual device");
-    let (device, queue) = (Arc::new(device), Arc::new(queue));
+    .expect("the optimized FXC contract requires a device");
+    (Arc::new(device), Arc::new(queue))
+}
+
+/// Every pipeline a frame can ask a format's set for builds on Direct3D 12 from the shaders an
+/// application's release build has. A pipeline FXC refuses there is an invalid one that ends the
+/// first frame drawing with it, and a debug build, whose shaders FXC leaves alone, never shows it.
+#[cfg(target_os = "windows")]
+#[test]
+fn a_release_build_makes_every_pipeline_on_direct3d_12() {
+    use crate::{
+        device::pipeline_device::PipelineDevice, replay::pipeline_library::PipelineLibrary,
+    };
+
+    let (device, _queue) = optimized_fxc_device("optimized FXC pipelines");
+    let mut refused = Vec::new();
+    let mut attempt = |what: String, build: &mut dyn FnMut()| {
+        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+        build();
+        for error in [
+            pollster::block_on(internal.pop()),
+            pollster::block_on(validation.pop()),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            refused.push(format!("{what}: {error}"));
+        }
+    };
+    let mut library = None;
+    attempt("the set a first frame draws with".to_owned(), &mut || {
+        library = Some(PipelineLibrary::new(
+            PipelineDevice::uncached(&device),
+            wgpu::TextureFormat::Rgba8Unorm,
+        ));
+    });
+    let mut library = library.expect("the library is made whatever its pipelines are");
+    let set = library.current_mut();
+    let deferred = set.deferred(&device);
+    assert!(!deferred.is_empty(), "a set leaves pipelines to first use");
+    for which in deferred {
+        attempt(format!("{which:?}"), &mut || {
+            set.build_deferred(&device, which);
+        });
+    }
+    assert!(
+        refused.is_empty(),
+        "{} refused:\n{}",
+        refused.len(),
+        refused.join("\n")
+    );
+}
+
+#[cfg(target_os = "windows")]
+fn optimized_fxc_tessellated_clip_readback() {
+    use flui_foundation::geometry::{Point, RSuperellipse, Radius, Rect};
+    use flui_layer::{PictureLayer, SceneBuilder};
+    use flui_painting::paint::{BlendMode, Clip, ClipOp};
+    use flui_painting::{Canvas, paint::Paint, styling::Color};
+
+    let (device, queue) = optimized_fxc_device("optimized FXC clip contract");
     let size = 64;
     let vertices = vec![
         Point::new(4.0, 4.0),

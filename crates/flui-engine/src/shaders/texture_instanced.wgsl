@@ -61,17 +61,6 @@ struct VertexOutput {
 // the straight-alpha pipeline, which passes no constants.
 override premultiplied_source: bool = false;
 
-// Whether the pipeline's blend replaces the destination under a transparent
-// source (`Clear`, `Src`, `SrcIn`, `DstIn`, `SrcOut`, `DstAtop`, `Modulate`).
-//
-// A layer composited with such a mode changes every pixel of its region, the
-// ones its content left transparent included, so a transparent texel is a
-// write, not a skip: discarding it would keep the destination exactly where
-// the mode asks to replace it. Only a fragment the clip excludes outright is
-// discarded then. Every other pipeline discards transparent texels, which
-// leaves the destination as the blend would.
-override replaces_destination: bool = false;
-
 // Viewport uniform (for screen-space to clip-space conversion)
 struct Viewport {
     size: vec2<f32>,      // Viewport size in pixels
@@ -357,6 +346,12 @@ fn sampledImage(in: VertexOutput) -> vec4<f32> {
 
 // The clip's coverage folded into a tinted source colour, shared by every
 // fragment entry over this vertex stage.
+//
+// The clip lookup discards a fragment it excludes outright, and nothing here
+// discards another: a transparent texel is a write, because a blend mode that
+// replaces the destination (`Clear`, `Src`, `SrcIn`, ...) changes the pixels its
+// source left transparent. A second `discard` after the lookup would also fail
+// FXC's optimiser on Direct3D 12.
 fn fold_clip(source: vec4<f32>, in: VertexOutput) -> vec4<f32> {
     var tex_color = source;
 
@@ -370,12 +365,6 @@ fn fold_clip(source: vec4<f32>, in: VertexOutput) -> vec4<f32> {
     // ones scale alpha alone. See `premultiplied_source`.
     let rgb_scale = select(1.0, clip_alpha, premultiplied_source);
     tex_color = vec4<f32>(tex_color.rgb * rgb_scale, tex_color.a * clip_alpha);
-
-    // Preserve low-alpha fades. Destination-replacing modes also write zero-
-    // alpha sources, but must leave fully clipped-out pixels untouched.
-    if (replaces_destination && clip_alpha <= 0.0) {
-        discard;
-    }
 
     return tex_color;
 }
