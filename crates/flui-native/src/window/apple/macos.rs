@@ -66,9 +66,9 @@ use flui_platform::{
 
 use crate::window::apple::geometry::{
     frame::{
-        ScreenSafeArea, cocoa_frame, cocoa_frame_keeping_top, cocoa_top_left_point,
-        constraints_of_content_limits, content_limits_of_constraints, desktop_point, position_on,
-        safe_area_on_screen, top_left_of_frame,
+        ScreenSafeArea, cocoa_top_left_point, constraints_of_content_limits,
+        content_limits_of_constraints, desktop_point, position_on, safe_area_on_screen,
+        top_left_of_frame,
     },
     mode::{
         ANIMATION_LIMIT, FixedSize, ModeSequence, ModeStep, WaitEndRead, WindowFlags,
@@ -106,9 +106,9 @@ use crate::{
     },
 };
 use flui_platform::{
-    AspectRatio, Cursor, CursorError, CursorGrab, DisplayId, PlatformWindow, RedrawRequester,
-    SurfaceTarget, WindowExtent, WindowHandler, WindowId, WindowIdMint, WindowLevel, WindowOptions,
-    WindowReveal,
+    AspectRatio, Cursor, CursorError, CursorGrab, DisplayId, NormalGeometry, PlatformWindow,
+    RedrawRequester, SurfaceTarget, WindowExtent, WindowHandler, WindowId, WindowIdMint,
+    WindowLevel, WindowOptions, WindowReveal,
 };
 
 /// macOS window wrapper around NSWindow.
@@ -299,11 +299,12 @@ struct MacOSWindowState {
     resize_increments: Option<WindowExtent>,
     aspect_ratio: Option<AspectRatio>,
 
-    /// The outer rectangle the window returns to from a maximized, minimized
-    /// or full-screen mode. AppKit does not keep one a caller can read, so it
-    /// is recorded just before the window leaves normal mode (`record_normal`)
-    /// and when the window opens in another mode; `None` until then.
-    normal: Option<WindowGeometry>,
+    /// The outer rectangle and the content size the window returns to from a
+    /// maximized, minimized or full-screen mode. AppKit does not keep them
+    /// where a caller can read them, so they are recorded just before the
+    /// window leaves normal mode (`record_normal`) and when the window opens
+    /// in another mode; `None` until then.
+    normal: Option<NormalGeometry>,
 
     /// The order in which mode commands reach AppKit, and the mode a hidden
     /// window enters when first shown.
@@ -390,9 +391,6 @@ pub(crate) struct Opening {
     /// AppKit's flipped desktop: their position on its screen; `None` for no
     /// position, or one on a screen the snapshot no longer holds.
     at: Option<Point<f64>>,
-    /// Where the rectangle a maximized or full-screen opening returns to
-    /// starts, as the same kind of point.
-    returns_to: Option<Point<f64>>,
 }
 
 /// Whether a window opened with `options` is ordered front at alpha 0 and
@@ -442,11 +440,10 @@ impl MacOSWindow {
 
     /// Create a new macOS window, on the main thread `mtm` proves this is.
     ///
-    /// The options' position and the position of their `normal_geometry` are
-    /// read from `opening` as points of AppKit's flipped desktop, which the
-    /// window position's `open` turned them into through their screens
-    /// before the window is built. `delivery` holds the handler the window
-    /// opens with and reports its frames to the wake pump
+    /// The options' position is read from `opening` as a point of AppKit's
+    /// flipped desktop, which the window position's `open` turned it into
+    /// through its screen before the window is built. `delivery` holds the
+    /// handler the window opens with and reports its frames to the wake pump
     /// (`WakePump::window_delivery`): a delivery that does not cannot be
     /// passed.
     ///
@@ -560,7 +557,7 @@ impl MacOSWindow {
             constraints,
             ..
         } = opening.geometry;
-        let (placed_at, returns_to) = (opening.at, opening.returns_to);
+        let placed_at = opening.at;
         let mut options = opening.options;
         // A window's owner lane is the AppKit main queue — the one lane all
         // other process AppKit traffic already serializes on (see
@@ -674,45 +671,18 @@ impl MacOSWindow {
 
         // Where the window opens. Placed before it is ordered front, so
         // it never shows at the system's choice first.
-        let primary_height = primary_screen_height(main);
         let placed_at = placed_at
-            .zip(primary_height)
+            .zip(primary_screen_height(main))
             .map(|(at, height)| cocoa_top_left_point(at, height));
-        let mut placed = placed_at.is_some();
         if let Some(point) = placed_at {
             ns_window.setFrameTopLeftPoint(NSPoint::new(point.x, point.y));
-        }
-        // A window that opens maximized or full screen returns to
-        // `normal_geometry`: put it there first, then change the mode.
-        if options.mode != WindowMode::Normal
-            && let Some(normal) = options.normal_geometry
-        {
-            let current = ns_window.frame();
-            let size = normal.size();
-            let frame = match (returns_to, primary_height) {
-                (Some(at), Some(height)) => {
-                    placed = true;
-                    cocoa_frame(at, size, height)
-                }
-                // Without a position the top-left corner stays where it is.
-                _ => cocoa_frame_keeping_top(crate::owner::apple::macos::bounds_of(current), size),
-            };
-            ns_window.setFrame_display(
-                NSRect::new(
-                    NSPoint::new(frame.origin.x, frame.origin.y),
-                    NSSize::new(frame.size.width, frame.size.height),
-                ),
-                false,
-            );
-        }
-
-        // Without a position of its own, the window opens centred.
-        if !placed {
+        } else {
+            // Without a position of its own, the window opens centred.
             ns_window.center();
         }
 
-        // The content size now: `normal_geometry` may have given the frame
-        // a size of its own, and no delegate exists yet to report it.
+        // The content size AppKit gave the window; no delegate exists yet to
+        // report it.
         let content_size = {
             let content = ns_window.contentRectForFrameRect(ns_window.frame());
             Size::new(content.size.width, content.size.height)
@@ -924,7 +894,7 @@ impl UnshownWindow {
         // The rectangle the window returns to is what it has now, placed as
         // asked; then it is shown and enters the mode it opens in. A hidden
         // window enters it when it is first shown.
-        window.state.borrow_mut().normal = window.outer_geometry();
+        window.state.borrow_mut().normal = window.geometry_in_normal_mode();
         if let Some(parent) = parent_window.as_deref().and_then(MacOSWindow::among) {
             #[expect(
                 unsafe_code,
@@ -1416,24 +1386,14 @@ fn hypervisor_guest() -> bool {
     read == 0 && present == 1
 }
 
-/// The options' position and the position of their normal rectangle as
-/// points of AppKit's flipped desktop, each through its own screen in the
-/// published snapshot, which is all a window knows how to place. A position on
-/// a screen the snapshot no longer holds is no place: the system places the
-/// window, as the options document.
-fn desktop_placement(
-    displays: &dyn HostDisplays,
-    options: &WindowOptions,
-) -> (Option<Point<f64>>, Option<Point<f64>>) {
+/// The options' position as a point of AppKit's flipped desktop, through its
+/// screen in the published snapshot, which is all a window knows how to
+/// place. A position on a screen the snapshot no longer holds is no place: the
+/// system places the window, as the options document.
+fn desktop_placement(displays: &dyn HostDisplays, options: &WindowOptions) -> Option<Point<f64>> {
     let snapshot = displays.published();
-    let place = |at: WindowPosition| desktop_point(at, snapshot.get(at.display())?);
-    (
-        options.position.and_then(place),
-        options
-            .normal_geometry
-            .and_then(flui_platform::WindowGeometry::position)
-            .and_then(place),
-    )
+    let at = options.position?;
+    desktop_point(at, snapshot.get(at.display())?)
 }
 
 impl host::Window<MacOSLoop> for MacOSWindow {
@@ -1455,7 +1415,7 @@ impl host::Window<MacOSLoop> for MacOSWindow {
         // and checked as the application wrote it, before the position is
         // turned into a point of the desktop.
         let opening = options.geometry()?;
-        let (at, returns_to) = desktop_placement(owner.displays.as_ref(), &options);
+        let at = desktop_placement(owner.displays.as_ref(), &options);
         let id = windows.ids.next()?;
         let window = MacOSWindow::try_new(
             owner.main,
@@ -1464,7 +1424,6 @@ impl host::Window<MacOSLoop> for MacOSWindow {
                 options,
                 geometry: opening,
                 at,
-                returns_to,
             },
             // Each frame the handler runs counts into the pump's count, which
             // arms a delivered wake deadline again only after a frame ran,
@@ -2278,7 +2237,7 @@ impl MacOSWindow {
                     .and_then(|outer| {
                         Ok(SampledGeometry {
                             outer,
-                            content: flui_platform::WindowExtent::try_new(Size::new(
+                            content: WindowExtent::try_new(Size::new(
                                 content.size.width,
                                 content.size.height,
                             ))?,
@@ -2407,19 +2366,27 @@ impl MacOSWindow {
         position_on(desktop, screen)
     }
 
-    /// The window's outer rectangle now, its position on the screen it is
-    /// on; `None` for a frame that describes no window.
-    fn outer_geometry(&self) -> Option<WindowGeometry> {
+    /// The window's outer rectangle now, its position on the screen it is on,
+    /// and the content area normal mode leaves of it; `None` for a frame that
+    /// describes no window. The full-screen style bit is left out of the
+    /// measure: AppKit may set it while the frame is still the normal one.
+    fn geometry_in_normal_mode(&self) -> Option<NormalGeometry> {
         let display = self.state.borrow().display;
         let frame = self.ns_window.frame();
-        WindowGeometry::try_new(
+        let content = NSWindow::contentRectForFrameRect_styleMask(
+            frame,
+            self.ns_window.styleMask() - NSWindowStyleMask::FullScreen,
+            self.main,
+        );
+        let outer = WindowGeometry::try_new(
             self.position_of_frame(frame, display),
             Size::new(frame.size.width, frame.size.height),
-        )
-        .ok()
+        );
+        let content = WindowExtent::try_new(Size::new(content.size.width, content.size.height));
+        Some(NormalGeometry::new(outer.ok()?, content.ok()?))
     }
 
-    /// Remember the outer rectangle if the window is in normal mode: the
+    /// Remember the geometry if the window is in normal mode: the
     /// window is about to leave it, and AppKit keeps no record of where it
     /// returns to.
     fn record_normal(&self) {
@@ -2436,9 +2403,9 @@ impl MacOSWindow {
 
     fn record_normal_if(&self, is_normal: impl FnOnce(WindowFlags) -> bool) {
         if is_normal(self.read_flags())
-            && let Some(outer) = self.outer_geometry()
+            && let Some(normal) = self.geometry_in_normal_mode()
         {
-            self.state.borrow_mut().normal = Some(outer);
+            self.state.borrow_mut().normal = Some(normal);
         }
     }
 
@@ -2736,12 +2703,16 @@ impl MacOSWindow {
     /// another mode than it found it ends the wait of a mode request before
     /// it, since the window is where this command put it and nothing more is
     /// to come.
+    ///
+    /// A miniaturized window takes its new frame in the Dock and comes back to
+    /// it, with no other command to remember it by.
     fn reframe<T>(&self, command: impl FnOnce() -> T) -> T {
         let found_in = mode_of(self.read_flags().mode_flags());
         let outcome = command();
         if mode_of(self.read_flags().mode_flags()) != found_in {
             self.snapshot.end_mode_wait();
         }
+        self.record_normal_if(|flags| !(flags.fullscreen || flags.is_maximized()));
         outcome
     }
 

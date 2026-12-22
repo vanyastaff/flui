@@ -115,10 +115,10 @@ mod toplevel {
     use flui_platform::input::capabilities::InputCapabilities;
     use flui_platform::{
         AdmittedCommand, ApplyError, CloseDecision, Cursor, CursorError, CursorGrab,
-        PlatformFailure, PlatformTextInput, PlatformWindow, SizeConstraints, Unsupported,
-        UnsupportedReason, WindowCapabilities, WindowCommand, WindowExecutionState, WindowFrame,
-        WindowGeometry, WindowHandler, WindowIcon, WindowId, WindowInteraction, WindowLevel,
-        WindowMode, WindowOptions, WindowState,
+        NormalGeometry, PlatformFailure, PlatformTextInput, PlatformWindow, SizeConstraints,
+        Unsupported, UnsupportedReason, WindowCapabilities, WindowCommand, WindowExecutionState,
+        WindowExtent, WindowFrame, WindowGeometry, WindowHandler, WindowIcon, WindowId,
+        WindowInteraction, WindowLevel, WindowMode, WindowOptions, WindowState,
     };
     use flui_platform::{PortalParent, PortalParentAnswer};
     use flui_semantics::platform::PlatformAccessibility;
@@ -500,9 +500,14 @@ mod toplevel {
         }
 
         /// The height of the title bar the window draws itself above its
-        /// content, in logical pixels; zero where it draws none.
-        fn own_header(&self, decoration: Decoration, viewported: bool) -> f64 {
-            self.own_frame(decoration, self.sizing.states(), viewported)
+        /// content with `states`, in logical pixels; zero where it draws none.
+        fn own_header(
+            &self,
+            decoration: Decoration,
+            states: ToplevelStates,
+            viewported: bool,
+        ) -> f64 {
+            self.own_frame(decoration, states, viewported)
                 .map_or(0.0, |frame| frame.header())
         }
 
@@ -655,20 +660,36 @@ mod toplevel {
             let decoration = applied.decoration(self.offers_decorations, self.draws_own);
             let content = applied.sizing.content();
             let states = applied.sizing.states();
+            let mode = crate::window::state::mode_of(states.mode_flags());
             // The outer size is the window's geometry: the content, and the
             // title bar of a frame it draws itself.
-            let header = applied.own_header(decoration, self.viewported);
-            let outer = Size::new(content.width, content.height + header);
-            let geometry = WindowGeometry::try_new(None, outer).and_then(|outer| {
+            let framed = |content: Size<f64>, states: ToplevelStates| {
+                let header = applied.own_header(decoration, states, self.viewported);
+                Ok::<_, flui_platform::InvalidGeometry>(NormalGeometry::new(
+                    WindowGeometry::try_new(
+                        None,
+                        Size::new(content.width, content.height + header),
+                    )?,
+                    WindowExtent::try_new(content)?,
+                ))
+            };
+            let geometry = framed(content, states).and_then(|now| {
                 Ok(SampledGeometry {
-                    outer,
-                    content: flui_platform::WindowExtent::try_new(content)?,
-                    normal: None,
+                    outer: now.outer(),
+                    content: now.content_size(),
+                    // What a maximized or fullscreen window returns to has
+                    // the title bar the window draws in normal mode.
+                    normal: (mode != flui_platform::WindowMode::Normal)
+                        .then(|| {
+                            let returns_to = applied.sizing.returns_to(applied.constraints);
+                            framed(returns_to, ToplevelStates::default())
+                        })
+                        .transpose()?,
                 })
             });
             crate::window::state::Sample::read(geometry, |state| {
                 let state = state
-                    .with_mode(crate::window::state::mode_of(states.mode_flags()))
+                    .with_mode(mode)
                     // A toplevel has no hidden state of its own: it is shown
                     // until it closes.
                     .with_visible(!self.closed)
@@ -1402,7 +1423,11 @@ mod toplevel {
         fn tell_bridge_bounds(&self) {
             let bounds = {
                 let applied = self.applied.borrow();
-                let header = applied.own_header(self.decoration(&applied), self.viewported);
+                let header = applied.own_header(
+                    self.decoration(&applied),
+                    applied.sizing.states(),
+                    self.viewported,
+                );
                 let scale = self.buffer_scale(&applied);
                 scale::metrics(applied.sizing.content(), scale)
                     .and_then(|metrics| scale::unplaced_bounds(metrics, header))

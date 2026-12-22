@@ -22,6 +22,7 @@ use x11rb::protocol::xproto::{
 use x11rb::wrapper::ConnectionExt as _;
 
 use super::compositing::CompositingManager;
+use super::normal_place::NormalPlace;
 use super::present_events::{Completed, PresentEvents, initialize_present};
 use super::sync::{SyncCounters, initialize_sync};
 use super::{NativeWindow, Record, WindowAtoms, X11Window};
@@ -492,13 +493,9 @@ impl X11Windows {
                 shown: options.visible,
                 reveal_pending: plan.hidden_until_first_frame,
                 minimize_on_map: false,
-                outer_to_fit: plan
-                    .normal_geometry
-                    .filter(|_| plan.unmapped_until_shown())
-                    .map(WindowGeometry::size),
                 obscured: false,
                 mode: opens_in,
-                normal_geometry: plan.normal_geometry,
+                normal: NormalPlace::new(plan.normal_geometry),
                 content: None,
                 focus_told: false,
                 bounds: None,

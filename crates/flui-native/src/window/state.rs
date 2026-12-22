@@ -10,9 +10,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use flui_foundation::geometry::WindowMetrics;
 use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::{
-    CursorGrab, InvalidGeometry, PublicationMint, WindowCapabilities, WindowExecutionState,
-    WindowExtent, WindowFocus, WindowGeometry, WindowInsets, WindowInteraction, WindowLevel,
-    WindowMode, WindowRevision, WindowState,
+    CursorGrab, InvalidGeometry, NormalGeometry, PublicationMint, WindowCapabilities,
+    WindowExecutionState, WindowExtent, WindowFocus, WindowGeometry, WindowInsets,
+    WindowInteraction, WindowLevel, WindowMode, WindowRevision, WindowState,
 };
 
 use crate::owner::window_delivery::{Publication, WindowDelivery};
@@ -90,7 +90,7 @@ pub(crate) struct SampledGeometry {
     /// The content area's extent.
     pub(crate) content: WindowExtent,
     /// The rectangle the window returns to from a mode other than normal.
-    pub(crate) normal: Option<WindowGeometry>,
+    pub(crate) normal: Option<NormalGeometry>,
 }
 
 impl SampledGeometry {
@@ -192,11 +192,12 @@ impl From<WindowState> for Sample {
 ///   first snapshot has none, never a drawable area on an empty window;
 /// - `normal_geometry` is what the contract says it is, the rectangle a
 ///   window in another mode than normal returns to, whatever mode the read
-///   reports: none for a normal window; the published outer rectangle for a
-///   window that left the normal mode since, since that is where it was in
-///   it (none when that rectangle encloses no area: a window whose first
-///   read was refused has nowhere known to return to); the published one
-///   for a window that was already away from it.
+///   reports: none for a normal window; the published outer rectangle and
+///   content size for a window that left the normal mode after that
+///   publication, which is where it was in it (none when that rectangle
+///   encloses no area: a window whose first read was refused has nowhere
+///   known to return to); the published one for a window that was already
+///   away from it.
 fn on_published_geometry(mut sample: WindowState, published: Option<&WindowState>) -> WindowState {
     sample.metrics = None;
     let Some(published) = published else {
@@ -213,7 +214,8 @@ fn on_published_geometry(mut sample: WindowState, published: Option<&WindowState
         // was refused too) has nowhere known to return to.
         (WindowMode::Normal, _) => {
             let size = published.outer.size();
-            (size.width > 0.0 && size.height > 0.0).then_some(published.outer)
+            (size.width > 0.0 && size.height > 0.0)
+                .then(|| NormalGeometry::new(published.outer, published.content_size))
         }
         _ => published.normal_geometry,
     };
@@ -517,7 +519,7 @@ struct ModeChange {
     /// step names as its `normal_geometry`, so no step's rectangle (a
     /// fullscreen-sized normal read on the way) is taken for the place the
     /// window returns to. `None` on a host that reports no such rectangle.
-    restore: Option<WindowGeometry>,
+    restore: Option<NormalGeometry>,
 }
 
 #[cfg(any(target_os = "macos", x11_host, wayland_host, test))]
@@ -748,9 +750,10 @@ impl WindowStateCell {
         let now = web_time::Instant::now();
         let mut slot = self.last.lock();
         let published = &slot.state;
-        let restore = published
-            .normal_geometry
-            .or_else(|| (published.mode == WindowMode::Normal).then_some(published.outer));
+        let restore = published.normal_geometry.or_else(|| {
+            (published.mode == WindowMode::Normal)
+                .then(|| NormalGeometry::new(published.outer, published.content_size))
+        });
         let answering_another = slot.mode_change.is_some_and(|before| {
             now < before.until && (before.was_elsewhere || before.asked != asked)
         });
@@ -1066,7 +1069,7 @@ mod tests {
 
     use flui_foundation::geometry::Size;
     use flui_platform::{
-        InvalidGeometry, WindowExtent, WindowGeometry, WindowRevision, WindowState,
+        InvalidGeometry, NormalGeometry, WindowExtent, WindowGeometry, WindowRevision, WindowState,
     };
 
     use super::{Sample, SampledGeometry, WindowStateCell, held_to};
@@ -1121,16 +1124,17 @@ mod tests {
         }
     }
 
-    /// A read of a window `width` wide, as a host's sample answers it, with
-    /// `focused` as its focus: its geometry refused for a width no window
-    /// has.
+    /// A read of a window `width` wide under a title bar 24 high, as a host's
+    /// sample answers it, with `focused` as its focus: its geometry refused
+    /// for a width no window has.
     fn read(width: f64, focused: bool) -> Sample {
-        let geometry =
-            WindowExtent::try_new(Size::new(width, 100.0)).map(|extent| SampledGeometry {
-                outer: WindowGeometry::unplaced(extent),
-                content: extent,
+        let geometry = WindowExtent::try_new(Size::new(width, 100.0)).and_then(|content| {
+            Ok(SampledGeometry {
+                outer: WindowGeometry::try_new(None, Size::new(width, 124.0))?,
+                content,
                 normal: None,
-            });
+            })
+        });
         Sample::read(geometry, |state| {
             state.with_focus(flui_platform::WindowFocus::reported(focused, focused))
         })
@@ -1146,16 +1150,17 @@ mod tests {
         sample.state
     }
 
-    /// The outer rectangle of a window `width` wide.
-    fn outer(width: f64) -> WindowGeometry {
-        window(width).outer
+    /// Where a window `width` wide returns to.
+    fn framed(width: f64) -> NormalGeometry {
+        let window = window(width);
+        NormalGeometry::new(window.outer, window.content_size)
     }
 
     /// A read of a window `width` wide in `mode`, as a host samples it: in
     /// every mode but normal it names the rectangle the window returns to,
     /// `returns_to` wide.
     fn in_mode(width: f64, mode: flui_platform::WindowMode, returns_to: f64) -> Sample {
-        let normal = (mode != flui_platform::WindowMode::Normal).then(|| outer(returns_to));
+        let normal = (mode != flui_platform::WindowMode::Normal).then(|| framed(returns_to));
         Sample::from(window(width).with_mode(mode).with_normal_geometry(normal))
     }
 
@@ -1344,7 +1349,7 @@ mod tests {
                 let state = read.state;
                 assert_eq!(state.mode, published, "{name}: read {mode:?}");
                 assert_eq!(state.outer.size().width, width, "{name}");
-                let normal = normal.map(outer);
+                let normal = normal.map(framed);
                 assert_eq!(state.normal_geometry, normal, "{name}: read {mode:?}");
                 assert_eq!(
                     read.changed,
@@ -1526,7 +1531,7 @@ mod tests {
         assert_eq!(maximized.mode, WindowMode::Maximized);
         assert_eq!(
             maximized.normal_geometry,
-            Some(normal.outer),
+            Some(NormalGeometry::new(normal.outer, normal.content_size)),
             "it returns to where it was"
         );
         cell.invalidate();
@@ -1535,7 +1540,7 @@ mod tests {
             .state;
         assert_eq!(
             fullscreen.normal_geometry,
-            Some(normal.outer),
+            Some(NormalGeometry::new(normal.outer, normal.content_size)),
             "and still does"
         );
         cell.invalidate();

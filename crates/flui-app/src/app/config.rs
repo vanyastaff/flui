@@ -518,10 +518,11 @@ impl AppConfig {
 
     /// Set the mode the window opens in.
     ///
-    /// Applied where the backend opens a window in a mode (Win32 and AppKit
-    /// do). A backend that does not read it opens a window in
-    /// [`WindowMode::Normal`] and the application sets the mode through its
-    /// `WindowHandle` once it is up.
+    /// Win32, AppKit, X11 and Wayland show the window in it from the first
+    /// frame, over the size and the position it returns to in normal mode. A
+    /// mode the window system does not have (its capability in
+    /// [`WindowState::capabilities`](flui_platform::WindowState::capabilities)
+    /// is not available) leaves the window in the one the system opens it in.
     #[must_use = "the builder returns the updated configuration; assign or chain it"]
     pub fn mode(mut self, mode: WindowMode) -> Self {
         self.mode = mode;
@@ -915,12 +916,13 @@ impl AppConfig {
     /// window a name of its own. Desktop only: Android, iOS and the Web size
     /// the window themselves.
     ///
-    /// Where it is applied: Win32 opens the window at the remembered position,
-    /// size and mode, and matches the display it was on. A backend that does
-    /// not place a window at open (it reports so through
+    /// Where it is applied: Windows, macOS and X11 open the window at the
+    /// remembered size and position and in the remembered mode, on the display
+    /// it was on. A backend that does not place a window at open (it reports so
+    /// through
     /// [`WindowCapabilities::places_at_open`](flui_platform::WindowCapabilities::places_at_open)),
-    /// so there only the size is restored and the position is left to the
-    /// system; see `docs/platform-parity.md`.
+    /// Wayland among them, restores the size and the mode and leaves the
+    /// position to the system; see `docs/platform-parity.md`.
     ///
     /// [`WindowPlacement::resolve`]: flui_platform::WindowPlacement::resolve
     #[must_use = "the builder returns the updated configuration; assign or chain it"]

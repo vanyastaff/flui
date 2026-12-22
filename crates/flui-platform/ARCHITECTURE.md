@@ -164,7 +164,7 @@ this one path (ADR-0151 §9).
     published ones (a window's first snapshot has an empty rectangle and no
     metrics);
   - `normal_geometry` follows the mode the report gives, as the field's own
-    rule says: none for a normal window; the published outer rectangle for a
+    rule says: none for a normal window; the published outer rectangle and content extent for a
     window that left the normal mode since, when it encloses an area, none
     otherwise; the published one for a window already away from it;
   - every other fact of the report (focus, activation, visibility, mode,

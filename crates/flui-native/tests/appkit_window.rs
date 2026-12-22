@@ -24,6 +24,11 @@ fn main() {
     }
 }
 
+// A window carried from one run to the next.
+#[cfg(target_os = "macos")]
+#[path = "support/placement.rs"]
+mod placement;
+
 #[cfg(target_os = "macos")]
 #[path = "appkit_window/application.rs"]
 mod application;
@@ -50,6 +55,7 @@ mod cases {
     };
 
     use super::application;
+    use super::placement::{self, Place};
 
     pub(super) const CASES: &[(&str, fn())] = &[
         (
@@ -65,6 +71,10 @@ mod cases {
             application::a_document_reaches_the_running_application,
         ),
         ("the_appkit_window_conforms", the_appkit_window_conforms),
+        (
+            "a_window_opens_where_the_last_run_left_it",
+            a_window_opens_where_the_last_run_left_it,
+        ),
         (
             "a_window_zoomed_before_full_screen_returns_to_normal",
             a_window_zoomed_before_full_screen_returns_to_normal,
@@ -100,6 +110,10 @@ mod cases {
         (
             "a_minimized_window_is_still_shown",
             a_minimized_window_is_still_shown,
+        ),
+        (
+            "a_minimized_window_returns_to_the_size_it_was_last_asked_for",
+            a_minimized_window_returns_to_the_size_it_was_last_asked_for,
         ),
         (
             "a_size_outside_the_constraints_is_held_to_them",
@@ -473,15 +487,18 @@ mod cases {
 
     /// A shown AppKit window, settled.
     fn open(title: &str) -> AppKitFixture {
+        open_with(|_| WindowOptions::default().title(title))
+    }
+
+    /// A shown AppKit window with the options `options` gives for its platform,
+    /// settled.
+    fn open_with(options: impl FnOnce(&MacOSPlatform) -> WindowOptions) -> AppKitFixture {
         let mtm = MainThreadMarker::new().expect("the cases run on the main thread");
         let app = launched(mtm);
         let platform = MacOSPlatform::try_new().expect("the AppKit platform");
         let handler = RecordingWindowHandler::new();
         let window = platform
-            .open_window(
-                WindowOptions::default().title(title),
-                Rc::clone(&handler) as _,
-            )
+            .open_window(options(&platform), Rc::clone(&handler) as _)
             .expect("an AppKit window opens");
         let ns_window = ns_window_of(window.as_ref());
         let mut fixture = AppKitFixture {
@@ -500,6 +517,43 @@ mod cases {
     fn the_appkit_window_conforms() {
         let mut fixture = open("window conformance");
         window_conformance::assert_conforms(&mut fixture);
+    }
+
+    /// A window left normal, zoomed or full screen opens in the next run in
+    /// that mode, over the size and place it had in normal mode: a window in
+    /// full screen has no title bar, and what it returns to has one.
+    fn a_window_opens_where_the_last_run_left_it() {
+        use flui_platform::WindowMode::{Fullscreen, Maximized, Normal};
+
+        for left_in in [Normal, Maximized, Fullscreen] {
+            let mut last = open_with(|platform| placement::first_run(platform));
+            let was = Place::of(&last.platform, &last.window.state());
+            if left_in != Normal {
+                last.window
+                    .admit_and_apply(WindowCommand::SetMode(left_in))
+                    .unwrap_or_else(|refusal| panic!("SetMode({left_in:?}): {refusal:?}"));
+                last.settle();
+            }
+            let left = last.window.state();
+            assert_eq!(left.mode, left_in);
+            Place::of(&last.platform, &left).assert_same(&was, "left");
+            let stored = placement::remember(&last.platform, &left);
+            drop(last);
+
+            let mut next = open_with(|platform| placement::next_run(platform, &stored));
+            let state = next.window.state();
+            assert_eq!(state.mode, left_in, "opened in the mode it was left in");
+            Place::of(&next.platform, &state).assert_same(&was, "opened");
+            if left_in != Normal {
+                next.window
+                    .admit_and_apply(WindowCommand::SetMode(Normal))
+                    .unwrap_or_else(|refusal| panic!("SetMode(Normal): {refusal:?}"));
+                next.settle();
+            }
+            let state = next.window.state();
+            assert_eq!(state.mode, Normal);
+            Place::of(&next.platform, &state).assert_same(&was, "in normal mode");
+        }
     }
 
     /// A redraw asked for on another thread is queued for the main thread,
@@ -663,6 +717,39 @@ mod cases {
         let state = fixture.window.state();
         assert_eq!(state.mode, Minimized);
         assert!(state.visible, "a minimized window reads as shown");
+    }
+
+    /// A window resized while it is in the Dock takes the size there, and its
+    /// snapshot says at once that it returns to it.
+    fn a_minimized_window_returns_to_the_size_it_was_last_asked_for() {
+        use flui_foundation::geometry::Size;
+        use flui_platform::WindowMode::{Minimized, Normal};
+
+        let mut fixture = open("resized while minimized");
+        let asked = Size::new(360.0, 280.0);
+        for command in [
+            WindowCommand::SetMode(Minimized),
+            WindowCommand::SetSize(flui_platform::WindowExtent::try_new(asked).expect("an extent")),
+        ] {
+            fixture
+                .window
+                .admit_and_apply(command.clone())
+                .unwrap_or_else(|refusal| panic!("{command:?} was refused: {refusal:?}"));
+            fixture.settle();
+        }
+        let state = fixture.window.state();
+        assert_eq!(state.mode, Minimized);
+        let normal = state.normal_geometry.expect("it returns somewhere");
+        assert_eq!(normal.content_size(), asked);
+
+        fixture
+            .window
+            .admit_and_apply(WindowCommand::SetMode(Normal))
+            .unwrap_or_else(|refusal| panic!("SetMode(Normal) was refused: {refusal:?}"));
+        fixture.settle();
+        let state = fixture.window.state();
+        assert_eq!(state.mode, Normal);
+        assert_eq!(state.content_size, asked);
     }
 
     /// A size outside the window's constraints is held to them, as a resize

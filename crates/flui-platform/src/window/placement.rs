@@ -37,8 +37,8 @@ use std::fmt::Write as _;
 use flui_foundation::geometry::{DevicePixelRatio, Point, Size};
 
 use crate::{
-    DisplayId, DisplaySnapshot, InvalidGeometry, WindowCapabilities, WindowCommand, WindowExtent,
-    WindowMode, WindowPosition, WindowState,
+    DisplayId, DisplaySnapshot, InvalidGeometry, NormalGeometry, WindowCapabilities, WindowCommand,
+    WindowExtent, WindowMode, WindowPosition, WindowState,
 };
 
 const VERSION_LINE: &str = "flui-window-placement/1";
@@ -187,17 +187,19 @@ impl WindowPlacement {
     /// maximized, fullscreen or minimized window, or one a mode change is
     /// carrying out in steps) is remembered by it, any other by its outer
     /// rectangle. The size is the content area's, so opening a window with it
-    /// does not grow the window by its frame; for a window remembered by the
-    /// rectangle it returns to, the frame is taken from the current one.
+    /// does not grow the window by its frame.
     ///
-    /// The display is the one the normal bounds' position names, or, for a
-    /// window whose window system reports no position, the display the window
-    /// is on; the offset is the position's, moved from that display's corner
-    /// to its usable area's.
+    /// The display is the one the normal bounds' position names, else (a
+    /// window that opened maximized or full screen where the window system
+    /// chose, and was never in normal mode) the one its outer rectangle
+    /// names, or, for a window whose window system reports no position, the
+    /// display the window is on; the offset is the position's, moved from that
+    /// display's corner to its usable area's.
     ///
-    /// `None` when the window has no usable size, when its position names a
-    /// display `displays` does not hold (a monitor the snapshot has not caught
-    /// up with), or when it has no position though its host
+    /// `None` when the window has no usable size, when `displays` does not
+    /// hold the display it is on (a monitor the snapshot has not caught up
+    /// with) or its window system has named none yet, or when it has no
+    /// position though its host
     /// [observes positions](crate::WindowCapabilities::observes_position) (a
     /// sample that could not place it): a placement is never remembered from
     /// a value that could not be restored, and the one remembered before
@@ -211,27 +213,18 @@ impl WindowPlacement {
         // The rectangle the window returns to, whenever the snapshot names
         // one: a snapshot of a mode change on its way names it in normal mode
         // too, while its outer rectangle is a step of the change's.
-        let (normal, own) = match state.normal_geometry {
-            Some(normal) => (normal, false),
-            None => (state.outer, true),
-        };
+        let normal = state
+            .normal_geometry
+            .unwrap_or_else(|| NormalGeometry::new(state.outer, state.content_size));
         // A rectangle with no area is no place a window was: a window whose
         // window system has reported none yet has nothing to remember.
-        let normal_size = normal.extent().area().ok()?;
-        let size = if own {
-            state.content_size
-        } else {
-            let frame_width = (state.outer.size().width - state.content_size.width()).max(0.0);
-            let frame_height = (state.outer.size().height - state.content_size.height()).max(0.0);
-            // Each side is a finite extent less a finite frame, held at one.
-            WindowExtent::try_new(Size::new(
-                (normal_size.width() - frame_width).max(1.0),
-                (normal_size.height() - frame_height).max(1.0),
-            ))
-            .ok()?
-        };
-        let size = size.area().ok()?;
-        let (display, offset) = match normal.position() {
+        normal.outer().extent().area().ok()?;
+        let size = normal.content_size().area().ok()?;
+        // A window that opened maximized or full screen where the window system
+        // chose returns to a rectangle of a known size and no known place. It
+        // is remembered on the display it covers.
+        let position = normal.position().or_else(|| state.outer.position());
+        let (display, offset) = match position {
             Some(position) => {
                 let display = displays.get(position.display())?;
                 let usable = display.bounds.usable();
@@ -241,20 +234,26 @@ impl WindowPlacement {
                 let offset =
                     PlacementOffset::try_new(Point::new(at.x - usable.min.x, at.y - usable.min.y))
                         .ok()?;
-                (Some(display), Some(offset))
+                (display, Some(offset))
             }
             // A host that reports where its windows are and reported nowhere
             // has lost the place, not given it up: an empty offset would
             // overwrite the place remembered before.
             None if state.capabilities.observes_position().is_available() => return None,
-            None => (state.display.and_then(|id| displays.get(id)), None),
+            // A Wayland surface is on no output until it is shown on one. Its
+            // size without a display is a size at no scale, which the next
+            // run would rescale to its display's.
+            None => (displays.get(state.display?)?, None),
         };
-        let (key, scale) = display.map_or((None, DevicePixelRatio::ONE), |display| {
-            (display.persistent_key.clone(), display.scale_factor)
-        });
         Some(
-            Self::new(key, offset, size, state.mode, scale)
-                .with_maximized_before_minimize(maximized_before_minimize),
+            Self::new(
+                display.persistent_key.clone(),
+                offset,
+                size,
+                state.mode,
+                display.scale_factor,
+            )
+            .with_maximized_before_minimize(maximized_before_minimize),
         )
     }
 
