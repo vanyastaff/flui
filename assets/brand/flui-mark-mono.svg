@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <mask id="face"><rect width="512" height="512" fill="#fff"/><path d="M160 160L212 134L264 160L212 186Z" stroke="#000" stroke-width="14" stroke-linejoin="round"/><ellipse cx="318" cy="144" rx="42" ry="21"/></mask>
+  <mask id="under-top"><rect width="512" height="512" fill="#fff"/><path transform="translate(0 58)" d="M238 14Q256 5 274 14L424 89Q446 100 424 111L274 186Q256 195 238 186L88 111Q66 100 88 89Z" stroke="#000" stroke-width="28"/></mask>
+  <mask id="under-middle"><rect width="512" height="512" fill="#fff"/><path transform="translate(0 127)" d="M238 14Q256 5 274 14L424 89Q446 100 424 111L274 186Q256 195 238 186L88 111Q66 100 88 89Z" stroke="#000" stroke-width="28"/></mask>
+  <mask id="under-lower"><rect width="512" height="512" fill="#fff"/><path transform="translate(0 196)" d="M238 14Q256 5 274 14L424 89Q446 100 424 111L274 186Q256 195 238 186L88 111Q66 100 88 89Z" stroke="#000" stroke-width="28"/></mask>
+  <g mask="url(#face)"><path transform="translate(0 58)" d="M238 14Q256 5 274 14L424 89Q446 100 424 111L274 186Q256 195 238 186L88 111Q66 100 88 89Z"/></g>
+  <g mask="url(#under-top)"><path transform="translate(0 127)" d="M238 14Q256 5 274 14L424 89Q446 100 424 111L274 186Q256 195 238 186L88 111Q66 100 88 89Z"/></g>
+  <g mask="url(#under-middle)"><path transform="translate(0 196)" d="M238 14Q256 5 274 14L424 89Q446 100 424 111L274 186Q256 195 238 186L88 111Q66 100 88 89Z"/></g>
+  <g mask="url(#under-lower)"><path transform="translate(0 265)" d="M238 14Q256 5 274 14L424 89Q446 100 424 111L274 186Q256 195 238 186L88 111Q66 100 88 89Z" fill="none" stroke="#000" stroke-width="12" stroke-linecap="round" pathLength="240" stroke-dasharray="7 8" stroke-dashoffset="-2"/></g>
+</svg>

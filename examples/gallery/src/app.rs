@@ -9,6 +9,9 @@ use flui::prelude::*;
 use crate::page::{Catalog, Page};
 use crate::pages::SECTIONS;
 
+/// FLUI's icon, 96 pixels a side (`assets/brand/flui-icon.svg`), shown at 32.
+const FLUI_ICON: &[u8] = include_bytes!("../assets/flui-icon.png");
+
 /// Where the gallery is: its home, or one widget's page.
 #[derive(Routable, Clone, Debug, PartialEq)]
 #[expect(
@@ -107,7 +110,11 @@ impl StatelessView for Home {
         let rows: Rc<[HomeRow]> = home_rows().into();
         let count = rows.len();
         Scaffold::new()
-            .app_bar(AppBar::new().title(Text::new("FLUI Gallery")))
+            .app_bar(
+                AppBar::new()
+                    .leading(Center::new().child(Image::memory(FLUI_ICON).width(32.0).height(32.0)))
+                    .title(Text::new("FLUI Gallery")),
+            )
             .body(
                 ListView::builder(count, ROW_EXTENT_ESTIMATE, move |index| {
                     let row = match *rows.get(index)? {
