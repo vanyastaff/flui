@@ -315,6 +315,7 @@ fn many_line_editing() {
             ("editable_text_lines::a_finger_scrolls_the_field_and_a_tap_places_the_caret", crate::editable_text_lines::a_finger_scrolls_the_field_and_a_tap_places_the_caret),
             ("editable_text_lines::a_tap_commits_a_composition_begun_under_the_finger", crate::editable_text_lines::a_tap_commits_a_composition_begun_under_the_finger),
             ("editable_text_lines::a_finger_that_stops_a_fling_places_no_caret", crate::editable_text_lines::a_finger_that_stops_a_fling_places_no_caret),
+            ("editable_text_lines::a_key_typed_during_a_fling_keeps_its_caret_in_view", crate::editable_text_lines::a_key_typed_during_a_fling_keeps_its_caret_in_view),
             ("editable_text_lines::a_mouse_selects_across_lines_and_a_wheel_scrolls", crate::editable_text_lines::a_mouse_selects_across_lines_and_a_wheel_scrolls),
             ("editable_text_lines::a_selection_dragged_past_the_field_scrolls_it", crate::editable_text_lines::a_selection_dragged_past_the_field_scrolls_it),
             ("editable_text_lines::only_a_focus_from_outside_the_field_scrolls_to_the_caret", crate::editable_text_lines::only_a_focus_from_outside_the_field_scrolls_to_the_caret),

@@ -203,6 +203,27 @@ impl Scene {
         }
     }
 
+    /// A finger flings the field up its text and leaves it scrolling: where
+    /// the finger landed.
+    fn fling(&mut self) -> LogicalPoint {
+        let field = self.field();
+        let at = LogicalPoint::new(field.left() + 20.0, field.bottom() - 4.0);
+        self.t.perform(
+            &Gesture::new()
+                .pointer(
+                    Pointer::touch(at)
+                        .down()
+                        .move_to(below(at, -60.0), Duration::from_millis(48))
+                        .up(),
+                )
+                .build(),
+        );
+        let flung = self.scrolled();
+        self.t.pump_for(Duration::from_millis(32));
+        assert!(self.scrolled() > flung, "the field flings on");
+        at
+    }
+
     fn touch_drag(&mut self, from: LogicalPoint, to: LogicalPoint) {
         self.t.perform(
             &Gesture::new()
@@ -610,21 +631,7 @@ pub(crate) fn a_finger_that_stops_a_fling_places_no_caret() {
     let mut scene = Scene::new(&numbered(200), FieldLines::many(4..=4))
         .focused()
         .caret_at(0);
-    let field = scene.field();
-    let at = LogicalPoint::new(field.left() + 20.0, field.bottom() - 4.0);
-    scene.t.perform(
-        &Gesture::new()
-            .pointer(
-                Pointer::touch(at)
-                    .down()
-                    .move_to(below(at, -60.0), Duration::from_millis(48))
-                    .up(),
-            )
-            .build(),
-    );
-    let flung = scene.scrolled();
-    scene.t.pump_for(Duration::from_millis(32));
-    assert!(scene.scrolled() > flung, "the field flings on");
+    let at = scene.fling();
 
     let finger = HeldPointer::touch();
     finger.press(&mut scene.t, at);
@@ -637,6 +644,21 @@ pub(crate) fn a_finger_that_stops_a_fling_places_no_caret() {
     finger.release(&mut scene.t);
     scene.settle();
     assert_eq!(scene.controller.caret_byte_offset(), 0, "no caret placed");
+    scene.t.finish();
+}
+
+/// A key typed while a fling still scrolls the field ends the fling, which
+/// would carry the caret out of view again.
+pub(crate) fn a_key_typed_during_a_fling_keeps_its_caret_in_view() {
+    let mut scene = Scene::new(&numbered(200), FieldLines::many(4..=4))
+        .focused()
+        .caret_at(0);
+    scene.fling();
+
+    scene.t.press_keys(&["x"]);
+    scene.assert_caret_shown("the key's frame");
+    scene.t.pump_for(Duration::from_millis(200));
+    scene.assert_caret_shown("the frames after it");
     scene.t.finish();
 }
 

@@ -16835,6 +16835,10 @@ fn family_text_and_image() {
                 editable_lines::harness_editable_lines_change_while_mounted,
             ),
             (
+                "editable_lines_listen_while_attached",
+                editable_lines::harness_editable_lines_listen_while_attached,
+            ),
+            (
                 "editable_lines_step_keeps_its_x",
                 editable_lines::harness_editable_lines_step_keeps_its_x,
             ),

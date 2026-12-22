@@ -3,21 +3,22 @@
 //! its least and most lines, how it scrolls to its caret and with a position
 //! someone else writes, and how a caret steps through it by line.
 //!
-//! Every field is its tree's root under a loose width, so its coordinates are
+//! A field is its tree's root under a loose width, so its coordinates are
 //! the root's.
 
 use std::ops::Bound;
 
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Offset, Rect, Size};
-use flui_objects::{FieldLines, LineStep, RenderEditable};
+use flui_objects::{FieldLines, LineStep, RenderEditable, RenderRepaintBoundary};
 use flui_painting::DrawOp;
 use flui_painting::styling::Color;
 use flui_painting::typography::{TextAffinity, TextPosition, TextSpan, TextStyle};
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::testing::{
-    BoxQueryRun, FrameRun, Probe, RenderTester, box_node, check_predictions, update_render_object,
+    BoxQueryRun, FrameRun, Probe, RenderReads as _, RenderTester, box_node, check_predictions,
+    update_render_object,
 };
 use flui_rendering::view::{OffsetWriteCause, ScrollPosition, ViewportOffset};
 
@@ -360,6 +361,10 @@ pub(super) fn harness_editable_lines_change_while_mounted() {
     assert!(run.pump().painted, "and to one that takes its place");
     writer.set_pixels(2.0 * line, OffsetWriteCause::Programmatic);
     assert!(!run.pump().painted, "which leaves the first alone");
+    assert!(
+        !position.has_listeners(),
+        "and with nothing listening to it"
+    );
 
     update_render_object::<RenderEditable>(run.owner_mut(), root, |editable| {
         editable.set_lines(FieldLines::ONE, None)
@@ -368,6 +373,49 @@ pub(super) fn harness_editable_lines_change_while_mounted() {
     assert!((height(&run) - line).abs() < EPS);
     writer.set_pixels(0.0, OffsetWriteCause::Programmatic);
     run.pump_idle_frames(1);
+    assert!(
+        !other.has_listeners(),
+        "a field of one line listens to none"
+    );
+}
+
+/// A field moved in the tree with its state listens to its position where it
+/// stands, and a field that left the tree leaves nothing on it.
+pub(super) fn harness_editable_lines_listen_while_attached() {
+    let (position, writer) = ScrollPosition::with_writer(0.0);
+    let mut run = RenderTester::mount(
+        box_node(RenderRepaintBoundary::new()).child(box_node(
+            field(&numbered(6), FieldLines::ONE)
+                .with_lines(FieldLines::many(2..=2), Some(position.clone())),
+        )),
+    )
+    .with_constraints(loose(f64::INFINITY))
+    .run_frame();
+    let boundary = run.root();
+    let editable = run.only::<RenderEditable>().expect("one field").render;
+    assert!(position.has_listeners());
+
+    let token = run
+        .owner_mut()
+        .detach_render_subtrees(&[editable])
+        .expect("the field detaches");
+    assert!(
+        !position.has_listeners(),
+        "a detached field listens to none"
+    );
+    run.owner_mut().adopt_render_child(boundary, editable);
+    run.owner_mut()
+        .attach_render_subtrees(token)
+        .expect("the field reattaches");
+    run.pump();
+    writer.set_pixels(line_height(), OffsetWriteCause::Programmatic);
+    assert!(run.pump().painted, "and listens again where it stands");
+
+    let _ = run.owner_mut().remove_render_object(editable);
+    assert!(
+        !position.has_listeners(),
+        "a field that went leaves nothing"
+    );
 }
 
 /// Steps by line keep the x they set out from through a shorter line, treat a
