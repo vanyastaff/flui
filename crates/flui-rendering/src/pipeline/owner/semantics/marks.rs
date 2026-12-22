@@ -229,3 +229,63 @@ pub(super) fn walk_marked_children<'f>(
         .push((id, Surroundings::translation_of(handed_down.transform)));
     MarkedChildren::Stand
 }
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use super::*;
+    use crate::testing::stale::RenderUnmarked;
+
+    /// A tree of one child under another, `depth` nodes deep, and its nodes from the root.
+    fn chain(depth: usize) -> (RenderTree, Vec<RenderId>) {
+        let node = || {
+            let label = Rc::new(Cell::new("node"));
+            Box::new(RenderUnmarked::labeled(label))
+        };
+        let mut tree = RenderTree::new();
+        let mut nodes = vec![tree.insert_box(node())];
+        for _ in 1..depth {
+            let parent = *nodes.last().expect("the root is there");
+            nodes.push(
+                tree.insert_box_child(parent, node())
+                    .expect("a live parent"),
+            );
+        }
+        (tree, nodes)
+    }
+
+    #[test]
+    fn a_mark_above_another_is_led_to_once_in_either_order() {
+        let (tree, nodes) = chain(4);
+        for marked in [[nodes[1], nodes[3]], [nodes[3], nodes[1]]] {
+            let mut marks = MarkedPaths::default();
+            marks.find(&tree, marked);
+            for (above, below) in nodes.iter().zip(&nodes[1..]) {
+                assert_eq!(marks.below(*above), [*below]);
+            }
+            assert_eq!(marks.below(nodes[3]), []);
+            assert!(nodes.iter().all(|&node| marks.contains(node)));
+            assert_eq!(
+                nodes
+                    .iter()
+                    .map(|&node| marks.is_marked(node))
+                    .collect::<Vec<_>>(),
+                [false, true, false, true]
+            );
+        }
+    }
+
+    /// A pass pays for the paths it finds, not for the most one ever found.
+    #[test]
+    fn the_table_of_paths_lets_go_of_the_room_a_whole_tree_took() {
+        let (tree, nodes) = chain(2_000);
+        let mut marks = MarkedPaths::default();
+        marks.find(&tree, nodes.iter().copied());
+        assert_eq!(marks.towards.len(), nodes.len() - 1);
+        marks.find(&tree, [nodes[1]]);
+        assert_eq!(marks.towards.len(), 1);
+        assert!(marks.towards.capacity() <= KEPT_PATHS_ROOM);
+    }
+}

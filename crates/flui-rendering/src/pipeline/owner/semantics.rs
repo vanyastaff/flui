@@ -569,6 +569,7 @@ enum AssembledTree<'f> {
 
 impl<'f> Assembled<'f> {
     /// The nodes assembled under no other.
+    #[cfg(any(test, feature = "testing"))]
     fn roots(&self) -> impl Iterator<Item = &BuiltSemanticsNode<'f>> {
         let root = match &self.tree {
             AssembledTree::New(root) => root.as_deref(),

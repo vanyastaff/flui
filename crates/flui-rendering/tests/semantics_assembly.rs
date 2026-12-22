@@ -559,6 +559,8 @@ pub(crate) struct SemanticsContainer {
     pub(crate) child_offset: Option<Offset>,
     pub(crate) semantics_clip: Option<Rect<f64>>,
     pub(crate) paint_clip: Option<Rect<f64>>,
+    /// The cache of a viewport, in place of `semantics_clip`.
+    pub(crate) scroll_cache: Option<Rect<f64>>,
     /// How far below the last each child stands.
     pub(crate) spacing: f64,
     pub(crate) regions: Vec<flui_semantics::SemanticsRegion>,
@@ -682,8 +684,11 @@ impl RenderBox for SemanticsContainer {
         _child_slot: usize,
         _size: Size,
     ) -> Option<flui_rendering::traits::SemanticsClip> {
-        self.semantics_clip
-            .map(flui_rendering::traits::SemanticsClip::Bounds)
+        self.scroll_cache
+            .map(flui_rendering::traits::SemanticsClip::ScrollCache)
+            .or(self
+                .semantics_clip
+                .map(flui_rendering::traits::SemanticsClip::Bounds))
     }
 
     fn describe_approximate_paint_clip(

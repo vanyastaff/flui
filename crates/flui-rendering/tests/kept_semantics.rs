@@ -30,7 +30,7 @@ use flui_semantics::{
 use crate::semantics_assembly::{SemanticsContainer, SemanticsLeaf, constraints, labelled};
 
 /// A leaf with a node of its own.
-fn leaf(label: &'static str) -> TreeNode {
+pub(crate) fn leaf(label: &'static str) -> TreeNode {
     box_node(SemanticsLeaf::new(10.0).with_boundary().with_label(label)).label(label)
 }
 
@@ -47,7 +47,7 @@ fn group(name: &'static str, leaves: [&'static str; 2]) -> TreeNode {
 }
 
 /// A root with a node of its own over `children`.
-fn page(children: impl IntoIterator<Item = TreeNode>) -> FrameRun {
+pub(crate) fn page(children: impl IntoIterator<Item = TreeNode>) -> FrameRun {
     let root = box_node(SemanticsContainer::default().with_boundary()).label("root");
     RenderTester::mount(children.into_iter().fold(root, TreeNode::child))
         .with_constraints(constraints())
@@ -57,7 +57,7 @@ fn page(children: impl IntoIterator<Item = TreeNode>) -> FrameRun {
 
 /// The render nodes the last pass described, and the subtrees it kept.
 #[track_caller]
-fn walked(run: &FrameRun) -> (usize, usize) {
+pub(crate) fn walked(run: &FrameRun) -> (usize, usize) {
     let assembly = run
         .owner()
         .last_semantics_assembly()
@@ -65,12 +65,12 @@ fn walked(run: &FrameRun) -> (usize, usize) {
     (assembly.described, assembly.kept)
 }
 
-fn mark(run: &mut FrameRun, name: &'static str) {
+pub(crate) fn mark(run: &mut FrameRun, name: &'static str) {
     let id = run.id(name);
     run.owner_mut().mark_needs_semantics(id);
 }
 
-fn edit_container(
+pub(crate) fn edit_container(
     run: &mut FrameRun,
     name: &'static str,
     edit: impl FnOnce(&mut SemanticsContainer),
@@ -80,26 +80,29 @@ fn edit_container(
     run.owner_mut().mark_needs_semantics(id);
 }
 
-fn relabel(run: &mut FrameRun, name: &'static str, label: &'static str) {
+pub(crate) fn relabel(run: &mut FrameRun, name: &'static str, label: &'static str) {
     let id = run.id(name);
     edit_render_object::<SemanticsLeaf, _>(run.owner_mut(), id, |leaf| leaf.label = Some(label));
     run.owner_mut().mark_needs_semantics(id);
 }
 
-fn move_to(run: &mut FrameRun, name: &'static str, transform: Matrix4) {
+pub(crate) fn move_to(run: &mut FrameRun, name: &'static str, transform: Matrix4) {
     let id = run.id(name);
     update_render_object::<RenderTransform>(run.owner_mut(), id, |node| {
         node.set_transform(transform)
     });
 }
 
-fn semantics(run: &FrameRun) -> &SemanticsOwner {
+pub(crate) fn semantics(run: &FrameRun) -> &SemanticsOwner {
     run.owner().semantics_owner().expect("semantics is enabled")
 }
 
 /// The node of `name`'s render object, and its rect in the window.
 #[track_caller]
-fn published<'a>(run: &'a FrameRun, name: &'static str) -> (&'a SemanticsNode, Rect<f64>) {
+pub(crate) fn published<'a>(
+    run: &'a FrameRun,
+    name: &'static str,
+) -> (&'a SemanticsNode, Rect<f64>) {
     let tree = semantics(run).tree();
     let id = tree
         .find_by_accessibility_id(run.id(name).into())
@@ -111,7 +114,7 @@ fn published<'a>(run: &'a FrameRun, name: &'static str) -> (&'a SemanticsNode, R
 }
 
 /// The labels of the tree in the order a reader takes them.
-fn labels(run: &FrameRun) -> Vec<String> {
+pub(crate) fn labels(run: &FrameRun) -> Vec<String> {
     let tree = semantics(run).tree();
     let mut read = Vec::new();
     let mut pending: Vec<_> = tree.root().into_iter().collect();
@@ -264,6 +267,67 @@ fn a_lazy_row_whose_place_changed_is_described_again() {
     mark(&mut run, "list");
     run.pump();
     assert_eq!(walked(&run), (2, 2));
+}
+
+/// One row is one member: where something in it says its own place, the host's stamp is not
+/// added, whether that was described in this pass or kept from the last.
+#[test]
+fn a_lazy_row_with_a_place_of_its_own_is_not_given_the_hosts() {
+    let placed = |name: &'static str, place| {
+        let mut config = labelled(name);
+        config.set_position_in_set(place);
+        box_node(SemanticsLeaf {
+            configuration: Some(config),
+            ..SemanticsLeaf::new(10.0).with_boundary()
+        })
+        .label(name)
+    };
+    let holder = || {
+        SemanticsContainer::default()
+            .with_boundary()
+            .with_side(40.0)
+    };
+    let mut run = page([
+        box_node(LazyHost { first: 0 })
+            .label("list")
+            .child(
+                box_node(holder())
+                    .label("row")
+                    .child(box_node(holder()).label("cell").child(placed("own", 3)))
+                    .child(leaf("a")),
+            )
+            // With no node of its own, it has what stands first in it to hand its place to.
+            .child(
+                box_node(SemanticsContainer::default())
+                    .label("padding")
+                    .child(leaf("first"))
+                    .child(placed("second", 5)),
+            )
+            .child(group("plain", ["b", "c"])),
+        leaf("beside"),
+    ]);
+    let place = |run: &FrameRun, name| published(run, name).0.config().position_in_set();
+    let assert_places = |run: &FrameRun, plain, when: &str| {
+        for (name, expected) in [
+            ("row", None),
+            ("cell", None),
+            ("own", Some(3)),
+            ("first", None),
+            ("second", Some(5)),
+            ("plain", Some(plain)),
+        ] {
+            assert_eq!(place(run, name), expected, "{name}, {when}");
+        }
+    };
+    assert_places(&run, 2, "at first");
+    for marked in ["row", "list", "first", "a", "cell"] {
+        mark(&mut run, marked);
+        run.pump();
+        assert_places(&run, 2, marked);
+    }
+    restamp(&mut run, "list", 7);
+    run.pump();
+    assert_places(&run, 9, "stamped again");
 }
 
 #[test]
@@ -626,6 +690,58 @@ fn a_control_left_alone_in_an_annotation_takes_its_name() {
     assert_eq!(labels(&run), ["Send Go", "beside"]);
 }
 
+/// The second walk of a pass takes nothing from the first: not the regions it met, nor the nodes
+/// it was to put in place.
+#[test]
+fn a_pass_that_starts_over_describes_everything_once() {
+    let mut button = labelled("Go");
+    button.set_role(SemanticsRole::Button);
+    let control = SemanticsContainer {
+        boundary: true,
+        configuration: Some(button),
+        ..Default::default()
+    };
+    let mut region = SemanticsRegion::new(
+        SemanticsRegionKey(1),
+        Rect::from_ltrb(0.0, 0.0, 8.0, 6.0),
+        labelled("region"),
+    );
+    region.hit_rects = Some(vec![Rect::from_ltrb(0.0, 0.0, 4.0, 6.0)]);
+    let host = SemanticsContainer {
+        regions: vec![region],
+        ..SemanticsContainer::default().with_boundary()
+    };
+    let mut run = page([
+        group("stands", ["a", "b"]),
+        box_node(host).label("host"),
+        box_node(SemanticsContainer::default().with_configuration(labelled("Send")))
+            .child(box_node(control))
+            .child(leaf("leaves")),
+    ]);
+    assert_eq!(labels(&run), ["a", "b", "region", "Send", "Go", "leaves"]);
+
+    relabel(&mut run, "a", "edited");
+    mark(&mut run, "host");
+    // The kept control is left alone in its annotation, so the pass walks again.
+    let leaves = run.id("leaves");
+    edit_render_object::<SemanticsLeaf, _>(run.owner_mut(), leaves, |leaf| {
+        *leaf = SemanticsLeaf::new(10.0);
+    });
+    run.owner_mut().mark_needs_semantics(leaves);
+    run.pump();
+    assert_eq!(labels(&run), ["edited", "b", "region", "Send Go"]);
+    // The root, the group and its leaves, the host, the annotation, the control and the leaf.
+    assert_eq!(walked(&run), (8, 0));
+
+    // What the second walk recorded is kept by the next pass, and nothing of the first is.
+    mark(&mut run, "root");
+    run.pump();
+    assert_eq!(labels(&run), ["edited", "b", "region", "Send Go"]);
+    relabel(&mut run, "b", "too");
+    run.pump();
+    assert_eq!(labels(&run), ["edited", "too", "region", "Send Go"]);
+}
+
 #[test]
 fn members_under_another_set_are_held_to_it() {
     let sized = |size| {
@@ -680,6 +796,70 @@ fn members_under_another_set_are_held_to_it() {
         (5, 0),
         "the pass keeps nothing it held to the old set"
     );
+}
+
+/// A member of a set whose size is not known withholds the total of the known set around it, in
+/// the passes that keep it too.
+#[test]
+fn a_kept_member_of_an_unsized_set_withholds_the_total_above() {
+    let sized = |size| {
+        let mut config = SemanticsConfiguration::new();
+        config.set_size_of_set(size);
+        box_node(
+            SemanticsContainer::default()
+                .with_boundary()
+                .with_configuration(config),
+        )
+    };
+    let member = |place: Option<usize>| {
+        let mut config = labelled("member");
+        if let Some(place) = place {
+            config.set_position_in_set(place);
+        }
+        config
+    };
+    let mut run = page([
+        sized(SetSize::Known(9))
+            .label("outer")
+            .child(
+                sized(SetSize::Unknown).label("inner").child(
+                    box_node(SemanticsLeaf {
+                        configuration: Some(member(Some(1))),
+                        ..SemanticsLeaf::new(10.0).with_boundary()
+                    })
+                    .label("member"),
+                ),
+            )
+            .child(leaf("divider")),
+        leaf("beside"),
+    ]);
+    let total = |run: &FrameRun| published(run, "outer").0.config().size_of_set();
+    assert_eq!(total(&run), Some(SetSize::Unknown), "withheld");
+
+    for marked in ["outer", "divider", "inner", "member", "outer"] {
+        mark(&mut run, marked);
+        run.pump();
+        assert_eq!(total(&run), Some(SetSize::Unknown), "{marked} marked");
+    }
+    assert_eq!(
+        walked(&run),
+        (2, 2),
+        "the inner set and the divider are kept"
+    );
+
+    let id = run.id("member");
+    for (place, held) in [
+        (None, SetSize::Known(9)),
+        (Some(1), SetSize::Unknown),
+        (None, SetSize::Known(9)),
+    ] {
+        edit_render_object::<SemanticsLeaf, _>(run.owner_mut(), id, |leaf| {
+            leaf.configuration = Some(member(place));
+        });
+        run.owner_mut().mark_needs_semantics(id);
+        run.pump();
+        assert_eq!(total(&run), Some(held), "a member at {place:?}");
+    }
 }
 
 #[test]
@@ -802,7 +982,7 @@ fn two_scrollers() -> FrameRun {
     ])
 }
 
-fn down(y: f64) -> Matrix4 {
+pub(crate) fn down(y: f64) -> Matrix4 {
     Matrix4::translation(0.0, y, 0.0)
 }
 
@@ -1208,6 +1388,51 @@ fn a_pass_that_starts_over_drops_no_handler_before_it_has_published() {
     assert!(failure.is_err(), "the destructor's failure is the frame's");
     assert!(!fails.get(), "a destructor failed");
     assert_eq!(labels(&run), ["Send Go", "after"]);
+}
+
+/// Nor does a node that leaves the tree, taken out by the pass that describes it again: beside
+/// nodes in place, in a tree made anew, or in place itself.
+#[test]
+fn a_node_that_is_replaced_drops_its_handlers_after_the_tree_is_published() {
+    type Change = fn(&mut FrameRun);
+    let changes: [(&str, Change); 3] = [
+        ("in place", |_| {}),
+        ("in a new tree", |run| {
+            edit_container(run, "root", |root| root.spacing = 1.0);
+        }),
+        ("in a new tree around a node in place", |run| {
+            relabel(run, "a", "edited");
+            edit_container(run, "root", |root| root.spacing = 1.0);
+        }),
+    ];
+    for (name, change) in changes {
+        let fails = Rc::new(Cell::new(false));
+        let mut run = page([
+            group("group", ["a", "b"]),
+            box_node(FreshHandler {
+                label: "before",
+                fails: Rc::clone(&fails),
+            })
+            .label("fresh"),
+        ]);
+        let fresh = run.id("fresh");
+        edit_render_object::<FreshHandler, _>(run.owner_mut(), fresh, |node| node.label = "after");
+        run.owner_mut().mark_needs_semantics(fresh);
+        change(&mut run);
+        fails.set(true);
+        let failure = flui_foundation::panic::catch(|| run.pump());
+        assert!(
+            failure.is_err(),
+            "{name}: the destructor's failure is the frame's"
+        );
+        assert!(!fails.get(), "{name}: a destructor failed");
+        assert_eq!(
+            labels(&run).last().map(String::as_str),
+            Some("after"),
+            "{name}"
+        );
+        assert_eq!(published(&run, "fresh").0.label(), Some("after"), "{name}");
+    }
 }
 
 /// Lays out the text it is given, describes what it laid out, and fails after that when `fails`.
