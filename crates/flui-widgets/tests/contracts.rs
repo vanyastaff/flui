@@ -1182,6 +1182,10 @@ fn scroll_physics_and_activity() {
                 crate::scroll::standard_scroll_views_scroll_themselves,
             ),
             (
+                "scroll::a_rebuilt_scroll_view_measures_from_its_new_edge",
+                crate::scroll::a_rebuilt_scroll_view_measures_from_its_new_edge,
+            ),
+            (
                 "scroll::a_scroll_configuration_answers_what_a_scroll_view_leaves_open",
                 crate::scroll::a_scroll_configuration_answers_what_a_scroll_view_leaves_open,
             ),
@@ -1934,6 +1938,7 @@ fn nested_scroll_channel_photo_in_pager() {
             ("interactive_viewer::viewer_pan_past_its_boundary_stretches_and_snaps_back", crate::interactive_viewer::viewer_pan_past_its_boundary_stretches_and_snaps_back),
             ("interactive_viewer::viewer_fling_into_its_boundary_overshoots_and_settles", crate::interactive_viewer::viewer_fling_into_its_boundary_overshoots_and_settles),
             ("refresh_indicator::pull_past_threshold_refreshes_once", crate::refresh_indicator::pull_past_threshold_refreshes_once),
+            ("refresh_indicator::a_pull_beside_short_content_refreshes", crate::refresh_indicator::a_pull_beside_short_content_refreshes),
             ("refresh_indicator::pull_released_short_settles_back", crate::refresh_indicator::pull_released_short_settles_back),
             ("refresh_indicator::a_refresh_style_rebuilds_its_indicator_as_the_pull_grows", crate::refresh_indicator::a_refresh_style_rebuilds_its_indicator_as_the_pull_grows),
             ("refresh_indicator::pull_to_refresh_ignores_wheel_and_fling_and_resets_on_loss", crate::refresh_indicator::pull_to_refresh_ignores_wheel_and_fling_and_resets_on_loss),
@@ -1988,6 +1993,7 @@ fn nested_scroll_channel_anchored_drag() {
             ("swipe_actions::a_cancelled_swipe_returns_where_it_began", crate::swipe_actions::a_cancelled_swipe_returns_where_it_began),
             ("swipe_actions::swipe_actions_refuse_rows_without_distinct_actions", crate::swipe_actions::swipe_actions_refuse_rows_without_distinct_actions),
             ("collapsing_header::collapsing_header_collapses_before_or_after_the_content", crate::collapsing_header::collapsing_header_collapses_before_or_after_the_content),
+            ("collapsing_header::collapsing_header_takes_a_drag_beside_a_narrow_body", crate::collapsing_header::collapsing_header_takes_a_drag_beside_a_narrow_body),
             ("collapsing_header::collapsing_header_expands_first_or_last", crate::collapsing_header::collapsing_header_expands_first_or_last),
             ("collapsing_header::collapsing_header_takes_a_wheel_over_the_list_scrollbar", crate::collapsing_header::collapsing_header_takes_a_wheel_over_the_list_scrollbar),
             ("collapsing_header::collapsing_header_inherits_the_fling_across_its_collapse", crate::collapsing_header::collapsing_header_inherits_the_fling_across_its_collapse),

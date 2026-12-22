@@ -211,7 +211,7 @@ pub(super) fn grow_along_axis(rect: Rect<f64>, axis: Axis, amount: f64) -> Rect<
     }
 }
 
-/// The state both viewports hold and the operations that read it the same way
+/// The state both viewports of slivers hold and the operations that read it the same way
 /// in each; `L` is the viewport's [`PassRecord`].
 #[derive(Debug)]
 pub(super) struct ViewportCore<O, L> {

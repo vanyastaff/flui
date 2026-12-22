@@ -8,6 +8,7 @@ use std::rc::Rc;
 use flui_foundation::Leaf;
 use flui_foundation::geometry::Size;
 use flui_objects::{RenderSliverLayoutBuilder, RenderSliverToBoxAdapter};
+use flui_painting::Alignment;
 use flui_rendering::constraints::{BoxConstraints, SliverConstraints};
 use flui_rendering::context::BoxLayoutContext;
 use flui_rendering::parent_data::BoxParentData;
@@ -17,8 +18,8 @@ use flui_testing::scenario::{Tester, find};
 use flui_view::prelude::*;
 use flui_view::{BoxedView, RebuildHandle, RebuildReason, ViewExt};
 use flui_widgets::{
-    CustomScrollView, LayoutBuilder, ScrollController, ScrollView, SingleChildScrollView, SizedBox,
-    SliverLayoutBuilder, SliverLayoutDimensions, SliverToBoxAdapter, Text,
+    Align, CustomScrollView, LayoutBuilder, ScrollController, ScrollView, SingleChildScrollView,
+    SizedBox, SliverLayoutBuilder, SliverLayoutDimensions, SliverToBoxAdapter, Text,
 };
 
 /// The window the scroll views fill.
@@ -623,7 +624,7 @@ fn a_panicking_sliver_layout_builder_shows_the_error_view_until_it_recovers() {
 
 /// Opening a scroll view at a non-zero `initial_scroll_offset` whose content
 /// starts with a `SliverLayoutBuilder` (either form) or a `LayoutBuilder`, in a
-/// `SliverToBoxAdapter` or as the one box of a `SingleChildScrollView`, must
+/// `SliverToBoxAdapter` or in the one box of a `SingleChildScrollView`, must
 /// keep that initial scroll offset on frame 1 rather than clamping it to zero
 /// during the provisional pass before the builder runs.
 #[test]
@@ -649,7 +650,7 @@ fn a_scroll_view_over_a_layout_builder_keeps_its_initial_scroll_offset() {
     }
 
     type Opened = fn(ScrollController) -> BoxedView;
-    let cases: [(&str, Opened); 4] = [
+    let cases: [(&str, Opened); 5] = [
         ("SliverLayoutBuilder::new", |controller| {
             let sliver = SliverLayoutBuilder::new(|_ctx, _dimensions| {
                 SliverToBoxAdapter::new().child(built_box())
@@ -674,6 +675,19 @@ fn a_scroll_view_over_a_layout_builder_keeps_its_initial_scroll_offset() {
                 .child(box_builder())
                 .boxed()
         }),
+        (
+            "LayoutBuilder in a fixed box in a loose SingleChildScrollView",
+            |controller| {
+                let content = SizedBox::new(WINDOW.width, AFTER_TOP + 50.0 + TAIL_EXTENT);
+                Align::new(Alignment::TOP_LEFT)
+                    .child(
+                        SingleChildScrollView::new()
+                            .controller(controller)
+                            .child(content.child(box_builder())),
+                    )
+                    .boxed()
+            },
+        ),
     ];
 
     for (name, scroll_view) in cases {

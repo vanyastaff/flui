@@ -1583,7 +1583,7 @@ struct RevealMove {
 ///
 /// Walks from `target` up the render tree to the `RenderViewport` whose offset
 /// is `controller`'s position:
-/// - Resets across any inner `RenderViewport` so a nested scrollable's
+/// - Resets across any inner viewport of slivers so a nested scrollable's
 ///   obstructions do not leak into an outer scrollable.
 /// - Counts a lazy list's own sticky header obstruction in front of the
 ///   revealed row (`obstruction_before_item`, which is `0.0` for the header
@@ -1600,7 +1600,8 @@ fn obstruction_before_target(
     target: flui_foundation::RenderId,
 ) -> (f64, bool) {
     use flui_objects::{
-        RenderSliverList, RenderSliverMainAxisGroup, RenderSliverVariedExtentList, RenderViewport,
+        RenderShrinkWrappingViewport, RenderSliverList, RenderSliverMainAxisGroup,
+        RenderSliverVariedExtentList, RenderViewport,
     };
     use flui_rendering::parent_data::SliverMultiBoxAdaptorParentData;
 
@@ -1629,6 +1630,13 @@ fn obstruction_before_target(
                     // Crossed an inner viewport that belongs to a nested
                     // scrollable: discard its obstructions before continuing
                     // up to this scrollable's viewport.
+                    obstruction = 0.0;
+                } else if owner
+                    .render_object::<RenderShrinkWrappingViewport<ScrollPosition>>(parent)
+                    .is_some()
+                {
+                    // A nested scrollable's viewport too: a scroll view that takes its
+                    // content's size, as an item of a list is.
                     obstruction = 0.0;
                 } else if let Some(list) = owner.render_object::<RenderSliverList>(parent) {
                     if let Some(index) = tree

@@ -461,7 +461,7 @@ impl<O: ViewportOffset + 'static> RenderBox for RenderShrinkWrappingViewport<O> 
     }
 
     // `SubscribedOffset` holds the offset subscription, the same
-    // for both viewports.
+    // for every viewport.
     fn attach(&mut self, handle: LocalRenderInvalidationHandle) {
         self.core.scroll.attach(handle);
     }

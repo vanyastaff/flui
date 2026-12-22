@@ -837,6 +837,20 @@ pub(crate) fn a_scroll_view_is_an_item_of_each_scrolling_host() {
                 (along, 270.0 - along),
                 "{case}: the item's extent along its own axis, and what is left to scroll"
             );
+
+            if host_axis != item_axis {
+                // Both items hold the same cards, so their first cards stand one item apart.
+                let [first, second] = ["0.0", "1.0"].map(|card| t.rect(&find::text(card)));
+                let apart = match host_axis {
+                    Axis::Vertical => second.y - first.y,
+                    Axis::Horizontal => second.x - first.x,
+                };
+                assert_eq!(
+                    apart,
+                    if host.measures() { 40.0 } else { 60.0 },
+                    "{case}: the item's extent across its own axis"
+                );
+            }
             t.finish();
         }
     }

@@ -258,7 +258,8 @@ It answers no baseline: the child's moves with the scroll, and a parent that
 aligns by it would move with it. `harness_single_child_viewport_*` pin the size
 under each kind of constraint, the placement in the four directions, the clip and
 the predictions, and `a_scroll_view_is_an_item_of_each_scrolling_host` the scroll
-view as an item of each list, the grid and a column.
+view as an item of the measured, fixed-extent and varied-extent lists, a grid and
+a column.
 
 ### Delegate subscriptions own cancellation and revoke callbacks before callouts
 
@@ -621,7 +622,7 @@ walk and the input-region walk cut a child where paint does, as they do under a
 `RenderClipRect`. The viewport alone overrides the semantics clip, to keep its cache extent;
 under the others a child wholly outside
 publishes what it would publish under `RenderClipRect` (nothing alone, hidden
-under a scrollable). The public `has_visual_overflow()` reads the record, so it
+under a scrollable). A public `has_visual_overflow()` reads the record, so it
 is `true` before the first layout and after a pass that commits no answer, and
 `RenderIndexedStack` answers for the displayed child only. The record is a bool,
 not a rectangle: the hook builds the rectangle from the size the walk hands it

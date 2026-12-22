@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use flui_foundation::geometry::{Offset, Point, Rect, Size};
 use flui_objects::{
     AspectRatioFactor, RenderAlign, RenderAspectRatio, RenderColoredBox, RenderConstrainedBox,
-    RenderFlex, RenderSemanticsAnnotations, RenderSingleChildViewport,
+    RenderFlex, RenderPadding, RenderSemanticsAnnotations, RenderSingleChildViewport,
 };
 use flui_painting::Alignment;
 use flui_painting::styling::Color;
@@ -144,14 +144,26 @@ pub(super) fn harness_single_child_viewport_takes_the_size_of_its_child() {
         );
     }
 
-    let empty = box_node(RenderSingleChildViewport::new(TopToBottom));
-    let run = RenderTester::mount(empty)
-        .with_constraints(BoxConstraints::new(20.0, 200.0, 10.0, UNBOUNDED))
+    let constraints = BoxConstraints::new(20.0, 200.0, 10.0, UNBOUNDED);
+    let mut run = RenderTester::mount(box_node(RenderSingleChildViewport::new(TopToBottom)))
+        .with_constraints(constraints)
         .run_layout();
+    let root = run.root();
+    let least = Size::new(20.0, 10.0);
     assert_eq!(
-        run.box_geometry(run.root()),
-        Size::new(20.0, 10.0),
+        (run.box_geometry(root), run.dry_layout(root, constraints)),
+        (least, least),
         "a viewport with no child takes the least its parent allows"
+    );
+    assert_eq!(
+        [
+            run.min_intrinsic_width(root, 50.0),
+            run.max_intrinsic_width(root, 50.0),
+            run.min_intrinsic_height(root, 50.0),
+            run.max_intrinsic_height(root, 50.0),
+        ],
+        [0.0; 4],
+        "and asks for no extent"
     );
 }
 
@@ -167,20 +179,15 @@ fn place(direction: AxisDirection, pixels: f64) -> Offset {
 }
 
 /// A 100 by 100 window at (10, 10) of a 120 by 120 root, over content 300 long along the scroll
-/// axis and 100 across it.
+/// axis and 100 across it. The padding around the window is hit too, so only the viewport keeps
+/// a point there from its content.
 fn scrolled(direction: AxisDirection, position: &ScrollPosition) -> FrameRun {
     let content = match direction {
         AxisDirection::TopToBottom | AxisDirection::BottomToTop => content(100.0, 300.0),
         AxisDirection::LeftToRight | AxisDirection::RightToLeft => content(300.0, 100.0),
     };
     RenderTester::mount(
-        box_node(RenderAlign::new(Alignment::CENTER)).child(
-            box_node(RenderConstrainedBox::new(BoxConstraints::tight(Size::new(
-                100.0, 100.0,
-            ))))
-            .label("window")
-            .child(viewport(direction, position, content)),
-        ),
+        box_node(RenderPadding::all(10.0)).child(viewport(direction, position, content)),
     )
     .with_size(Size::new(120.0, 120.0))
     .run_frame()
@@ -334,6 +341,54 @@ pub(super) fn harness_single_child_viewport_keeps_its_offset_over_a_stand_in() {
         2,
         "precondition: the child failed once and was then served its stand-in"
     );
+}
+
+/// A window resized over a stand-in is as large as its constraints say where they leave no choice,
+/// and keeps the extent it had where the content decides it; neither moves the offset.
+pub(super) fn harness_single_child_viewport_takes_a_given_extent_over_a_stand_in() {
+    const NARROWER: f64 = 60.0;
+    let tight = |height: f64| BoxConstraints::tight(Size::new(100.0, height));
+    let loose = |height: f64| BoxConstraints::loose(Size::new(100.0, height));
+    for (what, before, after, extent) in [
+        ("a given extent", tight(100.0), tight(NARROWER), NARROWER),
+        ("the content's extent", loose(100.0), loose(NARROWER), 100.0),
+    ] {
+        let position = ScrollPosition::fixed(150.0);
+        let layouts = Arc::new(AtomicUsize::new(0));
+        let fragile = box_node(PanicAfterNBoxLayouts {
+            size: Size::new(100.0, 300.0),
+            layouts: Arc::clone(&layouts),
+            healthy_layouts: 1,
+        })
+        .label("fragile");
+        let mut run = RenderTester::mount(
+            box_node(RenderAlign::new(Alignment::TOP_LEFT)).child(
+                box_node(RenderConstrainedBox::new(before))
+                    .label("window")
+                    .child(viewport(AxisDirection::TopToBottom, &position, fragile)),
+            ),
+        )
+        .with_size(Size::new(100.0, 100.0))
+        .run_layout();
+        assert_eq!(position.viewport_dimension(), 100.0, "{what}: premise");
+
+        let (fragile, window) = (run.id("fragile"), run.id("window"));
+        run.owner_mut().mark_needs_layout(fragile);
+        update_render_object::<RenderConstrainedBox>(run.owner_mut(), window, |object| {
+            object.set_additional_constraints(after)
+        });
+        let _ = run.owner_mut().layout_pass().run_layout();
+        assert_eq!(
+            layouts.load(Ordering::SeqCst),
+            2,
+            "{what}: premise: the child failed"
+        );
+        assert_eq!(
+            (position.pixels(), position.viewport_dimension()),
+            (150.0, extent),
+            "{what}"
+        );
+    }
 }
 
 /// A child whose layout failed is drawn at a size this viewport did not see, so the pass over its

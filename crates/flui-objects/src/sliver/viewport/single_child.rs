@@ -132,6 +132,17 @@ impl<O: ViewportOffset + 'static> RenderSingleChildViewport<O> {
         }
     }
 
+    /// This box's extent along the scroll axis where `constraints` leave it no
+    /// choice, so that it is known before the child is laid out.
+    fn given_extent(&self, constraints: &BoxConstraints) -> Option<f64> {
+        let tight = match self.axis_direction.axis() {
+            Axis::Horizontal => constraints.has_tight_width(),
+            Axis::Vertical => constraints.has_tight_height(),
+        };
+        let extent = self.main_axis_extent(constraints.smallest());
+        (tight && extent.is_finite()).then_some(extent)
+    }
+
     /// Lays the child out and publishes what there is to scroll; returns this
     /// box's size with whether the child leaves it.
     fn lay_out(
@@ -139,6 +150,11 @@ impl<O: ViewportOffset + 'static> RenderSingleChildViewport<O> {
         ctx: &mut BoxLayoutContext<'_, Single, BoxParentData>,
     ) -> RenderResult<(Size, bool)> {
         let constraints = *ctx.constraints();
+        // Accepted apart from the child, as `RenderViewport` does: a window
+        // resized while the child fails is scrolled by its new extent.
+        if let Some(extent) = self.given_extent(&constraints) {
+            let _ = self.scroll.offset.apply_viewport_dimension(extent);
+        }
         let mut proposal = self.scroll.offset.begin_layout();
         let content = if ctx.has_children() {
             ctx.layout_child(0, self.content_constraints(&constraints))?
@@ -155,16 +171,16 @@ impl<O: ViewportOffset + 'static> RenderSingleChildViewport<O> {
         // pass.
         if !ctx.descendant_layout_degraded() {
             let viewport_extent = self.main_axis_extent(size);
-            // Published while the child is being built too: a builder behind a
-            // relayout boundary does not lay this viewport out again, and the
-            // round of listeners a new extent asks for does.
+            // Published while the child is being built too. A builder behind a
+            // relayout boundary does not lay this viewport out again; a
+            // changed viewport extent does, through the listeners it calls.
             let _ = proposal.apply_viewport_dimension(viewport_extent);
             if !ctx.descendant_layout_provisional() {
                 let left_to_scroll = self.main_axis_extent(content) - viewport_extent;
                 let _ = proposal.apply_content_dimensions(0.0, left_to_scroll.max(0.0));
             }
+            self.scroll.offset.accept_layout(proposal)?;
         }
-        self.scroll.offset.accept_layout(proposal)?;
 
         self.scroll_offset = self.scroll.offset.pixels();
         if !ctx.has_children() {

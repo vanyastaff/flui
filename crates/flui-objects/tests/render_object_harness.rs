@@ -18687,6 +18687,10 @@ fn family_single_child_viewport() {
                 single_child_viewport::harness_single_child_viewport_clips_over_a_stand_in,
             ),
             (
+                "single_child_viewport_takes_a_given_extent_over_a_stand_in",
+                single_child_viewport::harness_single_child_viewport_takes_a_given_extent_over_a_stand_in,
+            ),
+            (
                 "single_child_viewport_asks_its_child_as_it_lays_it_out",
                 single_child_viewport::harness_single_child_viewport_asks_its_child_as_it_lays_it_out,
             ),

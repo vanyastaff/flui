@@ -1,6 +1,6 @@
 //! Scroll-path tests:
 //!
-//! 1. `SingleChildScrollView` viewport geometry (cross-protocol Box→Sliver path).
+//! 1. `SingleChildScrollView` viewport geometry.
 //! 2. `ScrollController` thumb geometry helpers.
 //! 3. `Scrollable` interactive drag integration (gesture → offset change).
 //! 4. `ClampingScrollPhysics` hard-boundary enforcement.
@@ -40,7 +40,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use flui_foundation::geometry::DevicePixelRatio;
+use flui_foundation::TextDirection;
+use flui_foundation::geometry::{Axis, DevicePixelRatio, Size};
 
 use crate::common::{LaidOut, lay_out, tight};
 use crate::nested_scroll::{Device, at, line, seq, show};
@@ -53,13 +54,14 @@ use flui_protocol::input::{ActionSequence, PointerDevice, ScrollPhase, ScrollPre
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::view::ScrollDirection;
 use flui_semantics::SemanticsRole;
+use flui_testing::fixture::Constrain;
 use flui_testing::scenario::gesture::{Gesture, Keys, Wheel, tap_at};
 use flui_testing::scenario::{FRAME, HeldPointer, TestWindow, Tester, WindowSpec, find};
 use flui_view::environment::VsyncScope;
 use flui_view::{IntoView, SignalWriteExt, ViewExt};
 use flui_widgets::{
-    BouncingScrollPhysics, ClampingScrollPhysics, ScrollController, ScrollView,
-    SharedScrollPhysics, SingleChildScrollView, SizedBox,
+    BouncingScrollPhysics, ClampingScrollPhysics, Directionality, ScrollController, ScrollView,
+    SharedScrollPhysics, SingleChildScrollView, SizedBox, Text,
 };
 
 /// The point `(x, y)` of the window.
@@ -534,6 +536,45 @@ pub(crate) fn terminal_scroll_motion_uses_the_admitted_fling_profile() {
 // ============================================================================
 // Scrollable — drag gesture integration
 // ============================================================================
+
+/// A scroll view rebuilt along another axis, reversed or under another text direction measures its
+/// content from the new edge in the render object it had.
+pub(crate) fn a_rebuilt_scroll_view_measures_from_its_new_edge() {
+    let view = |axis: Axis, reverse: bool, text: TextDirection| {
+        Constrain::tight(Size::new(200.0, 200.0)).child(Directionality::new(
+            text,
+            SingleChildScrollView::new()
+                .scroll_direction(axis)
+                .reverse(reverse)
+                .child(SizedBox::new(50.0, 30.0).child(Text::new("card"))),
+        ))
+    };
+    let viewport = |t: &mut Tester| {
+        t.frame()
+            .only::<flui_objects::RenderSingleChildViewport>()
+            .expect("one scroll view")
+            .render
+    };
+    let mut t = Tester::mount(view(Axis::Vertical, false, TextDirection::Ltr));
+    let mounted = viewport(&mut t);
+    for (axis, reverse, text, edge) in [
+        (Axis::Vertical, true, TextDirection::Ltr, (0.0, 170.0)),
+        (Axis::Vertical, false, TextDirection::Rtl, (0.0, 0.0)),
+        (Axis::Horizontal, false, TextDirection::Rtl, (150.0, 0.0)),
+        (Axis::Horizontal, false, TextDirection::Ltr, (0.0, 0.0)),
+        (Axis::Horizontal, true, TextDirection::Ltr, (150.0, 0.0)),
+    ] {
+        t.replace_root(view(axis, reverse, text));
+        let card = t.rect(&find::text("card"));
+        assert_eq!(
+            (card.x, card.y),
+            edge,
+            "{axis:?}, reversed: {reverse}, {text:?}"
+        );
+        assert_eq!(viewport(&mut t), mounted, "the viewport is not remounted");
+    }
+    t.finish();
+}
 
 /// Every standard scroll view scrolls itself: a drag and a wheel tick move
 /// the controller it is given with no `Scrollable` around it, and `reverse`

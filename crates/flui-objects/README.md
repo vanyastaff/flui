@@ -17,7 +17,7 @@ consumed by path (not published to crates.io).
 | `interaction` | hit-test/visibility proxies: absorb/ignore pointer, listener, mouse region, hit slop, content shape, input region, interactive, press pass-through, offstage, metadata |
 | `text` | `RenderEditable`, `RenderIcon`, `RenderParagraph` |
 | `image` | `RenderImage`, `RenderTexture` |
-| `sliver` | the `RenderSliver*` objects other than `RenderSliverSubtreeAnchor` (in `proxy`), `RenderViewport` and `RenderShrinkWrappingViewport` |
+| `sliver` | the `RenderSliver*` objects other than `RenderSliverSubtreeAnchor` (in `proxy`), `RenderViewport`, `RenderShrinkWrappingViewport` and `RenderSingleChildViewport` |
 
 All types re-export flat from the crate root: `flui_objects::RenderPadding`.
 

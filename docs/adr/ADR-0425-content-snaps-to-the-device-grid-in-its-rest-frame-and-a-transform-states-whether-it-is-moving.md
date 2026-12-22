@@ -947,7 +947,7 @@ The grid change:
 The later changes:
 
 - Scroll: `harness_a_viewport_lays_out_at_a_whole_device_pixel_of_its_offset` (harness row,
-  *new*: both viewports, a position at the content's end, content that grew at the old end,
+  *new*: the three viewports, a position at the content's end, content that grew at the old end,
   and an offset type of the harness whose `pixels()` does not snap) and
   `harness_a_ratio_change_lays_out_the_nodes_that_read_it` (harness row, *new*: a read in
   layout, in dry layout and in an intrinsic, each followed by a change of ratio).
