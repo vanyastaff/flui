@@ -17,6 +17,10 @@ mod android_bundle;
 mod android_elf;
 /// APK packaging with the SDK build-tools (no Gradle).
 mod android_package;
+/// The one PNG `flui.toml` names as the application's icon.
+pub(crate) mod app_icon;
+/// The icon of an iOS bundle, compiled by `actool`.
+mod apple_icon;
 /// What an Apple bundle's `Info.plist` states about what the application opens.
 mod apple_opening;
 /// Signing an Apple bundle: `[signing.apple]`, its entitlements and profile.
@@ -35,6 +39,10 @@ pub(crate) mod framework;
 /// iOS platform build support
 pub(crate) mod ios;
 mod ios_package;
+/// The iOS SDK a bundle is made with, and the `Info.plist` keys that state it.
+mod ios_sdk;
+/// The `.ipa` archive of an iOS application.
+pub(crate) mod ipa;
 /// What a Linux desktop registers about what the application opens.
 mod linux_desktop;
 /// The MSIX package of a Windows application.

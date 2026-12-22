@@ -781,6 +781,24 @@ Config SemVer maps to numeric Apple keys while the full value remains in FLUIVer
 The unavailable-device integration test guards against accidental host execution;
 SDK-required build-pipeline tests (`src/build/tests/`) verify actual application bundle delivery.
 
+### What App Store Connect reads is written without an Xcode project
+
+`xcodebuild archive` and `-exportArchive` would write the archive, the icon and the SDK keys, and
+need a project FLUI does not have; a generated one is a second statement of everything `flui.toml`
+says. The bundle asks the tools under them instead. `actool` compiles the one PNG of `[app] icon`
+into `Assets.car` and states the `Info.plist` keys that name it (`build/apple_icon.rs`); a catalog it
+only warns about compiles to nothing, so the build is refused unless both the catalog and the keys
+are there (`a_catalog_that_compiled_no_icon_is_refused`). `xcrun`, `xcodebuild` and `sw_vers` name
+the SDK, the Xcode and the Mac, written under the keys Xcode uses, into a device bundle alone
+(`build/ios_sdk.rs`). The `.ipa` is the published bundle in a ZIP, its permissions and links kept,
+moved over an earlier one only when whole (`build/ipa.rs`,
+`the_archive_holds_the_bundle_as_it_was_signed`). `store-packages.yml` builds one on a Mac and reads
+it back with Apple's own tools (`an_ios_release_is_archived_with_what_app_store_connect_reads`).
+
+The icon is one file for the application, not one per platform: it is checked once
+(`build/app_icon.rs`) for the strictest reader, the App Store, which wants 1024 pixels and no alpha
+channel, and every smaller size scales down from it.
+
 ### One output policy, two audiences
 
 Every command narrates through `src/ui.rs`, never by printing directly.

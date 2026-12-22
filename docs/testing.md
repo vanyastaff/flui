@@ -1855,8 +1855,10 @@ Monday on main and on a pull request that edits it, its scenario or the code tha
 Its `app-bundle` job builds a signed release bundle of the counter, has `bundletool` validate it and
 install the APKs Google Play would serve an x86_64 emulator with 16 KB pages, and presses Increment
 there (`a_release_bundle_runs_on_a_device_with_16_kb_pages` in `tests/cli_live_package.rs` of
-`flui-cli`, which `FLUI_CLI_LIVE_BUNDLE` points at a device and `BUNDLETOOL_JAR` at Google's tool). A
-red run on main keeps the "Store packages are red on main" issue open.
+`flui-cli`, which `FLUI_CLI_LIVE_BUNDLE` points at a device and `BUNDLETOOL_JAR` at Google's tool). Its
+`ios-archive` job builds an unsigned `.ipa` of the counter on a Mac and reads back with Apple's tools
+what App Store Connect checks first (`an_ios_release_is_archived_with_what_app_store_connect_reads`,
+under `FLUI_CLI_LIVE_IPA=1`). A red run on main keeps the "Store packages are red on main" issue open.
 
 `WGPU_BACKEND=vulkan|gl|metal|dx12`
 is read by every engine test instance; `test` runs it

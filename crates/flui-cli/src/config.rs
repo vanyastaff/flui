@@ -10,6 +10,7 @@
 //! version = "0.1.0"
 //! build = 12                       # optional: the store build number; a release of a pre-release needs it
 //! id = "com.example.my_app"
+//! icon = "assets/icon.png"         # optional: a 1024x1024 opaque PNG, which an iOS bundle carries
 //!
 //! [build]
 //! target_platforms = ["macos", "ios", "web"]
@@ -409,6 +410,11 @@ pub(crate) struct AppConfig {
     /// The application identifier (reverse-DNS, `com.example.my_app`), from
     /// which every platform name is derived ([`AppId`]).
     pub(crate) id: AppId,
+    /// The application's icon, a PNG relative to `flui.toml`
+    /// ([`AppIcon`](crate::build::app_icon::AppIcon)): an iOS bundle carries
+    /// it, no other package yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) icon: Option<std::path::PathBuf>,
 }
 
 impl AppConfig {
@@ -573,6 +579,7 @@ mod tests {
                 version: AppVersion::try_new("0.1.0").expect("a SemVer version"),
                 build: None,
                 id: AppId::try_new("com.example.my_app").expect("an identifier"),
+                icon: None,
             },
             build: BuildConfig {
                 target_platforms: vec!["macos".into()],

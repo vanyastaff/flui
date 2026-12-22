@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use super::Signing;
 use super::identity::{Architecture, identity_name, package_version};
-use super::logo::{PNG_SIGNATURE, project_logo_dir, read_logos};
+use super::logo::{project_logo_dir, read_logos};
 use super::manifest::{Extensions, ManifestFacts, appx_manifest};
 use super::publisher::Publisher;
 use super::signing::{CERTIFICATE_PASSWORD_ENV, Signer, SigningKey, Thumbprint};
@@ -16,6 +16,7 @@ use crate::build::error::BuildError;
 #[cfg(unix)]
 use crate::build::error::BuildResult;
 use crate::build::platform::Profile;
+use crate::build::util::png::SIGNATURE;
 use crate::config::{FluiConfig, Project};
 use crate::declarations::Declarations;
 
@@ -516,7 +517,7 @@ fn a_project_logo_is_a_png_file() {
     std::fs::create_dir_all(&own).expect("the logo directory");
     let store = own.join(Logo::Store.file_name());
     // A signature, then an `IHDR` chunk of 13 bytes of data and its CRC.
-    let mut ihdr = PNG_SIGNATURE.to_vec();
+    let mut ihdr = SIGNATURE.to_vec();
     ihdr.extend_from_slice(&13_u32.to_be_bytes());
     ihdr.extend_from_slice(b"IHDR");
     ihdr.extend_from_slice(&[0; 13 + 4]);
@@ -560,18 +561,18 @@ fn a_project_logo_is_a_png_file() {
 
     let mut oversized = largest.clone();
     oversized.push(0);
-    let mut without_ihdr = PNG_SIGNATURE.to_vec();
+    let mut without_ihdr = SIGNATURE.to_vec();
     without_ihdr.extend_from_slice(b"\0\0\0\x0dIDAT");
     without_ihdr.resize(64, 0);
     let mut truncated = ihdr.clone();
-    truncated.truncate(PNG_SIGNATURE.len() + 8 + 5);
+    truncated.truncate(SIGNATURE.len() + 8 + 5);
     let mut length_12 = ihdr.clone();
-    length_12[PNG_SIGNATURE.len()..PNG_SIGNATURE.len() + 4].copy_from_slice(&12_u32.to_be_bytes());
+    length_12[SIGNATURE.len()..SIGNATURE.len() + 4].copy_from_slice(&12_u32.to_be_bytes());
     length_12.resize(64, 0);
     for (case, bytes) in [
         ("empty", Vec::new()),
         ("a GIF", b"GIF89a".to_vec()),
-        ("a signature alone", PNG_SIGNATURE.to_vec()),
+        ("a signature alone", SIGNATURE.to_vec()),
         ("no IHDR", without_ihdr),
         ("an IHDR cut short", truncated),
         ("an IHDR of 12 bytes", length_12),

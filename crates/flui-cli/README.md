@@ -388,6 +388,7 @@ both on the acceptance application (ADR-0396 §4).
 flui build desktop --release                # this machine's binary
 flui build macos --release                  # .app bundle on a Mac, signed with [signing.apple]
 flui build macos --universal                # arm64 + x86_64 binary fused with lipo (not bundled or signed)
+flui build ios --release --ipa              # the archive App Store Connect and TestFlight take
 flui build ios --simulator <UDID>           # native app for one simulator
 flui build ios --lib --universal            # XCFramework instead of an app
 flui build ios --dry-run                    # how the bundle is signed; compiles nothing
@@ -592,6 +593,19 @@ flui build macos --dry-run --json
 
 Notarisation is not built.
 
+### The archive for App Store Connect
+
+`flui build ios --ipa` also writes `<name>.ipa` beside the `.app`: the signed bundle under
+`Payload/`, as Xcode exports it, with no Xcode project. A bundle for a device states the SDK and
+the Xcode that made it, which App Store Connect checks, and carries the icon `[app] icon` names in
+an asset catalog `actool` compiles. App Store Connect refuses an archive without an icon, so name
+one: a PNG of 1024x1024 pixels with no alpha channel, checked before the compile.
+
+The App Store takes a bundle signed with a distribution certificate and an App Store profile. With
+any other signature, or none, the archive is still written and the build says that no store takes
+it. `--ipa` is refused with `--lib` and `--simulator`, which build nothing a device runs. Upload the
+archive with Apple's Transporter; `flui` has no upload of its own yet.
+
 ## Checking the environment
 
 ```bash
@@ -731,6 +745,7 @@ display_name = "My App"    # optional: the name the application is shown by
 version = "0.1.0"
 build = 12                 # optional: the store build number (versionCode, CFBundleVersion)
 id = "com.example.my_app"
+icon = "assets/icon.png"   # optional: a 1024x1024 opaque PNG; an iOS bundle carries it
 
 [build]
 target_platforms = ["macos", "ios", "web"]

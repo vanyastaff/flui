@@ -335,6 +335,10 @@ enum Commands {
         #[arg(long)]
         msix: bool,
 
+        /// iOS: also make the archive (.ipa) App Store Connect and TestFlight take
+        #[arg(long)]
+        ipa: bool,
+
         /// Android: also make an app bundle (.aab), the form Google Play takes,
         /// signed with the APK's key
         #[arg(long)]
@@ -968,6 +972,7 @@ fn main() {
             simulator,
             dry_run,
             msix,
+            ipa,
             aab,
             abis,
         } => commands::build::execute(
@@ -980,6 +985,7 @@ fn main() {
                 unit,
                 dry_run,
                 msix,
+                ipa,
                 aab,
                 abis,
             },

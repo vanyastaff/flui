@@ -497,8 +497,8 @@ are open, with the run that settles each:
 | iOS Safari zooms on the textarea today; the 16 px floor stops it | iPhone Safari |
 | The ARIA DOM, the lazy placeholder, the single-entry history and the textarea's `enterkeyhint` and autofill behaviour | Chrome, Firefox and Safari, desktop and mobile, with a screen reader |
 
-Not examined: signing, entitlements (Associated Domains for universal links), asset catalogs and
-IPA export for an iOS app staged without Xcode; platform views
+Not examined: signing and entitlements (Associated Domains for universal links)
+for an iOS app staged without Xcode; platform views
 under a View-hosted surface, which waits for the requirement of decision 9.
 
 Linux CI runs the parts that need no device: the generated manifest carries the declared
@@ -653,5 +653,5 @@ and `android_lifecycle_mapping_delivers_every_memory_call` (`flui-native`).
   own glue when it is.
 - **Open questions with their runs.** `windowSoftInputMode`, a full `UITextInput` conformance
   through `define_class!`, the `accesskit_ios` objc2 skew and the Web behaviours are listed with
-  the run that settles each under Confirmation; signing, entitlements, asset catalogs and IPA export
+  the run that settles each under Confirmation; signing and entitlements
   are not examined.

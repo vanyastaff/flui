@@ -2,6 +2,7 @@
 use crate::build::app_version::PackageNumbers;
 use crate::build::apple_signing::{BundlePlatform, Plan};
 use crate::build::error::{BuildError, BuildResult};
+use crate::build::ios_sdk::IosSdk;
 use crate::build::staging::{CancelToken, Publication, tree_bytes};
 use crate::build::{BuildArtifacts, BuilderContext, FinalArtifacts, Platform};
 use crate::declarations::{Build, Declarations, Selection};
@@ -338,7 +339,17 @@ pub(crate) async fn package_application(
         let staged = work.path().join(&filename);
         fs::create_dir(&staged)?;
         fs::copy(&executable, staged.join("flui_app"))?;
-        let plist = application_info_plist(&bundle, &numbers, &minimum, platform, &declarations);
+        let mut plist =
+            application_info_plist(&bundle, &numbers, &minimum, platform, &declarations);
+        let sdk = if platform == "IOS" {
+            IosSdk::Device
+        } else {
+            IosSdk::Simulator
+        };
+        plist
+            .as_object_mut()
+            .expect("BUG: an Info.plist is a dictionary")
+            .extend(toolchain_keys(&bundle, &staged, sdk, &minimum, &mut work)?);
         let info = staged.join("Info.plist");
         fs::write(
             &info,
@@ -403,6 +414,30 @@ pub(crate) async fn package_application(
     })
     .await
     .map_err(|error| invalid(format!("application packaging worker failed: {error}")))?
+}
+
+/// The `Info.plist` keys Xcode's tools state of the bundle staged at
+/// `staged` for `sdk`: its icon, compiled into it when `flui.toml` names one,
+/// and in a device bundle, the one App Store Connect reads, the SDK.
+fn toolchain_keys(
+    bundle: &crate::build::AppBundle,
+    staged: &Path,
+    sdk: IosSdk,
+    minimum: &str,
+    work: &mut Publication,
+) -> BuildResult<serde_json::Map<String, serde_json::Value>> {
+    let scratch = work.path().to_path_buf();
+    let mut run = |program: &str, args: &[OsString]| work.run(program, args);
+    let mut keys = match &bundle.icon {
+        Some(icon) => {
+            crate::build::apple_icon::compile(icon, staged, sdk, minimum, &scratch, &mut run)?
+        }
+        None => serde_json::Map::new(),
+    };
+    if sdk == IosSdk::Device {
+        keys.extend(sdk.info_plist_keys(&mut run)?);
+    }
+    Ok(keys)
 }
 /// The privacy manifest's file name, at the bundle root and in
 /// `platforms/ios/` when the application declares its own.

@@ -71,6 +71,8 @@ pub(crate) struct BuildOptions {
     pub(crate) dry_run: bool,
     /// Windows: package the application as MSIX.
     pub(crate) msix: bool,
+    /// iOS: also make the `.ipa` App Store Connect takes.
+    pub(crate) ipa: bool,
     /// Android: also make the app bundle Google Play takes.
     pub(crate) aab: bool,
     /// Android: the ABIs built, each once, or 64-bit ARM when empty.
@@ -145,7 +147,7 @@ impl std::fmt::Display for ArtifactSigning {
 /// One artifact a build produced: reported in human output (path + size) and
 /// in the `build.done` JSON event.
 struct Artifact {
-    /// `"binary"` | `"app-bundle"` | `"apk"` | `"aab"` | `"msix"` | `"xcframework"` | `"wasm"` |
+    /// `"binary"` | `"app-bundle"` | `"ipa"` | `"apk"` | `"aab"` | `"msix"` | `"xcframework"` | `"wasm"` |
     /// `"dir"`.
     ///
     /// This is the stable, machine-facing tag: it never changes shape based
@@ -310,6 +312,20 @@ fn validate_options(target: BuildTarget, options: &BuildOptions) -> CliResult<()
             "--simulator is an iOS-only option; pass it with `flui build ios --simulator <UDID>`"
                 .into(),
         ));
+    }
+    if options.ipa {
+        if target != BuildTarget::Ios {
+            return Err(CliError::Usage(
+                "--ipa is an iOS-only option; pass it with `flui build ios --ipa`".into(),
+            ));
+        }
+        if options.library || options.simulator.is_some() {
+            return Err(CliError::Usage(
+                "--ipa archives an application built for a device; --lib builds none and \
+                 --simulator builds for the Simulator"
+                    .into(),
+            ));
+        }
     }
     if options.dry_run && !matches!(target, BuildTarget::Ios | BuildTarget::Macos) {
         return Err(CliError::Usage(format!(
@@ -635,6 +651,11 @@ fn build_ios(options: &BuildOptions, output: Option<&PathBuf>) -> CliResult<Vec<
                 show_plan(&planned, &ctx.output_dir)?;
                 return Ok(Vec::new());
             }
+            if options.ipa
+                && let Some(remark) = planned.store_remark()
+            {
+                ui::remark(remark)?;
+            }
             let signing = planned.plan.signing();
             ctx.apple_signing = Some(planned.plan);
             Some(signing)
@@ -673,15 +694,25 @@ fn build_ios(options: &BuildOptions, output: Option<&PathBuf>) -> CliResult<Vec<
             final_artifacts.size_bytes,
         )]);
     }
-    let artifact = Artifact::new(
-        "app-bundle",
-        final_artifacts.app_binary,
-        final_artifacts.size_bytes,
-    );
-    Ok(vec![match signing {
-        Some(signing) => artifact.signed(ArtifactSigning::Apple(signing)),
-        None => artifact,
-    }])
+    let app = final_artifacts.app_binary;
+    let archive = options
+        .ipa
+        .then(|| -> CliResult<Artifact> {
+            let archive = app.with_extension("ipa");
+            let size_bytes =
+                crate::build::ipa::write(&app, &archive).context("failed to archive the bundle")?;
+            Ok(Artifact::new("ipa", archive, size_bytes))
+        })
+        .transpose()?;
+    Ok(
+        std::iter::once(Artifact::new("app-bundle", app, final_artifacts.size_bytes))
+            .chain(archive)
+            .map(|artifact| match signing {
+                Some(signing) => artifact.signed(ArtifactSigning::Apple(signing)),
+                None => artifact,
+            })
+            .collect(),
+    )
 }
 
 /// How the bundle `ctx` builds for `triple` on `platform` is signed, as the
@@ -1402,6 +1433,49 @@ mod tests {
                 "{target}: {refused:?}"
             );
         }
+    }
+
+    /// `--ipa` is refused, naming the flag, for every platform but iOS, and on
+    /// iOS where the build makes no bundle a device runs, before any build
+    /// work.
+    #[test]
+    fn an_ipa_archives_an_ios_device_application() {
+        let ipa = BuildOptions {
+            ipa: true,
+            ..BuildOptions::default()
+        };
+        assert!(validate_options(BuildTarget::Ios, &ipa).is_ok());
+        let refused = |target: BuildTarget, options: &BuildOptions| {
+            let answer = validate_options(target, options);
+            assert!(
+                matches!(&answer, Err(CliError::Usage(message)) if message.contains("--ipa")),
+                "{target}: {answer:?}"
+            );
+        };
+        for target in [
+            BuildTarget::Android,
+            BuildTarget::Linux,
+            BuildTarget::Macos,
+            BuildTarget::Windows,
+            BuildTarget::Desktop,
+            BuildTarget::Web,
+        ] {
+            refused(target, &ipa);
+        }
+        refused(
+            BuildTarget::Ios,
+            &BuildOptions {
+                library: true,
+                ..ipa.clone()
+            },
+        );
+        refused(
+            BuildTarget::Ios,
+            &BuildOptions {
+                simulator: Some("booted".to_owned()),
+                ..ipa
+            },
+        );
     }
 
     /// `--aab` and `--abi` are refused, naming the flag, for every platform but
