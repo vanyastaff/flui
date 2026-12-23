@@ -2,6 +2,7 @@
 
 use std::any::Any;
 
+use flui_foundation::panic::FirstPanic;
 use flui_foundation::{ElementId, RenderId, ViewKey};
 use flui_rendering::pipeline::PipelineCell;
 use smallvec::SmallVec;
@@ -37,6 +38,16 @@ impl InsertedChild {
             Self::Minted(id) | Self::Retaken(id) => id,
         }
     }
+}
+
+/// The replacement of a failed child, standing in its place and queued for its
+/// build.
+#[must_use = "the wake of the host may have panicked"]
+pub(crate) struct SeatedReplacement {
+    pub(crate) element: ElementId,
+    /// The panic of the host's wake, which came after: the caller records the
+    /// first failure before it lets this one go on.
+    pub(crate) wake: FirstPanic,
 }
 
 /// The child order of a parent committed so far, which the `GlobalKey` retake
@@ -252,6 +263,7 @@ impl ElementTree {
     /// panic from replacement creation or mounting propagates after the old
     /// subtree has been removed. The slot is then left empty and the parent
     /// scheduled, so its next build mounts the child it declares there again.
+    /// A panic of the host's wake, which comes last, is in the answer.
     ///
     /// # Panics
     ///
@@ -266,7 +278,7 @@ impl ElementTree {
         slot: usize,
         view: &BoxedView,
         owner: &mut crate::ElementOwner<'_>,
-    ) -> ElementId {
+    ) -> SeatedReplacement {
         assert!(
             view.key().is_none(),
             "BUG: a failure replacement must be keyless",
@@ -309,12 +321,17 @@ impl ElementTree {
             crate::RebuildReason::InitialMount,
         );
         self.mark_render_reorder_needed_for(parent);
-        // Last: the note wakes the host of the window, whose panic leaves the
-        // replacement in its place and queued.
+        // Last: the note wakes the host of the window.
+        let mut wake = FirstPanic::new();
         if let Some((pipeline, render_id)) = render_notification {
-            pipeline.with_mut(|owner| owner.note_render_children_reordered(render_id));
+            wake.contain(|| {
+                pipeline.with_mut(|owner| owner.note_render_children_reordered(render_id));
+            });
         }
-        replacement
+        SeatedReplacement {
+            element: replacement,
+            wake,
+        }
     }
 
     /// Ends [`Self::replace_child_with`] when the replacement cannot be mounted

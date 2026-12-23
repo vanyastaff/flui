@@ -24,13 +24,15 @@
 
 - **`flui-view`**: an application's error view that fails, as it mounts, as it is built or later,
   leaves its place empty, and the parent mounts the child it declares there again, also in a lazy
-  list. The drain that met such an error view replaced it with a new one without end.
+  list. The drain that met such an error view, or a lazy list in it whose item panics, replaced it
+  with a new one without end.
 - **`flui-view`**: a build that a panic stops keeps the children it had: their state survives into the
   next build, a child under a `GlobalKey` that the stopped build mounted is no duplicate there, and a
   lazy list goes on with the residents it did not refresh.
 - **`flui-view`**: a value of a signal that panics when dropped no longer keeps its element in the
   tree, and a `GlobalKey` that a failed child took from an element of another type goes back to it.
 - **`flui-view`**: a host's wake that panics after a build or a lazy list's service already failed no
-  longer replaces the first failure, nor keeps the other lazy lists of the frame from their layout.
+  longer replaces the first failure, nor keeps the other lazy lists of the frame from their layout,
+  nor leaves a child under a `GlobalKey` in the tree with no parent as the child leaves its place.
 - **`flui-view`**: a child that was mounted and not yet built when an ancestor under a `GlobalKey` left
   the tree is built when the ancestor comes back.

@@ -321,7 +321,10 @@ element waits and creates another
 A removal always finishes: a destructor of the application's that panics stops
 nothing, and the first such panic goes on once the whole subtree has left
 (`ElementTree::remove_subtree`), or everything the frame's last sweep unmounts
-(`BuildOwner::finalize_tree`). A removal that cleans up after a failure destroys
+(`BuildOwner::finalize_tree`). A keyed child whose render object cannot be
+detached, or whose loss wakes a host that panics, waits for that sweep like any
+other, and one another parent was taking is unmounted at once
+(`a_wake_that_panics_strands_no_keyed_child`). A removal that cleans up after a failure destroys
 its own panic instead, so the first failure is the one that is recorded and the
 error view still takes the place (`contain_cleanup`).
 
@@ -705,10 +708,11 @@ it once its alignment is absolute.
 build: it reads inherited data through the same context and answers an object configured in full,
 so no push follows it.
 
-**Containment.** The push runs the user hook under `catch_unwind` inside the render tree borrow and
-resumes the unwind once the borrow is released, staged through the armed lifecycle handoff, so
-`build_scope` replaces a parented element with the error view and records one `RecoveredPanic`
-with `LifecycleHook::Update` (ADR-0287); the element is not requeued.
+**Containment.** The push checks the render object out of its slot and runs the user hook contained
+(`FirstPanic::contain`), with no borrow of the pipeline held; the object is back in its slot before
+the panic goes on, staged through the armed lifecycle handoff, so `build_scope` replaces a parented
+element with the error view and records one `RecoveredPanic` with `LifecycleHook::Update`
+(ADR-0287); the element is not requeued.
 `a_render_update_panic_on_a_dependency_rebuild_shows_the_error_view`,
 `a_render_object_is_configured_once_with_its_inherited_data` and
 `a_direction_flip_reconfigures_preserved_render_objects_in_place` (flui-widgets) pin the three.

@@ -34,7 +34,7 @@ mod render_children;
 mod render_place;
 
 pub use element_node::ElementNode;
-pub(crate) use mounting::{InsertedChild, ProvisionalOrder};
+pub(crate) use mounting::{InsertedChild, ProvisionalOrder, SeatedReplacement};
 use removal::RemovalScratch;
 pub(crate) use removal::SubtreeRemoval;
 pub(crate) use render_children::enclosing_sparse_child;

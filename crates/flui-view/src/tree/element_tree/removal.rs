@@ -1,7 +1,7 @@
 //! Removal and unmount of subtrees, including the inherited-dependency and unmount-hook bookkeeping they run.
 
 use flui_foundation::generation::Release;
-use flui_foundation::panic::FirstPanic;
+use flui_foundation::panic::{FirstPanic, catch};
 use flui_foundation::{ElementId, RenderId};
 
 use super::render_children::{RenderRelocation, collect_render_frontier, detach_render_relocation};
@@ -270,7 +270,10 @@ impl ElementTree {
                 }
                 self.mark_render_reorder_needed_for(parent_id);
             }
-            detach_render_relocation(&mut relocation);
+            // The parent has given the child up, so a `detach` or a wake of the
+            // host that panics goes on once the child waits to be finalized.
+            // It cannot be retaken meanwhile: it has no token to attach.
+            let detached = catch(|| detach_render_relocation(&mut relocation));
             self.deactivate_subtree(id, owner);
             if let Some(token) = relocation.detached_render_subtrees {
                 owner.push_inactive_with_detached_render_subtrees(id, depth, token);
@@ -289,6 +292,9 @@ impl ElementTree {
                 key = ?self.nodes[index].registered_global_key,
                 "ElementTree::remove soft-removed keyed element into inactive queue"
             );
+            if let Err(caught) = detached {
+                caught.raise();
+            }
 
             // Soft-remove yields no owned node — the caller doesn't
             // get the element back.

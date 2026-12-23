@@ -37,7 +37,7 @@ pub use error::{ErrorView, ErrorViewBuilder, FrameworkError};
 // The containment substitute-view factory: `ErrorView`'s own
 // concept, so it lives beside `ErrorView` rather than in `tree::element_tree`.
 // Crate-internal: every seam that puts an error view in the tree gets it here.
-pub(crate) use error::{FailureSubstitute, recovery_view_for};
+pub(crate) use error::{FailureSubstitute, NoErrorViewAbove, recovery_view_for};
 // Each derive is exported beside the trait it serves, under the trait's name:
 // importing `StatelessView` brings the trait and `#[derive(StatelessView)]`
 // together, as `Clone` or `serde::Serialize` do.

@@ -4,13 +4,13 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use flui_foundation::geometry::Offset;
+use flui_foundation::geometry::{Offset, Size};
 use flui_foundation::{ElementId, RebuildReasons, RenderId, ViewKey};
 use flui_objects::RenderSizedBox;
 use flui_rendering::RenderUpdateImpact;
-use flui_rendering::constraints::SliverConstraints;
+use flui_rendering::constraints::{BoxConstraints, SliverConstraints};
 use flui_rendering::delegates::{SliverGridDelegate, SliverGridLayout};
 use flui_rendering::parent_data::BoxParentData;
 use flui_rendering::pipeline::{PipelineCell, PipelineOwner};
@@ -358,6 +358,24 @@ impl Trees {
 
     pub(crate) fn build(&mut self) {
         self.owner.build_scope(&mut self.tree);
+    }
+
+    /// Lays the page out, so that the next mark wakes the host, whose wake
+    /// panics while `wake_panics` is set.
+    pub(crate) fn lay_out_for_a_host_that_fails(&mut self, wake_panics: &Arc<AtomicBool>) {
+        let render_root = self.tree.get(self.root).expect("the root is live");
+        let render_root = render_root.element().render_id();
+        self.pipeline.with_mut(|pipeline| {
+            pipeline.set_root_id(render_root);
+            pipeline.set_root_constraints(Some(BoxConstraints::loose(Size::new(100.0, 100.0))));
+        });
+        self.pipeline.run_layout().expect("the page is laid out");
+        let wake_panics = Arc::clone(wake_panics);
+        self.pipeline.with_mut(|pipeline| {
+            pipeline.set_on_need_visual_update(move || {
+                assert!(!wake_panics.load(Ordering::Relaxed), "the host cannot wake");
+            });
+        });
     }
 
     pub(crate) fn children(&self, id: ElementId) -> Vec<ElementId> {

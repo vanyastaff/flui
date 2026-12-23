@@ -5,6 +5,8 @@
 use std::any::Any;
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use flui_foundation::ViewKey;
 use flui_foundation::panic::payload_text;
@@ -227,5 +229,61 @@ fn a_destructor_that_panics_stops_no_sweep() {
             let key = bomb.key().expect("the component is keyed");
             assert_eq!(trees.owner.element_for_global_key(key), None);
         }
+    }
+}
+
+/// Nor does a wake of the host, which comes as the render object of a keyed child leaves its place:
+/// a child the parent gave up is unmounted with the frame, and one another parent took is mounted
+/// there anew by the next build.
+#[test]
+fn a_wake_that_panics_strands_no_keyed_child() {
+    let log = BuildLog::default();
+    let keyed = Holds::new(HeldBy::State, "keyed", &log, Row::default().boxed()).keyed();
+    let row = |children: Vec<BoxedView>| Row { children }.boxed();
+    let given_up = || vec![row(Vec::new()), row(Vec::new())];
+    // The parent that takes the child is built before the one that has it.
+    let taken = || vec![row(vec![keyed.clone().boxed()]), row(Vec::new())];
+    for (declared, stands) in [(given_up(), false), (taken(), true)] {
+        let wake_panics = Arc::new(AtomicBool::new(false));
+        let mut trees = Trees::new();
+        trees.declare(vec![row(Vec::new()), row(vec![keyed.clone().boxed()])]);
+        trees.build();
+        let child = trees.children(trees.children(trees.root)[1])[0];
+        trees.lay_out_for_a_host_that_fails(&wake_panics);
+
+        trees.declare(declared);
+        wake_panics.store(true, Ordering::Relaxed);
+        let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| trees.build()))
+            .expect_err("the panic goes on");
+        assert_eq!(
+            payload_text(payload.as_ref()),
+            Some("the host cannot wake"),
+            "the child stands after: {stands}"
+        );
+
+        wake_panics.store(false, Ordering::Relaxed);
+        trees.build();
+        trees.owner.finalize_tree(&mut trees.tree);
+
+        assert!(trees.tree.get(child).is_none(), "the child was unmounted");
+        let left = 3 + if stands { 2 } else { 0 };
+        assert_eq!(
+            trees.tree.len(),
+            left,
+            "the root, its rows and what stands in them"
+        );
+        let [first, second] = trees.children(trees.root)[..] else {
+            panic!("the root holds two rows");
+        };
+        assert_eq!(trees.children(second), []);
+        assert_eq!(trees.children(first).len(), usize::from(stands));
+        for row in [first, second] {
+            trees.assert_render_children_follow_slots(row);
+        }
+        let key = keyed.key().expect("the component is keyed");
+        assert_eq!(
+            trees.owner.element_for_global_key(key),
+            trees.children(first).first().copied()
+        );
     }
 }

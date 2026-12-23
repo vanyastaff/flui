@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-09-03)
 - **Date:** 2026-09-03
+- **Revised:** 2026-12-23 (an unknown count is resolved in the first build, not at mount, ADR-0494)
 - **Amended by:** [ADR-0056](ADR-0056-keep-alive-is-an-element-side-lease.md) (a keep-alive-held child is exempt from band eviction and parks in place)
 - **Related:** [ADR-0003](ADR-0003-virtualization-core-and-reentrant-build.md) (+ amendment), [ADR-0017](ADR-0017-build-during-layout-callback-seam.md) (+ amendment), [ADR-0051](ADR-0051-anchor-stationary-scroll-correction.md), [ADR-0052](ADR-0052-lazy-sliver-child-identity-and-recovery.md); issue #530
 
@@ -99,14 +100,16 @@ objects, so their materialised child count was unbounded, and the parity pin for
   `Some` everywhere is a legitimate infinite source, so the probe reports `usize::MAX` and lets
   the caller's window bound it — the same answer the unbounded-window path above already gives.
 
-  Resolution happens at **mount**, not at view construction: a view value is rebuilt every frame,
-  so probing in the constructor would repeat the search — and its side effects — on every one. A
-  source that GROWS after mount is still found, because the manager's clamp can only shrink: a
+  Resolution happens in the element's **first build**, as its render object is created
+  ([ADR-0494](ADR-0494-an-element-s-first-build-creates-its-render-object-configured-in-full.md)),
+  not at view construction: a view value is rebuilt every frame, so probing in the constructor would
+  repeat the search, and its side effects, on every one. A
+  source that GROWS after that is still found, because the manager's clamp can only shrink: a
   changed delegate triggers a single `builder(current_count)` call, and only a `Some` there — the
   source gained items — escalates to a full re-search. `delegate_changed` is true on every rebuild
   for a builder delegate, so anything more than O(1) there would restore the per-rebuild search.
-  Every probe runs through `build_item_or_error`, the same boundary the adaptor's own builder
-  calls use, so a panicking builder does not unwind out of the mount; a panicking index counts as
+  Every probe runs contained (`item_exists`), so a panicking builder does not unwind out of the
+  first build; a panicking index counts as
   PRESENT, because truncating a list when one row throws is the worse failure and the error view
   is displayable there. An `Unknown` list costs at most one builder call per rebuild more than
   an `Exact` one — the growth check. An already-unbounded source

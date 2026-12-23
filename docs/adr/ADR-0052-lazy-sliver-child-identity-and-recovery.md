@@ -67,17 +67,19 @@ laid out.
 3. **The wrapper's key is salted** (`SaltedKey`): equal only to another salt of
    an equal item key, hashed apart, never `is_global_key`. A delegate's
    `find_index_by_key` sees the item's own key through `SaltedKey::unsalt`.
-4. **Per-item recovery** (`build_item_or_error`): every builder call — for a
+4. **Per-item recovery** (`build_item_or_report`): every builder call (for a
    requested index, for a reconciled index, and the `find_index_by_key`
-   callback — runs under `catch_unwind`; a panic yields the registered error
+   callback) runs contained; a panic yields the registered error
    view for that index only, unkeyed (so it can never claim a user's keyed
-   item), updating in place while the panic persists. `ErrorView` is a render
+   item), updating in place while the panic persists. A list inside an error
+   view gets none: the panic goes on and the error view leaves (ADR-0494).
+   `ErrorView` is a render
    view over `RenderErrorBox`, which fills a bounded axis and takes a finite
    fallback row on an unbounded one (Flutter's `100000 × 100000` would swallow
    a scroll extent), paints the message in debug builds only, and reports it to
    diagnostics in every build.
 5. **The boundary covers the item's mount and update, not just its builder.**
-   `build_item_or_error` sees only the call that produces the *view*; the
+   `build_item_or_report` sees only the call that produces the *view*; the
    panics an item can still throw are in its own `View::create_element`, which
    `ElementTree::insert` calls, and in the hooks its update and its builds run
    (`create_render_object` and `update_render_object` among them, ADR-0494).
@@ -114,9 +116,9 @@ laid out.
    neighbours with it, while a bad *builder* one line away is recovered per
    item by `_createErrorWidget`. FLUI gives both stages the same per-item
    containment. A panic from the insertion of the created object into the render
-   tree (a `BUG:` path, or the object's own `attach`) is contained with
-   `create_render_object`: the element records the render id as soon as the node
-   is in the tree, so its removal takes the node with it.
+   tree (a `BUG:` path, the object's own `attach`, or the wake of the host the
+   insertion sends) is contained with `create_render_object`: the insertion takes
+   the node out again before the panic leaves it.
 
 6. **A losing list forgets a grafted child** (`ChildManager::forget_child`,
    driven from the active `GlobalKey` retake): its bookkeeping drops the

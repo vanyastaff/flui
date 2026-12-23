@@ -18,11 +18,13 @@
 //! );
 //! ```
 
+use flui_foundation::ElementId;
 use flui_foundation::panic::payload_text;
 
 use super::into_view::BoxedView;
 use super::stateless::StatelessView;
 use super::view::View;
+use crate::tree::ElementTree;
 
 /// Factory function type for creating custom error widgets.
 ///
@@ -204,9 +206,13 @@ impl View for ErrorView {
 /// hook that failed while its element was built), so each view of `custom`
 /// stands in a [`FailureSubstitute`]. An [`ErrorView`] needs none, whoever made
 /// it: nothing stands below it, and its element is known by its type.
+///
+/// The seam shows with `_place` that the child it replaces stands below no
+/// error view. Below one the seam lets the panic go on instead.
 pub(crate) fn recovery_view_for(
     error: &FrameworkError,
     custom: Option<ErrorViewBuilder>,
+    _place: NoErrorViewAbove,
 ) -> BoxedView {
     let error_view = match custom {
         Some(builder) => builder(error),
@@ -216,6 +222,31 @@ pub(crate) fn recovery_view_for(
         error_view
     } else {
         BoxedView::new(FailureSubstitute { error_view })
+    }
+}
+
+/// The answer that a place stands below no error view, which
+/// [`recovery_view_for`] asks for.
+///
+/// An error view that takes the place of a part of an error view would hold
+/// that part again, which fails again: the tree would grow by one error view a
+/// failure, without end.
+pub(crate) struct NoErrorViewAbove(());
+
+impl NoErrorViewAbove {
+    /// For a build that runs with no tree to look in, so with no element above
+    /// it.
+    pub(crate) const fn without_a_tree() -> Self {
+        Self(())
+    }
+
+    /// For the place `id` in `tree`, or `None` where an error view stands over
+    /// it.
+    #[cold]
+    pub(crate) fn over(tree: &ElementTree, id: ElementId) -> Option<Self> {
+        tree.failure_substitute_over(id)
+            .is_none()
+            .then_some(Self(()))
     }
 }
 

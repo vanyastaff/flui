@@ -39,7 +39,7 @@ use super::{
 };
 use crate::{
     owner::{LifecycleHook, RecoveredAt, RecoveredPanic},
-    view::{BoxedView, FrameworkError, IntoView},
+    view::{BoxedView, FrameworkError, IntoView, NoErrorViewAbove, recovery_view_for},
 };
 
 // ============================================================================
@@ -223,12 +223,16 @@ fn recover_build(
         .expect("BUG: a build that returned no view holds its panic");
     // Below an error view there is no other to stand in: the failure takes the
     // whole substitute out of the tree, in the seam this panic goes on to.
-    if let (Some(element), Some(build_view)) = (building, owner.build_view)
-        && build_view.tree.failure_substitute_over(element).is_some()
-    {
-        owner.reactive.end_element_build(element, false);
+    let place = match (building, owner.build_view) {
+        (Some(element), Some(build_view)) => NoErrorViewAbove::over(build_view.tree, element),
+        _ => Some(NoErrorViewAbove::without_a_tree()),
+    };
+    let Some(place) = place else {
+        if let Some(element) = building {
+            owner.reactive.end_element_build(element, false);
+        }
         std::panic::resume_unwind(payload);
-    }
+    };
     {
         // Classification borrows the original; retire it before recovery
         // invokes user factories or diagnostics. Opaque aggregate drop glue
@@ -247,7 +251,7 @@ fn recover_build(
                      (no element id to record)"
                 );
             });
-            return crate::view::recovery_view_for(&error, owner.capabilities.error_view_builder);
+            return recovery_view_for(&error, owner.capabilities.error_view_builder, place);
         };
         let panic = RecoveredPanic::from_payload(
             RecoveredAt::Element {
@@ -265,7 +269,7 @@ fn recover_build(
         // A recovery factory failure retains its existing authority. No
         // successful recovery record is published until it returns a view.
         let error_view =
-            crate::view::recovery_view_for(&panic.error, owner.capabilities.error_view_builder);
+            recovery_view_for(&panic.error, owner.capabilities.error_view_builder, place);
         if let Some(flag) = owner.build_recovered {
             flag.set(true);
         }

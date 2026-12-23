@@ -11,13 +11,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use flui_foundation::ElementId;
 use flui_foundation::geometry::Size;
 use flui_foundation::panic::payload_text;
-use flui_objects::RenderSizedBox;
+use flui_objects::{RenderConstrainedBox, RenderSizedBox};
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::__runtime::LifecycleHook;
 use flui_view::element::SliverList;
-use flui_view::{BoxedView, ErrorView, RenderView, View, ViewExt};
+use flui_view::{BoxedView, ErrorView, FrameworkError, RenderView, View, ViewExt};
 
 use crate::failed_inserts::{FailsToPush, Guarded, no_error_view};
 use crate::first_build::{FailsToMount, PanicsWhenDropped, Row};
@@ -79,7 +79,7 @@ fn list_of(count: usize, item: impl Fn(usize) -> BoxedView + 'static) -> SliverL
 }
 
 /// A viewport over `count` items made by `item`.
-fn viewport(count: usize, item: impl Fn(usize) -> BoxedView + 'static) -> LazyViewport {
+pub(crate) fn viewport(count: usize, item: impl Fn(usize) -> BoxedView + 'static) -> LazyViewport {
     LazyViewport {
         slivers: vec![list_of(count, item)],
     }
@@ -337,4 +337,93 @@ fn a_service_that_stops_leaves_no_other_list_unserved() {
             );
         }
     }
+}
+
+/// Gives its child the height of an item, which a list inside an item has to be told.
+#[derive(Clone)]
+struct AsHighAsAnItem {
+    child: BoxedView,
+}
+
+impl RenderView for AsHighAsAnItem {
+    type Protocol = BoxProtocol;
+    type RenderObject = RenderConstrainedBox;
+
+    fn create_render_object(
+        &self,
+        _ctx: &flui_view::RenderObjectContext<'_>,
+    ) -> Self::RenderObject {
+        RenderConstrainedBox::new(BoxConstraints::tight(Size::new(100.0, ITEM_EXTENT)))
+    }
+
+    fn update_render_object(
+        &self,
+        _ctx: &flui_view::RenderObjectContext<'_>,
+        _render_object: &mut Self::RenderObject,
+    ) -> RenderUpdateImpact {
+        RenderUpdateImpact::NONE
+    }
+
+    fn has_children(&self) -> bool {
+        true
+    }
+
+    fn visit_child_views(&self, visitor: &mut dyn FnMut(&BoxedView)) {
+        visitor(&self.child);
+    }
+}
+
+impl View for AsHighAsAnItem {
+    fn create_element(self: Rc<Self>) -> flui_view::element::ElementKind {
+        flui_view::element::ElementKind::render_variable(self)
+    }
+}
+
+/// A lazy list inside an error view gets no error view for an item its delegate cannot make: one
+/// would hold the same list again, and so on without end. The whole error view leaves, the panic
+/// goes on, and the next frame asks for the child it stood for.
+#[test]
+fn a_list_inside_an_error_view_that_fails_takes_the_error_view_out() {
+    fn a_list_that_fails(_: &FrameworkError) -> BoxedView {
+        AsHighAsAnItem {
+            child: viewport(2, |_| panic!("the item of the error view fails")).boxed(),
+        }
+        .boxed()
+    }
+    let fails = Rc::new(Cell::new(true));
+    let show = |count: usize| {
+        let fails = Rc::clone(&fails);
+        viewport(count, move |_| {
+            FailsToMount {
+                fails: Rc::clone(&fails),
+                _guard: Rc::new(PanicsWhenDropped {
+                    armed: Rc::default(),
+                }),
+            }
+            .boxed()
+        })
+    };
+    let mut list = LazyList::over(&show(0));
+    list.owner.capabilities_mut().error_view_builder = Some(a_list_that_fails);
+    let elements = list.tree.len();
+
+    assert_eq!(
+        failure(|| list.show(&show(1))),
+        "the item of the error view fails"
+    );
+    for _ in 0..2 {
+        assert_eq!(list.residents(), [], "the error view left");
+        assert_eq!(list.tree.len(), elements, "and nothing of it stays");
+        let records = list.owner.take_recovered_panics();
+        assert_eq!(records.len(), 1, "the child it stood for: {records:?}");
+        assert_eq!(
+            failure(|| list.run_frame()),
+            "the item of the error view fails"
+        );
+    }
+
+    fails.set(false);
+    list.run_frame();
+
+    assert_eq!(list.residents().len(), 1, "the child stands in its place");
 }

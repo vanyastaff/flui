@@ -1,20 +1,27 @@
 //! What a reconcile that a panic stops leaves to its parent: every child it placed and every old
 //! one it did not come to, with their state and keys, for the next build to match.
 
-use std::any::Any;
+use std::any::{Any, TypeId};
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use flui_foundation::geometry::Size;
 use flui_foundation::panic::payload_text;
 use flui_foundation::{ElementId, ViewKey};
-use flui_rendering::constraints::BoxConstraints;
-use flui_view::{BoxedView, BuildContext, GlobalKey, IntoView, StatelessView, View, ViewExt};
+use flui_objects::RenderSizedBox;
+use flui_rendering::RenderUpdateImpact;
+use flui_rendering::protocol::BoxProtocol;
+use flui_view::__runtime::{BuildOwner, LifecycleHook};
+use flui_view::{
+    BoxedView, BuildContext, ErrorView, GlobalKey, IntoView, RenderView, StatelessView, View,
+    ViewExt,
+};
 
 use crate::failed_inserts::{Guarded, no_error_view};
 use crate::first_build::{BuildLog, FailsToMount, Keyed, PanicsWhenDropped, Row, Trees};
+use crate::interrupted_lazy_service::viewport;
+use crate::lazy_update_containment::LazyList;
 
 /// A reconcile of the root that stops: what the root holds, what it declares, and what it is left
 /// with.
@@ -225,17 +232,8 @@ fn a_wake_that_panics_does_not_hide_what_stopped_the_reconcile() {
     trees.declare(vec![a.clone(), b.clone()]);
     trees.build();
     let held = trees.children(trees.root);
-    trees.pipeline.with_mut(|pipeline| {
-        pipeline.set_root_constraints(Some(BoxConstraints::loose(Size::new(100.0, 100.0))));
-    });
     // A root that waits for a layout would have woken the host already.
-    trees.pipeline.run_layout().expect("the page is laid out");
-    trees.pipeline.with_mut(|pipeline| {
-        let wake_panics = Arc::clone(&wake_panics);
-        pipeline.set_on_need_visual_update(move || {
-            assert!(!wake_panics.load(Ordering::Relaxed), "the host cannot wake");
-        });
-    });
+    trees.lay_out_for_a_host_that_fails(&wake_panics);
 
     trees.declare(vec![b, a, failing]);
     let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| trees.build()))
@@ -254,6 +252,99 @@ fn a_wake_that_panics_does_not_hide_what_stopped_the_reconcile() {
 
     assert_eq!(trees.children(trees.root)[..2], [held[1], held[0]]);
     trees.assert_render_children_follow_slots(trees.root);
+}
+
+/// A render element whose render object cannot be created, and that makes the wakes of the host
+/// panic from then on.
+#[derive(Clone)]
+struct FailsToBuildAndArmsTheWake {
+    wake_panics: Arc<AtomicBool>,
+}
+
+impl RenderView for FailsToBuildAndArmsTheWake {
+    type Protocol = BoxProtocol;
+    type RenderObject = RenderSizedBox;
+
+    fn create_render_object(
+        &self,
+        _ctx: &flui_view::RenderObjectContext<'_>,
+    ) -> Self::RenderObject {
+        self.wake_panics.store(true, Ordering::Relaxed);
+        panic!("the render object cannot be created");
+    }
+
+    fn update_render_object(
+        &self,
+        _ctx: &flui_view::RenderObjectContext<'_>,
+        _render_object: &mut Self::RenderObject,
+    ) -> RenderUpdateImpact {
+        RenderUpdateImpact::NONE
+    }
+}
+
+impl View for FailsToBuildAndArmsTheWake {
+    fn create_element(self: Rc<Self>) -> flui_view::element::ElementKind {
+        flui_view::element::ElementKind::render_variable(self)
+    }
+}
+
+/// An error view that takes the place of a child wakes the host. The failure it stands for is on
+/// record though that wake panics, and the error view stays and is built.
+#[test]
+fn a_wake_that_panics_does_not_hide_what_the_error_view_stands_for() {
+    let records = |owner: &mut BuildOwner| {
+        let records = owner.take_recovered_panics();
+        let [record] = &records[..] else {
+            panic!("one failed child, one record: {records:?}");
+        };
+        assert_eq!(record.hook, LifecycleHook::Mount);
+        assert_eq!(record.error.message, "the render object cannot be created");
+    };
+    let wake_panics = Arc::new(AtomicBool::new(false));
+    let failing = FailsToBuildAndArmsTheWake {
+        wake_panics: Arc::clone(&wake_panics),
+    }
+    .boxed();
+
+    // A child of the root, which nothing marked for layout before.
+    let mut trees = Trees::new();
+    trees.lay_out_for_a_host_that_fails(&wake_panics);
+    trees.declare(vec![failing.clone()]);
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| trees.build()))
+        .expect_err("the panic of the wake goes on");
+    records(&mut trees.owner);
+    let [error_view] = trees.children(trees.root)[..] else {
+        panic!("the error view stands in the place of the child");
+    };
+    wake_panics.store(false, Ordering::Relaxed);
+    trees.build();
+    let element = trees.tree.get(error_view).expect("the error view stays");
+    assert_eq!(element.element().view_type_id(), TypeId::of::<ErrorView>());
+    trees.assert_render_children_follow_slots(trees.root);
+
+    // An item of a lazy list.
+    let show = |count: usize| {
+        let failing = failing.clone();
+        viewport(count, move |_| failing.clone())
+    };
+    let mut list = LazyList::over(&show(0));
+    let asked = Arc::clone(&wake_panics);
+    list.pipeline.with_mut(|pipeline| {
+        pipeline.set_on_need_visual_update(move || {
+            assert!(!asked.load(Ordering::Relaxed), "the host cannot wake");
+        });
+    });
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| list.show(&show(1))))
+        .expect_err("the panic of the wake goes on");
+    records(&mut list.owner);
+    wake_panics.store(false, Ordering::Relaxed);
+    list.run_frame();
+    let residents = list.residents();
+    let [(0, _, view)] = residents[..] else {
+        panic!("the error view stands in the place of the item: {residents:?}");
+    };
+    assert_eq!(view, TypeId::of::<ErrorView>());
+    assert!(list.owner.take_recovered_panics().is_empty());
 }
 
 /// A key whose hash cannot be taken once `left` of them were, counted over every copy.

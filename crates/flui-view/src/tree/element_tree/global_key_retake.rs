@@ -1,16 +1,17 @@
 //! `GlobalKey` registration at mount time and the retake of an existing element that owns the key.
 
+use flui_foundation::panic::catch;
 use flui_foundation::{ElementId, ViewKey};
 
 use crate::owner::LifecycleHook;
 use crate::view::View;
 
-use super::super::containment::{ChildHookPanic, contain_window};
+use super::super::containment::{ChildHookPanic, contain_cleanup, contain_window};
 use super::render_children::{
     RenderRelocation, attach_render_relocation, detach_render_relocation,
     preflight_render_relocation,
 };
-use super::{ElementNode, ElementTree, InsertedChild};
+use super::{ElementNode, ElementTree, InsertedChild, SubtreeRemoval};
 
 // ============================================================================
 // GlobalKey helpers
@@ -306,7 +307,13 @@ fn retake_active_global_key(
         );
     }
     tree.mark_render_reorder_needed_for(from_parent);
-    detach_render_relocation(&mut relocation);
+    if let Err(caught) = catch(|| detach_render_relocation(&mut relocation)) {
+        // The old parent gave the element up, and the new one has nothing to
+        // attach: it is finalized, as an element that fails later in the retake
+        // is.
+        contain_cleanup(|| tree.remove_subtree(candidate_id, owner, SubtreeRemoval::Finalize));
+        caught.raise();
+    }
 
     let parent_depth = tree.get(new_parent).map_or(0, ElementNode::depth);
     tree.deactivate_subtree(candidate_id, owner);

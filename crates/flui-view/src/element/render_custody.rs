@@ -36,16 +36,19 @@ use crate::{
 ///
 /// `slot` is the behavior's render id, the one name of the created render
 /// object. Where this returns the panic of a failed creation, a render object
-/// that got into the tree is still there under `slot`: the caller takes it out
-/// the way an unmount does ([`unmount`]), so that the release hook of the view
-/// meets everything `create` registered, and then goes on with the panic. The
-/// next build of the element finds `slot` empty and creates another one.
+/// that stands in the tree is there under `slot`: the caller takes it out the
+/// way an unmount does ([`unmount`]), so that the release hook of the view
+/// meets what `create` registered, and then goes on with the panic. The next
+/// build of the element finds `slot` empty and creates another one.
 ///
-/// `create` is user code, and so is the `attach` of what it returns. A panic
-/// of either is staged as [`push`] stages one of `update`, so the `build_scope`
-/// seam gives the element's place to the registered `ErrorView`. The parent
-/// data is an ancestor's (`Expanded`, `Positioned`), and a panic there is not
-/// this element's failure: it is not staged, and the element stays queued.
+/// `create` is user code, and so are the `attach` of what it returns and the
+/// wake of the host its insertion sends. A panic of any of them is staged as
+/// [`push`] stages one of `update`, so the `build_scope` seam gives the
+/// element's place to the registered `ErrorView`. No object stands in the tree
+/// then, since the insertion takes back the one it refuses, and the release
+/// hook does not run. The parent data is an ancestor's (`Expanded`,
+/// `Positioned`), and a panic there is not this element's failure: it is not
+/// staged, and the element stays queued.
 ///
 /// An element with no `PipelineOwner` in scope (a render-less unit test tree)
 /// creates nothing.
@@ -215,9 +218,9 @@ fn created_without_render_parent(
 /// `RenderObjectContext::depend_on` resolves and records; outside one it is
 /// tree-less.
 ///
-/// `update` is user code. It runs under `catch_unwind` on the render object
-/// checked out of its slot, with no borrow of the pipeline held, and the object
-/// is back in its slot before the unwind resumes. A caught panic is staged
+/// `update` is user code. It runs contained on the render object checked out of
+/// its slot, with no borrow of the pipeline held, and the object is back in its
+/// slot before the unwind resumes. A caught panic is staged
 /// through the armed lifecycle handoff, so the `build_scope` seam replaces the
 /// element with the registered `ErrorView` (ADR-0287) and the half-applied
 /// render object goes with it; the impact of a failed update is not applied.

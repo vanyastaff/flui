@@ -285,7 +285,9 @@ not manufactured invalidation.
 
 An element's first build creates its render object from the view it holds then
 (ADR-0494), and every later build pushes the view through `render_custody::push`,
-which only an element that owns a render object reaches. A `RenderId` without a
+which only an element that owns a render object reaches. The two layout builders
+and the persistent headers, which build their child themselves, push from their
+update instead. A `RenderId` without a
 `PipelineOwner` is therefore a broken invariant, not evidence of detachment, and
 so is an id that no longer names a live node of the view's render object type:
 both panic with a `BUG: ` message naming the invariant.

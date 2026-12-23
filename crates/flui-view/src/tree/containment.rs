@@ -19,7 +19,7 @@ use flui_foundation::ElementId;
 use flui_foundation::panic::{FirstPanic, payload_text};
 
 use crate::owner::{LifecycleHook, RecoveredAt, RecoveredPanic, StagedRecoveredPanic};
-use crate::view::{ErrorView, FailureSubstitute, View, recovery_view_for};
+use crate::view::{ErrorView, FailureSubstitute, NoErrorViewAbove, View, recovery_view_for};
 
 use super::element_tree::{ElementNode, ElementTree, InsertedChild};
 use super::{ProvisionalOrder, SubtreeRemoval};
@@ -168,13 +168,16 @@ impl ElementTree {
     ) -> InsertedChild {
         match self.try_insert_with_provisional_order(view, parent, slot, owner, order) {
             Ok(inserted) => inserted,
-            Err(panic) if self.failure_substitute_over(parent).is_some() => panic.resume(),
-            Err(ChildHookPanic {
-                withdrawn,
-                hook,
-                staged,
-                payload,
-            }) => {
+            Err(panic) => {
+                let Some(place) = NoErrorViewAbove::over(self, parent) else {
+                    panic.resume()
+                };
+                let ChildHookPanic {
+                    withdrawn,
+                    hook,
+                    staged,
+                    payload,
+                } = panic;
                 // Build the FrameworkError ONCE: it renders the substitute
                 // view below, and — when this window turns out to be the
                 // one staging the panic — is reused for the committed
@@ -182,7 +185,7 @@ impl ElementTree {
                 // re-derived from the payload a second time.
                 let error = crate::view::FrameworkError::from_panic(payload.as_ref(), context);
                 let substitute_view =
-                    recovery_view_for(&error, owner.capabilities.error_view_builder);
+                    recovery_view_for(&error, owner.capabilities.error_view_builder, place);
                 // Deliberately unbounded: if the registered error-view
                 // factory panics on mount too, there is nothing left to
                 // substitute, and the crash names a broken factory instead
@@ -269,9 +272,9 @@ impl ElementTree {
         context: impl Into<String>,
         panic: ChildHookPanic,
     ) -> ElementId {
-        if self.failure_substitute_over(id).is_some() {
-            panic.resume();
-        }
+        let Some(place) = NoErrorViewAbove::over(self, id) else {
+            panic.resume()
+        };
         let ChildHookPanic {
             hook,
             mut staged,
@@ -298,7 +301,8 @@ impl ElementTree {
         contain_cleanup(|| self.remove_subtree(id, owner, SubtreeRemoval::Finalize));
 
         let error = crate::view::FrameworkError::from_panic(payload.as_ref(), context);
-        let substitute_view = recovery_view_for(&error, owner.capabilities.error_view_builder);
+        let substitute_view =
+            recovery_view_for(&error, owner.capabilities.error_view_builder, place);
         let substitute_id = self
             .try_insert_with_provisional_order(
                 &substitute_view,

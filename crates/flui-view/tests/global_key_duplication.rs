@@ -525,7 +525,7 @@ fn a_key_kept_in_place_and_mounted_elsewhere_is_reported() {
     trees.declare(vec![row(vec![keyed()]), row(vec![])]);
     trees.build();
     trees.owner.finalize_tree(&mut trees.tree);
-    assert!(trees.owner.take_global_key_diagnostics().is_empty());
+    assert_eq!(trees.owner.take_global_key_diagnostics(), []);
 
     let other = KeyedLeaf { key: key.clone() }.boxed();
     trees.declare(vec![row(vec![keyed()]), row(vec![other])]);

@@ -27,8 +27,8 @@
 //!
 //! # Lifecycle
 //!
-//! 1. **first build**: [`SliverAdaptorBehavior::create`] creates the render
-//!    object (via the inner `RenderBehavior`) and then registers
+//! 1. **first build**: the inner `RenderBehavior` creates the render object,
+//!    and then `SliverAdaptorBehavior::register_manager` registers
 //!    `Rc::clone(&self.manager)` in `BuildOwner::child_manager_registry` keyed
 //!    by the sliver's `RenderId`. The generic `RenderBehavior` has no way to
 //!    reach this element's child-manager.
@@ -805,6 +805,7 @@ impl<R: LazyMultiBoxRender> ChildManager for SliverAdaptorManager<R> {
                 logical_index,
                 host,
                 host_view_type_id,
+                tree,
                 owner,
             ) {
                 Some(view) => {
@@ -1128,12 +1129,8 @@ where
         old_view: &SliverMultiBoxAdaptor<R>,
         owner: &mut ElementOwner<'_>,
     ) {
-        // NOTE: `item_count`/`config` do NOT travel through this call —
-        // `RenderBehavior` has no `on_view_updated` override, so this hits
-        // the empty trait default. They reach the render object via this
-        // behavior's `on_update` delegation (`RenderBehavior::on_update` →
-        // `RenderView::update_render_object` → `set_item_count` / `update`),
-        // a separate, already-working path this fix does not touch.
+        // The count and the config reach the render object in the build this
+        // update schedules (`RenderView::update_render_object`).
         self.inner.on_view_updated(core, old_view, owner);
 
         // Refresh the stored builder and flag the resident children for

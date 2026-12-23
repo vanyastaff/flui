@@ -3,8 +3,8 @@
 use super::super::external_build_inbox::{ExternalBuildInbox, PendingBuilds};
 use super::{BuildOwner, BuildScopeTarget, raise};
 use crate::context::DependentRecord;
-use crate::tree::{ElementNode, ElementTree};
-use crate::view::ChildViews;
+use crate::tree::{ElementNode, ElementTree, SeatedReplacement};
+use crate::view::{ChildViews, NoErrorViewAbove};
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::{ElementId, RebuildReasons, SlotSet};
 use std::sync::Arc;
@@ -218,7 +218,9 @@ impl BuildOwner {
         if self.withdraw_error_view(tree, failed, &mut caught) {
             return Err(caught);
         }
-        let (Some((parent, slot)), Some(mut staged)) = (location, staged) else {
+        let (Some((parent, slot)), Some(mut staged), Some(place)) =
+            (location, staged, NoErrorViewAbove::over(tree, failed))
+        else {
             return Err(caught);
         };
         // The failed element is replaced below, after which the drain could not find it: read its
@@ -235,7 +237,7 @@ impl BuildOwner {
         drop(caught);
         let mut factory = FirstPanic::new();
         let Some(recovery_view) = factory.contain(|| {
-            crate::view::recovery_view_for(&error, self.capabilities.error_view_builder)
+            crate::view::recovery_view_for(&error, self.capabilities.error_view_builder, place)
         }) else {
             return Err(factory);
         };
@@ -243,7 +245,10 @@ impl BuildOwner {
         self.dirty_reasons.remove(&failed);
         self.pending_dependency_changes.remove(failed);
         let mut element_owner = self.element_owner_mut();
-        let substitute = crate::element::sparse_children::replace_failed_child(
+        let SeatedReplacement {
+            element: substitute,
+            wake,
+        } = crate::element::sparse_children::replace_failed_child(
             parent,
             slot,
             failed,
@@ -252,8 +257,9 @@ impl BuildOwner {
             &mut element_owner,
         );
         staged.substituted_by(substitute, parent, slot);
+        // The first failure is on record before a later one goes on.
         element_owner.commit_staged_lifecycle_panic(staged);
-        Ok(())
+        if wake.is_held() { Err(wake) } else { Ok(()) }
     }
 
     /// Take the error view that `failed` is or stands below out of the tree,

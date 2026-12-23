@@ -3,11 +3,15 @@
 - **Status:** Accepted (2026-12-23)
 - **Date:** 2026-12-23
 - **Supersedes:** [ADR-0322](ADR-0322-a-control-mounts-one-element-for-its-behaviours.md) §4 only
-  (that the render object of a stateful render view is created and adopted at mount, that the first
-  build runs `update_render_object`, which hands out the repaint handle, and that
-  `did_unmount_render_object` runs for an element whose state never initialized)
-- **Related:** [ADR-0046](ADR-0046-render-update-impact-contract.md) (what a later update reports);
-  [ADR-0052](ADR-0052-lazy-sliver-child-identity-and-recovery.md) (the containment of a lazy item);
+  (that the render object of a stateful render view is created and adopted at mount, by a
+  `create_render_object` that is not lent the state, that the first build runs
+  `update_render_object`, which hands out the repaint handle, and that `did_unmount_render_object`
+  runs for an element whose state never initialized)
+- **Related:** [ADR-0043](ADR-0043-presentation-bundled-trees-and-realm-globalkey-scope.md) §2 (how
+  long a `GlobalKey` is claimed); [ADR-0046](ADR-0046-render-update-impact-contract.md) (what a later
+  update reports); [ADR-0048](ADR-0048-frame-transaction-boundary.md) §2 (the seams that contain a
+  hook); [ADR-0052](ADR-0052-lazy-sliver-child-identity-and-recovery.md) (the containment of a lazy
+  item); [ADR-0053](ADR-0053-one-lazy-child-lifecycle-for-multi-box-slivers.md) (when a list counts an unknown source);
   [ADR-0287](ADR-0287-owner-state-is-committed-before-user-code-runs.md) (the containment of a
   hook); [ADR-0406](ADR-0406-a-failure-names-its-layer-every-seam-of-a-frame-has-a-record-and-a-retained-result-is-held-to-its-recomputation.md)
   §3 (`Tester::recompute`)
@@ -73,28 +77,37 @@ reads the view, and the state's `update_render_object` runs from the second buil
 fails to initialize leaves the element without a render object.
 
 `LayoutBuilder`, `SliverLayoutBuilder`, the lazy slivers and the persistent headers hand their first
-build the same creation, register what the layout service finds them by right after it, and push a new
-view when their parent hands them one rather than in their build.
+build the same creation and register what the layout service finds them by right after it. A lazy
+sliver pushes its view in every later build, as any render element does. The other three build their
+child themselves, whenever layout asks, and push a new view when their parent hands them one rather
+than in those builds.
 
 The place comes from the tree when it is needed: `ElementTree::render_place` walks from the element to
 the nearest one above it that owns a render object, and answers the slot of a lazy sliver's direct
 child on the way. An element keeps no copy. The walk is as long as the run of composite elements
 between two render elements, and a parent is built before its child, so the answer exists.
 
-A panic of `create_render_object`, or of the object's `attach`, is staged like a panic of
-`update_render_object`: `build_scope` replaces the element with the error view and records one
-`RecoveredPanic` with `LifecycleHook::Mount`. A `GlobalKey` the element had taken from a live element
-of another type goes back to it, as the registration of the key remembers the holders it displaced.
+A panic of `create_render_object`, of the object's `attach`, or of the wake of the host its insertion
+sends, is staged like a panic of `update_render_object`: `build_scope` replaces the element with the
+error view and records one `RecoveredPanic` with `LifecycleHook::Mount`. The record is made once the
+error view stands in the place, before the host is woken for it, so a wake that panics as well hides
+no failure. A `GlobalKey` the element had taken from a live element of another type goes back to it,
+as the registration of the key remembers the holders it displaced.
+
+None of the three leaves an object in the render tree, so `did_unmount_render_object` does not run, and
+what `create_render_object` registered outside the object stays registered until the presentation
+closes ([#4299](https://github.com/vanyastaff/flui/issues/4299)).
 
 When the place can give the new object no parent data, the panic is the ancestor's and goes on. The
 object leaves the render tree through `did_unmount_render_object`, as an unmounted element's does, so
 what its creation registered is released, and the element waits and creates another in its next build.
 
 An application's error view stands inside a component of the framework, `FailureSubstitute`, and that
-is how a failure below it is known: whenever one happens, as the error view mounts, in its build or in
-a later drain, the whole substitute leaves the tree, its place stays empty, the panic goes on, and the
-parent waits to mount the child it declares there again. No list records which elements are error
-views.
+is how a failure below it is known: whenever one happens, as the error view mounts, in its build, in
+the item builder of a lazy list it holds or in a later drain, the whole substitute leaves the tree, its
+place stays empty, the panic goes on, and the parent waits to mount the child it declares there again.
+No list records which elements are error views. The one function that makes an error view asks for a
+`NoErrorViewAbove`, which the tree answers for a place, so no seam can nest them.
 
 ### Consequences
 
@@ -125,8 +138,10 @@ views.
   the debug assertion that a render element below another element finds a render object above it.
 - The containment: `lazy_render_create_panic_substitutes_at_its_logical_index`,
   `a_failed_first_build_emits_the_child_and_then_its_substitute`,
-  `an_error_view_that_fails_too_leaves_its_place_to_the_child` and
-  `lazy_error_view_that_fails_too_leaves_its_index_to_the_item`; without its parent data,
+  `an_error_view_that_fails_too_leaves_its_place_to_the_child`,
+  `lazy_error_view_that_fails_too_leaves_its_index_to_the_item`,
+  `a_list_inside_an_error_view_that_fails_takes_the_error_view_out` and
+  `a_wake_that_panics_does_not_hide_what_the_error_view_stands_for`; without its parent data,
   `a_render_object_without_its_parent_data_is_created_again`.
 
 ## Pros and cons of the options

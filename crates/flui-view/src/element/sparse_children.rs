@@ -15,7 +15,7 @@ use smallvec::SmallVec;
 use std::any::TypeId;
 use std::collections::BTreeMap;
 
-use flui_foundation::panic::FirstPanic;
+use flui_foundation::panic::{FirstPanic, catch};
 use flui_foundation::{ElementId, RenderId, SaltedKey, ViewKey};
 use flui_rendering::pipeline::PipelineCell;
 
@@ -26,10 +26,10 @@ use crate::owner::{LifecycleHook, RecoveredAt, RecoveredPanic};
 use crate::tree::ElementNode;
 use crate::tree::ElementTree;
 use crate::tree::ProvisionalOrder;
+use crate::tree::SeatedReplacement;
 use crate::tree::SubtreeRemoval;
 use crate::tree::contain_cleanup;
-use crate::view::View;
-use crate::view::recovery_view_for;
+use crate::view::{NoErrorViewAbove, View, recovery_view_for};
 
 /// Bookkeeping for a lazy sliver's on-demand children.
 ///
@@ -390,7 +390,7 @@ impl SparseChildren {
             .into_iter()
             .map(|index| {
                 let view = if index < item_count {
-                    build_item_or_report(builder, index, host, host_view_type_id, owner)
+                    build_item_or_report(builder, index, host, host_view_type_id, tree, owner)
                 } else {
                     None
                 };
@@ -754,7 +754,8 @@ fn update_or_replace_resident(
 ///
 /// A destructor of the failed subtree that panics is contained, as in the
 /// dense primitive. A panic while mounting the replacement propagates with the
-/// index vacant, so the layout the host waits for asks for the item again.
+/// index vacant, so the layout the host waits for asks for the item again. A
+/// panic of the wake the mark sends is in the answer.
 ///
 /// # Panics
 ///
@@ -768,7 +769,7 @@ pub(crate) fn replace_failed_resident(
     view: &BoxedView,
     tree: &mut ElementTree,
     owner: &mut ElementOwner<'_>,
-) -> ElementId {
+) -> SeatedReplacement {
     assert!(
         view.key().is_none(),
         "BUG: a failure replacement must be keyless",
@@ -812,13 +813,20 @@ pub(crate) fn replace_failed_resident(
             crate::RebuildReason::InitialMount,
         );
     }
-    // Last, since the mark wakes the host of the window, whose panic leaves
-    // the replacement seated.
+    // Last, since the mark wakes the host of the window.
     failure.contain(|| {
         pipeline.with_mut(|pipeline_owner| pipeline_owner.mark_needs_layout(render_id));
     });
-    failure.resume();
-    replacement.expect("BUG: an insert that returned no element raised its panic")
+    match replacement {
+        Some(element) => SeatedReplacement {
+            element,
+            wake: failure,
+        },
+        None => failure
+            .into_caught()
+            .expect("BUG: an insert that returned no element holds its panic")
+            .raise(),
+    }
 }
 
 /// Whether `builder` yields an item at `index`, for `sliver_adaptor.rs`'s two
@@ -864,17 +872,24 @@ pub(crate) fn item_exists(builder: &dyn Fn(usize) -> Option<BoxedView>, index: u
 /// keyed item by `find_index_by_key`), and updates in place while the panic
 /// persists. Everything the caller had already done for other indices
 /// stands.
+///
+/// A list inside an error view gets no error view for its item: the builder's
+/// panic goes on, and the drain that serves the list takes the whole error
+/// view out (`BuildOwner::withdraw_error_view`).
 pub(crate) fn build_item_or_report(
     builder: &dyn Fn(usize) -> Option<BoxedView>,
     index: usize,
     host: ElementId,
     host_view_type_id: TypeId,
+    tree: &ElementTree,
     owner: &mut ElementOwner<'_>,
 ) -> Option<BoxedView> {
-    let mut caught = FirstPanic::new();
-    let built = caught.contain(|| builder(index));
-    let Some(payload) = caught.held() else {
-        return built.flatten();
+    let caught = match catch(|| builder(index)) {
+        Ok(built) => return built,
+        Err(caught) => caught,
+    };
+    let Some(place) = NoErrorViewAbove::over(tree, host) else {
+        caught.raise()
     };
     let panic = RecoveredPanic::from_payload(
         RecoveredAt::LazyDelegate {
@@ -883,13 +898,13 @@ pub(crate) fn build_item_or_report(
         },
         host_view_type_id,
         LifecycleHook::Build,
-        payload,
+        caught.payload(),
         format!("building lazy sliver child {index}"),
     );
     // Classified, the payload is destroyed under containment before the
     // error-view factory, which is user code, runs.
     drop(caught);
-    let substitute = recovery_view_for(&panic.error, owner.capabilities.error_view_builder);
+    let substitute = recovery_view_for(&panic.error, owner.capabilities.error_view_builder, place);
     owner.push_recovered_panic(panic);
     Some(substitute)
 }
@@ -1016,7 +1031,7 @@ pub(crate) fn replace_failed_child(
     view: &BoxedView,
     tree: &mut ElementTree,
     owner: &mut ElementOwner<'_>,
-) -> ElementId {
+) -> SeatedReplacement {
     let sparse_parent = tree
         .get(parent)
         .is_some_and(|node| node.element().hosts_sparse_children());
