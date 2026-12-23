@@ -199,7 +199,7 @@ pub struct SceneSnapshot {           // Send + Sync; moves by value; never Arc<S
   generation mismatches is refused before rendering with the verdict `SurfaceStale`.
 - The slot answers each frame with a `FrameStatus` (`Presented`, `NoPresent`, `NotShown`,
   `Retry`, `SurfaceStale`, `DeviceLost`, `Failed`).
-- The executor runs on a raster thread on the Wayland host and inline on the owner thread
+- The executor runs on a raster thread on the Wayland and Win32 hosts and inline on the owner thread
   elsewhere (ADR-0305 §10); both placements keep this protocol.
 
 ### 6. Identity, versioning, cancellation — freshness is per work class

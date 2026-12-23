@@ -67,13 +67,13 @@ pub fn measure_warm_render_graph<R>(
 ) -> R {
     use crate::graph::FrameGraph;
     use crate::pixel_space::AttachmentOrigin;
-    use crate::record::command_ir::{ImageFilterPass, MorphOp};
+    use crate::record::command_ir::{ChainStep, ImageFilterPass, MorphOp};
     use crate::replay::path_shadow::ShadowTile;
-    use crate::resources::texture_pool::TexturePool;
+    use crate::resources::texture_pool::{MAX_IDLE, TexturePool};
     use flui_foundation::geometry::Rect;
 
     let mut frame = FrameGraph::default();
-    let mut pool = TexturePool::with_capacity(Arc::clone(device), 8);
+    let mut pool = TexturePool::with_capacity(Arc::clone(device), MAX_IDLE);
     let passes = [
         ImageFilterPass::Blur {
             sigma_x: 4.0,
@@ -86,6 +86,7 @@ pub fn measure_warm_render_graph<R>(
         },
         ImageFilterPass::ColorMatrix([0.0; 20]),
     ];
+    let steps = [ChainStep::in_place((128, 128)); 3];
     let layer_filters: crate::record::command_ir::LayerFilterChain = smallvec::smallvec![
         crate::record::command_ir::LayerFilter::ColorMatrix([0.0; 20]),
         crate::record::command_ir::LayerFilter::Gamma(
@@ -106,7 +107,7 @@ pub fn measure_warm_render_graph<R>(
         let target = builder.import_attachment("target");
         let input = builder.filter_input((128, 128));
         let _ = builder.shadow_tile(tile, attachment, input.texture());
-        let _ = builder.filter_chain(input, &passes, &[], (128, 128), target);
+        let _ = builder.filter_chain(input, &passes, &steps, target);
         let content = builder.filter_input((96, 96));
         let _ = builder.layer_chain(content, &layer_filters, (96, 96), target);
         frame.finish(&mut pool).expect("valid frame graph");
@@ -143,17 +144,19 @@ pub fn measure_warm_frame_graph_200_transients<R>(
         FrameGraph, PassKind, RenderGraph, TextureHandle, TransientBindings, TransientTextureDesc,
     };
     use crate::pixel_space::AttachmentOrigin;
-    use crate::record::command_ir::{GammaDirection, ImageFilterPass, LayerFilter, MorphOp};
+    use crate::record::command_ir::{
+        ChainStep, GammaDirection, ImageFilterPass, LayerFilter, MorphOp,
+    };
     use crate::replay::path_shadow::ShadowTile;
-    use crate::resources::texture_pool::TexturePool;
+    use crate::resources::texture_pool::{MAX_IDLE, TexturePool};
     use flui_foundation::geometry::Rect;
 
     let mut frame = FrameGraph::default();
-    let mut frame_pool = TexturePool::with_capacity(Arc::clone(device), 16);
+    let mut frame_pool = TexturePool::with_capacity(Arc::clone(device), MAX_IDLE);
     let passes = [
         ImageFilterPass::Blur {
-            sigma_x: 4.0,
-            sigma_y: 4.0,
+            sigma_x: 2.0,
+            sigma_y: 2.0,
             tile_mode: flui_painting::paint::TileMode::Decal,
         },
         ImageFilterPass::Morph {
@@ -162,6 +165,7 @@ pub fn measure_warm_frame_graph_200_transients<R>(
         },
         ImageFilterPass::ColorMatrix([0.0; 20]),
     ];
+    let steps = [ChainStep::in_place((128, 128)); 3];
     let layer_filters: crate::record::command_ir::LayerFilterChain = smallvec::smallvec![
         LayerFilter::ColorMatrix([0.0; 20]),
         LayerFilter::Gamma(GammaDirection::SrgbToLinear),
@@ -200,7 +204,7 @@ pub fn measure_warm_frame_graph_200_transients<R>(
             if idx < 6 {
                 let _ = builder.shadow_tile(tile, attachment, input.texture());
             }
-            let _ = builder.filter_chain(input, &passes, &[], (128, 128), target);
+            let _ = builder.filter_chain(input, &passes, &steps, target);
         }
         let content = builder.filter_input((96, 96));
         let _ = builder.layer_chain(content, &layer_filters, (96, 96), target);
@@ -529,8 +533,10 @@ pub enum SlotCall {
     /// `render_immediate`, with its font reset policy; answered from the same script
     /// as `render`.
     Immediate(SlotId, FontReset),
-    /// `frame_not_presented`: a frame of the slot settled without a present.
-    NotPresented(SlotId),
+    /// `frame_not_presented`: the frame of that epoch settled without a present.
+    NotPresented(SlotId, flui_foundation::FrameEpoch),
+    /// `tick_not_presented`.
+    TickNotPresented(SlotId),
     /// `detach`.
     Detach(SlotId),
     /// `reclaim`.
@@ -622,6 +628,10 @@ struct Script {
     device_report: Option<crate::device::DeviceReport>,
     lose_in_next_render: bool,
     no_device_requests: bool,
+    /// The interval each `tick_has_room` named, in order.
+    tick_asks: Vec<std::time::Duration>,
+    /// What answers `tick_has_room`; every tick has room without it.
+    tick_room: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     /// GPU times each slot hands out, oldest first; `None` panics when
     /// taken.
     gpu_times: VecDeque<(SlotId, Option<crate::executor::GpuFrameTime>)>,
@@ -639,6 +649,8 @@ struct Script {
     rebuild_takes: Option<(ManualClock, Duration)>,
     /// What the next render waits on before it answers.
     render_hold: Option<HeldCall>,
+    /// How many of the next renders take how long.
+    slow_renders: (usize, Duration),
     /// What the next resize waits on before it answers.
     resize_hold: Option<HeldCall>,
     /// What each presented render reports as its raster counters.
@@ -647,6 +659,8 @@ struct Script {
     unwound_fault: Option<flui_foundation::GpuFault>,
     /// Whether the next `lose_device` panics.
     lose_device_panics: bool,
+    /// Whether the next `tick_not_presented` panics.
+    tick_end_panics: bool,
     /// Whether the next `take_unwound_fault` panics.
     take_unwound_fault_panics: bool,
     /// The configuration each attach was given, oldest first.
@@ -690,6 +704,18 @@ struct Script {
 struct HeldCall {
     began: std::sync::mpsc::Sender<()>,
     release: std::sync::mpsc::Receiver<()>,
+}
+
+impl Script {
+    /// How long the next render takes, by [`ScriptedSlots::slow_next_renders`].
+    fn next_render_takes(&mut self) -> Duration {
+        let (renders, time) = &mut self.slow_renders;
+        if *renders == 0 {
+            return Duration::ZERO;
+        }
+        *renders -= 1;
+        *time
+    }
 }
 
 /// Wait out `hold`, if the call was held.
@@ -775,6 +801,12 @@ impl ScriptedSlots {
             _release: release,
             started,
         }
+    }
+
+    /// Have each of the next `renders` renders take `time`, as a frame that
+    /// builds its pipelines does.
+    pub fn slow_next_renders(&self, renders: usize, time: Duration) {
+        self.script.lock().slow_renders = (renders, time);
     }
 
     /// Answer the next unanswered render with `answer`.
@@ -880,6 +912,11 @@ impl ScriptedSlots {
         self.script.lock().lose_device_panics = true;
     }
 
+    /// Panic in the next [`RasterBackend::tick_not_presented`].
+    pub fn panic_in_next_tick_end(&self) {
+        self.script.lock().tick_end_panics = true;
+    }
+
     /// Panic in the next [`RasterBackend::take_unwound_fault`], before the
     /// fault is taken.
     pub fn panic_in_next_take_unwound_fault(&self) {
@@ -950,6 +987,18 @@ impl ScriptedSlots {
     /// runs, as the web's context does.
     pub fn disallow_device_requests(&self) {
         self.script.lock().no_device_requests = true;
+    }
+
+    /// Answer whether a tick of a slot's tracks has room with `room`, called on
+    /// the thread that renders; without one every tick has.
+    pub fn answer_tick_room_with(&self, room: impl Fn() -> bool + Send + Sync + 'static) {
+        self.script.lock().tick_room = Some(Arc::new(room));
+    }
+
+    /// The interval of the ticks each question about their room named, in order.
+    #[must_use]
+    pub fn tick_asks(&self) -> Vec<std::time::Duration> {
+        self.script.lock().tick_asks.clone()
     }
 
     /// Undo [`disallow_device_requests`](Self::disallow_device_requests): device
@@ -1183,7 +1232,8 @@ impl ScriptedSlots {
             | SlotCall::DisplayColor(..)
             | SlotCall::FrameLatency(..)
             | SlotCall::SwapMode(..)
-            | SlotCall::NotPresented(_)
+            | SlotCall::NotPresented(..)
+            | SlotCall::TickNotPresented(_)
             | SlotCall::LateFault(..)
             | SlotCall::KeepNextImage(_)
             | SlotCall::Snapshot(..) => None,
@@ -1342,6 +1392,8 @@ impl RasterBackend for ScriptedSlots {
     ) -> Result<PresentOutcome> {
         let hold = self.script.lock().render_hold.take();
         wait_out(hold);
+        let takes = self.script.lock().next_render_takes();
+        std::thread::sleep(takes);
         {
             let mut script = self.script.lock();
             script.rendered_frames.push(frame);
@@ -1651,8 +1703,23 @@ impl RasterBackend for ScriptedSlots {
         refusals
     }
 
-    fn frame_not_presented(&mut self, slot: SlotId) {
-        let _none = self.answer(SlotCall::NotPresented(slot));
+    fn frame_not_presented(&mut self, slot: SlotId, frame: flui_foundation::FrameStamp) {
+        let _none = self.answer(SlotCall::NotPresented(slot, frame.epoch));
+    }
+
+    fn tick_has_room(&mut self, _slot: SlotId, interval: std::time::Duration) -> bool {
+        let answer = {
+            let mut script = self.script.lock();
+            script.tick_asks.push(interval);
+            script.tick_room.clone()
+        };
+        answer.is_none_or(|answer| answer())
+    }
+
+    fn tick_not_presented(&mut self, slot: SlotId) {
+        let _none = self.answer(SlotCall::TickNotPresented(slot));
+        let panics = std::mem::take(&mut self.script.lock().tick_end_panics);
+        assert!(!panics, "scripted tick_not_presented panic");
     }
 
     fn can_request_devices(&self) -> bool {
@@ -2095,16 +2162,23 @@ pub fn limit_reduction(
 /// ([`SurfaceTarget::swap_chain_notify`](flui_platform::SurfaceTarget::swap_chain_notify)),
 /// the frame each pass named when it told the window a present follows
 /// ([`SurfaceTarget::pre_present_notify`](flui_platform::SurfaceTarget::pre_present_notify)),
-/// and how often it was told no frame is on its way to a present
+/// each frame it was told is on its way to one
+/// ([`SurfaceTarget::frame_sent_notify`](flui_platform::SurfaceTarget::frame_sent_notify)),
+/// and each it was told ended without it, or that none is on its way
 /// ([`SurfaceTarget::frames_settled_notify`](flui_platform::SurfaceTarget::frames_settled_notify)).
 #[derive(Debug)]
 pub struct FakeWindow {
     id: std::ffi::c_ulong,
     kept_past_close: std::sync::atomic::AtomicUsize,
-    frames_settled: std::sync::atomic::AtomicUsize,
+    frames_sent: flui_foundation::sync::CrossThreadMutex<Vec<flui_foundation::FrameStamp>>,
+    frames_settled:
+        flui_foundation::sync::CrossThreadMutex<Vec<Option<flui_foundation::FrameStamp>>>,
     announced: flui_foundation::sync::CrossThreadMutex<Vec<AnnouncedPresent>>,
     swap_chains: flui_foundation::sync::CrossThreadMutex<Vec<AnnouncedSwapChain>>,
     pacing: flui_platform::FramePacing,
+    /// Whether a tick a renderer draws alone has room.
+    ticks: std::sync::atomic::AtomicBool,
+    ticks_settled: std::sync::atomic::AtomicUsize,
 }
 
 /// A present a renderer announced to a [`FakeWindow`].
@@ -2132,11 +2206,26 @@ impl FakeWindow {
         Self {
             id,
             kept_past_close: std::sync::atomic::AtomicUsize::new(0),
-            frames_settled: std::sync::atomic::AtomicUsize::new(0),
+            frames_sent: flui_foundation::sync::CrossThreadMutex::default(),
+            frames_settled: flui_foundation::sync::CrossThreadMutex::default(),
             announced: flui_foundation::sync::CrossThreadMutex::new(Vec::new()),
             swap_chains: flui_foundation::sync::CrossThreadMutex::new(Vec::new()),
             pacing: flui_platform::FramePacing::Display,
+            ticks: std::sync::atomic::AtomicBool::new(true),
+            ticks_settled: std::sync::atomic::AtomicUsize::new(0),
         }
+    }
+
+    /// Answer a renderer from now on that a tick it draws alone has `room`, or
+    /// none; it has some until told.
+    pub fn answer_ticks(&self, room: bool) {
+        self.ticks.store(room, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// How many ticks the window was told ended without a present.
+    #[must_use]
+    pub fn ticks_settled(&self) -> usize {
+        self.ticks_settled.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// A window with Xlib id `id` whose compositor paces its surface, as a
@@ -2149,12 +2238,18 @@ impl FakeWindow {
         }
     }
 
-    /// How many times the window was told no frame of it is on its way to a
-    /// present.
+    /// The frames the window was told are on their way to a present another
+    /// thread makes, in order.
     #[must_use]
-    pub fn frames_settled(&self) -> usize {
-        self.frames_settled
-            .load(std::sync::atomic::Ordering::SeqCst)
+    pub fn frames_sent(&self) -> Vec<flui_foundation::FrameStamp> {
+        self.frames_sent.lock().clone()
+    }
+
+    /// The frames the window was told ended without a present, in order, with
+    /// `None` each time it was told that none is on its way.
+    #[must_use]
+    pub fn frames_settled(&self) -> Vec<Option<flui_foundation::FrameStamp>> {
+        self.frames_settled.lock().clone()
     }
 
     /// How many times the host asked to keep this window past its close.
@@ -2245,8 +2340,20 @@ impl flui_platform::SurfaceTarget for FakeWindow {
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
 
-    fn frames_settled_notify(&self) {
-        self.frames_settled
+    fn frame_sent_notify(&self, frame: flui_foundation::FrameStamp) {
+        self.frames_sent.lock().push(frame);
+    }
+
+    fn frames_settled_notify(&self, frame: Option<flui_foundation::FrameStamp>) {
+        self.frames_settled.lock().push(frame);
+    }
+
+    fn tick_has_room(&self, _interval: std::time::Duration) -> bool {
+        self.ticks.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn tick_settled_notify(&self) {
+        self.ticks_settled
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
 }

@@ -167,11 +167,22 @@ mod layers;
 mod painter;
 mod pipelines;
 mod pixel_space;
+#[cfg(not(target_arch = "wasm32"))]
+mod pulse;
 mod record;
 mod replay;
 mod resources;
 mod shaders;
 pub mod surface;
+/// The web's executor turns inline, so nobody waits for its thread.
+#[cfg(target_arch = "wasm32")]
+mod pulse {
+    pub(crate) fn beat() {}
+
+    pub(crate) fn beating_as_this_thread<R>(work: impl FnOnce() -> R) -> impl FnOnce() -> R {
+        work
+    }
+}
 
 mod gpu_context;
 mod headless;

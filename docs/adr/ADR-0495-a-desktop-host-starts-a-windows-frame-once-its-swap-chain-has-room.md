@@ -22,8 +22,8 @@
 A swap chain holds a fixed number of presents between the application and the screen
 (`FrameLatency`: two by default, one for `Low`). On X11 and Win32 the wait for the chain to give one
 back was inside the frame: wgpu waits on DXGI's waitable object, and Mesa on a free image, as a
-frame takes its texture. The executor runs that frame on the owner thread there (ADR-0305 §10), so
-an animating window held that thread for most of every refresh:
+frame takes its texture. The executor ran that frame on the owner thread on both, as it does on X11
+(ADR-0305 §10), so an animating window held that thread for most of every refresh:
 
 - the tree was built and painted from the input known before the wait, so each frame showed the
   pointer about one refresh older than it could;
@@ -108,8 +108,20 @@ and a covered Win32 one the frame a second it owes (ADR-0389). A present whose f
 takes its room of DXGI's object as it is made (`CountedRoom::presents`), since the object counts no
 further than its most: what a window covered for long left untaken would be lost to it. An X11 frame a
 window manager waits for as it resizes the window starts at once too, since it is drawn for a chain of
-the new size. Of a chain that is gone nothing is waited for: a present it left uncompleted takes no room
-of the next one.
+the new size. A frame that goes to a raster thread presents later than it ends on the owner thread, so
+on Win32 it holds the room it started with until then (`SurfaceTarget::frame_sent_notify`): counted at
+its present alone, two frames would start on the room of one and an animating window would draw them in
+pairs. A frame settled without a present gives the room back (`frames_settled_notify`). Both name the
+frame by its stamp, since the thread also presents what ends none. One such present is a tick of an
+animation (ADR-0439 §3), and it takes no room the window's next frame needs
+(`SurfaceTarget::tick_has_room`): while a frame waits, is drawn or is on its way the thread draws no
+tick, since that frame shows the animation too, and sooner without a tick before it in the chain. A frame
+that started longer ago than a tick lasts has missed its refresh, and one that waits and did not ask for
+room for two ticks belongs to a thread that is busy: the ticks go on in its place, or the animation would
+stop with the owner. A step of a resize that waits for the display (ADR-0500 §5) holds the ticks back in
+the same way. A tick holds the room it got until its present, as a frame does, or gives it back
+(`tick_settled_notify`). Of a chain that is gone nothing is waited for: a present it left uncompleted
+takes no room of the next one.
 
 §3. **What a Win32 window has to paint stays the system's to keep**, as its invalid region: every loop
 on the thread asks for it there. The main loop hides a paint without room (`ValidateRect`) while it asks

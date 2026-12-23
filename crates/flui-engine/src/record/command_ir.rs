@@ -30,8 +30,8 @@ mod clip_slots;
 mod filter;
 
 pub(crate) use filter::{
-    FilterFrame, FilterOp, GammaDirection, ImageFilterPass, ImageFilterSpec, LayerFilter,
-    LayerFilterChain, MorphOp, ProgramFilterPass, ProjectivePass,
+    BlurTerminal, ChainStep, FilterFrame, FilterOp, GammaDirection, ImageFilterPass,
+    ImageFilterSpec, LayerFilter, LayerFilterChain, MorphOp, ProgramFilterPass, ProjectivePass,
 };
 
 /// The stages an op was lowered to, in the frame graph that lowered it.

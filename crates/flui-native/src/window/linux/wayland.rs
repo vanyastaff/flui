@@ -1944,7 +1944,7 @@ mod toplevel {
         /// A configure that waits for the frame under way to present waits
         /// no more: that frame will not present, so the frame drawn at the
         /// configure's size starts at the window's next turn.
-        fn frames_settled_notify(&self) {
+        fn frames_settled_notify(&self, _frame: Option<flui_foundation::FrameStamp>) {
             if self.retirement.is_retired() {
                 return;
             }

@@ -13,7 +13,7 @@
 
 use flui_foundation::geometry::{Matrix4, Rect, cover};
 use flui_painting::DamageExtent;
-use flui_painting::paint::{ImageFilter, MAX_MORPHOLOGY_RADIUS, TileMode};
+use flui_painting::paint::{BlurAxis, ImageFilter, MAX_MORPHOLOGY_RADIUS, TileMode};
 
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
@@ -301,7 +301,7 @@ fn filter_reach(filter: &ImageFilter) -> f64 {
 ///
 /// The renderer takes a filter's sigma and radius as physical pixels
 /// whatever the transform, and grows its output by the kernel's reach:
-/// [`ImageFilter::blur_renderer_reach`] for a blur, `ceil(radius)` up to
+/// [`BlurAxis::reach`] for a blur, `ceil(radius)` up to
 /// [`MAX_MORPHOLOGY_RADIUS`] for a morphology, summed through a composition.
 /// Under a shrinking transform that exceeds the scaled local reach; under a
 /// magnifying one the scaled reach is larger. Damage takes whichever is
@@ -585,13 +585,9 @@ enum TiledBlur {
 /// The growth the GPU renderer gives `filter`, in physical pixels, with its
 /// lengths mapped to the device by `transform`.
 ///
-/// Shares [`ImageFilter::blur_renderer_reach`] with `flui-engine` so the
-/// Gaussian and Dual Kawase pyramid blurs report identical kernel footprints,
-/// accounting for `flui-engine`'s per-axis
-/// scaling of `(sigma_x, sigma_y)` by `transform` before it picks a route
-/// (magnifying, shrinking back into Dual Kawase's offset cap, and anisotropic
-/// transforms that make unequal local sigmas isotropic in device space), with
-/// a tiled blur reaching as `tiled` says.
+/// A blur grows by [`BlurAxis::reach`], the rule `flui-engine` plans its
+/// passes by, of its widest sigma: the engine scales each by `transform`
+/// before it plans, and a tiled blur reaches as `tiled` says.
 fn transform_renderer_growth(filter: &ImageFilter, transform: &Matrix4, tiled: TiledBlur) -> f64 {
     let m = &transform.m;
     let col_x = m[0].hypot(m[1]);
@@ -611,25 +607,23 @@ fn transform_renderer_growth(filter: &ImageFilter, transform: &Matrix4, tiled: T
             {
                 return f64::INFINITY;
             }
-            let sx = *sigma_x * col_x;
-            let sy = *sigma_y * col_y;
-            if !sx.is_finite() || !sy.is_finite() {
+            // Each device axis takes both sigmas through its row of the map:
+            // a scale along one axis over a turn widens the blur by its
+            // whole, where a column of the map holds half of it.
+            let across = (m[0] * sigma_x).hypot(m[4] * sigma_y);
+            let down = (m[1] * sigma_x).hypot(m[5] * sigma_y);
+            if !across.is_finite() || !down.is_finite() {
                 return f64::INFINITY;
             }
-            let mut reach = 0.0_f64;
-            for (cand_x, cand_y) in [
-                (*sigma_x, *sigma_y),
-                (sx, sy),
-                (sx.max(sy), sx.max(sy)),
-                (sx.min(sy), sx.min(sy)),
-            ] {
-                let (rx, ry) = ImageFilter::blur_renderer_reach(cand_x, cand_y, *tile_mode);
-                if !rx.is_finite() || !ry.is_finite() {
-                    return f64::INFINITY;
-                }
-                reach = reach.max(rx.max(ry));
-            }
-            reach
+            // A reach never falls as sigma grows, so the widest sigma holds
+            // the others. The engine maps it to the device by other
+            // arithmetic, whose last bits can land past a halving's threshold
+            // where these do not.
+            const ROUNDING: f64 = 4.0 * f32::EPSILON as f64;
+            let widest = [sigma_x.abs(), sigma_y.abs(), across, down]
+                .into_iter()
+                .fold(0.0_f64, f64::max);
+            BlurAxis::of(widest * (1.0 + ROUNDING)).reach()
         }
         ImageFilter::Dilate { radius } | ImageFilter::Erode { radius } => {
             // The engine maps the box's half side by the lengths per axis and
@@ -1055,83 +1049,31 @@ mod tests {
             "single-edge NaN content under ImageFilter::Transform must produce Closure::Unbounded"
         );
 
-        // Magnifying CTM (`2x`, e.g. `dpr = 2.0`) scales backdrop sigma from `15.0` to `30.0`
-        // (4-level Dual Kawase halo = 172 px > 3 * 15 * 2 = 90 px): `reads` must cover all 172 px!
-        let dpr2 = Matrix4::scaling(2.0, 2.0, 1.0);
-        let Closure::Bounded {
-            reads: kawase_reads,
-            writes: kawase_writes,
-        } = read_closure(
-            &Layer::from(BackdropFilterLayer::new(
-                ImageFilter::blur(15.0),
-                BlendMode::SrcOver,
-                Rect::from_xywh(0.0, 0.0, 100.0, 100.0),
-            )),
-            &dpr2,
-            bounds,
-        )
-        else {
-            panic!("2x scaled blur(15.0) backdrop must be bounded");
-        };
-        let (expected_kawase, _) = ImageFilter::blur_renderer_reach(30.0, 30.0, TileMode::Decal);
-        assert!(
-            kawase_reads.right() - kawase_writes.right() >= expected_kawase,
-            "2x scaled backdrop blur reach ({}) must cover Dual Kawase halo ({expected_kawase})",
-            kawase_reads.right() - kawase_writes.right()
-        );
-
-        // Shrinking CTM (`0.4x`) scales `blur(80.0)` down to `32.0`, re-entering the 4-level
-        // Dual Kawase pyramid, and anisotropic CTM (`1.5125x, 1.0x`) brings `(8.0, 12.1)` to
-        // isotropic `(12.1, 12.1)` (the 3-level pyramid): `reads` must cover both.
-        let shrink_ctm = Matrix4::scaling(0.4, 0.4, 1.0);
-        let Closure::Bounded {
-            reads: shrink_reads,
-            writes: shrink_writes,
-        } = read_closure(
-            &Layer::from(BackdropFilterLayer::new(
-                ImageFilter::blur(80.0),
-                BlendMode::SrcOver,
-                Rect::from_xywh(0.0, 0.0, 100.0, 100.0),
-            )),
-            &shrink_ctm,
-            bounds,
-        )
-        else {
-            panic!("0.4x scaled blur(80.0) backdrop must be bounded");
-        };
-        let (expected_shrink, _) = ImageFilter::blur_renderer_reach(32.0, 32.0, TileMode::Decal);
-        assert!(
-            shrink_reads.right() - shrink_writes.right() >= expected_shrink,
-            "0.4x scaled backdrop blur reach ({}) must cover Dual Kawase halo ({expected_shrink})",
-            shrink_reads.right() - shrink_writes.right()
-        );
-
-        let aniso_ctm = Matrix4::scaling(1.5125, 1.0, 1.0);
-        let Closure::Bounded {
-            reads: aniso_reads,
-            writes: aniso_writes,
-        } = read_closure(
-            &Layer::from(BackdropFilterLayer::new(
-                ImageFilter::Blur {
-                    sigma_x: 8.0,
-                    sigma_y: 12.1,
-                    tile_mode: TileMode::Decal,
-                },
-                BlendMode::SrcOver,
-                Rect::from_xywh(0.0, 0.0, 100.0, 100.0),
-            )),
-            &aniso_ctm,
-            bounds,
-        )
-        else {
-            panic!("anisotropic scaled blur(8.0, 12.1) backdrop must be bounded");
-        };
-        let (expected_aniso, _) = ImageFilter::blur_renderer_reach(12.1, 12.1, TileMode::Decal);
-        assert!(
-            aniso_reads.right() - aniso_writes.right() >= expected_aniso,
-            "anisotropic backdrop blur reach ({}) must cover Dual Kawase halo ({expected_aniso})",
-            aniso_reads.right() - aniso_writes.right()
-        );
+        // The renderer blurs by the device sigma: a scale takes it over one
+        // or more halvings, an uneven one along one axis alone, and the read
+        // holds the reach of the wider axis.
+        for (scale, sigma, device) in [
+            ((2.0, 2.0), (15.0, 15.0), 30.0),
+            ((0.4, 0.4), (80.0, 80.0), 32.0),
+            ((1.5125, 1.0), (8.0, 12.1), 12.1),
+        ] {
+            let Closure::Bounded { reads, writes } = read_closure(
+                &Layer::from(BackdropFilterLayer::new(
+                    ImageFilter::blur_directional(sigma.0, sigma.1),
+                    BlendMode::SrcOver,
+                    Rect::from_xywh(0.0, 0.0, 100.0, 100.0),
+                )),
+                &Matrix4::scaling(scale.0, scale.1, 1.0),
+                bounds,
+            ) else {
+                panic!("a backdrop blur of {sigma:?} under {scale:?} must be bounded");
+            };
+            let reach = BlurAxis::of(device).reach();
+            assert!(
+                reads.right() - writes.right() >= reach,
+                "a blur of {sigma:?} under {scale:?} reads {reads:?} around {writes:?}, short of {reach}"
+            );
+        }
 
         // Overflowing `surface_map` conjugation (`1e200 * 1e200 = INF`, `INF * 0 = NaN`) must
         // return `Closure::Unbounded` rather than letting `f64::max` drop the `NaN` row!

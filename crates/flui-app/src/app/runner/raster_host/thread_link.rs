@@ -1,5 +1,6 @@
-//! What a window's detach needs of a raster thread without the host: the
-//! thread's link to each window's slot, and the wait for a slot to come down.
+//! What is asked of a raster thread without the host, which code of another's
+//! may hold: the thread's link to each window's slot, for the wait of a live
+//! resize, and the wait for a slot to come down.
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -11,10 +12,10 @@ use flui_foundation::PresentationAddress;
 use flui_foundation::panic::FirstPanic;
 use flui_platform::SurfaceTarget;
 
-/// What a window's detach needs of a raster thread without the host: the
-/// thread, its sender and each window's slot. The host writes it as it
-/// places the executor and attaches and detaches slots, with no code of
-/// another's running.
+/// What a window's detach and a step of its live resize need of a raster
+/// thread without the host: the thread, its sender and each window's slot. The
+/// host writes it as it places the executor and attaches and detaches slots,
+/// with no code of another's running.
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
 pub(super) struct ThreadLink {
@@ -45,6 +46,17 @@ impl ThreadLink {
             target: Arc::clone(target),
         })
     }
+
+    /// The thread that draws `address`'s frames, when it is not the owner's,
+    /// with its sender and the window's slot.
+    pub(super) fn drawing(
+        &self,
+        address: PresentationAddress,
+    ) -> Option<(Rc<flui_engine::ExecutorHandle>, RasterSender, SlotId)> {
+        let (handle, sender, _) = self.thread.as_ref()?;
+        let (slot, _) = self.slots.get(&address)?;
+        Some((handle.upgrade()?, sender.clone(), *slot))
+    }
 }
 
 /// A window's detach a raster thread has to answer before the window's
@@ -64,19 +76,18 @@ pub(super) struct DetachWait {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl DetachWait {
-    /// Wait until the thread took the slot down, at most
-    /// [`flui_engine::executor::DETACH_DEADLINE`]; answers whether it did. A thread
-    /// that does not answer dies: the window's native window is kept past its
+    /// Wait until the thread took the slot down, as long as it gets something
+    /// done every [`flui_engine::executor::WEDGED_AFTER`]; answers whether it
+    /// did. A thread that does not dies: the window's native window is kept past its
     /// close and the target is leaked, and every window still attached is
     /// asked for a frame, whose wake quarantines it (ADR-0305 §9). A panic of
     /// the host's keep, the log's subscriber or a window's redraw requester
     /// is held in `caught`, and the target is leaked after any of them.
     pub(super) fn wait(self, caught: &mut FirstPanic) -> bool {
-        match self.handle.detach(
-            &self.sender,
-            self.slot,
-            flui_engine::executor::DETACH_DEADLINE,
-        ) {
+        match self
+            .handle
+            .detach(&self.sender, self.slot, flui_engine::executor::WEDGED_AFTER)
+        {
             Ok(()) => true,
             Err(failure) => {
                 // First, before any code that is not the host's: the native

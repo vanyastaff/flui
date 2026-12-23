@@ -1539,10 +1539,24 @@ impl RasterBackend for GpuContext {
     fn adopt_device(&mut self, device: GpuDevice) -> Vec<(SlotId, Error)> {
         self.adopt(device)
     }
-    fn frame_not_presented(&mut self, slot: SlotId) {
+    fn frame_not_presented(&mut self, slot: SlotId, frame: FrameStamp) {
         if let Some(ContextSlot::Window(window)) = self.slots.get(slot).map(|record| &record.target)
         {
-            window.surface_target().frames_settled_notify();
+            window.surface_target().frames_settled_notify(Some(frame));
+        }
+    }
+
+    fn tick_has_room(&mut self, slot: SlotId, interval: std::time::Duration) -> bool {
+        match self.slots.get(slot).map(|record| &record.target) {
+            Some(ContextSlot::Window(window)) => window.surface_target().tick_has_room(interval),
+            Some(ContextSlot::Offscreen(_)) | None => true,
+        }
+    }
+
+    fn tick_not_presented(&mut self, slot: SlotId) {
+        if let Some(ContextSlot::Window(window)) = self.slots.get(slot).map(|record| &record.target)
+        {
+            window.surface_target().tick_settled_notify();
         }
     }
 

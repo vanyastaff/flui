@@ -6,6 +6,8 @@
 //! instead: the window's raw handles and the pre-present notification, and
 //! nothing else of the window.
 
+use std::time::Duration;
+
 use flui_foundation::FrameStamp;
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 
@@ -115,18 +117,58 @@ pub trait SurfaceTarget: HasWindowHandle + HasDisplayHandle + Send + Sync + 'sta
         None
     }
 
-    /// No frame of the window is on its way to a present: the frame under way
-    /// had no work or ended without a present. Called from any thread: by the
-    /// renderer, on the thread that renders, for a frame the window sent that
-    /// it ends without presenting (no damage, occluded, stale, failed; never
-    /// for a tick of an animation it draws alone), before the settlement that
-    /// wakes the window; and by the app runner, on the window's thread, after
-    /// a wake that leaves no frame of the window on a raster thread.
+    /// `frame` of the window is on its way to a present another thread makes:
+    /// the app runner calls it on the window's thread, right before it hands
+    /// the frame to a raster thread, and holds its own state meanwhile, so the
+    /// host returns at once and calls nothing back. A
+    /// [`pre_present_notify`](Self::pre_present_notify) of it or of a later frame
+    /// ends it, and so does a
+    /// [`frames_settled_notify`](Self::frames_settled_notify) of it. A frame
+    /// drawn on the window's thread presents before its wake returns and is
+    /// not told.
     ///
-    /// On Wayland a configure waits for the frame under way to present before
-    /// the frame drawn at its size starts; this ends the wait for a frame that
-    /// will not present. A host that waits on no frame ignores it, the default.
-    fn frames_settled_notify(&self) {}
+    /// A host that starts a frame once its swap chain has room for it counts
+    /// the frames on their way: each keeps the room it started with, or the
+    /// next would start with the same (ADR-0495). A host that counts none
+    /// ignores it, the default. A target that wraps another passes it on.
+    fn frame_sent_notify(&self, _frame: FrameStamp) {}
+
+    /// `frame` of the window, if it was on its way to a present, ends without
+    /// one; `None`: no frame of the window is on its way. Called from any thread:
+    /// by the renderer, on the thread that renders, for a frame the window sent
+    /// that it ends without presenting (no damage, occluded, stale, failed; never
+    /// for a tick of an animation it draws alone), before the settlement that
+    /// wakes the window; and by the app runner, on the window's thread, for a
+    /// frame that another took the place of while it waited for a raster thread,
+    /// and with `None` after a wake that leaves no frame of the window on one.
+    ///
+    /// On Wayland, where one frame at most is under way, a configure waits for
+    /// it to present before the frame drawn at its size starts; this ends the
+    /// wait for a frame that will not present. On Win32 one frame fewer keeps
+    /// room in the swap chain ([`frame_sent_notify`](Self::frame_sent_notify)).
+    /// A host that waits on no frame ignores it, the default.
+    fn frames_settled_notify(&self, _frame: Option<FrameStamp>) {}
+
+    /// Whether the renderer may draw a tick now: a scene the window sent before,
+    /// drawn again for an animation in it, one every `interval`, with no frame of
+    /// the window's (ADR-0439 §3). A raster thread asks before each tick, but for
+    /// the one an animation ends in; a tick refused is not drawn, and the next one
+    /// asks again.
+    ///
+    /// On Win32 a tick would otherwise take the room in the swap chain that the
+    /// window's next frame waits for, at every refresh. `true`, the default, where
+    /// no frame of the window waits for what a tick takes. A target that wraps
+    /// another passes it on.
+    fn tick_has_room(&self, _interval: Duration) -> bool {
+        true
+    }
+
+    /// The tick that [had room](Self::tick_has_room) ends without a present, so a
+    /// host that kept the room for it has it back. One that presents ends with its
+    /// [`pre_present_notify`](Self::pre_present_notify), which names the frame the
+    /// tick draws again. Called on the thread that renders. A target that wraps
+    /// another passes it on.
+    fn tick_settled_notify(&self) {}
 
     /// Who decides when this surface's frames are shown: a fact of the host,
     /// fixed for the life of the target, which a renderer reads once when it

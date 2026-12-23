@@ -596,21 +596,10 @@ const fn default_blur_tile_mode() -> super::TileMode {
     super::TileMode::Decal
 }
 
-/// The most texels a Gaussian blur pass reads on each side of a pixel along
-/// its axis. A sigma whose kernel needs more is drawn on an input halved
-/// along that axis until it fits ([`ImageFilter::blur_downsample_levels`]).
-pub const MAX_BLUR_RADIUS: u32 = 36;
-
 /// The largest dilate or erode radius the renderer draws, in device pixels.
 /// The renderer, the input the filter's plan reads and the damage it closes
 /// over all take a larger radius as this one.
 pub const MAX_MORPHOLOGY_RADIUS: f64 = 512.0;
-
-/// The most times a blur's input is halved along an axis. Seven halvings
-/// keep a sigma up to about 1500 device pixels inside [`MAX_BLUR_RADIUS`];
-/// a texture large enough to hold that blur's reach passes the device's
-/// texture limit.
-const MAX_BLUR_DOWNSAMPLE_LEVELS: u32 = 7;
 
 /// Image filter for backdrop and content effects.
 ///
@@ -653,9 +642,10 @@ pub enum ImageFilter {
     ///
     /// Similar to CSS `blur()` function.
     Blur {
-        /// Horizontal blur radius (sigma)
+        /// The standard deviation along x; the renderer draws at most
+        /// [`BlurAxis::MAX_SIGMA`](super::BlurAxis::MAX_SIGMA) device pixels.
         sigma_x: f64,
-        /// Vertical blur radius (sigma)
+        /// The standard deviation along y, as `sigma_x`.
         sigma_y: f64,
         /// How samples past the source bounds are addressed.
         #[cfg_attr(feature = "serde", serde(default = "default_blur_tile_mode"))]
@@ -898,169 +888,6 @@ impl ImageFilter {
     #[must_use]
     pub fn color_lut(lut: ColorLut) -> Self {
         Self::ColorLut(lut)
-    }
-
-    /// The Dual Kawase pyramid depth for `(sigma_x, sigma_y, tile_mode)`: the
-    /// shallowest depth from 3 to 5 whose [`Self::kawase_tap_offset`] draws
-    /// both sigmas. `None` when the renderer draws the blur with Gaussian
-    /// passes instead, at full resolution or over a halved input: a sigma of
-    /// 12 or less on either axis, axes more than 1.5 apart, a `Repeat` or
-    /// `Mirror` tile mode, or a sigma past what a pyramid of depth 5 draws
-    /// (about 66.4).
-    ///
-    /// Shared by `flui-layer`'s damage closure and `flui-engine`'s blur planner so
-    /// kernel support and damage growth cannot drift.
-    #[must_use]
-    pub fn desired_kawase_levels(
-        sigma_x: f32,
-        sigma_y: f32,
-        tile_mode: super::TileMode,
-    ) -> Option<u32> {
-        const DUAL_KAWASE_MIN_SIGMA: f32 = 12.0;
-        if !sigma_x.is_finite()
-            || !sigma_y.is_finite()
-            || sigma_x <= DUAL_KAWASE_MIN_SIGMA
-            || sigma_y <= DUAL_KAWASE_MIN_SIGMA
-            || sigma_x.max(sigma_y) > 1.5 * sigma_x.min(sigma_y)
-            || !matches!(tile_mode, super::TileMode::Decal | super::TileMode::Clamp)
-        {
-            return None;
-        }
-        (3..=5).find(|&levels| {
-            Self::kawase_tap_offset(f64::from(sigma_x), levels).is_some()
-                && Self::kawase_tap_offset(f64::from(sigma_y), levels).is_some()
-        })
-    }
-
-    /// The tap offset, in each level's texels, at which a Dual Kawase
-    /// pyramid of `levels` draws a Gaussian of `sigma` device pixels, or
-    /// `None` past the largest offset it takes, whose bilinear fetches would
-    /// separate into visible copies.
-    ///
-    /// Level `i` adds `4^i (7/4 o² + 11/10)` device pixels² of variance:
-    /// the down pass's and the up pass's taps at offset `o`, and the bilinear
-    /// fetches under them. The coefficients are measured from the edges the
-    /// pyramid draws at depths 3 to 5, so the pyramid draws the sigma a
-    /// Gaussian pass draws ([`Self::blur_kernel_sigma`]).
-    #[must_use]
-    pub fn kawase_tap_offset(sigma: f64, levels: u32) -> Option<f64> {
-        const OFFSET_VARIANCE: f64 = 7.0 / 4.0;
-        const LEVEL_VARIANCE: f64 = 11.0 / 10.0;
-        const MAX_OFFSET: f64 = 2.6;
-        const MIN_OFFSET: f64 = 0.35;
-        if levels == 0 || levels > 15 {
-            return None;
-        }
-        let scale = f64::from((1_u32 << (2 * levels)) - 1) / 3.0;
-        let offset = ((sigma * sigma / scale - LEVEL_VARIANCE).max(0.0) / OFFSET_VARIANCE).sqrt();
-        (offset <= MAX_OFFSET).then_some(offset.max(MIN_OFFSET))
-    }
-
-    /// The sigma a Gaussian blur pass weights its taps by to draw `sigma`.
-    /// The kernel cut at three of its own sigmas keeps 97.33% of its
-    /// variance, so the pass widens its sigma by `1 / sqrt(0.97334)` and
-    /// draws `sigma`, as the Dual Kawase pyramid does.
-    #[must_use]
-    pub fn blur_kernel_sigma(sigma: f64) -> f64 {
-        const TRUNCATION_WIDENING: f64 = 1.013_604_197_642;
-        sigma * TRUNCATION_WIDENING
-    }
-
-    /// The radius, in the pass's texels, of the Gaussian kernel a blur pass
-    /// draws `sigma` with: three of [`Self::blur_kernel_sigma`] on each side,
-    /// which hold 99.7% of the kernel's weight. `0` for a sigma that is not
-    /// positive.
-    #[must_use]
-    pub fn blur_kernel_radius(sigma: f64) -> f64 {
-        if sigma > 0.0 {
-            (3.0 * Self::blur_kernel_sigma(sigma)).ceil()
-        } else {
-            0.0
-        }
-    }
-
-    /// How many times the renderer halves a blur's input along an axis of
-    /// `sigma` device pixels before the Gaussian pass, so that the pass reads
-    /// at most [`MAX_BLUR_RADIUS`] texels on each side: `0` when the
-    /// full-resolution kernel fits, and at most seven.
-    #[must_use]
-    pub fn blur_downsample_levels(sigma: f64) -> u32 {
-        let fits = |sigma: f64| Self::blur_kernel_radius(sigma) <= f64::from(MAX_BLUR_RADIUS);
-        if fits(sigma) {
-            return 0;
-        }
-        (1..MAX_BLUR_DOWNSAMPLE_LEVELS)
-            .find(|&levels| fits(Self::blur_reduced_sigma(sigma, f64::from(1_u32 << levels))))
-            .unwrap_or(MAX_BLUR_DOWNSAMPLE_LEVELS)
-    }
-
-    /// The sigma, in texels `texel` device pixels wide, of the Gaussian pass
-    /// over an input box-filtered down to those texels, so that the
-    /// downsampling, the pass and the bilinear upsampling back to device
-    /// pixels together draw `sigma` device pixels: the box adds a variance of
-    /// `(texel² - 1) / 12` and the bilinear tent `texel² / 6`. `sigma` itself
-    /// for a texel of one pixel or less.
-    #[must_use]
-    pub fn blur_reduced_sigma(sigma: f64, texel: f64) -> f64 {
-        if texel <= 1.0 {
-            return sigma;
-        }
-        let added = (texel * texel - 1.0) / 12.0 + texel * texel / 6.0;
-        (sigma * sigma - added).max(0.0).sqrt() / texel
-    }
-
-    /// Conservative per-axis GPU blur halo reach `(reach_x, reach_y)` in
-    /// device pixels for `(sigma_x, sigma_y, tile_mode)`, covering each way
-    /// the renderer can draw it: the full-resolution separable Gaussian
-    /// ([`Self::blur_kernel_radius`], at most [`MAX_BLUR_RADIUS`]), the
-    /// Gaussian over an input halved `1..=L` times
-    /// ([`Self::blur_downsample_levels`]) with a texel of downsampling and two
-    /// of bilinear upsampling, and every valid Dual Kawase pyramid depth
-    /// (`1..=L`) plus its mip-grid alignment.
-    #[must_use]
-    pub fn blur_renderer_reach(
-        sigma_x: f64,
-        sigma_y: f64,
-        tile_mode: super::TileMode,
-    ) -> (f64, f64) {
-        let sx = sigma_x.abs();
-        let sy = sigma_y.abs();
-        if !sx.is_finite() || !sy.is_finite() {
-            return (f64::INFINITY, f64::INFINITY);
-        }
-        let gaussian_reach = |sigma: f64| {
-            let max_radius = f64::from(MAX_BLUR_RADIUS);
-            (1..=Self::blur_downsample_levels(sigma)).fold(
-                Self::blur_kernel_radius(sigma).min(max_radius),
-                |reach, levels| {
-                    let texel = f64::from(1_u32 << levels);
-                    let radius = Self::blur_kernel_radius(Self::blur_reduced_sigma(sigma, texel))
-                        .min(max_radius);
-                    reach.max(texel * (radius + 3.0))
-                },
-            )
-        };
-        let mut rx = gaussian_reach(sx);
-        let mut ry = gaussian_reach(sy);
-
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "Kawase eligibility only triggers in finite f32 range"
-        )]
-        if let Some(desired) = Self::desired_kawase_levels(sx as f32, sy as f32, tile_mode) {
-            let align = f64::from(1_u32 << desired);
-            for levels in 1..=desired {
-                if let (Some(ox), Some(oy)) = (
-                    Self::kawase_tap_offset(sx, levels),
-                    Self::kawase_tap_offset(sy, levels),
-                ) {
-                    let span = f64::from((1_u32 << levels) - 1);
-                    rx = rx.max((span * (5.0 + 2.5 * ox) + align).ceil());
-                    ry = ry.max((span * (5.0 + 2.5 * oy) + align).ceil());
-                }
-            }
-        }
-        (rx, ry)
     }
 }
 

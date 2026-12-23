@@ -2,6 +2,7 @@
 
 use crate::pixel_space::AttachmentOrigin;
 use flui_foundation::geometry::Rect;
+use flui_painting::paint::BlurAxis;
 use smallvec::SmallVec;
 
 use super::{DrawItem, GroupClip, SealedSegment, StageId};
@@ -189,10 +190,8 @@ pub(crate) enum ImageFilterSpec {
     ///
     /// ## Kernel extent
     ///
-    /// The support is `ImageFilter::blur_renderer_reach`: at full resolution
-    /// `ImageFilter::blur_kernel_radius`, three of the kernel sigma rounded up,
-    /// and past `MAX_BLUR_RADIUS` the reach of the halved Gaussian or
-    /// the Dual Kawase pyramid.
+    /// The support is `BlurAxis::reach` along each axis, what the passes of a
+    /// `record::blur_plan::BlurPlan` read of their input.
     /// The sampling support expands independently along each physical axis.
     Blur {
         /// Gaussian sigma for the horizontal sub-pass.
@@ -272,7 +271,7 @@ pub(crate) enum ImageFilterPass {
     },
     /// Separable Gaussian blur: H pass (`sigma_x`) then V pass (`sigma_y`).
     ///
-    /// The two sub-passes are internal to `apply_blur_with_terminal`; callers see a single
+    /// The two sub-passes are internal to `apply_blur`; callers see a single
     /// `Blur` pass. `sigma_x` / `sigma_y` are in physical pixels.
     ///
     /// ## Premultiplied-direct, sRGB-encoded
@@ -282,10 +281,8 @@ pub(crate) enum ImageFilterPass {
     ///
     /// ## Kernel extent
     ///
-    /// The support is `ImageFilter::blur_renderer_reach`: at full resolution
-    /// `ImageFilter::blur_kernel_radius`, three of the kernel sigma rounded up,
-    /// and past `MAX_BLUR_RADIUS` the reach of the halved Gaussian or
-    /// the Dual Kawase pyramid.
+    /// The support is `BlurAxis::reach` along each axis, what the passes of a
+    /// `record::blur_plan::BlurPlan` read of their input.
     /// Grows output independently by the horizontal and vertical sampling radii.
     Blur {
         /// Gaussian sigma for the horizontal sub-pass.
@@ -397,6 +394,61 @@ pub(crate) struct FilterFrame {
     pub(crate) dim: (u32, u32),
 }
 
+impl FilterFrame {
+    /// The root pixels the frame covers.
+    pub(crate) fn bounds(self) -> Rect<f64> {
+        Rect::from_xywh(
+            self.origin.x as f64,
+            self.origin.y as f64,
+            f64::from(self.dim.0),
+            f64::from(self.dim.1),
+        )
+    }
+}
+
+/// The resolution a blur's last pass writes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BlurTerminal {
+    /// The output's pixels.
+    FullRes,
+    /// Half of them along each axis the blur halved, for a composite that
+    /// samples the result bilinearly to draw the last doubling itself.
+    Reduced,
+}
+
+/// What one pass of a filter chain reads and writes, in root pixels.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ChainStep {
+    /// Where the pass's input holds content: a kernel's tile mode addresses
+    /// its edge, and a resample reads transparency past it.
+    pub(crate) support: Rect<f64>,
+    /// The frame the pass reads.
+    pub(crate) input: FilterFrame,
+    /// The frame the pass writes.
+    pub(crate) output: FilterFrame,
+    /// The resolution a blur's last pass writes: reduced only for the last
+    /// step of a backdrop, whose texture the composite samples bilinearly.
+    pub(crate) terminal: BlurTerminal,
+}
+
+#[cfg(feature = "testing")]
+impl ChainStep {
+    /// A pass over an attachment of `dim` at the root's origin, whose content
+    /// fills it, that writes where it reads.
+    pub(crate) fn in_place(dim: (u32, u32)) -> Self {
+        let frame = FilterFrame {
+            origin: AttachmentOrigin::ROOT,
+            dim,
+        };
+        Self {
+            support: frame.bounds(),
+            input: frame,
+            output: frame,
+            terminal: BlurTerminal::FullRes,
+        }
+    }
+}
+
 /// An isolated foreground filter, recorded without owned GPU textures.
 ///
 /// Bounds stay in root device pixels. Backwards required input limits the
@@ -448,6 +500,48 @@ pub(crate) struct FilterOp {
 }
 
 impl FilterOp {
+    /// What each pass reads and writes. The frame lowering declares the
+    /// textures of these steps and replay encodes into them, so both walk
+    /// the chain here.
+    ///
+    /// A pass that shows content past its input's (a blur that tiles, a
+    /// colour step that colours transparency) fills its frame, and a later
+    /// tile mode addresses the frame's edges.
+    pub(crate) fn steps(&self) -> Result<SmallVec<[ChainStep; 4]>, crate::error::GeometryError> {
+        let mut steps = SmallVec::with_capacity(self.passes.len());
+        let mut input = FilterFrame {
+            origin: self.fb_origin,
+            dim: self.fb_dim,
+        };
+        let mut support = self.input_support;
+        for (index, pass) in self.passes.iter().enumerate() {
+            let output = self.pass_frames.get(index).copied().unwrap_or(input);
+            steps.push(ChainStep {
+                support,
+                input,
+                output,
+                terminal: BlurTerminal::FullRes,
+            });
+            let frame = output.bounds();
+            let fills_its_frame = pass.modifies_transparent_black()
+                || matches!(
+                    pass,
+                    ImageFilterPass::Blur { tile_mode, .. }
+                        if *tile_mode != flui_painting::paint::TileMode::Decal
+                );
+            let shown = if support.is_empty() {
+                Rect::ZERO
+            } else {
+                pass.output_support(support)?
+                    .intersect(&frame)
+                    .unwrap_or_default()
+            };
+            support = if fills_its_frame { frame } else { shown };
+            input = output;
+        }
+        Ok(steps)
+    }
+
     /// Working framebuffer `(origin, dim)` holding the final pass output.
     #[inline]
     pub(crate) fn output_fb(&self) -> FilterFrame {
@@ -464,7 +558,7 @@ impl ImageFilterPass {
     /// [`Self::output_support`] and [`Self::required_input`] follow.
     pub(crate) fn support_radius(&self) -> Result<(u32, u32), crate::error::GeometryError> {
         use crate::error::GeometryError;
-        let validate = |value: f32, gaussian: bool| {
+        let length = |value: f32| {
             if !value.is_finite() {
                 return Err(GeometryError::NonFinite {
                     context: "image filter radius",
@@ -473,48 +567,32 @@ impl ImageFilterPass {
             if value < 0.0 {
                 return Err(GeometryError::InvalidRadius);
             }
-            if gaussian && value > 0.0 && !(value * value).is_normal() {
-                return Err(GeometryError::Unrepresentable {
-                    context: "blur sigma squared",
-                });
-            }
-            let extent = if gaussian {
-                flui_painting::paint::ImageFilter::blur_kernel_radius(f64::from(value)) as f32
-            } else {
-                value
-            };
+            Ok(value)
+        };
+        let radius_of = |value: f32| {
+            let extent = length(value)?.ceil();
             // The signed WGSL loop increments once after its final positive tap.
-            if extent.ceil() >= i32::MAX as f32 {
+            if extent >= i32::MAX as f32 {
                 return Err(GeometryError::Unrepresentable {
                     context: "image filter sampling extent",
                 });
             }
-            Ok(extent.ceil() as u32)
+            Ok(extent as u32)
         };
         match self {
             Self::Blur {
-                sigma_x,
-                sigma_y,
-                tile_mode,
+                sigma_x, sigma_y, ..
             } => {
-                let _ = validate(*sigma_x, true)?;
-                let _ = validate(*sigma_y, true)?;
-                let (rx, ry) = flui_painting::paint::ImageFilter::blur_renderer_reach(
-                    f64::from(*sigma_x),
-                    f64::from(*sigma_y),
-                    *tile_mode,
-                );
-                if rx >= f64::from(i32::MAX) || ry >= f64::from(i32::MAX) {
-                    return Err(GeometryError::Unrepresentable {
-                        context: "image filter sampling extent",
-                    });
-                }
-                #[expect(
-                    clippy::cast_possible_truncation,
-                    clippy::cast_sign_loss,
-                    reason = "validated non-negative finite reach below i32::MAX"
-                )]
-                Ok((rx as u32, ry as u32))
+                let reach = |sigma: f32| {
+                    #[expect(
+                        clippy::cast_possible_truncation,
+                        clippy::cast_sign_loss,
+                        reason = "a whole number of pixels, at most five of BlurAxis::MAX_SIGMA"
+                    )]
+                    let pixels = BlurAxis::of(f64::from(length(sigma)?)).reach() as u32;
+                    Ok(pixels)
+                };
+                Ok((reach(*sigma_x)?, reach(*sigma_y)?))
             }
             Self::Morph { radius, .. } => {
                 // The renderer draws a larger radius as the limit.
@@ -525,8 +603,8 @@ impl ImageFilterPass {
                 )]
                 let limit = flui_painting::paint::MAX_MORPHOLOGY_RADIUS as u32;
                 Ok((
-                    validate(radius[0], false)?.min(limit),
-                    validate(radius[1], false)?.min(limit),
+                    radius_of(radius[0])?.min(limit),
+                    radius_of(radius[1])?.min(limit),
                 ))
             }
             Self::ColorMatrix(matrix) => {
@@ -537,10 +615,7 @@ impl ImageFilterPass {
                 }
                 Ok((0, 0))
             }
-            Self::Program(pass) => Ok((
-                validate(pass.reach[0], false)?,
-                validate(pass.reach[1], false)?,
-            )),
+            Self::Program(pass) => Ok((radius_of(pass.reach[0])?, radius_of(pass.reach[1])?)),
             // A resample or LUT has no spatial kernel.
             Self::Identity | Self::Resample { .. } | Self::Projective(_) | Self::Lut(_) => {
                 Ok((0, 0))

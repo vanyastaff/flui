@@ -152,26 +152,15 @@ fn intersect_composite_clip(
 }
 
 impl FramePainter {
-    /// Integer device-pixel frame, including required input outside the viewport.
-    fn filter_fb_rect(
-        &self,
-        bounds: Rect<f64>,
-        grid: f64,
-    ) -> Result<FilterFramebuffer, RecordError> {
-        let step = grid.max(2.0);
-        let (right, bottom) = if grid > 2.0 {
-            (
-                (bounds.right() / step).ceil() * step,
-                (bounds.bottom() / step).ceil() * step,
-            )
-        } else {
-            (bounds.right().ceil(), bounds.bottom().ceil())
-        };
+    /// Integer device-pixel frame, including required input outside the
+    /// viewport. Its corner lies on even pixels, so a quad of 2x2 pixels
+    /// shares its derivatives with the root's.
+    fn filter_fb_rect(&self, bounds: Rect<f64>) -> Result<FilterFramebuffer, RecordError> {
         let edges = [
-            (bounds.left() / step).floor() * step,
-            (bounds.top() / step).floor() * step,
-            right,
-            bottom,
+            (bounds.left() / 2.0).floor() * 2.0,
+            (bounds.top() / 2.0).floor() * 2.0,
+            bounds.right().ceil(),
+            bounds.bottom().ceil(),
         ];
         if edges
             .iter()
@@ -416,19 +405,7 @@ impl FramePainter {
                         return Ok(None);
                     }
                 }
-                let grid = passes[start..end]
-                    .iter()
-                    .fold(2.0_f64, |acc, pass| match pass {
-                        ImageFilterPass::Blur {
-                            sigma_x,
-                            sigma_y,
-                            tile_mode,
-                        } => acc.max(crate::filters::blur::blur_grid_alignment(
-                            *sigma_x, *sigma_y, *tile_mode,
-                        )),
-                        _ => acc,
-                    });
-                let (origin, dim) = self.filter_fb_rect(bounded, grid)?;
+                let (origin, dim) = self.filter_fb_rect(bounded)?;
                 Ok(Some(FilterFrame { origin, dim }))
             };
 

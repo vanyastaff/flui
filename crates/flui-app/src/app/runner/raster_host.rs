@@ -439,8 +439,10 @@ impl RestorePace {
 /// §5).
 ///
 /// A surface its display paces takes the placement's depth: a raster thread
-/// holds one frame rendering and one in its inbox, and the present, which
-/// waits for the display, paces both. A surface its compositor paces takes
+/// holds one frame rendering and one in its inbox, and the display paces both,
+/// by the present, which waits for it, or by the host, which starts a frame
+/// once the swap chain has room for one more than those on their way
+/// (`SurfaceTarget::frame_sent_notify`). A surface its compositor paces takes
 /// one frame whatever the placement. The host withholds such a window's next
 /// frame only from the present that arms its frame callback
 /// (`SurfaceTarget::pre_present_notify`) until the compositor answers it, and
@@ -677,12 +679,15 @@ fn damage_mode() -> DamageMode {
 }
 
 /// Where the desktop loop's executor turns on `host` (ADR-0305 §10): on its
-/// raster thread on the Wayland host, where the two-window run met the
-/// pacing budget, and inline on every other host until a run on it does.
-/// X11 and Win32 wait for a run on a display that refreshes, which neither Xvfb
-/// nor Wine has: their hosts start a frame once its swap chain has room
-/// (ADR-0495), so what a thread takes off the owner there is the encoding and the
-/// submission alone. The headless host stays inline, as ADR-0305 §10 places it.
+/// raster thread on the Wayland and Win32 hosts, whose runs the parity row
+/// `frames-drawn-on-a-raster-thread` records, and inline on every other host
+/// until a run on it meets the pacing budget. X11
+/// waits for one on a display that refreshes, which Xvfb is not. Its host and
+/// Win32's start a frame once its swap chain has room (ADR-0495), so what a
+/// thread takes off the owner there is the encoding and the submission, not a
+/// wait. The headless host stays inline, as ADR-0305 §10 places it, and so does
+/// every host whose development hook draws scenes (`draws_scenes`, ADR-0391 §2):
+/// a scene lent for one call is drawn within it.
 #[cfg_attr(
     all(
         any(target_os = "android", target_os = "ios", target_arch = "wasm32"),
@@ -690,13 +695,18 @@ fn damage_mode() -> DamageMode {
     ),
     expect(dead_code, reason = "only the desktop loop turns a raster thread")
 )]
-pub(crate) fn desktop_placement(host: flui_native::CurrentHost) -> RasterPlacement {
-    #[cfg(target_os = "linux")]
-    if host == flui_native::CurrentHost::Wayland {
-        return RasterPlacement::Threaded;
+pub(crate) fn desktop_placement(
+    host: flui_native::CurrentHost,
+    draws_scenes: bool,
+) -> RasterPlacement {
+    match host {
+        _ if draws_scenes => RasterPlacement::Inline,
+        #[cfg(target_os = "linux")]
+        flui_native::CurrentHost::Wayland => RasterPlacement::Threaded,
+        #[cfg(windows)]
+        flui_native::CurrentHost::Windows => RasterPlacement::Threaded,
+        _ => RasterPlacement::Inline,
     }
-    let _ = host;
-    RasterPlacement::Inline
 }
 
 #[cfg(all(test, feature = "testing"))]

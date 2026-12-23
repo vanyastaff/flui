@@ -1182,10 +1182,12 @@ fixture, with an identifier on every interactive widget.
   a Simulator.** The Chrome lane reads none of a page's. The Simulator bridges `accesskit_ios`'s
   tree into the Mac's accessibility API on the device's window, through Apple's private
   translation framework, which the public API serves without documenting it: Apple can change
-  what it serves, and only a run on a Mac pins the roles it gives (`lane::ios_simulator::roles`).
-  Android serves its tree without the identifier and the bridge with one no run has confirmed, so
-  both lanes match the OS tree to the app's own (`lane::android::tree`,
-  `lane::ios_simulator::tree`). R17's cross-check runs on the desktops, Android and the iOS
+  what it serves, and a recording on a Mac pins the roles it gives (`lane::ios_simulator::roles`):
+  DeviceHub's are recorded (Xcode 27.1, `crates/flui-driver/tests/ios/`), Simulator.app's are
+  not. Android serves its tree without the identifier, and the bridge serves it as `AXIdentifier`
+  where DeviceHub was recorded, so both lanes match the OS tree to the app's own
+  (`lane::android::tree`, `lane::ios_simulator::tree`), an identifier an element carries checked
+  against its node. R17's cross-check runs on the desktops, Android and the iOS
   Simulator; the selector still works on a device and the web through the agent.
 - **Tier H publishing.** `flui-driver` is the first published tier-H crate besides the facade. If
   `cargo xtask workspace` refuses an Evolving kind in tier H, the task amends ADR-0081's kind table

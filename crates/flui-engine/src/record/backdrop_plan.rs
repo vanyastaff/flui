@@ -6,16 +6,15 @@
 //! Recording does not know the backing, which can lag the viewport while a
 //! surface resizes, so no read rect is planned before them.
 
-use flui_foundation::geometry::Rect;
+use flui_foundation::geometry::{Point, Rect};
 use smallvec::SmallVec;
 
 use crate::{
     error::{Error, GeometryError, Result},
     pixel_space::AttachmentOrigin,
     record::{
-        command_ir::{BackdropOp, FilterFrame, ImageFilterPass},
+        command_ir::{BackdropOp, BlurTerminal, ChainStep, FilterFrame, ImageFilterPass},
         resample::mapped_bounds,
-        stage_geometry::BlurTerminal,
     },
 };
 
@@ -53,22 +52,7 @@ pub(crate) struct Draw {
     /// transparent texels a resample reads past the attachment.
     pub(crate) copy: FilterFrame,
     /// One plan per step of the chain, in order.
-    pub(crate) steps: SmallVec<[Step; 1]>,
-}
-
-/// What one step of a backdrop's chain reads and writes, in root pixels.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Step {
-    /// Where the step's input holds content: a kernel's tile mode addresses
-    /// its edge, and a resample reads transparency past it.
-    pub(crate) support: Rect<f64>,
-    /// The frame the step reads.
-    pub(crate) input: FilterFrame,
-    /// The frame the step writes: `input` unless it moves its content.
-    pub(crate) output: FilterFrame,
-    /// The resolution a blur's last pass writes: reduced only for the last
-    /// step, whose texture the composite samples bilinearly.
-    pub(crate) terminal: BlurTerminal,
+    pub(crate) steps: SmallVec<[ChainStep; 1]>,
 }
 
 /// The attachment texels a backdrop's copy reads.
@@ -95,14 +79,6 @@ impl CopyRead {
             copy_bottom - (read_top + i64::from(self.dimensions.1)),
         ]
         .map(|texels| u32::try_from(texels).expect("BUG: a backdrop's copy frame holds its read"))
-    }
-}
-
-impl Draw {
-    /// The frame the composite reads: the last step's, or the copy's for an
-    /// empty chain.
-    pub(crate) fn last_frame(&self) -> FilterFrame {
-        self.steps.last().map_or(self.copy, |step| step.output)
     }
 }
 
@@ -235,10 +211,20 @@ impl Geometry {
                 .iter()
                 .find_map(moved_reach)
                 .map_or(0.0, |reach| reach.ceil().max(1.0));
-            let Some(copy_rect) = whole_pixels(demands[0])
+            // A step that fills the copy fills all that is asked of it, past
+            // the attachment too.
+            let copy_rect = if is_filled(chain) {
+                before_next_frame(whole_pixels(demands[0]), demands[0], chain, max_extent)
+            } else if let Some(rect) = whole_pixels(demands[0])
                 .intersect(&read.inflate(pad, pad))
                 .filter(|rect| !rect.is_empty())
-            else {
+            {
+                rect
+            } else {
+                return Ok(None);
+            };
+            // A copy cut to the device's textures reads what it holds.
+            let Some(read) = read.intersect(&copy_rect).filter(|rect| !rect.is_empty()) else {
                 return Ok(None);
             };
             let copy = frame_of(copy_rect, max_extent, "backdrop copy dimension")?;
@@ -262,7 +248,7 @@ impl Geometry {
             let rect = if chain.first().and_then(moved_reach).is_some() {
                 Rect::from_xywh(demand.left(), demand.top(), 1.0, 1.0)
             } else {
-                demand
+                before_next_frame(demand, demands[0], chain, max_extent)
             };
             (
                 frame_of(rect, max_extent, "backdrop copy dimension")?,
@@ -275,15 +261,13 @@ impl Geometry {
         for (index, step) in chain.iter().enumerate() {
             let demand = demands[index + 1];
             let reached = carried(step, support, demand)?;
-            let output_frame = if moved_reach(step).is_some() {
-                let Some(rect) = moved_frame(chain, index, reached, demand, output)? else {
-                    return Ok(None);
-                };
+            let output_frame = if writes_its_own_frame(step) {
+                let rect = shown_frame(chain, index, reached, demand, output, max_extent)?;
                 frame_of(rect, max_extent, "backdrop filter dimension")?
             } else {
                 frame
             };
-            steps.push(Step {
+            steps.push(ChainStep {
                 support,
                 input: frame,
                 output: output_frame,
@@ -293,7 +277,7 @@ impl Geometry {
                     BlurTerminal::FullRes
                 },
             });
-            let bounds = frame_rect(output_frame);
+            let bounds = output_frame.bounds();
             support = if fills_its_demand(step) {
                 bounds
             } else {
@@ -369,37 +353,44 @@ fn carried(step: &ImageFilterPass, support: Rect<f64>, demand: Rect<f64>) -> Res
         .unwrap_or(Rect::ZERO))
 }
 
-/// The rect the step at `index`, which moves its content, writes: the whole
-/// pixels the composite reads when no step follows, else what the steps
-/// after it read of what it carries, with their reach and the pad of the
-/// next resample, and the output's whole pixels when the composite reads the
-/// frame after them.
-fn moved_frame(
+/// The rect the step at `index`, a blur or one that moves its content,
+/// writes: the whole pixels the composite reads when no step follows, else
+/// what the steps up to the next that writes a frame of its own read of what
+/// it carries: their reach and the pad of a resample, none for a blur, which
+/// extends its input itself. A frame the composite reads holds the output's
+/// whole pixels, and one that a step up to the next fills holds all that is
+/// asked of it. Where the step carries nothing to a later one, a texel of
+/// transparency.
+fn shown_frame(
     chain: &[ImageFilterPass],
     index: usize,
     reached: Rect<f64>,
     demand: Rect<f64>,
     output: Rect<f64>,
-) -> Result<Option<Rect<f64>>> {
+    max_extent: u32,
+) -> Result<Rect<f64>> {
     let shown = whole_pixels(output);
     let later = &chain[index + 1..];
-    let next_move = later.iter().position(|step| moved_reach(step).is_some());
-    let stationary = &later[..next_move.unwrap_or(later.len())];
-    if stationary.is_empty() && next_move.is_none() {
-        return Ok(Some(shown));
+    let next_frame = later.iter().position(writes_its_own_frame);
+    let in_place = &later[..next_frame.unwrap_or(later.len())];
+    if later.is_empty() {
+        return Ok(shown);
     }
     let (mut margin_x, mut margin_y) = (0.0, 0.0);
-    for step in stationary {
+    for step in in_place {
         let (x, y) = step.support_radius()?;
         margin_x += f64::from(x);
         margin_y += f64::from(y);
     }
-    if let Some(reach) = next_move.and_then(|at| moved_reach(&later[at])) {
+    let next = next_frame.map(|at| &later[at]);
+    if let Some(reach) = next.and_then(moved_reach) {
         let pad = reach.ceil().max(1.0);
         margin_x += pad;
         margin_y += pad;
     }
-    let held = if reached.is_empty() {
+    let held = if is_filled(later) {
+        Some(whole_pixels(demand))
+    } else if reached.is_empty() {
         None
     } else {
         reached
@@ -408,11 +399,59 @@ fn moved_frame(
             .filter(|rect| !rect.is_empty())
             .map(whole_pixels)
     };
-    Ok(match (held, next_move) {
-        (held, Some(_)) => held,
-        (Some(held), None) => Some(held.union(&shown)),
-        (None, None) => Some(shown),
+    Ok(match (held, next) {
+        (Some(held), Some(_)) => before_next_frame(held, demand, later, max_extent),
+        (Some(held), None) => held.union(&shown),
+        (None, Some(_)) => Rect::from_xywh(demand.left(), demand.top(), 1.0, 1.0),
+        (None, None) => shown,
     })
+}
+
+/// Whether a step of `later` fills the frame it is handed before the next
+/// writes one of its own.
+fn is_filled(later: &[ImageFilterPass]) -> bool {
+    later
+        .iter()
+        .take_while(|step| !writes_its_own_frame(step))
+        .any(fills_its_demand)
+}
+
+/// `held`, a frame's rect that `later` reads by `demand`, cut to `limit`
+/// pixels a side where a blur writes the next frame: around what that blur
+/// draws, which then draws as if the backdrop ended there.
+fn before_next_frame(
+    held: Rect<f64>,
+    demand: Rect<f64>,
+    later: &[ImageFilterPass],
+    limit: u32,
+) -> Rect<f64> {
+    let next = later.iter().find(|step| writes_its_own_frame(step));
+    if matches!(next, Some(ImageFilterPass::Blur { .. })) {
+        middle_of(held, demand.center(), limit)
+    } else {
+        held
+    }
+}
+
+/// At most `limit` pixels a side of `rect`, those nearest to `center`.
+fn middle_of(rect: Rect<f64>, center: Point<f64>, limit: u32) -> Rect<f64> {
+    let limit = f64::from(limit);
+    let along = |start: f64, end: f64, center: f64| {
+        if end - start <= limit {
+            return (start, end);
+        }
+        let from = (center - limit / 2.0).floor().clamp(start, end - limit);
+        (from, from + limit)
+    };
+    let (left, right) = along(rect.left(), rect.right(), center.x);
+    let (top, bottom) = along(rect.top(), rect.bottom(), center.y);
+    Rect::from_ltrb(left, top, right, bottom)
+}
+
+/// Whether `step` writes a frame cut to what the steps after it show, and not
+/// over the one it reads.
+fn writes_its_own_frame(step: &ImageFilterPass) -> bool {
+    moved_reach(step).is_some() || matches!(step, ImageFilterPass::Blur { .. })
 }
 
 /// A resample's filter reach; `None` for a step that keeps its content in
@@ -502,21 +541,13 @@ fn frame_of(rect: Rect<f64>, max_extent: u32, resource: &'static str) -> Result<
     Ok(FilterFrame { origin, dim })
 }
 
-/// The root-pixel rect `frame` covers.
-fn frame_rect(frame: FilterFrame) -> Rect<f64> {
-    Rect::from_xywh(
-        frame.origin.x as f64,
-        frame.origin.y as f64,
-        f64::from(frame.dim.0),
-        f64::from(frame.dim.1),
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use flui_foundation::geometry::Rect;
 
-    use super::{BlurTerminal, Geometry, Plan};
+    use flui_painting::paint::TileMode;
+
+    use super::{BlurTerminal, Draw, Geometry, Plan, Result};
     use crate::{
         pixel_space::AttachmentOrigin,
         record::{
@@ -525,48 +556,144 @@ mod tests {
         },
     };
 
+    fn blur(sigma: f32, tile_mode: TileMode) -> ImageFilterPass {
+        ImageFilterPass::Blur {
+            sigma_x: sigma,
+            sigma_y: sigma,
+            tile_mode,
+        }
+    }
+
+    /// The plan of `chain` over a whole attachment of `size`, on a device
+    /// whose textures hold `max_extent` pixels a side.
+    fn plan(chain: &[ImageFilterPass], size: (u32, u32), max_extent: u32) -> Result<Plan> {
+        let op = BackdropOp {
+            attachment_to_root: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            clip: GroupClip {
+                chain: ClipChain::default(),
+            },
+            scissor: None,
+            output_bounds: Rect::from_xywh(0.0, 0.0, f64::from(size.0), f64::from(size.1)),
+            layer_clip_bounds: None,
+            chain: chain.iter().cloned().collect(),
+            blend: flui_painting::paint::BlendMode::SrcOver,
+            group: None,
+            region_pass: 0,
+            stage: None,
+        };
+        Geometry::plan(
+            &op,
+            AttachmentOrigin::new(0, 0),
+            size,
+            Some(size),
+            max_extent,
+        )
+    }
+
+    /// The draw [`plan`] gives a chain that draws.
+    fn drawn(chain: &[ImageFilterPass], size: (u32, u32), max_extent: u32) -> Draw {
+        let Ok(Plan::Planned(geometry)) = plan(chain, size, max_extent) else {
+            panic!("{chain:?} over {size:?} plans no draw");
+        };
+        geometry.draw.expect("the chain writes the attachment")
+    }
+
     /// Only the last step of a chain ends a blur at reduced resolution: an
     /// earlier step's output is read again by the next step at full
     /// resolution, so reducing it would drop detail the composite never
     /// restores.
     #[test]
     fn only_the_last_step_of_a_chain_ends_reduced() {
-        let blur = ImageFilterPass::Blur {
-            sigma_x: 30.0,
-            sigma_y: 30.0,
-            tile_mode: flui_painting::paint::TileMode::Decal,
-        };
         for length in 1..=3 {
-            let op = BackdropOp {
-                attachment_to_root: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
-                clip: GroupClip {
-                    chain: ClipChain::default(),
-                },
-                scissor: None,
-                output_bounds: Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
-                layer_clip_bounds: None,
-                chain: std::iter::repeat_n(blur.clone(), length).collect(),
-                blend: flui_painting::paint::BlendMode::SrcOver,
-                group: None,
-                region_pass: 0,
-                stage: None,
-            };
-            let Plan::Planned(geometry) = Geometry::plan(
-                &op,
-                AttachmentOrigin::new(0, 0),
-                (64, 64),
-                Some((64, 64)),
-                8192,
-            )
-            .expect("a chain of blurs plans") else {
-                panic!("a chain of {length} blurs over the attachment plans a draw");
-            };
-            let draw = geometry.draw.expect("the chain writes the attachment");
+            let chain = vec![blur(30.0, TileMode::Decal); length];
+            let draw = drawn(&chain, (64, 64), 8192);
             let terminals: Vec<BlurTerminal> =
                 draw.steps.iter().map(|step| step.terminal).collect();
             let mut expected = vec![BlurTerminal::FullRes; length - 1];
             expected.push(BlurTerminal::Reduced);
             assert_eq!(terminals, expected, "a chain of {length} blurs");
         }
+    }
+
+    /// A blur before a wider one draws what it carries and no more of the
+    /// second's reach, within the device's textures: one that fills all of
+    /// that reach is cut around what the chain shows.
+    #[test]
+    fn a_blur_before_a_wide_one_stays_within_the_devices_textures() {
+        const LIMIT: u32 = 4096;
+        let size = (3120, 200);
+        for wide in [40.0, 150.0, 1600.0] {
+            for tile_mode in [
+                TileMode::Decal,
+                TileMode::Clamp,
+                TileMode::Repeat,
+                TileMode::Mirror,
+            ] {
+                let chain = [blur(10.0, tile_mode), blur(wide, TileMode::Decal)];
+                let draw = drawn(&chain, size, LIMIT);
+                let first = draw.steps[0].output;
+                let reach = draw.steps[0].support;
+                let (before, after) = (
+                    -first.origin.x,
+                    first.origin.x + i64::from(first.dim.0) - i64::from(size.0),
+                );
+                assert!(
+                    first.dim.0 <= LIMIT
+                        && before >= 0
+                        && after >= 0
+                        && before.abs_diff(after) <= 1,
+                    "{tile_mode:?} then sigma {wide}: {before} and {after} px around the output"
+                );
+                if tile_mode == TileMode::Decal {
+                    let carried = flui_painting::paint::BlurAxis::of(10.0).reach();
+                    assert_eq!(
+                        first.bounds(),
+                        reach.expand(carried),
+                        "what a blur of sigma 10 carries of {reach:?}, before one of {wide}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// What a step fills before a blur is cut to the device's textures around
+    /// what the blur draws, whichever frame it fills. What a transform reads
+    /// is no edge of a blur's, and is refused.
+    #[test]
+    fn a_filled_frame_is_cut_before_a_blur_and_refused_before_a_transform() {
+        const LIMIT: u32 = 4096;
+        let size = (1000, 200);
+        let flood = || ImageFilterPass::ColorMatrix(std::array::from_fn(|at| f32::from(at == 19)));
+        let map = |scale: f64, along: f64| ImageFilterPass::Resample {
+            map: glam::DAffine2::from_scale_angle_translation(
+                glam::DVec2::splat(scale),
+                0.0,
+                glam::DVec2::new(along, 0.0),
+            ),
+            filter: crate::record::resample::ResampleFilter::Linear,
+        };
+        let wide = || blur(800.0, TileMode::Decal);
+        let margins = |frame: crate::record::command_ir::FilterFrame| {
+            let after = frame.origin.x + i64::from(frame.dim.0) - i64::from(size.0);
+            (-frame.origin.x, after)
+        };
+        for chain in [
+            vec![flood(), wide()],
+            vec![map(1.0, 5000.0), flood(), wide()],
+            vec![blur(2.0, TileMode::Decal), flood(), wide()],
+        ] {
+            let draw = drawn(&chain, size, LIMIT);
+            let filled = draw.steps.last().expect("a chain has steps").input;
+            assert_eq!(
+                margins(filled),
+                (1548, 1548),
+                "{chain:?}: what the blur reads around its output"
+            );
+        }
+        let chain = [blur(2.0, TileMode::Clamp), map(10.0, 0.0)];
+        assert!(
+            plan(&chain, size, LIMIT).is_err(),
+            "a tenth of ten thousand pixels cannot be drawn from {LIMIT}"
+        );
     }
 }

@@ -8,6 +8,13 @@ use flui_runtime::owner_turn::NoticeDelivery;
 use flui_scheduler::AppLifecycleState;
 
 use super::host::APP_RUNTIME;
+
+/// The longest a step of a live resize waits for a raster thread, once for the
+/// frames before it and once for its own (ADR-0504). Past it the drag goes on, with
+/// the window around the content it has.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) const RESIZE_STEP_BOUND: std::time::Duration = std::time::Duration::from_millis(100);
+
 #[derive(Clone, Copy, Debug)]
 pub(in crate::app) struct PresentationDispatcher {
     pub(super) owner_thread: std::thread::ThreadId,
@@ -675,8 +682,17 @@ pub(super) fn dispatch_platform_frame(
             .ok()
             .map(|runtime| runtime.raster_host.clone())
     });
+    // The user's drag gives a window no further size until this call returns, so
+    // a step returns with its frame presented, and what the window shows is never
+    // more than the step behind its size. The frames before it settle first: a
+    // window with as many in flight as it may have would skip this one. A thread
+    // late with those is not waited for twice.
+    #[cfg(not(target_arch = "wasm32"))]
+    let step = raster_host.as_ref().filter(|raster_host| {
+        request.resize_step && raster_host.await_frames(dispatcher.address, RESIZE_STEP_BOUND)
+    });
     let mut request = request;
-    if let Some(raster_host) = raster_host {
+    if let Some(raster_host) = &raster_host {
         if let Some(grant) = raster_host.present_grant(dispatcher.address) {
             request = request.present_grant(grant);
         }
@@ -685,7 +701,12 @@ pub(super) fn dispatch_platform_frame(
         }
     }
     let turn = OwnerTurn::Presentation(dispatcher, RuntimeTask::Frame(binding, request));
-    match dispatch_owner_turn_delivery(turn) {
+    let delivered = dispatch_owner_turn_delivery(turn);
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(raster_host) = step {
+        raster_host.await_frames(dispatcher.address, RESIZE_STEP_BOUND);
+    }
+    match delivered {
         Ok(Delivery::Driven | Delivery::Queued) => flui_platform::FrameOutcome::Produced,
         Err(
             gone @ (DispatchError::StaleRuntime

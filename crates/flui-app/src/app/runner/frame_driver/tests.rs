@@ -1226,6 +1226,14 @@ fn installed_frame_driver_contract() {
                 not(any(target_os = "android", target_os = "ios"))
             ))]
             (
+                "a_resize_step_returns_with_its_frame_drawn",
+                a_resize_step_returns_with_its_frame_drawn as fn(),
+            ),
+            #[cfg(all(
+                feature = "testing",
+                not(any(target_os = "android", target_os = "ios"))
+            ))]
+            (
                 "a_present_that_did_not_wait_arms_the_refresh_deadline_only_for_a_wanted_frame",
                 a_present_that_did_not_wait_arms_the_refresh_deadline_only_for_a_wanted_frame
                     as fn(),
@@ -1628,8 +1636,8 @@ fn the_loop_wakes_for_no_floor_of_a_window_the_raster_thread_settled() {
 /// hook is asked once for the wake's frame, at the window's physical size,
 /// the frame request the wake served is consumed, and the frame reveals the
 /// window. A hook that panics is contained and the widget frame runs. A
-/// window whose frames are off, or whose executor turns on a raster
-/// thread, does not ask the hook. The plugin's scene and a widget frame the
+/// window whose frames are off does not ask the hook, and none asks a hook
+/// that says it draws no scenes. The plugin's scene and a widget frame the
 /// pump ran each answer the open through `Windows` the window's first frame
 /// waits for; a wake whose frames are off answers nothing.
 ///
@@ -1638,10 +1646,10 @@ fn the_loop_wakes_for_no_floor_of_a_window_the_raster_thread_settled() {
 /// lent and the widget frame renders; drop the `PluginFrame` instead of
 /// finishing it and the frame request stays scheduled; skip its
 /// `after_presented` and the window is never revealed; take the
-/// `frames_enabled` or the `lends_scenes` check out of `own_frame` and the
-/// hidden or threaded window asks the hook; take the first frame's answer
-/// out of the plugin's branch of `turn` and the window it draws never answers
-/// its open.
+/// `frames_enabled` or the `draws_scenes` check out of `own_frame` and the
+/// hidden window, or the one of a hook without scenes, asks the hook; take the
+/// first frame's answer out of the plugin's branch of `turn` and the window it
+/// draws never answers its open.
 #[cfg(all(
     feature = "testing",
     not(any(target_os = "android", target_os = "ios"))
@@ -1663,6 +1671,8 @@ fn a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame()
     enum Answer {
         /// Draws an empty scene.
         Draws,
+        /// Would draw one, and says that it draws none.
+        HasNoScenes,
         /// Has no scene to draw.
         DrawsNothing,
         /// Panics, as user code may.
@@ -1703,6 +1713,10 @@ fn a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame()
             }
         }
 
+        fn draws_scenes(&self) -> bool {
+            self.answer != Answer::HasNoScenes
+        }
+
         #[expect(unsafe_code, reason = "implements `scene_frame`, an `unsafe fn`")]
         unsafe fn scene_frame(
             &mut self,
@@ -1712,7 +1726,7 @@ fn a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame()
         ) -> bool {
             self.asked.lock().push((width, height));
             match self.answer {
-                Answer::Draws => render(
+                Answer::Draws | Answer::HasNoScenes => render(
                     &flui_layer::Scene::new(flui_layer::LayerTree::default()),
                     true,
                 ),
@@ -1722,22 +1736,20 @@ fn a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame()
         }
     }
 
-    /// One wake of the window: what its hook answers, whether its frames
-    /// are on, and where its executor turns.
+    /// One wake of the window: what its hook answers and whether its frames
+    /// are on.
     #[derive(Debug, Clone, Copy)]
     struct Case {
         answer: Answer,
         shown: bool,
-        placement: flui_engine::RasterPlacement,
     }
     /// What the wake made of the window's frame.
     #[derive(Debug, PartialEq)]
     struct Seen {
         asked: Vec<(f64, f64)>,
         lent: usize,
-        /// Widget frames the slot rendered; not read on a raster thread,
-        /// which renders when it turns.
-        rendered: Option<usize>,
+        /// Widget frames the slot rendered.
+        rendered: usize,
         scheduled: Option<bool>,
         revealed: bool,
         /// Outcomes of the reassemble the wake's boundary ran, reported to the hook.
@@ -1749,7 +1761,6 @@ fn a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame()
 
     const SIZE: (u32, u32) = (20, 30);
     let size = (f64::from(SIZE.0), f64::from(SIZE.1));
-    let inline = flui_engine::RasterPlacement::Inline;
     for (case, expected) in [
         // The plugin's scene is lent to the window's slot and no widget
         // frame renders beside it.
@@ -1757,12 +1768,11 @@ fn a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame()
             Case {
                 answer: Answer::Draws,
                 shown: true,
-                placement: inline,
             },
             Seen {
                 asked: vec![size],
                 lent: 1,
-                rendered: Some(0),
+                rendered: 0,
                 scheduled: Some(false),
                 revealed: true,
                 reassembled: 1,
@@ -1774,12 +1784,11 @@ fn a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame()
             Case {
                 answer: Answer::DrawsNothing,
                 shown: true,
-                placement: inline,
             },
             Seen {
                 asked: vec![size],
                 lent: 0,
-                rendered: Some(1),
+                rendered: 1,
                 scheduled: Some(false),
                 revealed: true,
                 reassembled: 1,
@@ -1791,12 +1800,11 @@ fn a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame()
             Case {
                 answer: Answer::Panics,
                 shown: true,
-                placement: inline,
             },
             Seen {
                 asked: vec![size],
                 lent: 0,
-                rendered: Some(1),
+                rendered: 1,
                 scheduled: Some(false),
                 revealed: true,
                 reassembled: 0,
@@ -1808,45 +1816,42 @@ fn a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame()
             Case {
                 answer: Answer::Draws,
                 shown: false,
-                placement: inline,
             },
             Seen {
                 asked: vec![],
                 lent: 0,
-                rendered: Some(0),
+                rendered: 0,
                 scheduled: Some(false),
                 revealed: false,
                 reassembled: 1,
                 answered: false,
             },
         ),
-        // A raster thread cannot draw a lent scene within the call: the hook
-        // is not asked, and the widget frame goes to the thread.
+        // A hook that says it draws no scenes is not asked for one: its
+        // window may be drawn where none can be lent.
         (
             Case {
-                answer: Answer::Draws,
+                answer: Answer::HasNoScenes,
                 shown: true,
-                placement: flui_engine::RasterPlacement::Threaded,
             },
             Seen {
                 asked: vec![],
                 lent: 0,
-                rendered: None,
+                rendered: 1,
                 scheduled: Some(false),
-                revealed: false,
+                revealed: true,
                 reassembled: 1,
                 answered: true,
             },
         ),
     ] {
-        let Case {
-            answer,
-            shown,
-            placement,
-        } = case;
+        let Case { answer, shown } = case;
         let _clear = OwnerHostClearGuard::arm();
         let slots = ScriptedSlots::new();
-        let shared = SharedRasterHost::new(RasterFactory::Scripted(slots.clone()), placement);
+        let shared = SharedRasterHost::new(
+            RasterFactory::Scripted(slots.clone()),
+            flui_engine::RasterPlacement::Inline,
+        );
         let _previous = LoopRasterHost::swap_in(&shared);
         let runtime = UiRuntime::for_test();
         runtime
@@ -1919,7 +1924,7 @@ fn a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame()
                 .iter()
                 .filter(|call| matches!(call, SlotCall::Immediate(..)))
                 .count(),
-            rendered: (placement == inline).then(|| slots.renders().len()),
+            rendered: slots.renders().len(),
             scheduled: scheduled.get(),
             reassembled: reassembled.load(std::sync::atomic::Ordering::Relaxed),
             answered: first_mount.has_frame(),
@@ -2010,23 +2015,23 @@ fn a_desktop_window_is_told_when_no_frame_of_it_is_on_its_way_to_a_present() {
 
     // The window's first frame stays on the thread.
     let render = slots.hold_next_render();
-    let before = target.frames_settled();
+    let before = target.frames_settled().len();
     let _outcome =
         dispatch_platform_frame(dispatcher, frame.binding, flui_native::frame_request_now());
     let rendering = render.has_begun_within(THREAD_WAIT);
-    let told_while_rendering = target.frames_settled() - before;
+    let told_while_rendering = target.frames_settled().len() - before;
     render.release();
     // Once the thread settled it, the window's next wake, which has no work
     // of its own, tells the host.
     let started = std::time::Instant::now();
-    while target.frames_settled() == before + told_while_rendering
+    while target.frames_settled().len() == before + told_while_rendering
         && started.elapsed() < THREAD_WAIT
     {
         let _outcome =
             dispatch_platform_frame(dispatcher, frame.binding, flui_native::frame_request_now());
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
-    let told_after = target.frames_settled() - before;
+    let told_after = target.frames_settled().len() - before;
 
     // Everything the row installed goes before it asserts, so a failed
     // assertion leaves the table's later rows the loop they expect.
@@ -2042,7 +2047,7 @@ fn a_desktop_window_is_told_when_no_frame_of_it_is_on_its_way_to_a_present() {
 }
 
 /// A desktop window of this thread's owner host, drawn by its own driver
-/// through an inline raster host over scripted slots, with a fixed box in it.
+/// through a raster host over scripted slots, with a fixed box in it.
 #[cfg(all(
     feature = "testing",
     not(any(target_os = "android", target_os = "ios"))
@@ -2064,7 +2069,12 @@ struct ScriptedDesktopWindow {
     not(any(target_os = "android", target_os = "ios"))
 ))]
 impl ScriptedDesktopWindow {
+    /// A window whose frames the owner draws.
     fn open() -> Self {
+        Self::open_placed(flui_engine::RasterPlacement::Inline)
+    }
+
+    fn open_placed(placement: flui_engine::RasterPlacement) -> Self {
         use super::super::{
             desktop::{DesktopFrameDriver, DesktopWakeDeadlines},
             first_reveal::FirstReveal,
@@ -2075,10 +2085,7 @@ impl ScriptedDesktopWindow {
 
         let clear = OwnerHostClearGuard::arm();
         let slots = flui_engine::testing::ScriptedSlots::new();
-        let raster_host = SharedRasterHost::new(
-            RasterFactory::Scripted(slots.clone()),
-            flui_engine::RasterPlacement::Inline,
-        );
+        let raster_host = SharedRasterHost::new(RasterFactory::Scripted(slots.clone()), placement);
         let previous = LoopRasterHost::swap_in(&raster_host);
         let runtime = UiRuntime::for_test();
         let source = flui_view::testing::windows::window_source();
@@ -2134,11 +2141,11 @@ impl ScriptedDesktopWindow {
 
     /// The platform asks the window for a frame.
     fn request_frame(&self) {
-        let _outcome = dispatch_platform_frame(
-            self.dispatcher,
-            self.frame.binding,
-            flui_native::frame_request_now(),
-        );
+        self.request(flui_native::frame_request_now());
+    }
+
+    fn request(&self, request: flui_platform::FrameRequest) {
+        let _outcome = dispatch_platform_frame(self.dispatcher, self.frame.binding, request);
     }
 
     /// Close the window and take the owner's runtime down.
@@ -2369,6 +2376,90 @@ fn an_idle_window_draws_the_frame_its_snapshot_waits_for() {
     window.request_frame();
     assert_eq!(window.slots.renders().len(), 2, "the window is idle again");
     window.close();
+}
+
+/// A step of a live resize answers the platform once its frame is drawn, on a
+/// raster thread too, since the window already has its new size. Frames in
+/// flight before it, as many as the window may have, take no place from it. A
+/// frame that takes longer than the bound holds the platform no longer, and the
+/// thread draws on. A frame that is no step waits for nothing.
+///
+/// Red-check: answer without the wait after the turn, and the step returns
+/// before its frame may be drawn; leave out the wait before it, and the step
+/// draws none; wait without the bound, and the last step waits for the release
+/// that comes after it; wait for every frame, and those before a step return at
+/// the bound.
+#[cfg(all(
+    feature = "testing",
+    not(any(target_os = "android", target_os = "ios"))
+))]
+fn a_resize_step_returns_with_its_frame_drawn() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+
+    use super::super::{owner_dispatch::RESIZE_STEP_BOUND, raster_host::tests::THREAD_WAIT};
+
+    let window = ScriptedDesktopWindow::open_placed(flui_engine::RasterPlacement::Threaded);
+    let redrawn = || flui_native::frame_request_now().content_lost();
+    let step = || {
+        let started = Instant::now();
+        window.request(redrawn().resize_step());
+        started.elapsed()
+    };
+    let all_settled = || {
+        window
+            .raster_host
+            .await_frames(window.dispatcher.address, THREAD_WAIT)
+    };
+    // Whether the thread was let go of the frame it held when a step behind
+    // `ahead` others returned, and how many frames it had drawn by then.
+    let step_behind = |ahead: usize| {
+        let before = window.slots.renders().len();
+        let held = window.slots.hold_next_render();
+        let mut at_once = true;
+        for frame in 0..ahead {
+            let asked = Instant::now();
+            window.request(redrawn());
+            at_once &= asked.elapsed() < RESIZE_STEP_BOUND;
+            // Or the next would take the place of one the thread has not taken.
+            assert!(frame > 0 || held.has_begun_within(THREAD_WAIT));
+        }
+        let released = Arc::new(AtomicBool::new(false));
+        let release = std::thread::spawn({
+            let released = Arc::clone(&released);
+            move || {
+                std::thread::sleep(Duration::from_millis(20));
+                released.store(true, Ordering::SeqCst);
+                held.release();
+            }
+        });
+        let waited = step();
+        let seen = (
+            released.load(Ordering::SeqCst),
+            window.slots.renders().len() - before,
+        );
+        release.join().expect("the release thread ends");
+        assert!(all_settled(), "the thread draws");
+        (at_once && waited < RESIZE_STEP_BOUND).then_some(seen)
+    };
+    // What a loaded machine held for the whole bound shows nothing.
+    let in_time = |ahead: usize| (0..50).find_map(|_| step_behind(ahead));
+    let alone = in_time(0);
+    let behind_two = in_time(2);
+
+    let held = window.slots.hold_next_render();
+    let waited = step();
+    held.release();
+    let draws_on = all_settled();
+    window.close();
+
+    assert_eq!(alone, Some((true, 1)), "its own frame");
+    assert_eq!(behind_two, Some((true, 3)), "both before it, and its own");
+    assert!(
+        (RESIZE_STEP_BOUND..RESIZE_STEP_BOUND * 20).contains(&waited),
+        "it answered after {waited:?}"
+    );
+    assert!(draws_on, "the late frame is drawn");
 }
 
 /// A desktop window whose present did not wait for the refresh (`Mailbox` on

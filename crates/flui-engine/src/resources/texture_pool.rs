@@ -22,6 +22,12 @@ use crate::resources::memory::{
 /// evicts it, matching `UniformPool`'s idle window.
 pub(crate) const IDLE_EVICTION_DRAWS: u64 = 120;
 
+/// The most idle textures the frame's pool keeps. A wide blur draws into up
+/// to twenty, each of a size of its own, so a frame of several blurred panels
+/// holds dozens at once: a pool smaller than that creates the rest anew each
+/// frame. The memory ledger bounds the bytes.
+pub(crate) const MAX_IDLE: usize = 256;
+
 /// Texture descriptor key for matching pooled textures
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct TextureDesc {

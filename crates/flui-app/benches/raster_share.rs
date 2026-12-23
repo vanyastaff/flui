@@ -589,6 +589,22 @@ mod grid {
             self.inner.layers()
         }
 
+        fn frame_sent_notify(&self, frame: FrameStamp) {
+            self.inner.frame_sent_notify(frame);
+        }
+
+        fn frames_settled_notify(&self, frame: Option<FrameStamp>) {
+            self.inner.frames_settled_notify(frame);
+        }
+
+        fn tick_has_room(&self, interval: std::time::Duration) -> bool {
+            self.inner.tick_has_room(interval)
+        }
+
+        fn tick_settled_notify(&self) {
+            self.inner.tick_settled_notify();
+        }
+
         fn keep_past_close(&self) {
             self.inner.keep_past_close();
         }

@@ -5,5 +5,5 @@
 
 ### Fixed
 
-- Folded composed `BackdropFilterLayer` read closures backwards across transform and kernel stages, accounted for per-axis CTM scaling on Dual Kawase backdrop blur reach, and treated non-finite blur sigmas, morphology radii, bounds and transforms as `Closure::Unbounded`.
+- Folded composed `BackdropFilterLayer` read closures backwards across transform and kernel stages, accounted for per-axis CTM scaling on a backdrop blur's reach, and treated non-finite blur sigmas, morphology radii, bounds and transforms as `Closure::Unbounded`.
 - Committed layout, compositing-bits, initial-paint and parent membership dirty marks before invoking user `RenderObject::is_repaint_boundary`, `RenderObject::attach`, or visual-update callbacks across all `PipelineOwner` insertion paths, rolling back unreturned rootless nodes when insertion unwinds.

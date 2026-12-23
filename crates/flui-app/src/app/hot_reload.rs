@@ -121,9 +121,8 @@ struct Slot {
     /// The loop's versions and what each UI runtime runs. Cleared when the
     /// loop ends.
     record: Record,
-    /// Whether the log said once that a host whose executor turns on a raster
-    /// thread asks the hook for no scene frame.
-    unlent_noted: bool,
+    /// Whether the hook draws scenes, as it said when it was installed.
+    draws_scenes: bool,
     /// The restart the loop owes, from the poll that found a version of another layout, or the
     /// reassemble that raised (ADR-0394 §2), until the owner turn after its frame takes it
     /// (ADR-0393 §4).
@@ -135,12 +134,13 @@ struct Slot {
 
 impl DevReload {
     pub(crate) fn new(hook: impl DevReloadHook) -> Self {
+        let draws_scenes = hook.draws_scenes();
         Self(Arc::new(CrossThreadMutex::new(Slot {
             hook: Some(Box::new(hook)),
             attached: false,
             detach_owed: false,
             record: Record::default(),
-            unlent_noted: false,
+            draws_scenes,
             restart_due: None,
             turn: None,
         })))
@@ -225,19 +225,10 @@ impl DevReload {
         }
     }
 
-    /// A presentation's executor turns on a raster thread, which cannot draw
-    /// a lent scene within the call, so the hook is asked for no scene frame
-    /// there. Logged once per hook, with no lock held: a subscriber is not
-    /// ours.
-    fn note_unlent_host(&self) {
-        let first = !std::mem::replace(&mut self.0.lock().unlent_noted, true);
-        if first {
-            tracing::info!(
-                "development reload hook installed on a host whose raster executor turns on its \
-                 own thread; a scene plugin cannot draw there, so its windows draw their widget \
-                 trees"
-            );
-        }
+    /// Whether the hook draws scenes, which an executor on a raster thread
+    /// cannot show: a scene is lent for the call alone.
+    pub(crate) fn draws_scenes(&self) -> bool {
+        self.0.lock().draws_scenes
     }
 
     /// Tell the hook what the host did with a version, then the loop's development agents
@@ -845,10 +836,9 @@ impl ScenePlugin {
     ///
     /// `Some` when the plugin's scene was shown: the caller runs no widget
     /// frame this wake and hands the answer to [`PluginFrame::finish`]. `None`
-    /// with no hook installed (one `Option` check), while the presentation's
-    /// frames are off (its window cannot be seen, so nothing is drawn), on a
-    /// host whose executor turns on a raster thread (which cannot draw a lent
-    /// scene within the call), and when the hook drew nothing, refused the
+    /// with no hook installed (one `Option` check), with one that draws no
+    /// scenes, while the presentation's frames are off (its window cannot be
+    /// seen, so nothing is drawn), and when the hook drew nothing, refused the
     /// scene or panicked: the widget frame runs as without a hook.
     pub(crate) fn own_frame(
         &self,
@@ -856,11 +846,7 @@ impl ScenePlugin {
         raster: &RasterSlot,
     ) -> Option<PluginFrame> {
         let reload = self.0.as_ref()?;
-        if !ui_runtime.scheduler().frames_enabled() {
-            return None;
-        }
-        if !raster.lends_scenes() {
-            reload.note_unlent_host();
+        if !reload.draws_scenes() || !ui_runtime.scheduler().frames_enabled() {
             return None;
         }
         let (width, height) = raster.size;

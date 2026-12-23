@@ -15,9 +15,9 @@ use raw_window_handle::{
 };
 use windows::{
     Win32::{
-        Foundation::{HWND, POINT, RECT},
+        Foundation::{HWND, LPARAM, POINT, RECT, WPARAM},
         Graphics::Gdi::{ClientToScreen, ScreenToClient, UpdateWindow},
-        System::LibraryLoader::GetModuleHandleW,
+        System::{LibraryLoader::GetModuleHandleW, Threading::GetCurrentThreadId},
         UI::{
             HiDpi::{GetDpiForSystem, GetDpiForWindow},
             WindowsAndMessaging::{
@@ -26,8 +26,9 @@ use windows::{
                 GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed, SW_HIDE,
                 SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED, SW_SHOWMINIMIZED,
                 SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-                SetClassLongPtrW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPlacement,
-                SetWindowPos, SetWindowTextW, ShowWindow, WS_EX_APPWINDOW, WS_MAXIMIZE,
+                SendNotifyMessageW, SetClassLongPtrW, SetForegroundWindow, SetWindowLongPtrW,
+                SetWindowPlacement, SetWindowPos, SetWindowTextW, ShowWindow, WM_NULL,
+                WS_EX_APPWINDOW, WS_MAXIMIZE,
             },
         },
     },
@@ -2046,6 +2047,23 @@ pub(crate) struct Win32Surface {
 }
 
 impl Win32Surface {
+    /// The window's next frame has room that no signal tells of: its wait, in the
+    /// window's procedure, is ended by a message, which another thread sends
+    /// without waiting for it to be handled. On the window's thread nothing waits.
+    fn end_wait_for_room(&self) {
+        // SAFETY: reads this thread's own id.
+        let owner = unsafe { GetCurrentThreadId() } == self.installed.thread;
+        if owner || !self.is_live() {
+            return;
+        }
+        // SAFETY: sends a message that carries nothing to a handle probed just
+        // above; to one closed since, or another's by now, it says nothing.
+        let told = unsafe { SendNotifyMessageW(self.hwnd(), WM_NULL, WPARAM(0), LPARAM(0)) };
+        if let Err(error) = told {
+            tracing::debug!(%error, "a frame waits its slice out for room it has");
+        }
+    }
+
     /// Report the newest present the display showed, as the statistics `read`
     /// before the present of `frame` name it: the frame its own present carried
     /// (kept by the present's DXGI number), at the refresh it began on, rebased
@@ -2174,7 +2192,31 @@ impl flui_platform::SurfaceTarget for Win32Surface {
         // Last: what runs above may be a subscriber's code, whose panic makes no
         // present, and one counted and not made holds a later frame back for its
         // whole grace.
-        self.room.presents();
+        self.room.presents(frame);
+    }
+
+    /// The frame keeps the room it started with until it presents, so the window
+    /// starts none for the same signal meanwhile.
+    fn frame_sent_notify(&self, frame: flui_foundation::FrameStamp) {
+        self.room.sent(frame);
+    }
+
+    /// The room the frame kept is the next one's.
+    fn frames_settled_notify(&self, frame: Option<flui_foundation::FrameStamp>) {
+        if self.room.settled(frame) {
+            self.end_wait_for_room();
+        }
+    }
+
+    /// A tick has the room of the swap chain no frame of the window needs.
+    fn tick_has_room(&self, interval: std::time::Duration) -> bool {
+        self.room.tick_has_room(web_time::Instant::now(), interval)
+    }
+
+    fn tick_settled_notify(&self) {
+        if self.room.tick_settled() {
+            self.end_wait_for_room();
+        }
     }
 
     /// The window's frames wait for the chain's signal from here on, where it has

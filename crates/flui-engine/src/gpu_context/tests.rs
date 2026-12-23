@@ -2098,15 +2098,26 @@ fn a_window_frame_without_a_texture_answers_its_acquisition() {
         );
         assert_eq!(
             target.frames_settled(),
-            0,
+            [],
             "{acquire:?}: a render tells nothing"
         );
-        crate::executor::RasterBackend::frame_not_presented(&mut context, slot);
+        crate::executor::RasterBackend::frame_not_presented(&mut context, slot, drawn_frame());
         assert_eq!(
             target.frames_settled(),
-            1,
+            [Some(drawn_frame())],
             "{acquire:?}: the executor's notice reaches the window's target"
         );
+        let interval = std::time::Duration::from_millis(16);
+        for room in [true, false] {
+            target.answer_ticks(room);
+            assert_eq!(
+                crate::executor::RasterBackend::tick_has_room(&mut context, slot, interval),
+                room,
+                "{acquire:?}: and so does its question before a tick"
+            );
+        }
+        crate::executor::RasterBackend::tick_not_presented(&mut context, slot);
+        assert_eq!(target.ticks_settled(), 1, "{acquire:?}: and its end");
     }
 }
 

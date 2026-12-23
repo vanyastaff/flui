@@ -1857,7 +1857,7 @@ mod cases {
         let window = Rc::downgrade(&session.window);
         session.handler.react_to_frame(move |_| {
             if let Some(window) = window.upgrade() {
-                window.surface_target().frames_settled_notify();
+                window.surface_target().frames_settled_notify(None);
             }
         });
         let delivered = frames(&session);

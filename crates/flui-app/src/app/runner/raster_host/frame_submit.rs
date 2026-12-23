@@ -110,6 +110,12 @@ impl RasterHost {
             snapshot = snapshot.textures(updates);
         }
         let id = slot.slot;
+        // Told before the thread can present the frame. One the send refuses is
+        // over with the wake, which leaves none on the thread.
+        let threaded = placed.executor.inline().is_none();
+        if threaded {
+            slot.surface_target.frame_sent_notify(stamp);
+        }
         let receipt = match placed
             .sender
             .send(RasterCommand::Frame { slot: id, snapshot })
@@ -134,7 +140,7 @@ impl RasterHost {
             key,
             tainted: false,
         };
-        if placed.executor.inline().is_none() {
+        if threaded {
             return Self::queue(placed, address, frame, receipt);
         }
         // The turn runs code that is not ours; its settlements are drained
@@ -204,15 +210,13 @@ impl RasterHost {
         let verdict = match receipt {
             SendOutcome::Replaced(replaced) => {
                 // The replacement inherits the replaced frame's taint, as it
-                // inherits its damage.
-                if slot
-                    .pending
-                    .iter()
-                    .any(|held| held.epoch == replaced && held.tainted)
-                {
-                    frame.tainted = true;
+                // inherits its damage, and presents in its place.
+                if let Some(at) = slot.pending.iter().position(|held| held.epoch == replaced) {
+                    let held = slot.pending.remove(at);
+                    frame.tainted |= held.tainted;
+                    let ended = FrameStamp::new(address, replaced, held.key.generation);
+                    slot.surface_target.frames_settled_notify(Some(ended));
                 }
-                slot.pending.retain(|held| held.epoch != replaced);
                 SubmitVerdict::QueuedReplacing(replaced)
             }
             SendOutcome::Accepted | SendOutcome::Configured(_) | SendOutcome::Unconfigured => {
@@ -657,7 +661,10 @@ impl RasterHost {
     /// a raster thread: every frame it delivered has presented or never will,
     /// which its host is told (`SurfaceTarget::frames_settled_notify`).
     #[cfg_attr(
-        any(target_os = "android", target_os = "ios", target_arch = "wasm32"),
+        any(
+            target_arch = "wasm32",
+            all(not(test), any(target_os = "android", target_os = "ios"))
+        ),
         expect(dead_code, reason = "only the desktop loop turns a raster thread")
     )]
     pub(crate) fn settled_target(

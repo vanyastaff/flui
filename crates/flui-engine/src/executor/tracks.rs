@@ -11,10 +11,9 @@ use flui_foundation::{MonotonicClock, panic::FirstPanic};
 use flui_layer::{DamageRegion, FullReason, SceneSnapshot, TrackCadence, TrackSettled, TrackTime};
 
 use super::{
-    ExecutorHealth, ExecutorSlot, PresentOutcome, RESET, RasterBackend, RasterExecutor,
-    SlotFailure,
+    ExecutorSlot, PresentOutcome, RESET, RasterBackend, RasterExecutor, SlotFailure,
     draw::{DrawState, Drawn, draw},
-    hold, retire, surface_lost,
+    hold, hold_panic, retire, surface_lost,
 };
 
 /// A frame whose tracks still move, with the tick the slot last drew it at.
@@ -23,20 +22,20 @@ pub(super) struct TrackedScene {
     pub(super) cadence: TrackCadence,
     /// When the scene's last track settles.
     pub(super) settles: TrackTime,
-    /// The tick the slot shows.
-    pub(super) shown: TrackTime,
+    /// The last tick the slot drew, or left to the window's next frame.
+    pub(super) passed: TrackTime,
 }
 
 impl TrackedScene {
-    /// The first tick after the one shown.
+    /// The first tick after the one passed.
     pub(super) const fn next_tick(&self) -> TrackTime {
-        self.cadence.tick_after(self.shown)
+        self.cadence.tick_after(self.passed)
     }
 
-    /// The tick to draw when the clock reads `now`, if it is later than the one shown.
+    /// The tick to draw when the clock reads `now`, if it is later than the one passed.
     fn due(&self, now: TrackTime) -> Option<TrackTime> {
         let tick = self.cadence.tick_at_or_before(now);
-        (tick > self.shown).then_some(tick)
+        (tick > self.passed).then_some(tick)
     }
 }
 
@@ -97,8 +96,8 @@ pub(super) struct Ticked {
     pub(super) drawn: bool,
     /// Whether the tick's draw reached the painter ([`Drawn::painted`]).
     pub(super) rendered: bool,
-    /// Whether the slot's record holds something new for the owner: the settle report, or the
-    /// failure that ended the ticks.
+    /// Whether the slot's record holds something new for the owner: the settle report, or a
+    /// failure of the tick's.
     pub(super) told: bool,
 }
 
@@ -131,7 +130,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
             fault_rebuilds,
             ..
         } = self;
-        if shared.health() == ExecutorHealth::Died {
+        if !shared.work_goes_on() {
             return Ticked::default();
         }
         let Some(slot) = slots.get_mut(index).and_then(Option::as_mut) else {
@@ -139,7 +138,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
         };
         // The scene is the tick's while it draws, and goes back to the slot when no tick is due
         // or a track still moves in what the tick drew.
-        let Some(tracked) = slot.tracked.take() else {
+        let Some(mut tracked) = slot.tracked.take() else {
             return Ticked::default();
         };
         // A slot hidden or configured again since the frame no longer shows it: the owner's
@@ -153,6 +152,28 @@ impl<B: RasterBackend> RasterExecutor<B> {
             slot.tracked = Some(tracked);
             return Ticked::default();
         };
+        // A tick takes room in the window's swap chain that its next frame may need. The one the
+        // tracks settle at is drawn whatever the answer: the owner is told of it. An executor on
+        // the owner's thread draws a tick in a frame of the window's.
+        let asks = shared.is_threaded() && at < tracked.settles;
+        if asks {
+            let interval = tracked.cadence.interval();
+            let mut caught = FirstPanic::new();
+            let Some(room) = caught.contain(|| backend.tick_has_room(slot.id, interval)) else {
+                hold_panic(&slot.inbox, caught, first);
+                slot.owe_full(RESET);
+                retire(Some(tracked.frame), None, first);
+                return Ticked {
+                    told: true,
+                    ..Ticked::default()
+                };
+            };
+            if !room {
+                tracked.passed = at;
+                slot.tracked = Some(tracked);
+                return Ticked::default();
+            }
+        }
         let damage = DamageRegion::Full(slot.full_redraw.unwrap_or(FullReason::TrackSampled));
         let state = DrawState {
             shared,
@@ -165,11 +186,24 @@ impl<B: RasterBackend> RasterExecutor<B> {
             Ok((outcome, None))
         });
         let rendered = drawn.painted();
+        let unshown = !matches!(
+            drawn,
+            Drawn::Shown {
+                outcome: PresentOutcome::Presented,
+                ..
+            }
+        );
+        let mut caught = FirstPanic::new();
+        if asks && unshown {
+            caught.contain(|| backend.tick_not_presented(slot.id));
+        }
         // The draw's own failure is held first, a later backend call's after it.
-        let ticked = Self::settle_tick(slot, tracked, drawn, at, rendered, first);
+        let mut ticked = Self::settle_tick(slot, tracked, drawn, at, rendered, first);
+        ticked.told |= after.is_some() || caught.is_held();
         if let Some(payload) = after {
             hold(&slot.inbox, SlotFailure::Panicked(payload), first);
         }
+        hold_panic(&slot.inbox, caught, first);
         ticked
     }
 
@@ -189,7 +223,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
                 }
                 if at < tracked.settles {
                     slot.tracked = Some(TrackedScene {
-                        shown: at,
+                        passed: at,
                         ..tracked
                     });
                     return Ticked {

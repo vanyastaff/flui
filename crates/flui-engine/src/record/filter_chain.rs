@@ -74,8 +74,8 @@ impl Refusal {
 /// A blur sigma or morphology radius as a filter states it, checked once for
 /// a lone layer filter and for every leaf a chain lowers: finite, not
 /// negative, and an `f32` that keeps a nonzero value nonzero. A device pass
-/// caps what it draws (a morphology at its largest radius, a blur through its
-/// reduced route), so no upper bound is refused here.
+/// caps what it draws (a morphology at its largest radius, a blur at its
+/// largest sigma), so no upper bound is refused here.
 pub(crate) fn stated_length(value: f64) -> Result<f64, GeometryError> {
     if !value.is_finite() {
         return Err(GeometryError::NonFinite {

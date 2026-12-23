@@ -288,16 +288,6 @@ pub(super) fn a_backdrop_chain_reduces_only_its_last_blur(renderer: &HeadlessRen
         ]))
     };
     let sigma = 30.0;
-    assert!(
-        crate::filters::blur::blur_ends_reduced(
-            sigma as f32,
-            sigma as f32,
-            TileMode::Decal,
-            (SIDE, SIDE),
-            crate::filters::blur::BlurTerminal::Reduced,
-        ),
-        "a blur of {sigma} over the surface takes the reduced route"
-    );
     let last = capture(
         renderer,
         &as_backdrop(ImageFilter::Compose(vec![swap(), ImageFilter::blur(sigma)])),
@@ -363,10 +353,11 @@ pub(super) fn moving_steps_draw_on_the_backdrop_as_on_the_layer(renderer: &Headl
     }
 }
 
-/// A transform step whose source lies wholly past the attachment carries
-/// nothing, and a colour step after it that colours transparency still
-/// draws over the whole output, on the backdrop as on the layer.
-pub(super) fn a_flooding_step_after_an_empty_transform_still_draws(renderer: &HeadlessRenderer) {
+/// A colour step that colours transparency draws over all that is asked of
+/// it, on the backdrop as on the layer: after transforms whose source lies
+/// wholly past the attachment, which carry nothing, after a blur, and before
+/// a step that reads past the output.
+pub(super) fn a_flooding_step_draws_all_that_is_asked_of_it(renderer: &HeadlessRenderer) {
     let away = || ImageFilter::Transform {
         transform: ImageTransform::try_new(1.0, 0.0, 0.0, 1.0, 1000.0, 1000.0)
             .expect("an invertible translation"),
@@ -384,6 +375,11 @@ pub(super) fn a_flooding_step_after_an_empty_transform_still_draws(renderer: &He
         let table: [u8; 1024] = std::array::from_fn(|at| [255, 0, 0, 255][at % 4]);
         flui_painting::paint::ColorLut::try_from_1d_rgba8(table).expect("a 256-entry table")
     };
+    let shift = || ImageFilter::Transform {
+        transform: ImageTransform::try_new(1.0, 0.0, 0.0, 1.0, 9.0, 0.0)
+            .expect("an invertible translation"),
+        sampling: ImageSampling::Linear,
+    };
     for (case, step) in [
         ("matrix", ImageFilter::Matrix(flood)),
         ("lut", ImageFilter::ColorLut(red_lut)),
@@ -392,16 +388,24 @@ pub(super) fn a_flooding_step_after_an_empty_transform_still_draws(renderer: &He
             ("backdrop", as_backdrop as fn(ImageFilter) -> LayerTree),
             ("layer", as_layer),
         ] {
-            let drawn = capture(
-                renderer,
-                &scene(ImageFilter::Compose(vec![away(), step.clone()])),
-            );
-            for (x, y) in [(2, 2), (32, 32), (61, 40)] {
-                assert_eq!(
-                    pixel(&drawn, x, y),
-                    [255, 0, 0, 255],
-                    "{case} on the {path} at ({x}, {y})"
-                );
+            for before in [
+                vec![],
+                vec![away()],
+                vec![away(), away()],
+                vec![ImageFilter::blur(1.0)],
+            ] {
+                for after in [vec![], vec![ImageFilter::blur(6.0)], vec![shift()]] {
+                    let chain = [before.clone(), vec![step.clone()], after].concat();
+                    let name = format!("{chain:?}");
+                    let drawn = capture(renderer, &scene(ImageFilter::Compose(chain)));
+                    for (x, y) in [(0, 0), (2, 2), (32, 32), (61, 40), (SIDE - 1, SIDE - 1)] {
+                        assert_eq!(
+                            pixel(&drawn, x, y),
+                            [255, 0, 0, 255],
+                            "{case} on the {path} at ({x}, {y}): {name}"
+                        );
+                    }
+                }
             }
         }
     }
@@ -416,7 +420,9 @@ pub(super) mod oracle {
     use std::sync::Arc;
 
     use flui_foundation::geometry::{Matrix4, Rect};
-    use flui_painting::paint::{BlendMode, ColorMatrix, ImageFilter};
+    use flui_painting::paint::{BlendMode, ColorMatrix, ImageFilter, TileMode};
+
+    use crate::tests::gaussian;
 
     const EXTENT: u32 = 48;
 
@@ -494,32 +500,22 @@ pub(super) mod oracle {
         if sigma <= 0.0 {
             return texels.to_vec();
         }
-        let kernel = ImageFilter::blur_kernel_sigma(sigma);
-        let radius = ImageFilter::blur_kernel_radius(sigma) as i64;
-        let extent = i64::from(EXTENT);
-        let mut out = Vec::with_capacity(texels.len());
-        for y in 0..extent {
-            for x in 0..extent {
-                let mut sum = [0.0_f64; 4];
-                let mut weights = 0.0;
-                for offset in -radius..=radius {
-                    let weight = (-0.5 * (offset * offset) as f64 / (kernel * kernel)).exp();
-                    weights += weight;
-                    let (sx, sy) = if axis == 0 {
-                        (x + offset, y)
-                    } else {
-                        (x, y + offset)
-                    };
-                    if (0..extent).contains(&sx) && (0..extent).contains(&sy) {
-                        let texel = texels[(sy * extent + sx) as usize];
-                        for channel in 0..4 {
-                            sum[channel] += weight * f64::from(texel[channel]);
-                        }
-                    }
+        let extent = EXTENT as usize;
+        let mut out = texels.to_vec();
+        for across in 0..extent {
+            let at = |along: usize| match axis {
+                0 => across * extent + along,
+                _ => along * extent + across,
+            };
+            for channel in 0..4 {
+                let line: Vec<f64> = (0..extent)
+                    .map(|along| f64::from(texels[at(along)][channel]))
+                    .collect();
+                for along in 0..extent {
+                    out[at(along)][channel] =
+                        gaussian::blurred(&line, TileMode::Decal, sigma, along as i64).round()
+                            as u8;
                 }
-                out.push(std::array::from_fn(|channel| {
-                    (sum[channel] / weights).round().clamp(0.0, 255.0) as u8
-                }));
             }
         }
         out

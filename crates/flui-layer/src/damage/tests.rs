@@ -519,11 +519,11 @@ fn damage_meeting_a_foreground_blur_takes_its_footprint() {
         "damage away from the blur stays small"
     );
     differ.diff(&build(&moving, Offset::new(150.0, 120.0)), SURFACE);
-    // The blur's footprint: its child grown by the kernel's radius,
-    // `ceil(3 x blur_kernel_sigma(4))` = 13.
+    // The blur's footprint: its child grown by the reach of sigma 4,
+    // `BlurAxis::reach`: one halving and 6 of its texels, 2 x 6 + 3 = 15.
     assert_eq!(
         partial(differ.diff(&build(&moving, Offset::new(150.0, 124.0)), SURFACE)),
-        covering(87.0, 87.0, 163.0, 163.0)
+        covering(85.0, 85.0, 165.0, 165.0)
     );
 }
 
@@ -567,9 +567,8 @@ fn a_foreground_transforms_footprint_follows_its_moved_content() {
 }
 
 /// Under a shrinking transform a foreground blur's footprint still reaches
-/// the renderer's kernel half-width in physical pixels, three of
-/// `ImageFilter::blur_kernel_sigma(sigma)`, which there exceeds three sigma
-/// scaled down.
+/// the renderer's kernel in physical pixels, `BlurAxis::reach`, which there
+/// exceeds three sigma scaled down.
 #[test]
 fn a_shrunk_blurs_footprint_reaches_the_renderers_kernel() {
     let (root, blurred) = (ContentToken::mint(), ContentToken::mint());
@@ -590,11 +589,11 @@ fn a_shrunk_blurs_footprint_reaches_the_renderers_kernel() {
     let moving = ContentToken::mint();
     let mut differ = LayerDiffer::default();
     differ.diff(&build(&moving, Offset::new(158.0, 120.0)), SURFACE);
-    // 25 px of kernel past the device rect, `ceil(3 x blur_kernel_sigma(8))`,
-    // not 3 x 8 x 0.25 = 6.
+    // The reach of sigma 8 past the device rect, two halvings and 6 of their
+    // texels, 4 x 6 + 9 = 33, not 3 x 8 x 0.25 = 6.
     assert_eq!(
         partial(differ.diff(&build(&moving, Offset::new(158.0, 124.0)), SURFACE)),
-        covering(75.0, 75.0, 175.0, 175.0)
+        covering(67.0, 67.0, 183.0, 183.0)
     );
 }
 

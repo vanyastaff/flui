@@ -100,8 +100,9 @@ impl fmt::Debug for SlotFailure {
 pub struct SlotStatus {
     /// Where the slot is in its life.
     pub phase: SlotPhase,
-    /// Frames accepted and not settled yet. The slot carries the count for the
-    /// owner's in-flight gate; no production gate reads it yet.
+    /// Frames accepted and not settled yet: none, and
+    /// [`ExecutorHandle::await_frames`](crate::ExecutorHandle::await_frames)
+    /// returns.
     pub in_flight: u32,
     /// Settlements written and not drained yet.
     pub undrained: usize,

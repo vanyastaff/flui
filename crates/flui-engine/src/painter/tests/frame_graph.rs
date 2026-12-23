@@ -262,16 +262,31 @@ fn an_intermediate_is_stored_only_for_a_later_reader() {
 }
 
 /// The bar of the frame lowering: a chain of four stages (the 2D content of a
-/// filter's input, a blur, a dilation and a colour matrix) declares six
-/// textures of one size and binds two, a third of their bytes; a second chain
-/// of that size beside it binds nothing more, and a filter over a path shadow
-/// after them binds less than it declares.
+/// filter's input, a blur, a dilation and a colour matrix) declares five
+/// textures of its frame's size and binds two of them, and one of the few
+/// rows the blur's pass down reads, for less than half of the declared bytes;
+/// a second chain of that size beside it binds nothing more, and a filter
+/// over a path shadow after them binds less than it declares.
 #[test]
-fn whole_frame_aliasing_binds_a_third_of_a_chains_declared_bytes() {
-    let (mut one, _items) = lowered(|painter| chained_rect(painter, 16.0));
+fn whole_frame_aliasing_binds_under_half_of_a_chains_declared_bytes() {
+    let (mut one, items) = lowered(|painter| chained_rect(painter, 16.0));
+    let [DrawItem::Filter(filter)] = items.as_slice() else {
+        panic!("one filter recorded");
+    };
+    let frame = 4 * u64::from(filter.fb_dim.0) * u64::from(filter.fb_dim.1);
     let (declared, bound) = transient_bytes(one.replay_resources.frame_graph().graph());
     eprintln!("one chain: {declared} bytes declared, {bound} bytes bound");
-    assert_eq!(bound * 3, declared, "six textures of one size in two slots");
+    let rows = declared - 5 * frame;
+    assert!(
+        rows < frame,
+        "the blur's pass across writes the rows it needs"
+    );
+    assert_eq!(
+        bound,
+        2 * frame + rows,
+        "five textures of one size in two slots"
+    );
+    assert!(bound * 2 < declared, "{bound} of {declared} bytes");
     one.release_frame_graph_for_test();
 
     let (mut two, _items) = lowered(|painter| {
@@ -639,7 +654,8 @@ fn texture_bytes(graph: &crate::graph::RenderGraph, texture: TextureHandle) -> u
 /// slots were bound for the whole frame, and the layer's content, the
 /// backdrop's copy and each of its blur targets were pool textures live
 /// together while the backdrop composited; on the frame graph the backdrop's
-/// textures alias the filter's.
+/// textures alias the filter's: the blurred rect is 33 px a side so that its
+/// copy, 9 px of reach wider on each, is the filter's frame of 51.
 #[test]
 fn a_layer_over_a_backdrop_and_an_image_filter_binds_less_than_the_pool_path() {
     let (mut alone, alone_items) = lowered(|painter| chained_rect(painter, 24.0));
@@ -656,7 +672,7 @@ fn a_layer_over_a_backdrop_and_an_image_filter_binds_less_than_the_pool_path() {
         painter.draw_rect(bounds, &Paint::fill(Color::rgba(40, 200, 40, 255)));
         painter
             .record_backdrop_filter(
-                Rect::from_xywh(16.0, 16.0, 40.0, 40.0),
+                Rect::from_xywh(18.0, 18.0, 33.0, 33.0),
                 &flui_painting::paint::ImageFilter::blur(3.0),
                 BlendMode::SrcOver,
                 None,

@@ -878,7 +878,7 @@ consecutive versions. The patch damage must cover the diff damage.
   `the_candidate_table_stays_bounded`, `stable_keys_are_admitted_under_churn`,
   `a_cached_chunk_replays_the_command_stream_it_recorded`
   (ADR-0006 §6), `a_chunk_moved_by_whole_pixels_hits_the_recording_cache`,
-  `an_atlas_reset_misses_the_recordings_that_name_its_texels`, `the_renderer_kernel_stays_inside_read_closure`,
+  `an_atlas_reset_misses_the_recordings_that_name_its_texels`, `a_blurs_reach_stays_inside_its_read_closure`,
   `a_base_mismatch_renders_full`,
   `a_raster_panic_renders_the_next_frame_in_full`, and the readback row
   `region_frames_match_a_full_frame`, whose two damaged rects sit in opposite corners with

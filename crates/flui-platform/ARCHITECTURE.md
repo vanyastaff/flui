@@ -403,6 +403,17 @@ this one path (ADR-0151 §9).
   frame shown would draw nothing where the tree did not change, and leave
   the exposed part showing what lay there before. A host whose compositor
   keeps the window's last frame never sets it.
+- **A frame request says when the user's drag waits for it.**
+  `FrameRequest::resize_step` is set by the Win32 host, whose window has its
+  new size before anything is drawn for it and takes the next one once the
+  request returns (ADR-0504).
+- **A surface target hears of a frame twice.** `frame_sent_notify` on the
+  window's thread as a frame goes to a raster thread, then `pre_present_notify`
+  as it presents or `frames_settled_notify` where it does not, each with the
+  frame's stamp, so a host counts the room of its swap chain for frames on
+  their way too (ADR-0495 §2). `tick_has_room` asks it before the thread draws
+  a tick of an animation with no frame of the window's, and
+  `tick_settled_notify` tells of one that had room and presents nothing.
 
 ## Mapping decisions
 

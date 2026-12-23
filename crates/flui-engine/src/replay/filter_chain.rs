@@ -6,7 +6,7 @@ use flui_foundation::geometry::Rect;
 
 use crate::{
     filters::{
-        blur::{BlurEncoder, BlurTerminal, apply_blur_with_terminal},
+        blur::{BlurEncoder, apply_blur},
         color_matrix::apply_color_matrix,
         lut::{LutGpuEnv, apply_lut},
         morphology::apply_morphology,
@@ -14,32 +14,27 @@ use crate::{
         resample::apply_resample,
     },
     graph::PassTarget,
-    record::command_ir::{FilterFrame, ImageFilterPass},
+    record::{
+        blur_plan::{BlurPlan, Texels},
+        command_ir::{ChainStep, ImageFilterPass},
+    },
     replay::ReplayContext,
 };
 
-/// What one pass of a chain reads and writes.
+/// One pass of a chain and what it draws with.
 #[derive(Clone, Copy)]
-pub(crate) struct Step<'a> {
-    /// The pass.
-    pub(crate) pass: &'a ImageFilterPass,
-    /// The texture the pass before it wrote, over `input`.
+pub(crate) struct Pass<'a> {
+    /// What it does.
+    pub(crate) filter: &'a ImageFilterPass,
+    /// What it reads and writes, in root pixels.
+    pub(crate) step: ChainStep,
+    /// The texture the pass before it wrote, over `step.input`.
     pub(crate) source: &'a wgpu::TextureView,
-    /// Where the source holds content, in root pixels: a kernel's `Decal`
-    /// edge turns transparent past it and its `Clamp` edge repeats it, and a
-    /// resample reads transparency a filter reach past it.
-    pub(crate) support: Rect<f64>,
     /// Unclipped node content bounds in root pixels, for `ImageFilter::Program`
     /// `uv` normalisation and output restriction (ADR-0467 §2).
     pub(crate) content_bounds: Rect<f64>,
-    /// The frame the source covers.
-    pub(crate) input: FilterFrame,
-    /// The frame the pass writes: `input` unless the pass moves its content.
-    pub(crate) output: FilterFrame,
     /// The targets the frame graph bound to the pass, in its order.
     pub(crate) targets: &'a [PassTarget],
-    /// The resolution a blur's last pass writes.
-    pub(crate) terminal: BlurTerminal,
 }
 
 /// The GPU borrows a chain step encodes through.
@@ -48,18 +43,22 @@ pub(crate) struct Gpu<'a> {
     pub(crate) viewport_bind_group: &'a wgpu::BindGroup,
 }
 
-/// Encodes `step`. Returns `false` if a program pass failed closed (ADR-0467 §3).
-/// The match has no `_` arm: a new pass kind fails to compile until it has an encoding.
-pub(crate) fn apply(step: Step<'_>, gpu: Gpu<'_>) -> bool {
-    let Step {
-        pass,
+/// Encodes `pass` and returns the texels its last target holds, `None` if a
+/// program pass failed closed (ADR-0467 §3). The match has no `_` arm: a new
+/// pass kind fails to compile until it has an encoding.
+pub(crate) fn apply(pass: Pass<'_>, gpu: Gpu<'_>) -> Option<Texels> {
+    let Pass {
+        filter,
+        step,
         source,
-        support,
         content_bounds,
+        targets,
+    } = pass;
+    let ChainStep {
+        support,
         input,
         output,
-        targets,
-        terminal,
+        ..
     } = step;
     let Gpu {
         ctx:
@@ -93,8 +92,8 @@ pub(crate) fn apply(step: Step<'_>, gpu: Gpu<'_>) -> bool {
         glam::DVec2::new(input.origin.x as f64, input.origin.y as f64),
         glam::DVec2::new(output.origin.x as f64, output.origin.y as f64),
     );
-    match pass {
-        ImageFilterPass::Identity => true,
+    match filter {
+        ImageFilterPass::Identity => {}
         ImageFilterPass::Morph { radius, op } => {
             apply_morphology(
                 *radius,
@@ -109,7 +108,6 @@ pub(crate) fn apply(step: Step<'_>, gpu: Gpu<'_>) -> bool {
                 device,
                 encoder,
             );
-            true
         }
         ImageFilterPass::Blur {
             sigma_x,
@@ -117,16 +115,16 @@ pub(crate) fn apply(step: Step<'_>, gpu: Gpu<'_>) -> bool {
             tile_mode,
         } => {
             let (uniform_pool, profiler) = resources.pools_mut();
-            apply_blur_with_terminal(
-                *sigma_x,
-                *sigma_y,
+            let plan = BlurPlan::new(
+                [*sigma_x, *sigma_y],
                 *tile_mode,
+                &step,
+                device.limits().max_texture_dimension_2d,
+            );
+            return Some(apply_blur(
+                &plan,
                 source,
-                support,
-                input.origin,
-                input.dim,
                 targets,
-                terminal,
                 BlurEncoder {
                     pipeline: &pipelines.filters().blur,
                     uniform_pool,
@@ -134,8 +132,7 @@ pub(crate) fn apply(step: Step<'_>, gpu: Gpu<'_>) -> bool {
                     device,
                     encoder,
                 },
-            );
-            true
+            ));
         }
         ImageFilterPass::Lut(lut) => {
             apply_lut(
@@ -151,7 +148,6 @@ pub(crate) fn apply(step: Step<'_>, gpu: Gpu<'_>) -> bool {
                     encoder,
                 },
             );
-            true
         }
         ImageFilterPass::ColorMatrix(matrix) => {
             apply_color_matrix(
@@ -163,7 +159,6 @@ pub(crate) fn apply(step: Step<'_>, gpu: Gpu<'_>) -> bool {
                 device,
                 encoder,
             );
-            true
         }
         ImageFilterPass::Projective(pass) => {
             apply_resample(
@@ -178,7 +173,6 @@ pub(crate) fn apply(step: Step<'_>, gpu: Gpu<'_>) -> bool {
                 device,
                 encoder,
             );
-            true
         }
         ImageFilterPass::Resample { map, filter } => {
             let texel_map = glam::DAffine2::from_translation(-origins.0)
@@ -196,21 +190,25 @@ pub(crate) fn apply(step: Step<'_>, gpu: Gpu<'_>) -> bool {
                 device,
                 encoder,
             );
-            true
         }
-        ImageFilterPass::Program(pass) => apply_program_filter(
-            pass,
-            source,
-            support,
-            content_bounds,
-            input,
-            output,
-            &targets[0],
-            pipelines.fragment_programs_on(device),
-            resources,
-            device,
-            encoder,
-            viewport_bind_group,
-        ),
+        ImageFilterPass::Program(pass) => {
+            if !apply_program_filter(
+                pass,
+                source,
+                support,
+                content_bounds,
+                input,
+                output,
+                &targets[0],
+                pipelines.fragment_programs_on(device),
+                resources,
+                device,
+                encoder,
+                viewport_bind_group,
+            ) {
+                return None;
+            }
+        }
     }
+    Some(Texels::of(output))
 }

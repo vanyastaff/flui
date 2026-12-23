@@ -5,7 +5,7 @@
 
 use flui_foundation::geometry::{Matrix4, Rect};
 use flui_layer::{BackdropFilterLayer, Closure, ImageFilterLayer, Layer, read_closure};
-use flui_painting::paint::{BlendMode, ImageFilter, MAX_MORPHOLOGY_RADIUS, TileMode};
+use flui_painting::paint::{BlendMode, BlurAxis, ImageFilter, MAX_MORPHOLOGY_RADIUS, TileMode};
 
 const BOUNDS: Rect<f64> = Rect::from_ltrb(100.0, 100.0, 150.0, 150.0);
 
@@ -15,8 +15,8 @@ fn closure_of(layer: Layer) -> Closure {
 
 /// A backdrop blur reads the backdrop its kernel's reach around its bounds
 /// and addresses its tile mode at the edge of that read, so every tile mode
-/// reads what a `Decal` blur reads: the 13-texel kernel of sigma 4 and the
-/// pixel its taps round into.
+/// reads what a `Decal` blur reads: `BlurAxis::reach` and the pixel its
+/// output edge rounds into.
 #[test]
 fn a_backdrop_blur_reads_its_kernels_reach_in_every_tile_mode() {
     for mode in [
@@ -33,7 +33,7 @@ fn a_backdrop_blur_reads_its_kernels_reach_in_every_tile_mode() {
         assert_eq!(
             closure,
             Closure::Bounded {
-                reads: BOUNDS.expand(ImageFilter::blur_kernel_radius(4.0) + 1.0),
+                reads: BOUNDS.expand(BlurAxis::of(4.0).reach() + 1.0),
                 writes: BOUNDS,
             },
             "{mode:?}"
@@ -61,7 +61,7 @@ fn a_layers_tiled_blur_fills_its_demand() {
         panic!("a Decal blur's closure is bounded");
     };
     assert!(
-        writes.contains_rect(&BOUNDS.expand(ImageFilter::blur_kernel_radius(4.0))),
+        writes.contains_rect(&BOUNDS.expand(BlurAxis::of(4.0).reach())),
         "{writes:?}"
     );
 }

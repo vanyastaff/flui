@@ -166,7 +166,7 @@ impl GpuResources {
         let texture_cache = TextureCache::new(device.clone(), queue, mipmaps);
         let external_texture_registry = ExternalTextureRegistry::new(&domain);
         let sample_attachments = sample_attachments::SampleAttachments::new(Arc::clone(&device));
-        let layer_texture_pool = TexturePool::with_capacity(device, 16);
+        let layer_texture_pool = TexturePool::with_capacity(device, texture_pool::MAX_IDLE);
 
         Self {
             domain,

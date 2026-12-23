@@ -178,7 +178,7 @@ changes pixels under a transparent source damages the whole surface. The damage 
 over every effect's `read_closure` (`src/damage/closure.rs`, ADR-0304 §6) with `close_over`: a
 backdrop filter reads its bounds grown by the kernel's reach in every tile mode, since it addresses its
 tile mode at the edge of that read (the larger of its local reach scaled by the transform and the
-renderer's physical-pixel growth, `ImageFilter::blur_renderer_reach` for a blur) and
+renderer's physical-pixel growth, `BlurAxis::reach` for a blur) and
 writes its bounds; a foreground image filter reads and writes its children's extents moved or
 grown the same way, since the engine composites its whole output; a layer's blur whose tile mode
 is not `Decal`, which fills its whole demand, and a colour or image filter that
