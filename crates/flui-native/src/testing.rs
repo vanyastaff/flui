@@ -68,9 +68,12 @@ pub mod foreign_bytes;
 /// The `docs/gaps.md` entry a scenario fails as, and the known-failure assertion.
 #[cfg(any(test, feature = "testing"))]
 pub mod gap;
-/// The request-per-thread HTTP client's scripted stack.
+/// The blocking HTTP client's scripted stack.
 #[cfg(test)]
 pub(crate) mod http;
+/// A loopback server for the HTTP clients over a real stack.
+#[cfg(all(test, any(ureq_host, target_os = "windows", target_os = "macos")))]
+pub(crate) mod http_server;
 #[cfg(any(test, feature = "testing"))]
 pub mod keyboard_layout;
 /// How a unit test counts the log lines a host writes.

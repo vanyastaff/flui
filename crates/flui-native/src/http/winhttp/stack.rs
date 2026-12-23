@@ -9,45 +9,54 @@
 
 use std::sync::{Arc, OnceLock};
 
-use flui_platform::http::{HttpError, HttpRequest, StatusCode};
+use flui_platform::http::{HttpError, HttpRequest, RequestBody, StatusCode};
 use windows::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, GetLastError};
 use windows::Win32::Networking::WinHttp::{
-    URL_COMPONENTS, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_ASYNC_RESULT,
+    WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_ASYNC_RESULT,
+    WINHTTP_AUTOLOGON_SECURITY_LEVEL_HIGH, WINHTTP_AUTOLOGON_SECURITY_LEVEL_PROXY_ONLY,
     WINHTTP_CALLBACK_FLAG_HEADERS_AVAILABLE, WINHTTP_CALLBACK_FLAG_READ_COMPLETE,
     WINHTTP_CALLBACK_FLAG_REQUEST_ERROR, WINHTTP_CALLBACK_FLAG_SECURE_FAILURE,
     WINHTTP_CALLBACK_FLAG_SENDREQUEST_COMPLETE, WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING,
     WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE, WINHTTP_CALLBACK_STATUS_READ_COMPLETE,
     WINHTTP_CALLBACK_STATUS_REQUEST_ERROR, WINHTTP_CALLBACK_STATUS_SECURE_FAILURE,
-    WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE, WINHTTP_FLAG_ASYNC, WINHTTP_FLAG_SECURE,
-    WINHTTP_INTERNET_SCHEME_HTTPS, WINHTTP_OPEN_REQUEST_FLAGS, WINHTTP_OPTION_CONTEXT_VALUE,
-    WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL, WINHTTP_PROTOCOL_FLAG_HTTP2, WINHTTP_QUERY_FLAG_NUMBER,
-    WINHTTP_QUERY_RAW_HEADERS_CRLF, WINHTTP_QUERY_STATUS_CODE, WinHttpCloseHandle, WinHttpConnect,
-    WinHttpCrackUrl, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryHeaders, WinHttpReadData,
-    WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetOption, WinHttpSetStatusCallback,
-    WinHttpSetTimeouts,
+    WINHTTP_CALLBACK_STATUS_SENDING_REQUEST, WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE,
+    WINHTTP_DISABLE_COOKIES, WINHTTP_DISABLE_REDIRECTS, WINHTTP_FLAG_ASYNC,
+    WINHTTP_FLAG_ESCAPE_DISABLE, WINHTTP_FLAG_ESCAPE_DISABLE_QUERY, WINHTTP_FLAG_SECURE,
+    WINHTTP_OPTION_AUTOLOGON_POLICY, WINHTTP_OPTION_CONTEXT_VALUE, WINHTTP_OPTION_DISABLE_FEATURE,
+    WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL, WINHTTP_OPTION_HTTP_PROTOCOL_USED,
+    WINHTTP_OPTION_MAX_CONNS_PER_SERVER, WINHTTP_OPTION_RECEIVE_RESPONSE_TIMEOUT,
+    WINHTTP_PROTOCOL_FLAG_HTTP2, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_RAW_HEADERS_CRLF,
+    WINHTTP_QUERY_STATUS_CODE, WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest,
+    WinHttpQueryHeaders, WinHttpQueryOption, WinHttpReadData, WinHttpReceiveResponse,
+    WinHttpSendRequest, WinHttpSetOption, WinHttpSetStatusCallback, WinHttpSetTimeouts,
 };
-use windows::core::{PCWSTR, PWSTR};
+use windows::core::PCWSTR;
 
 use super::gate::{Gate, Outcome};
-use super::wire::{self, Stage};
-use crate::http::blocking::{Abort, Connection, Head, Stack};
+use super::wire;
+use crate::http::blocking::coding::Decodes;
+use crate::http::blocking::{Abort, Connection, Head, Stack, Upload};
 use crate::owner::panic_boundary::{AfterPanic, os_entry};
 
-/// How long a connection may take to open, a send to go out, and a read to
-/// answer.
-const TIMEOUT_MS: i32 = 30_000;
+/// No time limit: the client counts the server's silence, and an abort closes
+/// the handle under any wait.
+const NO_LIMIT: u32 = u32::MAX;
+
+/// The connections one HTTP/1.1 server is opened, as a browser opens them.
+const CONNECTIONS: u32 = 6;
 
 /// The size of each body read.
 const READ_BUFFER: usize = 16 * 1024;
 
-/// What the status callback hears of a request: its operations' ends, a
-/// failed secure check, and its handle's last notification.
+/// What the status callback hears of a request: that it goes out, its
+/// operations' ends, a failed secure check, and its handle's last notification.
 const NOTIFICATIONS: u32 = WINHTTP_CALLBACK_FLAG_SENDREQUEST_COMPLETE
     | WINHTTP_CALLBACK_FLAG_HEADERS_AVAILABLE
     | WINHTTP_CALLBACK_FLAG_READ_COMPLETE
     | WINHTTP_CALLBACK_FLAG_REQUEST_ERROR
     | WINHTTP_CALLBACK_FLAG_SECURE_FAILURE
-    // `WINHTTP_CALLBACK_FLAG_HANDLES` names its own status as its flag.
+    // A status is its own flag; `winhttp.h` names these two in pairs.
+    | WINHTTP_CALLBACK_STATUS_SENDING_REQUEST
     | WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING;
 
 /// `WinHttpSetStatusCallback`'s answer when it failed.
@@ -102,6 +111,19 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
 }
 
+/// Sets the session's or the request's `option`, one that takes a `u32`.
+fn set(handle: *mut core::ffi::c_void, option: u32, value: u32) -> Result<(), u32> {
+    // SAFETY: `handle` is open and the option takes a `u32`.
+    unsafe {
+        WinHttpSetOption(
+            Some(handle.cast_const()),
+            option,
+            Some(&value.to_ne_bytes()),
+        )
+    }
+    .map_err(|error| code(&error))
+}
+
 fn open_session() -> Result<Handle, String> {
     let agent = wide("FLUI");
     // SAFETY: the agent is a live NUL-ended wide string; no proxy names are
@@ -119,48 +141,37 @@ fn open_session() -> Result<Handle, String> {
         return Err(format!("opening a session: WinHTTP error {}", last_error()));
     }
     let session = Handle(raw as usize);
-    // SAFETY: `raw` is the open session.
-    unsafe { WinHttpSetTimeouts(raw, 0, TIMEOUT_MS, TIMEOUT_MS, TIMEOUT_MS) }
+    // SAFETY: `raw` is the open session; 0 is no limit.
+    unsafe { WinHttpSetTimeouts(raw, 0, 0, 0, 0) }
         .map_err(|error| format!("setting the timeouts: WinHTTP error {}", code(&error)))?;
-    let http2 = WINHTTP_PROTOCOL_FLAG_HTTP2.to_ne_bytes();
-    // SAFETY: `raw` is the open session and the option takes a `u32`. A
-    // system without HTTP/2 refuses it and speaks HTTP/1.1.
-    let _ = unsafe {
-        WinHttpSetOption(
-            Some(raw.cast_const()),
-            WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL,
-            Some(&http2),
-        )
-    };
+    for (what, option, value) in [
+        // Of its own, and not among the four above.
+        (
+            "setting the head's timeout",
+            WINHTTP_OPTION_RECEIVE_RESPONSE_TIMEOUT,
+            NO_LIMIT,
+        ),
+        (
+            "bounding the connections",
+            WINHTTP_OPTION_MAX_CONNS_PER_SERVER,
+            CONNECTIONS,
+        ),
+    ] {
+        set(raw, option, value).map_err(|code| format!("{what}: WinHTTP error {code}"))?;
+    }
+    // A system without HTTP/2 refuses it and speaks HTTP/1.1.
+    let _ = set(
+        raw,
+        WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL,
+        WINHTTP_PROTOCOL_FLAG_HTTP2,
+    );
     Ok(session)
 }
 
-/// The part of `url` (a wide string) WinHTTP's crack pointed at.
-///
-/// # Safety
-///
-/// `at` and `length` are what `WinHttpCrackUrl` set for `url`: null, or a
-/// pointer into `url` with that many code units after it.
-unsafe fn piece(_url: &[u16], at: PWSTR, length: u32) -> &[u16] {
-    if at.is_null() || length == 0 {
-        return &[];
-    }
-    // SAFETY: the caller's contract.
-    unsafe { std::slice::from_raw_parts(at.0, length as usize) }
-}
-
 impl Stack for Sessions {
+    const DECODES: Decodes = Decodes::Client;
+
     fn open(&self, request: &HttpRequest) -> Result<Box<dyn Connection>, HttpError> {
-        let url = request.url.as_str();
-        let invalid = || HttpError::InvalidUrl {
-            url: url.to_owned(),
-        };
-        let scheme = url.split_once("://").map(|(scheme, _)| scheme);
-        if !scheme.is_some_and(|scheme| {
-            scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
-        }) {
-            return Err(invalid());
-        }
         let session = self
             .session
             .get_or_init(open_session)
@@ -168,32 +179,8 @@ impl Stack for Sessions {
             .map_err(|detail| HttpError::Host {
                 detail: detail.clone(),
             })?;
-        let wide_url: Vec<u16> = url.encode_utf16().collect();
-        let mut parts = URL_COMPONENTS {
-            dwStructSize: u32::try_from(size_of::<URL_COMPONENTS>())
-                .expect("BUG: URL_COMPONENTS is a few dozen bytes"),
-            dwHostNameLength: u32::MAX,
-            dwUrlPathLength: u32::MAX,
-            dwExtraInfoLength: u32::MAX,
-            ..URL_COMPONENTS::default()
-        };
-        // SAFETY: `parts` asks for pointers into `wide_url`, which outlives
-        // every use of them below.
-        unsafe { WinHttpCrackUrl(&wide_url, 0, &raw mut parts) }.map_err(|_| invalid())?;
-        // SAFETY: each pointer and length is what the crack set for
-        // `wide_url`.
-        let (host, path, extra) = unsafe {
-            (
-                piece(&wide_url, parts.lpszHostName, parts.dwHostNameLength),
-                piece(&wide_url, parts.lpszUrlPath, parts.dwUrlPathLength),
-                piece(&wide_url, parts.lpszExtraInfo, parts.dwExtraInfoLength),
-            )
-        };
-        if host.is_empty() {
-            return Err(invalid());
-        }
-        let host: Vec<u16> = host.iter().copied().chain([0]).collect();
-        let object = wire::object_name(path, extra);
+        let host = wide(request.url.host());
+        let object = wide(request.url.path_and_query());
         let verb = wide(request.method.as_str());
 
         // SAFETY: the session is open and the host a NUL-ended wide string.
@@ -201,19 +188,19 @@ impl Stack for Sessions {
             WinHttpConnect(
                 session.0 as *mut core::ffi::c_void,
                 PCWSTR(host.as_ptr()),
-                parts.nPort,
+                request.url.port(),
                 0,
             )
         };
         if connect.is_null() {
-            return Err(wire::failure(last_error(), Stage::Open, 0, url));
+            return Err(wire::refused(last_error()));
         }
         let connect = Handle(connect as usize);
-        let flags = if parts.nScheme == WINHTTP_INTERNET_SCHEME_HTTPS {
-            WINHTTP_FLAG_SECURE
-        } else {
-            WINHTTP_OPEN_REQUEST_FLAGS(0)
-        };
+        // `HttpUrl` wrote the object's escapes.
+        let mut flags = WINHTTP_FLAG_ESCAPE_DISABLE | WINHTTP_FLAG_ESCAPE_DISABLE_QUERY;
+        if request.url.is_secure() {
+            flags |= WINHTTP_FLAG_SECURE;
+        }
         // SAFETY: the connection is open, the verb and the object NUL-ended
         // wide strings; no version, referrer or accept types are given.
         let raw = unsafe {
@@ -228,7 +215,7 @@ impl Stack for Sessions {
             )
         };
         if raw.is_null() {
-            return Err(wire::failure(last_error(), Stage::Open, 0, url));
+            return Err(wire::refused(last_error()));
         }
         let exchange = Arc::new(Exchange {
             gate: Gate::new(raw as usize, close),
@@ -237,20 +224,35 @@ impl Stack for Sessions {
             buffer: ReadBuffer::new(),
         });
         let context = Arc::as_ptr(&exchange) as usize;
-        if let Err(failed) = register(raw, context) {
+        if let Err(failed) = sends_as_asked(raw).and_then(|()| register(raw, context)) {
             // No callback is registered, so none hears the close.
             close(raw as usize);
-            return Err(wire::failure(failed, Stage::Open, 0, url));
+            return Err(wire::refused(failed));
         }
         // The callback holds this reference until the handle's last
         // notification gives it back.
         let _ = Arc::into_raw(Arc::clone(&exchange));
         Ok(Box::new(WinHttpConnection {
             exchange,
-            url: url.to_owned(),
             _connect: connect,
         }))
     }
+}
+
+/// Has `request` answer a redirect rather than follow it, neither keep nor
+/// send cookies, and give no server the user's Windows credentials: the client
+/// decides, alike on every host.
+fn sends_as_asked(request: *mut core::ffi::c_void) -> Result<(), u32> {
+    set(
+        request,
+        WINHTTP_OPTION_DISABLE_FEATURE,
+        WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_COOKIES,
+    )?;
+    // A proxy the system names may have them. A system without that level
+    // (before Windows 10 2004) gives them to nobody.
+    let level = |level| set(request, WINHTTP_OPTION_AUTOLOGON_POLICY, level);
+    level(WINHTTP_AUTOLOGON_SECURITY_LEVEL_PROXY_ONLY)
+        .or_else(|_| level(WINHTTP_AUTOLOGON_SECURITY_LEVEL_HIGH))
 }
 
 /// Points `request`'s notifications at the callback with `context`; the
@@ -283,7 +285,7 @@ fn register(request: *mut core::ffi::c_void, context: usize) -> Result<(), u32> 
 struct Exchange {
     gate: Gate,
     headers: Option<Vec<u16>>,
-    body: Vec<u8>,
+    body: RequestBody,
     buffer: ReadBuffer,
 }
 
@@ -324,21 +326,15 @@ impl Abort for Aborter {
 /// One request, used from its own thread.
 struct WinHttpConnection {
     exchange: Arc<Exchange>,
-    url: String,
     /// Closed after the request handle, which keeps it alive until then.
     _connect: Handle,
 }
 
 impl WinHttpConnection {
-    fn ended(&self, stage: Stage, outcome: Outcome) -> Result<u32, HttpError> {
+    fn ended(&self, outcome: Outcome) -> Result<u32, HttpError> {
         match outcome {
             Outcome::Completed(moved) => Ok(moved),
-            Outcome::Failed(code) => Err(wire::failure(
-                code,
-                stage,
-                self.exchange.gate.secure_failure(),
-                &self.url,
-            )),
+            Outcome::Failed(code) => Err(wire::failure(code, self.exchange.gate.secure_failure())),
             Outcome::Aborted => Err(HttpError::Cancelled),
         }
     }
@@ -362,7 +358,7 @@ impl WinHttpConnection {
             .map(|()| status)
             .map_err(|error| code(&error))
         });
-        let status = self.queried(queried)?;
+        let status = answered(queried)?;
         StatusCode::try_new(u16::try_from(status).map_err(|_| HttpError::Protocol {
             detail: format!("status {status}"),
         })?)
@@ -397,15 +393,16 @@ impl WinHttpConnection {
             buffer.truncate(size as usize / 2);
             Ok(buffer)
         });
-        self.queried(queried)
+        answered(queried)
     }
+}
 
-    fn queried<T>(&self, queried: Option<Result<T, u32>>) -> Result<T, HttpError> {
-        match queried {
-            Some(Ok(answer)) => Ok(answer),
-            Some(Err(failed)) => Err(wire::failure(failed, Stage::Send, 0, &self.url)),
-            None => Err(HttpError::Cancelled),
-        }
+/// The answer of a query on the request's handle, or why there is none.
+fn answered<T>(queried: Option<Result<T, u32>>) -> Result<T, HttpError> {
+    match queried {
+        Some(Ok(answer)) => Ok(answer),
+        Some(Err(failed)) => Err(wire::failure(failed, 0)),
+        None => Err(HttpError::Cancelled),
     }
 }
 
@@ -414,14 +411,15 @@ impl Connection for WinHttpConnection {
         Arc::new(Aborter(Arc::clone(&self.exchange)))
     }
 
-    fn send(&mut self) -> Result<Head, HttpError> {
+    fn send(&mut self, upload: &dyn Fn(Upload)) -> Result<Head, HttpError> {
         let exchange = Arc::clone(&self.exchange);
-        let length = u32::try_from(exchange.body.len()).map_err(|_| HttpError::Host {
-            detail: "WinHTTP sends a body of at most 4 GiB".to_owned(),
-        })?;
+        let length =
+            u32::try_from(exchange.body.as_bytes().len()).map_err(|_| HttpError::Host {
+                detail: "WinHTTP sends a body of at most 4 GiB".to_owned(),
+            })?;
         let context = Arc::as_ptr(&exchange) as usize;
-        let sent = exchange.gate.run(|handle| {
-            let body = (length > 0).then_some(exchange.body.as_ptr().cast());
+        let start = |handle| {
+            let body = (length > 0).then_some(exchange.body.as_bytes().as_ptr().cast());
             // SAFETY: the handle is open; the headers and the body live in
             // the exchange, which the callback keeps past the send's end.
             unsafe {
@@ -435,8 +433,13 @@ impl Connection for WinHttpConnection {
                 )
             }
             .map_err(|error| code(&error))
-        });
-        self.ended(Stage::Send, sent)?;
+        };
+        // Named, reached and secured before the first byte goes out.
+        let sent = exchange
+            .gate
+            .run_telling(start, &|| upload(Upload::Started));
+        self.ended(sent)?;
+        upload(Upload::Finished);
         let received = exchange.gate.run(|handle| {
             // SAFETY: the handle is open and its request was sent.
             unsafe {
@@ -444,7 +447,7 @@ impl Connection for WinHttpConnection {
             }
             .map_err(|error| code(&error))
         });
-        self.ended(Stage::Send, received)?;
+        self.ended(received)?;
         Ok(Head {
             status: self.status()?,
             headers: wire::response_headers(&self.raw_headers()?)?,
@@ -468,7 +471,7 @@ impl Connection for WinHttpConnection {
             }
             .map_err(|error| code(&error))
         });
-        let read = self.ended(Stage::Read, read)? as usize;
+        let read = self.ended(read)? as usize;
         if read == 0 {
             return Ok(None);
         }
@@ -478,6 +481,26 @@ impl Connection for WinHttpConnection {
         Ok(Some(
             unsafe { std::slice::from_raw_parts(buffer, read.min(READ_BUFFER)) }.to_vec(),
         ))
+    }
+
+    fn multiplexes(&self) -> bool {
+        let used = self.exchange.gate.call(|handle| {
+            let mut used = 0_u32;
+            let mut size = u32::try_from(size_of::<u32>()).expect("BUG: a u32 is 4 bytes");
+            // SAFETY: the handle is open; the buffer is a `u32` of `size` bytes, as
+            // the option answers.
+            unsafe {
+                WinHttpQueryOption(
+                    handle as *mut core::ffi::c_void,
+                    WINHTTP_OPTION_HTTP_PROTOCOL_USED,
+                    Some((&raw mut used).cast()),
+                    &raw mut size,
+                )
+            }
+            .map(|()| used)
+        });
+        // A system that cannot say speaks HTTP/1.1.
+        matches!(used, Some(Ok(used)) if used & WINHTTP_PROTOCOL_FLAG_HTTP2 != 0)
     }
 }
 
@@ -533,6 +556,7 @@ unsafe fn deliver(context: usize, status: u32, info: *mut core::ffi::c_void, len
         | WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE => {
             gate.complete(Ok(0));
         }
+        WINHTTP_CALLBACK_STATUS_SENDING_REQUEST => gate.advance(),
         WINHTTP_CALLBACK_STATUS_READ_COMPLETE => gate.complete(Ok(length)),
         WINHTTP_CALLBACK_STATUS_REQUEST_ERROR => {
             let code = if !info.is_null()
