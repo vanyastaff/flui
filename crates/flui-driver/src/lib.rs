@@ -45,9 +45,12 @@ mod error;
 mod expect;
 pub mod lane;
 mod launch;
+#[cfg(all(feature = "mcp", any(unix, windows)))]
+pub mod mcp;
 pub mod os_input;
 pub mod pixels;
 pub mod projection;
+pub mod rows;
 pub mod scenario;
 pub mod steps;
 #[cfg(all(feature = "testing", any(unix, windows)))]

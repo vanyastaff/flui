@@ -15,7 +15,7 @@
 - **Base:** `main` @ `0afed8f`.
 - **Names:** the methods, tiers and tools here are spelled as
   [ADR-0403](../../../adr/ADR-0403-a-protocol-method-is-named-for-its-subject-or-its-instrument.md)
-  decides them. The seven hand-written `flui mcp` tool names and the reads of its §6 are not built
+  decides them. The reads of its §6 are not built
   (`docs/gaps.md`).
 
 ## Status
@@ -38,7 +38,7 @@
 | FD14 | macOS lane | done | #2927; `crates/flui-driver/tests/macos_lane.rs`; device runs: `docs/gaps.md` |
 | FD15 | iOS Simulator lane | partly | `crates/flui-driver/tests/ios_simulator_lane.rs`; sends no input (no go on the HID spike) and Simulator runs are owed: `docs/gaps.md` |
 | FD16 | Linux lanes (X11, Wayland) | done | `crates/flui-driver/tests/x11_lane.rs`, `wayland_lane.rs`; device runs: `docs/gaps.md` |
-| FD17 | `flui drive` CLI and `flui mcp` adapter | in progress | ADR-0421 §1–§2 (window leases) built; `flui drive <group> <member>` and `flui drive call` built (`crates/flui-cli/src/commands/drive/`), without `flui drive session`, `launch` and `trace`; `flui mcp` is still the hand-written server (`docs/gaps.md`, ADR-0421) |
+| FD17 | `flui drive` CLI and `flui mcp` adapter | in progress | ADR-0421 §1–§2 (window leases) built; `flui drive <group> <member>` and `flui drive call` built (`crates/flui-cli/src/commands/drive/`), without `flui drive session`, `launch` and `trace`; `flui mcp` serves the adapter (`crates/flui-driver/src/mcp.rs`, `tests/mcp.rs`), whose missing parts `docs/gaps.md` lists under ADR-0421; R16's `boxes` waits for a node's bounds in the window's points, which are surface pixels now |
 | FD18 | Inspector app and `flui inspect` | not started | no `tools/flui-inspector` |
 | FD19 | Gallery suite, deletions, docs | not started | `tools/desktop-mcp` still exists; the old gallery, probes, device checks and `cargo xtask device` went with #1827 |
 | FD20 | Performance: samples, `PerfReport`, budgets, `perf.expect` | partly | protocol types in `crates/flui-protocol/src/perf.rs`; the runtime's part moved to testing-platform TP2; per-target budgets and the driver's `perf.expect` are missing |
@@ -108,11 +108,11 @@ graph LR
   - human and `--json` output, exit codes 0, 1 and 2;
   - `flui drive trace replay|codegen|pack`;
   - the OS-input announcement with its grace period and `--yes`;
-  - `flui mcp` over the `flui-driver` `mcp` feature (`rmcp`), with the 13-tool core set listed by
+  - `flui mcp` over the `flui-driver` `mcp` feature, with the core tier listed by
     default and `--caps control,input,inspect,pixels,record,perf,audit,explore,layout,vision`,
     each tool named for its method (ADR-0403 §7), `isError` errors, snapshot deltas after acts
     and image content for screenshots;
-  - the seven hand-written `flui_*` tools are deleted.
+  - the output directory of recordings, `--allow` and `--keep-text` on `flui mcp`.
 - **Done when:**
   - the record "Open design" below asks for is accepted, and this card states what it decided;
   - coverage tests show every method has a typed subcommand and is reachable as an MCP tool under
@@ -120,8 +120,6 @@ graph LR
   - `tools/list` without `--caps` lists only the core set;
   - an MCP stdio round trip (the client moved from desktop-mcp's `tests/support`) launches a
     headless-capable example, locates, taps and asserts;
-  - `rg` finds no `flui_windows`, `flui_read`, `flui_locate`, `flui_act`, `flui_wait`,
-    `flui_motion` or `flui_reload` outside `docs/adr/`;
   - CLI calls across invocations reuse handles.
 - **Open design.** ADR-0403 names the methods and does not say how a front end whose connection
   can end before its caller's next call serves them. That is one decision record, written
@@ -140,8 +138,8 @@ graph LR
      timeouts are retried and which calls sent again on a new connection, as one rule over the
      runtime, the driver and the CLI, with ADR-0238 §5, ADR-0288 §4 and ADR-0395 §4 restated
      whole? (first read 5; second read 5, 6, 9)
-  3. **A front end that redials.** `flui mcp` dials again inside a call
-     (`crates/flui-cli/src/agent/mcp.rs`). What does it say when the connection that held
+  3. **A front end that redials.** `flui mcp` dials again inside a call.
+     What does it say when the connection that held
      state is gone, from what record of live holds, and how does it keep a reference minted by
      a process that was replaced from naming something else in the next? (first read 1;
      second read 4, 10, 14)
@@ -161,7 +159,7 @@ graph LR
      read 7, 8)
   7. **Hints.** From which facts of a row each MCP hint follows, and that all four are always
      written, since an omitted one reads as true. (first read 5; second read 19)
-  8. **Revisions.** The shipped server speaks the handshake revisions; R29 asks for
+  8. **Revisions.** Clients speak the handshake revisions; R29 asks for
      2026-07-28. Which does the adapter serve, and what does a client of the other get?
      (first read 13)
   9. **Observers.** How many recordings observers may hold beside the driver, and who counts

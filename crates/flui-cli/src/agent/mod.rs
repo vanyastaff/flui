@@ -11,8 +11,8 @@
 //!   environment, and an Android app with them as the launching intent's
 //!   extras, its endpoint an abstract socket that [`forward::AdbForward`]
 //!   carries a loopback port to.
-//! - `flui mcp` ([`mcp`]) serves MCP over stdio and forwards each tool call
-//!   to that endpoint through a [`client::Connection`].
+//! - `flui mcp` and `flui drive` find the app by that file and call it through `flui_driver`;
+//!   what the run itself answers they ask of it ([`run`]).
 //! - `flui record` ([`record`]) connects as an observer and writes a recording
 //!   of the app's input to a file.
 //! - `flui run` without `--agent` creates an unlisted [`Session`] (no file) for a desktop app
@@ -28,9 +28,9 @@ pub(crate) mod build_report;
 pub(crate) mod client;
 pub(crate) mod forward;
 pub(crate) mod listener;
-pub(crate) mod mcp;
 pub(crate) mod record;
 pub(crate) mod reload_outcome;
+pub(crate) mod run;
 pub(crate) mod supervisor;
 pub(crate) mod unwritten;
 
@@ -79,6 +79,15 @@ impl fmt::Display for Endpoint {
         match self {
             Self::Local(address) => f.write_str(address),
             Self::Forwarded(address) => write!(f, "{address} (adb forward)"),
+        }
+    }
+}
+
+impl From<Endpoint> for flui_driver::Endpoint {
+    fn from(endpoint: Endpoint) -> Self {
+        match endpoint {
+            Endpoint::Local(address) => Self::Local(address),
+            Endpoint::Forwarded(address) => Self::Forwarded(address),
         }
     }
 }

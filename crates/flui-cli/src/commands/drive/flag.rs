@@ -15,7 +15,7 @@ use clap::{Arg, ArgAction, ArgGroup, ArgMatches, Command};
 use serde_json::{Map, Value, json};
 
 use super::notation;
-use super::schema::Shape;
+use flui_driver::rows::schema::{Alternative, Property, Shape};
 
 /// What a flag's value is written as.
 #[derive(Debug, Clone)]
@@ -432,7 +432,7 @@ impl Flags {
     }
 
     /// The flags of `property`, inside the object at `within`.
-    fn add(&mut self, property: &super::schema::Property<'_>, within: &[String]) {
+    fn add(&mut self, property: &Property<'_>, within: &[String]) {
         let shape = &property.shape;
         let path: Vec<String> = within
             .iter()
@@ -500,10 +500,10 @@ impl Flags {
         let whole = property.name.replace('_', "-");
         for alternative in shape.alternatives() {
             let (name, value, help) = match alternative {
-                super::schema::Alternative::Word(word, help) => {
+                Alternative::Word(word, help) => {
                     (word, Notation::Constant(Value::from(word)), help)
                 }
-                super::schema::Alternative::Member(member) => {
+                Alternative::Member(member) => {
                     let value = Notation::of(&member.shape);
                     if matches!(value, Notation::Json | Notation::Switch) {
                         continue;

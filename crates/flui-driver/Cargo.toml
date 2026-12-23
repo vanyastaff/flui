@@ -40,6 +40,9 @@ chrome = [
     "dep:ureq",
     "dep:zip",
 ]
+# The MCP server of `flui mcp`: the protocol's methods as tools, a screenshot in base64
+# (ADR-0421 §10).
+mcp = ["dep:base64"]
 
 [dependencies]
 # The wire: the method table, its parameters and outputs, the envelope and the launch contract.
@@ -199,7 +202,7 @@ objc2-core-graphics = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
-flui-driver = { path = ".", features = ["chrome", "headless", "testing", "wayland"] }
+flui-driver = { path = ".", features = ["chrome", "headless", "mcp", "testing", "wayland"] }
 flui-foundation = { workspace = true }
 # `testing::ScriptedPipe` for the test of how a line is written to the app.
 flui-protocol = { workspace = true, features = ["serde", "schemars", "testing"] }

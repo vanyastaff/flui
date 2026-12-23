@@ -173,8 +173,8 @@ impl SocketConnection {
         loop {
             let Some(line) = self.receive(Some(deadline)).map_err(|why| Error::Protocol {
                 message: format!(
-                    "the app closed the connection at the hello ({why}): the token is wrong, or the \
-                     endpoint is not a FLUI agent"
+                    "the app closed the connection at the hello ({why}): the token is wrong, it \
+                     serves as many clients as it can, or the endpoint is not a FLUI agent"
                 ),
             })?
             else {
@@ -263,6 +263,16 @@ impl SocketConnection {
         self.broken = Some(why.clone());
         Err(why)
     }
+
+    /// Keeps the events among the lines already read, so nothing the app sent before is left out,
+    /// and learns of a break they end with.
+    fn keep_events(&mut self) {
+        while let Ok(Some(line)) = self.receive(None) {
+            if let Ok(Heard::Event(event)) = PendingReply::default().hear(line) {
+                self.events.push(event);
+            }
+        }
+    }
 }
 
 impl Transport for SocketConnection {
@@ -281,7 +291,7 @@ impl Transport for SocketConnection {
             let line = match self.receive(Some(deadline)) {
                 Ok(Some(line)) => line,
                 Ok(None) => return Err(super::unanswered(&call)),
-                Err(why) => return Err(Error::process_gone(why, None)),
+                Err(why) => return Err(super::broken_off(&call, why)),
             };
             match awaited.hear(line)? {
                 Heard::Answer(answer) => return answer,
@@ -296,13 +306,13 @@ impl Transport for SocketConnection {
         }
     }
 
+    fn is_open(&mut self) -> bool {
+        self.keep_events();
+        self.broken.is_none()
+    }
+
     fn take_events(&mut self) -> (Vec<Event>, u64) {
-        // Lines already read go to the queue first, so nothing the app sent before is left out.
-        while let Ok(Some(line)) = self.receive(None) {
-            if let Ok(Heard::Event(event)) = PendingReply::default().hear(line) {
-                self.events.push(event);
-            }
-        }
+        self.keep_events();
         self.events.take()
     }
 
