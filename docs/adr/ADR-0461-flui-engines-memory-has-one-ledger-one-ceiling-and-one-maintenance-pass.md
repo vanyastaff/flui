@@ -95,7 +95,7 @@ and not `Sync`.
 
 A holder the painter owns keeps a running count of its bytes by class, added where it makes an
 entry and subtracted where it evicts or drops one, and hands it over through
-`MemoryHolder::report` whenever the ledger measures (`MemoryLedger::measure`: at each chunk
+`MemoryHolder::report` whenever the ledger reads its holders (`MemoryLedger::read`: at each chunk
 boundary, in the pass, and when a report or `memory()` reads it). An object a holder drops, by
 eviction, by its own LRU at insert or by a full pool, goes into the holder's `DroppedBytes`, and
 the report retires those bytes until the last submission the device domain has made completes:
