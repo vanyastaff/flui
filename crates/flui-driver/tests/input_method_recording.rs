@@ -2,7 +2,7 @@
 //!
 //! A debug build of the app journals each lock its window's input method takes on the focused
 //! field's store, and each key let through to it (`flui_native::journal`). The run's trace holds
-//! that journal, so what IBus or Fcitx5 did on this desktop replays on any host: here right after
+//! that journal, so what an input method did on this desktop replays on any host: here right after
 //! the run, and as a checked-in recording in `flui-native`'s
 //! `input_method_recordings_replay_on_the_headless_host`.
 
@@ -62,7 +62,7 @@ impl ReplayTarget for Stores {
 /// in is one of `texts`, in the order the fields were first served.
 ///
 /// With `FLUI_NATIVE_RECORDING_BLESS` set, the recording becomes `flui-native`'s
-/// `<name>.jsonl`, saying it is of `method`.
+/// `<name>.jsonl`, saying it is of `method`: the input method, where it ran and how it was driven.
 pub fn recorded(
     driver: &mut Driver,
     name: &str,
@@ -89,9 +89,7 @@ pub fn recorded(
     let file = window.file.as_deref().expect("a journal with rows");
     let text = std::fs::read(dir.join("native").join(file)).expect("the journal's file");
     let mut recording = NativeRecording::read(&text[..]).expect("the journal reads");
-    recording.header.provenance = Some(format!(
-        "captured from {method} on Xvfb, driven through XTEST"
-    ));
+    recording.header.provenance = Some(format!("captured from {method}"));
     if std::env::var_os("FLUI_NATIVE_RECORDING_BLESS").is_some() {
         let path = Path::new(GOLDENS).join(format!("{name}.jsonl"));
         let out = std::fs::File::create(&path).expect("the recording's file");

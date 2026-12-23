@@ -27,6 +27,7 @@ use flui_foundation::{
     geometry::{DeviceSize, Rect},
     memory::MemoryPressureLevel,
     panic::FirstPanic,
+    sync::CrossThreadMutex,
 };
 use flui_layer::{
     AnnotatedRegionLayer, DamageRect, DamageRegion, FullReason, Layer, LayerTree, Region,
@@ -1306,6 +1307,69 @@ fn a_gpu_fault_streak_retries_then_fails_then_loses_the_device() {
         fresh.status,
         FrameStatus::Retry,
         "a fault of the old device does not count against the new one"
+    );
+}
+
+/// Keeps the text a device log prints of each event's fields: those marked `.public`, since
+/// logcat and Apple's unified log withhold the rest (`flui_log::privacy`).
+struct KeepsPublishedFields(Arc<CrossThreadMutex<Vec<String>>>);
+
+impl tracing::Subscriber for KeepsPublishedFields {
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+
+    fn event(&self, event: &tracing::Event<'_>) {
+        struct Published<'a>(&'a mut Vec<String>);
+        impl tracing::field::Visit for Published<'_> {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                if field.name().ends_with(".public") {
+                    self.0.push(format!("{}={value:?}", field.name()));
+                }
+            }
+        }
+        event.record(&mut Published(&mut self.0.lock()));
+    }
+
+    fn enter(&self, _: &tracing::span::Id) {}
+
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+/// A frame the GPU refused names its cause in a phone's log, which is all a report from a device
+/// has: the fault's kind and the driver's words reach the published fields.
+///
+/// Red-check: log the failed frame's error without `.public` and the log reads `<private>`.
+#[test]
+fn a_device_log_names_why_the_gpu_refused_a_frame() {
+    use flui_foundation::GpuFault;
+
+    let kept = Arc::new(CrossThreadMutex::new(Vec::<String>::new()));
+    tracing::subscriber::with_default(KeepsPublishedFields(Arc::clone(&kept)), || {
+        let mut rig = rig();
+        let at = attached(&mut rig, 1);
+        let refused = settle_one(
+            &mut rig,
+            at,
+            1,
+            Some(ScriptedAnswer::Fail(gpu_error(GpuFault::OutOfMemory))),
+        );
+        assert_eq!(refused.status, FrameStatus::Retry);
+    });
+
+    let cause = gpu_error(GpuFault::OutOfMemory).to_string();
+    let kept = kept.lock();
+    assert!(
+        kept.contains(&format!("error.public={cause}")),
+        "{cause:?} is in {kept:?}"
     );
 }
 

@@ -773,13 +773,30 @@ fn clicks_count_within_the_os_double_click_interval() {
         "inside interval and area"
     );
     assert_eq!(click(&mut contacts, 800, 11.0), Some(3));
+    // Another setting changed, and these were read again as they were.
+    contacts.set_click_settings(Some(click_settings()));
     assert_eq!(
-        click(&mut contacts, 1_400, 11.0),
+        click(&mut contacts, 1_000, 11.0),
+        Some(4),
+        "thresholds that stay keep the run"
+    );
+    let slower = ClickSettings {
+        interval: Duration::from_millis(501),
+        ..click_settings()
+    };
+    contacts.set_click_settings(Some(slower));
+    assert_eq!(
+        click(&mut contacts, 1_010, 11.0),
+        Some(1),
+        "new ones end it"
+    );
+    assert_eq!(
+        click(&mut contacts, 1_600, 11.0),
         Some(1),
         "past the interval"
     );
     assert_eq!(
-        click(&mut contacts, 1_500, 20.0),
+        click(&mut contacts, 1_700, 20.0),
         Some(1),
         "outside the area"
     );

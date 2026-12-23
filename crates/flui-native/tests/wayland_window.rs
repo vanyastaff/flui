@@ -26,7 +26,8 @@ use flui_platform::PlatformInput;
 use flui_platform::WindowFrame;
 use flui_platform::input::pointer::PointerEvent;
 use flui_platform::{
-    PlatformWindow, UnsupportedReason, WindowCapability, WindowCommand, WindowOptions,
+    IconImage, PlatformWindow, UnsupportedReason, WindowCapability, WindowCommand, WindowIcon,
+    WindowOptions,
 };
 use flui_testing::window_commands::AdmitAndApply as _;
 use flui_testing::window_conformance::{self, Readback, WindowFixture};
@@ -873,11 +874,13 @@ mod optional {
         /// `zwlr_foreign_toplevel_manager_v1`, through which another client reads
         /// a window's app id.
         ForeignToplevels,
+        /// `xdg_toplevel_icon_manager_v1`.
+        ToplevelIcon,
     }
 
     impl Optional {
         /// Every subject, which `FLUI_REQUIRE_COMPOSITOR` names from.
-        const ALL: [Self; 7] = [
+        const ALL: [Self; 8] = [
             Self::TwoOutputs,
             Self::Seat,
             Self::XdgActivation,
@@ -885,6 +888,7 @@ mod optional {
             Self::FractionalScale,
             Self::XdgForeign,
             Self::ForeignToplevels,
+            Self::ToplevelIcon,
         ];
 
         /// The subjects `FLUI_REQUIRE_COMPOSITOR`, a comma-separated list,
@@ -920,6 +924,7 @@ mod optional {
                 Self::FractionalScale => "fractional-scale",
                 Self::XdgForeign => "xdg-foreign",
                 Self::ForeignToplevels => "foreign-toplevel",
+                Self::ToplevelIcon => "toplevel-icon",
             }
         }
 
@@ -1610,6 +1615,50 @@ mod optional {
                     .expect("the compositor answers");
                 self.heard.toplevels.clone()
             }
+        }
+    }
+
+    /// A compositor that takes icons (`xdg_toplevel_icon_manager_v1`) keeps
+    /// the window through one of its own, another and none: a picture it
+    /// refuses, by its shape or its buffer, ends the connection. What it draws
+    /// is its shell's, which no client reads. Where it takes none, the command
+    /// is refused at admission as the device's.
+    #[test]
+    fn a_window_keeps_its_connection_through_its_icons() {
+        let case = "a_window_keeps_its_connection_through_its_icons";
+        let Some(platform) = platform(case) else {
+            return;
+        };
+        let fixture = WaylandFixture::open(platform, "a window with an icon");
+        let capabilities = fixture.window.state().capabilities;
+        let picture = |side: u16, pixel: [u8; 4]| {
+            let pixels = pixel.repeat(usize::from(side).pow(2));
+            WindowIcon::from(IconImage::try_new(side, pixels).expect("a square of pixels"))
+        };
+        if !capabilities.sets_icon().is_available() {
+            let refused = WindowCommand::SetIcon(Some(picture(32, [255; 4])))
+                .admit(&capabilities)
+                .expect_err("a compositor without icons takes none");
+            assert_eq!(
+                refused.unsupported().map(|unsupported| unsupported.reason),
+                Some(UnsupportedReason::NotOnThisDevice),
+                "refused as this compositor's"
+            );
+            Optional::ToplevelIcon.missing(case, "only the refusal was checked");
+            return;
+        }
+        for icon in [
+            Some(picture(512, [255, 0, 0, 128])),
+            Some(picture(24, [0, 0, 255, 255])),
+            None,
+        ] {
+            fixture
+                .window
+                .admit_and_apply(WindowCommand::SetIcon(icon))
+                .expect("the compositor takes icons");
+            let _ = present(fixture.window.as_ref());
+            run_for(&fixture.platform, Duration::from_millis(100))
+                .expect("the compositor kept the connection");
         }
     }
 

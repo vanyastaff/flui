@@ -744,10 +744,13 @@ the contract crate `flui-protocol`: the launch variables and the shortest token
   devices being known only once its rows are), then `index.json`. The part
   files are written whichever way the recording ended, so a cut-off one keeps
   its native rows as well.
-- **Perf.** `flui perf record` (`commands::perf::record`) connects as an
-  observer too, starts a `perf.start` span on the window, and asks
-  `perf.stop` once its standard input gives a line or ends; the report goes,
+- **Perf.** `flui perf record` (`commands::perf::record`) and `flui perf views`
+  (`commands::perf::views`) connect as an observer too, start a `perf.start` span on
+  the window, and ask `perf.stop` once their standard input gives a line or ends
+  (`commands::perf::span`). `record` asks for no views, and the report goes,
   unchanged, into one `FrameTimes` line appended to the records file.
+  `views` prints the views that built, one line per type and place of creation, or
+  with `--json` one `perf.views` event.
   `flui perf trend` (`commands::perf::trend`) reads such files and judges each
   record's 90th-percentile frame time against the 95th percentile of the same
   scenario's and platform's last 30 earlier runs (ADR-0396 §4). It reads no
@@ -800,12 +803,19 @@ without the marker is the application's and is never replaced or removed.
 ### Native iOS selection and launch
 
 `build ios` means a native executable application; `--lib` opts into static-library
-XCFramework delivery. Exact simulator UDIDs are resolved before Cargo. The booted
-device's `SIMULATOR_ARCHS` must be one recognized architecture, consistent with
-runtime supportedArchitectures when present. There is no host-run fallback.
+XCFramework delivery. Exact simulator UDIDs are resolved before Cargo. The app is built
+for one architecture the booted device's `SIMULATOR_ARCHS` lists and its runtime's
+`supportedArchitectures`, where it names them, supports: the Mac's own first, since a device
+that runs Intel code too lists both (`a_simulator_that_runs_two_architectures_gets_the_macs_own`).
+There is no host-run fallback.
 Commands have deadlines and drain both output streams. Install and launch use
 the validated bundle's identity and selected UDID, without shutting down devices.
-Config SemVer maps to numeric Apple keys while the full value remains in FLUIVersion.
+A run launches the app and leaves it; with `--agent` it stays attached
+(`simctl launch --console`), since the session's socket and token go when the command does. Ctrl-C
+and `SIGTERM` are held for the whole run, the build included, so the session's files go with it,
+and they alone end the app by its bundle identifier: after an exit of its own the identifier may
+name the copy another run started
+(`a_stopped_run_ends_its_app_and_an_app_that_ended_by_itself_leaves_the_next_copy_alone`).
 The unavailable-device integration test guards against accidental host execution;
 SDK-required build-pipeline tests (`src/build/tests/`) verify actual application bundle delivery.
 

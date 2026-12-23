@@ -12,7 +12,7 @@ struct InstanceInput {
     @location(3) src_uv: vec4<f32>,        // [u_min, v_min, u_max, v_max] in 0-1 range
     @location(4) tint: vec4<f32>,          // [r, g, b, a] in 0-1 range
     @location(5) axis_y: vec2<f32>,        // [yx, yy] device quad
-    @location(6) clip_and_mode: vec2<u32>, // [clip_id, source_mode]
+    @location(6) clip_and_mode: vec2<u32>, // [clip_id, source_mode], the mode as `SOURCE_*` packs it
     @location(7) original_image_uv: vec4<f32>, // source sub-rectangle clamp bounds in texture UV
 }
 
@@ -66,8 +66,9 @@ struct Viewport {
     size: vec2<f32>,      // Viewport size in pixels
     root_origin: vec2<f32>,
     // The window's headroom over SDR white, `1` with no presentation blit
-    // (`GpuReplay::output_headroom`), read by `image_sample`.
-    headroom: f32,
+    // (`GpuReplay::output_headroom`), read by `image_sample`. Its size makes the
+    // block 32 bytes: WebGL2 and ANGLE bind a uniform block in multiples of 16.
+    @size(16) headroom: f32,
 }
 
 @group(0) @binding(0)
@@ -205,11 +206,14 @@ fn mip_clamp_bounds(
 
 // Premultiplied trilinear filtering with up to 4x anisotropy along the major
 // footprint axis, strictly clamped to the uncontaminated mip texels of `bounds`.
+// `level_count` is the levels the texture has: GLSL ES 3.0 and WebGL2 have no
+// query for them (`textureNumLevels`).
 fn filter_trilinear_coverage(
     uv: vec2<f32>,
     uv_dx: vec2<f32>,
     uv_dy: vec2<f32>,
     bounds: vec4<f32>,
+    level_count: u32,
     headroom: f32,
 ) -> vec4<f32> {
     let size_0 = vec2<i32>(textureDimensions(texture_view, 0));
@@ -228,7 +232,7 @@ fn filter_trilinear_coverage(
     let n_samples = select(1, i32(aniso), p_max > 1.0);
     let raw_lod = max(log2(max(p_max / f32(n_samples), 1.0)), 0.0);
 
-    let num_levels = i32(textureNumLevels(texture_view));
+    let num_levels = i32(level_count);
     let cap_level = min(i32(ceil(raw_lod)), num_levels - 1);
     var max_level = 0;
     for (var lvl = 1; lvl <= cap_level; lvl = lvl + 1) {
@@ -272,6 +276,8 @@ fn filter_trilinear_coverage(
 // low three bits keep the mode of every other footprint (`2` or `3`).
 const SOURCE_BICUBIC: u32 = 8u;
 const SOURCE_MODE_MASK: u32 = 7u;
+// From this bit up the instance's mode holds the texture's level count, for mode `3`.
+const SOURCE_LEVELS_SHIFT: u32 = 8u;
 
 // The 4x4 Mitchell-Netravali taps (`cubic.wgsl`) of level zero around `uv`.
 // Each tap goes through `load_filtered_premultiplied_texel`, as the bilinear
@@ -314,7 +320,14 @@ fn sampledImage(in: VertexOutput) -> vec4<f32> {
     } else if (mode == 2u) {
         tex_color = filter_straight_coverage(in.uv, in.original_image_uv, in.headroom);
     } else if (mode == 3u) {
-        tex_color = filter_trilinear_coverage(in.uv, uv_dx, uv_dy, in.original_image_uv, in.headroom);
+        tex_color = filter_trilinear_coverage(
+            in.uv,
+            uv_dx,
+            uv_dy,
+            in.original_image_uv,
+            in.source_mode >> SOURCE_LEVELS_SHIFT,
+            in.headroom,
+        );
     } else if (mode == 4u) {
         let size = vec2<i32>(textureDimensions(texture_view, 0));
         let texel = vec2<i32>(floor(in.uv * vec2<f32>(size)));

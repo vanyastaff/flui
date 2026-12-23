@@ -121,12 +121,12 @@ pub(super) struct PbrPass {
     pub(super) timestamps: Option<TimestampSlots>,
 }
 
-/// The translucent batches into the WBOIT accumulation and revealage
+/// The translucent batches into the WBOIT accumulation and weight
 /// targets, depth-tested against the opaque batches.
 pub(super) struct WboitAccumPass {
     pub(super) label: &'static str,
     pub(super) accum: ColorTarget,
-    pub(super) reveal: ColorTarget,
+    pub(super) weight: ColorTarget,
     pub(super) depth: DepthTarget,
     pub(super) pipeline: wgpu::RenderPipeline,
     pub(super) timestamps: Option<TimestampSlots>,
@@ -227,7 +227,7 @@ impl Scene3dRecording {
             label: Some(pass.label),
             color_attachments: &[
                 Some(pass.accum.attachment()),
-                Some(pass.reveal.attachment()),
+                Some(pass.weight.attachment()),
             ],
             depth_stencil_attachment: Some(pass.depth.attachment()),
             timestamp_writes: pass.timestamps.as_ref().map(TimestampSlots::writes),

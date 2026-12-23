@@ -223,7 +223,7 @@ impl ImageQuad {
         let read = match sampling.read {
             TexelRead::Nearest => base.with_nearest_straight_source(),
             TexelRead::Bilinear => base.with_linear_straight_source(),
-            TexelRead::Hardware => base.with_hardware_straight_source(),
+            TexelRead::Hardware { levels } => base.with_hardware_straight_source(levels),
         };
         if sampling.bicubic {
             read.with_bicubic_magnification()
@@ -249,8 +249,8 @@ enum TexelRead {
     Nearest,
     /// Four texels of level zero, premultiplied before they are interpolated.
     Bilinear,
-    /// The sampler, through every level the texture has.
-    Hardware,
+    /// Premultiplied taps through the `levels` the texture has.
+    Hardware { levels: u32 },
 }
 
 /// A loaded image draw: the texture's key and the placement it was loaded at, the
@@ -435,7 +435,9 @@ fn load_image(
     let read = match quality {
         FilterQuality::None => TexelRead::Nearest,
         FilterQuality::Medium | FilterQuality::High if cached.hardware_sampled => {
-            TexelRead::Hardware
+            TexelRead::Hardware {
+                levels: cached.mip_count,
+            }
         }
         _ => TexelRead::Bilinear,
     };

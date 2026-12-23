@@ -42,8 +42,15 @@ use crate::{
 
 const SHADOW_MAP_SIZE: u32 = 1024;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+/// The WBOIT accumulation target: the weighted premultiplied colour summed in
+/// `rgb`, and in `a` how much of what is behind still shows.
 const WBOIT_ACCUM_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
-const WBOIT_REVEAL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
+/// The WBOIT weight target: the sum of the weighted alphas, which the resolve
+/// divides the accumulated colour by.
+const WBOIT_WEIGHT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R16Float;
+/// What both WBOIT targets are cleared to: no colour, no weight, and all of what
+/// is behind showing.
+const WBOIT_CLEAR: wgpu::Color = wgpu::Color::BLACK;
 
 pub(crate) use crate::record::spatial::{IsolatedSurface, SpatialOp, SpatialPayload};
 

@@ -68,8 +68,8 @@ without skipping one whose fields cannot show that two values build the same sub
 ## Decision
 
 Chosen option: 1, because it makes skipping the default and holds the soundness rule in a trait
-the compiler checks. A development warning (option 3) is still useful for the views that remain
-uncompared, and is left to its own change ([gaps](../gaps.md#accepted-adr-sections-not-built-yet)).
+the compiler checks. The views that remain uncompared are named by a measurement of the builds
+(§4), which takes the place of option 3's warning.
 
 ### §1 The derives compare a view without `PartialEq` field by field
 
@@ -105,14 +105,15 @@ pub trait ViewValue {
 ```
 
 `flui_view` implements `ViewValue` for:
-- the primitives, `str`, `String` and `Duration`;
-- the values a view holds most: `Color`, `Alignment`, `AlignmentDirectional`, `Axis`, `RRect`,
-  `TextDirection`, `BoxFit`, `BoxShape`, `Image` (by its pixel buffer's pointer), `Gradient`,
-  `DecorationImage`, `BorderStyle`, the text style values (`TextStyle`, `FontWeight`,
+- the primitives, `NonZeroU32`, `str`, `String` and `Duration`;
+- the values a view holds most: `CreationSite`, `Color`, `Alignment`, `AlignmentDirectional`, `Axis`,
+  `RRect`, `TextDirection`, `BoxFit`, `BoxShape`, `Image` (by its pixel buffer's pointer), `Gradient`,
+  `DecorationImage`, `BorderStyle`, `TextureId`, `FilterQuality`, the text style values (`TextStyle`,
+  `FontWeight`,
   `FontStyle`, `FontFamilyName`, `TextAlign`, `TextDecoration`), and in every coordinate space
   `Offset`, `Point`, `Rect`, `Size`, `Radius`, `Border`, `BorderSide`, `BoxShadow`, `Shadow` and
   `BoxDecoration`; `Edges<T>` (`EdgeInsets`) and `Corners<T>` (`BorderRadius`) of `ViewValue`;
-- `&T`, `Box<T>`, `[T]`, `[T; N]`, `Vec<T>`, `Option<T>` and tuples of up to four, all of
+- `&T`, `Box<T>`, `[T]`, `[T; N]`, `Vec<T>`, `SharedSlice<T>`, `Option<T>` and tuples of up to four, all of
   `ViewValue`, compared element by element;
 - `Rc<T>` and `Arc<T>` of `ViewValue`, compared by pointer, so an `Rc<RefCell<_>>` or an
   `Rc<dyn Fn()>` is not one;
@@ -147,6 +148,25 @@ The parent made the vector in its build, so the comparison adds a tenth to a qua
 build: about 6 µs at 3 000 elements. Comparing by length or by identity alone would make every edit of a
 list's contents look equal or different by accident.
 
+### §4 A measurement names the views that build and what keeps each from being skipped
+
+`View::uncompared(&self) -> Option<&'static str>` says why a view is not compared: the first
+field that is no `ViewValue`, `enum`, `always_rebuild` or, by default, `hand_written`; `None` for
+a view that is compared. The derives write it beside `should_skip_rebuild`, from the same lookups.
+A build of the program that keeps no creation sites names nothing.
+
+`BuildOwner::profile_builds` counts, while its `BuildProfile` lives, the builds of each view type
+at each place of creation, their causes, the time they took without their children, and the equal
+views the element skipped. With no profile alive a build pays one check of a list and is not timed.
+A build is timed from its `did_change_dependencies` to the views it returns: comparing a view,
+`did_update_view` and the render object belong to the pass over its parent's children and are in no
+view's time.
+`perf.stop` reports the costliest views of its span from it, and `flui perf views` prints them.
+
+It is a measurement a person or an agent asks for, not a warning: a view that rebuilds with its
+parent is a cost only where it builds often or for long, which the counts show and a warning at
+the type cannot.
+
 ### Consequences
 
 - Good, because a view whose fields compare skips an equal rebuild with no annotation on the
@@ -175,6 +195,10 @@ list's contents look equal or different by accident.
   `Valued<T: ViewValue>` rows of `a_derived_view_skips_an_equal_rebuild_by_its_partial_eq` in
   `flui-view`'s `derived_equality`.
 - The compile-fail fixture `crates/flui-view/tests/ui/view_value_field_is_a_cell.rs`.
+- For §4, `flui-view`'s `build_profile`:
+  `a_profile_says_why_each_view_built_and_what_keeps_it_from_being_skipped`,
+  `every_view_that_is_not_compared_says_why` and `a_views_time_is_its_own`; `flui-runtime`'s
+  `a_report_names_what_each_view_built_and_what_asked_for_it`.
 
 ## Pros and cons of the options
 

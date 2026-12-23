@@ -22,6 +22,7 @@ use flui_rendering::testing::{
     update_render_object,
 };
 use flui_rendering::view::{OffsetWriteCause, ScrollPosition, ViewportOffset};
+use flui_semantics::MAX_RUN_CHARACTERS;
 
 /// How far two `f32` line boxes may stand apart.
 const EPS: f64 = 1e-2;
@@ -642,7 +643,7 @@ pub(super) fn harness_editable_lines_show_a_caret_whose_offset_stands() {
 /// wide as its characters, as tall as its line, one below the other, and an empty
 /// line too, however many blocks the text is laid out in.
 pub(super) fn harness_editable_lines_publish_each_line_where_it_is_painted() {
-    let text = format!("{0}\n\n{0}", numbered(20));
+    let text = format!("{0}\n\n{0}\n", numbered(20));
     let line = line_height();
     let scrolled = 1.5 * line;
     let run = RenderTester::mount(box_node(field(&text, FieldLines::ONE).with_lines(
@@ -672,8 +673,9 @@ pub(super) fn harness_editable_lines_publish_each_line_where_it_is_painted() {
         let bytes = start..(end + 1).min(text.len());
         assert_eq!((published.line(), published.byte_range()), (index, bytes));
         let rect = published.rect();
-        // An empty range is drawn as a caret, which has a width.
-        let right = if words.is_empty() {
+        // An empty range is drawn as a caret, which has a width, and so has the line after
+        // the last break, which holds no character.
+        let right = if words.is_empty() && end < text.len() {
             painted.left()
         } else {
             painted.right()
@@ -690,6 +692,48 @@ pub(super) fn harness_editable_lines_publish_each_line_where_it_is_painted() {
             );
         }
         start = end + 1;
+    }
+}
+
+/// A line of more characters than a run may hold is told in as many runs as it takes,
+/// each full but the last, which holds the line's break; in a field of one line too.
+pub(super) fn harness_editable_lines_cut_a_long_line_into_runs() {
+    let long = "a".repeat(2 * MAX_RUN_CHARACTERS + 88);
+    let cases = [
+        (
+            FieldLines::ONE,
+            long.clone(),
+            vec![(0, 0..256), (0, 256..512), (0, 512..600)],
+        ),
+        (
+            FieldLines::many(..),
+            format!("ab\n{long}\nb"),
+            vec![
+                (0, 0..3),
+                (1, 3..259),
+                (1, 259..515),
+                (1, 515..604),
+                (2, 604..605),
+            ],
+        ),
+    ];
+    for (lines, text, expected) in cases {
+        let run = RenderTester::mount(box_node(field(&text, lines)))
+            .with_constraints(BoxConstraints::UNCONSTRAINED)
+            .with_semantics_enabled()
+            .run_to_semantics();
+        let owner = run.semantics_owner().expect("semantics enabled");
+        let content = owner
+            .tree()
+            .iter()
+            .find_map(|(_, node)| node.config().text_content())
+            .expect("the field publishes its text");
+        let runs: Vec<_> = content
+            .runs()
+            .iter()
+            .map(|run| (run.line(), run.byte_range()))
+            .collect();
+        assert_eq!(runs, expected);
     }
 }
 
@@ -734,12 +778,35 @@ pub(super) fn harness_editable_lines_paint_what_is_in_view() {
                 .find(|(painted, ..)| *painted == words)
                 .unwrap_or_else(|| panic!("{words} is not painted, scrolled to line {first}"));
             let row = f64::from(row) * line;
+            let start = text.find(&words).expect("a line of the text");
+            let rect = read(&run, |editable| {
+                editable.local_rect_for_range(start..start + words.len())
+            })
+            .expect("laid out");
+            assert!((rect.top() - row).abs() < 0.05, "{words}: {rect:?}, {row}");
             assert!(
                 (row..row + line).contains(baseline),
                 "{words} has its baseline at {baseline}, scrolled to line {first}"
             );
         }
         assert!(painted.len() <= 64, "{} lines painted", painted.len());
+    }
+}
+
+/// A shorter text takes the caret and the selection back inside it, in a field of one
+/// line and of many.
+pub(super) fn harness_editable_lines_keep_the_selection_inside_a_shorter_text() {
+    for lines in [FieldLines::ONE, FieldLines::many(..)] {
+        let mut editable = field("one\u{a0}two three", lines)
+            .with_caret_byte_offset(14)
+            .with_selection(Some(5..14))
+            .with_composing_range(Some(9..14));
+        let _ = editable.set_text("one\u{a0}tw", &TextStyle::default());
+        assert_eq!(
+            (editable.caret_byte_offset(), editable.selection()),
+            (7, Some(&(5..7))),
+            "{lines:?}"
+        );
     }
 }
 

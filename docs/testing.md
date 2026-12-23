@@ -1433,6 +1433,13 @@ of its own for is in its `Words`.
   makes the copy from the release it names and runs the test five times over. From the second run on,
   the window opens behind the runner's console, since Windows lets no program take the front for a
   while after input; the test brings it forward with a press on its title, as a person would.
+- `cli_live_talkback::the_counter_is_used_by_ear_through_talkback`, in `crates/flui-cli/tests/`,
+  uses the counter `flui create` makes on an Android emulator: TalkBack is found to say the count
+  and the button, presses it, and says the new count. The keys come from a keyboard the test plugs
+  in through `uinput`, since TalkBack never sees one that `adb shell input` sends, and what is said
+  is read from TalkBack's own log. It writes TalkBack's settings as root, so
+  `FLUI_CLI_TALKBACK_EMULATOR` names an emulator nobody uses, of an image with TalkBack
+  (`google_apis`). The nightly `android` job runs it.
 
 ### Text fields and IME
 
@@ -1455,12 +1462,19 @@ choose, since both offer 你好 first. The cases need `ibus` with `ibus-libpinyi
 lane's `test` job runs them. The stand-in IBus of `text::linux::x11::bus_tests` holds the rest: what a
 daemon does late, twice, too much of or not at all.
 
+On Windows, `microsoft_ime::japanese_is_written_through_microsoft_ime` does the same through
+Microsoft IME, with 東京 as the word whose first candidate is known. It runs on the desktop that
+takes the user's input (`FLUI_TEST_VISIBLE_DESKTOP=1`), and only where `FLUI_MICROSOFT_IME` says
+that Japanese is the user's first language, since it changes no setting of the person's; the
+nightly `nvda` job makes it so on its runner.
+
 What each input method did to the fields comes back in the run's trace, as the app's native
 journal, and is replayed at the end of the case (`input_method_recording`): every lock of every
 field's store answers as it did in the app. `FLUI_NATIVE_RECORDING_BLESS` writes that journal to
 `x11_ibus_pinyin.jsonl` and `x11_fcitx5_pinyin.jsonl` of
 [the native recordings](#native-recording-goldens), which `flui-native`'s suite replays on the
-headless host of any system.
+headless host of any system, or to `win32_microsoft_ime_japanese.jsonl`, which the nightly `nvda`
+job prints.
 
 ### Asserting on what was logged
 
@@ -1882,15 +1896,17 @@ window cases run there on four compositors
 X11 under Xvfb, on each of the compositors, in Chrome and Firefox, on a
 booted iOS Simulator and on an x86_64 Android emulator under KVM, the counter
 scenario `an_agent_presses_the_counter_on_a_live_device` (`flui-cli`'s
-`tests/cli_live_agent.rs`), which `FLUI_CLI_LIVE_DEVICE` points at a device
-and which fails as the device's `docs/gaps.md` entry where FLUI cannot drive
-it yet. No pull request starts the workflow: its hosted Macs and Windows machines are few, and
+`tests/cli_live_agent.rs`), which `FLUI_CLI_LIVE_DEVICE` points at a device.
+No pull request starts the workflow: its hosted Macs and Windows machines are few, and
 every open pull request waits for the same ones. The owner starts a lane on a branch where a
 change needs it before the merge: Actions, "Nightly platforms", "Run workflow", with `lane` a job
 of the workflow or `all`. It saves no cache, so ci.yml's entries keep the repository's 10 GB,
 and a red run on main keeps the "Nightly platforms are red on main" issue
-open. A parity row these runs pass names its run in its `nightly` table
-(`crates/flui-native/platform-parity.toml`), rendered as ✅ᴺ.
+open. A parity row names the test that holds it on each system in its `nightly` table
+(`crates/flui-native/platform-parity.toml`), and the document marks the cell with ᴺ. In the
+sections of the application's life, windows, input and the clipboard a cell without such a test
+says why in the row's `unheld` table: `parity_document_matches_its_source` refuses one that says
+neither, and `every_nightly_test_is_one_test_of_the_sources` a name that is not one test's.
 Interactive checks no runner can make (a real IME, a pen, two monitors, a
 store) remain local runs on a device. `FLUI_REQUIRE_GPU=1` turns a missing adapter or device
 in the engine and facade readback suites into a failure instead of successful

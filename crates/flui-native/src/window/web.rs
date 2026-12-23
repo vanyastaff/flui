@@ -52,6 +52,7 @@ use crate::owner::web::{
 mod history;
 mod root;
 
+use crate::window::cursor_png;
 use crate::window::keyboard::page::{
     layout_bottom, overlaid_keyboard, viewport_keyboard, virtual_keyboard,
 };
@@ -1696,43 +1697,27 @@ impl PlatformWindow for WebWindow {
     }
 }
 
-/// `image` as a CSS `cursor` value: its pixels drawn into a canvas of their
-/// own, read back as a PNG data URL, at the image's hotspot, with the arrow
-/// for a browser that shows no image. A CSS cursor is measured in CSS pixels,
-/// so the image shows one pixel per CSS pixel whatever the page's scale.
+/// `image` as a CSS `cursor` value: a PNG data URL at the image's hotspot, with the arrow for a
+/// browser that shows no image. A CSS cursor is measured in CSS pixels, so the image shows one
+/// pixel per CSS pixel whatever the page's scale.
 ///
 /// # Errors
-/// [`CursorError::Platform`] when the page makes no canvas or 2D context, or
-/// refuses the pixels or their encoding.
+/// [`CursorError::Platform`] when the page has no window to encode through.
 fn image_cursor(image: &CursorImage) -> Result<String, CursorError> {
-    let failed = |error: JsValue| CursorError::failed(format!("{error:?}"));
-    let document = web_sys::window()
-        .and_then(|window| window.document())
-        .ok_or_else(|| CursorError::failed("the page has no document".to_owned()))?;
-    let canvas: web_sys::HtmlCanvasElement = document
-        .create_element("canvas")
-        .map_err(failed)?
-        .dyn_into()
-        .map_err(|element| failed(element.into()))?;
-    canvas.set_width(u32::from(image.width()));
-    canvas.set_height(u32::from(image.height()));
-    let context: web_sys::CanvasRenderingContext2d = canvas
-        .get_context("2d")
-        .map_err(failed)?
-        .ok_or_else(|| CursorError::failed("the cursor's canvas has no 2D context".to_owned()))?
-        .dyn_into()
-        .map_err(|context| failed(context.into()))?;
-    // Straight-alpha RGBA rows from the top, which is what `ImageData` holds.
-    let pixels = web_sys::ImageData::new_with_u8_clamped_array_and_sh(
-        wasm_bindgen::Clamped(image.rgba()),
-        u32::from(image.width()),
-        u32::from(image.height()),
-    )
-    .map_err(failed)?;
-    context.put_image_data(&pixels, 0.0, 0.0).map_err(failed)?;
-    let url = canvas.to_data_url().map_err(failed)?;
+    let page = web_sys::window()
+        .ok_or_else(|| CursorError::failed("the page has no window".to_owned()))?;
+    // `btoa` takes each byte as the character of its value.
+    let bytes: String = cursor_png::encode(image)
+        .into_iter()
+        .map(char::from)
+        .collect();
+    let encoded = page
+        .btoa(&bytes)
+        .map_err(|error| CursorError::failed(format!("{error:?}")))?;
     let (x, y) = image.hotspot();
-    Ok(format!("url(\"{url}\") {x} {y}, auto"))
+    Ok(format!(
+        "url(\"data:image/png;base64,{encoded}\") {x} {y}, auto"
+    ))
 }
 
 /// Let the page's pointer lock go when `canvas` holds it; a lock another

@@ -25,6 +25,10 @@ fn main() {
 }
 
 #[cfg(target_os = "macos")]
+#[path = "appkit_window/application.rs"]
+mod application;
+
+#[cfg(target_os = "macos")]
 mod cases {
     use std::rc::Rc;
     use std::time::{Duration, Instant};
@@ -32,7 +36,9 @@ mod cases {
     use flui_foundation::geometry::{Size, WindowMetrics};
     use flui_native::testing::appkit;
     use flui_native::{HostWindow, MacOSPlatform, Platform as _};
-    use flui_platform::{PlatformWindow, WindowCommand, WindowMaterial, WindowOptions};
+    use flui_platform::{
+        CloseDecision, PlatformWindow, WindowCommand, WindowMaterial, WindowOptions,
+    };
     use flui_testing::window_commands::AdmitAndApply as _;
     use flui_testing::window_conformance::{self, Readback, WindowFixture};
     use flui_testing::window_handler::{HandlerCall, RecordingWindowHandler};
@@ -43,7 +49,21 @@ mod cases {
         NSVisualEffectView, NSWindow, NSWindowOcclusionState,
     };
 
+    use super::application;
+
     pub(super) const CASES: &[(&str, fn())] = &[
+        (
+            "a_quit_is_asked_of_the_application_and_ends_the_loop_on_its_consent",
+            application::a_quit_is_asked_of_the_application_and_ends_the_loop_on_its_consent,
+        ),
+        (
+            "a_link_reaches_the_running_application",
+            application::a_link_reaches_the_running_application,
+        ),
+        (
+            "a_document_reaches_the_running_application",
+            application::a_document_reaches_the_running_application,
+        ),
         ("the_appkit_window_conforms", the_appkit_window_conforms),
         (
             "a_window_zoomed_before_full_screen_returns_to_normal",
@@ -88,6 +108,22 @@ mod cases {
         (
             "a_closed_window_frees_its_view",
             a_closed_window_frees_its_view,
+        ),
+        (
+            "a_close_the_handler_refuses_keeps_the_window",
+            a_close_the_handler_refuses_keeps_the_window,
+        ),
+        (
+            "a_window_is_unseen_until_its_first_frame_is_presented",
+            a_window_is_unseen_until_its_first_frame_is_presented,
+        ),
+        (
+            "the_window_sets_the_cursor_it_is_asked_for",
+            the_window_sets_the_cursor_it_is_asked_for,
+        ),
+        (
+            "keys_reach_the_window_with_their_modifiers_and_repeat",
+            keys_reach_the_window_with_their_modifiers_and_repeat,
         ),
         (
             "the_pointer_entering_and_leaving_reaches_the_view",
@@ -701,6 +737,150 @@ mod cases {
             view.load().is_none(),
             "the closed window's FLUI view outlived it"
         );
+    }
+
+    /// The title bar's close button asks the handler each time: a window it
+    /// keeps stays shown, and closes once it is let go.
+    fn a_close_the_handler_refuses_keeps_the_window() {
+        let mut fixture = open("a refused close");
+        fixture
+            .handler
+            .react_to_close_request(|| CloseDecision::KeepOpen);
+        fixture.close();
+        assert_eq!(fixture.handler.count(&HandlerCall::CloseRequested), 1);
+        assert_eq!(fixture.handler.count(&HandlerCall::Closed), 0);
+        assert!(fixture.ns_window.isVisible(), "the kept window is shown");
+
+        fixture
+            .handler
+            .react_to_close_request(|| CloseDecision::Close);
+        fixture.close();
+        assert_eq!(fixture.handler.count(&HandlerCall::CloseRequested), 2);
+        assert_eq!(fixture.handler.count(&HandlerCall::Closed), 1);
+        assert!(!fixture.ns_window.isVisible(), "the closed window is gone");
+    }
+
+    /// A window that waits for its first frame is ordered on screen unseen,
+    /// with its alpha at zero, until the frame is presented.
+    fn a_window_is_unseen_until_its_first_frame_is_presented() {
+        use flui_platform::WindowReveal;
+
+        let mtm = MainThreadMarker::new().expect("the cases run on the main thread");
+        let _app = launched(mtm);
+        let platform = MacOSPlatform::try_new().expect("the AppKit platform");
+        let window = platform
+            .open_window(
+                WindowOptions::default()
+                    .title("a first frame")
+                    .reveal(WindowReveal::AfterFirstFrame),
+                RecordingWindowHandler::new() as _,
+            )
+            .expect("an AppKit window opens");
+        appkit::run_for(Duration::from_millis(200));
+        let ns_window = ns_window_of(window.as_ref());
+        assert!(ns_window.isVisible(), "the window is ordered on screen");
+        assert_eq!(ns_window.alphaValue(), 0.0, "nobody sees it yet");
+        window.reveal_after_first_frame();
+        assert_eq!(ns_window.alphaValue(), 1.0, "its first frame shows it");
+        window.close_for_cleanup();
+        appkit::run_for(Duration::from_millis(100));
+    }
+
+    /// The window makes the cursor it is asked for the application's: a
+    /// system one, one that shows nothing, and an image at its size and
+    /// hotspot.
+    fn the_window_sets_the_cursor_it_is_asked_for() {
+        use flui_platform::{Cursor, CursorIcon, CursorImage};
+        use objc2_app_kit::NSCursor;
+
+        let fixture = open("a cursor");
+        let shown = |cursor: Cursor| {
+            fixture.window.set_cursor(&cursor).expect("AppKit's cursor");
+            NSCursor::currentCursor()
+        };
+        assert_eq!(shown(CursorIcon::Text.into()), NSCursor::IBeamCursor());
+        let hidden = shown(Cursor::Hidden);
+        assert_ne!(hidden, NSCursor::arrowCursor());
+        assert_ne!(hidden, NSCursor::IBeamCursor());
+        let image = CursorImage::try_new(8, 4, (6, 2), [255_u8; 8 * 4 * 4]).expect("its pixels");
+        let shown_image = shown(Cursor::Image(image));
+        let scale = fixture.ns_window.backingScaleFactor();
+        let size = shown_image.image().size();
+        assert_eq!((size.width * scale, size.height * scale), (8.0, 4.0));
+        let spot = shown_image.hotSpot();
+        assert_eq!((spot.x * scale, spot.y * scale), (6.0, 2.0));
+        assert_eq!(shown(CursorIcon::Default.into()), NSCursor::arrowCursor());
+    }
+
+    /// The keys the window server sends the window reach its handler with
+    /// what they mean, which key they are, the modifiers held and whether
+    /// they repeat, after the window's own input capabilities.
+    fn keys_reach_the_window_with_their_modifiers_and_repeat() {
+        use flui_platform::input::keyboard::{Code, Key, KeyEvent, KeyPress, KeyState, Modifiers};
+        use flui_platform::{Availability, PlatformInput};
+        use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType};
+        use objc2_foundation::{NSPoint, NSString};
+
+        /// `kVK_ANSI_K`.
+        const K: u16 = 40;
+
+        let fixture = open("keys");
+        let inputs = fixture.handler.inputs();
+        let Some(PlatformInput::Capabilities(capabilities)) = inputs.first() else {
+            panic!("a window first hears what input it can have: {inputs:?}");
+        };
+        assert_eq!(capabilities.precise_scroll(), Availability::Native);
+        assert_eq!(capabilities.trackpad_gestures(), Availability::Native);
+
+        let view = ns_view_of(fixture.window.as_ref());
+        let text = NSString::from_str("K");
+        for (kind, repeats) in [
+            (NSEventType::KeyDown, false),
+            (NSEventType::KeyDown, true),
+            (NSEventType::KeyUp, false),
+        ] {
+            let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+                kind,
+                NSPoint::new(0.0, 0.0),
+                NSEventModifierFlags::Shift,
+                0.0,
+                fixture.ns_window.windowNumber(),
+                None,
+                &text,
+                &text,
+                repeats,
+                K,
+            )
+            .expect("AppKit makes a key event");
+            if kind == NSEventType::KeyDown {
+                view.keyDown(&event);
+            } else {
+                view.keyUp(&event);
+            }
+        }
+        let keys: Vec<KeyEvent> = fixture
+            .handler
+            .inputs()
+            .into_iter()
+            .filter_map(|input| match input {
+                PlatformInput::Keyboard(key) => Some(key),
+                _ => None,
+            })
+            .collect();
+        let states: Vec<KeyState> = keys.iter().map(|key| key.state).collect();
+        assert_eq!(
+            states,
+            [
+                KeyState::Down(KeyPress::First),
+                KeyState::Down(KeyPress::AutoRepeat),
+                KeyState::Up
+            ]
+        );
+        for key in &keys {
+            assert_eq!(key.key, Key::character("K"));
+            assert_eq!(key.code, Code::KeyK);
+            assert!(key.modifiers.contains(Modifiers::SHIFT), "{key:?}");
+        }
     }
 
     /// The tracking area's `mouseEntered:` and `mouseExited:` reach the view
