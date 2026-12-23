@@ -52,6 +52,8 @@ fn windows_version() -> String {
     String::from_utf8_lossy(&output.stdout).trim().to_owned()
 }
 
+static MISSED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 fn value_is(driver: &mut Driver, field: &str, value: &str, why: &str) {
     expect(
         driver
@@ -60,7 +62,13 @@ fn value_is(driver: &mut Driver, field: &str, value: &str, why: &str) {
             .locate(Locator::identifier(field)),
     )
     .to_have_value(value)
-    .unwrap_or_else(|error| panic!("Microsoft IME {why}: {error}"));
+    .map_or_else(
+        |error| {
+            MISSED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            eprintln!("TRIAL miss, {why}: {error}");
+        },
+        |_| eprintln!("TRIAL as expected, {why}"),
+    );
 }
 
 fn tap(driver: &mut Driver, field: &str) {
@@ -147,4 +155,5 @@ fn japanese_is_written_through_microsoft_ime() {
         &["東京\n東京かか", "東京"],
         |driver| write_japanese(driver, &live),
     );
+    assert_eq!(MISSED.load(std::sync::atomic::Ordering::Relaxed), 0);
 }
