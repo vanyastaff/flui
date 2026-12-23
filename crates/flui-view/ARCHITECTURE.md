@@ -116,12 +116,12 @@ index. Pinned in this crate by `the_kept_index_is_rebuilt_not_carried_over`,
 ### Missing inherited providers remain ancestry dependencies
 
 A `depend_on` lookup that returns `None` still depends on the element's ancestry
-([ADR-0187](../../docs/adr/ADR-0187-missing-inherited-dependencies.md)). The build
-owner records lifecycle and build misses in sparse sets; no provider or forward
-notification edge is invented. Deactivation transfers those reads to the existing
-reactivation marker. Permanent teardown removes all three kinds of authority.
+([ADR-0187](../../docs/adr/ADR-0187-missing-inherited-dependencies.md)). The ledger of
+inherited reads holds a miss as an edge of the element that names no provider, so no
+provider notifies through it. Deactivation drops every edge of the element and leaves
+the reactivation marker in their place; permanent teardown drops both.
 Lifecycle misses persist like lifecycle masks. Successful builds replace their
-missing read set; contained failures preserve the previously accepted set and add
+missing reads; contained failures preserve the previously accepted ones and add
 new reads. `get` keeps its existing non-subscribing lookup contract.
 
 `missing_inherited_reads_refresh_lifecycle_and_survive_build_recovery` exercises
