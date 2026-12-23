@@ -1047,9 +1047,9 @@ trait depends on `flui-platform` instead.
   them, the headless one too, projects through it), `scroll` (the one wheel step: a
   platform's amounts in the unit it picks, each axis turned to FLUI's
   direction by whether it moves the offset or the content, an idle axis
-  `+0.0` whichever zero the platform reported, a non-finite amount refused,
-  which AppKit and Wayland deliver as a zero step and the Web, Android and X11
-  drop; Win32's and Wayland's distances counted in steps of 1/120 detent are
+  `+0.0` whichever zero the platform reported, a non-finite amount a step of zero
+  inside a gesture, whose phase still arrives, and no step outside one;
+  Win32's and Wayland's distances counted in steps of 1/120 detent are
   read by one `DetentSteps`) and `event_timestamp_ns` (public at the crate root).
   `input::keys::mapping` reads one table of keys through the Win32 scancode
   table, the AppKit keycode table, the DOM's number and the keyboard-types
@@ -2213,7 +2213,7 @@ Under `EnableMouseInPointer` a mouse's presses arrive as `WM_POINTER` with the
 mouse's pointer id, but a cursor moved by `SetCursorPos` (or a host that keeps
 the legacy route) arrives as `WM_MOUSEMOVE`, and the wheel always arrives as
 `WM_MOUSEWHEEL`/`WM_MOUSEHWHEEL`. Every one of them reads as the one reserved
-mouse contact (`MOUSE_CONTACT` in `events.rs`), so a consumer sees the hover, the
+mouse contact (`MOUSE_CONTACT` in `input/windows/mod.rs`), so a consumer sees the hover, the
 presses and the scrolls of one pointer. The injected recording
 `win32_sent_mouse_and_wheel.jsonl` pins it: run on a Windows host, its live
 session (`a_captured_native_mouse_session_replays_to_what_it_delivered`) fails
@@ -5559,12 +5559,12 @@ capture installed when it was created, identified by session rather than by
 index, for as long as that capture's guard lives; the sink runs with its own
 reentrant calls skipped, and a panicking sink is dropped and leaves the
 registry unchanged. A call made on the registry from outside a reading is
-journaled by its caller: a mouse wheel turn (`ContactRegistry::wheel`), a
-scroll step from an open contact with its phase already resolved
-(`ContactRegistry::scroll`: Android's wheel and two-finger scroll), and a
+journaled by its caller: a Win32 wheel turn (`ContactRegistry::wheel`), a
+scroll step on every other host, its phase already resolved and its place the
+event's own where the event has one (`ContactRegistry::scroll`), and a
 touchpad viewport's callback or abandonment (`TouchpadAssembler`), whose
-pinch readings are decoded unjournaled because replaying the viewport row
-derives them again. The codec reads every number back to the bits it was
+pinch readings and pans are assembled unjournaled because replaying the
+viewport row derives them again. The codec reads every number back to the bits it was
 written from (serde_json's `float_roundtrip`): a cumulative pinch scale read
 one ulp off replays a different transform than the device delivered.
 
@@ -6118,14 +6118,33 @@ A source may take its data back once `DoDragDrop` returns, which is when the
 target's `Drop` does. A source that serves longer says so
 (`IDataObjectAsyncCapability`, `GetAsyncMode`): `Drop` starts an operation and
 returns, and the operation ends, with the drop's effect, on a thread of its own
-once the target concluded the drop and the last read let go of the object. For
-any other source `Drop` waits for the requests made from inside its event, at
-most `host::TRANSFER_TIMEOUT`, in `CoWaitForMultipleHandles` with the thread's
-messages dispatched and under the owner window's modal pacing (next), so windows
-keep drawing; a request made later is served as long as the source still
-answers. `drag::windows::foreign::tests` run both kinds of source from a thread
-of their own, and `a_drop_waits_for_the_data_another_thread_serves` the drop on
-a real window; a source in another process is owed
+once the target concluded the drop and the last read let go of the object. The
+source is asked from a thread of its own, before the target is told of the drop
+(`ForeignReads::start_operation`), and again while it refuses calls for now. One
+that waits for `Drop` to return answers at once, so the target is told after the
+answer or after 50 ms (`START_GRACE`), in which nothing else of the thread runs. One inside
+a fetch asked for during the drag answers no call until it has served it, a wait
+the owner thread takes only where its messages run. Once `Drop` has returned the
+source is asked no more (`ForeignObject::drop_returns`), and an operation it was
+just starting ends with `E_ABORT` and no effect. At most `host::MAX_TRANSFERS`
+threads ask at a time; a drop past them is one whose source is not asked.
+
+Until its source has said that it serves on, `Drop` waits for every request made
+for the drop's data so far, those made while the drag was over the window
+included, at most `host::TRANSFER_TIMEOUT`. It runs the thread's messages itself
+(`owner::windows::deadline_wait::wait_running_messages`) under the owner window's
+modal pacing (next), so windows keep drawing. COM's own wait
+(`CoWaitForMultipleHandles`) chooses the messages it runs, and on Windows drew no
+frame for as long as it lasted. What the user does with the pointer, the pen and
+the keyboard stays in the queue: a press taken inside the wait could start a move,
+a menu or a drag, whose loop keeps the drop's source for as long as the user
+likes. A drag session accepted meanwhile starts once the drop has returned. A
+request made later is served as long as the source still answers.
+`drag::windows::foreign::tests` run both kinds of source from a thread of their
+own, and `a_drop_waits_for_the_data_another_thread_serves`,
+`a_drop_on_a_source_inside_a_fetch_keeps_the_windows_drawing` and
+`a_session_accepted_while_a_drop_waits_starts_after_it` the drop on a real
+window; a source in another process is owed
 ([gaps](../../docs/gaps.md#no-native-drag-and-drop)).
 
 A window's drag source starts the session the runtime asks for, but not inside

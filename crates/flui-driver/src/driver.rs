@@ -5,6 +5,7 @@
 //! are composed here from them ([`crate::compose`]); a lane's need one attached. [`Driver::call`] reaches all of them by type, [`Driver::call_value`] by wire name, so
 //! every front end reaches the same set (ADR-0238 §1).
 
+use std::any::Any;
 use std::fmt;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -19,14 +20,14 @@ use flui_protocol::session::{
 use flui_protocol::tree::WindowId;
 use flui_protocol::version::ProtocolVersion;
 use flui_protocol::wait::{FramesParams, SettledParams, WaitParams};
-use flui_protocol::window::Windows;
+use flui_protocol::window::{Pixels, Screenshot, Windows};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use flui_foundation::panic::FirstPanic;
 
-use crate::connection::{Call, Events, Transport};
+use crate::connection::{Call, Events, Reply, Transport};
 use crate::error::{Error, Result};
 use crate::lane::{Lane, LaneWorker};
 use crate::launch::{AppProcess, Launch};
@@ -449,7 +450,8 @@ impl Driver {
             .is_some_and(|capabilities| capabilities.methods.iter().any(|method| method == name))
     }
 
-    /// Call `M` with `params`.
+    /// Call `M` with `params`. A capture answers with its pixels, which came behind the answer
+    /// ([`Screenshot::pixels`]).
     ///
     /// # Errors
     ///
@@ -466,8 +468,8 @@ impl Driver {
                 M::NAME
             ))
         })?;
-        let output = self.call_value(M::NAME, params)?;
-        decode(M::NAME, output)
+        let (output, payload) = self.call_with_payload(M::NAME, params)?;
+        received::<M>(output, payload)
     }
 
     /// Call the method named `method` on the wire with `params` as JSON: what `flui drive call`
@@ -478,20 +480,40 @@ impl Driver {
     /// As [`Self::call`]; [`Error::InvalidArgument`] for a name the table does not have, or
     /// parameters that do not read as the method's.
     pub fn call_value(&mut self, method: &str, params: Value) -> Result<Value> {
+        self.call_with_payload(method, params)
+            .map(|(output, _)| output)
+    }
+
+    /// As [`Self::call_value`], with the bytes that followed the answer for a method that
+    /// announces some: the pixels of `window.screenshot` ([`Image::of_screenshot`](crate::pixels::Image::of_screenshot)).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::call_value`]; [`Error::Protocol`] when what follows the answer is not what it
+    /// announced.
+    pub fn call_with_payload(
+        &mut self,
+        method: &str,
+        params: Value,
+    ) -> Result<(Value, Option<Vec<u8>>)> {
         let row = method::find(method)
             .ok_or_else(|| Error::invalid_argument(format!("no method is named `{method}`")))?;
-        self.command(row.name, params, |driver, params| {
-            driver.dispatch_value(row, params)
-        })
+        let mut payload = None;
+        let output = self.command(row.name, params, |driver, params| {
+            let reply = driver.dispatch_value(row, params)?;
+            payload = reply.payload;
+            Ok(reply.result)
+        })?;
+        Ok((output, payload))
     }
 
     /// Send `row`'s method to whoever serves it.
-    fn dispatch_value(&mut self, row: &'static method::MethodRow, params: Value) -> Result<Value> {
+    fn dispatch_value(&mut self, row: &'static method::MethodRow, params: Value) -> Result<Reply> {
         match row.served_by {
             // A gesture's path is the driver's to choose: it hands the gesture to the agent with
             // that path as its `via`, or composes it from the agent's methods and its lane.
             ServedBy::Agent if crate::compose::decides_path(row.name) => {
-                crate::compose::call(self, row.name, params)
+                crate::compose::call(self, row.name, params).map(Reply::from)
             }
             ServedBy::Agent => {
                 if !self.serves(row.name) {
@@ -502,9 +524,9 @@ impl Driver {
                 }
                 let holds = holds_for(row.name, &params);
                 let repeats = crate::connection::call_repeats(row.name, &params);
-                self.agent_value(row.name, repeats, params, holds)
+                self.agent_reply(row.name, repeats, params, holds)
             }
-            ServedBy::Driver => crate::compose::call(self, row.name, params),
+            ServedBy::Driver => crate::compose::call(self, row.name, params).map(Reply::from),
             ServedBy::Supervisor => Err(Error::not_supported(
                 row.name,
                 format!(
@@ -530,6 +552,18 @@ impl Driver {
         params: Value,
         holds: Duration,
     ) -> Result<Value> {
+        self.agent_reply(method, repeats, params, holds)
+            .map(|reply| reply.result)
+    }
+
+    /// As [`Self::agent_value`], with the payload the answer announced.
+    fn agent_reply(
+        &mut self,
+        method: &'static str,
+        repeats: bool,
+        params: Value,
+        holds: Duration,
+    ) -> Result<Reply> {
         let call = Call {
             method,
             repeats,
@@ -558,6 +592,7 @@ impl Driver {
                 M::NAME
             ))
         })?;
+        let mut payload = None;
         let output = self.command(M::NAME, params, |driver, params| {
             if !driver.serves(M::NAME) {
                 return Err(Error::not_supported(
@@ -565,9 +600,11 @@ impl Driver {
                     format!("the app's agent does not serve `{}`", M::NAME),
                 ));
             }
-            driver.agent_value(M::NAME, repeats, params, holds)
+            let reply = driver.agent_reply(M::NAME, repeats, params, holds)?;
+            payload = reply.payload;
+            Ok(reply.result)
         })?;
-        decode(M::NAME, output)
+        received::<M>(output, payload)
     }
 
     /// Run `run` with `params` as the command `method`: when a trace is being recorded and no
@@ -611,7 +648,7 @@ impl Driver {
                 Ok(output) => Ok(serde_json::to_value(output).unwrap_or(Value::Null)),
                 Err(error) => Err(error),
             };
-            trace.result(seq, outcome, now);
+            trace.result(seq, method, outcome, now);
         }
         result
     }
@@ -886,6 +923,11 @@ impl Driver {
     pub fn take_events(&mut self) -> (Vec<Event>, u64) {
         self.drain_into_trace();
         let (mut events, dropped) = self.kept_events.take();
+        if self.trace.is_some() {
+            // What arrived after the drain is read at the next one, which hands the trace the rows
+            // of its recording first.
+            return (events, dropped);
+        }
         let (more, more_dropped) = self.connection.take_events();
         events.extend(more);
         (events, dropped.saturating_add(more_dropped))
@@ -1026,6 +1068,21 @@ pub(crate) fn decode<T: DeserializeOwned>(method: &str, output: Value) -> Result
     serde_json::from_value(output).map_err(|error| Error::Protocol {
         message: format!("the answer to `{method}` does not read as its output: {error}"),
     })
+}
+
+/// `M`'s answer as its output, holding the payload that came behind it where the output has a
+/// place for one.
+fn received<M: Method>(output: Value, payload: Option<Vec<u8>>) -> Result<M::Output>
+where
+    M::Output: DeserializeOwned,
+{
+    let mut output = decode::<M::Output>(M::NAME, output)?;
+    if let Some(rows) = payload
+        && let Some(shot) = (&mut output as &mut dyn Any).downcast_mut::<Screenshot>()
+    {
+        shot.pixels = Pixels::rgba8(rows);
+    }
+    Ok(output)
 }
 
 /// How long the app may hold a request for `method` with `params` past serving it: a wait's

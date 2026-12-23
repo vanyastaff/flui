@@ -216,6 +216,11 @@ impl<T: Clone> Table<T> {
 
     /// The value at `key`.
     pub(crate) fn get(&self, key: u64) -> Option<&T> {
+        self.leaf(key)?.0[digit(key, 0)].as_ref()
+    }
+
+    /// The leaf `key` falls in.
+    fn leaf(&self, key: u64) -> Option<&Leaf<T>> {
         if height_for(key) > self.height {
             return None;
         }
@@ -227,8 +232,16 @@ impl<T: Clone> Table<T> {
                     node = branch.0[digit(key, level)].as_ref()?;
                     level = level.checked_sub(1)?;
                 }
-                Node::Leaf(leaf) => return leaf.0[digit(key, level)].as_ref(),
+                Node::Leaf(leaf) => return Some(leaf),
             }
+        }
+    }
+
+    /// A reader of values whose keys come close together.
+    pub(crate) fn reader(&self) -> Reader<'_, T> {
+        Reader {
+            table: self,
+            leaf: None,
         }
     }
 
@@ -447,6 +460,31 @@ fn remove_in<T: Clone>(
             removed
         }
         Node::Leaf(leaf) => unshare(leaf, cost, &mut spares.leaves).0[digit(key, level)].take(),
+    }
+}
+
+/// Reads a [`Table`] by keys that come close together, as the slots of one
+/// content were minted: a key in the leaf the last one was found in skips
+/// the walk from the root.
+pub(crate) struct Reader<'a, T> {
+    table: &'a Table<T>,
+    /// The leaf the last key was looked up in, by the key's bits above it.
+    leaf: Option<(u64, &'a Leaf<T>)>,
+}
+
+impl<'a, T: Clone> Reader<'a, T> {
+    /// The value at `key`: what [`Table::get`] answers.
+    pub(crate) fn get(&mut self, key: u64) -> Option<&'a T> {
+        let above = key >> LEAF_BITS;
+        let leaf = match self.leaf {
+            Some((held, leaf)) if held == above => leaf,
+            _ => {
+                let leaf = self.table.leaf(key)?;
+                self.leaf = Some((above, leaf));
+                leaf
+            }
+        };
+        leaf.0[digit(key, 0)].as_ref()
     }
 }
 

@@ -13,6 +13,7 @@ use std::process::{Child, Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use flui_protocol::framing::Frame;
 use flui_protocol::input_recording::{Header, Row};
 use flui_protocol::version::PROTOCOL_VERSION;
 use serde_json::{Value, json};
@@ -67,6 +68,13 @@ impl Peer {
 
     fn send(&mut self, line: &str) {
         writeln!(self.out, "{line}").expect("send");
+    }
+
+    /// Writes `frame` as the agent does: behind an answer that announced it, a payload.
+    pub(crate) fn send_frame(&mut self, frame: Frame) {
+        self.out
+            .write_all(&frame.into_runs().concat())
+            .expect("send");
     }
 
     /// The next request: its id and method.
@@ -268,29 +276,94 @@ fn a_recording_cut_off_keeps_its_rows_and_fails() {
 }
 
 #[test]
-fn a_recording_the_app_refuses_says_why_and_writes_nothing() {
+fn a_recording_the_app_refuses_says_why_and_leaves_an_earlier_one_as_it_was() {
     let tmp = TempDir::new().unwrap();
+    let kept = ["out.jsonl", "native/0.jsonl", "native/index.json"];
+    std::fs::create_dir(tmp.path().join("native")).unwrap();
+    for name in kept {
+        std::fs::write(tmp.path().join(name), "an earlier recording").unwrap();
+    }
     let listener = UnixListener::bind(tmp.path().join("agent.sock")).unwrap();
-    let child = flui_record(tmp.path(), &["out.jsonl"]);
+    for args in [
+        &["out.jsonl", "--native", "native"][..],
+        // Nothing is there yet, and nothing is made.
+        &["new.jsonl", "--native", "fresh"],
+    ] {
+        let child = flui_record(tmp.path(), args);
+        let mut peer = Peer::accept(&listener);
+        let (id, method, _) = peer.request();
+        assert_eq!(method, "recording.start");
+        peer.refuse(&id, "this runtime holds 8 recordings");
 
+        let output = child.wait_with_output().unwrap();
+        assert!(!output.status.success());
+        let said = stderr(&output);
+        assert!(said.contains("this runtime holds 8 recordings"), "{said}");
+        assert!(!said.contains("Wrote"), "{said}");
+    }
+    for name in kept {
+        assert_eq!(
+            std::fs::read_to_string(tmp.path().join(name)).unwrap(),
+            "an earlier recording",
+            "{name}"
+        );
+    }
+    for name in ["new.jsonl", "fresh"] {
+        assert!(!tmp.path().join(name).exists(), "{name}");
+    }
+}
+
+/// An output that cannot be made is found when the app has started the recording: nothing of it was
+/// kept, so the native recording beside it is left as it was.
+#[test]
+fn a_recording_with_nowhere_to_go_leaves_the_native_one_as_it_was() {
+    let tmp = TempDir::new().unwrap();
+    std::fs::create_dir(tmp.path().join("native")).unwrap();
+    let index = tmp.path().join("native/index.json");
+    std::fs::write(&index, "an earlier recording").unwrap();
+    let listener = UnixListener::bind(tmp.path().join("agent.sock")).unwrap();
+    let child = flui_record(tmp.path(), &["missing/out.jsonl", "--native", "native"]);
     let mut peer = Peer::accept(&listener);
-    let (id, method, _) = peer.request();
-    assert_eq!(method, "recording.start");
-    peer.send(
-        &json!({ "id": id, "error": {
-            "code": "busy",
-            "message": "this runtime holds 8 recordings",
-            "retry": "soon",
-        } })
-        .to_string(),
-    );
+    started(&mut peer);
 
     let output = child.wait_with_output().unwrap();
     assert!(!output.status.success());
     let said = stderr(&output);
-    assert!(said.contains("this runtime holds 8 recordings"), "{said}");
-    let written = std::fs::read_to_string(tmp.path().join("out.jsonl")).unwrap_or_default();
-    assert!(written.is_empty(), "{written}");
+    assert!(
+        said.contains("could not write the recording to missing/out.jsonl"),
+        "{said}"
+    );
+    assert!(!said.contains("native"), "{said}");
+    assert_eq!(
+        std::fs::read_to_string(&index).unwrap(),
+        "an earlier recording"
+    );
+}
+
+/// A native layer that cannot be written ends the recording, and what is said of it is the write
+/// that failed, not the end of the files after it.
+#[test]
+fn a_native_layer_with_nowhere_to_go_names_the_write_that_failed() {
+    let tmp = TempDir::new().unwrap();
+    std::fs::write(tmp.path().join("taken"), "a file").unwrap();
+    let listener = UnixListener::bind(tmp.path().join("agent.sock")).unwrap();
+    let child = flui_record(tmp.path(), &["out.jsonl", "--native", "taken"]);
+    let mut peer = Peer::accept(&listener);
+    started(&mut peer);
+    let (header, _) = native_header("app");
+    peer.send(&native(7, 0, &header));
+
+    let output = child.wait_with_output().unwrap();
+    assert!(!output.status.success());
+    let said = stderr(&output);
+    assert!(
+        said.contains("could not write a native stream") && said.contains("taken"),
+        "{said}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(tmp.path().join("taken")).unwrap(),
+        "a file"
+    );
 }
 
 /// The `recording.native_line` event carrying `line` of native `stream` of recording `recording`.

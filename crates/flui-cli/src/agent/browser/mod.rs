@@ -325,7 +325,8 @@ fn release_late(
     }
 }
 
-/// What a report of [`connect_function`]'s says: the connection's ID and the line, or `None`
+/// What a report of [`connect_function`]'s says: the connection's ID and the page's message (a line or
+/// a payload, [`Frame::of_page_message`](flui_protocol::framing::Frame::of_page_message)), or `None`
 /// when the app ended the connection. `None` for a report it did not make.
 pub(crate) fn read_report(report: &str) -> Option<(u64, Option<String>)> {
     let (id, line) = serde_json::from_str::<(String, Option<String>)>(report).ok()?;

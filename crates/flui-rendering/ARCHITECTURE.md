@@ -788,7 +788,8 @@ slots of the boundary's content) — `layer_patches_for` walks every `effect_slo
 entry of the record regardless of how many nodes actually asked for an update,
 `SceneWriter::with_effects` copies the effect layers and shares the entry
 stream, and the scene's damage and subtree bounds of a content that shares its
-stream fold only effects and slots — against a full re-execution of `paint()`
+stream fold only effects and slots, those of each ancestor whose side the
+content alone held included (ADR-0304 §4), against a full re-execution of `paint()`
 over the boundary for a repaint. The chunk count of the boundary does not
 enter it. The `| SEMANTICS` bit costs no more than the pre-existing `LAYOUT`
 baseline already paid: `run_layout` marks semantics once per walk, on the

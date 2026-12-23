@@ -30,7 +30,8 @@
 //! logged, and the application keeps running without an agent.
 //!
 //! In a page the endpoint is a global the launch names (`__flui_agent`, say):
-//! `connect(onLine)` opens a connection whose lines reach `onLine`, and
+//! `connect(onLine)` opens a connection whose lines, and payloads in
+//! base64, reach `onLine`, and
 //! returns `send(line)` and `close()` (flui-native's
 //! `page_export`, built for wasm32 alone). A driver calls it through the
 //! browser's remote protocol: `flui run --agent` passes a WebDriver BiDi

@@ -22,11 +22,12 @@ use super::{
 };
 use crate::{RenderObjectContext, owner::LifecycleHook};
 
-/// Creates the element's render object with `create`, inserts it into the
-/// render tree and adopts it under the element's render parent.
+/// Creates the element's render object with `create` and inserts it into the
+/// render tree under the element's render parent.
 ///
-/// `slot` is the behavior's render id. It is written before adoption and the
-/// sliver stamp can panic, so the undo path of a panicking mount
+/// `slot` is the behavior's render id. It is written as soon as the node is in
+/// the tree, and the sliver stamp after it can panic, so the undo path of a
+/// panicking mount
 /// (`ElementTree::discard_unannounced`, then the behavior's `on_unmount`)
 /// finds and removes the node it already inserted.
 ///
@@ -64,8 +65,7 @@ fn mounted_without_pipeline_owner() {
 }
 
 /// The view-independent half of [`mount`], compiled once per protocol:
-/// inserts the created render object and adopts it under the element's
-/// render parent.
+/// inserts the created render object under the element's render parent.
 #[inline(never)]
 fn adopt<P>(
     slot: &mut Option<RenderId>,
@@ -76,47 +76,24 @@ fn adopt<P>(
     P: Protocol,
     flui_rendering::storage::RenderNode: From<Box<dyn RenderObjectTrait<P>>>,
 {
+    let parent = core.parent_render_id.filter(|&parent| {
+        pipeline_owner.with(|pipeline_owner| pipeline_owner.render_tree().contains(parent))
+    });
+    let render_id = match parent {
+        Some(parent) => pipeline_owner
+            .insert_child_render_object(parent, render_object)
+            .expect("BUG: the render parent was found in the tree above"),
+        None => pipeline_owner.insert(render_object),
+    };
+    *slot = Some(render_id);
+    if parent.is_none() {
+        mounted_without_render_parent(core, render_id);
+    }
+
     let sliver_slot = core.sliver_slot;
     pipeline_owner.with_mut(|pipeline_owner| {
-        let render_id = pipeline_owner.insert(render_object);
-        *slot = Some(render_id);
-
         // The node reports where its view was created when an error names it.
         pipeline_owner.set_creation_site(render_id, core.site);
-
-        // `adopt_child` writes the child's parent link and the parent's
-        // child-list entry in one call, so the two directions are never
-        // written independently (see `RenderTree::adopt_child`).
-        if let Some(parent_id) = core.parent_render_id {
-            pipeline_owner.adopt_render_child(parent_id, render_id);
-        } else if let Some(element_parent) = core.element_parent {
-            // A render element under an element-tree parent with an active
-            // PipelineOwner must have a render parent in the chain. Without
-            // one the render object sits in the render tree with no parent
-            // link: present in render space, invisible to layout and paint.
-            // The legal bare mount (the element-tree root) has no element
-            // parent and stays silent; flui-testing's
-            // `the_mount_frame_installs_the_render_root_at_the_window_size_and_paints`
-            // pins it.
-            tracing::error!(
-                element_id = ?core.self_id,
-                ?element_parent,
-                ?render_id,
-                "BUG: a render element mounted under an element-tree parent \
-                 with an active PipelineOwner has no render parent — \
-                 adoption would orphan the render object"
-            );
-            debug_assert!(
-                core.parent_render_id.is_some(),
-                "BUG: render element {:?} mounted under element-tree parent \
-                 {:?} with an active PipelineOwner but no render ancestor in \
-                 the chain — a render element mounted under an active \
-                 PipelineOwner must have a render parent; adoption would \
-                 orphan the render object",
-                core.self_id,
-                element_parent,
-            );
-        }
 
         // The inherited sliver slot reaches this render object through
         // however many composite elements sit between it and the sparse
@@ -128,6 +105,40 @@ fn adopt<P>(
         }
     });
     tracing::debug!(render_id = ?*slot, "render element created its render object");
+}
+
+/// Reports a render object that entered the render tree with no parent under
+/// an element that has one.
+///
+/// A render element under an element-tree parent with an active PipelineOwner
+/// must have a render parent in the chain. Without one the render object sits
+/// in the render tree with no parent link: present in render space, invisible
+/// to layout and paint. The legal bare mount (the element-tree root) has no
+/// element parent and stays silent; flui-testing's
+/// `the_mount_frame_installs_the_render_root_at_the_window_size_and_paints`
+/// pins it.
+#[cold]
+fn mounted_without_render_parent(core: &CoreState, render_id: RenderId) {
+    let Some(element_parent) = core.element_parent else {
+        return;
+    };
+    tracing::error!(
+        element_id = ?core.self_id,
+        ?element_parent,
+        ?render_id,
+        render_parent = ?core.parent_render_id,
+        "BUG: a render element mounted under an element-tree parent with an \
+         active PipelineOwner has no render parent in the tree, which would \
+         orphan the render object"
+    );
+    debug_assert!(
+        core.parent_render_id.is_some(),
+        "BUG: render element {:?} mounted under element-tree parent {:?} with \
+         an active PipelineOwner has no render ancestor in the chain, which \
+         would orphan the render object",
+        core.self_id,
+        element_parent,
+    );
 }
 
 /// Hands the live render object to `update` and applies the impact it
@@ -298,6 +309,11 @@ pub(crate) fn unmount<V, A, R>(
 
 /// The view-independent half of [`unmount`]: records a panic of `release`,
 /// then removes the render object whether or not it panicked.
+///
+/// The removal runs the render object's `detach` and destructor. A panic of
+/// one is recorded like the hook's, once the render object is out of the tree:
+/// raised from here, it would leave the element half unmounted, a child of its
+/// parent with no render object behind its id.
 #[inline(never)]
 fn finish_unmount(
     slot: &mut Option<RenderId>,
@@ -307,18 +323,24 @@ fn finish_unmount(
     view_type: TypeId,
     caught: FirstPanic,
 ) {
-    if let Some(payload) = caught.held() {
-        owner.record_hook_panic(
-            core.self_id,
-            core.site,
-            view_type,
-            LifecycleHook::UnmountRenderObject,
-            payload,
-            "unmounting the render object of RenderElement",
-        );
-    }
-    // Recorded, the payload is destroyed under containment.
-    drop(caught);
-    super::behavior_commons::remove_render_object_from_tree(core, *slot, behavior_name);
-    *slot = None;
+    let mut record = |caught: FirstPanic, context: &'static str| {
+        if let Some(payload) = caught.held() {
+            owner.record_hook_panic(
+                core.self_id,
+                core.site,
+                view_type,
+                LifecycleHook::UnmountRenderObject,
+                payload,
+                context,
+            );
+        }
+        // Recorded, the payload is destroyed under containment.
+    };
+    record(caught, "unmounting the render object of RenderElement");
+    let render_id = slot.take();
+    let mut removal = FirstPanic::new();
+    removal.contain(|| {
+        super::behavior_commons::remove_render_object_from_tree(core, render_id, behavior_name);
+    });
+    record(removal, "removing the render object of RenderElement");
 }

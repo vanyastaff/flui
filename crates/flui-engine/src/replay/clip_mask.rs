@@ -869,7 +869,7 @@ mod tests {
     }
 
     /// The samples of one mask pixel that pass every node and how many were
-    /// taken, evaluated as `shaders/clip_mask.wgsl` evaluates them, in `f32`.
+    /// taken, by the membership rules of `shaders/clip_mask.wgsl` in `f32`.
     fn shader_coverage(nodes: &[MaskNode], mapping: &MaskMapping, px: u32, py: u32) -> (u32, u32) {
         let samples = if nodes.iter().all(|n| n.meta[2] == 1) {
             1

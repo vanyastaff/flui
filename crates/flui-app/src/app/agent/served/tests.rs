@@ -11,12 +11,13 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use flui_protocol::endpoint::PolledStream;
-use flui_protocol::framing::MAX_LINE;
+use flui_protocol::framing::{Frame, FrameReader, MAX_LINE};
 use flui_protocol::version::{BREAKING, PROTOCOL_VERSION, ProtocolVersion};
 use flui_protocol::{
     act::ActParams, locator::Locator, locator::Target, session::AppDescription, tree::Node,
     tree::Tree, wait::Condition, wire::ActionName,
 };
+use flui_runtime::snapshot::{WindowSnapshotFormat, WindowSnapshotPixels};
 use flui_testing::host::{HeadlessDevAgent, HeadlessHost, HeadlessWindow};
 use flui_view::prelude::*;
 use flui_view::{Signal, StatefulView, ViewState};
@@ -349,6 +350,30 @@ impl Client {
                 Recv::Line(reply) => return reply,
                 Recv::Closed => panic!("the agent closed the connection during `{what}`"),
                 Recv::TimedOut => panic!("no reply to `{what}`"),
+            }
+        }
+    }
+
+    /// The frame behind the last reply, a payload of at most `longest` bytes.
+    fn payload(&mut self, longest: usize) -> Frame {
+        let deadline = Instant::now() + RECV;
+        let mut reader = FrameReader::new(MAX_LINE, longest as u64);
+        reader.push(&std::mem::take(&mut self.buffer));
+        let mut chunk = vec![0_u8; 64 << 10];
+        loop {
+            if let Some(frame) = reader.next_frame().expect("the agent keeps to its framing") {
+                return frame;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{} bytes came in time",
+                reader.buffered()
+            );
+            match (&self.stream).read(&mut chunk) {
+                Ok(0) => panic!("the agent closed the connection in a payload"),
+                Ok(read) => reader.push(&chunk[..read]),
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => std::thread::yield_now(),
+                Err(error) => panic!("the read failed: {error}"),
             }
         }
     }
@@ -940,6 +965,59 @@ fn malformed_unknown_and_unserved_requests() {
             matches!(client.recv(RECV), Recv::Closed),
             "then the connection closes"
         );
+    });
+}
+
+/// A window's capture crosses the endpoint whole behind its answer, within the time a client gives
+/// a call, and the conversation goes on after it. The window is 2560 by 1440 device pixels: about
+/// 29 000 writes of what a Windows pipe takes at once. Fails if the transport drops, cuts or
+/// reorders a payload, or waits a millisecond for each part of it.
+#[test]
+fn a_capture_crosses_the_endpoint_whole() {
+    let (width, height) = (2560_u32, 1440_u32);
+    let bytes = (0..width * height)
+        .flat_map(|pixel| [pixel.to_le_bytes()[0], pixel.to_le_bytes()[1], 7, 255])
+        .collect::<Vec<u8>>();
+    let expected = bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .flat_map(|&[b, g, r, a]| [r, g, b, a])
+        .collect::<Vec<u8>>();
+    let address = Address::new();
+    let (agent, _, _) = driver_agent(address.launch());
+    let mut agent = HeadlessDevAgent::attach(agent);
+    let format = WindowSnapshotFormat::Bgra8Srgb;
+    let window = HeadlessWindow::new(400, 300)
+        .with_snapshot(WindowSnapshotPixels::new(format, width, height, bytes, 3));
+    let ui_runtime = HeadlessHost::new(window).with_dev_agent(&mut agent);
+    let presses = Arc::new(AtomicU32::new(0));
+    ui_runtime
+        .attach(&Counter {
+            presses: Arc::clone(&presses),
+        })
+        .expect("the counter attaches");
+    let mut owner = Owner {
+        agent: Some(agent),
+        ui_runtime: Some(ui_runtime),
+        second: None,
+        presses,
+    };
+    let at = address.address;
+    owner.drive(move |_| {
+        let mut client = Client::hello(&at);
+        let window = client.only_window();
+        let reply = client.call("window.screenshot", json!({ "window": window }));
+        let blob = &reply["result"]["blob"];
+        assert_eq!(blob["bytes"], json!(expected.len()), "{reply}");
+        match client.payload(expected.len()) {
+            Frame::Payload { id, bytes } => {
+                assert_eq!(json!(id), blob["id"]);
+                assert!(bytes == expected, "the pixels arrive as they were");
+            }
+            Frame::Line(line) => panic!("a line of {} bytes in its place", line.len()),
+        }
+        assert_eq!(client.windows(), [window], "the conversation goes on");
     });
 }
 

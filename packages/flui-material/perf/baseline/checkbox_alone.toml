@@ -3,7 +3,7 @@
 
 [checkbox_alone]
 allocations = 62
-bytes = 8824
+bytes = 8509
 elements = 4
 reallocations = 2
 render_nodes = 2

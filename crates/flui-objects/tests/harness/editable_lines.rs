@@ -403,7 +403,7 @@ pub(super) fn harness_editable_lines_listen_while_attached() {
         !position.has_listeners(),
         "a detached field listens to none"
     );
-    run.owner_mut().adopt_render_child(boundary, editable);
+    flui_rendering::testing::append_child(run.owner_mut(), boundary, editable);
     run.owner_mut()
         .attach_render_subtrees(token)
         .expect("the field reattaches");

@@ -1,7 +1,9 @@
 //! What a window answers about itself: [`Screenshot`], the capture `window.screenshot` and
 //! `window.rendered_screenshot` describe, and [`Windows`], the list `window.list` answers. The
 //! pixels never travel inside a JSON line: a capture announces a [`BlobRef`], and the bytes follow
-//! as a length-prefixed frame on byte transports or a base64 string over BiDi (ADR-0238 §2).
+//! as a frame of their own ([`Frame::Payload`](crate::framing::Frame::Payload), ADR-0238 §2).
+
+use std::fmt;
 
 use crate::framing::BlobId;
 use crate::geometry::LogicalRect;
@@ -64,7 +66,7 @@ pub struct BlobRef {
     pub id: BlobId,
     /// Its length.
     pub bytes: u64,
-    /// Its media type, such as `image/png`.
+    /// Its media type, such as [`Screenshot::MEDIA`].
     pub media: String,
 }
 
@@ -77,6 +79,39 @@ impl BlobRef {
             bytes,
             media: media.into(),
         }
+    }
+}
+
+/// A capture's pixels: rows of 8-bit sRGB RGBA from the top, four bytes a pixel, with no padding.
+/// They are never in the JSON: a connection sends them as they are, in the payload
+/// [`Screenshot::blob`] announces.
+#[derive(Clone, PartialEq, Eq, Hash, Default)]
+pub struct Pixels(Vec<u8>);
+
+impl Pixels {
+    /// The pixels in `rgba`.
+    #[must_use]
+    pub const fn rgba8(rgba: Vec<u8>) -> Self {
+        Self(rgba)
+    }
+
+    /// The rows; empty in an answer whose payload was left behind.
+    #[must_use]
+    pub fn as_rgba8(&self) -> &[u8] {
+        &self.0
+    }
+
+    /// The rows, given up.
+    #[must_use]
+    pub fn into_rgba8(self) -> Vec<u8> {
+        self.0
+    }
+}
+
+/// Pixels are named by how many bytes they are: a log line of them would be megabytes.
+impl fmt::Debug for Pixels {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Pixels({} bytes)", self.0.len())
     }
 }
 
@@ -100,27 +135,32 @@ pub struct Screenshot {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub frame: Option<u64>,
-    /// The region captured, when not the whole surface.
+    /// The region captured, when not the whole surface: the part of the one asked for that is
+    /// inside the window.
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub region: Option<LogicalRect>,
-    /// The pixels.
+    /// The pixels as a connection sends them: [`Self::MEDIA`], in the payload behind the answer.
     pub blob: BlobRef,
+    /// The pixels themselves, where the answer did not cross a wire or its reader put the payload
+    /// back.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub pixels: Pixels,
 }
 
 impl Screenshot {
+    /// The media type of the payload a connection sends: the rows of [`Pixels`], `width` times
+    /// `height` times 4 bytes. An app sends no image format, since writing one is a client's to do:
+    /// it would put an encoder into every app, and a client would decode what it wants to compare
+    /// or scale.
+    pub const MEDIA: &'static str = "image/x-rgba8";
+
     /// A screenshot of `width` by `height` device pixels at `scale` from
-    /// `source`, carrying `blob`.
+    /// `source`, whose `pixels` a connection announces as it sends them ([`Self::announced`]).
     #[must_use]
-    pub const fn new(
-        source: CaptureSource,
-        width: u32,
-        height: u32,
-        scale: f64,
-        blob: BlobRef,
-    ) -> Self {
+    pub fn new(source: CaptureSource, width: u32, height: u32, scale: f64, pixels: Pixels) -> Self {
         Self {
             source,
             width,
@@ -128,7 +168,9 @@ impl Screenshot {
             scale,
             frame: None,
             region: None,
-            blob,
+            // Payload 0 is one no connection has sent.
+            blob: BlobRef::new(BlobId::new(0), 0, Self::MEDIA),
+            pixels,
         }
     }
 
@@ -137,6 +179,15 @@ impl Screenshot {
     pub const fn frame(mut self, frame: Option<u64>) -> Self {
         self.frame = frame;
         self
+    }
+
+    /// The answer as a connection writes it, and the payload `id` it announces: the pixels, which
+    /// the answer lets go of.
+    #[must_use]
+    pub fn announced(mut self, id: BlobId) -> (Self, Vec<u8>) {
+        let Pixels(rows) = std::mem::take(&mut self.pixels);
+        self.blob = BlobRef::new(id, rows.len() as u64, Self::MEDIA);
+        (self, rows)
     }
 
     /// Attaches the captured logical region.

@@ -43,8 +43,12 @@ mod ios_package;
 mod ios_sdk;
 /// The `.ipa` archive of an iOS application.
 pub(crate) mod ipa;
-/// What a Linux desktop registers about what the application opens.
-mod linux_desktop;
+/// The menu sections a Linux desktop entry names.
+pub(crate) mod linux_categories;
+/// What a Linux desktop knows the application by: its entry, icon and MIME types.
+pub(crate) mod linux_desktop;
+/// The AppImage and the Flatpak bundle of a Linux application.
+pub(crate) mod linux_package;
 /// The MSIX package of a Windows application.
 pub(crate) mod msix;
 /// Staging an artifact beside its output and publishing it by rename.

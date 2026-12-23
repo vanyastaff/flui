@@ -41,7 +41,7 @@
 //!   listens, and the exit code of an app whose driver went;
 //! - [`envelope`]: the lines of a conversation, a client's [`Greeting`](envelope::Greeting) and [`Request`](envelope::Request)s and every
 //!   [`ServerLine`](envelope::ServerLine) an app answers with;
-//! - [`framing`]: how a byte transport frames lines ([`LineReader`](framing::LineReader)) and binary payloads;
+//! - [`framing`]: how a transport frames lines and binary payloads ([`Frame`](framing::Frame));
 //! - [`endpoint`]: how a local endpoint's pipe or socket is polled ([`PolledStream`](endpoint::PolledStream)),
 //!   alike on every host, and, behind the `testing` feature, `testing::ScriptedPipe`, a stream
 //!   that answers from a script for tests of it (ADR-0243);

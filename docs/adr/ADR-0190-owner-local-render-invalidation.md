@@ -75,11 +75,11 @@ The attach seam has one lifecycle, whichever lane delivers a mark.
   frame, so a render object that does not override them pays nothing.
 - **Attach follows insertion.** The owner calls `attach` once the node's id is minted and its
   links are wired, with a handle bound to the node's next `AttachmentEpoch`
-  (`attach_inserted_node`, `crates/flui-rendering/src/pipeline/owner/insertion.rs:248`;
-  `RenderNode::attach`, `crates/flui-rendering/src/storage/node.rs:169`).
+  (`attach_inserted_node`, `crates/flui-rendering/src/pipeline/owner/insertion.rs`;
+  `RenderNode::attach`, `crates/flui-rendering/src/storage/node.rs`).
 - **Detach covers removal and relocation.** `detach` runs for every node of a removed subtree
   (`PipelineOwner::remove_render_object`,
-  `crates/flui-rendering/src/pipeline/owner/tree_edit.rs:172`) and of a relocated one.
+  `crates/flui-rendering/src/pipeline/owner/tree_edit.rs`) and of a relocated one.
   Relocation keeps the node ids and closes each attachment interval
   (`detach_render_subtrees`, `crates/flui-rendering/src/pipeline/owner/relocation.rs:302`).
 - **The relocation token is consumed once.** `DetachedRenderSubtrees` is `#[must_use]` and
@@ -88,13 +88,14 @@ The attach seam has one lifecycle, whichever lane delivers a mark.
   (`relocation.rs:541`) hands the batch to ordinary unmount. A call that fails validation mutates
   nothing and returns the token in its failure value (`into_token`), so the batch is still
   released or retried.
-- **A hook that panics.** The owner does not contain a panic from an `attach` or `detach`
-  override; it propagates to the insertion, removal or relocation call. An interval opens before
-  `attach` runs and closes before `detach` runs (`crates/flui-rendering/src/storage/node.rs:169`,
-  `:206`), and removal and relocation withdraw admission for the whole batch before the first
-  `detach` (`tree_edit.rs:190`, `relocation.rs:316`), so no handle of the batch admits work while
-  a hook unwinds. A panic part-way through a relocation's mutation is fatal for that batch and is
-  not rolled back (`relocation.rs:300`, `:420`).
+- **A hook that panics.** An insertion whose `attach` panics removes the node before the panic goes
+  on: it unwinds before it returns the id, so nobody else could (`finish_insertion`). A removal
+  finishes: each node's parent-data cleanup and `detach` run contained, the whole subtree leaves
+  the tree and its queue entries, and the first panic is raised once the removed nodes are
+  destroyed (`RemovedNodes`). An interval opens before `attach` runs and closes before `detach`
+  runs, and removal and relocation withdraw admission for the whole batch before the first
+  `detach`, so no handle of the batch admits work while a hook unwinds. A panic part-way through a
+  relocation's mutation is fatal for that batch and is not rolled back.
 - **The render object never sees a ticker.** `attach` carries the invalidation handle and
   nothing else: no scheduler, ticker provider or vsync. The owning view creates the
   `AnimationController`, where every other animated widget reaches its vsync, and passes it to the

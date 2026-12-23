@@ -112,6 +112,7 @@ impl ParagraphLayout {
                 coords.extend(run.normalized_coords().iter().map(|coord| coord.to_bits()));
                 let glyph_start = glyphs.len();
                 let baseline = glyph_run.baseline();
+                let mut pens = Pens::NONE;
                 for (index, glyph) in glyph_run.positioned_glyphs().enumerate() {
                     if let (Some(casts), Some(sources)) = (casts, sources.as_ref()) {
                         let cast = starts
@@ -128,7 +129,7 @@ impl ParagraphLayout {
                     };
                     let x = glyph.x;
                     let dy = glyph.y - baseline;
-                    ink.add(em_bounds, x, glyph.y, font_size, synthesis);
+                    pens.add(x, glyph.y);
                     glyphs.push(ShapedGlyph { id, x, dy });
                 }
                 if casts.is_some() && glyphs.len() == glyph_start {
@@ -136,6 +137,7 @@ impl ParagraphLayout {
                     coords.truncate(coords_start);
                     continue;
                 }
+                ink.add(em_bounds, pens, font_size, synthesis);
                 runs.push(RunData {
                     face,
                     font_size,
@@ -157,7 +159,7 @@ impl ParagraphLayout {
             text: Arc::clone(&self.shaping.text),
             size: Size::new(
                 f64::from(self.painted_width()),
-                f64::from(self.kept_height()),
+                f64::from(self.lines.height),
             ),
             baselines,
             ink: ink.finish(),
@@ -214,8 +216,9 @@ pub(super) fn synthesis_of(
     }
 }
 
-/// A glyph id past `u16` has no raster key; the glyph is skipped. OpenType
-/// glyph ids are 16-bit, so no face Parley shapes with produces one.
+/// A glyph id past `u16` has no raster key; the glyph is skipped. A sound face holds
+/// at most 65,535 glyphs, and a damaged `cmap` can name a larger id. The event runs
+/// the subscriber, code of the application's, which may paint the same text.
 fn warn_glyph_id(id: u32) {
     tracing::warn!(id, "a glyph id past u16 is not painted");
 }
@@ -284,6 +287,34 @@ const GLYPH_INK_MARGIN: f32 = 2.0;
 /// (`dot > -0.9396` in `rasterizer.rs`), rounded up.
 const EMBOLDEN_REACH: f64 = 3.4;
 
+/// Where the pens of a glyph run's glyphs lie: the leftmost and the rightmost,
+/// the highest and the lowest, relative to the paragraph's origin.
+#[derive(Clone, Copy)]
+struct Pens {
+    min_x: f32,
+    max_x: f32,
+    min_y: f32,
+    max_y: f32,
+}
+
+impl Pens {
+    /// The pens of a run without a glyph.
+    const NONE: Self = Self {
+        min_x: f32::INFINITY,
+        max_x: f32::NEG_INFINITY,
+        min_y: f32::INFINITY,
+        max_y: f32::NEG_INFINITY,
+    };
+
+    /// Adds a glyph whose pen is at `x` on a baseline at `y`.
+    fn add(&mut self, x: f32, y: f32) {
+        self.min_x = self.min_x.min(x);
+        self.max_x = self.max_x.max(x);
+        self.min_y = self.min_y.min(y);
+        self.max_y = self.max_y.max(y);
+    }
+}
+
 /// The union of every glyph's ink box, relative to the paragraph's origin.
 #[derive(Default)]
 struct InkBounds {
@@ -293,8 +324,9 @@ struct InkBounds {
 }
 
 impl InkBounds {
-    /// Adds a glyph of a face with `em` bounds, its pen at `x` on a baseline
-    /// at `y`, at `size` px.
+    /// Adds the glyphs of a run at `size` px, of a face with `em` bounds, their
+    /// pens within `pens`. The glyphs of a run reach alike around their pens, so
+    /// the union of their boxes is the box around the outermost pens.
     ///
     /// A glyph's outline lies within its face's `head` bounds (the union of
     /// every glyph in the face), scaled to its size and placed at its pen
@@ -305,7 +337,10 @@ impl InkBounds {
     /// and every glyph grows by [`GLYPH_INK_MARGIN`] plus a twentieth of an
     /// em for a variable face's instance reaching past its default one's
     /// bounds.
-    fn add(&mut self, em: Option<[f32; 4]>, x: f32, y: f32, size: f32, synthesis: Synthesis) {
+    fn add(&mut self, em: Option<[f32; 4]>, pens: Pens, size: f32, synthesis: Synthesis) {
+        if pens.min_x > pens.max_x {
+            return;
+        }
         let Some([x_min, y_min, x_max, y_max]) = em else {
             self.unbounded = true;
             return;
@@ -323,13 +358,11 @@ impl InkBounds {
         let slant = f64::from(skew_slant(synthesis.skew_degrees))
             * (y_max.abs().max(y_min.abs()) * logical_size + bold);
         let margin = f64::from(GLYPH_INK_MARGIN) + 0.05 * logical_size + bold;
-        let x = f64::from(x);
-        let y = f64::from(y);
         let rect = Rect::from_ltrb(
-            x + x_min * logical_size - slant - margin,
-            y - y_max * logical_size - margin,
-            x + x_max * logical_size + slant + margin,
-            y - y_min * logical_size + margin,
+            f64::from(pens.min_x) + x_min * logical_size - slant - margin,
+            f64::from(pens.min_y) - y_max * logical_size - margin,
+            f64::from(pens.max_x) + x_max * logical_size + slant + margin,
+            f64::from(pens.max_y) - y_min * logical_size + margin,
         );
         self.rect = Some(self.rect.map_or(rect, |ink| ink.union(&rect)));
     }

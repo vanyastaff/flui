@@ -13,4 +13,4 @@ pub(crate) mod process;
 /// Escaping values interpolated into XML files
 pub(crate) mod xml;
 
-pub(crate) use environment::check_command_exists;
+pub(crate) use environment::{check_command_exists, not_started};

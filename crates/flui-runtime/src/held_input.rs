@@ -275,11 +275,7 @@ impl HeldPointerQueue {
             && let PointerEvent::Move(older) = &mut self.events[index].event
             && newer.try_coalesce_from(older).is_ok()
         {
-            // The older packet retires here: its history moves into the newer
-            // one, bounded however long the hold lasts.
-            newer.retain_latest_coalesced(
-                flui_interaction::events::PointerMove::COALESCED_HISTORY_LIMIT,
-            );
+            // The older packet retires here, its history kept by the newer one.
             let _ = self.events.remove(index);
             self.events.push_back(held);
             self.counters.coalesced_events = self.counters.coalesced_events.saturating_add(1);

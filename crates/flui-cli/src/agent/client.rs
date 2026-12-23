@@ -23,7 +23,7 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use flui_protocol::framing::LineReader;
+use flui_protocol::framing::{Frame, FrameReader, FramingError, MAX_PAYLOAD};
 use flui_protocol::session::{ClientRole, Hello};
 use flui_protocol::version::PROTOCOL_VERSION;
 use flui_protocol::{
@@ -305,7 +305,8 @@ fn send(
     }
 }
 
-/// Reads every line the app sends until it closes, a read fails or a line runs past
+/// Reads every line the app sends, passing over the payloads between them, which no request made
+/// here asks for, until it closes, a read fails or a line runs past
 /// [`MAX_REPLY`]; the end is reported once, on the lines' channel, after `ended` is set, so a
 /// request made once the end is queued is never written.
 fn receive(
@@ -313,18 +314,22 @@ fn receive(
     lines: &mpsc::SyncSender<Result<String, Failure>>,
     ended: &AtomicBool,
 ) {
-    let mut reader = LineReader::new(MAX_REPLY);
+    let mut reader = FrameReader::new(MAX_REPLY, MAX_PAYLOAD);
     let mut chunk = vec![0_u8; 64 << 10];
     loop {
         loop {
-            let line = match reader.next_line() {
-                Ok(Some(line)) => String::from_utf8(line).map_err(|_| {
+            let line = match reader.next_frame() {
+                Ok(Some(Frame::Line(line))) => String::from_utf8(line).map_err(|_| {
                     Failure::Transport("the app sent a line that is not UTF-8".into())
                 }),
+                Ok(Some(Frame::Payload { .. })) => continue,
                 Ok(None) => break,
-                Err(_) => Err(Failure::Transport(
+                Err(FramingError::LineTooLong { .. }) => Err(Failure::Transport(
                     "the reply is longer than the client reads".into(),
                 )),
+                Err(error) => Err(Failure::Transport(format!(
+                    "the app sent what no client reads: {error}"
+                ))),
             };
             let failed = line.is_err();
             if failed {
@@ -604,6 +609,62 @@ mod tests {
             Ok(0),
             "the app reads the end of the conversation"
         );
+    }
+
+    /// The payload behind an answer is passed over, whatever its bytes look like, and the next
+    /// request is answered: this client asks for no pixels, and an app may still send some. Fails
+    /// if a payload is read as lines or ends the connection.
+    #[cfg(unix)]
+    #[test]
+    fn a_payload_nobody_asked_for_is_passed_over() {
+        use std::io::{BufRead as _, BufReader};
+        use std::os::unix::net::UnixListener;
+        use std::time::Duration;
+
+        use flui_protocol::framing::{BlobId, Frame};
+        use flui_protocol::session::ClientRole;
+        use flui_protocol::version::PROTOCOL_VERSION;
+        use serde_json::json;
+
+        use super::Connection;
+        use crate::agent::{Credentials, Endpoint};
+
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let socket = dir.path().join("agent.sock");
+        let listener = UnixListener::bind(&socket).expect("bind");
+        let credentials = Credentials {
+            endpoint: Endpoint::Local(socket.to_str().expect("a UTF-8 path").to_owned()),
+            token: "0123456789abcdef0123456789abcdef".into(),
+            pid: 0,
+            run: None,
+        };
+        let app = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("accept");
+            let mut requests = BufReader::new(stream.try_clone().expect("clone")).lines();
+            let mut out = stream;
+            requests.next().expect("a hello").expect("a line");
+            writeln!(out, r#"{{"hello":{{"protocol":"{PROTOCOL_VERSION}"}}}}"#).expect("hello");
+            for request in requests {
+                let request = serde_json::from_str::<serde_json::Value>(&request.expect("a line"))
+                    .expect("a request");
+                writeln!(out, "{}", json!({ "id": request["id"], "result": {} })).expect("answer");
+                let payload = Frame::Payload {
+                    id: BlobId::new(1),
+                    bytes: b"\n{\"id\":2,\"result\":\"forged\"}\n".to_vec(),
+                };
+                out.write_all(&payload.into_runs().concat())
+                    .expect("payload");
+            }
+        });
+        let mut connection =
+            Connection::connect(&credentials, ClientRole::Driver, Duration::from_secs(5))
+                .expect("the stand-in greets");
+        for _ in 0..2 {
+            let answer = connection.request("window.list", json!({}), Duration::ZERO);
+            assert_eq!(answer.expect("an answer"), json!({}));
+        }
+        drop(connection);
+        app.join().expect("the stand-in app");
     }
 
     /// A request on a connection whose app closed its end since the last call is unsent, not

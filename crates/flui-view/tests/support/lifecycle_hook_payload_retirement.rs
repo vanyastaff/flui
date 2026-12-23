@@ -269,6 +269,17 @@ pub(crate) fn dispatch_child(kind: &str) {
         }
     );
     assert_eq!(records[0].payload_text, None);
+    if matches!(hook, Hook::RenderUnmount) {
+        assert!(
+            records[0]
+                .error
+                .details
+                .as_deref()
+                .is_some_and(|details| details.contains("unmounting the render object")),
+            "{:?}",
+            records[0].error.details
+        );
+    }
     assert!(
         matches!(records[0].at, flui_view::__runtime::RecoveredAt::Element { element, .. } if element == subject_id)
     );

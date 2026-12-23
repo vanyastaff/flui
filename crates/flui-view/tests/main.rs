@@ -95,6 +95,8 @@ mod recovered_panic_context;
 mod recovered_panics;
 #[path = "reload.rs"]
 mod reload;
+#[path = "render_mount.rs"]
+mod render_mount;
 #[path = "render_update_borrow.rs"]
 mod render_update_borrow;
 #[path = "route_path.rs"]

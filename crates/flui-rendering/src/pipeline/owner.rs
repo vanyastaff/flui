@@ -38,6 +38,7 @@ mod queues_for_testing;
 mod reassemble;
 mod reclaim;
 mod relocation;
+mod removed_nodes;
 mod semantics;
 mod semantics_enablement;
 mod teardown;

@@ -14,6 +14,7 @@ use flui_driver::protocol::geometry::LogicalPoint;
 use flui_driver::protocol::input::{ActionSequence, InputSource, TapParams};
 use flui_driver::protocol::method::{self, Method};
 use flui_driver::protocol::tree::{ElementRef, WindowId};
+use flui_driver::protocol::window::{CaptureSource, Pixels, Screenshot, ScreenshotParams};
 use flui_driver::steps::OsEvent;
 use flui_driver::testing::{AfterLines, Reply, ScriptedAgent, ScriptedLane};
 use flui_driver::{Driver, Error, InputPath, InputPolicy, Isolation, Launch};
@@ -1025,4 +1026,72 @@ fn a_lane_that_panics_as_it_drops_ends_its_worker_quietly() {
     assert_eq!(worker.run(|_| 7).expect("the worker serves"), 7);
     drop(worker);
     assert_eq!(log.releases(), 1, "the worker's release at its end ran");
+}
+
+/// A request larger than the connection's buffers reaches an app that is still sending and reads
+/// nothing until it is done: the driver takes what comes while it writes. Fails if the write waits
+/// for room alone, when each side waits for the other to read.
+#[test]
+fn a_request_reaches_an_app_that_is_still_sending() {
+    // More than a socket or a pipe buffers in each direction.
+    const LATE: usize = 256;
+    const TEXT: usize = 4 << 20;
+    let late = json!({ "id": 9999, "result": { "text": "x".repeat(32 << 10) } });
+    let agent = ScriptedAgent::start(
+        &[method::WindowList::NAME, method::ElementPerformAction::NAME],
+        Box::new(move |name, params| {
+            if name == "window.list" {
+                return Reply::ResultThenLines {
+                    result: json!({ "windows": ["w1"] }),
+                    lines: vec![late.clone(); LATE],
+                    then: AfterLines::Serve,
+                };
+            }
+            let sent = params["value"].as_str().map(str::len);
+            Reply::Result(json!({ "ran": sent == Some(TEXT) }))
+        }),
+    )
+    .expect("the stand-in binds its endpoint");
+    let mut driver = attach(&agent);
+    driver.windows().expect("the windows");
+    let answer = driver
+        .call_value(
+            method::ElementPerformAction::NAME,
+            json!({
+                "target": { "element": "w1/e1" }, "action": "set_value",
+                "value": "y".repeat(TEXT),
+            }),
+        )
+        .expect("the request goes through");
+    assert_eq!(answer["ran"], json!(true), "whole");
+}
+
+/// Captures one after another are each taken off what waits for the caller: two that together
+/// pass the most the connection keeps both arrive. Fails if a taken frame still counts, when the
+/// connection stops reading for good.
+#[test]
+fn captures_in_a_row_are_not_held_to_the_bytes_of_one() {
+    // 48 MiB each; a connection keeps 80.
+    let (width, height) = (4096, 3072);
+    let agent = ScriptedAgent::start(
+        &[method::WindowScreenshot::NAME],
+        Box::new(move |_, _| {
+            Reply::Screenshot(Screenshot::new(
+                CaptureSource::Presented,
+                width,
+                height,
+                1.0,
+                Pixels::rgba8(vec![7; 48 << 20]),
+            ))
+        }),
+    )
+    .expect("the stand-in binds its endpoint");
+    let mut driver = attach(&agent);
+    let window = "w1".parse::<WindowId>().expect("a window handle");
+    for _ in 0..2 {
+        let shot = driver
+            .call::<method::WindowScreenshot>(ScreenshotParams::new(window))
+            .expect("a capture");
+        assert_eq!(shot.pixels.as_rgba8().len(), 48 << 20);
+    }
 }

@@ -42,6 +42,7 @@ struct Dropped {
 impl Drop for Dropped {
     fn drop(&mut self) {
         self.log.borrow_mut().push(self.label);
+        assert!(self.label != "panicking row", "the row's destructor panics");
     }
 }
 
@@ -72,7 +73,7 @@ fn object(label: &'static str, log: &DropLog) -> BoxedRenderObject {
     })
 }
 
-/// Where [`build`] inserts: a bare tree, or an owner that queues each node it inserts.
+/// Where [`build`] inserts: a bare tree, or an owner that marks the parent of each node it inserts.
 trait Holds: RawTree {
     fn add(&mut self, parent: Option<RenderId>, object: BoxedRenderObject) -> RenderId;
 }
@@ -155,32 +156,36 @@ fn a_subtree_leaves_the_tree_once_children_first() {
 }
 
 /// `PipelineOwner::remove_render_object` drops the same nodes in the same order and forgets the
-/// dirty records of exactly them: a sibling outside the subtree keeps its own.
+/// dirty records of exactly them: a sibling outside the subtree keeps its own. Semantics is the
+/// phase whose mark queues the marked node itself, so each node of the subtree is queued.
 #[test]
 fn removing_a_subtree_forgets_the_records_of_exactly_its_nodes() {
-    let reference = {
-        let log = DropLog::default();
+    let owner_of_a_queued_child = |log: &DropLog| {
         let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
-        let top = owner.insert(object("top", &log));
-        owner
-            .insert_child_render_object(top, object("kept", &log))
+        owner.set_semantics_enabled(true);
+        let top = owner.insert(object("top", log));
+        let kept = owner
+            .insert_child_render_object(top, object("kept", log))
             .expect("live parent");
         owner.set_root_id(Some(top));
-        owner.dirty_node_count()
+        owner.mark_needs_semantics(kept);
+        (owner, top, kept)
     };
+    let reference = owner_of_a_queued_child(&DropLog::default())
+        .0
+        .dirty_node_count();
 
     for shape in SHAPES {
         let log = DropLog::default();
-        let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
-        let top = owner.insert(object("top", &log));
-        let kept = owner
-            .insert_child_render_object(top, object("kept", &log))
-            .expect("live parent");
-        owner.set_root_id(Some(top));
+        let (mut owner, top, kept) = owner_of_a_queued_child(&log);
         let root = build(&mut owner, Some(top), shape, &log);
-        assert!(
-            owner.dirty_node_count() > reference,
-            "{shape:?}: the subtree is queued"
+        for id in owner.render_tree().collect_subtree_ids(root) {
+            owner.mark_needs_semantics(id);
+        }
+        assert_eq!(
+            owner.dirty_node_count(),
+            reference + 4,
+            "{shape:?}: each node of the subtree is queued"
         );
 
         assert_eq!(owner.remove_render_object(root), 4, "{shape:?}");
@@ -296,35 +301,106 @@ fn a_removal_batch_compacts_the_parent_once_and_keeps_the_order_of_the_rest() {
     });
 }
 
-/// A batch whose scope unwinds stays open, its parent's list still naming the removed child, and
-/// the next layout pass closes it first: the frame never walks a list that names a removed node,
-/// and a removal after it writes the list at once again.
+/// A batch inside a batch closes nothing: one for the same parent leaves the list to the
+/// outermost, and one for another parent runs unbatched, its removals written at once.
 #[test]
-fn a_removal_batch_left_open_by_an_unwind_closes_at_the_next_layout_pass() {
+fn a_batch_inside_a_batch_leaves_the_list_to_the_outermost() {
     let log = DropLog::default();
-    let (cell, top, rows) = parent_of_rows(3, &log);
+    let (cell, top, rows) = parent_of_rows(4, &log);
+    let nested = cell
+        .with_mut(|owner| owner.insert_child_render_object(rows[3], object("nested", &log)))
+        .expect("live parent");
+    let assert_uncompacted = |when: &str| {
+        cell.with(|owner| {
+            assert_eq!(owner.render_tree().children(top), rows, "{when}");
+        });
+    };
 
-    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    cell.with_batched_removals(top, || {
         cell.with_batched_removals(top, || {
-            cell.with_mut(|owner| owner.remove_render_object(rows[1]));
-            panic!("a hook of the batch panics");
-        })
-    }));
-    assert!(unwound.is_err());
-    cell.with(|owner| {
-        assert_eq!(owner.render_tree().children(top), rows, "not yet compacted");
-        assert!(!owner.render_tree().contains(rows[1]));
+            assert_eq!(cell.remove_render_object(rows[0]), 1);
+        });
+        assert_uncompacted("a batch for the same parent ended");
+        cell.with_batched_removals(rows[3], || {
+            assert_eq!(cell.remove_render_object(nested), 1);
+            cell.with(|owner| assert_eq!(owner.render_tree().children(rows[3]), []));
+        });
+        assert_uncompacted("a batch for another parent ended");
+        assert_eq!(cell.remove_render_object(rows[1]), 1);
+        assert_uncompacted("the outer batch is still open");
     });
+    cell.with(|owner| {
+        assert_eq!(owner.render_tree().children(top), &rows[2..]);
+    });
+}
 
-    cell.with_mut(|owner| drop(owner.layout_pass()));
-    cell.with(|owner| assert_eq!(owner.render_tree().children(top), [rows[0], rows[2]]));
-    assert_eq!(*log.borrow(), ["row"]);
+/// A batch ends whether its scope returns or unwinds, by a panic of the scope itself or of a
+/// removed node: the parent's list is compacted, the parent queued and the host woken, and a
+/// removal after it writes the list at once again.
+#[test]
+fn a_removal_batch_whose_scope_unwinds_still_marks_the_parent() {
+    for removed_node_panics in [false, true] {
+        let log = DropLog::default();
+        let (cell, top, rows) = parent_of_rows(3, &log);
+        let row = if removed_node_panics {
+            cell.with_mut(|owner| owner.insert_child_render_object(top, panicking_row(&log)))
+                .expect("live parent")
+        } else {
+            rows[1]
+        };
+        let wakes = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let woken = std::sync::Arc::clone(&wakes);
+        cell.with_mut(|owner| {
+            owner.set_root_constraints(Some(flui_rendering::constraints::BoxConstraints::tight(
+                flui_foundation::geometry::Size::new(10.0, 10.0),
+            )));
+            flui_rendering::testing::SceneHost::new()
+                .run_frame(owner)
+                .expect("the frame before the batch");
+            owner.set_on_need_visual_update(move || {
+                woken.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            });
+        });
 
-    assert_eq!(
-        cell.with_mut(|owner| owner.remove_render_object(rows[2])),
-        1
-    );
-    cell.with(|owner| assert_eq!(owner.render_tree().children(top), [rows[0]]));
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            cell.with_batched_removals(top, || {
+                let _ = cell.remove_render_object(row);
+                panic!("a hook of the batch panics");
+            })
+        }))
+        .expect_err("the panic goes on");
+        assert_eq!(
+            flui_foundation::panic::payload_text(unwound.as_ref()),
+            Some(if removed_node_panics {
+                "the row's destructor panics"
+            } else {
+                "a hook of the batch panics"
+            })
+        );
+
+        let left: Vec<RenderId> = if removed_node_panics {
+            rows.clone()
+        } else {
+            vec![rows[0], rows[2]]
+        };
+        cell.with_mut(|owner| {
+            assert!(!owner.render_tree().contains(row));
+            assert_eq!(owner.render_tree().children(top), left, "compacted");
+            assert_eq!(owner.queued_for_layout(), [top]);
+            assert_eq!(wakes.load(std::sync::atomic::Ordering::Relaxed), 1);
+            assert_eq!(owner.remove_render_object(rows[2]), 1);
+            assert_eq!(
+                owner.render_tree().children(top),
+                &left[..left.len() - 1],
+                "the batch is closed: the next removal writes the list at once"
+            );
+        });
+    }
+}
+
+/// A row whose destructor panics.
+fn panicking_row(log: &DropLog) -> BoxedRenderObject {
+    object("panicking row", log)
 }
 
 /// A row of `top` with a child, each with a grandchild: `row → cell → leaf`. Returns the row,
@@ -408,6 +484,44 @@ fn a_teardown_removes_at_its_end_the_members_still_in_the_tree() {
         );
         assert!(tree.contains(row), "not a member");
         assert_eq!(tree.children(row), []);
+    });
+}
+
+/// The sweep at a teardown's end takes out every member still in the tree, past two whose
+/// destructors panic, and raises the first panic once it is done; the destructors run outside the
+/// cell's borrow.
+#[test]
+fn the_end_of_a_teardown_removes_every_member_past_the_panicking_ones() {
+    let log = DropLog::default();
+    let (cell, top, rows) = parent_of_rows(2, &log);
+    let failing = cell
+        .with_mut(|owner| owner.insert_child_render_object(rows[0], panicking_row(&log)))
+        .expect("live parent");
+    let failing_too = cell
+        .with_mut(|owner| owner.insert_child_render_object(rows[1], panicking_row(&log)))
+        .expect("live parent");
+    let after = cell
+        .with_mut(|owner| owner.insert_child_render_object(rows[1], object("after", &log)))
+        .expect("live parent");
+
+    let mut members = vec![failing, failing_too, after];
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        cell.with_teardown(&mut members, || {});
+    }))
+    .expect_err("the panic goes on");
+
+    assert_eq!(
+        flui_foundation::panic::payload_text(unwound.as_ref()),
+        Some("the row's destructor panics")
+    );
+    assert_eq!(*log.borrow(), ["panicking row", "panicking row", "after"]);
+    assert!(
+        members.is_empty() && members.capacity() >= 3,
+        "the buffer comes back emptied"
+    );
+    cell.with(|owner| {
+        assert_eq!(owner.render_tree().len(), 3);
+        assert_eq!(owner.render_tree().children(top), rows);
     });
 }
 

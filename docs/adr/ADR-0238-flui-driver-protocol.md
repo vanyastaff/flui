@@ -68,8 +68,9 @@ API, a CLI and MCP.
    or an MCP tool.
 2. **Envelope.** NDJSON lines of at most 1 MiB: a `hello` with token, protocol version and client;
    then `{id, method, params}` requests answered by `{id, result}` or `{id, error}`, and
-   `{event, params}` after `events.subscribe` (WebDriver BiDi's shape). Binary payloads go in
-   length-prefixed frames that a result announces (`blob`); the BiDi transport base64-encodes them.
+   `{event, params}` after `events.subscribe` (WebDriver BiDi's shape). A binary payload is one
+   length-prefixed frame right behind the line of the result that announces it (`blob`), and opens with a
+   zero byte, which no line does; a page's script takes strings, so there it is the frame's base64.
    MCP's JSON-RPC exists only in the `flui mcp` adapter.
 3. **Errors.** ADR-0080's error object and codes stay, and four codes are added:
    - `ambiguous`, with `candidates`;

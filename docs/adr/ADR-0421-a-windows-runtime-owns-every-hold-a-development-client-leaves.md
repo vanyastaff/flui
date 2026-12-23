@@ -544,10 +544,12 @@ in `flui-driver` and has no handler the runtime generates.
 `Method::repeats` is the rule, and five places read it: the server's timeout answer,
 `flui-driver`'s connection, `flui-testing`'s in-process connection (`Headless::call` in
 `scenario/headless.rs`), a front end's redial over a broken connection, and the trace's test
-generator (`statement` in `trace/codegen.rs`), which leaves out a call that repeats and writes
-every other. A recorded call whose parameters its row no longer reads is left out when the row
-leaves nothing and does not change the app; any other is written as a gesture when it is one,
-and marked `// not generated:` when it is not, never sent to fail on its parameters.
+generator (`Run::statement` in `trace/codegen.rs`), which leaves out a call that repeats unless it
+says whether something held, which the test asserts, and writes every other the trace shows
+succeeded (ADR-0241 §7). A recorded call whose parameters its row no longer reads is left out when
+the row leaves nothing, checks nothing and does not change the app; any other is written as a
+gesture when it is one, and marked `// not generated:` when it is not, never sent to fail on its
+parameters.
 
 - **Withdrawal.** A request the conversation stops waiting for, because its budget
   (`reply_timeout` plus what the window may hold it for) ran out or a `cancel` named it, is

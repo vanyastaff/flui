@@ -10,7 +10,7 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use flui_protocol::endpoint::PolledStream;
-use flui_protocol::framing::LineReader;
+use flui_protocol::framing::{BlobId, Frame, FrameReader, MAX_PAYLOAD};
 use flui_protocol::launch::{ENDPOINT_EXTRA, PAGE_LAUNCH_GLOBAL, TOKEN_EXTRA};
 use interprocess::local_socket::Stream;
 use interprocess::local_socket::traits::Stream as _;
@@ -267,6 +267,8 @@ struct Page {
     events_held: Option<mpsc::Receiver<()>>,
     /// Events the tab reports next.
     events: VecDeque<LinkEvent>,
+    /// How many waits for the tab's events ended with none: one for each turn of the relay.
+    turns: usize,
     /// Set: the browser went.
     gone: bool,
 }
@@ -400,6 +402,7 @@ impl BrowserLink for Tab {
         if let Some(event) = page.events.pop_front() {
             return Ok(Some(event));
         }
+        page.turns += 1;
         drop(page);
         std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
         Ok(None)
@@ -437,7 +440,7 @@ fn relayed_by(
 /// timeout, so the stream is polled.
 struct Client {
     stream: PolledStream<Stream>,
-    reader: LineReader,
+    reader: FrameReader,
 }
 
 impl Client {
@@ -450,7 +453,7 @@ impl Client {
                 .expect("the relay accepts");
         Self {
             stream: polled(stream).expect("non-blocking"),
-            reader: LineReader::new(1 << 20),
+            reader: FrameReader::new(1 << 20, MAX_PAYLOAD),
         }
     }
 
@@ -486,10 +489,18 @@ impl Client {
 
     /// The next line; `None` once the relay closed the connection.
     fn next(&mut self) -> Option<String> {
+        match self.next_frame()? {
+            Frame::Line(line) => Some(String::from_utf8(line).expect("UTF-8")),
+            payload @ Frame::Payload { .. } => panic!("a line comes next, not {payload:?}"),
+        }
+    }
+
+    /// The next frame; `None` once the relay closed the connection.
+    fn next_frame(&mut self) -> Option<Frame> {
         let mut chunk = [0_u8; 4096];
         loop {
-            if let Some(line) = self.reader.next_line().expect("a line within bounds") {
-                return Some(String::from_utf8(line).expect("UTF-8"));
+            if let Some(frame) = self.reader.next_frame().expect("a frame within bounds") {
+                return Some(frame);
             }
             match until_ready(WAIT, "line or end", || (&self.stream).read(&mut chunk)) {
                 Ok(0) | Err(_) => return None,
@@ -1201,6 +1212,72 @@ fn a_line_refused_by_a_broken_connection_closes_it() {
     assert_eq!(client.next(), None);
     eventually(&state, |page| page.released == [id.clone()]);
     assert_eq!(page(&state).closed, [id]);
+}
+
+/// A payload the page hands over as base64 reaches the client as the app's own bytes, in its
+/// place between the lines: the client reads one protocol, whatever carried it. The payload is
+/// longer than any line and holds every byte, a newline among them.
+#[test]
+fn a_payload_reaches_the_client_as_the_frame_it_is() {
+    let state = Arc::new(CrossThreadMutex::new(Page::default()));
+    let (_project, session, _relay) = relayed(Box::new(Tab(Arc::clone(&state))));
+    let (mut client, id) = carried(&state, &session);
+    let bytes: Vec<u8> = (0..2 << 20).map(|n: u32| n.to_le_bytes()[0]).collect();
+    let sent = [
+        Frame::Line(br#"{"id":1,"result":{}}"#.to_vec()),
+        Frame::Payload {
+            id: BlobId::new(1),
+            bytes,
+        },
+        Frame::Line(br#"{"id":2,"result":{}}"#.to_vec()),
+    ];
+    for frame in &sent {
+        let report = serde_json::json!([id, frame.clone().into_page_message()]).to_string();
+        page(&state).events.push_back(LinkEvent::Report(report));
+    }
+    for frame in sent {
+        let come = client.next_frame().expect("a frame");
+        assert!(come == frame, "a frame came apart on its way");
+    }
+}
+
+/// A payload reaches a client that reads in a few turns of the relay, whatever a socket holds at
+/// once. Fails if a turn writes one buffer and then waits: this payload is over a hundred
+/// of a Linux socket, and thousands of a macOS one or of a Windows pipe.
+#[test]
+fn a_payload_crosses_the_relay_in_a_few_turns() {
+    const PAYLOAD: usize = 32 << 20;
+    let state = Arc::new(CrossThreadMutex::new(Page::default()));
+    let (_project, session, _relay) = relayed(Box::new(Tab(Arc::clone(&state))));
+    let (client, id) = carried(&state, &session);
+    let payload = Frame::Payload {
+        id: BlobId::new(1),
+        bytes: vec![7; PAYLOAD],
+    };
+    let report = serde_json::json!([id, payload.clone().into_page_message()]).to_string();
+    let before = {
+        let mut page = page(&state);
+        page.events.push_back(LinkEvent::Report(report));
+        page.turns
+    };
+    let sent = payload.into_runs().concat();
+    let mut come = vec![0_u8; sent.len()];
+    let mut read = 0;
+    let deadline = Instant::now() + WAIT;
+    while read < come.len() {
+        match (&client.stream).read(&mut come[read..]) {
+            Ok(0) => panic!("the relay closed the client"),
+            Ok(more) => read += more,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                assert!(Instant::now() < deadline, "the payload did not come");
+                std::thread::yield_now();
+            }
+            Err(error) => panic!("the relay closed the client: {error}"),
+        }
+    }
+    assert!(come == sent, "the payload came apart on its way");
+    let turns = page(&state).turns - before;
+    assert!(turns < 60, "{turns} turns");
 }
 
 /// A line the page reports after its own end is not the client's: it is dropped, even past what

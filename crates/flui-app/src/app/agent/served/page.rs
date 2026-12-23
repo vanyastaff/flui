@@ -16,14 +16,16 @@ use std::future::poll_fn;
 use std::rc::Rc;
 use std::task::{Poll, Waker};
 
+use flui_protocol::framing::Frame;
 use flui_runtime::agent::{Session, Status};
 use web_time::Instant;
 
 /// The script's end of a connection, as the conversation writes to it: the page line and the
 /// page's timer on the web.
 pub(super) trait Peer {
-    /// Hand `line`, without its newline, to the script; `false` when it no longer listens.
-    fn send(&self, line: &str) -> bool;
+    /// Hand `message` (a line, or a payload as [`Frame::into_page_message`] spells it) to the
+    /// script; `false` when it no longer listens.
+    fn send(&self, message: &str) -> bool;
 
     /// End the connection from the application's side.
     fn close(&self);
@@ -106,12 +108,12 @@ impl Conversation {
             session.peer_closed();
         }
         session.poll(Instant::now(), waker);
-        let lines: Vec<Vec<u8>> = std::iter::from_fn(|| session.transmit()).collect();
+        let frames: Vec<Frame> = std::iter::from_fn(|| session.transmit()).collect();
         if session.status() == Status::Closed {
-            Turn::Closing { lines }
+            Turn::Closing { frames }
         } else {
             Turn::Open {
-                lines,
+                frames,
                 deadline: session.next_deadline(),
             }
         }
@@ -129,13 +131,13 @@ impl Conversation {
 
 /// What one poll of the session left to do.
 enum Turn {
-    /// Write `lines`, and poll again when woken or at `deadline`.
+    /// Write `frames`, and poll again when woken or at `deadline`.
     Open {
-        lines: Vec<Vec<u8>>,
+        frames: Vec<Frame>,
         deadline: Option<Instant>,
     },
-    /// Write `lines`, then close the connection.
-    Closing { lines: Vec<Vec<u8>> },
+    /// Write `frames`, then close the connection.
+    Closing { frames: Vec<Frame> },
     /// The conversation had ended.
     Ended,
 }
@@ -144,16 +146,15 @@ enum Turn {
 /// executor.
 pub(super) async fn converse(conversation: Rc<Conversation>, peer: impl Peer) {
     poll_fn(|ctx| {
-        let (lines, deadline) = match conversation.turn(ctx.waker()) {
+        let (frames, deadline) = match conversation.turn(ctx.waker()) {
             Turn::Ended => return Poll::Ready(()),
-            Turn::Open { lines, deadline } => (lines, Some(deadline)),
-            Turn::Closing { lines } => (lines, None),
+            Turn::Open { frames, deadline } => (frames, Some(deadline)),
+            Turn::Closing { frames } => (frames, None),
         };
         // Written with nothing borrowed: the script may send from inside `onLine`.
-        let delivered = lines.iter().all(|line| {
-            let line = line.trim_suffix(b"\n");
-            peer.send(&String::from_utf8_lossy(line))
-        });
+        let delivered = frames
+            .into_iter()
+            .all(|frame| peer.send(&frame.into_page_message()));
         match deadline {
             Some(deadline) if delivered && peer.wake_at(deadline) => Poll::Pending,
             // The script stopped listening, no timer could keep the session's deadline, or

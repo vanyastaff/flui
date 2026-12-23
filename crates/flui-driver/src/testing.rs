@@ -44,7 +44,7 @@ use std::time::{Duration, Instant};
 use flui_protocol::act::{Effect, EffectKind};
 use flui_protocol::envelope::{Greeting, Request, ServerLine};
 use flui_protocol::error::{ErrorCode, ErrorObject, Retry};
-use flui_protocol::framing::LineReader;
+use flui_protocol::framing::{BlobId, Frame, LineReader};
 use flui_protocol::input::PointerDevice;
 use flui_protocol::method;
 use flui_protocol::session::{
@@ -52,6 +52,7 @@ use flui_protocol::session::{
 };
 use flui_protocol::tree::Tree;
 use flui_protocol::version::PROTOCOL_VERSION;
+use flui_protocol::window::Screenshot;
 use serde_json::Value;
 
 use crate::coordinates::WindowGeometry;
@@ -479,6 +480,9 @@ pub enum Reply {
         /// What is written after it, with no newline added.
         bytes: Vec<u8>,
     },
+    /// With this capture, as an app's agent answers one: its pixels follow, numbered on the
+    /// connection.
+    Screenshot(Screenshot),
     /// By sending each of `lines` (event lines, say), then `result`: the driver reads every one
     /// of them while it waits for its answer.
     LinesThenResult {
@@ -643,6 +647,7 @@ fn serve_one(
     let mut lines = LineReader::new(crate::connection::MAX_REPLY);
     let mut chunk = vec![0_u8; 8192];
     let mut admitted: Option<ClientRole> = None;
+    let mut payloads = 0;
     loop {
         let line = loop {
             match lines.next_line() {
@@ -706,6 +711,11 @@ fn serve_one(
                     raw = bytes;
                     ServerLine::answer(request.id, Ok(result))
                 }
+                Reply::Screenshot(shot) => {
+                    let (result, payload) = announced(shot, &mut payloads)?;
+                    raw = payload.into_runs().concat();
+                    ServerLine::answer(request.id, Ok(result))
+                }
                 Reply::LinesThenResult { lines, result } => {
                     before = lines;
                     ServerLine::answer(request.id, Ok(result))
@@ -745,6 +755,15 @@ fn serve_one(
             }
         }
     }
+}
+
+/// The answer to a capture of `shot` and the payload behind it, one more than the `sent` before.
+fn announced(shot: Screenshot, sent: &mut u64) -> io::Result<(Value, Frame)> {
+    *sent += 1;
+    let id = BlobId::new(*sent);
+    let (shot, bytes) = shot.announced(id);
+    let answer = serde_json::to_value(shot).map_err(io::Error::other)?;
+    Ok((answer, Frame::Payload { id, bytes }))
 }
 
 /// The hello a stand-in agent answers with, introducing itself with `capabilities`.

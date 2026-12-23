@@ -696,8 +696,8 @@ splice. Tests: `a_grid_follows_the_rest_frame`, `two_expressions_of_one_edge_fit
   of that shape leaves, bounds fitted to the grid. An oval and a rounded rectangle whose radii
   exceed its sides leave a rounded link at their bounds as recorded, where their fill
   stands. Such a mask tests a sample against the shape's curve, not against every edge of a
-  contour; a box on the axes answers the pixels clear of its corners without sampling, which an
-  oval has none of; and a draw carries the clip in its slot where the slot is the shape. The
+  contour; a box on the axes answers the pixels clear of its corners from two host-made boxes, which
+  an oval has none of; and a draw carries the clip in its slot where the slot is the shape. The
   shape is read only where a mask node holds it (`clip_chain::node_holds`): a box wider than
   `GPU_CLIP_LIMIT` between two points inside it, or an extent or radius an `f32` loses, keeps the
   link of its path, so reading the shape refuses no frame the path would draw
@@ -706,7 +706,8 @@ splice. Tests: `a_grid_follows_the_rest_frame`, `two_expressions_of_one_edge_fit
   `a_path_made_as_one_shape_clips_the_pixels_its_contour_covers`,
   `several_circle_and_oval_path_clips_in_a_frame_cut_at_their_contours`).
 - **Any other path clip** lowers through Lyon into a bounded edge tape; the GPU evaluates the
-  fill rule at every antialiased sample against every edge, and the bounding box only limits work
+  fill rule against every edge, at every sample of a pixel one of them crosses and at one point of
+  any other, and the bounding box only limits work
   (`a_path_clip_lets_through_what_lies_inside_the_box_but_outside_the_shape` asserts the exterior
   keeps the backdrop; `an_empty_clip_path_clips_everything`).
 - **Superellipse clips** evaluate the n=4 curve at the membership samples with independent
@@ -726,6 +727,14 @@ splice. Tests: `a_grid_follows_the_rest_frame`, `two_expressions_of_one_edge_fit
   from `membership_work`, so the interior admitted is the interior skipped
   (`the_uniform_interior_is_where_every_sample_is_inside`,
   `an_antialiased_clip_resolves_its_interior_without_sampling`).
+- **A pixel no edge crosses takes no sample.** Outside the interior the shader first places the box
+  of a pixel's samples against each node: inside it, outside it, or across its edge. Every shape
+  but a path is convex, so the near and the far corner of the box answer for a curve. A pixel that
+  misses a node (outside it, or inside one that subtracts) is zero at once, one that passes every
+  node is full, and only a pixel an edge crosses tests its 64 samples, each node that crosses it in
+  turn. A node is read from the uniform ahead of its samples and not at each: a shader that read it
+  at each took 2 to 25 times as long on Direct3D 12
+  (`a_pixel_of_a_mask_holds_the_share_of_its_samples_that_pass`).
 - **A mask covers only its readers.** It resolves over the clip's bounds cut to the footprint of
   the draws that read it, clamped as replay clamps them (`MaskFootprint`, `mask_crop`); a
   footprint no draw reaches fails closed to the empty mask, and a cached mask answers only crops
@@ -755,11 +764,15 @@ splice. Tests: `a_grid_follows_the_rest_frame`, `two_expressions_of_one_edge_fit
   `a_draw_of_any_kind_is_cut_at_the_contour_of_a_rounded_clip_without_a_slot`).
 - **A scaled attachment resamples geometry** in its own sample domain instead of resizing a
   root-resolution mask.
-- **Shared clip helpers compile under optimised FXC.** They initialise their results, use one
-  return path and take derivatives before the terminal discard
-  (`optimized_fxc_tessellated_clip_readback`, a Windows DX12 row of
-  `surface_selection_and_layer_compositing_read_back_as_specified`, run without the DEBUG flag
-  that would hide the failure).
+- **Every pipeline of the engine's own compiles under optimised FXC**, which a release build on
+  Direct3D 12 uses; a debug build asks for no optimisation, so it never shows a pipeline only the
+  optimiser refuses (`a_release_build_makes_every_pipeline_on_direct3d_12`, on Windows, builds
+  the whole key space and the presentation without the DEBUG flag; the debug overlay, which a
+  refusal only leaves out, is not among them). The shared clip helpers initialise their results,
+  use one return path and take derivatives before their terminal discard
+  (`optimized_fxc_tessellated_clip_readback`, a row of
+  `surface_selection_and_layer_compositing_read_back_as_specified`), and a texture's shader discards
+  nothing of its own on their answer: a second discard there is an internal error of the compiler.
 
 Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
 `grouped_clip_prefix_and_destructive_coverage`.
@@ -1148,8 +1161,9 @@ and a glyph run is a primitive family of the segment.
   unbounded layer's region is the clip. A mode whose `keeps_destination_under_transparent_source()`
   is false changes every pixel of the region, so an empty `Clear` layer still composites. Under a
   rotation or skew the composite runs over the bounding box with the local bounds as a hard clip.
-  Composite quads are not anti-aliased: a pixel is in when its centre is. Destination-replacing
-  pipelines write transparent texels (`replaces_destination` in `pipelines/textures.rs`). A
+  Composite quads are not anti-aliased: a pixel is in when its centre is. A composite writes the
+  transparent texels too, and only the clip lookup discards (`fold_clip` in
+  `shaders/texture_instanced.wgsl`). A
   transform with depth terms is flattened, and one with a perspective row draws its subtree
   through a projective image-filter group
   ([ADR-0437](../../docs/adr/ADR-0437-a-transform-layer-with-a-perspective-row-draws-its-subtree-offscreen-and-composites-it-through-a-per-fragment-projective-resample.md)).

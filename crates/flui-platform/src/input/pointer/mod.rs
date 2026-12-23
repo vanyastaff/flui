@@ -576,16 +576,20 @@ pub struct PointerMove {
     predicted: Vec<PointerSample>,
 }
 
+/// Drops the oldest of `samples` beyond the latest `limit`.
+fn keep_latest(samples: &mut Vec<PointerSample>, limit: usize) {
+    drop(samples.drain(..samples.len().saturating_sub(limit)));
+}
+
 /// Two movements describe different contact metadata and cannot be coalesced.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("pointer metadata differs between movements")]
 pub struct MismatchedPointerSource;
 
 impl PointerMove {
-    /// The measured history a queue that folds moves into one keeps: the
-    /// latest readings, enough for a velocity estimate, however long a frame
-    /// stalls. Fold with [`try_coalesce_from`](Self::try_coalesce_from), then
-    /// [`retain_latest_coalesced`](Self::retain_latest_coalesced) to this.
+    /// The measured history that folding moves into one keeps
+    /// ([`try_coalesce_from`](Self::try_coalesce_from)): the latest readings,
+    /// enough for a velocity estimate, however long a frame stalls.
     pub const COALESCED_HISTORY_LIMIT: usize = 100;
 
     /// Convert positions without changing the admitted readings.
@@ -642,54 +646,45 @@ impl PointerMove {
         Ok(())
     }
 
-    /// Fold an earlier movement's measured readings into this dispatch.
+    /// Fold an earlier movement that is not delivered into this one.
     ///
-    /// The complete [`PointerSource`] must match; refusal leaves both movements
-    /// unchanged. This dispatch keeps its current sample, predicted readings,
-    /// buttons and modifiers, while its history includes `older`'s history and
-    /// current sample before its own history. As in [`with_coalesced`](Self::with_coalesced),
-    /// readings are sorted oldest first, future readings and exact copies of
-    /// this dispatch's current sample are excluded. Repeated historical readings
-    /// remain distinct: a coarse timestamp does not identify a reading.
-    pub fn try_coalesce(&mut self, older: &Self) -> Result<(), MismatchedPointerSource> {
-        if self.pointer != older.pointer {
-            return Err(MismatchedPointerSource);
-        }
-        self.merge_checked_history(older.coalesced.clone(), older.current);
-        Ok(())
-    }
-
-    /// Transfer an earlier movement's measured history into this dispatch.
+    /// This movement keeps its current reading, predictions, buttons and
+    /// modifiers. Its history becomes the latest
+    /// [`COALESCED_HISTORY_LIMIT`](Self::COALESCED_HISTORY_LIMIT) of `older`'s
+    /// history, `older`'s current reading and its own history, in the order
+    /// [`with_coalesced`](Self::with_coalesced) gives: oldest first, without a
+    /// reading later than the current one or an exact copy of it. Repeated
+    /// historical readings remain distinct: a coarse timestamp does not
+    /// identify a reading.
     ///
-    /// Like [`try_coalesce`](Self::try_coalesce), the complete pointer identity
-    /// must match and this dispatch retains its current reading, predictions,
-    /// buttons and modifiers. Refusal leaves both movements unchanged. Success
-    /// empties `older`'s measured history and reuses its storage; `older` retains
-    /// its current reading, predictions and dispatch metadata. This operation
-    /// lets bounded queues transfer ownership before retiring the older packet.
+    /// `older`'s history is taken with its storage, so a movement that every
+    /// next one folds in is not copied; the rest of `older` is unchanged.
+    ///
+    /// # Errors
+    /// [`MismatchedPointerSource`] when the two are not of one complete
+    /// [`PointerSource`]; both are then unchanged.
     pub fn try_coalesce_from(&mut self, older: &mut Self) -> Result<(), MismatchedPointerSource> {
         if self.pointer != older.pointer {
             return Err(MismatchedPointerSource);
         }
-        self.merge_checked_history(std::mem::take(&mut older.coalesced), older.current);
-        Ok(())
-    }
-
-    fn merge_checked_history(&mut self, mut samples: Vec<PointerSample>, older: PointerSample) {
+        let retired = older.current;
+        let mut samples = std::mem::take(&mut older.coalesced);
         // Checked histories end at their own current reading. These boundaries
         // prove the concatenation is ordered and excludes this current reading.
-        let ordered = older.time < self.current.time
+        let ordered = retired.time < self.current.time
             && self
                 .coalesced
                 .first()
-                .is_none_or(|sample| sample.time >= older.time);
-        samples.push(older);
+                .is_none_or(|sample| sample.time >= retired.time);
+        samples.push(retired);
         samples.extend_from_slice(&self.coalesced);
         if !ordered {
             samples.retain(|sample| sample.time <= self.current.time && *sample != self.current);
             samples.sort_by_key(|sample| sample.time);
         }
+        keep_latest(&mut samples, Self::COALESCED_HISTORY_LIMIT);
         self.coalesced = samples;
+        Ok(())
     }
 
     /// The latest reading.
@@ -704,17 +699,6 @@ impl PointerMove {
     #[must_use]
     pub fn coalesced(&self) -> &[PointerSample] {
         &self.coalesced
-    }
-
-    /// Retain at most `maximum` latest measured historical readings in place.
-    ///
-    /// A bounded coalescing queue can retire its oldest readings without
-    /// copying or revalidating the already-checked chronological history.
-    /// Zero removes all historical readings. The current sample, predictions
-    /// and dispatch metadata remain unchanged.
-    pub fn retain_latest_coalesced(&mut self, maximum: usize) {
-        let excess = self.coalesced.len().saturating_sub(maximum);
-        drop(self.coalesced.drain(..excess));
     }
 
     /// Readings the platform predicts after [`current`](Self::current), oldest first.

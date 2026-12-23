@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::task::Waker;
 use std::time::Duration;
 
-use flui_protocol::framing::{LineReader, MAX_LINE};
+use flui_protocol::framing::{Frame, LineReader, MAX_LINE};
 use flui_protocol::launch::same_token;
 use flui_protocol::method::{InputInject, Method as _, RecordingStart};
 use flui_protocol::version::PROTOCOL_VERSION;
@@ -22,6 +22,7 @@ use serde_json::Value;
 use web_time::Instant;
 
 use super::dispatch::{self, Admitted, AppSubscriptions, Leases, Running};
+use super::payload::{Answered, Payloads};
 use super::service::{Shared, Taken};
 
 /// What the service writes: a result is the method's output as a JSON value.
@@ -70,9 +71,9 @@ enum Phase {
     Closed,
 }
 
-/// A line waiting to be transmitted.
+/// A frame waiting to be transmitted.
 struct Outgoing {
-    bytes: Vec<u8>,
+    frame: Frame,
     /// An answer to a request: it counts towards the requests the conversation holds.
     answer: bool,
 }
@@ -84,7 +85,7 @@ struct Outgoing {
 ///    [`Self::peer_closed`];
 /// 2. call [`Self::poll`] after receiving, when the waker it was given is woken, and once
 ///    [`Self::next_deadline`] passes;
-/// 3. write every line [`Self::transmit`] gives, in order;
+/// 3. write every frame [`Self::transmit`] gives, in order;
 /// 4. close the connection once [`Self::status`] is [`Status::Closed`] and nothing is left to
 ///    transmit, and drop the session.
 ///
@@ -101,7 +102,9 @@ pub struct Session {
     running: Option<Running>,
     /// The answer of the running request, held until every line its window's lease stream held
     /// when it came has gone out.
-    answered: Option<Result<Value, ErrorObject>>,
+    answered: Option<Result<Answered, ErrorObject>>,
+    /// The payloads its answers carried.
+    payloads: Payloads,
     /// Its subscriptions to the app's events, each a cursor on the service's log.
     app_subscriptions: AppSubscriptions,
     /// Its leases, one per window it called: what a call leaves stays held until the
@@ -129,6 +132,7 @@ impl Session {
             waiting: VecDeque::new(),
             running: None,
             answered: None,
+            payloads: Payloads::default(),
             app_subscriptions: AppSubscriptions::default(),
             leases: Leases::default(),
             outgoing: VecDeque::new(),
@@ -223,7 +227,7 @@ impl Session {
         for event in events {
             // An event that cannot be written is skipped, not the conversation.
             if let Some(bytes) = encode(&Line::Event(event)) {
-                self.push(bytes, false);
+                self.push(Frame::Line(bytes), false);
             }
         }
     }
@@ -255,7 +259,8 @@ impl Session {
                 .as_mut()
                 .expect("BUG: a request runs once one was started");
             if self.answered.is_none() {
-                let Some(outcome) = running.poll(&mut self.leases, now, waker) else {
+                let Some(outcome) = running.poll(&mut self.leases, &mut self.payloads, now, waker)
+                else {
                     return;
                 };
                 self.answered = Some(outcome);
@@ -299,13 +304,13 @@ impl Session {
         }
     }
 
-    /// The next line to write, with its newline; `None` while there is none.
-    pub fn transmit(&mut self) -> Option<Vec<u8>> {
-        let line = self.outgoing.pop_front()?;
-        if line.answer {
+    /// The next frame to write; `None` while there is none.
+    pub fn transmit(&mut self) -> Option<Frame> {
+        let next = self.outgoing.pop_front()?;
+        if next.answer {
             self.unsent_answers -= 1;
         }
-        Some(line.bytes)
+        Some(next.frame)
     }
 
     /// When [`Self::poll`] is due even if nothing wakes: the handshake's or the running
@@ -416,7 +421,7 @@ impl Session {
             return;
         }
         self.role = Some(hello.role);
-        self.push(bytes, false);
+        self.push(Frame::Line(bytes), false);
         self.phase = Phase::Open;
     }
 
@@ -490,7 +495,7 @@ impl Session {
         self.drop_requests();
         match encode(line) {
             Some(bytes) => {
-                self.push(bytes, false);
+                self.push(Frame::Line(bytes), false);
                 if matches!(self.phase, Phase::Closed) {
                     return;
                 }
@@ -506,30 +511,40 @@ impl Session {
     /// Queue `line`, refusing a request.
     fn refuse(&mut self, line: &Line) {
         if let Some(bytes) = encode(line) {
-            self.push(bytes, false);
+            self.push(Frame::Line(bytes), false);
         }
     }
 
-    /// Queue `id`'s answer.
-    fn answer(&mut self, id: RequestId, outcome: Result<Value, ErrorObject>) {
+    /// Queue `id`'s answer, and right behind it the payload it announces.
+    fn answer(&mut self, id: RequestId, outcome: Result<Answered, ErrorObject>) {
+        let (outcome, payload) = match outcome {
+            Ok(Answered { value, payload }) => (Ok(value), payload),
+            Err(error) => (Err(error), None),
+        };
         // An output that does not serialize is answered as such, not dropped.
         let bytes = encode(&Line::answer(id.clone(), outcome)).or_else(|| {
             let error = ErrorObject::new(ErrorCode::Platform, "the answer did not serialize");
             encode(&Line::answer(id, Err(error)))
         });
         if let Some(bytes) = bytes {
-            self.push(bytes, true);
+            self.push(Frame::Line(bytes), true);
+            // A client that does not read was closed instead: nothing follows.
+            if let Some(payload) = payload
+                && matches!(self.phase, Phase::Open)
+            {
+                self.push(payload, false);
+            }
         }
     }
 
-    fn push(&mut self, bytes: Vec<u8>, answer: bool) {
+    fn push(&mut self, frame: Frame, answer: bool) {
         if self.outgoing.len() >= MAX_UNSENT {
             super::trace(|| tracing::debug!("agent connection closed: its client is not reading"));
             self.close();
             return;
         }
         self.unsent_answers += usize::from(answer);
-        self.outgoing.push_back(Outgoing { bytes, answer });
+        self.outgoing.push_back(Outgoing { frame, answer });
     }
 
     /// Lets go of every request, app subscription and lease: each lease's end releases what it
@@ -581,9 +596,7 @@ fn parse_hello(line: &[u8]) -> Option<Hello> {
         .map(|greeting| greeting.hello)
 }
 
-/// `line` as the bytes of one line, its newline included; `None` when it does not serialize.
+/// `line` as the bytes of one line, without its newline; `None` when it does not serialize.
 fn encode(line: &impl Serialize) -> Option<Vec<u8>> {
-    let mut bytes = serde_json::to_vec(line).ok()?;
-    bytes.push(b'\n');
-    Some(bytes)
+    serde_json::to_vec(line).ok()
 }

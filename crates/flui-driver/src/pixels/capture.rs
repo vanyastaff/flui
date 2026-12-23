@@ -1,7 +1,9 @@
 //! A window's captures, stable captures, masks and baseline comparisons, as [`Window`] methods.
 //!
-//! Each is a command of a trace: `capture.<source>` for a capture, `pixels.expect_baseline` and
-//! `pixels.check` for the comparisons, the pixels compared kept as the trace's evidence.
+//! Each is a command of a trace: `os.screenshot` for a lane's capture, `pixels.capture` for the
+//! app's own, `pixels.capture_stable`, `pixels.expect_baseline`, and `pixels.check` for a watched
+//! window. The trace keeps the pixels compared as its evidence when it keeps captures
+//! (`TraceOptions::keep_captures`, `keep_text`), and counts them when it does not.
 
 use std::time::Duration;
 
@@ -9,13 +11,16 @@ use flui_protocol::locator::LocateParams;
 use flui_protocol::method::{self, Method as _};
 use flui_protocol::tree::{Rect, WindowId};
 use flui_protocol::wait::Condition;
-use flui_protocol::window::CaptureSource;
+use flui_protocol::window::{CaptureSource, Screenshot, ScreenshotParams};
 use serde::Serialize;
 
-use super::{Baselines, Capture, Comparison, DeviceRect, Mask, Tolerance};
+use super::{Baselines, Capture, Comparison, DeviceRect, Image, Mask, Tolerance};
 use crate::driver::Driver;
 use crate::error::{Error, Result};
 use crate::window::Window;
+
+/// The backend of a capture the app made itself: its own renderer.
+const APP_BACKEND: &str = "app";
 
 /// How long a stable capture waits for the window's next frame before it captures again: a
 /// window that presents none is as stable as it gets.
@@ -73,7 +78,9 @@ impl BaselineOptions {
 #[derive(Serialize)]
 struct CaptureCommand<'a> {
     window: WindowId,
-    source: CaptureSource,
+    /// Where the pixels come from; none for a capture of a lane, whose method is named for it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source: Option<CaptureSource>,
     #[serde(skip_serializing_if = "Option::is_none")]
     stable_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -89,21 +96,20 @@ impl Window<'_> {
     ///
     /// For `os`: [`Error::NotSupported`] naming `os_capture` without a lane that captures, and
     /// the lane's failure. For `presented` and `rendered`: [`Error::NotSupported`] naming the
-    /// method when the app's agent does not serve it, and naming `capture_payload` when it does,
-    /// since the pixels follow its answer as a binary frame this driver's connections do not read
-    /// yet.
+    /// method when the app's agent does not serve it, and [`Error::Protocol`] for a capture that
+    /// is not the pixels its answer announced.
     pub fn capture(&mut self, source: CaptureSource) -> Result<Capture> {
         let id = self.id;
         let command = CaptureCommand {
             window: id,
-            source,
+            source: (source != CaptureSource::Os).then_some(source),
             stable_ms: None,
             frames: None,
             baseline: None,
         };
         let mut kept = None;
         self.driver
-            .command(capture_method(source), command, |driver, _| {
+            .command(method_name::of_capture(source), command, |driver, _| {
                 let capture = capture(driver, id, source)?;
                 driver.trace_evidence(capture.image());
                 let meta = Meta::of(&capture);
@@ -126,14 +132,14 @@ impl Window<'_> {
         let id = self.id;
         let command = CaptureCommand {
             window: id,
-            source,
+            source: Some(source),
             stable_ms: Some(millis(timeout)),
             frames: None,
             baseline: None,
         };
         let mut kept = None;
         self.driver
-            .command(capture_method(source), command, |driver, _| {
+            .command(method_name::CAPTURE_STABLE, command, |driver, _| {
                 let capture = stable(driver, id, source, timeout, &[])?;
                 driver.trace_evidence(capture.image());
                 let meta = Meta::of(&capture);
@@ -161,7 +167,7 @@ impl Window<'_> {
         let id = self.id;
         let command = CaptureCommand {
             window: id,
-            source,
+            source: Some(source),
             stable_ms: None,
             frames: Some(frames),
             baseline: None,
@@ -220,7 +226,7 @@ impl Window<'_> {
         let timeout = options.timeout.unwrap_or(self.driver.timeout);
         let command = CaptureCommand {
             window: id,
-            source: options.source,
+            source: Some(options.source),
             stable_ms: Some(millis(timeout)),
             frames: None,
             baseline: Some(name),
@@ -253,9 +259,21 @@ impl Window<'_> {
 
 /// The names of the driver's pixel commands, until their rows join the protocol's table.
 mod method_name {
-    pub(super) const OS: &str = "os.screenshot";
+    const OS: &str = "os.screenshot";
+    const APP: &str = "pixels.capture";
     pub(super) const CHECK: &str = "pixels.check";
+    pub(super) const CAPTURE_STABLE: &str = "pixels.capture_stable";
     pub(super) const EXPECT_BASELINE: &str = "pixels.expect_baseline";
+
+    /// A capture from `source`. The app's own is not named by the method that takes it: a stable
+    /// one is several calls, and what is kept of it is no answer of that method, so a replay
+    /// that sent the method would compare two different things.
+    pub(super) fn of_capture(source: super::CaptureSource) -> &'static str {
+        match source {
+            super::CaptureSource::Presented | super::CaptureSource::Rendered => APP,
+            _ => OS,
+        }
+    }
 }
 
 /// What a trace records of a capture beside its evidence.
@@ -283,38 +301,20 @@ impl Meta {
     }
 }
 
-/// The command a capture from `source` is.
-fn capture_method(source: CaptureSource) -> &'static str {
-    match source {
-        CaptureSource::Presented => method::WindowScreenshot::NAME,
-        CaptureSource::Rendered => method::WindowRenderedScreenshot::NAME,
-        _ => method_name::OS,
-    }
-}
-
 fn millis(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
 /// One capture of window `id` from `source`.
 pub(crate) fn capture(driver: &mut Driver, id: WindowId, source: CaptureSource) -> Result<Capture> {
+    let params = ScreenshotParams::new(id);
     match source {
-        CaptureSource::Presented | CaptureSource::Rendered => {
-            let name = capture_method(source);
-            if !driver.serves(name) {
-                return Err(Error::not_supported(
-                    name,
-                    format!("the app's agent does not serve `{name}`"),
-                ));
-            }
-            Err(Error::not_supported(
-                "capture_payload",
-                format!(
-                    "the app serves `{name}`, whose pixels follow its answer as a binary frame, \
-                     and this driver's connections read no binary frame yet"
-                ),
-            ))
-        }
+        CaptureSource::Presented => driver
+            .agent::<method::WindowScreenshot>(params, Duration::ZERO)
+            .and_then(by_the_app),
+        CaptureSource::Rendered => driver
+            .agent::<method::WindowRenderedScreenshot>(params, Duration::ZERO)
+            .and_then(by_the_app),
         _ => {
             let placement = driver.window(id).placement()?;
             let lane = driver
@@ -326,6 +326,17 @@ pub(crate) fn capture(driver: &mut Driver, id: WindowId, source: CaptureSource) 
             Ok(Capture::new(image, CaptureSource::Os, backend, scale))
         }
     }
+}
+
+/// The capture the app answered with.
+fn by_the_app(shot: Screenshot) -> Result<Capture> {
+    // The source is the one the app names: `rendered` where it could not read what it presented.
+    let (source, scale, frame) = (shot.source, shot.scale, shot.frame);
+    let capture = Capture::new(Image::of_screenshot(shot)?, source, APP_BACKEND, scale);
+    Ok(match frame {
+        Some(frame) => capture.frame(frame),
+        None => capture,
+    })
 }
 
 /// A capture of window `id` once two consecutive ones are equal outside `masks`, which hide what

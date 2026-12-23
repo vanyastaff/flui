@@ -11,7 +11,7 @@
 //! selection, line metrics, hit-testing and word boundaries read that same
 //! layout (flui-painting `ARCHITECTURE.md`, mapping decision 15).
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use crate::typography::{InlineSpan, TextAlign, TextBaseline};
 use flui_foundation::TextDirection;
@@ -123,9 +123,8 @@ pub(super) enum LayoutSlot {
     Stale(ParagraphLayout),
     /// Laid out at other widths than the next layout's, every other input
     /// unchanged: the dropped layout, whose shaping the next layout breaks
-    /// into lines again, with what it was painted as, which the next one is
-    /// too where the widths move nothing; no query reads it.
-    Resized(ParagraphLayout, Arc<ShapedParagraph>),
+    /// into lines again; no query reads it.
+    Resized(ParagraphLayout),
 }
 
 /// What a dropped layout gives the next one.
@@ -133,8 +132,8 @@ pub(super) enum Dropped {
     /// Its buffers, to shape into.
     Buffers(ParagraphLayout),
     /// Its shaping, of the text and styles the next layout lays out, to break
-    /// into lines at the new widths, and what it was painted as.
-    Shaping(ParagraphLayout, Arc<ShapedParagraph>),
+    /// into lines at the new widths.
+    Shaping(ParagraphLayout),
 }
 
 impl LayoutSlot {
@@ -142,7 +141,7 @@ impl LayoutSlot {
     pub(super) fn current(&self) -> Option<&TextLayoutCache> {
         match self {
             Self::Current(cache) => Some(cache),
-            Self::Empty | Self::Stale(_) | Self::Resized(..) => None,
+            Self::Empty | Self::Stale(_) | Self::Resized(_) => None,
         }
     }
 
@@ -150,7 +149,7 @@ impl LayoutSlot {
     pub(super) fn current_mut(&mut self) -> Option<&mut TextLayoutCache> {
         match self {
             Self::Current(cache) => Some(cache),
-            Self::Empty | Self::Stale(_) | Self::Resized(..) => None,
+            Self::Empty | Self::Stale(_) | Self::Resized(_) => None,
         }
     }
 
@@ -159,11 +158,13 @@ impl LayoutSlot {
     /// width is kept only for its buffers from now on: what it shaped may no
     /// longer be what the next layout lays out.
     fn invalidate(&mut self) {
-        match std::mem::take(self) {
-            Self::Current(TextLayoutCache { layout, .. }) | Self::Resized(layout, _) => {
-                *self = Self::Stale(layout);
-            }
-            kept @ (Self::Empty | Self::Stale(_)) => *self = kept,
+        if matches!(self, Self::Empty | Self::Stale(_)) {
+            return;
+        }
+        if let Self::Current(TextLayoutCache { layout, .. }) | Self::Resized(layout) =
+            std::mem::take(self)
+        {
+            *self = Self::Stale(layout);
         }
     }
 
@@ -175,7 +176,7 @@ impl LayoutSlot {
         if let Self::Current(_) = self
             && let Self::Current(cache) = std::mem::take(self)
         {
-            *self = Self::Resized(cache.layout, cache.paragraph);
+            *self = Self::Resized(cache.layout);
         }
     }
 
@@ -188,7 +189,7 @@ impl LayoutSlot {
             Self::Current(TextLayoutCache { layout, .. }) | Self::Stale(layout) => {
                 Some(Dropped::Buffers(layout))
             }
-            Self::Resized(layout, painted) => Some(Dropped::Shaping(layout, painted)),
+            Self::Resized(layout) => Some(Dropped::Shaping(layout)),
         }
     }
 }
@@ -215,11 +216,12 @@ pub(super) struct TextLayoutCache {
     pub(super) ideographic_baseline: f64,
     /// Whether layout did overflow.
     pub(super) did_exceed_max_lines: bool,
-    /// The paragraph `paint` records: the runs of the layout that gave
-    /// `size`, so what is painted is, by identity, what was measured. A
-    /// span recolour replaces it with one built from the same layout and the
-    /// new colours; a root-only recolour keeps it.
-    pub(super) paragraph: Arc<ShapedParagraph>,
+    /// The paragraph `paint` records, built from the layout that gave `size` the
+    /// first time it is painted, so what is painted is, by identity, what was
+    /// measured, and a paragraph nobody sees collects no glyph. A span recolour
+    /// leaves it to be built again from the same layout and the new colours; a
+    /// root-only recolour keeps it.
+    pub(super) paragraph: OnceLock<Arc<ShapedParagraph>>,
     /// The layout that measured and painted, which carets, selection, line
     /// metrics, hit-testing and word boundaries read.
     pub(super) layout: ParagraphLayout,
@@ -235,6 +237,38 @@ pub(super) struct TextLayoutCache {
     /// Precomputed max intrinsic width (single-line width).
     /// Computed once during `layout()` — O(1) access for intrinsics queries.
     pub(super) max_intrinsic_width: f64,
+}
+
+impl TextLayoutCache {
+    /// Takes the widths `min_width` and `max_width`, `shaped` as the shaper
+    /// takes them, when they move nothing: every line, what is painted of them
+    /// and the intrinsic widths stay. `false`, with nothing changed, otherwise.
+    pub(super) fn move_to_widths(
+        &mut self,
+        (min_width, max_width): (f64, f64),
+        shaped: (f32, Option<f32>),
+    ) -> bool {
+        if !self.layout.move_to_widths(shaped.0, shaped.1) {
+            return false;
+        }
+        self.min_width = min_width;
+        self.max_width = max_width;
+        self.size = TextPainter::metrics_from(&self.layout.metrics(), min_width).size;
+        true
+    }
+}
+
+/// What `cell` holds, or what `build` makes where it holds nothing yet.
+///
+/// The cell is free while `build` runs. Collecting glyphs reports through
+/// `tracing`, whose subscriber may paint the same text, and `OnceLock::get_or_init`
+/// entered again from its own closure never returns.
+fn built_once<T>(cell: &OnceLock<T>, build: impl FnOnce() -> T) -> &T {
+    if let Some(held) = cell.get() {
+        return held;
+    }
+    let built = build();
+    cell.get_or_init(|| built)
 }
 
 /// The box metrics one measurement gives under a pair of width constraints.
@@ -415,35 +449,26 @@ impl TextPainter {
                 let painted =
                     Self::paint_alike(&Self::span_paint_colors(old), old_root, &colors, root);
                 let decor = decor::SpanDecor::of(styles.iter().map(Option::as_ref));
-                Some((root, colors, painted, decor))
+                Some((colors, painted, decor))
             }
             // Appearing/disappearing text, or new geometry, is a layout change.
             _ => None,
         };
-        // Computed before anything is committed; `recolor` replaces the
-        // layout's run colours only once the paragraph is built.
         let invalidation = match (recolor, self.layout_cache.current_mut()) {
-            (Some((_, colors, true, decor)), Some(cache)) => {
-                if cache.layout.recolor_runs(&colors) {
+            (Some((colors, painted, decor)), Some(cache)) => {
+                if cache.layout.recolor(&colors) {
+                    if !painted {
+                        cache.paragraph = OnceLock::new();
+                    }
                     cache.decor = decor;
                     Invalidation::Paint
                 } else {
+                    // Spans that shared a paint run now differ: only a new
+                    // layout splits the run.
                     Invalidation::Layout
                 }
             }
-            (Some((root, colors, false, decor)), Some(cache)) => {
-                match cache.layout.recolor(root, &colors) {
-                    Some(paragraph) => {
-                        cache.paragraph = Arc::new(paragraph);
-                        cache.decor = decor;
-                        Invalidation::Paint
-                    }
-                    // Spans that shared a paint run now differ: only a new
-                    // layout splits the run.
-                    None => Invalidation::Layout,
-                }
-            }
-            (Some((_, _, true, _)), None) => Invalidation::Paint,
+            (Some((_, true, _)), None) => Invalidation::Paint,
             _ => Invalidation::Layout,
         };
         self.text = text;

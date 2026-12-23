@@ -23,3 +23,26 @@ pub(crate) fn agent(deadline: Duration) -> ureq::Agent {
         .build()
         .new_agent()
 }
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    /// A key or an archive never leaves in the clear: an address without TLS
+    /// is refused before anything connects to it.
+    #[test]
+    fn an_address_without_tls_is_refused() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+        let address = listener.local_addr().expect("its address");
+        listener.set_nonblocking(true).expect("no waiting");
+        let refused = super::agent(Duration::from_secs(5))
+            .get(format!("http://{address}/"))
+            .call()
+            .expect_err("no TLS");
+        assert!(
+            matches!(refused, ureq::Error::RequireHttpsOnly(_)),
+            "{refused}"
+        );
+        assert!(listener.accept().is_err(), "nothing connected");
+    }
+}

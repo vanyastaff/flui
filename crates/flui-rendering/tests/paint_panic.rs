@@ -544,7 +544,7 @@ fn a_poisoned_node_retries_on_each_own_invalidation() {
                     .owner_mut()
                     .detach_render_subtrees(&[trip])
                     .expect("an attached subtree");
-                run.owner_mut().adopt_render_child(to, trip);
+                flui_rendering::testing::append_child(run.owner_mut(), to, trip);
                 run.owner_mut()
                     .attach_render_subtrees(token)
                     .expect("the same subtree, at its new position");

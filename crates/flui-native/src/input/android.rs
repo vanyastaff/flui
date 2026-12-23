@@ -255,6 +255,7 @@ pub(crate) mod motion {
         NativeReading, NativeSurface, PenAngles, RawSensors, ReadingAction, ReadingTime,
         ScrollPhases, ScrollReading, decode,
     };
+    use crate::input::scroll::{WheelAmount, wheel_step};
     use flui_platform::PlatformInput;
 
     /// `InputDevice.SOURCE_MOUSE`. A touchpad in pointer mode reports from it.
@@ -976,6 +977,7 @@ pub(crate) mod motion {
                             surface: SURFACE,
                             device,
                             contact,
+                            position: None,
                             phase: None,
                             delta,
                             precision: ScrollPrecision::Unknown,
@@ -1093,13 +1095,19 @@ pub(crate) mod motion {
                     } else {
                         (0.0, 0.0)
                     };
-                    let Ok(delta) = ScrollDelta::try_new(ScrollUnit::Pixels, x, y) else {
+                    let Some(delta) = wheel_step(
+                        Some(owned),
+                        ScrollUnit::Pixels,
+                        WheelAmount::offset(x),
+                        WheelAmount::offset(y),
+                    ) else {
                         return true;
                     };
                     output.extend(self.contacts.scroll(&ContactScroll {
                         surface: SURFACE,
                         device: event.device,
                         contact: cursor,
+                        position: None,
                         phase: Some(owned),
                         delta,
                         precision: ScrollPrecision::Precise,
@@ -1361,11 +1369,11 @@ pub(crate) mod scroll {
                 ),
             };
             wheel_step(
+                None,
                 unit,
                 WheelAmount::content(horizontal),
                 WheelAmount::content(vertical),
             )
-            .ok()
         }
     }
 

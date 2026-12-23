@@ -377,7 +377,7 @@ pub enum Row {
         /// The wheel message.
         wheel: Wheel,
     },
-    /// An open contact scrolled.
+    /// A contact scrolled at the place its event named, or where its cursor rests.
     Scroll {
         /// The scroll step.
         scroll: Scroll,
