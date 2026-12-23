@@ -1,13 +1,14 @@
 ### Changed
 
 - **`flui-rendering`**: `PipelineOwner::insert_child_render_object` takes a render object of either
-  protocol and queues the parent only: a new child is reached by its parent's layout and paint, so
-  it has no entry of its own in either queue. An insertion whose `attach` panics removes the child
-  before the panic goes on, as `insert` does; before, the child stayed in the tree with an id
-  nobody held.
+  protocol and gives the new child no layout, compositing or paint queue entry of its own: the work
+  it marks on the parent reaches the child. With semantics on, each parent it adds a child to is
+  still queued for semantics.
 - **`flui-view`**: a render element puts its render object into the render tree under its parent in
   one operation, where it inserted a node with no parent and adopted it afterwards. Mounting a page
-  of `n` render objects queues the page's parent instead of `n` layout, compositing and paint roots.
+  of `n` render objects adds one entry to the layout queue instead of `n`, and none to the paint
+  queue. The dashboard of 3 000 orders keeps 6.9 MB less once it settles, room those queues held
+  for the mount.
 
 ### Removed
 
@@ -16,3 +17,13 @@
   (`insert_child_render_object` takes both protocols), `RenderNode::new_box_at_depth`,
   `RenderNode::new_sliver_at_depth` and `RenderEntry::with_depth` (a node takes its depth from the
   parent it enters under).
+
+### Fixed
+
+- **`flui-rendering`**: a child whose insertion unwinds, from its `attach` or from the host's
+  visual-update callback, leaves the tree before the panic goes on; it stayed under its parent with
+  an id nobody held.
+- **`flui-rendering`**: `remove_render_object` finishes when a render object's `detach` or its
+  parent data's cleanup panics: every node of the subtree is detached and leaves the tree, and the
+  first panic is raised afterwards. It used to stop at the panic and leave the subtree in the tree,
+  half detached.

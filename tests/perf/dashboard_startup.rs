@@ -146,9 +146,10 @@ fn hold_reclaim(scenario: &str, rows: u32) {
     let mut work = report.counters().to_vec();
     work.push(("freed_bytes", freed_bytes));
     let _held = baselines().hold_measured(scenario, &work, &window.cost());
-    // The mount grew the queues to hold every row's render objects at once; an
-    // order row puts about 1.5 kB in them that nothing reads once it settles.
-    let floor = u64::from(rows) * 1_500;
+    // The mount grew the build owner's dirty queue and its rebuild reasons to hold
+    // every row's elements at once: with what else the notice drops, more than
+    // 600 bytes an order row that nothing reads once it settles.
+    let floor = u64::from(rows) * 600;
     assert!(
         freed_bytes >= floor,
         "the notice gives back the room the mount grew: {freed_bytes} bytes freed, \

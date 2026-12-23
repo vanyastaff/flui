@@ -14,7 +14,7 @@ use crate::{
     storage::{ParentEdge, RenderNode, RenderTree},
 };
 
-use super::PipelineOwner;
+use super::{PipelineOwner, removed_nodes::RemovedNodes};
 
 /// The work a change of child membership invalidates on the parent: its
 /// layout, which children need compositing, and its semantics children.
@@ -171,31 +171,33 @@ impl PipelineOwner {
     /// a member whose parent is a member stays in place and returns 0: its
     /// parent's removal takes it. Must not run mid-phase — the layout/paint
     /// walks hold raw borrows into the slab.
+    ///
+    /// # Panics
+    ///
+    /// Resumes the first panic of a node's `detach` or destructor, or of the
+    /// wake, after the whole subtree has left the tree: a panicking hook keeps
+    /// no node in it.
     pub fn remove_render_object(&mut self, id: RenderId) -> usize {
-        let mut removed_nodes = self.take_removed_render_object(id);
-        let count = removed_nodes.len();
-        // Destructors run last, against a committed tree and owner (ADR-0252,
-        // ADR-0287): one that panics leaves nothing half-removed; in a batch,
-        // the stale list stays recorded for the compaction.
-        // `clear` drops every node even when one panics; the buffer is kept
-        // only when none did.
-        removed_nodes.clear();
-        self.restore_removed_nodes_buffer(removed_nodes);
+        let removed = self.take_removed_render_object(id);
+        let count = removed.count();
+        let room = removed.destroy();
+        self.keep_removal_room(room);
         count
     }
 
-    pub(super) fn take_removed_render_object(
-        &mut self,
-        id: RenderId,
-    ) -> Vec<crate::storage::RenderNode> {
+    /// Steps 1 to 5 of [`remove_render_object`](Self::remove_render_object):
+    /// the nodes leave the tree, and the caller destroys them, outside the
+    /// borrow of this owner where it has one.
+    pub(super) fn take_removed_render_object(&mut self, id: RenderId) -> RemovedNodes {
         debug_assert!(
             !self.scheduler.is_laying_out() && !self.scheduler.is_painting(),
             "remove_render_object during an active layout/paint phase — \
              the walks hold borrows into the slab; defer removal to \
              between-frame work",
         );
+        let mut removed = RemovedNodes::default();
         if self.teardown_takes(id) {
-            return Vec::new();
+            return removed;
         }
         let former_parent = self.render_tree.parent(id);
         let batched = former_parent.is_some() && former_parent == self.removal_batch.parent;
@@ -205,25 +207,29 @@ impl PipelineOwner {
             ParentEdge::Detach
         };
 
-        let mut removed_nodes = std::mem::take(&mut self.removed_nodes);
-        if let Some(parent_id) = self.take_render_subtree(id, edge, &mut removed_nodes) {
+        removed.nodes = std::mem::take(&mut self.removed_nodes);
+        if let Some(parent_id) = self.take_render_subtree(id, edge, &mut removed) {
             if batched {
                 self.removal_batch.stale = true;
             } else {
-                self.note_render_child_membership_changed(parent_id);
+                // The wake is the host's code, and the nodes are still to destroy.
+                removed
+                    .failure
+                    .contain(|| self.note_render_child_membership_changed(parent_id));
             }
         }
-        let count = removed_nodes.len();
-        tracing::debug!(?id, count, "remove_render_object: subtree disposed");
-        removed_nodes
+        tracing::debug!(
+            ?id,
+            count = removed.count(),
+            "remove_render_object: subtree disposed"
+        );
+        removed
     }
 
-    pub(super) fn restore_removed_nodes_buffer(
-        &mut self,
-        removed_nodes: Vec<crate::storage::RenderNode>,
-    ) {
-        if removed_nodes.capacity() > self.removed_nodes.capacity() {
-            self.removed_nodes = removed_nodes;
+    /// Keeps `room`, the emptied buffer of a removal, for the next one.
+    pub(super) fn keep_removal_room(&mut self, room: Vec<RenderNode>) {
+        if room.capacity() > self.removed_nodes.capacity() {
+            self.removed_nodes = room;
         }
     }
 
@@ -280,7 +286,7 @@ impl PipelineOwner {
     }
 
     /// Steps 1–5 of [`remove_render_object`](Self::remove_render_object) for
-    /// the subtree at `id`: its nodes go into `removed_nodes`, undropped.
+    /// the subtree at `id`: its nodes go into `removed`, undropped.
     /// Returns the former parent of `id`, whose membership changed, or `None`
     /// for a root or a stale `id`. Under [`ParentEdge::Compact`] the parent's
     /// list still names `id` and the caller compacts it.
@@ -288,14 +294,16 @@ impl PipelineOwner {
         &mut self,
         id: RenderId,
         edge: ParentEdge,
-        removed_nodes: &mut Vec<RenderNode>,
+        removed: &mut RemovedNodes,
     ) -> Option<RenderId> {
         let former_parent = self.render_tree.parent(id);
         let subtree = self
             .render_tree
             .collect_subtree(id, std::mem::take(&mut self.subtree_buffers));
         if subtree.ids().is_empty() {
-            self.subtree_buffers = self.render_tree.take_subtree(subtree, edge, removed_nodes);
+            self.subtree_buffers = self
+                .render_tree
+                .take_subtree(subtree, edge, &mut removed.nodes);
             return None;
         }
 
@@ -308,11 +316,12 @@ impl PipelineOwner {
         }
 
         // ADR-0013: detach every node before eviction so attach-time
-        // subscriptions can unsubscribe while their storage still exists.
+        // subscriptions can unsubscribe while their storage still exists. A
+        // hook that panics stops neither the other hooks nor the removal.
         for &subtree_id in subtree.ids() {
             if let Some(node) = self.render_tree.get_mut(subtree_id) {
-                let _ = node.clear_parent_data();
-                let _ = node.detach();
+                removed.failure.contain(|| node.clear_parent_data());
+                removed.failure.contain(|| node.detach());
             }
         }
 
@@ -339,7 +348,9 @@ impl PipelineOwner {
             }
         }
 
-        self.subtree_buffers = self.render_tree.take_subtree(subtree, edge, removed_nodes);
+        self.subtree_buffers = self
+            .render_tree
+            .take_subtree(subtree, edge, &mut removed.nodes);
         if self.root_id == Some(id) {
             self.replace_root_id(None);
         }

@@ -16,7 +16,7 @@ impl PipelineOwner {
     /// and paint reach it, it is the root of that work itself.
     ///
     /// A node that has a parent enters through
-    /// [`Self::insert_child_render_object`], which queues only the parent.
+    /// [`Self::insert_child_render_object`], which gives it no entry of its own.
     ///
     /// # Returns
     ///
@@ -38,11 +38,15 @@ impl PipelineOwner {
     /// `parent_id` and marks the parent for what its child membership decides:
     /// layout, compositing bits and, while semantics is on, semantics.
     ///
-    /// The child gets no layout or paint entry of its own. Its constraints come
-    /// from the parent's layout, so an entry of a node never laid out is one the
-    /// layout pass drops; and a new node starts in need of both, so the pass
-    /// that serves the parent reaches it. A subtree of `n` nodes built top-down
-    /// therefore queues one node, not `n`.
+    /// The layout mark climbs to the nearest relayout boundary and queues that
+    /// one, as any layout mark does, and the compositing mark climbs likewise;
+    /// a parent already marked queues nothing more. The child gets no entry of
+    /// its own in the layout, compositing or paint queue. Its constraints come
+    /// from the parent's layout, so an entry of a node never laid out is one
+    /// the layout pass drops; and a new node starts in need of both, so the
+    /// pass that serves the parent reaches it. Building a subtree of `n` nodes
+    /// top-down therefore adds one entry to the layout queue, not `n`.
+    /// Semantics has no such climb: each node that gains a child is queued.
     ///
     /// # Returns
     ///
@@ -257,7 +261,9 @@ mod tests {
     }
 
     #[derive(Debug)]
-    struct PanicInAttachBox;
+    struct PanicInAttachBox {
+        detach_panics: bool,
+    }
 
     impl Inspect for PanicInAttachBox {
         fn kind(&self) -> &'static str {
@@ -280,6 +286,10 @@ mod tests {
 
         fn attach(&mut self, _handle: LocalRenderInvalidationHandle) {
             panic!("attach boom");
+        }
+
+        fn detach(&mut self) {
+            assert!(!self.detach_panics, "detach boom");
         }
     }
 
@@ -311,16 +321,29 @@ mod tests {
     }
 
     /// An insertion whose `attach` panics leaves no node behind, since it unwinds before it
-    /// returns the id. The parent of the child that did not enter is still marked, queued and
-    /// woken for, and it lays out as before; a node with no parent leaves no mark either.
+    /// returns the id, and none when the node's `detach` panics too as it is taken back out. The
+    /// parent of the child that did not enter is still marked, queued and woken for, and it lays
+    /// out as before; a node with no parent leaves no mark either.
     #[test]
     fn an_insertion_whose_attach_panics_leaves_no_node() {
         type Insertion = fn(&mut PipelineOwner, RenderId);
-        let insertions: [(&str, Insertion, bool); 4] = [
+        let insertions: [(&str, Insertion, bool); 5] = [
             (
                 "a box child",
                 |owner, parent| {
-                    let child: Box<dyn RenderObject<BoxProtocol>> = Box::new(PanicInAttachBox);
+                    let child: Box<dyn RenderObject<BoxProtocol>> = Box::new(PanicInAttachBox {
+                        detach_panics: false,
+                    });
+                    let _ = owner.insert_child_render_object(parent, child);
+                },
+                true,
+            ),
+            (
+                "a box child whose `detach` panics too",
+                |owner, parent| {
+                    let child: Box<dyn RenderObject<BoxProtocol>> = Box::new(PanicInAttachBox {
+                        detach_panics: true,
+                    });
                     let _ = owner.insert_child_render_object(parent, child);
                 },
                 true,
@@ -337,7 +360,9 @@ mod tests {
             (
                 "a render object with no parent",
                 |owner, _| {
-                    let node: Box<dyn RenderObject<BoxProtocol>> = Box::new(PanicInAttachBox);
+                    let node: Box<dyn RenderObject<BoxProtocol>> = Box::new(PanicInAttachBox {
+                        detach_panics: false,
+                    });
                     let _ = owner.insert(node);
                 },
                 false,
@@ -346,7 +371,9 @@ mod tests {
                 "a node with no parent",
                 |owner, _| {
                     let _ =
-                        owner.insert_render_node(RenderNode::new_box(Box::new(PanicInAttachBox)));
+                        owner.insert_render_node(RenderNode::new_box(Box::new(PanicInAttachBox {
+                            detach_panics: true,
+                        })));
                 },
                 false,
             ),
@@ -369,7 +396,12 @@ mod tests {
                 insertion(&mut owner, parent);
             }));
 
-            assert!(caught.is_err(), "{name}: the panic of `attach` goes on");
+            let payload = caught.expect_err("the panic of `attach` goes on");
+            assert!(
+                flui_foundation::panic::payload_text(payload.as_ref())
+                    .is_some_and(|text| text.ends_with("attach boom")),
+                "{name}: the first panic is the one raised"
+            );
             assert_eq!(owner.render_tree.len(), nodes, "{name}: the node left");
             assert!(owner.render_tree.children(parent).is_empty(), "{name}");
             let parent_node = owner.render_tree.get(parent).expect("the parent stays");

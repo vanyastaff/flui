@@ -205,11 +205,10 @@ impl flui_rendering::traits::RenderBox for CountingLeaf {
     }
 }
 
-/// Nodes mounted the way elements mount them (inserted parentless, then
-/// adopted) carry their tree depth, so a relayout boundary marked before its
-/// ancestor still lays out after it, once, against the ancestor's new
-/// constraints.
-pub(crate) fn adopted_nodes_lay_out_parents_before_children() {
+/// Nodes inserted with no parent and then moved under one carry the depth of
+/// their place in the tree, so a relayout boundary marked before its ancestor
+/// still lays out after it, once, against the ancestor's new constraints.
+pub(crate) fn moved_nodes_lay_out_parents_before_children() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 

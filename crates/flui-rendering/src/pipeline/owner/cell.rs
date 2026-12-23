@@ -366,11 +366,11 @@ impl PipelineCell {
     /// (and any delegates they own) can read the pipeline cleanly.
     #[must_use]
     pub fn remove_render_object(&self, id: flui_foundation::RenderId) -> usize {
-        let mut removed_nodes = self.with_mut(|owner| owner.take_removed_render_object(id));
-        let count = removed_nodes.len();
-        removed_nodes.clear();
-        if removed_nodes.capacity() > 0 {
-            self.with_mut(|owner| owner.restore_removed_nodes_buffer(removed_nodes));
+        let removed = self.with_mut(|owner| owner.take_removed_render_object(id));
+        let count = removed.count();
+        let room = removed.destroy();
+        if room.capacity() > 0 {
+            self.with_mut(|owner| owner.keep_removal_room(room));
         }
         count
     }

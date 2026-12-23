@@ -82,6 +82,48 @@ fn a_subtree_built_under_a_parent_queues_the_parent_alone() {
     );
 }
 
+/// An insertion whose wake of the host panics takes the node back out before the panic goes on:
+/// the caller never learns its id. The parent keeps its marks and its queue entries, so the next
+/// frame lays it out without the child; a node with no parent leaves nothing queued.
+#[test]
+fn an_insertion_whose_wake_panics_leaves_no_node() {
+    let insertions: [fn(&mut PipelineOwner, flui_foundation::RenderId, RenderColoredBox); 2] = [
+        |owner, parent, child| {
+            let _ = owner.insert_child_render_object::<BoxProtocol>(parent, Box::new(child));
+        },
+        |owner, _, node| {
+            let _ = owner.insert::<BoxProtocol>(Box::new(node));
+        },
+    ];
+    for (insertion, under_parent) in insertions.into_iter().zip([true, false]) {
+        let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+        let root = owner.set_root_render_object(Box::new(RenderPadding::new(EdgeInsets::all(4.0))));
+        owner.set_root_constraints(Some(BoxConstraints::tight(Size::new(100.0, 100.0))));
+        let mut scene = SceneHost::new();
+        scene.run_frame(&mut owner).expect("the childless root");
+        owner.set_on_need_visual_update(|| panic!("host wake"));
+
+        let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            insertion(&mut owner, root, RenderColoredBox::red(10.0, 10.0));
+        }))
+        .expect_err("the panic of the wake goes on");
+
+        assert_eq!(
+            flui_foundation::panic::payload_text(payload.as_ref()),
+            Some("host wake")
+        );
+        assert_eq!(owner.render_tree().len(), 1, "only the root is left");
+        assert_eq!(owner.render_tree().children(root), []);
+        let queued = if under_parent { vec![root] } else { vec![] };
+        assert_eq!(owner.queued_for_layout(), queued);
+        assert_eq!(owner.queued_for_compositing_bits(), queued);
+        assert_eq!(owner.queued_for_paint(), []);
+        owner.set_on_need_visual_update(|| {});
+        scene.run_frame(&mut owner).expect("the root alone");
+        assert!(!owner.has_dirty_nodes(), "the frame served what was queued");
+    }
+}
+
 /// A root over two holders, `left` with two children and `right` with one,
 /// every dirty mark cleared.
 struct Holders {

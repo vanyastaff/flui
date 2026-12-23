@@ -180,7 +180,7 @@ fn paint_matrix() {
 #[test]
 fn layout_protocol_matrix() {
     let cases: &[(&str, fn())] = &[
-        ("layout_dirty_root::adopted_nodes_lay_out_parents_before_children", crate::layout_dirty_root::adopted_nodes_lay_out_parents_before_children),
+        ("layout_dirty_root::moved_nodes_lay_out_parents_before_children", crate::layout_dirty_root::moved_nodes_lay_out_parents_before_children),
         ("layout_dirty_root::sibling_layout_marks_share_one_ancestor_walk", crate::layout_dirty_root::sibling_layout_marks_share_one_ancestor_walk),
         ("layout_dirty_root::a_moved_node_marks_its_new_ancestors", crate::layout_dirty_root::a_moved_node_marks_its_new_ancestors),
         ("layout_dirty_root::a_relayout_acquires_only_the_nodes_it_reaches", crate::layout_dirty_root::a_relayout_acquires_only_the_nodes_it_reaches),

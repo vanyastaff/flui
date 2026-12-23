@@ -214,25 +214,17 @@ impl PipelineOwner {
                 //      when constraints land, so the next
                 //      run_layout picks up the deferred work
                 //      automatically.
-                //   2. Non-root id with no cached constraints
-                //      AND no parent-driven layout yet — the
-                //      shallow-first dirty queue sort means the
-                //      parent should have processed first; if
-                //      it didn't (parent's perform_layout didn't
-                //      call layout_child for this id), the entry
-                //      is correctly dropped because the parent
-                //      is the authority on child constraints.
-                //      This is ORDINARY for a child mounted during
-                //      layout (ADR-0017: `LayoutBuilder`, the
-                //      sliver builders) that its parent chose not
-                //      to lay out this pass — a list item built
-                //      and found off-screen, say — and the child
-                //      keeps NEEDS_LAYOUT until the parent does.
-                //      A Scaffold body under a LayoutBuilder hit
-                //      it once per launch and a scrolling
-                //      ListView::builder once per frame, so it is
-                //      a debug line, not a warning (measured
-                //      in the macOS lifecycle run).
+                //   2. Non-root id with no cached constraints: a
+                //      node inserted with no parent and not made
+                //      the root, or one that lost its parent
+                //      before it was laid out. No constraints
+                //      reach it until a parent lays it out, so
+                //      the entry is dropped and the node keeps
+                //      NEEDS_LAYOUT for that parent. A child
+                //      mounted under its parent has no entry of
+                //      its own (`insert_child_render_object`),
+                //      so an off-screen list item does not come
+                //      here.
                 // Case 1 stays at warn: the root having no
                 // constraints is a binding bug, and a launch that
                 // draws nothing is what it looks like.

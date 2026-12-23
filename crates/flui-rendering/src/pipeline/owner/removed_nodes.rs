@@ -1,0 +1,47 @@
+//! The nodes one removal took out of the render tree, on their way to being
+//! destroyed.
+
+use flui_foundation::panic::FirstPanic;
+
+use crate::storage::RenderNode;
+
+/// The nodes a removal took out of the tree, children first, and the first
+/// panic raised while they left it.
+///
+/// Every node of a removed subtree leaves the tree whatever its hooks do: a
+/// panic of one node's `detach` is held here while the rest detach and the
+/// owner's records are evicted, and goes on from [`Self::destroy`], once there
+/// is nothing left to undo.
+#[derive(Debug, Default)]
+#[must_use = "`destroy` drops the nodes and resumes the panic held for them"]
+pub(super) struct RemovedNodes {
+    pub(super) nodes: Vec<RenderNode>,
+    pub(super) failure: FirstPanic,
+}
+
+impl RemovedNodes {
+    /// How many nodes left the tree.
+    pub(super) fn count(&self) -> usize {
+        self.nodes.len()
+    }
+
+    /// Drops the nodes and returns their emptied buffer.
+    ///
+    /// A render object's destructor runs here, against a tree and an owner
+    /// that no longer hold it (ADR-0252, ADR-0287).
+    ///
+    /// # Panics
+    ///
+    /// Resumes the first panic of the removal: one of a `detach`, of the wake
+    /// of the former parent, or of a destructor.
+    pub(super) fn destroy(self) -> Vec<RenderNode> {
+        let Self {
+            mut nodes,
+            mut failure,
+        } = self;
+        // `clear` drops every node even when one panics.
+        failure.contain(|| nodes.clear());
+        failure.resume();
+        nodes
+    }
+}

@@ -1583,7 +1583,7 @@ fn an_update_whose_wake_failed_is_described_by_the_next_pass() {
 /// costs the one it left nothing.
 #[test]
 fn a_child_whose_move_failed_to_wake_the_host_leaves_its_old_parent() {
-    let moves: [fn(&mut FrameRun, [RenderId; 5]); 3] = [
+    let moves: [fn(&mut FrameRun, [RenderId; 5]); 2] = [
         |run, [_, b, b1, b2, a1]| {
             run.owner_mut().set_render_children(b, &[b1, b2, a1]);
         },
@@ -1591,7 +1591,6 @@ fn a_child_whose_move_failed_to_wake_the_host_leaves_its_old_parent() {
             run.owner_mut()
                 .edit_render_children(|edit| edit.set_children(b, &[b1, b2, a1]));
         },
-        |run, [_, b, _, _, a1]| flui_rendering::testing::append_child(run.owner_mut(), b, a1),
     ];
     for change in moves {
         let mut run = page([group("a", ["a1", "a2"]), group("b", ["b1", "b2"])]);
