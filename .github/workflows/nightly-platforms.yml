@@ -223,9 +223,10 @@ jobs:
         with:
           tool: cargo-nextest@0.9
 
-      # As ci.yml's `test` job runs them on Linux. `FLUI_REQUIRE_GPU` turns a missing adapter
-      # into a failure. A Windows runner has no GPU, so Direct3D 12 answers with WARP, the
-      # fallback ADR-0244 §1 names, and nextest's `warp` profile gives its tests their time.
+      # The suites ci.yml's `GPU_SUITES` names, selected here by package: a suite added there is
+      # added here. `FLUI_REQUIRE_GPU` turns a missing adapter into a failure. A Windows runner has
+      # no GPU, so Direct3D 12 answers with WARP, the fallback ADR-0244 §1 names, and nextest's
+      # `warp` profile gives its tests their time.
       - name: GPU readbacks on ${{ matrix.gpu }}
         # Below the job's: a step past its limit fails, a job past its own is cancelled.
         timeout-minutes: 130

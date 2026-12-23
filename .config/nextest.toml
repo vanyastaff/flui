@@ -181,14 +181,15 @@ slow-timeout = { period = "300s", terminate-after = 4 }
 priority = 100
 test-group = 'nested-cargo'
 
-# The tests that build a format's whole key space on the adapter itself do it on
-# a software rasterizer, which compiles each pipeline into the test's own memory:
-# 2.3 to 5 GB for each, on Vulkan and on GL (peak resident
-# memory of each alone, measured 2026-12-22; every other test over 6 s stays under 0.9 GB).
-# Four at once pass a 16 GB machine: the kernel kills one, or the runner is lost.
-# Two at a time peak near 10 GB, and they start first, since they are among the longest.
-# A test that only counts what is built asks wgpu's no-op backend, which compiles
-# nothing, and stays out; one that needs the driver joins the filter.
+# The tests that build a format's whole key space through the adapter's driver. A software
+# rasterizer compiles each pipeline into the test's own memory: on lavapipe a test that builds
+# the space once peaks at 2.0 to 2.2 GB and the one that rebuilds its device at 4.1 GB, on GL
+# the two that run there at 1.7 and 1.9 GB (peak resident memory of each alone at 092dc91c2; the
+# Direct3D 12 one was not measured). All four at once would hold 10.5 GB of a hosted runner's 16,
+# where a long test outside the group takes up to 0.9: two at a time hold 6.3 at most, which leaves
+# room for those and for a new test of the group. They start first, since they are among the longest.
+# A test that only counts what is built belongs on wgpu's no-op backend, which compiles nothing,
+# and stays out; one that needs the driver joins the filter.
 [[profile.default.overrides]]
 filter = 'binary_id(flui-engine) & (test(/^(replay::pipeline_deferred::tests::the_adapter_builds_every_pipeline|gpu_context::warm_up_tests::(the_adapter_draws_through_every_cache|the_worker_saves_the_pipeline_cache|device_rebuild_preserves_warmed_pipeline_cache))_/) | test(=tests::compositing_readback::a_release_build_makes_every_pipeline_on_direct3d_12))'
 test-group = 'gpu-key-space'

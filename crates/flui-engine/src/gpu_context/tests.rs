@@ -3579,11 +3579,9 @@ fn draw_once(
 /// Red-check: drop the `warm_pipelines` call from `attach_offscreen` and
 /// no warm-up is under way after the attach.
 #[test]
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
 fn the_first_slots_attach_builds_its_pipelines_on_a_worker_once() {
-    let Some(context) = context_or_skip() else {
-        return;
-    };
+    let (context, _factory) = noop_context();
     let (mut executor, sender) = RasterExecutor::new(
         context,
         std::rc::Rc::new(flui_foundation::SystemClock),
@@ -4772,9 +4770,7 @@ fn a_rebuilt_devices_first_report_counts_none_of_the_lost_devices_work() {
 fn a_report_carries_the_builds_of_every_formats_pipeline_set() {
     use crate::executor::{RasterBackend, SlotMint};
 
-    let Some(mut context) = context_or_skip() else {
-        return;
-    };
+    let (mut context, _factory) = noop_context();
     let mut mint = SlotMint::default();
     let rgba = mint.mint().expect("a slot id");
     let bgra = mint.mint().expect("a slot id");

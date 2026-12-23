@@ -22,7 +22,6 @@ use crate::{
 /// so a bind group made against one set's layout binds under another's
 /// pipelines (WebGPU's group equivalence); the painter's viewport and glyph
 /// atlas bind groups rely on that when it changes format.
-#[cfg_attr(test, derive(Clone))]
 pub(crate) struct PipelineLibrary {
     /// The built sets; never empty, the first is the painter's first format.
     sets: Vec<(wgpu::TextureFormat, PipelineSet)>,
@@ -67,6 +66,23 @@ impl PipelineLibrary {
             mipmaps,
             #[cfg(not(target_arch = "wasm32"))]
             unsaved_builds: true,
+        }
+    }
+
+    /// A library of the pipelines this one holds, as if it had built them through `source`:
+    /// what either builds later, the other does not hold.
+    #[cfg(test)]
+    pub(crate) fn copied_through(&self, source: &PipelineSource) -> Self {
+        let mut sets = self.sets.clone();
+        for (_, set) in &mut sets {
+            set.source = source.clone();
+        }
+        Self {
+            sets,
+            current: self.current,
+            mipmaps: self.mipmaps.copied_through(source),
+            #[cfg(not(target_arch = "wasm32"))]
+            unsaved_builds: self.unsaved_builds,
         }
     }
 
@@ -268,11 +284,7 @@ mod tests {
     /// `take_pipeline_builds` reads `9` after the caught panic.
     #[test]
     fn restore_builds_resets_the_count_on_an_unwind() {
-        let Some((device, _queue)) =
-            crate::tests::support::try_test_device_and_queue("restore builds")
-        else {
-            return;
-        };
+        let device = crate::tests::support::noop_device();
         let mut set = PipelineSet::on_frame(
             &device,
             &PipelineSource::default(),
@@ -300,11 +312,7 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn adopt_stamps_current_registered_programs_onto_a_new_format_set() {
-        let Some((device, _queue)) =
-            crate::tests::support::try_test_device_and_queue("library adopt programs")
-        else {
-            return;
-        };
+        let device = crate::tests::support::noop_device();
         let mut library = super::PipelineLibrary::on_frame(
             &device,
             &PipelineSource::default(),
