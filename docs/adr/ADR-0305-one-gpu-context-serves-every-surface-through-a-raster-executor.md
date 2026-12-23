@@ -780,9 +780,10 @@ the facade. Every production use of `with_backend` becomes:
   - `a_panic_in_one_slot_rebuilds_the_shared_caches_and_keeps_the_pipelines`: the panicking frame
     settles `Retry` and keeps its committed image, no pipeline is built again;
   - `a_device_rebuild_keeps_the_surfaces_and_redraws_every_slot_in_full`;
-  - `the_first_slots_attach_builds_its_pipelines_on_a_worker_once`,
-    `a_warm_up_that_panics_fails_the_frame_that_joins_it_and_the_next_builds_inline` and
-    `a_device_rebuild_drops_the_warm_up_under_way_and_orders_the_new_devices` and, in `headless.rs`,
+  - `a_warm_up_that_panics_fails_the_frame_that_joins_it_and_the_next_builds_inline` and
+    `a_device_rebuild_drops_the_warm_up_under_way_and_orders_the_new_devices`,
+    `the_first_slots_attach_builds_its_pipelines_on_a_worker_once` on wgpu's no-op backend, which
+    answers what was ordered and built, and, in `headless.rs`,
     `a_new_renderer_warms_its_capture_pipelines_and_the_first_capture_takes_them` (the warm-up of
     §1), with the cold first frame timed by `crates/flui-engine/benches/first_frame.rs`;
   - the persisted cache of §1: `pipelines::store::tests::bytes_the_envelope_does_not_prove_are_refused_with_their_reason`,

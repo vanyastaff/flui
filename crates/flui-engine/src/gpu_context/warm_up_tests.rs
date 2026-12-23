@@ -406,7 +406,7 @@ fn lend_nv12_stream(context: &mut GpuContext, slot: SlotId) {
 
 /// A context on wgpu's no-op backend whose device blends from two sources.
 ///
-/// These tests count the pipelines a context builds and read no pixel, so they need no GPU: a
+/// Its tests count the pipelines a context builds and read no pixel, so they need no GPU: a
 /// software rasterizer takes minutes to compile what they count. That a driver takes every
 /// pipeline is held by `the_adapter_draws_through_every_cache_with_what_the_worker_built`.
 fn two_source_context() -> GpuContext {
@@ -530,10 +530,16 @@ fn a_warmed_formats_first_frame_through_every_cache_builds_no_pipeline() {
     );
 }
 
-/// The key space of a device with two blend sources, compiled by the driver of the adapter the
-/// tests run on: the worker builds it beside the thread that draws, and the frames that reach
-/// every cache draw with it and build nothing. The other tests of this module count on wgpu's
-/// no-op backend, which compiles nothing.
+/// The key space of a device with two blend sources, on the driver of the adapter the tests run
+/// on: the worker builds it beside the thread that draws, the driver refuses no pipeline of it,
+/// and the frames that reach every cache build nothing. A refusal on the worker's thread fails no
+/// frame, so the test reads the device's error log, which also covers the pipelines no scene here
+/// draws with.
+///
+/// The tests around it that only count builds run on wgpu's no-op backend, which compiles
+/// nothing. The two that save the driver's pipeline cache run on the adapter as well.
+///
+/// Red-check: create a pipeline of the key space with three samples and the log names it.
 #[test]
 fn the_adapter_draws_through_every_cache_with_what_the_worker_built() {
     let Some(context) = context_or_skip() else {
@@ -550,6 +556,11 @@ fn the_adapter_draws_through_every_cache_with_what_the_worker_built() {
         0
     );
     assert_eq!(builds_of(&mut context, slot, &card_scene()), 0);
+    assert_eq!(
+        context.domain.frame_errors().take_log(),
+        Vec::<String>::new(),
+        "the driver took every pipeline"
+    );
 }
 
 /// The context's worker and its frames compile into the device's one store:

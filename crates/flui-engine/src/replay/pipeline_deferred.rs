@@ -760,6 +760,45 @@ mod tests {
         }
     }
 
+    /// The painters of one test start from one set of pipelines and build the rest each for
+    /// itself, through a source of its own: a painter compiles no shader to start, finds nothing
+    /// an earlier one built later, and leaves nothing in an earlier one's source.
+    ///
+    /// Red-check: build a library on every call of `KeptLibraries::library`, or keep in
+    /// `PipelineLibrary::copied_through` the source the set was built through.
+    #[test]
+    fn a_library_copied_for_a_second_painter_holds_the_first_set_and_nothing_built_later() {
+        let device = crate::tests::support::noop_device();
+        // The test's own, so no painter of a test beside this one replaces what is kept.
+        let kept = crate::tests::support::KeptLibraries::new();
+        let started = |source: &PipelineSource| {
+            let mut library = kept.library(&device, FORMAT, source);
+            let compiled = source.modules().created();
+            assert!(
+                library.mipmaps().warm_wide(&device),
+                "the painter finds the wide downsampler built"
+            );
+            assert_eq!(
+                build_every_deferred(library.current_mut(), &device),
+                DEFERRED_PIPELINES,
+                "the painter finds deferred pipelines built"
+            );
+            compiled
+        };
+        let first = PipelineSource::default();
+        assert!(
+            started(&first) > 0,
+            "the first painter of a device builds the set"
+        );
+        let through_the_first = first.modules().created();
+        for _ in 0..2 {
+            let own = PipelineSource::default();
+            assert_eq!(started(&own), 0, "a later painter copies the set");
+            assert!(own.modules().created() > 1, "and compiles the rest itself");
+        }
+        assert_eq!(first.modules().created(), through_the_first);
+    }
+
     #[test]
     fn a_set_absorbs_what_a_copy_of_it_built() {
         let device = crate::tests::support::noop_device();

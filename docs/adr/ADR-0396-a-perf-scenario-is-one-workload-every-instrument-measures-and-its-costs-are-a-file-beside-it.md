@@ -113,7 +113,7 @@ are the holder's, with its tests:
 
 `FLUI_PERF_BASELINE=check` compares, `bless` rewrites a file when its scenario's body ends
 without a panic, and unset compares nothing. `perf.yml`'s `perf-counts` job runs the perf binaries with
-`FLUI_PERF_BASELINE=check` and the `test` job's features, which is where every file's work and heap lines
+`FLUI_PERF_BASELINE=check` and the features of `BLESS_COMMAND`, which is where every file's work and heap lines
 are blessed (`flui_testing::perf::BLESS_COMMAND`; the `instructions` lines are §3's), then fails
 on a file no scenario recorded into `FLUI_PERF_OUT`. A baseline file a pull request edits is an
 expectation it names (ADR-0331).
