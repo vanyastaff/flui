@@ -102,8 +102,10 @@ impl<'a> TalkBack<'a> {
     fn start(adb: &'a Adb) -> (Self, Vec<String>) {
         let home = format!("/data/user_de/0/{PACKAGE}");
         let settings = format!("{home}/shared_prefs/{PACKAGE}_preferences.xml");
+        // Stopped first: it may run since the emulator started, and then holds the settings it read.
         adb.shell(&format!(
-            "set -e; owner=$(stat -c %u:%g {home}); mkdir -p {home}/shared_prefs; \
+            "set -e; am force-stop {PACKAGE}; owner=$(stat -c %u:%g {home}); \
+             mkdir -p {home}/shared_prefs; \
              echo '{SETTINGS}' > {settings}; chown -R $owner {home}/shared_prefs; \
              restorecon -R {home}/shared_prefs"
         ));
@@ -179,16 +181,18 @@ impl<'a> TalkBack<'a> {
         }
     }
 
-    /// Prints what tells a TalkBack that never ran from one that has nothing to say.
+    /// Prints what tells a TalkBack that does not run, or runs on other settings, from one that has
+    /// nothing to say.
     fn show(&self) {
         eprintln!(
-            "{}\n{}",
-            self.adb.shell(
-                "dumpsys accessibility | grep -E 'services:|touchExploration' | cut -c1-400"
-            ),
-            self.adb.shell(
-                "logcat -d -v tag -s talkback:V AndroidRuntime:E | tail -n 80 | cut -c1-400"
-            ),
+            "{}",
+            self.adb.shell(&format!(
+                "dumpsys accessibility | grep -E 'services:|touchExploration' | cut -c1-400; \
+                 ps -A -o PID,ETIME,NAME | grep -i talkback; \
+                 grep -E 'pref_log_level|first_time_user' \
+                 /data/user_de/0/{PACKAGE}/shared_prefs/{PACKAGE}_preferences.xml; \
+                 logcat -d -v tag --pid=$(pidof {PACKAGE}) | tail -n 100 | cut -c1-400"
+            )),
         );
     }
 

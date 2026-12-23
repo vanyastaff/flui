@@ -85,6 +85,7 @@ fn write_japanese(driver: &mut Driver, live: &LiveDesktop) {
         (&["Enter"], "東京", "commits"),
         (&["Enter"], "東京\n", "breaks the line"),
         (&["k", "a"], "東京\nか", "composes in the next"),
+        (&["Escape"], "東京\nか", "puts its suggestions away"),
         (&["Escape"], "東京\n", "gives up"),
         (&["k", "a", "Enter"], "東京\nか", "takes the syllable"),
         (&["ArrowLeft"], "東京\nか", "leaves an arrow to the field"),
