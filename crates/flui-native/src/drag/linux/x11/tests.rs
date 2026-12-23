@@ -390,7 +390,7 @@ const QUIET: Duration = Duration::from_secs(1);
 
 /// `XdndSelection` is the server's, one for every client: the cases take
 /// turns at it. The lock keeps one process's cases apart; under nextest, a
-/// process per case, the `xdnd-selection` test group does. The connection
+/// process per case, the `x11-server` test group does. The connection
 /// it holds keeps the server from resetting between cases, as Xvfb does
 /// once its last client leaves.
 static SERVER: CrossThreadMutex<Option<RustConnection>> = CrossThreadMutex::new(None);

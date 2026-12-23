@@ -241,11 +241,9 @@ system-clipboard = { max-threads = 1 }
 # flui-native's Win32 and AppKit window tests share one desktop's activation
 # (and AppKit's Spaces; see `desktop-foreground` below).
 desktop-foreground = { max-threads = 1 }
-# flui-native's X11 window tests share the one X server `xvfb-run` starts for
+# flui-native's live X11 tests share the one X server `xvfb-run` starts for
 # the run (see `x11-server` below).
 x11-server = { max-threads = 1 }
-# One XDND source at a time owns `XdndSelection` (see `xdnd-selection` below).
-xdnd-selection = { max-threads = 1 }
 # The acceptance application's build, then its scenario on the same target
 # directory (see the overrides at the top).
 live-acceptance-app = { max-threads = 1 }
@@ -299,28 +297,25 @@ test-group = 'desktop-foreground'
 filter = 'package(flui-native) & (binary(appkit_window) | binary(os_extensions))'
 test-group = 'desktop-foreground'
 
-# flui-native's X11 window tests map real windows on the one X server the run
-# shares and read back what the server holds (map state, position, stacking),
-# so another test's window opened or moved meanwhile makes a report not its
-# own: `x11_window_takes_commands_and_publishes_what_the_server_holds` failed
-# once in a full local run beside the other X tests and passes alone. They
-# keep to separate screen regions, but only a process-wide lock rules the
-# overlap out, and nextest's process per test cannot share an in-process one:
-# the group runs them one at a time.
+# flui-native's X11 tests that map windows or drag share the one X server of
+# the run, and each reads what the server says of the whole screen: what lies
+# under a point, which window has the focus, who owns `XdndSelection`. Another
+# test's process answers those questions wrongly for it:
+# - `x11_window_takes_commands_and_publishes_what_the_server_holds` reported a
+#   state that was not its own;
+# - a conversion meant for one test's drag source was answered by another's, or
+#   by nobody until it timed out (`an_accepted_drop_is_fetched_and_finished`
+#   read `SourceGone`);
+# - a window the owner's tests opened covered the point a drag came back to, and
+#   the target under it heard nothing
+#   (`a_status_for_an_earlier_visit_does_not_decide_the_drop`).
+# Only a process-wide lock rules that out, and nextest's process per test cannot
+# share an in-process one (the `SERVER` lock in the drag tests covers plain
+# `cargo test` only): the group runs them one at a time. A module whose tests
+# open a visible X11 window joins the filter.
 [[profile.default.overrides]]
-filter = 'package(flui-native) & test(/^window::linux::x11::/)'
+filter = 'package(flui-native) & test(/^(window::linux::x11|owner::linux::x11::tests|drag::linux::x11::tests)::/)'
 test-group = 'x11-server'
-
-# flui-native's XDND tests each drag from a source that owns `XdndSelection`,
-# which is the X server's, one for every client: a source in another test's
-# process takes it, and a conversion meant for one test's source is answered by
-# the other's, or by nobody until the transfer times out
-# (`an_accepted_drop_is_fetched_and_finished` read `SourceGone` after five
-# seconds on CI). The `SERVER` lock in the tests covers plain `cargo test`
-# only; the group runs them one at a time under nextest.
-[[profile.default.overrides]]
-filter = 'package(flui-native) & test(/^drag::linux::x11::tests::/)'
-test-group = 'xdnd-selection'
 
 # A Windows machine without a GPU, a hosted runner included: `cargo nextest run --profile warp`.
 # WARP draws on the CPU, a library in each process as lavapipe is on Linux, so the readbacks run
