@@ -158,7 +158,6 @@ impl CoreState {
             self.lifecycle
         );
         self.lifecycle = Lifecycle::Active;
-        self.mark_dirty();
 
         // Capture the handle that lets an out-of-frame listener tick schedule
         // THIS element's rebuild (see `create_mark_dirty_callback`). Stamped

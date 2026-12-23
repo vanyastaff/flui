@@ -150,7 +150,7 @@ impl GlobalKeyRegistry {
         element: ElementId,
         mut prepared: PreparedRegistration,
         claim: ClaimIdentity,
-    ) -> Option<ElementId> {
+    ) {
         let bucket = self.buckets.entry(prepared.hash).or_default();
         if let Some(entry) = bucket.iter_mut().find(|entry| entry.key.key_eq(key)) {
             entry.claim = claim;
@@ -159,7 +159,7 @@ impl GlobalKeyRegistry {
                 entry.displaced.retain(|&id| id != element);
                 entry.displaced.push(holder);
             }
-            return Some(holder);
+            return;
         }
         bucket.push(Entry {
             key: prepared
@@ -170,7 +170,6 @@ impl GlobalKeyRegistry {
             displaced: Vec::new(),
             claim,
         });
-        None
     }
 
     /// Take back the claim of `element` on `key`, which then belongs to the

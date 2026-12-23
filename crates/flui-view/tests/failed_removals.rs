@@ -92,6 +92,8 @@ struct Holds {
     log: BuildLog,
     key: Option<Rc<BombKey>>,
     child: BoxedView,
+    /// Another component, whose bomb the state of this one holds as well.
+    beside: Option<Box<Holds>>,
 }
 
 impl Holds {
@@ -103,6 +105,15 @@ impl Holds {
             log: Rc::clone(log),
             key: None,
             child,
+            beside: None,
+        }
+    }
+
+    fn bomb(&self) -> Bomb {
+        Bomb {
+            name: self.name,
+            armed: Rc::clone(&self.armed),
+            log: Rc::clone(&self.log),
         }
     }
 
@@ -132,14 +143,13 @@ impl StatefulView for Holds {
     type State = Holding;
 
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Holding {
-        let bomb = || Bomb {
-            name: self.name,
-            armed: Rc::clone(&self.armed),
-            log: Rc::clone(&self.log),
+        let held_by_state = match &self.beside {
+            Some(beside) => Some(&**beside),
+            None => (self.held_by == HeldBy::State).then_some(self),
         };
         Holding {
-            _bomb: (self.held_by == HeldBy::State).then(bomb),
-            _signal: (self.held_by == HeldBy::Signal).then(|| ctx.signal(bomb())),
+            _bomb: held_by_state.map(Self::bomb),
+            _signal: (self.held_by == HeldBy::Signal).then(|| ctx.signal(self.bomb())),
         }
     }
 }
@@ -202,6 +212,26 @@ fn a_destructor_that_panics_leaves_nothing_of_its_subtree() {
         assert_eq!(trees.children(trees.root), []);
         assert_eq!(trees.owner.dirty_count(), 0);
     }
+}
+
+/// An element of which two destructors panic is gone as well, and the second panic hides no first.
+#[test]
+fn a_second_destructor_of_one_element_that_panics_hides_no_first() {
+    let log = BuildLog::default();
+    let state = Holds::new(HeldBy::State, "state", &log, Row::default().boxed());
+    let signal = Holds {
+        beside: Some(Box::new(state.clone())),
+        ..Holds::new(HeldBy::Signal, "signal", &log, Row::default().boxed())
+    };
+    let mut trees = Trees::new();
+    trees.declare(vec![signal.clone().boxed()]);
+    trees.build();
+
+    trees.declare(Vec::new());
+    assert_first_goes_on(&[&signal, &state], &log, || trees.build());
+
+    assert_eq!(*log.borrow(), ["signal", "state"]);
+    assert_eq!(trees.tree.len(), 1, "the root alone");
 }
 
 /// Nor does a destructor stop the sweep that ends the frame, which unmounts what left the tree

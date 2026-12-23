@@ -1038,9 +1038,38 @@ impl View for Grows {
     }
 }
 
+/// The build an element owes is its first one until that has run, however often it is marked
+/// before.
+#[test]
+fn an_element_awaits_its_first_build_until_it_ran() {
+    let mut owner = BuildOwner::new();
+    let mut tree = ElementTree::new();
+    let pipeline = PipelineCell::new(PipelineOwner::new(
+        flui_rendering::TextContextHandle::standalone(),
+    ));
+    let root = tree.mount_root_with_pipeline_owner(
+        &Row::default().boxed(),
+        Some(pipeline),
+        &mut owner.element_owner_mut(),
+    );
+    let owes = |tree: &ElementTree| {
+        let element = tree.get(root).expect("the root is live").element();
+        (element.is_dirty(), element.awaits_first_build())
+    };
+    assert_eq!(owes(&tree), (true, true));
+    tree.mark_needs_build(root);
+    assert_eq!(owes(&tree), (true, true), "marked before it was built");
+
+    owner.schedule_build_for(root, 0, RebuildReason::InitialMount);
+    owner.build_scope(&mut tree);
+    assert_eq!(owes(&tree), (false, false));
+    tree.mark_needs_build(root);
+    assert_eq!(owes(&tree), (true, false));
+}
+
 /// A child whose parent leaves the tree before the queue comes to it is built
 /// when a `GlobalKey` brings the parent back later in the drain, though the
-/// parent itself has nothing to build.
+/// parent itself has nothing to build. That is its first build.
 #[test]
 fn a_child_mounted_before_its_parent_moved_is_built_where_the_parent_went() {
     let log = BuildLog::default();
@@ -1067,6 +1096,10 @@ fn a_child_mounted_before_its_parent_moved_is_built_where_the_parent_went() {
     trees.build();
     let moved = trees.children(trees.children(trees.root)[0])[0];
 
+    let causes = Rc::new(BuildCauses::default());
+    trees
+        .owner
+        .set_tree_observer(Rc::clone(&causes) as Rc<dyn TreeObserver>);
     grown.set(true);
     trees.tree.mark_needs_build(moved);
     trees
@@ -1081,6 +1114,10 @@ fn a_child_mounted_before_its_parent_moved_is_built_where_the_parent_went() {
     let element = trees.tree.get(child).expect("the child is live").element();
     assert!(element.render_id().is_some(), "the child was built");
     assert!(!element.is_dirty());
+    assert_eq!(
+        causes.of(child),
+        [RebuildReasons::from_reason(RebuildReason::InitialMount)]
+    );
     trees.assert_render_children_follow_slots(trees.root);
     assert_eq!(trees.owner.dirty_count(), 0);
 }
@@ -1111,6 +1148,14 @@ impl View for Moves {
 /// Why each element was built, in order.
 #[derive(Default)]
 struct BuildCauses(RefCell<Vec<(ElementId, RebuildReasons)>>);
+
+impl BuildCauses {
+    fn of(&self, element: ElementId) -> Vec<RebuildReasons> {
+        let causes = self.0.borrow();
+        let of_element = causes.iter().filter(|(id, _)| *id == element);
+        of_element.map(|(_, reasons)| *reasons).collect()
+    }
+}
 
 impl TreeObserver for BuildCauses {
     fn element_rebuilt(&self, event: &ElementRebuilt) {
@@ -1166,9 +1211,7 @@ fn an_element_that_waited_as_its_parent_moved_is_not_built_as_a_new_one() {
 
         assert_eq!(trees.children(moved), [listens], "it moved along");
         assert_eq!(*shown.borrow(), [1]);
-        let causes = causes.0.borrow();
-        let built: Vec<_> = causes.iter().filter(|(id, _)| *id == listens).collect();
-        assert_eq!(built, [&(listens, RebuildReasons::from_reason(cause))]);
+        assert_eq!(causes.of(listens), [RebuildReasons::from_reason(cause)]);
         assert_eq!(trees.owner.dirty_count(), 0);
     }
 }

@@ -320,7 +320,6 @@ impl ElementTree {
             parent_depth + 1,
             crate::RebuildReason::InitialMount,
         );
-        self.mark_render_reorder_needed_for(parent);
         // Last: the note wakes the host of the window.
         let mut wake = FirstPanic::new();
         if let Some((pipeline, render_id)) = render_notification {
