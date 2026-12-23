@@ -4,9 +4,10 @@
 # `chat.auto_reply` on and keeps the finishing touches in the web app; here every setting
 # that changes what a pull request receives stays in this file.
 #
-# What a reviewer looks for is in AGENTS.md ("Review guidelines", "Recurring defects",
-# "Current forms") and REVIEW.md, which CodeRabbit loads as code guidelines by their names.
-# This file holds only what those two cannot say: when a review runs, which files it reads,
+# What a reviewer looks for is in AGENTS.md ("Review guidelines", "Before each push"), the area files
+# under docs/agents/ (listed at the end of this file) and REVIEW.md; CodeRabbit loads the first and the
+# last as code guidelines by their names.
+# This file holds only what those cannot say: when a review runs, which files it reads,
 # what it posts, and the failure shapes that belong to one layer.
 
 language: en-US
@@ -81,7 +82,7 @@ reviews:
         - A value read out of `Debug` or `format!("{:?}")` text when the type has an accessor.
         - A pump, settle, tap or hover helper written in the test file that the crate's
           `testing` kit already provides.
-        - A new test on a form from the "Not" column of AGENTS.md "Current forms".
+        - A new test on a form from the "Not" column of docs/agents/tests.md "Current forms".
 
     - path: "crates/{flui-rendering,flui-objects,flui-layer,flui-painting,flui-engine}/src/**/*.rs"
       instructions: |
@@ -93,7 +94,7 @@ reviews:
           `RenderShrinkWrappingViewport`, a box render object and its sliver counterpart, a
           hit-test or layout rule that several slivers share.
         - A loop over hooks, listeners or wakes where a panic in one skips the rest, or a
-          second caught panic replaces the first. AGENTS.md "Current forms" names the
+          second caught panic replaces the first. docs/agents/rust.md "Current forms" names the
           primitives.
         - A size, offset, extent or spacing that can be negative or non-finite and is
           published without a check.
@@ -137,7 +138,7 @@ reviews:
 
     - path: "crates/{flui-native,flui-system,flui-platform}/**/*.rs"
       instructions: |
-        AGENTS.md "Rules a reader holds" has two entries for these crates: every OS entry
+        docs/agents/hosts.md "Rules a reader holds" has two entries of note: every OS entry
         goes through `os_entry`, and the core host's public paths name no OS binding.
         Beyond them:
         - A limit, a normalization or a version floor written in one backend that the other
@@ -157,9 +158,9 @@ reviews:
           that still states the old rule, or without `Supersedes:` and the matching
           `Superseded-by:`.
 
-    # The top level of `docs/` only: an ADR has the entry above, and a live spec under
+    # The top level of `docs/` and the agent files: an ADR has the entry above, and a live spec under
     # `docs/plans/specs/` gets the findings REVIEW.md "Left to the gates" allows.
-    - path: "{docs/*.md,book/**/*.md,**/ARCHITECTURE.md,crates/*/docs/**/*.md,**/README.md,*.md}"
+    - path: "{docs/*.md,docs/agents/*.md,book/**/*.md,**/ARCHITECTURE.md,crates/*/docs/**/*.md,**/README.md,*.md}"
       instructions: |
         Read each changed or neighbouring sentence against the code at this pull request's
         head, and look for:
@@ -323,3 +324,16 @@ knowledge_base:
     filePatterns:
       - files: "docs/PANIC-POLICY.md"
         applyTo: "crates/*/src/**/*.rs,packages/*/src/**/*.rs,src/**/*.rs"
+      # The rules of each area (AGENTS.md, "Rules by area").
+      - files: "docs/agents/rust.md"
+        applyTo: "crates/*/src/**/*.rs,packages/*/src/**/*.rs,src/**/*.rs"
+      - files: "docs/agents/tests.md"
+        applyTo: "**/tests/**,**/benches/**,**/testing/**,**/tests.rs,**/*_tests.rs,**/testing.rs,crates/flui-testing/src/**"
+      - files: "docs/agents/views.md"
+        applyTo: "crates/flui-view/**,crates/flui-widgets/**,crates/flui-interaction/**,packages/**,examples/**"
+      - files: "docs/agents/render.md"
+        applyTo: "crates/flui-rendering/**,crates/flui-objects/**,crates/flui-layer/**,crates/flui-painting/**,crates/flui-engine/**,**/*.wgsl"
+      - files: "docs/agents/hosts.md"
+        applyTo: "crates/flui-native/**,crates/flui-platform/**,crates/flui-system/**,crates/flui-app/**,crates/flui-runtime/**"
+      - files: "docs/agents/tooling.md"
+        applyTo: ".github/**,.cargo/**,.config/**,.claude/**,tools/**,**/Cargo.toml,*.toml,perf/size.toml,.coderabbit.yaml,AGENTS.md,CLAUDE.md,REVIEW.md,docs/agents/**"

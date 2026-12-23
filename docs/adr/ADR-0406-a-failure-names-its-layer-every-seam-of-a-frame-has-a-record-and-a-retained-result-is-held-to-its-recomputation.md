@@ -490,7 +490,7 @@ the record of the seams the layer reads, taken from the capture of the failure. 
 behaviour an application saw was pinned by no test, a scenario of the widget is added as well, not
 instead.
 
-[`AGENTS.md`](../../AGENTS.md), "Definition of Done", states the rule, and the readers of "Before a
+[The rules for tests](../agents/tests.md#rules-a-reader-holds) state it, and the readers of "Before a
 merge" hold it (ADR-0371): the mutation run over the change's own lines shows that some test fails
 without the fix, and a reader checks that the test is the fixed crate's own.
 

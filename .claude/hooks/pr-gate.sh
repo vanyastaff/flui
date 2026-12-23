@@ -9,7 +9,8 @@
 #     `gh pr edit`, GraphQL `createPullRequest`/`updatePullRequest`, or GitHub MCP
 #     `create_pull_request`/`update_pull_request`) whose body lacks `## Preflight` or `## Review`,
 #     or whose `## Review` names neither `Read (change|design) at <sha>` / `Reviewed at <sha>` nor
-#     an explicit `To follow.`, `Independent read unavailable:`, or `Documentation only` line.
+#     one of `To follow.`, `No independent read: <reason>` and `Independent read unavailable: <reason>`
+#     (docs/agents/review.md, "What `## Review` says").
 #     A draft passes when `draft` is set on the call.
 #
 # Exit 2 refuses the call and its stderr goes back to the agent as the reason; exit 0 lets it run.
@@ -133,10 +134,12 @@ check_body() {
   if [[ "$text" == *$'\n'* ]]; then
     # Multi-line body: match real H2 headings at column 0 outside CommonMark fenced code blocks
     # (opening fence of N >= 3 backticks/tildes closes only on a bare fence of >= N same chars).
+    # No pattern here uses `{n,m}`: mawk 1.3.4, the awk of Ubuntu 24.04, aborts on it, and the hook
+    # then refuses every body.
     read -r has_pre has_rev < <(awk '
       BEGIN { pre = 0; rev = 0; fch = ""; flen = 0 }
-      /^ {0,3}(`{3,}|~{3,})/ {
-        line = $0; sub(/^ {0,3}/, "", line)
+      /^ ? ? ?(````*|~~~~*)/ {
+        line = $0; sub(/^ ? ? ?/, "", line)
         ch = substr(line, 1, 1)
         match(line, /^(`+|~+)/); n = RLENGTH
         rest = substr(line, n + 1)
@@ -168,8 +171,8 @@ check_body() {
   if [[ "$text" == *$'\n'* ]]; then
     review_sec=$(awk '
       BEGIN { in_rev = 0; fch = ""; flen = 0 }
-      /^ {0,3}(`{3,}|~{3,})/ {
-        line = $0; sub(/^ {0,3}/, "", line)
+      /^ ? ? ?(````*|~~~~*)/ {
+        line = $0; sub(/^ ? ? ?/, "", line)
         ch = substr(line, 1, 1)
         match(line, /^(`+|~+)/); n = RLENGTH
         rest = substr(line, n + 1)
@@ -195,13 +198,13 @@ check_body() {
     ')
   fi
 
-  if grep -qiE '(read \((change|design)\)|reviewed) at `?[0-9a-f]{7,40}`?|independent read unavailable:' <<< "$review_sec"; then
+  if grep -qiE '(read \((change|design)\)|reviewed) at `?[0-9a-f]{7,40}`?|independent read unavailable:|no independent read:[[:space:]]*[^[:space:]<]' <<< "$review_sec"; then
     return 0
   fi
-  if grep -qiE '^[[:space:]]*((review )?to follow|documentation only|docs(-only| lane))\.?[[:space:]]*$' <<< "$review_sec"; then
+  if grep -qiE '^[[:space:]]*((review )?to follow)\.?[[:space:]]*$' <<< "$review_sec"; then
     return 0
   fi
-  refuse "the ## Review section names no reviewed commit (write \"Read (change) at <sha>\" / \"Reviewed at \`<sha>\`\" from AGENTS.md \"Before a merge\", \"To follow.\" on its own line while the read runs, \"Independent read unavailable: <reason>\", or \"Documentation only\" for a docs-lane PR), or open it as a draft."
+  refuse "the ## Review section names no reviewed commit (write \"Read (change) at <sha>\" / \"Reviewed at \`<sha>\`\" from AGENTS.md \"Before a merge\", \"No independent read: <reason>\" where that section asks for none, \"To follow.\" on its own line while the read runs, or \"Independent read unavailable: <reason>\"), or open it as a draft."
 }
 
 # A path as the shell would read it: outer quotes taken off, a leading ~ expanded.

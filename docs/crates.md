@@ -122,7 +122,7 @@ A new crate is a topology change, so it starts with the contract, not the direct
 2. Add the directory under `crates/<flui-name>/` (an official package that builds on `flui-sdk` alone goes under `packages/<flui-name>/`, with `tier-kind = "official"` and no `edge-exceptions`) with a standard layout (`Cargo.toml`, `src/lib.rs`, `src/error.rs`). The manifest inherits the shared `[workspace.package]` keys and the workspace lints, and declares `[package.metadata.flui] tier`, `tier-kind` and `order` (unique in the tier) (plus `wasm = false`, with the reason beside it, if it cannot build for wasm32).
 3. Add the path to `[workspace.members]` in the root `Cargo.toml`.
 4. Read the manifest against the rules above: a tier, kind and order, an order no other crate of the tier has, dependencies that point down the tier order, the workspace keys and lints, and for a capability crate no build script without `links`. No program checks them before the first release ([ADR-0371](adr/ADR-0371-before-the-first-release-no-xtask-gate-holds-a-rule-about-the-sources.md)); the `checks` job in `ci.yml` does check that a crate with `autotests = false` compiles every top-level `tests/*.rs` file.
-5. Update this page (`docs/crates.md`) and the tier diagram in [`architecture.md`](architecture.md), the human-readable graph. If the crate changes what an agent should read first, extend the decision tables in [`AGENTS.md`](../AGENTS.md).
+5. Update this page (`docs/crates.md`) and the tier diagram in [`architecture.md`](architecture.md), the human-readable graph. If agents need rules for it that the code does not show, add them to its area file under [`docs/agents/`](agents/) and its path to the matching `.claude/rules/` file.
 
 ## See Also
 
@@ -131,4 +131,4 @@ A new crate is a topology change, so it starts with the contract, not the direct
 - [ADR-0041](adr/ADR-0041-workspace-topology-contract.md) — the superseded workspace topology contract whose `allowed-dependents` mechanism lives on
 - [Architecture](architecture.md) — frame pipeline + tier DAG (current state)
 - [Getting Started](getting-started.md) — build and run instructions
-- [`AGENTS.md`](../AGENTS.md) — current cross-tool rules (`.ai-factory/ARCHITECTURE.md` and `.specify/memory/constitution.md` were the historical originals; neither exists in this checkout)
+- [`AGENTS.md`](../AGENTS.md): the rules every contributor and agent follows

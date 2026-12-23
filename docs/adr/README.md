@@ -129,11 +129,11 @@ decision should be revisited, say what would trigger it. -->
   `docs/`; every record that still prescribes the old rule gets `Superseded-by:` for that section
   or is rewritten in the same PR. A reversal that names six records and leaves eleven teaching
   the old rule is a defect, and the next change copies the old rule.
-- **Rewrite, don't stack.** A record that changes is rewritten so its body states the current
-  decision, with a `Revised:` line saying what changed. An amendment line over an unchanged body
-  leaves the reader to apply the patch. When a topic has gathered several partial supersessions,
-  the next change to it writes one ADR that states the whole current rule and supersedes the
-  chain.
+- **Rewrite, don't stack.** A record whose decision stands while its text changes (a fact, a name, a
+  detail made precise) is rewritten so its body states the current rule, with a `Revised:` line saying
+  what changed; a reversed or replaced decision is a new ADR. An amendment line over an unchanged body
+  leaves the reader to apply the patch. When a topic has gathered several partial supersessions, the
+  next change to it writes one ADR that states the whole current rule and supersedes the chain.
 - **Rust shapes, not conventions.** A decision that can be a type, a bound, a sealed trait, an
   error enum or a gate is written as that; a decision that can only be a convention says which
   check (the compiler, a lint, a CI step, a test) makes the convention fail loudly.

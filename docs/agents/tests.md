@@ -1,0 +1,37 @@
+# Tests, benches and testing kits
+
+For files under `tests/` and `benches/`, and for the kits. The two headings are the lists
+[`AGENTS.md`](../../AGENTS.md) describes. The tiers, commands and conventions are in
+[testing](../testing.md): take the shallowest tier that can fail for the reason you care about.
+
+## Current forms
+
+| Need | Use | Not |
+|------|-----|-----|
+| A test of an application, a widget or a scenario that runs on every target | `flui_testing::scenario::Tester` (`flui::testing::scenario`) with its `find` and `matcher`s, acting through the window's agent (ADR-0400) | the older `flui_testing::tester::Tester` and its `find`; `lay_out` and `LaidOut`, whose finders and `pump_report` are deprecated; `flui_testing::host::HeadlessHost`, except for a host case the tester cannot reach yet ([gaps](../gaps.md#accepted-adr-sections-not-built-yet)); a frame loop over raw owners |
+| Input no verb of the tester aims | `scenario::gesture::Gesture` (`Pointer`, `Wheel`, `Trackpad`, `Keys`); `scenario::HeldPointer` for a contact held between two steps; `Tester::semantics_action` for an action asked of a node by name | coordinates computed by hand, a `PointerScript` or an `ActionSequence` built for a node, `connection_mut().call::<ElementPerformAction>`, root scopes (`MediaQuery`, `GestureArenaScope`, `FocusTreeRoot`) wrapped by the test |
+| Read a render object in a widget test | its type, through `Tester::frame` (`Frame::only`, `render_all`, `geometry`, `read`); constraints other than the window's come from `flui_testing::fixture::Constrain` | `LaidOut::find_by_render_type` and its `try_` and `find_all_` forms |
+| Test a render object alone | `flui_rendering::testing::RenderTester` with `RenderReads` (`only::<R>()`, `render_all`, `read`, `geometry`) for where it stands and `FrameRun::draw_list()` matched by `DrawOp` for what it drew; a property of every type is a contract in `crates/flui-objects/tests/harness/` (`frame_contracts.rs`, `predictions.rs`) over the rows of `configuration.rs` | a draw command matched by its printed line, a layer walker in the test, a row per type for what every type has |
+| Count heap use, or hold a scenario's costs | `flui_foundation::testing::heap::CountingAllocator` as the target's `#[global_allocator]` and `HeapCounts` (`flui_testing::heap` re-exports both); `flui_testing::perf::Baselines` (ADR-0396); a frame's work is `Frame::report` after `Tester::pump`, or `Tester::measure` over the steps it runs | a `GlobalAlloc` or a counter of the test's own, a comparison of counts written by hand |
+| The platform a test runs as | `WindowSpec::platform`, `HeadlessWindow::with_platform` for a host case, or a `PlatformConvention` wrapper (ADR-0028) | the build host's platform |
+| Find the layer a test failed at | the failed step's capture, compared by `diff -r` or `FrameCapture::divergence` with one of a passing commit (`flui test --capture <filter>`); `Tester::recompute` where a retained result is in question ([testing](../testing.md#finding-the-layer-of-a-failure)) | a tree printed into the test, a bisect before the captures are compared |
+
+## Rules a reader holds
+
+- **Every path reaches the assertion.** `let … else { return }` passes when the thing under test is
+  missing, and a body stubbed to compile leaves the task open.
+- **The regression test belongs to the crate that owns the fixed line** and reaches it with no layer
+  above it mounted. Where nothing pinned what the application saw, a scenario of the widget is added
+  beside it, not instead (ADR-0406 §6).
+- **Cases that differ only in input are rows of a table test.** A crate's integration tests are
+  modules of one `tests/main.rs`, one module per topic; the targets that stay apart are listed in
+  [testing](../testing.md#test-conventions).
+- **Test support is named `testing`.** A `pump`, `advance` or `tick` written by hand and a `Mock*`,
+  `Fake*`, `Scripted*`, `Recording*` or `Probe*` type live in a kit (ADR-0243).
+- **Tests are cited by name** in documents and ADRs: `rg` a name before renaming it.
+- **A readback distinguishes fixed from broken:** pick samples the bug changes. `flui-engine`'s
+  goldens run at `--test-threads 1`.
+- **A flaky test** usually touches process-global state (`flui-log`'s subscriber,
+  `flui-foundation`'s key counters): lock that test module.
+- On Windows nextest starts each test on a desktop nobody sees; `FLUI_TEST_VISIBLE_DESKTOP=1` is for
+  the cases that need the foreground, the cursor or injected input.

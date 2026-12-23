@@ -97,7 +97,7 @@ Code areas: ${paths.length ? paths.join(', ') : 'find them'}.
 Drivers a design must satisfy:
 ${drivers.length ? drivers.map((d) => `- ${d}`).join('\n') : '- AGENTS.md "Design stance", "Code for the next reader" and "Recurring defects"'}
 
-The repository is FLUI, a declarative UI framework in Rust; read it in the checkout ${dir}. AGENTS.md is the process and its rules bind every design. Do not edit tracked files and do not build: other agents share this host. Another project's source may be read with \`gh\` or cloned shallowly into the gitignored \`.flutter/\` or \`.gpui/\`.`
+The repository is FLUI, a declarative UI framework in Rust; read it in the checkout ${dir}. AGENTS.md is the process; its rules, and those of the docs/agents/ file of each area the design touches, bind every design. Do not edit tracked files and do not build: other agents share this host. Another project's source may be read with \`gh\` or cloned shallowly into the gitignored \`.flutter/\` or \`.gpui/\`.`
 
 // A floor against blank output: a reason with no letter or digit (whitespace, quotes of any kind,
 // punctuation: `""`, `“”`, `" "`, `-`) is no reason, so a fixed or refuted answer with such a `how` is
