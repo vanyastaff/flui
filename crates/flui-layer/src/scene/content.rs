@@ -1166,8 +1166,15 @@ impl ContentBuilder {
         }
     }
 
+    /// The entries added since `mark` was taken: what [`Self::truncate`] would drop. None where
+    /// the mark is past the end of the content, which `truncate` refuses.
+    #[must_use]
+    pub fn entries_since(&self, mark: &ContentMark) -> &[Entry] {
+        self.entries.get(mark.entries..).unwrap_or_default()
+    }
+
     /// Drops every entry added since `mark` was taken, which leaves the content as it stood
-    /// there: what a paint added before it learned that a clip hides all of it (ADR-0411).
+    /// there: what a paint added before it learned that a clip hides all of it (ADR-0490).
     ///
     /// # Panics
     ///

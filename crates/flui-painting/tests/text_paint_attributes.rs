@@ -329,6 +329,29 @@ pub(crate) fn refused_shadows_are_dropped_and_the_rest_painted() {
     );
 }
 
+/// A span with a shadow and no glyph to cast it keeps no later span from casting its own.
+pub(crate) fn a_span_without_a_glyph_leaves_the_next_its_shadow() {
+    let at = Offset::new(1.0, 1.0);
+    let text = TextSpan::styled("Above", base())
+        .with_child(TextSpan::styled(
+            "\n",
+            base().with_shadow(Shadow::new(Color::RED, at, 1.0)),
+        ))
+        .with_child(TextSpan::styled(
+            "Below",
+            base().with_shadow(Shadow::new(Color::GREEN, at, 1.0)),
+        ));
+    let painter = laid_out(
+        &FontCollection::new(),
+        TextPainter::new().with_text(text),
+        400.0,
+    );
+    assert_eq!(
+        sequence(&painted(&painter)),
+        [Painted::Shadow(Color::GREEN), Painted::Text]
+    );
+}
+
 /// A shadow's blur radius converts to a sigma as Flutter's does, bounded to
 /// [`BlurSigma::MAX`]; a non-finite radius has none.
 pub(crate) fn blur_sigma_converts_and_bounds_a_blur_radius() {
@@ -371,8 +394,8 @@ pub(crate) fn blur_sigma_converts_and_bounds_a_blur_radius() {
     }
 }
 
-/// A shadow's damage covers its glyphs' ink at its offset, grown by three
-/// sigmas; a sharp shadow's is the ink at its offset alone.
+/// A shadow's damage covers its glyphs' ink at its offset, grown by three sigmas and the
+/// pixel its edge is smoothed over; a sharp shadow's is the ink at its offset alone.
 pub(crate) fn a_text_shadow_extent_covers_its_blur() {
     let fonts = FontCollection::new();
     let text = TextSpan::styled("Hgjpqy", base().with_font_size(40.0).with_height(0.5));
@@ -399,14 +422,12 @@ pub(crate) fn a_text_shadow_extent_covers_its_blur() {
             rect.contains_rect(&ink.translate_offset(offset)) && rect.contains_rect(&layout),
             "radius {radius}: {rect:?} covers the ink {ink:?} at {offset:?}"
         );
-        assert!(
-            spread >= 3.0 * f64::from(sigma.get()),
-            "radius {radius}: spread {spread} reaches three sigmas of {}",
-            sigma.get()
-        );
-        if radius == 0.0 {
-            assert!(spread == 0.0, "a sharp shadow has no spread: {spread}");
-        }
+        let reach = if radius == 0.0 {
+            0.0
+        } else {
+            3.0 * f64::from(sigma.get()) + 1.0
+        };
+        assert_eq!(spread, reach, "radius {radius}");
     }
     let mut canvas = Canvas::new();
     canvas.draw_paragraph_shadow(

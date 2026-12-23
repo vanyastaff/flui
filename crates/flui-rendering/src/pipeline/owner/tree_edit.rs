@@ -349,7 +349,7 @@ impl PipelineOwner {
         for id in subtree.members() {
             if let Some(record) = self.boundary_records.remove(id) {
                 self.follower_boundaries.remove(id);
-                self.orphaned_nodes.push(record.node());
+                self.orphans.push(record.into_orphan());
             }
         }
 

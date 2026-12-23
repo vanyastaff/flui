@@ -86,6 +86,7 @@ Many agents work in parallel and across sessions, so state lives in the reposito
   render pipeline change says which of the four kinds it is ([render](docs/agents/render.md)).
 - **A pull request does what was asked.** A defect met on the way becomes an issue or an entry of
   `docs/gaps.md`, not more diff.
+- **A feature adds no workflow, job or step that a pull request runs** ([closed list](docs/agents/tooling.md)).
 - **A small fix waits for its batch.** A pull request takes runners and a reader's time whatever its size,
   so a fix under about 50 changed lines opens none of its own. It goes into the open pull request it
   belongs to, or becomes a GitHub issue with the label `batch` and its `area:` label: the file and
@@ -107,8 +108,8 @@ Many agents work in parallel and across sessions, so state lives in the reposito
   stash stack, so work is set aside in a WIP commit, and nobody resets a checkout someone else may use.
 - **A sweep starts with one:** a workspace-wide change is carried through one crate, with its features,
   examples, shaders and tooling green, before it is repeated.
-- Commits are `area: what changed`. No Python, Perl or PowerShell scripts for edits. A red `main` is
-  fixed forward within the hour or reverted.
+- Commits are `area: what changed`. No Python, Perl or PowerShell scripts for edits. A red `main` or full
+  lane is fixed forward within the hour or reverted.
 - **This guide is the process.** A plugin, skill or hook that brings another one (roles, review steps,
   where a spec lives, which checks run) yields to it.
 
@@ -127,9 +128,9 @@ touched, in the foreground, and whoever coordinates runs the workspace-wide chec
   `tools/prose-check.sh`, the shell steps). `docs/gaps.md`, `docs/platform-parity.md` and
   `docs/version-map.md` are read by tests: `nextest run -p flui-native -p flui-cli` too. A relative link
   stays inside the repository; lychee does not notice one that leaves it (ADR-0383 §4).
-- **A pull request runs Linux alone** (ADR-0370); the rest runs on main or nightly. So a change to a
-  native backend, a shader, a feature or a trybuild case is checked locally first, or on its branch with
-  `gh workflow run CI --ref <branch>`
+- **A pull request runs Linux alone** (ADR-0370); the rest runs over main every four hours (ADR-0493) or
+  nightly. So a change to a native backend, a shader, a feature or a trybuild case is checked locally
+  first, or on its branch with `gh workflow run CI --ref <branch>`
   ([command per job](docs/testing.md#ci-jobs-and-their-local-commands)). One that moves a perf count is
   run with `gh workflow run Perf --ref <branch>`.
 - nextest skips doctests: `cargo test --doc`. Each worktree keeps its own `target/`; a shared

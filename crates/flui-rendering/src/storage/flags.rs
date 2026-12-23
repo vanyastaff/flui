@@ -134,7 +134,7 @@ bitflags! {
 
         /// Previous frame's `IS_REPAINT_BOUNDARY` value.
         ///
-        /// Written by the paint phase (`PipelineOwner::paint_subtree`)
+        /// Written by the paint phase (`PipelineOwner::enter_node`)
         /// when a node is painted. Read by compositing-bits propagation to
         /// detect a transition into or out of repaint-boundary status.
         ///

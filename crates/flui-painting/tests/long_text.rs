@@ -12,8 +12,8 @@ use flui_painting::typography::{
     FontWeight, TextAlign, TextBaseline, TextDecoration, TextPosition, TextSpan, TextStyle,
 };
 use flui_painting::{
-    Canvas, DisplayList, DrawOp, FontCollection, Invalidation, LongTextPainter, ShapedParagraph,
-    TextContext, TextMeasurement, TextMeasurementError, TextPainter, TextSizing,
+    Canvas, DisplayList, DrawOp, FontCollection, Invalidation, LongTextPainter, MeasuringCanvas,
+    ShapedParagraph, TextContext, TextMeasurement, TextMeasurementError, TextPainter, TextSizing,
 };
 use proptest::collection::vec;
 use proptest::prelude::{ProptestConfig, any};
@@ -1436,6 +1436,73 @@ pub(crate) fn a_viewport_paints_the_blocks_it_shows() {
     }
 }
 
+/// A canvas that only measures answers of a view what a drawing of it does, how far it reaches
+/// and how many draws it holds in which box, and collects no glyph: the drawing after it builds
+/// what the drawing of a text nothing measured builds.
+pub(crate) fn a_measured_view_reaches_where_it_is_drawn_and_collects_no_glyph() {
+    assert!(CountingAllocator::is_installed());
+    let plain = Setting::plain(300.0);
+    let shadowed = Setting {
+        style: plain.style.clone().with_shadow(Shadow {
+            color: Color::BLACK,
+            offset: Offset::new(4.0, -9.0),
+            blur_radius: 6.0,
+        }),
+        ..plain.clone()
+    };
+    let text = numbered(6000);
+    let mut context = TextContext::new(&FontCollection::new());
+    let mut measuring = MeasuringCanvas::new();
+    let place = Offset::new(7.0, -14_000.0);
+    for (name, setting) in [("plain", plain), ("shadowed", shadowed)] {
+        let mut laid = || {
+            let mut painter = in_blocks(&text, &setting);
+            lay_out(&mut painter, &mut context, setting.widths);
+            painter
+        };
+        let (measured, unmeasured) = (laid(), laid());
+        let ranges = [(0..text.len(), TextDecoration::LINE_THROUGH)];
+        // The last view is far enough down for its lines to start from another place.
+        for from in [0.0, 15_000.0, 100_000.0] {
+            let shown = from..from + 400.0;
+            assert!(
+                shown.end < measured.size().height,
+                "premise: {from} is in the text"
+            );
+            let paint = |blocks: &LongTextPainter, canvas: &mut Canvas| {
+                blocks.paint(
+                    canvas,
+                    place,
+                    shown.clone(),
+                    &ranges[..usize::from(from > 0.0)],
+                );
+            };
+            let draw = |blocks: &LongTextPainter| {
+                HeapCounts::during(|| {
+                    let mut canvas = Canvas::new();
+                    paint(blocks, &mut canvas);
+                    canvas.finish()
+                })
+            };
+            paint(&measured, measuring.canvas());
+            let asked = (measuring.canvas().len(), measuring.canvas().bounds());
+            let extent = measuring.take().extent;
+
+            let (first, _) = draw(&unmeasured);
+            let (after, drawn) = draw(&measured);
+            assert_eq!(after.allocations, first.allocations, "{name} from {from}");
+            assert!(
+                draw(&measured).0.allocations < first.allocations,
+                "{name} from {from}: premise: the first drawing builds what later ones share"
+            );
+            assert_eq!(
+                (extent, asked),
+                (drawn.damage_extent(), (drawn.len(), drawn.bounds())),
+                "{name} from {from}"
+            );
+        }
+    }
+}
 /// Lines far down a long text are as many rows of pixels apart as their heights ask
 /// for, rounded, at scales that make no distance between two blocks whole pixels,
 /// wherever the text is scrolled to; and up to 65 536 pixels down they are on the

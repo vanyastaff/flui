@@ -80,6 +80,9 @@ pub trait CustomPainter: Any + Debug {
     /// Paint operations should remain inside the given area. Text is shaped
     /// through [`ctx.text()`](CustomPaintContext::text), which records the
     /// node so that registering a font repaints it.
+    ///
+    /// A frame may call it more than once, to learn how far it draws and then
+    /// to draw, so what it draws depends on the painter and `ctx` alone.
     fn paint(&self, ctx: &mut CustomPaintContext<'_>);
 
     /// Whether this painter should repaint when replaced with a new delegate.

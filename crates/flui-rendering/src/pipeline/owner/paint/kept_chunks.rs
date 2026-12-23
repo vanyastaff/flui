@@ -25,9 +25,11 @@
 //! owner's runs are cut into chunks depends on which children add entries
 //! between them, and a child that starts or stops adding one is marked: its
 //! mark walks up through the owner to the boundary, unless it meets a node
-//! marked already, whose own mark walked the same way. Under a fragment clip
-//! a parent of several children also cuts its run before each child
-//! (ADR-0411 §3), so the cut depends on whether a cull is open there. A
+//! marked already, whose own mark walked the same way. A repaint boundary
+//! child marks nothing above it when it leaves the clips, so a parent also
+//! cuts its run before each such child, slotted or not (ADR-0490 §6). Under a
+//! fragment clip a parent of several children cuts its run before each child
+//! (ADR-0490 §3), so the cut depends on whether a cull is open there. A
 //! composited-layer update can open or close it by bringing or taking a
 //! node's own transform, and the paint that serves such an update is not
 //! clean below that node: the walk passes that down as `placed_as_before`

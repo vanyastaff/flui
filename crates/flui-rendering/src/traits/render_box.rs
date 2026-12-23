@@ -477,7 +477,8 @@ pub trait RenderBox: RenderObject<BoxProtocol> + flui_foundation::inspect::Inspe
         false
     }
 
-    /// Whether this render object should suppress all child painting.
+    /// Whether this render object should suppress all child painting. Whatever
+    /// changes the answer marks the node for paint.
     ///
     /// Default: `false`. See
     /// [`RenderObject::skip_paint`].

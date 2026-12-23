@@ -4,20 +4,25 @@
 //! it was applied with (ADR-0304 §7).
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use flui_foundation::RenderId;
 use flui_foundation::SurfaceGeneration;
 use flui_foundation::geometry::{Matrix4, Offset, Point, Rect};
 use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
+use flui_foundation::{RenderId, TextDirection};
 use flui_layer::Effect;
 use flui_layer::{
     AnnotatedRegionLayer, AnnotationScratch, Applied, BoundaryContent, Bounds, Chunk,
-    ContentVersion, EntryIndex, Placement, SceneNodeId, SceneOp, SceneOwner, SceneVersion,
-    SceneWriter, SurfaceKey, TransformLayer,
+    ContentVersion, EntryIndex, Placement, ReleasedContents, SceneNodeId, SceneOp, SceneOwner,
+    SceneVersion, SceneWriter, SurfaceKey, TransformLayer,
 };
+use flui_painting::glyphs::FontBytes;
 use flui_painting::styling::Color;
-use flui_painting::{Canvas, DisplayList, paint::Paint};
+use flui_painting::testing::{paragraph_with_font_bytes, record};
+use flui_painting::typography::TextSpan;
+use flui_painting::{
+    Canvas, DisplayList, DrawOp, FontCollection, TextContext, TextPainter, paint::Paint,
+};
 
 const SURFACE: SurfaceKey = SurfaceKey {
     size: (800, 600),
@@ -218,9 +223,8 @@ fn annotation(flag: &Arc<AtomicBool>) -> Effect {
 
 /// A refused composited-layer update, whether an index names no effect or
 /// names one twice, runs none of the destructors of the layers it was handed
-/// while the writer borrows the owner: the owner keeps them and drops them
-/// when the next patch opens, where an annotation's `Drop` may reach the
-/// owner again.
+/// while the writer borrows the owner: the owner keeps them, as it does what a
+/// painter discards, since an annotation's `Drop` may reach the owner again.
 #[test]
 fn a_refused_effect_update_drops_its_layers_outside_the_writer() {
     let mut scene = Scene::new();
@@ -261,6 +265,103 @@ fn a_refused_effect_update_drops_its_layers_outside_the_writer() {
             placed.load(Ordering::SeqCst) && refused.load(Ordering::SeqCst),
             "{case}: the next patch drops the layers"
         );
+    }
+}
+
+/// A value a caller lent a scene, which counts its drops.
+#[derive(Debug)]
+struct Counted(Arc<AtomicUsize>);
+
+impl AsRef<[u8]> for Counted {
+    fn as_ref(&self) -> &[u8] {
+        b""
+    }
+}
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// A recording of a paragraph whose last owner of its font bytes it is.
+fn lent_paragraph(drops: &Arc<AtomicUsize>) -> DisplayList {
+    let fonts = FontCollection::new();
+    let mut text = TextPainter::new()
+        .with_text(TextSpan::new("Ag"))
+        .with_text_direction(TextDirection::Ltr);
+    text.layout(&mut TextContext::new(&fonts), 0.0, 200.0)
+        .expect("the text lays out");
+    let bytes: FontBytes = Arc::new(Counted(Arc::clone(drops)));
+    let shaped = record(|canvas| text.paint(canvas, Offset::ZERO));
+    let paragraph = shaped
+        .iter()
+        .find_map(|command| match command.op {
+            DrawOp::Paragraph { paragraph, .. } => {
+                Some(Arc::new(paragraph_with_font_bytes(paragraph, &bytes)))
+            }
+            _ => None,
+        })
+        .expect("a laid-out painter records its paragraph");
+    record(|canvas| canvas.draw_paragraph(&paragraph, Offset::ZERO, Color::BLACK))
+}
+
+/// What a painter gives up of a caller's, a content it hands over or a run it takes out again,
+/// drops with what the next apply or completion releases, and where neither comes, when the next
+/// patch opens: never while the writer borrows the owner, or a caller holds what lent it.
+#[test]
+fn what_a_painter_gives_up_drops_with_what_the_owner_releases() {
+    type GiveUp = fn(&mut SceneWriter<'_>, &Arc<AtomicUsize>);
+    type End = fn(&mut SceneOwner) -> Option<ReleasedContents>;
+    let given_up: [(&str, GiveUp); 2] = [
+        ("a content", |writer, drops| {
+            let mut content = BoundaryContent::builder();
+            content.push_effect(
+                AnnotatedRegionLayer::new(
+                    Rect::from_xywh(0.0, 0.0, 10.0, 10.0),
+                    Arc::new(Counted(Arc::clone(drops))),
+                ),
+                RenderId::new(1),
+                0,
+            );
+            content.pop_effect();
+            writer.discard(content.finish_shared());
+        }),
+        ("a run left out", |writer, drops| {
+            let version = writer.next_content_version().expect("a version");
+            let mut content = writer.content_builder();
+            let mark = content.mark();
+            let mut commands = lent_paragraph(drops);
+            content.chunk(writer.chunk(RenderId::new(1), 0, version, &mut commands));
+            writer.truncate(&mut content, mark);
+        }),
+    ];
+    let ends: [(&str, End); 3] = [
+        ("applied", |owner| {
+            Some(owner.apply(SURFACE).expect("the patch is valid").released)
+        }),
+        ("completed", |owner| {
+            let shown = owner.current().id();
+            Some(owner.completed(Some(shown)))
+        }),
+        ("opened again", |owner| {
+            let _opened = owner.writer();
+            None
+        }),
+    ];
+    for (what, give_up) in given_up {
+        for (when, end) in ends {
+            let drops = Arc::new(AtomicUsize::new(0));
+            let dropped = || drops.load(Ordering::SeqCst);
+            let mut owner = SceneOwner::new();
+            give_up(&mut owner.writer(), &drops);
+            assert_eq!(dropped(), 0, "{what}, before it is {when}");
+            let released = end(&mut owner);
+            let handed_back = released.is_some();
+            assert_eq!(dropped(), usize::from(!handed_back), "{what}, {when}");
+            drop(released);
+            assert_eq!(dropped(), 1, "{what}, {when} and let go");
+        }
     }
 }
 
