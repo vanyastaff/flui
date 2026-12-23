@@ -1909,3 +1909,137 @@ enum NodeChain {
     Unattached,
     Read(Folded),
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A matrix by the plane's linear part, `[xx, xy, yx, yy]` by column.
+    fn plane([a, b, c, d]: [f64; 4]) -> Matrix4 {
+        let mut matrix = Matrix4::translation(30.0, -4.0, 2.0);
+        for (entry, cell) in [(0, a), (1, b), (4, c), (5, d)] {
+            matrix.m[entry] = cell;
+        }
+        matrix
+    }
+
+    #[test]
+    fn a_map_is_read_by_its_plane_part() {
+        let golden = f64::midpoint(1.0, 5.0_f64.sqrt());
+        // (the plane part, the least growth of a length, whether it keeps a rect's sides)
+        for (cells, least, sides) in [
+            ([1.0, 0.0, 0.0, 1.0], 1.0, true),
+            ([0.5, 0.0, 0.0, 2.0], 0.5, true),
+            ([-3.0, 0.0, 0.0, 0.25], 0.25, true),
+            ([0.0, 1.0, -1.0, 0.0], 1.0, true),
+            ([0.0, 4.0, 0.5, 0.0], 0.5, true),
+            ([0.6, 0.8, -0.8, 0.6], 1.0, false),
+            // A shear along one axis stretches by the golden ratio and shrinks by it.
+            ([1.0, 1.0, 0.0, 1.0], 1.0 / golden, false),
+            ([1.0, 0.0, 1.0, 1.0], 1.0 / golden, false),
+            // One cell of a quarter turn left standing keeps no side either.
+            ([1.0, 1.0, 1.0, 0.0], 1.0 / golden, false),
+            ([0.0, 1.0, 1.0, 1.0], 1.0 / golden, false),
+            ([1.0, 1.0, 1.0, 1.0], 0.0, false),
+        ] {
+            let matrix = plane(cells);
+            assert!(
+                (least_scale(&matrix) - least).abs() < 1e-12,
+                "{cells:?}: {}, not {least}",
+                least_scale(&matrix)
+            );
+            assert_eq!(keeps_sides(&matrix), sides, "{cells:?}");
+        }
+        for entry in [2, 3, 6, 7, 8, 9, 11, 15] {
+            let mut matrix = plane([2.0, 0.0, 0.0, 2.0]);
+            matrix.m[entry] = 0.5;
+            assert_eq!(
+                (least_scale(&matrix), keeps_sides(&matrix)),
+                (0.0, false),
+                "entry {entry} takes the plane out of itself"
+            );
+        }
+    }
+
+    #[test]
+    fn a_part_is_replaced_in_a_union_only_where_another_part_holds_its_sides() {
+        let rect =
+            |left, top, right, bottom| Reach::Rect(Rect::from_ltrb(left, top, right, bottom));
+        let whole = rect(0.0, 0.0, 100.0, 100.0);
+        let inside = rect(10.0, 10.0, 90.0, 90.0);
+        assert!(whole.can_replace(inside, Reach::Nothing));
+        assert!(whole.can_replace(inside, rect(-5.0, -5.0, 200.0, 200.0)));
+        // Each side held alone, and then drawn back from, or reached past.
+        for (side, held, drew_back, reached) in [
+            (
+                "left",
+                rect(0.0, 10.0, 90.0, 90.0),
+                rect(1.0, 10.0, 90.0, 90.0),
+                rect(-1.0, 10.0, 90.0, 90.0),
+            ),
+            (
+                "top",
+                rect(10.0, 0.0, 90.0, 90.0),
+                rect(10.0, 1.0, 90.0, 90.0),
+                rect(10.0, -1.0, 90.0, 90.0),
+            ),
+            (
+                "right",
+                rect(10.0, 10.0, 100.0, 90.0),
+                rect(10.0, 10.0, 99.0, 90.0),
+                rect(10.0, 10.0, 101.0, 90.0),
+            ),
+            (
+                "bottom",
+                rect(10.0, 10.0, 90.0, 100.0),
+                rect(10.0, 10.0, 90.0, 99.0),
+                rect(10.0, 10.0, 90.0, 101.0),
+            ),
+        ] {
+            assert!(!whole.can_replace(held, drew_back), "{side}");
+            assert!(!whole.can_replace(held, Reach::Nothing), "{side}");
+            assert!(whole.can_replace(held, held), "{side}");
+            assert!(whole.can_replace(held, reached), "{side}");
+            assert!(whole.can_replace(held, Reach::Unbounded), "{side}");
+        }
+        assert!(whole.can_replace(Reach::Nothing, inside));
+        assert!(Reach::Unbounded.can_replace(inside, Reach::Nothing));
+        assert!(!Reach::Unbounded.can_replace(Reach::Unbounded, inside));
+        assert!(Reach::Nothing.can_replace(Reach::Nothing, inside));
+        for unread in [
+            Reach::NonFinite.can_replace(inside, inside),
+            whole.can_replace(Reach::NonFinite, inside),
+            whole.can_replace(inside, Reach::NonFinite),
+        ] {
+            assert!(!unread, "a reach no chain could place has no sides");
+        }
+    }
+
+    #[test]
+    fn a_clip_spends_the_kernel_of_what_draws_in_it() {
+        let clip = Rect::from_ltrb(0.0, 0.0, 50.0, 50.0);
+        let mut links = Links::new();
+        links.steps.push(Link::Clip(clip));
+        for kernel in [0.25, 1.0, 8.0] {
+            let drawn = Scope {
+                local: Reach::Rect(Rect::from_ltrb(10.0, 10.0, 20.0, 20.0)),
+                kernel,
+            };
+            let through = drawn.through(&links, 1.0);
+            assert_eq!(
+                (through.local, through.kernel),
+                (Reach::Rect(clip), 0.0),
+                "a kernel of {kernel}"
+            );
+            let empty = Scope {
+                local: Reach::Nothing,
+                kernel,
+            };
+            assert_eq!(
+                empty.through(&links, 1.0).local,
+                Reach::Nothing,
+                "a kernel of {kernel} around nothing"
+            );
+        }
+    }
+}

@@ -8,9 +8,9 @@ use flui_foundation::RenderId;
 use flui_foundation::geometry::{Matrix4, Offset, Rect, Size};
 use flui_layer::{
     BoundaryContent, Bounds, ClipRectLayer, ContentVersion, DamageRect, DamageRegion, Effect,
-    FollowerLayer, FullReason, ImageFilterLayer, Layer, LayerLink, LeaderLayer, OpacityLayer,
-    Placement, SceneError, SceneNodeId, SceneOp, SceneOwner, SceneVersion, Spring, SpringTrack,
-    TrackSample, TrackTime, TransformLayer, TransformTrack,
+    FollowerLayer, FullReason, ImageFilterLayer, Layer, LayerLink, LeaderLayer, OffsetLayer,
+    OpacityLayer, Placement, SceneError, SceneNodeId, SceneOp, SceneOwner, SceneVersion, Spring,
+    SpringTrack, TrackSample, TrackTime, TransformLayer, TransformTrack,
 };
 use flui_painting::paint::{ImageFilter, ImageSampling, ImageTransform};
 
@@ -373,6 +373,10 @@ pub(crate) fn a_patch_over_a_list_reads_only_what_it_has_to() {
             ),
             ("a mirror", vec![mirror()]),
             (
+                "an offset",
+                vec![Effect::from(OffsetLayer::new(Offset::new(20.0, 10.0)))],
+            ),
+            (
                 "a clip over a move",
                 scrolled(Rect::from_ltrb(0.0, 0.0, 500.0, 9_000.0)),
             ),
@@ -425,6 +429,24 @@ pub(crate) fn a_patch_over_a_list_reads_only_what_it_has_to() {
             "half of {rows} rows repaint: their list is folded once"
         );
 
+        // Half the entries of a content is where a change is left to the fold: a child
+        // short of it is taken alone, whose own reach answers, and one more is not.
+        for (over, changed, read) in [
+            (vec![faded(1.0)], rows / 2, 0),
+            (vec![], rows / 2, rows),
+            (vec![], rows / 2 - 1, 0),
+        ] {
+            let mut list = ListScene::showing(&shown, &over);
+            let changed: Vec<_> = (0..changed).map(|at| (at, wide)).collect();
+            assert_eq!(
+                list.reads_to_show(&changed),
+                u64::try_from(read + 1).expect("a short list"),
+                "{} of {rows} rows reach out, under {} effects",
+                changed.len(),
+                over.len()
+            );
+        }
+
         let mut list = ListScene::showing(&shown, &[faded(1.0)]);
         let slots = u64::try_from(rows).expect("a short list");
         let chains = list.owner.placed_chains();
@@ -437,6 +459,18 @@ pub(crate) fn a_patch_over_a_list_reads_only_what_it_has_to() {
             list.owner.placed_chains() - chains,
             2,
             "{rows} rows of one list: its chain before and after"
+        );
+
+        let folded = list.owner.bounds_reads();
+        list.owner.writer().push(SceneOp::Publish {
+            node: list.list,
+            content: Arc::clone(&list.content),
+        });
+        list.owner.apply(SURFACE).expect("the list stands");
+        assert_eq!(
+            list.owner.bounds_reads(),
+            folded,
+            "a content published again as it is is not folded"
         );
 
         let (read, folded) = (list.owner.slot_reads(), list.owner.bounds_reads());
@@ -467,6 +501,80 @@ pub(crate) fn a_patch_over_a_list_reads_only_what_it_has_to() {
             "a content painted again is read before and after"
         );
     }
+}
+
+/// A clip that cuts away whole what is under it keeps the strip of itself that shares a
+/// device pixel with it, and nothing past that: a pixel is measured by the scales the
+/// content has above the clip, taken together, a follower's included.
+pub(crate) fn a_clip_keeps_no_more_than_the_pixel_it_shares() {
+    let scaled =
+        |x: f64, y: f64| Effect::from(TransformLayer::at_rest(Matrix4::scaling(x, y, 1.0)));
+    let clip_from = |left: f64| {
+        Effect::from(ClipRectLayer::hard_edge(Rect::from_ltrb(
+            left, 0.0, 300.0, 20.0,
+        )))
+    };
+    for (named, over, kept) in [
+        (
+            "half a pixel apart",
+            vec![clip_from(100.5)],
+            Some(Rect::from_ltrb(100.5, 0.0, 101.0, 20.0)),
+        ),
+        ("a pixel and a half apart", vec![clip_from(101.5)], None),
+        (
+            "three quarters of a pixel apart, at half size",
+            vec![scaled(0.5, 0.5), clip_from(101.5)],
+            Some(Rect::from_ltrb(50.75, 0.0, 51.0, 10.0)),
+        ),
+        (
+            "over a pixel apart, at half size",
+            vec![scaled(0.5, 0.5), clip_from(102.5)],
+            None,
+        ),
+        (
+            "half a pixel apart, at twice the size",
+            vec![scaled(2.0, 2.0), clip_from(100.25)],
+            Some(Rect::from_ltrb(200.5, 0.0, 201.0, 40.0)),
+        ),
+        (
+            "over a pixel apart, at twice the size",
+            vec![scaled(2.0, 2.0), clip_from(100.75)],
+            None,
+        ),
+        (
+            "three quarters of a pixel apart, at half of half the size",
+            vec![scaled(0.5, 0.5), scaled(0.5, 1.0), clip_from(103.0)],
+            Some(Rect::from_ltrb(25.75, 0.0, 26.0, 10.0)),
+        ),
+        (
+            "over a pixel apart, at half of half the size",
+            vec![scaled(0.5, 0.5), scaled(0.5, 1.0), clip_from(105.0)],
+            None,
+        ),
+        (
+            "a scale under the clip moves what it cuts and not the pixel",
+            vec![clip_from(50.5), scaled(0.5, 0.5)],
+            Some(Rect::from_ltrb(50.5, 0.0, 51.0, 11.0)),
+        ),
+    ] {
+        let list = ListScene::showing(&[ROW], &over);
+        let empty = ListScene::showing(&[Rect::ZERO], &[]).bounds();
+        assert_eq!(
+            list.bounds(),
+            kept.map_or(empty, |kept| (Bounds::Finite(kept), 0.0)),
+            "{named}"
+        );
+    }
+    let turned_by_a_leader = Effect::from(FollowerLayer::new(LayerLink::new()));
+    let follows = ListScene::showing(&[ROW], &[turned_by_a_leader, clip_from(100.5)]).bounds();
+    let turns = ListScene::showing(&[ROW], &[turned(), clip_from(100.5)]).bounds();
+    let (Bounds::Finite(follows), Bounds::Finite(turns)) = (follows.0, turns.0) else {
+        panic!("{follows:?} and {turns:?} are bounded");
+    };
+    assert!(
+        follows.expand(1e-9).contains_rect(&turns) && turns.expand(1e-9).contains_rect(&follows),
+        "a follower's turn keeps the strip the same turn keeps: {follows:?}, {turns:?}"
+    );
 }
 
 /// A page boundary holding a card boundary holding a badge boundary, each

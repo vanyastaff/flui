@@ -924,6 +924,17 @@ pub(crate) fn filter_inputs_are_read_once_the_damage_reaches_them() {
         2 * u64::from(FILTERS) + 2 * u64::from(FILTERS + CHUNKS),
         "each version's filters, then one fold of each version"
     );
+
+    let mut writer = owner.writer();
+    writer.push(place(mover, 480.0, 100.0));
+    owner
+        .apply(SURFACE)
+        .expect("the far node moves into what the blurs spread to");
+    let damage = rects(owner.patch_damage());
+    assert!(
+        covered(&damage, covering(500.0, 0.0, 510.0, 209.0)),
+        "the damage takes the chunks the blurs under it read: {damage:?}"
+    );
 }
 
 /// Followers pair across a patch in one pass over a republished boundary's

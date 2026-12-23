@@ -645,6 +645,10 @@ fn scene_bounds_follow_the_scene() {
                 b::a_patch_over_a_list_reads_only_what_it_has_to,
             ),
             (
+                "a_clip_keeps_no_more_than_the_pixel_it_shares",
+                b::a_clip_keeps_no_more_than_the_pixel_it_shares,
+            ),
+            (
                 "an_effect_update_still_holds_its_children",
                 b::an_effect_update_still_holds_its_children,
             ),
