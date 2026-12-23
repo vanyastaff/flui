@@ -500,7 +500,6 @@ impl WindowsWindow {
                 },
                 scale_factor,
                 visible: options.visible,
-                focused: false,
             }));
 
             let constraints = opening.constraints;
@@ -516,7 +515,7 @@ impl WindowsWindow {
                     display,
                     desktop,
                     appearance,
-                    active: false,
+                    focus: flui_platform::WindowFocus::Inactive,
                     hovered: false,
                     occluded: false,
                     capabilities,
@@ -661,7 +660,7 @@ impl WindowsWindow {
                 identity,
                 displays: Arc::clone(&displays),
                 appearance: std::cell::Cell::new(appearance),
-                active: std::cell::Cell::new(false),
+                standing: std::cell::Cell::default(),
                 chrome_follows_system: std::cell::Cell::new(chrome_follows_system),
             });
             let context_ptr = Box::into_raw(context);

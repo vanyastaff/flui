@@ -1,0 +1,160 @@
+//! Where a Win32 window stands in the desktop's input, from what its messages
+//! tell and which window is in front.
+//!
+//! Win32 keeps an active window and a focus for each thread, and tells a
+//! window of both as its thread has them, whichever window is in front. A
+//! window that opens behind another is told at once that it is active and has
+//! the focus, though the keys go to the other; when the user brings it to the
+//! front, its thread's part is unchanged, and `WM_NCACTIVATE`, which has its
+//! title drawn as active, is all it is told. So each of these messages is
+//! taken with the desktop's own answer beside it.
+//!
+//! The pure half: it names no OS type, so every host runs its tests.
+
+#![forbid(unsafe_code)]
+#![cfg_attr(
+    not(windows),
+    allow(
+        dead_code,
+        reason = "off Windows the standing is compiled for its tests alone"
+    )
+)]
+
+use flui_platform::WindowFocus;
+
+/// What one message tells a window of its thread's input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Told {
+    /// `WM_ACTIVATE`: it is the thread's active window, or no longer.
+    Active(bool),
+    /// `WM_SETFOCUS` or `WM_KILLFOCUS`: it has the thread's focus, or no
+    /// longer.
+    Focus(bool),
+    /// `WM_NCACTIVATE`: its title is to be drawn again. What it says to draw
+    /// is no fact of the input: a flashing window is told both in turn.
+    Title,
+}
+
+/// What the messages told so far.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Standing {
+    /// Its thread's active window.
+    active: bool,
+    /// Its thread's focus.
+    focus: bool,
+    /// Another window was in front at the last message.
+    behind: bool,
+}
+
+impl Standing {
+    /// The standing after a message told `told` while another window was in
+    /// front of the desktop, or (`behind` false) this one or none.
+    #[must_use]
+    pub(crate) fn after(mut self, told: Told, behind: bool) -> Self {
+        self.behind = behind;
+        match told {
+            Told::Active(active) => self.active = active,
+            Told::Focus(focus) => self.focus = focus,
+            Told::Title => {}
+        }
+        self
+    }
+
+    /// The window's part in the desktop's input: none while another window is
+    /// in front.
+    #[must_use]
+    pub(crate) fn focus(self) -> WindowFocus {
+        if self.behind {
+            WindowFocus::Inactive
+        } else {
+            WindowFocus::reported(self.focus, self.active)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use flui_platform::WindowFocus::{self, Active, Focused, Inactive};
+
+    use super::Standing;
+    use super::Told::{self, Focus, Title};
+
+    /// Which window is in front as a message comes.
+    const OTHER: bool = true;
+    const OURS: bool = false;
+
+    /// What a window stands at after each message.
+    fn stands(messages: &[(Told, bool)]) -> Vec<WindowFocus> {
+        messages
+            .iter()
+            .scan(Standing::default(), |standing, &(told, behind)| {
+                *standing = standing.after(told, behind);
+                Some(standing.focus())
+            })
+            .collect()
+    }
+
+    /// The first two are the messages Windows Server 2025 sent, each with the
+    /// window in front as it came (2026-12-23). Red-check: leave `behind` out,
+    /// and the window that opened behind another has the keyboard from the
+    /// start, so nothing changes when the user brings it to the front.
+    #[test]
+    fn a_window_has_the_keyboard_only_in_front() {
+        for (what, messages, expected) in [
+            (
+                "a window opens in front",
+                &[
+                    (Title, OURS),
+                    (Told::Active(true), OURS),
+                    (Focus(true), OURS),
+                ] as &[_],
+                &[Inactive, Active, Focused] as &[_],
+            ),
+            (
+                "a window opens behind another, and a press on its title brings it to the front",
+                &[
+                    (Title, OTHER),
+                    (Told::Active(true), OTHER),
+                    (Focus(true), OTHER),
+                    (Title, OURS),
+                ],
+                &[Inactive, Inactive, Inactive, Focused],
+            ),
+            (
+                "the user leaves for another window and comes back",
+                &[
+                    (Told::Active(true), OURS),
+                    (Focus(true), OURS),
+                    (Title, OTHER),
+                    (Told::Active(false), OTHER),
+                    (Focus(false), OTHER),
+                    (Title, OURS),
+                    (Told::Active(true), OURS),
+                    (Focus(true), OURS),
+                ],
+                &[
+                    Active, Focused, Inactive, Inactive, Inactive, Inactive, Active, Focused,
+                ],
+            ),
+        ] {
+            assert_eq!(stands(messages), expected, "{what}");
+        }
+    }
+
+    #[test]
+    fn a_title_that_flashes_moves_no_keyboard() {
+        let behind = [
+            (Told::Active(true), OTHER),
+            (Focus(true), OTHER),
+            (Title, OTHER),
+            (Title, OTHER),
+        ];
+        assert_eq!(stands(&behind), [Inactive; 4]);
+        let in_front = [
+            (Told::Active(true), OURS),
+            (Focus(true), OURS),
+            (Title, OURS),
+        ];
+        assert_eq!(stands(&in_front), [Active, Focused, Focused]);
+    }
+}

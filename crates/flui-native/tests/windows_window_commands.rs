@@ -52,16 +52,16 @@ use windows::Win32::{
         },
         WindowsAndMessaging::{
             CWPSTRUCT, CallNextHookEx, DispatchMessageW, GUI_INMOVESIZE, GUITHREADINFO,
-            GWL_EXSTYLE, GWL_STYLE, GetClientRect, GetGUIThreadInfo, GetIconInfo,
-            GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, HHOOK, HICON, HWND_TOPMOST,
-            ICON_BIG, ICON_SMALL, ICONINFO, IsIconic, IsWindowVisible, IsZoomed, MSG, PM_REMOVE,
-            PeekMessageW, PostMessageW, SC_MOVE, SC_SIZE, SM_CXICON, SM_CXSMICON, SW_MINIMIZE,
-            SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SendMessageW,
-            SetWindowLongPtrW, SetWindowPos, SetWindowTextW, SetWindowsHookExW, ShowWindow,
-            TranslateMessage, UnhookWindowsHookEx, WA_ACTIVE, WA_INACTIVE, WH_CALLWNDPROC,
-            WH_GETMESSAGE, WM_ACTIVATE, WM_CLOSE, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_GETICON,
-            WM_GETOBJECT, WM_KEYDOWN, WM_SYSCOMMAND, WM_TIMER, WM_WTSSESSION_CHANGE, WS_CAPTION,
-            WS_MAXIMIZEBOX, WS_THICKFRAME, WTS_CONSOLE_CONNECT, WTS_CONSOLE_DISCONNECT,
+            GWL_EXSTYLE, GWL_STYLE, GetClientRect, GetForegroundWindow, GetGUIThreadInfo,
+            GetIconInfo, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, HHOOK, HICON,
+            HWND_TOPMOST, ICON_BIG, ICON_SMALL, ICONINFO, IsIconic, IsWindowVisible, IsZoomed, MSG,
+            PM_REMOVE, PeekMessageW, PostMessageW, SC_MOVE, SC_SIZE, SM_CXICON, SM_CXSMICON,
+            SW_MINIMIZE, SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+            SendMessageW, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, SetWindowsHookExW,
+            ShowWindow, TranslateMessage, UnhookWindowsHookEx, WA_ACTIVE, WA_INACTIVE,
+            WH_CALLWNDPROC, WH_GETMESSAGE, WM_ACTIVATE, WM_CLOSE, WM_DISPLAYCHANGE, WM_DPICHANGED,
+            WM_GETICON, WM_GETOBJECT, WM_KEYDOWN, WM_SYSCOMMAND, WM_TIMER, WM_WTSSESSION_CHANGE,
+            WS_CAPTION, WS_MAXIMIZEBOX, WS_THICKFRAME, WTS_CONSOLE_CONNECT, WTS_CONSOLE_DISCONNECT,
             WTS_REMOTE_CONNECT, WTS_REMOTE_DISCONNECT, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
         },
     },
@@ -2420,10 +2420,11 @@ fn win32_readback(hwnd: HWND) -> Readback {
     let mut cloaked = 0_u32;
     // SAFETY: plain queries of the live window on its creating thread; the
     // out-parameters are stack locals of the sizes the calls write.
-    let (have_client, dpi, focus, active, shown, cloak_read) = unsafe {
+    let (have_client, dpi, front, focus, active, shown, cloak_read) = unsafe {
         (
             GetClientRect(hwnd, &raw mut client).is_ok(),
             GetDpiForWindow(hwnd),
+            GetForegroundWindow(),
             GetFocus(),
             GetActiveWindow(),
             IsWindowVisible(hwnd).as_bool(),
@@ -2436,6 +2437,9 @@ fn win32_readback(hwnd: HWND) -> Readback {
             .is_ok(),
         )
     };
+    // The active window and the focus are this thread's: another program in
+    // front has the keys. None is in front on a desktop that takes no input.
+    let ahead = front.is_invalid() || front == hwnd;
     Readback {
         metrics: have_client
             .then(|| {
@@ -2447,8 +2451,8 @@ fn win32_readback(hwnd: HWND) -> Readback {
                 .ok()
             })
             .flatten(),
-        focused: focus == hwnd,
-        active: active == hwnd,
+        focused: ahead && focus == hwnd,
+        active: ahead && active == hwnd,
         visible: shown,
         occluded: if cloak_read && cloaked != 0 {
             Some(true)
@@ -3041,9 +3045,7 @@ fn take_foreground(hwnd: HWND) -> bool {
         INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput,
         VK_SHIFT,
     };
-    use windows::Win32::UI::WindowsAndMessaging::{
-        GetForegroundWindow, GetWindowThreadProcessId, SetForegroundWindow,
-    };
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowThreadProcessId, SetForegroundWindow};
 
     // SAFETY: plain calls on this thread's own window and the thread in
     // front, whose input is joined only for the one call and let go after;
@@ -3518,7 +3520,7 @@ fn a_frame_drag_keeps_the_steps_and_the_proportion() {
 /// way; kept below is the host's, and back to neither.
 fn a_level_is_what_win32_holds() {
     use flui_platform::WindowLevel;
-    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, WS_EX_TOPMOST};
+    use windows::Win32::UI::WindowsAndMessaging::WS_EX_TOPMOST;
 
     let platform = platform();
     let window = open(&platform, options());

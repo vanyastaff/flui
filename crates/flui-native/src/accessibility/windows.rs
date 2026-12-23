@@ -42,7 +42,7 @@ use accesskit_windows::{Adapter, QueuedEvents};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
     WM_ENTERMENULOOP, WM_ENTERSIZEMOVE, WM_EXITMENULOOP, WM_EXITSIZEMOVE, WM_GETOBJECT,
-    WM_KILLFOCUS, WM_NCDESTROY, WM_SETFOCUS,
+    WM_NCDESTROY,
 };
 
 use super::bridge::{Action, Activation, BridgeShared};
@@ -98,7 +98,8 @@ impl WindowBridges for UiaWindows {
     reason = "the window class's hook trait declares its message entry `unsafe`"
 )]
 impl WindowMessages for UiaWindows {
-    /// A screen reader that starts or stops changes a system setting.
+    /// The bridge follows the keyboard, and a screen reader that starts or
+    /// stops changes a system setting.
     fn step(&self, window: WindowRef, step: WindowStep) {
         match step {
             WindowStep::SettingChanged => {
@@ -106,11 +107,15 @@ impl WindowMessages for UiaWindows {
                     bridge.setting_changed();
                 }
             }
+            WindowStep::FocusGained | WindowStep::FocusLost => {
+                if let Some(bridge) = self.bridge_of(window) {
+                    bridge.set_focused(step == WindowStep::FocusGained);
+                }
+            }
             WindowStep::Rescaled
             | WindowStep::ScaleApplied
             | WindowStep::Resized(_)
             | WindowStep::Minimized
-            | WindowStep::FocusLost
             | WindowStep::Painting
             | WindowStep::SizeMoveStarted
             | WindowStep::SizeMoveEnded
@@ -131,9 +136,9 @@ impl WindowMessages for UiaWindows {
 
     /// Answers a client's question for the tree; one for another object of
     /// the window (its caption, its scroll bars) is the default procedure's.
-    /// The window's focus is heard, not answered. A menu or a size-and-move
-    /// loop takes the keyboard from the window's content without a
-    /// `WM_KILLFOCUS`, so the tree has no focus while one runs.
+    /// A menu or a size-and-move loop is heard, not answered: it takes the
+    /// keyboard from the window's content without a word of the focus, so the
+    /// tree has none while one runs.
     unsafe fn message(
         &self,
         hwnd: HWND,
@@ -143,14 +148,14 @@ impl WindowMessages for UiaWindows {
     ) -> Option<LRESULT> {
         match msg {
             WM_GETOBJECT => return self.bridge_by_handle(hwnd)?.answer(wparam, lparam),
-            WM_SETFOCUS | WM_EXITMENULOOP | WM_EXITSIZEMOVE => {
+            WM_ENTERMENULOOP | WM_ENTERSIZEMOVE => {
                 if let Some(bridge) = self.bridge_by_handle(hwnd) {
-                    bridge.set_focused(true);
+                    bridge.set_in_loop(true);
                 }
             }
-            WM_KILLFOCUS | WM_ENTERMENULOOP | WM_ENTERSIZEMOVE => {
+            WM_EXITMENULOOP | WM_EXITSIZEMOVE => {
                 if let Some(bridge) = self.bridge_by_handle(hwnd) {
-                    bridge.set_focused(false);
+                    bridge.set_in_loop(false);
                 }
             }
             WM_NCDESTROY => Self::retire(self.windows.take_handle(hwnd)),
@@ -164,9 +169,11 @@ impl WindowMessages for UiaWindows {
 pub struct WindowsAccessibility {
     shared: Arc<BridgeShared>,
     hwnd: HWND,
-    /// Whether the window has the keyboard focus, as its messages last told:
-    /// what a new adapter starts from.
+    /// Whether the window has the keyboard, as it last told.
     focused: Cell<bool>,
+    /// Whether a menu or a size-and-move loop runs, which takes the keyboard
+    /// from the window's content.
+    in_loop: Cell<bool>,
     /// The adapter, taken out for each call on it and put back after. The
     /// call that asks for the first tree runs the composition root's
     /// listener, and whatever that listener does to the window meanwhile
@@ -191,6 +198,7 @@ impl WindowsAccessibility {
             shared,
             hwnd,
             focused: Cell::new(false),
+            in_loop: Cell::new(false),
             adapter: Cell::new(Some(adapter)),
             detached: Cell::new(false),
         }
@@ -213,13 +221,13 @@ impl WindowsAccessibility {
 
     /// The adapter's answer to a `WM_GETOBJECT`, not yet handed to UIA.
     fn ask(&self, wparam: WPARAM, lparam: LPARAM) -> Option<impl Into<LRESULT> + use<>> {
-        let focused = self.focused.get();
+        let focused = self.content_has_keyboard();
         let mut adapter = self.adapter.take()?;
         let answer =
             adapter.handle_wm_getobject(wparam, lparam, &mut Activation(Arc::clone(&self.shared)));
         self.put_back(adapter);
         // The listener may have moved the focus while the adapter was out.
-        if self.focused.get() != focused {
+        if self.content_has_keyboard() != focused {
             self.publish_focus();
         }
         answer
@@ -233,16 +241,28 @@ impl WindowsAccessibility {
         }
     }
 
-    /// The window took or lost the keyboard focus.
+    /// The window took or lost the keyboard.
     fn set_focused(&self, focused: bool) {
         self.focused.set(focused);
         self.publish_focus();
     }
 
-    /// Tell the adapter the window's focus; while the adapter asks for its
+    /// A menu or a size-and-move loop started or ended.
+    fn set_in_loop(&self, in_loop: bool) {
+        self.in_loop.set(in_loop);
+        self.publish_focus();
+    }
+
+    /// Whether what the window shows has the keyboard: what a new adapter
+    /// starts from.
+    fn content_has_keyboard(&self) -> bool {
+        self.focused.get() && !self.in_loop.get()
+    }
+
+    /// Tell the adapter whether the tree has the focus; while it asks for its
     /// first tree, [`Self::ask`] tells it afterwards.
     fn publish_focus(&self) {
-        let focused = self.focused.get();
+        let focused = self.content_has_keyboard();
         self.with_adapter(|adapter| adapter.update_window_focus_state(focused));
     }
 
@@ -291,7 +311,7 @@ impl WindowsAccessibility {
         self.put_back(Self::unasked_adapter(
             &self.shared,
             self.hwnd,
-            self.focused.get(),
+            self.content_has_keyboard(),
         ));
         drop(ended);
         self.shared.deactivate();
@@ -532,6 +552,38 @@ mod tests {
             assert!(!bridge.is_active(), "round {round}: the tree ended");
         }
         assert_eq!(*told.lock(), [true, false, true, false]);
+    }
+
+    /// Red-check: have a loop's end give the focus back whatever the window
+    /// told meanwhile. The tree then has a focus the window lost, and the
+    /// client hears nothing when the window takes it again.
+    #[test]
+    fn the_tree_has_the_focus_while_no_loop_takes_the_keyboard_from_it() {
+        let (bridge, _) = bridge();
+        let mut told = Vec::new();
+        let mut tell = |change: &dyn Fn()| {
+            change();
+            told.push(bridge.content_has_keyboard());
+        };
+        tell(&|| bridge.set_focused(true));
+        tell(&|| bridge.set_in_loop(true));
+        tell(&|| bridge.set_in_loop(false));
+        assert_eq!(told, [true, false, true], "a menu opened and closed");
+
+        let mut told = Vec::new();
+        let mut tell = |change: &dyn Fn()| {
+            change();
+            told.push(bridge.content_has_keyboard());
+        };
+        tell(&|| bridge.set_in_loop(true));
+        tell(&|| bridge.set_focused(false));
+        tell(&|| bridge.set_in_loop(false));
+        tell(&|| bridge.set_focused(true));
+        assert_eq!(
+            told,
+            [false, false, false, true],
+            "the user left while it was open, and came back"
+        );
     }
 
     /// The composition root's listener may close the window it is told about:

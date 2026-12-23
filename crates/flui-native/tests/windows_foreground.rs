@@ -26,15 +26,15 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use flui_native::{HostWindow, Platform as _, WindowsPlatform};
-use flui_platform::{WindowCommand, WindowOptions};
+use flui_platform::{WindowCommand, WindowFocus, WindowOptions};
 use flui_testing::window_commands::AdmitAndApply as _;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Threading::{
     AttachThreadInput, GetCurrentProcessId, GetCurrentThreadId,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput,
-    VK_SHIFT,
+    GetFocus, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP,
+    SendInput, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, CreateWindowExW, DestroyWindow, DispatchMessageW,
@@ -282,8 +282,68 @@ fn an_activation_takes_the_foreground_only_when_it_is_handed_over() {
     window.close_for_cleanup();
 }
 
-/// The other application of the case above, run only in the process that
-/// case starts ([`PEER`] set): a plain Win32 window, registered for the
+/// Windows gives a window that opens while the user works in another
+/// application its thread's focus at once, though the keys go to the other
+/// one, and tells it nothing of the focus when it comes to the front. The
+/// window has the keyboard from then on, and not before.
+#[test]
+fn a_window_that_opens_behind_another_has_the_keyboard_once_in_front() {
+    if !crate::input_desktop_for("a window behind another application's") {
+        return;
+    }
+    let platform = WindowsPlatform::try_new().expect("native Windows platform");
+    let mut peer = Peer::start();
+    // SAFETY: the call reads no memory of the caller's; it changes only which
+    // process may set the foreground next.
+    let _ = unsafe { AllowSetForegroundWindow(peer.child.id()) };
+    assert_eq!(
+        peer.ask("front"),
+        "true",
+        "the other application takes the foreground"
+    );
+
+    let opened = crate::Opened::on(
+        &platform,
+        WindowOptions::default()
+            .title("opened behind another")
+            .visible(true),
+    )
+    .expect("a Win32 window opens");
+    let window: Rc<dyn HostWindow> = Rc::clone(&opened.window);
+    let hwnd = crate::win32_handle(window.as_ref());
+    let _ = messages_until(Duration::from_millis(300), || false);
+    stays_with(&peer, "a window opened");
+    // SAFETY: a plain query of this thread's focus.
+    let focus = unsafe { GetFocus() };
+    assert_eq!(focus, hwnd, "Windows gives the window its thread's focus");
+    assert_eq!(
+        window.state().focus,
+        WindowFocus::Inactive,
+        "the keys go to the application in front"
+    );
+
+    // SAFETY: the call reads no memory of the caller's and cannot fail.
+    let pid = unsafe { GetCurrentProcessId() };
+    assert_eq!(peer.ask(&format!("allow {pid}")), "true");
+    window
+        .admit_and_apply(WindowCommand::Activate)
+        .unwrap_or_else(|refusal| panic!("Activate is supported: {refusal:?}"));
+    assert!(
+        messages_until(Duration::from_secs(2), || foreground() == hwnd),
+        "the window comes to the front"
+    );
+    assert!(
+        messages_until(Duration::from_secs(2), || window.state().focus
+            == WindowFocus::Focused),
+        "the window in front has the keyboard: {:?}",
+        window.state().focus
+    );
+    drop(peer);
+    window.close_for_cleanup();
+}
+
+/// The other application of the cases above, run only in the process each
+/// starts ([`PEER`] set): a plain Win32 window, registered for the
 /// shell's notices, which answers each line its starter writes.
 ///
 /// - `front`: take the foreground the way a user's click gives it, then

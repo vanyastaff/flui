@@ -35,15 +35,15 @@ use windows::Win32::{
     System::Threading::GetCurrentThreadId,
     UI::WindowsAndMessaging::{
         DefWindowProcW, DestroyWindow, GWL_EXSTYLE, GWL_STYLE, GWLP_USERDATA, GetClientRect,
-        GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, HTCLIENT, IsIconic,
-        IsWindowVisible, IsZoomed, MINMAXINFO, NCCALCSIZE_PARAMS, SC_KEYMENU, SC_RESTORE, SW_SHOW,
-        SW_SHOWMAXIMIZED, SW_SHOWMINIMIZED, SWP_NOSIZE, SendMessageW, WA_INACTIVE, WINDOWPOS,
-        WM_ACTIVATE, WM_APP, WM_CLOSE, WM_CREATE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED,
-        WM_ERASEBKGND, WM_GETDPISCALEDSIZE, WM_GETMINMAXINFO, WM_KILLFOCUS, WM_MOVE, WM_NCCALCSIZE,
-        WM_NCHITTEST, WM_PAINT, WM_SETCURSOR, WM_SETFOCUS, WM_SETTEXT, WM_SETTINGCHANGE,
-        WM_SHOWWINDOW, WM_SIZE, WM_STYLECHANGED, WM_SYSCOMMAND, WM_WINDOWPOSCHANGED,
-        WM_WINDOWPOSCHANGING, WS_CAPTION, WS_MAXIMIZE, WS_MAXIMIZEBOX, WS_MINIMIZE,
-        WS_OVERLAPPEDWINDOW, WS_POPUP, WS_THICKFRAME,
+        GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, HTCLIENT,
+        IsIconic, IsWindowVisible, IsZoomed, MINMAXINFO, NCCALCSIZE_PARAMS, SC_KEYMENU, SC_RESTORE,
+        SW_SHOW, SW_SHOWMAXIMIZED, SW_SHOWMINIMIZED, SWP_NOSIZE, SendMessageW, WA_INACTIVE,
+        WINDOWPOS, WM_ACTIVATE, WM_APP, WM_CLOSE, WM_CREATE, WM_DESTROY, WM_DISPLAYCHANGE,
+        WM_DPICHANGED, WM_ERASEBKGND, WM_GETDPISCALEDSIZE, WM_GETMINMAXINFO, WM_KILLFOCUS, WM_MOVE,
+        WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCHITTEST, WM_PAINT, WM_SETCURSOR, WM_SETFOCUS,
+        WM_SETTEXT, WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_SIZE, WM_STYLECHANGED, WM_SYSCOMMAND,
+        WM_WINDOWPOSCHANGED, WM_WINDOWPOSCHANGING, WS_CAPTION, WS_MAXIMIZE, WS_MAXIMIZEBOX,
+        WS_MINIMIZE, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_THICKFRAME,
     },
 };
 
@@ -52,6 +52,7 @@ use super::geometry::{DeviceRects, sampled_geometry, window_display};
 use super::mode::NativeMode;
 use super::record::WindowRecord;
 use super::set::{WindowSet, checked_logical_to_device, restore_rectangle};
+use super::standing::{Standing, Told};
 use super::window::WindowsWindow;
 
 use crate::lifecycle::windows::messages::{SessionChange, SessionSight};
@@ -325,9 +326,9 @@ pub(crate) struct WindowContext {
     /// the snapshot; the chrome is drawn in it while
     /// `chrome_follows_system`.
     pub appearance: std::cell::Cell<Brightness>,
-    /// Whether the last `WM_ACTIVATE` made the window the active one of its
-    /// desktop: it, or a window it owns, has the keyboard.
-    pub(crate) active: std::cell::Cell<bool>,
+    /// Where the window stands in the desktop's input, as its messages last
+    /// told.
+    pub(crate) standing: std::cell::Cell<Standing>,
     /// Whether the title bar follows the system theme; `false` once the app
     /// chose it through `Win32Window::set_dark_mode` or `set_theme`, or opened
     /// with a theme of its own (`Win32WindowOptions::theme`).
@@ -487,6 +488,28 @@ impl WindowContext {
         window_step(&hooks, WindowRef::new(hwnd, self.identity), step);
     }
 
+    /// Take what a message told of the thread's input, and publish where the
+    /// window now stands in the desktop's. The hooks hear of the keyboard it
+    /// gained; of the focus it lost they hear at each `WM_KILLFOCUS`, and a
+    /// grab ends with it.
+    fn stand(&self, hwnd: HWND, told: Told) {
+        // SAFETY: a plain query with no arguments.
+        let front = unsafe { GetForegroundWindow() };
+        // None is in front on a desktop that takes no input, and for a moment
+        // between two windows: no reason to doubt the message.
+        let behind = !front.is_invalid() && front != hwnd;
+        let before = self.standing.get();
+        let now = before.after(told, behind);
+        self.standing.set(now);
+        if told == Told::Focus(false) {
+            self.let_pointer_go(hwnd);
+            self.step(hwnd, WindowStep::FocusLost);
+        } else if now.focus().is_focused() && !before.focus().is_focused() {
+            self.step(hwnd, WindowStep::FocusGained);
+        }
+        self.publish_window_state(hwnd);
+    }
+
     /// The window's client size is `device` pixels at its current scale:
     /// publish the snapshot, whose metrics read the client area.
     pub(crate) fn report_resize(&self, device: Size<i32>) {
@@ -560,7 +583,7 @@ impl WindowContext {
             desktop,
             occluded: self.effective_occluded(hwnd),
             appearance: self.appearance.get(),
-            active: self.active.get(),
+            focus: self.standing.get().focus(),
             hovered: self.delivery.hovered(),
             capabilities: self.capabilities,
             frame: self.frame.get(),
@@ -851,6 +874,7 @@ impl WindowMessages for WindowProc {
             }
             WindowStep::Resized(_)
             | WindowStep::Minimized
+            | WindowStep::FocusGained
             | WindowStep::FocusLost
             | WindowStep::Painting
             | WindowStep::SizeMoveStarted
@@ -880,8 +904,8 @@ impl WindowMessages for WindowProc {
             | WM_SIZE | WM_SHOWWINDOW | WM_MOVE | WM_DPICHANGED | WM_WINDOWPOSCHANGING
             | WM_WINDOWPOSCHANGED | CLOSE_WINDOW | DELIVER_QUEUED | WM_SETTEXT
             | WM_STYLECHANGED | WM_GETMINMAXINFO | REQUEST_FRAME | WM_SETCURSOR | WM_SETFOCUS
-            | WM_KILLFOCUS | WM_ACTIVATE | WM_SETTINGCHANGE | WM_NCCALCSIZE | WM_NCHITTEST
-            | WM_GETDPISCALEDSIZE | WM_DISPLAYCHANGE => true,
+            | WM_KILLFOCUS | WM_ACTIVATE | WM_NCACTIVATE | WM_SETTINGCHANGE | WM_NCCALCSIZE
+            | WM_NCHITTEST | WM_GETDPISCALEDSIZE | WM_DISPLAYCHANGE => true,
             WM_TIMER => wparam.0 == MODAL_DEADLINE_TIMER,
             WM_SYSCOMMAND => {
                 (wparam.0 & 0xFFF0) == SC_KEYMENU as usize || is_user_placement_command(wparam)
@@ -1584,41 +1608,30 @@ impl WindowProc {
                 WM_ACTIVATE => {
                     if let Some(ctx) = ctx {
                         let active = (wparam.0 & 0xFFFF) as u32 != WA_INACTIVE;
-                        if ctx.active.replace(active) != active {
-                            ctx.publish_window_state(hwnd);
-                        }
+                        ctx.stand(hwnd, Told::Active(active));
+                    }
+                    DefWindowProcW(hwnd, msg, wparam, lparam)
+                }
+
+                // The default procedure draws the title as it says.
+                WM_NCACTIVATE => {
+                    if let Some(ctx) = ctx {
+                        ctx.stand(hwnd, Told::Title);
                     }
                     DefWindowProcW(hwnd, msg, wparam, lparam)
                 }
 
                 WM_SETFOCUS => {
-                    tracing::debug!("Window Focused");
-
                     if let Some(ctx) = ctx {
-                        ctx.update_window_state(|record| WindowRecord {
-                            focused: true,
-                            ..record
-                        });
-                        ctx.publish_window_state(hwnd);
+                        ctx.stand(hwnd, Told::Focus(true));
                     }
-
                     LRESULT(0)
                 }
 
                 WM_KILLFOCUS => {
-                    tracing::debug!("Window Unfocused");
-
                     if let Some(ctx) = ctx {
-                        ctx.update_window_state(|record| WindowRecord {
-                            focused: false,
-                            ..record
-                        });
-                        // A grab ends with the focus.
-                        ctx.let_pointer_go(hwnd);
-                        ctx.step(hwnd, WindowStep::FocusLost);
-                        ctx.publish_window_state(hwnd);
+                        ctx.stand(hwnd, Told::Focus(false));
                     }
-
                     LRESULT(0)
                 }
 
@@ -1741,8 +1754,8 @@ pub(crate) struct OwnerTracking {
     /// The user's theme as `WM_SETTINGCHANGE` last read it: never the
     /// dark-mode flag this host sets on the chrome to match (ADR-0222).
     pub(crate) appearance: Brightness,
-    /// Whether the last `WM_ACTIVATE` made the window the active one.
-    pub(crate) active: bool,
+    /// Where the window stands in the desktop's input.
+    pub(crate) focus: flui_platform::WindowFocus,
     /// Whether the mouse is over the window, as its input last reported it.
     pub(crate) hovered: bool,
     /// What the window honours and observes.
@@ -1834,7 +1847,7 @@ pub(crate) fn sample_state(hwnd: HWND, record: WindowRecord, tracking: OwnerTrac
         desktop,
         occluded,
         appearance,
-        active,
+        focus,
         hovered,
         capabilities,
         frame,
@@ -1857,7 +1870,6 @@ pub(crate) fn sample_state(hwnd: HWND, record: WindowRecord, tracking: OwnerTrac
         bounds: Bounds { size: cached, .. },
         scale_factor,
         visible,
-        focused,
     } = record;
     let mut window = RECT::default();
     let mut client = RECT::default();
@@ -1932,7 +1944,7 @@ pub(crate) fn sample_state(hwnd: HWND, record: WindowRecord, tracking: OwnerTrac
             // others it does not report.
             occluded,
             hovered,
-            focus: flui_platform::WindowFocus::reported(focused, active),
+            focus,
             capabilities,
             interaction,
             cursor_grab,

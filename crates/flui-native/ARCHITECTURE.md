@@ -342,8 +342,8 @@ trait depends on `flui-platform` instead.
     announced. No pointer of FLUI's goes into a property of the window, which
     another process may write, and a message, step or read for a window a
     hook does not hold finds nothing. The hooks hear the window's steps
-    (`WindowMessages::step`, a `WindowStep`: its size, minimizing, focus
-    loss, paint, modal size-and-move loop, DPI change and the rectangle it
+    (`WindowMessages::step`, a `WindowStep`: its size, minimizing, keyboard
+    gained and lost, paint, modal size-and-move loop, DPI change and the rectangle it
     asks for applied, setting changes, its close callbacks having run, the
     session's lock and a key the application let through), which the hook
     that handles each announces in hook order where it is complete. The
@@ -1440,10 +1440,17 @@ trait depends on `flui-platform` instead.
   visibility) is published right after its commit. The facts beyond
   geometry (metrics, appearance, safe area, execution, hover, activation,
   capabilities) are one value, `window::state::ReportedFacts`, that every
-  host builds. Activation is Win32's `WM_ACTIVATE` (a window whose owned
-  popup has the keyboard is active and not focused). A Win32 window asks for
-  the foreground in one place (`request_foreground`), which Windows grants
-  only to the process the user works with or one it handed the right
+  host builds. On Win32 activation is `WM_ACTIVATE` (a window whose owned
+  popup has the keyboard is active and not focused) and focus `WM_SETFOCUS`,
+  and both are facts of the thread: a window that opens behind another
+  application's has them at once, and when the user brings it forward it is
+  told `WM_NCACTIVATE` alone. `standing::Standing` takes each of the three
+  with `GetForegroundWindow` beside it, so the window is active and focused
+  only in front, and the snapshot, a pointer grab and the UI Automation tree
+  all read that one standing
+  (`a_window_that_opens_behind_another_has_the_keyboard_once_in_front`). A
+  Win32 window asks for the foreground in one place (`request_foreground`),
+  which Windows grants only to the process the user works with or one it handed the right
   (`AllowSetForegroundWindow`); `Activate` refused it flashes the taskbar
   button (`FLASHW_TIMERNOFG`) and never forces the foreground, and opening a
   link, file or folder hands the right only to the handler process the shell

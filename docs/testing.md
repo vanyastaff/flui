@@ -1423,7 +1423,9 @@ of its own for is in its `Words`.
   (`FLUI_TEST_VISIBLE_DESKTOP=1`), with NVDA started from the portable copy whose `nvda.exe`
   `FLUI_NVDA` names, on settings of the test's own; without `FLUI_NVDA` it is skipped. A second
   NVDA ends the first, so the test fails where the user already runs one. The nightly `nvda` job
-  makes the copy from the release it names and runs the test.
+  makes the copy from the release it names and runs the test five times over. From the second run on,
+  the window opens behind the runner's console, since Windows lets no program take the front for a
+  while after input; the test brings it forward with a press on its title, as a person would.
 
 ### Text fields and IME
 

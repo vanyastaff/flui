@@ -38,11 +38,9 @@ impl WindowContext {
         grab: flui_platform::CursorGrab,
     ) -> Result<(), flui_platform::PlatformFailure> {
         use flui_platform::CursorGrab;
-        use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
 
         self.let_pointer_go(hwnd);
-        // SAFETY: a plain query of this thread's focus.
-        let focused = unsafe { GetFocus() } == hwnd;
+        let focused = self.standing.get().focus().is_focused();
         if grab == CursorGrab::None || !focused {
             return Ok(());
         }
