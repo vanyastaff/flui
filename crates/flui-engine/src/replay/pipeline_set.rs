@@ -195,7 +195,6 @@ impl PipelineSet {
                 self.source.on_frame(device, &self.mid_frame_builds),
                 self.surface_format,
                 self.shape_cache.viewport_bind_group_layout(),
-                &self.clip_table_bind_group_layout,
             );
             cache.keep_registered(self.programs.pipeline_keys());
             self.fragment_programs = Some(cache);

@@ -7,9 +7,7 @@
 
 use serde::Serialize;
 
-/// The most of one failed test's output a report keeps: its head, where the panic that failed it
-/// stands. A test that prints without end does not grow the event without end.
-const OUTPUT_BOUND: usize = 64 * 1024;
+use super::output_tail::{Printed, Tail};
 
 /// What a line of the run told.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,10 +26,14 @@ pub(super) enum Reported {
 pub(super) struct Target {
     /// The target's kind and source, `unittests src/lib.rs` or `tests/main.rs`, or `doc-tests`
     /// with the crate's name.
-    target: String,
+    #[serde(rename = "target")]
+    pub(super) label: String,
+    /// The package the target is of; none for documentation tests, whose target names the crate.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) package: Option<String>,
     /// The test executable; none for documentation tests.
     #[serde(skip_serializing_if = "Option::is_none")]
-    executable: Option<String>,
+    pub(super) executable: Option<String>,
 }
 
 /// How a test ended.
@@ -42,8 +44,26 @@ pub(super) enum Outcome {
     Passed,
     /// It failed.
     Failed,
+    /// It ran past its limit and was stopped.
+    TimedOut,
     /// It did not run.
     Ignored,
+}
+
+impl Outcome {
+    /// Whether it fails the run.
+    pub(super) fn is_failure(self) -> bool {
+        matches!(self, Self::Failed | Self::TimedOut)
+    }
+}
+
+impl std::fmt::Display for Target {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(package) = &self.package {
+            write!(f, "{package} ")?;
+        }
+        f.write_str(&self.label)
+    }
 }
 
 /// One test's end.
@@ -59,6 +79,12 @@ pub(super) struct Case {
     /// Why it was ignored, when its attribute says.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) reason: Option<String>,
+    /// How long it ran; unknown of a test another program ran.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) duration_ms: Option<u64>,
+    /// How many times it ran, when not once.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) attempts: Option<u32>,
 }
 
 /// What a failed test printed.
@@ -69,7 +95,7 @@ pub(super) struct Failure {
     pub(super) target: Target,
     /// The test's path in its target.
     pub(super) name: String,
-    /// Its captured output, at most [`OUTPUT_BOUND`] bytes of it.
+    /// The end of its captured output ([`Tail`]).
     pub(super) output: String,
     /// The output is longer than what is kept.
     pub(super) truncated: bool,
@@ -98,47 +124,74 @@ pub(super) struct HarnessReport {
     /// The test whose name the harness wrote without its end: with one test thread it writes the
     /// name first, and what the test prints uncaptured comes between.
     started: Option<String>,
+    /// The part of the report that repeats what the passed tests printed is being read.
+    repeats_passed: bool,
     /// The failed test whose output is being read.
-    failure: Option<Failure>,
+    failure: Option<(String, Tail)>,
+    /// The target's count has not come.
+    is_open: bool,
+    /// How many targets another followed without their count.
+    cut_short: u64,
 }
 
 impl HarnessReport {
+    /// The report of `target`'s own output, which no line of cargo's heads.
+    pub(super) fn of(target: Target) -> Self {
+        Self {
+            target,
+            ..Self::default()
+        }
+    }
+
     /// How the tests read so far ended, by each target's own count.
     pub(super) fn totals(&self) -> Totals {
         self.totals
     }
 
+    /// How many targets were heard to start and not to count their tests: each was cut short, or
+    /// does not report in this form.
+    pub(super) fn cut_short(&self) -> u64 {
+        self.cut_short + u64::from(self.is_open)
+    }
+
     /// Read one line, without its line ending, handing `told` what it says.
     pub(super) fn read(&mut self, line: &str, told: &mut impl FnMut(Reported)) {
+        // A list of names ends the last test's output.
+        if line == "failures:" || line == "successes:" {
+            self.close_failure(told);
+            self.repeats_passed = line == "successes:";
+            return;
+        }
+        let ends_them = target_totals(line).is_some() || target_heading(line).is_some();
+        if self.repeats_passed && !ends_them {
+            told(Reported::Text(line.to_owned()));
+            return;
+        }
         if let Some(name) = failure_heading(line) {
             self.close_failure(told);
-            self.failure = Some(Failure {
-                target: self.target.clone(),
-                name: name.to_owned(),
-                output: String::new(),
-                truncated: false,
-            });
+            self.failure = Some((name.to_owned(), Tail::default()));
             return;
         }
-        // The list of failed names ends the last failure's output.
-        if line == "failures:" {
-            self.close_failure(told);
-            return;
-        }
-        if let Some(failure) = &mut self.failure {
-            failure.append(line);
+        if let Some((_, output)) = &mut self.failure {
+            output.push(line.as_bytes());
+            output.push(b"\n");
             return;
         }
         if let Some(target) = target_heading(line) {
             self.target = target;
             self.totals.targets += 1;
             self.started = None;
+            self.cut_short = self.cut_short();
+            self.is_open = true;
+            self.repeats_passed = false;
         } else if let Some(totals) = target_totals(line) {
             self.totals.passed += totals.passed;
             self.totals.failed += totals.failed;
             self.totals.ignored += totals.ignored;
             self.totals.filtered_out += totals.filtered_out;
             self.started = None;
+            self.is_open = false;
+            self.repeats_passed = false;
         } else if let Some((name, end)) = case_line(line) {
             if let Some((outcome, reason)) = ending(end) {
                 self.started = None;
@@ -161,9 +214,14 @@ impl HarnessReport {
     }
 
     fn close_failure(&mut self, told: &mut impl FnMut(Reported)) {
-        if let Some(mut failure) = self.failure.take() {
-            failure.output.truncate(failure.output.trim_end().len());
-            told(Reported::Failure(failure));
+        if let Some((name, output)) = self.failure.take() {
+            let Printed { text, is_cut } = output.finish();
+            told(Reported::Failure(Failure {
+                target: self.target.clone(),
+                name,
+                output: text.trim_start_matches('\n').trim_end().to_owned(),
+                truncated: is_cut,
+            }));
         }
     }
 
@@ -173,24 +231,9 @@ impl HarnessReport {
             name: name.to_owned(),
             outcome,
             reason: reason.map(str::to_owned),
+            duration_ms: None,
+            attempts: None,
         }
-    }
-}
-
-impl Failure {
-    fn append(&mut self, line: &str) {
-        if self.truncated || (self.output.is_empty() && line.is_empty()) {
-            return;
-        }
-        let room = OUTPUT_BOUND.saturating_sub(self.output.len());
-        if line.len() < room {
-            self.output.push_str(line);
-            self.output.push('\n');
-            return;
-        }
-        self.truncated = true;
-        self.output
-            .push_str(&line[..line.floor_char_boundary(room)]);
     }
 }
 
@@ -205,7 +248,8 @@ fn target_heading(line: &str) -> Option<Target> {
     let line = line.trim_start();
     if let Some(name) = line.strip_prefix("Doc-tests ") {
         return Some(Target {
-            target: format!("doc-tests {name}"),
+            label: format!("doc-tests {name}"),
+            package: None,
             executable: None,
         });
     }
@@ -214,7 +258,8 @@ fn target_heading(line: &str) -> Option<Target> {
         .strip_suffix(')')?
         .rsplit_once(" (")?;
     Some(Target {
-        target: target.to_owned(),
+        label: target.to_owned(),
+        package: None,
         executable: Some(executable.to_owned()),
     })
 }
@@ -261,7 +306,7 @@ fn target_totals(line: &str) -> Option<Totals> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Case, Failure, HarnessReport, OUTPUT_BOUND, Outcome, Reported, Target, Totals};
+    use super::{Case, Failure, HarnessReport, Outcome, Reported, Target, Totals};
 
     fn read(text: &str) -> (Vec<Reported>, Totals) {
         let mut report = HarnessReport::default();
@@ -275,7 +320,8 @@ mod tests {
 
     fn unit_tests() -> Target {
         Target {
-            target: "unittests src/lib.rs".to_owned(),
+            label: "unittests src/lib.rs".to_owned(),
+            package: None,
             executable: Some("target/debug/deps/app-01".to_owned()),
         }
     }
@@ -286,6 +332,8 @@ mod tests {
             name: name.to_owned(),
             outcome,
             reason: None,
+            duration_ms: None,
+            attempts: None,
         }
     }
 
@@ -335,7 +383,8 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
             .filter(|reported| !matches!(reported, Reported::Text(_)))
             .collect();
         let documentation = Target {
-            target: "doc-tests app".to_owned(),
+            label: "doc-tests app".to_owned(),
+            package: None,
             executable: None,
         };
         assert_eq!(
@@ -439,50 +488,92 @@ second",
         );
     }
 
-    /// The head of an output past the bound is kept, cut between characters, and says it was cut;
-    /// a run killed amid a failure's output still tells what it read.
+    /// What a failed test printed is told without the blank lines around it, and a run killed amid
+    /// it still tells what it read.
     #[test]
-    fn an_output_past_the_bound_keeps_its_head() {
-        let line = "ж".repeat(1_000);
-        let lines = OUTPUT_BOUND / line.len() + 2;
-        let printed = format!(
-            "---- loud stdout ----\nfirst\n{}",
-            vec![line; lines].join("\n")
-        );
-        let (told, _) = read(&printed);
+    fn an_output_keeps_its_own_blank_lines() {
+        let (told, _) = read("---- loud stdout ----\n\na\n\nb\n");
         let [Reported::Failure(failure)] = told.as_slice() else {
             panic!("one failure: {told:?}");
         };
-        assert!(failure.truncated);
-        assert!(failure.output.starts_with("first\nж"), "the head is kept");
-        assert!(
-            (OUTPUT_BOUND - 1..=OUTPUT_BOUND).contains(&failure.output.len()),
-            "{} bytes kept",
-            failure.output.len()
+        assert_eq!(
+            (failure.output.as_str(), failure.truncated),
+            ("a\n\nb", false)
         );
-        assert!(failure.output.ends_with('ж'));
     }
 
-    /// A line that fills the bound exactly has no room for its line ending, and nothing follows
-    /// an output once it was cut, though the cut left room; a blank line inside an output stays.
+    /// `--show-output` repeats what the passed tests printed, which is no failure whatever it says,
+    /// and the failures after it are told.
     #[test]
-    fn an_output_is_cut_once_and_keeps_its_blank_lines() {
-        let output = |printed: String| {
-            let (told, _) = read(&format!("---- loud stdout ----\n\n{printed}"));
-            let [Reported::Failure(failure)] = told.as_slice() else {
-                panic!("one failure: {told:?}");
-            };
-            (failure.output.clone(), failure.truncated)
-        };
+    fn what_a_passed_test_printed_is_no_failure() {
+        let mut report = HarnessReport::default();
+        let mut told = Vec::new();
+        for line in "\
+     Running unittests src/lib.rs (target/debug/deps/app-01)
+test passes ... ok
+test fails ... FAILED
 
-        assert_eq!(output("a\n\nb".to_owned()), ("a\n\nb".to_owned(), false));
+successes:
 
-        let full = "x".repeat(OUTPUT_BOUND);
-        assert_eq!(output(full.clone()), (full, true));
+---- passes stdout ----
+test inner ... FAILED
 
-        // The bound falls inside the last character, so its cut leaves one byte of room.
-        let head = "x".repeat(OUTPUT_BOUND - 1);
-        assert_eq!(output(format!("{head}ж\n\ny")), (head, true));
+
+successes:
+    passes
+
+failures:
+
+---- fails stdout ----
+why
+
+failures:
+    fails
+
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"
+            .lines()
+        {
+            report.read(line, &mut |reported| {
+                if !matches!(reported, Reported::Text(_)) {
+                    told.push(reported);
+                }
+            });
+        }
+        assert_eq!(
+            told,
+            [
+                Reported::Case(case(unit_tests(), "passes", Outcome::Passed)),
+                Reported::Case(case(unit_tests(), "fails", Outcome::Failed)),
+                Reported::Failure(Failure {
+                    target: unit_tests(),
+                    name: "fails".to_owned(),
+                    output: "why".to_owned(),
+                    truncated: false,
+                }),
+            ]
+        );
+        assert_eq!(report.cut_short(), 0);
+    }
+
+    /// A target whose count does not come was cut short, whichever follows it.
+    #[test]
+    fn a_target_without_its_count_was_cut_short() {
+        const START: &str = "   Doc-tests app";
+        const COUNT: &str = "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 \
+                             filtered out; finished in 0.00s";
+
+        for (lines, cut_short) in [
+            (&[START, COUNT, START, COUNT, COUNT][..], 0),
+            (&[START, START, COUNT], 1),
+            (&[START, COUNT, START], 1),
+            (&[START, START], 2),
+        ] {
+            let mut report = HarnessReport::default();
+            for line in lines {
+                report.read(line, &mut |_| {});
+            }
+            assert_eq!(report.cut_short(), cut_short, "{lines:?}");
+        }
     }
 
     /// Only the line that ends a target counts its tests: what a test prints is never a total.

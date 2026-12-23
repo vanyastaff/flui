@@ -480,11 +480,11 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 
 ### Activation ignores the OS focus rules
 
-> **Environments:** Windows, Wayland · **Who it hurts:** Apps brought forward by a link, a second launch or a notification · **Parity:** [App lifecycle](platform-parity.md#app-lifecycle)
+> **Environments:** Windows, Wayland, macOS · **Who it hurts:** Apps brought forward by a link, a second launch or a notification · **Parity:** [App lifecycle](platform-parity.md#app-lifecycle)
 
 - Windows follows the foreground rules: an activation the rules refuse flashes the window's taskbar button and leaves the foreground with the application the user works with, a right handed over (`AllowSetForegroundWindow`) brings it forward (run with two processes, 2026-10-28). Opening a link, file or folder hands the right only to the handler process the shell started, by its id; a handler already running (a browser, Explorer) is handed nothing and comes forward under the OS's own rules, which may leave it behind (the PID hand-over not run against a real handler). A later launch of a single-instance application hands the right to the running instance before its launch ([Links and files open everywhere, but no packaged Windows application or Apple universal link has](#links-and-files-open-everywhere-but-no-packaged-windows-application-or-apple-universal-link-has)), not run yet.
 - The native Wayland host asks with an `xdg-activation` token and uses the launcher's `XDG_ACTIVATION_TOKEN` for the first window it holds; a token names the last key, button, touch or keyboard focus its seats report, the serial a compositor weighs before it moves the focus (with no input yet, an activation asks for attention: sway marks the window urgent). Weston 13 has no `xdg_activation_v1`, so under it only the refusal is checked; the whole path runs under sway ([which compositor runs which case](testing.md#which-compositor-runs-which-wayland-case)).
-- macOS cooperative activation (`NSApplication.yieldActivation(to:)`, macOS 14) is documented by Apple, which also marks `activate(ignoringOtherApps:)` deprecated; neither is audited.
+- macOS asks AppKit cooperatively: `WindowCommand::Activate` of an application not in front calls `activate` (macOS 14; `activateIgnoringOtherApps:` with `NO` before it), which the system grants only when the application in front yields to this one or none is in front, and an application still behind once the system had time to answer asks once for the user's attention (the Dock icon bounces once, `NSInformationalRequest`), unless one of its windows took the keyboard meanwhile or every window that asked was hidden, minimized or closed: windows that ask together owe one request. Its run is the parity row's ([Activation obeys the OS focus rules](platform-parity.md#app-lifecycle)). The grant of the request has not run: a yield between two unbundled processes is not honoured (the second process's `yieldActivationToApplication:` left even a direct `activate` refused), so it needs both to be bundled applications. Nothing yields to a FLUI application yet, so one a link or a notification brings forward comes forward under the system's own rules. The loop's start still takes the front with `activateIgnoringOtherApps:` and `YES` (`LoopOwnership::run`), whatever the focus rules; that call is not audited.
 
 ### Live resize is unaudited and unscheduled
 
@@ -712,6 +712,20 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - **No touchpad gesture through an OS lane.** No OS lane sends one (`steps::os_events` refuses a trackpad source as `os_trackpad_gesture`), so the `android-input` scenario's touchpad row is `cannot_verify` on every device and passes only on the headless target, whose window plays the gesture (`input.inject`); the `uinput` touchpad script the old probe played is not ported.
 - **No hover without `uinput`.** The pen goes only through the lane's `uinput` device; a device whose shell may not open `uinput` refuses the pen (`uinput_device`), and the touch screen and the mouse send no hover through `input`.
 - Each closes with a row of `android_lane` or `android_tree` holding it: an activation, and a read with a service on, through an instrumentation the lane installs, TalkBack's gestures, a read of the tree that holds still over a dump, a key held through a `uinput` keyboard, a touchpad gesture through the probed `uinput` touchpad and an `OsEvent` every other lane refuses before any event.
+
+### `flui test` writes no JUnit report, measures no coverage and watches no files
+
+> **Environments:** all · **Who it hurts:** Teams whose CI service reads JUnit's XML, and authors who run the tests after each edit · **Parity:** none (a tool)
+
+- `flui test` tells a run as text or as `--json` events. `cargo nextest` writes JUnit's XML and `flutter test --coverage` measures coverage; a FLUI project takes `cargo-nextest` or `cargo-llvm-cov` for them, and its tests are run again by hand after an edit.
+- The check is a run whose JUnit file a CI service shows.
+
+### A test `flui test` runs outlives a `flui` that is killed
+
+> **Environments:** Linux, macOS, the BSDs · **Who it hurts:** Authors who close the terminal on a running test, and scripts that end `flui` with `SIGKILL` · **Parity:** none (a tool)
+
+- Each test runs in a process group of its own, which `flui` ends. Killed itself, `flui` ends none, and the limit of the test goes with it. On macOS and the BSDs a closed terminal kills it so: `flui` cannot tell there whether `nohup` started it, and does not listen for the closed terminal (`crates/flui-cli/src/interrupt.rs`). A cargo that builds is stopped by `SIGTERM` alone, and the compilers it started end by themselves.
+- The check is a terminal closed on macOS that leaves no test process.
 
 ### The CLI speaks to the driver agent through a client of its own
 

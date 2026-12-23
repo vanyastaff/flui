@@ -24,6 +24,7 @@
     reason = "the few objc2 sends marked `unsafe` (an initializer, `setReleasedWhenClosed:`) and the raw pointers handed to other features have no safe form"
 )]
 
+mod attention;
 pub(crate) mod backdrop;
 pub(crate) mod cursor;
 pub(crate) mod delegate;
@@ -64,6 +65,7 @@ use flui_platform::{
     WindowGeometry, WindowMode, WindowPosition, WindowState,
 };
 
+use crate::window::apple::activation::{PendingAttention, cooperative};
 use crate::window::apple::geometry::{
     frame::{
         ScreenSafeArea, cocoa_top_left_point, constraints_of_content_limits,
@@ -182,6 +184,10 @@ pub struct MacOSWindow {
     /// Why the machine's display tells this window nothing of its frames
     /// reaching the screen; the platform's, copied at open.
     presentation: Option<flui_platform::CapabilityAbsence>,
+
+    /// The request for attention the application owes after an `Activate`
+    /// from behind, one for all its windows (`window::apple::activation`).
+    attention: Rc<RefCell<PendingAttention>>,
 
     /// What the table's positions made for this window once its content view
     /// was installed: the accessibility bridge, subclassed onto that view;
@@ -772,6 +778,7 @@ impl MacOSWindow {
             loop_control: OnceCell::new(),
             delegate: OnceCell::new(),
             presentation: windows.presentation,
+            attention: Rc::clone(&windows.attention),
             facets,
             redraw: OnceCell::new(),
             timed_frame: RefCell::new(TimedFrame::default()),
@@ -1351,6 +1358,9 @@ pub struct MacOSWindows {
     /// Why the machine's display tells no window when its frames reached the
     /// screen, read once with the platform; `None` where it tells.
     presentation: Option<flui_platform::CapabilityAbsence>,
+    /// The request for attention the application owes, which every window
+    /// it opens shares.
+    attention: Rc<RefCell<PendingAttention>>,
 }
 
 impl MacOSWindows {
@@ -1361,6 +1371,7 @@ impl MacOSWindows {
             positions,
             ids: WindowIdMint::new(),
             presentation: appkit_presentation(hypervisor_guest()),
+            attention: Rc::default(),
         }
     }
 }
@@ -1658,9 +1669,10 @@ impl PlatformWindow for MacOSWindow {
             WindowCommand::SetFrame(frame) => self.reframe(|| self.set_frame(frame))?,
             WindowCommand::SetMode(mode) => self.change_mode(mode)?,
             WindowCommand::Show => self.show_window()?,
-            // A hidden window holds no pointer.
+            // A hidden window holds no pointer, and owes no attention.
             WindowCommand::Hide => {
                 self.hide()?;
+                self.attention.borrow_mut().put_away(self.id);
                 self.let_pointer_go();
             }
             WindowCommand::Activate => self.activate_window(),
@@ -1823,10 +1835,24 @@ impl MacOSWindow {
         }
     }
 
+    /// Bring the window to the front with the keyboard: an application not in
+    /// front asks AppKit to bring it forward and, when the system refuses,
+    /// asks for the user's attention instead (`attention`). The window is
+    /// ordered front within the application either way.
     fn activate_window(&self) {
         let reveal = self.take_pending_first_reveal();
         if let Some(alpha) = reveal {
             self.ns_window.setAlphaValue(alpha.get());
+        }
+        let app = NSApplication::sharedApplication(self.main);
+        if !app.isActive() {
+            let version = self.displays.get().map(|displays| displays.version());
+            attention::request(&app, cooperative(version));
+            // Owed before any code the window does not own runs below.
+            let ticket = self.attention.borrow_mut().owe(self.id);
+            if let Some(ticket) = ticket {
+                attention::ask_when_due(&self.attention, self.main, ticket);
+            }
         }
         self.ns_window.makeKeyAndOrderFront(None);
         self.enter_mode_when_shown();

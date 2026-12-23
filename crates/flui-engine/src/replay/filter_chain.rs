@@ -46,7 +46,6 @@ pub(crate) struct Step<'a> {
 pub(crate) struct Gpu<'a> {
     pub(crate) ctx: ReplayContext<'a>,
     pub(crate) viewport_bind_group: &'a wgpu::BindGroup,
-    pub(crate) clip_table_bind_group: &'a wgpu::BindGroup,
 }
 
 /// Encodes `step`. Returns `false` if a program pass failed closed (ADR-0467 §3).
@@ -74,7 +73,6 @@ pub(crate) fn apply(step: Step<'_>, gpu: Gpu<'_>) -> bool {
                 ..
             },
         viewport_bind_group,
-        clip_table_bind_group,
     } = gpu;
     // A resample reads transparency past its support's filter reach, in
     // texels of its source.
@@ -213,7 +211,6 @@ pub(crate) fn apply(step: Step<'_>, gpu: Gpu<'_>) -> bool {
             device,
             encoder,
             viewport_bind_group,
-            clip_table_bind_group,
         ),
     }
 }

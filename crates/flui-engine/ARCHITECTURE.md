@@ -758,16 +758,21 @@ splice. Tests: `a_grid_follows_the_rest_frame`, `two_expressions_of_one_edge_fit
   its coverage read a mask where the form is not theirs to read
   (`a_draw_of_any_kind_is_cut_at_the_contour_of_a_rounded_clip`,
   `a_chain_is_cut_by_what_its_draws_carry`). A slot gives a pixel the area its shape covers of it
-  (`clipShapeArea`), what a mask counts by samples: whole after one comparison for a pixel level
-  with no corner, and by its four quarters on the edge
+  (`clipShapeCoverage`), what a mask counts by samples: one comparison for a pixel level with no
+  corner, the nearest side's exact part of one on a side, and in a corner the part the nearest
+  tangent leaves less the sliver up to the curve
   (`a_slot_gives_a_pixel_the_area_a_side_leaves_of_it`,
   `a_slot_is_near_the_area_of_its_shape_at_a_corner`,
-  `a_rounded_clip_thinner_than_a_pixel_leaves_its_area`). A slot holds its shape about the shape's
-  centre (`ClipSlotLayout`), so coordinates far from the origin cost it no precision
-  (`a_rounded_clip_far_from_the_origin_cuts_where_it_stands`). A shape over 2²¹ pixels across, one
-  skewed by more than 1.1, or one squeezed until a corner bends within a fifth of a pixel takes a
-  mask where a mask holds it, since there the mask is the nearer (`is_as_near_as_a_mask`,
-  `a_rounded_clip_of_any_size_cuts_where_its_corners_are`).
+  `a_rounded_clip_thinner_than_a_pixel_leaves_its_area`). It holds each side by its own coordinate
+  in pixels, summed in `f64` (`ClipSlot`), so neither the size of a shape nor its distance from the
+  origin costs a side its precision (`a_rounded_clip_far_from_the_origin_cuts_where_it_stands`,
+  `a_rounded_clip_of_any_size_cuts_where_its_corners_are`); a corner is held to the `f32` of its
+  radius, 3 levels of 255 at 10^5 pixels. A corner far longer than wide, a square corner whose sides
+  lean and opposite corners past each other both ways take a mask where a mask holds them
+  (`FittedSlot::is_near`), and a clip squeezed under a pixel leaves nothing beside its box
+  (`a_rounded_clip_squeezed_to_a_line_leaves_nothing_beside_it`). A run of rectangles, circles or
+  glyphs that no rounded clip cuts takes the pipeline whose shader holds none, in the ordered pass
+  too (`an_unclipped_run_beside_a_clipped_one_takes_the_pipeline_without_a_clip`).
 - **A clip that contains its draws needs no mask.** Under a chain only a mask holds, none is
   resolved where every pixel the draws write lies in the clip's interior (`MaskInterior`,
   `a_clip_that_contains_its_draws_resolves_no_mask`). That verdict is kept with the clip's masks
@@ -775,15 +780,13 @@ splice. Tests: `a_grid_follows_the_rest_frame`, `two_expressions_of_one_edge_fit
   (`a_contained_clip_is_lowered_once_across_segment_barriers`,
   `integral_hard_rect_clip_needs_no_mask_texture`,
   `shared_clip_snapshot_survives_segment_barriers_with_one_mask_budget`).
-- **A draw carries its rounded clip only where its slot is the shape.** The per-draw slot of the
-  clip table holds each corner's radii, and a draw with no mask bound is clipped by its slot
-  alone. One function lays a shape out as a slot (`clip_geometry::rrect_slot`,
-  `rsuperellipse_slot`): a rounded rectangle with area takes the circular slot where every corner
-  is circular and no wider than half the shorter side and the elliptical slot otherwise, a
-  superellipse takes the circular slot under that bound, and neither answers for any other
-  superellipse or for a box without area. The state stack installs what it answers and `ClipForm`
-  asks it. A draw under any other rounded clip reads the chain's mask, or nothing where
-  the clip contains it (`a_rounded_clip_installs_the_slot_that_is_its_shape`,
+- **One value is the rounded clip a draw carries.** `ClipSlot` is the entry of a segment's clip table
+  and the uniform of a path batch, in the layout the shader's `ClipShape` has. It is made from the
+  shape and its mapping in one place (`ClipSlot::rrect`, `ClipSlot::rsuperellipse`): every rounded
+  rectangle and superellipse with area has one, whatever its corners. The state stack installs it
+  and `ClipForm` asks whether it is near the shape. A draw under any other rounded clip reads the
+  chain's mask, or nothing where the clip contains it
+  (`a_rounded_clip_installs_the_slot_of_its_shape`,
   `a_draw_a_rounded_clip_contains_keeps_every_pixel`,
   `a_rounded_clip_without_area_leaves_nothing_of_its_draw`).
 - **A scaled attachment resamples geometry** in its own sample domain instead of resizing a
@@ -876,7 +879,7 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   `(BlendKey, Samples)`. A mode with a fixed-function state of its own is `BlendKey::Fixed`. On
   a device with `DUAL_SOURCE_BLENDING` the seven `FOLDED_MODES` share `BlendKey::Folded`, whose
   fragment stage reads the draw's mode: a gradient's from bits 8 to 12 of its instance flags
-  (`folded_mode_flags`), a shape's from the second word of its batch's clip uniform (ADR-0456
+  (`folded_mode_flags`), a shape's from the high bits of its batch's clip uniform (ADR-0456
   §2). A `GradientRun` carries the mode beside the scissor, and the fragment emits premultiplied
   colour.
 - **Stops are bounded.** Stops live in an `Rgba32Float` texture (GLES 3.0 and WebGL2 have no

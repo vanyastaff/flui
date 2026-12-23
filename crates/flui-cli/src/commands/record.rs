@@ -85,7 +85,7 @@ pub(crate) fn execute(args: RecordArgs) -> CliResult<()> {
 
     let mut native = args.native.map(NativeFiles::new);
 
-    let interrupted = super::run::install_interrupt_flag();
+    let interrupted = crate::interrupt::listen();
     interrupted.store(false, Ordering::SeqCst);
     ui::step(format!("Recording to {shown}; Ctrl-C stops"))?;
     let outcome = record(&mut connection, &params, &mut out, native.as_mut(), || {

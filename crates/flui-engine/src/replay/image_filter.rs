@@ -206,7 +206,6 @@ impl GpuReplay {
                 chain::Gpu {
                     ctx: ctx.reborrow(),
                     viewport_bind_group: &self.viewport_bind_group,
-                    clip_table_bind_group: &self.identity_clip_table_bind_group,
                 },
             ) {
                 return Ok(None);
