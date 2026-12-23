@@ -44,7 +44,7 @@ pub(crate) struct FootprintCost {
     pub(crate) pairing_reads: u64,
     /// Entries folded to read the inputs of foreground image filters.
     pub(crate) filter_input_reads: u64,
-    /// Effects and slots folded to bring the stored bounds up to date.
+    /// Effects and slots read to bring the stored bounds up to date.
     pub(crate) bounds_reads: u64,
     /// Chains to the surface read for the placed boundaries.
     pub(crate) placed_chains: u64,

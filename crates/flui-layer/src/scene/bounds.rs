@@ -4,7 +4,7 @@
 //! A node's stored bounds are its content folded over its children's stored
 //! bounds ([`Geometry::subtree_scope`]). They follow from the version alone,
 //! whatever patches led to it, so a boundary that drew far away once, or
-//! held a motion track until it settled, weighs on no later frame.
+//! held a motion track its producer has taken out, weighs on no later frame.
 //!
 //! A fold reads every effect and slot of a content, so a parent whose
 //! content stands and one of whose children changed takes the change instead
@@ -16,7 +16,7 @@
 use std::collections::BinaryHeap;
 use std::sync::Arc;
 
-use super::content::{BoundaryContent, Entry, EntryIndex};
+use super::content::{Entry, EntryIndex};
 use super::footprint::PatchFacts;
 use super::geometry::{Geometry, Links, Reach, Scope};
 use super::id::NodeKey;
@@ -57,7 +57,7 @@ impl BoundsRefit {
     /// Brings `next`'s stored bounds up to date with the patch that made it
     /// from `base`, whose stored bounds are. `moved` holds the followers
     /// whose transform the patch changed, by their address in either version;
-    /// `reads` counts the effects and slots of the contents folded.
+    /// `reads` counts the effects and slots read to do so.
     pub(super) fn run(
         &mut self,
         base: &VersionInner,
@@ -105,7 +105,7 @@ impl BoundsRefit {
                 self.waiting.pop();
             }
             let taken = match why {
-                Why::Child(_) => grown(base, next, node, &self.changed),
+                Why::Child(_) => grown(base, next, node, &self.changed, reads),
                 Why::Content => None,
             };
             let scope = taken.unwrap_or_else(|| {
@@ -163,6 +163,7 @@ fn grown(
     next: &VersionInner,
     node: NodeKey,
     changed: &[NodeKey],
+    reads: &mut u64,
 ) -> Option<Scope> {
     let (old, new) = (Geometry::new(base), Geometry::new(next));
     let record = next
@@ -190,7 +191,7 @@ fn grown(
         let before = before.through_by_side(&links)?.local;
         let after = after.through_by_side(&links)?;
         if !held.local.can_replace(before, after.local)
-            && !held_beside(new, content, slot, &links, |beside| {
+            && !held_beside(new, node, slot, &links, reads, |beside| {
                 held.local.can_replace(before, after.local.union(beside))
             })
         {
@@ -205,15 +206,18 @@ fn grown(
 /// to step over a spacer or a row that changed too, and far from a fold.
 const NEIGHBOURS: usize = 4;
 
-/// Whether the slots beside `slot`, under the same effect and so the same
-/// `links`, together draw enough for `enough`.
-fn held_beside(
-    next: Geometry<'_>,
-    content: &BoundaryContent,
+/// Whether the slots of `node` beside `slot` together draw enough for `enough`.
+/// `links` lead out of `slot`, and out of every slot under the same effect; a
+/// slot under another is read through its own. `reads` counts those looked at.
+fn held_beside<'v>(
+    next: Geometry<'v>,
+    node: NodeKey,
     slot: EntryIndex,
-    links: &Links<'_>,
+    links: &Links<'v>,
+    reads: &mut u64,
     enough: impl Fn(Reach) -> bool,
 ) -> bool {
+    let content = next.record(node).content();
     let (entries, structural) = (content.entries(), content.structural());
     let at = structural.partition_point(|&index| index < slot);
     let parent = entries[slot.get()].parent();
@@ -223,17 +227,26 @@ fn held_beside(
         .rev()
         .take(NEIGHBOURS)
         .chain(structural[at..].iter().skip(1).take(NEIGHBOURS))
-        .any(|index| match entries[index.get()] {
-            Entry::Slot {
+        .any(|&index| {
+            *reads += 1;
+            let Entry::Slot {
                 parent: under,
-                node,
-            } if under == parent => {
-                let Some(scope) = next.slot_scope(node.key()).through_by_side(links) else {
-                    return false;
-                };
-                beside = beside.union(scope.local);
-                enough(beside)
-            }
-            _ => false,
+                node: child,
+            } = entries[index.get()]
+            else {
+                return false;
+            };
+            let mut own = Links::new();
+            let links = if under == parent {
+                links
+            } else {
+                next.content_links(node, index, &mut own, 0);
+                &own
+            };
+            let Some(scope) = next.slot_scope(child.key()).through_by_side(links) else {
+                return false;
+            };
+            beside = beside.union(scope.local);
+            enough(beside)
         })
 }

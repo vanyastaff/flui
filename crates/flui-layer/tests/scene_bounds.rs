@@ -5,12 +5,12 @@
 use std::sync::Arc;
 
 use flui_foundation::RenderId;
-use flui_foundation::geometry::{Matrix4, Offset, Rect};
+use flui_foundation::geometry::{Matrix4, Offset, Rect, Size};
 use flui_layer::{
     BoundaryContent, Bounds, ClipRectLayer, ContentVersion, DamageRect, DamageRegion, Effect,
-    FullReason, ImageFilterLayer, OpacityLayer, Placement, SceneError, SceneNodeId, SceneOp,
-    SceneOwner, SceneVersion, Spring, SpringTrack, TrackSample, TrackTime, TransformLayer,
-    TransformTrack,
+    FollowerLayer, FullReason, ImageFilterLayer, Layer, LayerLink, LeaderLayer, OpacityLayer,
+    Placement, SceneError, SceneNodeId, SceneOp, SceneOwner, SceneVersion, Spring, SpringTrack,
+    TrackSample, TrackTime, TransformLayer, TransformTrack,
 };
 use flui_painting::paint::{ImageFilter, ImageSampling, ImageTransform};
 
@@ -169,6 +169,16 @@ impl ListScene {
         let rows: Vec<_> = rects.iter().map(|_| writer.mint_node()).collect();
         let mut around = BoundaryContent::builder();
         around.slot(list);
+        for link in over.iter().filter_map(followed) {
+            around.push_effect(turned(), RenderId::new(1), 0);
+            around.push_effect(
+                Effect::from(LeaderLayer::new(link, Size::new(10.0, 10.0))),
+                RenderId::new(2),
+                0,
+            );
+            around.pop_effect();
+            around.pop_effect();
+        }
         writer.push(publish(root, around.finish()));
         let mut content = BoundaryContent::builder();
         for (at, over) in (1..).zip(over) {
@@ -196,17 +206,59 @@ impl ListScene {
         }
     }
 
+    /// The same rows, each slotted under the effect `over` has for it.
+    fn each_under(mut self, over: impl Fn(usize) -> Effect) -> Self {
+        let mut content = BoundaryContent::builder();
+        for (at, &row) in self.rows.iter().enumerate() {
+            content.push_effect(over(at), RenderId::new(at + 1), 0);
+            content.slot(row);
+            content.pop_effect();
+        }
+        self.content = Arc::new(content.finish());
+        self.owner.writer().push(SceneOp::Publish {
+            node: self.list,
+            content: Arc::clone(&self.content),
+        });
+        self.owner
+            .apply(SURFACE)
+            .expect("the list is painted again");
+        self
+    }
+
     /// Repaints row `at` as `rect`.
     fn show_row(&mut self, at: usize, rect: Rect<f64>) {
+        self.reads_to_show(&[(at, rect)]);
+    }
+
+    /// Repaints each row as its rect in one patch, and answers how many effects
+    /// and slots bringing the stored bounds up to date read.
+    fn reads_to_show(&mut self, rows: &[(usize, Rect<f64>)]) -> u64 {
+        let reads = self.owner.bounds_reads();
         let mut writer = self.owner.writer();
-        let version = writer.next_content_version().expect("a version");
-        writer.push(publish(self.rows[at], badge_content(None, rect, version)));
-        self.owner.apply(SURFACE).expect("a row repaints");
+        for &(at, rect) in rows {
+            let version = writer.next_content_version().expect("a version");
+            writer.push(publish(self.rows[at], badge_content(None, rect, version)));
+        }
+        self.owner.apply(SURFACE).expect("the rows repaint");
+        self.owner.bounds_reads() - reads
     }
 
     fn bounds(&self) -> (Bounds, f64) {
         bounds(self.owner.current(), self.list)
     }
+}
+
+/// What `effect` follows, if it is a follower.
+fn followed(effect: &Effect) -> Option<LayerLink> {
+    match effect.as_layer() {
+        Layer::Follower(follower) => Some(follower.link()),
+        _ => None,
+    }
+}
+
+/// A turn that mixes the four sides of a rect.
+fn turned() -> Effect {
+    Effect::from(TransformLayer::at_rest(Matrix4::rotation_z(0.3)))
 }
 
 /// One row of a list repaints at a time, wider and then back, under every
@@ -217,10 +269,13 @@ pub(crate) fn rows_under_one_effect_keep_the_lists_bound() {
     let at_rest = |matrix: Matrix4| Effect::from(TransformLayer::at_rest(matrix));
     let filter = |filter: ImageFilter| Effect::from(ImageFilterLayer::new(filter));
     let clip = |rect: Rect<f64>| Effect::from(ClipRectLayer::hard_edge(rect));
-    let turn = Matrix4::rotation_z(0.3);
     for (named, over) in [
         ("no effect", vec![]),
-        ("a turn", vec![at_rest(turn)]),
+        ("a turn", vec![turned()]),
+        (
+            "a follower of a turned leader",
+            vec![Effect::from(FollowerLayer::new(LayerLink::new()))],
+        ),
         ("a quarter turn", vec![at_rest(quarter_turn())]),
         ("a mirror", vec![mirror()]),
         ("a blur", vec![filter(ImageFilter::blur(3.0))]),
@@ -263,19 +318,51 @@ pub(crate) fn rows_under_one_effect_keep_the_lists_bound() {
     }
 }
 
+/// Rows each moved by an effect of their own: a row that drew back from the
+/// side it alone held leaves the list the side the others reach, and what a row
+/// beside it draws is read where its own effect puts it.
+pub(crate) fn rows_under_effects_of_their_own_keep_the_lists_bound() {
+    let moved = |at: usize| {
+        let x = if at == 3 { 50.0 } else { 0.0 };
+        Effect::from(TransformLayer::at_rest(Matrix4::translation(x, 0.0, 0.0)))
+    };
+    let mut rects = [ROW; 8];
+    let mut list = ListScene::showing(&rects, &[]).each_under(moved);
+    for (at, right) in [(3, 90.0), (3, 20.0), (4, 30.0), (3, 100.0)] {
+        rects[at] = Rect::from_ltrb(0.0, 0.0, right, 20.0);
+        list.show_row(at, rects[at]);
+        assert_eq!(
+            list.bounds(),
+            ListScene::showing(&rects, &[]).each_under(moved).bounds(),
+            "row {at} is {right} wide"
+        );
+    }
+}
+
 /// A mirror about the block axis.
 fn mirror() -> Effect {
     Effect::from(TransformLayer::at_rest(Matrix4::scaling(-1.0, 1.0, 1.0)))
 }
 
-/// Rows placed anew read one chain in either version, however many they are.
-/// A row that repaints while its neighbours hold what it gives up has no
-/// content folded but its own, under whatever takes a side to a side; one that
-/// alone held a side has its list folded once. An effect update folds its
-/// content and reads no slot to attach or detach a child.
-pub(crate) fn a_patch_reads_no_more_of_a_longer_list() {
+/// What a patch reads of a list. A scroll reads one chain in either version,
+/// however many rows it places. A row that repaints while a neighbour holds
+/// what it gives up has that neighbour read and no content folded but its own,
+/// under whatever takes a side to a side. Its list is folded once when it alone
+/// held a side, or when a clip cuts it away. An effect update folds its content
+/// and reads no slot to attach or detach a child; a content painted again reads
+/// its slots before and after.
+pub(crate) fn a_patch_over_a_list_reads_only_what_it_has_to() {
     let inset = Rect::from_ltrb(0.0, 0.0, 90.0, 20.0);
+    let wide = Rect::from_ltrb(0.0, 0.0, 200.0, 20.0);
     let faded = |alpha: f64| Effect::from(OpacityLayer::new(alpha));
+    let scrolled = |clip: Rect<f64>| {
+        vec![
+            Effect::from(ClipRectLayer::hard_edge(clip)),
+            Effect::from(TransformLayer::at_rest(Matrix4::translation(
+                20.0, 10.0, 0.0,
+            ))),
+        ]
+    };
     for rows in [40, 400] {
         let shown = vec![ROW; rows];
         for (named, over) in [
@@ -287,36 +374,56 @@ pub(crate) fn a_patch_reads_no_more_of_a_longer_list() {
             ("a mirror", vec![mirror()]),
             (
                 "a clip over a move",
-                vec![
-                    Effect::from(ClipRectLayer::hard_edge(Rect::from_ltrb(
-                        0.0, 0.0, 500.0, 9_000.0,
-                    ))),
-                    Effect::from(TransformLayer::at_rest(Matrix4::translation(
-                        20.0, 10.0, 0.0,
-                    ))),
-                ],
+                scrolled(Rect::from_ltrb(0.0, 0.0, 500.0, 9_000.0)),
             ),
         ] {
             let mut list = ListScene::showing(&shown, &over);
             let entries = u64::try_from(rows + over.len()).expect("a short list");
-            let folded = |list: &mut ListScene, rect| {
-                let reads = list.owner.bounds_reads();
-                list.show_row(rows / 2, rect);
-                list.owner.bounds_reads() - reads
-            };
-            assert_eq!(folded(&mut list, inset), 0, "{rows} rows under {named}");
-            let wide = Rect::from_ltrb(0.0, 0.0, 200.0, 20.0);
             assert_eq!(
-                folded(&mut list, wide),
+                list.reads_to_show(&[(rows / 2, inset)]),
                 1,
-                "{named}: a row reaches out, and only the root, of one slot, is read anew"
+                "{rows} rows under {named}: the row beside holds the side"
             );
             assert_eq!(
-                folded(&mut list, inset),
-                entries + 1,
-                "{named}: the one row that reached so far draws back"
+                list.reads_to_show(&[(rows / 4, inset), (rows / 4 + 1, inset)]),
+                1 + 2,
+                "{rows} rows under {named}: a row beside that changed is stepped over"
+            );
+            assert_eq!(
+                list.reads_to_show(&[(rows / 2, wide)]),
+                1,
+                "{named}: a row reaches out, and the root, of one slot, is folded"
+            );
+            assert_eq!(
+                list.reads_to_show(&[(rows / 2, inset)]),
+                8 + entries + 1,
+                "{rows} rows under {named}: no row near holds what it alone reached"
             );
         }
+
+        let window = scrolled(Rect::from_ltrb(0.0, 0.0, 500.0, 90.0));
+        let entries = u64::try_from(rows + window.len()).expect("a short list");
+        let mut list = ListScene::showing(&shown, &window);
+        assert_eq!(
+            list.reads_to_show(&[(rows / 2, inset)]),
+            entries,
+            "{rows} rows, one of them outside its list's clip"
+        );
+
+        let mut list = ListScene::showing(&shown, &[]).each_under(|_| faded(1.0));
+        assert_eq!(
+            list.reads_to_show(&[(rows / 2, inset)]),
+            2,
+            "{rows} rows each under an opacity: its own, then the row beside"
+        );
+
+        let mut list = ListScene::showing(&shown, &[faded(1.0)]);
+        let most: Vec<_> = (0..=rows / 2).map(|at| (at, inset)).collect();
+        assert_eq!(
+            list.reads_to_show(&most),
+            u64::try_from(rows + 1).expect("a short list"),
+            "half of {rows} rows repaint: their list is folded once"
+        );
 
         let mut list = ListScene::showing(&shown, &[faded(1.0)]);
         let slots = u64::try_from(rows).expect("a short list");

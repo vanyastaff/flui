@@ -591,9 +591,9 @@ impl SceneOwner {
         self.cost.slot_reads
     }
 
-    /// Effects and slots every apply so far folded to bring the stored bounds
-    /// up to date: those of each content folded whole, none of a parent that
-    /// took its child's change alone.
+    /// Effects and slots every apply so far read to bring the stored bounds up
+    /// to date: those of each content folded whole, and the slots beside a
+    /// child whose change its parent took alone.
     #[cfg(feature = "testing")]
     #[must_use]
     pub fn bounds_reads(&self) -> u64 {

@@ -277,9 +277,10 @@ read), an unknown or stale id, a retired node a slot still names, a node named b
 slot that names its own ancestor (found by walking up from the parent, at most as many nodes as
 the version holds) and a depth past `u32`. `apply` runs no code the scene does not own and hashes
 nothing: its working sets are slot-indexed, kept by the owner and cleared per patch. A republished
-content costs the slots it gains or loses, since a child named before and after keeps its parent
-unwritten. On `Ok` it hands back, beside the new id, the version it replaced and the contents a
-fold of the pending log let go of (§7), to drop once the owner is free. On `Err` the version and
+content reads its old and its new slots and writes only the children it gains or loses, since a child
+named before and after keeps its parent; one that keeps its predecessor's stream reads none. On `Ok`
+it hands back, beside the new id, the version it replaced and the contents a fold of the pending log
+let go of (§7), to drop once the owner is free. On `Err` the version and
 the pending log are as they were, and the node ids and content
 versions minted for the refused patch stay spent.
 
@@ -327,18 +328,25 @@ inside its boundary. A filter adds its own kernel to the maximum of its
 children's, so kernels sum along a chain and take the maximum across siblings; inside a boundary a
 filter moves what it takes and leaves its spread to the kernel, and a clip over a scope with a kernel
 bounds it by the clip, its kernel spent. Both follow from the version alone, whatever patches led to
-it: a boundary that drew far away once, or held a motion track until it settled, weighs on no later
-footprint. A patch refits the nodes whose content, transform or children's bounds it changed,
-deepest first. Content that changed is folded over its effects and slots, O(entries). Where the
-content stands, the change of a child is taken on its own, O(depth), as long as another part of the
-parent reaches as far as the child did on each side the child gave up: the parent's bound lies
-further out there, or one of the slots next to it holds that side too, as the rows of a list do.
-Otherwise the parent is folded, and so it is when the child's kernel changed, when a map that mixes
-the four sides, a filter or a clip that cuts the child away stands above its slot, and when half of
-the parent's effects and slots changed at once (`bounds_reads` counts the entries folded). A
-footprint is a rect over what may be scattered or turned, so it can
-over-report and never under-reports. A clip on the chain from the surface to a node cuts the
-node's footprint by the whole
+it: a boundary that drew far away once, or held a motion track its producer has taken out, weighs on
+no later footprint. A track weighs for as long as the content holds it, settled or not
+([gap](../gaps.md#a-settled-motion-track-can-stay-in-the-scene)). A patch refits the nodes whose
+content, transform or children's bounds it changed, deepest first. Content that changed is folded
+over its effects and slots, O(entries). Where the content stands, the change of a child is taken on
+its own, O(depth), as long as another part of the parent reaches as far as the child did on each side
+the child gave up: the parent's bound lies further out there, or one of the few entries next to its
+slot holds that side too, as the rows of a list do. Otherwise the parent is folded, and so it is when
+the child's kernel changed, when a map that mixes the four sides, a filter or a clip that cuts the
+child away stands above its slot, and when half of the parent's effects and slots changed at once
+(`bounds_reads` counts the effects and slots read). A fold on each change would be exact and simple,
+and reads a list of 10,000 rows for a row that repaints inside it; bounds that only grow, as this
+record had them, read O(depth) and keep every place a boundary ever drew; an extreme kept for each
+side over the slots, in a tree beside the content, answers any change in O(log entries), and makes
+each content carry and copy that tree whether or not a child ever draws back. The refit pays the fold
+only for the child that alone held a side
+([gap](../gaps.md#a-child-that-alone-held-a-side-folds-its-parent)). A footprint is a rect over what
+may be scattered or turned, so it can over-report and never under-reports. A clip on the chain from
+the surface to a node cuts the node's footprint by the whole
 pixels it touches once mapped to the surface, since
 an anti-aliased clip's edge can show content in a pixel it covers in part (for a hard clip,
 which snaps, that is an over-report). A clip inside a node's own content cuts the node's stored
@@ -748,8 +756,9 @@ consecutive versions. The patch damage must cover the diff damage.
 
 ### Consequences
 
-- Good, because a frame costs O(patch) in paint, damage and recording, plus O(followers × depth)
-  for follower resolution and O(filtered × depth) for the closure; nothing walks the whole scene.
+- Good, because a frame costs O(patch) in paint and recording, and in damage O(patch) plus
+  O(followers × depth) for follower resolution, O(filtered × depth) for the closure and one fold of
+  the effects and slots of each parent §4 names; nothing walks the whole scene.
 - Good, because two distant changes repaint two rects, and a boundary holding a follower and the
   performance overlay stop being repainted or damaged every frame.
 - Good, because the pixels redrawn, the damage reported and the filter reads come from one function.
@@ -759,6 +768,8 @@ consecutive versions. The patch damage must cover the diff damage.
   the owner and raster threads, and a table `flui-layer` has to write and test itself.
 - Bad, because the contract spans `flui-layer`, `flui-rendering`, `flui-runtime`, `flui-app` and
   `flui-engine` and changes as one.
+- Bad, because a child that draws back from a side it alone held has its parent folded over all its
+  effects and slots, on every frame it shrinks (§4).
 - Bad, because bounding rects and a folded log over-report, which costs pixels, and the recording
   cache costs memory under a budget still to measure.
 - Good, because a retry after an unshown frame republishes the held version and re-records
@@ -906,8 +917,8 @@ consecutive versions. The patch damage must cover the diff damage.
 
 ### 3. A retained scene changed by typed operations (chosen)
 
-- Good, because paint, damage and recording are each O(patch), and the raster side needs only the
-  version and its base.
+- Good, because paint and recording are each O(patch), damage adds only the folds §4 names, and the
+  raster side needs only the version and its base.
 - Good, because footprints are computed where the structure is, before the hand-over, and the full
   diff stays as an oracle for them.
 - Bad, because it adds a persistent structure and its invariants (parent, depth, links, bounds) to

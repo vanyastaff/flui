@@ -664,7 +664,7 @@ impl<'v> Geometry<'v> {
         }
     }
 
-    fn record(self, key: NodeKey) -> &'v NodeRecord {
+    pub(crate) fn record(self, key: NodeKey) -> &'v NodeRecord {
         self.version
             .record(key)
             .expect("BUG: geometry reads nodes of its own version")
