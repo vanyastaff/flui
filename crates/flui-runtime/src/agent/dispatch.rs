@@ -5,8 +5,9 @@
 //! parameters name the window it asks, and it is asked through the conversation's one lease on
 //! that window ([`Leases`], ADR-0421 §1), opened in the conversation's role on the window's
 //! first call. What the call leaves (held input, a clock rate, a perf span, a recording, a
-//! subscription) is a hold of that lease, and goes when the lease ends. The app's own method
-//! (`window.list`) and the subscriptions to the app's events (`app.reloaded`) are answered here:
+//! subscription) is a hold of that lease, and goes when the lease ends. The app's own methods
+//! (`app.trail`, `window.list`) and the subscriptions to the app's events (`app.reloaded`) are
+//! answered here:
 //! an app subscription is a cursor on the service's log, held by the conversation
 //! ([`AppSubscriptions`]).
 //!
@@ -29,9 +30,10 @@ use std::collections::BTreeMap;
 use std::task::Waker;
 use std::time::Duration;
 
+use flui_foundation::CreationSite;
 use flui_protocol::method::{
-    Addressed, EventsSubscribe, EventsUnsubscribe, Method, SessionHolds, WindowList, WindowMethod,
-    WindowRenderedScreenshot, WindowScreenshot,
+    Addressed, AppTrail, EventsSubscribe, EventsUnsubscribe, Method, SessionHolds, WindowList,
+    WindowMethod, WindowRenderedScreenshot, WindowScreenshot,
 };
 use flui_protocol::{
     act::Effect, act::EffectKind, envelope::RequestId, error::ErrorCode, error::ErrorObject,
@@ -51,9 +53,10 @@ use super::process_events::{Cursor, ProcessEvents};
 use super::registry::{Lookup, Registry};
 use super::service::Shared;
 
-/// The methods the conversation answers itself, not through one window's lease: the app's
+/// The methods the conversation answers itself, not through one window's lease: the code of the
+/// app that ran, which needs no turn of the windows' owner (ADR-0496), the app's
 /// windows, and what its leases hold, which it asks of each.
-const APPS_OWN: &[&str] = &[SessionHolds::NAME, WindowList::NAME];
+const APPS_OWN: &[&str] = &[AppTrail::NAME, SessionHolds::NAME, WindowList::NAME];
 
 /// Whether the agent answers `method`: the app's own, or a window method this build's windows
 /// answer (`window.screenshot` only when the host draws pixels, ADR-0472 §4).
@@ -63,6 +66,10 @@ pub(super) fn serves(shared: &Shared, method: &MethodRow) -> bool {
     }
     if method.name == WindowScreenshot::NAME {
         return shared.serves_window_screenshot;
+    }
+    if method.name == AppTrail::NAME {
+        // A build that keeps no creation sites records nothing to answer.
+        return CreationSite::KEPT;
     }
     APPS_OWN.contains(&method.name) || crate::ui_runtime::window_answers(method.name)
 }
@@ -220,6 +227,10 @@ pub(super) fn start(
 ) -> Running {
     let Admitted { id, method, params } = admitted;
     let routed = match method.name {
+        AppTrail::NAME => Routed::done(serve::<AppTrail>(params, |asked| {
+            let trail = shared.registry.trail();
+            Ok(trail.map_or_default(|trail| crate::ui_runtime::read_trail(&trail, asked)))
+        })),
         WindowList::NAME => Routed::done(serve::<WindowList>(params, |_| {
             Ok(Windows::new(shared.registry.list()))
         })),

@@ -84,6 +84,7 @@ use flui_sdk::widgets::{
 
 use crate::input_decorator::{InputDecoration, InputDecorator};
 use crate::theme::Theme;
+use flui_sdk::view::handler::ref_callback;
 
 // ============================================================================
 // TextField
@@ -158,15 +159,6 @@ pub struct TextField {
 
 /// Callback for [`TextField::on_changed`], with the dispatch's [`EventContext`].
 type TextChanged = Rc<dyn Fn(&mut EventContext<'_>, &str)>;
-
-/// Store a text callback, adapted to report its outcome (ADR-0086).
-fn text_callback<F, R>(callback: F) -> TextChanged
-where
-    F: Fn(&mut EventContext<'_>, &str) -> R + 'static,
-    R: EventOutcome,
-{
-    Rc::new(move |ctx: &mut EventContext<'_>, text: &str| callback(ctx, text).report())
-}
 
 // Hand-written rather than derived: `on_submitted`'s `Rc<dyn Fn(&str)>` has
 // no `Debug` impl. Mirrors `flui_sdk::widgets::EditableText`'s own manual impl,
@@ -312,12 +304,13 @@ impl TextField {
     /// rather than an IME action-button commit. The callback receives the
     /// dispatch's `&mut EventContext<'_>` first (ADR-0086).
     #[must_use]
+    #[track_caller]
     pub fn on_submitted<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, &str) -> R + 'static,
         R: EventOutcome,
     {
-        self.on_submitted = Some(text_callback(callback));
+        self.on_submitted = Some(ref_callback(callback));
         self
     }
 
@@ -326,12 +319,13 @@ impl TextField {
     /// to [`EditableText::on_changed`]; a caller's own controller edits do
     /// not call it.
     #[must_use]
+    #[track_caller]
     pub fn on_changed<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, &str) -> R + 'static,
         R: EventOutcome,
     {
-        self.on_changed = Some(text_callback(callback));
+        self.on_changed = Some(ref_callback(callback));
         self
     }
 }

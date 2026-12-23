@@ -429,6 +429,7 @@ mod tester_verbs;
 mod text_store_kit;
 #[path = "timer.rs"]
 mod timer;
+mod trail;
 #[path = "window_commands.rs"]
 mod window_commands;
 #[path = "window_conformance.rs"]

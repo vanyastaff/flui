@@ -50,6 +50,12 @@ pub fn close_dispatch_in(
     handle.close_owner_in(lane, mode);
 }
 
+/// Whether `key` only modifies other keys: pressed alone it says nothing of its own.
+#[must_use]
+pub fn is_modifier(key: &flui_platform::input::keyboard::Key) -> bool {
+    crate::focus::is_modifier(key)
+}
+
 /// Close the focus owner under the presentation's current recovery policy.
 pub fn close_focus(owner: &FocusManager, mode: CloseMode) {
     owner.close_with_mode(mode);

@@ -78,7 +78,11 @@ impl DevAgent {
             .iter()
             .filter_map(|pending| pending.0.borrow_mut().take())
             .collect();
-        (!hooks.is_empty()).then(|| DevAgentHost::attach(self.windows, hooks))
+        (!hooks.is_empty()).then(|| {
+            // The log was set up before the loop: what it marks is read beside what the windows run.
+            let trail = flui_log::marks::trail().unwrap_or_default();
+            DevAgentHost::attach(self.windows, trail, hooks)
+        })
     }
 }
 
@@ -159,6 +163,7 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    use flui_foundation::trail::Trail;
     use flui_runtime::dev_agent::{AgentWindowSource, DevAgentHost};
     use flui_view::dev_agent::{AgentWindow, DevAgentHook};
 
@@ -244,6 +249,7 @@ mod tests {
         let serving: Box<dyn DevAgentHook> = Box::new(serving);
         let mut agents = LoopAgents::Serving(DevAgentHost::attach(
             AgentWindowSource::dev_agent(),
+            Trail::default(),
             [serving],
         ));
         let host = agents.lend().expect("the loop's host is lent");

@@ -58,9 +58,9 @@ use super::selection_style::{DefaultSelectionStyle, SelectionStyle};
 use crate::anchored_box::AnchoredBox;
 use crate::interaction::Focus;
 use crate::interaction::actions::{ActionScope, EnclosingActions};
-use crate::support::RefCallback;
 use crate::text::{MagnifierChoice, MenuSettings, SelectionMagnifier, show_menu_action};
 use crate::{DefaultSelectionControls, Overlay, Semantics};
+use flui_view::handler::{RefCallback, ref_callback};
 
 /// What a [`SelectionArea`] holds selected, in reading order.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -238,14 +238,13 @@ impl SelectionArea {
     /// [`controller`](Self::controller), or a text that left. It runs after
     /// the selection is committed, so it may rebuild the area.
     #[must_use]
+    #[track_caller]
     pub fn on_selection_changed<F, R>(mut self, handler: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, &SelectionChange) -> R + 'static,
         R: EventOutcome,
     {
-        self.on_selection_changed = Some(Rc::new(move |ctx, change| {
-            handler(ctx, change).report();
-        }));
+        self.on_selection_changed = Some(ref_callback(handler));
         self
     }
 

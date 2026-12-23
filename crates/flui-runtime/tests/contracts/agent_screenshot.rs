@@ -7,6 +7,7 @@ use std::sync::atomic::AtomicBool;
 use std::task::Waker;
 
 use flui_foundation::ManualClock;
+use flui_foundation::trail::Trail;
 use flui_protocol::{
     error::ErrorCode,
     framing::{BlobId, Frame},
@@ -52,7 +53,7 @@ fn build_runtime_with_snapshot(
     }
     let runtime = UiRuntime::try_new(window, 2.0, services).expect("runtime builds");
     let agent = runtime
-        .dev_agent_window(runtime.active_presentation_for_test())
+        .dev_agent_window(runtime.active_presentation_for_test(), &Trail::new())
         .expect("agent window");
     (runtime, agent, platform_window)
 }

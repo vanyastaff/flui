@@ -13,7 +13,7 @@ use flui_view::prelude::{BuildContext, LifecycleContext, StatefulView};
 use flui_view::{Child, EventContext, EventOutcome, IntoView, ViewState, WriterSource};
 
 use super::leader::ObservedLeader;
-use crate::support::{ValueCallback, value_callback};
+use flui_view::handler::{ValueCallback, value_callback};
 
 /// Where an observed subtree was placed by the frame that last changed it.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -110,6 +110,7 @@ impl GeometryObserver {
     /// Observes `child`, reporting its geometry to `on_change`, which
     /// receives an [`EventContext`] and may write signals.
     #[must_use]
+    #[track_caller]
     pub fn new<F, R>(on_change: F, child: impl IntoView) -> Self
     where
         F: Fn(&mut EventContext<'_>, ObservedGeometry) -> R + 'static,

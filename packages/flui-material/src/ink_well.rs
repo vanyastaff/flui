@@ -17,6 +17,7 @@ use flui_sdk::painting::styling::Color;
 use flui_sdk::rendering::HitTestBehavior;
 use flui_sdk::view::environment::MediaQuery;
 use flui_sdk::view::environment::VsyncScope;
+use flui_sdk::view::handler::event_callback;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::__private::node::{
     ActionBinding, ActionBindings, ControlCursor, ControlTap, Description, InteractiveNode,
@@ -249,11 +250,12 @@ impl InkWell {
     /// `InkWell` interactive — see [`InkWell`]'s docs's `enabled`
     /// section.
     #[must_use]
+    #[track_caller]
     pub fn on_tap<R: flui_sdk::view::EventOutcome>(
         mut self,
         callback: impl Fn(&mut flui_sdk::view::EventContext<'_>) -> R + 'static,
     ) -> Self {
-        self.on_tap = Some(crate::event_callback::press_callback(callback));
+        self.on_tap = Some(event_callback(callback));
         self
     }
 
@@ -357,32 +359,35 @@ impl InkWell {
     /// Sets the handler of a double tap. A well with one waits for the
     /// double-tap timeout before a lone tap fires, as Flutter's does.
     #[must_use]
+    #[track_caller]
     pub fn on_double_tap<R: flui_sdk::view::EventOutcome>(
         mut self,
         callback: impl Fn(&mut flui_sdk::view::EventContext<'_>) -> R + 'static,
     ) -> Self {
-        self.seldom_mut().double_tap = Some(crate::event_callback::press_callback(callback));
+        self.seldom_mut().double_tap = Some(event_callback(callback));
         self
     }
 
     /// Sets the handler of a long press, which assistive technology is
     /// offered as *show context menu*.
     #[must_use]
+    #[track_caller]
     pub fn on_long_press<R: flui_sdk::view::EventOutcome>(
         mut self,
         callback: impl Fn(&mut flui_sdk::view::EventContext<'_>) -> R + 'static,
     ) -> Self {
-        self.seldom_mut().long_press = Some(crate::event_callback::press_callback(callback));
+        self.seldom_mut().long_press = Some(event_callback(callback));
         self
     }
 
     /// Sets the handler of a tap of the secondary button.
     #[must_use]
+    #[track_caller]
     pub fn on_secondary_tap<R: flui_sdk::view::EventOutcome>(
         mut self,
         callback: impl Fn(&mut flui_sdk::view::EventContext<'_>) -> R + 'static,
     ) -> Self {
-        self.seldom_mut().secondary_tap = Some(crate::event_callback::press_callback(callback));
+        self.seldom_mut().secondary_tap = Some(event_callback(callback));
         self
     }
 }

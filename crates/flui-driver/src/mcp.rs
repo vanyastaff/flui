@@ -399,11 +399,21 @@ impl Tools {
             (
                 "element.tap",
                 " `element_tap` and `element_type_text` wait until their target can be acted on, \
-                 and answer with what changed.",
+                 and answer with what changed and, under `ran`, with the lines of the app that \
+                 ran for it: its handlers, the signals written, the views built again. An act \
+                 whose `effect` is `ran` reached the window; only these lines say that the app \
+                 did something with it. To follow a value inside a function, add \
+                 `flui::mark!(value);` there and reload: its line comes in the same answer.",
             ),
             (
                 "wait.until",
                 " Use `wait_until` for what comes later, not a loop of reads.",
+            ),
+            (
+                "app.trail",
+                " `app_trail` has the same lines for what ran outside an act: a timer, a double \
+                 tap that was still waiting, a call that failed. Pass the entry a call ended at as \
+                 `since`.",
             ),
             (
                 "window.log",

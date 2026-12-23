@@ -352,8 +352,17 @@ mod lane {
                     Ok(())
                 }
                 OsEvent::PointerMove { to, .. } => self.motion(*to),
-                OsEvent::PointerDown { button, .. } => self.button(*button, true),
-                OsEvent::PointerUp { button, .. } => self.button(*button, false),
+                // A client is not told where the pointer is, so it is put back at the point: a scroll
+                // elsewhere in the sequence, or the person, moves the compositor's one pointer.
+                OsEvent::PointerDown { button, at, .. } => {
+                    self.motion(*at)?;
+                    self.button(*button, true)
+                }
+                // The app took the press and waits for its end, wherever the pointer is.
+                OsEvent::PointerUp { button, at, .. } => {
+                    let moved = self.motion(*at);
+                    self.button(*button, false).and(moved)
+                }
                 OsEvent::Scroll {
                     at,
                     delta_x,

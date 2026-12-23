@@ -53,6 +53,7 @@ use crate::scroll::{
 use crate::{ClipRect, Listener, Positioned, SizedBox, Stack};
 use flui_view::environment::MediaQuery;
 use flui_view::environment::VsyncScope;
+use flui_view::handler::{event_callback, value_callback};
 
 /// The release speed, logical px/s, from which a release is a fling: below
 /// it the threshold decides.
@@ -306,11 +307,12 @@ impl Dismissible {
     /// Called for each resize-collapse tick that advances the collapse, before
     /// it completes; the start of the collapse at progress 0 is not a resize.
     #[must_use]
+    #[track_caller]
     pub fn on_resize<R: EventOutcome>(
         mut self,
         on_resize: impl Fn(&mut EventContext<'_>) -> R + 'static,
     ) -> Self {
-        self.on_resize = Some(Rc::new(move |ctx| on_resize(ctx).report()));
+        self.on_resize = Some(event_callback(on_resize));
         self
     }
 
@@ -318,26 +320,24 @@ impl Dismissible {
     /// resize collapse finishes, or immediately if `resize_duration` is
     /// `None` — right after the dismissal performed its command.
     #[must_use]
+    #[track_caller]
     pub fn on_dismissed<R: EventOutcome>(
         mut self,
         on_dismissed: impl Fn(&mut EventContext<'_>, DismissSide) -> R + 'static,
     ) -> Self {
-        self.on_dismissed = Some(Rc::new(move |ctx, side| {
-            on_dismissed(ctx, side).report();
-        }));
+        self.on_dismissed = Some(value_callback(on_dismissed));
         self
     }
 
     /// Called after each frame the content moved in, with the current
     /// direction and threshold state.
     #[must_use]
+    #[track_caller]
     pub fn on_update<R: EventOutcome>(
         mut self,
         on_update: impl Fn(&mut EventContext<'_>, DismissUpdateDetails) -> R + 'static,
     ) -> Self {
-        self.on_update = Some(Rc::new(move |ctx, details| {
-            on_update(ctx, details).report();
-        }));
+        self.on_update = Some(value_callback(on_update));
         self
     }
 

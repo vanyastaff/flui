@@ -38,6 +38,7 @@ use flui_interaction::{
 use flui_platform::TargetPlatform;
 use flui_platform::input::capabilities::PointerKindSet;
 use flui_view::environment::{GestureArenaScope, GesturePolicy, PlatformConvention};
+use flui_view::handler::{Handler, ValueCallback, value_callback};
 use flui_view::prelude::*;
 use flui_view::{InheritedView, RebuildHandle, RebuildReason, WriterSource, impl_inherited_view};
 use smallvec::SmallVec;
@@ -396,7 +397,37 @@ impl fmt::Debug for ControlSpec {
 
 /// Shows a context menu: called with each [`MenuRequest`], it presents the
 /// request's items until one is chosen or the menu is dismissed.
-pub type MenuPresenter = Rc<dyn Fn(&mut EventContext<'_>, MenuRequest)>;
+///
+/// ```
+/// use flui_widgets::{MenuPresenter, SwipeAlternative};
+///
+/// let presenter = MenuPresenter::new(|_ctx, request| {
+///     println!("{} items", request.items().len());
+/// });
+/// let alternative = SwipeAlternative::PresentedMenu(presenter);
+/// ```
+#[derive(Clone)]
+pub struct MenuPresenter(ValueCallback<MenuRequest>);
+
+impl MenuPresenter {
+    /// Shows a menu through `present`.
+    #[must_use]
+    #[track_caller]
+    pub fn new(present: impl Fn(&mut EventContext<'_>, MenuRequest) + 'static) -> Self {
+        Self(value_callback(present))
+    }
+
+    /// Present `request`.
+    pub fn present(&self, ctx: &mut EventContext<'_>, request: MenuRequest) {
+        (self.0)(ctx, request);
+    }
+}
+
+impl fmt::Debug for MenuPresenter {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MenuPresenter").finish_non_exhaustive()
+    }
+}
 
 /// The items of [`Alternative::ContextMenu`], the first performing the
 /// widget's gesture command, and the presenter that shows them.
@@ -428,13 +459,19 @@ impl MenuSpec {
     /// A menu whose first item is `first`, the gesture's command, shown by
     /// `presenter`.
     #[must_use]
+    #[track_caller]
     pub fn new(
         first: GestureCommand,
         presenter: impl Fn(&mut EventContext<'_>, MenuRequest) + 'static,
     ) -> Self {
+        Self::presented(first, MenuPresenter::new(presenter))
+    }
+
+    /// A menu whose first item is `first`, shown by `presenter`.
+    pub(crate) fn presented(first: GestureCommand, presenter: MenuPresenter) -> Self {
         Self {
             items: vec![first],
-            presenter: Rc::new(presenter),
+            presenter,
             dismiss: None,
         }
     }
@@ -450,8 +487,10 @@ impl MenuSpec {
     /// hands its contact to a drag. Without it the menu stays open behind
     /// the drag.
     #[must_use]
+    #[track_caller]
     pub fn dismiss(mut self, dismiss: impl Fn(&mut EventContext<'_>) + 'static) -> Self {
-        self.dismiss = Some(Rc::new(dismiss));
+        let dismiss = Handler::new(dismiss);
+        self.dismiss = Some(Rc::new(move |ctx| dismiss.enter(ctx)(ctx)));
         self
     }
 }
@@ -611,8 +650,9 @@ impl Default for AlternativeKind {
 impl AlternativeKind {
     /// A context menu shown by `presenter`.
     #[must_use]
+    #[track_caller]
     pub fn context_menu(presenter: impl Fn(&mut EventContext<'_>, MenuRequest) + 'static) -> Self {
-        Self::ContextMenu(Rc::new(presenter))
+        Self::ContextMenu(MenuPresenter::new(presenter))
     }
 }
 
@@ -644,11 +684,7 @@ impl GestureAlternatives {
                 Alternative::VisibleControl(spec.placement(placement))
             }
             AlternativeKind::ContextMenu(presenter) => {
-                let menu = MenuSpec {
-                    items: vec![first.0],
-                    presenter,
-                    dismiss: None,
-                };
+                let menu = MenuSpec::presented(first.0, presenter);
                 Alternative::ContextMenu(
                     more.into_iter()
                         .fold(menu, |menu, (command, _)| menu.item(command)),
@@ -1403,9 +1439,9 @@ impl GestureAlternatives {
                     .iter()
                     .map(|command| MenuItem::new(command.clone(), chain.clone()))
                     .collect();
-                let presenter = Rc::clone(&menu.presenter);
+                let presenter = menu.presenter.clone();
                 let opener: MenuOpener = Rc::new(move |ctx, cause, position| {
-                    presenter(
+                    presenter.present(
                         ctx,
                         MenuRequest {
                             items: Rc::clone(&items),
@@ -1473,6 +1509,7 @@ impl GestureAlternatives {
 /// content draws is not read out), drawn at least `min_target` square with
 /// the content centred in it, so neither a window edge nor a neighbour can
 /// clip the target (WCAG 2.2, 2.5.8).
+#[track_caller]
 fn control_button(
     label: String,
     content: BoxedView,

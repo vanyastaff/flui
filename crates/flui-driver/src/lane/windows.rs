@@ -14,10 +14,13 @@
 //!   what the lane holds ([`held`]): the shell-hotkey rule reads those strokes before a sequence,
 //!   and the lane sends them, reading the desktop again before each one.
 //! - **Safety.** Before every event, and every keystroke, the rules of [`safety`] are read again:
-//!   the desktop takes input, the window is the app's and in front, the point reaches it, nothing
-//!   physical is held; before a sequence, `Lane::check` refuses a key the lane has no code for, a
-//!   device or button it does not send, and a chord the OS shell takes. What the lane pressed is
-//!   released on every exit, and what Windows refused to release stays held to be released again.
+//!   the desktop takes input, the window is the app's and in front, nothing physical is held, and
+//!   it is under the point a move goes to. A press and a turn of the wheel are aimed besides
+//!   ([`aim`](crate::lane::aim)): the window is where the lane located it, and the cursor is read
+//!   at the point last. A release is sent wherever the cursor is. Before a sequence, `Lane::check`
+//!   refuses a key the lane has no code for, a device or button it does not send, and a chord the
+//!   OS shell takes. What the lane pressed is released on every exit, and what Windows refused to
+//!   release stays held to be released again.
 //! - **The guard** (`WindowsGuard`, on Windows) watches the low-level hooks and the digitizers' raw
 //!   input for input the lane did not send ([`activity`]); a guard that stopped seeing the lane's
 //!   own input ends the run, since it would no longer see the person's.
@@ -111,10 +114,11 @@ mod lane {
     use super::{capture, screen, send_input, uia};
     use crate::coordinates::{DevicePoint, WindowGeometry};
     use crate::error::{Error, Result};
+    use crate::lane::aim::{self, Desktop, WindowFrame};
     use crate::lane::pacing::{ECHO_WITHIN, slices};
     use crate::lane::{
         AccessibilityApi, ActingInput, ActivityGuard, Delivered, Lane, LaneCapabilities,
-        PositionFidelity, SendFailure,
+        PositionFidelity, SendFailure, uninterrupted,
     };
     use crate::steps::OsEvent;
 
@@ -123,7 +127,8 @@ mod lane {
     #[derive(Debug)]
     pub struct WindowsLane {
         pid: u32,
-        window: Option<Hwnd>,
+        /// The app's window and where its client area stood when the lane located it.
+        located: Option<(Hwnd, WindowFrame)>,
         guard: WindowsGuard,
         keys: HeldKeys,
         buttons: HeldButtons,
@@ -183,7 +188,7 @@ mod lane {
         pub fn for_process(pid: u32) -> Self {
             Self {
                 pid,
-                window: None,
+                located: None,
                 guard: WindowsGuard::new(),
                 keys: HeldKeys::new(),
                 buttons: HeldButtons::default(),
@@ -197,17 +202,23 @@ mod lane {
         fn find(&mut self, placement: &Placement) -> Result<(Hwnd, DevicePoint)> {
             let mut found = Vec::new();
             for window in win32::process_windows(self.pid)? {
-                let Ok((origin, width, height, dpi)) = win32::client_area(window) else {
+                let Ok((frame, dpi)) = win32::client_area(window) else {
                     continue;
                 };
-                if screen::is_window(width, height, dpi, placement.size, placement.scale) {
-                    found.push((window, origin));
+                if screen::is_window(
+                    frame.width,
+                    frame.height,
+                    dpi,
+                    placement.size,
+                    placement.scale,
+                ) {
+                    found.push((window, frame));
                 }
             }
             match found.as_slice() {
-                [(window, origin)] => {
-                    self.window = Some(*window);
-                    Ok((*window, *origin))
+                [(window, frame)] => {
+                    self.located = Some((*window, *frame));
+                    Ok((*window, frame.corner))
                 }
                 [] => Err(Error::not_found(format!(
                     "process {} shows no window of {} x {} at scale {}",
@@ -226,8 +237,8 @@ mod lane {
             }
         }
 
-        fn target(&self) -> Result<Hwnd> {
-            self.window.ok_or_else(|| {
+        fn target(&self) -> Result<(Hwnd, WindowFrame)> {
+            self.located.ok_or_else(|| {
                 win32::lane_error(
                     "the lane has no target window: it sends nothing before it locates one",
                 )
@@ -277,24 +288,6 @@ mod lane {
             safety::check_event(&desk, landing.as_ref(), &self.held()).map_err(Refusal::into_error)
         }
 
-        /// Where a pointer `event` lands.
-        fn landing_of(&self, event: &OsEvent) -> Option<DevicePoint> {
-            match event {
-                OsEvent::PointerMove { to, .. } => Some(*to),
-                OsEvent::Scroll { at, .. } => Some(*at),
-                OsEvent::PointerDown {
-                    pointer, device, ..
-                }
-                | OsEvent::PointerUp {
-                    pointer, device, ..
-                } => match kind_of(*device) {
-                    Some(kind) => self.contacts.position(pointer, kind),
-                    None => win32::cursor(),
-                },
-                _ => None,
-            }
-        }
-
         /// Send one `SendInput` event that holds nothing (a pointer move, a wheel turn) through
         /// `send`, then wait for the guard to see it come back.
         fn echoed(&self, send: impl FnOnce() -> Result<()>) -> Result<()> {
@@ -330,7 +323,7 @@ mod lane {
             match keys::resolve(name).ok_or_else(unknown)? {
                 KeyName::Virtual { key, shift } => Ok((key, shift)),
                 KeyName::Character(c) => {
-                    win32::character_key(c, self.target()?).ok_or_else(unknown)
+                    win32::character_key(c, self.target()?.0).ok_or_else(unknown)
                 }
             }
         }
@@ -390,36 +383,50 @@ mod lane {
             )
         }
 
-        fn pointer(&mut self, event: &OsEvent, delivered: &mut Delivered) -> Result<()> {
+        /// Send the pointer `event`: what lands somewhere after the checks of its point, and an
+        /// event the cursor places once the cursor is there.
+        fn pointer(
+            &mut self,
+            window: Hwnd,
+            event: &OsEvent,
+            delivered: &mut Delivered,
+        ) -> Result<()> {
             match event {
                 OsEvent::PointerMove {
                     pointer,
                     device: kind,
                     to,
-                } => match kind_of(*kind) {
-                    Some(kind) => self.inject_move(pointer, kind, *to),
-                    None => self.echoed(|| win32::move_pointer(*to)),
-                },
+                } => {
+                    self.checked(window, Some(*to))?;
+                    match kind_of(*kind) {
+                        Some(kind) => self.inject_move(pointer, kind, *to),
+                        None => aim::aim_move(self, *to),
+                    }
+                }
                 OsEvent::PointerDown {
                     pointer,
                     device: kind,
                     button,
-                } => match kind_of(*kind) {
-                    Some(kind) => {
-                        let (contacts, slot) = self.contacts_and(kind);
-                        let device = device(slot, kind)?;
-                        contacts.down(pointer, kind, |frame| {
-                            delivered
-                                .send(&ActingInput, || device.inject(frame))
-                                .map_err(Error::from)
-                        })
-                    }
-                    None => self.mouse_button(*button, true, delivered),
-                },
+                    at,
+                } => {
+                    let Some(kind) = kind_of(*kind) else {
+                        aim::aim_press(self, *at)?;
+                        return self.mouse_button(*button, true, delivered);
+                    };
+                    aim::admitted(self, *at)?;
+                    let (contacts, slot) = self.contacts_and(kind);
+                    let device = device(slot, kind)?;
+                    contacts.down(pointer, kind, *at, |frame| {
+                        delivered
+                            .send(&ActingInput, || device.inject(frame))
+                            .map_err(Error::from)
+                    })
+                }
                 OsEvent::PointerUp {
                     pointer,
                     device: kind,
                     button,
+                    at,
                 } => match kind_of(*kind) {
                     Some(kind) => {
                         let (contacts, slot) = self.contacts_and(kind);
@@ -430,14 +437,16 @@ mod lane {
                                 .map_err(Error::from)
                         })
                     }
-                    None => self.mouse_button(*button, false, delivered),
+                    None => aim::aim_release(self, *at, |lane| {
+                        lane.mouse_button(*button, false, delivered)
+                    }),
                 },
                 OsEvent::Scroll {
                     at,
                     delta_x,
                     delta_y,
                 } => {
-                    self.echoed(|| win32::move_pointer(*at))?;
+                    aim::aim_press(self, *at)?;
                     // A turn that sends nothing waits for no echo.
                     if *delta_x == 0 && *delta_y == 0 {
                         return Ok(());
@@ -472,12 +481,7 @@ mod lane {
         /// the run before the next event, never a pause cut short.
         fn pause(&mut self, pause: std::time::Duration) -> Result<()> {
             for slice in slices(pause) {
-                if let Some(foreign) = self.guard.foreign_input() {
-                    return Err(Error::InterruptedByUser {
-                        lane: safety::LANE.to_owned(),
-                        event: foreign.description,
-                    });
-                }
+                uninterrupted(safety::LANE, &mut self.guard)?;
                 std::thread::sleep(slice);
             }
             Ok(())
@@ -504,6 +508,28 @@ mod lane {
             PointerDevice::Touch => Some(PointerKind::Touch),
             PointerDevice::Pen => Some(PointerKind::Pen),
             _ => None,
+        }
+    }
+
+    impl Desktop for WindowsLane {
+        fn uninterrupted(&mut self) -> Result<()> {
+            uninterrupted(safety::LANE, &mut self.guard)
+        }
+
+        /// The safety rules may restore the window or bring it to the front, so where it stands is
+        /// read after them.
+        fn admits(&mut self, at: DevicePoint) -> Result<()> {
+            let (window, located) = self.target()?;
+            self.checked(window, Some(at))?;
+            aim::unmoved(located, win32::client_area(window)?.0)
+        }
+
+        fn pointer(&mut self) -> Option<DevicePoint> {
+            win32::cursor()
+        }
+
+        fn move_pointer(&mut self, at: DevicePoint) -> Result<()> {
+            self.echoed(|| win32::move_pointer(at))
         }
     }
 
@@ -580,12 +606,11 @@ mod lane {
                 return self.pause(*duration);
             }
             let _units = DeviceUnits::enter();
-            let window = self.target()?;
+            let (window, _) = self.target()?;
             if let Some(input) = self.key_input(event)? {
                 return self.type_keys(window, &input, delivered);
             }
-            self.checked(window, self.landing_of(event))?;
-            self.pointer(event, delivered)
+            self.pointer(window, event, delivered)
         }
 
         fn release_all(&mut self) -> Result<()> {

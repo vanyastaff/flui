@@ -46,7 +46,7 @@ pub use form_field::{
 pub use raw_text_form_field::{RawTextFormField, RawTextFormFieldState};
 
 use crate::semantics::Semantics;
-use crate::support::{EventCallback, event_callback};
+use flui_view::handler::{EventCallback, event_callback};
 
 /// When a field validates without an explicit `validate()`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -433,6 +433,7 @@ impl Form {
     /// callback, or the caller of [`FormFieldHandle::did_change`],
     /// [`FormFieldHandle::reset`] or [`FormHandle::reset`] (ADR-0086 §6).
     #[must_use]
+    #[track_caller]
     pub fn on_changed<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>) -> R + 'static,

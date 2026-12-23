@@ -38,7 +38,7 @@ use flui_view::element::ElementKind;
 use flui_view::prelude::*;
 use flui_view::{EventContext, EventOutcome, Provided, ProvidedValue};
 
-use crate::support::{RefCallback, ref_callback};
+use flui_view::handler::{RefCallback, ref_callback};
 
 /// A marker for "something the user wants to happen".
 /// Carries the operation's parameters; an [`Action`] bound to its type
@@ -160,6 +160,7 @@ pub struct CallbackAction<T: Intent> {
 
 impl<T: Intent> CallbackAction<T> {
     /// An always-enabled, key-consuming action calling `on_invoke`.
+    #[track_caller]
     pub fn new<F, R>(on_invoke: F) -> Self
     where
         F: for<'a> Fn(&mut EventContext<'_>, &'a T) -> R + 'static,

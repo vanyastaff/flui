@@ -8,7 +8,7 @@ use flui_driver::lane::windows::roles as uia;
 use flui_driver::lane::x11::activity::{EchoCount, Observed, RawKind};
 use flui_driver::lane::x11::held::{
     HeldButtons, HeldInput, KeyInput, Keymap, Keystroke, MAX_WHEEL_CLICKS, WHEEL_STEP,
-    scroll_within, wheel_clicks,
+    scroll_within, turn_clicks, wheel_clicks,
 };
 use flui_driver::lane::x11::image::{self, PixmapFormat};
 use flui_driver::lane::x11::keys::{self, Keysym, Modifier, TextStroke};
@@ -707,32 +707,10 @@ fn only_what_reaches_the_app_is_said_to_the_run() {
     let echo = HeldButtons::default().deliver(1, true, &mut delivered, || Ok(()), refuse);
     assert!(echo.is_err());
     assert!(said(&delivered), "a button whose echo never came");
-    // A turn of two clicks whose second press the server refuses: the first click went out.
     let mut delivered = Delivered::default();
-    let mut presses = 0;
-    let turned = HeldButtons::default().scroll(
-        0,
-        2 * WHEEL_STEP,
-        &mut delivered,
-        |_, pressed| {
-            if pressed {
-                presses += 1;
-                if presses == 2 {
-                    return refuse();
-                }
-            }
-            Ok(())
-        },
-        || Ok(()),
-    );
-    assert!(turned.is_err());
-    assert!(said(&delivered));
-    // A turn refused at its first click: nothing went out.
-    let mut delivered = Delivered::default();
-    let turned =
-        HeldButtons::default().scroll(0, WHEEL_STEP, &mut delivered, |_, _| refuse(), || Ok(()));
-    assert!(turned.is_err());
-    assert!(!said(&delivered));
+    let refused = HeldButtons::default().deliver(5, true, &mut delivered, refuse, || Ok(()));
+    assert!(refused.is_err());
+    assert!(!said(&delivered), "a click of the wheel the server refused");
 }
 
 #[test]
@@ -970,19 +948,8 @@ fn a_release_failure_names_every_key_and_button_still_held() {
 #[test]
 fn a_wheel_click_left_down_is_released_with_the_rest() {
     let mut buttons = HeldButtons::default();
-    let mut sent = Vec::new();
-    let scrolled = buttons.scroll(
-        0,
-        1,
-        &mut Delivered::default(),
-        |button, pressed| {
-            sent.push((button, pressed));
-            Ok(())
-        },
-        refuse,
-    );
-    assert!(scrolled.is_err(), "the press's echo never came");
-    assert_eq!(sent, vec![(5, true)], "nothing after the click left down");
+    let pressed = buttons.deliver(5, true, &mut Delivered::default(), || Ok(()), refuse);
+    assert!(pressed.is_err(), "the press's echo never came");
     assert_eq!(buttons.bits(), 1 << 4, "wheel button 5 is held");
     let mut released = Vec::new();
     buttons
@@ -992,32 +959,6 @@ fn a_wheel_click_left_down_is_released_with_the_rest() {
         })
         .expect("released");
     assert_eq!(released, vec![5]);
-    assert_eq!(buttons.bits(), 0);
-    // A scroll that goes through turns whole clicks, each released.
-    let mut clicks = Vec::new();
-    buttons
-        .scroll(
-            -1,
-            2 * WHEEL_STEP,
-            &mut Delivered::default(),
-            |button, pressed| {
-                clicks.push((button, pressed));
-                Ok(())
-            },
-            || Ok(()),
-        )
-        .expect("scrolled");
-    assert_eq!(
-        clicks,
-        vec![
-            (5, true),
-            (5, false),
-            (5, true),
-            (5, false),
-            (6, true),
-            (6, false)
-        ]
-    );
     assert_eq!(buttons.bits(), 0);
 }
 
@@ -1130,6 +1071,9 @@ fn a_scroll_turns_the_wheel_in_whole_clicks() {
         wheel_clicks(i32::MIN, true).map(|(button, _)| button),
         Some(4)
     );
+    let clicks: Vec<u8> = turn_clicks(-WHEEL_STEP - 1, 2 * WHEEL_STEP).collect();
+    assert_eq!(clicks, [5, 5, 6, 6], "down whole, then left");
+    assert_eq!(turn_clicks(0, 0).count(), 0);
 }
 
 #[test]

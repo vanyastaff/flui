@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use flui_foundation::sync::CrossThreadMutex;
+use flui_foundation::trail::Trail;
 use flui_protocol::tree::WindowId;
 use flui_view::__runtime::WakeSlot;
 use flui_view::dev_agent::AgentWindow;
@@ -36,6 +37,8 @@ struct Inner {
     /// Ids seen closed, so a request naming one answers `gone` rather than `unknown_handle`.
     /// Grows by one per window the application opened.
     closed: BTreeSet<WindowId>,
+    /// The application's trail, which every window of its host names; `None` before the first.
+    trail: Option<Trail>,
     /// Each live conversation's wake, by conversation.
     watchers: BTreeMap<u64, Arc<WakeSlot>>,
 }
@@ -46,11 +49,12 @@ impl Registry {
     #[must_use]
     pub(super) fn insert(&self, window: AgentWindow) -> Vec<Arc<WakeSlot>> {
         let mut inner = self.inner.lock();
+        let trail = inner.trail.replace(window.trail().clone());
         inner.closed.remove(&window.id());
         let displaced = inner.open.insert(window.id(), Arc::new(window));
         let watchers = inner.watchers.values().map(Arc::clone).collect();
         drop(inner);
-        drop(displaced);
+        drop((displaced, trail));
         watchers
     }
 
@@ -61,6 +65,11 @@ impl Registry {
             None if inner.closed.contains(&id) => Lookup::Closed,
             None => Lookup::Unknown,
         }
+    }
+
+    /// The application's trail, once a window was handed over: it stays when the window closes.
+    pub(super) fn trail(&self) -> Option<Trail> {
+        self.inner.lock().trail.clone()
     }
 
     /// The open windows, in id order; the closed ones move out.
@@ -121,7 +130,7 @@ impl Registry {
     #[must_use]
     pub(super) fn clear(&self) -> Vec<Arc<WakeSlot>> {
         let mut inner = self.inner.lock();
-        let open = std::mem::take(&mut inner.open);
+        let open = (std::mem::take(&mut inner.open), inner.trail.take());
         inner.closed.clear();
         let watchers = inner.watchers.values().map(Arc::clone).collect();
         drop(inner);
@@ -143,6 +152,7 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use flui_foundation::sync::CrossThreadMutex;
+    use flui_foundation::trail::Trail;
     use flui_protocol::error::ErrorObject;
     use flui_protocol::session::ClientRole;
     use flui_protocol::tree::WindowId;
@@ -197,7 +207,12 @@ mod tests {
         let as_port: Arc<dyn AgentPort> = Arc::<LastReferenceInTheAsking>::clone(&port);
         *port.itself.lock() = Some(Arc::clone(&as_port));
         let id = WindowId::from_u64(7).expect("non-zero");
-        let window = flui_view::__runtime::agent_window(id, Arc::downgrade(&as_port), Arc::new(()));
+        let window = flui_view::__runtime::agent_window(
+            id,
+            Arc::downgrade(&as_port),
+            Arc::new(()),
+            Trail::new(),
+        );
         drop(as_port);
         drop(port);
         drop(registry.insert(window));
@@ -248,15 +263,23 @@ mod tests {
             replacement: CrossThreadMutex::new(None),
             open: true,
         });
-        let replacement =
-            flui_view::__runtime::agent_window(id, Arc::downgrade(&open_port), Arc::new(()));
+        let replacement = flui_view::__runtime::agent_window(
+            id,
+            Arc::downgrade(&open_port),
+            Arc::new(()),
+            Trail::new(),
+        );
         let closing_port: Arc<dyn AgentPort> = Arc::new(HandedOverAgain {
             registry: Arc::clone(&registry),
             replacement: CrossThreadMutex::new(Some(replacement)),
             open: false,
         });
-        let first =
-            flui_view::__runtime::agent_window(id, Arc::downgrade(&closing_port), Arc::new(()));
+        let first = flui_view::__runtime::agent_window(
+            id,
+            Arc::downgrade(&closing_port),
+            Arc::new(()),
+            Trail::new(),
+        );
         drop(registry.insert(first));
 
         assert_eq!(

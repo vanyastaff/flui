@@ -87,9 +87,9 @@ use crate::scroll::{
     PageSnap, ScrollController, ScrollMetrics, Scrollable, SliverFillViewport,
     SliverFractionalPadding, Viewport, ViewportFraction,
 };
-use crate::support::{ValueCallback, value_callback};
 use crate::{Action, ActionOutcome, Actions, GestureAlternatives, Intent};
 use flui_view::environment::MediaQuery;
+use flui_view::handler::{ValueCallback, value_callback};
 
 // ============================================================================
 // PageController
@@ -592,6 +592,7 @@ impl PageView {
     /// delivered after the following frame. See the module docs for why the
     /// report is not synchronous.
     #[must_use]
+    #[track_caller]
     pub fn on_page_changed<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, usize) -> R + 'static,

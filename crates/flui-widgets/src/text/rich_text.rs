@@ -12,7 +12,7 @@ use flui_view::{BoxedView, RenderView, ViewExt, impl_render_view};
 
 use super::linked_paragraph::{LinkRouting, LinkedParagraph};
 use crate::Directionality;
-use crate::support::RefCallback;
+use flui_view::handler::RefCallback;
 
 /// Lays out and paints a tree of styled [`InlineSpan`]s (most commonly a
 /// [`TextSpan`](flui_painting::typography::TextSpan)) as one paragraph.

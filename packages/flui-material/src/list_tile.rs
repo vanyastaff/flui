@@ -33,6 +33,7 @@ use flui_sdk::widgets::{
     Column, ConstrainedBox, DefaultTextStyle, Expanded, IconTheme, Padding, Row, SafeArea, SizedBox,
 };
 
+use flui_sdk::view::handler::{EventCallback, event_callback};
 use flui_sdk::widgets::__private::node::Description;
 
 use crate::ink_well::InkWell;
@@ -213,7 +214,7 @@ pub struct ListTile {
     leading_and_trailing_text_style: Option<TextStyle>,
     content_padding: Option<EdgeInsets>,
     enabled: bool,
-    on_tap: Option<crate::event_callback::PressCallback>,
+    on_tap: Option<EventCallback>,
     selected: bool,
     selectable: bool,
     tile_color: Option<Color>,
@@ -403,11 +404,12 @@ impl ListTile {
     /// Sets the whole-tile tap handler, wired through an [`InkWell`].
     /// Inoperative while [`ListTile::enabled`] is `false`.
     #[must_use]
+    #[track_caller]
     pub fn on_tap<R: flui_sdk::view::EventOutcome>(
         mut self,
         callback: impl Fn(&mut flui_sdk::view::EventContext<'_>) -> R + 'static,
     ) -> Self {
-        self.on_tap = Some(crate::event_callback::press_callback(callback));
+        self.on_tap = Some(event_callback(callback));
         self
     }
 

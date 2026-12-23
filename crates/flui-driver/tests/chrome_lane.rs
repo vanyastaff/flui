@@ -87,6 +87,7 @@ fn each_event_is_one_command_of_one_instant_action() {
                 pointer: "p".into(),
                 device,
                 button: PointerButton::Primary,
+                at: DevicePoint::new(200, 101),
             },
             1.0,
         )
@@ -957,6 +958,11 @@ fn a_refused_release_names_the_buttons_and_keys_still_down() {
             id: "scenario.mouse".into(),
             device: PointerDevice::Mouse,
             actions: vec![
+                PointerAction::Move {
+                    to: LogicalPoint::new(10.0, 10.0),
+                    duration_ms: 0,
+                    pressure: None,
+                },
                 PointerAction::Down {
                     button: PointerButton::Secondary,
                     pressure: None,

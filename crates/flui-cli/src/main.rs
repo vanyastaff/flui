@@ -256,6 +256,14 @@ enum Commands {
         /// `<app>.exe --flui-unregister-associations`
         #[arg(long)]
         register_associations: bool,
+
+        /// Print in the terminal what of the app's code runs, a line for each: the
+        /// handler a click or a key reached, the signals it wrote, the views built
+        /// again. On this desktop, in a build with debug assertions or one with
+        /// `--agent`; it adds `flui.trail=debug` to RUST_LOG. A `flui::mark!` prints
+        /// without it, unless RUST_LOG hides `flui.mark`
+        #[arg(long, conflicts_with = "scene")]
+        trail: bool,
     },
 
     /// Serve a running app to an AI agent over MCP (stdio)
@@ -1022,6 +1030,7 @@ fn main() {
             agent,
             no_build_overlay,
             register_associations,
+            trail,
         } => {
             if scene {
                 let scene_crate = scene_crate
@@ -1048,7 +1057,10 @@ fn main() {
                         },
                         agent,
                         build_overlay: !no_build_overlay,
-                        register_associations,
+                        asks: commands::run::AppAsks {
+                            register_associations,
+                            trail,
+                        },
                     },
                 )
             }

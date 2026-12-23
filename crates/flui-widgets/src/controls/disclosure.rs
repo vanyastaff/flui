@@ -17,13 +17,13 @@ use flui_view::prelude::*;
 use flui_view::{BoxedView, RebuildHandle, RebuildReason, WriterSource};
 
 use crate::support::retirement::Terminal;
-use crate::support::{ValueCallback, value_callback};
 use crate::{
     Action, ActionOutcome, Actions, ActivateIntent, ButtonActivateIntent, ClipRect, Column,
     CustomPaint, Directionality, Flexible, Focus, GestureDetector, Intent, LayoutBuilder,
     MergeSemantics, Row, Semantics,
 };
 use flui_semantics::{SemanticsAnchor, SemanticsRole};
+use flui_view::handler::{ValueCallback, value_callback};
 
 /// The application-owned state of a [`Disclosure`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -140,6 +140,7 @@ impl Disclosure {
 
     /// Enable activation and report proposed state changes in their event.
     #[must_use]
+    #[track_caller]
     pub fn on_changed<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, ExpansionState) -> R + 'static,

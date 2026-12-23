@@ -56,6 +56,16 @@ impl PointRect {
     }
 }
 
+impl std::fmt::Display for PointRect {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} x {} at ({}, {})",
+            self.width, self.height, self.x, self.y
+        )
+    }
+}
+
 /// How far a window frame's width may be from the app's logical width: the window server rounds
 /// a frame to whole points.
 const SIZE_TOLERANCE: f64 = 1.0;

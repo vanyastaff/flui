@@ -24,6 +24,7 @@ use crate::bar_background::{BarBorder, bar_background, hairline_width};
 use crate::colors::{CupertinoColor, CupertinoColors, CupertinoDynamicColor};
 use crate::page_scaffold::ObstructingPreferredSizeView;
 use crate::{CupertinoTheme, ResolvedCupertinoTheme};
+use flui_sdk::view::handler::value_callback;
 
 /// The standard iOS 10 tab bar height (`_kTabBarHeight`).
 pub(crate) const TAB_BAR_HEIGHT: f64 = 50.0;
@@ -197,11 +198,12 @@ impl CupertinoTabBar {
 
     /// Sets the tap handler, called with the tapped item's index.
     #[must_use]
+    #[track_caller]
     pub fn on_tap<R: flui_sdk::view::EventOutcome>(
         mut self,
         on_tap: impl Fn(&mut flui_sdk::view::EventContext<'_>, usize) -> R + 'static,
     ) -> Self {
-        self.on_tap = Some(Rc::new(move |ctx, index| on_tap(ctx, index).report()));
+        self.on_tap = Some(value_callback(on_tap));
         self
     }
 

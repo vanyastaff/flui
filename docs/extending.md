@@ -31,7 +31,9 @@ counterpart has, adapted to Rust:
 - **Callbacks.** A callback field and its builder method carry Flutter's name in snake case:
   `on_pressed`, `on_long_press`, `on_changed`, `on_submitted`, `on_tap`. A callback Flutter
   declares `required` but nullable (`VoidCallback? onPressed`) is a builder method; leaving it
-  out is Flutter's `null`.
+  out is Flutter's `null`. The method is `#[track_caller]` and keeps the callback through
+  `flui_view::handler`, so a development agent is told the application's line that ran
+  ([ADR-0496](adr/ADR-0496-an-act-answers-with-the-application-code-that-ran-for-it-and-a-mark-is-a-line-a-developer-adds.md)).
 - **Contexts.** A context is bound as `ctx`, whatever its kind: `BuildContext`,
   `LifecycleContext`, `RenderObjectContext`, the layout, paint and hit-test contexts, a
   capability's `ProviderContext`, an event callback's context and a `poll`'s

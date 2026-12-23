@@ -249,6 +249,7 @@ mod tests {
 
     use flui_foundation::PresentationAddress;
     use flui_foundation::testing::CountingWaker;
+    use flui_foundation::trail::Trail;
     use flui_foundation::{TreeContext, TreeError};
     use flui_protocol::events::{Event, EventFilter, EventName};
     use flui_protocol::log::{LogEntryKind, LogJournal, LogParams};
@@ -293,7 +294,7 @@ mod tests {
         let (ui_runtime, address) = runtime();
         ui_runtime.report_contained_panic(address, &"before the agent");
         let _window = ui_runtime
-            .dev_agent_window(address.presentation_id)
+            .dev_agent_window(address.presentation_id, &Trail::new())
             .expect("the window is open");
         assert_eq!(read(&ui_runtime, None, None), LogJournal::default());
 
@@ -321,7 +322,7 @@ mod tests {
         let (ui_runtime, address) = runtime();
         ui_runtime.set_frame_failure_detail(FrameFailureDetail::Redacted);
         let _window = ui_runtime
-            .dev_agent_window(address.presentation_id)
+            .dev_agent_window(address.presentation_id, &Trail::new())
             .expect("the window is open");
 
         ui_runtime.report_contained_panic(address, &"BUG: a secret invariant");
@@ -342,7 +343,7 @@ mod tests {
             panic!("the handler failed")
         })));
         let _window = ui_runtime
-            .dev_agent_window(address.presentation_id)
+            .dev_agent_window(address.presentation_id, &Trail::new())
             .expect("the window is open");
 
         #[expect(
@@ -373,7 +374,7 @@ mod tests {
     fn the_journal_holds_the_latest_entries_and_counts_the_rest() {
         let (ui_runtime, address) = runtime();
         let _window = ui_runtime
-            .dev_agent_window(address.presentation_id)
+            .dev_agent_window(address.presentation_id, &Trail::new())
             .expect("the window is open");
         let reported = ENTRIES_HELD + 2;
         for _ in 0..reported {
@@ -673,7 +674,7 @@ mod tests {
             seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         })));
         let _window = ui_runtime
-            .dev_agent_window(address.presentation_id)
+            .dev_agent_window(address.presentation_id, &Trail::new())
             .expect("the window is open");
         let state = ui_runtime
             .presentations
@@ -739,7 +740,7 @@ mod tests {
             let (ui_runtime, address) = runtime();
             ui_runtime.set_frame_failure_detail(detail);
             let _window = ui_runtime
-                .dev_agent_window(address.presentation_id)
+                .dev_agent_window(address.presentation_id, &Trail::new())
                 .expect("the window is open");
             let state = ui_runtime
                 .presentations

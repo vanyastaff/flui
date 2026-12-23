@@ -6,7 +6,8 @@ use crate::context::DependentRecord;
 use crate::tree::{ElementNode, ElementTree, SeatedReplacement};
 use crate::view::{ChildViews, NoErrorViewAbove};
 use flui_foundation::panic::FirstPanic;
-use flui_foundation::{ElementId, RebuildReasons, SlotSet};
+use flui_foundation::trail::Ran;
+use flui_foundation::{ElementId, RebuildReason, RebuildReasons, SlotSet};
 use std::sync::Arc;
 use web_time::Duration;
 
@@ -38,6 +39,17 @@ pub(super) struct BuildPlace {
     /// Whether a render object created now joins its render parent after every
     /// one that stands before it and before every one that stands after.
     pub(super) attaches_in_order: bool,
+}
+
+/// Whether an element due for `reasons` builds for something that happened to it, which the trail
+/// says (ADR-0496 §1): not for its first build, nor because its parent or the whole tree did.
+fn has_a_cause_of_its_own(reasons: RebuildReasons) -> bool {
+    reasons.iter().any(|reason| {
+        !matches!(
+            reason,
+            RebuildReason::InitialMount | RebuildReason::ParentUpdate | RebuildReason::HotReload
+        )
+    })
 }
 
 /// What the build half of one element returned.
@@ -516,6 +528,15 @@ impl BuildOwner {
             // build still declares, and anything it has dropped simply does
             // not come back.
             self.global_key_reservations.note_parent_rebuild(id);
+
+            if has_a_cause_of_its_own(reasons_at_start)
+                && self.reactive.is_followed()
+                && let Some(node) = tree.get(id)
+            {
+                let element = node.element();
+                let (site, view) = (element.creation_site(), element.view_type_name());
+                self.reactive.ran(site, Ran::Build { view });
+            }
 
             // A per-node span: TRACE, primitives only (the element's packed id, the reasons as a
             // bitmask over the `RebuildReason` variants in declaration order).

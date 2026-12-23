@@ -38,6 +38,7 @@ use flui_protocol::overlay::Diagnostics;
 use flui_protocol::reload::{
     KeptBody, ProcessFallback, ReloadReason, ReloadReport, ReloadTier, Reloaded, ViewsBehind,
 };
+use std::ffi::OsString;
 use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -79,22 +80,35 @@ pub(crate) fn execute(
         web,
         agent,
         build_overlay,
-        register_associations,
+        asks,
     } = options;
     // `--profile release` is `--release` on every target and in every step below: one mode
     // decides the cargo profile, the ceiling, hot reload and the overlay (ADR-0398 §2).
     let release = crate::build::Profile::of_run(release, profile.as_deref())
         == crate::build::Profile::Release;
     let profile = profile.filter(|_| !release);
+    let trail_unseen = if asks.trail && !agent {
+        trail_unseen(release, profile.as_deref())?
+    } else {
+        None
+    };
     let mode = if release { "release" } else { "debug" };
     ui::intro(style(" flui run ").on_green().black())?;
     ui::info(format!("Mode: {}", style(mode).cyan()))?;
+    if let Some(why) = trail_unseen {
+        ui::warning(why)?;
+    }
 
     let selected = application_target()?;
     crate::config::sync_app_id_env_for_current_project()?;
 
     let target = resolve_target(device.as_deref())?;
     ui::info(format!("Target device: {}", style(target.label()).cyan()))?;
+    if asks.trail && target != Target::Host {
+        ui::warning(
+            "--trail prints on this desktop alone: on a device, ask the agent for `app trail`",
+        )?;
+    }
     // A run that rebuilds on saves serves its reloads too (ADR-0401 §2): a desktop application,
     // an Android device or a browser, with hot reload.
     let serves_reloads = hot_reload && !release && target.rebuilds_on_saves();
@@ -125,8 +139,7 @@ pub(crate) fn execute(
     }
 
     // The overlay is the agent's, which a build keeps only with debug assertions: `dev`'s.
-    let build_overlay =
-        build_overlay && !release && profile.as_deref().is_none_or(|profile| profile == "dev");
+    let build_overlay = build_overlay && !is_optimized(release, profile.as_deref());
     let result = run_session(
         selected,
         &target,
@@ -139,7 +152,7 @@ pub(crate) fn execute(
             agent,
             run_endpoint,
             build_overlay,
-            register_associations,
+            asks,
         },
     );
     // `run.stop` closes `run.start` on every outcome; the `error` event that
@@ -163,10 +176,20 @@ pub(crate) struct RunOptions {
     /// `--no-build-overlay` turns this off: a debug run on this desktop shows
     /// each rebuild over the running app's windows (`overlay.show_build_status`).
     pub(crate) build_overlay: bool,
+    /// What this desktop's application is started with.
+    pub(crate) asks: AppAsks,
+}
+
+/// What `flui run` asks of the application it starts on this desktop, each a variable in its
+/// environment.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct AppAsks {
     /// `--register-associations`: a development build on this desktop
     /// registers its URL schemes and file types with Windows as a release
     /// build does.
     pub(crate) register_associations: bool,
+    /// `--trail`: the application prints which of its code runs (ADR-0496).
+    pub(crate) trail: bool,
 }
 
 /// [`RunOptions`] once `--agent` has become a session.
@@ -176,7 +199,7 @@ struct SessionExtras {
     /// Where an agent asks this run for reloads, named in the session file (ADR-0401).
     run_endpoint: Option<RunEndpoint>,
     build_overlay: bool,
-    register_associations: bool,
+    asks: AppAsks,
 }
 
 /// The part of `execute` whose outcome `run.stop` reports.
@@ -194,7 +217,7 @@ fn run_session(
         agent,
         run_endpoint,
         build_overlay,
-        register_associations,
+        asks,
     } = extras;
     if let Target::Android(device) = target {
         let mut strategy = AndroidSession::new(device.clone(), release, hot_reload, agent)?;
@@ -215,14 +238,7 @@ fn run_session(
     let build = desktop_build(&selected, release, agent.as_ref());
     require_one_instance(&root, &host, &selected.built_package(), &build.features)?;
     if !hot_reload {
-        return run_once(
-            &build,
-            release,
-            profile,
-            verbose,
-            agent.as_ref(),
-            register_associations,
-        );
+        return run_once(&build, release, profile, verbose, agent.as_ref(), asks);
     }
     // The desktops map images where ADR-0096 §2 holds (ADR-0394 §6); a development
     // dylib past a Windows DLL's export budget leaves the run on the static build
@@ -246,7 +262,7 @@ fn run_session(
             agent,
             build_report,
             floor_env,
-            register_associations,
+            asks,
         );
         return dev_loop(&mut strategy, run_endpoint);
     }
@@ -257,7 +273,7 @@ fn run_session(
         verbose,
         agent,
         build_report,
-        register_associations,
+        asks,
         staging: None,
         started: None,
         toolchain_libraries: std::cell::OnceCell::new(),
@@ -359,10 +375,8 @@ fn start_agent_session(
                 .into(),
         });
     }
-    // Cargo's `dev` profile is the one known to keep debug assertions; any
-    // other may drop them, and the feature costs nothing where they stay.
-    let optimized = release || profile.is_some_and(|profile| profile != "dev");
-    let driver_feature = if optimized {
+    // The feature costs nothing where a profile keeps debug assertions.
+    let driver_feature = if is_optimized(release, profile) {
         let Some(feature) = selected.framework().feature(agent::DRIVER_FEATURE) else {
             return Err(CliError::Unsupported {
                 what: "`flui run --agent` on an optimized build of this package".into(),
@@ -525,12 +539,65 @@ fn require_one_instance(
     Ok(())
 }
 
-/// Ask the application `cmd` starts to register its URL schemes with
-/// Windows (`--register-associations`), as a release build does by itself.
-fn with_registration(cmd: &mut Command, register_associations: bool) {
-    if register_associations {
-        cmd.env(env::REGISTER_ASSOCIATIONS, "1");
+impl AppAsks {
+    /// Asks it of the application `cmd` starts.
+    fn hand_to(self, cmd: &mut Command) {
+        if self.register_associations {
+            cmd.env(env::REGISTER_ASSOCIATIONS, "1");
+        }
+        if self.trail {
+            cmd.env(
+                env::LOG_FILTER,
+                trail_filter(std::env::var_os(env::LOG_FILTER)),
+            );
+        }
     }
+}
+
+/// Whether the build may have no debug assertions: cargo's `dev` profile is the one known to keep
+/// them.
+fn is_optimized(release: bool, profile: Option<&str>) -> bool {
+    release || profile.is_some_and(|profile| profile != "dev")
+}
+
+/// Why `--trail` may print nothing in a run without an agent, whose `driver` feature keeps the lines of
+/// the application in any build.
+///
+/// # Errors
+///
+/// It is a release run, whose ceiling (ADR-0398 §2) leaves every line out.
+fn trail_unseen(release: bool, profile: Option<&str>) -> CliResult<Option<&'static str>> {
+    if release {
+        return Err(CliError::Usage(
+            "--trail prints the lines of the app that ran, which a release build leaves out: run it \
+             without --release, or with --agent"
+                .into(),
+        ));
+    }
+    Ok(is_optimized(release, profile).then_some(
+        "--trail prints nothing where this profile turns debug assertions off: run it without \
+         --profile, or with --agent",
+    ))
+}
+
+/// The log filter that shows the trail and the marks beside what `asked` for, or beside what is worth
+/// a person's eye where nobody asked for a filter: the application's own default is lost with the
+/// variable set, and would bury the trail under the framework's DEBUG events. A target `asked` for
+/// at some level keeps it.
+fn trail_filter(asked: Option<OsString>) -> OsString {
+    let mut filter = asked
+        .filter(|asked| !asked.is_empty())
+        .unwrap_or_else(|| "info,wgpu=warn".into());
+    let named = filter.to_string_lossy().into_owned();
+    for (target, level) in [("flui.trail", "debug"), ("flui.mark", "info")] {
+        let is_named = named
+            .split(',')
+            .any(|directive| directive.split('=').next().map(str::trim) == Some(target));
+        if !is_named {
+            filter.push(format!(",{target}={level}"));
+        }
+    }
+    filter
 }
 
 /// Point the application `cmd` starts at the project's own files for its
@@ -799,7 +866,7 @@ fn run_once(
     profile: Option<String>,
     verbose: bool,
     agent: Option<&Session>,
-    register_associations: bool,
+    asks: AppAsks,
 ) -> CliResult<()> {
     let mut cmd = Command::new("cargo");
     cmd.arg("run");
@@ -817,7 +884,7 @@ fn run_once(
     if let Some(session) = agent {
         session.next_run()?.apply(&mut cmd);
     }
-    with_registration(&mut cmd, register_associations);
+    asks.hand_to(&mut cmd);
     with_asset_root(&mut cmd, &root);
 
     ui::step("Building and running...")?;
@@ -888,6 +955,8 @@ mod env {
     /// The desktop host reads it in `flui-native` (`assets::DEVELOPMENT_ROOT_VAR`),
     /// which the CLI does not link.
     pub(crate) const ASSET_ROOT: &str = "FLUI_ASSET_ROOT";
+    /// The filter the application's log is set up with (`flui_log::setup_with_env_fallback`).
+    pub(crate) const LOG_FILTER: &str = "RUST_LOG";
 }
 
 // ============================================================================
@@ -3161,19 +3230,62 @@ mod tests {
         }
     }
 
-    /// `--register-associations` hands the application the variable it
-    /// registers its URL schemes and file types by; without it the variable
-    /// is not set.
-    fn register_associations_sets_the_application_variable() {
-        let variable = |register_associations: bool| {
+    /// Each thing a run asks of the application is a variable in its environment, and what it was
+    /// not asked is none. The trail is shown beside the filter a person set.
+    fn what_a_run_asks_of_the_application_is_in_its_environment() {
+        use std::ffi::{OsStr, OsString};
+
+        let asked = |asks: super::AppAsks| {
             let mut cmd = std::process::Command::new("cargo");
-            super::with_registration(&mut cmd, register_associations);
-            cmd.get_envs()
-                .find(|(name, _)| *name == env::REGISTER_ASSOCIATIONS)
-                .and_then(|(_, value)| value.map(std::ffi::OsStr::to_os_string))
+            asks.hand_to(&mut cmd);
+            let envs = cmd.get_envs();
+            envs.map(|(name, value)| (name.to_owned(), value.map(OsStr::to_os_string)))
+                .collect::<Vec<_>>()
         };
-        assert_eq!(variable(true).as_deref(), Some(std::ffi::OsStr::new("1")));
-        assert_eq!(variable(false), None);
+        assert_eq!(asked(super::AppAsks::default()), []);
+        let registers = super::AppAsks {
+            register_associations: true,
+            ..super::AppAsks::default()
+        };
+        assert_eq!(
+            asked(registers),
+            [(env::REGISTER_ASSOCIATIONS.into(), Some("1".into()))]
+        );
+        let trail = super::AppAsks {
+            trail: true,
+            ..super::AppAsks::default()
+        };
+        let filter = super::trail_filter(std::env::var_os("RUST_LOG"));
+        assert_eq!(asked(trail), [("RUST_LOG".into(), Some(filter))]);
+
+        let filter = |asked: Option<&str>| super::trail_filter(asked.map(OsString::from));
+        let shown = "info,wgpu=warn,flui.trail=debug,flui.mark=info";
+        assert_eq!(filter(None), shown);
+        assert_eq!(filter(Some("")), shown);
+        assert_eq!(
+            filter(Some("warn,notes=debug")),
+            "warn,notes=debug,flui.trail=debug,flui.mark=info"
+        );
+        // What a person asked of the trail itself stays.
+        assert_eq!(
+            filter(Some("warn, flui.trail=trace")),
+            "warn, flui.trail=trace,flui.mark=info"
+        );
+    }
+
+    /// `--trail` is refused where the build surely prints none of it, and said to be doubtful where a
+    /// profile of the project's own may turn debug assertions off.
+    fn a_trail_no_build_prints_is_told_before_the_build() {
+        assert!(super::trail_unseen(true, None).is_err());
+        assert_eq!(super::trail_unseen(false, None).ok(), Some(None));
+        assert_eq!(super::trail_unseen(false, Some("dev")).ok(), Some(None));
+        for profile in ["bench", "profiling"] {
+            let told = super::trail_unseen(false, Some(profile)).expect("it runs");
+            assert!(
+                told.is_some_and(|why| why.contains("--profile")),
+                "{profile}"
+            );
+        }
     }
 
     /// A desktop run names the project's root, absolute, as the directory the
@@ -3244,8 +3356,12 @@ mod tests {
                 the_image_manifest_is_the_one_flui_hot_reload_reads,
             ),
             (
-                "register associations sets the application variable",
-                register_associations_sets_the_application_variable,
+                "what a run asks of the application is in its environment",
+                what_a_run_asks_of_the_application_is_in_its_environment,
+            ),
+            (
+                "a trail no build prints is told before the build",
+                a_trail_no_build_prints_is_told_before_the_build,
             ),
             (
                 "a desktop run reads assets from the project",

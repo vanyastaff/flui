@@ -48,6 +48,7 @@ impl Step {
             element,
             snapshot: Snapshot::None,
             before: None,
+            trail: None,
             deadline: Some(ctx.deadline),
             follows: None,
             value_of: None,

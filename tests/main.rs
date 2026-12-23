@@ -40,6 +40,10 @@ pub(crate) fn run_rows(family: &str, rows: &[(&str, fn())]) {
 #[cfg(all(feature = "testing", feature = "material"))]
 mod agent_workflow;
 
+// As above, and a build that keeps the places of its code, as one with debug assertions does.
+#[cfg(all(feature = "testing", feature = "material", debug_assertions))]
+mod agent_trail;
+
 // The GPU readback of update-only composited-layer commits; `#[ignore]`d without an adapter.
 mod composited_layer_update_readback;
 

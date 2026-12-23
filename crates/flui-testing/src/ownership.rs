@@ -47,10 +47,10 @@ use flui_view::prelude::*;
 use flui_view::{BoxedView, LifecycleContext, ViewState};
 use flui_widgets::{
     Alternative, ColoredBox, Column, GestureAlternatives, GestureCommand, GestureDetector,
-    GestureRecognizerFactory, InteractiveViewer, Listener, MenuSpec, PageController, PageIntent,
-    PageView, Positioned, RawGestureDetector, RecognizerContext, ScrollController, ScrollView,
-    SingleChildScrollView, SizedBox, Stack, SwipeAction, SwipeActions, SwipeAlternative, TapRegion,
-    ZoomIntent,
+    GestureRecognizerFactory, InteractiveViewer, Listener, MenuPresenter, MenuSpec, PageController,
+    PageIntent, PageView, Positioned, RawGestureDetector, RecognizerContext, ScrollController,
+    ScrollView, SingleChildScrollView, SizedBox, Stack, SwipeAction, SwipeActions,
+    SwipeAlternative, TapRegion, ZoomIntent,
 };
 
 use crate::{
@@ -712,7 +712,7 @@ fn swipe_row() -> BoxedView {
         ColoredBox::new(ROW).child(SizedBox::new(300.0, 60.0)),
         [action("Pin")],
         [action("Delete")],
-        SwipeAlternative::PresentedMenu(Rc::new(|_ctx, _request| {})),
+        SwipeAlternative::PresentedMenu(MenuPresenter::new(|_ctx, _request| {})),
     )
     .expect("BUG: two labelled actions");
     Column::new(vec![SizedBox::new(300.0, 70.0).boxed(), row.boxed()])

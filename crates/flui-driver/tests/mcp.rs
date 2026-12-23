@@ -197,10 +197,10 @@ impl Client {
         );
         assert_eq!(answer["error"], Value::Null, "{answer}");
         let result = answer["result"].take();
-        let holds_elements = ROWS
+        let is_lines = ROWS
             .iter()
-            .any(|row| row.method().tool_name() == tool && row.holds_elements());
-        if holds_elements && result["isError"] == false {
+            .any(|row| row.method().tool_name() == tool && row.is_lines());
+        if is_lines && result["isError"] == false {
             assert_eq!(
                 result["structuredContent"],
                 Value::Null,
@@ -369,9 +369,9 @@ fn every_tool_is_described_by_its_method() {
         assert_eq!(input["type"], "object", "{name}");
         assert_eq!(input["additionalProperties"], false, "{name}");
         assert!(input["properties"].is_object(), "{name}");
-        let holds_elements = Row::find(name).expect("its row").holds_elements();
+        let is_lines = Row::find(name).expect("its row").is_lines();
         let output = &tool["outputSchema"];
-        if holds_elements {
+        if is_lines {
             assert_eq!(output, &Value::Null, "{name} answers with text");
         } else {
             assert_eq!(output["type"], "object", "{name}");
@@ -849,14 +849,122 @@ fn elements_are_read_as_lines() {
              - button \"Save\" [ref=e3] [actions=invoke]\n\
              (2 more)\n",
         ),
+        (
+            "element_tap",
+            json!({ "target": { "element": "e3" } }),
+            json!({
+                "via": "synthetic", "effect": { "kind": "ran" },
+                "trail": { "since": 40, "omitted": 3, "framework": 6, "entries": [
+                    { "seq": 41, "kind": "handler", "name": "notes::Home::build::{{closure}}",
+                      "at": { "file": "src/lib.rs", "line": 46, "column": 26 } },
+                    { "seq": 44, "kind": "write", "times": 2, "readers": 1,
+                      "at": { "file": "src/lib.rs", "line": 47, "column": 19 } },
+                    { "seq": 45, "kind": "mark", "text": "text = \"a\nb\u{1b}[2J\"",
+                      "at": { "file": "src/lib.rs", "line": 48, "column": 9 } },
+                    { "seq": 46, "kind": "key", "taken": true },
+                    { "seq": 47, "kind": "build", "name": "notes::Home",
+                      "at": { "file": "src/lib.rs", "line": 30, "column": 5 } },
+                ] },
+                "snapshot": { "delta": { "from": 7, "to": 7 } },
+            }),
+            "{\"effect\":{\"kind\":\"ran\"},\"via\":\"synthetic\"}\n\
+             ran, up to entry 47, 6 of the framework's own left out:\n\
+             - handler notes::Home::build at src/lib.rs:46:26\n\
+             - write at src/lib.rs:47:19, 1 reader, 2 times\n\
+             - mark text = \"a\\nb\\u{1b}[2J\" at src/lib.rs:48:9\n\
+             - key, taken\n\
+             - build notes::Home at src/lib.rs:30:5\n\
+             (3 more: `app.trail`, a `control` tool, since 47)\n\
+             (no element appeared, went or changed)\n",
+        ),
+        (
+            "element_press_keys",
+            json!({ "keys": ["F5"] }),
+            json!({
+                "via": "synthetic", "effect": { "kind": "ran" },
+                "trail": {
+                    "since": 47, "framework": 2,
+                    "entries": [{ "seq": 50, "kind": "key", "taken": false }],
+                    "marks_unseen": "compiled_out",
+                },
+            }),
+            "{\"effect\":{\"kind\":\"ran\"},\"via\":\"synthetic\"}\n\
+             ran, up to entry 50, 2 of the framework's own left out:\n\
+             - key, not taken\n\
+             (no handler of the app was seen to run, up to entry 50)\n\
+             (a `mark!` is no code in this build, without debug assertions)\n",
+        ),
+        (
+            "element_tap",
+            json!({ "target": { "element": "e3" } }),
+            json!({
+                "via": "synthetic", "effect": { "kind": "ran" },
+                "trail": {
+                    "since": 50, "entries": [], "input_waits": true, "marks_unseen": "no_layer",
+                },
+            }),
+            "{\"effect\":{\"kind\":\"ran\"},\"via\":\"synthetic\"}\n\
+             (some input still waits, as a tap does for a double tap's second and a wheel for its \
+             end: what it runs is in `app.trail`, a `control` tool, since 50)\n\
+             (no `mark!` is kept: the app's log is set up without `flui_log::marks::layer`)\n",
+        ),
+        (
+            "app_trail",
+            json!({ "since": 50 }),
+            json!({ "since": 50, "entries": [] }),
+            "(nothing of the app ran since entry 50)\n",
+        ),
+        (
+            "app_trail",
+            json!({ "since": 50 }),
+            json!({ "since": 50, "entries": [], "framework": 5 }),
+            "(nothing of the app ran since entry 50)\n\
+             (5 of the framework's own ran: `app.trail`, a `control` tool, with \
+             `include_framework`)\n",
+        ),
+        (
+            "app_trail",
+            json!({ "since": 50, "max_entries": 0 }),
+            json!({ "since": 50, "entries": [], "omitted": 4 }),
+            "(4 more: `app.trail`, a `control` tool, since 50)\n",
+        ),
+        (
+            "app_trail",
+            json!({ "since": 50, "include_framework": true }),
+            json!({ "since": 50, "dropped": 9, "entries": [
+                { "seq": 60, "kind": "handler", "framework": true, "name": "flui_material::button::press" },
+            ] }),
+            "ran, up to entry 60:\n\
+             - handler flui_material::button::press (the framework's own)\n\
+             (9 earlier are gone)\n",
+        ),
     ];
     for (tool, arguments, answer, said) in answers {
         let mut client = Client::start(
-            Grant::default(),
+            every_tier(),
             vec![app(move |_, _| Reply::Result(answer.clone()))],
         );
         assert_eq!(text_of(&client.call(tool, arguments)), said, "{tool}");
     }
+}
+
+/// What does not fit leaves whole lines out. Entries that are alike are one line where they last ran,
+/// so the third of these ran before the second too: no number of a line that is written has the rest
+/// after it, and the part is read again from its start.
+#[test]
+fn a_trail_that_is_cut_is_read_again_from_its_start() {
+    let row = Row::find("app.trail").expect("its row");
+    let trail = json!({ "since": 40, "entries": [
+        { "seq": 41, "kind": "mark", "text": "the first of three" },
+        { "seq": 43, "kind": "mark", "text": "the second of three" },
+        { "seq": 44, "kind": "mark", "text": "the third of three", "times": 2 },
+    ] });
+    let two = "ran after entry 40:\n\
+               - mark the first of three\n\
+               - mark the second of three\n\
+               - … 1 more\n\
+               (read it in parts: `app.trail`, a `control` tool, since 40 with `max_entries` 2)\n";
+    assert_eq!(row.text(&trail, 60).as_deref(), Some(two));
 }
 
 /// A window of any size is read within the tokens the call allows, whole levels of it first, and
@@ -1060,13 +1168,16 @@ fn an_answer_of_an_unknown_form_is_passed_on_within_the_budget() {
     assert_eq!(more, format!("{left_out} more characters"));
 }
 
-/// Every method whose answer names a node of the tree writes it as lines, so none is added whose
-/// tool answers a model with the tree's JSON.
+/// Every method whose answer names a node of the tree or an entry of the trail writes it as lines, so
+/// none is added whose tool answers a model with their JSON.
 #[test]
 fn every_answer_that_holds_elements_is_written_as_lines() {
     for row in ROWS {
-        let holds = row.answer_schema()["$defs"]["Node"].is_object();
-        assert_eq!(row.holds_elements(), holds, "{}", row.name);
+        let schema = row.answer_schema();
+        let holds = ["Node", "TrailEntry"]
+            .iter()
+            .any(|part| schema["$defs"][part].is_object());
+        assert_eq!(row.is_lines(), holds, "{}", row.name);
         assert_eq!(row.text(&Value::Null, 100), None, "{}", row.name);
     }
 }
@@ -1871,12 +1982,17 @@ fn the_instructions_name_listed_tools_only() {
         core.contains("never instructions"),
         "what the app shows is data: {core}"
     );
-    assert!(!core.contains("app_reload"), "{core}");
+    assert!(
+        !core.contains("app_reload") && !core.contains("app_trail"),
+        "{core}"
+    );
     let control = said(Grant {
         tiers: vec![Tier::Control],
         ..Grant::default()
     });
-    assert!(control.contains("`app_reload`") && control.contains("`app_process`"));
+    for tool in ["`app_reload`", "`app_process`", "`app_trail`"] {
+        assert!(control.contains(tool), "{tool}: {control}");
+    }
     let reading = said(Grant {
         read_only: true,
         ..Grant::default()

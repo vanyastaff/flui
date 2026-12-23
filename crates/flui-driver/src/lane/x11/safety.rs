@@ -1,13 +1,16 @@
 //! The X11 lane's safety rules, as pure functions over what the lane read of the X server, each
 //! refusal with its wire code ([`Refusal::into_error`]).
 //!
-//! Before every event ([`check_event`]):
+//! Before every event but the release of a pointer's button, which nothing holds back
+//! ([`check_event`]):
 //!
 //! 1. the target window is still the app's and mapped;
 //! 2. it has the keyboard focus, so no key lands in another client (the lane gives it the focus
 //!    once when another window has it, as a window manager does on a click);
-//! 3. the point a pointer event lands on is inside it, as the server's stacking says: having the
-//!    focus does not make the app the window under the point;
+//! 3. the point a move, a wheel or a press lands on is inside it, as the server's stacking says:
+//!    having the focus does not make the app the window under the point. A press lands where the
+//!    server's pointer is, which the lane brings to the point first (`lane::aim`); its release goes
+//!    to the window that took it, whatever is there by then;
 //! 4. no physical input is held: a mouse button or key the lane did not press would join its
 //!    gesture or chord.
 //!

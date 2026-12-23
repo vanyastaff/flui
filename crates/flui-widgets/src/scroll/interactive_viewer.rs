@@ -131,6 +131,7 @@ use types::{EndCallback, StartCallback, UpdateCallback};
 use viewer_core::ViewerCore;
 
 use crate::{GestureAlternatives, TransformationController};
+use flui_view::handler::value_callback;
 
 /// One zoom step of a key, a double tap, a control or an assistive action:
 /// a factor of two.
@@ -382,34 +383,34 @@ impl InteractiveViewer {
 
     /// Called when a pan, pinch, trackpad or wheel-scale interaction begins.
     #[must_use]
+    #[track_caller]
     pub fn on_interaction_start<R: EventOutcome>(
         mut self,
         callback: impl Fn(&mut EventContext<'_>, InteractionStartDetails) -> R + 'static,
     ) -> Self {
-        self.on_interaction_start =
-            Some(Rc::new(move |ctx, details| callback(ctx, details).report()));
+        self.on_interaction_start = Some(value_callback(callback));
         self
     }
 
     /// Called on every applied (or attempted, if disabled) gesture update.
     #[must_use]
+    #[track_caller]
     pub fn on_interaction_update<R: EventOutcome>(
         mut self,
         callback: impl Fn(&mut EventContext<'_>, InteractionUpdateDetails) -> R + 'static,
     ) -> Self {
-        self.on_interaction_update =
-            Some(Rc::new(move |ctx, details| callback(ctx, details).report()));
+        self.on_interaction_update = Some(value_callback(callback));
         self
     }
 
     /// Called when a gesture interaction ends.
     #[must_use]
+    #[track_caller]
     pub fn on_interaction_end<R: EventOutcome>(
         mut self,
         callback: impl Fn(&mut EventContext<'_>, InteractionEndDetails) -> R + 'static,
     ) -> Self {
-        self.on_interaction_end =
-            Some(Rc::new(move |ctx, details| callback(ctx, details).report()));
+        self.on_interaction_end = Some(value_callback(callback));
         self
     }
 }

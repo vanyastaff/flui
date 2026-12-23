@@ -74,8 +74,9 @@ testing = ["flui-engine/testing", "flui-native/scripted", "flui-view/testing"]
 # The driver agent (ADR-0239) in an optimized build: a debug build always
 # carries it. It serves the app's windows only when the launch names an
 # endpoint (`flui_protocol::launch`); with none, nothing is created. The facade's
-# `driver` feature forwards here.
-driver = []
+# `driver` feature forwards here. It keeps the creation sites, by which an act's
+# answer names the lines that ran (ADR-0496).
+driver = ["flui-foundation/creation-site"]
 
 # The release ceiling (ADR-0398 §1): no `trace!` or `debug!` call site in a
 # build without debug assertions. The facade's `release-max-level-info`

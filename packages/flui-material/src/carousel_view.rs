@@ -15,13 +15,13 @@ use flui_sdk::widgets::{
     KeylineSnap, Positioned, Stack, WidgetState, WidgetStateProperty,
 };
 
-use crate::event_callback::{ValueCallback, value_callback};
 use crate::ink_well::InkWell;
 use crate::material::Material;
 use crate::ripple::StateLayerAlpha;
 use crate::shape::MaterialShape;
 use crate::theme::Theme;
 use crate::theme_data::ThemeData;
+use flui_sdk::view::handler::{ValueCallback, value_callback};
 use flui_sdk::widgets::__private::node::Description;
 
 /// M3's extra-large corner, the cards' radius.
@@ -162,6 +162,7 @@ impl CarouselView {
     /// Calls `callback` with the index of the card tapped or activated; with it every card is
     /// a button.
     #[must_use]
+    #[track_caller]
     pub fn on_tap<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, usize) -> R + 'static,
