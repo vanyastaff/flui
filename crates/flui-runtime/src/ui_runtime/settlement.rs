@@ -460,10 +460,10 @@ impl UiRuntime {
             // Telemetry: sampled AFTER the submit returns, never before
             // it -- a `Presented` verdict means the backend called
             // `output.present()`, and whatever pacing block that call carries
-            // happens inside it rather than after it (under the default
-            // `Fifo` mode the block is a wait for the next vsync on the
-            // Vulkan/Wayland path; the native AppKit backend returns from the
-            // present in ~42 µs — ADR-0353's per-backend facts. On the inline
+            // happens inside it rather than after it (a `Fifo` present waits for
+            // the next vsync while its swap chain is full, which a host that
+            // waits for room before the frame spares it, ADR-0495; the native
+            // AppKit backend returns from the present in ~42 µs, ADR-0353. On the inline
             // executor its turn runs synchronously inside `submit`, so the
             // call's own duration lands here either way). Sampling before the
             // call (as an

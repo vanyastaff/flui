@@ -50,6 +50,10 @@ pub(crate) struct SurfaceLease<S> {
     /// Who paces the target's surfaces: the target's word, read when the
     /// lease was made, and the same for every surface it holds.
     pacing: FramePacing,
+    /// Whether the host waits for the room of the surface's swap chains: its
+    /// display connection's word, which the instance the surfaces are made on
+    /// follows.
+    host_waits: bool,
 }
 
 impl<S> SurfaceLease<S> {
@@ -70,6 +74,12 @@ impl<S> SurfaceLease<S> {
     /// after the window retired its target presents as before.
     pub(crate) const fn pacing(&self) -> FramePacing {
         self.pacing
+    }
+
+    /// Whether the host waits for the room of the surface's swap chains before it
+    /// starts a frame ([`DisplayConnection::waits_for_room`](flui_platform::DisplayConnection::waits_for_room)).
+    pub(crate) const fn host_waits(&self) -> bool {
+        self.host_waits
     }
 
     /// The current surface, or `None` while [`SurfaceLease::release`] holds.
@@ -93,16 +103,20 @@ impl<S> SurfaceLease<S> {
     /// window) is required to have already called [`probe_target`] before
     /// it made `surface` — re-probing here would only duplicate that check.
     /// `pacing` is the target's
-    /// [`SurfaceTarget::frame_pacing`](flui_platform::SurfaceTarget::frame_pacing).
+    /// [`SurfaceTarget::frame_pacing`](flui_platform::SurfaceTarget::frame_pacing),
+    /// `host_waits` the display connection's
+    /// [`waits_for_room`](flui_platform::DisplayConnection::waits_for_room).
     pub(crate) fn from_parts(
         target: Arc<dyn WindowTarget>,
         surface: S,
         pacing: FramePacing,
+        host_waits: bool,
     ) -> Self {
         Self {
             surface: Some(surface),
             target,
             pacing,
+            host_waits,
         }
     }
 }
@@ -222,6 +236,7 @@ mod tests {
                 target,
                 RecordingSurface(Arc::clone(&log)),
                 FramePacing::Display,
+                false,
             ),
             log,
         )

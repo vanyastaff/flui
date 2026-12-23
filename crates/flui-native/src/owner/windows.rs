@@ -32,6 +32,7 @@ pub(crate) mod deadline_wait;
 #[cfg(test)]
 mod modal_frame_tests;
 pub(crate) mod modal_loop;
+pub(crate) mod room;
 #[cfg(feature = "single-instance")]
 pub(crate) mod single_instance;
 /// A build without the `single-instance` feature serves no pipe: the first
@@ -71,9 +72,10 @@ use flui_platform::CursorError;
 use flui_platform::text::store::TextStoreHost;
 use flui_platform::transfer::data::DragTransport;
 use flui_platform::transfer::drag::PlatformDragSource;
+use smallvec::SmallVec;
 use windows::{
     Win32::{
-        Foundation::{HWND, LPARAM, LRESULT, WPARAM},
+        Foundation::{HANDLE, HWND, LPARAM, LRESULT, WPARAM},
         Graphics::Gdi::HBRUSH,
         System::LibraryLoader::GetModuleHandleW,
         UI::{
@@ -82,7 +84,7 @@ use windows::{
                 CS_OWNDC, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
                 HCURSOR, HWND_MESSAGE, IDC_ARROW, LoadCursorW, MSG, PM_REMOVE, PeekMessageW,
                 PostQuitMessage, RegisterClassW, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE,
-                WM_QUIT, WNDCLASSW,
+                WM_PAINT, WM_QUIT, WNDCLASSW,
             },
         },
     },
@@ -90,6 +92,7 @@ use windows::{
 };
 
 use crate::owner::app_delivery::AppDelivery;
+use crate::owner::frame_hold::{FrameHold, deadline_wake};
 use crate::owner::notices::{NoticeChannel, StaleOnWake};
 use crate::owner::panic_boundary::{self, AfterPanic};
 pub(crate) use crate::owner::wake_deadline::FrameCount;
@@ -103,6 +106,7 @@ use com_apartment::ComApartment;
 use deadline_wait::{DeadlineWait, Woken};
 use flui_platform::{DisplayId, DisplaySnapshot};
 pub(crate) use modal_loop::ModalLoops;
+use room::{HeldPaint, HeldPaintList, HeldPaints};
 pub(crate) use window_table::{WindowDpi, WindowScale, WindowTable};
 
 /// The name of FLUI's window class, which every window the host opens has.
@@ -156,6 +160,10 @@ pub(crate) struct WindowClass {
     /// tells after each message ([`ModalLoops::ran`]); the host's table starts
     /// it empty.
     pub(crate) modal_loops: Rc<ModalLoops>,
+    /// The paints the thread's main loop hides from the system, which the
+    /// class's procedure gives back before each message; the host's table
+    /// starts it empty.
+    pub(crate) held_paints: Rc<HeldPaints>,
 }
 
 thread_local! {
@@ -215,6 +223,13 @@ fn registered_class<T>(part: impl FnOnce(&WindowClass) -> T) -> Option<T> {
 /// no owner of that host opened on.
 pub(crate) fn thread_modal_loops() -> Option<Rc<ModalLoops>> {
     registered_class(|class| Rc::clone(&class.modal_loops))
+}
+
+/// The paints the main loop of this thread hides from the system, as FLUI's
+/// window class on it keeps them; none on a thread no owner of the class's host
+/// opened on.
+fn thread_held_paints() -> Rc<HeldPaints> {
+    registered_class(|class| Rc::clone(&class.held_paints)).unwrap_or_default()
 }
 
 /// What the input of FLUI's window class on this thread tells the other
@@ -473,6 +488,14 @@ impl host::Drag<WindowsLoop> for WindowsLoop {
     }
 }
 
+/// What the main loop found as it looked for the thread's next message.
+enum NextMessage {
+    /// One to dispatch.
+    Taken,
+    /// None but these paints, whose windows' swap chains have no room.
+    None(HeldPaintList),
+}
+
 /// The windows of FLUI's class, which the window feature opens and keeps
 /// (ADR-0151 §10).
 ///
@@ -490,6 +513,20 @@ pub(crate) trait ClassWindows: OpenWindows + std::fmt::Debug {
     /// Paints every window with an invalid region now, as the main loop would
     /// while a modal loop stands in for it.
     fn paint_invalid(&self);
+
+    /// The paint of `hwnd`, which the system asks for, where the window's swap
+    /// chain has no room for the frame it starts; `None` where the frame may
+    /// start. A set that opens no window has none.
+    fn paint_without_room(&self, _hwnd: HWND) -> Option<HeldPaint> {
+        None
+    }
+
+    /// When the first window's frame can start, if every window were asked for
+    /// one now and `held` are those that wait: at once for a window with none
+    /// waiting. `None` with no window.
+    fn first_frame_hold(&self, _held: &[HeldPaint]) -> Option<FrameHold> {
+        None
+    }
 
     /// Whether any window is shown: a launch another process forwarded that
     /// opens nothing asks an application that shows none to reopen.
@@ -744,6 +781,11 @@ unsafe fn dispatch_window_message<H: WindowsHost>(
     // A clone of the class: a hook's message may open or close windows, and
     // nothing of the thread's class stays borrowed while it runs.
     let class = window_class::<H>();
+    if let Some(class) = &class {
+        // A message sent to the thread while its loop looks for the next one: what
+        // it runs may be a loop, which paints what the system asks of it.
+        class.held_paints.release();
+    }
     let answered = class
         .iter()
         .flat_map(|class| class.hooks.iter())
@@ -1246,90 +1288,114 @@ impl WindowsLoop {
         let wait = DeadlineWait::new();
         let frame_count = || frames.as_ref().map_or(0, FrameCount::get);
 
-        // SAFETY: `msg` is a stack-local, default-initialized `MSG` that
-        // outlives every call here. `&raw mut msg` is the only pointer
-        // `PeekMessageW` writes through, and `TranslateMessage`/
-        // `DispatchMessageW` read `&raw const msg` only after the peek
-        // reported a filled message. No pointer into `msg` is held across a
-        // call, so the re-entrancy below cannot alias it.
-        // `wake` and `wait` own the handles waited on and outlive every native
-        // wait, including reentrant shutdown; no handle closes while waiting.
-        // The loop runs on the thread that created this
-        // platform's windows, so every peek, wait and dispatch addresses that
-        // thread's queue, and `DispatchMessageW` (like `PeekMessageW`, which
-        // delivers sent messages) re-enters `window_proc`
-        // on it. The deadline hook is safe code, called with no borrow of
-        // `msg` and no platform lock held, so it may re-enter the platform
-        // (close windows, replace itself, request quit) without violating
-        // either invariant.
-        unsafe {
-            let mut msg = MSG::default();
+        let paints = thread_held_paints();
+        let mut msg = MSG::default();
 
-            loop {
-                if let Some(source) = &preferences {
-                    source.retry_if_due();
-                }
-                // An admitted due wake is delivery debt. Actuate it before
-                // querying user code, which may abandon a late deadline.
-                // A platform that quit asks for no frame: the deadline was the
-                // run's handler's, and the run is ending (its next answer is
-                // none, which forgets the delivery).
-                if deadline.take_due(web_time::Instant::now(), frame_count())
-                    && self.owner_control.signal.accepting()
-                    && self.app.is_bound_here()
-                {
-                    self.windows.redraw_for_deadline();
-                }
-                // A due turn deadline is the owner's turn, window or not,
-                // and asks no window for a frame.
-                if turn_deadline.take_due(web_time::Instant::now())
-                    && self.owner_control.signal.accepting()
-                {
-                    let _ = self.owner_control.signal.wake();
-                }
-
-                // Drain native input/paint/quit before another idle query.
-                // Peek also services sent messages, so never follow a timed
-                // wake with an unconditional GetMessage that might re-park.
-                if PeekMessageW(&raw mut msg, None, 0, 0, PM_REMOVE).as_bool() {
-                    if msg.message == WM_QUIT {
-                        break;
-                    }
-                    let _ = TranslateMessage(&raw const msg);
-                    DispatchMessageW(&raw const msg);
-                    continue;
-                }
-
-                // The handler is asked with no borrow of `msg` and no lock
-                // held: it may close windows or quit before it answers.
-                let armed = deadline.arm(self.query_wake_deadline(), frame_count());
-                let turn_armed = turn_deadline.arm(self.query_turn_deadline());
-
-                let next_deadline = armed
-                    .into_iter()
-                    .chain(turn_armed)
-                    .chain(
-                        preferences
-                            .as_ref()
-                            .and_then(|source| source.retry_deadline()),
-                    )
-                    .min();
-                match wait.wait(wake.handle(), next_deadline) {
-                    Ok(Woken::Owner) => self.owner_control.drive_fallback(),
-                    // The next turn takes the message, or the deadline once
-                    // it is due.
-                    Ok(Woken::Message | Woken::Deadline) => {}
-                    Err(error) => {
-                        return Err(PlatformError::EventLoop {
-                            message: error.to_string(),
-                        });
-                    }
-                }
+        loop {
+            if let Some(source) = &preferences {
+                source.retry_if_due();
+            }
+            // An admitted due wake is delivery debt. Actuate it before
+            // querying user code, which may abandon a late deadline.
+            // A platform that quit asks for no frame: the deadline was the
+            // run's handler's, and the run is ending (its next answer is
+            // none, which forgets the delivery).
+            if deadline.take_due(web_time::Instant::now(), frame_count())
+                && self.owner_control.signal.accepting()
+                && self.app.is_bound_here()
+            {
+                self.windows.redraw_for_deadline();
+            }
+            // A due turn deadline is the owner's turn, window or not,
+            // and asks no window for a frame.
+            if turn_deadline.take_due(web_time::Instant::now())
+                && self.owner_control.signal.accepting()
+            {
+                let _ = self.owner_control.signal.wake();
             }
 
-            tracing::info!(code = msg.wParam.0, "the message loop exited");
+            // Drain native input/paint/quit before another idle query.
+            let without_room = match self.next_message(&paints, &mut msg) {
+                NextMessage::None(without_room) => without_room,
+                NextMessage::Taken if msg.message == WM_QUIT => break,
+                NextMessage::Taken => {
+                    // SAFETY: `msg` is the message just taken off this thread's queue,
+                    // a live local both calls only read: the procedure they re-enter
+                    // is handed its fields, and no pointer into it.
+                    unsafe {
+                        let _ = TranslateMessage(&raw const msg);
+                        DispatchMessageW(&raw const msg);
+                    }
+                    continue;
+                }
+            };
+
+            // The handler is asked with no lock held and no paint hidden: it may
+            // close windows, quit or run a loop of its own before it answers.
+            let armed = deadline.arm(self.query_wake_deadline(), frame_count());
+            let turn_armed = turn_deadline.arm(self.query_turn_deadline());
+
+            paints.hold_again(without_room);
+            let held = paints.held();
+            // A deadline is served by a frame, so it wakes the loop once a
+            // window can start one.
+            let first = armed.and_then(|_| self.windows.first_frame_hold(&held));
+            let next_deadline = deadline_wake(armed, first)
+                .into_iter()
+                .chain(turn_armed)
+                .chain(held.iter().map(HeldPaint::until))
+                .chain(
+                    preferences
+                        .as_ref()
+                        .and_then(|source| source.retry_deadline()),
+                )
+                .min();
+            let signals: SmallVec<[HANDLE; 4]> = held.iter().map(HeldPaint::signal).collect();
+            // `wake`, `wait` and `held` own the handles waited on and outlive every
+            // native wait, including reentrant shutdown.
+            let woken = wait.wait(wake.handle(), &signals, next_deadline);
+            if let Ok(Woken::Signal(place)) = woken {
+                held[place].took();
+            }
+            paints.release();
+            match woken {
+                Ok(Woken::Owner) => self.owner_control.drive_fallback(),
+                // The next turn takes the message, the paint that has room, or
+                // the deadline once it is due.
+                Ok(Woken::Signal(_) | Woken::Message | Woken::Deadline) => {}
+                Err(error) => {
+                    return Err(PlatformError::EventLoop {
+                        message: error.to_string(),
+                    });
+                }
+            }
         }
+
+        tracing::info!(code = msg.wParam.0, "the message loop exited");
         Ok(())
+    }
+
+    /// Take the next message of the thread's queue into `msg`. A paint without
+    /// room is hidden while the messages behind it are looked for, the paints of
+    /// other windows among them, and given back before this returns.
+    fn next_message(&self, paints: &HeldPaints, msg: &mut MSG) -> NextMessage {
+        loop {
+            // SAFETY: `msg` is live and written by this call alone. The peek
+            // addresses the queue of the thread that created this platform's
+            // windows, and delivers the messages sent to them, which re-enter
+            // `window_proc` with nothing of the platform borrowed. It never waits.
+            if !unsafe { PeekMessageW(&raw mut *msg, None, 0, 0, PM_REMOVE) }.as_bool() {
+                return NextMessage::None(paints.release());
+            }
+            if msg.message == WM_PAINT
+                && let Some(paint) = self.windows.paint_without_room(msg.hwnd)
+                && paints.hold(paint)
+            {
+                continue;
+            }
+            paints.release();
+            return NextMessage::Taken;
+        }
     }
 
     /// Ask the application's handler for its wake deadline. `None` when it

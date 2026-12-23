@@ -26,7 +26,9 @@
 //!   declined, failed or panicked) with none before it on its way, or one of a
 //!   driver whose presents the server does not name (`presented`).
 //!
-//! No window manager is left waiting. A present the server has not completed
+//! No window manager is left waiting. The frame it waits for starts whatever
+//! the swap chain still holds ([`ResizeSync::awaits_frame`]): drawn at another
+//! size, it presents to a chain of its own. A present the server has not completed
 //! within [`SHOWN_LIMIT`] is answered then (a window that no screen shows is
 //! completed once a second), and later frames are answered as they are handed
 //! over until the server completes one again. A request that comes before the
@@ -255,6 +257,11 @@ impl ResizeSync {
             }
             None => self.answer_once_shown(request, on_its_way, now),
         }
+    }
+
+    /// Whether a request waits for the window's next frame to start.
+    pub(crate) const fn awaits_frame(&self) -> bool {
+        matches!(self.owed, Some(Owed::ByFrame(_)))
     }
 
     /// The window is about to deliver a frame, which answers the request owed.
@@ -689,6 +696,28 @@ mod tests {
             }
             assert_eq!(written, *expected, "{case}");
         }
+    }
+
+    /// A request waits for the window's next frame from the read that asks for
+    /// one until the frame begins; one the read answers without a frame waits
+    /// for none.
+    #[test]
+    fn a_request_awaits_the_frame_that_repaints_for_it() {
+        let now = Instant::now();
+        let mut sync = ResizeSync::default();
+        sync.request(request(4, false));
+        sync.configured();
+        assert!(!sync.awaits_frame(), "the window has not read it");
+        let _ = sync.read(true, None, now);
+        assert!(sync.awaits_frame());
+        let (frame, _) = sync.frame_begins(false);
+        assert!(!sync.awaits_frame(), "it began");
+        let _ = sync.frame_ends(frame, None, now);
+
+        sync.request(request(5, false));
+        sync.configured();
+        let _ = sync.read(false, None, now);
+        assert!(!sync.awaits_frame(), "nothing to repaint");
     }
 
     /// Under a window manager that synchronises frames, the extended counter
