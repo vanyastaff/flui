@@ -1,3 +1,9 @@
+### Added
+
+- **`flui-rendering`**: `PipelineCell::insert` and `PipelineCell::insert_child_render_object` insert
+  a render object through the shared cell. When the insertion panics, the refused render object is
+  dropped once the cell is free again, so its destructor may read the pipeline.
+
 ### Changed
 
 - **`flui-rendering`**: `PipelineOwner::insert_child_render_object` takes a render object of either
@@ -23,7 +29,14 @@
 - **`flui-rendering`**: a child whose insertion unwinds, from its `attach` or from the host's
   visual-update callback, leaves the tree before the panic goes on; it stayed under its parent with
   an id nobody held.
-- **`flui-rendering`**: `remove_render_object` finishes when a render object's `detach` or its
-  parent data's cleanup panics: every node of the subtree is detached and leaves the tree, and the
-  first panic is raised afterwards. It used to stop at the panic and leave the subtree in the tree,
-  half detached.
+- **`flui-rendering`**: `remove_render_object` finishes when a render object's `detach`, its
+  destructor or its parent data's cleanup panics: every node of the subtree is detached and leaves
+  the tree, and the first panic is raised afterwards. It used to stop at the panic and leave the
+  subtree in the tree, half detached.
+- **`flui-rendering`**: `PipelineCell::with_batched_removals` closes its batch when the closure
+  panics, so a parent that lost children lays out again; the batch stayed open until the next
+  layout.
+- **`flui-view`**: a render object that panics while its element unmounts, in `detach` or in its
+  destructor, is one recovered `UnmountRenderObject` panic of that element, and the element leaves
+  whole. The panic used to go through the unmount and leave the element in the tree with no render
+  object behind its id.

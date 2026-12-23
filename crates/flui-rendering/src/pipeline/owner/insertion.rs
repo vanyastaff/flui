@@ -9,6 +9,7 @@ use crate::storage::RenderNode;
 use crate::traits::RenderObject;
 
 use super::PipelineOwner;
+use super::removed_nodes::RemovedNodes;
 
 impl PipelineOwner {
     /// Inserts a render object with no parent and queues it for layout, for
@@ -66,7 +67,8 @@ impl PipelineOwner {
         P: Protocol,
         RenderNode: From<Box<dyn RenderObject<P>>>,
     {
-        self.insert_child_node(parent_id, render_object.into())
+        self.try_insert_child_node(parent_id, render_object.into())
+            .unwrap_or_else(|removed| removed.refuse())
     }
 
     /// Inserts a raw `RenderNode` directly into the tree, with no parent.
@@ -78,19 +80,55 @@ impl PipelineOwner {
     ///
     /// The `RenderId` of the inserted node.
     pub fn insert_render_node(&mut self, node: RenderNode) -> RenderId {
+        self.try_insert_node(node)
+            .unwrap_or_else(|removed| removed.refuse())
+    }
+
+    /// [`Self::insert_render_node`], which hands the node of a refused
+    /// insertion back undropped.
+    pub(super) fn try_insert_node(&mut self, node: RenderNode) -> Result<RenderId, RemovedNodes> {
         let id = self.render_tree.insert(node);
+        let woke = self.queue_parentless(id);
+        self.finish_insertion(id, woke)
+    }
+
+    /// Queues the parentless node `id` for layout, for compositing bits and
+    /// for its first paint. Returns whether the host is owed a wake.
+    fn queue_parentless(&mut self, id: RenderId) -> bool {
         let depth = self.render_tree.depth(id).unwrap_or(0) as usize;
         let mut woke = self.scheduler.commit_node_needing_layout(id, depth);
         woke |= self
             .scheduler
             .commit_needs_compositing_bits_update(&self.render_tree, id);
         woke |= self.scheduler.commit_initial_paint(id, depth);
-        self.finish_insertion(id, woke);
-        id
+        woke
     }
 
-    fn insert_child_node(&mut self, parent_id: RenderId, node: RenderNode) -> Option<RenderId> {
-        let child_id = self.render_tree.insert_child(parent_id, node)?;
+    /// Queues `id`, which is becoming the root, when it was never laid out: a
+    /// child that lost its parent before the parent's layout reached it has
+    /// no entry of its own.
+    pub(super) fn queue_new_root(&mut self, id: RenderId) {
+        if self
+            .render_tree
+            .get(id)
+            .is_some_and(RenderNode::needs_layout)
+            && self.render_tree.parent(id).is_none()
+            && self.queue_parentless(id)
+        {
+            self.scheduler.notify_visual_update();
+        }
+    }
+
+    /// [`Self::insert_child_render_object`] for a node, which hands the node of
+    /// a refused insertion back undropped.
+    pub(super) fn try_insert_child_node(
+        &mut self,
+        parent_id: RenderId,
+        node: RenderNode,
+    ) -> Result<Option<RenderId>, RemovedNodes> {
+        let Some(child_id) = self.render_tree.insert_child(parent_id, node) else {
+            return Ok(None);
+        };
         let mut woke =
             self.scheduler
                 .commit_needs_layout(&mut self.render_tree, parent_id, &mut |visited| {
@@ -110,31 +148,33 @@ impl PipelineOwner {
                 .scheduler
                 .commit_node_needing_semantics(parent_id, parent_depth);
         }
-        self.finish_insertion(child_id, woke);
-        Some(child_id)
+        self.finish_insertion(child_id, woke).map(Some)
     }
 
     /// Runs the code of others an insertion owes the node `id`, once every
     /// mark of the insertion is committed: its `attach`, then, when `woke`,
     /// the visual-update callback.
     ///
-    /// A panic of either removes the node before it resumes: the insertion
-    /// unwinds before returning `id`, so nobody could remove it later. The
-    /// parent of a removed child stays marked, so its wake is delivered even
-    /// then; a node with no parent takes its marks with it.
-    fn finish_insertion(&mut self, id: RenderId, woke: bool) {
+    /// A panic of either takes the node back out: the insertion unwinds before
+    /// returning `id`, so nobody could remove it later. The caller destroys
+    /// the node, outside the borrow of this owner where it has one, and
+    /// resumes the panic ([`RemovedNodes::refuse`]). The wake is delivered
+    /// even then: the parent of the child stays marked, and a mark may have
+    /// resumed a layout that waited for its text, whose own wake it took.
+    fn finish_insertion(&mut self, id: RenderId, woke: bool) -> Result<RenderId, RemovedNodes> {
         let mut first = FirstPanic::new();
         first.contain(|| self.bootstrap_repaint_boundary_flag(id));
         first.contain(|| self.attach_inserted_node(id));
-        if woke && (!first.is_held() || self.render_tree.parent(id).is_some()) {
+        if woke {
             first.contain(|| self.scheduler.notify_visual_update());
         }
-        if first.is_held() {
-            first.contain(|| {
-                let _ = self.remove_render_object(id);
-            });
-            first.resume();
+        if !first.is_held() {
+            return Ok(id);
         }
+        let mut removed = self.take_removed_render_object(id);
+        first.absorb(std::mem::take(&mut removed.failure));
+        removed.failure = first;
+        Err(removed)
     }
 
     /// Sets the root render object and marks it as needing layout.
@@ -323,7 +363,8 @@ mod tests {
     /// An insertion whose `attach` panics leaves no node behind, since it unwinds before it
     /// returns the id, and none when the node's `detach` panics too as it is taken back out. The
     /// parent of the child that did not enter is still marked, queued and woken for, and it lays
-    /// out as before; a node with no parent leaves no mark either.
+    /// out as before; a node with no parent leaves no mark. The host is woken either way: the marks
+    /// may have resumed a layout that waited for its text.
     #[test]
     fn an_insertion_whose_attach_panics_leaves_no_node() {
         type Insertion = fn(&mut PipelineOwner, RenderId);
@@ -412,8 +453,8 @@ mod tests {
                     owner.scheduler.has_layout_queued(parent),
                     wakes.load(std::sync::atomic::Ordering::Relaxed),
                 ),
-                (has_parent, has_parent, has_parent, usize::from(has_parent)),
-                "{name}: the parent's marks, its queue entry and its wake"
+                (has_parent, has_parent, has_parent, 1),
+                "{name}: the parent's marks, its queue entry and the wake"
             );
             if !has_parent {
                 assert_eq!(owner.dirty_node_count(), 0, "{name}: no mark is left");

@@ -39,9 +39,18 @@ impl RemovedNodes {
             mut nodes,
             mut failure,
         } = self;
-        // `clear` drops every node even when one panics.
-        failure.contain(|| nodes.clear());
+        // One at a time: two destructors that panic in one unwind abort.
+        for node in nodes.drain(..) {
+            failure.retire(node);
+        }
         failure.resume();
         nodes
+    }
+
+    /// Destroys the node of a refused insertion and resumes the panic that
+    /// refused it.
+    pub(super) fn refuse(self) -> ! {
+        let _ = self.destroy();
+        unreachable!("BUG: a refused insertion holds the panic that refused it")
     }
 }

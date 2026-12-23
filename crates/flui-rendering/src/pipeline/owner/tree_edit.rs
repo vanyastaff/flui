@@ -6,6 +6,7 @@
 //! creation site change only through these operations, so no edit can be made
 //! without its dirty marks.
 
+use flui_foundation::panic::FirstPanic;
 use flui_foundation::{CreationSite, RenderId};
 
 use crate::{
@@ -189,16 +190,32 @@ impl PipelineOwner {
     /// the nodes leave the tree, and the caller destroys them, outside the
     /// borrow of this owner where it has one.
     pub(super) fn take_removed_render_object(&mut self, id: RenderId) -> RemovedNodes {
+        if self.teardown_takes(id) {
+            return RemovedNodes::default();
+        }
+        let mut removed = self.start_removal();
+        self.remove_into(id, &mut removed);
+        removed
+    }
+
+    /// A removal that has taken nothing yet, in the kept buffer.
+    pub(super) fn start_removal(&mut self) -> RemovedNodes {
+        RemovedNodes {
+            nodes: std::mem::take(&mut self.removed_nodes),
+            failure: FirstPanic::new(),
+        }
+    }
+
+    /// [`take_removed_render_object`](Self::take_removed_render_object) for
+    /// one more subtree of the same removal.
+    pub(super) fn remove_into(&mut self, id: RenderId, removed: &mut RemovedNodes) {
         debug_assert!(
             !self.scheduler.is_laying_out() && !self.scheduler.is_painting(),
             "remove_render_object during an active layout/paint phase — \
              the walks hold borrows into the slab; defer removal to \
              between-frame work",
         );
-        let mut removed = RemovedNodes::default();
-        if self.teardown_takes(id) {
-            return removed;
-        }
+        let taken_before = removed.count();
         let former_parent = self.render_tree.parent(id);
         let batched = former_parent.is_some() && former_parent == self.removal_batch.parent;
         let edge = if batched {
@@ -207,8 +224,7 @@ impl PipelineOwner {
             ParentEdge::Detach
         };
 
-        removed.nodes = std::mem::take(&mut self.removed_nodes);
-        if let Some(parent_id) = self.take_render_subtree(id, edge, &mut removed) {
+        if let Some(parent_id) = self.take_render_subtree(id, edge, removed) {
             if batched {
                 self.removal_batch.stale = true;
             } else {
@@ -218,12 +234,11 @@ impl PipelineOwner {
                     .contain(|| self.note_render_child_membership_changed(parent_id));
             }
         }
-        tracing::debug!(
-            ?id,
-            count = removed.count(),
-            "remove_render_object: subtree disposed"
-        );
-        removed
+        let count = removed.count() - taken_before;
+        // So is a subscriber's.
+        removed.failure.contain(|| {
+            tracing::debug!(?id, count, "remove_render_object: subtree disposed");
+        });
     }
 
     /// Keeps `room`, the emptied buffer of a removal, for the next one.
@@ -254,26 +269,16 @@ impl PipelineOwner {
         }
     }
 
-    /// Closes the innermost scope of the open removal batch; closing the last
-    /// one compacts the batch's parent's child list.
-    pub(crate) fn end_removal_batch(&mut self) {
-        self.removal_batch.depth = self.removal_batch.depth.saturating_sub(1);
-        if self.removal_batch.depth == 0 {
-            self.close_removal_batch();
-        }
-    }
-
-    /// Closes the removal batch still open, if any, and compacts what it left.
-    ///
-    /// A batch whose end never ran (its scope unwound before the end) leaves
-    /// stale ids in its parent's list; the layout pass calls this first, so
-    /// no frame walks a list that names a removed node.
-    ///
-    /// The compaction drops the removed ids from the parent's list in one
+    /// Closes the innermost scope of the open removal batch. Closing the last
+    /// one drops the removed ids from the batch's parent's child list in one
     /// pass and marks the parent as
     /// [`remove_render_object`](Self::remove_render_object) marks one: `k`
     /// removals from a parent of `n` children cost `O(n + k)`, not `O(k·n)`.
-    pub(super) fn close_removal_batch(&mut self) {
+    pub(crate) fn end_removal_batch(&mut self) {
+        self.removal_batch.depth = self.removal_batch.depth.saturating_sub(1);
+        if self.removal_batch.depth > 0 {
+            return;
+        }
         let batch = std::mem::take(&mut self.removal_batch);
         // A parent removed later in the batch went with its list.
         if batch.stale

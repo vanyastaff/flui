@@ -3,7 +3,11 @@ use flui_objects::{RenderColoredBox, RenderPadding, RenderSliverToBoxAdapter, Re
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::protocol::{BoxProtocol, SliverProtocol};
 use flui_rendering::testing::SceneHost;
-use flui_rendering::{pipeline::PipelineOwner, storage::RenderNode, testing::raw_tree};
+use flui_rendering::{
+    pipeline::{PipelineCell, PipelineOwner},
+    storage::RenderNode,
+    testing::raw_tree,
+};
 
 fn clear_node_dirty_flags(owner: &mut PipelineOwner, id: flui_foundation::RenderId) {
     assert!(owner.render_tree().contains(id), "inserted render node");
@@ -122,6 +126,102 @@ fn an_insertion_whose_wake_panics_leaves_no_node() {
         scene.run_frame(&mut owner).expect("the root alone");
         assert!(!owner.has_dirty_nodes(), "the frame served what was queued");
     }
+}
+
+/// A box whose `attach` panics and whose destructor reads the pipeline it was inserted into.
+#[derive(Debug)]
+struct ReadsPipelineOnDrop {
+    pipeline: PipelineCell,
+    nodes_seen: std::rc::Rc<std::cell::Cell<Option<usize>>>,
+}
+
+impl flui_foundation::inspect::Inspect for ReadsPipelineOnDrop {
+    fn kind(&self) -> &'static str {
+        "ReadsPipelineOnDrop"
+    }
+
+    fn inspect(&self, _: &mut flui_foundation::inspect::Fields<'_>) {}
+}
+
+impl flui_rendering::traits::RenderBox for ReadsPipelineOnDrop {
+    type Arity = flui_foundation::Leaf;
+    type ParentData = flui_rendering::parent_data::BoxParentData;
+
+    fn perform_layout(
+        &mut self,
+        ctx: &mut flui_rendering::context::BoxLayoutContext<'_, Self::Arity, Self::ParentData>,
+    ) -> flui_rendering::RenderResult<Size> {
+        Ok(ctx.constraints().smallest())
+    }
+
+    fn attach(&mut self, _: flui_rendering::pipeline::LocalRenderInvalidationHandle) {
+        panic!("attach refuses");
+    }
+}
+
+impl Drop for ReadsPipelineOnDrop {
+    fn drop(&mut self) {
+        self.nodes_seen
+            .set(Some(self.pipeline.with(|owner| owner.render_tree().len())));
+    }
+}
+
+/// The render object of an insertion through the cell that panics is dropped once the cell is
+/// free again, so its destructor reads the pipeline, which no longer holds it.
+#[test]
+fn a_refused_insertion_through_the_cell_drops_its_object_outside_the_borrow() {
+    for under_parent in [true, false] {
+        let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+        let root = owner.set_root_render_object(Box::new(RenderPadding::new(EdgeInsets::all(4.0))));
+        let pipeline = PipelineCell::new(owner);
+        let nodes_seen = std::rc::Rc::default();
+        let object = Box::new(ReadsPipelineOnDrop {
+            pipeline: pipeline.clone(),
+            nodes_seen: std::rc::Rc::clone(&nodes_seen),
+        });
+
+        let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if under_parent {
+                let _ = pipeline.insert_child_render_object::<BoxProtocol>(root, object);
+            } else {
+                let _ = pipeline.insert::<BoxProtocol>(object);
+            }
+        }))
+        .expect_err("the panic of `attach` goes on");
+
+        assert_eq!(
+            flui_foundation::panic::payload_text(payload.as_ref()),
+            Some("attach refuses")
+        );
+        assert_eq!(nodes_seen.get(), Some(1), "only the root is in the tree");
+    }
+}
+
+/// A child whose parent lets it go before their first layout has no queue entry of its own;
+/// making it the root queues it, so the next frame lays it out at the root constraints.
+#[test]
+fn a_child_never_laid_out_is_laid_out_once_it_becomes_the_root() {
+    let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+    let first = owner.set_root_render_object(Box::new(RenderPadding::new(EdgeInsets::all(4.0))));
+    owner.set_root_constraints(Some(BoxConstraints::tight(Size::new(100.0, 100.0))));
+    let child = owner
+        .insert_child_render_object::<BoxProtocol>(
+            first,
+            Box::new(RenderColoredBox::red(10.0, 10.0)),
+        )
+        .expect("the root is live");
+    owner.set_render_children(first, &[]);
+
+    owner.set_root_id(Some(child));
+    assert_eq!(owner.remove_render_object(first), 1);
+
+    assert_eq!(owner.queued_for_layout(), [child]);
+    SceneHost::new()
+        .run_frame(&mut owner)
+        .expect("the new root's frame");
+    let node = owner.render_tree().get(child).expect("the root is live");
+    assert!(!node.needs_layout());
+    assert_eq!(node.size(), Some(Size::new(100.0, 100.0)));
 }
 
 /// A root over two holders, `left` with two children and `right` with one,

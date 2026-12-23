@@ -408,6 +408,7 @@ enum Hook {
     ParentData,
     Detach,
     Wake,
+    Event,
     Destructor,
 }
 
@@ -421,7 +422,7 @@ struct HookLog {
 impl HookLog {
     fn run(&self, hook: Hook, node: &'static str) {
         self.ran.borrow_mut().push((hook, node));
-        if self.failing.contains(&hook) && !std::thread::panicking() {
+        if self.failing.contains(&hook) {
             std::panic::panic_any(hook);
         }
     }
@@ -469,16 +470,7 @@ impl flui_rendering::traits::RenderBox for HookedBox {
 
 impl Drop for HookedBox {
     fn drop(&mut self) {
-        // One of two destructors panics: a second one during the unwind of
-        // the first aborts, as in std (ADR-0281).
-        if self.name == "inner" {
-            self.hooks.run(Hook::Destructor, self.name);
-        } else {
-            self.hooks
-                .ran
-                .borrow_mut()
-                .push((Hook::Destructor, self.name));
-        }
+        self.hooks.run(Hook::Destructor, self.name);
     }
 }
 
@@ -491,6 +483,28 @@ impl flui_rendering::parent_data::ParentData for HookedParentData {
     }
 }
 
+/// A subscriber that panics at the event a removal reports itself with.
+struct FailsOnEvent;
+
+impl tracing::Subscriber for FailsOnEvent {
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        metadata.target().ends_with("tree_edit")
+    }
+    fn max_level_hint(&self) -> Option<tracing::level_filters::LevelFilter> {
+        Some(tracing::level_filters::LevelFilter::DEBUG)
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, _: &tracing::Event<'_>) {
+        std::panic::panic_any(Hook::Event);
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
 /// A removal runs every hook it owes whichever of them panics, takes the whole
 /// subtree out of the tree and the queues, marks the parent it left, and
 /// raises the first of the panics once that is done.
@@ -500,7 +514,13 @@ fn a_removal_finishes_past_every_hook_that_panics() {
     use flui_rendering::constraints::BoxConstraints;
     use flui_rendering::pipeline::PipelineCell;
 
-    let every = vec![Hook::ParentData, Hook::Detach, Hook::Wake, Hook::Destructor];
+    let every = vec![
+        Hook::ParentData,
+        Hook::Detach,
+        Hook::Wake,
+        Hook::Event,
+        Hook::Destructor,
+    ];
     let mut rows: Vec<(Vec<Hook>, Hook)> = every.iter().map(|&hook| (vec![hook], hook)).collect();
     rows.push((vec![Hook::Detach, Hook::Wake], Hook::Detach));
     rows.push((every, Hook::ParentData));
@@ -546,12 +566,24 @@ fn a_removal_finishes_past_every_hook_that_panics() {
             });
 
             let cell = PipelineCell::new(owner);
-            let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let remove = || {
                 if through_cell {
                     cell.remove_render_object(outer)
                 } else {
                     cell.with_mut(|owner| owner.remove_render_object(outer))
                 }
+            };
+            let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                if !failing.contains(&Hook::Event) {
+                    return remove();
+                }
+                // A second dispatcher keeps the event's interest from being cached against
+                // another thread's empty default.
+                let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+                tracing::subscriber::with_default(FailsOnEvent, || {
+                    tracing::callsite::rebuild_interest_cache();
+                    remove()
+                })
             }))
             .expect_err("the panic goes on");
 

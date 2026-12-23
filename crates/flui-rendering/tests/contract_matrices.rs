@@ -9,6 +9,7 @@ fn layout_failure_matrix() {
         ("layout_poison::permanent_structural_failure_is_poisoned_after_bounded_retries", crate::layout_poison::permanent_structural_failure_is_poisoned_after_bounded_retries),
         ("layout_poison::fresh_invalidation_lifts_poison_and_layout_recovers", crate::layout_poison::fresh_invalidation_lifts_poison_and_layout_recovers),
         ("layout_poison::a_reassemble_lifts_poison_and_layout_recovers", crate::layout_poison::a_reassemble_lifts_poison_and_layout_recovers),
+        ("layout_poison::a_child_inserted_under_a_poisoned_node_lifts_its_poison", crate::layout_poison::a_child_inserted_under_a_poisoned_node_lifts_its_poison),
         ("layout_poison::a_reassemble_reaches_every_node_when_a_wake_or_a_hook_panics", crate::layout_poison::a_reassemble_reaches_every_node_when_a_wake_or_a_hook_panics),
         ("layout_poison::single_transient_failure_does_not_poison", crate::layout_poison::single_transient_failure_does_not_poison),
         ("layout_poison::a_poisoned_leaf_stands_in_with_its_last_committed_size_not_zero", crate::layout_poison::a_poisoned_leaf_stands_in_with_its_last_committed_size_not_zero),

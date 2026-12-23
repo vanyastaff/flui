@@ -76,22 +76,22 @@ fn adopt<P>(
     P: Protocol,
     flui_rendering::storage::RenderNode: From<Box<dyn RenderObjectTrait<P>>>,
 {
+    let parent = core.parent_render_id.filter(|&parent| {
+        pipeline_owner.with(|pipeline_owner| pipeline_owner.render_tree().contains(parent))
+    });
+    let render_id = match parent {
+        Some(parent) => pipeline_owner
+            .insert_child_render_object(parent, render_object)
+            .expect("BUG: the render parent was found in the tree above"),
+        None => pipeline_owner.insert(render_object),
+    };
+    *slot = Some(render_id);
+    if parent.is_none() {
+        mounted_without_render_parent(core, render_id);
+    }
+
     let sliver_slot = core.sliver_slot;
     pipeline_owner.with_mut(|pipeline_owner| {
-        let parent = core
-            .parent_render_id
-            .filter(|&parent| pipeline_owner.render_tree().contains(parent));
-        let render_id = match parent {
-            Some(parent) => pipeline_owner
-                .insert_child_render_object(parent, render_object)
-                .expect("BUG: the render parent was found in the tree above"),
-            None => pipeline_owner.insert(render_object),
-        };
-        *slot = Some(render_id);
-        if parent.is_none() {
-            mounted_without_render_parent(core, render_id);
-        }
-
         // The node reports where its view was created when an error names it.
         pipeline_owner.set_creation_site(render_id, core.site);
 
@@ -309,6 +309,11 @@ pub(crate) fn unmount<V, A, R>(
 
 /// The view-independent half of [`unmount`]: records a panic of `release`,
 /// then removes the render object whether or not it panicked.
+///
+/// The removal runs the render object's `detach` and destructor. A panic of
+/// one is recorded like the hook's, once the render object is out of the tree:
+/// raised from here, it would leave the element half unmounted, a child of its
+/// parent with no render object behind its id.
 #[inline(never)]
 fn finish_unmount(
     slot: &mut Option<RenderId>,
@@ -318,18 +323,24 @@ fn finish_unmount(
     view_type: TypeId,
     caught: FirstPanic,
 ) {
-    if let Some(payload) = caught.held() {
-        owner.record_hook_panic(
-            core.self_id,
-            core.site,
-            view_type,
-            LifecycleHook::UnmountRenderObject,
-            payload,
-            "unmounting the render object of RenderElement",
-        );
-    }
-    // Recorded, the payload is destroyed under containment.
-    drop(caught);
-    super::behavior_commons::remove_render_object_from_tree(core, *slot, behavior_name);
-    *slot = None;
+    let mut record = |caught: FirstPanic, context: &'static str| {
+        if let Some(payload) = caught.held() {
+            owner.record_hook_panic(
+                core.self_id,
+                core.site,
+                view_type,
+                LifecycleHook::UnmountRenderObject,
+                payload,
+                context,
+            );
+        }
+        // Recorded, the payload is destroyed under containment.
+    };
+    record(caught, "unmounting the render object of RenderElement");
+    let render_id = slot.take();
+    let mut removal = FirstPanic::new();
+    removal.contain(|| {
+        super::behavior_commons::remove_render_object_from_tree(core, render_id, behavior_name);
+    });
+    record(removal, "removing the render object of RenderElement");
 }

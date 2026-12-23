@@ -42,6 +42,7 @@ struct Dropped {
 impl Drop for Dropped {
     fn drop(&mut self) {
         self.log.borrow_mut().push(self.label);
+        assert!(self.label != "panicking row", "the row's destructor panics");
     }
 }
 
@@ -300,35 +301,73 @@ fn a_removal_batch_compacts_the_parent_once_and_keeps_the_order_of_the_rest() {
     });
 }
 
-/// A batch whose scope unwinds stays open, its parent's list still naming the removed child, and
-/// the next layout pass closes it first: the frame never walks a list that names a removed node,
-/// and a removal after it writes the list at once again.
+/// A batch ends whether its scope returns or unwinds, by a panic of the scope itself or of a
+/// removed node: the parent's list is compacted, the parent queued and the host woken, and a
+/// removal after it writes the list at once again.
 #[test]
-fn a_removal_batch_left_open_by_an_unwind_closes_at_the_next_layout_pass() {
-    let log = DropLog::default();
-    let (cell, top, rows) = parent_of_rows(3, &log);
+fn a_removal_batch_whose_scope_unwinds_still_marks_the_parent() {
+    for removed_node_panics in [false, true] {
+        let log = DropLog::default();
+        let (cell, top, rows) = parent_of_rows(3, &log);
+        let row = if removed_node_panics {
+            cell.with_mut(|owner| owner.insert_child_render_object(top, panicking_row(&log)))
+                .expect("live parent")
+        } else {
+            rows[1]
+        };
+        let wakes = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let woken = std::sync::Arc::clone(&wakes);
+        cell.with_mut(|owner| {
+            owner.set_root_constraints(Some(flui_rendering::constraints::BoxConstraints::tight(
+                flui_foundation::geometry::Size::new(10.0, 10.0),
+            )));
+            flui_rendering::testing::SceneHost::new()
+                .run_frame(owner)
+                .expect("the frame before the batch");
+            owner.set_on_need_visual_update(move || {
+                woken.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            });
+        });
 
-    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        cell.with_batched_removals(top, || {
-            cell.with_mut(|owner| owner.remove_render_object(rows[1]));
-            panic!("a hook of the batch panics");
-        })
-    }));
-    assert!(unwound.is_err());
-    cell.with(|owner| {
-        assert_eq!(owner.render_tree().children(top), rows, "not yet compacted");
-        assert!(!owner.render_tree().contains(rows[1]));
-    });
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            cell.with_batched_removals(top, || {
+                let _ = cell.remove_render_object(row);
+                panic!("a hook of the batch panics");
+            })
+        }))
+        .expect_err("the panic goes on");
+        assert_eq!(
+            flui_foundation::panic::payload_text(unwound.as_ref()),
+            Some(if removed_node_panics {
+                "the row's destructor panics"
+            } else {
+                "a hook of the batch panics"
+            })
+        );
 
-    cell.with_mut(|owner| drop(owner.layout_pass()));
-    cell.with(|owner| assert_eq!(owner.render_tree().children(top), [rows[0], rows[2]]));
-    assert_eq!(*log.borrow(), ["row"]);
+        let left: Vec<RenderId> = if removed_node_panics {
+            rows.clone()
+        } else {
+            vec![rows[0], rows[2]]
+        };
+        cell.with_mut(|owner| {
+            assert!(!owner.render_tree().contains(row));
+            assert_eq!(owner.render_tree().children(top), left, "compacted");
+            assert_eq!(owner.queued_for_layout(), [top]);
+            assert_eq!(wakes.load(std::sync::atomic::Ordering::Relaxed), 1);
+            assert_eq!(owner.remove_render_object(rows[2]), 1);
+            assert_eq!(
+                owner.render_tree().children(top),
+                &left[..left.len() - 1],
+                "the batch is closed: the next removal writes the list at once"
+            );
+        });
+    }
+}
 
-    assert_eq!(
-        cell.with_mut(|owner| owner.remove_render_object(rows[2])),
-        1
-    );
-    cell.with(|owner| assert_eq!(owner.render_tree().children(top), [rows[0]]));
+/// A row whose destructor panics.
+fn panicking_row(log: &DropLog) -> BoxedRenderObject {
+    object("panicking row", log)
 }
 
 /// A row of `top` with a child, each with a grandchild: `row → cell → leaf`. Returns the row,
@@ -412,6 +451,36 @@ fn a_teardown_removes_at_its_end_the_members_still_in_the_tree() {
         );
         assert!(tree.contains(row), "not a member");
         assert_eq!(tree.children(row), []);
+    });
+}
+
+/// The sweep at a teardown's end takes out every member still in the tree, past one whose
+/// destructor panics, and raises that panic once it is done; the destructors run outside the
+/// cell's borrow.
+#[test]
+fn the_end_of_a_teardown_removes_every_member_past_a_panicking_one() {
+    let log = DropLog::default();
+    let (cell, top, rows) = parent_of_rows(2, &log);
+    let failing = cell
+        .with_mut(|owner| owner.insert_child_render_object(rows[0], panicking_row(&log)))
+        .expect("live parent");
+    let after = cell
+        .with_mut(|owner| owner.insert_child_render_object(rows[1], object("after", &log)))
+        .expect("live parent");
+
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        cell.with_teardown(&mut vec![failing, after], || {});
+    }))
+    .expect_err("the panic goes on");
+
+    assert_eq!(
+        flui_foundation::panic::payload_text(unwound.as_ref()),
+        Some("the row's destructor panics")
+    );
+    assert_eq!(*log.borrow(), ["panicking row", "after"]);
+    cell.with(|owner| {
+        assert_eq!(owner.render_tree().len(), 3);
+        assert_eq!(owner.render_tree().children(top), rows);
     });
 }
 

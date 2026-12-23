@@ -17,10 +17,16 @@ use std::{
 use flui_foundation::RenderId;
 use flui_foundation::geometry::DevicePixelRatio;
 use flui_foundation::inspect::{SnapshotError, SnapshotNode, SnapshotQuery};
+use flui_foundation::panic::FirstPanic;
 
 use flui_layer::LayerLink;
 use flui_scheduler::PostFrameHandle;
 
+use crate::protocol::Protocol;
+use crate::storage::RenderNode;
+use crate::traits::RenderObject;
+
+use super::removed_nodes::RemovedNodes;
 use super::{LeaderWatch, LeaderWatches, PipelineOwner};
 
 /// Owner-local shared handle to one presentation's [`PipelineOwner`].
@@ -361,6 +367,35 @@ impl PipelineCell {
         Some(impact)
     }
 
+    /// [`PipelineOwner::insert`] on this owner. The node of an insertion that
+    /// panics is dropped outside this cell's borrow, as a removed one is.
+    #[must_use = "the id is the only way back to a parentless node"]
+    pub fn insert<P>(&self, render_object: Box<dyn RenderObject<P>>) -> RenderId
+    where
+        P: Protocol,
+        RenderNode: From<Box<dyn RenderObject<P>>>,
+    {
+        self.with_mut(|owner| owner.try_insert_node(render_object.into()))
+            .unwrap_or_else(|removed| removed.refuse())
+    }
+
+    /// [`PipelineOwner::insert_child_render_object`] on this owner. The node
+    /// of an insertion that panics is dropped outside this cell's borrow, as
+    /// a removed one is.
+    #[must_use = "`None` means the parent is gone and the render object was dropped"]
+    pub fn insert_child_render_object<P>(
+        &self,
+        parent: RenderId,
+        render_object: Box<dyn RenderObject<P>>,
+    ) -> Option<RenderId>
+    where
+        P: Protocol,
+        RenderNode: From<Box<dyn RenderObject<P>>>,
+    {
+        self.with_mut(|owner| owner.try_insert_child_node(parent, render_object.into()))
+            .unwrap_or_else(|removed| removed.refuse())
+    }
+
     /// Removes the render subtree rooted at `id` and drops the removed render
     /// objects outside this cell's borrow, so their `Drop` implementations
     /// (and any delegates they own) can read the pipeline cleanly.
@@ -368,41 +403,51 @@ impl PipelineCell {
     pub fn remove_render_object(&self, id: flui_foundation::RenderId) -> usize {
         let removed = self.with_mut(|owner| owner.take_removed_render_object(id));
         let count = removed.count();
+        self.destroy(removed);
+        count
+    }
+
+    /// Drops the nodes of a removal outside this cell's borrow and gives the
+    /// owner their buffer back.
+    fn destroy(&self, removed: RemovedNodes) {
         let room = removed.destroy();
         if room.capacity() > 0 {
             self.with_mut(|owner| owner.keep_removal_room(room));
         }
-        count
     }
 
     /// Runs `f`, during which every
     /// [`remove_render_object`](PipelineOwner::remove_render_object) of a
     /// child of `parent` on this owner removes its subtree but leaves the
-    /// stale id in `parent`'s child list; when `f` returns, that list is
+    /// stale id in `parent`'s child list; once `f` ends, that list is
     /// compacted once and `parent` marked. A reconcile that drops `k` of a
     /// parent's `n` children pays `O(n + k)` for the list instead of `O(k·n)`.
     /// A removal under any other parent writes its list at once.
     ///
-    /// Until `f` returns `parent`'s list may name a removed node, which a
+    /// Until `f` ends `parent`'s list may name a removed node, which a
     /// walk of the list must skip (`RenderTree::get` misses it). A batch for
     /// the same parent nests, and the outermost compacts; one for another
     /// parent while a batch is open, or one opened while the owner is checked
-    /// out (a build during layout), runs `f` unbatched. If `f` unwinds, the
-    /// batch stays open and the next
-    /// [`layout_pass`](PipelineOwner::layout_pass) closes it first, so no
-    /// frame lays out a list that names a removed node: correctness needs no
-    /// destructor.
+    /// out (a build during layout), runs `f` unbatched.
+    ///
+    /// # Panics
+    ///
+    /// Resumes a panic of `f` after the batch has ended, so what `f` removed
+    /// before it is compacted, marked and woken for.
     pub fn with_batched_removals<R>(&self, parent: RenderId, f: impl FnOnce() -> R) -> R {
         let opened = self
             .0
             .owner
             .try_borrow_mut()
             .is_ok_and(|mut owner| owner.begin_removal_batch(parent));
-        let result = f();
-        if opened {
-            self.with_mut(PipelineOwner::end_removal_batch);
+        if !opened {
+            return f();
         }
-        result
+        let mut first = FirstPanic::new();
+        let result = first.contain(f);
+        first.contain(|| self.with_mut(PipelineOwner::end_removal_batch));
+        first.resume();
+        result.expect("BUG: a batch that did not finish holds its panic")
     }
 
     /// Runs `f`, the unmount of a subtree of elements whose render objects on
@@ -443,8 +488,10 @@ impl PipelineCell {
         }
         let abandon = Abandon(self);
         let result = f();
-        *members = self.with_mut(PipelineOwner::end_teardown);
+        let (emptied, removed) = self.with_mut(PipelineOwner::end_teardown);
+        *members = emptied;
         drop(abandon);
+        self.destroy(removed);
         result
     }
 
