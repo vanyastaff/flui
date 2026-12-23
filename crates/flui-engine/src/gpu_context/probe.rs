@@ -95,8 +95,10 @@ impl GpuContext {
         let (_, answered) = answered.map_err(|tried| {
             tracing::warn!(
                 target: "flui.gpu",
-                event = "gpu_probe",
-                elapsed_ms,
+                {
+                    event.public = "gpu_probe",
+                    elapsed_ms,
+                },
                 "no GPU backend gave a device"
             );
             Error::NoSupportedGpu { tried }
@@ -131,12 +133,14 @@ impl GpuContext {
         if let Some(report) = device.report() {
             tracing::info!(
                 target: "flui.gpu",
-                event = "gpu_probe",
-                backend = %report.backend,
-                adapter = %report.adapter,
-                kind = %report.kind,
-                reduced_limits = ?report.reduced_limits,
-                elapsed_ms,
+                {
+                    event.public = "gpu_probe",
+                    backend.public = %report.backend,
+                    adapter.public = %report.adapter,
+                    kind.public = %report.kind,
+                    reduced_limits.public = ?report.reduced_limits,
+                    elapsed_ms,
+                },
                 "GPU backend selected"
             );
         }

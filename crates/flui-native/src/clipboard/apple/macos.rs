@@ -306,6 +306,20 @@ const CONCEALMENT_TYPES: [&str; 2] = [
 mod tests {
     use super::*;
 
+    /// How long the pasteboard lane may take to answer.
+    const ANSWER_WITHIN: Duration = Duration::from_secs(10);
+
+    /// What `ask` is answered, settled as an owner turn settles it.
+    fn settled<T: Send + 'static>(ask: impl FnOnce(Resolver<T>)) -> T {
+        let owner = crate::testing::clipboard::SettlingOwner::new();
+        let (mut done, answer) = owner.pending::<T>();
+        ask(answer);
+        owner
+            .settle_within(&mut done, ANSWER_WITHIN)
+            .expect("the pasteboard lane answers in time")
+            .expect("the ask is answered, not abandoned")
+    }
+
     /// Unique board name per test name and per test process.
     fn test_board(name: &str) -> String {
         format!("flui.clipboard.{name}.{}", std::process::id())
@@ -389,5 +403,111 @@ mod tests {
             crate::testing::clipboard::read_within(Duration::from_secs(2))(&final_guard).as_deref(),
             Some("final")
         );
+    }
+
+    /// What is written beside the text is read back through the system's
+    /// pasteboard under its own type: the markup, and the bytes of a media
+    /// type the system has no name for. A read is held to its byte limit.
+    #[test]
+    fn markup_and_a_custom_type_cross_the_pasteboard_whole() {
+        use flui_platform::transfer::data::{Mime, TransferLimits};
+
+        let clipboard = MacOSClipboard::for_test(test_board("rich"));
+        let custom = Mime::new("application/x-flui-clipboard-test");
+        let bytes: Arc<[u8]> = Arc::from([0xDE_u8, 0xAD, 0x00, 0xEF, 0x42]);
+        crate::testing::clipboard::write_unobserved(
+            &clipboard,
+            ClipboardWrite::text("plain")
+                .with(TransferPayload::Html("<b>marked</b>".into()))
+                .with(TransferPayload::Custom {
+                    mime: custom.clone(),
+                    bytes: Arc::clone(&bytes),
+                }),
+        );
+        let read = |formats: Vec<ClipboardFormat>, limits: TransferLimits| {
+            settled(|answer| clipboard.read(ClipboardAsk::new(formats, limits), answer))
+        };
+        assert_eq!(
+            read(
+                vec![
+                    ClipboardFormat::Media(Mime::new("image/png")),
+                    ClipboardFormat::Html,
+                    ClipboardFormat::Text,
+                ],
+                TransferLimits::default(),
+            ),
+            Ok(Some(TransferPayload::Html("<b>marked</b>".into()))),
+            "no image is there, and the markup is asked before the text"
+        );
+        assert_eq!(
+            read(
+                vec![ClipboardFormat::Media(custom.clone())],
+                TransferLimits::default(),
+            ),
+            Ok(Some(TransferPayload::Custom {
+                mime: custom.clone(),
+                bytes,
+            }))
+        );
+        assert_eq!(
+            read(
+                vec![ClipboardFormat::Media(custom)],
+                TransferLimits::default().with_max_bytes(2),
+            ),
+            Err(ClipboardError::TooLarge)
+        );
+        assert_eq!(
+            crate::testing::clipboard::read_within(ANSWER_WITHIN)(&clipboard).as_deref(),
+            Some("plain")
+        );
+    }
+
+    /// An expiring entry is cleared while the pasteboard still holds it, and
+    /// neither twice nor from under a later copy: the change count tells
+    /// another owner's copy from the application's own.
+    #[test]
+    fn an_expiring_entry_clears_only_while_the_pasteboard_still_holds_it() {
+        let clipboard = MacOSClipboard::for_test(test_board("expiring"));
+        let read = || crate::testing::clipboard::read_within(ANSWER_WITHIN)(&clipboard);
+        let expiring = || {
+            let write = ClipboardWrite::text("expiring secret").expires_after(
+                flui_platform::ClipboardExpiry::try_new(Duration::from_secs(30))
+                    .expect("thirty seconds expire"),
+            );
+            let entry = write.entry().expect("an expiring write");
+            crate::testing::clipboard::write_unobserved(&clipboard, write);
+            entry
+        };
+        let clear =
+            |entry| settled(|answer| clipboard.clear_expired(ExpiredEntry::Entry(entry), answer));
+
+        let entry = expiring();
+        assert_eq!(read().as_deref(), Some("expiring secret"));
+        assert_eq!(clear(entry), ExpiredClear::Cleared);
+        assert_eq!(read(), None, "the entry is gone");
+        assert_eq!(clear(entry), ExpiredClear::NotHeld, "cleared once");
+
+        let entry = expiring();
+        assert_eq!(read().as_deref(), Some("expiring secret"));
+        objc2::rc::autoreleasepool(|_pool| {
+            let pasteboard = resolve(clipboard.board.as_deref());
+            pasteboard.clearContents();
+            assert!(
+                pasteboard.setString_forType(&NSString::from_str("another's copy"), &string_type())
+            );
+        });
+        assert_eq!(clear(entry), ExpiredClear::NotHeld);
+        assert_eq!(
+            read().as_deref(),
+            Some("another's copy"),
+            "the later copy survives"
+        );
+
+        let _entry = expiring();
+        assert_eq!(
+            clipboard.clear_expired_before_exit(ANSWER_WITHIN),
+            ExpiredClear::Cleared
+        );
+        assert_eq!(read(), None);
     }
 }

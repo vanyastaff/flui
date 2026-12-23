@@ -206,6 +206,25 @@ pub trait View: Any + 'static {
         false
     }
 
+    /// What keeps a view of this type from being compared with the one its element holds, so
+    /// that [`should_skip_rebuild`](Self::should_skip_rebuild) never skips. A measurement of the
+    /// builds names it beside the view.
+    ///
+    /// `None` for a view that compares, and otherwise one of:
+    ///
+    /// - the name of the first field whose type is no [`ViewValue`](crate::ViewValue);
+    /// - `enum` for an enum without `PartialEq`;
+    /// - `always_rebuild` for a type that declines by that attribute;
+    /// - `hand_written` for a view that implements `View` by hand, by default: one that
+    ///   overrides `should_skip_rebuild` overrides this too.
+    ///
+    /// `#[derive(StatelessView)]` and `#[derive(StatefulView)]` write it. It is `None` for every
+    /// view in a build of the program that keeps no
+    /// [creation sites](flui_foundation::CreationSite::KEPT).
+    fn uncompared(&self) -> Option<&'static str> {
+        flui_foundation::CreationSite::KEPT.then_some("hand_written")
+    }
+
     /// The key this view is matched by, if it has one: a parent keeps the element of a keyed
     /// child across a reorder, and a `GlobalKey` finds its element anywhere in the tree.
     ///
@@ -387,6 +406,11 @@ pub trait ElementBase: Any + 'static {
     /// Writes the held view's [`View::inspect`] fields.
     fn inspect_view(&self, out: &mut flui_foundation::inspect::Fields<'_>) {
         let _ = out;
+    }
+
+    /// What keeps the views of this element from being compared ([`View::uncompared`]).
+    fn uncompared(&self) -> Option<&'static str> {
+        None
     }
 
     /// The `ViewKey` carried by the View this element currently holds,

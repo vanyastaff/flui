@@ -590,3 +590,108 @@ async fn read_launch(pipe: &mut NamedPipeServer) -> Result<Forwarded, ReadError>
     pipe.read_exact(&mut body).await?;
     Ok(Forwarded::decode(&body)?)
 }
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsString;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    use super::{Claim, Forwarded, claim};
+    use crate::executor::NativeExecutor;
+    use crate::owner::launch_arguments::launched_by;
+
+    /// The application a second process claims, which the test hands the copy
+    /// of itself it starts as that process.
+    const SECOND_NAME: &str = "FLUI_SINGLE_INSTANCE_TEST_NAME";
+    /// The arguments the second process is launched with, one per line.
+    const SECOND_ARGUMENTS: &str = "FLUI_SINGLE_INSTANCE_TEST_ARGUMENTS";
+    const SECOND_PROCESS: &str =
+        "owner::windows::single_instance::tests::a_second_process_forwards_its_launch_and_ends";
+
+    /// A second process of the application finds the first's mutex, hands it
+    /// through its pipe the link and the file its own launch opens (the file
+    /// by its absolute path) and ends with code 0 once the first took them;
+    /// the first hears them as a running launch. Once the first ends, the
+    /// name is free and the next launch is first.
+    #[test]
+    fn a_second_process_forwards_its_launch_and_ends() {
+        if let Ok(name) = std::env::var(SECOND_NAME) {
+            let arguments = std::env::var(SECOND_ARGUMENTS).unwrap_or_default();
+            let launch = Forwarded::of_launch(launched_by(
+                arguments
+                    .lines()
+                    .map(OsString::from)
+                    .collect::<Vec<OsString>>(),
+            ));
+            let claimed =
+                claim(&NativeExecutor::own(), &name, &launch).expect("the first instance answers");
+            assert!(
+                matches!(claimed, Claim::Forwarded),
+                "the first holds the mutex"
+            );
+            return;
+        }
+        let name = format!("dev.flui.SingleInstanceTest.{}", std::process::id());
+        let bare = || Forwarded::of_launch(launched_by(Vec::new()));
+        let executor = NativeExecutor::own();
+        let Claim::First(first) = claim(&executor, &name, &bare()).expect("the mutex is made")
+        else {
+            panic!("the first launch holds the mutex");
+        };
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        std::fs::write(dir.path().join("a b.note"), b"note").expect("the note is written");
+
+        let second = Command::new(std::env::current_exe().expect("the test binary"))
+            .args(["--exact", SECOND_PROCESS])
+            .stdout(Stdio::null())
+            .env(SECOND_NAME, &name)
+            .env(SECOND_ARGUMENTS, "notes:///note/3\na b.note\n--verbose")
+            .current_dir(dir.path())
+            .spawn()
+            .expect("the second process starts");
+        // A failed assertion leaves no second process holding the name.
+        let mut second = std::mem::DropGuard::new(second, |mut second| {
+            let _ = second.kill();
+            let _ = second.wait();
+        });
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let mut taken = Vec::new();
+        let status = loop {
+            while let Some((launch, delivery)) = first.inbox.take_next() {
+                delivery.delivered();
+                taken.push(launch);
+            }
+            if let Some(status) = second.try_wait().expect("the second process is waited on") {
+                break status;
+            }
+            assert!(Instant::now() < deadline, "the second process ends");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert!(
+            status.success(),
+            "the second process ends with code 0: {status}"
+        );
+
+        let [forwarded] = taken.as_slice() else {
+            panic!("one forwarded launch, not {taken:?}");
+        };
+        let opened = forwarded.opened();
+        assert_eq!(opened.urls, ["notes:///note/3"]);
+        let note = std::fs::canonicalize(dir.path().join("a b.note")).expect("the note exists");
+        let files: Vec<_> = opened
+            .files
+            .iter()
+            .map(|file| std::fs::canonicalize(&file.path).expect("the forwarded file exists"))
+            .collect();
+        assert_eq!(files, [note]);
+        assert_eq!(opened.launch, flui_platform::Launch::Running);
+
+        drop(first);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !matches!(claim(&executor, &name, &bare()), Ok(Claim::First(_))) {
+            assert!(Instant::now() < deadline, "the name stays held");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}

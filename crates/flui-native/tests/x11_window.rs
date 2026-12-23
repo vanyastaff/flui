@@ -1421,6 +1421,17 @@ mod cases {
             unmapped.iter().all(|request| !request.content_lost),
             "nothing is lost before the window is shown: {unmapped:?}"
         );
+        let map_state = server
+            .get_window_attributes(xid_of(window.as_ref()))
+            .expect("request")
+            .reply()
+            .expect("the window's attributes")
+            .map_state;
+        assert_eq!(
+            map_state,
+            MapState::UNMAPPED,
+            "nobody sees the window before its first frame"
+        );
 
         window.reveal_after_first_frame();
         let mut mapped = Vec::new();

@@ -128,7 +128,8 @@ API, a CLI and MCP.
 10. **Checks beyond correctness are methods too.**
     - `perf.start`/`stop`/`expect`: frame times, dropped and janky frames against the refresh
       period, input-to-present latency from the routing of an input to the platform's showing of
-      its frame (ADR-0347), per-target budgets. A target without a
+      its frame (ADR-0347), the views that took the longest to build and what asked for them
+      (ADR-0448 §4), per-target budgets. A target without a
       budget is cannot-verify.
     - `audit.a11y` and `audit.alternatives`: names, focus order, target size, gesture
       alternatives. The rules live in `flui-semantics` and `flui-testing` shares them.

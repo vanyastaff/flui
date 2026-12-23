@@ -190,7 +190,7 @@ impl FrameErrors {
         };
         if let Some(fault) = stale {
             contain_os_entry("wgpu frame fault", || {
-                tracing::warn!(target: "flui.gpu", %fault, "a fault of an unwound frame was never taken");
+                tracing::warn!(target: "flui.gpu", { fault.public = %fault }, "a fault of an unwound frame was never taken");
             });
         }
         ErrorWindow {
@@ -264,7 +264,10 @@ impl FrameErrors {
             // A subscriber is user code, and this runs inside wgpu's call.
             contain_os_entry("wgpu uncaptured error", || {
                 tracing::error!(
-                    %error,
+                    // A device log redacts text its field does not publish (`flui_log::privacy`):
+                    // these are wgpu's and the driver's words about GPU objects, whose labels are
+                    // the engine's or name an application's fragment program, never its content.
+                    error.public = %error,
                     "wgpu uncaptured error (validation / out-of-memory / internal)",
                 );
             });
@@ -424,8 +427,7 @@ fn close_unread(errors: &FrameErrors, unwound: bool) {
     contain_os_entry("wgpu frame fault", || {
         tracing::error!(
             target: "flui.gpu",
-            fault = %captured.fault,
-            message = %captured.message,
+            { fault.public = %captured.fault, detail.public = %captured.message },
             "a frame's GPU fault was not read before its window closed",
         );
     });
