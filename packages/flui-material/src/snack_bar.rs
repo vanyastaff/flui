@@ -12,6 +12,7 @@ use flui_sdk::foundation::Listenable;
 use flui_sdk::painting::paint::Clip;
 use flui_sdk::semantics::SemanticsRole;
 use flui_sdk::view::RebuildHandle;
+use flui_sdk::view::handler::event_callback;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
     Align, AnimatedBuilder, ClipRect, DefaultTextStyle, Expanded, MouseRegion, Padding, Row,
@@ -191,6 +192,7 @@ impl SnackBarAction {
     /// An action labeled `label`, calling `on_pressed` at most once when
     /// pressed.
     #[must_use]
+    #[track_caller]
     pub fn new<F, R>(label: impl Into<String>, on_pressed: F) -> Self
     where
         F: Fn(&mut EventContext<'_>) -> R + 'static,
@@ -198,7 +200,7 @@ impl SnackBarAction {
     {
         Self {
             label: label.into(),
-            on_pressed: crate::event_callback::press_callback(on_pressed),
+            on_pressed: event_callback(on_pressed),
         }
     }
 }

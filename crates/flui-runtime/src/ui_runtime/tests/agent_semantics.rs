@@ -8,6 +8,7 @@ use std::sync::atomic::AtomicU32;
 
 use super::LeasedWindow;
 use flui_foundation::RenderId;
+use flui_foundation::trail::Trail;
 use flui_protocol::method;
 use flui_protocol::session::ClientRole;
 use flui_protocol::{
@@ -291,7 +292,7 @@ fn dropping_the_last_agent_stops_semantics_collection() {
     let ui_runtime = UiRuntime::for_test();
     let _presses = counter(&ui_runtime, None);
     let window = ui_runtime
-        .dev_agent_window(ui_runtime.presentation_id())
+        .dev_agent_window(ui_runtime.presentation_id(), &Trail::new())
         .expect("the ui_runtime hosts its primary presentation");
     let clone = window.clone();
     let mut sink = ScriptedSink::always_presents();
@@ -513,7 +514,7 @@ fn an_agent_for_a_closed_presentation_answers_gone() {
         .leased_window(second)
         .expect("the ui_runtime hosts the second presentation");
     let again = ui_runtime
-        .dev_agent_window(second)
+        .dev_agent_window(second, &Trail::new())
         .expect("the ui_runtime hosts the second presentation");
     assert_eq!(window.id(), again.id());
     assert!(window.agent().is_open());
@@ -522,7 +523,7 @@ fn an_agent_for_a_closed_presentation_answers_gone() {
         .call::<method::WindowSnapshot>(ReadParams::new(window.id()))
         .expect("the inbox has room");
     assert!(ui_runtime.close_presentation_entered(second));
-    assert!(ui_runtime.dev_agent_window(second).is_none());
+    assert!(ui_runtime.dev_agent_window(second, &Trail::new()).is_none());
     assert!(
         !again.is_open(),
         "the development agent went with its presentation"

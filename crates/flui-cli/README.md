@@ -167,6 +167,7 @@ flui run                                    # debug, hot reload
 flui run --release                          # optimized, no hot reload
 flui run --no-hot-reload                    # build and run once
 flui run --no-build-overlay                 # rebuilds reported in the terminal only
+flui run --trail                            # print which handlers, signal writes and builds each input ran
 flui run --device 90D572B1-...              # an iOS simulator UDID from `flui devices`
 flui run --device browser:chrome            # wasm32 build, served on localhost, page reloads on rebuild
 flui run --device browser:firefox --web-port 8080 --no-open   # fixed port, URL printed only

@@ -37,6 +37,7 @@ use std::fmt;
 use std::marker::PhantomData;
 
 use flui_foundation::PresentationId;
+use flui_foundation::trail::Trail;
 use flui_view::dev_agent::{AgentWindow, DevAgentHook};
 use flui_view::dev_reload::ReloadOutcome;
 
@@ -49,7 +50,7 @@ use crate::ui_runtime::UiRuntime;
 /// which nothing installs a hook does not name `dev_agent_window` and links none of the agent's
 /// owner side.
 #[derive(Clone, Copy)]
-pub struct AgentWindowSource(fn(&UiRuntime, PresentationId) -> Option<AgentWindow>);
+pub struct AgentWindowSource(fn(&UiRuntime, PresentationId, &Trail) -> Option<AgentWindow>);
 
 impl AgentWindowSource {
     /// The development agent's windows, vended by [`UiRuntime::dev_agent_window`].
@@ -77,18 +78,22 @@ pub struct DevAgentHost {
     hooks: Vec<Box<dyn DevAgentHook>>,
     /// Where the hooks get their windows.
     windows: AgentWindowSource,
+    /// What ran for the application, in every window vended here (ADR-0495).
+    trail: Trail,
     /// `*const ()` is neither `Send` nor `Sync`.
     _owner_affine: PhantomData<*const ()>,
 }
 
 impl DevAgentHost {
-    /// Attach `hooks` for this loop, in order, handed their windows from `windows`.
+    /// Attach `hooks` for this loop, in order, handed their windows from `windows`, which add what
+    /// runs for them to `trail`: the one the application's log adds its marks to, where it has one.
     ///
     /// A hook that answers it does not serve is dropped without a detach, and
     /// one whose `attach` panics is dropped too; neither is handed a window.
     /// Every hook kept is detached once, when the host drops.
     pub fn attach(
         windows: AgentWindowSource,
+        trail: Trail,
         hooks: impl IntoIterator<Item = Box<dyn DevAgentHook>>,
     ) -> Self {
         let mut serving = Vec::new();
@@ -102,6 +107,7 @@ impl DevAgentHost {
         Self {
             hooks: serving,
             windows,
+            trail,
             _owner_affine: PhantomData,
         }
     }
@@ -124,7 +130,7 @@ impl DevAgentHost {
         if !self.is_serving() {
             return None;
         }
-        (self.windows.0)(ui_runtime, presentation)
+        (self.windows.0)(ui_runtime, presentation, &self.trail)
     }
 
     /// Hand `window` to every hook, in the order they were attached. Does

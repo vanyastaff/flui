@@ -67,6 +67,7 @@ use std::sync::{Arc, Weak};
 use std::task::Waker;
 use std::time::Duration;
 
+use flui_foundation::trail::Trail;
 use flui_protocol::events::Event;
 use flui_protocol::method::{Addressed, WindowMethod};
 use flui_protocol::session::{ClientRole, WindowHolds};
@@ -243,6 +244,8 @@ fn owner_gone() -> ErrorObject {
 pub struct AgentWindow {
     id: WindowId,
     port: Weak<dyn AgentPort>,
+    /// The application's trail, which what runs for the window is added to.
+    trail: Trail,
     /// Keeps the window's semantics collected; opaque to this crate.
     _collecting: Arc<dyn Any + Send + Sync>,
 }
@@ -262,10 +265,12 @@ impl AgentWindow {
         id: WindowId,
         port: Weak<dyn AgentPort>,
         collecting: Arc<dyn Any + Send + Sync>,
+        trail: Trail,
     ) -> Self {
         Self {
             id,
             port,
+            trail,
             _collecting: collecting,
         }
     }
@@ -274,6 +279,13 @@ impl AgentWindow {
     #[must_use]
     pub fn id(&self) -> WindowId {
         self.id
+    }
+
+    /// The application's trail (ADR-0495): what ran for this window and for every other one the
+    /// same host serves. Read on any thread, without the window's owner.
+    #[must_use]
+    pub const fn trail(&self) -> &Trail {
+        &self.trail
     }
 
     /// Whether the window is still open. A window reported open can close
@@ -654,8 +666,12 @@ mod tests {
         let other = WindowId::from_u64(4).expect("non-zero");
         let (leasing, port) = port();
         let collecting: Arc<dyn Any + Send + Sync> = Arc::new(());
-        let window =
-            crate::__runtime::agent_window(id, Arc::downgrade(&port), Arc::clone(&collecting));
+        let window = crate::__runtime::agent_window(
+            id,
+            Arc::downgrade(&port),
+            Arc::clone(&collecting),
+            Trail::new(),
+        );
         assert_eq!(Arc::strong_count(&collecting), 2, "the window holds it");
 
         let lease = window

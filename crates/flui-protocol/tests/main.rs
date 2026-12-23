@@ -19,6 +19,7 @@ mod row_leaves;
 mod run_identity;
 mod screenshot;
 mod text_match;
+mod trail;
 mod tree_revision;
 mod wire_conventions;
 mod wire_schema;

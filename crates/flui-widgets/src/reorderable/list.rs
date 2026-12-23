@@ -60,6 +60,7 @@ impl ReorderableList {
     /// A list of `item_count` rows: `key` names each item in the app's model,
     /// `item` builds its row, and `on_reorder` moves it there when the user
     /// moves the row (see [`Reorder`] for what `to` counts).
+    #[track_caller]
     pub fn builder<K, V, R>(
         item_count: usize,
         key: impl Fn(usize) -> K + 'static,
@@ -114,6 +115,7 @@ impl ReorderableList {
     /// Called as a drag of a row moves over the rows: where a drop would put
     /// it now.
     #[must_use]
+    #[track_caller]
     pub fn on_reorder_preview<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, ReorderPreview) -> R + 'static,

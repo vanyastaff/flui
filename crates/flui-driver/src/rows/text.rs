@@ -2,14 +2,18 @@
 //!
 //! An element is a line, `- role "name" [ref=e12] [state] [actions=…]`, a tree its
 //! [outline](flui_protocol::tree::outline()), and what an action or a wait says beside its
-//! elements the JSON of the first line. The same tree as JSON is several times as long.
+//! elements the JSON of the first line. The same tree as JSON is several times as long. The
+//! application's code that ran is a line for each entry too, `- handler app::Home::build at
+//! src/lib.rs:46:26`.
 
 use std::any::TypeId;
 use std::fmt::Write as _;
 
 use flui_protocol::act::ActOutcome;
 use flui_protocol::locator::Matches;
+use flui_protocol::overlay::SourceLocation;
 use flui_protocol::snapshot::{NodeChange, SnapshotDelta, SnapshotReading};
+use flui_protocol::trail::{MarksUnseen, Trail, TrailEntry};
 use flui_protocol::tree::{Node, TextLimit, Tree, element_line, outline_within};
 use flui_protocol::wait::WaitOutcome;
 use serde::Deserialize as _;
@@ -21,7 +25,7 @@ pub(super) type Written = fn(&Value, usize) -> serde_json::Result<String>;
 
 /// How an answer of type `T` is written, for the types that hold elements.
 pub(super) fn of<T: 'static>() -> Option<Written> {
-    let types: [(TypeId, Written); 4] = [
+    let types: [(TypeId, Written); 5] = [
         (TypeId::of::<Tree>(), |answer, budget| {
             Ok(tree(&Tree::deserialize(answer)?, budget))
         }),
@@ -30,6 +34,9 @@ pub(super) fn of<T: 'static>() -> Option<Written> {
         }),
         (TypeId::of::<ActOutcome>(), act),
         (TypeId::of::<WaitOutcome>(), wait),
+        (TypeId::of::<Trail>(), |answer, budget| {
+            Ok(trail(&Trail::deserialize(answer)?, budget))
+        }),
     ];
     let (_, written) = types.into_iter().find(|(id, _)| *id == TypeId::of::<T>())?;
     Some(written)
@@ -72,16 +79,133 @@ fn matches(found: &Matches, budget: usize) -> String {
     lines.end()
 }
 
-/// What an action came to, then what it changed.
+/// What an action came to, the application's code that ran for it, then what it changed.
 fn act(answer: &Value, budget: usize) -> serde_json::Result<String> {
     let outcome = ActOutcome::deserialize(answer)?;
-    let mut text = without(answer, "snapshot");
+    let mut text = without(answer, &["snapshot", "trail"]);
+    let ran = outcome.trail.as_ref();
+    let ran = ran.map_or_default(|trail| act_trail(trail, budget / 4));
+    text.push_str(&ran);
+    let budget = budget.saturating_sub(ran.len());
     match &outcome.snapshot {
         Some(SnapshotReading::Delta(changes)) => text.push_str(&delta(changes, budget)),
         Some(SnapshotReading::Full(whole)) => text.push_str(&tree(whole, budget)),
         _ => {}
     }
     Ok(text)
+}
+
+/// The part of the application's trail `app.trail` answers.
+fn trail(trail: &Trail, budget: usize) -> String {
+    if trail.entries.is_empty() {
+        let last = last_number(trail);
+        return format!("(nothing ran since entry {last})\n{}", untold(trail));
+    }
+    format!("{}{}", ran(trail, budget), untold(trail))
+}
+
+/// What an act's trail says: the code that ran, or that none was seen to take the act's input.
+fn act_trail(trail: &Trail, budget: usize) -> String {
+    let mut text = ran(trail, budget);
+    if trail.is_unhandled() {
+        let last = last_number(trail);
+        let _ = writeln!(text, "(no handler of the app was seen to run, up to entry {last})");
+        if trail.framework > 0 {
+            let framework = trail.framework;
+            let _ = writeln!(
+                text,
+                "(what ran is the framework's own, {framework} entries: `app.trail` with \
+                 `include_framework`)"
+            );
+        }
+    }
+    text.push_str(&untold(trail));
+    text
+}
+
+/// The entries, a line for each: `- write at src/lib.rs:47:19, 1 reader`.
+fn ran(trail: &Trail, budget: usize) -> String {
+    let mut lines = Lines::within(budget, TextLimit::WHOLE);
+    if !trail.entries.is_empty() {
+        let last = last_number(trail);
+        let _ = writeln!(lines.text, "ran, up to entry {last}:");
+        lines.all(trail.entries.iter().map(|entry| Line::from(entry_line(entry))));
+    }
+    lines.end()
+}
+
+fn entry_line(entry: &TrailEntry) -> String {
+    let mut line = format!("- {}", entry.kind.name());
+    if let Some(name) = &entry.name {
+        // A closure is named for the function it is written in.
+        let _ = write!(line, " {}", name.trim_end_matches("::{{closure}}"));
+    }
+    if let Some(text) = &entry.text {
+        // On its own line whatever it says.
+        let text = text.replace('\n', "\\n").replace('\r', "\\r");
+        let _ = write!(line, " {text}");
+    }
+    if let Some(SourceLocation {
+        file, line: row, column, ..
+    }) = &entry.at
+    {
+        let _ = write!(line, " at {file}:{row}:{column}");
+    }
+    match entry.taken {
+        Some(true) => line.push_str(", taken"),
+        Some(false) => line.push_str(", not taken"),
+        None => {}
+    }
+    match entry.readers {
+        Some(1) => line.push_str(", 1 reader"),
+        Some(readers) => {
+            let _ = write!(line, ", {readers} readers");
+        }
+        None => {}
+    }
+    if entry.times > 1 {
+        let _ = write!(line, ", {} times", entry.times);
+    }
+    if entry.framework {
+        line.push_str(" (the framework's own)");
+    }
+    line.push('\n');
+    line
+}
+
+/// The number of the last entry read, which is the next `since`.
+fn last_number(trail: &Trail) -> u64 {
+    trail.entries.last().map_or(trail.since, |entry| entry.seq)
+}
+
+/// What `trail` leaves out, and how to read it.
+fn untold(trail: &Trail) -> String {
+    let last = last_number(trail);
+    let mut text = String::new();
+    if trail.dropped > 0 {
+        let _ = writeln!(text, "({} earlier entries are gone)", trail.dropped);
+    }
+    if trail.omitted > 0 {
+        let omitted = trail.omitted;
+        let _ = writeln!(text, "({omitted} more entries: `app.trail` since {last})");
+    }
+    if trail.gesture_waits {
+        let _ = writeln!(
+            text,
+            "(a gesture still waits, as a double tap does for its second tap: what it runs is in \
+             `app.trail` since {last})"
+        );
+    }
+    match trail.marks_unseen {
+        Some(MarksUnseen::CompiledOut) => {
+            text.push_str("(a `mark!` is no code in this build, without debug assertions)\n");
+        }
+        Some(_) => text.push_str(
+            "(no `mark!` is kept: the app's log is set up without `flui_log::marks::layer`)\n",
+        ),
+        None => {}
+    }
+    text
 }
 
 fn delta(changes: &SnapshotDelta, budget: usize) -> String {
@@ -133,18 +257,20 @@ fn wait(answer: &Value, budget: usize) -> serde_json::Result<String> {
     let outcome = WaitOutcome::deserialize(answer)?;
     let found = &outcome.observation;
     let mut lines = Lines::of(&found.matched, budget);
-    lines.text = without(answer, "observation");
+    lines.text = without(answer, &["observation"]);
     lines.elements(found.matched.iter());
     let said = u32::try_from(found.matched.len()).unwrap_or(u32::MAX);
     lines.omitted(found.count.saturating_sub(said));
     Ok(lines.end())
 }
 
-/// `answer` as a line of JSON without its `key`, which is written another way.
-fn without(answer: &Value, key: &str) -> String {
+/// `answer` as a line of JSON without its `keys`, which are written another way.
+fn without(answer: &Value, keys: &[&str]) -> String {
     let mut rest = answer.clone();
     if let Some(rest) = rest.as_object_mut() {
-        rest.remove(key);
+        for key in keys {
+            rest.remove(*key);
+        }
     }
     format!("{rest}\n")
 }

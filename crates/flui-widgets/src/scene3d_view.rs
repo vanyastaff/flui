@@ -9,8 +9,8 @@ use flui_rendering::protocol::BoxProtocol;
 use flui_view::prelude::*;
 use flui_view::{BoxedView, RenderView, impl_render_view};
 
-use crate::support::{ValueCallback, value_callback};
 use crate::{GestureDetector, LayoutBuilder};
+use flui_view::handler::{ValueCallback, value_callback};
 
 /// Paints a [`Scene3d`] over its box, the camera's viewport being that box, and reports the mesh
 /// a tap lands on to [`on_pick`](Self::on_pick).
@@ -49,6 +49,7 @@ impl Scene3dView {
     /// background, or over a mesh after it pressed elsewhere, reports nothing here, and neither
     /// does one a gesture of the [`surface`](Self::surface) child wins.
     #[must_use]
+    #[track_caller]
     pub fn on_pick<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, SceneHit) -> R + 'static,

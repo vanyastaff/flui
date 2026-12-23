@@ -35,6 +35,7 @@ use flui_sdk::widgets::{
 
 use crate::colors::{CupertinoColor, CupertinoColors};
 use crate::{CupertinoTheme, ResolvedCupertinoTheme};
+use flui_sdk::view::handler::event_callback;
 
 /// A user tap/long-press handler. `Rc`-based (owner-local, per ADR-0027) —
 /// matches the callback shape of the node's `ControlTap::on_tap`.
@@ -317,11 +318,12 @@ impl CupertinoButton {
     /// Sets the tap handler. Presence of a tap or long-press handler is what
     /// makes this button [`Self::enabled`].
     #[must_use]
+    #[track_caller]
     pub fn on_pressed<R: flui_sdk::view::EventOutcome>(
         mut self,
         callback: impl Fn(&mut flui_sdk::view::EventContext<'_>) -> R + 'static,
     ) -> Self {
-        self.on_pressed = Some(Rc::new(move |ctx| callback(ctx).report()));
+        self.on_pressed = Some(event_callback(callback));
         self
     }
 
@@ -330,11 +332,12 @@ impl CupertinoButton {
     /// animation tied to it (long press is a wholly separate recognizer from
     /// the tap-driven fade).
     #[must_use]
+    #[track_caller]
     pub fn on_long_press<R: flui_sdk::view::EventOutcome>(
         mut self,
         callback: impl Fn(&mut flui_sdk::view::EventContext<'_>) -> R + 'static,
     ) -> Self {
-        self.on_long_press = Some(Rc::new(move |ctx| callback(ctx).report()));
+        self.on_long_press = Some(event_callback(callback));
         self
     }
 

@@ -13,6 +13,7 @@ steps to add a widget, its constructor and its names are in [extending](../exten
 | Show text, a span tree included | `Text::new` or `Text::rich`, which read the ambient style, text sizing and bold text, a `SelectionArea` and `on_link` | a bare `RichText`, its gallery page apart (ADR-0409 §2): it reads only `Directionality`, so it neither scales, selects nor opens links |
 | A custom painter draws text | `ctx.text()` of `CustomPainter::paint(&self, ctx: &mut CustomPaintContext)` and a `TextPainter` | text shaped outside `paint`, a `TextContextHandle` or a font collection held by the painter |
 | The platform whose conventions a widget follows (chords, handles, menus, transitions) | `flui_view::environment::PlatformConvention::of`, installed above every root (ADR-0028) | a theme's platform field, a `Default` that reads the build host |
+| A widget keeps an application's callback | a `#[track_caller]` builder that stores it through `flui_view::handler`: `event_callback`, `value_callback`, `ref_callback`, or `Handler` for another shape (ADR-0495 §1) | the closure boxed as it came: an agent is told that no handler ran |
 | An element holds the view it was built from | the shared `Rc<V>` that `View::create_element(self: Rc<Self>)` receives (ADR-0245) | a clone of the view beside the parent's `BoxedView`, a `Weak` kept to compare identity |
 
 ## Rules a reader holds

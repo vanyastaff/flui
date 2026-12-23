@@ -39,6 +39,7 @@ use flui_sdk::rendering::objects::TranslationFraction;
 use flui_sdk::rendering::{BoxConstraints, HitTestBehavior};
 use flui_sdk::view::environment::MediaQuery;
 use flui_sdk::view::environment::VsyncScope;
+use flui_sdk::view::handler::value_callback;
 use flui_sdk::view::prelude::*;
 use flui_sdk::view::{GlobalKey, impl_inherited_view};
 use flui_sdk::widgets::{
@@ -553,12 +554,13 @@ impl DrawerController {
     /// Called whenever the drawer opens or closes — via drag, fling,
     /// `open()`/`close()`, or the scrim tap.
     #[must_use]
+    #[track_caller]
     pub fn on_open_changed<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, bool) -> R + 'static,
         R: EventOutcome,
     {
-        self.on_open_changed = Some(crate::event_callback::value_callback(callback));
+        self.on_open_changed = Some(value_callback(callback));
         self
     }
 

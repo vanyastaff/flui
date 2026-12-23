@@ -284,6 +284,9 @@ pub mod foundation {
     }
 }
 pub use flui_foundation::geometry;
+/// A line that says the code reached it and what its values are, for a person or a development
+/// agent to add while following a program, and to take out again (ADR-0495).
+pub use flui_foundation::mark;
 /// The Material Design system (`flui-material`). Requires the `material`
 /// feature.
 #[cfg(feature = "material")]

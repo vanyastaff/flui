@@ -5,6 +5,7 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
+use flui_sdk::view::handler::{EventCallback, event_callback};
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
     IconTheme, IconThemeData, SymbolEffect, WidgetState, WidgetStateProperty, WidgetStates,
@@ -16,9 +17,7 @@ use flui_sdk::{
 
 use crate::ThemeData;
 use crate::button_style::ButtonStyle;
-use crate::button_style_button::{
-    ButtonStyleButtonCore, DefaultStyle, PressCallback, resolve_property,
-};
+use crate::button_style_button::{ButtonStyleButtonCore, DefaultStyle, resolve_property};
 use crate::color_scheme::ColorScheme;
 use crate::elevated_button::pressed_hovered_overlay;
 use crate::shape::MaterialShape;
@@ -156,7 +155,7 @@ pub(crate) const ICON_BUTTON_ICON_SIZE: f64 = 24.0;
 ///   yet, matching every other button in this crate.
 #[derive(Clone, StatelessView)]
 pub struct IconButton {
-    on_pressed: Option<PressCallback>,
+    on_pressed: Option<EventCallback>,
     style: Option<Rc<ButtonStyle>>,
     identifier: Option<Arc<str>>,
     selected: Option<bool>,
@@ -192,11 +191,12 @@ impl IconButton {
     /// Sets the press handler. Presence of a handler is what makes this
     /// button enabled.
     #[must_use]
+    #[track_caller]
     pub fn on_pressed<R: flui_sdk::view::EventOutcome>(
         mut self,
         callback: impl Fn(&mut flui_sdk::view::EventContext<'_>) -> R + 'static,
     ) -> Self {
-        self.on_pressed = Some(crate::event_callback::press_callback(callback));
+        self.on_pressed = Some(event_callback(callback));
         self
     }
 

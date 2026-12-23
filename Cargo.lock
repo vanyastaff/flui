@@ -1844,6 +1844,7 @@ dependencies = [
  "flui-foundation",
  "flui-interaction",
  "flui-layer",
+ "flui-log",
  "flui-material",
  "flui-native",
  "flui-objects",
@@ -1863,6 +1864,7 @@ dependencies = [
  "tempfile",
  "toml",
  "tracing",
+ "tracing-subscriber",
  "trybuild",
 ]
 

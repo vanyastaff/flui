@@ -32,7 +32,6 @@ use std::{cell::Cell, rc::Rc};
 use crate::anchored_box::{AnchoredBox, AnchoredSliver};
 use crate::localization::Directionality;
 use crate::semantics::{Semantics, SliverSemantics};
-use crate::support::value_callback;
 use flui_foundation::Subscription;
 use flui_foundation::geometry::{Axis, Rect};
 use flui_interaction::focus::{
@@ -44,6 +43,7 @@ use flui_platform::input::keyboard::KeyEvent;
 use flui_semantics::SemanticsConfiguration;
 use flui_view::element::ElementKind;
 use flui_view::environment::FocusTreeRoot;
+use flui_view::handler::{Handler, value_callback};
 use flui_view::prelude::*;
 use flui_view::{Provided, ProvidedValue, RebuildHandle};
 
@@ -262,6 +262,7 @@ impl Focus {
     /// that explicitly requests focus inside its own `build` still has its
     /// resulting signal writes refused by the guard.
     #[must_use]
+    #[track_caller]
     pub fn on_focus_change<F, R>(mut self, handler: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, bool) -> R + 'static,
@@ -279,6 +280,7 @@ impl Focus {
     /// focus indication follows this rather than
     /// [`on_focus_change`](Self::on_focus_change).
     #[must_use]
+    #[track_caller]
     pub fn on_visible_focus_change<F, R>(mut self, handler: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, bool) -> R + 'static,
@@ -302,11 +304,14 @@ impl Focus {
     /// [`report`](EventOutcome::report) on a write whose refusal should be
     /// logged (ADR-0086 §6).
     #[must_use]
+    #[track_caller]
     pub fn on_key_event<F>(mut self, handler: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, &KeyEvent) -> KeyEventResult + 'static,
     {
-        self.config.rare_mut().on_key_event = Some(Rc::new(handler));
+        let handler = Handler::new(handler);
+        self.config.rare_mut().on_key_event =
+            Some(Rc::new(move |ctx, event| handler.enter(ctx)(ctx, event)));
         self
     }
 

@@ -79,6 +79,7 @@ use crate::{
     GestureAlternatives, GestureCommand, Intent, Positioned, SingleActivator, SizedBox, Stack,
 };
 use flui_view::environment::VsyncScope;
+use flui_view::handler::Handler;
 
 /// Default pull, in logical pixels past the leading edge, that refreshes.
 const DEFAULT_THRESHOLD_PX: f64 = 80.0;
@@ -379,6 +380,7 @@ impl RefreshIndicator {
     /// Start the refresh: called with the event's context when one starts,
     /// on any path. The refresh runs until the returned future completes.
     #[must_use]
+    #[track_caller]
     pub fn on_refresh<F>(
         mut self,
         on_refresh: impl Fn(&mut EventContext<'_>) -> F + 'static,
@@ -386,7 +388,8 @@ impl RefreshIndicator {
     where
         F: Future<Output = ()> + 'static,
     {
-        self.on_refresh = Rc::new(move |ctx| Box::pin(on_refresh(ctx)));
+        let on_refresh = Handler::new(on_refresh);
+        self.on_refresh = Rc::new(move |ctx| Box::pin(on_refresh.enter(ctx)(ctx)));
         self
     }
 

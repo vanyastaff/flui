@@ -26,8 +26,12 @@
 //! [`LifecycleContext::writer_source`]: crate::LifecycleContext::writer_source
 
 use std::any::Any;
+use std::cell::Cell;
 use std::fmt;
 use std::ops::{Deref, DerefMut};
+
+use flui_foundation::CreationSite;
+use flui_foundation::trail::Ran;
 
 use super::{Reactive, ReadGraph, SignalError, SignalSlot};
 
@@ -54,11 +58,42 @@ pub(super) mod sealed {
 /// through the [`EventContext`] a [`WriterSource`] opens.
 pub struct Writer {
     graph: Reactive,
+    opening: Opening,
 }
 
 impl Writer {
-    pub(crate) fn new(graph: Reactive) -> Self {
-        Self { graph }
+    pub(super) fn new(graph: Reactive, opening: Opening) -> Self {
+        Self { graph, opening }
+    }
+
+    /// Say in the trail that whoever opened this context runs, unless a handler of it already did.
+    fn enter_opening(&self) {
+        if CreationSite::KEPT && !self.opening.entered.replace(true) {
+            let Opening { site, function, .. } = self.opening;
+            self.graph.ran(site, Ran::Handler { function });
+        }
+    }
+}
+
+/// Who opened an [`EventContext`]: what the trail names when no
+/// [`Handler`](crate::handler::Handler) was entered with it, so that no callback that received a
+/// context runs unseen (ADR-0495 §1).
+pub(super) struct Opening {
+    site: CreationSite,
+    function: &'static str,
+    /// Whether the trail has an entry for this context.
+    entered: Cell<bool>,
+}
+
+impl Opening {
+    /// Opened by the caller, to run `F`.
+    #[track_caller]
+    pub(super) fn of<F>() -> Self {
+        Self {
+            site: CreationSite::here(),
+            function: std::any::type_name::<F>(),
+            entered: Cell::new(false),
+        }
     }
 }
 
@@ -66,7 +101,7 @@ impl fmt::Debug for Writer {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Writer")
             .field("graph", &self.graph.id())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -136,6 +171,15 @@ pub enum EventError {
 impl<'a> EventContext<'a> {
     pub(crate) fn new(writer: &'a mut Writer) -> Self {
         Self { writer }
+    }
+
+    /// Say in the trail that the callback `function`, given to a widget at `site`, runs with this
+    /// context.
+    pub(crate) fn enter_handler(&self, site: CreationSite, function: &'static str) {
+        if CreationSite::KEPT {
+            self.writer.opening.entered.set(true);
+            self.writer.graph.ran(site, Ran::Handler { function });
+        }
     }
 }
 
@@ -224,10 +268,16 @@ impl WriterSource {
     /// The run-time guard still applies: a write made through it while an
     /// element is building is refused with
     /// [`SignalError::WrittenDuringBuild`].
-    pub fn write<R>(&self, f: impl FnOnce(&mut EventContext<'_>) -> R) -> R {
-        let mut writer = Writer::new(self.graph.clone());
+    #[track_caller]
+    pub fn write<R, F>(&self, f: F) -> R
+    where
+        F: FnOnce(&mut EventContext<'_>) -> R,
+    {
+        let mut writer = Writer::new(self.graph.clone(), Opening::of::<F>());
         let mut ctx = EventContext::new(&mut writer);
-        f(&mut ctx)
+        let answer = f(&mut ctx);
+        writer.enter_opening();
+        answer
     }
 }
 
@@ -253,7 +303,8 @@ impl fmt::Debug for WriterSource {
     note = "outside a callback, acquire a `WriterSource` in `init_state` and call `source.write(|ctx| ..)`; `build` has none"
 )]
 pub trait WriteTarget: sealed::Sealed {
-    /// The graph the write lands in. Callable only inside `flui-view`.
+    /// The graph the write lands in; the trail has whoever writes from here on. Callable only
+    /// inside `flui-view`.
     #[doc(hidden)]
     fn graph(&self, token: sealed::Token) -> &Reactive;
 }
@@ -261,14 +312,15 @@ pub trait WriteTarget: sealed::Sealed {
 impl sealed::Sealed for Writer {}
 impl WriteTarget for Writer {
     fn graph(&self, _: sealed::Token) -> &Reactive {
+        self.enter_opening();
         &self.graph
     }
 }
 
 impl sealed::Sealed for EventContext<'_> {}
 impl WriteTarget for EventContext<'_> {
-    fn graph(&self, _: sealed::Token) -> &Reactive {
-        &self.writer.graph
+    fn graph(&self, token: sealed::Token) -> &Reactive {
+        self.writer.graph(token)
     }
 }
 

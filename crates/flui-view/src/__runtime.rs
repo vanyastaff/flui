@@ -41,6 +41,7 @@ use std::time::Duration;
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::sync::CrossThreadMutex;
 use flui_foundation::sync::{CrossThreadCondvar, WaitEnd};
+use flui_foundation::trail::Trail;
 use flui_protocol::events::{Event, GapEvent};
 use flui_protocol::method::{Method, SessionHolds, WindowMethod};
 use flui_protocol::session::ClientRole;
@@ -400,14 +401,16 @@ pub fn reply_pair<T>() -> (Reply<T>, AgentAnswer<T>) {
 
 /// The [`AgentWindow`] for window `id`, answering through `port` while the
 /// port is alive and `gone` after, and holding `collecting` (the window's
-/// semantics handle) while any clone of it is alive.
+/// semantics handle) while any clone of it is alive. `trail` is the application's, which what runs
+/// for the window is added to.
 #[must_use]
 pub fn agent_window(
     id: WindowId,
     port: Weak<dyn AgentPort>,
     collecting: Arc<dyn Any + Send + Sync>,
+    trail: Trail,
 ) -> AgentWindow {
-    AgentWindow::new(id, port, collecting)
+    AgentWindow::new(id, port, collecting, trail)
 }
 
 /// The lease `id` of window `window`, opened in `role`: calls go through `port`, its end through

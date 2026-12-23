@@ -41,6 +41,7 @@ use super::agent_gesture::{
 use super::agent_held::{Attempt, AttemptContext, HeldAct, Holding};
 use super::agent_input::{self, Injecting, InjectionId, widen};
 use super::agent_serve::{Answer, Serve, ServeContext};
+use super::agent_trail::ActTrail;
 
 /// The most of a scrollable's descendants one step reads, to find the element under it and to
 /// tell whether its content moved.
@@ -93,6 +94,8 @@ pub(super) struct ScrollSearch {
     stepping: Option<Step>,
     /// The content when the last step was sent.
     sent_over: Option<Content>,
+    /// Where the first step began in the application's trail.
+    trail: Option<ActTrail>,
     /// The window's journal entries the steps made.
     observed: Option<JournalSpan>,
 }
@@ -198,10 +201,14 @@ impl ScrollSearch {
             element: Some(scrollable),
             snapshot: Snapshot::None,
             before: None,
+            trail: None,
             deadline: Some(ctx.deadline),
         };
         // Past here only the platform's wake runs, before anything is queued.
         ctx.if_panics.set(AgentError::Panicked);
+        if self.trail.is_none() {
+            self.trail = ActTrail::begin(ctx.state);
+        }
         let injection = ctx
             .runtime
             .queue_injection(ctx.state, injecting, step_reply);
@@ -268,10 +275,13 @@ impl ScrollSearch {
         let mut outcome = ActOutcome::new(InputPath::Synthetic, Effect::new(EffectKind::Ran));
         outcome.element = Some(found);
         outcome.observed = self.observed;
+        // One that shows before any step answers what nothing ran for.
+        let trail = self.trail.take().or_else(|| ActTrail::begin(ctx.state));
         if self.snapshot == Snapshot::None {
+            outcome.trail = trail.map(|trail| trail.answer(ctx.state));
             return answer(reply, Ok(outcome));
         }
-        let owed = ReadingOwed::new(outcome, self.snapshot, self.before.take());
+        let owed = ReadingOwed::new(outcome, self.snapshot, self.before.take(), trail);
         ctx.runtime.park_act_read(
             ctx.state,
             owed,
@@ -351,6 +361,7 @@ impl Serve for method::ElementScrollUntilVisible {
             before,
             stepping: None,
             sent_over: None,
+            trail: None,
             observed: None,
         };
         let deadline = deadline_of(ctx.state.clock().now(), &params.options);

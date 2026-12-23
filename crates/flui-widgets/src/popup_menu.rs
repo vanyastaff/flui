@@ -778,6 +778,7 @@ impl SelectionMenu for PlainSelectionMenu {
 }
 
 /// One toolbar button: `text` shown, `label` heard, `tap` run on a tap.
+#[track_caller]
 fn toolbar_button(
     text: String,
     label: String,

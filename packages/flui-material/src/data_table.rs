@@ -23,6 +23,7 @@ use flui_sdk::rendering::BoxConstraints;
 use flui_sdk::rendering::TableCellVerticalAlignment;
 use flui_sdk::rendering::objects::TrackSize;
 use flui_sdk::semantics::SemanticsRole;
+use flui_sdk::view::handler::{event_callback, value_callback};
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
     Center, Container, DefaultTextStyle, Directionality, Padding, Semantics, SizedBox, Table,
@@ -133,11 +134,12 @@ impl DataCell {
     /// Sets a tap handler for this specific cell. When present, it overrides
     /// the row's own selection-toggle tap for this cell only.
     #[must_use]
+    #[track_caller]
     pub fn on_tap<R: flui_sdk::view::EventOutcome>(
         mut self,
         callback: impl Fn(&mut flui_sdk::view::EventContext<'_>) -> R + 'static,
     ) -> Self {
-        self.on_tap = Some(crate::event_callback::press_callback(callback));
+        self.on_tap = Some(event_callback(callback));
         self
     }
 }
@@ -188,11 +190,12 @@ impl DataRow {
     /// handler is what makes this row selectable — see [`DataTable`]'s
     /// "Selection" section.
     #[must_use]
+    #[track_caller]
     pub fn on_select_changed<R: flui_sdk::view::EventOutcome>(
         mut self,
         callback: impl Fn(&mut flui_sdk::view::EventContext<'_>, bool) -> R + 'static,
     ) -> Self {
-        self.on_select_changed = Some(crate::event_callback::value_callback(callback));
+        self.on_select_changed = Some(value_callback(callback));
         self
     }
 }
@@ -362,11 +365,12 @@ impl DataTable {
     /// Overrides the heading checkbox's "select/clear all" fan-out; without
     /// it, every selectable row's own handler is called directly.
     #[must_use]
+    #[track_caller]
     pub fn on_select_all<R: flui_sdk::view::EventOutcome>(
         mut self,
         callback: impl Fn(&mut flui_sdk::view::EventContext<'_>, bool) -> R + 'static,
     ) -> Self {
-        self.on_select_all = Some(crate::event_callback::value_callback(callback));
+        self.on_select_all = Some(value_callback(callback));
         self
     }
 
@@ -812,6 +816,7 @@ fn selection_summary(rows: &[DataRow], display_checkbox_column: bool) -> (bool, 
 /// `InkWell`'s own "paints nothing extra" default in place rather than
 /// forcing a color. See [`ResolvedDataTableStyle::data_row_color`]'s doc
 /// comment.
+#[track_caller]
 fn wrap_selectable(
     content: BoxedView,
     on_tap: impl Fn(&mut flui_sdk::view::EventContext<'_>) + 'static,
@@ -826,6 +831,7 @@ fn wrap_selectable(
 
 /// The heading checkbox cell: a tristate [`Checkbox`] named `label`, centered in its
 /// margin, wrapped to fill the checkbox column's cell.
+#[track_caller]
 fn header_checkbox_cell(
     checked: Option<bool>,
     on_change: impl Fn(&mut flui_sdk::view::EventContext<'_>, Option<bool>) + 'static,

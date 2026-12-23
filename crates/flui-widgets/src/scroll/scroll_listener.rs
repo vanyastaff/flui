@@ -18,7 +18,7 @@ use flui_view::{
 use super::ScrollMetrics;
 use super::nested::presentation_device_pixel_ratio;
 use super::scroll_observer::{Observation, ObservedScroll, ScrollObserver, ScrollObserverScope};
-use crate::support::{ValueCallback, value_callback};
+use flui_view::handler::{ValueCallback, value_callback};
 
 /// What a scroll view did, as a [`ScrollNotification`] reports it.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -134,6 +134,7 @@ impl ScrollListener {
     /// of a scroll hears the [`Ended`](ScrollChange::Ended) first: the scroll
     /// view below it is disposed before it.
     #[must_use]
+    #[track_caller]
     pub fn on_scroll<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, ScrollNotification) -> R + 'static,

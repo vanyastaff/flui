@@ -34,6 +34,7 @@ use flui_sdk::painting::{CustomPaintContext, CustomPainter};
 use flui_sdk::rendering::objects::MainAxisAlignment;
 use flui_sdk::semantics::SemanticsRole;
 use flui_sdk::view::environment::VsyncScope;
+use flui_sdk::view::handler::value_callback;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::__private::node::Description;
 use flui_sdk::widgets::{
@@ -332,11 +333,12 @@ impl NavigationBar {
     /// Sets the callback fired with a destination's index when it is tapped
     /// (and [`NavigationDestination::enabled`]).
     #[must_use]
+    #[track_caller]
     pub fn on_destination_selected<R: flui_sdk::view::EventOutcome>(
         mut self,
         callback: impl Fn(&mut flui_sdk::view::EventContext<'_>, usize) -> R + 'static,
     ) -> Self {
-        self.on_destination_selected = Some(crate::event_callback::value_callback(callback));
+        self.on_destination_selected = Some(value_callback(callback));
         self
     }
 

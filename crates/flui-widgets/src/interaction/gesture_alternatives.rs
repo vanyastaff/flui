@@ -428,6 +428,7 @@ impl MenuSpec {
     /// A menu whose first item is `first`, the gesture's command, shown by
     /// `presenter`.
     #[must_use]
+    #[track_caller]
     pub fn new(
         first: GestureCommand,
         presenter: impl Fn(&mut EventContext<'_>, MenuRequest) + 'static,
@@ -450,6 +451,7 @@ impl MenuSpec {
     /// hands its contact to a drag. Without it the menu stays open behind
     /// the drag.
     #[must_use]
+    #[track_caller]
     pub fn dismiss(mut self, dismiss: impl Fn(&mut EventContext<'_>) + 'static) -> Self {
         self.dismiss = Some(Rc::new(dismiss));
         self
@@ -611,6 +613,7 @@ impl Default for AlternativeKind {
 impl AlternativeKind {
     /// A context menu shown by `presenter`.
     #[must_use]
+    #[track_caller]
     pub fn context_menu(presenter: impl Fn(&mut EventContext<'_>, MenuRequest) + 'static) -> Self {
         Self::ContextMenu(Rc::new(presenter))
     }
@@ -952,6 +955,7 @@ impl GestureAlternatives {
     /// Show the menu through `presenter` and close it through `dismiss`,
     /// keeping the commands already checked. Ignored by visible controls and
     /// companions.
+    #[track_caller]
     pub(crate) fn present_menu_with(
         mut self,
         presenter: MenuPresenter,
@@ -1473,6 +1477,7 @@ impl GestureAlternatives {
 /// content draws is not read out), drawn at least `min_target` square with
 /// the content centred in it, so neither a window edge nor a neighbour can
 /// clip the target (WCAG 2.2, 2.5.8).
+#[track_caller]
 fn control_button(
     label: String,
     content: BoxedView,

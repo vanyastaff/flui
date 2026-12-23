@@ -203,6 +203,13 @@ fn is_escape_press(event: &flui_platform::input::keyboard::KeyEvent) -> bool {
         && event.key == Key::Named(NamedKey::Escape)
 }
 
+/// Whether `event` is a key going down that says something of its own: a modifier is said with the
+/// key it modifies.
+fn says_a_key(event: &flui_platform::input::keyboard::KeyEvent) -> bool {
+    matches!(event.state, KeyState::Down(_))
+        && !flui_interaction::__runtime::is_modifier(&event.key)
+}
+
 /// Whether `event` is an unmodified Back key press (`GoBack` or `BrowserBack`),
 /// which falls back to the presentation's active route stacks when keyboard
 /// focus sits above every route scope.
@@ -727,6 +734,12 @@ impl UiRuntime {
                         handled = presentation.url_owner.pop_back();
                     }
                 });
+                if says_a_key(&keyboard_event) {
+                    // A handler that panicked had taken the key.
+                    let taken = handled || dispatch.is_held();
+                    let widgets = presentation.widgets();
+                    widgets.with_build_owner(|owner| owner.trail_key(taken));
+                }
                 self.finish_addressed_input_dispatch(presentation, dispatch);
                 Applied {
                     handled,

@@ -1,0 +1,734 @@
+//! The code of an application that ran, in the order it ran (ADR-0495).
+//!
+//! A [`Trail`] is a bounded journal the development agent reads: the handlers the framework
+//! called, whether a key was taken, the signals written, the views built again for a cause of
+//! their own, and the marks a developer put in the code ([`mark!`](crate::mark!)). Whoever serves
+//! an agent makes one and gives it to what records; with none, nothing is recorded.
+//!
+//! No code of an application runs under the trail's lock: an entry is made of names, numbers and
+//! text already written before it is added.
+
+use std::borrow::Cow;
+use std::collections::VecDeque;
+use std::fmt::{self, Write as _};
+use std::panic::Location;
+use std::sync::Arc;
+
+use crate::sync::CrossThreadMutex;
+use crate::{CreationSite, PresentationId};
+
+/// The `tracing` target of the trail's entries other than marks, for a terminal.
+pub const TRAIL_TARGET: &str = "flui.trail";
+
+/// The `tracing` target of the marks [`mark!`](crate::mark!) makes.
+pub const MARK_TARGET: &str = "flui.mark";
+
+/// The most entries a trail holds; the oldest goes when another is added past it.
+pub const ENTRIES_HELD: usize = 4096;
+
+/// The most bytes of text a mark keeps.
+pub const MARK_TEXT_BYTES: usize = 512;
+
+/// Where in the source an entry points.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    /// The file, as the compiler names it.
+    pub file: Cow<'static, str>,
+    /// The line, from 1.
+    pub line: u32,
+    /// The column, from 1.
+    pub column: u32,
+}
+
+impl Place {
+    /// The place `site` recorded, when this build keeps sites and it has one.
+    #[must_use]
+    pub fn of(site: CreationSite) -> Option<Self> {
+        site.location().map(Self::from)
+    }
+
+    /// Whether the place is in a crate of the framework, not in the application's code.
+    #[must_use]
+    pub fn is_framework(&self) -> bool {
+        // `…/flui-widgets/src/…` in a checkout, `…/flui-widgets-0.1.0/src/…` from a registry.
+        let mut parts = self.file.split(['/', '\\']);
+        let mut before = parts.next().unwrap_or_default();
+        parts.any(|part| {
+            let held = std::mem::replace(&mut before, part);
+            part == "src" && FRAMEWORK_CRATES.iter().any(|name| is_crate_dir(held, name))
+        })
+    }
+
+    /// The place `text` names as `file:line:column`, as [`Location`] displays it.
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        let (rest, column) = text.rsplit_once(':')?;
+        let (file, line) = rest.rsplit_once(':')?;
+        Some(Self {
+            file: Cow::Owned(file.to_owned()),
+            line: line.parse().ok()?,
+            column: column.parse().ok()?,
+        })
+    }
+}
+
+impl From<&'static Location<'static>> for Place {
+    fn from(location: &'static Location<'static>) -> Self {
+        Self {
+            file: Cow::Borrowed(location.file()),
+            line: location.line(),
+            column: location.column(),
+        }
+    }
+}
+
+impl fmt::Display for Place {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}:{}:{}", self.file, self.line, self.column)
+    }
+}
+
+/// Whether the directory `dir` holds the crate `name`, with or without its version.
+fn is_crate_dir(dir: &str, name: &str) -> bool {
+    dir.strip_prefix(name).is_some_and(|rest| {
+        rest.is_empty()
+            || rest
+                .strip_prefix('-')
+                .is_some_and(|rest| rest.starts_with(|first: char| first.is_ascii_digit()))
+    })
+}
+
+/// The framework's crates, by the name of their package: what a [`type_name`](std::any::type_name)
+/// and a path are compared with, so an application named `flui-notes` is an application.
+const FRAMEWORK_CRATES: [&str; 29] = [
+    "flui-animation",
+    "flui-app",
+    "flui-assets",
+    "flui-cli",
+    "flui-cupertino",
+    "flui-devtools",
+    "flui-driver",
+    "flui-engine",
+    "flui-foundation",
+    "flui-hot-reload",
+    "flui-interaction",
+    "flui-layer",
+    "flui-log",
+    "flui-macros",
+    "flui-material",
+    "flui-native",
+    "flui-objects",
+    "flui-painting",
+    "flui-platform",
+    "flui-protocol",
+    "flui-rendering",
+    "flui-runtime",
+    "flui-scheduler",
+    "flui-sdk",
+    "flui-semantics",
+    "flui-system",
+    "flui-testing",
+    "flui-view",
+    "flui-widgets",
+];
+
+/// Whether `name`, a [`type_name`](std::any::type_name), is of a type or a closure written in a
+/// crate of the framework.
+#[must_use]
+pub fn is_framework_type(name: &str) -> bool {
+    let path = name.trim_start_matches(['<', '&']);
+    let krate = path.split("::").next().unwrap_or_default();
+    FRAMEWORK_CRATES
+        .iter()
+        .any(|package| package.bytes().map(underscored).eq(krate.bytes()))
+}
+
+/// A byte of a package's name as its crate spells it.
+const fn underscored(byte: u8) -> u8 {
+    if byte == b'-' { b'_' } else { byte }
+}
+
+/// What ran.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Ran {
+    /// A callback given to a widget was about to run.
+    Handler {
+        /// The callback's [`type_name`](std::any::type_name): for a closure, the function it is
+        /// written in.
+        function: &'static str,
+    },
+    /// A key other than a modifier went down and was offered to whoever listens.
+    Key {
+        /// Whether one of them took it.
+        taken: bool,
+    },
+    /// A signal took a value.
+    Write {
+        /// How many elements read the signal.
+        readers: usize,
+    },
+    /// A view was built again for a cause of its own.
+    Build {
+        /// The view's [`type_name`](std::any::type_name).
+        view: &'static str,
+    },
+    /// A [`mark!`](crate::mark!) ran.
+    Mark {
+        /// What it says.
+        text: Arc<str>,
+    },
+}
+
+impl Ran {
+    /// Whether what ran at `place` is the framework's own code, not the application's.
+    #[must_use]
+    pub fn is_framework(&self, place: Option<&Place>) -> bool {
+        match self {
+            Self::Handler { function: name } | Self::Build { view: name } => {
+                is_framework_type(name)
+            }
+            Self::Write { .. } => place.is_some_and(Place::is_framework),
+            Self::Key { .. } | Self::Mark { .. } => false,
+        }
+    }
+}
+
+/// As a line for a person: `handler marks::Counter::build::{{closure}}`, `write, 1 reader`.
+impl fmt::Display for Ran {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Handler { function } => write!(f, "handler {function}"),
+            Self::Key { taken: true } => f.write_str("key, taken"),
+            Self::Key { taken: false } => f.write_str("key, not taken"),
+            Self::Write { readers: 1 } => f.write_str("write, 1 reader"),
+            Self::Write { readers } => write!(f, "write, {readers} readers"),
+            Self::Build { view } => write!(f, "build {view}"),
+            Self::Mark { text } => write!(f, "mark {text}"),
+        }
+    }
+}
+
+/// One entry of a trail, or several alike read as one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    /// Its number, from 1; of several alike, the last one's.
+    pub seq: u64,
+    /// How many alike it stands for.
+    pub times: u64,
+    /// The window it ran in; `None` where none is known, as for a mark.
+    pub window: Option<PresentationId>,
+    /// Where in the source.
+    pub place: Option<Place>,
+    /// What ran.
+    pub ran: Ran,
+}
+
+impl Entry {
+    fn is_alike(&self, other: &Self) -> bool {
+        self.window == other.window && self.ran == other.ran && self.place == other.place
+    }
+
+    /// Whether what ran is the framework's own code, not the application's.
+    #[must_use]
+    pub fn is_framework(&self) -> bool {
+        self.ran.is_framework(self.place.as_ref())
+    }
+}
+
+/// Which entries of a trail are read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Query {
+    /// After the entry of this number; 0 for the first.
+    pub since: u64,
+    /// Those of this window and those of none; every one when `None`.
+    pub window: Option<PresentationId>,
+    /// Those of the framework's own code too, which are counted and left out otherwise.
+    pub framework: bool,
+    /// At most this many, entries that are alike counted once.
+    pub max_entries: usize,
+}
+
+/// What a trail answers a [`Query`].
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Reading {
+    /// The entries, in the order each last ran; the last one's number is the next `since`.
+    pub entries: Vec<Entry>,
+    /// How many after `since` the trail no longer holds, of any window.
+    pub dropped: u64,
+    /// How many of the framework's own code ran among them and were left out by
+    /// [`Query::framework`].
+    pub framework: u64,
+    /// How many ran after the last one here and were left out by `max_entries`.
+    pub omitted: u64,
+}
+
+/// The journal of what ran for an application. Clones share it.
+#[derive(Clone)]
+pub struct Trail(Arc<Shared>);
+
+struct Shared {
+    journal: CrossThreadMutex<Journal>,
+    takes_marks: bool,
+}
+
+#[derive(Default)]
+struct Journal {
+    held: VecDeque<Entry>,
+    /// The number the last entry took; 0 before the first.
+    last: u64,
+}
+
+impl Trail {
+    /// An empty trail no [`mark!`](crate::mark!) reaches.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::with_marks(false)
+    }
+
+    /// An empty trail for the `tracing` layer that adds marks to it.
+    #[must_use]
+    pub fn taking_marks() -> Self {
+        Self::with_marks(true)
+    }
+
+    fn with_marks(takes_marks: bool) -> Self {
+        Self(Arc::new(Shared {
+            journal: CrossThreadMutex::default(),
+            takes_marks,
+        }))
+    }
+
+    /// Whether marks reach it: a layer that adds them made it.
+    #[must_use]
+    pub fn takes_marks(&self) -> bool {
+        self.0.takes_marks
+    }
+
+    /// Add what `ran` at `place`, in `window` where one is known.
+    pub fn add(&self, window: Option<PresentationId>, place: Option<Place>, ran: Ran) {
+        let mut journal = self.0.journal.lock();
+        journal.last = journal.last.saturating_add(1);
+        let entry = Entry {
+            seq: journal.last,
+            times: 1,
+            window,
+            place,
+            ran,
+        };
+        if journal.held.len() == ENTRIES_HELD {
+            journal.held.pop_front();
+        }
+        journal.held.push_back(entry);
+    }
+
+    /// The number of the last entry; 0 before the first.
+    #[must_use]
+    pub fn last_seq(&self) -> u64 {
+        self.0.journal.lock().last
+    }
+
+    /// The entries `query` asks for, those alike as one.
+    #[must_use]
+    pub fn read(&self, query: &Query) -> Reading {
+        let journal = self.0.journal.lock();
+        let first_held = journal
+            .held
+            .front()
+            .map_or(journal.last.saturating_add(1), |entry| entry.seq);
+        let asked = journal
+            .held
+            .iter()
+            .skip_while(|entry| entry.seq <= query.since)
+            .filter(|entry| match (query.window, entry.window) {
+                (Some(asked), Some(ran_in)) => asked == ran_in,
+                _ => true,
+            });
+        let mut entries: Vec<Entry> = Vec::new();
+        let (mut framework, mut omitted): (u64, u64) = (0, 0);
+        for entry in asked {
+            if !query.framework && entry.is_framework() {
+                // One after the cut is the next read's to count.
+                framework = framework.saturating_add(u64::from(omitted == 0));
+            } else if omitted > 0 {
+                omitted = omitted.saturating_add(1);
+            } else if let Some(at) = entries.iter().position(|earlier| earlier.is_alike(entry)) {
+                // Moved to where it last ran, so the last entry's number is the last one read.
+                let mut alike = entries.remove(at);
+                alike.seq = entry.seq;
+                alike.times = alike.times.saturating_add(1);
+                entries.push(alike);
+            } else if entries.len() < query.max_entries {
+                entries.push(entry.clone());
+            } else {
+                omitted = 1;
+            }
+        }
+        Reading {
+            entries,
+            dropped: first_held.saturating_sub(query.since.saturating_add(1)),
+            framework,
+            omitted,
+        }
+    }
+}
+
+impl Default for Trail {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl fmt::Debug for Trail {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Trail")
+            .field("last_seq", &self.last_seq())
+            .field("takes_marks", &self.takes_marks())
+            .finish()
+    }
+}
+
+/// A trail as one window adds to it.
+#[derive(Debug, Clone)]
+pub struct WindowTrail {
+    trail: Trail,
+    window: PresentationId,
+}
+
+impl WindowTrail {
+    /// `trail`, for what runs in `window`.
+    #[must_use]
+    pub const fn new(trail: Trail, window: PresentationId) -> Self {
+        Self { trail, window }
+    }
+
+    /// Add what `ran` in the window at `site`.
+    pub fn add(&self, site: CreationSite, ran: Ran) {
+        self.trail.add(Some(self.window), Place::of(site), ran);
+    }
+
+    /// What ran of the application's own code in the window, and in none, after the entry numbered
+    /// `since`: at most `max_entries`.
+    #[must_use]
+    pub fn read(&self, since: u64, max_entries: usize) -> Reading {
+        self.trail.read(&Query {
+            since,
+            window: Some(self.window),
+            framework: false,
+            max_entries,
+        })
+    }
+
+    /// The trail it adds to.
+    #[must_use]
+    pub const fn trail(&self) -> &Trail {
+        &self.trail
+    }
+}
+
+/// Says that the code reached this line, and what the values here are: a line a developer or an
+/// agent adds, and takes out again (ADR-0495 §3).
+///
+/// ```
+/// # let (count, name, rows) = (4, "Ann", [1, 2]);
+/// flui_foundation::mark!(); // reached
+/// flui_foundation::mark!(count, name); // count = 4, name = "Ann"
+/// flui_foundation::mark!("loaded {} rows", rows.len());
+/// ```
+///
+/// It takes any [`Debug`] value, by reference, and works wherever code runs: a plain function,
+/// another thread. It is an `INFO` event of `tracing` on the target `flui.mark`, so it is in the
+/// terminal and the platform's log, and the answer an agent gets to the act that reached it has it
+/// too. Its text is cut at [`MARK_TEXT_BYTES`](crate::trail::MARK_TEXT_BYTES).
+///
+/// In a build without debug assertions nothing runs, and the values are not evaluated.
+#[macro_export]
+macro_rules! mark {
+    () => {
+        $crate::mark!("reached")
+    };
+    ($text:literal $(, $($value:tt)*)?) => {
+        if ::core::cfg!(debug_assertions) {
+            $crate::trail::__mark(::core::format_args!($text $(, $($value)*)?));
+        }
+    };
+    ($($value:expr),+ $(,)?) => {
+        if ::core::cfg!(debug_assertions) {
+            $crate::trail::__mark_values(&[
+                $((::core::stringify!($value), &$value as &dyn ::core::fmt::Debug)),+
+            ]);
+        }
+    };
+}
+
+/// [`mark!`](crate::mark!) with a text.
+#[doc(hidden)]
+#[track_caller]
+pub fn __mark(text: fmt::Arguments<'_>) {
+    let place = Location::caller();
+    // Written before the event: a subscriber takes text, and no value's `Debug` runs inside it.
+    let text = Bounded::write(|out| out.write_fmt(text));
+    tracing::info!(target: MARK_TARGET, at = %place, "{text}");
+}
+
+/// [`mark!`](crate::mark!) with values, each under the source it was written as.
+#[doc(hidden)]
+#[track_caller]
+pub fn __mark_values(values: &[(&str, &dyn fmt::Debug)]) {
+    let place = Location::caller();
+    let text = Bounded::write(|out| {
+        for (at, (name, value)) in values.iter().enumerate() {
+            let comma = if at == 0 { "" } else { ", " };
+            write!(out, "{comma}{name} = {value:?}")?;
+        }
+        Ok(())
+    });
+    tracing::info!(target: MARK_TARGET, at = %place, "{text}");
+}
+
+/// Text cut at [`MARK_TEXT_BYTES`]: past it the writer refuses, so a value as large as a document
+/// is not written out to be thrown away.
+struct Bounded(String);
+
+impl Bounded {
+    fn write(text: impl FnOnce(&mut Self) -> fmt::Result) -> String {
+        let mut out = Self(String::new());
+        // The one refusal is the bound's, said by the mark after the text; a value whose `Debug`
+        // answers an error of its own is shown as far as it got.
+        if text(&mut out).is_err() {
+            out.0.push('…');
+        }
+        out.0
+    }
+}
+
+impl fmt::Write for Bounded {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        let room = MARK_TEXT_BYTES.saturating_sub(self.0.len());
+        if text.len() <= room {
+            self.0.push_str(text);
+            return Ok(());
+        }
+        self.0.push_str(&text[..text.floor_char_boundary(room)]);
+        Err(fmt::Error)
+    }
+}
+
+/// `text` as a mark keeps it: whole, or cut at [`MARK_TEXT_BYTES`].
+#[must_use]
+pub fn mark_text(text: fmt::Arguments<'_>) -> String {
+    Bounded::write(|out| out.write_fmt(text))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+    use std::path::Path;
+
+    use super::*;
+
+    fn handler(function: &'static str) -> Ran {
+        Ran::Handler { function }
+    }
+
+    fn all(since: u64, max_entries: usize) -> Query {
+        Query {
+            since,
+            window: None,
+            framework: true,
+            max_entries,
+        }
+    }
+
+    fn seen(reading: &Reading) -> Vec<(u64, u64, &Ran)> {
+        let entries = reading.entries.iter();
+        entries.map(|one| (one.seq, one.times, &one.ran)).collect()
+    }
+
+    #[test]
+    fn alike_entries_are_one_where_they_last_ran_and_the_last_number_is_the_next_since() {
+        let trail = Trail::new();
+        let (start, step, end) = (handler("start"), handler("step"), handler("end"));
+        let write = Ran::Write { readers: 1 };
+        for ran in [&start, &step, &write, &step, &write, &end] {
+            trail.add(None, None, ran.clone());
+        }
+
+        let whole = trail.read(&all(0, 10));
+        assert_eq!(
+            seen(&whole),
+            [(1, 1, &start), (4, 2, &step), (5, 2, &write), (6, 1, &end)]
+        );
+        assert_eq!((whole.dropped, whole.omitted), (0, 0));
+
+        // Cut before `end`, whose number is past the last one read: it is the next read's.
+        let part = trail.read(&all(0, 3));
+        assert_eq!(part.omitted, 1);
+        let next = part.entries.last().expect("three entries").seq;
+        assert_eq!(seen(&trail.read(&all(next, 3))), [(6, 1, &end)]);
+        assert_eq!(trail.read(&all(6, 3)), Reading::default());
+    }
+
+    #[test]
+    fn a_cut_counts_every_entry_after_it_and_a_limit_of_none_reads_none() {
+        let trail = Trail::new();
+        for function in ["a", "b", "a", "c"] {
+            trail.add(None, None, handler(function));
+        }
+        let one = trail.read(&all(0, 1));
+        assert_eq!(seen(&one), [(1, 1, &handler("a"))]);
+        assert_eq!(one.omitted, 3);
+        let none = trail.read(&all(0, 0));
+        assert_eq!((none.entries.len(), none.omitted), (0, 4));
+    }
+
+    #[test]
+    fn a_window_reads_its_own_entries_and_those_of_none() {
+        let trail = Trail::new();
+        let (first, second) = (PresentationId::new(1), PresentationId::new(2));
+        let mark = Ran::Mark {
+            text: "here".into(),
+        };
+        trail.add(Some(first), None, handler("first"));
+        trail.add(Some(second), None, handler("second"));
+        trail.add(None, None, mark.clone());
+
+        let window = WindowTrail::new(trail, second);
+        let reading = window.read(0, 10);
+        assert_eq!(seen(&reading), [(2, 1, &handler("second")), (3, 1, &mark)]);
+    }
+
+    #[test]
+    fn the_frameworks_entries_are_counted_apart_until_the_cut() {
+        let trail = Trail::new();
+        let own = handler("flui_material::button::Button::build::{{closure}}");
+        for ran in [
+            &own,
+            &handler("a"),
+            &own,
+            &handler("b"),
+            &own,
+            &handler("c"),
+        ] {
+            trail.add(None, None, ran.clone());
+        }
+        let asked = Query {
+            framework: false,
+            ..all(0, 10)
+        };
+        let whole = trail.read(&asked);
+        assert_eq!(
+            seen(&whole),
+            [
+                (2, 1, &handler("a")),
+                (4, 1, &handler("b")),
+                (6, 1, &handler("c"))
+            ]
+        );
+        assert_eq!((whole.framework, whole.omitted), (3, 0));
+
+        let cut = trail.read(&Query {
+            max_entries: 1,
+            ..asked
+        });
+        assert_eq!(seen(&cut), [(2, 1, &handler("a"))]);
+        assert_eq!(
+            (cut.framework, cut.omitted),
+            (2, 2),
+            "the last one is past the cut"
+        );
+        assert_eq!(trail.read(&all(0, 10)).entries.len(), 4);
+    }
+
+    #[test]
+    fn the_oldest_entries_go_and_a_reader_is_told_how_many() {
+        let trail = Trail::new();
+        let held = u64::try_from(ENTRIES_HELD).expect("fits");
+        for _ in 0..held + 3 {
+            trail.add(None, None, handler("again"));
+        }
+        assert_eq!(trail.last_seq(), held + 3);
+        let reading = trail.read(&all(0, 1));
+        assert_eq!(reading.dropped, 3);
+        assert_eq!(
+            seen(&reading),
+            [(held + 3, held, &handler("again"))],
+            "what it holds, no more"
+        );
+        assert_eq!(trail.read(&all(5, 1)).dropped, 0);
+    }
+
+    #[test]
+    fn a_place_reads_back_as_a_location_displays_it() {
+        let place = Place::from(Location::caller());
+        assert_eq!(Place::parse(&place.to_string()), Some(place));
+        let windows = Place::parse(r"C:\app\src\lib.rs:46:26").expect("a drive has a colon");
+        assert_eq!((&*windows.file, windows.line), (r"C:\app\src\lib.rs", 46));
+        assert_eq!(Place::parse("nowhere"), None);
+        assert_eq!(Place::parse("src/lib.rs:4"), None);
+    }
+
+    #[test]
+    fn the_frameworks_code_is_told_from_an_applications() {
+        for framework in [
+            "flui_widgets::text::field::Field::build::{{closure}}",
+            "<flui_material::button::Button as flui_view::View>::build::{{closure}}",
+            "&flui_view::root::Root",
+        ] {
+            assert!(is_framework_type(framework), "{framework}");
+        }
+        for application in [
+            "flui_notes::Home::build::{{closure}}",
+            "alloc::rc::Rc<dyn flui_view::View>",
+            "fn(&mut flui_view::EventContext)",
+            "marks::CounterView",
+        ] {
+            assert!(!is_framework_type(application), "{application}");
+        }
+        for (file, is_framework) in [
+            ("crates/flui-widgets/src/text/field.rs", true),
+            (
+                "/home/ann/.cargo/registry/src/x/flui-widgets-0.1.0/src/lib.rs",
+                true,
+            ),
+            (r"C:\flui\packages\flui-material\src\button.rs", true),
+            ("crates/flui-widgets/tests/main.rs", false),
+            ("/home/ann/flui-widgets-demo/src/lib.rs", false),
+            ("src/lib.rs", false),
+        ] {
+            let place = Place {
+                file: file.into(),
+                line: 1,
+                column: 1,
+            };
+            assert_eq!(place.is_framework(), is_framework, "{file}");
+        }
+    }
+
+    #[test]
+    fn the_list_of_crates_is_the_workspaces() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut found = BTreeSet::new();
+        for group in ["crates", "packages"] {
+            for entry in std::fs::read_dir(root.join(group)).expect("the workspace's crates") {
+                let dir = entry.expect("a directory entry").path();
+                if dir.join("Cargo.toml").is_file() {
+                    let name = dir.file_name().expect("a name").to_string_lossy();
+                    found.insert(name.into_owned());
+                }
+            }
+        }
+        let listed: BTreeSet<String> = FRAMEWORK_CRATES.iter().map(ToString::to_string).collect();
+        assert_eq!(listed, found);
+    }
+
+    #[test]
+    fn a_marks_text_is_cut_at_its_bound_and_not_inside_a_character() {
+        assert_eq!(mark_text(format_args!("count = {}", 4)), "count = 4");
+        let whole = "x".repeat(MARK_TEXT_BYTES);
+        assert_eq!(mark_text(format_args!("{whole}")), whole);
+        let cut = mark_text(format_args!("a{}", "ж".repeat(MARK_TEXT_BYTES)));
+        assert_eq!(cut.len(), MARK_TEXT_BYTES - 1 + '…'.len_utf8());
+        assert!(cut.ends_with("ж…"));
+    }
+}

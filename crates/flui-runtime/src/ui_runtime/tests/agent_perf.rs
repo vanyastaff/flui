@@ -4,6 +4,7 @@
 
 use std::time::Duration;
 
+use flui_foundation::trail::Trail;
 use flui_foundation::{FrameEpoch, PresentationAddress};
 use flui_platform::{DisplayKey, DisplayRegistry, RefreshPeriod, WindowDisplay};
 use flui_protocol::error::{ErrorCode, ErrorObject};
@@ -25,7 +26,7 @@ fn shown() -> (UiRuntime, AgentWindow, ScriptedSink) {
     let ui_runtime = UiRuntime::for_test();
     let _presses = counter(&ui_runtime, None);
     let window = ui_runtime
-        .dev_agent_window(ui_runtime.presentation_id())
+        .dev_agent_window(ui_runtime.presentation_id(), &Trail::new())
         .expect("the ui_runtime hosts its primary presentation");
     let mut sink = ScriptedSink::always_presents();
     frame(&ui_runtime, &mut sink);
@@ -357,7 +358,7 @@ fn each_perf_call_out_of_order_has_a_defined_answer() {
     // A window that closes between the two.
     let second = ui_runtime.install_second_presentation_for_test();
     let other = ui_runtime
-        .dev_agent_window(second)
+        .dev_agent_window(second, &Trail::new())
         .expect("the ui_runtime hosts the second presentation");
     let other_lease = lease_on(&ui_runtime, &other);
     frame(&ui_runtime, &mut sink);

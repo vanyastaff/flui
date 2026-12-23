@@ -125,6 +125,8 @@ mod agent_perf;
 mod agent_rig;
 #[path = "contracts/agent_screenshot.rs"]
 mod agent_screenshot;
+#[path = "contracts/agent_trail.rs"]
+mod agent_trail;
 #[path = "contracts/announce.rs"]
 mod announce;
 #[path = "contracts/close_vetoes.rs"]

@@ -101,6 +101,7 @@ pub mod dev_agent;
 pub mod dev_reload;
 pub mod element;
 pub mod environment;
+pub mod handler;
 mod inspect;
 mod key;
 pub mod navigation;

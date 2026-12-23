@@ -23,6 +23,7 @@ use crate::renderer_binding::ViewHitTest;
 use flui_foundation::PresentationId;
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::sync::CrossThreadMutex;
+use flui_foundation::trail::{Trail, WindowTrail};
 use flui_protocol::input::STEP;
 use flui_protocol::method::{self, Method as _};
 use flui_protocol::{
@@ -43,6 +44,7 @@ use web_time::Instant;
 
 use super::UiRuntime;
 use super::agent_serve::PanicAnswer;
+use super::agent_trail::ActTrail;
 use super::commands::{CommandSendError, UiCommand, UiCommandSender};
 use crate::presentation::PresentationState;
 use crate::semantics_host::SemanticsHandle;
@@ -477,6 +479,15 @@ impl AgentError {
     }
 }
 
+/// Add what runs for `state`'s window to `trail` from now on.
+fn follow(state: &PresentationState, trail: &Trail) -> WindowTrail {
+    let trail = WindowTrail::new(trail.clone(), state.id());
+    state
+        .widgets()
+        .with_build_owner(|owner| owner.set_trail(trail.clone()));
+    trail
+}
+
 /// The window a presentation is on the wire.
 pub(super) fn window_of(presentation: PresentationId) -> WindowId {
     WindowId::from_u64(presentation.as_u64())
@@ -694,6 +705,8 @@ pub(crate) struct DevAgentSlot {
     issued: Rc<RefCell<IssuedHandles>>,
     /// The input the window was delivered since the slot was made.
     pub(super) journal: super::agent_journal::InputJournal,
+    /// The application's trail as this window adds to it: the build owner has the same.
+    pub(super) trail: WindowTrail,
     /// The failures the window contained since the slot was made.
     pub(super) log: super::agent_log::WindowLog,
     /// The window's leases: the one record of what each client holds in it (ADR-0421 §1).
@@ -854,20 +867,24 @@ pub(super) struct ReadingOwed {
     snapshot: Snapshot,
     /// The tree the action started on, for a delta.
     before: Option<TreeSnapshot>,
+    /// Where the act began in the application's trail.
+    trail: Option<ActTrail>,
 }
 
 impl ReadingOwed {
     /// What an action that answered `outcome` owes once a frame has passed: the reading
-    /// `snapshot` asks for, against `before` for a delta.
+    /// `snapshot` asks for, against `before` for a delta, and what ran since `trail` began.
     pub(super) fn new(
         outcome: ActOutcome,
         snapshot: Snapshot,
         before: Option<TreeSnapshot>,
+        trail: Option<ActTrail>,
     ) -> Self {
         Self {
             outcome,
             snapshot,
             before,
+            trail,
         }
     }
 }
@@ -911,7 +928,8 @@ impl PendingActRead {
     /// The window or the frame is gone before the reading could be taken, or no
     /// frame came by the act's promise: the action still ran, and the outcome
     /// says the tree could not be read back when a reading was asked for.
-    pub(crate) fn abandon(mut self) {
+    pub(crate) fn abandon(mut self, state: &PresentationState) {
+        self.owed.outcome.trail = self.owed.trail.map(|trail| trail.answer(state));
         self.owed.outcome.readback_failed = self.owed.snapshot != Snapshot::None;
         let element = self.owed.outcome.element.map(|element| element.element);
         send_reply(&self.reply, element, Ok(self.owed.outcome));
@@ -1129,6 +1147,7 @@ pub(super) fn act(
     })?;
     let element = request.element;
     if_panics.set(AgentError::HandlerPanicked { element });
+    let trail = ActTrail::begin(state);
     state
         .dispatch_semantics_action(resolved)
         .map_err(|error| match error {
@@ -1144,12 +1163,13 @@ pub(super) fn act(
     let mut outcome = ActOutcome::new(InputPath::Semantic, Effect::new(EffectKind::Ran));
     outcome.element = Some(ElementRef::new(window, element));
     Ok(match snapshot {
-        Snapshot::Delta | Snapshot::Full => Served::Reading(ReadingOwed {
-            outcome,
-            snapshot,
-            before,
-        }),
-        _ => Served::Answered(outcome),
+        Snapshot::Delta | Snapshot::Full => {
+            Served::Reading(ReadingOwed::new(outcome, snapshot, before, trail))
+        }
+        _ => {
+            outcome.trail = trail.map(|trail| trail.answer(state));
+            Served::Answered(outcome)
+        }
     })
 }
 
@@ -1167,8 +1187,15 @@ impl UiRuntime {
     /// Vending one while none is alive turns collection back on and requests
     /// a frame, which builds the tree; until it commits, a read answers
     /// `busy`.
+    ///
+    /// What runs for the window is added to `trail`, the application's, from its first vending on
+    /// (ADR-0495 §1).
     #[must_use]
-    pub fn dev_agent_window(&self, presentation: PresentationId) -> Option<AgentWindow> {
+    pub fn dev_agent_window(
+        &self,
+        presentation: PresentationId,
+        trail: &Trail,
+    ) -> Option<AgentWindow> {
         let state = self.presentations.get(presentation)?;
         // The one place that names the agent's owner side: from here on the runtime's drain,
         // frames and closes serve it (ADR-0402).
@@ -1178,7 +1205,7 @@ impl UiRuntime {
             .agent_side
             .set(Some(&super::agent_side::AGENT_OWNER_SIDE));
         let window = window_of(presentation);
-        let (port, collecting, fresh) = {
+        let (port, collecting, trail, fresh) = {
             let mut slot = state.dev_agent.borrow_mut();
             let slot = slot.get_or_insert_with(|| {
                 let mut sender = self.sender_prototype.clone();
@@ -1192,6 +1219,7 @@ impl UiRuntime {
                     collecting: Weak::new(),
                     issued: Rc::default(),
                     journal: super::agent_journal::InputJournal::default(),
+                    trail: follow(state, trail),
                     log: super::agent_log::WindowLog::default(),
                     leases: RefCell::default(),
                 }
@@ -1203,7 +1231,8 @@ impl UiRuntime {
                 slot.collecting = Arc::downgrade(&handle);
                 handle
             });
-            (Arc::clone(&slot.port), collecting, fresh)
+            let trail = slot.trail.trail().clone();
+            (Arc::clone(&slot.port), collecting, trail, fresh)
         };
         if fresh {
             // Collection starts: no frame reported to an agent before the first vend, and the
@@ -1213,7 +1242,9 @@ impl UiRuntime {
             self.request_redraw_for(state);
         }
         let port: Weak<dyn AgentPort> = Arc::downgrade(&port) as _;
-        Some(flui_view::__runtime::agent_window(window, port, collecting))
+        Some(flui_view::__runtime::agent_window(
+            window, port, collecting, trail,
+        ))
     }
 
     /// Holds an action's reply until a frame has passed, and asks for one, so
@@ -1254,7 +1285,7 @@ impl UiRuntime {
             (parked.len() > MAX_OWED_READINGS).then(|| parked.remove(0))
         };
         if let Some(oldest) = displaced {
-            after.contain(|| oldest.abandon());
+            after.contain(|| oldest.abandon(state));
         }
         after.contain(|| self.request_agent_frame_for(state));
     }
@@ -1279,7 +1310,9 @@ impl UiRuntime {
                 *owed = kept;
                 expired
             };
-            first.absorb(super::deliver_each(expired, PendingActRead::abandon));
+            first.absorb(super::deliver_each(expired, |read: PendingActRead| {
+                read.abandon(state);
+            }));
         }
         first.resume();
     }
@@ -1327,6 +1360,7 @@ impl UiRuntime {
                 mut outcome,
                 snapshot,
                 before,
+                trail,
             } = owed;
             let asked = snapshot;
             let reading = match (snapshot, before, &now) {
@@ -1350,6 +1384,7 @@ impl UiRuntime {
             };
             outcome.readback_failed = reading.is_none() && asked != Snapshot::None;
             outcome.snapshot = reading;
+            outcome.trail = trail.map(|trail| trail.answer(state));
             let element = outcome.element.map(|element| element.element);
             send_reply(&reply, element, Ok(outcome));
         }

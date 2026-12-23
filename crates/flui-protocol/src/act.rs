@@ -5,6 +5,7 @@ use crate::geometry::{LogicalPoint, LogicalRect};
 use crate::input::InputPath;
 use crate::locator::Target;
 use crate::snapshot::{Snapshot, SnapshotReading};
+use crate::trail::Trail;
 use crate::tree::{ElementId, ElementRef, TreeRevision};
 use crate::wire::ActionName;
 
@@ -258,6 +259,13 @@ pub struct ActOutcome {
         serde(default, skip_serializing_if = "std::ops::Not::not")
     )]
     pub readback_failed: bool,
+    /// The application's code that ran in the window, or in none, from the act's first input to
+    /// this answer; absent when nothing records it, as over the operating system's input.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub trail: Option<Trail>,
 }
 
 impl ActOutcome {
@@ -271,6 +279,7 @@ impl ActOutcome {
             observed: None,
             snapshot: None,
             readback_failed: false,
+            trail: None,
         }
     }
 }

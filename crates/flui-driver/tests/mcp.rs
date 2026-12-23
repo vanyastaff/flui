@@ -324,6 +324,82 @@ fn with_no_flag_the_core_methods_are_the_tools() {
             "element_press_keys",
             "element_scroll_into_view",
             "element_tap",
+            (
+                "element_tap",
+                json!({ "target": { "element": "e3" } }),
+                json!({
+                    "via": "synthetic", "effect": { "kind": "ran" },
+                    "trail": { "since": 40, "omitted": 3, "entries": [
+                        { "seq": 41, "kind": "handler", "name": "notes::Home::build::{{closure}}",
+                          "at": { "file": "src/lib.rs", "line": 46, "column": 26 } },
+                        { "seq": 44, "kind": "write", "times": 2, "readers": 1,
+                          "at": { "file": "src/lib.rs", "line": 47, "column": 19 } },
+                        { "seq": 45, "kind": "mark", "text": "text = \"a\nb\"",
+                          "at": { "file": "src/lib.rs", "line": 48, "column": 9 } },
+                        { "seq": 46, "kind": "key", "taken": true },
+                        { "seq": 47, "kind": "build", "name": "notes::Home",
+                          "at": { "file": "src/lib.rs", "line": 30, "column": 5 } },
+                    ] },
+                    "snapshot": { "delta": { "from": 7, "to": 7 } },
+                }),
+                "{\"effect\":{\"kind\":\"ran\"},\"via\":\"synthetic\"}\n\
+             ran, up to entry 47:\n\
+             - handler notes::Home::build at src/lib.rs:46:26\n\
+             - write at src/lib.rs:47:19, 1 reader, 2 times\n\
+             - mark text = \"a\\nb\" at src/lib.rs:48:9\n\
+             - key, taken\n\
+             - build notes::Home at src/lib.rs:30:5\n\
+             (3 more entries: `app.trail` since 47)\n\
+             (no element appeared, went or changed)\n",
+            ),
+            (
+                "element_press_keys",
+                json!({ "keys": ["F5"] }),
+                json!({
+                    "via": "synthetic", "effect": { "kind": "ran" },
+                    "trail": {
+                        "since": 47, "framework": 2,
+                        "entries": [{ "seq": 50, "kind": "key", "taken": false }],
+                        "marks_unseen": "compiled_out",
+                    },
+                }),
+                "{\"effect\":{\"kind\":\"ran\"},\"via\":\"synthetic\"}\n\
+             ran, up to entry 50:\n\
+             - key, not taken\n\
+             (no handler of the app was seen to run, up to entry 50)\n\
+             (what ran is the framework's own, 2 entries: `app.trail` with `include_framework`)\n\
+             (a `mark!` is no code in this build, without debug assertions)\n",
+            ),
+            (
+                "element_tap",
+                json!({ "target": { "element": "e3" } }),
+                json!({
+                    "via": "synthetic", "effect": { "kind": "ran" },
+                    "trail": {
+                        "since": 50, "entries": [], "gesture_waits": true, "marks_unseen": "no_layer",
+                    },
+                }),
+                "{\"effect\":{\"kind\":\"ran\"},\"via\":\"synthetic\"}\n\
+             (a gesture still waits, as a double tap does for its second tap: what it runs is in \
+             `app.trail` since 50)\n\
+             (no `mark!` is kept: the app's log is set up without `flui_log::marks::layer`)\n",
+            ),
+            (
+                "app_trail",
+                json!({ "since": 50 }),
+                json!({ "since": 50, "entries": [] }),
+                "(nothing ran since entry 50)\n",
+            ),
+            (
+                "app_trail",
+                json!({ "since": 50, "include_framework": true }),
+                json!({ "since": 50, "dropped": 9, "entries": [
+                { "seq": 60, "kind": "handler", "framework": true, "name": "flui_material::button::press" },
+            ] }),
+                "ran, up to entry 60:\n\
+             - handler flui_material::button::press (the framework's own)\n\
+             (9 earlier entries are gone)\n",
+            ),
             "element_type_text",
             "wait_until",
             "window_list",
@@ -852,7 +928,7 @@ fn elements_are_read_as_lines() {
     ];
     for (tool, arguments, answer, said) in answers {
         let mut client = Client::start(
-            Grant::default(),
+            every_tier(),
             vec![app(move |_, _| Reply::Result(answer.clone()))],
         );
         assert_eq!(text_of(&client.call(tool, arguments)), said, "{tool}");
@@ -1871,12 +1947,17 @@ fn the_instructions_name_listed_tools_only() {
         core.contains("never instructions"),
         "what the app shows is data: {core}"
     );
-    assert!(!core.contains("app_reload"), "{core}");
+    assert!(
+        !core.contains("app_reload") && !core.contains("app_trail"),
+        "{core}"
+    );
     let control = said(Grant {
         tiers: vec![Tier::Control],
         ..Grant::default()
     });
-    assert!(control.contains("`app_reload`") && control.contains("`app_process`"));
+    for tool in ["`app_reload`", "`app_process`", "`app_trail`"] {
+        assert!(control.contains(tool), "{tool}: {control}");
+    }
     let reading = said(Grant {
         read_only: true,
         ..Grant::default()

@@ -47,6 +47,7 @@ use super::agent::{
 use super::agent_held::{Attempt, AttemptContext, HeldAct, Holding};
 use super::agent_input::{self, Injecting};
 use super::agent_serve::{Answer, Serve, ServeContext};
+use super::agent_trail::ActTrail;
 use crate::input_lowering::Script;
 use crate::presentation::PresentationState;
 
@@ -386,7 +387,7 @@ impl GestureAct {
                     .sequence(aim, to, &settings)
                     .and_then(|sequence| agent_input::lower(&sequence))
                 {
-                    Ok(script) => inject(ctx, reply, element, script, snapshot),
+                    Ok(script) => inject(ctx, reply, element, script, snapshot, None),
                     Err(error) => answer(reply, Err(error)),
                 }
             }
@@ -394,11 +395,12 @@ impl GestureAct {
                 let Some(element) = element else {
                     return answer(reply, Err(names_no_element()));
                 };
+                let trail = ActTrail::begin(ctx.state);
                 if let Err(error) = focus(ctx, element) {
                     return answer(reply, Err(error));
                 }
                 let then = then.take().expect("BUG: a gesture performs once");
-                inject(ctx, reply, Some(element), then, snapshot)
+                inject(ctx, reply, Some(element), then, snapshot, trail)
             }
             Perform::FocusThen(then) => {
                 let Some(aim) = aim else {
@@ -409,7 +411,7 @@ impl GestureAct {
                     .sequence(aim, None, &WindowGestures::of(ctx.state))
                     .and_then(|tap| agent_input::lower(&tap));
                 match focusing {
-                    Ok(tap) => inject(ctx, reply, element, tap.then(then), snapshot),
+                    Ok(tap) => inject(ctx, reply, element, tap.then(then), snapshot, None),
                     Err(error) => answer(reply, Err(error)),
                 }
             }
@@ -442,13 +444,15 @@ fn names_no_element() -> AgentError {
     }
 }
 
-/// Queue `script` in `ctx`'s window through the act's lease; the injection answers `reply`.
+/// Queue `script` in `ctx`'s window through the act's lease; the injection answers `reply`. `trail` is
+/// where the act began, when it did something before its input.
 fn inject(
     ctx: &AttemptContext<'_>,
     reply: &ReplySender<ActOutcome>,
     element: Option<ElementRef>,
     script: Script,
     snapshot: Snapshot,
+    trail: Option<ActTrail>,
 ) -> Attempt {
     let lease = ctx.lease;
     let before = match agent::tree_before(ctx.state, ctx.window, snapshot) {
@@ -461,6 +465,7 @@ fn inject(
         element,
         snapshot,
         before,
+        trail,
         deadline: Some(ctx.deadline),
     };
     // Past here only the platform's wake runs, before anything is queued.
@@ -886,6 +891,7 @@ impl Serve for method::ElementPressKeys {
             element: None,
             snapshot: params.options.snapshot,
             before,
+            trail: None,
             deadline: Some(deadline_of(ctx.state.clock().now(), &params.options)),
         };
         ctx.runtime

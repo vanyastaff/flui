@@ -717,6 +717,15 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - `flui record`, `flui perf record`, the build status `flui run` shows and the reload outcomes it reads reach an app's agent through `crates/flui-cli/src/agent/client.rs`, and so do `flui drive` and `flui mcp` for the rows the run answers (`app.reload`, `app.process`); their other calls go through `flui_driver::Driver`. The client stands beside `flui-driver`'s socket connection, which speaks the same conversation (ADR-0238 §2). A change to the envelope, the hello or the timeout rule is made twice until the CLI's own client is replaced by `flui_driver::Device` (ADR-0400 §1).
 - Task TP18 of `docs/plans/specs/testing-platform/tasks.md` moves `flui drive`, `flui mcp`, `flui record` and `flui perf record` onto `flui_driver::Device` and deletes the CLI's client; the check is `rg agent::client crates/flui-cli` finding nothing, and `cargo tree -p flui-cli -e normal` naming no `flui-testing`. The flui-driver spec's CLI and MCP task (FD17) builds the commands the move lands on.
 
+### The trail of an act misses what runs without an event context
+
+> **Environments:** all · **Who it hurts:** Agents and people who ask which code of the application an input ran · **Parity:** none (a development tool)
+
+- An act answers with the handlers, keys, writes and builds that ran for it (ADR-0495). A handler is seen where a widget keeps it in a `flui_view::handler::Handler` and calls it with an `EventContext`. A pointer listener of `flui-interaction`, a timer, an animation's listener and a future are called without one, so each shows only by the signals it writes and the `mark!`s in it. An entry of its own needs the caller's line at each of those registrations, and the window's trail where they are called.
+- An act sent through the operating system's own input (`flui-driver`'s `os` lane) has no `trail` in its answer: the lane does not read the journal around the input it sends. `app.trail` read before and after it has what ran.
+- `flui run --trail` prints on this desktop alone: an Android application and a page have no `RUST_LOG` to add the target to. Their agent's `app.trail` has the same entries.
+- The entry closes when a tap on a widget that listens to raw pointers names its line, and `flui run --device <device> --trail` prints it.
+
 ### A pointer's hit test walks every row of a table
 
 > **Environments:** all · **Who it hurts:** Apps with a long `Table`, `Wrap` or `Grid` of rows, or a `Row`, `Column` or `ListBody` holding a child that does not declare it stays in its size, under a mouse: every pointer event, and the check of a resting pointer after each frame, costs time in proportion to the rows · **Parity:** [Quality bar](platform-parity.md#quality-bar)

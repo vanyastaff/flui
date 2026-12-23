@@ -29,10 +29,10 @@ use super::dev_dylib::{Builds, DevDylib, DevDylibError, EXPORT_BUDGET, Plan, gat
 use super::process_restart::ProcessRestart;
 use super::staged::{StagedExecutable, Staging};
 use super::{
-    AppChild, DesktopBuild, Outcomes, Reload, ReloadStrategy, Settled, announce_started,
+    AppAsks, AppChild, DesktopBuild, Outcomes, Reload, ReloadStrategy, Settled, announce_started,
     canonical_or_given, dep_info, env, kept_code, placed_reason, placement, reap_exited,
     reported_path, spawn_child, statics, stop_and_report, timed_build, with_asset_root,
-    with_registration, write_build_manifest,
+    write_build_manifest,
 };
 use crate::agent::Session;
 use crate::agent::build_report::{self, BuildReporter};
@@ -82,8 +82,8 @@ pub(super) struct ImageSession {
     outcomes: Outcomes,
     /// The application's floors (ADR-0244 §10), for its builds and the process.
     floor_env: Vec<(&'static str, String)>,
-    /// `--register-associations`.
-    register_associations: bool,
+    /// What each start of the application asks of it.
+    asks: AppAsks,
     /// Places each edit and mints the version of each staged image.
     placer: placement::Placer,
     /// The library's statics the run has warned of (ADR-0394 §5).
@@ -159,7 +159,7 @@ impl ImageSession {
         agent: Option<Session>,
         build_report: Option<BuildReporter>,
         floor_env: Vec<(&'static str, String)>,
-        register_associations: bool,
+        asks: AppAsks,
     ) -> Self {
         let placer = placement::Placer::new(placement::Shapes::read(&project.library_root));
         Self {
@@ -172,7 +172,7 @@ impl ImageSession {
             build_report,
             outcomes: Outcomes::Unavailable,
             floor_env,
-            register_associations,
+            asks,
             placer,
             statics: statics::Warned::default(),
             dev: None,
@@ -524,7 +524,7 @@ impl ImageSession {
         if let Some(session) = &self.agent {
             session.next_run()?.apply(&mut cmd);
         }
-        with_registration(&mut cmd, self.register_associations);
+        self.asks.hand_to(&mut cmd);
         with_asset_root(&mut cmd, &self.project.workspace_root);
         cmd.env(env::HOT_RELOAD, "1");
         let processes = self.agent.as_ref().and_then(Session::processes);
@@ -580,7 +580,7 @@ impl ImageSession {
             verbose: self.verbose,
             agent: self.agent.take(),
             build_report: self.build_report.take(),
-            register_associations: self.register_associations,
+            asks: self.asks,
             staging: None,
             started: None,
             toolchain_libraries: OnceCell::new(),

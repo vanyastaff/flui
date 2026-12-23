@@ -12,7 +12,7 @@ use flui_view::{EventContext, EventOutcome};
 use super::default_text_style::DefaultTextStyle;
 use super::rich_text::RichText;
 use super::selection_area::{SelectableParagraph, SelectionScope};
-use crate::support::{RefCallback, ref_callback};
+use flui_view::handler::{RefCallback, ref_callback};
 
 /// Displays a string, or a tree of styled spans, in the style around it.
 ///
@@ -159,6 +159,7 @@ impl Text {
     /// technology activates that link. It receives the activation's
     /// [`EventContext`], so it writes signals as any event callback does.
     #[must_use]
+    #[track_caller]
     pub fn on_link<F, R>(mut self, handler: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, &TextLink) -> R + 'static,
