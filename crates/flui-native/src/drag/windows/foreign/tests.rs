@@ -301,11 +301,13 @@ fn sources_that_never_answer_hold_a_few_threads() {
         ..Conduct::default()
     });
     let transfer = OleTransfer::new();
-    let waiting: Vec<_> = (0..MAX_TRANSFERS)
-        .map(|_| {
-            let offer = offered(&transfer, hung.proxy());
-            transfer.begin_drop(offer, DROPEFFECT_MOVE)
-        })
+    // Offered before the first question: a source inside it describes no drag.
+    let offers: Vec<_> = (0..MAX_TRANSFERS)
+        .map(|_| offered(&transfer, hung.proxy()))
+        .collect();
+    let waiting: Vec<_> = offers
+        .iter()
+        .map(|offer| transfer.begin_drop(*offer, DROPEFFECT_MOVE))
         .collect();
     let thread = SourceThread::start(Conduct {
         outlives_drop: true,
@@ -313,7 +315,7 @@ fn sources_that_never_answer_hold_a_few_threads() {
     });
     let offer = offered(&transfer, thread.proxy());
     drop_and_wait(&transfer, offer);
-    assert!(thread.source.log().is_empty(), "not asked");
+    assert_eq!(thread.source.log(), Vec::<String>::new(), "not asked");
     hung.source.release();
     drop(waiting);
 }
