@@ -2,7 +2,7 @@
 # test `parity_document_matches_its_source` fails while the two differ. Edit this
 # file, then restate the document with
 # `FLUI_OVERWRITE=1 cargo test -p flui-native --lib parity_document_matches_its_source`.
-# The summary, the scores and the quality bar's tally are computed.
+# The nightly marks and the quality bar's tally are computed.
 
 preamble = '''
 # Platform parity
@@ -73,8 +73,10 @@ This document is rendered from
 edit fails the test `parity_document_matches_its_source`. When work lands, update the row there,
 restate this document with
 `FLUI_OVERWRITE=1 cargo test -p flui-native --lib parity_document_matches_its_source`, and update
-its entry in [`gaps.md`](gaps.md). The summary, the scores and the quality bar's tally are
-computed from the rows. A ✅ needs an executed run on that environment; compile-only code is 🟡.
+its entry in [`gaps.md`](gaps.md). A ✅ needs an executed run on that environment; compile-only code
+is 🟡. What the rows add up to is printed by
+`cargo test -p flui-native --lib the_totals_count_every_row -- --nocapture`, and is not written here:
+a line that sums the rows would conflict between any two changes of them.
 
 Sources: the per-host audit with `file:line` evidence
 ([2026-10-14](https://github.com/vanyastaff/flui/blob/083b0f75d/docs/research/2026-10-14-platform-backend-audit.md)),
@@ -86,8 +88,7 @@ the documented flaws of other platform layers, are kept outside the repository.
 '''
 
 summary = '''
-Counted over every row of the core, system-service and distribution sections; the quality bar has no
-columns and is listed after them.
+Ready: every applicable cell under Core and System services is ✅.
 '''
 
 [[legend]]

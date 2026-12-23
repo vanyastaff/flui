@@ -69,15 +69,15 @@ the ❌ cells of the new column.
 
 ᴺ after a mark: a test of the row passes on that environment's hosted runner, every night ([`nightly-platforms.yml`](../.github/workflows/nightly-platforms.yml)) or, on Linux, on every pull request and on main ([`ci.yml`](../.github/workflows/ci.yml)); the row's run evidence names it. After 🟡 it holds the part that runs there, and the note says what is owed.
 
-**Overall: ~44% (✅ = 1, 🟡 = ½, over applicable cells of the seven user environments).**
-
 This document is rendered from
 [`crates/flui-native/platform-parity.toml`](../crates/flui-native/platform-parity.toml), and a hand
 edit fails the test `parity_document_matches_its_source`. When work lands, update the row there,
 restate this document with
 `FLUI_OVERWRITE=1 cargo test -p flui-native --lib parity_document_matches_its_source`, and update
-its entry in [`gaps.md`](gaps.md). The summary, the scores and the quality bar's tally are
-computed from the rows. A ✅ needs an executed run on that environment; compile-only code is 🟡.
+its entry in [`gaps.md`](gaps.md). A ✅ needs an executed run on that environment; compile-only code
+is 🟡. What the rows add up to is printed by
+`cargo test -p flui-native --lib the_totals_count_every_row -- --nocapture`, and is not written here:
+a line that sums the rows would conflict between any two changes of them.
 
 Sources: the per-host audit with `file:line` evidence
 ([2026-10-14](https://github.com/vanyastaff/flui/blob/083b0f75d/docs/research/2026-10-14-platform-backend-audit.md)),
@@ -89,19 +89,18 @@ the documented flaws of other platform layers, are kept outside the repository.
 
 ## Summary
 
-Counted over every row of the core, system-service and distribution sections; the quality bar has no
-columns and is listed after them.
+Ready: every applicable cell under Core and System services is ✅.
 
-| Environment | Host | ✅ | 🟡 | ❌ | – | ❔ | Score | Ready | Nightly runner | Held nightly | Not held |
-|:--|:--|--:|--:|--:|--:|--:|--:|:-:|:--|--:|--:|
-| Windows | Win32 (native) | 12 | 96 | 21 | 23 | 10 | 47% | no | windows-latest | 44 | 6 |
-| macOS | AppKit (native) | 9 | 92 | 24 | 27 | 10 | 44% | no | macos-latest | 36 | 10 |
-| Wayland | Wayland (native) | 12 | 91 | 19 | 34 | 6 | 47% | no | ubuntu-26.04, headless Weston, sway, Mutter and KWin | 42 | 7 |
-| X11 | X11 (native) | 15 | 86 | 22 | 33 | 6 | 47% | no | ubuntu-26.04, Xvfb | 40 | 9 |
-| iOS | UIKit (native) | 6 | 73 | 32 | 43 | 8 | 38% | no | macos-latest, iOS Simulator | 9 | 19 |
-| Android | android-activity (native) | 18 | 77 | 28 | 34 | 5 | 46% | no | ubuntu-24.04, Android emulator | 15 | 19 |
-| Web | wasm canvas (native) | 7 | 66 | 27 | 54 | 8 | 40% | no | ubuntu-26.04, Chrome and Firefox | 24 | 7 |
-| Headless | test double | 81 | 4 | 40 | 35 | 2 | 66% | – | – | 0 | 0 |
+| Environment | Host | Ready | Nightly runner |
+|:--|:--|:-:|:--|
+| Windows | Win32 (native) | no | windows-latest |
+| macOS | AppKit (native) | no | macos-latest |
+| Wayland | Wayland (native) | no | ubuntu-26.04, headless Weston, sway, Mutter and KWin |
+| X11 | X11 (native) | no | ubuntu-26.04, Xvfb |
+| iOS | UIKit (native) | no | macos-latest, iOS Simulator |
+| Android | android-activity (native) | no | ubuntu-24.04, Android emulator |
+| Web | wasm canvas (native) | no | ubuntu-26.04, Chrome and Firefox |
+| Headless | test double | – | – |
 
 Quality bar: 2 of 17 met (no process-global state, one monotonic clock); 11 partly; 2 not met (power and thermal behaviour, the first frame matching the OS splash); 2 not audited (timestamps across a counter wrap or a clock-base change, platform-edge diagnostics free of secrets).
 

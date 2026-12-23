@@ -59,7 +59,7 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 
 > **Environments:** all · **Who it hurts:** Every claim of support · **Parity:** [Summary](platform-parity.md#summary)
 
-- 🟡 dominates every column of the parity summary.
+- 🟡 is the most common mark in the column of every environment an application ships to.
 - Device checks exist for a handful of rows.
 - Display runs still owed:
   - the macOS display source (type-checked, never run), and the iOS ProMotion period on an iPhone 13 Pro or later; the iOS source ran on the iPhone Duo Simulator (iOS 27.1, 2026-12-23): a window's display set and cleared, and the `Info.plist` key
