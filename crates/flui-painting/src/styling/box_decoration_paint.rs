@@ -173,6 +173,26 @@ impl DecorationPaintOptions {
     }
 }
 impl BoxDecoration {
+    /// The rect [`Self::paint`] stays in when it paints into `rect` at `ratio`, or `None` where
+    /// the decoration may reach outside it: an outer shadow, a border side wider than the box, or
+    /// any image, one that stays in the box too.
+    #[must_use]
+    pub fn ink_bounds(&self, rect: Rect<f64>, ratio: DevicePixelRatio) -> Option<Rect<f64>> {
+        let mut shadows = self.box_shadow.iter().flatten();
+        if shadows.any(|shadow| !shadow.inset) || !self.image_layers().is_empty() {
+            return None;
+        }
+        if let Some(border) = &self.border {
+            let [left, top, right, bottom] = border.resolve(ratio).sides();
+            let across = left.logical() <= rect.width() && right.logical() <= rect.width();
+            let down = top.logical() <= rect.height() && bottom.logical() <= rect.height();
+            if !(across && down) {
+                return None;
+            }
+        }
+        Some(rect)
+    }
+
     /// Paints this decoration into `rect` on `canvas` in this order:
     /// outer shadows, then background color/gradient, then the decoration
     /// image, then inset shadows (clipped to the padding box), then the border, whose widths

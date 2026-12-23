@@ -6,19 +6,36 @@ use super::DamageExtent;
 use super::command::{DrawCommand, DrawOp};
 use crate::paint::ClipOp;
 
-/// The box, in the list's space, around everything the clips open where an op is recorded let
-/// through; `None` while no clip bounds it.
-///
-/// A box, so it says less than the clips do: a rounded or rotated clip counts as the box around
-/// it, and a `Difference` clip, which cuts a hole, as no clip.
+/// What the clips and the layers open where an op is recorded leave of the list's space.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) struct ClipBox(Option<Rect<f64>>);
+pub(crate) struct ClipBox {
+    /// The box around everything they let through; `None` while none bounds it.
+    ///
+    /// A box, so it says less than the clips do: a rounded or rotated clip counts as the box
+    /// around it, and a `Difference` clip, which cuts a hole, as no clip.
+    bounds: Option<Rect<f64>>,
+    /// How many are open, one that bounds nothing included.
+    count: usize,
+}
 
 impl ClipBox {
+    /// How many clips and layers are open.
+    pub(crate) fn count(self) -> usize {
+        self.count
+    }
+
     /// Follows `command`: a clip narrows the box to its shape, and a layer to
     /// its bounds, outside which nothing it holds shows (ADR-0102 §6). A shape whose box is not
     /// bounded under its transform leaves it as it is.
     pub(super) fn follow(&mut self, command: DrawCommand<'_>) {
+        match command.op {
+            DrawOp::ClipRect { .. }
+            | DrawOp::ClipRRect { .. }
+            | DrawOp::ClipRSuperellipse { .. }
+            | DrawOp::ClipPath { .. }
+            | DrawOp::SaveLayer { .. } => self.count += 1,
+            _ => return,
+        }
         let shape = match command.op {
             DrawOp::ClipRect {
                 rect,
@@ -48,20 +65,20 @@ impl ClipBox {
         };
         if shape.is_empty() {
             // Nothing shows through no area, wherever the transform puts it and whatever is open.
-            self.0 = Some(Rect::ZERO);
+            self.bounds = Some(Rect::ZERO);
             return;
         }
         if let DamageExtent::Bounded { rect, .. } =
             DamageExtent::rect(shape).transformed(command.transform)
         {
-            self.0 = Some(self.0.map_or(rect, |open| meet(rect, open)));
+            self.bounds = Some(self.bounds.map_or(rect, |open| meet(rect, open)));
         }
     }
 
     /// What of `extent` can show: the extent itself where it lies in the box, and otherwise one
     /// that covers every pixel both reach. `None` where the clips leave no area open.
     pub(super) fn cut(self, extent: DamageExtent) -> Option<DamageExtent> {
-        let Some(open) = self.0 else {
+        let Some(open) = self.bounds else {
             return Some(extent);
         };
         if open.is_empty() {

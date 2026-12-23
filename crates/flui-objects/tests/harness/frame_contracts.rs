@@ -10,7 +10,11 @@
 
 use flui_foundation::RenderId;
 use flui_foundation::geometry::{Point, Rect, Size};
-use flui_objects::{RenderColoredBox, RenderConstrainedBox, RenderFlex, RenderSingleChildViewport};
+use flui_objects::{
+    RenderColoredBox, RenderConstrainedBox, RenderContainer, RenderFlex, RenderSingleChildViewport,
+    RenderTable,
+};
+use flui_painting::styling::{BoxDecoration, Color};
 use flui_rendering::constraints::{AxisDirection, BoxConstraints};
 use flui_rendering::testing::frame::subtree;
 use flui_rendering::testing::{
@@ -367,4 +371,58 @@ fn a_row_measured_out_of_view_shows_where_a_painted_one_does() {
         .map(|(kind, _)| *kind)
         .collect::<Vec<_>>();
     assert_eq!(drawn, listed, "the types drawn out of view");
+}
+
+/// The types that draw on a canvas to learn how far they reach out of view, each with why it
+/// states no bound. The others bound all they draw, or draw nothing of their own.
+const DRAWN_TO_BE_MEASURED: &[(&str, &str)] = &[
+    ("RenderErrorBox", "it stands in for a view that failed"),
+    ("RenderCustomPaint", "the painter of its row states none"),
+    ("RenderTexture", "it draws one command, whose box is known"),
+    (
+        "RenderScene3dView",
+        "it draws one command, whose box is known",
+    ),
+    ("RenderIcon", "it draws one glyph"),
+    ("RenderEditable", "a field draws in many parts"),
+    (
+        "RenderSkeleton",
+        "its band is laid over the anchor, which a paint alone reads",
+    ),
+    ("RenderPhysicalModel", "its shadow leaves the box"),
+    ("RenderPhysicalShape", "its shadow leaves the box"),
+];
+
+/// A type out of view that states how far it draws is not drawn: no canvas is lent for it.
+///
+/// Fails if a type that bounds its drawing stops, which no picture shows.
+#[test]
+fn a_type_that_bounds_all_it_draws_is_lent_no_canvas_out_of_view() {
+    // The table's rows leave these undecorated.
+    let decorated: [(&str, BuildTree); 2] = [
+        ("RenderTable, a row of it striped", || {
+            let red = BoxDecoration::with_color(Color::RED);
+            box_node(RenderTable::new(1).with_row_decorations(vec![Some(red)]))
+                .child(box_node(RenderColoredBox::red(20.0, 20.0)))
+        }),
+        ("RenderContainer, decorated", || {
+            let red = BoxDecoration::with_color(Color::RED);
+            box_node(RenderContainer::new().with_decoration(red))
+                .child(box_node(RenderColoredBox::red(20.0, 20.0)))
+        }),
+    ];
+    let decorated = decorated.map(|(name, tree)| (name, tree, BoxConstraints::loose(WINDOW)));
+    let mut drawn = Vec::new();
+    for (name, tree, constraints) in cases().chain(decorated) {
+        let (hidden, _) = page(tree(), constraints, 0.0);
+        if hidden.owner().counters().canvases_measured > 0 {
+            drawn.push(name);
+        }
+    }
+    drawn.dedup();
+    let listed = DRAWN_TO_BE_MEASURED
+        .iter()
+        .map(|(kind, _)| *kind)
+        .collect::<Vec<_>>();
+    assert_eq!(drawn, listed, "the types drawn to be measured");
 }

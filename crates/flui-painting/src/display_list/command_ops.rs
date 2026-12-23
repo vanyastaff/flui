@@ -47,6 +47,31 @@ impl DamageExtent {
         Self::Bounded { rect, spread: 0.0 }
     }
 
+    /// The extent of a drawing its painter says stays in `bounds`: anywhere, where the bounds are
+    /// not finite.
+    pub(crate) fn of_bound(bounds: Rect<f64>) -> Self {
+        if bounds.is_finite() {
+            Self::rect(Rect::from_points(bounds.min, bounds.max))
+        } else {
+            Self::Unbounded
+        }
+    }
+
+    /// [`Self::transformed`] by a translation.
+    pub(crate) fn moved(self, by: Offset) -> Self {
+        match self {
+            Self::Bounded { rect, spread } => {
+                let rect = rect.translate_offset(by);
+                if rect.is_finite() {
+                    Self::Bounded { rect, spread }
+                } else {
+                    Self::Unbounded
+                }
+            }
+            Self::Unbounded => Self::Unbounded,
+        }
+    }
+
     /// The smallest extent covering both; `Unbounded` absorbs everything.
     ///
     /// The larger spread applies to the joined rect, which only ever widens

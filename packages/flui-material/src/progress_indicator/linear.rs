@@ -22,12 +22,12 @@ use flui_sdk::foundation::TextDirection;
 use flui_sdk::geometry::{Rect, Size};
 use flui_sdk::painting::paint::Paint;
 use flui_sdk::painting::styling::Color;
-use flui_sdk::painting::{CustomPaintContext, CustomPainter};
+use flui_sdk::painting::{Canvas, CustomPaintContext, CustomPainter};
 use flui_sdk::view::environment::VsyncScope;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{CustomPaint, Directionality};
 
-use super::{Fraction, STROKE, moves, paint_linear_track, progress_semantics};
+use super::{Fraction, STOP, STROKE, moves, paint_linear_track, progress_semantics};
 use crate::theme::Theme;
 
 /// One indeterminate cycle.
@@ -291,13 +291,9 @@ struct BarPainter {
     rtl: bool,
 }
 
-impl CustomPainter for BarPainter {
-    fn paint(&self, ctx: &mut CustomPaintContext<'_>) {
-        let size = ctx.size();
-        let canvas = ctx.canvas();
-        if !size.width.is_finite() || !size.height.is_finite() || size.width <= 0.0 {
-            return;
-        }
+impl BarPainter {
+    /// Draws the track and the bars over a box of `size`.
+    fn paint_bars(&self, canvas: &mut Canvas, size: Size) {
         let (buf, len, stop) = match &self.progress {
             Progress::Determinate(fraction) => ([(0.0, *fraction), (0.0, 0.0)], 1, Some(self.bar)),
             // A centered segment conveys activity without suggesting a known
@@ -331,6 +327,19 @@ impl CustomPainter for BarPainter {
                 );
             }
         }
+    }
+}
+
+impl CustomPainter for BarPainter {
+    fn paint(&self, ctx: &mut CustomPaintContext<'_>) {
+        let size = ctx.size();
+        if !size.width.is_finite() || !size.height.is_finite() || size.width <= 0.0 {
+            return;
+        }
+        // The stop leaves a box lower than it is.
+        let height = size.height.max(STOP);
+        let bounds = Rect::from_ltwh(0.0, (size.height - height) / 2.0, size.width, height);
+        ctx.draw_within(bounds, |ctx| self.paint_bars(ctx.canvas(), size));
     }
 
     fn should_repaint(&self, old: &dyn CustomPainter) -> bool {

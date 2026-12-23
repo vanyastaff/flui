@@ -1406,13 +1406,11 @@ fn harness_custom_paint_orders_background_child_foreground() {
 /// the canvas save/restore stack: the frame commits and reports the node's
 /// paint panic (ADR-0478).
 ///
-/// The check is the `debug_assert_eq!` in `paint_with_painter`
-/// (`crates/flui-objects/src/proxy/custom_paint.rs`), which raises a Rust
-/// panic; the paint walk catches it in the node, fills the node's box and
-/// reports the panic with its text.
-// Debug-only: the imbalance is detected by a `debug_assert_eq!`
-// (`flui-rendering/src/context/paint_ctx.rs`), so in release nothing panics
-// and no report is made.
+/// The check is the `debug_assert_eq!` in `CustomPaintContext::paint_with`
+/// (`crates/flui-rendering/src/delegates/custom_paint_context.rs`), which
+/// raises a Rust panic; the paint walk catches it in the node, fills the
+/// node's box and reports the panic with its text.
+// Debug-only: in release nothing panics and no report is made.
 #[cfg(debug_assertions)]
 fn harness_custom_paint_unbalanced_save_reports_a_paint_panic() {
     #[derive(Debug)]

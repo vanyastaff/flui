@@ -18,7 +18,7 @@ Design decisions are recorded under [Mapping decisions](#mapping-decisions).
 
 | Concern | Files | What lives there |
 |---|---|---|
-| Recorder | `canvas.rs`, `canvas/{state,transform,clipping,drawing,scoped,recording,measuring}.rs` | `Canvas`: the `dart:ui` surface, save/restore, transforms, clips, `draw_*`, and the `with_*` helpers that pair a save with its restore; `RecordingCanvas`: a canvas lent to a painter, which answers what it drew and whether that moves with where it was started; `MeasuringCanvas`: one that answers how far it draws |
+| Recorder | `canvas.rs`, `canvas/{state,transform,clipping,drawing,scoped,bounded,recording,measuring}.rs` | `Canvas`: the `dart:ui` surface, save/restore, transforms, clips, `draw_*`, and the `with_*` helpers that pair a save with its restore; `RecordingCanvas`: a canvas lent to a painter, which answers what it drew and whether that moves with where it was started; `MeasuringCanvas`: one that answers how far it draws |
 | Wire vocabulary | `display_list/{mod,command,command_ops,paragraph}.rs` | `DisplayList` (interned transforms, ops, payloads and cached bounds), `DrawCommand` (the transform and op the reader yields, which resolves the op's payload ids), `DrawCommandBuf` (an owned command with its payloads), `DrawOp` (the closed enum `flui-engine` matches exhaustively), `DrawCommand::bounds`, `ShapedParagraph` (the shaped text `DrawOp::Paragraph` and `DrawOp::ParagraphShadow` carry, decision 18), `BlurSigma` (a text or box shadow's bounded blur), `BoxShadowSide` (outside a box or inside it) |
 | Text | `text_layout/{host,fallback_chain,fallback_tables,font_resolve}.rs`, `text_painter/{mod,measure,paint,baseline}.rs`, `text_painter/long_text.rs` | `TextPainter`; `LongTextPainter`, a long text of one style in blocks; `HostFonts` (the one host font scan a collection is fed from), the per-platform fallback lists and the order a fed collection falls back in, family resolution |
 | Per-UI runtime text context | `text_layout/context.rs` | `FontCollection` (the app's shared, add-only fontique collection), `HostFontFeed` (the host's faces, added off the owner thread), `HostFaceCache` (what the feed delivered, for a restart's fresh collection) and `TextContext` (one UI runtime's Parley font and layout contexts over it, used through `&mut`); constructed by the runtime, one context per UI runtime; every `TextPainter` measurement shapes on it |
@@ -72,6 +72,7 @@ beside its clip counts as a strip of the clip along the nearest edge
 (`a_pixel_shared_by_ink_and_clip_is_in_the_extent`). A blurred draw is not cut: it keeps its extent
 where its shape lies in the box and the blur reaches less than the box has, and takes the box
 otherwise, since a shear outside the list may bring the blur of what is cut off into the clip.
+A drawing its painter bounded (`Canvas::draw_within`) counts as the rect it stated, cut as a draw is.
 `bounds()`, the box layout reads, is not cut.
 
 A `MeasuringCanvas` lends its painter a `Canvas` (`start_at`) and answers only what it learned of the
@@ -84,7 +85,17 @@ and `bounds` answer as in a drawing, and only the list lacks it. A shadow may tu
 (`Canvas::draw_or_measure_in_doubt`), so after one neither the count nor the bounds are a drawing's. A
 painter that asks for them then, reads the list, or ends the measure (`take_recording`, `reset`,
 another canvas in its place) has `Measured::drawn_blind` answer no, and `Recorded::drawn_blind` too
-where it drew: only a drawing tells how far its ink reaches. A recording that holds a caller's value
+where it drew: only a drawing tells how far its ink reaches.
+
+`Canvas::draw_within` runs a drawing whose painter states its bound. The bound is what the drawing adds
+to `damage_extent` on every canvas, so a measure takes it and runs nothing; the count and the bounds are
+in doubt after it. The drawing is a scope: what it leaves of transforms, clips and saves ends with it. A
+build with debug assertions panics where a command of a closed list (`DrawCommand::surely_inks`) inked
+outside the bound, and where the drawing started the canvas anew, which a measure cannot know of.
+`TextPainter::ink_bounds` and `BoxDecoration::ink_bounds` state the bound of what they
+paint, where it can be told without painting.
+
+A recording that holds a caller's value
 (`DisplayList::holds_callers_value`) is handed back in `Measured::held`, to be dropped where the caller's
 code may run.
 

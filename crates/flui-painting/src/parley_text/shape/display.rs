@@ -36,15 +36,21 @@ impl ParagraphLayout {
     /// that one for lines no layout holds yet or an ellipsis cuts. `None` when a face gives
     /// no bounds to take it from.
     pub(crate) fn ink(&self) -> Option<Rect<f64>> {
-        let ink = if self.counted.is_some() || self.cutting.is_some() {
-            self.ink_around_the_lines()
-        } else {
+        let ink = if self.knows_ink() {
             *self.shaping.ink.get_or_init(|| {
                 let lines = self.shaping.layout.lines().take(self.kept());
                 ink_of(lines, |run| Pens::of(run.positioned_glyphs()))
             })
+        } else {
+            self.ink_around_the_lines()
         };
         ink.map(InkBox::rect)
+    }
+
+    /// Whether [`Self::ink`] is what the painting says of itself, and not a wider box: a layout
+    /// holds the kept lines, and none is cut.
+    pub(crate) fn knows_ink(&self) -> bool {
+        self.counted.is_none() && self.cutting.is_none()
     }
 
     /// How far past an end of what is seen of a kept line its white space hangs at most.

@@ -1087,7 +1087,13 @@ impl RenderBox for RenderParagraph {
             ctx.canvas().clip_rect(clip);
         }
         self.paint_selection(ctx);
-        self.painter.paint(ctx.canvas(), Offset::ZERO);
+        match self.painter.ink_bounds() {
+            // Inside a clip the canvas is lent already.
+            Some(ink) if clip.is_none() => {
+                ctx.draw_within(ink, |canvas| self.painter.paint(canvas, Offset::ZERO));
+            }
+            _ => self.painter.paint(ctx.canvas(), Offset::ZERO),
+        }
         if clip.is_some() {
             ctx.canvas().restore();
         }

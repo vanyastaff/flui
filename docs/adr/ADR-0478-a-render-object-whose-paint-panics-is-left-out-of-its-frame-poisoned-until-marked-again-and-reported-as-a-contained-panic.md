@@ -123,6 +123,8 @@ and costs nothing on a frame without a panic.
   as well, and a panic in it is a paint panic of the node: reported once, and the node is poisoned.
   Only a painter that had read its commands back (ADR-0490 §4) is not told of, since a measuring canvas
   keeps no command of a text: the paint that follows in the same pass calls it again and decides.
+  A measure does not enter a node that is poisoned, and leaves its marks: the paint that follows
+  finds the retry they ask for (§3).
 - **The fill.** The walk records one run for the node: its box filled with
   `flui_rendering::error::error_fill()`, at the node's origin and without its effects. The box is
   a box node's committed size, or a sliver's paint extent across its cross-axis extent on the

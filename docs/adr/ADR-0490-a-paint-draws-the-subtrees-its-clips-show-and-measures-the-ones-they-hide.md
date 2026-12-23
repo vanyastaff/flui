@@ -17,8 +17,9 @@
   [ADR-0441](ADR-0441-a-viewport-is-a-repaint-boundary.md) (a viewport is a repaint boundary),
   [ADR-0478](ADR-0478-a-render-object-whose-paint-panics-is-left-out-of-its-frame-poisoned-until-marked-again-and-reported-as-a-contained-panic.md)
   (a paint that panics; a measure is one)
-- **Revised:** 2026-12-23: §4 names the paragraph whose lines no layout holds yet among the ones a measure
-  answers a larger box for (ADR-0491 §4)
+- **Revised:** 2026-12-23: a painter may state the bound of a drawing around the drawing itself, which a
+  measure takes in place of running it (§4, options 10 to 16, the third driver); and §4 names the paragraph
+  whose lines no layout holds yet among the ones a measure answers a larger box for (ADR-0491 §4)
 - **Sources:** `chromium/chromium@d3196b84`
   `third_party/blink/renderer/platform/graphics/paint/cull_rect.cc:49-70` (a cull rect is kept
   until a scroll moves it far enough, and is expanded by twice that distance) and
@@ -30,7 +31,10 @@
   `packages/flutter/lib/src/rendering/object.dart` (`PaintingContext.paintChild` paints every
   child it is given); `linebender/xilem@e0b66939` `masonry_core/src/passes/paint.rs` (`paint_widget`
   skips a stashed widget alone, over the note "We could skip painting children outside the parent
-  clip path")
+  clip path"); `linebender/xilem@f6fd36d7` `masonry_core/src/core/contexts.rs:940-963`
+  (`set_paint_insets`); `slint-ui/slint@443908da` `internal/core/items.rs:205-212`
+  (`ItemVTable::bounding_rect`) and `internal/core/partial_renderer.rs:635-662` (`filter_item`);
+  `emilk/egui@21a8dcf4` `crates/egui/src/ui.rs:702-708` (`is_rect_visible`)
 
 ## Context and problem statement
 
@@ -55,8 +59,9 @@ of the tree?
   and while it is not, no glyph list, no picture and no entry of a content.
 - The scene is a function of the render tree and the clips. ADR-0406 compares a retained scene with
   its recomputation, so what is left out cannot depend on which paints came before.
-- No render object declares ink bounds. A declaration that is too small loses pixels, with no test
-  that fails, and a third party's object would have to know to write one.
+- The bound of a subtree's ink comes from the code that draws it. A bound stated anywhere else (a method
+  of the render object, a value kept by its layout) goes on saying what the drawing no longer does, loses
+  pixels and fails no test; and a third party's object, which states none, has to be bounded all the same.
 - What the scene reads besides pixels (a leader, a follower, an annotation) stays in the scene
   whatever the clips are.
 - A row about to scroll in shows at once: the rows a lazy list lays out ahead of a scroll have
@@ -84,10 +89,22 @@ of the tree?
    ([CSS Containment 2](https://www.w3.org/TR/css-contain-2/#containment-paint) §3.4), and
    `content-visibility: auto` adds that the contents of an element out of view are skipped (§4.2).
 
+How a measure learns the ink of a painter whose drawing is costly to build, beside option 1:
+
+10. The painter states a bound around the drawing, and the bound counts as its extent in both walks.
+11. The same bound, but a paint counts the ink it drew, and a paint that finds it outside the bound marks the
+    run as one only a paint answers for.
+12. A type of its own for what a bounded drawing may call, without `restore`, `reset` and `take_recording`.
+13. A method of the render object that states its ink, as Slint's items have.
+14. A bound layout sets, as masonry's widgets do.
+15. A type whose `paint` is the trait's default is known by its `TypeId` and not called.
+16. The painter asks whether it shows, as in egui.
+
 ## Decision
 
-Chosen option: 1, because it is the only one that draws nothing for a hidden subtree and still
-reads the bound of its ink from the code that would draw it. Option 6 is not rejected: it is
+Chosen options: 1, because it is the only one that draws nothing for a hidden subtree and still
+reads the bound of its ink from the code that would draw it, and 10 within it, because the bound then stands
+in that code, around the drawing it speaks of, and both walks count the same. Option 6 is not rejected: it is
 the step for the clean children in view, and it is listed in
 [gaps](../gaps.md#a-repaint-walks-every-clean-render-object-that-is-in-view-or-under-no-clip).
 
@@ -110,7 +127,7 @@ A run adds the damage extent of its display list. A recorder lends a painter the
 had it been started elsewhere (`Recorded::moves_with_start`). A run whose painter set the canvas
 transform outright, read where the canvas or its bounds are, read back its commands or started a
 recording of its own adds `Unbounded`, drawn or not: its ink may not move with the node, so no reach is
-kept for it. A clip the painter opened around the run still bounds it. No method of the `Canvas` the
+kept for it. What it set or read inside a drawing it bounded does not count (§4). A clip the painter opened around the run still bounds it. No method of the `Canvas` the
 painter holds starts a lent recording, so none takes the answer back.
 
 A fragment scope closes over the reach inside it: a rect or rounded-rect clip whose behaviour is not
@@ -211,8 +228,8 @@ only by walking the children again.
 
 A measure (`PipelineOwner::look` and `measure_subtree`, `paint/measure.rs`) enters every node and
 records its fragment through the functions the paint walk uses (`enter_node`, `record_node` in
-`paint/node.rs`), so the same `paint` runs with the same gates, text loans, panic containment and
-flags. Two things differ:
+`paint/node.rs`), so the same `paint` runs with the same gates, panic containment and flags. Three things
+differ:
 
 - **The canvas measures.** The recorder lends the painter the canvas of a `MeasuringCanvas`
   (`crates/flui-painting/src/canvas/measuring.rs`), which starts a recording with `start_at` and ends
@@ -226,12 +243,88 @@ flags. Two things differ:
   `is_empty` and `bounds` answer as a drawing canvas does. Its list alone lacks the texts. A painter that takes
   the list (`display_list`, `take_recording`), empties the canvas (`reset`) or puts another in its
   place could draw by an answer a paint would not give, and so could one that asks for the count or the
-  bounds after a text's shadow, which is known to cast nothing only once it is built
-  (`Canvas::draw_or_measure_in_doubt`). The measure stops there, whatever clip is open, and the child is
+  bounds after a bounded drawing (below) or a text's shadow, which is known to cast nothing only once it
+  is built (`Canvas::draw_or_measure_in_doubt`). The measure stops there, whatever clip is open, and the child is
   painted, then and in every later walk, since a paint tells of such a read too
   (`Recorded::drawn_blind`).
 - **The operations are replayed into the reach alone** (`FragmentReach`, which the paint walk
   shares): no run, layer or slot goes to the composer.
+- **A drawing its painter bounded is not run**, nor are the loans of text made that it would have asked for.
+
+**A painter may bound a drawing.** It states the bound around the drawing:
+
+```rust
+impl Canvas {
+    pub fn draw_within(&mut self, bounds: Rect<f64>, draw: impl FnOnce(&mut Canvas));
+}
+impl<A: Arity> PaintContext<'_, A> {
+    pub fn draw_within(&mut self, bounds: Rect<f64>, draw: impl FnOnce(&mut Canvas));
+}
+impl CustomPaintContext<'_> {
+    pub fn draw_within(&mut self, bounds: Rect<f64>, draw: impl FnOnce(&mut CustomPaintContext<'_>));
+}
+```
+
+`bounds` lies in the space the canvas draws in at the call and holds every pixel `draw` changes, the reach
+of a blur included and the pixel an antialiased edge shares left out. A clip on the canvas cuts what counts;
+one the canvas does not know of (a clipping parent, a clip scope of the context) does not, since the painter
+states its bound without knowing what is around it. `draw` only draws, on the canvas it is lent: it may not
+have run for a node that is on no screen.
+
+- **The bound is the extent of the drawing in both walks.** A measure adds `bounds`, cut by the open clips,
+  and does not call `draw`. A paint calls `draw`, and what the list says it reaches (`damage_extent`) is what
+  it said before the call and the same `bounds`, not the count of the commands `draw` recorded, which is
+  wider than their ink for a stroke, a miter or a blur under a clip. So the reach of a row is the same
+  whether it was painted or measured, a wrong bound included, and the frame's damage is read from the bound
+  too: a loose one costs a hidden row painted near the edge of a clip and pixels drawn again around a
+  drawing that changed. The part of the extent that others replace (`volatile_extent`, a texture) stays the
+  commands' own count.
+- **A drawing that records no command reaches nothing** in the list it was made in, where a measure of it
+  says the bound. The bound then only sends the row to a paint, which decides (§3).
+- **`draw` is a scope of the canvas.** The transform, the clip and the saves it leaves are put back when it
+  ends, by a panic too, and a `restore` in it reaches no save made before it. A drawing that ends with a clip
+  open outside a save of its own is put in one, from its first command to its last, so one that opens no
+  clip costs its list no command.
+- **`draw` may not start the canvas anew.** One that resets the canvas, takes its recording or puts another
+  in its place leaves a canvas a measure, which does not run it, takes for the one that was lent, so the scene
+  would depend on whether the row has shown. A build with debug assertions panics there. In a release build
+  nothing is put back, no bound is counted and the run counts as read back: once painted, only a paint answers
+  for the row.
+- **What `draw` reads bounds nothing.** Where its canvas is and what it drew are answers to a drawing that
+  stays in `bounds` whatever they are, so the run still moves with its start and is still drawn blind. What
+  the canvas counts after the call (`Canvas::len`, `is_empty`, `bounds`) is in doubt, as after a text's
+  shadow, on the canvas `draw` drew on and on one opened later in the same run.
+- **A bound of no area is a bound**, and one that is not finite is `DamageExtent::Unbounded`. A canvas under a
+  refused transform draws nothing, so neither walk calls `draw` there.
+- **No loan is recorded for a drawing that was not run.** The bound holds whatever font or pixel ratio `draw`
+  would have read, and the paint that shows the node makes the loan.
+
+Where the recorder that measures has no canvas open, no canvas is started: the bound joins what the run
+reaches, and a run is one operation of the fragment however many bounded drawings it has, since parts judged
+one by one (§3) would keep a row a paint of the run leaves out. A node all of whose drawing is bounded
+costs its measure a call of `paint` and a rect. `RenderCustomPaint` therefore opens the save around its painter
+with the first use of the canvas, and `CustomPaintContext` takes the canvas from the recorder when it is asked
+for it.
+
+**A bound that is too small is a defect of the painter, and a build with debug assertions says so.** After
+`draw` it goes over the commands `draw` recorded and panics, as the node's paint panic, where one surely inks
+a place outside `bounds`. It judges a closed list: a rect, a rounded one, a superellipse, a circle and an oval,
+filled or with half their stroke, a line with half its width and without its caps, and a fill of the whole
+canvas, each in a plain colour (no shader, no mask, no dash, a blend mode that draws over what is there).
+These touch each side of the box it takes of them. It judges them under a transform that moves and scales, with no
+clip and no layer open on the canvas, and lets ink past by a twentieth of a unit; a fill of the whole canvas it
+refuses under a turn too. Everything else passes, a glyph, an image, a blur, a path and any shape that is turned
+among it, so a bound that holds is not refused and one that is too small may pass. The words name the painter's
+fault without the `BUG: ` that marks one of FLUI's (`docs/PANIC-POLICY.md`). A release build does not look: ink past the bound is missing where a clip hides the bound, and a frame
+that draws a part of the window again may clear it or leave it, since what the engine draws again is found by
+the bound too (`flui-layer/src/scene/cull.rs`).
+
+A clip that is open at the call cuts the bound as it cuts a drawing. These state a bound: the coloured box, and
+the containers, the decorated boxes (plain, animated and sliver) and the table rows whose decoration stays in its rect
+(`BoxDecoration::ink_bounds`: no outer shadow, no image, no border side wider than the box); a paragraph whose
+layout holds its lines (`TextPainter::ink_bounds`); and the linear progress bar of `flui-material`. A paragraph
+with a shadow, a background, a decoration or a cut line says how far it reaches below the context, by
+`draw_or_measure`.
 
 What a painter reads from a lent canvas holds for that call. One that keeps an answer for a later
 paint (`paint` takes `&self`, so it would be in a cell of the node) draws by a list its text is
@@ -241,11 +334,14 @@ A panic in a measure is the node's, as one in a paint is (ADR-0478): it is caugh
 and the node's box is filled where the child is painted after all. The exception is a painter that read
 its commands back, as above, since what it panicked at may be the missing text. Nothing is reported or
 poisoned for it, and the paint that follows calls it again: a panic there is the node's, and it is
-the second one that is reported. A node its last paint poisoned is painted too then, though the
-measure spent the mark that lets it be tried again, and one that is measured without a panic leaves
-the table of the poisoned. On the Web a panic aborts, so a painter that takes a text's command for
+the second one that is reported. On the Web a panic aborts, so a painter that takes a text's command for
 granted in the list it reads back (`expect` on the last one) ends the application when its row is
 hidden, and not while it shows.
+
+A node its last paint poisoned is not measured. A measure that comes to one stops before it enters the node, as
+at a node only a paint bounds, so the marks of the node stand and the paint that follows finds the retry they
+ask for as if no measure had been made. Only a paint runs all of what the node draws, so only a paint takes it
+out of the table of the poisoned.
 
 The walk has the pipeline borrowed, and two values a fragment carries can run a caller's code when
 they drop: an annotation's value, and a recording that holds a paragraph (the font bytes may be the
@@ -262,7 +358,9 @@ content in the patch alone, and `SceneOwner::apply` hands it back the same way, 
 of a patch it refuses. A pass that unwinds, a subscriber of its events having panicked,
 drops what its collections hold as it unwinds.
 
-A measured reach holds the painted one. It is the same value but for two paragraphs: one only some
+A measured reach holds the painted one, a bounded drawing's bound in both. It is the same value but for a
+bounded drawing that records no command, a decoration with nothing in it say, which a paint keeps no reach of,
+and two paragraphs: one only some
 spans of which cast a shadow, where it is the box of the whole paragraph's ink under that shadow, and
 one whose lines no layout holds yet, which answers a box larger by an em, the whitespace its lines end with
 and the lines above and below that hold no ink (ADR-0491 §4). A child the wider box does not hide is painted, and
@@ -376,14 +474,21 @@ painted again. Three things keep the two equal:
   1 000 orders takes 1,493M instructions, the mount of the orders before it included, where it took 1,538M.
 - Good, because the frame after a hover over one of 3 000 rows takes 0.9 ms on the port of the
   gui-bench workbench ADR-0411 measured (37 ms when every row was walked and composed).
-- Good, because a render object's author, a third party included, does nothing for it.
+- Good, because a render object's author, a third party included, does nothing for it, and one whose drawing is
+  costly to build may state a rect around it.
+- Good, because a page of 300 cards that opens with ten in view measures the rest without a decoration, a bar or
+  a paragraph drawn: the switch back to it takes 81.8M instructions where it took 88.2M, the switch there 54.5M
+  where it took 55.5M.
 - Good, because the boundaries out of the scene hold no retained layer: memory follows what is near
   the view, not what was once painted.
 - Good, because a child that is transparent (`skip_paint`) costs its row nothing: a row with an action
   shown on hover, an `Opacity` of 0, is measured and left out like any other.
 - Bad, because a hidden subtree that owes a paint still runs the `paint` of its nodes. Their
-  own work (a path built at paint, a text decoration laid out) is not saved, only what recording
-  and composing it costs.
+  own work (a path built at paint, a text decoration laid out) is saved only inside a `draw_within`;
+  outside one, what is saved is what recording and composing it costs.
+- Bad, because a painter's bound that is too small loses the ink past it where a clip hides the bound and, in a
+  frame that draws a part of the window, elsewhere; and a debug build tells of it only once the node is painted
+  and only of what it can judge (§4).
 - Bad, because a painter that reads where its canvas is stays in the content wherever it is, unless a
   clip of its own bounds what it draws, and one that reads its commands back is painted, not measured,
   each time it owes a paint.
@@ -478,6 +583,26 @@ Tests of `flui-rendering` (`tests/paint_reach.rs` where no other file is named, 
   `a_hidden_child_that_changes_is_painted_and_shown_only_if_it_reaches_the_clip` (a box that is
   hidden over ink that shows); the unit test `a_measuring_recorder_keeps_the_extent_of_each_run`; in
   `flui-layer`, `what_a_painter_gives_up_drops_with_what_the_owner_releases`;
+- §4's bounded drawings, in `flui-painting`: `a_bounded_drawing_reaches_its_bound_whether_drawn_or_measured`
+  (every kind of bound, transform and clip), `a_bounded_drawing_is_a_scope_of_its_canvas` (each thing a drawing
+  can leave open or take, a panic included), `a_bounded_drawing_that_starts_the_canvas_anew_is_refused_and_leaves_it_so`,
+  `a_count_after_a_bounded_drawing_is_in_doubt`, `a_bound_adds_no_volatile_part_and_no_empty_drawing`,
+  `a_bound_its_ink_leaves_is_refused` with `a_bound_that_holds_is_never_refused`,
+  `a_text_states_its_ink_where_its_lines_tell_it` and `a_decoration_stays_in_the_bounds_it_states`; in
+  `flui-rendering`, `tests/bounded_drawings.rs`:
+  `a_measure_takes_the_bound_of_a_drawing_and_does_not_run_it` (right, loose and wrong, before the row was in view
+  and after), `what_a_bounded_drawing_reads_does_not_unbound_its_row`,
+  `a_canvas_opened_after_a_bounded_drawing_counts_in_doubt`,
+  `a_bounded_drawing_that_panics_is_reported_once_however_often_it_hides`,
+  `a_bound_of_a_row_that_panics_is_not_the_next_ones`, `a_bound_its_ink_leaves_fails_the_paint_of_its_row`,
+  `a_bounded_painter_shapes_its_text_where_it_shows`, and `a_measuring_recorder_keeps_the_extent_of_each_run`
+  over runs of several drawings; random edits (`a_retained_scene_is_a_fresh_one_after_random_edits`) bound most of
+  their strips, in a quarter of the runs by any bound; in `flui-objects`, every row of the configuration table is
+  painted in a build that checks its bounds, and `a_type_that_bounds_all_it_draws_is_lent_no_canvas_out_of_view`
+  names the types that draw to be measured;
+- §4's poisoned nodes: `a_poisoned_row_is_painted_not_measured`,
+  `a_panic_after_a_run_that_was_read_back_is_reported` (`tests/measured_children.rs`) and
+  `a_mended_strip_under_a_row_that_panics_is_painted_once_the_row_is` (`tests/bounded_drawings.rs`);
 - §4, in `flui-painting`: `a_measuring_canvas_learns_the_extent_a_drawing_has`, over every style,
   placement and width of its text cases, `a_measure_collects_no_glyph`,
   `a_measured_view_reaches_where_it_is_drawn_and_collects_no_glyph` (`long_text_contract`),
@@ -531,7 +656,7 @@ the resize this record starts from, those of `crates/flui-widgets/perf/baseline/
   not show.
 - Good, because a render object needs no second method, and one that knows nothing of measuring is
   measured rightly by its display list.
-- Bad, because the `paint` of each hidden node still runs.
+- Bad, because the `paint` of each hidden node still runs, all of it but what it draws in a stated bound.
 - Bad, because a child whose box lies and whose ink shows is walked twice in the frame it changes, and
   so is a hidden one that only a paint bounds (a transform, a repaint boundary, a read of the canvas
   in it), in its first frame: the measure that finds it out, then the paint. Its slot says so from then
@@ -607,6 +732,74 @@ the resize this record starts from, those of `crates/flui-widgets/perf/baseline/
   that, and it needs no new promise of an application: a composited-layer update already forgets
   the reaches over its node (§3)
   ([gaps](../gaps.md#a-hidden-row-that-holds-a-repaint-boundary-or-a-transform-is-painted-to-learn-its-reach)).
+
+### 10. A bound stated around the drawing, which counts in both walks
+
+- Good, because the statement stands beside the code it speaks of, inside the only `paint` there is: the
+  children, their order, the scopes and the effects are read from the same call as before.
+- Good, because the scene stays a function of the tree whatever the bound says: no state tells a row that was
+  painted from one that was measured.
+- Good, because a painter whose drawing is long (a chart of ten thousand points in each row of a list) is
+  called and does not draw while it is hidden.
+- Bad, because a bound can be wrong, which a list's own count cannot. The check of a debug build finds what
+  surely leaves it, and a glyph, a mesh or a drawing under a turn is not looked at.
+- Bad, because what a frame draws again is found by the bound too: ink past a wrong one shows after a frame that
+  draws the whole window and may be missing after one that draws a part.
+
+### 11. A bound a paint does not count
+
+- Good, because a frame's damage never takes the painter's word, and a release build finds a wrong bound too.
+- Bad, because the two walks then answer differently for a bound that holds: the count of a stroke is wider than
+  its ink, and the one of a blur under a clip is the whole clip, so a row that was measured is left out where the
+  same row, painted, stays.
+- Bad, because the count is no judge of the bound: a border drawn inside its box counts as leaving it.
+
+### 12. A canvas type for a bounded drawing
+
+- Good, because the compiler refuses a `restore`, a `reset` or a recording taken inside one.
+- Bad, because every painter of the framework draws on a `&mut Canvas` (`TextPainter::paint`,
+  `BoxDecoration::paint`, an image's): the type would repeat the drawing half of `Canvas` and each painter would
+  take both, or it would hand the canvas out and refuse nothing.
+- Neutral, because option 10 meets what it would refuse as the painter runs: a `restore` stops at the scope, and
+  a debug build panics where the canvas was reset or replaced (§4).
+
+### 13. A method of the render object states its ink
+
+`fn own_ink(&self, size: Size) -> OwnInk` with `Unstated`, `Nothing` and `Within(Rect)`, read by the measure in
+place of `paint`. Slint's items have such a method (`ItemVTable::bounding_rect`), its partial renderer leaves an
+item out by it, and nothing there compares it with what the item draws.
+
+- Good, because it is the cheapest: a node that states its ink is a virtual call. The switch back takes 77.7M
+  instructions and the switch there 53.4M, 4.1M and 1.1M under option 10's.
+- Bad, because it states what `paint` does with everything else too: that the children are painted once each, in
+  order, where layout put them, outside any scope, and that the anchor is not read. Each clause can be broken
+  by a change of `paint` in the same file with nothing to tell.
+- Bad, because what a wrong answer leaves out is a subtree, not a drawing.
+
+### 14. A bound set by layout
+
+masonry's `LayoutCtx::set_paint_insets` has a widget say in layout how far it overpaints its box.
+
+- Good, because the bound is known before any paint, and a fold of it over the subtree would answer for a row
+  without a walk.
+- Bad, because a change that only repaints (a shadow's elevation, a focus ring) leaves it stale, so every such
+  setter owes a layout or a second path.
+
+### 15. A type whose `paint` is the trait's default is known by its `TypeId`
+
+- Good, because it is true by construction: only the default body can record that it ran, and a type that
+  keeps it draws nothing and paints its children in order. The walk could skip `record_node` for them, 1.7M
+  instructions of the switch back beside option 10.
+- Bad, because it is a second route through a measure that has to keep every rule of the first one (effects, the
+  anchor, a poisoned node, the order of the children), for a fiftieth of the switch.
+
+### 16. A painter asks whether it shows
+
+egui's `Ui::is_rect_visible` has the widget skip its own painting out of the clip.
+
+- Good, because the painter saves whatever it likes.
+- Bad, because a walk that learns how far a subtree reaches would have to be told the rect, and a painter that
+  draws nothing out of view tells it that nothing is there: the scene would depend on where the row was measured.
 
 ### The margin of §6
 

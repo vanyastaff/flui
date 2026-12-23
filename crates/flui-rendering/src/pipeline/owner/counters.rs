@@ -51,6 +51,10 @@ pub struct PipelineCounters {
     /// box a clip hides reaches (ADR-0490 §4). One the measure could not leave out is painted
     /// after it, and counts in [`Self::nodes_painted`] too.
     pub nodes_measured: u64,
+    /// Canvases a measure lent, one for each run a painter drew on one. A painter that bounds all it
+    /// draws ([`PaintContext::draw_within`](crate::context::PaintContext::draw_within)) is lent
+    /// none, so this is how many runs out of view were drawn to learn how far they reach.
+    pub canvases_measured: u64,
     /// Scene entries the paint composer created fresh this pass: sealed
     /// chunks, pushed effects, and the effects a composited-layer update
     /// rebuilds in a republished content.
@@ -88,6 +92,9 @@ impl PipelineCounters {
             nodes_acquired: self.nodes_acquired.saturating_sub(earlier.nodes_acquired),
             nodes_painted: self.nodes_painted.saturating_sub(earlier.nodes_painted),
             nodes_measured: self.nodes_measured.saturating_sub(earlier.nodes_measured),
+            canvases_measured: self
+                .canvases_measured
+                .saturating_sub(earlier.canvases_measured),
             layers_produced: self.layers_produced.saturating_sub(earlier.layers_produced),
             layers_reused: self.layers_reused.saturating_sub(earlier.layers_reused),
             scene_ops: self.scene_ops.saturating_sub(earlier.scene_ops),
@@ -117,6 +124,7 @@ impl AddAssign for PipelineCounters {
         self.nodes_acquired = self.nodes_acquired.saturating_add(rhs.nodes_acquired);
         self.nodes_painted = self.nodes_painted.saturating_add(rhs.nodes_painted);
         self.nodes_measured = self.nodes_measured.saturating_add(rhs.nodes_measured);
+        self.canvases_measured = self.canvases_measured.saturating_add(rhs.canvases_measured);
         self.layers_produced = self.layers_produced.saturating_add(rhs.layers_produced);
         self.layers_reused = self.layers_reused.saturating_add(rhs.layers_reused);
         self.scene_ops = self.scene_ops.saturating_add(rhs.scene_ops);
@@ -133,6 +141,7 @@ impl AddAssign for PipelineCounters {
 pub(super) struct PaintCounts {
     pub(super) nodes_painted: u64,
     pub(super) nodes_measured: u64,
+    pub(super) canvases_measured: u64,
     pub(super) layers_produced: u64,
     pub(super) layers_reused: u64,
 }
