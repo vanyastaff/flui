@@ -1412,6 +1412,38 @@ fn a_recording_whose_destructor_panics_keeps_the_paints_panic() {
     );
 }
 
+/// Two nodes whose recordings both panic as they drop are each filled and reported, and the
+/// frame reports the first destructor's panic: the second is not met by the first's unwinding,
+/// which aborts the process.
+#[test]
+fn two_recordings_whose_destructors_panic_are_each_let_go_of() {
+    let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+    let row = box_node(flui_objects::RenderFlex::row())
+        .child(box_node(DropsBadly))
+        .child(box_node(DropsBadly));
+    let (row, _) = tree::mount(&mut owner, row);
+    owner.set_root_id(Some(row));
+    owner.set_root_constraints(Some(BoxConstraints::tight(Size::new(80.0, 40.0))));
+    let mut scene = SceneHost::new();
+    let released = flui_foundation::panic::catch(|| scene.run_frame(&mut owner))
+        .expect_err("the annotations are dropped by the frame");
+    assert_eq!(released.text(), Some("PanicsOnDrop: dropped"));
+    let reports = owner.take_paint_panics().panics;
+    let payloads: Vec<_> = reports
+        .iter()
+        .map(|panic| panic.payload_text.as_deref())
+        .collect();
+    assert_eq!(payloads, [Some("DropsBadly: paint"); 2]);
+    let shown = DrawList::of_scene(Some(scene.version()), |_| true);
+    assert_eq!(
+        shown.rects_of(error_fill()),
+        [
+            Rect::from_ltwh(0.0, 0.0, 40.0, 40.0),
+            Rect::from_ltwh(40.0, 0.0, 40.0, 40.0),
+        ]
+    );
+}
+
 /// Every runner that paints without a `try_` form panics on a frame in which a render object's
 /// paint panicked, naming it: one row per runner. The `try_` forms keep the report in the run.
 ///

@@ -1135,10 +1135,14 @@ with no operation has unchanged pixels.
 record holds it; a composited-layer update republishes its content with the
 node's effects rebuilt, and a repaint paints it afresh into the same node. A
 queued boundary is painted alone only when its immediate parent does not repaint
-this frame (`slotted_by_a_repaint`); otherwise its parent's repaint paints it at
-its slot. A boundary nested in a repainted one that is itself clean keeps its
-content too. A root that is a repaint boundary is published like any other. Paint
-only stages the patch: the caller applies it and reports the applied version with
+this frame (`PipelineOwner::way_to`); otherwise its parent's repaint paints it at
+its slot. Under a content further up that repaints, or one that moved with the node
+above it out of a boundary the tree lost, it is served after those repaints, where
+they placed it, if they did
+(`a_boundary_marked_below_one_that_moves_is_painted_where_it_lands`). A boundary
+nested in a repainted one that is itself clean keeps its content too. A root that is
+a repaint boundary is published like any other. Paint only stages the patch: the caller
+applies it and reports the applied version with
 `scene_applied`, and a pass that unwinds applies no patch and leaves the
 presented version alone.
 

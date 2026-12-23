@@ -78,6 +78,10 @@ fn annotation_lookup() {
                 a::singular_transforms_hide_their_subtree,
             ),
             (
+                "a_transform_of_no_depth_shows_its_subtree",
+                a::a_transform_of_no_depth_shows_its_subtree,
+            ),
+            (
                 "perspective_hides_what_lies_behind_the_camera",
                 a::perspective_hides_what_lies_behind_the_camera,
             ),

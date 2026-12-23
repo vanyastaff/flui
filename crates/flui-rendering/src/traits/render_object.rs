@@ -675,7 +675,7 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
     /// stack for every entry this node and its subtree add, and maps the
     /// position, so this node's `hit_test` already receives its position
     /// in the transformed space and never inverts the matrix itself. A
-    /// matrix without an admitted inverse, or one whose plane the position's
+    /// matrix whose map of the plane has no admitted inverse, or one whose plane the position's
     /// ray misses, refuses the subtree before `hit_test` runs (ADR-0113).
     /// `at` is the time the hit test asks about ([`HitQuery`](crate::pipeline::HitQuery)): a node
     /// whose matrix follows a track answers the matrix the track gives then (ADR-0439 §4), and

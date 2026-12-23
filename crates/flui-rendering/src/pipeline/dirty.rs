@@ -325,11 +325,17 @@ impl PaintQueue {
         &self.entries
     }
 
-    /// Sorts deepest-first and rebuilds the index.
+    /// Sorts deepest-first and rebuilds the index, each entry by the depth its
+    /// node has now: a mark records the depth at mark time, and an adoption
+    /// between mark and flush moves the node. An entry whose node is gone keeps
+    /// the depth it recorded.
     ///
     /// Every reordering or removal moves the positions the index holds, so
     /// each one rewrites them; both are already O(n) in the queue's length.
-    pub fn sort_deep_first(&mut self) {
+    pub fn sort_deep_first(&mut self, depth_of: impl Fn(RenderId) -> Option<usize>) {
+        for entry in &mut self.entries {
+            entry.depth = depth_of(entry.id).unwrap_or(entry.depth);
+        }
         self.entries
             .sort_unstable_by_key(|e| std::cmp::Reverse(e.depth));
         self.index.reindex(self.entries.iter().map(|e| e.id));

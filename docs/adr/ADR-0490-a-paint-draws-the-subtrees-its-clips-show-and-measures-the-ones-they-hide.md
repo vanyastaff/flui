@@ -157,8 +157,9 @@ down with the cull:
 
 - at a content's root it is a device pixel at the pipeline's pixel ratio, until ADR-0425 §8 gives it
   the scale above the content;
-- inside a transform scope a fragment records it is as much wider as the transform shrinks
-  (`Edge::under`: the smaller singular value of the matrix's plane part), and without a measure
+- inside a transform scope a fragment records it is as far as a pixel of it reaches along either axis
+  below the transform (`Edge::under`: the larger half of `Matrix4::pixel_reach`, which under a turn is
+  up to √2 times what the smaller singular value says), never less than it was, and without a measure
   when the matrix is not affine in the plane or flattens it;
 - under a node's own transform effect it is without a measure, since a composited-layer update
   replaces that transform without a paint.
@@ -255,7 +256,10 @@ panicked, a paint that is taken out again (`SceneWriter::truncate`), its last ru
 the contents of a boundary that is taken back (§6), and a run in whose place the previous chunk is
 kept, where the two hold different paragraphs. They drop with what the frame releases, once the
 pipeline is free, as the values of a content the scene replaced do, and a destructor that panics
-there panics out of that release. A pass that unwinds, a subscriber of its events having panicked,
+there panics out of that release, once every other content has been let go of
+(`ReleasedContents::reclaim`). A boundary that is served alone and retired by the same pass leaves its
+content in the patch alone, and `SceneOwner::apply` hands it back the same way, as it does the contents
+of a patch it refuses. A pass that unwinds, a subscriber of its events having panicked,
 drops what its collections hold as it unwinds.
 
 A measured reach holds the painted one. It is the same value but for two paragraphs: one only some
@@ -497,9 +501,15 @@ Tests of `flui-rendering` (`tests/paint_reach.rs` where no other file is named, 
   `a_boundary_reaches_as_far_as_what_shows_of_it`, in `tests/left_out_boundaries.rs`
   `an_opacity_in_view_is_patched_beside_a_left_out_boundary`,
   `a_boundary_served_alone_and_then_hidden_takes_what_it_slots_along`,
-  `a_boundary_moved_out_of_a_removed_one_to_where_it_is_hidden_leaves_the_scene` and
+  `a_boundary_moved_out_of_a_removed_one_to_where_it_is_hidden_leaves_the_scene`,
+  `a_boundary_marked_below_one_that_moves_is_painted_where_it_lands` and
   `a_boundary_removed_between_a_pass_and_its_scene_retires_what_the_scene_holds`, and in `tests/subscriber_panics.rs`
-  `a_paint_that_unwinds_lets_go_of_no_boundary`.
+  `a_paint_that_unwinds_lets_go_of_no_boundary`;
+- all of it, over trees nobody wrote by hand: `a_retained_scene_is_a_fresh_one_after_random_edits`
+  (`tests/random_edits.rs`), what shows after each frame and the whole scene once nothing is owed;
+- the drops of §4: `two_recordings_whose_destructors_panic_are_each_let_go_of` (`tests/paint_panic.rs`)
+  and, in `flui-layer`, `a_content_only_the_patch_held_drops_after_the_apply` and
+  `contents_that_panic_as_they_drop_are_each_let_go_of`.
 
 The unit tests of `reach.rs` hold the arithmetic, and `a_content_truncated_to_a_mark_drops_what_followed_it`,
 `a_run_left_out_of_a_content_is_written_as_the_next_run` and

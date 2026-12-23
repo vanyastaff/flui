@@ -68,9 +68,6 @@ impl ParagraphLayout {
     /// Takes the lines a box between `min_width` and `width` wide has; `false`
     /// where they are to be laid out instead.
     fn count_lines(&mut self, min_width: f32, width: f32) -> bool {
-        if self.counted.is_some() {
-            self.stable_widths.forget();
-        }
         let Some(ends) = self.line_ends() else {
             return false;
         };

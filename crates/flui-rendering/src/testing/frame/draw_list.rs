@@ -241,7 +241,7 @@ pub fn scene_commands(
                     .expect("BUG: each effect entry has a layer, in paint order");
                 top.next_effect += 1;
                 let local = match layer {
-                    Layer::Transform(layer) => Some(layer.transform()),
+                    Layer::Transform(layer) => Some(layer.transform().flattened()),
                     Layer::Follower(_) => version.follower_transform(EntryAddress {
                         node: top.node,
                         entry: index,

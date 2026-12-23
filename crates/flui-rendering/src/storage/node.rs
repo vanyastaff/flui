@@ -668,7 +668,10 @@ impl RenderNode {
     }
 
     /// Composes onto `transform` the mapping from child `child`'s local space
-    /// into this node's local space.
+    /// into this node's local space, as this node draws it: a layer is drawn on the plane of the
+    /// one around it and keeps no depth for it, so the step is the map the object's matrix makes
+    /// of the plane ([`Matrix4::flattened`](flui_foundation::geometry::Matrix4::flattened),
+    /// ADR-0437).
     ///
     /// `None` when this node has **not been laid out**, and the caller must not
     /// treat that as "no transform": a size-dependent object — a `FittedBox`, a
@@ -691,9 +694,11 @@ impl RenderNode {
         transform: &mut flui_foundation::geometry::Matrix4,
     ) -> Option<()> {
         let size = self.laid_out_size()?;
+        let mut step = flui_foundation::geometry::Matrix4::IDENTITY;
         with_entry!(self, entry => entry
             .render_object()
-            .apply_paint_transform(child, child_offset, size, transform));
+            .apply_paint_transform(child, child_offset, size, &mut step));
+        *transform *= step.flattened();
         Some(())
     }
 

@@ -4406,6 +4406,83 @@ fn harness_container_singular_transform_paints_and_hits_nothing() {
     );
 }
 
+/// Paints its children through one matrix.
+#[derive(Debug)]
+struct MatrixFlowDelegate(Matrix4);
+
+impl FlowDelegate for MatrixFlowDelegate {
+    fn size(&self, constraints: BoxConstraints) -> Size {
+        constraints.biggest()
+    }
+
+    fn constraints_for_child(&self, _index: usize, constraints: BoxConstraints) -> BoxConstraints {
+        BoxConstraints::loose(constraints.biggest())
+    }
+
+    fn paint_children(&self, context: &mut FlowPaintingContext<'_, '_>) {
+        for i in 0..context.child_count() {
+            context.paint_child(i, self.0);
+        }
+    }
+
+    fn should_relayout(&self, _old_delegate: &dyn FlowDelegate) -> bool {
+        false
+    }
+
+    fn should_repaint(&self, _old_delegate: &dyn FlowDelegate) -> bool {
+        true
+    }
+}
+
+/// A matrix that scales depth to nothing, or whose determinant in space overflows, still maps the
+/// plane, and a layer is drawn by that map alone (ADR-0437): the child shows and is hit there.
+///
+/// Fails where one side judges the matrix by its determinant in space: a child that is not
+/// painted takes hits, or one that shows takes none.
+fn harness_a_transform_of_no_depth_shows_and_hits_its_child() {
+    let huge = {
+        let mut matrix = Matrix4::scaling(2e100, 2e100, 1e100);
+        matrix.m[15] = 1e100;
+        matrix
+    };
+    for (matrix, what) in [
+        (Matrix4::scaling(2.0, 2.0, 0.0), "no depth"),
+        (huge, "a determinant that overflows"),
+    ] {
+        for (holder, node) in [
+            ("RenderTransform", box_node(RenderTransform::new(matrix))),
+            (
+                "RenderContainer",
+                box_node(RenderContainer::new().with_transform(matrix)),
+            ),
+            (
+                "RenderFlow",
+                box_node(RenderFlow::new(Rc::new(MatrixFlowDelegate(matrix)))),
+            ),
+        ] {
+            let case = format!("{holder}, {what}");
+            let run = RenderTester::mount(
+                node.child(box_node(RenderColoredBox::blue(20.0, 20.0)).label("child")),
+            )
+            .with_constraints(BoxConstraints::loose(Size::new(100.0, 100.0)))
+            .run_frame();
+
+            assert_eq!(
+                run.draw_list().rects_of(Color::BLUE),
+                [Rect::from_ltrb(0.0, 0.0, 40.0, 40.0)],
+                "{case}"
+            );
+            assert_eq!(run.hit_first(30.0, 30.0), Some(run.id("child")), "{case}");
+            assert_eq!(
+                run.hit_first(50.0, 50.0)
+                    .filter(|hit| *hit == run.id("child")),
+                None,
+                "{case}"
+            );
+        }
+    }
+}
+
 fn harness_limited_box_caps_unbounded_width_in_row() {
     let run = RenderTester::mount(
         box_node(RenderFlex::row()).child(
@@ -17032,6 +17109,10 @@ fn family_content_paint() {
             (
                 "container_singular_transform_paints_and_hits_nothing",
                 harness_container_singular_transform_paints_and_hits_nothing,
+            ),
+            (
+                "a_transform_of_no_depth_shows_and_hits_its_child",
+                harness_a_transform_of_no_depth_shows_and_hits_its_child,
             ),
             (
                 "container_transform_change_patches_only_a_kept_layer",

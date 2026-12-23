@@ -6,6 +6,7 @@ use flui_painting::paint::TextureId;
 use smallvec::SmallVec;
 
 use flui_foundation::geometry::{Matrix4, Point, Rect, Size};
+use flui_foundation::panic::FirstPanic;
 
 use super::content::{BoundaryContent, Bounds, EntryIndex, LinkRole};
 use super::cull::{SubtreeCull, SubtreeCullScratch};
@@ -309,16 +310,16 @@ impl SceneVersion {
     /// every table node no newer version shares. What it alone held drops
     /// here, an annotation's value among them, so a caller runs this with no
     /// borrow held. A version someone else still holds is let go.
-    pub(crate) fn harvest(self, spares: &mut VersionSpares) {
+    pub(crate) fn harvest(self, spares: &mut VersionSpares, failed: &mut FirstPanic) {
         let mut record = self.0;
         let Some(inner) = Arc::get_mut(&mut record) else {
             return;
         };
-        std::mem::take(&mut inner.nodes).harvest(&mut spares.nodes);
-        std::mem::take(&mut inner.links).harvest(&mut spares.links);
-        std::mem::take(&mut inner.textures).harvest(&mut spares.textures);
-        std::mem::take(&mut inner.filtered).harvest(&mut spares.filtered);
-        std::mem::take(&mut inner.tracked).harvest(&mut spares.tracked);
+        std::mem::take(&mut inner.nodes).harvest(&mut spares.nodes, failed);
+        std::mem::take(&mut inner.links).harvest(&mut spares.links, failed);
+        std::mem::take(&mut inner.textures).harvest(&mut spares.textures, failed);
+        std::mem::take(&mut inner.filtered).harvest(&mut spares.filtered, failed);
+        std::mem::take(&mut inner.tracked).harvest(&mut spares.tracked, failed);
         if spares.versions.len() < SPARE_VERSIONS {
             spares.versions.push(record);
         }
@@ -1020,7 +1021,7 @@ mod annotations {
                     return (local.x.is_finite() && local.y.is_finite()).then_some(local);
                 }
             };
-            let inverse = transform.try_inverse()?;
+            let inverse = transform.flattened().try_inverse()?;
             let (x, y) = inverse.unproject_to_plane(point.x, point.y)?;
             (x.is_finite() && y.is_finite()).then_some(Point::new(x, y))
         }

@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-10-04)
 - **Date:** 2026-10-04
+- **Revised:** 2026-12-23 (what the pipeline inverts is the matrix's map of the plane)
 - **Related:** ADR-0098 (owned f64 geometry values)
 
 ## Context
@@ -52,7 +53,9 @@ context-transform boundaries. No entry from a refused subtree is published,
 and a following healthy sibling uses the unmodified parent coordinate space.
 Pure paint offsets retain their existing infallible scope API. The context
 that records a forward transform also retains its generic return type; inverse
-admission belongs at the shared traversal boundary.
+admission belongs at the shared traversal boundary. What both boundaries invert
+is the map the matrix makes of the plane (`Matrix4::flattened`, ADR-0437 §1), as
+the renderer draws by it: a zero scale of depth refuses nothing.
 
 ## Alternatives
 

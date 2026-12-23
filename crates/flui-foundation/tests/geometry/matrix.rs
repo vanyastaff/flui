@@ -199,6 +199,14 @@ fn flattened_maps_the_plane_as_the_matrix_does_and_drops_its_depth() {
 
     let infinite = Matrix4::translation(f64::INFINITY, 0.0, 5.0);
     assert_eq!(infinite.flattened(), infinite);
+
+    let mut far = Matrix4::translation(20.0, 0.0, 0.0);
+    far.m[15] = 1e-307;
+    assert_eq!(
+        far.flattened(),
+        far,
+        "a constant whose quotient has no finite value stays beside what it divides"
+    );
 }
 
 #[test]
@@ -326,4 +334,72 @@ fn matrix_inverse_requires_a_finite_computed_result() {
             underflowing_computed_determinant_refuses_inversion,
         ),
     ]);
+}
+
+/// The points of the plane one device pixel shows lie as far apart as
+/// `pixel_reach` answers and no farther: the corners of the pixel, taken back
+/// through the inverse, reach that far. Where nothing bounds them, or the plane
+/// has no area left, there is no answer.
+#[test]
+fn a_pixel_reaches_as_far_as_its_corners_do_through_the_inverse() {
+    let turn = Matrix4::rotation_z(std::f64::consts::FRAC_PI_4);
+    for (name, matrix) in [
+        ("identity", Matrix4::identity()),
+        ("a move", Matrix4::translation(30.0, -4.0, 5.0)),
+        ("a scale", Matrix4::scaling(0.5, -4.0, 1.0)),
+        ("a turn", turn),
+        (
+            "a turn of a stretch",
+            turn * Matrix4::scaling(10.0, 0.3, 1.0),
+        ),
+        (
+            "a stretch of a turn",
+            Matrix4::scaling(10.0, 0.3, 1.0) * turn,
+        ),
+        ("a shear", Matrix4::skew_2d(0.6, 0.0)),
+        (
+            "a turn out of the plane",
+            Matrix4::rotation_y(1.0).flattened(),
+        ),
+    ] {
+        let inverse = matrix.try_inverse().expect("a map of full rank");
+        let corners = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)]
+            .map(|(x, y)| inverse.transform_point(x, y));
+        let across = |of: fn(&(f64, f64)) -> f64| {
+            let (least, most) = corners
+                .iter()
+                .map(of)
+                .fold((f64::MAX, f64::MIN), |(least, most), at| {
+                    (least.min(at), most.max(at))
+                });
+            most - least
+        };
+        let (x, y) = matrix.pixel_reach().expect("a map of full rank");
+        assert!(
+            (x - across(|at| at.0)).abs() < 1e-9 && (y - across(|at| at.1)).abs() < 1e-9,
+            "{name}: ({x}, {y}), and the corners lie {corners:?}"
+        );
+    }
+
+    let mut doubled = Matrix4::scaling(2.0, 2.0, 2.0);
+    doubled.m[15] = 2.0;
+    assert_eq!(
+        doubled.pixel_reach(),
+        None,
+        "a common scale is not divided out"
+    );
+    assert_eq!(doubled.flattened().pixel_reach(), Some((1.0, 1.0)));
+    let mut perspective = Matrix4::identity();
+    perspective.m[3] = 0.001;
+    for (name, matrix) in [
+        ("a perspective", perspective),
+        ("a plane seen edge-on", Matrix4::scaling(0.0, 1.0, 1.0)),
+        (
+            "a scale past the largest `f64`",
+            Matrix4::scaling(1e200, 1e200, 1.0),
+        ),
+        ("not a number", Matrix4::scaling(f64::NAN, 1.0, 1.0)),
+    ] {
+        assert_eq!(matrix.pixel_reach(), None, "{name}");
+    }
 }

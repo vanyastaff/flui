@@ -95,14 +95,6 @@ impl StableWidths {
         }
     }
 
-    /// Holds no width from now on, not the current one either: the layout has
-    /// other lines than the ones this was found for. The current width still
-    /// tells which way the next one moves.
-    pub(super) fn forget(&mut self) {
-        self.min = f32::INFINITY;
-        self.max = f32::NEG_INFINITY;
-    }
-
     /// Moves to `width` when breaking there ends every line where it ends now;
     /// `false`, with nothing changed, when it may not.
     pub(super) fn move_to(&mut self, width: f32) -> bool {

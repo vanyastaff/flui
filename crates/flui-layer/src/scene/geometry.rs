@@ -393,16 +393,10 @@ impl ToSurface {
     /// in the space; `None` where the map collapses a direction or bounds no
     /// distance.
     fn pixel(self) -> Option<(f64, f64)> {
-        let [a, b, c, d] = self.0?;
-        // The inverse takes a pixel's sides, 1 along each axis, to the columns
-        // `(d, -b)` and `(-c, a)` over the determinant.
-        let area = (a * d - b * c).abs();
-        if !area.is_finite() {
-            return None;
-        }
-        let along_x = (c.abs() + d.abs()) / area;
-        let along_y = (a.abs() + b.abs()) / area;
-        (along_x.is_finite() && along_y.is_finite()).then_some((along_x, along_y))
+        let [xx, xy, yx, yy] = self.0?;
+        let mut to = Matrix4::IDENTITY;
+        (to.m[0], to.m[1], to.m[4], to.m[5]) = (xx, xy, yx, yy);
+        to.pixel_reach()
     }
 
     /// Whether an upright rect in the space is one on the surface.

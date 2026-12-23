@@ -8,13 +8,14 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use flui_foundation::RenderId;
-use flui_foundation::geometry::Offset;
-use flui_objects::{RenderOpacity, RenderRepaintBoundary};
+use flui_foundation::geometry::{Offset, Rect, Size};
+use flui_objects::{RenderConstrainedBox, RenderOpacity, RenderRepaintBoundary};
+use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::pipeline::PipelineOwner;
 use flui_rendering::testing::{SceneHost, TreeNode, box_node, inspect, update_render_object};
 
 use crate::measured_children::drawn;
-use crate::paint_reach::{STRIP_HEIGHT, Stage, Strips, Window, far};
+use crate::paint_reach::{STRIP_HEIGHT, Stage, Strips, Window, far, strip_at};
 
 fn boundary(child: TreeNode) -> TreeNode {
     box_node(RenderRepaintBoundary::new()).child(child)
@@ -249,4 +250,145 @@ pub(crate) fn a_boundary_removed_between_a_pass_and_its_scene_retires_what_the_s
         painted, 2,
         "the window and its strip, not a scene from nothing"
     );
+}
+
+/// A boundary marked for paint in the frame that moves the boundary above it out of one the tree
+/// loses is painted where the move put it, whether the frame's own content places it there or a
+/// boundary's; and where the new place is out of view, once it comes into view.
+///
+/// Fails against a pass that takes the removed boundary for the end of the way to the marked one:
+/// the moved boundary is slotted as it was, and the mark below it is dropped.
+pub(crate) fn a_boundary_marked_below_one_that_moves_is_painted_where_it_lands() {
+    for (in_view, in_a_boundary) in [(true, false), (true, true), (false, false), (false, true)] {
+        let case = format!("in view: {in_view}, in a boundary: {in_a_boundary}");
+        let top = Rc::new(Cell::new(if in_view { 0.0 } else { 1000.0 }));
+        let mut strips = Strips::default();
+        let moved = boundary(boundary(strips.next())).label("moved");
+        let removed = boundary(moved).label("removed");
+        let content = drawn(|ctx| {
+            for i in 0..ctx.child_count() {
+                ctx.paint_child(i);
+            }
+        })
+        .child(removed)
+        .child(lowered(&top).label("target"));
+        let content = if in_a_boundary {
+            boundary(content)
+        } else {
+            content
+        };
+        let root = box_node(Window::new()).label("window").child(content);
+        let mut stage = Stage::of(root, strips);
+        assert_eq!(stage.frame(), [strip_at(0, 0.0)], "{case}");
+
+        let [moved, removed, target] =
+            ["moved", "removed", "target"].map(|label| labelled(&stage, label));
+        stage.owner.set_render_children(target, &[moved]);
+        stage.owner.remove_render_object(removed);
+        stage.set_rise(0, 5.0);
+        let landed = stage.frame();
+        if !in_view {
+            assert_eq!(landed, [], "{case}");
+            top.set(0.0);
+            stage.owner.mark_needs_paint(target);
+            let _ = stage.frame();
+        }
+        let risen = Rect::from_ltrb(0.0, -5.0, 100.0, STRIP_HEIGHT);
+        assert_eq!(stage.drawn(), [risen], "{case}");
+    }
+}
+
+/// Three boundaries trade places in one frame: the middle one goes to where nothing is painted,
+/// and the one that held it goes below a child of it. None of them stands in the scene then, and
+/// each shows what it draws now once the place is painted.
+///
+/// Hangs against a pass that reads where the middle one stood in the frame before: the outer one
+/// is placed below its grandchild, whose parent is still said to stand below the outer one.
+pub(crate) fn boundaries_that_trade_places_out_of_view_stand_nowhere() {
+    let list = || {
+        drawn(|ctx| {
+            for i in 0..ctx.child_count() {
+                ctx.paint_child(i);
+            }
+        })
+    };
+    let mut strips = Strips::default();
+    // As large whatever it holds, so nothing above it is laid out for what changes in it.
+    let fixed = BoxConstraints::tight(Size::new(100.0, STRIP_HEIGHT));
+    let inner = box_node(RenderConstrainedBox::new(fixed))
+        .child(boundary(list().label("in inner").child(strips.next())));
+    // Deeper than `inner`, so it is served after it.
+    let marked = boundary(list().child(list().child(strips.next())));
+    let middle = boundary(list().child(inner).child(list().child(marked))).label("middle");
+    let moved = list().label("moved").child(middle);
+    let outer = boundary(list().label("in outer").child(moved)).label("outer");
+    let away = box_node(RenderOpacity::new(0.0))
+        .label("away")
+        .child(list().label("in away"));
+    let content = list().label("content").child(outer).child(away);
+    let mut stage = Stage::of(
+        box_node(Window::new()).label("window").child(content),
+        strips,
+    );
+    assert_eq!(stage.frame(), [strip_at(0, 0.0), strip_at(0, 0.0)]);
+
+    let [outer, moved, away] = ["outer", "moved", "away"].map(|label| labelled(&stage, label));
+    let [in_outer, in_inner, in_away, content] =
+        ["in outer", "in inner", "in away", "content"].map(|label| labelled(&stage, label));
+    let inner_strip = stage.strips[0];
+    stage.owner.set_render_children(in_outer, &[]);
+    stage.owner.set_render_children(in_away, &[moved]);
+    stage
+        .owner
+        .set_render_children(in_inner, &[inner_strip, outer]);
+    stage.owner.set_render_children(content, &[away]);
+    stage.set_rise(1, 5.0);
+    assert_eq!(stage.frame(), []);
+    assert_eq!(stage.owner.boundary_record_count(), 0);
+
+    update_render_object::<RenderOpacity>(&mut stage.owner, away, |o| o.set_opacity(1.0));
+    let risen = Rect::from_ltrb(0.0, -5.0, 100.0, STRIP_HEIGHT);
+    assert_eq!(stage.frame(), [strip_at(0, 0.0), risen]);
+}
+
+/// A boundary marked where the tree was deep, and one marked below it once both came up, are
+/// painted in the order of where they stand now.
+///
+/// Fails against a queue that keeps the depth of the mark: the inner boundary is served before
+/// the one that slots what is above it, taken for one nothing places, and its mark is dropped.
+pub(crate) fn a_boundary_marked_before_it_came_up_is_painted_before_those_below_it() {
+    let list = || {
+        drawn(|ctx| {
+            for i in 0..ctx.child_count() {
+                ctx.paint_child(i);
+            }
+        })
+    };
+    let mut strips = Strips::default();
+    let marked_deep = boundary(
+        list()
+            .child(strips.next())
+            .child(boundary(boundary(strips.next()))),
+    );
+    let mut deep = list()
+        .label("holder")
+        .child(boundary(marked_deep).label("moved"));
+    for _ in 0..8 {
+        deep = list().child(deep);
+    }
+    let content = list().child(deep).child(list().label("target"));
+    let mut stage = Stage::of(
+        box_node(Window::new()).label("window").child(content),
+        strips,
+    );
+    assert_eq!(stage.frame(), [strip_at(0, 0.0), strip_at(0, 0.0)]);
+
+    let [holder, moved, target] =
+        ["holder", "moved", "target"].map(|label| labelled(&stage, label));
+    stage.set_rise(0, 3.0);
+    stage.owner.set_render_children(holder, &[]);
+    stage.owner.set_render_children(target, &[moved]);
+    stage.set_rise(1, 5.0);
+    let risen = |rise: f64| Rect::from_ltrb(0.0, -rise, 100.0, STRIP_HEIGHT);
+    assert_eq!(stage.frame(), [risen(3.0), risen(5.0)]);
 }
