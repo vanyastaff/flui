@@ -24,16 +24,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     use flui_driver::lane::ios_simulator::device::{self, Udid};
     use flui_driver::lane::ios_simulator::xcrun::HostXcrun;
     use flui_driver::lane::ios_simulator::{self, SimulatorApp, xcode};
-    use flui_driver::testing::{RecordedDevice, SimulatorRecording, record_simulator_windows};
+    use flui_driver::testing::{
+        RecordedDevice, SimulatorRecording, record_simulator_windows, wait_for_committed_window,
+    };
     use flui_driver::{InputPath, Locator};
 
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (Some(udid), Some(out), Some(shows)) = (args.first(), args.get(1), args.get(2)) else {
-        return Err(
+        return Err(Box::<dyn std::error::Error>::from(
             "usage: ios_simulator_record <udid> <out.json> <shows> [<bundle> <app> <scenario> \
-             [<focus>]]"
-                .into(),
-        );
+             [<focus>]]",
+        ));
     };
     let udid = Udid::try_new(udid.as_str())?;
     let listed = Command::new("xcrun")
@@ -52,7 +53,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .and_then(|entry| entry["deviceTypeIdentifier"].as_str())
         .unwrap_or_default()
         .to_owned();
-    let state = format!("{:?}", simulator.state);
+    // As `simctl` prints it.
+    let state = simulator.state.to_string();
     let printed = Command::new("xcodebuild").arg("-version").output()?;
     let printed = String::from_utf8_lossy(&printed.stdout).into_owned();
     let version = xcode::parse_version(&printed).ok_or("`xcodebuild -version` printed no Xcode")?;
@@ -83,13 +85,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             &started,
             Duration::from_secs(90),
         )?;
-        let deadline = std::time::Instant::now() + Duration::from_secs(60);
-        while session.windows()?.is_empty() {
-            if std::time::Instant::now() > deadline {
-                return Err("the app showed no window with content within 60 s".into());
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
+        wait_for_committed_window(&mut session, Duration::from_secs(90))?;
         if let Some(focus) = args.get(6) {
             session
                 .main_window()?
@@ -97,7 +93,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .require(InputPath::Synthetic)
                 .tap()?;
         }
-        // The app's frame settles and the bridge serves it again before the windows are read.
+        // A tap's focus and the keyboard it brings settle, and the bridge serves them, before
+        // the windows are read.
         std::thread::sleep(Duration::from_secs(3));
         let mut window = session.main_window()?;
         placement = Some(window.placement()?);

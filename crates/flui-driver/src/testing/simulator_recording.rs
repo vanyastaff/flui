@@ -2,27 +2,32 @@
 //! [`SimulatorRecording`] is plain data (`serde`), the form `tests/ios/` keeps, and
 //! [`RecordedWindows`] serves one again as the windows the iOS Simulator lane's screen search and
 //! walk read (`tree::find_screen`, `tree::read_screen`), on every host. On macOS,
-//! [`record_simulator_windows`] takes a recording of the windows on screen through the lane's own
+//! `record_simulator_windows` takes a recording of the windows on screen through the lane's own
 //! reader (`accessibility::MacAccessibility`'s calls), so what a recording holds is what the lane
 //! reads.
 
+use std::time::{Duration, Instant};
+
 use serde::{Deserialize, Serialize};
 
+use flui_protocol::error::ErrorCode;
 use flui_protocol::session::Placement;
-use flui_protocol::tree::Tree;
+use flui_protocol::tree::{OUTLINE_TEXT_LIMIT, Tree};
 
-use crate::error::Error;
+use crate::Driver;
+use crate::error::{Awaited, Error};
 use crate::lane::ios_simulator::accessibility::{
     PointFrame, ScreenElement, ScreenSource, read_failure,
 };
+use crate::lane::ios_simulator::device::{self, Simulator, Udid};
 use crate::lane::ios_simulator::tree::{self, WindowFacts, WindowTree};
 use crate::lane::walk::ProviderError;
 
-/// The most elements [`record_simulator_windows`] reads of one window: past DeviceHub's chrome
-/// and a scenario app's elements together.
+/// The most elements `record_simulator_windows` (macOS) reads of one window: past DeviceHub's
+/// chrome and a scenario app's elements together.
 pub const RECORD_MAX_NODES: usize = 20_000;
 
-/// The deepest [`record_simulator_windows`] reads in a window, the window at 0.
+/// The deepest `record_simulator_windows` (macOS) reads in a window, the window at 0.
 pub const RECORD_MAX_DEPTH: usize = 64;
 
 /// The attributes the lane's walk reads of an element of the screen, as a recording names them.
@@ -95,6 +100,67 @@ impl RecordedDevice {
             state: state.into(),
         }
     }
+
+    /// The device as the lane reads it from `simctl list devices --json`: the recorded fields
+    /// listed as `simctl` lists them and read back by the lane's own parser, so its window's
+    /// title is `accessibility::window_title`'s.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidArgument`] when the recorded fields name no device the parser reads.
+    pub fn simulator(&self) -> crate::error::Result<Simulator> {
+        let listing = serde_json::json!({
+            "devices": {
+                self.runtime.as_str(): [{
+                    "udid": self.udid,
+                    "name": self.name,
+                    "state": self.state,
+                    "isAvailable": true,
+                    "deviceTypeIdentifier": self.device_type,
+                }]
+            }
+        });
+        let simulators = device::parse_devices(listing.to_string().as_bytes())
+            .map_err(Error::invalid_argument)?;
+        let udid = Udid::try_new(self.udid.as_str())?;
+        device::choose(&simulators, &udid).cloned()
+    }
+}
+
+/// Wait until `driver`'s app shows a window that has committed its semantics tree, within
+/// `within`: an app on a simulator binds its endpoint before its scene connects, so a session
+/// attached at once finds no window yet, then a window whose read answers busy. What the
+/// real-Simulator runs and the recorder wait for before they read.
+///
+/// # Errors
+///
+/// [`Error::Timeout`] when no committed window shows within `within`; any failure of a read
+/// other than busy, as the driver answered it.
+pub fn wait_for_committed_window(
+    driver: &mut Driver,
+    within: Duration,
+) -> crate::error::Result<()> {
+    let deadline = Instant::now() + within;
+    loop {
+        if !driver.windows()?.is_empty() {
+            match driver.main_window()?.read() {
+                Ok(_) => return Ok(()),
+                Err(Error::Busy { .. }) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        if Instant::now() >= deadline {
+            return Err(Error::Timeout {
+                awaited: Awaited::Agent,
+                effect: None,
+                message: format!(
+                    "the app showed no window with a committed semantics tree within {within:?}"
+                ),
+                retry: ErrorCode::Timeout.default_retry(),
+            });
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 /// One element of a window as the API served it: the attributes the lane reads
@@ -164,7 +230,14 @@ impl RecordedElement {
         element.title.clone_from(&self.title);
         element.value.clone_from(&self.value);
         element.help.clone_from(&self.help);
-        element.identifier.clone_from(&self.identifier);
+        // The walk reads an identifier cut at the outline's limit; the recording keeps it as the
+        // window's identity reads it, longer.
+        element.identifier = self.identifier.as_ref().map(|identifier| {
+            identifier
+                .chars()
+                .take(OUTLINE_TEXT_LIMIT)
+                .collect::<String>()
+        });
         element.enabled = self.enabled;
         element.focused = self.focused;
         element.selected = self.selected;
@@ -179,20 +252,54 @@ impl RecordedElement {
             .map(|[x, y, width, height]| PointFrame::new(x, y, width, height))
     }
 
-    /// The failure the API answered when `attribute` of it was read, as the recording keeps it.
+    /// The failure the API answered when `attribute` of it was read (`AXSubrole`, or
+    /// `AXChildren[3]` for the list's fourth child), as the recording keeps it: the kind the
+    /// reader met, `Timeout`, `Gone` or `Failed(…)`, read back as that kind.
     ///
     /// # Errors
     ///
-    /// [`ProviderError::Failed`] with the recorded failure, when one is recorded.
+    /// The recorded [`ProviderError`], when one is recorded.
     pub fn failed(&self, attribute: &str) -> std::result::Result<(), ProviderError> {
-        match self.failures.iter().find(|failure| {
+        let Some(kind) = self.failures.iter().find_map(|failure| {
             failure
                 .strip_prefix(attribute)
-                .is_some_and(|rest| rest.starts_with(": "))
-        }) {
-            Some(failure) => Err(ProviderError::Failed(failure.clone())),
-            None => Ok(()),
+                .and_then(|rest| rest.strip_prefix(": "))
+        }) else {
+            return Ok(());
+        };
+        Err(match kind {
+            "Timeout" => ProviderError::Timeout,
+            "Gone" => ProviderError::Gone,
+            other => ProviderError::Failed(
+                other
+                    .strip_prefix("Failed(")
+                    .and_then(|why| why.strip_suffix(')'))
+                    .map_or(other, |why| why.trim_matches('"'))
+                    .to_owned(),
+            ),
+        })
+    }
+
+    /// What a read of its child at `index` answers, as the recording keeps its list: the child
+    /// recorded there; past the last one, the end of the list, unless the recorder stopped short
+    /// of it, when the failure it met there answers, or, where it met none (its own bound),
+    /// [`ProviderError::Gone`], a list cut short, since the recording cannot say what followed.
+    ///
+    /// # Errors
+    ///
+    /// As above, past the children the recording holds.
+    pub fn child_at(
+        &self,
+        index: usize,
+    ) -> std::result::Result<Option<&RecordedElement>, ProviderError> {
+        if let Some(child) = self.children.get(index) {
+            return Ok(Some(child));
         }
+        if !self.children_unread {
+            return Ok(None);
+        }
+        self.failed(&format!("AXChildren[{}]", self.children.len()))?;
+        Err(ProviderError::Gone)
     }
 
     /// The elements under it, itself first, depth first in the API's order.
@@ -208,9 +315,13 @@ impl RecordedElement {
 
 /// A [`SimulatorRecording`]'s windows served again as the Mac's API served them: the screen
 /// search's [`WindowTree`] and the walk's [`ScreenSource`], an element named by its index in
-/// the recording, depth first. A call the recording holds as failed fails again
-/// ([`RecordedElement::failed`]); nothing goes away, so a read over it meets no other cut than
-/// the lane's own bounds.
+/// the recording, depth first. Each call answers as the Mac's reader met it, asked in the order
+/// that reader asks: an attribute recorded as failed fails again with the kind recorded
+/// ([`RecordedElement::failed`]), a child list the recorder stopped short of ends where it
+/// stopped ([`RecordedElement::child_at`]), and the window's identity texts are recorded as far
+/// as the identity reads them. Two limits stay: a list the recorder's own bound cut replays as
+/// cut by an element gone, since the recording cannot say what followed; and a recording is one
+/// read, so a failure a read again would not meet replays every time.
 #[derive(Debug)]
 pub struct RecordedWindows<'a> {
     elements: Vec<&'a RecordedElement>,
@@ -261,11 +372,16 @@ impl<'a> RecordedWindows<'a> {
         self.elements[index]
     }
 
-    fn child(&self, parent: usize, index: usize) -> Option<usize> {
-        self.children
-            .get(parent)
-            .and_then(|children| children.get(index))
-            .copied()
+    /// The child of `parent` at `index` as [`RecordedElement::child_at`] answers it, by its index
+    /// in the recording.
+    fn child(
+        &self,
+        parent: usize,
+        index: usize,
+    ) -> std::result::Result<Option<usize>, ProviderError> {
+        Ok(self.elements[parent]
+            .child_at(index)?
+            .and(self.children[parent].get(index).copied()))
     }
 }
 
@@ -277,7 +393,7 @@ impl WindowTree for RecordedWindows<'_> {
         element: &usize,
         index: usize,
     ) -> std::result::Result<Option<usize>, ProviderError> {
-        Ok(self.child(*element, index))
+        self.child(*element, index)
     }
 
     fn failure(&mut self, error: ProviderError) -> Error {
@@ -285,26 +401,32 @@ impl WindowTree for RecordedWindows<'_> {
     }
 
     fn frame(&mut self, element: &usize) -> std::result::Result<Option<PointFrame>, ProviderError> {
-        Ok(self.elements[*element].point_frame())
+        let element = self.elements[*element];
+        element.failed("AXPosition/AXSize")?;
+        Ok(element.point_frame())
     }
 
+    /// In the order the Mac's reader asks: the frame, the role, then the subrole.
     fn facts(&mut self, element: &usize) -> std::result::Result<WindowFacts, ProviderError> {
+        let frame = self.frame(element)?;
         let element = self.elements[*element];
+        element.failed("AXRole")?;
         tree::window_facts(
-            element
-                .failed("AXRole")
-                .map(|()| Some(element.role.clone())),
+            Ok(Some(element.role.clone())),
             element
                 .failed("AXSubrole")
                 .map(|()| element.subrole.clone()),
-            element
-                .failed("AXPosition/AXSize")
-                .map(|()| element.point_frame()),
+            Ok(frame),
         )
     }
 
     fn identity(&mut self, window: &usize) -> crate::error::Result<Vec<Option<String>>> {
         let window = self.elements[*window];
+        for name in ["AXIdentifier", "AXDocument"] {
+            window
+                .failed(name)
+                .map_err(|error| read_failure(error, true, None))?;
+        }
         Ok(vec![window.identifier.clone(), window.document.clone()])
     }
 }
@@ -317,7 +439,7 @@ impl ScreenSource for RecordedWindows<'_> {
         parent: &usize,
         index: usize,
     ) -> std::result::Result<Option<usize>, ProviderError> {
-        Ok(self.child(*parent, index))
+        self.child(*parent, index)
     }
 
     fn element(&mut self, element: &usize) -> std::result::Result<ScreenElement, ProviderError> {

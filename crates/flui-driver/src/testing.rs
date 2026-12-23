@@ -14,7 +14,8 @@
 //!   simulator whose lock file is in a test's own directory; [`ScriptedSimulatorScreen`], the
 //!   Simulator's window as the Mac's accessibility API shows it, for the lane's tree read;
 //!   [`SimulatorRecording`], the Simulator's windows as a Mac served them, recorded, and
-//!   [`RecordedWindows`], a recording served again to the lane's screen search and walk.
+//!   [`RecordedWindows`], a recording served again to the lane's screen search and walk; and
+//!   [`wait_for_committed_window`], the wait for an app's first window and semantics tree.
 //! - `ScriptedBrowser` (with the `chrome` feature): a stand-in for a ChromeDriver's WebDriver BiDi session on
 //!   a loopback WebSocket, playing a page whose agent a [`Script`] answers, so the Chrome lane and
 //!   the page's connection run without a browser, and `chrome`, the lane's host side (the page's
@@ -38,7 +39,7 @@ pub use adb::{Responder, ScriptedAdb};
 pub use simulator_recording::record_simulator_windows;
 pub use simulator_recording::{
     RECORD_MAX_DEPTH, RECORD_MAX_NODES, RecordedDevice, RecordedElement, RecordedWindows,
-    SimulatorRecording,
+    SimulatorRecording, wait_for_committed_window,
 };
 pub use simulator_screen::ScriptedSimulatorScreen;
 pub use xcrun::{ScriptedXcrun, host_xcrun_with, simulator_lock_in};

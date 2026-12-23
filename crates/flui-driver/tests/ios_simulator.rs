@@ -23,6 +23,7 @@ use flui_driver::lane::ios_simulator::{self, LANE, SimulatorApp};
 use flui_driver::pixels::CaptureSource;
 use flui_driver::protocol::report::{Outcome, Report};
 use flui_driver::protocol::verdict::Verdict;
+use flui_driver::testing::wait_for_committed_window;
 use flui_driver::{Driver, Error, InputPath, InputPolicy, Result, Scenario};
 
 use crate::scenarios;
@@ -43,36 +44,15 @@ fn named(name: &str) -> Result<String> {
 }
 
 /// The scenario app `app` started on the named simulator, driven through the iOS Simulator lane,
-/// once its window shows and has committed its semantics tree: the app binds its endpoint before
-/// its scene connects, so a session attached at once finds no window yet, then a window whose
-/// read answers busy.
+/// once its window shows and has committed its semantics tree
+/// (`testing::wait_for_committed_window`).
 fn session(app: &str) -> Result<Driver> {
     let (xcrun, udid) = ios_simulator::host_simulator()?;
     let scenario_app = SimulatorApp::try_new(named("FLUI_IOS_SCENARIO_BUNDLE")?)?
         .app_bundle(named("FLUI_IOS_SCENARIO_APP")?)
         .env("FLUI_DRIVER_SCENARIO_APP", app)?;
     let mut driver = ios_simulator::launch(Box::new(xcrun), &udid, &scenario_app, START)?;
-    let deadline = std::time::Instant::now() + START;
-    let committed = |driver: &mut Driver| -> Result<bool> {
-        if driver.windows()?.is_empty() {
-            return Ok(false);
-        }
-        match driver.main_window()?.read() {
-            Ok(_) => Ok(true),
-            Err(Error::Busy { .. }) => Ok(false),
-            Err(error) => Err(error),
-        }
-    };
-    while !committed(&mut driver)? {
-        if std::time::Instant::now() > deadline {
-            return Err(Error::Lane {
-                lane: LANE.to_owned(),
-                unavailable: false,
-                message: format!("the scenario app showed no window with content within {START:?}"),
-            });
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    wait_for_committed_window(&mut driver, START)?;
     Ok(driver)
 }
 
@@ -163,8 +143,8 @@ fn the_ios_accessibility_scenario_runs_through_the_simulators_window() {
 }
 
 /// The roles scenario through the iOS Simulator lane: each role of the table reads back as the
-/// role the Simulator's bridge gives the traits `accesskit_ios` sets, which pins the bridge's
-/// half of the table.
+/// role `roles::served_role` gives it (from the trait, the container type or the text field
+/// `accesskit_ios` sets), which pins the bridge's half of the table.
 #[test]
 fn the_ios_roles_scenario_runs_through_the_simulators_window() {
     passes_or_says_why(&report_of("ios-roles", "roles", scenarios::roles));

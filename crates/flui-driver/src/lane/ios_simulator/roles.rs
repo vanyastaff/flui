@@ -131,10 +131,13 @@ pub fn container_type(accesskit_role: &str) -> ContainerType {
     }
 }
 
-/// Whether `accesskit_ios` serves a node of the AccessKit role `accesskit_role`, editable, as a
-/// text input (`AccessKitTextInputNode`, standing in for a UIKit text field): AccessKit's text
-/// input roles (`Node::is_text_input`) but a spin button, which is one only with text to edit,
-/// and an editable combo box, which FLUI does not publish (`TextInputNode::is_needed_for`).
+/// Whether a node of the AccessKit role `accesskit_role` is taken for one `accesskit_ios` serves
+/// as a text input (`AccessKitTextInputNode`, standing in for a UIKit text field): AccessKit's
+/// text input roles (`Node::is_text_input`) but a spin button, which is one only with text to
+/// edit, and an editable combo box, which FLUI does not publish. The adapter serves only an
+/// editable one so (`TextInputNode::is_needed_for`), but the wire's node carries no read-only
+/// flag, so a read-only node of these roles is taken for a text field too, where the adapter
+/// serves a plain element: its element fits no node (`docs/gaps.md`).
 #[must_use]
 pub fn is_text_input(accesskit_role: &str) -> bool {
     matches!(
@@ -157,10 +160,11 @@ pub fn is_text_input(accesskit_role: &str) -> bool {
 
 /// The `AXRole` and `AXSubrole` the bridge serves for a node of the AccessKit role
 /// `accesskit_role`, `toggled` when it has a toggled state, as DeviceHub served each row of
-/// [`ROLES`] (Xcode 27.1, iOS 27.1, `tests/ios/`): a toggle as [`ax_role`] gives it; an editable
-/// text input as a text field, of the secure subrole for a password and the search subrole for a
-/// search; a role trait as [`ax_role`] gives it; with none, a data table as a grid, any other
-/// container type as a group, and the rest as a generic element.
+/// [`ROLES`] (Xcode 27.1, iOS 27.1, `tests/ios/`): a toggle as [`ax_role`] gives it; a text
+/// input role ([`is_text_input`], read-only or not, which the wire's node does not say) as a text
+/// field, of the secure subrole for a password and the search subrole for a search; a role trait
+/// as [`ax_role`] gives it; with none, a data table as a grid, any other container type as a
+/// group, and the rest as a generic element.
 #[must_use]
 pub fn served_role(accesskit_role: &str, toggled: bool) -> (&'static str, Option<&'static str>) {
     if toggled {

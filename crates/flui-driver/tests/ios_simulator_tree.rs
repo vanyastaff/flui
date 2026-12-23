@@ -1622,8 +1622,9 @@ fn the_search_refuses_only_a_cut_in_the_chrome() {
     );
 }
 
-/// The window, its chrome and its screen candidates in every shape a plain group can take, as no
-/// run has recorded either window's tree yet: a `SCREEN_SUBROLE` group is taken wherever it is,
+/// The window, its chrome and its screen candidates in every shape a plain group can take, since
+/// Simulator.app's window is not recorded (DeviceHub's are, `ios_simulator_recorded`): a
+/// `SCREEN_SUBROLE` group is taken wherever it is,
 /// a plain wrapper of its own shape around it included and whatever cut the search; one plain
 /// group is taken, even when the search under it was cut; a cut beside it refuses; two marked
 /// screens of two frames are ambiguous.
@@ -1822,6 +1823,91 @@ fn a_facts_read_that_fails_fails_the_search() {
             );
         }
     }
+}
+
+/// What the search reads of an element from its role, subrole and frame as the API answered
+/// each: a failed subrole reads as none only on an element that is no group, which cannot be the
+/// screen; a group's failed subrole, a subrole that did not answer or went away, and a failed
+/// role or frame each fail as they failed.
+#[test]
+fn an_elements_facts_fail_but_a_non_groups_failed_subrole() {
+    let failed = || ProviderError::Failed("the accessibility API answered -25200".to_owned());
+    let frame = Some(PointFrame::new(0.0, 0.0, 40.0, 30.0));
+    let facts = |role: &str, subrole, frame_read| {
+        tree::window_facts(Ok(Some(role.to_owned())), subrole, frame_read)
+    };
+    assert_eq!(
+        facts("AXButton", Err(failed()), Ok(frame)),
+        Ok(WindowFacts {
+            role: "AXButton".to_owned(),
+            subrole: None,
+            frame,
+        })
+    );
+    assert_eq!(
+        facts("AXGroup", Ok(Some(SCREEN_SUBROLE.to_owned())), Ok(frame)),
+        Ok(WindowFacts {
+            role: "AXGroup".to_owned(),
+            subrole: Some(SCREEN_SUBROLE.to_owned()),
+            frame,
+        })
+    );
+    assert_eq!(
+        facts(tree::SCREEN_ROLE, Err(failed()), Ok(frame)),
+        Err(failed())
+    );
+    for role in ["AXButton", "AXGroup"] {
+        for error in [ProviderError::Timeout, ProviderError::Gone] {
+            assert_eq!(
+                facts(role, Err(error.clone()), Ok(frame)),
+                Err(error),
+                "{role}"
+            );
+        }
+        for error in [ProviderError::Timeout, ProviderError::Gone, failed()] {
+            assert_eq!(
+                facts(role, Ok(None), Err(error.clone())),
+                Err(error.clone()),
+                "{role}: the frame"
+            );
+            assert_eq!(
+                tree::window_facts(Err(error.clone()), Ok(None), Ok(frame)),
+                Err(error),
+                "the role"
+            );
+        }
+    }
+}
+
+/// A read-only text input is a known mismatch: the wire's node carries no read-only flag, so the
+/// lane takes a node of a text input role for a text field, while `accesskit_ios` serves a
+/// read-only one as a plain element (`TextInputNode::is_needed_for`), which then fits no node.
+#[test]
+fn a_read_only_text_input_is_taken_for_a_text_field_and_left_unmatched() {
+    assert_eq!(roles::native_for("TextInput", false), "AXTextField");
+    let mut root = app_node(1, Role::Window, "Window", None, (0, 0, 1179, 2556));
+    root.window = Some(window());
+    root.children = vec![identified(
+        app_node(
+            2,
+            Role::TextInput,
+            "TextInput",
+            Some("Shown"),
+            (0, 0, 600, 90),
+        ),
+        "shown",
+    )];
+    let app = Tree::new(vec![root], false);
+    let plain = tagged(
+        labelled(
+            element("AXGenericElement", None, (258.0, 222.0, 200.0, 30.0)),
+            "Shown",
+        ),
+        "shown",
+    );
+    let screen = HostScreen::new(SCREEN, vec![plain]);
+    let found = tree::matched_element(&screen, &app, placing(), "shown").expect("the read matches");
+    assert_eq!(found, None);
 }
 
 /// The read is the search, the walk of the screen's elements and the screen's frame read again

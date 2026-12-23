@@ -11,14 +11,15 @@
 //! app's elements are framed outside DeviceHub's window, at the app's own points: the lane places
 //! an element only from its screen's frame. Simulator.app is not recorded here.
 
+use flui_driver::Error;
 use flui_driver::lane::ios_simulator::accessibility::{
     self, HostScreen, PointFrame, ScreenElement, ScreenRequest, WindowIdentity,
 };
-use flui_driver::lane::ios_simulator::device::{self, Udid};
 use flui_driver::lane::ios_simulator::roles::{self, ROLES, SCREEN_SUBROLE};
-use flui_driver::lane::ios_simulator::tree::{self, Placing};
+use flui_driver::lane::ios_simulator::tree::{self, Placing, WindowTree};
+use flui_driver::lane::walk::ProviderError;
 use flui_driver::projection::{Projection, ProjectionDifference};
-use flui_driver::protocol::tree::Tree;
+use flui_driver::protocol::tree::{OUTLINE_TEXT_LIMIT, Tree};
 use flui_driver::testing::{RecordedElement, RecordedWindows, SimulatorRecording};
 
 /// A recording, by its file under `tests/ios/`.
@@ -73,10 +74,13 @@ fn request(recording: &SimulatorRecording) -> ScreenRequest {
         .placement
         .as_ref()
         .expect("the recorder reached the app's agent");
-    let runtime = device::runtime_name(&recording.device.runtime).expect("an iOS runtime");
+    let simulator = recording
+        .device
+        .simulator()
+        .expect("the recorded device reads as simctl lists one");
     ScreenRequest::new(
-        format!("{} \u{2013} {runtime}", recording.device.name),
-        Udid::try_new(recording.device.udid.as_str()).expect("a UDID"),
+        accessibility::window_title(&simulator),
+        simulator.udid,
         0,
         placement.size,
         placement.scale,
@@ -142,10 +146,11 @@ fn each_recorded_window_is_titled_for_its_device_and_names_no_uuid() {
 }
 
 /// Where DeviceHub puts the screen: two hosting views each hold a plain group wrapping an
-/// `iOSContentGroup` and, beside the wrapper, a second `iOSContentGroup` of the same children;
-/// one view's groups have the lit screen's frame, the other's the other screen's, each a stale
-/// frame on one of its two marked groups. No `iOSContentGroup` sits among the app's elements,
-/// and the app's elements carry their `AXIdentifier`.
+/// `iOSContentGroup` and, beside the wrapper, a second `iOSContentGroup` of the same children.
+/// The lit screen's view frames its wrapper and the marked group beside it with the lit screen's
+/// frame, and the marked group inside the wrapper with the other screen's; the other view frames
+/// all three with the other screen's. No `iOSContentGroup` sits among the app's elements, and the
+/// app's elements carry their `AXIdentifier`.
 #[test]
 fn the_recorded_windows_show_where_devicehub_puts_the_screen() {
     for recorded in &SHOWN {
@@ -236,8 +241,10 @@ fn the_screen_is_found_in_every_recorded_window() {
 /// With the device open, the app on the inner screen, the search takes the inner screen's group,
 /// upright, of the app's turned window drawn smaller; but the bridge frames the app's elements as
 /// on the closed device, at the app's own points from the outer screen's corner, so no frame
-/// agrees with the group it sits in. What the lane needs to place them is owed (`docs/gaps.md`):
-/// this pins the recorded frames it has to place.
+/// agrees with the group it sits in. The read answers the screen with every element placed off
+/// its node: none matches, a press by the app's identifier finds no element, and the projection
+/// differs where a matched node would carry the app's own value. What the lane needs to place
+/// them is owed (`docs/gaps.md`): this pins the recorded frames and the outcome they give.
 #[test]
 fn an_open_devices_elements_are_framed_from_the_outer_screens_corner() {
     let recording = read(&CONTROLS_OPEN);
@@ -275,6 +282,16 @@ fn an_open_devices_elements_are_framed_from_the_outer_screens_corner() {
             && near(comment.width, size.width),
         "{comment:?} is not the app's {surface:?} from {outer:?}"
     );
+    // The outcome: the read answers, and no element lands on its node.
+    for identifier in ["like", "likes", "subscribe", "comment", "pad"] {
+        assert_eq!(
+            tree::matched_element(&screen, app, placing, identifier).expect("the read answers"),
+            None,
+            "{identifier}"
+        );
+    }
+    let projected = tree::read(&screen, app, placing).expect("the read answers");
+    assert!(!Projection::of(app, &projected).is_equal());
 }
 
 /// Each recorded screen projects to the app's own tree read at the same moment: every element
@@ -405,4 +422,210 @@ fn the_written_out_roles_page_is_the_recorded_one() {
         .collect();
     assert_eq!(written, served);
     assert_eq!(served.len(), ROLES.len());
+}
+
+/// The lit screen's marked group of a closed device's recording: the `iOSContentGroup` beside the
+/// wrapper, framed with the app's window.
+fn is_lit_screen(element: &RecordedElement) -> bool {
+    element.subrole.as_deref() == Some(SCREEN_SUBROLE)
+        && element.depth == 7
+        && element.frame == Some([1020.0, 1058.0, 466.0, 678.0])
+}
+
+/// The first element of `element`'s tree that is `wanted`, to edit a recording.
+fn find_mut<'a>(
+    element: &'a mut RecordedElement,
+    wanted: &dyn Fn(&RecordedElement) -> bool,
+) -> Option<&'a mut RecordedElement> {
+    if wanted(element) {
+        return Some(element);
+    }
+    element
+        .children
+        .iter_mut()
+        .find_map(|child| find_mut(child, wanted))
+}
+
+/// `recording`'s first element that is `wanted`.
+fn edit<'a>(
+    recording: &'a mut SimulatorRecording,
+    wanted: &dyn Fn(&RecordedElement) -> bool,
+) -> &'a mut RecordedElement {
+    recording
+        .windows
+        .iter_mut()
+        .find_map(|window| find_mut(window, wanted))
+        .expect("the recording holds the element")
+}
+
+/// A subrole the screen's own group fails to answer fails the read, of whatever kind: the group
+/// could be the marked screen, and read as plain the search would take the hosting view around
+/// it, a group of nearly its shape, for the screen.
+#[test]
+fn a_subrole_the_screens_group_fails_to_answer_fails_the_read() {
+    for (failure, timed_out) in [
+        (
+            "AXSubrole: Failed(\"the accessibility API answered -25200\")",
+            false,
+        ),
+        ("AXSubrole: Timeout", true),
+    ] {
+        let mut recording = read(&CONTROLS_UPRIGHT);
+        edit(&mut recording, &is_lit_screen)
+            .failures
+            .push(failure.to_owned());
+        let failed = screen_of(&recording).expect_err("the read fails");
+        assert!(
+            if timed_out {
+                matches!(failed, Error::Timeout { .. })
+            } else {
+                matches!(failed, Error::Platform { .. })
+            },
+            "{failure}: {failed:?}"
+        );
+    }
+}
+
+/// A recording replays each failure as the kind the reader met: a toolbar button's subrole that
+/// did not answer fails the read, where one that failed reads as none.
+#[test]
+fn a_recorded_failure_replays_as_the_kind_the_reader_met() {
+    let hide_sidebar =
+        |element: &RecordedElement| element.description.as_deref() == Some("Hide Sidebar");
+    let mut recording = read(&CONTROLS_UPRIGHT);
+    let button = edit(&mut recording, &hide_sidebar);
+    assert_eq!(
+        button.failures,
+        ["AXSubrole: Failed(\"the accessibility API answered -25200\")"]
+    );
+    assert_eq!(
+        button.failed("AXSubrole"),
+        Err(ProviderError::Failed(
+            "the accessibility API answered -25200".to_owned()
+        ))
+    );
+    assert!(
+        screen_of(&recording).is_ok(),
+        "a failed subrole reads as none"
+    );
+    edit(&mut recording, &hide_sidebar).failures = vec!["AXSubrole: Timeout".to_owned()];
+    let failed = screen_of(&recording).expect_err("a subrole that did not answer fails");
+    assert!(matches!(failed, Error::Timeout { .. }), "{failed:?}");
+    let button = edit(&mut recording, &hide_sidebar);
+    button.failures = vec!["AXSubrole: Gone".to_owned()];
+    assert_eq!(button.failed("AXSubrole"), Err(ProviderError::Gone));
+}
+
+/// A child list the recorder stopped short of ends where it stopped, with the failure it met
+/// there, or as gone where it met none (its own bound); a list read whole ends at its last
+/// child. A search over a chrome cut so refuses a plain group, as the live search does.
+#[test]
+fn a_list_the_recorder_stopped_short_of_replays_cut() {
+    let mut list = RecordedElement::default();
+    list.children = vec![RecordedElement::default()];
+    assert!(list.child_at(0).expect("the child").is_some());
+    assert_eq!(list.child_at(1), Ok(None), "a list read whole");
+    list.children_unread = true;
+    assert_eq!(
+        list.child_at(1),
+        Err(ProviderError::Gone),
+        "the recorder's bound"
+    );
+    list.failures = vec!["AXChildren[1]: Timeout".to_owned()];
+    assert_eq!(list.child_at(1), Err(ProviderError::Timeout));
+    list.failures = vec!["AXChildren[1]: Gone".to_owned()];
+    assert_eq!(list.child_at(1), Err(ProviderError::Gone));
+
+    // The device's pane, its list cut by an element gone before the two screens' views: the
+    // search finds no screen in the part it read, and says the chrome was cut there.
+    let mut recording = read(&CONTROLS_UPRIGHT);
+    let pane = edit(&mut recording, &|element: &RecordedElement| {
+        element.depth == 5
+            && element
+                .children
+                .iter()
+                .any(|child| child.frame == Some(LIT_VIEW))
+    });
+    let at = pane
+        .children
+        .iter()
+        .position(|child| child.frame == Some(LIT_VIEW))
+        .expect("the lit screen's view");
+    pane.children.truncate(at);
+    pane.children_unread = true;
+    pane.failures = vec![format!("AXChildren[{at}]: Gone")];
+    let refused = screen_of(&recording).expect_err("no screen in the part read");
+    assert!(
+        matches!(&refused, Error::NotFound { message, .. }
+            if message.contains("before an element went away")),
+        "{refused:?}"
+    );
+}
+
+/// The frame of the view that holds the closed device's lit screen.
+const LIT_VIEW: [f64; 4] = [1016.0, 1054.0, 474.0, 686.0];
+
+/// The view around the lit screen is itself a plain group of the window's shape (474 by 686
+/// points around an app window of 466 by 678, within `SHAPE_TOLERANCE`), and holds the marked
+/// group as its child: the search reads it as a plain candidate and finds the marked group
+/// inside it, so a cut of the view's own list is the candidate's (`docs/gaps.md`, a cut inside a
+/// plain wrapper).
+#[test]
+fn the_lit_screens_view_is_itself_of_the_windows_shape() {
+    let recording = read(&CONTROLS_UPRIGHT);
+    let size = request(&recording).size;
+    let view = elements(&recording)
+        .into_iter()
+        .find(|element| element.frame == Some(LIT_VIEW))
+        .expect("the lit screen's view");
+    assert_eq!(
+        (view.role.as_str(), view.subrole.as_deref(), view.depth),
+        ("AXGroup", Some("AXHostingView"), 6)
+    );
+    let frame = view.point_frame().expect("a frame");
+    assert!(tree::screen_scale(frame, size).is_some());
+    assert!(view.children.iter().any(is_lit_screen));
+}
+
+/// A frame the recording holds as failed fails again wherever it is read: the search's facts and
+/// the frame read again once the walk is done alike.
+#[test]
+fn a_recorded_frame_failure_fails_each_frame_read() {
+    let mut recording = read(&CONTROLS_UPRIGHT);
+    edit(&mut recording, &is_lit_screen)
+        .failures
+        .push("AXPosition/AXSize: Gone".to_owned());
+    let index = elements(&recording)
+        .iter()
+        .position(|element| is_lit_screen(element))
+        .expect("the lit screen");
+    let mut windows = RecordedWindows::new(&recording);
+    assert_eq!(
+        WindowTree::frame(&mut windows, &index),
+        Err(ProviderError::Gone)
+    );
+    assert_eq!(
+        WindowTree::facts(&mut windows, &index),
+        Err(ProviderError::Gone)
+    );
+}
+
+/// The window's identity texts replay as far as the identity reads them, one unit past its limit,
+/// so a text too long to read names something else; the walk reads an element's identifier cut
+/// at the outline's limit, as the Mac's walk does.
+#[test]
+fn identity_texts_replay_as_far_as_the_identity_reads_them() {
+    let mut recording = read(&CONTROLS_UPRIGHT);
+    recording.windows[0].identifier = Some("x".repeat(accessibility::IDENTITY_TEXT_LIMIT + 1));
+    let refused = screen_of(&recording).expect_err("a text too long names something else");
+    assert!(matches!(refused, Error::NotFound { .. }), "{refused:?}");
+    let mut element = RecordedElement::default();
+    element.identifier = Some("y".repeat(OUTLINE_TEXT_LIMIT + 5));
+    assert_eq!(
+        element
+            .screen_element()
+            .identifier
+            .map(|identifier| identifier.chars().count()),
+        Some(OUTLINE_TEXT_LIMIT)
+    );
 }

@@ -380,8 +380,15 @@ fn record_element(
         .as_deref()
         .and_then(|value| ax::string(value).or_else(|| ax::number_text(value)));
     let help = text(value("AXHelp")?);
-    let identifier = text(value("AXIdentifier")?);
-    let document = text(value("AXDocument")?);
+    // As the window's identity reads them (`identity`): one unit past the limit, so a replay
+    // tells a longer text; the walk's own cut is the replay's to make.
+    let identity = |value: Option<CFRetained<CFType>>| {
+        value
+            .as_deref()
+            .and_then(|value| ax::string_within(value, IDENTITY_TEXT_LIMIT + 1))
+    };
+    let identifier = identity(value("AXIdentifier")?);
+    let document = identity(value("AXDocument")?);
     let enabled = flag(value("AXEnabled")?);
     let focused = flag(value("AXFocused")?).unwrap_or(false);
     let selected = flag(value("AXSelected")?);
@@ -414,10 +421,7 @@ fn record_element(
         let child = match read.child(element, index) {
             Ok(Some(child)) => child,
             Ok(None) => break,
-            Err(ProviderError::Gone) => {
-                recorded.children_unread = true;
-                break;
-            }
+            // Recorded with its kind, a list gone included, so a replay cuts it the same way.
             Err(error) => {
                 if !ax::trusted() {
                     return Err(untrusted());
@@ -430,6 +434,7 @@ fn record_element(
             }
         };
         recorded.child_count += 1;
+        // The recorder's own bound: the list is cut where it stopped, with no failure recorded.
         if depth + 1 > crate::testing::RECORD_MAX_DEPTH || *budget == 0 {
             recorded.children_unread = true;
             break;

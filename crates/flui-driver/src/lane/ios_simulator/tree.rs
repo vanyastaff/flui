@@ -14,7 +14,8 @@
 //!   seven levels down, beside a plain group of its frame that wraps a second one, whose frame
 //!   may be another screen's; DeviceHub keeps a second such view for the device's other screen.
 //!   The search holds for both shapes a plain group can take: the screen itself, or a wrapper of
-//!   a [`SCREEN_SUBROLE`] group. A subrole the API fails to answer reads as none
+//!   a [`SCREEN_SUBROLE`] group. Only a group ([`SCREEN_ROLE`]) is a candidate, so a subrole the
+//!   API fails to answer reads as none on any other element and fails the read on a group
 //!   ([`window_facts`]). It reads the window's chrome first, breadth first within
 //!   [`MAX_SCREEN_DEPTH`] levels, going into every element but a candidate (a group of the app
 //!   window's shape, or a [`SCREEN_SUBROLE`] group); then, with what is left of its budget, it
@@ -267,15 +268,21 @@ pub struct WindowFacts {
     pub frame: Option<PointFrame>,
 }
 
+/// The role of every group the search can take for the screen, plain or marked
+/// ([`SCREEN_SUBROLE`]): an element of any other role is chrome whatever its subrole.
+pub const SCREEN_ROLE: &str = "AXGroup";
+
 /// What the screen search reads of an element of the window, from its `AXRole`, `AXSubrole` and
-/// frame as the API answered each. A subrole the API fails to answer ([`ProviderError::Failed`])
-/// reads as none: DeviceHub's own toolbar buttons answer `kAXErrorFailure` for it (Xcode 27.1,
-/// the recordings in `tests/ios/`), and the subrole only marks the screen's group, which answers
-/// it. A role or frame that fails, or an element gone, answers as it failed.
+/// frame as the API answered each. The subrole decides only whether a group is the marked screen,
+/// so an element that is no group ([`SCREEN_ROLE`]) whose subrole the API fails to answer
+/// ([`ProviderError::Failed`]) reads as having none: DeviceHub's own toolbar buttons answer
+/// `kAXErrorFailure` for it (Xcode 27.1, the recordings in `tests/ios/`). A group's failed
+/// subrole fails, since the group could be the marked screen; so does a subrole that did not
+/// answer or whose element went away, a failed role or frame, whatever the element.
 ///
 /// # Errors
 ///
-/// The first of `role`, `subrole` and `frame` that failed otherwise.
+/// The first of `role`, `subrole` and `frame` that failed, but a non-group's failed subrole.
 pub fn window_facts(
     role: std::result::Result<Option<String>, ProviderError>,
     subrole: std::result::Result<Option<String>, ProviderError>,
@@ -284,7 +291,7 @@ pub fn window_facts(
     let role = role?.unwrap_or_default();
     let subrole = match subrole {
         Ok(subrole) => subrole,
-        Err(ProviderError::Failed(_)) => None,
+        Err(ProviderError::Failed(_)) if role != SCREEN_ROLE => None,
         Err(error) => return Err(error),
     };
     Ok(WindowFacts {
@@ -362,12 +369,13 @@ enum SearchRole {
 
 impl SearchRole {
     fn of(facts: &WindowFacts, size: LogicalSize) -> Self {
-        if facts.subrole.as_deref() == Some(SCREEN_SUBROLE) {
+        if facts.role != SCREEN_ROLE {
+            Self::Chrome
+        } else if facts.subrole.as_deref() == Some(SCREEN_SUBROLE) {
             Self::Marked
-        } else if facts.role == "AXGroup"
-            && facts
-                .frame
-                .is_some_and(|frame| screen_scale(frame, size).is_some())
+        } else if facts
+            .frame
+            .is_some_and(|frame| screen_scale(frame, size).is_some())
         {
             Self::Plain
         } else {
@@ -446,7 +454,7 @@ impl<E: Clone> Search<E> {
                 }
                 Err(error) => return Err(tree.failure(error)),
             };
-            if facts.role == "AXGroup"
+            if facts.role == SCREEN_ROLE
                 && let Some(frame) = facts.frame
             {
                 self.groups.push((

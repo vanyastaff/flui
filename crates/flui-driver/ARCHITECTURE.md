@@ -309,12 +309,12 @@ app's trees, frames and input, and this crate composes that with what only the O
   element its call was asked of, or says that element refused it. A window's identity texts are
   read whole up to `accessibility::IDENTITY_TEXT_LIMIT` by the pure `window_identity`, every
   host's, and a longer one names something else, so a window that names the UDID is still taken
-  beside it. DeviceHub's window shows both shapes a plain group can take, the screen and a
-  wrapper of the `iOSContentGroup`, and Simulator.app's is not recorded, so the screen search
-  holds for both (`tree::find_screen`), a group of the app window's shape or of that window
-  turned a quarter, which DeviceHub keeps upright as the device turns (`tree::screen_scale`), and
-  a subrole the API fails to answer read as none (`tree::window_facts`): it reads the window's
-  chrome first, breadth first
+  beside it. DeviceHub's window shows a plain wrapper of the `iOSContentGroup`; a plain group
+  that is the screen is Simulator.app's shape, which is not recorded, so the screen search holds
+  for both (`tree::find_screen`), a group of the app window's shape or of that window turned a
+  quarter, which DeviceHub keeps upright as the device turns (`tree::screen_scale`), and a
+  subrole the API fails to answer read as none on an element that is no group, a group's failing
+  the read (`tree::window_facts`): it reads the window's chrome first, breadth first
   within ten levels, each element's children listed by the bounded listing the screen's walk
   shares (`accessibility::list_children`), then goes into each plain group of the app window's
   shape with what is left of the budget to look for an `iOSContentGroup` under it, never into an
