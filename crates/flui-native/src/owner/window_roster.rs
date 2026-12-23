@@ -205,6 +205,17 @@ mod tests {
         assert_eq!(found.as_deref(), Some(&'4'), "the last opened of three");
     }
 
+    /// A roster is empty once its last window closed, and not before.
+    #[test]
+    fn a_roster_is_empty_once_its_last_window_closes() {
+        let host = Host::new();
+        for window in ['1', '2', '3', '4'] {
+            assert!(!host.windows.is_empty(), "before {window} closes");
+            host.close(window);
+        }
+        assert!(host.windows.is_empty());
+    }
+
     /// The window held as an id stays when another comes as it, and the other
     /// is handed back.
     #[test]
