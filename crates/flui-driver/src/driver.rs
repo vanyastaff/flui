@@ -360,6 +360,7 @@ impl Driver {
     }
 
     /// Has the next look for the app's window hold out for it at most `wait`.
+    #[cfg(all(feature = "mcp", any(unix, windows)))]
     pub(crate) const fn hold_out_for_a_window(&mut self, wait: Duration) {
         self.window_wait = wait;
     }
@@ -940,17 +941,20 @@ impl Driver {
     }
 
     /// Whether a trace is being recorded.
+    #[cfg(all(feature = "mcp", any(unix, windows)))]
     pub(crate) const fn is_tracing(&self) -> bool {
         self.trace.is_some()
     }
 
     /// Whether the trace being recorded stopped at a write that failed, which
     /// [`Self::finish_trace`] answers with.
+    #[cfg(all(feature = "mcp", any(unix, windows)))]
     pub(crate) fn has_lost_its_trace(&self) -> bool {
         self.trace.as_ref().is_some_and(TraceWriter::has_failed)
     }
 
     /// The app's recording the trace under way holds: its window and its number there.
+    #[cfg(all(feature = "mcp", any(unix, windows)))]
     pub(crate) fn traced_recording(
         &self,
     ) -> Option<(

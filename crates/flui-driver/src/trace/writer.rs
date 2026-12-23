@@ -675,6 +675,7 @@ impl TraceWriter {
     }
 
     /// Whether a write failed: no row after it is written.
+    #[cfg(all(feature = "mcp", any(unix, windows)))]
     pub(crate) const fn has_failed(&self) -> bool {
         self.failure.is_some()
     }
