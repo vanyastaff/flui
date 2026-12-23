@@ -173,8 +173,8 @@ impl SocketConnection {
         loop {
             let Some(line) = self.receive(Some(deadline)).map_err(|why| Error::Protocol {
                 message: format!(
-                    "the app closed the connection at the hello ({why}): the token is wrong, or the \
-                     endpoint is not a FLUI agent"
+                    "the app closed the connection at the hello ({why}): the token is wrong, it \
+                     serves as many clients as it can, or the endpoint is not a FLUI agent"
                 ),
             })?
             else {

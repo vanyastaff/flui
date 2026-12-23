@@ -247,6 +247,34 @@ fn the_service_takes_conversations_up_to_its_limit_and_none_once_stopped() {
     assert_eq!(service.accept(now).err(), Some(Refused::Stopped));
 }
 
+/// One development session attaches all its tools at once: `flui run` with its build reports and
+/// its reload outcomes, two `flui mcp` that read, one of which drives, `flui drive`, `flui perf`
+/// and `flui record`.
+#[test]
+fn the_tools_of_one_development_session_attach_at_once() {
+    let service = service(Limits::default(), None);
+    let waker = CountingWaker::new().shared().waker();
+    let now = Instant::now();
+    let mut attached = vec![greeted(&service, now, &waker)];
+    for tool in [
+        "build reports",
+        "reload outcomes",
+        "a model that reads",
+        "another model",
+        "flui drive",
+        "flui perf",
+        "flui record",
+    ] {
+        let mut session = service
+            .accept(now)
+            .unwrap_or_else(|refused| panic!("{tool} finds no place: {refused:?}"));
+        session.receive(&hello_as(TOKEN, Some("observer")), now);
+        session.poll(now, &waker);
+        assert_eq!(transmitted(&mut session).len(), 1, "{tool} is greeted");
+        attached.push(session);
+    }
+}
+
 /// The hello's answer to a conversation refused at its hello, and where that leaves it.
 fn refused_hello(service: &Service, now: Instant, waker: &Waker, role: Option<&str>) -> Value {
     let mut session = service.accept(now).expect("a conversation");

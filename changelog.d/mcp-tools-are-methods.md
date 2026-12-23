@@ -42,3 +42,6 @@
 - **`flui-driver`**: an act whose conversation broke after it was sent fails with the effect
   `may_have_run`, where it read as never sent. **`flui-cli`**: so do `app_reload` and
   `flui drive app reload`.
+- **`flui-runtime`**: an app under development serves 16 clients at once, where it served four:
+  `flui run` with its reloads and `flui mcp` took all four, and `flui drive` beside them was turned
+  away with "the token is wrong".
