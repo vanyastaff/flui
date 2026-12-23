@@ -21,13 +21,13 @@ name: Nightly platforms
 #   linux  — the counter and acceptance scenarios on the native X11 host
 #             under Xvfb.
 #   wayland — the native Wayland host on Weston, sway, Mutter and KWin, each
-#             without a display: the window cases and the counter scenario.
+#             without a display: the window cases and the counter scenario, and on Mutter the reload.
 #   ios     — the counter scenario and the Simulator's own on a booted iOS Simulator.
 #   android — the counter scenario and the emulator's own on an Android emulator
 #             (x86_64, KVM), and the counter used by ear there through TalkBack.
 #   web     — in Chrome, Firefox and Safari: flui-native's DOM suite, and in
 #             the first two the counter scenario.
-#   nvda    — on windows-latest, a form of the driver's scenario app filled in by ear
+#   nvda    — on windows-latest, the driver's scenarios with Windows' own input, a form filled in by ear
 #             through NVDA, and Japanese written in it through Microsoft IME.
 #
 # The counter scenario is one test, `an_agent_presses_the_counter_on_a_live_device`
@@ -41,7 +41,7 @@ name: Nightly platforms
 # `simctl`: input, the home screen and back, a rotation, dark mode, a link, a copy.
 #
 # The reload scenario, `an_edited_counter_keeps_its_count_across_two_images` in the same file,
-# runs on the desktop legs: it presses Increment, saves two edits
+# runs on the desktop legs and on Mutter: it presses Increment, saves two edits
 # of the counter's label and reads the new label with the count kept after each reload, saves
 # the size its own render object lays out at and reads the node at the new size with the count
 # kept, doubles the state of a view a macro declares in a body and reads the restart its refused
@@ -204,6 +204,16 @@ jobs:
         run: >-
           cargo nextest run -p flui-native --locked --no-fail-fast --test appkit_window
           -E 'test(=an_activation_from_behind_asks_for_attention_and_takes_no_keyboard)'
+
+      # The same scenarios with Quartz events, read through the accessibility API. The image grants
+      # what a step starts Accessibility and Screen Recording
+      # (actions/runner-images, `configure-tccdb-macos.sh`); a run without the permission it needs
+      # says CANNOT_VERIFY and names it. One at a time: a Mac has one application in front.
+      - name: The driver's macOS lane
+        if: ${{ !cancelled() && matrix.os == 'macos-latest' }}
+        run: >-
+          cargo nextest run -p flui-driver --locked --no-capture --no-fail-fast
+          -E 'test(/^macos_desktop::/)'
 
       # The wrapper's own tests (ADR-0355): its command-line quoting, and that a
       # window a started process shows lands on the run's desktop. Windows-only
@@ -417,6 +427,7 @@ jobs:
             offers: foreign-toplevel,fractional-scale,seat,xdg-activation,xdg-decoration,xdg-foreign
           - compositor: mutter
             package: mutter
+            reload: true
             offers: fractional-scale,maximize,seat,xdg-activation,xdg-foreign
           - compositor: kwin
             package: kwin-wayland
@@ -503,13 +514,17 @@ jobs:
         if: ${{ !cancelled() }}
         run: cargo fetch --locked
 
-      - name: Counter scenario on ${{ matrix.compositor }}
+      # The reload scenario runs on one compositor: it edits the app, which no compositor sees.
+      - name: Counter scenario on ${{ matrix.compositor }}${{ matrix.reload && ', and an edited counter' || '' }}
         if: ${{ !cancelled() }}
-        timeout-minutes: 45
+        timeout-minutes: 60
         env:
           FLUI_CLI_LIVE_DEVICE: desktop
           DISPLAY: ""
-        run: cargo nextest run -p flui-cli --locked --no-capture --test cli_it -E "test(=$SCENARIO)"
+          RELOAD: ${{ matrix.reload && 'test(=cli_live_agent::an_edited_counter_keeps_its_count_across_two_images)' || 'none()' }}
+        run: >-
+          cargo nextest run -p flui-cli --locked --no-capture --no-fail-fast --test cli_it
+          -E "test(=$SCENARIO) | $RELOAD"
 
       - name: What ${{ matrix.compositor }} said
         if: ${{ failure() }}
@@ -716,12 +731,12 @@ jobs:
   # built into FLUI. The runner has no user, so the test runs on its own desktop, where Windows
   # takes the injected keys.
   nvda:
-    name: Windows NVDA and Microsoft IME (a form filled in by ear, Japanese written)
+    name: Windows input desktop (the driver's lane, a form filled in by ear, Japanese written)
     if: ${{ !inputs.lane || inputs.lane == 'all' || inputs.lane == 'nvda' }}
     runs-on: windows-latest
     permissions:
       contents: read
-    timeout-minutes: 60
+    timeout-minutes: 90
     env:
       NVDA_VERSION: 2026.3.3
       NVDA_SHA256: 30825468ff67afa161c7be0ba28560faa5a93a16a99f7e374a0f966612aeeb8e
@@ -760,6 +775,18 @@ jobs:
         run: >-
           cargo nextest run -p flui-driver --locked --no-capture --stress-count 5 --no-fail-fast
           -E 'test(=nvda::a_form_is_filled_in_by_ear)'
+
+      # The scenarios of every pull request's headless target, played with Windows' own input: the
+      # runner has no user, so its desktop takes what the lane sends. Before the language changes,
+      # since the typed text is the layout's. One at a time: a desktop has one foreground.
+      - name: The driver's Windows lane on the input desktop
+        if: ${{ !cancelled() }}
+        env:
+          FLUI_TEST_VISIBLE_DESKTOP: "1"
+          FLUI_REQUIRE_INPUT_DESKTOP: "1"
+        run: >-
+          cargo nextest run -p flui-driver --locked --no-capture --no-fail-fast
+          -E 'test(/^windows_desktop::/)'
 
       # The image carries Microsoft's Japanese input method; it only has to be the user's first.
       - name: Make Japanese the user's language

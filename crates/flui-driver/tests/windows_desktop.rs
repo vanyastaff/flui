@@ -6,8 +6,8 @@
 //! desktop"): windows, UI Automation, hooks and the compositor work there, and no injected input
 //! does, since only the desktop that takes the user's input takes it. The lane reads that and
 //! sends nothing there: a run through it is `cannot_verify`. Run by hand on the input desktop
-//! (`FLUI_TEST_VISIBLE_DESKTOP=1`) the same tests send real input and must pass; no automated run
-//! does that yet, and those runs are owed (`crates/flui-native/platform-parity.toml`).
+//! (`FLUI_TEST_VISIBLE_DESKTOP=1`) the same tests send real input and must pass, as the nightly
+//! `nvda` job runs them on a machine without a user (`.github/workflows/nightly-platforms.yml`).
 //! `FLUI_REQUIRE_INPUT_DESKTOP=1` makes a run off the input desktop fail instead of reporting
 //! `CANNOT_VERIFY`.
 //!
@@ -21,6 +21,7 @@
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use flui_driver::coordinates::DevicePoint;
 use flui_driver::lane::windows::job::KillOnCloseJob;
 use flui_driver::lane::windows::{
     STOPPED_WATCHING, WindowsGuard, WindowsLane, desktop_takes_input,
@@ -75,6 +76,15 @@ pub fn session(_live: &LiveDesktop, app: &str, dir: &tempfile::TempDir) -> Drive
                 .expect("the lane runs on the shared desktop"),
         )
         .expect("the lane starts")
+}
+
+/// A control the scenario app `app` shows as soon as it is up.
+fn first_control(app: &str) -> &'static str {
+    match app {
+        "notes" => "note",
+        "keys" => "before",
+        _ => "like",
+    }
 }
 
 /// A guard, on a desktop these tests may use: its hooks and raw-input window go on the calling
@@ -369,6 +379,7 @@ fn the_lanes_check_allows_chords_whose_release_is_masked() {
     let mut lane = WindowsLane::for_process(std::process::id());
     let click = || {
         let button = |pressed: bool| {
+            let at = DevicePoint::new(10, 10);
             let (pointer, device, button) = (
                 "mouse".to_owned(),
                 PointerDevice::Mouse,
@@ -379,12 +390,14 @@ fn the_lanes_check_allows_chords_whose_release_is_masked() {
                     pointer,
                     device,
                     button,
+                    at,
                 }
             } else {
                 OsEvent::PointerUp {
                     pointer,
                     device,
                     button,
+                    at,
                 }
             }
         };
@@ -541,14 +554,17 @@ fn a_launched_app_ends_with_its_session() {
 
 /// The conformance scenario, which the headless target runs in CI
 /// (`scenarios::the_conformance_scenario_passes_on_the_headless_target`), here through the OS
-/// lane, as its certification run. The run on the desktop that takes the user's input is owed
-/// by a quality row of `crates/flui-native/platform-parity.toml`.
+/// lane, as its certification run.
 #[test]
 fn the_conformance_scenario_runs_through_the_os_lane() {
     let live = private_desktop::require();
     let dir = tempfile::tempdir().expect("a temporary directory");
     let mut driver = session(&live, "controls", &dir);
     shown(&mut driver);
+    let on_input_desktop = input_desktop_for("the_conformance_scenario_runs_through_the_os_lane");
+    if on_input_desktop {
+        give_keyboard(&live, &mut driver, first_control("controls"));
+    }
     certify(&mut driver, "conformance", &[OsDevice::Mouse]);
     let mut report = Report::new();
     driver.run_scenario(&mut report, "conformance", scenarios::conformance);
@@ -557,7 +573,7 @@ fn the_conformance_scenario_runs_through_the_os_lane() {
         !report.announcements().is_empty(),
         "an OS run is announced before its first event"
     );
-    if !input_desktop_for("the_conformance_scenario_runs_through_the_os_lane") {
+    if !on_input_desktop {
         assert_eq!(report.verdict(), Verdict::CannotVerify, "{report:#?}");
         assert!(
             report.cannot_verify().contains(&"windows_lane".to_owned()),
@@ -579,7 +595,7 @@ fn the_device_check_scenarios_run_through_the_os_lane() {
     // A row: the scenario, its app, what it takes, and whether it sends OS input at all (the
     // accessibility scenario acts through UI Automation and the agent alone, so it passes off the
     // input desktop too).
-    let rows: [(&str, &str, ScenarioFn, &[OsDevice], bool); 4] = [
+    let rows: [(&str, &str, ScenarioFn, &[OsDevice], bool); 5] = [
         (
             "windows-gallery",
             "controls",
@@ -613,6 +629,13 @@ fn the_device_check_scenarios_run_through_the_os_lane() {
             &[OsDevice::Keyboard, OsDevice::Mouse],
             true,
         ),
+        (
+            "windows-keyboard",
+            "keys",
+            scenarios::keyboard,
+            &[OsDevice::Keyboard],
+            true,
+        ),
     ];
     let on_input_desktop = input_desktop_for("the_device_check_scenarios_run_through_the_os_lane");
     for (name, app, scenario, devices, sends_input) in rows {
@@ -626,6 +649,9 @@ fn the_device_check_scenarios_run_through_the_os_lane() {
         }
         let dir = tempfile::tempdir().expect("a temporary directory");
         let mut driver = session(&live, app, &dir);
+        if on_input_desktop && sends_input {
+            give_keyboard(&live, &mut driver, first_control(app));
+        }
         certify(&mut driver, name, devices);
         let mut report = Report::new();
         driver.run_scenario(&mut report, name, scenario);
@@ -646,6 +672,7 @@ fn a_foreign_mouse_move_mid_run_ends_it_and_releases_its_input() {
     let mut driver =
         session(&live, "controls", &dir).with_input_policy(InputPolicy::require(InputPath::Os));
     shown(&mut driver);
+    give_keyboard(&live, &mut driver, first_control("controls"));
     let intruder = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(300));
         foreign_mouse_move(&live);

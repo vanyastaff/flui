@@ -1,7 +1,9 @@
 //! `docs/platform-parity.md`, rendered from `crates/flui-native/platform-parity.toml`.
 //!
-//! The source holds every cell, note and paragraph of the document; the
-//! summary, the scores and the quality bar's tally are computed from it. The
+//! The source holds every cell, note and paragraph of the document, and the
+//! quality bar's tally is computed from it. What the rows add up to on each
+//! environment is printed by `the_totals_count_every_row` and stays out of the
+//! document, where every changed row would rewrite it. The
 //! test `parity_document_matches_its_source` holds the committed document to
 //! the render, and `FLUI_OVERWRITE=1` restates it (ADR-0303 §2). A host that
 //! fills a position with `Absent<position::X>` claims no support in a row of
@@ -482,21 +484,7 @@ impl Parity {
                  holds the part that runs there, and the note says what is owed."
             ),
         );
-        let users: Vec<&Host> = self.host.iter().filter(|host| !host.test_double).collect();
-        let (halves, applicable) = users
-            .iter()
-            .map(|host| self.tally(host, false).halves_and_applicable())
-            .fold((0, 0), |(h, a), (dh, da)| (h + dh, a + da));
-        line(
-            out,
-            format_args!(
-                "\n**Overall: ~{}% (✅ = 1, 🟡 = ½, over applicable cells of the {} user \
-                 environments).**\n",
-                percent(halves, applicable),
-                number_word(users.len())
-            ),
-        );
-        line(out, format_args!("{}\n", self.rules.trim_end()));
+        line(out, format_args!("\n{}\n", self.rules.trim_end()));
     }
 
     fn render_summary(&self, out: &mut String) {
@@ -504,12 +492,8 @@ impl Parity {
             out,
             format_args!("## Summary\n\n{}\n", self.summary.trim_end()),
         );
-        out.push_str("| Environment | Host | ✅ | 🟡 | ❌ | – | ❔ | Score | Ready | Nightly runner | Held nightly | Not held |\n");
-        out.push_str("|:--|:--|--:|--:|--:|--:|--:|--:|:-:|:--|--:|--:|\n");
+        out.push_str("| Environment | Host | Ready | Nightly runner |\n|:--|:--|:-:|:--|\n");
         for host in &self.host {
-            let tally = self.tally(host, false);
-            let (halves, applicable) = tally.halves_and_applicable();
-            let (held, unheld) = self.nightly_rows(host);
             let needed = self.tally(host, true);
             let ready = if host.test_double {
                 "–"
@@ -521,15 +505,9 @@ impl Parity {
             line(
                 out,
                 format_args!(
-                    "| {} | {} | {} | {} | {} | {} | {} | {}% | {ready} | {} | {held} | {unheld} |",
+                    "| {} | {} | {ready} | {} |",
                     host.environment,
                     host.runner,
-                    tally.get(Mark::Yes),
-                    tally.get(Mark::Partial),
-                    tally.get(Mark::Missing),
-                    tally.get(Mark::Na),
-                    tally.get(Mark::Unaudited),
-                    percent(halves, applicable),
                     host.nightly.as_deref().unwrap_or("–"),
                 ),
             );
@@ -558,6 +536,45 @@ impl Parity {
                 qualities.len()
             ),
         );
+    }
+
+    /// What the rows add up to on each environment. The document leaves it out: a line every
+    /// changed row rewrites makes any two platform changes conflict.
+    fn render_totals(&self) -> String {
+        let mut out = String::from(
+            "| Environment | ✅ | 🟡 | ❌ | – | ❔ | Score | Held nightly | Not held |\n\
+             |:--|--:|--:|--:|--:|--:|--:|--:|--:|\n",
+        );
+        let mut users = (0, 0);
+        for host in &self.host {
+            let tally = self.tally(host, false);
+            let (halves, applicable) = tally.halves_and_applicable();
+            if !host.test_double {
+                users = (users.0 + halves, users.1 + applicable);
+            }
+            let (held, unheld) = self.nightly_rows(host);
+            line(
+                &mut out,
+                format_args!(
+                    "| {} | {} | {} | {} | {} | {} | {}% | {held} | {unheld} |",
+                    host.environment,
+                    tally.get(Mark::Yes),
+                    tally.get(Mark::Partial),
+                    tally.get(Mark::Missing),
+                    tally.get(Mark::Na),
+                    tally.get(Mark::Unaudited),
+                    percent(halves, applicable),
+                ),
+            );
+        }
+        line(
+            &mut out,
+            format_args!(
+                "\nAll user environments: {}% (✅ = 1, 🟡 = ½, over applicable cells)",
+                percent(users.0, users.1)
+            ),
+        );
+        out
     }
 
     fn render_group(&self, out: &mut String, group: &Group) {
@@ -644,16 +661,6 @@ impl Parity {
 fn line(out: &mut String, args: std::fmt::Arguments<'_>) {
     let _ = out.write_fmt(args);
     out.push('\n');
-}
-
-/// The count as the document spells it.
-fn number_word(n: usize) -> String {
-    const WORDS: [&str; 11] = [
-        "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
-    ];
-    WORDS
-        .get(n)
-        .map_or_else(|| n.to_string(), |word| (*word).to_owned())
 }
 
 /// The positions host `H` fills with [`Absent`](crate::host::Absent).
@@ -772,6 +779,59 @@ fn parity_document_matches_its_source() {
          edit the source, then restate the document with \
          `FLUI_OVERWRITE=1 cargo test -p flui-native --lib parity_document_matches_its_source`"
     );
+}
+
+/// Two changes to different rows merge cleanly only while no line of the document sums the rows.
+#[test]
+fn a_changed_row_changes_only_its_own_lines() {
+    let before = parse_checked(SOURCE);
+    let (row, host) = before
+        .rows()
+        .find_map(|(_, row)| {
+            let host = before.host.iter().find(|host| {
+                Parity::mark(row, host) == Mark::Partial && row.nightly.contains_key(&host.id)
+            })?;
+            Some((row, host))
+        })
+        .expect("a partial cell a nightly test holds");
+
+    let mut after = parse_checked(SOURCE);
+    let changed = after
+        .group
+        .iter_mut()
+        .flat_map(|group| &mut group.section)
+        .flat_map(|section| &mut section.row)
+        .find(|changed| changed.id == row.id)
+        .expect("the same row");
+    changed.status.insert(host.id.clone(), Mark::Missing);
+    changed.nightly.remove(&host.id);
+
+    let (before_text, after_text) = (before.render(), after.render());
+    let changed: Vec<&str> = before_text
+        .lines()
+        .zip(after_text.lines())
+        .filter_map(|(old, new)| (old != new).then_some(old))
+        .collect();
+    assert_eq!(before_text.lines().count(), after_text.lines().count());
+    assert_eq!(
+        changed.len(),
+        2,
+        "its cells and its run evidence: {changed:#?}"
+    );
+    assert!(changed[0].starts_with(&format!("| {} |", row.feature)));
+    assert!(changed[1].starts_with(&format!("- **{}**", row.feature)));
+}
+
+/// Prints what the rows add up to: `cargo test -p flui-native --lib the_totals_count_every_row --
+/// --nocapture`.
+#[test]
+fn the_totals_count_every_row() {
+    let parity = parse_checked(SOURCE);
+    println!("{}", parity.render_totals());
+    let rows = parity.rows().count();
+    for host in &parity.host {
+        assert_eq!(parity.tally(host, false).total(), rows, "{}", host.id);
+    }
 }
 
 #[test]
@@ -933,7 +993,12 @@ fn the_source_checks_catch_their_violations() {
 fn every_nightly_test_is_one_test_of_the_sources() {
     let crates = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/.."));
     let mut sources = Vec::new();
-    for suite in ["flui-native/src", "flui-native/tests", "flui-cli/tests"] {
+    for suite in [
+        "flui-native/src",
+        "flui-native/tests",
+        "flui-cli/tests",
+        "flui-driver/tests",
+    ] {
         read_sources(&crates.join(suite), "", &mut sources);
     }
     // A harness of its own names its cases in a table, beside the functions or

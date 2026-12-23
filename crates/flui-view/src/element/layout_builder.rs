@@ -9,9 +9,9 @@
 //!   publishes the real incoming `BoxConstraints` into a shared
 //!   [`LayoutConstraintsCell`] on every layout pass.
 //! - This module: the element that owns the cell, registers
-//!   `RenderId -> (ElementId, cell)` at mount, and — between layout passes —
-//!   rebuilds its child by handing the *published* constraints to a user
-//!   builder.
+//!   `RenderId -> (ElementId, cell)` at its first build, and, between layout
+//!   passes, rebuilds its child by handing the *published* constraints to a
+//!   user builder.
 //!
 //! # Same-frame settling
 //!
@@ -151,9 +151,9 @@ impl RenderView for LayoutBuilder {
     /// The cell is created here, not on the view, because a view is rebuilt
     /// (and so reconstructed) on every parent rebuild — a cell owned by the
     /// view would be a fresh `Rc` each time, silently orphaning the one the
-    /// render object and the registry hold. `create_render_object` runs exactly
-    /// once per mount; `LayoutBuilderBehavior::on_mount` reads the cell back out
-    /// of the render object, which is therefore the single source of truth.
+    /// render object and the registry hold. `create_render_object` runs once for
+    /// each render object; `LayoutBuilderBehavior::create` reads the cell back
+    /// out of it, which makes the render object the single source of truth.
     fn create_render_object(&self, _ctx: &crate::RenderObjectContext<'_>) -> Self::RenderObject {
         RenderLayoutBuilder::new(Rc::new(LayoutConstraintsCell::new()))
     }
@@ -180,9 +180,9 @@ impl RenderView for LayoutBuilder {
 
 impl View for LayoutBuilder {
     fn create_element(self: std::rc::Rc<Self>) -> crate::element::ElementKind {
-        // Custom behavior (not the generic `RenderBehavior`) so `on_mount`
-        // registers the cell in `BuildOwner::layout_builder_registry` and
-        // `build_into_views` builds from the published constraints.
+        // Custom behavior (not the generic `RenderBehavior`) so the first build
+        // registers the cell in `BuildOwner::layout_builder_registry` and every
+        // build reads the published constraints.
         crate::element::ElementKind::RenderVariable(Box::new(LayoutBuilderElement::new(
             self,
             LayoutBuilderBehavior::new(),
@@ -218,8 +218,8 @@ pub(crate) type LayoutBuilderElement = Element<LayoutBuilder, Variable, LayoutBu
 pub(crate) struct LayoutBuilderBehavior {
     /// Handles `RenderLayoutBuilder` creation, attachment, and removal.
     inner: RenderBehavior<LayoutBuilder>,
-    /// The cell shared with the render object. `None` until `on_mount` reads it
-    /// back out of the freshly created render object.
+    /// The cell shared with the render object. `None` until the first build
+    /// reads it back out of the render object it created.
     cell: Option<Rc<LayoutConstraintsCell>>,
 }
 
@@ -244,6 +244,59 @@ impl LayoutBuilderBehavior {
     }
 }
 
+impl LayoutBuilderBehavior {
+    /// Create the render object, then register its cell under its `RenderId`.
+    fn create(
+        &mut self,
+        core: &mut ElementCore<LayoutBuilder, Variable>,
+        owner: &mut ElementOwner<'_>,
+    ) {
+        // Step 1: the inner behavior creates and inserts `RenderLayoutBuilder`.
+        self.inner.create(core, owner);
+
+        // Step 2: read the cell back out of the render object it just made. The
+        // render object is the single owner of that `Rc`; cloning it here is
+        // what makes the element and the render half share one channel.
+        let Some(render_id) = self.inner.render_id else {
+            tracing::warn!(
+                "LayoutBuilderBehavior::create: no render object was created \
+                 (no PipelineOwner?); the layout-builder seam is inert for this element"
+            );
+            return;
+        };
+
+        let cell = core.pipeline_owner().and_then(|pipeline| {
+            pipeline.with(|owner| {
+                owner
+                    .render_object::<RenderLayoutBuilder>(render_id)
+                    .map(|render_object| Rc::clone(render_object.cell()))
+            })
+        });
+
+        let Some(cell) = cell else {
+            tracing::warn!(
+                ?render_id,
+                "LayoutBuilderBehavior::create: could not read the constraints cell \
+                 back from the render object"
+            );
+            return;
+        };
+
+        // Step 3: register. `self_id` is stamped by `ElementTree::insert`,
+        // before any build.
+        let Some(self_id) = core.self_id() else {
+            tracing::warn!(
+                ?render_id,
+                "LayoutBuilderBehavior::create: no self_id stamped; cannot register"
+            );
+            return;
+        };
+
+        self.cell = Some(Rc::clone(&cell));
+        owner.register_layout_builder(render_id, self_id, cell);
+    }
+}
+
 impl ElementBehavior<LayoutBuilder, Variable> for LayoutBuilderBehavior {
     fn debug_kind(&self) -> &'static str {
         "LayoutBuilderElement"
@@ -264,6 +317,9 @@ impl ElementBehavior<LayoutBuilder, Variable> for LayoutBuilderBehavior {
     ) -> crate::view::ChildViews {
         if !should_build_with_trace(core, "LayoutBuilderBehavior") {
             return crate::view::ChildViews::none();
+        }
+        if self.inner.render_id.is_none() {
+            self.create(core, owner);
         }
 
         // No layout pass has run yet, so no constraints exist. Build no child
@@ -286,57 +342,6 @@ impl ElementBehavior<LayoutBuilder, Variable> for LayoutBuilderBehavior {
             (view.builder)(ctx, constraints)
         });
         single_child_views(core, child_view, "LayoutBuilderBehavior")
-    }
-
-    /// Create the render object, then register its cell under its `RenderId`.
-    fn on_mount(
-        &mut self,
-        core: &mut ElementCore<LayoutBuilder, Variable>,
-        owner: &mut ElementOwner<'_>,
-    ) {
-        // Step 1: the inner behavior creates and inserts `RenderLayoutBuilder`.
-        self.inner.on_mount(core, owner);
-
-        // Step 2: read the cell back out of the render object it just made. The
-        // render object is the single owner of that `Rc`; cloning it here is
-        // what makes the element and the render half share one channel.
-        let Some(render_id) = self.inner.render_id else {
-            tracing::warn!(
-                "LayoutBuilderBehavior::on_mount: no render object was created \
-                 (no PipelineOwner?) — the layout-builder seam is inert for this element"
-            );
-            return;
-        };
-
-        let cell = core.pipeline_owner().and_then(|pipeline| {
-            pipeline.with(|owner| {
-                owner
-                    .render_object::<RenderLayoutBuilder>(render_id)
-                    .map(|render_object| Rc::clone(render_object.cell()))
-            })
-        });
-
-        let Some(cell) = cell else {
-            tracing::warn!(
-                ?render_id,
-                "LayoutBuilderBehavior::on_mount: could not read the constraints cell \
-                 back from the render object"
-            );
-            return;
-        };
-
-        // Step 3: register. `self_id` is stamped by `ElementTree::insert` before
-        // `on_mount` fires (same ordering `SliverAdaptorBehavior` relies on).
-        let Some(self_id) = core.self_id() else {
-            tracing::warn!(
-                ?render_id,
-                "LayoutBuilderBehavior::on_mount: no self_id stamped — cannot register"
-            );
-            return;
-        };
-
-        self.cell = Some(Rc::clone(&cell));
-        owner.register_layout_builder(render_id, self_id, cell);
     }
 
     /// Unregister before the render object is disposed.

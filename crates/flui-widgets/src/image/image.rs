@@ -577,11 +577,8 @@ impl RenderView for RawImage {
             .set_image(self.image.as_ref().map(|decoded| decoded.pixels.clone()))
             | render.set_display_demand(self.demand.clone())
             | render.set_width(self.width)
-            | render.set_height(self.height);
-        // The colour, blend mode and opacity arrive with the first build: a
-        // render element is born dirty, and every build of one pushes its
-        // configuration through `update_render_object` after the mount
-        // (`RenderBehavior::build_into_views` in flui-view), before any paint.
+            | render.set_height(self.height)
+            | self.update_paint(&mut render);
         render
     }
 

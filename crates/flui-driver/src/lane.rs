@@ -24,6 +24,7 @@
 //! goes only to a lane that says it composes ([`LaneCapabilities::compositions`]), a rule
 //! [`send_guarded`] holds.
 
+pub mod aim;
 pub mod android;
 pub mod atspi;
 pub(crate) mod ax;
@@ -413,12 +414,12 @@ pub fn admit(lane: &mut dyn Lane) -> Result<()> {
     crate::os_input::admit(isolation, guarded)
 }
 
-/// Send `events` through `lane`, asking its guard before each: on foreign input, stop before the
-/// next event, release everything and fail with [`Error::InterruptedByUser`]. Everything the lane
-/// pressed is released on every exit, a failed send included. When the release leaves input
-/// held, the run names it in [`Error::ReleaseFailed`]: the failure that ended the run is its
-/// `first`, and the run's effect and verdict are that failure's ([`Error::effect`],
-/// [`Error::is_cannot_verify`]).
+/// Send `events` through `lane`, asking its guard before each and after one that failed: on foreign
+/// input, stop before the next event, release everything and fail with
+/// [`Error::InterruptedByUser`]. Everything the lane pressed is released on every exit, a failed
+/// send included. When the release leaves input held, the run names it in
+/// [`Error::ReleaseFailed`]: the failure that ended the run is its `first`, and the run's effect and
+/// verdict are that failure's ([`Error::effect`], [`Error::is_cannot_verify`]).
 ///
 /// Whatever ends the run once an input of it reached the device ([`Lane::send_counted`]), a
 /// refusal, an interruption, a failed command or a release that fails after the last event, the
@@ -495,35 +496,55 @@ pub(crate) fn no_composition(lane: &str) -> Error {
     )
 }
 
-/// Send `events` one at a time, asking the guard before each and after the last: what the
-/// device took of them, and what ended the run.
+/// Refuse to go on once `guard`, the user-activity guard of `lane`, saw a person's input.
+///
+/// # Errors
+///
+/// [`Error::InterruptedByUser`] naming the input. A guard may name it once, so the answer is not to
+/// be dropped.
+pub(crate) fn uninterrupted(lane: &str, guard: &mut dyn ActivityGuard) -> Result<()> {
+    match guard.foreign_input() {
+        Some(foreign) => Err(Error::InterruptedByUser {
+            lane: lane.to_owned(),
+            event: foreign.description,
+        }),
+        None => Ok(()),
+    }
+}
+
+/// Send `events` one at a time, asking the guard before each, after the last and after one that
+/// failed: what the device took of them, and what ended the run.
 fn send_each(lane: &mut dyn Lane, name: &str, events: &[OsEvent]) -> (Delivered, Result<()>) {
-    let interrupted = |lane: &mut dyn Lane| {
-        lane.guard()
-            .and_then(ActivityGuard::foreign_input)
-            .map(|foreign| Error::InterruptedByUser {
-                lane: name.to_owned(),
-                event: foreign.description,
-            })
+    let undisturbed = |lane: &mut dyn Lane| match lane.guard() {
+        Some(guard) => uninterrupted(name, guard),
+        None => Ok(()),
     };
     let mut delivered = Delivered::default();
     for event in events {
-        if let Some(interruption) = interrupted(lane) {
+        if let Err(interruption) = undisturbed(lane) {
             return (delivered, Err(interruption));
         }
         delivered.begin_event();
         let sent = lane.send_counted(event, &mut delivered);
         delivered.end_event(sent.is_ok());
-        if let Err(failure) = sent {
-            return (delivered, Err(failure));
+        let Err(failure) = sent else {
+            continue;
+        };
+        // What a person did during the event is why its checks failed: they moved the window or the
+        // mouse, or hold a key. An effect the failure names itself is said nowhere else, so it
+        // stays.
+        if failure.effect().is_none()
+            && let Err(interruption) = undisturbed(lane)
+        {
+            tracing::debug!("a person's input ended the run, after which: {failure}");
+            return (delivered, Err(interruption));
         }
+        return (delivered, Err(failure));
     }
     // Input that came during the last event still ends the run: it may have changed what the
     // last event did.
-    match interrupted(lane) {
-        Some(interruption) => (delivered, Err(interruption)),
-        None => (delivered, Ok(())),
-    }
+    let last = undisturbed(lane);
+    (delivered, last)
 }
 
 /// Release what `lane` holds where no caller is left to retry (the worker ending, a job that

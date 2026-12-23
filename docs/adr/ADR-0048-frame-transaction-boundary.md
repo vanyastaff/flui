@@ -2,6 +2,9 @@
 
 - **Status:** Accepted (2026-08-18)
 - **Date:** 2026-08-18
+- **Revised:** 2026-12-23 (§2 and the residuals: the first build of a render element creates its
+  render object, not its mount; what fails below an error view takes the error view out; a render
+  object without its parent data is created again, [ADR-0494](ADR-0494-an-element-s-first-build-creates-its-render-object-configured-in-full.md))
 - **Superseded-by:** [ADR-0123](ADR-0123-exceptional-presentation-close.md), in
   part: the remaining-element disposal policy, during a terminal presentation
   close that holds a failure or runs inside an unwind;
@@ -113,11 +116,15 @@ when it can identify both the failed child and a valid local repair:
    `RecoveredPanic` record. Ordinary `build` panics retain the existing
    behavior-level `ErrorView` recovery.
 2. **Child creation, retake, and update.** A fresh element has one literal
-   catch from `view.create_element()` through the end of its `mount`. A
-   stateful element's `init_state` is not in this catch: FLUI runs it later in
-   the first build-scope drain. Post-catch `GlobalKey` registration, ancestor
-   `ParentDataView` application, render reordering, the mount event and
-   observer notification remain outside. A `GlobalKey` retake has two separately
+   catch from `view.create_element()` through the end of its `mount`. Neither a
+   stateful element's `init_state` nor a render view's `create_render_object` is
+   in this catch: both run later, in the first build-scope drain, and
+   `create_render_object` is caught and attributed there as phase one's hooks
+   are, with the insertion of the object it answers
+   ([ADR-0494](ADR-0494-an-element-s-first-build-creates-its-render-object-configured-in-full.md)).
+   Post-catch `GlobalKey` registration, the mount event and observer
+   notification remain outside, and so does what an ancestor `ParentDataView`
+   gives the new render object, in the first build. A `GlobalKey` retake has two separately
    labelled literal catches: `Activate`
    wraps only `activate_subtree`, and `Update` wraps only the retaken element's
    `update`. Retake preflight, duplicate-key and
@@ -128,7 +135,9 @@ when it can identify both the failed child and a valid local repair:
    render objects, its key and its parent's claim on the key, before the panic
    is recovered or goes on (`ElementTree::withdraw_insert`).
    Sparse and dense reconciliation use these same primitives and substitute only the
-   failed final slot before continuing siblings.
+   failed final slot before continuing siblings. Below an error view nothing is
+   substituted, for a hook of phase one or an item builder either: the panic goes on
+   and the whole error view leaves the tree (ADR-0494).
 3. **Removal.** `deactivate`, `dispose`, and
    `did_unmount_render_object` are caught individually, attributed to the
    element, and followed by the framework-owned state transition or teardown.
@@ -392,8 +401,11 @@ benchmarks showed no statistically supported regression above 5%.
 - A mounted state whose initialization never completed skips `dispose`;
   what `create_state` acquires is therefore released by the state's drop, not by `dispose`.
 - `ParentDataView` validation and parent-data application straddle the bounded
-  child regions: the child they fail for leaves the tree, and no error view
-  takes its place.
+  child regions, and no error view takes the place of the child they fail for.
+  A render object just created leaves the render tree and its element waits to
+  create another in its next build
+  ([ADR-0494](ADR-0494-an-element-s-first-build-creates-its-render-object-configured-in-full.md));
+  a retaken child leaves the tree.
 - A deterministic update panic can oscillate between the failing view and its
   substitute on successive parent rebuilds, producing one recovery per pass.
 - Mid-segment work outside these seams is not rolled back globally. The next

@@ -703,6 +703,33 @@ fn keys_and_text_are_planned_against_what_the_lane_holds() {
     );
 }
 
+/// A second press of a key the lane holds is the keyboard's repeat of it, not another first
+/// press, so a held key stays one activation; a modifier has no repeat.
+#[test]
+fn a_second_press_of_a_held_key_repeats_it() {
+    let mut keys = HeldKeys::new();
+    post_all(&mut keys, &[input_down("Enter")]);
+    let again = keys.plan(&input_down("Enter"));
+    assert_eq!(again, [Keystroke::Repeat(keys::RETURN, None)]);
+    post_all(&mut keys, &[input_down("Enter")]);
+    assert_eq!(keys.held(), [keys::RETURN.0], "held once, let up once");
+    post_all(&mut keys, &[input_up("Enter")]);
+    assert_eq!(
+        keys.plan(&input_down("Enter")),
+        [Keystroke::Press(keys::RETURN, None)]
+    );
+    // The Shift the lane added for a capital serves its repeats too.
+    post_all(&mut keys, &[input_down("A")]);
+    assert_eq!(
+        keys.plan(&input_down("A")),
+        [Keystroke::Repeat(KeyCode(0x00), Some('A'))]
+    );
+    assert_eq!(
+        keys.plan(&input_down("Shift")),
+        [Keystroke::Press(keys::SHIFT, None)]
+    );
+}
+
 /// Every event carries the modifiers the lane holds as its flags, a modifier's own press its
 /// flag and its release not, and text carries no key the lane keeps holding.
 #[test]
@@ -888,7 +915,8 @@ fn a_move_with_a_button_down_is_a_drag_and_a_press_lands_where_the_pointer_went(
             &mut pointer,
             Step::Down {
                 device: mouse,
-                button: PointerButton::Primary
+                button: PointerButton::Primary,
+                at: at(10.5, 20.5),
             }
         )),
         [(MouseKind::Down(MouseButton::LEFT), at(10.5, 20.5))]
@@ -908,7 +936,8 @@ fn a_move_with_a_button_down_is_a_drag_and_a_press_lands_where_the_pointer_went(
             &mut pointer,
             Step::Up {
                 device: mouse,
-                button: PointerButton::Primary
+                button: PointerButton::Primary,
+                at: at(30.5, 20.5),
             }
         )),
         [(MouseKind::Up(MouseButton::LEFT), at(30.5, 20.5))]
@@ -929,6 +958,7 @@ fn a_move_with_a_button_down_is_a_drag_and_a_press_lands_where_the_pointer_went(
         Step::Down {
             device: mouse,
             button: PointerButton::Middle,
+            at: at(1.5, 1.5),
         },
     );
     assert_eq!(
@@ -953,7 +983,7 @@ fn capability(result: Result<Vec<MouseEvent>>) -> Option<String> {
 
 /// The mouse is the one pointer the lane sends: touch has no Quartz event, and a pen's tablet
 /// events reach FLUI's AppKit host as the mouse, so both are refused before any event, as is a
-/// press with nowhere to land.
+/// release of a button that is not down.
 #[test]
 fn input_the_app_would_not_read_as_itself_is_refused_before_any_event() {
     let pointer = Pointer::new();
@@ -969,20 +999,13 @@ fn input_the_app_would_not_read_as_itself_is_refused_before_any_event() {
         assert_eq!(
             capability(pointer.plan(Step::Down {
                 device,
-                button: PointerButton::Primary
+                button: PointerButton::Primary,
+                at: at(1.0, 1.0),
             })),
             Some("os_input_device".to_owned()),
             "{device:?}"
         );
     }
-    assert_eq!(
-        capability(pointer.plan(Step::Down {
-            device: PointerDevice::Mouse,
-            button: PointerButton::Primary
-        })),
-        Some("os_input_device".to_owned()),
-        "a press before the pointer moved anywhere"
-    );
     let mut placed = Pointer::new();
     let moved = placed
         .plan(Step::Move {
@@ -996,7 +1019,8 @@ fn input_the_app_would_not_read_as_itself_is_refused_before_any_event() {
     assert_eq!(
         capability(placed.plan(Step::Up {
             device: PointerDevice::Mouse,
-            button: PointerButton::Primary
+            button: PointerButton::Primary,
+            at: at(1.0, 1.0),
         })),
         Some("os_input_device".to_owned()),
         "a release of a button that is not down"
@@ -1082,6 +1106,7 @@ fn every_input_that_was_posted_is_said_to_the_run() {
         .plan(Step::Down {
             device: PointerDevice::Mouse,
             button: PointerButton::Primary,
+            at: at(3.5, 3.5),
         })
         .expect("a press");
     let mut delivered = Delivered::default();
@@ -1114,6 +1139,7 @@ fn a_pointer_change_is_held_only_once_its_event_was_posted() {
         .plan(Step::Down {
             device: PointerDevice::Mouse,
             button: PointerButton::Primary,
+            at: at(3.5, 3.5),
         })
         .expect("a press");
     assert!(
@@ -1234,6 +1260,7 @@ fn a_release_without_accessibility_is_refused_and_names_what_stays_held() {
         Step::Down {
             device: PointerDevice::Mouse,
             button: PointerButton::Secondary,
+            at: at(4.5, 4.5),
         },
     ] {
         let events = pointer.plan(step).expect("a mouse step");
@@ -1721,6 +1748,7 @@ fn the_release_of_everything_keeps_what_it_released_apart_from_what_failed() {
         Step::Down {
             device,
             button: PointerButton::Primary,
+            at: at(5.5, 6.5),
         },
     ] {
         let events = pointer.plan(step).expect("a plan");
@@ -1804,6 +1832,7 @@ fn a_panicking_part_of_the_release_still_lets_the_other_go() {
             Step::Down {
                 device,
                 button: PointerButton::Primary,
+                at: at(5.5, 6.5),
             },
         ] {
             let events = pointer.plan(step).expect("a plan");
@@ -1846,29 +1875,29 @@ fn a_panicking_part_of_the_release_still_lets_the_other_go() {
     }
 }
 
-/// A press needs a place and a button that is up, a release a button that is down; each button a
+/// A press needs a button that is up, a release a button that is down; each button a
 /// pointer names is its Quartz number; the release of everything posts one release per button
 /// held, and names what it could not release.
 #[test]
 fn each_mouse_button_is_pressed_once_and_released_where_the_pointer_is() {
     let device = PointerDevice::Mouse;
-    let down = |button| Step::Down { device, button };
-    let up = |button| Step::Up { device, button };
-    let mut pointer = Pointer::new();
-    assert_eq!(pointer.position(), None);
-    for step in [down(PointerButton::Primary), up(PointerButton::Primary)] {
-        assert_eq!(
-            capability(pointer.plan(step)),
-            Some("os_input_device".to_owned()),
-            "{step:?} before the pointer moved"
-        );
-    }
     let to = at(5.5, 6.5);
-    let moved = pointer.plan(Step::Move { device, to }).expect("a move");
-    pointer
-        .deliver(&moved, &mut Delivered::default(), |_| Ok(()))
-        .expect("posted");
-    assert_eq!(pointer.position(), Some(to));
+    let down = |button| Step::Down {
+        device,
+        button,
+        at: to,
+    };
+    let up = |button| Step::Up {
+        device,
+        button,
+        at: to,
+    };
+    let mut pointer = Pointer::new();
+    assert_eq!(
+        capability(pointer.plan(up(PointerButton::Primary))),
+        Some("os_input_device".to_owned()),
+        "a release of a button that is up"
+    );
     for (button, quartz) in [
         (PointerButton::Middle, MouseButton::MIDDLE),
         (PointerButton::Back, MouseButton::BACK),
@@ -1922,32 +1951,6 @@ fn each_mouse_button_is_pressed_once_and_released_where_the_pointer_is() {
         "{failed:?}"
     );
     assert_eq!(pointer.buttons(), 0b10);
-
-    // A button recorded down on a pointer that never moved has nowhere to be released: it stays
-    // held and is named.
-    let mut lost = Pointer::new();
-    for button in [
-        PointerButton::Middle,
-        PointerButton::Back,
-        PointerButton::Forward,
-    ] {
-        lost.apply(&pointer.plan(down(button)).expect("a press")[0]);
-    }
-    let mut posted = 0;
-    let stranded = lost.release_all(|_| {
-        posted += 1;
-        Ok(())
-    });
-    assert!(
-        matches!(&stranded, Err(Error::ReleaseFailed { held, .. })
-        if held == &[
-            "the middle mouse button",
-            "the back mouse button",
-            "the forward mouse button",
-        ]),
-        "{stranded:?}"
-    );
-    assert_eq!(posted, 0);
 }
 
 #[test]

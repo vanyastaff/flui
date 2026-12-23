@@ -200,7 +200,11 @@ impl StatefulRenderView for Gauge {
         GaugeState
     }
 
-    fn create_render_object(&self, _ctx: &RenderObjectContext<'_>) -> RenderSizedBox {
+    fn create_render_object(
+        &self,
+        _state: &GaugeState,
+        _ctx: &RenderObjectContext<'_>,
+    ) -> RenderSizedBox {
         RenderSizedBox::shrink()
     }
 }
@@ -1160,7 +1164,11 @@ impl StatefulRenderView for SitedGauge {
         GaugeState
     }
 
-    fn create_render_object(&self, _ctx: &RenderObjectContext<'_>) -> RenderSizedBox {
+    fn create_render_object(
+        &self,
+        _state: &GaugeState,
+        _ctx: &RenderObjectContext<'_>,
+    ) -> RenderSizedBox {
         RenderSizedBox::shrink()
     }
 }

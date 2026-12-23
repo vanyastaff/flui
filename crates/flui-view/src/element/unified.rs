@@ -195,6 +195,10 @@ where
         self.core.is_dirty()
     }
 
+    fn awaits_first_build(&self) -> bool {
+        self.core.awaits_first_build()
+    }
+
     fn set_pipeline_owner(&mut self, owner: flui_rendering::pipeline::PipelineCell) {
         self.core.set_pipeline_owner(owner);
     }
@@ -206,41 +210,6 @@ where
         self.core.pipeline_owner().cloned()
     }
 
-    fn child_render_id(&self) -> Option<RenderId> {
-        // A `RenderObjectElement` (`RenderBehavior`) returns its own
-        // `render_id` — its children attach their `RenderObject`s under
-        // it. Every other behavior returns `None` for `render_id`, so the
-        // `or_else` falls through to the pass-through `parent_render_id`
-        // this element itself received (the nearest ancestor render
-        // object). `ElementTree::insert` reads this for a new child.
-        self.behavior
-            .render_id()
-            .or_else(|| self.core.child_parent_render_id())
-    }
-
-    fn set_parent_render_id(&mut self, parent_id: Option<RenderId>) {
-        self.core.set_parent_render_id(parent_id);
-    }
-    fn child_sliver_slot(&self, slot: usize) -> Option<SliverSlot> {
-        // Mirrors `child_render_id`'s three cases, in priority order: a
-        // sparse host mints the slot (it is also a render element, so this
-        // arm must come first); any other render element resets it — its
-        // children attach under it, not under the sliver; a component
-        // element passes through what it received.
-        if self.behavior.hosts_sparse_children() {
-            Some(self.behavior.sliver_slot_for_child(slot))
-        } else if self.behavior.render_id().is_some() {
-            None
-        } else {
-            self.core.sliver_slot()
-        }
-    }
-    fn set_sliver_slot(&mut self, slot: Option<SliverSlot>) {
-        self.core.set_sliver_slot(slot);
-    }
-    fn sliver_slot(&self) -> Option<SliverSlot> {
-        self.core.sliver_slot()
-    }
     fn sliver_slot_for_child(&self, logical: usize) -> SliverSlot {
         self.behavior.sliver_slot_for_child(logical)
     }
@@ -290,8 +259,8 @@ where
     // RenderObject-finder protocol
     //
     // Routes through the behavior. Only `RenderBehavior<V>` overrides
-    // the default `None` — and even then, returns `None` until
-    // `on_mount` ran with a `PipelineOwner` in scope. Stateless / Proxy
+    // the default `None`, and even then returns `None` until its first
+    // build ran with a `PipelineOwner` in scope. Stateless / Proxy
     // / Inherited / Stateful / Animation behaviors all keep the
     // trait-default `None`.
     // ========================================================================

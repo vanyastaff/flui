@@ -50,6 +50,8 @@ mod child_requests;
 mod external_scheduler;
 mod first_build;
 mod global_keys;
+#[cfg(test)]
+mod hand_assembled;
 mod inactive_elements;
 mod layout_scopes;
 mod presentation_handles;
@@ -285,8 +287,8 @@ pub struct BuildOwner {
     build_profiles: BuildProfiles,
 
     /// Registry of live lazy-sliver [`ChildManager`](crate::element::child_manager::ChildManager)s, one per live adaptor
-    /// element. Keyed by the sliver's `RenderId`; populated at mount and
-    /// cleared at unmount by `SliverAdaptorBehavior` via the
+    /// element. Keyed by the sliver's `RenderId`; populated at the first build
+    /// and cleared at unmount by `SliverAdaptorBehavior` via the
     /// `ElementOwner::register_child_manager` / `unregister_child_manager`
     /// split-borrow methods.
     ///
@@ -1232,10 +1234,11 @@ mod tests {
             Some(pipeline),
             &mut owner.element_owner_mut(),
         );
-        settle_initial_builds(&mut tree, &mut owner);
+        owner.build_alone(&mut tree, root);
         let scope_a = insert_child(&mut tree, &mut owner, root, 0);
         let scope_b = insert_child(&mut tree, &mut owner, root, 1);
-        settle_initial_builds(&mut tree, &mut owner);
+        owner.build_alone(&mut tree, scope_a);
+        owner.build_alone(&mut tree, scope_b);
         let _scope_a_cell = owner.register_layout_builder_for_test(RenderId::new(81), scope_a);
         let _scope_b_cell = owner.register_layout_builder_for_test(RenderId::new(82), scope_b);
 

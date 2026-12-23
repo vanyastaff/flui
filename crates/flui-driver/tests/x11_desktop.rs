@@ -5,6 +5,8 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use flui_driver::coordinates::DevicePoint;
+use flui_driver::lane::x11::held::WHEEL_STEP;
 use flui_driver::lane::x11::{STOPPED_WATCHING, X11Guard};
 use flui_driver::lane::{ActivityGuard, Lane};
 use flui_driver::os_input::OsDevice;
@@ -19,7 +21,7 @@ use flui_driver::protocol::wire::Role;
 use flui_driver::steps::OsEvent;
 use flui_driver::{Driver, Error, InputPath, InputPolicy, Locator, expect};
 
-use crate::linux_desktop::{Desktop, app_window, foreign_motion_on, pointer_to};
+use crate::linux_desktop::{Desktop, app_window, foreign_motion_on, give_keyboard, pointer_to};
 use crate::scenarios::{self, certify};
 
 /// Waits for the app's window to show its controls.
@@ -312,6 +314,7 @@ fn the_lanes_check_refuses_what_xtest_cannot_send_or_the_desktop_takes() {
         pointer: "touch".into(),
         device: PointerDevice::Touch,
         button: PointerButton::Primary,
+        at: DevicePoint::new(10, 10),
     }];
     let refused = lane.check(&touch);
     assert!(
@@ -323,7 +326,7 @@ fn the_lanes_check_refuses_what_xtest_cannot_send_or_the_desktop_takes() {
         "{refused:?}"
     );
     let endless_scroll = [OsEvent::Scroll {
-        at: flui_driver::coordinates::DevicePoint::new(10, 10),
+        at: DevicePoint::new(10, 10),
         delta_x: 0,
         delta_y: i32::MAX,
     }];
@@ -387,7 +390,7 @@ fn the_conformance_scenario_runs_through_the_os_lane() {
 #[test]
 fn the_device_check_scenarios_run_through_the_os_lane() {
     type ScenarioFn = fn(&mut Driver, &mut Report) -> flui_driver::Result<()>;
-    let rows: [(&str, &str, ScenarioFn, &[OsDevice], Verdict); 4] = [
+    let rows: [(&str, &str, ScenarioFn, &[OsDevice], Verdict); 5] = [
         (
             "x11-gallery",
             "controls",
@@ -419,6 +422,13 @@ fn the_device_check_scenarios_run_through_the_os_lane() {
             "notes",
             scenarios::notes,
             &[OsDevice::Keyboard, OsDevice::Mouse],
+            Verdict::Pass,
+        ),
+        (
+            "x11-keyboard",
+            "keys",
+            scenarios::keyboard,
+            &[OsDevice::Keyboard],
             Verdict::Pass,
         ),
     ];
@@ -556,4 +566,337 @@ fn zombie(pid: u32) -> bool {
                 .and_then(|(_, rest)| rest.split_whitespace().next().map(|state| state == "Z"))
         })
         .unwrap_or(true)
+}
+
+/// The lane as it stands between a sequence's move to the scenario app's pad and its press there:
+/// the pointer on the pad, the app holding the keyboard.
+struct OnThePad {
+    driver: Driver,
+    lane: flui_driver::lane::x11::X11Lane,
+    at: DevicePoint,
+    // The desktop outlives the app and the lane on it.
+    desktop: Desktop,
+}
+
+impl OnThePad {
+    fn start() -> Option<Self> {
+        let desktop = Desktop::start()?;
+        let mut driver = desktop.session("controls");
+        shown(&mut driver);
+        let pad = scenarios::point_of(&mut driver, "pad").expect("the pad shows");
+        let placement = driver
+            .main_window()
+            .and_then(|mut window| window.placement())
+            .expect("a placement");
+        let mut lane = desktop.lane(driver.app_pid().expect("a launched app has a process"));
+        let geometry = lane.locate_window(&placement).expect("the window is found");
+        let at = flui_driver::coordinates::to_device(&geometry, pad).expect("the pad is inside");
+        lane.guard()
+            .expect("the lane has a guard")
+            .arm()
+            .expect("the guard watches");
+        lane.send(&OsEvent::PointerMove {
+            pointer: "mouse".to_owned(),
+            device: PointerDevice::Mouse,
+            to: at,
+        })
+        .expect("the pointer moves to the pad");
+        give_keyboard(&desktop.display);
+        Some(Self {
+            driver,
+            lane,
+            at,
+            desktop,
+        })
+    }
+
+    fn press(&mut self) -> flui_driver::Result<()> {
+        let (pointer, device, at) = ("mouse".to_owned(), PointerDevice::Mouse, self.at);
+        self.lane.send(&OsEvent::PointerDown {
+            pointer,
+            device,
+            button: PointerButton::Primary,
+            at,
+        })
+    }
+
+    fn release(&mut self) -> flui_driver::Result<()> {
+        let (pointer, device, at) = ("mouse".to_owned(), PointerDevice::Mouse, self.at);
+        self.lane.send(&OsEvent::PointerUp {
+            pointer,
+            device,
+            button: PointerButton::Primary,
+            at,
+        })
+    }
+
+    /// Turn the wheel down over the pad by `clicks`.
+    fn turn(&mut self, clicks: i32) -> flui_driver::Result<()> {
+        self.lane.send(&OsEvent::Scroll {
+            at: self.at,
+            delta_x: 0,
+            delta_y: clicks * WHEEL_STEP,
+        })
+    }
+
+    fn pad_shows(&mut self, name: &str) {
+        let mut window = self.driver.main_window().expect("a window");
+        expect(window.locate(Locator::identifier("pad")))
+            .to_have_name(name)
+            .unwrap_or_else(|error| panic!("{name}: {error:?}"));
+    }
+}
+
+/// A window of another client over the pad, on a connection of its own that hears what presses it.
+struct Cover {
+    server: x11rb::rust_connection::RustConnection,
+    root: u32,
+    window: u32,
+}
+
+impl Cover {
+    /// The window, not shown yet.
+    fn over(display: &str, at: DevicePoint) -> Self {
+        use x11rb::connection::Connection as _;
+        use x11rb::protocol::xproto::{
+            ConnectionExt as _, CreateWindowAux, EventMask, WindowClass,
+        };
+        let (server, screen) = x11rb::rust_connection::RustConnection::connect(Some(display))
+            .expect("the X server answers");
+        let (root, depth) = {
+            let root = &server.setup().roots[screen];
+            (root.root, root.root_depth)
+        };
+        let window = server.generate_id().expect("an id");
+        server
+            .create_window(
+                depth,
+                window,
+                root,
+                i16::try_from(at.x - 20).expect("on the screen"),
+                i16::try_from(at.y - 20).expect("on the screen"),
+                40,
+                40,
+                0,
+                WindowClass::INPUT_OUTPUT,
+                0,
+                &CreateWindowAux::new()
+                    .override_redirect(1)
+                    .event_mask(EventMask::BUTTON_PRESS),
+            )
+            .expect("request");
+        let cover = Self {
+            server,
+            root,
+            window,
+        };
+        cover.answered();
+        cover
+    }
+
+    fn show(&self) {
+        use x11rb::protocol::xproto::ConnectionExt as _;
+        self.server.map_window(self.window).expect("request");
+        self.answered();
+    }
+
+    /// Shows itself once a button of any device goes down, within ten seconds.
+    fn show_at_a_press(&self) {
+        use x11rb::connection::Connection as _;
+        use x11rb::protocol::Event;
+        use x11rb::protocol::xinput::{self, ConnectionExt as _, XIEventMask};
+        self.server
+            .xinput_xi_query_version(2, 2)
+            .expect("request")
+            .reply()
+            .expect("XInput 2");
+        self.server
+            .xinput_xi_select_events(
+                self.root,
+                &[xinput::EventMask {
+                    deviceid: u16::from(xinput::Device::ALL_MASTER),
+                    mask: vec![XIEventMask::RAW_BUTTON_PRESS],
+                }],
+            )
+            .expect("request");
+        self.answered();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            match self.server.poll_for_event().expect("the connection holds") {
+                Some(Event::XinputRawButtonPress(_)) => return self.show(),
+                Some(_) => {}
+                None => std::thread::sleep(Duration::from_millis(1)),
+            }
+        }
+    }
+
+    /// The presses it took.
+    fn presses(&self) -> usize {
+        use x11rb::connection::Connection as _;
+        use x11rb::protocol::Event;
+        self.answered();
+        std::iter::from_fn(|| self.server.poll_for_event().expect("the connection holds"))
+            .filter(|event| matches!(event, Event::ButtonPress(_)))
+            .count()
+    }
+
+    fn answered(&self) {
+        use x11rb::protocol::xproto::ConnectionExt as _;
+        self.server
+            .get_input_focus()
+            .expect("request")
+            .reply()
+            .expect("a round trip");
+    }
+}
+
+/// A window that came over the point after the pointer moved there takes neither a press nor a turn
+/// of the wheel: the lane reads what is under the pointer again before each button goes down, for
+/// the server presses there whatever window the lane means.
+#[test]
+fn a_window_that_came_over_the_point_takes_no_press_and_no_turn_of_the_wheel() {
+    let Some(mut pad) = OnThePad::start() else {
+        return;
+    };
+    let cover = Cover::over(&pad.desktop.display, pad.at);
+    cover.show();
+    let pressed = pad.press();
+    let turned = pad.turn(1);
+    for refused in [pressed, turned] {
+        assert!(
+            matches!(refused, Err(Error::OutsideTarget { .. })),
+            "{refused:?}"
+        );
+    }
+    pad.lane.release_all().expect("nothing is held");
+    assert_eq!(cover.presses(), 0, "the window over the pad was pressed");
+}
+
+/// A window that opens during a long turn of the wheel ends it: the checks of a press precede each
+/// click. The click that was past its checks as the window opened may still land on it, for no
+/// client can hold the stacking still.
+#[test]
+fn a_window_that_opens_during_a_turn_of_the_wheel_ends_it() {
+    let Some(mut pad) = OnThePad::start() else {
+        return;
+    };
+    let cover = Cover::over(&pad.desktop.display, pad.at);
+    let (turned, pressed) = std::thread::scope(|scope| {
+        let covering = scope.spawn(|| {
+            cover.show_at_a_press();
+            cover
+        });
+        let turned = pad.turn(500);
+        pad.lane.release_all().expect("nothing is held");
+        (turned, covering.join().expect("the cover shows").presses())
+    });
+    assert!(
+        matches!(turned, Err(Error::OutsideTarget { .. })),
+        "{turned:?}"
+    );
+    assert!(
+        pressed <= 1,
+        "{pressed} clicks reached the window over the pad"
+    );
+}
+
+/// A press and its release act at the point the sequence put the pointer at, though a turn of the
+/// wheel elsewhere or a warp by the app moved the server's one pointer in between.
+#[test]
+fn a_press_acts_at_its_point_whatever_moved_the_pointer_since() {
+    use x11rb::connection::Connection as _;
+    use x11rb::protocol::xproto::ConnectionExt as _;
+    let Some(mut pad) = OnThePad::start() else {
+        return;
+    };
+    let elsewhere = OsEvent::Scroll {
+        at: DevicePoint::new(pad.at.x, pad.at.y - 80),
+        delta_x: 0,
+        delta_y: 40,
+    };
+    pad.lane.send(&elsewhere).expect("the wheel turned");
+    pad.press().expect("the pad is pressed");
+    pad.release().expect("the pad is released");
+    pad.pad_shows("Pad: 1");
+
+    let (server, screen) =
+        x11rb::rust_connection::RustConnection::connect(Some(&pad.desktop.display))
+            .expect("the X server answers");
+    let root = server.setup().roots[screen].root;
+    let pointer = || {
+        let reply = server
+            .query_pointer(root)
+            .expect("request")
+            .reply()
+            .expect("where the pointer is");
+        DevicePoint::new(i32::from(reply.root_x), i32::from(reply.root_y))
+    };
+    pad.press().expect("the pad is pressed again");
+    server
+        .warp_pointer(x11rb::NONE, root, 0, 0, 0, 0, 3, 3)
+        .expect("request");
+    assert_eq!(pointer(), DevicePoint::new(3, 3), "the pointer was warped");
+    pad.release().expect("the pad is released");
+    assert_eq!(pointer(), pad.at, "the release acts at its point");
+}
+
+/// The app hears the end of a press whatever came over it: a window that covers the point and
+/// takes the keyboard does not hold the release back.
+#[test]
+fn a_release_is_sent_under_a_window_that_took_the_keyboard() {
+    use x11rb::protocol::xproto::{ConnectionExt as _, InputFocus};
+    let Some(mut pad) = OnThePad::start() else {
+        return;
+    };
+    let cover = Cover::over(&pad.desktop.display, pad.at);
+    pad.press().expect("the pad is pressed");
+    cover.show();
+    cover
+        .server
+        .set_input_focus(InputFocus::POINTER_ROOT, cover.window, x11rb::CURRENT_TIME)
+        .expect("request");
+    cover.answered();
+    pad.release().expect("the release is sent");
+    pad.pad_shows("Pad: 1");
+}
+
+/// A person who moves the mouse between the lane's move and its press is not fought for the
+/// pointer: the press is not sent and the run ends as theirs.
+#[test]
+fn a_person_who_moves_the_mouse_before_a_press_ends_the_run() {
+    let Some(mut pad) = OnThePad::start() else {
+        return;
+    };
+    foreign_motion_on(&pad.desktop.display);
+    let refused = pad.press();
+    assert!(
+        matches!(refused, Err(Error::InterruptedByUser { .. })),
+        "{refused:?}"
+    );
+    pad.pad_shows("Pad: 0");
+}
+
+/// A window that moved after the lane located it is not pressed at a point computed for its old
+/// place, where another control may be by now.
+#[test]
+fn a_window_that_moved_since_it_was_located_is_not_pressed() {
+    use x11rb::protocol::xproto::{ConfigureWindowAux, ConnectionExt as _};
+    let Some(mut pad) = OnThePad::start() else {
+        return;
+    };
+    let (server, screen) =
+        x11rb::rust_connection::RustConnection::connect(Some(&pad.desktop.display))
+            .expect("the X server answers");
+    let app = app_window(&server, screen);
+    server
+        .configure_window(app, &ConfigureWindowAux::new().x(9).y(0))
+        .expect("request");
+    server
+        .get_input_focus()
+        .expect("request")
+        .reply()
+        .expect("a round trip");
+    let refused = pad.press();
+    assert!(matches!(refused, Err(Error::Busy { .. })), "{refused:?}");
+    pad.pad_shows("Pad: 0");
 }

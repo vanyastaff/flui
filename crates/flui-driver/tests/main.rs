@@ -1,5 +1,6 @@
 //! `flui-driver`'s integration tests, through its public API.
 
+mod aim;
 #[cfg(any(unix, windows))]
 mod android_device;
 mod android_edges;

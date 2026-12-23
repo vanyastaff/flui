@@ -221,7 +221,7 @@ test-group = 'orca'
 # The real NVDA and Microsoft IME on the desktop that takes the user's input, where the scenario app is
 # built first and drawn by WARP.
 [[profile.default.overrides]]
-filter = 'binary_id(flui-driver::driver_it) & test(/^(nvda|microsoft_ime)::/)'
+filter = 'binary_id(flui-driver::driver_it) & test(/^(nvda|microsoft_ime|windows_desktop|macos_desktop)::/)'
 slow-timeout = { period = "300s", terminate-after = 3 }
 
 # GPU readback tests, each of which builds its own `wgpu::Device`, run one at

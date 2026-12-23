@@ -6,7 +6,7 @@ use flui_protocol::{
     locator::Locator, locator::StateFilter, locator::TextMatch, wait::Condition, wait::Expectation,
     wire::Role,
 };
-use flui_semantics::{EventSet, SemanticsRole, Toggled, WaitFacts, counts_frames};
+use flui_semantics::{EventSet, SemanticsRole, Toggled, WaitFacts, Watch, counts_frames};
 
 use crate::fixture::{Fixture, placement};
 
@@ -326,11 +326,9 @@ fn a_condition_holds_or_not_against_the_published_tree() {
         ),
     ];
     for (row, condition, facts, expected) in table {
-        let evaluation = f
-            .owner
-            .evaluate_wait(&condition, facts, placement())
-            .unwrap_or_else(|error| panic!("{row}: {error}"));
-        assert_eq!(evaluation.holds, expected, "{row}");
+        let mut watch = Watch::new(condition);
+        let holds = watch.holds(Some(&f.owner), facts, placement());
+        assert_eq!(holds, expected, "{row}");
     }
 }
 
@@ -350,34 +348,26 @@ fn a_window_that_has_drawn_nothing_makes_nothing_disappear() {
         ),
         ("frames", Condition::Frames(0), true),
     ] {
-        let evaluation = f
-            .owner
-            .evaluate_wait(&condition, IDLE, placement())
-            .unwrap_or_else(|error| panic!("{row}: {error}"));
-        assert_eq!(evaluation.holds, expected, "{row}");
-        assert_eq!(evaluation.observation.count, 0, "{row}");
+        let mut watch = Watch::new(condition);
+        let holds = watch.holds(Some(&f.owner), IDLE, placement());
+        assert_eq!(holds, expected, "{row}");
+        assert_eq!(watch.observed().count, 0, "{row}");
     }
 }
 
 #[test]
 fn the_observation_names_the_revision_and_the_elements_matched() {
     let f = shown();
-    let evaluation = f
-        .owner
-        .evaluate_wait(
-            &Condition::All(vec![
-                Condition::Appears(Locator::role(Role::Button)),
-                Condition::Appears(Locator::role(Role::CheckBox)),
-            ]),
-            IDLE,
-            placement(),
-        )
-        .expect("a flushed tree evaluates");
-    assert!(evaluation.holds);
-    assert_eq!(evaluation.observation.revision, f.owner.revision());
-    assert_eq!(evaluation.observation.count, 3);
-    let names: Vec<_> = evaluation
-        .observation
+    let mut watch = Watch::new(Condition::All(vec![
+        Condition::Appears(Locator::role(Role::Button)),
+        Condition::Appears(Locator::role(Role::CheckBox)),
+    ]));
+    let holds = watch.holds(Some(&f.owner), IDLE, placement());
+    assert!(holds, "a flushed tree is read");
+    let observation = watch.observed();
+    assert_eq!(observation.revision, f.owner.revision());
+    assert_eq!(observation.count, 3);
+    let names: Vec<_> = observation
         .matched
         .iter()
         .filter_map(|node| node.name.as_deref())

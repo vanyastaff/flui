@@ -5,9 +5,10 @@
 //! The lane needs three privacy permissions for the process running the tests (the terminal, or
 //! the test binary itself): Accessibility, Input Monitoring and Screen Recording. Without one, a
 //! run that needs it reports `CANNOT_VERIFY` naming it, as a host that cannot run the lane;
-//! `FLUI_REQUIRE_MACOS_PERMISSIONS=1` makes such a run fail instead. No automated run grants them
-//! (CI type-checks this file on its macOS runner), so these runs are owed
-//! (`crates/flui-native/platform-parity.toml`).
+//! `FLUI_REQUIRE_MACOS_PERMISSIONS=1` makes such a run fail instead. The nightly `desktop` job
+//! (`.github/workflows/nightly-platforms.yml`) runs them on a hosted Mac, whose image grants
+//! Accessibility and Screen Recording and no Input Monitoring: the runs that send input are owed on
+//! a Mac that grants all three (`crates/flui-native/platform-parity.toml`).
 
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -378,7 +379,7 @@ fn the_device_check_scenarios_run_through_the_os_lane() {
     type ScenarioFn = fn(&mut Driver, &mut Report) -> flui_driver::Result<()>;
     // A row: the scenario, its app, what it takes, and whether it sends OS input at all (the
     // accessibility scenario acts through the accessibility API and the agent alone).
-    let rows: [(&str, &str, ScenarioFn, &[OsDevice], bool); 4] = [
+    let rows: [(&str, &str, ScenarioFn, &[OsDevice], bool); 5] = [
         (
             "macos-gallery",
             "controls",
@@ -405,6 +406,13 @@ fn the_device_check_scenarios_run_through_the_os_lane() {
             "notes",
             scenarios::macos_notes,
             &[OsDevice::Keyboard, OsDevice::Mouse],
+            true,
+        ),
+        (
+            "macos-keyboard",
+            "keys",
+            scenarios::keyboard,
+            &[OsDevice::Keyboard],
             true,
         ),
     ];

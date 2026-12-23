@@ -19,6 +19,8 @@
 //! - [`safe_area`]: a `SafeArea`'s child sits inset by the padding the window reports;
 //! - [`notes`] and [`macos_notes`]: text, a select-all chord and an input-method composition in a
 //!   text field;
+//! - [`keyboard`]: the app toured with the keys alone: Tab, the keys that move through a list, and
+//!   an Enter held down;
 //! - [`web_input`]: [`input`] and a composition into a field, through the session's path, which in
 //!   headless Chrome is the Chrome lane (`chrome_browser`);
 //! - [`conformance`]: a button's name, role and identifier, its activation and the effect read
@@ -35,8 +37,8 @@ use flui_driver::lane::macos::roles as ax_roles;
 use flui_driver::lane::windows::roles::{ROLES, expected_wire_role};
 use flui_driver::protocol::geometry::{LogicalInsets, LogicalPoint};
 use flui_driver::protocol::input::{
-    ActionSequence, DeviceClass, ImeAction, InputKind, InputSource, PointerAction, PointerButton,
-    PointerDevice, ScrollPrecision, ScrollUnit, TrackpadAction, WheelAction,
+    ActionSequence, DeviceClass, ImeAction, InputKind, InputSource, KeyAction, PointerAction,
+    PointerButton, PointerDevice, ScrollPrecision, ScrollUnit, TrackpadAction, WheelAction,
 };
 use flui_driver::protocol::report::Check;
 use flui_driver::protocol::report::{Outcome, Report};
@@ -54,7 +56,7 @@ use flui_platform::{TargetPlatform, WindowInsets};
 use flui_view::environment::PlatformConvention;
 
 use crate::android_lane;
-use crate::apps::{Controls, Insets, Notes, Roles, role_identifier, role_label};
+use crate::apps::{Controls, Insets, KEY_ROWS, Keys, Notes, Roles, role_identifier, role_label};
 
 /// The window every scenario app opens.
 pub const WINDOW: (u32, u32) = (800, 600);
@@ -787,6 +789,105 @@ fn notes_with(driver: &mut Driver, report: &mut Report, select_all: &str) -> Res
     Ok(())
 }
 
+/// Longer than the pause before an X11 server repeats a held key, 660 ms by default, and well short
+/// of the announced run.
+const LONG_HOLD_MS: u64 = 1_000;
+
+/// The keyboard alone, over [`Keys`]: the Tab order, the rows of a list, and a key held down.
+pub fn keyboard(driver: &mut Driver, report: &mut Report) -> Result<()> {
+    expect(driver.main_window()?.locate(Locator::identifier("before"))).to_have_count(1)?;
+    let last = format!("row-{}", KEY_ROWS - 1);
+    let _ = report.check(
+        "Tab visits each control once, the list as one, and wraps",
+        || {
+            press_and_focus(
+                driver,
+                &[
+                    ("Tab", "before"),
+                    ("Tab", "row-0"),
+                    ("Tab", "after"),
+                    ("Tab", "before"),
+                    ("Shift+Tab", "after"),
+                ],
+            )
+        },
+    );
+    let _ = report.check("the arrow keys, End and Home move between the rows", || {
+        press_and_focus(
+            driver,
+            &[
+                ("Shift+Tab", "row-0"),
+                ("ArrowDown", "row-1"),
+                ("ArrowUp", "row-0"),
+                ("End", &last),
+                ("Home", "row-0"),
+                ("ArrowDown", "row-1"),
+            ],
+        )
+    });
+    let _ = report.check(
+        "Tab leaves the list and comes back to the row it left",
+        || press_and_focus(driver, &[("Tab", "after"), ("Shift+Tab", "row-1")]),
+    );
+    // X11 repeats a key held long enough and drops a second press of it; a press sent again is the
+    // repeat everywhere else, as the wire says. The hold does both.
+    let _ = report.check("a held Enter activates its row once", || {
+        let since = last_seq(driver)?;
+        let down = || KeyAction::Down {
+            key: "Enter".to_owned(),
+        };
+        driver
+            .main_window()?
+            .perform(ActionSequence::new(vec![InputSource::Keys {
+                id: "scenario.keyboard".to_owned(),
+                actions: vec![
+                    down(),
+                    KeyAction::Pause {
+                        duration_ms: LONG_HOLD_MS,
+                    },
+                    down(),
+                    down(),
+                    KeyAction::Up {
+                        key: "Enter".to_owned(),
+                    },
+                ],
+            }]))?;
+        let entries = journal_since(driver, since)?;
+        let presses = entries
+            .iter()
+            .filter(|(_, kind)| *kind == InputKind::KeyDown)
+            .count();
+        if presses < 2 {
+            return Err(Error::Expectation {
+                expected: "the held key's repeats in the journal".to_owned(),
+                actual: format!("{entries:?}"),
+            });
+        }
+        expect(driver.main_window()?.locate(Locator::identifier("chosen")))
+            .to_have_name("Row 1 chosen, 1 in all")
+    });
+    Ok(())
+}
+
+/// Presses each key for whatever holds the focus, then finds the focus on the element named
+/// beside it.
+fn press_and_focus(driver: &mut Driver, steps: &[(&str, &str)]) -> Result<()> {
+    for (key, identifier) in steps {
+        let window = driver.main_window()?.id();
+        driver.call_value(
+            "element.press_keys",
+            serde_json::json!({ "window": window, "keys": [key] }),
+        )?;
+        expect(
+            driver
+                .main_window()?
+                .locate(Locator::identifier(*identifier)),
+        )
+        .to_be_focused()?;
+    }
+    Ok(())
+}
+
 /// `web_input`: [`input`]'s pointers, wheel and keys, then an input method's composition into the
 /// comment field, every action through the session's path: on the Chrome lane, trusted BiDi input
 /// and the DevTools input method; on the headless target, synthetic input.
@@ -898,6 +999,16 @@ fn the_input_scenario_passes_on_the_headless_target() {
 #[test]
 fn the_notes_scenario_passes_on_the_headless_target() {
     passed(&run("windows-notes", headless(|| Notes), notes));
+}
+
+#[test]
+fn the_keyboard_scenario_passes_on_the_headless_target() {
+    passed(&run("keyboard", headless(|| Keys), keyboard));
+    passed(&run(
+        "macos-keyboard",
+        headless(|| PlatformConvention::new(TargetPlatform::MacOS, Keys)),
+        keyboard,
+    ));
 }
 
 /// The macOS input scenario, and the half of the macOS roles scenario that needs no OS lane: the

@@ -93,22 +93,34 @@ fn post(pid: libc::pid_t, event: &CGEvent) {
     CGEvent::post_to_pid(pid, Some(event));
 }
 
-/// Post one keyboard event of `key`, pressed when `down`, with `flags`, carrying `text`.
+/// What a keyboard event says of its key.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum KeyMotion {
+    Down,
+    /// Down again while held, which an app reads as `isARepeat`.
+    Repeat,
+    Up,
+}
+
+/// Post one keyboard event of `key` with `flags`, carrying `text`.
 fn key_event(
     pid: libc::pid_t,
     key: KeyCode,
-    down: bool,
+    motion: KeyMotion,
     flags: u64,
     text: Option<&[u16]>,
 ) -> Result<()> {
     let source = source()?;
     let event = made(
-        CGEvent::new_keyboard_event(Some(&*source), key.0, down),
+        CGEvent::new_keyboard_event(Some(&*source), key.0, motion != KeyMotion::Up),
         "a key",
     )?;
     if Modifier::of(key).is_some() {
         // A modifier is a flags change, its state read from the flags it leaves.
         CGEvent::set_type(Some(&*event), CGEventType::FlagsChanged);
+    }
+    if motion == KeyMotion::Repeat {
+        CGEvent::set_integer_value_field(Some(&*event), CGEventField::KeyboardEventAutorepeat, 1);
     }
     CGEvent::set_flags(Some(&*event), CGEventFlags(flags));
     if let Some(units) = text {
@@ -128,28 +140,21 @@ pub(super) fn keystroke(
     stroke: Keystroke,
     flags: u64,
 ) -> std::result::Result<(), SendFailure> {
-    let text = |character: Option<char>, units: &mut [u16; 2]| -> Option<usize> {
-        character.map(|c| c.encode_utf16(units).len())
-    };
-    let mut units = [0_u16; 2];
-    let posted = match stroke {
-        Keystroke::Press(key, character) => {
-            let length = text(character, &mut units);
-            key_event(pid, key, true, flags, length.map(|n| &units[..n]))
-        }
-        Keystroke::Release(key, character) => {
-            let length = text(character, &mut units);
-            key_event(pid, key, false, flags, length.map(|n| &units[..n]))
-        }
-        Keystroke::ShiftFor(_) => key_event(pid, SHIFT, true, flags, None),
-        Keystroke::UnshiftFor(_) => key_event(pid, SHIFT, false, flags, None),
+    let (key, motion, character) = match stroke {
+        Keystroke::Press(key, character) => (key, KeyMotion::Down, character),
+        Keystroke::Repeat(key, character) => (key, KeyMotion::Repeat, character),
+        Keystroke::Release(key, character) => (key, KeyMotion::Up, character),
+        Keystroke::ShiftFor(_) => (SHIFT, KeyMotion::Down, None),
+        Keystroke::UnshiftFor(_) => (SHIFT, KeyMotion::Up, None),
         Keystroke::Text(chunk) => {
-            key_event(pid, TEXT_KEY, true, flags, Some(chunk.units()))?;
-            return key_event(pid, TEXT_KEY, false, flags, Some(chunk.units()))
+            key_event(pid, TEXT_KEY, KeyMotion::Down, flags, Some(chunk.units()))?;
+            return key_event(pid, TEXT_KEY, KeyMotion::Up, flags, Some(chunk.units()))
                 .map_err(SendFailure::partly_sent);
         }
     };
-    posted.map_err(SendFailure::from)
+    let mut units = [0_u16; 2];
+    let text = character.map(|c| &*c.encode_utf16(&mut units));
+    key_event(pid, key, motion, flags, text).map_err(SendFailure::from)
 }
 
 /// The event type and button of a mouse event of `kind`.

@@ -14,11 +14,10 @@ use crate::context::{BuildContext, LifecycleContext};
 /// view creates the render object, and the state configures it, publishes
 /// values to the subtree and builds the child.
 ///
-/// The view creates the render object because that happens at mount, before
-/// `init_state` has run: nothing the state acquires there exists yet. The
-/// first build runs `init_state` and then `update_render_object`, in the same
-/// frame and before layout, so the object never lays out without its state's
-/// configuration.
+/// The first build runs `init_state` and then creates the render object from
+/// the view and the state, configured in full: no `update_render_object`
+/// follows in that build (ADR-0494). A state that fails to initialize leaves
+/// no render object behind.
 ///
 /// [`impl_stateful_render_view!`](crate::impl_stateful_render_view) writes
 /// the `View` implementation.
@@ -48,14 +47,24 @@ pub trait StatefulRenderView: Clone + 'static + Sized {
     /// signals; the next build creates it again.
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State;
 
-    /// Creates the render object, once, when the element mounts.
-    fn create_render_object(&self, ctx: &RenderObjectContext<'_>) -> Self::RenderObject;
+    /// Creates the render object in the element's first build, after
+    /// `init_state`, with everything the view and `state` configure: the
+    /// state's
+    /// [`update_render_object`](RenderViewState::update_render_object) runs
+    /// from the second build on. An object the `ParentDataView` above could
+    /// not place is released, and the next build creates another.
+    fn create_render_object(
+        &self,
+        state: &Self::State,
+        ctx: &RenderObjectContext<'_>,
+    ) -> Self::RenderObject;
 
     /// Releases what the render object holds in the owner's runtime, such as
     /// the targets registered for it, before it is removed from the render
-    /// tree. It runs once, after the state's `dispose`, and also for an
-    /// element whose state never initialized: what `create_render_object`
-    /// registered is released either way.
+    /// tree. It runs once for each render object that stood in the tree: after
+    /// the state's `dispose` as the element leaves, and without it where the
+    /// `ParentDataView` above could not place a created object. That element
+    /// keeps its state, and its next build creates another object.
     fn did_unmount_render_object(
         &self,
         _ctx: &RenderObjectContext<'_>,
@@ -70,18 +79,20 @@ pub trait StatefulRenderView: Clone + 'static + Sized {
 ///
 /// 1. `create_state` and `init_state`, once, at the first build, from the
 ///    view the element holds then.
-/// 2. At every build: `update_render_object`, `provide`, `child`.
+/// 2. At every build: the view's `create_render_object` while the element owns
+///    no render object, which is its first build, and `update_render_object`
+///    in the others, then `provide` and `child`.
 /// 3. `did_update_view` when the parent gives a new view, and
 ///    `did_change_dependencies` when an inherited value read in a lifecycle
 ///    hook changed; each is followed by a build.
 /// 4. `deactivate` and `activate` around a move by `GlobalKey`.
-/// 5. `dispose`, once, before the render object is released and removed, and only if
+/// 5. `dispose`, once, before the last render object is released and removed, and only if
 ///    `init_state` ran.
 ///
 /// A change of the state that the render object must see schedules the
 /// element through the rebuild handle taken in `init_state`. A change that
 /// only repaints goes to the render object directly, through a handle the
-/// state gave it in `update_render_object`, and schedules no element.
+/// object was created with, and schedules no element.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not the state type of the render view `{V}`",
     label = "missing `impl RenderViewState<{V}> for {Self}`"
@@ -99,7 +110,8 @@ pub trait RenderViewState<V: StatefulRenderView>: 'static {
     fn did_update_view(&mut self, _old: &V, _new: &V) {}
 
     /// Pushes the view's and the state's configuration into the render
-    /// object, and returns what the change invalidates.
+    /// object, and returns what the change invalidates. Called in every build
+    /// but the first, which created the object with that configuration.
     fn update_render_object(
         &self,
         view: &V,

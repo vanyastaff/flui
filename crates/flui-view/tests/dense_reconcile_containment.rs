@@ -535,9 +535,18 @@ fn assert_dense_mount_panic_containment(
         tree.get(minted).is_none(),
         "the discarded minted generational id must not resolve"
     );
-    assert!(
-        observer.lifecycle_events_for(minted).is_empty(),
-        "an abandoned mint is never announced to the observer"
+    assert_eq!(
+        observer.lifecycle_events_for(minted),
+        [
+            DenseObservation::Mount {
+                element: minted,
+                parent: Some(parent),
+                slot: PANICKING_SLOT,
+                view_type_id: expected_view_type_id,
+            },
+            DenseObservation::Unmount { element: minted },
+        ],
+        "the failed child is announced as mounted, then as unmounted"
     );
     assert_eq!(
         observer.lifecycle_events_for(substitute),

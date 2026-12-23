@@ -13,16 +13,19 @@
 
 use flui_view::LifecycleContext;
 // The duplicate-key fixture runs only where the debug check panics.
+use flui_foundation::{ElementId, ValueKey, ViewKey};
 #[cfg(debug_assertions)]
 use flui_rendering::{PipelineCell, pipeline::PipelineOwner, protocol::BoxProtocol};
 use flui_view::__runtime::{BuildOwner, ElementTree};
 use flui_view::element::StatefulElement;
 use flui_view::{
-    BuildContext, GlobalKey, IntoView, KeyLookup, StatefulView, StatelessView, View, ViewExt,
-    ViewState,
+    BoxedView, BuildContext, GlobalKey, IntoView, KeyLookup, StatefulView, StatelessView, View,
+    ViewExt, ViewState,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
+
+use crate::first_build::{BuildLog, Keyed, Row, Trees};
 
 // ============================================================================
 // Test fixtures
@@ -519,6 +522,41 @@ fn two_live_holders_of_different_types_are_reported_at_the_frame_boundary() {
     assert_eq!(reports[0].key_hash, key.id());
 }
 
+/// A key belongs to the last element that claimed it. As claimants leave, it goes back to the
+/// latest of the others, never to one that has left, and to nobody after the last of them.
+#[test]
+fn a_key_goes_back_to_a_claimant_that_has_not_left() {
+    /// An element that leaves, and who holds the key after it.
+    type Leaves = (usize, Option<usize>);
+    // The elements in the order they claim the key, and in the order they leave.
+    let cases: [(&[usize], &[Leaves]); 5] = [
+        (&[1, 2, 3], &[(3, Some(2)), (2, Some(1)), (1, None)]),
+        (&[1, 2, 3], &[(2, Some(3)), (3, Some(1)), (1, None)]),
+        (&[1, 2], &[(1, Some(2)), (2, None)]),
+        (&[1, 1], &[(1, None)]),
+        (&[1, 2, 1], &[(1, Some(2)), (2, None)]),
+    ];
+    for (claimants, leaving) in cases {
+        let mut owner = BuildOwner::new();
+        let key = GlobalKey::<KeyedCounterState>::new();
+        for &element in claimants {
+            owner
+                .element_owner_mut()
+                .register_global_key(&key, ElementId::new(element));
+        }
+        for &(element, holder) in leaving {
+            owner
+                .element_owner_mut()
+                .unregister_global_key(&key, ElementId::new(element));
+            assert_eq!(
+                owner.element_for_global_key(&key),
+                holder.map(ElementId::new),
+                "{claimants:?}, after {element} left"
+            );
+        }
+    }
+}
+
 /// The replacement of another view type mounts under another parent before
 /// the old holder's parent rebuilds and lets it go: the mount is no
 /// duplicate whichever parent rebuilds first, and the key stays with the
@@ -569,4 +607,66 @@ fn a_replacement_of_another_type_under_another_parent_takes_the_key() {
         KeyLookup::Mounted(new_id),
         "the key stays with the replacement"
     );
+}
+
+/// A row with a key of its parent's.
+#[derive(Clone)]
+struct Labeled {
+    label: ValueKey<u32>,
+}
+
+impl StatelessView for Labeled {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        Row::default().boxed()
+    }
+}
+
+impl View for Labeled {
+    fn create_element(self: Rc<Self>) -> flui_view::element::ElementKind {
+        flui_view::element::ElementKind::stateless(self)
+    }
+
+    fn key(&self) -> Option<&dyn ViewKey> {
+        Some(&self.label)
+    }
+}
+
+/// A child that another parent took earlier in the frame leaves an empty slot. The children after
+/// it are found by their keys all the same.
+#[test]
+fn the_children_beside_one_that_moved_away_keep_their_elements() {
+    let labeled = |label: u32| {
+        Labeled {
+            label: ValueKey::new(label),
+        }
+        .boxed()
+    };
+    let key = GlobalKey::new();
+    let moves = || {
+        Keyed {
+            key: key.clone(),
+            log: BuildLog::default(),
+        }
+        .boxed()
+    };
+    let row = |children: Vec<BoxedView>| Row { children }.boxed();
+    let mut trees = Trees::new();
+    // The parent that gives the child up stands one level deeper, so it is built last.
+    trees.declare(vec![
+        row(vec![]),
+        row(vec![row(vec![moves(), labeled(1), labeled(2)])]),
+    ]);
+    trees.build();
+    let giver = trees.children(trees.children(trees.root)[1])[0];
+    let before = trees.children(giver);
+
+    trees.declare(vec![
+        row(vec![moves()]),
+        row(vec![row(vec![labeled(2), labeled(1)])]),
+    ]);
+    trees.build();
+
+    assert_eq!(trees.children(trees.children(trees.root)[0]), [before[0]]);
+    assert_eq!(trees.children(giver), [before[2], before[1]]);
+    trees.assert_render_children_follow_slots(giver);
 }

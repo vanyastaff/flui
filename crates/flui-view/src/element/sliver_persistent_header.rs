@@ -12,9 +12,9 @@
 //!   and `BuildOwner::service_layout_builders`, whose entry doc names this
 //!   header as its second consumer.
 //! - This module: the element that mints the cell, installs it on the render
-//!   object at mount, registers `RenderId -> (ElementId, cell)`, and — between
-//!   layout passes — rebuilds its child by handing the *published* shrink state
-//!   to a [`SliverPersistentHeaderDelegate`].
+//!   object its first build creates, registers `RenderId -> (ElementId, cell)`,
+//!   and, between layout passes, rebuilds its child by handing the *published*
+//!   shrink state to a [`SliverPersistentHeaderDelegate`].
 //!
 //! # Same-frame settling
 //!
@@ -169,9 +169,9 @@ pub type SharedHeaderDelegate = Rc<dyn SliverPersistentHeaderDelegate>; // same 
 pub trait PersistentHeaderRenderObject:
     flui_rendering::traits::RenderObject<SliverProtocol> + 'static
 {
-    /// Construct with the delegate's extents. No cell yet — the element mints
-    /// and installs it at mount, because only the element knows the registry
-    /// entry the cell must also land in.
+    /// Construct with the delegate's extents. No cell yet: the element mints
+    /// and installs it right after, in the same first build, because only the
+    /// element knows the registry entry the cell must also land in.
     fn create(min_extent: f64, max_extent: f64) -> Self;
 
     /// Install the shared mailbox this render object publishes shrink state
@@ -416,6 +416,7 @@ impl<R: PersistentHeaderRenderObject> RenderView for PersistentHeaderView<R> {
             self.snap_controller.clone(),
             self.delegate.snap_configuration(),
         );
+        let _ = render_object.deliver_snap(self.snap_command);
         render_object
     }
 
@@ -447,9 +448,9 @@ impl<R: PersistentHeaderRenderObject> RenderView for PersistentHeaderView<R> {
 
 impl<R: PersistentHeaderRenderObject> View for PersistentHeaderView<R> {
     fn create_element(self: std::rc::Rc<Self>) -> crate::element::ElementKind {
-        // Custom behavior (not the generic `RenderBehavior`) so `on_mount`
-        // mints + installs + registers the shrink cell and `build_into_views`
-        // builds from the published shrink state.
+        // Custom behavior (not the generic `RenderBehavior`) so the first build
+        // mints, installs and registers the shrink cell and every build reads
+        // the published shrink state.
         crate::element::ElementKind::RenderVariable(Box::new(PersistentHeaderElement::new(
             self,
             PersistentHeaderBehavior::new(),
@@ -496,8 +497,8 @@ pub(crate) type PersistentHeaderElement<R> =
 pub(crate) struct PersistentHeaderBehavior<R: PersistentHeaderRenderObject> {
     /// Handles render-object creation, attachment, and removal.
     inner: RenderBehavior<PersistentHeaderView<R>>,
-    /// The mailbox shared with the render object. `None` until `on_mount`
-    /// mints it and installs it on the freshly created render object.
+    /// The mailbox shared with the render object. `None` until the first build
+    /// mints it and installs it on the render object it created.
     cell: Option<Rc<HeaderShrinkCell>>,
 }
 
@@ -516,6 +517,65 @@ impl<R: PersistentHeaderRenderObject> PersistentHeaderBehavior<R> {
             inner: RenderBehavior::new(),
             cell: None,
         }
+    }
+}
+
+impl<R: PersistentHeaderRenderObject> PersistentHeaderBehavior<R> {
+    /// Create the render object, then mint the cell, install it, and register
+    /// it under the render id.
+    fn create(
+        &mut self,
+        core: &mut ElementCore<PersistentHeaderView<R>, Variable>,
+        owner: &mut ElementOwner<'_>,
+    ) {
+        // Step 1: the inner behavior creates and inserts the render object.
+        self.inner.create(core, owner);
+
+        let Some(render_id) = self.inner.render_id else {
+            tracing::warn!(
+                "PersistentHeaderBehavior::create: no render object was created \
+                 (no PipelineOwner?); the shrink seam is inert for this element"
+            );
+            return;
+        };
+
+        // Step 2: mint the mailbox and install it on the render object. The
+        // element mints (unlike `RenderLayoutBuilder`, whose constructor owns
+        // its cell) because the same `Rc` must also land in the registry
+        // below; one mailbox, two holders, minted where both are in reach.
+        let cell = Rc::new(HeaderShrinkCell::new());
+        let installed = core.pipeline_owner().is_some_and(|pipeline| {
+            pipeline.with_mut(|owner| {
+                owner
+                    .update_render_object::<R>(render_id, |render_object| {
+                        render_object.install_shrink_cell(Rc::clone(&cell));
+                        flui_rendering::RenderUpdateImpact::NONE
+                    })
+                    .is_some()
+            })
+        });
+
+        if !installed {
+            tracing::warn!(
+                ?render_id,
+                "PersistentHeaderBehavior::create: could not install the shrink cell \
+                 on the render object"
+            );
+            return;
+        }
+
+        // Step 3: register. `self_id` is stamped by `ElementTree::insert`,
+        // before any build.
+        let Some(self_id) = core.self_id() else {
+            tracing::warn!(
+                ?render_id,
+                "PersistentHeaderBehavior::create: no self_id stamped; cannot register"
+            );
+            return;
+        };
+
+        self.cell = Some(Rc::clone(&cell));
+        owner.register_layout_builder(render_id, self_id, cell);
     }
 }
 
@@ -543,6 +603,9 @@ impl<R: PersistentHeaderRenderObject> ElementBehavior<PersistentHeaderView<R>, V
         if !should_build_with_trace(core, "PersistentHeaderBehavior") {
             return crate::view::ChildViews::none();
         }
+        if self.inner.render_id.is_none() {
+            self.create(core, owner);
+        }
 
         // No layout pass has run yet, so no shrink state exists. Build no
         // child rather than guessing `0.0`: the render object sizes from its
@@ -565,64 +628,6 @@ impl<R: PersistentHeaderRenderObject> ElementBehavior<PersistentHeaderView<R>, V
                 .build(ctx, shrink.shrink_offset, shrink.overlaps_content)
         });
         single_child_views(core, child_view, "PersistentHeaderBehavior")
-    }
-
-    /// Create the render object, then mint the cell, install it, and register
-    /// it under the render id.
-    fn on_mount(
-        &mut self,
-        core: &mut ElementCore<PersistentHeaderView<R>, Variable>,
-        owner: &mut ElementOwner<'_>,
-    ) {
-        // Step 1: the inner behavior creates and inserts the render object.
-        self.inner.on_mount(core, owner);
-
-        let Some(render_id) = self.inner.render_id else {
-            tracing::warn!(
-                "PersistentHeaderBehavior::on_mount: no render object was created \
-                 (no PipelineOwner?) — the shrink seam is inert for this element"
-            );
-            return;
-        };
-
-        // Step 2: mint the mailbox and install it on the render object. The
-        // element mints (unlike `RenderLayoutBuilder`, whose constructor owns
-        // its cell) because the same `Rc` must also land in the registry
-        // below — one mailbox, two holders, minted where both are in reach.
-        let cell = Rc::new(HeaderShrinkCell::new());
-        let installed = core.pipeline_owner().is_some_and(|pipeline| {
-            pipeline.with_mut(|owner| {
-                owner
-                    .update_render_object::<R>(render_id, |render_object| {
-                        render_object.install_shrink_cell(Rc::clone(&cell));
-                        flui_rendering::RenderUpdateImpact::NONE
-                    })
-                    .is_some()
-            })
-        });
-
-        if !installed {
-            tracing::warn!(
-                ?render_id,
-                "PersistentHeaderBehavior::on_mount: could not install the shrink cell \
-                 on the render object"
-            );
-            return;
-        }
-
-        // Step 3: register. `self_id` is stamped by `ElementTree::insert`
-        // before `on_mount` fires (same ordering `LayoutBuilderBehavior`
-        // relies on).
-        let Some(self_id) = core.self_id() else {
-            tracing::warn!(
-                ?render_id,
-                "PersistentHeaderBehavior::on_mount: no self_id stamped — cannot register"
-            );
-            return;
-        };
-
-        self.cell = Some(Rc::clone(&cell));
-        owner.register_layout_builder(render_id, self_id, cell);
     }
 
     /// Unregister before the render object is disposed.

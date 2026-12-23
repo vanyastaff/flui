@@ -69,6 +69,7 @@ mod regions;
 mod relation;
 mod role;
 mod route_change;
+mod stamped;
 mod states;
 mod text_content;
 mod tree;
@@ -81,7 +82,7 @@ pub use action::{
     SemanticsAction, SemanticsActionHandler, SemanticsActionRequest, TextSelection, UnroutedAction,
 };
 pub use agent::{
-    ActionabilityReading, Evaluation, EventSet, FocusReading, Placement, TreeSnapshot, WaitFacts,
+    ActionabilityReading, EventSet, FocusReading, Placement, TreeSnapshot, WaitFacts, Watch,
     WireActionError, WireLocateError, WireReadError, counts_frames, element_id_of,
 };
 pub use announce::{AnnounceError, Announcements, Announcer};
