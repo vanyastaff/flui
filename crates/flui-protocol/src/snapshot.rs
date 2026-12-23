@@ -7,6 +7,10 @@
 
 use crate::tree::{ElementRef, Node, Tree, TreeRevision};
 
+mod compare;
+
+pub use compare::{DELTA_NODES, SNAPSHOT_NODES, TreeSnapshot};
+
 vocabulary! {
     /// Which reading an action answers with.
     #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]

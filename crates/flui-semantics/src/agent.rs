@@ -1129,12 +1129,11 @@ mod wait;
 
 pub use actionability::ActionabilityReading;
 pub(crate) use actionability::shown_bounds;
-pub use delta::TreeSnapshot;
 pub use focus::FocusReading;
 pub(crate) use kept::KeptTree;
 use kept::{Kept, Wanted};
 pub use locate::WireLocateError;
-pub use wait::{EventSet, WaitFacts, Watch, counts_frames};
+pub use wait::{EventSet, InputCounts, WaitFacts, Watch, awaits_input, counts_frames};
 
 #[cfg(test)]
 mod tests;

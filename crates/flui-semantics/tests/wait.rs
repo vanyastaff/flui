@@ -3,10 +3,12 @@
 
 use flui_protocol::{events::EventFilter, events::EventName};
 use flui_protocol::{
-    locator::Locator, locator::StateFilter, locator::TextMatch, wait::Condition, wait::Expectation,
-    wire::Role,
+    input::InputCount, input::InputKind, locator::Locator, locator::StateFilter,
+    locator::TextMatch, wait::Condition, wait::Expectation, wire::Role,
 };
-use flui_semantics::{EventSet, SemanticsRole, Toggled, WaitFacts, Watch, counts_frames};
+use flui_semantics::{
+    EventSet, InputCounts, SemanticsRole, Toggled, WaitFacts, Watch, awaits_input, counts_frames,
+};
 
 use crate::fixture::{Fixture, placement};
 
@@ -14,6 +16,7 @@ const IDLE: WaitFacts = WaitFacts {
     frames: 0,
     settled: false,
     events: EventSet::EMPTY,
+    input: InputCounts::NONE,
 };
 
 /// `IDLE` after the window emitted an event of each of `kinds`.
@@ -23,6 +26,16 @@ fn emitted(kinds: &[EventName]) -> WaitFacts {
         events.insert(*kind);
     }
     WaitFacts { events, ..IDLE }
+}
+
+/// The input of `kinds`, each key pressed typing a character.
+fn delivered(kinds: &[InputKind]) -> WaitFacts {
+    let mut input = InputCounts::NONE;
+    for kind in kinds {
+        input.count(*kind);
+        input.count_text(u64::from(*kind == InputKind::KeyDown));
+    }
+    WaitFacts { input, ..IDLE }
 }
 
 /// A window with a "Save" button that says what it does, a "Notify" check box that is on, a
@@ -282,6 +295,36 @@ fn a_condition_holds_or_not_against_the_published_tree() {
             true,
         ),
         (
+            "as many inputs as asked",
+            Condition::Input(InputCount::new(InputKind::KeyDown, 2)),
+            delivered(&[InputKind::KeyDown, InputKind::KeyUp, InputKind::KeyDown]),
+            true,
+        ),
+        (
+            "fewer inputs than asked",
+            Condition::Input(InputCount::new(InputKind::KeyDown, 2)),
+            delivered(&[InputKind::KeyDown, InputKind::KeyUp, InputKind::KeyUp]),
+            false,
+        ),
+        (
+            "as many characters as asked",
+            Condition::Typed(2),
+            delivered(&[InputKind::KeyDown, InputKind::KeyUp, InputKind::KeyDown]),
+            true,
+        ),
+        (
+            "fewer characters than asked",
+            Condition::Typed(2),
+            delivered(&[InputKind::KeyDown, InputKind::KeyUp, InputKind::KeyUp]),
+            false,
+        ),
+        (
+            "no input asked for",
+            Condition::Input(InputCount::new(InputKind::KeyDown, 0)),
+            IDLE,
+            true,
+        ),
+        (
             "an event that was emitted",
             Condition::Event(EventFilter::new(EventName::WindowFrame)),
             emitted(&[EventName::InputEntryAdded, EventName::WindowFrame]),
@@ -384,6 +427,14 @@ fn a_composite_reports_what_it_needs_from_the_runtime() {
     ]);
     assert!(counts_frames(&frames) && counts_frames(&nested));
     assert!(!counts_frames(&Condition::Settled));
+    let input = Condition::Input(InputCount::new(InputKind::PointerUp, 1));
+    let nested = Condition::All(vec![
+        Condition::Settled,
+        Condition::Any(vec![input.clone()]),
+    ]);
+    assert!(awaits_input(&input) && awaits_input(&nested));
+    assert!(awaits_input(&Condition::Typed(1)));
+    assert!(!awaits_input(&frames) && !counts_frames(&input));
 }
 
 /// A filter for frames of window `window`.

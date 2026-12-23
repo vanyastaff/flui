@@ -10,8 +10,8 @@ use flui_protocol::tree::{ReadQuery, Tree};
 use flui_protocol::wait::{Condition, Expectation};
 use flui_protocol::wire::Role;
 use flui_semantics::{
-    Announcements, EventSet, Placement, SemanticsIdentitySource, SemanticsRole, Toggled, Urgency,
-    WaitFacts, Watch, WireLocateError, WireReadError,
+    Announcements, EventSet, InputCounts, Placement, SemanticsIdentitySource, SemanticsRole,
+    Toggled, Urgency, WaitFacts, Watch, WireLocateError, WireReadError,
 };
 
 use crate::fixture::{Fixture, element, placement, window};
@@ -20,6 +20,7 @@ const NO_FACTS: WaitFacts = WaitFacts {
     frames: 0,
     settled: false,
     events: EventSet::EMPTY,
+    input: InputCounts::NONE,
 };
 
 fn read(f: &Fixture) -> Result<Tree, WireReadError> {

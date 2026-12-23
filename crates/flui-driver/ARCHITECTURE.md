@@ -140,6 +140,31 @@ app's trees, frames and input, and this crate composes that with what only the O
   `timeout` ask twice by themselves; a lane whose call hangs holds it back for 3 s at most. A process
   that is killed is told nothing, and its input stays down. A panic of the lane or its guard goes on
   once the input is let go.
+- **An act through the OS answers what the app was delivered, read as a difference of counts.** A
+  window's journal counts the input of each kind the platform ever delivered to it, and the text it
+  typed there. `compose::os::perform` reads the counts before the first event, sends, and has the app
+  hold a `wait.until` over `Condition::Input` and `Condition::Typed` until each has grown by what the
+  run sent, so the answer comes with the input and not at the next poll, and no entry is read,
+  however long the session. All of it is `ran`; part of it, or none, is `may_have_run`, naming what
+  arrived of what was sent. `Expected` counts by the app's own rule, the same on every platform: a
+  text counts its UTF-16 code units, whether keys typed it, an input method committed it or the
+  platform wrote it into the field, a password field included, and the keys that typed it are not
+  counted beside it; a pointer's moves count nothing; and what a press and a release of a key count
+  is one function both sides call (`flui_protocol::input::counting::KeyCount`). Five limits remain.
+  Four can say `ran` of an act that lost a part: several scrolls are `ran` once one arrived, since a
+  host hands the app the ones of one turn as one; input that arrives late from an earlier act, or
+  from a person, counts as this act's; a key pressed again while it is held writes its text again on
+  macOS, which counts there and is not expected, since other platforms count no repeat; and a text
+  counts as the platform's lock on the field ends, also where the application edited the field from
+  inside that lock and the field drops the text. The fifth says less than happened: a press of the
+  space key that an input method takes and writes into the field itself stays `may_have_run` on
+  Windows, where the app hears nothing of the key, its release included. A window the act closes
+  answers the wait by the input that closed it. What the act changed is read from the trees before
+  the first event and after a frame, compared by `flui_protocol::snapshot::TreeSnapshot`, as the
+  agent compares its own. Each element the pointer lands on is looked at once more right before the
+  first event, and one a pointer no longer reaches at the point aimed at is refused with nothing
+  sent, unless the caller took the checks off. Pinned by `tests/os_answers.rs`, and the count of a
+  key by `flui-protocol`'s `tests/key_counts.rs`.
 - **A person's interruption followed by a failed release is cannot-verify, the held input
   named.** When the guard sees the person's input, the run stops and is cannot-verify: the input
   that reached the app is no longer the scenario's, so neither a pass nor a failure of the app can

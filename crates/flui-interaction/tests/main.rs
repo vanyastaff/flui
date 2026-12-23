@@ -73,3 +73,4 @@ mod scroll_contact;
 mod surface_withdrawal;
 mod tap_regions;
 mod touchpad_swipes;
+mod written_text;

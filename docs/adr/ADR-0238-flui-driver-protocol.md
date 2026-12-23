@@ -96,18 +96,22 @@ API, a CLI and MCP.
      `cannot_verify` (`interrupted_by_user`);
    - a lane that cannot tell the user's input from its own refuses OS input on a shared desktop;
    - the session and report name an isolation mode (Windows Sandbox or a second session, Xvfb or a
-     separate seat, an emulator, the Simulator, headless Chrome) or `shared`. For `os` input, `ran` means the app's input journal observed the event; otherwise the
-   effect is `may_have_run`. An `Acts` method is never resent on timeout. Input is a typed
-   per-device action sequence in BiDi `input.performActions` form (pointer: mouse, touch or pen;
-   wheel; keys; text; IME; trackpad). Gestures (`element.tap`, `drag_to`, `pinch`, …) are driver
-   methods composed from locate, actionability, perform and observe.
+     separate seat, an emulator, the Simulator, headless Chrome) or `shared`. For `os` input, `ran`
+     means the app was delivered all of it, by its journal's count of each kind and of the text typed
+     before and after; otherwise the effect is `may_have_run`. Scrolls are `ran` once one arrived,
+     since a host hands the app the ones of one turn as one, and the counts name no sender, so input
+     that arrives late from an earlier act counts too. An `Acts` method is never resent on timeout.
+     Input is a typed per-device action sequence in BiDi `input.performActions` form (pointer:
+     mouse, touch or pen; wheel; keys; text; IME; trackpad). Gestures (`element.tap`, `drag_to`,
+     `pinch`, …) are driver methods composed from locate, actionability, perform and observe.
 6. **Actionability before pointer input.** The app answers attached, visible, stable over two
    frames, enabled and receives (its hit-test at the point reaches the element) in one frame.
    The driver repeats until the action's timeout, and `force` skips all but attached.
 7. **Waits are conditions on the frame and event timeline.** `wait.until` takes a `Condition`:
-   appears, gone, matches an expectation, settled, N frames, an event, `all`, `any`. The app
-   evaluates it at frame boundaries and after input. A timeout answers the last observation and the
-   unsettled causes. Retrying assertions are waits, not client polls (default timeout 5 s).
+   appears, gone, matches an expectation, settled, N frames, an event, a count of delivered input,
+   `all`, `any`. The app evaluates it at frame boundaries and after input. A timeout answers the
+   last observation and the unsettled causes. Retrying assertions are waits, not client polls
+   (default timeout 5 s).
 8. **The crate.** `flui-driver` is a new published crate in tier H, between `flui-app` and
    `flui-cli`, versioned `0.N` (Evolving). It depends on `flui-protocol`, on `flui-testing` behind
    `headless`, and on OS crates for its lanes. It never depends on `flui-native` or `flui-app`.
@@ -165,7 +169,7 @@ API, a CLI and MCP.
 ## Consequences
 
 - One finder serves `flui test`, the CLI and agents with one meaning (ADR-0095 §5), now resolved in
-  the app (the agent read of flui-semantics, `TreeSnapshot`), not re-implemented per client.
+  the app (the agent read of `flui-semantics`), not re-implemented per client.
 - Schema `0.5` renames the agent ops (`semantics.read`, `semantics.act`, `motion.set`,
   `windows.list`); pre-1.0 the rename is a `version::BREAKING` entry citing this ADR.
 - The xtask device drivers and the scripts under [`tools/device-checks/`](https://github.com/vanyastaff/flui/tree/e8a42673ad23a2e88614940a266cd01224dcb25f/tools/device-checks) are deleted once their

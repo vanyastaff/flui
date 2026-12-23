@@ -255,8 +255,19 @@ keeps the last 4096, and `input.journal` answers the entries after `since`, at m
 driver plays is an entry: a press, move, release, cancel, scroll or trackpad gesture, a key down
 or up, committed text, a composition step. A pointer entering or leaving, a device change,
 drag-and-drop and a capability change are not. A pointer the protocol has no class for (one with
-no physical contact, or one the platform did not name) is `other`. `input.inject` answers
-`observed`, the span of the named window's entries its ticks made.
+no physical contact, or one the platform did not name) is `other`. `input.journal` also answers
+`last`, the newest sequence number, `counts`, how many inputs of each kind the platform ever
+delivered to the window, those the bound let go included, and `typed`, how much text it typed there,
+so a client that sends input by another road and asks for no entry still learns what arrived; an
+agent's own input is left out of both, since its injection answers for it. The counts say the same
+of one act on every platform. A text counts its UTF-16 code units, whether keys typed it, an input
+method committed it or the platform wrote it into the field's text store, as macOS does with each
+character and Windows, Linux, Android and the Web with what an input method commits; the keys that
+typed it are not counted beside it. The journal itself holds no entry for a text written into the
+store, since no input of the window carries it. `Condition::Input` and `Condition::Typed` wait for
+such a count, and a wait that names one never ends `idle`, since input comes from outside the
+application. `input.inject` answers `observed`, the span of the named window's entries its ticks
+made.
 
 §11. **A connection records what the runtime applies.** `record.start` names a window and the
 layers to record (`RecordLayer`, `#[non_exhaustive]`: `input`, and `native` where the backend

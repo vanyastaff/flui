@@ -11,8 +11,8 @@ use std::fmt;
 
 use accesskit_consumer::TreeState;
 use flui_protocol::{
-    events::EventName, locator::Locator, tree::ElementRef, tree::Node, wait::Condition,
-    wait::Expectation, wait::Observation,
+    events::EventName, input::InputCount, input::InputKind, locator::Locator, tree::ElementRef,
+    tree::Node, wait::Condition, wait::Expectation, wait::Observation,
 };
 
 use super::outline::Outline;
@@ -58,6 +58,60 @@ impl EventSet {
     }
 }
 
+/// What a window was delivered: how many inputs of each kind, and how much text.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct InputCounts {
+    /// Of each kind, in the order of the vocabulary.
+    kinds: [u64; InputKind::ALL.len()],
+    /// UTF-16 code units.
+    typed: u64,
+}
+
+impl InputCounts {
+    /// No input.
+    pub const NONE: Self = Self {
+        kinds: [0; InputKind::ALL.len()],
+        typed: 0,
+    };
+
+    /// Counts an input of `kind`.
+    pub fn count(&mut self, kind: InputKind) {
+        let place = InputKind::ALL
+            .iter()
+            .position(|known| *known == kind)
+            .expect("BUG: every input kind is in the vocabulary");
+        self.kinds[place] = self.kinds[place].saturating_add(1);
+    }
+
+    /// Counts a text of `units` UTF-16 code units.
+    pub fn count_text(&mut self, units: u64) {
+        self.typed = self.typed.saturating_add(units);
+    }
+
+    /// The kinds counted, each with its number, in the order of the vocabulary.
+    pub fn iter(&self) -> impl Iterator<Item = InputCount> {
+        InputKind::ALL
+            .iter()
+            .zip(self.kinds)
+            .filter(|&(_, count)| count > 0)
+            .map(|(&kind, count)| InputCount::new(kind, count))
+    }
+
+    /// How much text was typed, in UTF-16 code units.
+    #[must_use]
+    pub const fn typed(&self) -> u64 {
+        self.typed
+    }
+
+    /// Whether at least as many inputs as `sought` names were counted.
+    fn holds(&self, sought: InputCount) -> bool {
+        sought.count == 0
+            || self
+                .iter()
+                .any(|counted| counted.kind == sought.kind && counted.count >= sought.count)
+    }
+}
+
 /// What a condition depends on besides the tree, measured by the runtime.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WaitFacts {
@@ -67,6 +121,8 @@ pub struct WaitFacts {
     pub settled: bool,
     /// The kinds of event the window emitted since the wait began.
     pub events: EventSet,
+    /// The input the platform delivered to the window since an agent was first handed it.
+    pub input: InputCounts,
 }
 
 /// Whether `condition` counts frames, so a wait on it must keep frames coming.
@@ -75,6 +131,17 @@ pub fn counts_frames(condition: &Condition) -> bool {
     match condition {
         Condition::Frames(_) => true,
         Condition::All(all) | Condition::Any(all) => all.iter().any(counts_frames),
+        _ => false,
+    }
+}
+
+/// Whether `condition` waits for input: another program may send it, so an application with
+/// nothing left to do is not one where it can no longer hold.
+#[must_use]
+pub fn awaits_input(condition: &Condition) -> bool {
+    match condition {
+        Condition::Input(_) | Condition::Typed(_) => true,
+        Condition::All(all) | Condition::Any(all) => all.iter().any(awaits_input),
         _ => false,
     }
 }
@@ -135,7 +202,9 @@ impl Watch {
     /// ([`Self::is_malformed`]) shows as little: the frame that mends it decides. `Matches` holds
     /// when the locator names at least one element and every element it names meets the
     /// expectation, and with `Count` when it names that many. An `Event` holds when `facts` says
-    /// an event of its kind was emitted since the wait began.
+    /// an event of its kind was emitted since the wait began, an `Input` when it says at least
+    /// as many inputs of its kind were delivered, a `Typed` when it says at least as much text was
+    /// typed.
     pub fn holds(
         &mut self,
         owner: Option<&SemanticsOwner>,
@@ -268,6 +337,8 @@ fn holds(
                 .is_none_or(|window| window == placement.window)
                 && facts.events.contains(filter.event)
         }
+        Condition::Input(sought) => facts.input.holds(*sought),
+        Condition::Typed(sought) => facts.input.typed() >= *sought,
         // A condition added later: nothing here can see it.
         _ => false,
     }

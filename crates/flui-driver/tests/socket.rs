@@ -588,15 +588,14 @@ fn actionability_is_waited_for_by_the_clock_on_a_window_that_draws_nothing() {
 
 #[test]
 fn os_input_whose_effect_cannot_be_read_back_may_have_run() {
-    let journal_reads = Arc::new(AtomicUsize::new(0));
-    let reads = Arc::clone(&journal_reads);
     let agent = ScriptedAgent::start(
         &[
             method::WindowList::NAME,
             method::WindowPlacement::NAME,
             method::InputJournal::NAME,
+            method::WaitUntil::NAME,
         ],
-        Box::new(move |name, _| match name {
+        Box::new(|name, _| match name {
             "window.placement" => Reply::Result(json!({
                 "window": "w1",
                 "size": { "width": 800.0, "height": 600.0 },
@@ -604,10 +603,8 @@ fn os_input_whose_effect_cannot_be_read_back_may_have_run() {
                 "visible": true,
                 "focused": true,
             })),
-            "input.journal" if reads.fetch_add(1, Ordering::SeqCst) == 0 => {
-                Reply::Result(json!({ "entries": [] }))
-            }
-            "input.journal" => Reply::Error(
+            "input.journal" => Reply::Result(json!({ "entries": [] })),
+            "wait.until" => Reply::Error(
                 ErrorObject::new(ErrorCode::Timeout, "the window did not answer")
                     .retry(Retry::Soon),
             ),
@@ -633,7 +630,6 @@ fn os_input_whose_effect_cannot_be_read_back_may_have_run() {
         matches!(log.sent().first(), Some(OsEvent::PointerMove { .. })),
         "the lane sent the tap"
     );
-    assert_eq!(journal_reads.load(Ordering::SeqCst), 2);
 }
 
 #[test]

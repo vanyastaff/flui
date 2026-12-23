@@ -1400,8 +1400,24 @@ the next sequence number, from 1, and is emitted as an `input.entry_added` event
 the last 4096 entries; `input.journal` reads the ones after `since` and counts in `dropped` those
 it no longer holds. Input that is not a step a driver plays (enter, leave, a revision, a device
 change, drag-and-drop, capabilities, an input method turning on or off) is routed without an
-entry. An injection's answer carries `observed`, the span of the window's entries its ticks made,
-measured around each batch it sent. Pinned by `tests/contracts/agent_input.rs`.
+entry. The journal also counts what the platform delivered, by kind and for good, and answers both
+with each read; the agent's own input is journaled and not counted, since its injection answers for
+it. The counts say the same of one act on every platform. What a press or a release of a key counts
+is `flui_protocol::input::counting::KeyCount`, the function a driver expects by too: a key that
+types counts the UTF-16 code units of its text and not itself, and what only some platforms deliver
+counts nothing. The journal leaves out a repeat and a key an input method composes with besides.
+A text the platform writes into a field itself never passes the input path, so it is counted where
+it is written: the presentation's text-input backend wraps a pull host in
+`flui_interaction::text_input::WrittenText::counting`, which adds up what each lock on the focused
+store leaves committed there, and what the presentation commits for a host that could not end its
+composition; the journal adds what was written since the agent was first handed the window.
+`Condition::Input` and `Condition::Typed` hold once the count they name is reached: they are
+evaluated at the owner's wake the input arrived in, and a wait that names one ends at its deadline
+and never `idle`, because an idle application can still be given input. An injection's answer
+carries `observed`, the span of the window's entries its ticks made, measured around each batch it
+sent. Pinned by `tests/contracts/agent_input.rs`, `tests/contracts/settledness.rs`, for the written
+text `flui-interaction`'s `tests/written_text.rs`, and for a key `flui-protocol`'s
+`tests/key_counts.rs`.
 
 **Log journal.** Once the slot exists, every `FrameFailureReport` the runtime makes for the
 presentation is also an entry of the slot's log (`agent_log.rs`), journaled through
@@ -1461,8 +1477,9 @@ no host's answer can be made from a half it does not see. A condition that count
 for a redraw while it is parked, because an idle window presents none. The deadline is on the
 presentation's clock (a manual clock expires it deterministically) and is a wake of the list
 (`Unsettled::wake_at`), so a window that draws nothing still times out; a timeout is an answer,
-ending `unsatisfied` with the last observation and the causes, and the window closing answers
-`gone`. A tree that cannot be read keeps its waits parked for the frame that mends it, and
+ending `unsatisfied` with the last observation and the causes. The window closing answers `gone`,
+unless the close is what the wait held out for: its `window.closed`, or the input that closed it.
+A tree that cannot be read keeps its waits parked for the frame that mends it, and
 a wait that ends on one still broken answers `platform`. A presentation holds 256 waits:
 the next is refused with `TooManyWaits` (`busy`, retry `soon`), never dropped and never in
 place of an older one. A condition on an event holds once the window emitted an event of

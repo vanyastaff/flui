@@ -19,7 +19,7 @@ use flui_interaction::{
     binding::GestureBinding,
     focus::FocusManager,
     pointer::InteractionDispatchHandle,
-    text_input::{TextInputBackend, TextInputHandle, TextInputOwner},
+    text_input::{TextInputBackend, TextInputHandle, TextInputOwner, WrittenText},
 };
 #[cfg(any(test, feature = "testing"))]
 use flui_platform::PlatformTextInput;
@@ -328,14 +328,15 @@ impl PresentationWindow {
         &self.window
     }
 
-    /// How this window takes text input: through its host if it has one,
-    /// else through its push capability, else not at all.
+    /// How this window takes text input: through its host if it has one, what the platform writes
+    /// through it counted by `written`, else through its push capability, else not at all.
     fn text_input_backend(
         window: &dyn PlatformWindow,
         text_store_host: Option<Rc<dyn TextStoreHost>>,
+        written: &WrittenText,
     ) -> TextInputBackend {
         match (text_store_host, window.text_input()) {
-            (Some(host), _) => TextInputBackend::Pull(host),
+            (Some(host), _) => TextInputBackend::Pull(written.counting(host)),
             (None, Some(platform)) => TextInputBackend::Push(platform),
             (None, None) => TextInputBackend::Unsupported,
         }
@@ -544,6 +545,8 @@ pub struct PresentationState {
     published_input_regions: RefCell<Rc<[flui_platform::input::regions::InputRegion]>>,
     focus: Rc<FocusManager>,
     text_input: Rc<TextInputOwner>,
+    /// How much text the platform wrote into the fields' stores itself, for a development agent.
+    pub(crate) written: WrittenText,
     /// This presentation's semantics enablement gate and platform
     /// accessibility delivery. `close()` clears its announce/event
     /// callbacks unconditionally (production write); attaching the platform

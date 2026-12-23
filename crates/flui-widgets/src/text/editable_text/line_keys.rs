@@ -16,7 +16,6 @@ use flui_platform::input::keyboard::{Modifiers, NamedKey};
 use flui_platform::text::store::EnterAction;
 use flui_rendering::pipeline::PipelineCell;
 
-use super::key_handler::is_command_chord;
 use crate::ScrollController;
 use crate::text::controller::TextEditingController;
 use crate::text::text_store::with_editable_global;
@@ -48,7 +47,7 @@ pub(super) fn enter_breaks_line(
     modifiers: Modifiers,
 ) -> bool {
     !lines.is_one()
-        && !is_command_chord(modifiers)
+        && !modifiers.is_command()
         && (action == EnterAction::Default || modifiers.contains(Modifiers::SHIFT))
 }
 

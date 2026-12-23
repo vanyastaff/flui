@@ -52,6 +52,8 @@ mod nvda;
 mod nvda_log;
 #[cfg(target_os = "linux")]
 mod orca;
+#[cfg(any(unix, windows))]
+mod os_answers;
 mod page_launch;
 mod pixels;
 mod policy;

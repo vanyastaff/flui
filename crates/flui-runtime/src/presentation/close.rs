@@ -350,8 +350,9 @@ impl PresentationState {
         }
     }
     /// Answers every job an agent parked on this presentation when it closes before a frame
-    /// could finish them: a reading an action owes is failed (the action ran), a wait notes
-    /// `window.closed` and is answered `gone`, as is everything else parked. The leases ended
+    /// could finish them: a reading an action owes is failed (the action ran), a wait that notes
+    /// `window.closed` is satisfied where that, or the input that closed the window, was what it
+    /// held out for, and everything else parked is answered `gone`. The leases ended
     /// before this, so each stream already holds its last line. The first panic of a delivery is
     /// returned for the close to hold.
     #[must_use = "a delivery's panic is held by the close"]
@@ -372,7 +373,7 @@ impl PresentationState {
         let injected = self.agent_input.borrow_mut().abandon();
         let inputs = deliver_each(injected, crate::ui_runtime::AbandonedInput::answer);
         let waits = std::mem::take(&mut *self.agent_waits.borrow_mut());
-        let waited = deliver_each(waits, crate::ui_runtime::PendingWait::abandon);
+        let waited = deliver_each(waits, |wait| wait.abandon(self));
         let layers = self.abandon_agent_layer_reads();
         for stage in [reads, held, inputs, waited, layers] {
             ended.absorb(stage);

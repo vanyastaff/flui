@@ -49,12 +49,12 @@ use flui_platform::input::pointer::{
     PointerRelease,
 };
 use flui_platform::{EventTime, PlatformInput};
+use flui_protocol::snapshot::TreeSnapshot;
 use flui_protocol::{
     act::ActOutcome, act::Effect, act::EffectKind, act::JournalSpan, input::ActionSequence,
     input::InputPath, input::PointerDevice, input::Released, snapshot::Snapshot, tree::ElementId,
     tree::ElementRef,
 };
-use flui_semantics::TreeSnapshot;
 use flui_view::__runtime::LeaseId;
 use web_time::Instant;
 
@@ -752,7 +752,10 @@ impl AgentInput {
                 .filter(|contact| contact.buttons != PointerButtons::NONE)
                 .map(|contact| contact.source.clone())
                 .collect(),
-            keys: keys.iter().map(input_lowering::key_name).collect(),
+            keys: keys
+                .iter()
+                .map(|key| input_lowering::key_name(key).to_owned())
+                .collect(),
             gesture: self.device.gesture_is_of(held),
         }
     }

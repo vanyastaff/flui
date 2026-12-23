@@ -12,7 +12,7 @@ use flui_interaction::text_input::{
     TextInputBackend, TextInputClient, TextInputError, TextInputOwner,
 };
 use flui_platform::text::store::{
-    CompositionEnd, LockGrant, LockOutcome, LockTiming, TextStore, TextStoreHost,
+    CommitGate, CompositionEnd, LockGrant, LockOutcome, LockTiming, TextStore, TextStoreHost,
     TextStoreHostError, project_ime_event,
 };
 use flui_platform::{ImeEvent, PlatformTextInput, Unsupported, UnsupportedReason};
@@ -142,7 +142,7 @@ fn client(store: &Rc<InMemoryTextStore>) -> TextInputClient {
 /// Type "かな" after "ab" through the push projection, leaving it composing.
 fn composing_store() -> Rc<InMemoryTextStore> {
     let store = InMemoryTextStore::new("ab");
-    store.set_commit_gate(flui_platform::text::store::CommitGate::new());
+    store.set_commit_gate(CommitGate::new());
     let applied = project_ime_event(
         &*store,
         &ImeEvent::Preedit {
@@ -357,6 +357,60 @@ fn push_and_storeless_backends_commit_in_place() {
     );
 }
 
+/// A grant ahead of the commit in place fails, as the field loses the input: the commit waits in the
+/// store's queue, and the owner runs it at its next anchor.
+fn a_commit_behind_a_failing_grant_runs_for_a_field_that_was_left() {
+    let (pull, host, _log) = pull_owner();
+    host.answer.set(Ok(CompositionEnd::Abandoned));
+    let push = TextInputOwner::new(TextInputBackend::Push(Rc::new(Push::default())));
+    for (model, owner) in [("pull", pull), ("push", push)] {
+        let left = composing_store();
+        owner.handle().attach(client(&left)).expect("attach");
+        let gate = CommitGate::new();
+        left.set_commit_gate(gate.clone());
+        gate.set_open(false);
+        let _ = left
+            .request_lock(
+                LockGrant::read(|_| panic!("the grant ahead")),
+                LockTiming::Async,
+            )
+            .expect("the queue has room");
+        gate.set_open(true);
+
+        let next = InMemoryTextStore::new("");
+        owner
+            .handle()
+            .attach(client(&next))
+            .expect("the failure is kept for the owner's turn");
+        assert!(left.composition().is_some(), "{model}: the commit waits");
+        expect_panic("the grant ahead", || {
+            let _ = owner.run_deferred_grants();
+        });
+        assert_eq!(left.composition(), None, "{model}");
+    }
+}
+
+/// A host that fails before its store was asked for a commit leaves none waiting there: a close
+/// cancels what the platform queued in that store behind the frame, as it does in any other.
+fn a_host_that_fails_leaves_no_commit_owed() {
+    let (owner, host, _log) = pull_owner();
+    let store = composing_store();
+    owner.handle().attach(client(&store)).expect("attach");
+    host.panics.borrow_mut().push("complete");
+    expect_panic("complete", || owner.complete_composition());
+
+    owner.set_transaction_open(true);
+    let written = store.request_lock(
+        LockGrant::read_write(|session| {
+            session.set_composition(None).expect("the lock writes");
+        }),
+        LockTiming::Async,
+    );
+    assert_eq!(written, Ok(LockOutcome::Deferred), "the frame is open");
+    owner.close();
+    assert!(store.composition().is_some(), "the platform's write ran");
+}
+
 #[test]
 fn the_owner_drives_its_text_store_host() {
     let cases: &[(&str, fn())] = &[
@@ -390,13 +444,21 @@ fn the_owner_drives_its_text_store_host() {
             close_applies_a_queued_focus_change_before_its_completion,
         ),
         ("push and none", push_and_storeless_backends_commit_in_place),
+        (
+            "a commit behind a failing grant",
+            a_commit_behind_a_failing_grant_runs_for_a_field_that_was_left,
+        ),
+        (
+            "a failing host owes no commit",
+            a_host_that_fails_leaves_no_commit_owed,
+        ),
     ];
     run_rows(cases);
 }
 
-/// Run `run`, which must propagate the host's panic `expected`.
-fn expect_host_panic(expected: &str, run: impl FnOnce()) {
-    let payload = catch_unwind(AssertUnwindSafe(run)).expect_err("the host's panic propagates");
+/// Run `run`, which must propagate the panic `expected`.
+fn expect_panic(expected: &str, run: impl FnOnce()) {
+    let payload = catch_unwind(AssertUnwindSafe(run)).expect_err("the panic propagates");
     assert_eq!(
         flui_foundation::panic::payload_text(&*payload),
         Some(expected)
@@ -418,7 +480,7 @@ fn two_panicking_host_operations_in_a_close_still_unfocus() {
     handle.attach(client(&a)).expect("focus A in the frame");
     owner.complete_composition();
     host.panics.borrow_mut().extend(["focus", "complete"]);
-    expect_host_panic("focus", || owner.close());
+    expect_panic("focus", || owner.close());
     assert_eq!(calls(&log), ["focus", "unfocus"]);
     assert_eq!(host.completed(&a), 0);
     assert!(host.focused.borrow().is_none());

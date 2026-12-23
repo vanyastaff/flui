@@ -17,7 +17,8 @@ use flui_protocol::locator::{LocateParams, Locator};
 use flui_protocol::tree::WindowId;
 use flui_protocol::wait::Condition;
 use flui_semantics::{
-    EventSet, Placement, SemanticsNode, SemanticsOwner, SemanticsRole, WaitFacts, Watch,
+    EventSet, InputCounts, Placement, SemanticsNode, SemanticsOwner, SemanticsRole, WaitFacts,
+    Watch,
 };
 
 const SECTIONS: u32 = 20;
@@ -78,6 +79,7 @@ fn agent_read(c: &mut Criterion) {
         frames: 0,
         settled: false,
         events: EventSet::EMPTY,
+        input: InputCounts::NONE,
     };
     let (mut owner, changes) = window();
     let mut group = c.benchmark_group("agent_read");

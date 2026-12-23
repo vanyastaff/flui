@@ -51,24 +51,6 @@ impl Action<DismissIntent> for KeptByTheField {
     }
 }
 
-/// Whether these modifiers make a key a *command* rather than *text*.
-///
-/// Meta (Cmd) always is. Control is, except in combination with Alt: Win32
-/// can report AltGr as Control+Alt without explicit AltGraph. Retain that
-/// conservative text fallback when the source cannot distinguish the chord.
-/// Explicit AltGraph has already excluded Control/Alt from these command
-/// dimensions; Meta still has priority.
-///
-/// The cost of that carve-out, stated rather than discovered: a genuine
-/// Ctrl+Alt+X shortcut is delivered as text in a focused field. An additional
-/// genuine Control alongside explicit AltGraph also keeps glyph interpretation;
-/// the raw event remains available to authored handlers.
-#[inline]
-pub(super) fn is_command_chord(modifiers: Modifiers) -> bool {
-    modifiers.contains(Modifiers::META)
-        || (modifiers.contains(Modifiers::CONTROL) && !modifiers.contains(Modifiers::ALT))
-}
-
 /// The modifier that requests WORD-granularity caret/selection/delete
 /// movement on `platform` — the modifier differs per platform, it is not the
 /// same one everywhere:
@@ -217,7 +199,7 @@ pub(super) fn build_key_handler(
             // cover no caret-movement intent, so guarding them would not route
             // Ctrl+Home somewhere better — it would make it a no-op. Widen
             // this together with the binding that would answer them.
-            Key::Character(_) if is_command_chord(modifiers) => KeyEventResult::Ignored,
+            Key::Character(_) if modifiers.is_command() => KeyEventResult::Ignored,
             Key::Character(character_string) => {
                 // Suppression contract (`ImeEvent`'s doc): suppress
                 // `Key::Character` insertion ONLY while a composition is
@@ -338,7 +320,7 @@ pub(super) fn build_key_handler(
                 // `Key::Character` arm's own command-chord guard — without
                 // this, Ctrl+Enter/Cmd+Enter would be swallowed here
                 // instead of reaching an ancestor `Shortcuts`.
-                if is_command_chord(modifiers) {
+                if modifiers.is_command() {
                     return KeyEventResult::Ignored;
                 }
                 // The label the key showed, read before the callback, which

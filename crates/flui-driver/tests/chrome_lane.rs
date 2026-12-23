@@ -286,11 +286,16 @@ fn a_screenshot_is_decoded_to_rgba_within_its_bounds() {
 
 const WINDOW: &str = "w1";
 
-/// The agent of a page with one 800 by 600 window at scale 1, whose journal shows every kind of
-/// input once it was asked for once.
+/// The agent of a page with one 800 by 600 window at scale 1, which is delivered nothing.
 fn page_agent() -> Script {
-    let mut reads = 0_u64;
-    Box::new(move |name, _| match name {
+    page_delivered(&[])
+}
+
+/// The agent of the same page, delivered `input`: a wait is satisfied when it names all of it, as
+/// the parts of its condition in order.
+fn page_delivered(input: &[Value]) -> Script {
+    let delivered = json!({ "all": input });
+    Box::new(move |name, params| match name {
         "window.placement" => Reply::Result(json!({
             "window": WINDOW,
             "size": { "width": 800.0, "height": 600.0 },
@@ -298,26 +303,21 @@ fn page_agent() -> Script {
             "visible": true,
             "focused": true,
         })),
-        "input.journal" => {
-            reads += 1;
-            if reads == 1 {
-                return Reply::Result(json!({ "entries": [] }));
-            }
-            let entry = |seq: u64, device: &str, kind: &str| json!({ "seq": seq, "device": device, "kind": kind, "time_us": seq });
-            Reply::Result(json!({ "entries": [
-                entry(1, "mouse", "pointer_down"), entry(2, "mouse", "pointer_up"),
-                entry(3, "keyboard", "key_down"), entry(4, "keyboard", "key_up"),
-                entry(5, "keyboard", "composition"),
-            ] }))
-        }
+        "input.journal" => Reply::Result(json!({ "entries": [] })),
+        "wait.until" => Reply::Result(json!({
+            "end": if params["condition"] == delivered { "satisfied" } else { "unsatisfied" },
+            "frames": 0,
+            "observation": { "revision": 1, "count": 0 },
+        })),
         _ => Reply::Result(json!({ "windows": [WINDOW] })),
     })
 }
 
-const METHODS: [&str; 3] = [
+const METHODS: [&str; 4] = [
     method::WindowList::NAME,
     method::WindowPlacement::NAME,
     method::InputJournal::NAME,
+    method::WaitUntil::NAME,
 ];
 
 fn attach(browser: &ScriptedBrowser) -> Driver {
@@ -368,7 +368,10 @@ fn press(at: LogicalPoint) -> ActionSequence {
 fn a_page_is_reached_through_its_export_and_driven_one_step_a_move() {
     let browser = ScriptedBrowser::start(
         &METHODS,
-        page_agent(),
+        page_delivered(&[
+            json!({ "input": { "kind": "pointer_down", "count": 1 } }),
+            json!({ "input": { "kind": "pointer_up", "count": 1 } }),
+        ]),
         Box::new(|method, params| {
             // The canvas sits 10 CSS pixels down the viewport, as under a page's header.
             if method == "script.callFunction"
@@ -439,7 +442,7 @@ fn a_page_is_reached_through_its_export_and_driven_one_step_a_move() {
 fn a_composition_goes_through_the_devtools_input_method() {
     let browser = ScriptedBrowser::start(
         &METHODS,
-        page_agent(),
+        page_delivered(&[json!({ "typed": 2 })]),
         Box::new(|_, _| BrowserReply::Played),
     )
     .expect("the stand-in binds");
@@ -461,7 +464,7 @@ fn a_composition_goes_through_the_devtools_input_method() {
         .perform(composition)
         .expect("the composition goes out");
     assert_eq!(outcome.via, InputPath::Os);
-    // The journal shows a composition, so the input ran; the run announced the keyboard.
+    // The app was delivered the text committed, and the run announced the keyboard.
     assert_eq!(outcome.effect.kind, EffectKind::Ran, "{outcome:?}");
     let announced = driver.take_announcements();
     assert!(

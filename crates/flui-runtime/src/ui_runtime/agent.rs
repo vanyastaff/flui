@@ -31,13 +31,13 @@ use flui_protocol::{
     act::Effect, act::EffectKind, act::EffectUnit, error::ErrorCode, error::ErrorObject,
     error::HandleKind, error::Retry, input::InputPath, locator::Ambiguity, locator::DerivedLocator,
     locator::LocateParams, locator::Locator, locator::Matches, locator::Pick,
-    locator::STRICT_CANDIDATES, locator::resolve_strict, session::ClientRole, snapshot::Snapshot,
-    snapshot::SnapshotReading, tree::ElementId, tree::ElementRef, tree::ReadQuery, tree::Tree,
+    locator::STRICT_CANDIDATES, locator::resolve_strict, session::ClientRole,
+    snapshot::DELTA_NODES, snapshot::SNAPSHOT_NODES, snapshot::Snapshot, snapshot::SnapshotReading,
+    snapshot::TreeSnapshot, tree::ElementId, tree::ElementRef, tree::ReadQuery, tree::Tree,
     tree::WindowId, wait::WaitOutcome, wire::ActionName,
 };
 use flui_semantics::{
-    FocusReading, Placement, SemanticsActionError, TreeSnapshot, WireActionError, WireLocateError,
-    WireReadError,
+    FocusReading, Placement, SemanticsActionError, WireActionError, WireLocateError, WireReadError,
 };
 use flui_view::__runtime::{AgentPort, LeaseId, Reply, WindowCall};
 use flui_view::dev_agent::{AgentWindow, WindowLease};
@@ -860,14 +860,6 @@ pub(super) fn send_reply<T>(
     }
 }
 
-/// The most entries one action's delta reports across appeared, gone and
-/// changed nodes; past it the delta says `truncated` and the caller reads the
-/// tree.
-const DELTA_CAP: usize = 256;
-
-/// The most nodes a full reading after an action reports.
-const READBACK_NODES: usize = 4096;
-
 /// The most readings one presentation owes at once: past it the oldest is
 /// answered as failed rather than kept for a frame that may never come (a
 /// hidden window runs none).
@@ -1339,8 +1331,8 @@ impl UiRuntime {
                     }),
                     collecting: Weak::new(),
                     issued: Rc::default(),
-                    journal: super::agent_journal::InputJournal::default(),
                     trail: follow(state, trail),
+                    journal: super::agent_journal::InputJournal::since(state.written.so_far()),
                     log: super::agent_log::WindowLog::default(),
                     leases: RefCell::default(),
                 }
@@ -1487,11 +1479,11 @@ impl UiRuntime {
             let asked = snapshot;
             let reading = match (snapshot, before, &now) {
                 (Snapshot::Delta, Some(before), Some(Ok(now))) => Some(SnapshotReading::Delta(
-                    before.delta_to(now, false, DELTA_CAP),
+                    before.delta_to(now, false, DELTA_NODES),
                 )),
                 (Snapshot::Full, ..) => {
                     let mut query = ReadQuery::new();
-                    query.max_nodes = Some(READBACK_NODES);
+                    query.max_nodes = Some(SNAPSHOT_NODES);
                     state
                         .pipeline()
                         .with(|pipeline| {

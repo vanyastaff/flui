@@ -23,9 +23,9 @@ use flui_foundation::geometry::{Bounds, Point};
 use flui_foundation::panic::FirstPanic;
 use flui_platform::text::store::{
     CommitGate, Composition, CompositionEnd, EditCommand, LockGrant, LockKind, LockOutcome,
-    LockTiming, OwnerCalls, PointMode, PressTarget, RangeRect, Selection, SelectionUi, TextChange,
-    TextStore, TextStoreChange, TextStoreEdit, TextStoreError, TextStoreHost, TextStoreHostError,
-    TextStoreObserver, TextStoreRead, TextStoreStatus,
+    LockTiming, OwnerCalls, PointMode, PressTarget, RangeRect, Selection, SelectionUi, StandIn,
+    TextChange, TextStore, TextStoreChange, TextStoreEdit, TextStoreError, TextStoreHost,
+    TextStoreHostError, TextStoreObserver, TextStoreRead, TextStoreStatus,
     utf16::{Utf16Offset, Utf16Range},
 };
 
@@ -47,7 +47,7 @@ pub(crate) struct StoreJournal {
     keys: IdMint<NonZeroU64>,
     /// The store the presentation last focused, and the journaled store the
     /// host serves in its place.
-    focused: RefCell<Option<Focused>>,
+    focused: StandIn<JournaledStore>,
 }
 
 /// A window's store host whose stores journal to the window's stream.
@@ -55,14 +55,6 @@ pub(crate) struct JournaledHost {
     inner: Rc<dyn TextStoreHost>,
     journal: Journal,
     state: Rc<StoreJournal>,
-}
-
-/// A store the presentation focused and the journaled store served for it.
-/// The presentation's store is held strongly, so it cannot be freed and
-/// another allocated at its address while the pair stands.
-struct Focused {
-    presented: Rc<dyn TextStore>,
-    served: Rc<JournaledStore>,
 }
 
 impl JournaledHost {
@@ -93,10 +85,8 @@ impl JournaledHost {
         store: &Rc<dyn TextStore>,
         failure: &mut FirstPanic,
     ) -> Option<Rc<JournaledStore>> {
-        if let Some(focused) = &*self.state.focused.borrow()
-            && Rc::ptr_eq(&focused.presented, store)
-        {
-            return Some(Rc::clone(&focused.served));
+        if let Some(journaled) = self.state.focused.of(store) {
+            return Some(journaled);
         }
         let Ok(raw) = self.state.keys.next() else {
             tracing::error!(
@@ -131,7 +121,7 @@ impl TextStoreHost for JournaledHost {
         let mut failure = FirstPanic::new();
         let (pair, served): (_, Option<Rc<dyn TextStore>>) = match store {
             None => {
-                if self.state.focused.borrow().is_some() {
+                if self.state.focused.is_focused() {
                     failure.contain(|| self.journal.record(Captured::StoreFocus(None)));
                 }
                 (None, None)
@@ -139,18 +129,14 @@ impl TextStoreHost for JournaledHost {
             Some(store) => match self.journaled(&store, &mut failure) {
                 Some(journaled) => {
                     let served: Rc<dyn TextStore> = journaled.clone();
-                    let focused = Focused {
-                        presented: store,
-                        served: journaled,
-                    };
-                    (Some(focused), Some(served))
+                    (Some((store, journaled)), Some(served))
                 }
                 None => (None, Some(store)),
             },
         };
         // The previous pair is let go outside the borrow, and the host is
         // told with none held: it may reach application code.
-        let replaced = self.state.focused.replace(pair);
+        let replaced = self.state.focused.focus(pair);
         failure.contain(|| drop(replaced));
         self.inner.focus_store(served);
         failure.resume();
@@ -160,22 +146,15 @@ impl TextStoreHost for JournaledHost {
         &self,
         store: &Rc<dyn TextStore>,
     ) -> Result<CompositionEnd, TextStoreHostError> {
-        let served: Rc<dyn TextStore> = match &*self.state.focused.borrow() {
-            Some(focused) if Rc::ptr_eq(&focused.presented, store) => {
-                Rc::clone(&focused.served) as Rc<dyn TextStore>
-            }
-            _ => Rc::clone(store),
-        };
+        let served = self.state.focused.serving(store);
         self.inner.complete_composition(&served)
     }
 
+    // `commits_through` stays the store itself: the journal holds what the platform does to a
+    // field, and a commit the presentation makes in place is the presentation's own.
+
     fn show_keyboard(&self, store: &Rc<dyn TextStore>) {
-        let served: Rc<dyn TextStore> = match &*self.state.focused.borrow() {
-            Some(focused) if Rc::ptr_eq(&focused.presented, store) => {
-                Rc::clone(&focused.served) as Rc<dyn TextStore>
-            }
-            _ => Rc::clone(store),
-        };
+        let served = self.state.focused.serving(store);
         self.inner.show_keyboard(&served);
     }
 

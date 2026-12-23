@@ -24,7 +24,7 @@
 //!   actions it requests into handler invocations.
 //! - [`SemanticsAction`] and [`ActionCall`]: the AccessKit-aligned action
 //!   vocabulary, and one action fused with exactly its payload.
-//! - [`TreeSnapshot`] and [`WaitFacts`]: the in-process read of the published
+//! - [`Watch`] and [`Placement`]: the in-process read of the published
 //!   tree for ADR-0080 agents.
 //! - [`platform`]: the contract a platform accessibility adapter implements.
 //!
@@ -82,8 +82,8 @@ pub use action::{
     SemanticsAction, SemanticsActionHandler, SemanticsActionRequest, TextSelection, UnroutedAction,
 };
 pub use agent::{
-    ActionabilityReading, EventSet, FocusReading, Placement, TreeSnapshot, WaitFacts, Watch,
-    WireActionError, WireLocateError, WireReadError, counts_frames, element_id_of,
+    ActionabilityReading, EventSet, FocusReading, InputCounts, Placement, WaitFacts, Watch,
+    WireActionError, WireLocateError, WireReadError, awaits_input, counts_frames, element_id_of,
 };
 pub use announce::{AnnounceError, Announcements, Announcer};
 pub use applicability::RoleAttribute;

@@ -13,12 +13,13 @@
 
 use std::time::Duration;
 
+use flui_foundation::geometry::DevicePixelRatio;
 use flui_foundation::panic::FirstPanic;
 use flui_protocol::{
     tree::WindowId, wait::ClearedBy, wait::Condition, wait::SettleScope, wait::UnsettledCause,
     wait::WaitEnd, wait::WaitOutcome, wait::WaitParams,
 };
-use flui_semantics::{EventSet, Placement, WaitFacts, Watch, counts_frames};
+use flui_semantics::{EventSet, Placement, WaitFacts, Watch, awaits_input, counts_frames};
 use web_time::Instant;
 
 use flui_view::__runtime::LeaseId;
@@ -64,9 +65,27 @@ impl PendingWait {
         self.reply.is_awaited()
     }
 
-    /// The window closed before the wait ended.
-    pub(crate) fn abandon(self) {
-        send_reply(&self.reply, None, Err(AgentError::PresentationGone));
+    /// The window of `state` closed before the wait ended: satisfied where the last the window
+    /// said and took makes the condition hold (its `window.closed`, the input that closed it), and
+    /// `gone` where it does not. The tree is not read again: what a condition names is gone with it.
+    pub(crate) fn abandon(mut self, state: &PresentationState) {
+        let window = super::agent::window_of(state.id());
+        let facts = WaitFacts {
+            frames: self.frames,
+            settled: false,
+            events: self.events,
+            input: super::agent_journal::counts(state),
+        };
+        let placement = Placement::new(DevicePixelRatio::ONE, window);
+        let answer = if self.watch.holds(None, facts, placement) {
+            let mut outcome = WaitOutcome::default();
+            outcome.end = WaitEnd::Satisfied;
+            outcome.frames = self.frames;
+            Ok(outcome)
+        } else {
+            Err(AgentError::PresentationGone)
+        };
+        send_reply(&self.reply, None, answer);
     }
 
     /// The lease it was asked through ended before the wait did.
@@ -262,6 +281,7 @@ impl UiRuntime {
             frames: wait.frames,
             settled,
             events: wait.events,
+            input: super::agent_journal::counts(state),
         };
         let holds = state.pipeline().with(|pipeline| {
             let placement = Placement::new(pipeline.device_pixel_ratio(), window);
@@ -292,8 +312,12 @@ impl UiRuntime {
                     unsettled.due_by(now).filter(in_window).cloned().collect(),
                 )
             // A wait that counts frames is changed by the frames the agent asks for it, which
-            // keep nothing else unsettled: it is never idle.
-            } else if idle && !counts_frames(wait.watch.condition()) {
+            // keep nothing else unsettled, and one for input by what another program sends: neither
+            // is ever idle.
+            } else if idle
+                && !counts_frames(wait.watch.condition())
+                && !awaits_input(wait.watch.condition())
+            {
                 (
                     WaitEnd::Idle,
                     unsettled.causes().filter(in_window).cloned().collect(),

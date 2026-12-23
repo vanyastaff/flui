@@ -101,8 +101,8 @@ payload passes over it. A page's script takes strings, so there the frame is its
 no binary frame either.
 
 ```text
-→ {"hello":{"token":"…","protocol":"0.61","client":"flui-driver/0.1.0"}}
-← {"hello":{"protocol":"0.61","epoch":"3k7f2m9","run_tag":"1","app":{…},"capabilities":{…}}}
+→ {"hello":{"token":"…","protocol":"0.62","client":"flui-driver/0.1.0"}}
+← {"hello":{"protocol":"0.62","epoch":"3k7f2m9","run_tag":"1","app":{…},"capabilities":{…}}}
 → {"id":7,"epoch":"3k7f2m9","method":"element.locate","params":{…}}   (another run answers `stale`)
 ← {"id":7,"result":{…}}            | {"id":7,"error":{"code":…,"message":…,"retry":…,"effect":…}}
 ← {"event":"window.frame","params":{…}}   (only after events.subscribe)
@@ -295,9 +295,11 @@ or cancels them when that lease ends (the connection closes or the window does, 
 A bounded ring per window (default 4096 entries) of delivered input, written by an input tap
 (ADR-0215 `InputTap`) the agent installs. Each entry holds sequence, device class, kind, logical
 position, timestamp and whether the driver injected it. `input.journal{since}` and `input.entry_added` events
-read it. OS-path actions observe through it (R13): after `os.perform_actions`, the driver waits up to the
-action timeout for journal entries matching kind, device and position (within one device pixel
-after the mapping in "Coordinates"). Match is `ran`; no match is `may_have_run` with what was seen.
+read it, and `input.journal` counts every input of each kind the platform ever delivered to the
+window and the text it typed there, in UTF-16 code units, the text it writes into a field itself
+included. OS-path actions observe through those counts (R13): the driver reads them before the first
+event and has the app hold a `wait.until` over `Condition::Input` and `Condition::Typed` until each
+has grown by what was sent. All of it is `ran`; less is `may_have_run` with what arrived.
 Gesture-arena `Decision` rows from the same tap feed the inspector timeline.
 
 ### Trees

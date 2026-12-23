@@ -5,11 +5,19 @@
 use std::time::Duration;
 
 use flui_foundation::{ManualClock, MonotonicClock as _};
+use flui_platform::input::keyboard::{Code, Key, KeyEvent, KeyPress, KeyState, NamedKey};
+use flui_platform::{EventTime, PlatformInput};
 use flui_protocol::method;
 use flui_protocol::{
-    error::ErrorCode, error::HandleKind, error::Retry, input::TapParams, locator::Locator,
-    locator::Target, tree::ElementRef, tree::WindowId, wait::ClearedBy, wait::Condition,
-    wait::SettleScope, wait::UnsettledReason, wait::WaitEnd, wait::WaitOutcome, wait::WaitParams,
+    error::ErrorCode,
+    error::HandleKind,
+    error::Retry,
+    events::EventFilter,
+    events::EventName,
+    input::{InputCount, InputKind, TapParams},
+    locator::{Locator, Target},
+    tree::{ElementRef, WindowId},
+    wait::{ClearedBy, Condition, SettleScope, UnsettledReason, WaitEnd, WaitOutcome, WaitParams},
     wire::ActionName,
 };
 
@@ -299,6 +307,63 @@ fn a_wait_nobody_takes_any_more_gives_up_its_place() {
         1,
         "only the wait someone takes is still parked"
     );
+}
+
+/// A wait the close itself satisfies is: on the window's last event, or on the input that closed
+/// it. One for an element is not, though the element went with its window.
+#[test]
+fn a_wait_ends_satisfied_by_the_close_it_held_out_for() {
+    let closed = || Condition::Event(EventFilter::new(EventName::WindowClosed));
+    let press = || Condition::Input(InputCount::new(InputKind::KeyDown, 1));
+    let rows = [
+        (closed(), true),
+        (press(), true),
+        (Condition::Any(vec![Condition::Frames(5), press()]), true),
+        (Condition::All(vec![closed(), press()]), true),
+        (Condition::All(vec![closed(), Condition::Settled]), false),
+        (Condition::All(vec![closed(), Condition::Frames(5)]), false),
+        (Condition::Gone(Locator::default()), false),
+        (
+            Condition::Input(InputCount::new(InputKind::KeyDown, 2)),
+            false,
+        ),
+    ];
+    for (condition, satisfied) in rows {
+        let mut ui_runtime = UiRuntime::for_test();
+        let second = ui_runtime.install_second_presentation_for_test();
+        let window = ui_runtime
+            .leased_window(second)
+            .expect("the ui_runtime hosts the second presentation");
+        let mut reply = window
+            .call::<method::WaitUntil>(WaitParams::new(window.id(), condition.clone()))
+            .expect("the inbox has room");
+        let _report = ui_runtime.drain_commands();
+        assert!(reply.try_take().is_none(), "{condition:?} is parked");
+        // Keys go to the window that last gained focus.
+        ui_runtime.notify_presentation_focus_gained(second);
+        let escape = KeyEvent::new(
+            KeyState::Down(KeyPress::First),
+            Key::Named(NamedKey::Escape),
+            Code::Escape,
+            EventTime::from_nanos(1),
+        );
+        ui_runtime.enter(|ui_runtime| {
+            ui_runtime.handle_input_addressed(second, PlatformInput::Keyboard(escape))
+        });
+
+        assert!(ui_runtime.close_presentation_entered(second));
+        let answer = reply.try_take().expect("closing answered what it held");
+        match answer {
+            Ok(outcome) => {
+                assert!(satisfied, "{condition:?}: {outcome:?}");
+                assert_eq!(outcome.end, WaitEnd::Satisfied, "{condition:?}");
+            }
+            Err(error) => {
+                assert!(!satisfied, "{condition:?}: {error:?}");
+                assert_eq!(error.code, ErrorCode::Gone, "{condition:?}");
+            }
+        }
+    }
 }
 
 #[test]
