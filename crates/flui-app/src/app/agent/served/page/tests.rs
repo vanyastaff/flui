@@ -17,7 +17,7 @@ use flui_foundation::testing::CountingWaker;
 use flui_foundation::{ManualClock, MonotonicClock};
 use flui_protocol::framing::{BlobId, Frame, MAX_PAYLOAD};
 use flui_protocol::session::{AppDescription, Epoch, RunTag};
-use flui_protocol::version::PROTOCOL_VERSION;
+use flui_protocol::version::{PROTOCOL_VERSION, ProtocolVersion};
 use flui_runtime::agent::{Limits, Service, ServiceConfig};
 use flui_runtime::snapshot::{WindowSnapshotFormat, WindowSnapshotPixels};
 use flui_testing::host::{HeadlessDevAgent, HeadlessHost, HeadlessWindow};
@@ -347,6 +347,7 @@ fn a_page_conversation_ends_when_its_script_stops_listening_or_no_timer_keeps_it
 #[test]
 fn a_page_conversation_keeps_its_session_deadline_through_the_timer() {
     const HANDSHAKE: Duration = Duration::from_millis(20);
+    const EARLY: Duration = Duration::from_millis(1);
     let (service, gone) = service(Limits {
         handshake_timeout: HANDSHAKE,
         ..Limits::default()
@@ -366,9 +367,7 @@ fn a_page_conversation_keeps_its_session_deadline_through_the_timer() {
     );
     assert!(!connection.poll(), "it waits for the hello");
 
-    connection
-        .clock
-        .advance(HANDSHAKE - Duration::from_millis(1));
+    connection.clock.advance(HANDSHAKE.saturating_sub(EARLY));
     connection.conversation.wake();
     assert!(
         !connection.poll(),
@@ -380,19 +379,63 @@ fn a_page_conversation_keeps_its_session_deadline_through_the_timer() {
         "the timer is asked for the same end again"
     );
 
-    connection.clock.advance(Duration::from_millis(1));
+    connection.clock.advance(EARLY);
     // What the timer does when the deadline passes.
     let woken = connection.wakes.count();
     connection.conversation.wake();
     assert!(
         connection.wakes.count() > woken,
-        "the timer's wake reaches the task"
+        "a wake reaches the task's waker"
     );
     assert!(connection.poll(), "the handshake timed out");
     assert!(connection.script.ended.get());
     assert!(
         connection.script.lines.borrow().is_empty(),
         "closed without a word"
+    );
+    assert_eq!(gone.load(Ordering::SeqCst), 0, "no driver was admitted");
+}
+
+/// A refused hello lingers from the time the script sent it, on the conversation's clock: the
+/// timer is asked to wake after that time, and once woken there the conversation closes with the
+/// refusal as its one line.
+#[test]
+fn a_refused_page_conversation_lingers_from_the_line_it_refused() {
+    let (service, gone) = service(Limits::default());
+    let mut connection = Connection::accept(&service);
+    // The hello comes a second after the accept, inside the handshake.
+    connection.clock.advance(Duration::from_secs(1));
+    let sent = connection.clock.now();
+    let newer = ProtocolVersion::new(PROTOCOL_VERSION.major, PROTOCOL_VERSION.minor + 1);
+    connection.send(&json!({
+        "hello": { "token": TOKEN, "protocol": newer.to_string(), "client": "page" }
+    }));
+    assert!(!connection.poll(), "the refusal lingers");
+    {
+        let lines = connection.script.lines.borrow();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0]["error"]["code"], "version", "{}", lines[0]);
+    }
+    let deadline = connection
+        .script
+        .deadline
+        .get()
+        .expect("the linger's end is kept");
+    assert!(
+        deadline > sent,
+        "the linger counts from the time the hello came"
+    );
+
+    connection
+        .clock
+        .advance(deadline.saturating_duration_since(sent));
+    connection.conversation.wake();
+    assert!(connection.poll(), "the linger ended");
+    assert!(connection.script.ended.get());
+    assert_eq!(
+        connection.script.lines.borrow().len(),
+        1,
+        "the refusal is its one line"
     );
     assert_eq!(gone.load(Ordering::SeqCst), 0, "no driver was admitted");
 }
