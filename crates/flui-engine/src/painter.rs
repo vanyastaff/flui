@@ -918,6 +918,7 @@ impl FramePainter {
         self.finish_current_segment();
         self.glyph_atlas.flush_uploads();
         let mut items: Vec<DrawItem> = std::mem::take(&mut self.draw_order);
+        self.segment_pool.join_runs(&mut items);
 
         self.resources.uniform_pool_mut().begin_batch();
         let partial_rects = std::mem::take(&mut self.partial_rects);

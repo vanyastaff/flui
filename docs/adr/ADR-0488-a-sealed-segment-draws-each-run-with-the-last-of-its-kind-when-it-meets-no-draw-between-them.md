@@ -64,8 +64,11 @@ one of its kind, the instances of a kind stay in recorded order: joining extends
 removes a run, and nothing in an arena moves. Option 3 may find a batch fewer for a kind whose
 first run could wait for a later one. That is a constant for a segment, not a cost of each row.
 
-**The step.** `SegmentPool::seal` runs `RunOrder::join` (`record/run_order.rs`) over a segment
-whose recording is over. A run joins the last run of its kind when:
+**The step.** When the frame is recorded, `SegmentPool::join_runs` runs `RunOrder::join`
+(`record/run_order.rs`) over each of its segments, those of nested groups and surfaces included. A
+segment is not joined where it is sealed: a list that faults later takes the segment it began in
+back and cuts it to the runs it held there (ADR-0463 §1), which a join would have merged. A run
+joins the last run of its kind when:
 
 - both are under the same clip chain and the second's instances follow the first's;
 - both composite source-over, with no filter of an image's own, so that a run drawn in a pass of
@@ -96,7 +99,7 @@ state covers them (`TessellatedBatch::runs_on_into`), the rule the recorder merg
 - Good, because the list above takes 8 draws with a picture and an icon in every row, 3 with a
   picture alone, and as many with more rows until the walk reaches its bound.
 - Good, because a segment's boxes have one source for layers and for ordering.
-- Bad, because sealing a segment with a repeated kind reads every instance: 0.12 ms for 20 200
+- Bad, because joining a segment with a repeated kind reads every instance: 0.12 ms for 20 200
   glyphs in 400 runs, and 0.7 ms for a page of 8000 runs, on one x86-64 core at `opt-level` 3.
   A pile in which every run lies inside the reach of the blocks it is compared with takes 1.9 ms
   for 8000.
@@ -114,6 +117,8 @@ state covers them (`TessellatedBatch::runs_on_into`), the rule the recorder merg
 - `a_scissor_bounds_what_a_draw_meets`, `a_run_of_unknown_reach_meets_every_other`,
   `a_run_joins_one_of_its_own_clip_and_blend` and `a_long_page_joins_within_the_bound`
   (`record/run_order.rs`) hold the rules above one at a time.
+- `runs_drawn_together_come_back_apart_from_a_rewind` (`src/painter/tests/chunk_scope.rs`) holds
+  that a list's fault finds the runs as they were recorded.
 - `rows_of_mixed_content_draw_each_kind_once` (`src/tests/run_order_readback.rs`) and the perf
   scenario `mixed_list_frame` count the draws.
 - `hundred_material_cards_draw_in_four_calls_without_tessellation`
