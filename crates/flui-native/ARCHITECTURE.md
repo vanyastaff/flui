@@ -6120,9 +6120,11 @@ target's `Drop` does. A source that serves longer says so
 returns, and the operation ends, with the drop's effect, on a thread of its own
 once the target concluded the drop and the last read let go of the object. For
 any other source `Drop` waits for the requests made from inside its event, at
-most `host::TRANSFER_TIMEOUT`, in `CoWaitForMultipleHandles` with the thread's
-messages dispatched and under the owner window's modal pacing (next), so windows
-keep drawing; a request made later is served as long as the source still
+most `host::TRANSFER_TIMEOUT`, running the thread's messages itself
+(`owner::windows::deadline_wait::wait_running_messages`) under the owner window's
+modal pacing (next), so windows keep drawing. COM's own wait,
+`CoWaitForMultipleHandles`, leaves posted messages and timers waiting until it
+ends, whatever its flags. A request made later is served as long as the source still
 answers. `drag::windows::foreign::tests` run both kinds of source from a thread
 of their own, and `a_drop_waits_for_the_data_another_thread_serves` the drop on
 a real window; a source in another process is owed

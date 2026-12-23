@@ -205,7 +205,7 @@ fn a_source_that_outlives_its_drag_is_told_when_the_drop_is_done() {
     let answered = answer(ask(&transfer, offer));
     assert!(is_text(&answered), "{answered:?}");
     transfer.conclude_drop(offer);
-    thread.source.wait_for("released");
+    thread.source.run_until("released");
     assert_eq!(
         thread.source.log(),
         [
@@ -227,7 +227,7 @@ fn a_source_that_ends_with_its_drag_starts_no_operation() {
     transfer.settle_drop(offer, DROPEFFECT_MOVE);
     thread.let_go();
     transfer.conclude_drop(offer);
-    thread.source.wait_for("released");
+    thread.source.run_until("released");
     assert_eq!(thread.source.log(), ["released"]);
 }
 

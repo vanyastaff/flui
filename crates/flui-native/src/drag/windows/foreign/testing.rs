@@ -17,7 +17,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use super::ForeignObject;
 use crate::owner::windows::com_apartment::ComApartment;
-use crate::owner::windows::deadline_wait::timeout_milliseconds;
+use crate::owner::windows::control::wake::OwnerWake;
+use crate::owner::windows::deadline_wait::{timeout_milliseconds, wait_running_messages};
 
 /// What a [`SourceThread`]'s object serves as text.
 pub(in crate::drag::windows) const TEXT: &str = "served elsewhere";
@@ -81,6 +82,22 @@ impl Source {
             Instant::now() + PATIENCE,
         );
         assert_eq!(waited, WaitEnd::Woken, "never {what}: {:?}", asked.log);
+    }
+
+    /// [`Self::wait_for`], with the calling thread running its messages
+    /// meanwhile, as the owner's loop does: what an apartment entered into COM's
+    /// table is let go of there.
+    pub(in crate::drag::windows) fn run_until(&self, what: &str) {
+        let never = OwnerWake::try_new().expect("an event");
+        let until = Instant::now() + PATIENCE;
+        while !self.log().iter().any(|entry| entry == what) {
+            let ran = wait_running_messages(never.handle(), Duration::from_millis(10));
+            assert!(
+                ran || Instant::now() < until,
+                "never {what}: {:?}",
+                self.log()
+            );
+        }
     }
 
     /// One fetch, on the source's thread: `true` when it is served, `false`

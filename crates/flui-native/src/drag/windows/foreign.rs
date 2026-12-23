@@ -14,7 +14,7 @@
 //! `IDataObjectAsyncCapability` keeps it for longer: `Drop` starts an operation
 //! ([`ForeignObject::start_operation`]) that ends when the last read has let go
 //! of the object. For any other the drop waits for the reads it was asked for
-//! ([`ForeignReads::wait`]), its thread dispatching messages meanwhile.
+//! ([`ForeignReads::wait`]), its thread running messages meanwhile.
 
 use std::num::NonZeroU64;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
@@ -31,10 +31,9 @@ use windows::Win32::{
     Foundation::{E_POINTER, HANDLE, RPC_E_CALL_REJECTED, RPC_E_SERVERCALL_RETRYLATER, S_OK},
     System::{
         Com::{
-            CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, COWAIT_DISPATCH_WINDOW_MESSAGES,
-            CoCancelCall, CoCreateInstance, CoDisableCallCancellation, CoEnableCallCancellation,
-            CoInitializeEx, CoUninitialize, CoWaitForMultipleHandles, IClientSecurity, IDataObject,
-            IGlobalInterfaceTable,
+            CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCancelCall, CoCreateInstance,
+            CoDisableCallCancellation, CoEnableCallCancellation, CoInitializeEx, CoUninitialize,
+            IClientSecurity, IDataObject, IGlobalInterfaceTable,
         },
         Ole::DROPEFFECT,
         Threading::{CreateEventW, GetCurrentThreadId, SetEvent},
@@ -47,7 +46,7 @@ use super::crossing::NativeFormat;
 use super::{Medium, decoded};
 use crate::drag::reads::{self, After, ReadSource, Reads};
 use crate::host::TRANSFER_TIMEOUT;
-use crate::owner::windows::deadline_wait::timeout_milliseconds;
+use crate::owner::windows::deadline_wait::wait_running_messages;
 
 #[cfg(test)]
 pub(super) mod testing;
@@ -289,31 +288,17 @@ impl ForeignReads {
     }
 
     /// Wait until every request for `offer` is answered, for as long as one may
-    /// take, dispatching the calling thread's messages and the calls made to
-    /// its objects meanwhile. They may run any code of the application, so the
+    /// take, running the calling thread's messages and the calls made to its
+    /// objects meanwhile. They may run any code of the application, so the
     /// caller holds no borrow.
     pub(super) fn wait(&self, offer: DataTransferId) {
         let until = Instant::now() + TRANSFER_TIMEOUT;
         let Some(settled) = self.settled_event() else {
             return;
         };
-        while self.owes(offer) {
-            let left = until.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                break;
-            }
-            // SAFETY: the one handle is an event `self` owns, live for the
-            // call, which runs on a thread of a single-threaded apartment.
-            let waited = unsafe {
-                CoWaitForMultipleHandles(
-                    COWAIT_DISPATCH_WINDOW_MESSAGES.0.cast_unsigned(),
-                    timeout_milliseconds(left),
-                    &[settled],
-                )
-            };
-            if waited.is_err() {
-                break;
-            }
+        while self.owes(offer)
+            && wait_running_messages(settled, until.saturating_duration_since(Instant::now()))
+        {
         }
         // A drop taken while an earlier one waited took that one's signals
         // too: it looks again.

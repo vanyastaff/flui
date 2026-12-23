@@ -22,7 +22,10 @@ use windows::Win32::{
         CreateWaitableTimerExW, INFINITE, SYNCHRONIZATION_SYNCHRONIZE, SetWaitableTimer,
         TIMER_MODIFY_STATE,
     },
-    UI::WindowsAndMessaging::{MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, QS_ALLINPUT},
+    UI::WindowsAndMessaging::{
+        DispatchMessageW, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_REMOVE,
+        PeekMessageW, PostQuitMessage, QS_ALLINPUT, TranslateMessage, WM_QUIT,
+    },
 };
 use windows::core::PCWSTR;
 
@@ -132,6 +135,45 @@ fn wait_for(handles: &[HANDLE], milliseconds: u32) -> windows::core::Result<Woke
     woken(outcome, handles.len())
 }
 
+/// One step of a wait for `signal` inside a call the thread cannot return from
+/// yet: sleep until it is set, a message comes or `timeout` ends, and run the
+/// message as the thread's loop would, a call to one of its COM objects
+/// included. It may run any code of the application, so the caller holds no
+/// borrow, and looks at what it waits for after each step. `false` when there
+/// is nothing left to wait for: the time is up, the wait failed, or the thread
+/// was asked to quit, which is left for its loop to see.
+///
+/// `CoWaitForMultipleHandles` does not do this: it leaves posted messages and
+/// timers waiting until it ends, whatever its flags.
+pub(crate) fn wait_running_messages(signal: HANDLE, timeout: Duration) -> bool {
+    if timeout.is_zero() {
+        return false;
+    }
+    match wait_for(&[signal], timeout_milliseconds(timeout)) {
+        Ok(Woken::Owner) => return true,
+        Ok(Woken::Message) => {}
+        Ok(Woken::Deadline) => return false,
+        Err(error) => {
+            tracing::warn!(%error, "a wait inside a call of the owner thread ended early");
+            return false;
+        }
+    }
+    let mut message = MSG::default();
+    // SAFETY: `message` is a live local the peek fills before it is dispatched,
+    // on the thread that took it; no pointer into it outlives a call.
+    unsafe {
+        if PeekMessageW(&raw mut message, None, 0, 0, PM_REMOVE).as_bool() {
+            if message.message == WM_QUIT {
+                PostQuitMessage(message.wParam.0 as i32);
+                return false;
+            }
+            let _ = TranslateMessage(&raw const message);
+            DispatchMessageW(&raw const message);
+        }
+    }
+    true
+}
+
 /// What `outcome` says of a wait on `handles` handles: the index of the one
 /// that ended it, their number for a message, or the timeout.
 fn woken(outcome: WAIT_EVENT, handles: usize) -> windows::core::Result<Woken> {
@@ -163,16 +205,21 @@ pub(crate) fn timeout_milliseconds(duration: Duration) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
-    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
     use windows::Win32::System::Threading::{GetCurrentThreadId, INFINITE, SetEvent};
     use windows::Win32::UI::WindowsAndMessaging::{
-        MSG, PM_NOREMOVE, PM_REMOVE, PeekMessageW, PostThreadMessageW, WM_APP,
+        CreateWindowExW, DestroyWindow, HWND_MESSAGE, IsWindow, MSG, PM_NOREMOVE, PM_REMOVE,
+        PeekMessageW, PostMessageW, PostQuitMessage, PostThreadMessageW, SMTO_NORMAL,
+        SendMessageTimeoutW, SetTimer, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_QUIT,
     };
 
+    use windows::core::w;
+
+    use super::super::com_apartment::ComApartment;
     use super::super::control::wake::OwnerWake;
-    use super::{DeadlineWait, Woken, timeout_milliseconds};
+    use super::{DeadlineWait, Woken, timeout_milliseconds, wait_running_messages};
 
     /// The waits a host may have: with its timer, and with the timeout alone.
     fn waits() -> [(&'static str, DeadlineWait); 2] {
@@ -288,6 +335,106 @@ mod tests {
             web_time::Instant::now() + Duration::from_millis(5) >= later,
             "the earlier deadline's timer ended the wait"
         );
+    }
+
+    /// A wait inside a call runs what the thread's loop would: a message another
+    /// thread sends and waits on, a posted one and a timer's. A request to quit
+    /// ends it and stays for the loop, as the time does.
+    ///
+    /// Red-check: wait for the signal alone, and none of them is served.
+    #[test]
+    fn a_wait_inside_a_call_runs_the_threads_messages() {
+        let _apartment = ComApartment::enter().expect("an apartment");
+        let wake = OwnerWake::try_new().expect("a wake event");
+        let ends = |window: HWND| {
+            let until = Instant::now() + Duration::from_secs(5);
+            // SAFETY: asks about a window by its handle, which may be gone.
+            while unsafe { IsWindow(Some(window)) }.as_bool() {
+                let left = until.saturating_duration_since(Instant::now());
+                assert!(wait_running_messages(wake.handle(), left), "never served");
+            }
+        };
+
+        let window = message_window();
+        let sent = window.0 as usize;
+        let sender = std::thread::spawn(move || {
+            // SAFETY: the message carries no pointer, and the wait for its
+            // answer is bounded.
+            unsafe {
+                SendMessageTimeoutW(
+                    HWND(sent as *mut _),
+                    WM_CLOSE,
+                    WPARAM(0),
+                    LPARAM(0),
+                    SMTO_NORMAL,
+                    5_000,
+                    None,
+                )
+            }
+            .0
+        });
+        ends(window);
+        assert_ne!(sender.join().expect("the sender"), 0, "answered in time");
+
+        let window = message_window();
+        // SAFETY: a message without pointers, to a window of this thread.
+        unsafe { PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0)) }.expect("posted");
+        ends(window);
+
+        let window = message_window();
+        // SAFETY: the procedure is a function of this module, called on this
+        // thread with the window's handle.
+        assert_ne!(unsafe { SetTimer(Some(window), 1, 10, Some(close)) }, 0);
+        ends(window);
+
+        // SAFETY: the event is `wake`'s, live for the call.
+        unsafe { SetEvent(wake.handle()) }.expect("the event is set");
+        assert!(wait_running_messages(wake.handle(), Duration::from_secs(5)));
+        assert!(!wait_running_messages(
+            wake.handle(),
+            Duration::from_millis(5)
+        ));
+        assert!(!wait_running_messages(wake.handle(), Duration::ZERO));
+
+        // SAFETY: asks this thread's own loop to end.
+        unsafe { PostQuitMessage(7) };
+        assert!(!wait_running_messages(
+            wake.handle(),
+            Duration::from_secs(5)
+        ));
+        let mut msg = MSG::default();
+        // SAFETY: `msg` is a live local the call fills.
+        assert!(unsafe { PeekMessageW(&raw mut msg, None, 0, 0, PM_REMOVE) }.as_bool());
+        assert_eq!((msg.message, msg.wParam.0), (WM_QUIT, 7));
+    }
+
+    /// A message-only window of a class the system registers, which `WM_CLOSE`
+    /// destroys.
+    fn message_window() -> HWND {
+        // SAFETY: literals for the strings and no parameter.
+        unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                w!(""),
+                WINDOW_STYLE(0),
+                0,
+                0,
+                0,
+                0,
+                Some(HWND_MESSAGE),
+                None,
+                None,
+                None,
+            )
+        }
+        .expect("a window")
+    }
+
+    /// A timer that destroys its window.
+    extern "system" fn close(window: HWND, _: u32, _: usize, _: u32) {
+        // SAFETY: the window is this thread's own.
+        let _ = unsafe { DestroyWindow(window) };
     }
 
     #[test]
