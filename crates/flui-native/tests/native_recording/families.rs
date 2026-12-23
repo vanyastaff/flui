@@ -60,6 +60,10 @@ pub(super) const FAMILY_RECORDINGS: [(&str, &str); 9] = [
         "wayland_scripted_keys",
         include_str!("wayland_scripted_keys.jsonl"),
     ),
+    (
+        "win32_microsoft_ime_japanese",
+        include_str!("win32_microsoft_ime_japanese.jsonl"),
+    ),
     ("x11_ibus_pinyin", include_str!("x11_ibus_pinyin.jsonl")),
     ("x11_fcitx5_pinyin", include_str!("x11_fcitx5_pinyin.jsonl")),
 ];
@@ -536,14 +540,15 @@ fn key_recordings_replay_on_the_headless_host() {
     }
 }
 
-/// What the real IBus and Fcitx5 did as "nihao" was typed into two fields of an
-/// application on X11 replays on a headless window: each lock of each store
-/// answers as it did there, and the fields hold what the person saw. What was
-/// composed as the first field was left stays in it, once.
+/// What a real input method did as a person wrote into two fields of an application replays on a
+/// headless window: IBus and Fcitx5 with "nihao" on X11, Microsoft IME with "toukyou" on Windows.
+/// Each lock of each store answers as it did there, and the fields hold what the person saw. What
+/// was composed as the first field was left stays in it, once.
 fn input_method_recordings_replay_on_the_headless_host() {
-    for (name, message) in [
-        ("x11_ibus_pinyin", "你好\nn你好你i"),
-        ("x11_fcitx5_pinyin", "你好\nn你好nii"),
+    for (name, texts) in [
+        ("x11_ibus_pinyin", ["你好\nn你好你i", "你好"]),
+        ("x11_fcitx5_pinyin", ["你好\nn你好nii", "你好"]),
+        ("win32_microsoft_ime_japanese", ["東京\n東京かか", "東京"]),
     ] {
         let owner = run_keeping_owner(Box::new(HeadlessPlatform::new()), &AppLog::new());
         let (window, _) = headless_window(&owner);
@@ -560,7 +565,7 @@ fn input_method_recordings_replay_on_the_headless_host() {
             .map(|(_, store)| store.text())
             .filter(|text| !text.is_empty())
             .collect();
-        assert_eq!(written, [message, "你好"], "{name}");
+        assert_eq!(written, texts, "{name}");
     }
 }
 
