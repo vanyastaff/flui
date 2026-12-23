@@ -2,14 +2,18 @@
 
 - **Status:** Accepted (2026-12-08)
 - **Date:** 2026-12-08
-- **Revised:** 2026-12-23 (§4, input paths: a key a screen reader sends on is the lane's; §5, §7, §8 and the rows on a run: the runs of an app are no longer counted, ADR-0502; §7, the adapter: a server that keeps traces has one connection, with a trace of each; §7, a drive session: `session.close` ends it, its file names no epoch, and it takes no recording or subscription; §8, the connection's sink: it takes an event, one it loses is counted with the events dropped, and a line that cannot be read ends its conversation)
+- **Revised:** 2026-12-23 (§4, input paths: a key a screen reader sends on is the lane's; §4, withdrawal: a client that went, and a driver whose own budget ended, withdraw too, and what a session, a command and a run do with a `cancel` is stated; §5, §7, §8 and the rows on a run: the runs of an app are no longer counted, ADR-0502; §7, the end: a call a leaving client waits for is withdrawn, so its trace is whole, and a client that does not read holds up neither; §7, the adapter: a server that keeps traces has one connection, with a trace of each; §7, a drive session: `session.close` ends it, its file names no epoch, and it takes no recording or subscription; §8, the connection's sink: it takes an event, one it loses is counted with the events dropped, and a line that cannot be read ends its conversation)
 - **Supersedes:** the sections §12 names, each for the clause it quotes there:
+  [ADR-0095](ADR-0095-agent-protocol-schema-crate.md) §3's sentence on an action that times out;
+  [ADR-0176](ADR-0176-presentation-animation-playback.md)'s on a mutating request that does;
   [ADR-0238](ADR-0238-flui-driver-protocol.md) §5 and §9;
   [ADR-0239](ADR-0239-every-debug-app-hosts-the-driver-agent.md) §5's first sentence;
   [ADR-0288](ADR-0288-the-development-agent-is-one-sans-io-service.md) §4 and §8, and the
   clauses of §9 and §11 on input leases and recordings;
   [ADR-0395](ADR-0395-a-rebuild-is-shown-over-the-app-it-will-replace.md) §2's sentence on the
   latest report and §4;
+  [ADR-0401](ADR-0401-flui-run-serves-its-reload-at-an-endpoint-the-session-file-names.md) §2's
+  sentence on the reload of a client that goes;
   [ADR-0402](ADR-0402-a-binary-links-the-development-agent-only-where-a-hook-is-installed.md)
   §1's drain list on leases and recordings;
   [ADR-0403](ADR-0403-a-protocol-method-is-named-for-its-subject-or-its-instrument.md) §3's
@@ -560,8 +564,8 @@ gesture when it is one, and marked `// not generated:` when it is not, never sen
 parameters.
 
 - **Withdrawal.** A request the conversation stops waiting for, because its budget
-  (`reply_timeout` plus what the window may hold it for) ran out or a `cancel` named it, is
-  withdrawn by one atomic step on the request's `Claim`, which the owner's taking of the
+  (`reply_timeout` plus what the window may hold it for) ran out, a `cancel` named it or its client
+  went, is withdrawn by one atomic step on the request's `Claim`, which the owner's taking of the
   command races. When the owner had not taken it, it never runs, whatever its row, and the
   answer is `timeout` with no `effect` and retry `soon`: nothing reached the app. When the
   owner had taken it, a wait and a held act are let go, as today, and any other call runs to
@@ -575,10 +579,19 @@ parameters.
 - **Cancel.** A client line `{"cancel": <id>}` (`flui_protocol::envelope::Cancel { cancel:
   RequestId }`) is read ahead of the queue and withdraws the request it names, answered as
   above, so a client gets one answer for each id; an id already answered or not held is
-  ignored. `flui mcp` sends it for `notifications/cancelled` and sends that request no MCP
-  response, as the revision asks. A drive session sends a client's `cancel` under the id it
-  forwarded that client's request with, and ignores one naming another client's id. `flui
-  drive` sends it on Ctrl-C, waits up to one second for the answer and exits 130.
+  ignored. `flui_driver::Interrupt` is what a caller on another thread raises to have a `Driver`
+  send it (`Driver::interruptible`); the call waits up to one second more for the answer, and
+  every later one is refused unsent. A `Driver` whose own budget for a call ends sends it too,
+  without waiting: an app that was stopped reads both lines when it goes on, and does not run what
+  nobody waits for.
+- **Its senders.** `flui mcp` withdraws the call of a `notifications/cancelled` and sends that
+  request no MCP response, as the revision asks. A drive session sends a client's `cancel` under
+  the id it forwarded that client's request with, ignores one naming another client's id, and
+  withdraws the call under way of a client that went. `flui drive` withdraws on Ctrl-C, says what
+  came of the call and exits 130; an answer that crossed the Ctrl-C is printed, with the same exit
+  code, for as long as half a second where its reader does not read. A reload asked of `flui run` is a build and not a command in an inbox: one its loop had not
+  taken is not made, and one it had is answered `may_have_run` within half a second while it goes
+  on.
 - **Redial.** A call whose connection broke before its answer is sent again on a new
   connection only when it repeats. The lease it was asked through has ended, so what it made
   is gone; the caller is told the connection was replaced (§7) and asks again itself.
@@ -788,10 +801,19 @@ epoch of the run it last reached (§5).
   was not sent: the person asked for all of them. An app that goes meanwhile is dialed again, as
   one that is not there yet. A trace that fails later, on a full disk, ends there: the person and the
   model are told at once, and the calls go on without it.
-- **The end.** Once the client closed the input, the calls it asked for are answered for 5 seconds
-  more, and the server ends then whatever is under way, a call or the question an idle connection is
-  asked, and its connections with it: a client that went without a word keeps no seat. The trace of a
-  call that was under way is left without its `end`, which its readers say.
+- **The end.** Once the client closed the input, the calls it asked for go on being answered while
+  each answer comes, and is read, within 1.5 seconds of the one before. One that takes longer is
+  withdrawn (§4) and those behind it are not made; a trace is ended with its last call, and the
+  server ends when the calls have, 2 seconds later at the most. A client that is gone, and a word to
+  the process to end (Ctrl-C, on Unix `SIGTERM`, on Linux the end of the terminal), withdraw at once.
+  The transport's client closes the input, waits and then kills the process, for a time of its own
+  choosing, so a server that is quick to end is one whose traces are whole. Its connections end with
+  it: a client that went without a word keeps no seat.
+- **A client that does not read.** What the server writes waits for its client on a thread of its own,
+  so an answer nobody takes holds up neither the server's end nor its trace's. It is not kept without
+  end either: with two answers unread the next call waits, and with 64 the next message. The end of the
+  input right behind the last message taken is heard all the same. Behind messages that wait it is
+  not, and such a server ends when its process is told to, or once its client's process is gone.
 
 A client other than the adapter keeps what it holds while it stays connected: the app cannot
 tell a silent client from an absent one, and a process that is gone closes its socket. A
@@ -822,7 +844,8 @@ driver otherwise, calls once and exits; a driver refused `not_driver` exits 1 wi
   It serves one request at a time for at most 8 clients that present its token, forwards each under
   an id of its own, and answers the app's answers unchanged. A request whose client went before its
   turn is not forwarded, nor is one whose turn has not come when the session ends: its client is
-  answered `shutting_down`, with no effect. `flui run` alone writes the session file.
+  answered `shutting_down`, with no effect. The call under way then is withdrawn (§4). `flui run`
+  alone writes the session file.
 - A command tries the lock shared, without waiting. When it gets it, no session lives, whatever file
   lies there, and the command runs as outside one. When it does not, the file names the session, and
   a command waits up to 2 s for one that is starting to write it; past that it is `busy`, retry
@@ -986,7 +1009,7 @@ keeps is in §7.
 | 7 | Hints | Each from the row's effect, `leaves` and `needs`; all four always written (§10) |
 | 8 | Revisions | Both eras on stdio; another version is answered with the supported ones (§10) |
 | 9 | Observers' recordings, and who counts | At most 6 of a runtime's 8, counted by the runtime from its lease tables, since a lease states its role; observers hold at most 7 of a window's 8 leases (§1) |
-| 10 | The schema | This record breaks the protocol. ADR-0403's respelling shipped alone as 0.43, so each section of this record ships in the version that builds it, under that version's own `BREAKING` entry (§1 as 0.45; §6, which adds a row and its types and breaks nothing, as 0.46 with no entry; §3's `leaves` and `needs` and the `Hold` and `Authority` unions they name, which break nothing, as 0.48 with no entry; §5's epoch and numbers as 0.56, with a count of the runs that ADR-0502 took out again): `HelloReply.epoch` is a required field, a request line may carry `epoch` (§5), a client may send a `cancel` line, a subscription's filters name one window, `recording.stop` and `events.unsubscribe` name their window, `session.holds` is a row, `Hold` and `Authority` are new unions, `leaves` and `needs` are new fields of each method in the schema, and `app.launch`'s and `window.log`'s tiers change, which the golden schema records (`tests/wire_schema.rs` writes each method's `tier`). No value joins an existing closed union: no error code and no handle kind is added, a request withdrawn unrun is a `timeout` with no `effect`, and the hold numbers stay JSON numbers, now a `uint32` of at least 1 in the schema. A later kind of hold is a value added to `Hold`, weighed by ADR-0342 in the record that brings it |
+| 10 | The schema | This record breaks the protocol. ADR-0403's respelling shipped alone as 0.43, so each section of this record ships in the version that builds it, under that version's own `BREAKING` entry (§1 as 0.45; §6, which adds a row and its types and breaks nothing, as 0.46 with no entry; §3's `leaves` and `needs` and the `Hold` and `Authority` unions they name, which break nothing, as 0.48 with no entry; §5's epoch and numbers as 0.56, with a count of the runs that ADR-0502 took out again; §4's `cancel` line, which breaks nothing, as 0.64 with no entry): `HelloReply.epoch` is a required field, a request line may carry `epoch` (§5), a client may send a `cancel` line, a subscription's filters name one window, `recording.stop` and `events.unsubscribe` name their window, `session.holds` is a row, `Hold` and `Authority` are new unions, `leaves` and `needs` are new fields of each method in the schema, and `app.launch`'s and `window.log`'s tiers change, which the golden schema records (`tests/wire_schema.rs` writes each method's `tier`). No value joins an existing closed union: no error code and no handle kind is added, a request withdrawn unrun is a `timeout` with no `effect`, and the hold numbers stay JSON numbers, now a `uint32` of at least 1 in the schema. A later kind of hold is a value added to `Hold`, weighed by ADR-0342 in the record that brings it |
 
 ### §12. What this record replaces
 
@@ -996,6 +1019,8 @@ every user listed with it.
 
 **Records superseded.**
 
+- ADR-0095 §3's sentence that an action that times out stays queued and runs at the next drain, and
+  ADR-0176's that a mutating request that times out remains queued (§4).
 - ADR-0238 §5 whole, with the sentences ADR-0395 and ADR-0400 superseded in it, restated in §4
   here; and §9 whole (§10).
 - ADR-0239 §5's first sentence, "The connection owns what it pressed" (§1, §2).
@@ -1013,6 +1038,7 @@ every user listed with it.
   renamed for `repeats` (below), and `a_report_past_its_deadline_may_be_sent_again` stays; so
   does `codegen_marks_what_it_cannot_write_and_writes_the_main_window_as_the_tests_own`, whose
   generator reads `repeats`.
+- ADR-0401 §2's sentence that a client that goes leaves its reload to run (§4).
 - ADR-0402 §1's "leases counted and released" and "the recordings swept" in the drain's list,
   which read "a lease's open and end" (§2).
 - ADR-0403 §3's core set and `app.launch`'s tier; §5's decision that a filter for an event
@@ -1195,9 +1221,11 @@ names one that exists.
 | A recording's rows reach its lease's stream whatever became of its start's answer, and its summary is its tap's | `a_recording_whose_start_was_withdrawn_still_writes_to_its_stream_and_is_listed`; `a_stop_names_its_window_and_answers_the_taps_summary` |
 | A row declared to leave nothing keeps no state, and a hold is made only by a row declared to make | the compiler (the handler of a row that leaves nothing reaches no lease; `Touch` has no `Makes`; a holding handler writes through `Held`, which commits); `flui-protocol`'s `every_row_states_what_it_leaves`, over `for_each_method!` |
 | A handler leaves what its `change` says | `every_holding_row_leaves_what_its_change_says`, the `session.holds` delta of each row for each change it can return, from an empty lease and from one that holds every kind (a sequence that lifts a held key included), a failure part of the way included: in `flui-runtime` for the agent's rows and in `flui-driver` for a `Driver` row |
-| A request is withdrawn when its client stops waiting, and runs only when the owner had taken it | `flui-runtime`'s `a_withdrawn_request_the_owner_had_not_taken_never_runs`, a tap and a `clock.set` release among them, answered with no `effect`; `a_withdrawn_request_the_owner_had_taken_runs_and_says_it_may_have`; `withdrawn_requests_count_against_the_queue_until_the_owner_takes_them`, a cancel and resend loop that never holds more than `Limits::queue` commands; `a_cancelled_wait_frees_the_conversation_for_the_next_request` |
-| A call is sent again only when it repeats, at each of the five readers, or when another run refused it unlooked at (ADR-0502 §3) | `flui-protocol`'s `a_call_repeats_only_when_it_changes_nothing_and_passes_or_sets`, over the table with parameters of each change; `flui-runtime`'s `a_start_past_its_deadline_is_not_retried` and `a_stop_past_its_deadline_keeps_its_report`; `flui-driver`'s `a_timed_out_call_is_resent_only_when_it_repeats` and `a_call_the_agent_leaves_unanswered_is_asked_again_only_when_it_repeats`, through each of the driver's paths; the MCP adapter's `a_read_goes_again_on_the_connection_that_replaces_a_broken_one` and `an_act_that_may_have_run_is_not_made_again`; `flui-testing`'s `an_in_process_timeout_answers_by_repeats`; `flui-driver`'s `codegen_writes_a_call_that_does_not_repeat`, a `recording.start` written and a read left out, and `codegen_does_not_send_a_call_whose_recorded_parameters_are_not_this_protocols`; ADR-0395's `a_report_past_its_deadline_may_be_sent_again` and `codegen_marks_what_it_cannot_write_and_writes_the_main_window_as_the_tests_own`, which exist and stay |
-| A client's cancel reaches the request it names | `flui-driver`'s `a_cancelled_request_is_not_answered`; `flui-cli`'s `ctrl_c_withdraws_the_commands_request_and_exits_130`; `a_drive_session_forwards_a_cancel_only_for_its_clients_own_request` |
+| A request is withdrawn when its client stops waiting, and runs only when the owner had taken it | `flui-runtime`'s `a_withdrawn_request_the_owner_had_not_taken_never_runs`, a tap and a `clock.set` release among them, answered with no `effect`; `a_withdrawn_request_the_owner_had_taken_runs_and_says_it_may_have`; `a_request_whose_client_went_before_the_owner_took_it_never_runs`; `a_request_withdrawn_before_its_turn_is_answered_at_once`; `withdrawn_requests_count_against_the_queue_until_the_owner_takes_them`, a cancel and resend loop that never holds more than `Limits::queue` commands; `a_cancelled_wait_frees_the_conversation_for_the_next_request` |
+| A call is sent again only when it repeats, at each of the five readers, or when another run refused it unlooked at (ADR-0502 §3) | `flui-protocol`'s `a_call_repeats_only_when_it_changes_nothing_and_passes_or_sets`, over the table with parameters of each change; `flui-runtime`'s `a_start_past_its_deadline_is_made_when_it_is_asked_again` and `a_stop_past_its_deadline_keeps_its_report`; `flui-driver`'s `a_timed_out_call_is_resent_only_when_it_repeats` and `a_call_the_agent_leaves_unanswered_is_asked_again_only_when_it_repeats`, through each of the driver's paths; the MCP adapter's `a_read_goes_again_on_the_connection_that_replaces_a_broken_one` and `an_act_that_may_have_run_is_not_made_again`; `flui-testing`'s `an_in_process_timeout_answers_by_repeats`; `flui-driver`'s `codegen_writes_a_call_that_does_not_repeat`, a `recording.start` written and a read left out, and `codegen_does_not_send_a_call_whose_recorded_parameters_are_not_this_protocols`; ADR-0395's `a_report_past_its_deadline_may_be_sent_again` and `codegen_marks_what_it_cannot_write_and_writes_the_main_window_as_the_tests_own`, which exist and stay |
+| A client's cancel reaches the request it names, and its caller waits a moment at most | `flui-runtime`'s `a_cancel_that_comes_too_late_changes_nothing`; `flui-driver`'s `an_interrupt_withdraws_the_call_under_way_and_refuses_the_ones_after_it`, `a_call_over_a_page_is_withdrawn`, `a_wait_in_this_process_ends_as_its_caller_stops`, `a_budget_that_ends_withdraws_the_call`, `a_cancelled_request_is_not_answered` and `a_call_cancelled_while_no_app_answers_is_never_made`; `flui-cli`'s `ctrl_c_withdraws_the_commands_request_and_exits_130`, `an_answer_that_crosses_ctrl_c_is_printed_and_exits_130`, `a_command_told_to_stop_does_not_wait_for_its_reader`, `a_drive_session_forwards_a_cancel_only_for_its_clients_own_request`, `a_drive_session_withdraws_the_call_of_a_client_that_went`, `an_interrupted_drive_session_does_not_wait_for_a_call_that_goes_on` and `a_reload_nobody_waits_for_is_made_only_when_the_loop_had_taken_it` |
+| A server whose client leaves, or that is told to end, ends its traces whole | `flui-driver`'s `a_client_that_leaves_during_a_long_call_leaves_a_whole_trace`, its three ways of leaving, `a_client_that_reads_no_more_leaves_a_whole_trace`, `each_answer_to_a_client_that_left_is_waited_for_anew` and `a_call_that_does_not_end_does_not_keep_the_server`; `flui-cli`'s `a_server_told_to_end_ends_its_trace` and `a_server_whose_client_reads_nothing_ends_as_it_is_told` |
+| What a client does not read is bounded | `flui-driver`'s `a_client_is_read_no_further_than_it_reads`, 200 requests written and none of the answers read, and `a_call_waits_for_the_answers_before_it_to_be_read` |
 | A request of another run is refused, and no call naming a handle of a replaced app is sent | `flui-protocol`'s `a_run_answers_only_requests_meant_for_it_or_for_none`; `flui-runtime`'s `a_request_meant_for_another_run_is_refused_before_its_method_is_looked_up`; `flui-cli`'s `a_request_meant_for_another_flui_run_reaches_nothing`, on the run endpoint; the tests ADR-0502 names, for `flui mcp` and `flui drive` |
 | Each host draws its epoch from its own source, a new one for each serving | a reader, for the source a host passes (the compiler holds only that an `Epoch` comes from a source or from its text); `flui-protocol`'s `a_zero_is_drawn_again_and_a_source_that_gives_no_run_gives_no_epoch`; `flui-app`'s `each_run_names_an_epoch_of_its_own`, `an_agent_attached_again_is_another_run` and `an_app_with_no_source_of_random_numbers_serves_no_agent` on a native host; `flui-testing`'s `each_headless_service_is_a_run_of_its_own`; the page's source is run in no test (`docs/gaps.md`) |
 | A hold's number is never reused in a run, and stays below 2^32 | `a_windows_number_names_one_hold_for_the_windows_life`; `an_app_subscriptions_number_names_one_subscription_for_the_services_life`; `a_hold_number_is_minted_below_two_to_the_thirty_two` and `an_app_that_gave_every_subscription_number_refuses_the_next`, each mint started at its end |

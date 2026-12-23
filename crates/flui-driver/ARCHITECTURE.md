@@ -60,14 +60,22 @@ app's trees, frames and input, and this crate composes that with what only the O
   a sink the connection keeps the newest `EVENT_ROOM` events for `take_events`. A trace is made of its
   recording's events, so a session with a sink records none.
 - **An endpoint nobody greets at is met again.** A session is connected once the hello is answered.
-  Until its wait is over (or the launched process is gone) `SocketConnection::connect` opens and
-  greets again after a refused connection, one closed at the hello and one left silent for
-  `HELLO_TIMEOUT`: a forwarded port accepts before the app has bound its socket, an app being replaced
+  Until its wait is over (or the launched process is gone, or the `Interrupt` of `Driver::connect` is
+  raised) `SocketConnection::connect` opens and greets again after a refused connection, one closed at
+  the hello and one left silent for `HELLO_TIMEOUT`: a forwarded port accepts before the app has bound its socket, an app being replaced
   takes a connection it will not read, and an endpoint with no room closes one. A wrong token reads
   the same, so it is told once the wait is over. An answer that refuses the client is final. The last
   hello has what is left of the wait and at least `HELLO_LEAST`.
 - **What was not sent is not reported as sent.** The thread closes its channel of requests before
   it tells anybody of the end, so a call made after that fails without `may_have_run`.
+- **A call nobody waits for is withdrawn** (`connection::waiting`, ADR-0421 §4). `Driver::interruptible`
+  makes calls until an `Interrupt` is raised, by a Ctrl-C handler, a server whose client cancelled or a
+  test's own timeout, on any thread. The call under way is withdrawn with a `cancel` line, the app says
+  within `WITHDRAWN` (1 s) whether it had begun, and every later call is refused unsent. A call whose
+  budget ends is withdrawn too, without waiting for the answer: an app that was stopped reads the
+  request and its withdrawal together when it goes on. One loop waits over every transport on the wall
+  clock (`Wire`), and looks at its interrupts every 10 ms, events or none; the in-process connection
+  looks once a frame. The interrupts nest: a call ends when any of those around it is raised.
 - **A timed-out call is resent only when it repeats.** A call with no answer in its budget is
   `timeout`, with `may_have_run` and retry `never` for a call that does not repeat
   (`Method::repeats`, ADR-0421 §4: an act, a start, a stop), and retry `soon` for one that does
@@ -647,9 +655,19 @@ app's trees, frames and input, and this crate composes that with what only the O
 - **A call holds up no other request** (`mcp::calls`). One thread makes the calls in the order they
   came and owns the connections; the serving loop answers the rest, keeps the calls that wait (64,
   the next is refused `busy`), and says what a lost connection held on the first result it sends,
-  which the call that found out may not be: its client may have cancelled it. The loop ends
-  5 seconds after its input at most, whatever the thread is at, as long as the client takes the lines
-  written to it.
+  which the call that found out may not be: its client may have cancelled it.
+- **A cancelled call is withdrawn.** Each call has an `Interrupt`, which `notifications/cancelled`
+  raises: a press the app had not begun is never made, one still waiting for its app to answer is not
+  sent, and the client gets no response to either.
+- **The server ends with its calls ended.** Whichever way its client leaves, the thread of the calls is
+  let finish, so every trace has its end: the loop answers what was asked while each answer comes within
+  `ENDING` (1.5 s) of the one before, then withdraws the rest; a client that is gone, and a stop
+  the process was told, withdraw at once. `LEAVING` (2 s), over `WITHDRAWN`, bounds the wait after that.
+- **The client's streams each have a thread** (`mcp::streams`). The loop that serves waits for neither a
+  line to come nor one to be taken, so it hears that it is to end under a full pipe. The lines wait in a
+  channel without a bound of its own; what bounds them is what the loop asks for: the thread that reads
+  takes a message for each word it is given, withheld while 64 answers are unread, and the next call is
+  made while at most one is.
 - **A tool's parameters are the method's schema, shortened for a model** (`mcp::schema`): a
   description keeps its first sentence, alternatives of one kind are joined, and a definition over
   640 bytes is written once and referred to. `with_no_flag_the_core_methods_are_the_tools` holds

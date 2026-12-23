@@ -580,9 +580,9 @@ and each idea was accepted or rejected there with a reason.
   held synthetic input (its held-input lane releases on disconnect). The launched app is ended by
   the OS-level owner of its process (job object, process group, `adb` force-stop or `simctl
   terminate`).
-- **F3 Timeout of an accepted action.** The action stays queued and runs at the next frame
-  boundary. The driver reports `may_have_run` and never resends. The next read shows whether it
-  ran.
+- **F3 Timeout of an accepted action.** The action is withdrawn. One its window had not taken never
+  runs, and the driver says that nothing reached the app; of one it had taken the driver reports
+  `may_have_run` and never resends, and the next read shows whether it ran.
 - **F4 Panic in app code during a driver request.** The request fails as `platform`, carrying the
   first failure. The agent stays serving, and the next request is answered (contained per
   `docs/PANIC-POLICY.md`).

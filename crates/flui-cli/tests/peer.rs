@@ -150,11 +150,24 @@ impl<S: Wire> Peer<S> {
         self.next_request().expect("a request")
     }
 
+    /// The next line; `None` once the client left.
+    pub(crate) fn next_line(&mut self) -> Option<Value> {
+        let line = self.lines.next()?.ok()?;
+        Some(serde_json::from_str(&line).expect("json"))
+    }
+
+    /// The id of the request the client withdraws, which it does next.
+    #[cfg(unix)]
+    pub(crate) fn withdrawn(&mut self) -> Value {
+        let line = self.next_line().expect("a line");
+        assert!(!line["cancel"].is_null(), "{line}");
+        line["cancel"].clone()
+    }
+
     /// The next request; `None` once the client left.
     pub(crate) fn next_request(&mut self) -> Option<(Value, String, Value)> {
-        let line = self.lines.next()?.ok()?;
-        let request: Value = serde_json::from_str(&line).expect("json");
-        assert_eq!(request["epoch"], self.epoch.as_str(), "{line}");
+        let request = self.next_line()?;
+        assert_eq!(request["epoch"], self.epoch.as_str(), "{request}");
         Some((
             request["id"].clone(),
             request["method"].as_str().expect("a method").to_owned(),

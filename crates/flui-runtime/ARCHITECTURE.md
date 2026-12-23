@@ -1721,7 +1721,7 @@ session never reads, writes, sleeps, spawns or reads a clock. A transport hands 
 (`receive`, `peer_closed`) with the current instant, writes what `transmit` gives, and calls
 `poll` again when the waker it passed is woken or `next_deadline` passes; it closes the
 connection once `status` is `Closed`. Framing, the hello, the constant-time token compare, the
-version check, refusals and the linger after one, the queue cap (waiting, running and
+version check, refusals and the linger after one, the queue cap (waiting, running, withdrawn and
 untransmitted answers), timeouts (`reply_timeout` plus a wait's own), subscriptions and the
 dispatch over the protocol's table are the session's. Requests run in order, one at a time.
 Events are taken between answers, in turn from each stream, while fewer than 64 lines wait; past
@@ -1729,11 +1729,18 @@ Events are taken between answers, in turn from each stream, while fewer than 64 
 the driver's seat at a time: a hello naming no role, or `driver`, takes it, a second is refused
 `not_driver`, and an observer reads, subscribes and annotates beside it: it may call a method
 whose effect is `read_only` or `annotates`, and is refused `not_driver` for any other
-(`ClientRole::may_call`, which `dispatch::may_call` reads, ADR-0288 §8). A timeout answers a call that
-repeats (`Method::repeats`: it changes nothing of the app and passes or sets its hold, ADR-0421
-§4) with retry `soon`, and any other sent call with `may_have_run`. A build status repeats: the
-window keeps only the last report, so a resend shows what the queued one
-does. The driver's obligation runs once, contained, when the driver's conversation
+(`ClientRole::may_call`, which `dispatch::may_call` reads, ADR-0288 §8).
+
+A request nobody waits for is withdrawn (ADR-0421 §4): its budget ended, a `cancel` line named
+it, or its client went. The asker and the owner race for the call's `Claim`
+(`flui_view::__runtime`), one atomic step, so a call the owner had not taken never runs, whatever
+its row, and is answered `timeout`, retry `soon`, with no effect. One it had taken is answered with
+retry `soon` when it repeats (`Method::repeats`: it changes nothing of the app and passes or sets
+its hold) and with `may_have_run` when it does not. A withdrawn request keeps its place in the
+queue cap until the owner's drain has passed over its command, so asking and withdrawing in a loop
+fills no inbox.
+
+The driver's obligation runs once, contained, when the driver's conversation
 is dropped while the service is not stopped. A waker the session registers is woken by the seam
 after the answer or event is in place (`flui_view` §"The development-agent hook lives here too"); the registry wakes
 it when a window opens and when the service stops, after its lock is released.
@@ -1744,7 +1751,8 @@ web has no thread to block on an answer. Below the transports and above the seam
 the one place all of them reach (ADR-0288). It is always compiled: a feature could not follow
 `debug_assertions`, and an app that starts no agent creates no service, so it pays nothing at run
 time (`flui-app`'s `an_app_launched_without_an_endpoint_starts_no_agent`). Pinned by
-`tests/contracts/agent_service.rs` and `flui-app`'s `the_driver_agent_contains_every_failure`.
+`tests/contracts/agent_service.rs`, `tests/contracts/agent_withdrawal.rs` and `flui-app`'s
+`the_driver_agent_contains_every_failure`.
 
 ### A font change reaches a UI runtime through its owner turn, on its next frame
 

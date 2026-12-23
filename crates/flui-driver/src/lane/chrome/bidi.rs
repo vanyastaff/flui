@@ -320,6 +320,29 @@ impl Session {
         ownership: &str,
         timeout: Duration,
     ) -> Result<Value> {
+        let params = self.function(function, this, arguments, ownership);
+        returned(self.command("script.callFunction", params, timeout))
+    }
+
+    /// Hands `function` over to be called on `this` with `arguments`, its result kept by nobody. What
+    /// [`returned`] reads its answer.
+    pub(crate) fn post_function(
+        &self,
+        function: &str,
+        this: &str,
+        arguments: Vec<Value>,
+    ) -> std::result::Result<Posted, Failure> {
+        let params = self.function(function, Some(this), arguments, "none");
+        post(&self.inner, "script.callFunction", params, COMMAND_TIMEOUT)
+    }
+
+    fn function(
+        &self,
+        function: &str,
+        this: Option<&str>,
+        arguments: Vec<Value>,
+        ownership: &str,
+    ) -> Value {
         let mut params = json!({
             "functionDeclaration": function,
             "awaitPromise": true,
@@ -330,30 +353,47 @@ impl Session {
         if let Some(handle) = this {
             params["this"] = json!({ "handle": handle });
         }
-        let mut evaluated = self
-            .command("script.callFunction", params, timeout)
-            .map_err(|failure| failure.into_error("script.callFunction"))?;
-        if evaluated.get("type").and_then(Value::as_str) == Some("success") {
-            return Ok(evaluated.get_mut("result").map_or(Value::Null, Value::take));
-        }
-        let text = evaluated
-            .pointer("/exceptionDetails/text")
-            .and_then(Value::as_str)
-            .unwrap_or("an exception");
-        Err(Error::Lane {
-            lane: "chrome".to_owned(),
-            unavailable: false,
-            message: format!("the page threw: {text}"),
-        })
+        params
     }
 }
 
-fn call(
+/// A command on its way to the browser. Dropped, its answer is passed over.
+pub(crate) struct Posted {
+    deadline: Instant,
+    answer: Receiver<std::result::Result<Value, Failure>>,
+}
+
+impl Posted {
+    /// Its answer, or [`Failure::Timeout`] when none came in the time the command may take.
+    pub(crate) fn answer(self) -> std::result::Result<Value, Failure> {
+        self.answer_by(self.deadline)
+            .unwrap_or(Err(Failure::Timeout))
+    }
+
+    /// Its answer, waited for until `until` and no longer than the command may take: `None` when none
+    /// came by then.
+    pub(crate) fn answer_by(&self, until: Instant) -> Option<std::result::Result<Value, Failure>> {
+        let until = until.min(self.deadline);
+        let wait = until.saturating_duration_since(Instant::now());
+        match self.answer.recv_timeout(wait) {
+            Ok(answer) => Some(answer),
+            Err(RecvTimeoutError::Timeout) => {
+                (until == self.deadline).then_some(Err(Failure::Timeout))
+            }
+            Err(RecvTimeoutError::Disconnected) => Some(Err(Failure::Gone(
+                "the session's thread has ended".to_owned(),
+            ))),
+        }
+    }
+}
+
+/// Hands `method` with `params` to the session's thread, its answer good for `timeout`.
+fn post(
     inner: &Inner,
     method: &str,
     params: Value,
     timeout: Duration,
-) -> std::result::Result<Value, Failure> {
+) -> std::result::Result<Posted, Failure> {
     let (reply, answer) = mpsc::sync_channel(1);
     let now = Instant::now();
     let deadline = now.checked_add(timeout).unwrap_or(now + COMMAND_TIMEOUT);
@@ -367,16 +407,38 @@ fn call(
             })
             .is_ok()
     });
-    if !sent {
-        return Err(Failure::Gone("the session's thread has ended".to_owned()));
+    if sent {
+        Ok(Posted { deadline, answer })
+    } else {
+        Err(Failure::Gone("the session's thread has ended".to_owned()))
     }
-    match answer.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-        Ok(answer) => answer,
-        Err(RecvTimeoutError::Timeout) => Err(Failure::Timeout),
-        Err(RecvTimeoutError::Disconnected) => {
-            Err(Failure::Gone("the session's thread has ended".to_owned()))
-        }
+}
+
+/// Sends `method` with `params` and waits at most `timeout` for its result.
+fn call(
+    inner: &Inner,
+    method: &str,
+    params: Value,
+    timeout: Duration,
+) -> std::result::Result<Value, Failure> {
+    post(inner, method, params, timeout)?.answer()
+}
+
+/// What the browser's `answer` to a `script.callFunction` says of the function's result.
+pub(crate) fn returned(answer: std::result::Result<Value, Failure>) -> Result<Value> {
+    let mut evaluated = answer.map_err(|failure| failure.into_error("script.callFunction"))?;
+    if evaluated.get("type").and_then(Value::as_str) == Some("success") {
+        return Ok(evaluated.get_mut("result").map_or(Value::Null, Value::take));
     }
+    let text = evaluated
+        .pointer("/exceptionDetails/text")
+        .and_then(Value::as_str)
+        .unwrap_or("an exception");
+    Err(Error::Lane {
+        lane: "chrome".to_owned(),
+        unavailable: false,
+        message: format!("the page threw: {text}"),
+    })
 }
 
 /// A command waiting for its answer.

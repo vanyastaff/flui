@@ -1,6 +1,7 @@
 //! The traces an MCP server keeps: what a model did in an app, from its first call on, written as a
 //! test.
 
+use std::io::ErrorKind;
 use std::path::Path;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
@@ -16,7 +17,7 @@ use flui_driver::testing::{AfterLines, Reply, ScriptedAgent};
 use flui_driver::trace::{CodegenOptions, Trace, TraceOptions, TraceSummary, codegen};
 use serde_json::{Value, json};
 
-use crate::mcp::{Client, app, is_another_run, process_by, run, tap_by_name};
+use crate::mcp::{Client, app, cancelled, is_another_run, process_by, run, tap_by_name};
 
 /// An app of one window with a button, which records its input for whoever asks.
 fn shop() -> ScriptedAgent {
@@ -71,8 +72,13 @@ fn tap() -> Value {
 
 /// Lets the client leave, and answers what came of the traces of its server.
 fn leave(client: Client) -> Vec<TraceSummary> {
+    kept_after(client, drop)
+}
+
+/// What came of the traces of a server whose client `leaves`.
+fn kept_after(client: Client, leaves: impl FnOnce(Client)) -> Vec<TraceSummary> {
     let kept = Arc::clone(&client.kept);
-    drop(client);
+    leaves(client);
     let kept = std::mem::take(&mut *kept.lock());
     let whole = kept.into_iter().map(|kept| kept.expect("it is whole"));
     whole.collect()
@@ -80,7 +86,12 @@ fn leave(client: Client) -> Vec<TraceSummary> {
 
 /// The trace that is the only one a server kept.
 fn only_trace(client: Client) -> Trace {
-    let kept = leave(client);
+    only_trace_after(client, drop)
+}
+
+/// The trace that is the only one a server kept whose client `leaves`.
+fn only_trace_after(client: Client, leaves: impl FnOnce(Client)) -> Trace {
+    let kept = kept_after(client, leaves);
     let [TraceSummary { dir: Some(dir), .. }] = &kept[..] else {
         panic!("a trace: {kept:?}");
     };
@@ -575,16 +586,92 @@ fn a_cancelled_call_does_not_swallow_the_name_of_its_trace() {
     calls
         .recv_timeout(Duration::from_secs(20))
         .expect("the call is made");
-    client.write(json!({
-        "jsonrpc": "2.0",
-        "method": "notifications/cancelled",
-        "params": { "requestId": id },
-    }));
+    client.write(cancelled(id));
     // Answered after the cancellation was read.
     client.request("ping", &json!({}));
     let_go.send(()).expect("the app waits");
     let next = client.call("window_log", json!({}));
     assert!(opening(&next).ends_with("mcp-1.flui-trace"), "{next}");
+}
+
+/// A client that leaves in the middle of a long call takes the call with it, and not the trace: that
+/// ends whole, with the call that was withdrawn as its last. So it does where the client closes the
+/// input, where it has the server's process told to end, and where it is gone itself.
+#[test]
+fn a_client_that_leaves_during_a_long_call_leaves_a_whole_trace() {
+    let leaves: [fn(Client); 3] = [drop, Client::stops_the_server, |client| {
+        assert_eq!(client.goes().kind(), ErrorKind::BrokenPipe);
+    }];
+    for leaves in leaves {
+        let dir = tempfile::tempdir().expect("a directory");
+        let (asked, calls) = mpsc::channel();
+        let waits = app(move |name, params| {
+            if name == "wait.until" {
+                asked.send(()).expect("the test waits");
+                let withdrawn = ErrorObject::new(ErrorCode::Timeout, "it was withdrawn");
+                return Reply::ErrorOnceWithdrawn(withdrawn);
+            }
+            answer(name, params)
+        });
+        let mut client = Client::start(traces_in(dir.path()), vec![waits]);
+        let wait = json!({ "condition": { "gone": { "role": "progressbar" } } });
+        client.send(
+            "tools/call",
+            &json!({ "name": "wait_until", "arguments": wait }),
+        );
+        calls
+            .recv_timeout(Duration::from_secs(20))
+            .expect("the call is made");
+        let trace = only_trace_after(client, leaves);
+        assert!(trace.is_complete(), "{:?}", trace.rows().last());
+        let steps = trace.steps();
+        let last = steps.last().expect("the call is in it");
+        assert_eq!(last.command.method, "wait.until");
+        let answered = last.result.expect("the app answered it");
+        assert_eq!(
+            answered.error.as_ref().and_then(|error| error.code),
+            Some(ErrorCode::Timeout)
+        );
+    }
+}
+
+/// A call cancelled while the trace of its connection starts leaves no connection behind: the next one
+/// has a trace that knows its window.
+#[test]
+fn a_trace_whose_start_was_cancelled_is_started_again() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let (asked, starts) = mpsc::channel();
+    let held = app(move |name, params| {
+        if name == "window.placement" {
+            asked.send(()).expect("the test waits");
+            let withdrawn = ErrorObject::new(ErrorCode::Timeout, "it was withdrawn");
+            return Reply::ErrorOnceWithdrawn(withdrawn);
+        }
+        answer(name, params)
+    });
+    let mut client = Client::start(traces_in(dir.path()), vec![held, app(answer)]);
+    let call = json!({ "name": "element_tap", "arguments": tap() });
+    let cancels = client.send("tools/call", &call);
+    starts
+        .recv_timeout(Duration::from_secs(20))
+        .expect("the trace starts");
+    client.write(cancelled(cancels));
+    let tapped = client.call("element_tap", tap());
+    assert_eq!(tapped["isError"], false, "{tapped}");
+    let trace = only_trace_after(client, drop);
+    assert!(trace.header().window.is_some(), "{:?}", trace.header());
+}
+
+/// A client that keeps its end of the streams open and reads no more holds up neither the server that
+/// is told to end nor the end of its trace.
+#[test]
+fn a_client_that_reads_no_more_leaves_a_whole_trace() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let mut client = Client::start_on_a_full_pipe(traces_in(dir.path()), vec![app(answer)]);
+    client.call("element_tap", tap());
+    client.send("ping", &json!({}));
+    let trace = only_trace_after(client, Client::stops_the_server);
+    assert!(trace.is_complete(), "{:?}", trace.rows().last());
 }
 
 /// An app that goes while the model is silent ends its trace there and then, with no call to find out.

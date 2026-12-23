@@ -221,10 +221,10 @@ fn an_accepted_action_times_out(app: App) {
         Retry::Never,
         "an acting call is never retried as it stands"
     );
-    // The action stays queued and runs: the next read shows it, and it ran once.
+    // The window had taken it, so it runs: the next read shows it, and it ran once.
     expect(window.locate(count()))
         .to_have_name("Count: 1")
-        .expect("the queued tap ran");
+        .expect("the tap ran");
     window
         .wait_until(
             flui_driver::protocol::wait::Condition::Frames(10),

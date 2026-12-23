@@ -13,12 +13,14 @@ pub(crate) mod bidi;
 pub(crate) mod in_process;
 #[cfg(any(unix, windows))]
 pub(crate) mod socket;
+#[cfg(any(unix, windows))]
+pub(crate) mod waiting;
 
 use std::collections::VecDeque;
 use std::time::Duration;
 
 use flui_protocol::act::{Effect, EffectKind};
-use flui_protocol::envelope::{Greeting, Request, RequestId, ServerLine};
+use flui_protocol::envelope::{Cancel, Greeting, Request, RequestId, ServerLine};
 use flui_protocol::error::{ErrorCode, HandleKind, Retry};
 use flui_protocol::events::Event;
 use flui_protocol::framing::Frame;
@@ -30,6 +32,7 @@ use serde::Deserialize as _;
 use serde_json::Value;
 
 use crate::error::{Error, Result};
+use crate::interrupt::Interrupt;
 
 /// How the driver names itself in its hello.
 pub(crate) const CLIENT: &str = concat!("flui-driver/", env!("CARGO_PKG_VERSION"));
@@ -58,11 +61,29 @@ pub(crate) struct Call {
     /// How long the answer may take: the agent's reply bound, and as long again as the app may
     /// hold the request (a wait's timeout). The in-process target counts it on its virtual clock.
     pub(crate) budget: Duration,
+    /// Any raised is a caller that stopped waiting for it.
+    pub(crate) interrupts: Vec<Interrupt>,
+    /// Whether one that is raised does not withdraw it, and only leaves it a moment to be answered in.
+    pub(crate) outlasts_interrupts: bool,
+}
+
+impl Call {
+    /// How long to wait for its answer: the agent holds a request at most a day (a wait's longest
+    /// timeout) past its reply bound.
+    pub(crate) fn longest(&self) -> Duration {
+        self.budget.min(MAX_BUDGET)
+    }
+
+    /// Whether whoever asked for it stopped waiting.
+    pub(crate) fn is_interrupted(&self) -> bool {
+        self.interrupts.iter().any(Interrupt::is_raised)
+    }
 }
 
 /// A transport of the conversation, beneath the `Driver`'s typed calls.
 pub(crate) trait Transport: Send {
-    /// Send `call` and wait for its answer within its budget.
+    /// Send `call` and wait for its answer within its budget. A call whose caller stops waiting,
+    /// or whose budget ends, is withdrawn from the app: it does not run if it had not begun.
     ///
     /// # Errors
     ///
@@ -131,6 +152,11 @@ impl Requests {
         request.epoch = Some(run);
         Ok((self.sent, line(&request)?))
     }
+}
+
+/// The line that withdraws request `id`.
+pub(crate) fn cancel_line(id: u64) -> Result<Vec<u8>> {
+    line(&Cancel::new(RequestId::Number(id)))
 }
 
 /// An answer, and the payload it announced.
@@ -242,13 +268,23 @@ pub(crate) enum Heard {
     Other,
 }
 
+/// What a call of `method` fails with whose caller had stopped waiting before it was sent.
+pub(crate) fn not_sent(method: &str) -> Error {
+    Error::Timeout {
+        awaited: crate::error::Awaited::Agent,
+        effect: None,
+        message: format!("`{method}` was not sent: its caller had stopped waiting"),
+        retry: Retry::Soon,
+    }
+}
+
 /// What a call that got no answer within its budget fails with (ADR-0421 §4): one that does not
 /// [repeat](Method::repeats) may have run and is never resent; one that repeats (a read, a build
 /// status) is asked again.
 pub(crate) fn unanswered(call: &Call) -> Error {
     let effect = (!call.repeats).then(|| {
         Effect::new(EffectKind::MayHaveRun)
-            .detail("the request was accepted and is still queued; read the tree for its effect")
+            .detail("the app did not say whether it had begun; read the tree for its effect")
     });
     let retry = if call.repeats {
         Retry::Soon
@@ -258,11 +294,18 @@ pub(crate) fn unanswered(call: &Call) -> Error {
     Error::Timeout {
         awaited: crate::error::Awaited::Agent,
         effect,
-        message: format!(
-            "`{}` had no answer within {} ms",
-            call.method,
-            call.budget.as_millis()
-        ),
+        message: if call.is_interrupted() {
+            format!(
+                "`{}` was withdrawn, and the app did not say what came of it",
+                call.method
+            )
+        } else {
+            format!(
+                "`{}` had no answer within {} ms",
+                call.method,
+                call.budget.as_millis()
+            )
+        },
         retry,
     }
 }
@@ -412,6 +455,8 @@ mod tests {
                 repeats: call_repeats(method, &params),
                 params,
                 budget: Duration::from_millis(5),
+                interrupts: Vec::new(),
+                outlasts_interrupts: false,
             };
             let Error::Timeout {
                 effect: ran, retry, ..

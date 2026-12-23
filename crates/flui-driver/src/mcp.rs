@@ -17,11 +17,15 @@
 //!   `initialize` selects one of the revisions before it. The tools and their results are the
 //!   same in both.
 //! - **One call at a time**, in the order they came, on a thread of its own: every other request is
-//!   answered while a call is made. A call cancelled before its turn is never made; one cancelled
-//!   while it is made is not answered, though the app finishes it.
-//! - **The end.** Once the client closes the input, the calls it asked for are answered for as long
-//!   as `ENDING`, and then the server ends whatever is under way: nobody reads the answer. A line
-//!   the client does not take is waited for as long as it does not.
+//!   answered while a call is made. A call the client cancels is not answered. Before its turn it is
+//!   never made, and after it is [withdrawn](Interrupt), so the next one is made within a moment.
+//! - **The end.** Once the client closes the input, the calls it asked for are answered while each
+//!   answer comes, and is read, within `ENDING`, and then what is left of them is withdrawn, the
+//!   traces end, and the server with them. A process that is told to end, or whose client reads no
+//!   more, answers nothing first.
+//! - **A client that does not read** what it asked for is served no further until it does: with two
+//!   answers unread its next call waits, with 64 its next message. It holds up nothing else, the end
+//!   of the server and of its traces among it.
 
 mod budget;
 mod calls;
@@ -31,6 +35,7 @@ mod message;
 mod result;
 mod schema;
 mod session;
+mod streams;
 mod tool;
 mod traces;
 
@@ -42,17 +47,20 @@ use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use flui_foundation::panic::CaughtPanic;
 use flui_protocol::error::{ErrorCode, ErrorObject};
 use serde_json::{Value, json};
 
-use crate::Endpoint;
+use crate::connection::waiting::WITHDRAWN;
 use crate::rows::Row;
 use crate::rows::schema::Shape;
 use crate::trace::{TraceOptions, TraceSummary};
+use crate::{Endpoint, Interrupt};
 use budget::Budget;
 use calls::{Call, Calls, Made, receive};
 use message::{Era, Message, Refusal, Request, code};
 use session::News;
+use streams::{Input, Output};
 
 /// How many events wait for the server before what sends them does.
 const EVENTS_WAITING: usize = 64;
@@ -60,9 +68,15 @@ const EVENTS_WAITING: usize = 64;
 /// How many calls wait for their turn. One more is refused, so the server goes on reading.
 const CALLS_WAITING: usize = 64;
 
-/// How long the calls asked for are still answered after the client closed the input, for one whose
-/// lines come from a pipe. A client that went without a word holds its seat in the app no longer.
-const ENDING: Duration = Duration::from_secs(5);
+/// How long each answer is still waited for after the client closed the input, for one whose lines
+/// come from a pipe. A client that went without a word holds its seat in the app no longer, and one
+/// that waits for the server to exit, as MCP has it do, kills it soon after.
+const ENDING: Duration = Duration::from_millis(1500);
+
+/// How long the server then waits for the calls it withdrew and for the ends of its traces. An app
+/// that does not answer is waited for no longer.
+const LEAVING: Duration = Duration::from_secs(2);
+const _: () = assert!(LEAVING.as_millis() > WITHDRAWN.as_millis());
 
 /// How long a client may keep the tools it was listed: they do not change while the server runs.
 const LIST_KEEPS: Duration = Duration::from_hours(1);
@@ -89,21 +103,28 @@ pub trait Host {
     /// Why there is none, as the call that needed it is answered.
     fn app(&mut self) -> Result<App, Box<ErrorObject>>;
 
-    /// Calls `method` of the run that started the app (`app.reload`, `app.process`).
+    /// Calls `method` of the run that started the app (`app.reload`, `app.process`), until `interrupt`
+    /// is raised: nobody waits for the answer from then on.
     ///
     /// # Errors
     ///
     /// The run's refusal, or why it could not be asked.
-    fn run(&mut self, method: &str, params: Value) -> Result<Value, Box<ErrorObject>>;
+    fn run(
+        &mut self,
+        method: &str,
+        params: Value,
+        interrupt: &Interrupt,
+    ) -> Result<Value, Box<ErrorObject>>;
 
     /// Hears what came of the trace of a connection, where [`Grant::traces`] asks for them: once the
-    /// connection is closed, or at the first write that fails. A server that ends before its call
-    /// does leaves the trace without its end and says nothing of it.
+    /// connection is closed, or at the first write that fails. A server whose app does not answer in
+    /// the seconds it takes to end says nothing of the trace, and leaves it without its end.
     fn kept(&mut self, trace: crate::Result<TraceSummary>);
 }
 
-/// Serves MCP over `input` and `output` until `input` ends. What is still under way a while after
-/// that is left to a thread that ends with it.
+/// Serves MCP over `input` and `output` until `input` ends or `stop` is raised, as the process is
+/// told to end. Each of the three is waited for by a thread of its own, which outlasts the server where
+/// what it waits for does: a client that neither writes nor reads any more, a `stop` nobody raises.
 ///
 /// # Errors
 ///
@@ -111,18 +132,20 @@ pub trait Host {
 ///
 /// # Panics
 ///
-/// With what `host` panicked with.
+/// With what `host`, `input` or `output` panicked with.
 pub fn serve(
     input: impl BufRead + Send + 'static,
-    output: impl Write,
+    output: impl Write + Send + 'static,
     grant: &Grant,
     host: impl Host + Send + 'static,
+    stop: &Interrupt,
 ) -> io::Result<()> {
     let (sender, events) = mpsc::sync_channel(EVENTS_WAITING);
-    read_messages(input, sender.clone())?;
-    let mut calls = Calls::start(host, grant, sender)?;
+    hear_of(stop.clone(), sender.clone())?;
     let mut server = Server {
-        output,
+        input: Input::read(input, sender.clone())?,
+        output: Output::write(output, sender.clone())?,
+        calls: Calls::start(host, grant, sender)?,
         tools: Tools {
             listed: grant.listed(),
             traces: grant.traces.clone(),
@@ -130,22 +153,41 @@ pub fn serve(
         under_way: UnderWay::Nothing,
         waiting: VecDeque::new(),
         news: News::default(),
+        left: None,
     };
-    let mut ends_at = None;
-    loop {
-        if ends_at.is_some() && matches!(server.under_way, UnderWay::Nothing) {
-            calls.close();
-        }
-        match receive(&events, ends_at) {
-            Ok(Event::Sent(message)) => server.hear(message?, &calls)?,
-            Ok(Event::Left) => ends_at = Some(Instant::now() + ENDING),
-            Ok(Event::Made(made)) => server.answer_call(made, &calls)?,
-            Ok(Event::CallsEnded) => break,
-            Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => return Ok(()),
+    let mut end = Ok(());
+    while !server.is_done() {
+        server.go_on();
+        match receive(&events, server.left.map(Left::until)) {
+            Ok(event) => {
+                if let Err(error) = server.take(event) {
+                    // The client's end of the streams is gone, and the client with it.
+                    end = Err(error);
+                    server.leave();
+                }
+            }
+            Err(RecvTimeoutError::Timeout) if !server.is_leaving() => server.leave(),
+            Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => break,
         }
     }
-    calls.end();
-    Ok(())
+    end
+}
+
+/// What the server does for a client that left, and until when.
+#[derive(Debug, Clone, Copy)]
+enum Left {
+    /// It answers what the client asked for.
+    Answered(Instant),
+    /// It withdrew what was left of that, and waits for its end.
+    Withdrawn(Instant),
+}
+
+impl Left {
+    const fn until(self) -> Instant {
+        match self {
+            Self::Answered(until) | Self::Withdrawn(until) => until,
+        }
+    }
 }
 
 /// What the server waits for.
@@ -154,29 +196,26 @@ enum Event {
     Sent(io::Result<Message>),
     /// The client closed the input.
     Left,
+    /// The process is told to end.
+    Stopped,
+    /// The client took a line, or its end of the output is gone.
+    Written(io::Result<()>),
     /// The call under way came to this.
     Made(Made),
     /// The thread that makes the calls is gone. Unless none was to come, it panicked.
     CallsEnded,
+    /// What the client is read from, or written to, panicked.
+    Panicked(CaughtPanic),
 }
 
-/// Reads `input` on a thread of its own, so the client is heard while a call is made. The thread
-/// ends with the input, or once nobody takes its messages.
-fn read_messages(
-    mut input: impl BufRead + Send + 'static,
-    events: SyncSender<Event>,
-) -> io::Result<()> {
+/// Waits for `stop` on a thread of its own.
+fn hear_of(stop: Interrupt, events: SyncSender<Event>) -> io::Result<()> {
     thread::Builder::new()
-        .name("flui-mcp-input".to_owned())
+        .name("flui-mcp-stop".to_owned())
         .spawn(move || {
-            while let Some(message) = message::next(&mut input).transpose() {
-                let failed = message.is_err();
-                if events.send(Event::Sent(message)).is_err() || failed {
-                    return;
-                }
-            }
-            // A server that is gone has nobody to hear of.
-            let _ = events.send(Event::Left);
+            stop.wait();
+            // A server that is gone has nothing to stop.
+            let _ = events.send(Event::Stopped);
         })?;
     Ok(())
 }
@@ -192,42 +231,114 @@ struct Caller {
 #[derive(Debug)]
 enum UnderWay {
     Nothing,
-    For(Caller),
-    /// Whoever asked for it cancelled it.
+    /// Asked for by this caller, who may withdraw it.
+    For(Caller, Interrupt),
+    /// Withdrawn, and at its end within a moment.
     ForNobody,
 }
 
 /// The server's side of one client.
-struct Server<W> {
-    output: W,
+struct Server {
+    input: Input,
+    output: Output,
+    calls: Calls,
     tools: Tools,
     under_way: UnderWay,
     /// The calls that wait for their turn, the next first.
     waiting: VecDeque<(Caller, Call)>,
     /// What happened to the connections, while no result that was sent has said so.
     news: News,
+    /// Once the client left, or the process was told to end.
+    left: Option<Left>,
 }
 
-impl<W: Write> Server<W> {
-    fn hear(&mut self, message: Message, calls: &Calls) -> io::Result<()> {
+impl Server {
+    fn is_leaving(&self) -> bool {
+        matches!(self.left, Some(Left::Withdrawn(_)))
+    }
+
+    /// Whether nothing is left to do: the calls ended, and the client has read what it asked for,
+    /// where it is there to read it.
+    fn is_done(&self) -> bool {
+        self.calls.have_ended() && (self.is_leaving() || self.output.unwritten() == 0)
+    }
+
+    /// Does what is next: makes the next call, reads the next message, or ends the calls. A client that
+    /// does not read has one answer waiting at most when a call is made for it.
+    fn go_on(&mut self) {
+        if matches!(self.under_way, UnderWay::Nothing) {
+            if self.output.unwritten() <= 1
+                && let Some((caller, call)) = self.waiting.pop_front()
+            {
+                self.under_way = UnderWay::For(caller, call.interrupt.clone());
+                self.calls.make(call);
+            } else if self.left.is_some() && self.waiting.is_empty() {
+                self.calls.close();
+            }
+        }
+        self.input.read_on(&self.output);
+    }
+
+    fn take(&mut self, event: Event) -> io::Result<()> {
+        match event {
+            Event::Made(made) => {
+                self.renew();
+                self.answer_call(made)
+            }
+            Event::CallsEnded => {
+                self.calls.end();
+                Ok(())
+            }
+            Event::Panicked(panicked) => panicked.raise(),
+            // Nobody is there to read what it would come to.
+            _ if self.is_leaving() => Ok(()),
+            Event::Sent(message) => {
+                self.input.came();
+                self.hear(message?)
+            }
+            Event::Written(written) => {
+                self.output.wrote();
+                self.renew();
+                written
+            }
+            Event::Left => {
+                self.left = Some(Left::Answered(Instant::now() + ENDING));
+                Ok(())
+            }
+            Event::Stopped => {
+                self.leave();
+                Ok(())
+            }
+        }
+    }
+
+    /// Waits for the next answer to a client that left for as long as for the one before.
+    fn renew(&mut self) {
+        if let Some(Left::Answered(until)) = &mut self.left {
+            *until = Instant::now() + ENDING;
+        }
+    }
+
+    fn hear(&mut self, message: Message) -> io::Result<()> {
         let request = match message {
             Message::Cancelled(id) => {
                 self.cancel(&id);
                 return Ok(());
             }
-            Message::Malformed(id, refusal) => return self.send(&message::refuse(&id, refusal)),
+            Message::Malformed(id, refusal) => {
+                return self.output.send(&message::refuse(&id, refusal));
+            }
             Message::Request(request) => request,
         };
         let era = match request.era() {
             Ok(era) => era,
-            Err(refusal) => return self.send(&message::refuse(&request.id, refusal)),
+            Err(refusal) => return self.output.send(&message::refuse(&request.id, refusal)),
         };
         let outcome = if request.method == "tools/call" {
             match self.tools.call(&request.params) {
                 Ok(call) if self.waiting.len() < CALLS_WAITING => {
                     let id = request.id;
                     self.waiting.push_back((Caller { id, era }, call));
-                    self.make_next(calls);
                     return Ok(());
                 }
                 Ok(call) => Ok(too_many(&call)),
@@ -237,45 +348,44 @@ impl<W: Write> Server<W> {
         } else {
             self.tools.answer(&request, era)
         };
-        self.send(&message::answer(&request.id, era, outcome))
+        self.output
+            .send(&message::answer(&request.id, era, outcome))
     }
 
     /// Lets the call of request `id` go: one whose turn has not come is never made. What was
     /// answered already is no longer here.
     fn cancel(&mut self, id: &Value) {
         self.waiting.retain(|(caller, _)| caller.id != *id);
-        if matches!(&self.under_way, UnderWay::For(caller) if caller.id == *id) {
+        if let UnderWay::For(caller, interrupt) = &self.under_way
+            && caller.id == *id
+        {
+            interrupt.raise();
             self.under_way = UnderWay::ForNobody;
         }
     }
 
-    /// Makes the next call, when none is under way.
-    fn make_next(&mut self, calls: &Calls) {
-        if matches!(self.under_way, UnderWay::Nothing)
-            && let Some((caller, call)) = self.waiting.pop_front()
-        {
-            calls.make(call);
-            self.under_way = UnderWay::For(caller);
+    /// Lets every call go, and what the thread of the calls does between two: nobody waits for them.
+    fn leave(&mut self) {
+        self.waiting.clear();
+        if let UnderWay::For(_, interrupt) = &self.under_way {
+            interrupt.raise();
+            self.under_way = UnderWay::ForNobody;
         }
+        self.calls.leave();
+        self.left = Some(Left::Withdrawn(Instant::now() + LEAVING));
     }
 
-    /// Answers the call under way with what it came to, and makes the next.
-    fn answer_call(&mut self, made: Made, calls: &Calls) -> io::Result<()> {
+    /// Answers the call under way with what it came to.
+    fn answer_call(&mut self, made: Made) -> io::Result<()> {
         let Made { mut result, news } = made;
         self.news.add(news);
         let answered = std::mem::replace(&mut self.under_way, UnderWay::Nothing);
-        self.make_next(calls);
-        let UnderWay::For(Caller { id, era }) = answered else {
+        let UnderWay::For(Caller { id, era }, _) = answered else {
             return Ok(());
         };
         let news = std::mem::take(&mut self.news);
         result::say(&mut result, news, self.tools.lists("session.holds"));
-        self.send(&message::answer(&id, era, Ok(result)))
-    }
-
-    fn send(&mut self, line: &Value) -> io::Result<()> {
-        writeln!(self.output, "{line}")?;
-        self.output.flush()
+        self.output.send(&message::answer(&id, era, Ok(result)))
     }
 }
 
@@ -375,6 +485,7 @@ impl Tools {
                 row,
                 arguments,
                 budget,
+                interrupt: Interrupt::new(),
             }),
             Err(why) => {
                 let error = Box::new(ErrorObject::new(ErrorCode::InvalidArgument, why));

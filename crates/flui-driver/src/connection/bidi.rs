@@ -23,9 +23,12 @@ use flui_protocol::launch::PAGE_EXPORT_VERSION;
 use flui_protocol::session::{ClientRole, HelloReply};
 use serde_json::{Value, json};
 
+use super::waiting::{self, LOOK, Wire};
 use super::{Call, Events, Heard, PendingReply, Reply, Requests, Transport};
 use crate::error::{Error, Result};
-use crate::lane::chrome::bidi::{COMMAND_TIMEOUT, PageEvent, PageLines, Session};
+use crate::lane::chrome::bidi::{
+    COMMAND_TIMEOUT, Failure, PageEvent, PageLines, Posted, Session, returned,
+};
 
 /// The global a web app defines its agent's export as: the endpoint a launch names.
 pub(crate) const PAGE_EXPORT: &str = "__flui_agent";
@@ -123,10 +126,11 @@ impl BidiConnection {
 
     /// Present `token`: what the agent introduces itself with.
     fn greet(&mut self, token: &str) -> Result<HelloReply> {
-        self.send(&super::hello_line(token, ClientRole::Driver)?)?;
+        let posted = self.post(&super::hello_line(token, ClientRole::Driver)?)?;
+        self.taken(posted.answer())?;
         let deadline = Instant::now() + HELLO_TIMEOUT;
         loop {
-            let Some(line) = self.receive(deadline).map_err(|why| Error::Protocol {
+            let Some(line) = self.next_frame(deadline).map_err(|why| Error::Protocol {
                 message: format!(
                     "the page closed the connection at the hello ({why}): the token is wrong, or \
                      the export is not a FLUI agent"
@@ -146,8 +150,8 @@ impl BidiConnection {
         }
     }
 
-    /// Send `line`, its newline dropped: the page takes a line without one.
-    fn send(&mut self, line: &[u8]) -> Result<()> {
+    /// Hand `line` over to the page, its newline dropped: the page takes a line without one.
+    fn post(&mut self, line: &[u8]) -> Result<Posted> {
         if let Some(why) = &self.broken {
             return Err(Error::process_gone(why.clone(), None));
         }
@@ -156,28 +160,32 @@ impl BidiConnection {
                 message: "a request is not UTF-8".into(),
             })?
             .trim_end_matches('\n');
-        let sent = self.session.call_function(
-            SEND,
-            Some(&self.remote),
-            vec![json!({ "type": "string", "value": text })],
-            "none",
-        );
-        match sent {
+        let line = vec![json!({ "type": "string", "value": text })];
+        self.session
+            .post_function(SEND, &self.remote, line)
+            .map_err(|failure| self.lost(&failure.into_error("script.callFunction")))
+    }
+
+    /// Whether the page took the line `answer` is about; [`Error::Timeout`] when the browser did not
+    /// say, and the line may be in the app.
+    fn taken(&mut self, answer: std::result::Result<Value, Failure>) -> Result<()> {
+        match returned(answer) {
             Ok(_) => Ok(()),
-            // The browser did not say whether the page took it: the request may be in the app.
             Err(error @ Error::Timeout { .. }) => Err(error),
-            Err(error) => {
-                // The page's connection is closed, or the session broke: the conversation is over.
-                let why = format!("the request could not be handed to the page: {error}");
-                self.broken.get_or_insert(why.clone());
-                Err(Error::process_gone(why, None))
-            }
+            Err(error) => Err(self.lost(&error)),
         }
+    }
+
+    /// The conversation is over for `error`: the page's connection is closed, or the session broke.
+    fn lost(&mut self, error: &Error) -> Error {
+        let why = format!("the request could not be handed to the page: {error}");
+        self.broken.get_or_insert(why.clone());
+        Error::process_gone(why, None)
     }
 
     /// The next frame, waiting until `deadline`: `Ok(None)` when none came by then, `Err` with why
     /// once the conversation broke.
-    fn receive(&mut self, deadline: Instant) -> std::result::Result<Option<Frame>, String> {
+    fn next_frame(&mut self, deadline: Instant) -> std::result::Result<Option<Frame>, String> {
         if let Some(why) = &self.broken {
             return Err(why.clone());
         }
@@ -204,33 +212,42 @@ impl BidiConnection {
     }
 }
 
+impl Wire for BidiConnection {
+    fn withdraw(&mut self, line: &[u8]) {
+        // The page takes it behind the request, once it runs again; its answer says so.
+        let _ = self.post(line);
+    }
+
+    fn receive(&mut self, until: Instant) -> std::result::Result<Option<Frame>, String> {
+        self.next_frame(until)
+    }
+
+    fn keep(&mut self, event: Event) {
+        self.events.push(event);
+    }
+}
+
 impl Transport for BidiConnection {
     fn call(&mut self, call: Call) -> Result<Reply> {
         let (id, line) = self.requests.line(&call)?;
-        let mut awaited = PendingReply::answer_to(id);
-        match self.send(&line) {
-            Ok(()) => {}
-            Err(Error::Timeout { .. }) => return Err(super::unanswered(&call)),
-            Err(error) => return Err(error),
-        }
-        let deadline = Instant::now() + call.budget.min(super::MAX_BUDGET);
-        loop {
-            let line = match self.receive(deadline) {
-                Ok(Some(line)) => line,
-                Ok(None) => return Err(super::unanswered(&call)),
-                Err(why) => return Err(super::broken_off(&call, why)),
+        let posted = self.post(&line)?;
+        // A page that is busy takes the line when it runs again, and its caller may stop waiting
+        // meanwhile.
+        while !call.is_interrupted() {
+            let Some(answer) = posted.answer_by(Instant::now() + LOOK) else {
+                continue;
             };
-            match awaited.hear(line)? {
-                Heard::Answer(answer) => return answer,
-                Heard::Event(event) => self.events.push(event),
-                Heard::Hello(_) => {
-                    return Err(Error::Protocol {
-                        message: "the app said hello again".into(),
-                    });
+            match self.taken(answer) {
+                Ok(()) => break,
+                Err(Error::Timeout { .. }) => {
+                    self.withdraw(&super::cancel_line(id)?);
+                    return Err(super::unanswered(&call));
                 }
-                Heard::Other => {}
+                Err(error) => return Err(error),
             }
         }
+        let until = Instant::now() + call.longest();
+        waiting::answer(self, id, &call, until)
     }
 
     fn ended(&mut self) -> Option<String> {
@@ -240,7 +257,7 @@ impl Transport for BidiConnection {
     fn take_events(&mut self) -> (Vec<Event>, u64) {
         // Lines already handed over go to the queue first, so nothing the app sent before is left
         // out.
-        while let Ok(Some(line)) = self.receive(Instant::now()) {
+        while let Ok(Some(line)) = self.next_frame(Instant::now()) {
             if let Ok(Heard::Event(event)) = PendingReply::default().hear(line) {
                 self.events.push(event);
             }

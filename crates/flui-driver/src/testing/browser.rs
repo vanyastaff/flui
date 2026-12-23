@@ -13,12 +13,12 @@ use std::net::TcpListener;
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
-use flui_protocol::envelope::{Greeting, Request, ServerLine};
+use flui_protocol::envelope::{ClientLine, Greeting, ServerLine};
 use flui_protocol::session::Capabilities;
 use serde_json::{Value, json};
 use tungstenite::{Message, WebSocket};
 
-use super::{Reply, Script, announced, not_meant_for, only_run, scripted_hello};
+use super::{Held, Reply, Script, announced, not_meant_for, only_run, scripted_hello};
 use crate::error::Result;
 use crate::lane::chrome::bidi::MAX_MESSAGE;
 
@@ -130,6 +130,7 @@ impl ScriptedBrowser {
             browser,
             greeted: false,
             payloads: 0,
+            held: Held::default(),
             channel: None,
             log: log.clone(),
         };
@@ -223,6 +224,7 @@ struct Page {
     greeted: bool,
     /// The captures sent on the page's connection.
     payloads: u64,
+    held: Held,
     /// The channel the driver connected with.
     channel: Option<String>,
     log: BrowserLog,
@@ -343,8 +345,13 @@ impl Page {
             self.greeted = true;
             return vec![text(&scripted_hello(only_run(), self.capabilities.clone()))];
         }
-        let Ok(request) = serde_json::from_str::<Request<Value>>(line) else {
-            return vec![None];
+        let request = match serde_json::from_str::<ClientLine<Value>>(line) {
+            Ok(ClientLine::Request(request)) => request,
+            Ok(ClientLine::Cancel(withdrawn)) => {
+                let answer = self.held.withdrawn(&withdrawn.cancel);
+                return answer.iter().map(text).collect();
+            }
+            Ok(_) | Err(_) => return vec![None],
         };
         if let Some(unmeant) = not_meant_for(only_run(), &request) {
             return vec![text(&ServerLine::answer(request.id, Err(unmeant)))];
@@ -380,6 +387,10 @@ impl Page {
                     Ok(result),
                 ))))
                 .collect(),
+            Reply::ErrorOnceWithdrawn(error) => {
+                self.held.hold(request.id, error);
+                Vec::new()
+            }
             Reply::Close => vec![None],
         }
     }

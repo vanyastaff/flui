@@ -751,7 +751,9 @@ the contract crate `flui-protocol`: the launch variables and the shortest token
   make or release a hold is refused before it is sent, since the hold ends with
   the connection (ADR-0421 §7), unless a drive session keeps one. `drive::answer` reads each answer as its method's
   output type and says whether the check it answers passed; one it cannot read
-  passes nothing. Elements are printed as the driver writes them (`Row::text`), with no budget.
+  passes nothing. Elements are printed as the driver writes them (`Row::text`), with no budget. A Ctrl-C
+  withdraws the call (`interrupt::for_calls`, `Driver::interruptible`, ADR-0421 §4); the command says
+  whether it had begun and exits 130, also when the answer crossed it.
   A row whose output is a `Screenshot` takes `-o`, the file its pixels go to as a PNG, and no other
   row does; the browser relay writes the page's base64 as the frame it spells.
 - **Drive session.** `flui drive session start` (`agent::drive_session`) keeps one driver's
@@ -760,6 +762,9 @@ the contract crate `flui-protocol`: the launch variables and the shortest token
   one after another; a call whose client went before its turn is not made
   (`a_drive_session_serves_eight_clients_with_its_token_one_request_at_a_time`), nor is one whose
   turn has not come when the session ends (`an_interrupted_drive_session_makes_no_call_that_waited`).
+  Each call is made under the `Interrupt` of its own `Answering`, which the endpoint raises when its
+  client withdraws it or goes, or when the session ends, so a client that is killed leaves no press to
+  come (`a_drive_session_withdraws_the_call_of_a_client_that_went`).
   The hello it answers with is the app's with what its driver composes added, so a command's own
   `Driver` speaks to it as to an app, and waits as long as its turn takes. The session is the file's
   one writer and remover and holds the lock on `flui-agent.drive.lock` for as long as it lives, which
@@ -771,8 +776,9 @@ the contract crate `flui-protocol`: the launch variables and the shortest token
 - **A session's trace.** `flui drive session start --trace` has the session's `Driver` keep a trace
   (ADR-0241) of the calls it makes for the commands. The thread that makes the calls ends it, after
   the last of them and before the app's connection closes, whichever way the session ends
-  (`Calls::end_trace`); an interrupted session waits two seconds for a call under way and then says
-  that the trace is cut short. `flui drive trace codegen` and `trace replay`
+  (`Calls::end_trace`): an interrupted session withdraws the call under way, which an app that serves
+  answers within a moment, and says that the trace is cut short only when it is not done two seconds
+  later. `flui drive trace codegen` and `trace replay`
   (`commands::drive::trace`) are `flui_driver::trace`'s two readers and hold no rule of their own
   but these: a test's file is never written over, and a replay is refused while a session drives
   the app, whose holds are not the trace's.
@@ -780,11 +786,14 @@ the contract crate `flui-protocol`: the launch variables and the shortest token
   two `Answers`: it owns the greeting, the token, the bound on clients and on what one leaves unread,
   the check of the run a request names, and the payload behind an answer. A call is answered at once
   or handed on, and one that is handed on is settled once: whoever has it begins it, or the endpoint
-  lets it go because its client went or the endpoint ends, and says that it did not run
-  (`a_call_that_is_let_go_is_not_made_and_one_that_is_made_is_not_let_go`). One begun and left
-  unanswered is `shutting_down`, `may_have_run`. It polls every 10 ms, and every half millisecond
-  while a client is talking to it, so a command through a session takes about 2 ms more than one
-  without.
+  lets it go because its client went or withdrew it or the endpoint ends, and says that it did not run
+  (`a_call_that_is_let_go_is_not_made_and_one_that_is_made_is_not_let_go`). One begun is told that
+  nobody waits for it, and its client is answered within `WITHDRAWN_WAIT` (half a second) whether or
+  not it is done: a reload is not, and goes on. A `cancel` naming a request of another client, or one
+  answered already, is passed over. One begun and left unanswered is `timeout` to a client that
+  withdrew it and `shutting_down` to one that waits, with `may_have_run` where the call does not
+  repeat. It polls every 10 ms, and every half millisecond while a client is talking to it, so a
+  command through a session takes about 2 ms more than one without.
 - **Record.** `flui record` (`agent::record`) connects in the `observer` role
   (ADR-0288 §8), so it records beside the driver `flui mcp` is, and asks
   `recording.start` for the input layer (§11). The answer's header and every row

@@ -151,48 +151,6 @@ fn a_host_without_pixels_lists_no_screenshot() {
     );
 }
 
-/// A request the owner has not answered by its deadline answers `timeout`; an act still runs at
-/// the owner's next drain, and says it may have.
-#[test]
-fn an_act_past_its_deadline_answers_timeout_and_still_runs() {
-    let limits = Limits {
-        reply_timeout: Duration::from_millis(100),
-        ..Limits::default()
-    };
-    let service = service(limits, None);
-    let (mut host, _agent, presses) = shown(&service);
-    let waker = CountingWaker::new().shared().waker();
-    let now = Instant::now();
-    let mut session = greeted(&service, now, &waker);
-    leased(&mut session, &mut host, now, &waker);
-
-    session.receive(&press_go(1), now);
-    session.poll(now, &waker);
-    let deadline = now + Duration::from_millis(100);
-    assert_eq!(session.next_deadline(), Some(deadline));
-    session.poll(deadline, &waker);
-    let answer = transmitted(&mut session);
-    assert_eq!(answer.len(), 1, "{answer:?}");
-    assert_eq!(answer[0]["error"]["code"], "timeout", "{answer:?}");
-    assert_eq!(answer[0]["error"]["retry"], "never", "{answer:?}");
-    assert_eq!(
-        answer[0]["error"]["effect"]["kind"], "may_have_run",
-        "{answer:?}"
-    );
-
-    let _ = host.pump(Duration::ZERO);
-    assert_eq!(
-        presses.load(Ordering::SeqCst),
-        1,
-        "the act ran at the next drain"
-    );
-    session.poll(deadline, &waker);
-    assert!(
-        transmitted(&mut session).is_empty(),
-        "a request is answered once"
-    );
-}
-
 /// A conversation that does not open with the right hello in time closes without a word.
 #[test]
 fn a_conversation_without_the_right_hello_in_time_closes_without_a_word() {
@@ -442,9 +400,9 @@ fn an_observer_reports_a_build_and_is_still_refused_an_act() {
     );
 }
 
-/// A build report the window has not answered by its deadline answers `timeout` with retry
-/// `soon`, as a read does, and no `may_have_run` effect: the window keeps only the last report,
-/// so the report still queued and a resend show the same.
+/// A build report the window has not answered by its deadline answers `timeout` with retry `soon`,
+/// as a read does, and no `may_have_run` effect: the window keeps only the last report, so a resend
+/// shows the same whether or not the first was shown.
 #[test]
 fn a_report_past_its_deadline_may_be_sent_again() {
     let limits = Limits {
@@ -503,11 +461,22 @@ fn holds_a_span(
         .unwrap_or_else(|| panic!("a lease's holds say whether a span runs: {lines:?}"))
 }
 
-/// A `perf.start` the window has not answered by its deadline answers `timeout` with retry
-/// `never` and `may_have_run`: it is still queued and makes its span at the owner's next drain,
-/// so a resend would make a second, which the window refuses (ADR-0421 §4).
+/// `answer` is the one line that says a request the window had not taken is withdrawn: it changed
+/// nothing, and may be sent again.
+fn assert_withdrawn_unrun(answer: &[Value]) {
+    assert_eq!(answer.len(), 1, "{answer:?}");
+    let error = &answer[0]["error"];
+    assert_eq!(
+        (&error["code"], &error["retry"], error.get("effect")),
+        (&json!("timeout"), &json!("soon"), None),
+        "{answer:?}"
+    );
+}
+
+/// A `perf.start` the window has not taken by its deadline makes no span, so the client that asks
+/// again gets the one it wants, not the refusal of a second (ADR-0421 §4).
 #[test]
-fn a_start_past_its_deadline_is_not_retried() {
+fn a_start_past_its_deadline_is_made_when_it_is_asked_again() {
     let limits = Limits {
         reply_timeout: Duration::from_millis(100),
         ..Limits::default()
@@ -519,33 +488,31 @@ fn a_start_past_its_deadline_is_not_retried() {
     let mut session = greeted(&service, now, &waker);
     let window = listed_window(&mut session, &mut host, now, &waker);
     leased(&mut session, &mut host, now, &waker);
-    session.receive(
-        &line(&json!({ "id": 1, "method": "perf.start", "params": { "window": window } })),
-        now,
-    );
+    let start =
+        |id| line(&json!({ "id": id, "method": "perf.start", "params": { "window": window } }));
+    session.receive(&start(1), now);
     session.poll(now, &waker);
     let deadline = session
         .next_deadline()
         .expect("a request sent to its window has a deadline");
     session.poll(deadline, &waker);
-    let answer = transmitted(&mut session);
-    assert_eq!(answer.len(), 1, "{answer:?}");
-    assert_eq!(answer[0]["error"]["code"], "timeout", "{answer:?}");
-    assert_eq!(answer[0]["error"]["retry"], "never", "{answer:?}");
-    assert_eq!(
-        answer[0]["error"]["effect"]["kind"], "may_have_run",
-        "{answer:?}"
+    assert_withdrawn_unrun(&transmitted(&mut session));
+    assert!(
+        !holds_a_span(&mut session, &mut host, 2, deadline, &waker),
+        "the withdrawn start never ran"
     );
 
+    session.receive(&start(3), deadline);
+    let started = exchange(&mut session, &mut host, deadline, &waker);
     assert!(
-        holds_a_span(&mut session, &mut host, 2, deadline, &waker),
-        "the start ran at the owner's next drain"
+        answer_of(&started, 3).get("result").is_some(),
+        "{started:?}"
     );
+    assert!(holds_a_span(&mut session, &mut host, 4, deadline, &waker));
 }
 
-/// A `perf.stop` the window has not answered by its deadline answers `timeout` with retry
-/// `never` and `may_have_run`: it ends the span at the owner's next drain, and a resend would
-/// find none and lose the report the first one made (ADR-0421 §4).
+/// A `perf.stop` the window has not taken by its deadline ends no span, so the report is the
+/// client's when it asks again, not lost with the answer nobody read (ADR-0421 §4).
 #[test]
 fn a_stop_past_its_deadline_keeps_its_report() {
     let limits = Limits {
@@ -568,28 +535,27 @@ fn a_stop_past_its_deadline_keeps_its_report() {
         "{started:?}"
     );
 
-    session.receive(
-        &line(&json!({ "id": 2, "method": "perf.stop", "params": { "window": window } })),
-        now,
-    );
+    let stop =
+        |id| line(&json!({ "id": id, "method": "perf.stop", "params": { "window": window } }));
+    session.receive(&stop(2), now);
     session.poll(now, &waker);
     let deadline = session
         .next_deadline()
         .expect("a request sent to its window has a deadline");
     session.poll(deadline, &waker);
-    let answer = transmitted(&mut session);
-    assert_eq!(answer.len(), 1, "{answer:?}");
-    assert_eq!(answer[0]["error"]["code"], "timeout", "{answer:?}");
-    assert_eq!(answer[0]["error"]["retry"], "never", "{answer:?}");
-    assert_eq!(
-        answer[0]["error"]["effect"]["kind"], "may_have_run",
-        "{answer:?}"
+    assert_withdrawn_unrun(&transmitted(&mut session));
+    assert!(
+        holds_a_span(&mut session, &mut host, 3, deadline, &waker),
+        "the withdrawn stop never ran"
     );
 
+    session.receive(&stop(4), deadline);
+    let stopped = exchange(&mut session, &mut host, deadline, &waker);
     assert!(
-        !holds_a_span(&mut session, &mut host, 3, deadline, &waker),
-        "the stop ran at the owner's next drain, so a resend would find no span"
+        answer_of(&stopped, 4)["result"].is_object(),
+        "the report: {stopped:?}"
     );
+    assert!(!holds_a_span(&mut session, &mut host, 5, deadline, &waker));
 }
 
 /// The driver's end runs the obligation, once, and an observer's does not; after it the app is
@@ -1560,13 +1526,14 @@ fn a_native_recording_is_refused_without_the_input_or_a_journal() {
     }
 }
 
-/// What a client could write, a chunk at a time: a request line with any
-/// method, id and params, a line that is not JSON, a line with no newline yet,
-/// or bytes from nowhere.
+/// What a client could write, a chunk at a time: a request line with any method, id and params, a
+/// line that withdraws one, a line that is not JSON, a line with no newline yet, or bytes from
+/// nowhere.
 #[cfg(not(target_arch = "wasm32"))]
 fn client_chunk() -> impl proptest::strategy::Strategy<Value = Vec<u8>> {
     use proptest::prelude::*;
     let id = prop_oneof![
+        (0_u64..4).prop_map(|id| json!(id)),
         any::<u64>().prop_map(|id| json!(id)),
         "[a-z0-9]{0,8}".prop_map(|id| json!(id)),
         Just(json!(null)),
@@ -1588,6 +1555,7 @@ fn client_chunk() -> impl proptest::strategy::Strategy<Value = Vec<u8>> {
         "[ -~]{0,32}".prop_map(|text| json!({ "text": text })),
     ];
     prop_oneof![
+        id.clone().prop_map(|id| line(&json!({ "cancel": id }))),
         (id, method, params).prop_map(|(id, method, params)| {
             line(&json!({ "id": id, "method": method, "params": params }))
         }),

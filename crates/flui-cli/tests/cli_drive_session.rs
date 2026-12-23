@@ -608,7 +608,8 @@ fn an_interrupted_drive_session_makes_no_call_that_waited() {
     let told = read_line(&waiting);
     assert_eq!(told["error"]["code"], "shutting_down", "{told}");
     assert!(told["error"]["effect"].is_null(), "it did not run: {told}");
-    // The call under way still has its moment to be answered.
+    // The call under way is withdrawn, and an answer that crossed that is still its command's.
+    assert_eq!(peer.withdrawn(), id);
     peer.answer(&id, &satisfied());
     succeeded(wait);
     assert_eq!(session.end(), (json!("interrupted"), Some(0)));
@@ -631,4 +632,92 @@ fn an_interrupted_drive_session_does_not_wait_for_a_call_that_goes_on() {
     assert!(asked.elapsed() < WAIT / 2, "it did not wait for the call");
     let output = wait.wait_with_output().expect("the command ends");
     assert_eq!(output.status.code(), Some(1));
+}
+
+/// Sends `line` over `client`.
+#[cfg(unix)]
+fn write(mut client: &Stream, line: &Value) {
+    writeln!(client, "{line}").expect("the line is sent");
+}
+
+/// A client withdraws its own request and no other's, though every client counts from one. The app is
+/// told by the id the session gave the request, and its answer comes back unchanged. A request that
+/// waited for its turn never reaches the app.
+#[cfg(unix)]
+#[test]
+fn a_drive_session_forwards_a_cancel_only_for_its_clients_own_request() {
+    let project = Project::new();
+    let (_session, mut peer) = project.session();
+    let (first, second) = (greeted(&project), greeted(&project));
+    let forever = json!({ "window": "w1", "condition": { "appears": { "role": "dialog" } } });
+    write(
+        &first,
+        &json!({ "id": 7, "method": "wait.until", "params": forever }),
+    );
+    let (id, method, _) = peer.request();
+    assert_eq!(method, "wait.until");
+    assert_ne!(id, 7, "the session counts by itself");
+
+    write(&second, &json!({ "cancel": 7 }));
+    write(&second, &json!({ "cancel": id }));
+    write(&second, &json!({ "id": 7, "method": "window.list" }));
+    write(&second, &json!({ "cancel": 7 }));
+    let told = read_line(&second);
+    assert_eq!(
+        (&told["id"], &told["error"]["code"], &told["error"]["retry"]),
+        (&json!(7), &json!("timeout"), &json!("soon")),
+        "{told}"
+    );
+    assert!(told["error"]["effect"].is_null(), "it did not run: {told}");
+    assert!(!peer.has_more(), "the wait of the first goes on");
+
+    write(&first, &json!({ "cancel": 7 }));
+    assert_eq!(peer.withdrawn(), id);
+    let error = json!({ "code": "timeout", "message": "the app's word", "retry": "soon" });
+    peer.refuse_with(&id, &error);
+    let told = read_line(&first);
+    assert_eq!((&told["id"], &told["error"]), (&json!(7), &error), "{told}");
+
+    write(&second, &json!({ "id": 8, "method": "session.holds" }));
+    let (_, method, _) = peer.request();
+    assert_eq!(method, "session.holds", "the request withdrawn is not made");
+}
+
+/// A command that is killed withdraws its call as Ctrl-C does: the session is there for the next one,
+/// not for a wait of an hour nobody waits for.
+#[cfg(unix)]
+#[test]
+fn a_drive_session_withdraws_the_call_of_a_client_that_went() {
+    let project = Project::new();
+    let (_session, mut peer) = project.session();
+    let mut wait = project.drive(&WAIT_FOR_SAVED);
+    let (id, ..) = peer.request();
+    wait.kill().expect("the command is killed");
+    wait.wait().expect("it ends");
+    assert_eq!(peer.withdrawn(), id);
+    let next = project.drive(&["window", "list"]);
+    let error = json!({ "code": "timeout", "message": "it is over", "retry": "soon" });
+    peer.refuse_with(&id, &error);
+    let none = json!({ "windows": [] });
+    answer(&mut peer, "window.list", &json!({}), &none);
+    succeeded(next);
+}
+
+/// A session that is interrupted while the app has not greeted it is not started, and says so as any
+/// interrupted command does.
+#[cfg(unix)]
+#[test]
+fn a_session_interrupted_before_it_starts_exits_130() {
+    let project = Project::new();
+    let mut session = project.drive(&["--json", "session", "start"]);
+    let silent = project.app.accept().expect("the session connects");
+    let pid = rustix::process::Pid::from_child(&session);
+    rustix::process::kill_process(pid, rustix::process::Signal::INT).expect("signalled");
+    let since = Instant::now();
+    let status = session.wait().expect("it ends");
+    assert_eq!(status.code(), Some(130));
+    let took = since.elapsed();
+    assert!(took < Duration::from_secs(5), "ended after {took:?}");
+    assert!(!project.file().exists());
+    drop(silent);
 }

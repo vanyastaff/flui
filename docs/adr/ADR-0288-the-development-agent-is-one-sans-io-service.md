@@ -351,7 +351,7 @@ with `input` (`native` alone is `invalid_argument`):
   thread or clock (compiler).
 - `flui-runtime`'s contract tests (`tests/contracts/agent_service.rs`) drive sessions with no
   thread or socket: `a_conversation_answers_in_order_as_the_owner_drains_and_wakes_its_transport`,
-  `an_act_past_its_deadline_answers_timeout_and_still_runs`,
+  `a_withdrawn_request_the_owner_had_not_taken_never_runs` (`agent_withdrawal.rs`, ADR-0421 §4),
   `a_conversation_without_the_right_hello_in_time_closes_without_a_word`,
   `the_service_takes_conversations_up_to_its_limit_and_none_once_stopped`,
   `the_drivers_end_runs_its_obligation_once_and_not_after_a_stop` and
