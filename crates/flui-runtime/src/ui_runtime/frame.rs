@@ -161,6 +161,8 @@ impl UiRuntime {
             // NOT re-established by unwinding is named honestly in
             // ADR-0048's consistency audit; nothing here claims full
             // transactionality of mid-segment mutations.
+            // Read before the build: a move the build itself makes is shown by the next frame.
+            let focus_at_start = presentation.focus_manager().transitions();
             let attempt = catch(|| {
                 // A subscriber that panics here fails the segment, which is contained below.
                 let _segment = presentation_span(presentation.id()).entered();
@@ -184,6 +186,7 @@ impl UiRuntime {
             // Publish readiness before diagnostics or deferred owner code can
             // query render objects changed by this attempt.
             if matches!(&attempt, Ok(Ok(_))) {
+                presentation.focus_drawn.set(focus_at_start);
                 presentation.pipeline().publish_layout();
                 if scoped {
                     presentation.complete_segment();
@@ -485,7 +488,7 @@ impl UiRuntime {
         if let Some(agent) = self.agent_side.get() {
             // A held act that passes on this frame queues its input, whose first tick goes out
             // at this boundary.
-            boundary.contain(|| agent.advance_held_acts(self));
+            boundary.contain(|| agent.advance_held_acts(self, now));
             boundary.contain(|| agent.advance_input(self, now));
         }
         boundary.resume();

@@ -390,7 +390,7 @@ pub struct WindowState {
     )]
     pub normal_geometry: Option<WindowGeometry>,
     /// The content area's size in that rectangle: width and height. A recording from before
-    /// protocol 0.58 names none.
+    /// protocol 0.59 names none.
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "Option::is_none")

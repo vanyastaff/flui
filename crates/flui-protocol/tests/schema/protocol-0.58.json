@@ -58,6 +58,12 @@
             }
           ]
         },
+        "value": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "via": {
           "$ref": "#/$defs/InputPath"
         }
@@ -408,8 +414,22 @@
             "null"
           ]
         },
+        "editable": {
+          "default": false,
+          "type": "boolean"
+        },
         "enabled": {
           "type": "boolean"
+        },
+        "focus": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FocusPlace"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "point": {
           "anyOf": [
@@ -474,6 +494,14 @@
         },
         {
           "const": "receives",
+          "type": "string"
+        },
+        {
+          "const": "focused",
+          "type": "string"
+        },
+        {
+          "const": "editable",
           "type": "string"
         }
       ]
@@ -2980,6 +3008,22 @@
         },
         {
           "const": "other",
+          "type": "string"
+        }
+      ]
+    },
+    "FocusPlace": {
+      "oneOf": [
+        {
+          "const": "within",
+          "type": "string"
+        },
+        {
+          "const": "around",
+          "type": "string"
+        },
+        {
+          "const": "elsewhere",
           "type": "string"
         }
       ]
@@ -12363,10 +12407,25 @@
       "minimum": 0,
       "type": "integer"
     },
+    "TypeMode": {
+      "oneOf": [
+        {
+          "const": "replace",
+          "type": "string"
+        },
+        {
+          "const": "insert",
+          "type": "string"
+        }
+      ]
+    },
     "TypeTextParams": {
       "properties": {
         "force": {
           "type": "boolean"
+        },
+        "mode": {
+          "$ref": "#/$defs/TypeMode"
         },
         "snapshot": {
           "$ref": "#/$defs/Snapshot"
@@ -13422,18 +13481,6 @@
         },
         "mode": {
           "$ref": "#/$defs/WindowMode"
-        },
-        "normal_content_size": {
-          "items": {
-            "format": "double",
-            "type": "number"
-          },
-          "maxItems": 2,
-          "minItems": 2,
-          "type": [
-            "array",
-            "null"
-          ]
         },
         "normal_geometry": {
           "anyOf": [

@@ -6,7 +6,7 @@
   how large the content will be.
 - `WindowOptions::size` and `position` are the window's in normal mode, whatever `mode` it opens in:
   a window that opens maximized or fullscreen returns to them.
-- Agent protocol 0.58: a recorded window state carries `normal_content_size` beside
+- Agent protocol 0.59: a recorded window state carries `normal_content_size` beside
   `normal_geometry`. A recording without it reads the rectangle as all content.
 
 ### Removed

@@ -150,7 +150,7 @@ its content extent:
 The native recording writes a position as `{ display, at }`, the display by its label, and a
 display as `origin`, `extent` and `usable`; `RecordedWindowState::into_parts` resolves each label
 to the replay's id. Protocol 0.25 is a break (`BREAKING`).
-`normal_content_size` stands beside `normal_geometry` from protocol 0.58; a recording without it
+`normal_content_size` stands beside `normal_geometry` from protocol 0.59; a recording without it
 reads the rectangle as all content.
 
 ### Consequences

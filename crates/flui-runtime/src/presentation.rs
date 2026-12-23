@@ -576,6 +576,14 @@ pub struct PresentationState {
     /// target is ready or their timeout passes. Answered `gone` when the presentation closes
     /// first. Owner thread only.
     pub(crate) agent_acts: RefCell<crate::ui_runtime::HeldActs>,
+    /// The focus transition ([`FocusManager::transitions`]) the last frame that completed began at,
+    /// so its tree shows the focus unless a later move took it: equal to the live count while no move
+    /// came since. `focus_is_drawn` reads it. Owner thread only.
+    pub(crate) focus_drawn: Cell<u64>,
+    /// The semantics actions that reached a handler of this presentation, an agent's or an assistive
+    /// technology's: an act that types at a point tells by it whose move of the focus it sees. Owner
+    /// thread only.
+    pub(crate) semantics_actions: Cell<u64>,
     /// Waits an agent parked: conditions held out for until a frame makes them hold or
     /// their deadline passes. Answered `gone` when the presentation closes first. Owner
     /// thread only.

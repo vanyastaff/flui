@@ -11,7 +11,7 @@ use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::input::{
     ActionSequence, Direction, DragParams, GestureOptions, InputParams, InputPath, InputPolicy,
     Journal, JournalParams, LongPressParams, PinchParams, PressKeysParams, Released,
-    ScrollIntoViewParams, SwipeParams, TapParams, TypeTextParams,
+    ScrollIntoViewParams, SwipeParams, TapParams, TypeMode, TypeTextParams,
 };
 use flui_protocol::locator::{LocateParams, Locator, Matches, Target};
 use flui_protocol::method::{self, Method as _};
@@ -479,14 +479,28 @@ macro_rules! gestures {
             self.driver.command(method::ElementScrollIntoView::NAME, params, compose::scroll_into_view)
         }
 
-        /// Focus it, then commit `text` into it.
+        /// Focus it, then put `text` in place of all it holds; an empty `text` clears it.
+        ///
+        /// The answer's `value` is what the field holds then, which is not `text` where the field
+        /// formats or refuses it. It is absent for a password field and over the `os` path.
         ///
         /// # Errors
         ///
-        /// As [`Self::tap`].
+        /// As [`Self::tap`]; [`Error::NotActionable`](crate::Error::NotActionable) naming `focused`
+        /// or `editable` when the focus never reached it or it takes no text.
         pub fn type_text(&mut self, text: &str) -> Result<ActOutcome> {
-            let params = serde_json::json!({ "target": self.target(), "text": text });
-            let params: TypeTextParams = with_options(params, self.options)?;
+            self.type_text_with(text, TypeMode::Replace)
+        }
+
+        /// Focus it, then commit `text` into it as `mode` says: at the caret for
+        /// [`TypeMode::Insert`].
+        ///
+        /// # Errors
+        ///
+        /// As [`Self::type_text`].
+        pub fn type_text_with(&mut self, text: &str, mode: TypeMode) -> Result<ActOutcome> {
+            let mut params = TypeTextParams::new(self.target(), text).mode(mode);
+            params.options = self.options;
             self.driver.command(method::ElementTypeText::NAME, params, compose::type_text)
         }
 

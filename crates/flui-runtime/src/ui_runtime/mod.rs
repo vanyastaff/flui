@@ -122,6 +122,8 @@ mod agent_scroll;
 mod agent_serve;
 mod agent_side;
 mod agent_stability;
+mod agent_step;
+mod agent_typing;
 mod agent_wait;
 mod attach;
 mod commands;
