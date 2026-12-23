@@ -91,18 +91,29 @@ const _: () = assert!(std::mem::size_of::<CompactRoundedRectInstance>() == 68);
 
 const _: () = assert!(std::mem::size_of::<CompactGlyphInstance>() == 60);
 
+/// The widest circular corner a box takes in the instanced SDFs that carry one
+/// radius a corner: half its shorter side. The side of a box moved by a part of
+/// a pixel is rounded, so a corner that was half of it may be an ulp more than
+/// half of it now, which the slack takes in.
+#[inline]
+pub(crate) fn widest_circular_corner(bounds: Rect<f64>) -> f64 {
+    const SLACK: f64 = 1e-9;
+    let half = bounds.width().min(bounds.height()) * 0.5;
+    half + half * SLACK
+}
+
 /// Whether a box and its four corner radii qualify for the direct circular-corner
 /// instanced SDF route (`sdRoundedBox` / `sdRoundedSuperellipse`).
 ///
 /// Both SDFs select the active corner by the box midpoint (`p.x > 0`, `p.y > 0`) and
 /// carry one scalar radius per corner, so every corner must be circular (`x == y`),
-/// non-negative, finite, and at most half the shorter side (`<= min(w, h) * 0.5`).
+/// non-negative, finite, and at most half the shorter side ([`widest_circular_corner`]).
 #[inline]
 pub(crate) fn is_direct_circular_box(
     bounds: Rect<f64>,
     radii: [flui_foundation::geometry::Radius<f64>; 4],
 ) -> bool {
-    let fits = bounds.width().min(bounds.height()) * 0.5;
+    let fits = widest_circular_corner(bounds);
     bounds.is_finite()
         && bounds.width() > 0.0
         && bounds.height() > 0.0

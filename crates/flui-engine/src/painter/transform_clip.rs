@@ -184,7 +184,7 @@ impl FramePainter {
 
     /// Clip to `rrect` with the bounds it has: a rounded rectangle's after
     /// its fit to the device grid, and as recorded for a shape whose fill is
-    /// not fitted either (`PathShape::Oval`, `PathShape::UnfittedRRect`).
+    /// not fitted either (`PathShape::Oval`).
     fn clip_rrect_where_it_stands(
         &mut self,
         rrect: RRect,
@@ -386,7 +386,6 @@ impl FramePainter {
             }
             PathShape::RRect(rrect) => self.state.fit_rrect_bounds(rrect),
             PathShape::Oval(bounds) => PathShape::oval_link(bounds),
-            PathShape::UnfittedRRect(rrect) => rrect,
         };
         let held = ValidatedClip::rrect(rounded).is_ok_and(|link| node_holds(&link));
         if held {

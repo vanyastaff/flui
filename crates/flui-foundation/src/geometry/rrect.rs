@@ -601,35 +601,50 @@ impl RRect {
 
 /// The one factor every rounded shape scales its radii by to fit a
 /// `width` x `height` box: the largest `k <= 1` for which each edge's two
-/// radii sum to at most that edge.
+/// radii, scaled by it, sum to at most that edge.
 ///
-/// Radii are `[top_left, top_right, bottom_right, bottom_left]`. The factor is
-/// computed without summing the radii first, so finite radii whose sum would
-/// overflow still fit. A non-positive pair leaves its edge unconstrained.
+/// Radii are `[top_left, top_right, bottom_right, bottom_left]`. Radii that
+/// fit answer 1, so fitting a fitted shape changes nothing. The factor is
+/// computed without the sum of radii that do not fit, so finite radii whose
+/// sum would overflow still fit. A non-positive pair leaves its edge
+/// unconstrained.
 pub(crate) fn radii_fit_factor(
     [top_left, top_right, bottom_right, bottom_left]: [Radius<f64>; 4],
     width: f64,
     height: f64,
 ) -> f64 {
-    let fitting = |a: f64, b: f64, extent: f64| {
-        if a.is_nan() || b.is_nan() || extent.is_nan() {
-            return 0.0;
-        }
-        let a = a.max(0.0);
-        let b = b.max(0.0);
-        let maximum = a.max(b);
-        if maximum == 0.0 {
+    let edges = [
+        (top_left.x, top_right.x, width),
+        (bottom_left.x, bottom_right.x, width),
+        (top_left.y, bottom_left.y, height),
+        (top_right.y, bottom_right.y, height),
+    ];
+    // NaN radii and edges fit nothing.
+    let fits = |factor: f64, (a, b, extent): (f64, f64, f64)| {
+        (a <= 0.0 && b <= 0.0) || a.max(0.0) * factor + b.max(0.0) * factor <= extent
+    };
+    let mut factor = 1.0_f64;
+    for (a, b, extent) in edges {
+        let edge_factor = if a.is_nan() || b.is_nan() || extent.is_nan() {
+            0.0
+        } else if fits(1.0, (a, b, extent)) {
             1.0
-        } else if extent <= 0.0 || !maximum.is_finite() {
+        } else if extent <= 0.0 || a.max(b) == f64::INFINITY {
             0.0
         } else {
-            ((extent / maximum) / (a / maximum + b / maximum)).min(1.0)
-        }
-    };
-    fitting(top_left.x, top_right.x, width)
-        .min(fitting(bottom_left.x, bottom_right.x, width))
-        .min(fitting(top_left.y, bottom_left.y, height))
-        .min(fitting(top_right.y, bottom_right.y, height))
+            let maximum = a.max(b);
+            (extent / maximum) / (a.max(0.0) / maximum + b.max(0.0) / maximum)
+        };
+        factor = factor.min(edge_factor);
+    }
+    // The factor and the radii it scales are rounded, so two of them may sum
+    // to an ulp or two past their edge. Every edge that constrains the factor
+    // is positive and finite here, so a step down for each of those ulps ends
+    // it. One factor for all corners, so a circular one stays circular.
+    while factor > 0.0 && !edges.into_iter().all(|edge| fits(factor, edge)) {
+        factor = factor.next_down();
+    }
+    factor
 }
 
 /// Scales a corner radius by `factor`, clamping non-finite or non-positive
@@ -680,6 +695,51 @@ mod tests {
         let squared = rrect.inset(10.0);
         assert_eq!(squared.top_left, Radius::circular(0.0));
         assert_eq!(squared.bottom_left, Radius::circular(0.0));
+    }
+
+    /// The radii `normalized` answers are the ones drawn: two along an edge
+    /// never sum past it, whatever the rounding, so fitting them again changes
+    /// nothing, and a pill given one radius for all corners has exactly half
+    /// its shorter side at most.
+    #[test]
+    fn fitted_radii_sum_to_at_most_their_edges() {
+        // xorshift64: the same boxes on every run.
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut below = |bound: f64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 11) as f64 / (1_u64 << 53) as f64 * bound
+        };
+        let mut scaled = 0;
+        for round in 0..20_000 {
+            let rect = Rect::from_xywh(below(2000.0), below(2000.0), below(300.0), below(80.0));
+            let mut corner = || Radius::elliptical(below(120.0), below(120.0));
+            let pill = Radius::circular(9999.0);
+            let given = if round % 2 == 0 {
+                RRect::from_rect_and_corners(rect, corner(), corner(), corner(), corner())
+            } else {
+                RRect::from_rect_and_radius(rect, pill)
+            };
+            let fitted = given.normalized();
+            let (width, height) = (fitted.width(), fitted.height());
+            let (tl, tr) = (fitted.top_left, fitted.top_right);
+            let (br, bl) = (fitted.bottom_right, fitted.bottom_left);
+            assert!(tl.x + tr.x <= width, "{given:?}");
+            assert!(bl.x + br.x <= width, "{given:?}");
+            assert!(tl.y + bl.y <= height, "{given:?}");
+            assert!(tr.y + br.y <= height, "{given:?}");
+            assert_eq!(fitted.normalized(), fitted, "{given:?}");
+            if round % 2 == 1 {
+                let half = width.min(height) * 0.5;
+                assert!(
+                    tl.x == tl.y && tl.x <= half && half - tl.x <= half * 1e-12,
+                    "{given:?}"
+                );
+            }
+            scaled += usize::from(fitted != given);
+        }
+        assert!(scaled > 15_000, "only {scaled} boxes had radii to fit");
     }
 
     #[test]

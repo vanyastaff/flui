@@ -1181,13 +1181,10 @@ The limits of `flui-engine`, each stated where the code holds it:
 - the pipeline of a clip mask of paths builds in 4.3 s on Direct3D 12 (RTX 3070 Ti), where those
   of its rectangles and curves build in 0.11 and 0.23 s, and a frame that clips to a free-form path
   before the warm-up has reached it waits for that build;
-- a path made as a rectangle, a rounded rectangle whose radii fit its box, or a rounded
-  superellipse with circular corners is drawn as that shape only by an antialiased `SrcOver` fill
-  without a shader: its stroke, its aliased, blended or shaded fill stand where the path was
-  recorded while a clip to the same path fits the device grid, up to half a pixel apart off the
-  grid; and a rounded rectangle whose radii exceed its sides (a pill as a radius of 999) is
-  tessellated from its curves into a four-sample pass, and fitted by neither its fill nor its
-  clip, since no reader normalizes the radii before it asks whether the direct fill draws them;
+- a path made as a rectangle, a rounded rectangle, or a rounded superellipse with circular
+  corners is drawn as that shape only by an antialiased `SrcOver` fill without a shader: its
+  stroke, its aliased, blended or shaded fill stand where the path was recorded while a clip to
+  the same path fits the device grid, up to half a pixel apart off the grid;
 - the budget's floor of 256 MiB is the same on every host (`MIN_BUDGET_BYTES`, `crates/flui-engine/src/resources/memory.rs`): no host lowers it for a small device or raises it for a large one, and no `AppConfig` field sets the budget;
 - an external texture has no managed producer factory and the engine keeps no ledger of them;
 - a blur under a non-uniform affine transform is not directional, so a kernel the device axes do
