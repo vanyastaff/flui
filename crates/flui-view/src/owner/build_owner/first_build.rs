@@ -72,10 +72,7 @@ impl BuildOwner {
 
         let mut path = std::mem::take(&mut self.growing_path);
         debug_assert!(path.elements.is_empty(), "every first build ends its path");
-        let attaches_in_order = tree.get(root).is_some_and(|node| {
-            let element = node.element();
-            element.render_id().is_some() && !element.hosts_sparse_children()
-        });
+        let attaches_in_order = holds_render_object(tree, root);
         tree.reserve_children(root, views.len());
         path.elements.push(GrowingElement {
             id: root,
@@ -172,23 +169,12 @@ impl BuildOwner {
             path.building = None;
 
             if !views.is_empty() {
-                let (has_render, hosts_sparse) = tree.get(id).map_or((false, false), |node| {
-                    let element = node.element();
-                    (
-                        element.render_id().is_some(),
-                        element.hosts_sparse_children(),
-                    )
-                });
                 tree.reserve_children(id, views.len());
                 path.elements.push(GrowingElement {
                     id,
                     views,
                     next: 0,
-                    attaches_in_order: if has_render {
-                        !hosts_sparse
-                    } else {
-                        attaches_in_order
-                    },
+                    attaches_in_order: attaches_in_order || holds_render_object(tree, id),
                 });
             }
         }
@@ -222,15 +208,20 @@ impl BuildOwner {
             } else {
                 FIRST_BUILD
             };
-            match self.dirty_reasons.entry(id) {
-                std::collections::hash_map::Entry::Vacant(entry) => {
-                    entry.insert(reasons);
+            self.dirty_reasons
+                .entry(id)
+                .or_insert_with(|| {
                     self.dirty_elements.push(id, depth);
-                }
-                std::collections::hash_map::Entry::Occupied(mut entry) => {
-                    entry.get_mut().merge(reasons);
-                }
-            }
+                    reasons
+                })
+                .merge(reasons);
         }
     }
+}
+
+/// Whether the live element `id` owns a render object, under which everything a first build mounts
+/// attaches in slot order.
+fn holds_render_object(tree: &ElementTree, id: ElementId) -> bool {
+    tree.get(id)
+        .is_some_and(|node| node.element().render_id().is_some())
 }

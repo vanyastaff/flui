@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use flui_foundation::{ElementId, ViewKey};
+use flui_foundation::{ElementId, RebuildReasons, ViewKey};
 use flui_objects::RenderSizedBox;
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::pipeline::{PipelineCell, PipelineOwner};
@@ -166,6 +166,15 @@ struct Channel {
     listeners: RefCell<Vec<RebuildHandle>>,
 }
 
+impl Channel {
+    fn raise(&self) {
+        self.value.set(self.value.get() + 1);
+        for listener in &*self.listeners.borrow() {
+            listener.schedule(RebuildReason::StateChange);
+        }
+    }
+}
+
 /// A component that shows the value of `channel` in `shown`, once a build, over
 /// `child`.
 #[derive(Clone)]
@@ -226,10 +235,7 @@ impl StatefulView for Raises {
 
 impl ViewState<Raises> for Raising {
     fn init_state(&mut self, _ctx: &dyn LifecycleContext) {
-        self.channel.value.set(self.channel.value.get() + 1);
-        for listener in &*self.channel.listeners.borrow() {
-            listener.schedule(RebuildReason::StateChange);
-        }
+        self.channel.raise();
     }
 
     fn build(&self, _view: &Raises, _ctx: &dyn BuildContext) -> impl IntoView {
@@ -532,6 +538,12 @@ fn a_first_build_that_panics_is_finished_by_the_next_one() {
             .pending_rebuild_reasons(trees.root)
             .is_some_and(|reasons| reasons.contains(RebuildReason::ParentUpdate)),
         "the root keeps the cause it was built for"
+    );
+    let row = trees.children(trees.children(trees.root)[1])[0];
+    assert_eq!(
+        trees.owner.pending_rebuild_reasons(row),
+        Some(RebuildReasons::from_reason(RebuildReason::InitialMount)),
+        "the row waits for its own first build"
     );
 
     fails.set(false);
@@ -860,7 +872,7 @@ fn a_component_that_lost_its_child_mounts_the_next_one_in_its_slot() {
     assert_eq!(trees.children(component), []);
 
     trees.declare(vec![
-        named("loses it", &log, Row::default()),
+        named("loses it", &log, named("around", &log, Row::default())),
         sibling,
         taker,
     ]);
@@ -908,6 +920,66 @@ fn a_late_sibling_reaches_every_listener_built_before_it() {
         assert_eq!(trees.owner.pending_external_builds(), 0);
         assert_eq!(trees.owner.dirty_count(), 0);
     }
+}
+
+/// A listener the first notification of a frame has built is reached by the
+/// next one as well: what was not built yet in the frame does not come back.
+#[test]
+fn a_listener_notified_before_and_after_its_build_shows_the_last_value() {
+    const LISTENERS: usize = 300;
+    let channel = Rc::new(Channel::default());
+    let shown: Vec<_> = (0..LISTENERS)
+        .map(|_| Rc::new(RefCell::new(Vec::new())))
+        .collect();
+    let armed = Rc::new(Cell::new(false));
+    let raises = || {
+        let (channel, armed) = (Rc::clone(&channel), Rc::clone(&armed));
+        MakesChild {
+            make: Rc::new(move || {
+                if armed.get() {
+                    channel.raise();
+                }
+                Row::default().boxed()
+            }),
+        }
+        .boxed()
+    };
+    let mut trees = Trees::new();
+    let mut children = vec![
+        raises(),
+        Row {
+            children: vec![raises()],
+        }
+        .boxed(),
+    ];
+    children.extend(shown.iter().map(|shown| {
+        Listens {
+            channel: Rc::clone(&channel),
+            shown: Rc::clone(shown),
+            child: Row::default().boxed(),
+        }
+        .boxed()
+    }));
+    trees.declare(children);
+    trees.build();
+
+    // The second one stands deeper than the listeners, so it is built after them.
+    let above = trees.children(trees.root)[0];
+    let below = trees.children(trees.children(trees.root)[1])[0];
+    armed.set(true);
+    for (id, depth) in [(above, 1), (below, 2)] {
+        trees.tree.mark_needs_build(id);
+        trees
+            .owner
+            .schedule_build_for(id, depth, RebuildReason::StateChange);
+    }
+    trees.build();
+
+    for (listener, shown) in shown.iter().enumerate() {
+        assert_eq!(*shown.borrow(), [0, 1, 2], "listener {listener}");
+    }
+    assert_eq!(trees.owner.pending_external_builds(), 0);
+    assert_eq!(trees.owner.dirty_count(), 0);
 }
 
 /// Children that notify one ancestor while they start cost it one rebuild
@@ -969,6 +1041,38 @@ fn a_mount_owes_a_frame_and_outdates_the_premise() {
     }
 }
 
+/// The frame a pass owes for the children it queued is requested once every
+/// element of the pass is built.
+#[test]
+fn the_frame_a_pass_owes_is_requested_once_the_pass_ended() {
+    let requested = Arc::new(AtomicUsize::new(0));
+    let mut trees = Trees::new();
+    trees.declare(vec![Row::default().boxed()]);
+    trees.build();
+    let request = Arc::clone(&requested);
+    trees.owner.set_on_build_scheduled(move || {
+        request.fetch_add(1, Ordering::Relaxed);
+    });
+
+    let requested_before = Rc::new(RefCell::new(Vec::new()));
+    let (seen, asked) = (Rc::clone(&requested_before), Arc::clone(&requested));
+    trees.declare(vec![
+        Row::default().boxed(),
+        MakesChild {
+            make: Rc::new(move || {
+                seen.borrow_mut().push(asked.load(Ordering::Relaxed));
+                Row::default().boxed()
+            }),
+        }
+        .boxed(),
+    ]);
+    let declared = requested.load(Ordering::Relaxed);
+    trees.build();
+
+    assert_eq!(*requested_before.borrow(), [declared]);
+    assert_eq!(requested.load(Ordering::Relaxed), declared + 1);
+}
+
 /// A view no element was made from is dropped once its parent waits for the
 /// next build, and a panic of its `Drop` does not replace the one that stopped
 /// the mount.
@@ -1025,10 +1129,11 @@ impl View for UnmountableError {
 
 /// A child that fails while it is built, whose error view cannot be mounted
 /// either, leaves its place empty and its parent waiting: the next build mounts
-/// the child, whether a first build or the queue built it.
+/// the child, whether a first build or the queue built it, and the siblings
+/// after it that a first build did not reach.
 #[test]
 fn an_error_view_that_cannot_be_mounted_leaves_the_parent_queued() {
-    for built_before in [0, 1] {
+    for (built_before, after) in [(0, 0), (1, 0), (0, 1)] {
         let fails = Rc::new(Cell::new(true));
         let log = BuildLog::default();
         let mut trees = Trees::new();
@@ -1046,6 +1151,7 @@ fn an_error_view_that_cannot_be_mounted_leaves_the_parent_queued() {
             }
             .boxed(),
         );
+        children.extend(vec![Row::default().boxed(); after]);
         trees.declare(children);
         let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| trees.build()))
             .expect_err("the panic of the error view goes on");
@@ -1055,13 +1161,21 @@ fn an_error_view_that_cannot_be_mounted_leaves_the_parent_queued() {
         );
         assert_eq!(trees.children(trees.root), kept, "the place is empty");
         assert_eq!(trees.owner.dirty_count(), 1, "the root waits");
+        assert_eq!(
+            trees
+                .owner
+                .pending_rebuild_reasons(trees.root)
+                .is_some_and(|reasons| reasons.contains(RebuildReason::ParentUpdate)),
+            after > 0,
+            "the root keeps the cause of a build that did not finish"
+        );
 
         fails.set(false);
         trees.build();
 
         assert_eq!(*log.borrow(), ["started"]);
         let children = trees.children(trees.root);
-        assert_eq!(children.len(), built_before + 1);
+        assert_eq!(children.len(), built_before + 1 + after);
         assert_eq!(children[..built_before], kept);
         trees.assert_render_children_follow_slots(trees.root);
         assert_eq!(trees.owner.dirty_count(), 0);
@@ -1070,14 +1184,17 @@ fn an_error_view_that_cannot_be_mounted_leaves_the_parent_queued() {
 
 /// A child whose mount fails after its render object was attached is in no
 /// child list. The render object leaves with the panic, so the build that
-/// mounts the child again attaches the only one.
+/// mounts the child again attaches the only one, and builds the sibling before
+/// it no second time.
 #[test]
 fn a_mount_that_fails_after_it_attached_leaves_no_render_object_behind() {
     let fails = Rc::new(Cell::new(true));
+    let log = BuildLog::default();
     let mut trees = Trees::new();
     trees.declare(vec![
         Row {
             children: vec![
+                named("before", &log, Row::default()),
                 KeyedRow {
                     key: Rc::new(FailsToCopy {
                         fails: Rc::clone(&fails),
@@ -1095,11 +1212,12 @@ fn a_mount_that_fails_after_it_attached_leaves_no_render_object_behind() {
         Some("the key cannot be copied")
     );
     let row = trees.children(trees.root)[0];
-    assert_eq!(trees.children(row), []);
+    assert_eq!(trees.children(row).len(), 1);
 
     fails.set(false);
     trees.build();
 
-    assert_eq!(trees.children(row).len(), 1);
+    assert_eq!(*log.borrow(), ["before"]);
+    assert_eq!(trees.children(row).len(), 2);
     trees.assert_render_children_follow_slots(row);
 }
