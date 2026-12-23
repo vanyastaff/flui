@@ -77,7 +77,7 @@
 //! counters (`protocols::ResizeSync`): at the turn's read when the configure
 //! asks no frame, otherwise once the handler of the frame the loop delivers
 //! after it returns. That is when the frame has been handed to the GPU, not
-//! when it is shown: the host hears no presentation, and a FIFO swap chain
+//! when it is shown, which the window hears later (`presented`): a FIFO swap chain
 //! presents at a later refresh (a raster thread may still be drawing), so a
 //! window manager may draw its frame once around content of the old size.
 //!
@@ -103,6 +103,7 @@ mod compositing;
 mod manager_hints;
 mod mode_wait;
 mod platform_window;
+mod present_events;
 mod surface;
 mod sync;
 mod windows;
@@ -134,6 +135,7 @@ use x11rb::protocol::xproto::{
 };
 use x11rb::wrapper::ConnectionExt as _;
 
+use self::present_events::PresentEvents;
 use self::sync::SyncCounters;
 use super::mode::{
     LevelAtoms, NetWmState, NetWmStateAtoms, WmState, level_of, mode_flags, with_mode,
@@ -516,6 +518,12 @@ pub struct X11Window {
     /// The counters a synchronised resize waits on, where the server has the
     /// SYNC extension.
     counters: Option<SyncCounters>,
+    /// What the server says of the presents the renderer makes, where it has
+    /// the Present extension.
+    presents: Option<PresentEvents>,
+    /// The server has the window mapped, as of the last event read: a present it
+    /// takes while it has not puts nothing on the screen.
+    mapped: Cell<bool>,
     /// When those counters are set; never borrowed across code the window
     /// does not own.
     resize_sync: RefCell<ResizeSync>,
@@ -562,12 +570,18 @@ impl X11Window {
     }
 
     /// The window manager's support, read by the platform, or the last read
-    /// once the platform is gone.
+    /// once the platform is gone, and whether the driver's presents name this
+    /// window's frames.
     fn support(&self) -> WindowManagerSupport {
-        match self.windows.upgrade() {
+        let support = match self.windows.upgrade() {
             Some(windows) => windows.support(),
             None => self.record.borrow().support,
-        }
+        };
+        let may_name = self
+            .presents
+            .as_ref()
+            .is_some_and(PresentEvents::may_name_frames);
+        support.with_presents(support.names_presents && may_name)
     }
 
     /// The colour scheme the system applies, as the platform last heard it.
@@ -1703,6 +1717,7 @@ impl X11Window {
                 self.mark_redraw();
             }
             Event::MapNotify(_) => {
+                self.mapped.set(true);
                 let minimize = std::mem::take(&mut self.record.borrow_mut().minimize_on_map);
                 if minimize {
                     self.send_to_root(ClientMessageEvent::new(
@@ -1737,10 +1752,11 @@ impl X11Window {
                 self.resize_sync.borrow_mut().configured();
                 self.mark_stale();
             }
-            Event::UnmapNotify(_)
-            | Event::ReparentNotify(_)
-            | Event::FocusIn(_)
-            | Event::FocusOut(_) => self.mark_stale(),
+            Event::UnmapNotify(_) => {
+                self.mapped.set(false);
+                self.mark_stale();
+            }
+            Event::ReparentNotify(_) | Event::FocusIn(_) | Event::FocusOut(_) => self.mark_stale(),
             _ => {}
         }
     }

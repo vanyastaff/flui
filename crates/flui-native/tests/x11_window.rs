@@ -25,6 +25,9 @@ mod x11_input;
 // The X11 host's window against the backend conformance table, through XTest.
 #[cfg(target_os = "linux")]
 mod x11_backend_conformance;
+// When the server shows a window's frame, with a stand-in GPU driver.
+#[cfg(target_os = "linux")]
+mod x11_presented;
 // The native recordings an input session captured are held against.
 #[cfg(all(target_os = "linux", debug_assertions, feature = "native-capture"))]
 mod native_recording;
@@ -248,6 +251,7 @@ mod cases {
             .iter()
             .chain(crate::x11_input::CASES)
             .chain(crate::x11_backend_conformance::CASES)
+            .chain(crate::x11_presented::CASES)
             .copied()
             .chain(recording_cases())
             .collect();
@@ -798,6 +802,52 @@ mod cases {
             self.supported = Some(supported);
             self.settle();
             true
+        }
+
+        /// Two frames a stand-in driver puts into a window of its own, which
+        /// is on the screen whatever the earlier checks did to the fixture's,
+        /// then the frame request that says when the server showed the second.
+        fn present_and_request_frame(&mut self) -> Option<flui_platform::FrameRequest> {
+            let handler = RecordingWindowHandler::new();
+            let window = self
+                .platform
+                .open_window(
+                    WindowOptions::default().title("presenting"),
+                    Rc::clone(&handler) as _,
+                )
+                .expect("an X11 window opens");
+            run_for(&self.platform, Duration::from_millis(200)).expect("the loop turns");
+            let driver = crate::x11_presented::StandInDriver::new(xid_of(window.as_ref()));
+            let target = window.surface_target();
+            for made in 0..2 {
+                target.pre_present_notify(
+                    Some(flui_testing::window_conformance::fixture_frame(made + 1)),
+                    flui_platform::SwapChainStatistics::Presents(made),
+                );
+                driver.present(u32::try_from(made + 1).expect("a small number"));
+            }
+            handler.take_calls();
+            let deadline = Instant::now() + Duration::from_secs(2);
+            let mut last = None;
+            while Instant::now() < deadline
+                && last
+                    .is_none_or(|request: flui_platform::FrameRequest| request.presented.is_none())
+            {
+                window.request_redraw();
+                run_for(&self.platform, Duration::from_millis(20)).expect("the loop turns");
+                last = handler
+                    .take_calls()
+                    .into_iter()
+                    .filter_map(|call| match call {
+                        HandlerCall::FrameRequested(request) => Some(request),
+                        _ => None,
+                    })
+                    .find(|request| request.presented.is_some())
+                    .or(last);
+            }
+            window.close_for_cleanup();
+            run_for(&self.platform, Duration::from_millis(100)).expect("the loop turns");
+            last
         }
 
         /// An X11 window takes the chrome regions (ADR-0286 §10), as its input
@@ -3073,7 +3123,7 @@ mod cases {
     }
 
     /// Turn the fixture's loop until `done` holds, bounded at 5 s.
-    fn turn_until(fixture: &X11Fixture, what: &str, mut done: impl FnMut() -> bool) {
+    pub(crate) fn turn_until(fixture: &X11Fixture, what: &str, mut done: impl FnMut() -> bool) {
         let deadline = Instant::now() + Duration::from_secs(5);
         while !done() {
             assert!(Instant::now() < deadline, "timed out waiting for {what}");

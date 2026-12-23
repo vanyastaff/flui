@@ -30,7 +30,6 @@ use std::os::fd::OwnedFd;
 use std::os::unix::fs::FileExt;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
-use std::time::Duration;
 
 use cursor_icon::CursorIcon;
 use flui_foundation::IdMint;
@@ -100,6 +99,7 @@ use crate::input::availability::{self, WaylandInputGlobals};
 use crate::input::event_timestamp_ns;
 use crate::input::linux::xkb::{EVDEV_OFFSET, Keyboard, KeymapSource, keymap_length};
 use crate::owner::layout_callback::LayoutCallback;
+use crate::owner::linux::monotonic;
 #[cfg(any(test, feature = "testing"))]
 use crate::owner::linux::wayland::ShownCursor;
 use crate::owner::linux::wayland::user_input::{MAX_SEATS, UserInput};
@@ -143,15 +143,6 @@ const MAX_TOOLS: usize = 16;
 /// tablet is held until it is removed or its seat goes; one past this goes at
 /// once, and a tool on it reaches no window while it is on that tablet.
 const MAX_TABLETS: usize = 4;
-
-/// `CLOCK_MONOTONIC`, the clock compositors stamp input on.
-fn monotonic() -> Duration {
-    let now = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
-    Duration::new(
-        u64::try_from(now.tv_sec).unwrap_or(0),
-        u32::try_from(now.tv_nsec).unwrap_or(0),
-    )
-}
 
 /// When an event arrives now, with the compositor's `stamp` if it carries
 /// one.

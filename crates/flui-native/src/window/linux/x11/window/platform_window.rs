@@ -64,6 +64,7 @@ impl PlatformWindow for X11Window {
             connection: Arc::clone(&self.connection),
             xid,
             visual: NonZeroU32::new(self.connection.screen().root_visual),
+            presents: self.presents.clone(),
             retirement: self.delivery.retirement(),
         })
     }

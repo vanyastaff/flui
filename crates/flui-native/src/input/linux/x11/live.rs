@@ -4,7 +4,6 @@ use rustc_hash::FxHashMap;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
 
 use cursor_icon::CursorIcon;
 use flui_platform::input::capabilities::InputCapabilities;
@@ -36,6 +35,7 @@ use crate::input::availability;
 use crate::input::event_timestamp_ns;
 use crate::input::linux::xkb::{Keyboard, KeymapSource, core_mask_modifiers};
 use crate::owner::layout_callback::LayoutCallback;
+use crate::owner::linux::monotonic;
 use crate::owner::linux::x11::{
     ForwardedKey, Heard, InputTarget, KeyTypist, LoopInput, LoopText, WindowRef, X11Connection,
     X11Key,
@@ -178,15 +178,6 @@ fn fp1616(value: Fp1616) -> f64 {
 /// An X11 fixed-point 32.32 number.
 fn fp3232(value: Fp3232) -> f64 {
     f64::from(value.integral) + f64::from(value.frac) / 4_294_967_296.0
-}
-
-/// The monotonic clock, which a local X server stamps its events on.
-fn monotonic() -> Duration {
-    let now = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
-    Duration::new(
-        u64::try_from(now.tv_sec).unwrap_or(0),
-        u32::try_from(now.tv_nsec).unwrap_or(0),
-    )
 }
 
 /// An event's time: the server's, with the clocks read as it arrived.

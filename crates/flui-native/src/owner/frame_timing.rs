@@ -55,7 +55,7 @@ fn frame_request_at(
 /// of that clock taken now (`platform_now`): the stamp lies as far before or after this reading of
 /// the event clock as it lies from `platform_now`, so no epoch has to be aligned. A stamp further
 /// back than the timeline's start is its start.
-#[cfg(any(windows, wayland_host, target_os = "android"))]
+#[cfg(any(windows, wayland_host, x11_host, target_os = "android"))]
 #[must_use]
 pub(crate) fn rebased(platform_now: std::time::Duration, stamp: std::time::Duration) -> EventTime {
     rebased_at(EventTime::now().as_nanos(), platform_now, stamp)
@@ -64,6 +64,7 @@ pub(crate) fn rebased(platform_now: std::time::Duration, stamp: std::time::Durat
 #[cfg(any(
     windows,
     wayland_host,
+    x11_host,
     target_os = "macos",
     target_os = "android",
     test
