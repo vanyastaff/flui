@@ -105,12 +105,6 @@ where
         self.publication.access()
     }
 
-    fn as_inherited_access_mut(
-        &mut self,
-    ) -> Option<&mut dyn crate::element::InheritedElementAccess> {
-        self.publication.access_mut()
-    }
-
     fn take_provided_scope_stale(&mut self) -> bool {
         self.publication.take_scope_stale()
     }

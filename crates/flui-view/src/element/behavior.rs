@@ -8,7 +8,7 @@ use flui_rendering::parent_data::SliverSlot;
 use std::{any::TypeId, marker::PhantomData, rc::Rc};
 
 use flui_foundation::panic::FirstPanic;
-use flui_foundation::{ElementId, Listenable, RenderId};
+use flui_foundation::{Listenable, RenderId};
 
 use super::{
     arity::ElementArity,
@@ -253,7 +253,7 @@ pub(super) fn publish_provided<V, A>(
 {
     super::behavior_commons::begin_reactive_build(core, owner);
     let mut caught = FirstPanic::new();
-    caught.contain(|| publication.publish(owner, provide));
+    caught.contain(|| publication.publish(core.self_id(), owner, provide));
     if caught.is_held() {
         provide_failed(core.state(), owner, TypeId::of::<V>(), caught);
     }
@@ -493,15 +493,6 @@ where
     /// `BuildContext::depend_on_inherited` can record dependents and read the
     /// view without naming `V` at the call site.
     fn as_inherited_access(&self) -> Option<&dyn crate::element::InheritedElementAccess> {
-        None
-    }
-
-    /// Mutable variant of [`as_inherited_access`].
-    ///
-    /// [`as_inherited_access`]: ElementBehavior::as_inherited_access
-    fn as_inherited_access_mut(
-        &mut self,
-    ) -> Option<&mut dyn crate::element::InheritedElementAccess> {
         None
     }
 
@@ -764,12 +755,6 @@ macro_rules! publication_hooks {
     () => {
         fn as_inherited_access(&self) -> Option<&dyn crate::element::InheritedElementAccess> {
             self.publication.access()
-        }
-
-        fn as_inherited_access_mut(
-            &mut self,
-        ) -> Option<&mut dyn crate::element::InheritedElementAccess> {
-            self.publication.access_mut()
         }
 
         fn take_provided_scope_stale(&mut self) -> bool {
@@ -1526,23 +1511,14 @@ pub(super) fn finish_render_build(core: &CoreState, render_id: Option<RenderId>,
 // InheritedBehavior
 // ============================================================================
 
-pub use super::provided::DependentEntry;
-use super::provided::Dependents;
-
 /// Behavior for InheritedView elements.
 ///
-/// Publishes the view itself to the subtree and keeps the ledger of the
-/// elements that read it. Similar to ProxyView but with `update_should_notify`
-/// logic to optimize dependent rebuilds.
+/// Publishes the view itself to the subtree. Similar to ProxyView but with
+/// `update_should_notify` logic to optimize dependent rebuilds.
 ///
-/// # Dependents
-///
-/// Each dependent is recorded with its depth in the element tree and the
-/// provider fields it read ([`FieldSet`](crate::view::FieldSet)). The
-/// depth is captured at `depend_on_inherited` time and used during
-/// `on_view_updated` to call `ElementOwner::schedule_build_for` with a typed
-/// rebuild reason, without an extra tree traversal (the tree is not in scope
-/// at `on_view_updated` time because we only see `ElementCore<V, A>`).
+/// Who reads it, and which of its fields
+/// ([`FieldSet`](crate::view::FieldSet)), is on record in the build owner's
+/// `InheritedDependencies`, which an update that changed a field asks.
 #[derive(Debug)]
 pub struct InheritedBehavior<V: InheritedView> {
     /// Cached data for dependents.
@@ -1557,8 +1533,6 @@ pub struct InheritedBehavior<V: InheritedView> {
     /// the behavior-trait routing — so the behavior shares the core's
     /// allocation of the view, refreshed on every `on_view_updated`.
     view_cache: std::rc::Rc<V>,
-    /// Elements that depend on this InheritedElement.
-    dependents: Dependents,
     /// Marker for view type.
     _phantom: PhantomData<V>,
 }
@@ -1570,7 +1544,6 @@ impl<V: InheritedView> InheritedBehavior<V> {
         Self {
             data: view.data().clone(),
             view_cache: std::rc::Rc::clone(view),
-            dependents: Dependents::default(),
             _phantom: PhantomData,
         }
     }
@@ -1578,13 +1551,6 @@ impl<V: InheritedView> InheritedBehavior<V> {
     /// Get the provided data.
     pub fn data(&self) -> &V::Data {
         &self.data
-    }
-
-    /// What `dependent` is recorded as reading from this provider, if it
-    /// depends on it.
-    #[cfg(any(test, feature = "testing"))]
-    pub fn dependent(&self, dependent: ElementId) -> Option<&DependentEntry> {
-        self.dependents.get(dependent)
     }
 }
 
@@ -1604,46 +1570,6 @@ where
             field: None,
         })
     }
-
-    fn dependent_count(&self) -> usize {
-        self.dependents.len()
-    }
-
-    fn record_dependent(
-        &mut self,
-        _token: crate::context::CrateToken,
-        dependent: ElementId,
-        depth: usize,
-        mask: crate::view::FieldSet,
-    ) {
-        self.dependents.add(dependent, depth, mask);
-    }
-
-    fn record_lifecycle_dependent(
-        &mut self,
-        _token: crate::context::CrateToken,
-        dependent: ElementId,
-        depth: usize,
-        mask: crate::view::FieldSet,
-    ) {
-        self.dependents.add_lifecycle(dependent, depth, mask);
-    }
-
-    fn reset_dependent_mask(&mut self, _token: crate::context::CrateToken, dependent: ElementId) {
-        self.dependents.reset_mask(dependent);
-    }
-
-    fn prune_unread_dependent(
-        &mut self,
-        _token: crate::context::CrateToken,
-        dependent: ElementId,
-    ) -> bool {
-        self.dependents.prune_unread(dependent)
-    }
-
-    fn remove_dependent(&mut self, _token: crate::context::CrateToken, dependent: ElementId) {
-        self.dependents.remove(dependent);
-    }
 }
 
 impl<V, A> ElementBehavior<V, A> for InheritedBehavior<V>
@@ -1656,12 +1582,6 @@ where
     }
 
     fn as_inherited_access(&self) -> Option<&dyn crate::element::InheritedElementAccess> {
-        Some(self)
-    }
-
-    fn as_inherited_access_mut(
-        &mut self,
-    ) -> Option<&mut dyn crate::element::InheritedElementAccess> {
         Some(self)
     }
 
@@ -1694,22 +1614,21 @@ where
         } else {
             tracing::debug!(
                 changed = changed.bits(),
-                "InheritedBehavior::on_view_updated notifying dependents of {} candidates",
-                self.dependents.len()
+                "InheritedBehavior::on_view_updated notifying dependents",
             );
-            self.dependents.notify(changed, owner);
+            if let Some(provider) = core.self_id() {
+                owner.notify_dependents(provider, changed);
+            }
         }
     }
 
     fn on_unmount(&mut self, core: &mut ElementCore<V, A>, owner: &mut crate::ElementOwner<'_>) {
-        // Release the reverse half before dropping the provider's forward
-        // notification map. Normal subtree teardown already removed every
-        // dependent during its own lifecycle transition; this also covers a
-        // provider being torn down independently and keeps the two indexes
-        // symmetric.
-        let count = self.dependents.len();
-        self.dependents.release(core.self_id(), owner);
-        tracing::debug!("InheritedBehavior::on_unmount cleared {} dependents", count);
+        // A subtree's teardown removes the dependents first; a provider torn
+        // down on its own still has them.
+        if let Some(provider) = core.self_id() {
+            let count = owner.inherited_dependencies.release_provider(provider);
+            tracing::debug!("InheritedBehavior::on_unmount cleared {} dependents", count);
+        }
     }
 }
 
@@ -1819,12 +1738,6 @@ where
 
     fn as_inherited_access(&self) -> Option<&dyn crate::element::InheritedElementAccess> {
         <StatefulBehavior<V> as ElementBehavior<V, A>>::as_inherited_access(&self.stateful)
-    }
-
-    fn as_inherited_access_mut(
-        &mut self,
-    ) -> Option<&mut dyn crate::element::InheritedElementAccess> {
-        <StatefulBehavior<V> as ElementBehavior<V, A>>::as_inherited_access_mut(&mut self.stateful)
     }
 
     fn take_provided_scope_stale(&mut self) -> bool {

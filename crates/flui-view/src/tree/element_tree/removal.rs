@@ -67,32 +67,6 @@ impl RemovalScratch {
 }
 
 impl ElementTree {
-    /// Remove `dependent` from the forward maps of the exact providers owned
-    /// by the reverse index.
-    fn release_inherited_providers(
-        &mut self,
-        dependent: ElementId,
-        providers: impl IntoIterator<Item = ElementId>,
-    ) {
-        for provider in providers {
-            if let Some(node) = self.get_mut(provider)
-                && let Some(accessor) = node.element_mut().as_inherited_mut()
-            {
-                accessor.remove_dependent(crate::context::CrateToken::new(), dependent);
-            }
-        }
-    }
-
-    /// Release active inherited edges at the start of a temporary detach.
-    pub(super) fn deactivate_inherited_dependencies(
-        &mut self,
-        dependent: ElementId,
-        owner: &mut crate::ElementOwner<'_>,
-    ) {
-        let providers = owner.deactivate_inherited_dependent(dependent);
-        self.release_inherited_providers(dependent, providers);
-    }
-
     /// Run the unmount hooks `id`'s state registered, right after its
     /// `dispose`; the first panic among them is recorded as the element's
     /// `dispose` failure.
@@ -117,14 +91,9 @@ impl ElementTree {
         owner.push_recovered_panic(panic);
         flui_foundation::panic::discard_payload(payload);
     }
-    /// Release every inherited edge and lifecycle marker on permanent teardown.
-    fn unmount_inherited_dependencies(
-        &mut self,
-        dependent: ElementId,
-        owner: &mut crate::ElementOwner<'_>,
-    ) {
-        let providers = owner.unmount_inherited_dependent(dependent);
-        self.release_inherited_providers(dependent, providers);
+    /// Forget what the element read and held, now that it leaves for good.
+    fn release_reads(dependent: ElementId, owner: &mut crate::ElementOwner<'_>) {
+        owner.inherited_dependencies.unmount(dependent);
         owner.clear_pending_dependency_change(dependent);
         // A keep-alive lease normally releases through its own `Drop` when the
         // holder's state drops. An element can be torn down without that
@@ -327,7 +296,7 @@ impl ElementTree {
     ) -> Option<ElementNode> {
         // Drops any stale `did_change_dependencies` flag as well: the dependent
         // leaves the tree before its rebuild ever runs.
-        failure.contain(|| self.unmount_inherited_dependencies(id, owner));
+        failure.contain(|| Self::release_reads(id, owner));
         failure.contain(|| self.nodes[index].element_mut().unmount(owner));
         failure.contain(|| self.run_unmount_hooks(index, id, owner));
         if announce {

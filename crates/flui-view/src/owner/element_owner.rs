@@ -48,7 +48,7 @@ use super::dirty_queue::DirtyQueue;
 use super::global_key_registry::GlobalKeyRegistry;
 use super::global_key_reservations::GlobalKeyReservations;
 use super::global_key_scope::{self, GlobalKeyScope, OwnerTag};
-use super::inherited_dependencies::{InheritedDependencies, ProviderIds};
+use super::inherited_dependencies::InheritedDependencies;
 use super::layout_builder::{LayoutBuilderEntry, LayoutBuilderRegistry};
 use super::recovered_panic::{
     LifecycleHook, LifecyclePanicHandoff, RecoveredAt, RecoveredPanic, StagedRecoveredPanic,
@@ -172,7 +172,7 @@ pub struct ElementOwner<'a> {
     /// cycle.
     pub(crate) pending_dependency_changes: &'a mut flui_foundation::SlotSet<ElementId>,
 
-    /// Sparse reverse index for inherited dependency ownership.
+    /// Which element reads which inherited value, in both directions.
     pub(crate) inherited_dependencies: &'a mut InheritedDependencies,
     /// The UI runtime's reactive graph (ADR-0074), for build-time reader
     /// registration and unmount-time release.
@@ -488,35 +488,38 @@ impl ElementOwner<'_> {
         self.pending_dependency_changes.remove(id);
     }
 
-    /// Remove an active element from all providers and retain the fact that a
-    /// later activation must run `did_change_dependencies`.
-    pub(crate) fn deactivate_inherited_dependent(&mut self, dependent: ElementId) -> ProviderIds {
-        self.inherited_dependencies.deactivate(dependent)
-    }
-
-    /// Permanently discard a dependent's reverse-index lifecycle state.
-    pub(crate) fn unmount_inherited_dependent(&mut self, dependent: ElementId) -> ProviderIds {
-        self.inherited_dependencies.unmount(dependent)
-    }
-
     /// The element left the tree: drop its signal reads and release every
     /// signal created on its behalf (ADR-0074 §5.7).
     pub(crate) fn release_reactive(&self, element: ElementId) {
         self.reactive.release_element(element);
     }
 
-    /// Return whether this reactivated element previously had dependencies.
-    pub(crate) fn activate_inherited_dependent(&mut self, dependent: ElementId) -> bool {
-        self.inherited_dependencies.activate(dependent)
-    }
-
-    /// Remove one provider edge when that provider unmounts.
-    pub(crate) fn unregister_inherited_dependency(
+    /// Schedule every element that read a field of `changed` from `provider`, in the
+    /// order they first read it, with its `did_change_dependencies` pending.
+    pub(crate) fn notify_dependents(
         &mut self,
-        dependent: ElementId,
         provider: ElementId,
+        changed: crate::view::FieldSet,
     ) {
-        self.inherited_dependencies.unregister(dependent, provider);
+        if changed.is_empty() {
+            return;
+        }
+        let mut at = self.inherited_dependencies.first_dependent(provider);
+        while let Some(dependent) = self.inherited_dependencies.dependent_at(at) {
+            at = dependent.next;
+            if !dependent.fields.intersects(changed) {
+                continue;
+            }
+            // The flag is set here and the hook fires inside
+            // `BuildOwner::build_scope`, right before the dependent's build:
+            // `did_change_dependencies` runs once per change, before the build.
+            self.note_dependency_change(dependent.id);
+            self.schedule_build_for(
+                dependent.id,
+                dependent.depth,
+                crate::RebuildReason::DependencyChange,
+            );
+        }
     }
 
     /// Whether the given id has a pending `did_change_dependencies`

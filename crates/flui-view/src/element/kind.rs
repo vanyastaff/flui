@@ -72,10 +72,10 @@ pub trait ProxyElementBase: ElementBase {}
 
 /// `ElementBase`-equivalent surface tagging an inherited element.
 ///
-/// Companion to [`ElementKind::Inherited`]. The dependent-set protocol
-/// already exists on [`ElementBase::as_inherited`] / `as_inherited_mut`
-/// — this trait is just the discriminator that lets the reconciler
-/// route an inherited element through its sub-trait reference.
+/// Companion to [`ElementKind::Inherited`]. What the element publishes is read
+/// through [`ElementBase::as_inherited`]; this trait is just the discriminator
+/// that lets the reconciler route an inherited element through its sub-trait
+/// reference.
 pub trait InheritedElementBase: ElementBase {}
 
 /// `ElementBase`-equivalent surface tagging a render element.
@@ -561,10 +561,6 @@ impl ElementBase for ElementKind {
 
     fn as_inherited(&self) -> Option<&dyn crate::element::InheritedElementAccess> {
         self.element().as_inherited()
-    }
-
-    fn as_inherited_mut(&mut self) -> Option<&mut dyn crate::element::InheritedElementAccess> {
-        self.element_mut().as_inherited_mut()
     }
 
     fn take_provided_scope_stale(&mut self) -> bool {

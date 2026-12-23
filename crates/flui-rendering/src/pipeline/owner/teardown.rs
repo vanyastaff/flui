@@ -10,7 +10,7 @@
 //! Flutter detaches only the topmost render object of a removed element
 //! subtree and disposes the rest in place.
 
-use flui_foundation::RenderId;
+use flui_foundation::{RenderId, SlotSet};
 
 use super::PipelineOwner;
 use super::removed_nodes::RemovedNodes;
@@ -20,69 +20,77 @@ use super::removed_nodes::RemovedNodes;
 #[derive(Debug, Default)]
 pub(super) struct Teardown {
     open: bool,
-    /// The render nodes of the elements the teardown unmounts, sorted. The
-    /// buffer is the caller's, lent for the teardown and handed back at its
-    /// end, so a teardown allocates nothing of its own.
-    members: Vec<RenderId>,
+    /// The render nodes of the elements the teardown unmounts, empty between
+    /// teardowns and kept for its room. Each of those elements asks for its
+    /// node and for that node's parent, so the answer costs no search.
+    members: SlotSet<RenderId>,
 }
 
 impl Teardown {
-    fn has(&self, id: RenderId) -> bool {
-        self.members.binary_search(&id).is_ok()
+    /// Gives back the members' buffer, unless a teardown is using it.
+    pub(super) fn release_room(&mut self) {
+        if !self.open {
+            self.members = SlotSet::new();
+        }
+    }
+
+    /// The members the buffer has room for, 0 once it holds no memory.
+    #[cfg(test)]
+    pub(super) fn capacity(&self) -> usize {
+        self.members.capacity()
     }
 }
 
 impl PipelineOwner {
-    /// Opens a teardown of `members`, which it keeps until
-    /// [`end_teardown`](Self::end_teardown) hands them back. Returns `members`
-    /// unopened when a teardown is already open: that one stays the open one,
-    /// and this scope's removals take their nodes out at once.
-    pub(super) fn begin_teardown(
-        &mut self,
-        mut members: Vec<RenderId>,
-    ) -> Result<(), Vec<RenderId>> {
+    /// Opens a teardown of `members`, which lasts until
+    /// [`end_teardown`](Self::end_teardown), and returns whether it did: one
+    /// already open stays the open one, and this scope's removals take their
+    /// nodes out at once.
+    pub(super) fn begin_teardown(&mut self, members: &[RenderId]) -> bool {
         if self.teardown.open {
-            return Err(members);
+            return false;
         }
-        members.sort_unstable();
-        self.teardown = Teardown {
-            open: true,
-            members,
-        };
-        Ok(())
+        self.teardown.open = true;
+        for &id in members {
+            self.teardown.members.insert(id);
+        }
+        true
     }
 
     /// Whether the open teardown takes `id` out with its parent, so that
     /// removing it now would only be repeated.
     pub(super) fn teardown_takes(&self, id: RenderId) -> bool {
-        self.teardown.open
-            && self.teardown.has(id)
+        let Teardown { open, members } = &self.teardown;
+        *open
+            && members.contains(id)
             && self
                 .render_tree
                 .parent(id)
-                .is_some_and(|parent| self.teardown.has(parent))
+                .is_some_and(|parent| members.contains(parent))
     }
 
     /// Closes the open teardown and removes each member still in the tree (one
     /// whose element left its render object for an ancestor that then kept
-    /// its own), whatever the hooks of another do. Hands back the members'
-    /// buffer, empty, and the removed nodes, which the caller destroys.
-    pub(super) fn end_teardown(&mut self) -> (Vec<RenderId>, RemovedNodes) {
+    /// its own), whatever the hooks of another do. Hands back the removed
+    /// nodes, which the caller destroys.
+    pub(super) fn end_teardown(&mut self) -> RemovedNodes {
         let mut members = std::mem::take(&mut self.teardown).members;
         let mut removed = self.start_removal();
-        for &id in &members {
+        for &id in members.as_slice() {
             if self.render_tree.contains(id) {
                 self.remove_into(id, &mut removed);
             }
         }
         members.clear();
-        (members, removed)
+        self.teardown.members = members;
+        removed
     }
 
-    /// Closes the open teardown without removing anything: its scope unwound,
-    /// so the members that are still in the tree belong to elements that
-    /// never finished unmounting, and they stay with them.
+    /// Closes the open teardown, if any, without removing anything: its scope
+    /// unwound, so the members that are still in the tree belong to elements
+    /// that never finished unmounting, and they stay with them.
     pub(super) fn abandon_teardown(&mut self) {
-        self.teardown = Teardown::default();
+        self.teardown.open = false;
+        self.teardown.members.clear();
     }
 }

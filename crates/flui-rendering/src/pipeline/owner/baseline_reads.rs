@@ -21,9 +21,10 @@
 
 use std::cell::RefCell;
 
-use flui_foundation::RenderId;
-use rustc_hash::{FxHashMap, FxHashSet};
+use flui_foundation::{RenderId, SlotSet};
+use rustc_hash::FxHashMap;
 
+use super::eviction::evict_records;
 use crate::error::RenderResult;
 use crate::traits::TextBaseline;
 
@@ -124,16 +125,8 @@ impl BaselineReads {
 
     /// Drops the records of removed or relocated nodes. Ids are generational,
     /// so a stale record never aliases a new node; this keeps the map from
-    /// growing across tree churn, at the cost of the smaller of `removed` and
-    /// the map.
-    pub(super) fn evict(&mut self, removed: &FxHashSet<RenderId>) {
-        let seen = self.seen.get_mut();
-        if removed.len() < seen.len() {
-            for id in removed {
-                seen.remove(id);
-            }
-        } else if !seen.is_empty() {
-            seen.retain(|id, _| !removed.contains(id));
-        }
+    /// growing across tree churn.
+    pub(super) fn evict(&mut self, removed: &SlotSet<RenderId>) {
+        evict_records(self.seen.get_mut(), removed, |_, _| {});
     }
 }

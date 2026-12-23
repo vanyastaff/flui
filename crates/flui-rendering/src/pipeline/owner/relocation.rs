@@ -2,7 +2,7 @@
 
 use std::{collections::hash_map::Entry, fmt, rc::Rc};
 
-use flui_foundation::RenderId;
+use flui_foundation::{RenderId, SlotSet};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::pipeline::handle::AttachmentEpoch;
@@ -296,7 +296,7 @@ impl PipelineOwner {
         root_ids: &[RenderId],
     ) -> Result<DetachedRenderSubtrees, DetachRenderSubtreesError> {
         let nodes = self.preflight_detach(root_ids)?;
-        let membership: FxHashSet<_> = nodes.iter().map(|record| record.render_id).collect();
+        let membership: SlotSet<_> = nodes.iter().map(|record| record.render_id).collect();
 
         // Revocation is batch-wide and invokes no user code. Parent-data
         // cleanup, membership wakes and detach hooks can all read peer handles.

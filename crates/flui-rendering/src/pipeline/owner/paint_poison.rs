@@ -7,8 +7,10 @@
 //! `LayoutPoison` is the layout phase's table, and neither reads the other: a node poisoned in
 //! both phases has an entry in each, and each phase lifts only its own.
 
-use flui_foundation::RenderId;
+use flui_foundation::{RenderId, SlotSet};
 use rustc_hash::FxHashSet;
+
+use super::eviction::evict_nodes;
 
 /// The render objects whose last paint panicked.
 #[derive(Debug, Default)]
@@ -48,13 +50,8 @@ impl PaintPoison {
     }
 
     /// Forgets the nodes that left the tree.
-    pub(super) fn evict(&mut self, removed: impl IntoIterator<Item = RenderId>) {
-        if self.nodes.is_empty() {
-            return;
-        }
-        for id in removed {
-            self.nodes.remove(&id);
-        }
+    pub(super) fn evict(&mut self, removed: &SlotSet<RenderId>) {
+        evict_nodes(&mut self.nodes, removed);
     }
 
     /// Lifts every node's poison: a hot reload may have replaced the code that panicked.

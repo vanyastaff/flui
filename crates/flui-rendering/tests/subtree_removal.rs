@@ -5,6 +5,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use flui_foundation::RenderId;
+use flui_foundation::memory::MemoryPressureLevel;
 use flui_rendering::pipeline::{PipelineCell, PipelineOwner};
 use flui_rendering::storage::RenderTree;
 use flui_rendering::testing::raw_tree::{self, RawTree};
@@ -432,7 +433,7 @@ fn a_teardown_takes_each_member_out_with_its_topmost_member() {
     cell.with_mut(|owner| owner.layout_pass().run_layout().expect("layout"));
     let clean = cell.with(PipelineOwner::dirty_node_count);
 
-    cell.with_teardown(&mut vec![row, inner, leaf], || {
+    cell.with_teardown(&[row, inner, leaf], || {
         for id in [leaf, inner] {
             assert_eq!(cell.with_mut(|owner| owner.remove_render_object(id)), 0);
         }
@@ -453,6 +454,22 @@ fn a_teardown_takes_each_member_out_with_its_topmost_member() {
     });
 }
 
+/// A memory notice that arrives while a teardown is open leaves it its members.
+#[test]
+fn a_memory_notice_leaves_an_open_teardown_its_members() {
+    let log = DropLog::default();
+    let (cell, top, _) = parent_of_rows(0, &log);
+    let [row, inner, leaf] = row_of_three(&cell, top, &log);
+
+    cell.with_teardown(&[row, inner, leaf], || {
+        assert!(cell.reclaim(MemoryPressureLevel::Critical));
+        for id in [leaf, inner] {
+            assert_eq!(cell.with_mut(|owner| owner.remove_render_object(id)), 0);
+        }
+        assert_eq!(cell.with_mut(|owner| owner.remove_render_object(row)), 3);
+    });
+}
+
 /// A member whose topmost member stays (its element kept it) is removed when the teardown
 /// ends, and a node that is not a member, or a member under a parent that is not, leaves at
 /// once.
@@ -463,7 +480,7 @@ fn a_teardown_removes_at_its_end_the_members_still_in_the_tree() {
     let [row, inner, leaf] = row_of_three(&cell, top, &log);
     let [other, other_inner, _] = row_of_three(&cell, top, &log);
 
-    cell.with_teardown(&mut vec![inner, leaf, other], || {
+    cell.with_teardown(&[inner, leaf, other], || {
         assert_eq!(cell.with_mut(|owner| owner.remove_render_object(leaf)), 0);
         assert_eq!(
             cell.with_mut(|owner| owner.remove_render_object(other_inner)),
@@ -504,9 +521,8 @@ fn the_end_of_a_teardown_removes_every_member_past_the_panicking_ones() {
         .with_mut(|owner| owner.insert_child_render_object(rows[1], object("after", &log)))
         .expect("live parent");
 
-    let mut members = vec![failing, failing_too, after];
     let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        cell.with_teardown(&mut members, || {});
+        cell.with_teardown(&[failing, failing_too, after], || {});
     }))
     .expect_err("the panic goes on");
 
@@ -515,10 +531,6 @@ fn the_end_of_a_teardown_removes_every_member_past_the_panicking_ones() {
         Some("the row's destructor panics")
     );
     assert_eq!(*log.borrow(), ["panicking row", "panicking row", "after"]);
-    assert!(
-        members.is_empty() && members.capacity() >= 3,
-        "the buffer comes back emptied"
-    );
     cell.with(|owner| {
         assert_eq!(owner.render_tree().len(), 3);
         assert_eq!(owner.render_tree().children(top), rows);
@@ -534,7 +546,7 @@ fn a_teardown_that_unwinds_closes_and_one_inside_another_does_not_open() {
     let [row, inner, leaf] = row_of_three(&cell, top, &log);
 
     let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        cell.with_teardown(&mut vec![row, inner, leaf], || {
+        cell.with_teardown(&[row, inner, leaf], || {
             assert_eq!(cell.with_mut(|owner| owner.remove_render_object(leaf)), 0);
             panic!("an unmount hook of the teardown panics");
         })
@@ -543,8 +555,8 @@ fn a_teardown_that_unwinds_closes_and_one_inside_another_does_not_open() {
     cell.with(|owner| assert!(owner.render_tree().contains(leaf), "nothing removed"));
     assert_eq!(cell.with_mut(|owner| owner.remove_render_object(leaf)), 1);
 
-    cell.with_teardown(&mut vec![row, inner], || {
-        cell.with_teardown(&mut vec![inner], || {
+    cell.with_teardown(&[row, inner], || {
+        cell.with_teardown(&[inner], || {
             assert_eq!(
                 cell.with_mut(|owner| owner.remove_render_object(inner)),
                 0,

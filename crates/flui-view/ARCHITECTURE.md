@@ -116,12 +116,12 @@ index. Pinned in this crate by `the_kept_index_is_rebuilt_not_carried_over`,
 ### Missing inherited providers remain ancestry dependencies
 
 A `depend_on` lookup that returns `None` still depends on the element's ancestry
-([ADR-0187](../../docs/adr/ADR-0187-missing-inherited-dependencies.md)). The build
-owner records lifecycle and build misses in sparse sets; no provider or forward
-notification edge is invented. Deactivation transfers those reads to the existing
-reactivation marker. Permanent teardown removes all three kinds of authority.
+([ADR-0187](../../docs/adr/ADR-0187-missing-inherited-dependencies.md)). The ledger of
+inherited reads holds a miss as an edge of the element that names no provider, so no
+provider notifies through it. Deactivation drops every edge of the element and leaves
+the reactivation marker in their place; permanent teardown drops both.
 Lifecycle misses persist like lifecycle masks. Successful builds replace their
-missing read set; contained failures preserve the previously accepted set and add
+missing reads; contained failures preserve the previously accepted ones and add
 new reads. `get` keeps its existing non-subscribing lookup contract.
 
 `missing_inherited_reads_refresh_lifecycle_and_survive_build_recovery` exercises
@@ -661,6 +661,13 @@ silently opting out. There is no read path that does not record a dependency.
 comes from the opt-in derive. Inherited field dependencies and signal reads have separate
 registries, feeding the same owner scheduler and depth-ordered build drain (ADR-0074 §5.5).
 
+**Cost.** The build owner keeps one ledger of the reads, `InheritedDependencies`: a read is one
+48-byte edge on the list of its provider and on the list of its reader. A provider that changed
+walks its readers in the order they came, and a build or a removal walks the few edges of its own
+element. An edge that begins or ends costs at most one lookup, of its provider in a table that
+holds only the providers something reads, however many readers that provider has. A memory notice
+closes the ledger up to the reads it holds.
+
 ### An element of any kind publishes values to its subtree
 
 **Rule.** An `InheritedView` is an element whose only job is to publish itself. A view or a state
@@ -669,7 +676,7 @@ run right before each build and write `ProvidedValue`s into a `Provided` sink
 ([ADR-0322](../../docs/adr/ADR-0322-a-control-mounts-one-element-for-its-behaviours.md) §5).
 The element registers each value's type in its node's inherited scope, so `ctx.depend_on::<T, _>`
 resolves the nearest provider of `T` whichever kind of element it is, and an element's own reads
-resolve above it. Dependents are kept in the ledger an inherited element keeps (`Dependents`); a
+resolve above it. Dependents are kept in the ledger that holds an inherited element's; a
 publishing element gives each type one field of the dependent's `FieldSet`, so a value that
 changes wakes the readers of that value only.
 

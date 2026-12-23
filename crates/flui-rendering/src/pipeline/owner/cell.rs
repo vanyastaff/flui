@@ -456,15 +456,14 @@ impl PipelineCell {
     /// member whose parent is a member leaves it in place, and the parent's
     /// removal takes it out with the rest of its subtree: a row of `k` render
     /// nodes leaves the tree once, not `k` times. When `f` returns, any member
-    /// still in the tree is removed, and `members` is handed back empty with
-    /// its capacity, for the next teardown to fill.
+    /// still in the tree is removed.
     ///
     /// Each member's own element must unmount within `f`, deepest first, so
     /// a member's parent is removed after the member's element let it go. A
     /// teardown opened while one is open, or while the owner is checked out,
     /// runs `f` without one. If `f` unwinds, the teardown closes without
     /// removing: the members left belong to elements that did not finish.
-    pub fn with_teardown<R>(&self, members: &mut Vec<RenderId>, f: impl FnOnce() -> R) -> R {
+    pub fn with_teardown<R>(&self, members: &[RenderId], f: impl FnOnce() -> R) -> R {
         /// Closes the teardown on an unwind; after `end_teardown` it finds
         /// none open.
         struct Abandon<'c>(&'c PipelineCell);
@@ -476,20 +475,17 @@ impl PipelineCell {
             }
         }
 
-        let lent = std::mem::take(members);
-        let opened = match self.0.owner.try_borrow_mut() {
-            Ok(mut owner) => owner.begin_teardown(lent),
-            Err(_) => Err(lent),
-        };
-        if let Err(unopened) = opened {
-            *members = unopened;
-            members.clear();
+        let opened = self
+            .0
+            .owner
+            .try_borrow_mut()
+            .is_ok_and(|mut owner| owner.begin_teardown(members));
+        if !opened {
             return f();
         }
         let abandon = Abandon(self);
         let result = f();
-        let (emptied, removed) = self.with_mut(PipelineOwner::end_teardown);
-        *members = emptied;
+        let removed = self.with_mut(PipelineOwner::end_teardown);
         drop(abandon);
         self.destroy(removed);
         result

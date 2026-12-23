@@ -341,6 +341,14 @@ impl<K: SlotKey> SlotSet<K> {
         &self.keys
     }
 
+    /// The members and the slots this set has room for without growing, added
+    /// up: 0 once it holds no memory.
+    #[cfg(any(test, feature = "testing"))]
+    #[must_use]
+    pub fn capacity(&self) -> usize {
+        self.keys.capacity() + self.index.capacity()
+    }
+
     /// Removes every member, keeping capacity. Costs the members it held.
     #[inline]
     pub fn clear(&mut self) {
@@ -348,6 +356,16 @@ impl<K: SlotKey> SlotSet<K> {
             self.index.remove_all(self.keys.iter().copied());
         }
         self.keys.clear();
+    }
+}
+
+impl<K: SlotKey> FromIterator<K> for SlotSet<K> {
+    fn from_iter<I: IntoIterator<Item = K>>(keys: I) -> Self {
+        let mut set = Self::new();
+        for key in keys {
+            set.insert(key);
+        }
+        set
     }
 }
 

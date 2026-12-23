@@ -434,10 +434,6 @@ impl BuildOwner {
             dependent_records.is_empty(),
             "every build's records were drained"
         );
-        // The providers a dependent read in its previous build, kept across
-        // builds and inline for eight, so the drain copies them without
-        // allocating.
-        let mut previous_providers: smallvec::SmallVec<[ElementId; 8]> = smallvec::SmallVec::new();
         let mut scope_memo = if matches!(target, BuildScopeTarget::All) {
             None
         } else {
@@ -622,33 +618,12 @@ impl BuildOwner {
             // about what the element depends on, so its previous masks are kept
             // (the sink's records are still added) and it keeps receiving the
             // notifications that let a fixed condition rebuild it.
-            previous_providers.clear();
-            if !recovered {
-                self.inherited_dependencies
-                    .copy_providers_into(id, &mut previous_providers);
-            }
-            for provider in &previous_providers {
-                if let Some(accessor) = tree
-                    .get_mut(*provider)
-                    .and_then(|node| node.element_mut().as_inherited_mut())
-                {
-                    accessor.reset_dependent_mask(crate::context::CrateToken::new(), id);
-                }
-            }
-            if !recovered {
-                self.inherited_dependencies.reset_build_misses(id);
-            }
-            self.record_reads(tree, &mut dependent_records);
-            for &provider in &previous_providers {
-                let pruned = tree
-                    .get_mut(provider)
-                    .and_then(|node| node.element_mut().as_inherited_mut())
-                    .is_some_and(|accessor| {
-                        accessor.prune_unread_dependent(crate::context::CrateToken::new(), id)
-                    });
-                if pruned {
-                    self.inherited_dependencies.unregister(id, provider);
-                }
+            if recovered {
+                self.record_reads(tree, &mut dependent_records);
+            } else {
+                self.inherited_dependencies.forget_build_reads(id);
+                self.record_reads(tree, &mut dependent_records);
+                self.inherited_dependencies.drop_unread(id);
             }
 
             self.refresh_provided_scope(tree, id);
@@ -873,69 +848,14 @@ impl BuildOwner {
         }
     }
 
-    /// Record the reads of one build at the providers it read, emptying
-    /// `records`. This runs before the next element builds, so a provider
-    /// that notifies later in the drain finds the dependent.
-    pub(super) fn record_reads(
-        &mut self,
-        tree: &mut ElementTree,
-        records: &mut Vec<DependentRecord>,
-    ) {
-        if records.is_empty() {
-            return;
-        }
-        {
-            // The distinct (dependent, provider) edges the loop below
-            // registers, sorted so that each dependent's are adjacent: a
-            // sort of the build's reads, not a scan per read. Sixteen
-            // stay inline, so an ordinary build allocates nothing here.
-            let tree = &*tree;
-            let mut edges: smallvec::SmallVec<[(ElementId, ElementId); 16]> = records
-                .iter()
-                .filter_map(|record| record.provider.map(|provider| (record.dependent, provider)))
-                .filter(|&(_, provider)| {
-                    tree.get(provider)
-                        .is_some_and(|node| node.element().as_inherited().is_some())
-                })
-                .collect();
-            edges.sort_unstable();
-            edges.dedup();
-            for dependent_edges in edges.chunk_by(|a, b| a.0 == b.0) {
-                self.inherited_dependencies.reserve(
-                    dependent_edges[0].0,
-                    dependent_edges.iter().map(|&(_, provider)| provider),
-                );
+    /// Record the reads of one build in the ledger, emptying `records`. This
+    /// runs before the next element builds, so a provider that notifies later in
+    /// the drain finds the dependent.
+    pub(super) fn record_reads(&mut self, tree: &ElementTree, records: &mut Vec<DependentRecord>) {
+        for read in records.drain(..) {
+            if read.provider.is_none_or(|provider| tree.contains(provider)) {
+                self.inherited_dependencies.record(&read);
             }
-        }
-        for record in records.drain(..) {
-            let Some(provider) = record.provider else {
-                self.inherited_dependencies
-                    .register_miss(record.dependent, record.lifecycle);
-                continue;
-            };
-            let Some(node) = tree.get_mut(provider) else {
-                continue;
-            };
-            let Some(accessor) = node.element_mut().as_inherited_mut() else {
-                continue;
-            };
-            if record.lifecycle {
-                accessor.record_lifecycle_dependent(
-                    crate::context::CrateToken::new(),
-                    record.dependent,
-                    record.depth,
-                    record.mask,
-                );
-            } else {
-                accessor.record_dependent(
-                    crate::context::CrateToken::new(),
-                    record.dependent,
-                    record.depth,
-                    record.mask,
-                );
-            }
-            self.inherited_dependencies
-                .register(record.dependent, provider);
         }
     }
 

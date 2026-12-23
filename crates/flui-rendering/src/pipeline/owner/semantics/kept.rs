@@ -8,13 +8,14 @@ use std::rc::Rc;
 
 use flui_foundation::arena::FrameArena;
 use flui_foundation::geometry::{Matrix4, Offset, Rect};
-use flui_foundation::{RenderId, SemanticsId};
+use flui_foundation::{RenderId, SemanticsId, SlotSet};
 use flui_semantics::{AccessibilityNodeId, SemanticsNode, SemanticsTree};
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
 use crate::storage::RenderNode;
 
+use super::super::eviction::evict_records;
 use super::clips::{Reach, SemanticsClips, edges_meet};
 use super::collections::Membership;
 use super::marks::MarkedPaths;
@@ -314,16 +315,8 @@ impl KeptSubtrees {
     }
 
     /// Forgets the subtrees of `removed` nodes.
-    pub(in crate::pipeline::owner) fn evict<'a>(
-        &mut self,
-        removed: impl IntoIterator<Item = &'a RenderId>,
-    ) {
-        if self.records.is_empty() {
-            return;
-        }
-        for id in removed {
-            self.records.remove(id);
-        }
+    pub(in crate::pipeline::owner) fn evict(&mut self, removed: &SlotSet<RenderId>) {
+        evict_records(&mut self.records, removed, |_, _| {});
     }
 
     /// `surroundings` as the record of `child` has them, when it does.

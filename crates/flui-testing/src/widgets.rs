@@ -34,10 +34,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use flui_animation::{Vsync, VsyncRegistrationError};
-use flui_foundation::RenderId;
 use flui_foundation::geometry::Axis;
 use flui_foundation::geometry::Matrix4;
 use flui_foundation::geometry::{Offset, RRect, Rect, Size};
+use flui_foundation::{ElementId, RenderId};
 use flui_interaction::events::{
     PointerButtons, PointerEvent, PointerKind, make_cancel_event_for_id, make_down_event_for_id,
     make_down_event_for_id_with_button, make_move_event_for_id, make_up_event_for_id,
@@ -62,7 +62,6 @@ use flui_view::BoxedView;
 use flui_view::InheritedView;
 use flui_view::View;
 use flui_view::ViewExt;
-use flui_view::element::InheritedElementAccess;
 
 use flui_widgets::{Align, ConstrainedBox, UnconstrainedBox};
 
@@ -833,18 +832,16 @@ impl LaidOut {
     /// refused rather than guessed.
     pub fn inherited_dependent_count<V: InheritedView>(&mut self) -> usize {
         let expected = TypeId::of::<V>();
-        let counts: Vec<usize> = self.host.with_tree_under_test(|tree, under_test| {
+        let providers: Vec<ElementId> = self.host.with_tree_under_test(|tree, under_test| {
             tree.iter_nodes()
                 .filter(|(id, node)| node.element().view_type_id() == expected && under_test(*id))
-                .filter_map(|(_id, node)| {
-                    node.element()
-                        .as_inherited()
-                        .map(InheritedElementAccess::dependent_count)
-                })
+                .map(|(id, _node)| id)
                 .collect()
         });
-        match counts.as_slice() {
-            [only] => *only,
+        match providers.as_slice() {
+            [only] => self
+                .host
+                .with_build_owner(|owner| owner.inherited_dependents(*only).len()),
             [] => panic!(
                 "no mounted inherited element of type {} — a zero here would \
                  be indistinguishable from a real 'nothing depends on it'",

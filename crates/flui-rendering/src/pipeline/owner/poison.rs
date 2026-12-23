@@ -20,9 +20,10 @@
 //! invalidation) instead of earning a fresh budget it has not shown to
 //! deserve.
 
-use flui_foundation::RenderId;
-use rustc_hash::{FxHashMap, FxHashSet};
+use flui_foundation::{RenderId, SlotSet};
+use rustc_hash::FxHashMap;
 
+use super::eviction::evict_records;
 use crate::error::RenderError;
 use crate::storage::ErasedConstraints;
 
@@ -277,15 +278,8 @@ impl LayoutPoison {
 
     /// Drops records for removed nodes. Ids are generational, so a stale
     /// record could never alias a new node; this keeps the map from
-    /// accumulating dead entries across tree churn. It costs the smaller of
-    /// `removed` and the map: a `retain` walks every bucket the map grew.
-    pub(super) fn evict(&mut self, removed: &FxHashSet<RenderId>) {
-        if removed.len() < self.entries.len() {
-            for id in removed {
-                self.entries.remove(id);
-            }
-        } else if !self.entries.is_empty() {
-            self.entries.retain(|id, _| !removed.contains(id));
-        }
+    /// accumulating dead entries across tree churn.
+    pub(super) fn evict(&mut self, removed: &SlotSet<RenderId>) {
+        evict_records(&mut self.entries, removed, |_, _| {});
     }
 }

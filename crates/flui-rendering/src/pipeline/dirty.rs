@@ -14,7 +14,7 @@
 //! - **Semantics** reads it as it was marked: one walk from the root goes to
 //!   the marked nodes (ADR-0483 §2).
 
-use flui_foundation::{RenderId, SlotIndex};
+use flui_foundation::{RenderId, SlotIndex, SlotSet};
 use rustc_hash::FxHashSet;
 use smallvec::SmallVec;
 
@@ -146,13 +146,13 @@ impl DirtySet {
     /// of the two: a removal of a few nodes while many are dirty looks each
     /// one up, and one of many walks the set once. Eviction may reorder the
     /// set, which is sorted before it is read.
-    pub fn evict(&mut self, removed: &FxHashSet<RenderId>) {
+    pub fn evict(&mut self, removed: &SlotSet<RenderId>) {
         if removed.len() < self.vec.len() {
-            for &id in removed {
+            for &id in removed.as_slice() {
                 self.index.swap_remove(&mut self.vec, id, |n| n.id);
             }
         } else {
-            self.retain(|d| !removed.contains(&d.id));
+            self.retain(|d| !removed.contains(d.id));
         }
     }
 
@@ -344,13 +344,13 @@ impl PaintQueue {
     /// Drops entries whose id is in `removed`, at the cost of the smaller of
     /// the two, as [`DirtySet::evict`] does. Eviction may reorder the queue,
     /// which is sorted before it is read.
-    pub fn evict(&mut self, removed: &FxHashSet<RenderId>) {
+    pub fn evict(&mut self, removed: &SlotSet<RenderId>) {
         if removed.len() < self.entries.len() {
-            for &id in removed {
+            for &id in removed.as_slice() {
                 self.index.swap_remove(&mut self.entries, id, |e| e.id);
             }
         } else {
-            self.retain(|e| !removed.contains(&e.id));
+            self.retain(|e| !removed.contains(e.id));
         }
     }
 
@@ -459,7 +459,7 @@ impl DirtySets {
     /// must die WITH the node, or the next phase walks ids whose
     /// generation no longer resolves (the residue scan would warn on
     /// every removal).
-    pub fn evict(&mut self, removed: &FxHashSet<RenderId>) {
+    pub fn evict(&mut self, removed: &SlotSet<RenderId>) {
         self.needs_layout.evict(removed);
         self.needs_compositing.evict(removed);
         self.needs_paint.evict(removed);

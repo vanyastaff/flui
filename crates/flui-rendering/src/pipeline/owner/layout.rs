@@ -1,7 +1,7 @@
 //! Layout phase implementation: the body of `FramePass<Layout>::run_layout`.
 
-use flui_foundation::RenderId;
 use flui_foundation::geometry::Size;
+use flui_foundation::{RenderId, SlotSet};
 
 use crate::{constraints::BoxConstraints, pipeline::scheduler::PhaseKind};
 
@@ -736,9 +736,12 @@ impl PipelineOwner {
         let unwound = walked.is_err();
         // A layout that failed advanced no generation, yet the object may describe or show
         // something else since.
-        self.semantics_regions
-            .kept
-            .evict(layout_failures.iter().map(|(_, failed, _, _)| failed));
+        self.semantics_regions.kept.evict(
+            &layout_failures
+                .iter()
+                .map(|&(_, failed, _, _)| failed)
+                .collect::<SlotSet<RenderId>>(),
+        );
         let poison_reports = self.layout_poison.note_failures(&layout_failures);
         for &(parent, failed, _, _) in &poison_reports {
             if let Some(node) = self.render_tree.get(failed) {

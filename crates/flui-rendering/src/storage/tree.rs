@@ -527,11 +527,7 @@ impl RenderTree {
         root_edge: ParentEdge,
         nodes: &mut Vec<RenderNode>,
     ) -> SubtreeBuffers {
-        let SubtreeIds {
-            mut order,
-            mut members,
-            stack,
-        } = subtree;
+        let SubtreeIds { mut members, stack } = subtree;
         // Iterative: the subtree comes collected up front (explicit-stack
         // pre-order with cycle protection), and is removed in REVERSE
         // collection order — in reversed pre-order every child comes
@@ -539,20 +535,15 @@ impl RenderTree {
         // child-first removal. Plain recursion here overflowed the
         // 1 MiB Windows main-thread stack on deep chains (the same
         // crash class the pipeline walks hit at ~1000 levels).
-        nodes.reserve(order.len());
-        if let Some((&root, descendants)) = order.split_first() {
+        nodes.reserve(members.len());
+        if let Some((&root, descendants)) = members.as_slice().split_first() {
             for &node_id in descendants.iter().rev() {
                 nodes.extend(self.take_node(node_id, ParentEdge::Compact));
             }
             nodes.extend(self.take_node(root, root_edge));
         }
-        order.clear();
         members.clear();
-        SubtreeBuffers {
-            order,
-            members,
-            stack,
-        }
+        SubtreeBuffers { members, stack }
     }
 
     /// Removes a node and all its descendants.
@@ -682,27 +673,26 @@ impl RenderTree {
     /// # Complexity
     ///
     /// O(N) where N is the subtree node count. Single pass; each
-    /// node's `children()` slice is borrowed once. `visited` is an
-    /// `FxHashSet<RenderId>` — O(1) amortised lookup + insert per id.
+    /// node's `children()` slice is borrowed once, and `visited` is a
+    /// [`SlotSet`], O(1) per id with no hashing.
     #[must_use]
     pub fn collect_subtree_ids(&self, root_id: RenderId) -> Vec<RenderId> {
         self.collect_subtree(root_id, SubtreeBuffers::default())
-            .order
+            .members
+            .as_slice()
+            .to_vec()
     }
 
-    /// [`Self::collect_subtree_ids`], with the same ids as a set for a caller that also asks
-    /// membership of them, from one walk.
+    /// [`Self::collect_subtree_ids`], for a caller that also asks membership of the ids.
     ///
     /// The walk fills `buffers`, which a caller that removes subtrees often keeps between
     /// removals (the [`SubtreeBuffers`] that [`Self::take_subtree`] hands back), so a removal
     /// allocates nothing once they have grown to its subtree.
     pub(crate) fn collect_subtree(&self, root_id: RenderId, buffers: SubtreeBuffers) -> SubtreeIds {
         let SubtreeBuffers {
-            mut order,
             mut members,
             mut stack,
         } = buffers;
-        order.clear();
         members.clear();
         stack.clear();
         // A missing root collects nothing, as the other walks answer `None` for it (`depth()`);
@@ -711,27 +701,20 @@ impl RenderTree {
             stack.push(root_id);
         }
         while let Some(id) = stack.pop() {
-            // A stale id pushes no children, so it cannot loop and stays out
-            // of the set, which then holds exactly the ids of `order`.
+            // A stale id pushes no children, so it cannot loop and stays out of the set.
             let Some(node) = self.get(id) else {
                 continue;
             };
-            // Skip ids already visited — preserves uniqueness in `order`
-            // and breaks cycles. Without this, a parent/child cycle
-            // (A → B → A) re-pushes A onto stack forever.
+            // An id already visited is skipped, which breaks a cycle: without this, A → B → A
+            // pushes A onto the stack forever.
             if !members.insert(id) {
                 continue;
             }
-            order.push(id);
             // Reverse-push so the leftmost child pops first,
             // preserving pre-order with children-in-stored-order.
             stack.extend(node.children().iter().rev().copied());
         }
-        SubtreeIds {
-            order,
-            members,
-            stack,
-        }
+        SubtreeIds { members, stack }
     }
 
     /// Checks if `ancestor` is an ancestor of `descendant`.
@@ -856,29 +839,30 @@ pub(crate) enum ParentEdge {
 /// the next [`RenderTree::collect_subtree`] reuses their capacity.
 #[derive(Debug, Default)]
 pub(crate) struct SubtreeBuffers {
-    order: Vec<RenderId>,
-    members: rustc_hash::FxHashSet<RenderId>,
+    members: SlotSet<RenderId>,
     stack: Vec<RenderId>,
 }
 
+#[cfg(test)]
+impl SubtreeBuffers {
+    /// The ids both buffers have room for, 0 once they hold no memory.
+    pub(crate) fn capacity(&self) -> usize {
+        self.members.capacity() + self.stack.capacity()
+    }
+}
+
 /// The live ids of one subtree, as one walk of [`RenderTree::collect_subtree`] found them: in
-/// pre-order, each once, and the same ids as a set.
+/// pre-order, children in their stored order, each once.
 #[derive(Debug)]
 pub(crate) struct SubtreeIds {
-    order: Vec<RenderId>,
-    members: rustc_hash::FxHashSet<RenderId>,
+    members: SlotSet<RenderId>,
     /// The walk's work stack, empty once it ends, kept for the next walk.
     stack: Vec<RenderId>,
 }
 
 impl SubtreeIds {
-    /// The ids in pre-order, children in their stored order.
-    pub(crate) fn ids(&self) -> &[RenderId] {
-        &self.order
-    }
-
-    /// The same ids, for a membership question.
-    pub(crate) fn members(&self) -> &rustc_hash::FxHashSet<RenderId> {
+    /// The ids as a set, which [`SlotSet::as_slice`] lists in the walk's order.
+    pub(crate) fn members(&self) -> &SlotSet<RenderId> {
         &self.members
     }
 }
@@ -1148,14 +1132,10 @@ mod tests {
             }
 
             let subtree = tree.collect_subtree(root, SubtreeBuffers::default());
-            assert_eq!(subtree.ids(), [root, a, a1, b], "{shape:?}");
-            assert_eq!(
-                *subtree.members(),
-                [root, a, a1, b]
-                    .into_iter()
-                    .collect::<rustc_hash::FxHashSet<RenderId>>(),
-                "{shape:?}: the set holds the listed ids and no other",
-            );
+            assert_eq!(subtree.members().as_slice(), [root, a, a1, b], "{shape:?}");
+            for id in [root, a, a1, b] {
+                assert!(subtree.members().contains(id), "{shape:?}: {id:?}");
+            }
         }
     }
 
