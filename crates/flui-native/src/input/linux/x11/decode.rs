@@ -1365,6 +1365,7 @@ impl X11Pointers {
             surface,
             device: Some(target.device),
             contact: target.contact,
+            position: None,
             phase: None,
             delta,
             precision,
@@ -1395,11 +1396,11 @@ fn tilt_degrees(axis: Axis, value: f64) -> Option<f64> {
 /// offset as FLUI's delta does. `None` for an amount that is not finite.
 pub(crate) fn detent_step((x, y): (f64, f64)) -> Option<ScrollDelta> {
     wheel_step(
+        None,
         ScrollUnit::Detents,
         WheelAmount::offset(x),
         WheelAmount::offset(y),
     )
-    .ok()
 }
 
 /// How far one scroll valuator moved since its last value, and how much

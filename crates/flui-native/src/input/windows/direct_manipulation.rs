@@ -874,20 +874,19 @@ pub mod manipulation {
 
     #![forbid(unsafe_code)]
 
-    use flui_foundation::geometry::Point;
     use flui_platform::input::pointer::{
-        PointerEvent, PointerPosition, ScrollDelta, ScrollEvent, ScrollPrecision, ScrollUnit,
-        TouchpadHoldPhase,
+        ScrollInversion, ScrollPrecision, ScrollUnit, TouchpadHoldPhase,
     };
     use smallvec::SmallVec;
 
+    use super::super::MOUSE_CONTACT;
     use crate::input::assembly::{
-        Assembled, ClockChoice, ContactRegistry, ContentTransform, DecodeError, GestureComponent,
-        GestureDelta, GesturePhase, GestureReading, NativeContact, NativeReading, NativeSurface,
-        ReadingAction, ScrollPhases, ScrollReading, TouchpadFrame, ViewportReading, ViewportStatus,
-        decode_derived,
+        Assembled, ClockChoice, ContactRegistry, ContactScroll, ContentTransform, DecodeError,
+        GestureComponent, GestureDelta, GesturePhase, GestureReading, NativeContact, NativeReading,
+        NativeSurface, RawPoint, ReadingAction, ScrollPhases, ScrollReading, TouchpadFrame,
+        ViewportReading, ViewportStatus, decode_derived,
     };
-    use crate::input::primary_mouse_info;
+    use crate::input::scroll::{WheelAmount, wheel_step};
     use flui_platform::PlatformInput;
 
     /// Translation, in device pixels, a pan must travel before it is a pan.
@@ -1266,23 +1265,27 @@ pub mod manipulation {
             let phase = self.scrolling.phase(self.surface, None, reading)?;
             let time = contacts.clock().stamp(frame.time, ClockChoice::Counter)?;
             let scale = frame.scale;
-            let position = PointerPosition::try_new(Point::new(
-                scale.to_logical(frame.position.0),
-                scale.to_logical(frame.position.1),
-            ))
-            .ok()?;
-            let delta = ScrollDelta::try_new(
+            let delta = wheel_step(
+                Some(phase),
                 ScrollUnit::Pixels,
-                scale.to_logical(dx),
-                scale.to_logical(dy),
-            )
-            .unwrap_or_else(|_| ScrollDelta::zero(ScrollUnit::Pixels));
-            Some(PlatformInput::Pointer(PointerEvent::Scroll(
-                ScrollEvent::new(primary_mouse_info(), time, position, delta)
-                    .with_precision(ScrollPrecision::Precise)
-                    .with_phase(phase)
-                    .with_modifiers(frame.modifiers),
-            )))
+                WheelAmount::offset(scale.to_logical(dx)),
+                WheelAmount::offset(scale.to_logical(dy)),
+            )?;
+            contacts.scroll_derived(&ContactScroll {
+                surface: self.surface,
+                device: None,
+                contact: MOUSE_CONTACT,
+                position: Some(RawPoint {
+                    x: scale.to_logical(frame.position.0),
+                    y: scale.to_logical(frame.position.1),
+                }),
+                phase: Some(phase),
+                delta,
+                precision: ScrollPrecision::Precise,
+                inversion: ScrollInversion::Unknown,
+                time,
+                modifiers: frame.modifiers,
+            })
         }
     }
 

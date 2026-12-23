@@ -2404,26 +2404,6 @@ impl GestureBinding {
         }
     }
 
-    /// Fold the queued `older` move into `newer`, taking its history storage
-    /// and keeping the latest [`PointerMove::COALESCED_HISTORY_LIMIT`]
-    /// readings, so a stalled frame neither grows the queue nor copies it.
-    /// Returns whether the pointer identities matched; a refusal changes
-    /// neither move.
-    ///
-    /// [`PointerMove::COALESCED_HISTORY_LIMIT`]: flui_platform::input::pointer::PointerMove::COALESCED_HISTORY_LIMIT
-    fn fold_history(
-        newer: &mut flui_platform::input::pointer::PointerMove,
-        older: &mut flui_platform::input::pointer::PointerMove,
-    ) -> bool {
-        if newer.try_coalesce_from(older).is_err() {
-            return false;
-        }
-        newer.retain_latest_coalesced(
-            flui_platform::input::pointer::PointerMove::COALESCED_HISTORY_LIMIT,
-        );
-        true
-    }
-
     fn queue_pending_move(&self, key: MoveKey, mut pending: PendingMove) {
         let pointer_id = key.1;
         let generation = self.moves.allocate_generation();
@@ -2444,7 +2424,7 @@ impl GestureBinding {
                 },
             ) if old == new => match (previous, latest) {
                 (PointerEvent::Move(older), PointerEvent::Move(newer)) => {
-                    !Self::fold_history(newer, older)
+                    newer.try_coalesce_from(older).is_err()
                 }
                 _ => false,
             },
@@ -2459,7 +2439,7 @@ impl GestureBinding {
                 PendingMove::Hover { event: latest, .. },
             ) => match (previous, latest) {
                 (PointerEvent::Move(older), PointerEvent::Move(newer)) => {
-                    !Self::fold_history(newer, older)
+                    newer.try_coalesce_from(older).is_err()
                 }
                 _ => false,
             },
