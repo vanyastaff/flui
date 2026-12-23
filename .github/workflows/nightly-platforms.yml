@@ -3,13 +3,10 @@ name: Nightly platforms
 # The platform code that ci.yml only type-checks, and only on main, run every
 # night on GitHub's hosted runners against main (the repository is public, so
 # they are free). No pull request starts it: the hosted Macs and Windows machines
-# are few, and every open pull request waits for the same ones. A change to a
-# platform's code runs that platform's job on its branch once, before the merge:
-#
-#   gh workflow run "Nightly platforms" --ref <branch> -f lane=wayland
-#
-# `lane` is a job below, or `all` for the nightly run; a newer run of a lane on a
-# branch cancels the older one.
+# are few, and every open pull request waits for the same ones. The owner starts a
+# lane on a branch by hand (Actions, "Run workflow") where a change needs it before
+# the merge: `lane` is a job below, or `all` for the nightly run, and a newer run of
+# a lane on a branch cancels the older one.
 #
 #   desktop — on windows-latest and macos-latest: flui-native's suite
 #             (Win32 on the run's own desktop, then the Win32 cases that

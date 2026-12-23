@@ -202,9 +202,9 @@ conversation:
   backends and runs the nested, compile-fail and feature-gated suites, the sizes and miri,
   and Windows, macOS, the iOS Simulator, an Android emulator, the Wayland compositors and the
   browsers run nightly on main (`nightly-platforms.yml`), never on a pull request. So a change to a
-  native backend, a shader or a trybuild case is run locally before the PR, or on its branch once
-  before the merge with `gh workflow run "Nightly platforms" --ref <branch> -f lane=<job>`, and a
-  change that can move a size (the changes
+  native backend, a shader or a trybuild case is run locally before the PR, whose body names the
+  lane the change still needs: the owner starts one on a branch (Actions, "Nightly platforms", "Run
+  workflow", `lane`), an agent does not. A change that can move a size (the changes
   [testing](docs/testing.md) lists beside the `size` job) or that changes the steps of a job only
   main runs ("Before each push" item 14) is run on its branch with
   `gh workflow run CI --ref <branch>`. The perf scenarios run in `perf.yml` on request only, and a change

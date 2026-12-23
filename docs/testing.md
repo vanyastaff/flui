@@ -1867,10 +1867,9 @@ scenario `an_agent_presses_the_counter_on_a_live_device` (`flui-cli`'s
 `tests/cli_live_agent.rs`), which `FLUI_CLI_LIVE_DEVICE` points at a device
 and which fails as the device's `docs/gaps.md` entry where FLUI cannot drive
 it yet. No pull request starts the workflow: its hosted Macs and Windows machines are few, and
-every open pull request waits for the same ones. A change to a platform's code runs that
-platform's lane on its branch once, before the merge:
-`gh workflow run "Nightly platforms" --ref <branch> -f lane=wayland`, where `lane` is a job of the
-workflow or `all`. It saves no cache, so ci.yml's entries keep the repository's 10 GB,
+every open pull request waits for the same ones. The owner starts a lane on a branch where a
+change needs it before the merge: Actions, "Nightly platforms", "Run workflow", with `lane` a job
+of the workflow or `all`. It saves no cache, so ci.yml's entries keep the repository's 10 GB,
 and a red run on main keeps the "Nightly platforms are red on main" issue
 open. A parity row these runs pass names its run in its `nightly` table
 (`crates/flui-native/platform-parity.toml`), rendered as ✅ᴺ.
