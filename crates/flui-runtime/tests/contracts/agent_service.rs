@@ -273,6 +273,9 @@ fn the_tools_of_one_development_session_attach_at_once() {
         assert_eq!(transmitted(&mut session).len(), 1, "{tool} is greeted");
         attached.push(session);
     }
+    for session in &attached {
+        assert_eq!(session.status(), Status::Open, "every one of them stays");
+    }
 }
 
 /// The hello's answer to a conversation refused at its hello, and where that leaves it.
