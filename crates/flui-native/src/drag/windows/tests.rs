@@ -1802,22 +1802,62 @@ fn a_drag_source_reads_only_its_own_windows_contacts() {
 /// may take the data back from then on, and the application's windows keep
 /// drawing meanwhile: this source serves nothing until the second one has.
 fn a_drop_waits_for_the_data_another_thread_serves() {
+    drop_served_once_a_window_draws(ReadFrom::Drop, Conduct::default());
+}
+
+/// A drop comes while its source is still inside a fetch the target asked for
+/// as the drag entered, and answers nothing else before it is done: the
+/// windows keep drawing all the same, whether or not the source, asked then,
+/// serves past its drag.
+fn a_drop_on_a_source_inside_a_fetch_keeps_the_windows_drawing() {
+    for outlives_drop in [false, true] {
+        let asked = drop_served_once_a_window_draws(
+            ReadFrom::Entry,
+            Conduct {
+                outlives_drop,
+                ..Conduct::default()
+            },
+        );
+        assert_eq!(
+            asked.iter().any(|entry| entry == "started"),
+            outlives_drop,
+            "{asked:?}"
+        );
+    }
+}
+
+/// When a case's target asks for the data of the drag over it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReadFrom {
+    /// As the drag enters, and the source is inside the fetch as it drops.
+    Entry,
+    /// As the drag drops.
+    Drop,
+}
+
+/// Drop an object of a source of `conduct`, held inside its fetch until a
+/// second window draws, on a window whose target reads it `from`: what the
+/// source was asked by the time the drop returned.
+fn drop_served_once_a_window_draws(from: ReadFrom, conduct: Conduct) -> Vec<String> {
     let transport = OleTransfer::new();
     let platform = platform_over(&transport);
     let transfer: Rc<dyn DragTransport> = Rc::<OleTransfer>::clone(&transport);
     let thread = SourceThread::start(Conduct {
         held: true,
-        ..Conduct::default()
+        ..conduct
     });
     let asked: Rc<Cell<Option<TransferRequest>>> = Rc::default();
     let (reader, kept) = (Rc::clone(&transfer), Rc::clone(&asked));
     let mut accept = answering(&transfer, Some(TransferActions::COPY));
     let target = open(&platform, "flui drop target", move |event| {
         accept(event);
-        if let DragDropEvent::Dropped { id, .. } = event {
-            let limits = TransferLimits::default();
-            kept.set(Some(reader.request(*id, RepresentationIndex(0), limits)));
-        }
+        let id = match (from, event) {
+            (ReadFrom::Entry, DragDropEvent::Entered { offer, .. }) => offer.id(),
+            (ReadFrom::Drop, DragDropEvent::Dropped { id, .. }) => *id,
+            _ => return,
+        };
+        let limits = TransferLimits::default();
+        kept.set(Some(reader.request(id, RepresentationIndex(0), limits)));
     });
     let second = open(&platform, "flui second window", |_| {});
     // The platform is not run: its delivery is bound to a handler that asks
@@ -1830,21 +1870,22 @@ fn a_drop_waits_for_the_data_another_thread_serves() {
     let data = thread.proxy();
     let at = screen_point(target.hwnd);
     assert_eq!(enter(&target.ole, &data, at, BOTH), DROPEFFECT_COPY);
+    if from == ReadFrom::Entry {
+        thread.source.wait_for("fetched");
+    }
     // From here only the drop's wait dispatches this thread's messages.
     let source = Arc::clone(&thread.source);
-    second.handler.react_to_frame(move |_| {
-        crate::probe(format_args!("the second window draws"));
-        source.release();
-    });
-    crate::probe(format_args!("target {:?} second {:?}", target.hwnd, second.hwnd));
+    second.handler.react_to_frame(move |_| source.release());
     assert_eq!(drop_on(&target.ole, &data, at, BOTH), DROPEFFECT_COPY);
-    let text = resolve(asked.take().expect("the drop asked for its data"));
+    let told = thread.source.log();
+    let text = resolve(asked.take().expect("the target asked for its data"));
     assert!(
         matches!(&text, Ok(TransferPayload::Text(text)) if text == TEXT),
         "{text:?}"
     );
     let offer = target.offer.borrow().clone().expect("an offer");
     transfer.conclude_drop(offer.id());
+    told
 }
 
 /// A dropped offer stays open past its window's close, for the owner to
@@ -2286,6 +2327,10 @@ fn ole_drag_and_drop_on_real_windows() {
                 a_drop_waits_for_the_data_another_thread_serves,
             ),
             (
+                "a_drop_on_a_source_inside_a_fetch_keeps_the_windows_drawing",
+                a_drop_on_a_source_inside_a_fetch_keeps_the_windows_drawing,
+            ),
+            (
                 "a_drop_concluded_after_its_window_closed_releases_the_data_object",
                 a_drop_concluded_after_its_window_closed_releases_the_data_object,
             ),
@@ -2323,10 +2368,4 @@ fn ole_drag_and_drop_on_real_windows() {
             ),
         ],
     );
-}
-
-/// Temporary: the failing case in a process of its own.
-#[test]
-fn probe_drop_alone() {
-    a_drop_waits_for_the_data_another_thread_serves();
 }

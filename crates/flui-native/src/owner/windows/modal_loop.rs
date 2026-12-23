@@ -102,11 +102,9 @@ impl ModalFrames {
             return None;
         }
         let answer = WindowsLoop::ask_wake_deadline(&self.app);
-        crate::probe(format_args!("deliver: answer {answer:?} windows {}", self.windows.upgrade().is_some()));
         let now = web_time::Instant::now();
         let frames = self.frames.get();
         let wake = self.deadline.borrow_mut().turn(answer, now, frames);
-        crate::probe(format_args!("deliver: due {}", wake.is_due()));
         if wake.is_due()
             && let Some(windows) = self.windows.upgrade()
         {
@@ -601,7 +599,6 @@ impl PacerThread {
                             None,
                         )
                     };
-                    crate::probe(format_args!("pacer sent {}", sent.0));
                     if sent.0 == 0 {
                         // The owner was busy: the delivery is owed, soon.
                         let mut pace = paced.lock();

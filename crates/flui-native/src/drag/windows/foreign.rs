@@ -12,13 +12,13 @@
 //! OLE lets a source take its data back once `DoDragDrop` returns, which is
 //! when the target's `Drop` does. A source that implements
 //! `IDataObjectAsyncCapability` keeps it for longer: `Drop` starts an operation
-//! ([`ForeignObject::start_operation`]) that ends when the last read has let go
+//! ([`ForeignReads::start_operation`]) that ends when the last read has let go
 //! of the object. For any other the drop waits for the reads it was asked for
 //! ([`ForeignReads::wait`]), its thread running messages meanwhile.
 
 use std::num::NonZeroU64;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
 use flui_foundation::DataTransferId;
@@ -52,9 +52,6 @@ use crate::owner::windows::deadline_wait::wait_running_messages;
 pub(super) mod testing;
 #[cfg(test)]
 mod tests;
-#[cfg(test)]
-#[allow(warnings, clippy::all, clippy::pedantic, reason = "a probe")]
-mod probe;
 
 /// `CLSID_StdGlobalInterfaceTable`: COM's one table of the process.
 const GLOBAL_INTERFACE_TABLE: GUID = GUID::from_u128(0x00000323_0000_0000_c000_000000000046);
@@ -62,6 +59,12 @@ const GLOBAL_INTERFACE_TABLE: GUID = GUID::from_u128(0x00000323_0000_0000_c000_0
 /// How long a read waits before it asks again a source whose thread refused
 /// the call for now, as its message filter may while it runs a drag.
 const BUSY_RETRY: Duration = Duration::from_millis(50);
+
+/// How long a drop waits for its source to say whether it outlives its drag,
+/// before it asks for the data. The windows draw nothing meanwhile, so it is
+/// short; a source busy for longer is waited for once the drop is told, with
+/// frames running.
+const START_GRACE: Duration = Duration::from_millis(50);
 
 /// How often, and how many times at most, a cancellation is tried again while
 /// the read it is for has not entered its next call: COM cancels a call in
@@ -117,8 +120,10 @@ fn interface_table() -> windows_core::Result<IGlobalInterfaceTable> {
 #[derive(Debug)]
 pub(super) struct ForeignObject {
     cookie: u32,
-    /// The drop effect of the operation started for it, which ends with it.
-    operation: OnceLock<DROPEFFECT>,
+    /// What its source answered as it dropped: the drop effect of the operation
+    /// it started, which ends with this value, or `None` where it serves no
+    /// longer than its drag.
+    operation: OnceLock<Option<DROPEFFECT>>,
 }
 
 impl ForeignObject {
@@ -143,26 +148,28 @@ impl ForeignObject {
         entered(self.cookie)
     }
 
+    /// Whether the source serves the object past its drag, as it answered
+    /// [`ForeignReads::start_operation`]; `None` until it has.
+    pub(super) fn outlives_drag(&self) -> Option<bool> {
+        self.operation.get().map(Option::is_some)
+    }
+
     /// Ask the source to keep serving the object after its `DoDragDrop`
     /// returns, until the last holder of this value lets go of it, when the
-    /// source is told the drop had `effect`: `true` when it does. Called
-    /// inside the target's `Drop`, while the source waits for it.
-    #[must_use]
-    pub(super) fn start_operation(&self, effect: DROPEFFECT) -> bool {
-        let Ok(capability) = self
+    /// source is told the drop had `effect`: that effect when it does. The
+    /// source answers when it likes.
+    fn started(&self, effect: DROPEFFECT) -> Option<DROPEFFECT> {
+        let capability = self
             .object()
             .and_then(|object| object.cast::<IDataObjectAsyncCapability>())
-        else {
-            return false;
-        };
+            .ok()?;
         // SAFETY: calls on a live interface of this thread's apartment; the
         // bind context is reserved and must be absent.
         let started = unsafe {
             capability.GetAsyncMode().is_ok_and(BOOL::as_bool)
                 && capability.StartOperation(None).is_ok()
         };
-        // An offer drops once, so nothing started an operation before.
-        started && self.operation.set(effect).is_ok()
+        started.then_some(effect)
     }
 }
 
@@ -187,7 +194,7 @@ impl Drop for ForeignObject {
     fn drop(&mut self) {
         let last = LastCalls {
             cookie: self.cookie,
-            operation: self.operation.take(),
+            operation: self.operation.take().flatten(),
         };
         // A thread that cannot start drops the closure, which makes the calls
         // here.
@@ -251,7 +258,8 @@ struct Shared {
     /// The threads inside a source, by the ticket of their read: whom a
     /// cancellation is for.
     calling: CrossThreadMutex<FxHashMap<NonZeroU64, u32>>,
-    /// Set as requests are answered, for a drop that waits for them; made by
+    /// Set as requests are answered and as a source answers
+    /// [`ForeignReads::start_operation`], for a drop that waits for them; made by
     /// the first that does.
     settled: OnceLock<OwnedHandle>,
 }
@@ -290,16 +298,47 @@ impl ForeignReads {
         self.0.reads.lock().owes(offer)
     }
 
-    /// Wait until every request for `offer` is answered, for as long as one may
-    /// take, running the calling thread's messages and the calls made to its
-    /// objects meanwhile. They may run any code of the application, so the
-    /// caller holds no borrow.
-    pub(super) fn wait(&self, offer: DataTransferId) {
+    /// Ask the source of `object`, dropped with `effect`, to keep serving it
+    /// past its drag, which [`ForeignObject::outlives_drag`] then tells. Called
+    /// inside the target's `Drop`, before anything is read for it.
+    ///
+    /// A source inside a fetch, one asked for while the drag was over the
+    /// window, takes no other call until it has served it, so a thread of its
+    /// own asks. Any other source waits for the drop to return and answers at
+    /// once: this waits [`START_GRACE`] for that, so that the question goes
+    /// ahead of the reads the drop is about to ask for.
+    pub(super) fn start_operation(&self, object: &Arc<ForeignObject>, effect: DROPEFFECT) {
+        let (reads, dropped) = (self.clone(), Arc::clone(object));
+        let (told, answered) = mpsc::channel();
+        let asking = std::thread::Builder::new()
+            .name("flui-drop-start".to_owned())
+            .spawn(move || {
+                let _apartment = Multithreaded::enter();
+                // An offer drops once, so nothing answered before.
+                let _ = dropped.operation.set(dropped.started(effect));
+                // Nobody listens past the grace.
+                let _ = told.send(());
+                reads.settled();
+            });
+        if let Err(error) = asking {
+            let _ = object.operation.set(None);
+            tracing::warn!(%error, "a drop's source is not asked to outlive its drag: no thread");
+            return;
+        }
+        let _ = answered.recv_timeout(START_GRACE);
+    }
+
+    /// Wait until `done`, for as long as a request may take, looking again as
+    /// each request is answered and as a source answers
+    /// [`Self::start_operation`], and running the calling thread's messages and
+    /// the calls made to its objects meanwhile. They may run any code of the
+    /// application, so the caller holds no borrow.
+    pub(super) fn wait(&self, done: impl Fn() -> bool) {
         let until = Instant::now() + TRANSFER_TIMEOUT;
         let Some(settled) = self.settled_event() else {
             return;
         };
-        while self.owes(offer)
+        while !done()
             && wait_running_messages(settled, until.saturating_duration_since(Instant::now()))
         {
         }

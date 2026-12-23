@@ -25,12 +25,8 @@ jobs:
       - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
           tool: cargo-nextest@0.9
-      - run: cargo nextest run -p flui-native --locked --all-features --lib --no-capture -E 'test(=drag::windows::tests::probe_drop_alone)'
-      - if: ${{ !cancelled() }}
-        run: cargo nextest run -p flui-native --locked --all-features --lib --no-capture -E 'test(=drag::windows::foreign::probe::what_coms_wait_serves)'
-      - if: ${{ !cancelled() }}
-        run: cargo nextest run -p flui-native --locked --all-features --lib --no-capture -E 'test(=drag::windows::tests::ole_drag_and_drop_on_real_windows)'
+      - run: cargo nextest run -p flui-native --locked --all-features --lib --no-fail-fast -E 'test(/^drag::windows::|deadline_wait/)'
       - if: ${{ !cancelled() }}
         env:
           FLUI_TEST_VISIBLE_DESKTOP: "1"
-        run: cargo nextest run -p flui-native --locked --all-features --lib --no-capture -E 'test(=drag::windows::tests::probe_drop_alone)'
+        run: cargo nextest run -p flui-native --locked --all-features --lib --no-fail-fast -E 'test(=drag::windows::tests::ole_drag_and_drop_on_real_windows)'

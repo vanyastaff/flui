@@ -599,7 +599,7 @@ use foreign::{ForeignObject, ForeignReads, ObjectRead};
 #[cfg(windows)]
 const START_DRAG: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 21;
 
-/// Sent to the owner window: wait for the reads of the drop
+/// Sent to the owner window: wait for the source of the drop
 /// [`OleTransfer::settle_drop`] recorded.
 #[cfg(windows)]
 const AWAIT_DROP: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 24;
@@ -691,7 +691,7 @@ struct OwnerDrag {
     open: RefCell<FxHashMap<DataTransferId, OpenOffer>>,
     /// A session [`OleTransfer::start`] accepted whose `DoDragDrop` has not run.
     pending: RefCell<Option<PendingStart>>,
-    /// The drop whose reads the owner window is to wait for.
+    /// The drop whose source the owner window is to wait for.
     dropping: Cell<Option<DataTransferId>>,
     /// Whether `DoDragDrop` is running.
     running: Cell<bool>,
@@ -825,24 +825,29 @@ impl OleTransfer {
         drop(released);
     }
 
-    /// The target was told that `id` dropped with `effect`, and its source
-    /// takes the data back once this drop returns: ask it to keep serving
-    /// until the target is done, or, where it does not, wait for the reads
-    /// asked for already. Nothing to do for an object this thread serves or a
-    /// drop concluded as it was told of. The wait runs the thread's messages,
-    /// so the caller holds no borrow.
-    fn settle_drop(&self, id: DataTransferId, effect: DROPEFFECT) {
-        let object = self
-            .owner
-            .open
-            .borrow()
-            .get(&id)
-            .map(|offer| offer.object.clone());
-        let Some(OfferObject::Elsewhere(object)) = object else {
-            return;
-        };
-        crate::probe(format_args!("settle_drop: owes {}", self.foreign.owes(id)));
-        if object.start_operation(effect) || !self.foreign.owes(id) {
+    /// The data object of the live offer `id`, where another thread serves it.
+    fn foreign_object(&self, id: DataTransferId) -> Option<Arc<ForeignObject>> {
+        match &self.owner.open.borrow().get(&id)?.object {
+            OfferObject::Elsewhere(object) => Some(Arc::clone(object)),
+            OfferObject::Here(_) => None,
+        }
+    }
+
+    /// `id` drops with `effect`, which its target is about to be told: its
+    /// source, which takes the data back once this drop returns, is asked to
+    /// keep serving until the target is done with it. Nothing to ask for an
+    /// object this thread serves.
+    fn begin_drop(&self, id: DataTransferId, effect: DROPEFFECT) {
+        if let Some(object) = self.foreign_object(id) {
+            self.foreign.start_operation(&object, effect);
+        }
+    }
+
+    /// The target was told of the drop [`Self::begin_drop`] began: wait for
+    /// what the source has to serve before this drop returns. The wait runs
+    /// the thread's messages, so the caller holds no borrow.
+    fn settle_drop(&self, id: DataTransferId) {
+        if self.is_settled(id) {
             return;
         }
         // From the owner window, whose pacing keeps the application's frames
@@ -855,16 +860,25 @@ impl OleTransfer {
         self.owner.dropping.set(None);
     }
 
-    /// Wait for the reads of the drop [`Self::settle_drop`] recorded, from the
-    /// owner window's [`AWAIT_DROP`].
+    /// Whether the drop of `id` may return to its source: the source serves
+    /// past its drag, or it does not and every request made so far is
+    /// answered, or nobody reads the drop from it any more.
+    fn is_settled(&self, id: DataTransferId) -> bool {
+        self.foreign_object(id)
+            .is_none_or(|object| match object.outlives_drag() {
+                Some(outlives) => outlives || !self.foreign.owes(id),
+                None => false,
+            })
+    }
+
+    /// Wait for the drop [`Self::settle_drop`] recorded, from the owner
+    /// window's [`AWAIT_DROP`].
     fn await_drop(&self, owner_window: &OwnerWindow) {
         let Some(id) = self.owner.dropping.take() else {
             return;
         };
-        crate::probe(format_args!("await_drop: pacing {}", owner_window.modal_pacing().is_some()));
         let _paced = PacedSession::enter(owner_window.modal_pacing(), owner_window.hwnd());
-        self.foreign.wait(id);
-        crate::probe(format_args!("await_drop: waited"));
+        self.foreign.wait(|| self.is_settled(id));
     }
 
     /// Accept a session of a `kind` contact and post its start to the owner

@@ -143,8 +143,8 @@ fn wait_for(handles: &[HANDLE], milliseconds: u32) -> windows::core::Result<Woke
 /// is nothing left to wait for: the time is up, the wait failed, or the thread
 /// was asked to quit, which is left for its loop to see.
 ///
-/// `CoWaitForMultipleHandles` does not do this: it leaves posted messages and
-/// timers waiting until it ends, whatever its flags.
+/// `CoWaitForMultipleHandles`, called without flags, runs neither posted messages
+/// nor timers.
 pub(crate) fn wait_running_messages(signal: HANDLE, timeout: Duration) -> bool {
     if timeout.is_zero() {
         return false;

@@ -6118,15 +6118,20 @@ A source may take its data back once `DoDragDrop` returns, which is when the
 target's `Drop` does. A source that serves longer says so
 (`IDataObjectAsyncCapability`, `GetAsyncMode`): `Drop` starts an operation and
 returns, and the operation ends, with the drop's effect, on a thread of its own
-once the target concluded the drop and the last read let go of the object. For
+once the target concluded the drop and the last read let go of the object. The
+source is asked from a thread of its own, before the target is told of the drop
+(`ForeignReads::start_operation`): one that waits for `Drop` to return answers at
+once, and one inside a fetch asked for during the drag answers no call until it has
+served it, a wait the owner thread takes only where its messages run. For
 any other source `Drop` waits for the requests made from inside its event, at
 most `host::TRANSFER_TIMEOUT`, running the thread's messages itself
 (`owner::windows::deadline_wait::wait_running_messages`) under the owner window's
-modal pacing (next), so windows keep drawing. COM's own wait,
-`CoWaitForMultipleHandles`, leaves posted messages and timers waiting until it
-ends, whatever its flags. A request made later is served as long as the source still
+modal pacing (next), so windows keep drawing. COM's own wait
+(`CoWaitForMultipleHandles`), called without flags, runs neither posted messages nor
+timers. A request made later is served as long as the source still
 answers. `drag::windows::foreign::tests` run both kinds of source from a thread
-of their own, and `a_drop_waits_for_the_data_another_thread_serves` the drop on
+of their own, and `a_drop_waits_for_the_data_another_thread_serves` and
+`a_drop_on_a_source_inside_a_fetch_keeps_the_windows_drawing` the drop on
 a real window; a source in another process is owed
 ([gaps](../../docs/gaps.md#no-native-drag-and-drop)).
 
