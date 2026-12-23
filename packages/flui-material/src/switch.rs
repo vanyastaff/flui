@@ -35,6 +35,7 @@ use flui_sdk::painting::styling::Color;
 use flui_sdk::painting::{CustomPaintContext, CustomPainter};
 use flui_sdk::semantics::{SemanticsRole, Toggled};
 use flui_sdk::view::environment::VsyncScope;
+use flui_sdk::view::handler::value_callback;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::__private::node::Description;
 use flui_sdk::widgets::{
@@ -212,11 +213,12 @@ impl Switch {
     /// switch interactive — `None` (the default) renders disabled and
     /// swallows taps. On tap, fires with `!value`.
     #[must_use]
+    #[track_caller]
     pub fn on_changed<R: flui_sdk::view::EventOutcome>(
         mut self,
         callback: impl Fn(&mut flui_sdk::view::EventContext<'_>, bool) -> R + 'static,
     ) -> Self {
-        self.on_changed = Some(crate::event_callback::value_callback(callback));
+        self.on_changed = Some(value_callback(callback));
         self
     }
 

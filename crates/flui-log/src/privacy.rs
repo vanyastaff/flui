@@ -64,6 +64,10 @@
 //! A developer who needs the sentences has the desktop sinks, which do not
 //! redact.
 //!
+//! `mark!` (the `flui.mark` target, ADR-0496) is one more: its message holds the values it names, and
+//! is published, since a person or an agent adds the line to read them. It is no code in a build
+//! without debug assertions, so no released application says one.
+//!
 //! # Marker mechanics
 //!
 //! The marker is a trailing dotted segment of the field name (`path.public`,

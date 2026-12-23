@@ -42,8 +42,8 @@ use windows::Win32::{
     System::SystemInformation::GetTickCount64,
     UI::{
         Input::KeyboardAndMouse::{
-            GetCapture, GetKeyState, ReleaseCapture, SetCapture, VIRTUAL_KEY, VK_CONTROL, VK_LWIN,
-            VK_MENU, VK_RWIN, VK_SHIFT,
+            GetCapture, GetKeyState, MAPVK_VK_TO_VSC_EX, MapVirtualKeyW, ReleaseCapture,
+            SetCapture, VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
         },
         WindowsAndMessaging::{
             GetMessageTime, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
@@ -173,7 +173,8 @@ fn pointer_time(event: &flui_platform::input::pointer::PointerEvent) -> Option<E
 
 use super::MOUSE_CONTACT;
 use super::keys::{self, MOUSE_BUTTONS};
-use crate::input::keys::{location_for_code, scancode_to_code};
+use crate::input::keys::location_for_code;
+use crate::input::physical_keys::code_of_scan_code;
 use crate::owner::windows::control::OwnerPreferences;
 use crate::owner::windows::{get_x_lparam, get_y_lparam};
 use flui_foundation::geometry::DevicePixelRatio;
@@ -296,8 +297,8 @@ pub(super) fn native_device(lparam: LPARAM) -> NativeDevice {
 // Message-time modifiers
 // ============================================================================
 //
-// The translation decisions for keys (vk -> Key fallback, scancode -> Code,
-// the WM_CHAR merge) are pure functions in `crate::input::keys`, where their
+// The translation decisions for keys (vk -> Key fallback, scan code -> Code,
+// the WM_CHAR merge) are pure functions in `keys` and `input::physical_keys`, where their
 // tests execute on every host; this file only unpacks the Win32 message
 // parameters and feeds them through. The WM_CHAR pairing model is documented
 // on that module.
@@ -613,10 +614,22 @@ pub struct KeyMessage {
 impl KeyMessage {
     /// The key message whose parameters are `wparam` and `lparam`; a key
     /// message's `WPARAM` is a 16-bit virtual key.
+    ///
+    /// A key a program sends by its virtual key alone (`SendInput`) carries no
+    /// scancode: the key is then the one the thread's layout has that virtual
+    /// key on.
     pub fn new(wparam: WPARAM, lparam: LPARAM) -> Self {
-        let (scan_code, extended, repeat) = keys::parse_key_lparam(lparam.0);
+        let vk = wparam.0 as u16;
+        let (mut scan_code, mut extended, repeat) = keys::parse_key_lparam(lparam.0);
+        if scan_code == 0 {
+            // SAFETY: plain numbers in and out; it reads the calling thread's
+            // keyboard layout.
+            let mapped = unsafe { MapVirtualKeyW(u32::from(vk), MAPVK_VK_TO_VSC_EX) };
+            let (mapped, mapped_extended) = keys::mapped_scan_code(mapped);
+            (scan_code, extended) = (mapped, extended || mapped_extended);
+        }
         Self {
-            vk: wparam.0 as u16,
+            vk,
             scan_code,
             extended,
             repeat,
@@ -647,7 +660,7 @@ pub fn key_down_event(message: KeyMessage, stroke: Keystroke, time: u64) -> Plat
 
     let modifiers = message_modifiers();
     let fallback = keys::vk_to_key(vk, modifiers.contains(KeyboardModifiers::SHIFT));
-    let code = scancode_to_code(scan_code, extended);
+    let code = code_of_scan_code(scan_code, extended);
     // A dead key with nothing typed yet is reported as one, not as its
     // unshifted fallback character: otherwise a shortcut bound to that
     // character fires while the user composes an accented letter. Its second
@@ -700,7 +713,7 @@ pub fn key_up_event(message: KeyMessage, time: u64) -> PlatformInput {
 
     let modifiers = message_modifiers();
     let key = keys::vk_to_key(vk, modifiers.contains(KeyboardModifiers::SHIFT));
-    let code = scancode_to_code(scan_code, extended);
+    let code = code_of_scan_code(scan_code, extended);
 
     PlatformInput::Keyboard(
         KeyEvent::new(KeyState::Up, key, code, EventTime::from_nanos(time))

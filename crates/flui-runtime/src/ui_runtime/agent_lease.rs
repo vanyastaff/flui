@@ -679,7 +679,9 @@ fn answer_parked(state: &PresentationState, lease: LeaseId) -> FirstPanic {
     let readings = UiRuntime::take_act_reads_of(state, lease);
     let layers = state.take_agent_layer_reads_of(lease);
     let mut first = deliver_each(waits, super::agent_wait::PendingWait::lease_ended);
-    first.absorb(deliver_each(readings, PendingActRead::abandon));
+    first.absorb(deliver_each(readings, |read: PendingActRead| {
+        read.abandon(state);
+    }));
     first.absorb(deliver_each(layers, PendingLayerRead::lease_ended));
     first
 }

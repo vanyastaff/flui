@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use flui_foundation::trail::Trail;
 use flui_protocol::endpoint::PolledStream;
 use flui_protocol::framing::{Frame, FrameReader, MAX_LINE};
 use flui_protocol::version::{BREAKING, PROTOCOL_VERSION, ProtocolVersion};
@@ -1194,7 +1195,7 @@ fn a_reload_reaches_its_subscriber_and_no_other() {
     let address = Address::new();
     let (agent, _, _) = driver_agent(address.launch());
     let agent: Box<dyn DevAgentHook> = Box::new(agent);
-    let mut host = DevAgentHost::attach(AgentWindowSource::dev_agent(), [agent]);
+    let mut host = DevAgentHost::attach(AgentWindowSource::dev_agent(), Trail::new(), [agent]);
     assert!(host.is_serving(), "the agent listens");
     let at = address.address;
     let (subscribed, ready) = mpsc::channel();

@@ -128,7 +128,7 @@ impl std::fmt::Debug for InboxState {
 /// What a row's menu does when it opens: in a mounted inbox, it fills the
 /// inbox's menu slot.
 fn present_into(menu: Signal<Option<MenuRequest>>) -> MenuPresenter {
-    Rc::new(move |ctx, request| {
+    MenuPresenter::new(move |ctx, request| {
         menu.set(ctx, Some(request))
             .expect("the inbox menu slot is alive while its row is mounted");
     })
@@ -136,7 +136,7 @@ fn present_into(menu: Signal<Option<MenuRequest>>) -> MenuPresenter {
 
 /// The presenter of a row built only to read its commands, never mounted.
 fn unmounted_presenter() -> MenuPresenter {
-    Rc::new(|_ctx, _request| {})
+    MenuPresenter::new(|_ctx, _request| {})
 }
 
 fn row_alternatives(
@@ -152,9 +152,9 @@ fn row_alternatives(
             SizedBox::new(16.0, 16.0).child(Text::new("x")),
         )),
         Rows::Menu => {
-            let presenter = Rc::clone(presenter);
+            let presenter = presenter.clone();
             Alternative::ContextMenu(
-                MenuSpec::new(delete, move |ctx, request| presenter(ctx, request)).item(
+                MenuSpec::new(delete, move |ctx, request| presenter.present(ctx, request)).item(
                     GestureCommand::new(format!("Archive {name}"), Archive(name)),
                 ),
             )
@@ -393,7 +393,7 @@ fn swipe_row(rows: SwipeRows, name: &'static str, presenter: &MenuPresenter) -> 
     let alternative = match rows {
         SwipeRows::Controls => SwipeAlternative::VisibleControls(ControlPlacement::Trailing),
         SwipeRows::PlainMenu => SwipeAlternative::ContextMenu,
-        SwipeRows::PresentedMenu => SwipeAlternative::PresentedMenu(Rc::clone(presenter)),
+        SwipeRows::PresentedMenu => SwipeAlternative::PresentedMenu(presenter.clone()),
     };
     SwipeActions::try_new(
         SizedBox::new(300.0, 50.0)

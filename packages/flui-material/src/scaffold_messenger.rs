@@ -147,6 +147,7 @@ use flui_sdk::view::prelude::*;
 use flui_sdk::view::{RebuildHandle, impl_inherited_view};
 
 use crate::snack_bar::SnackBar;
+use flui_sdk::view::handler::Handler;
 
 /// The shared entrance/exit controller's duration.
 const ENTRY_TRANSITION_DURATION: Duration = Duration::from_millis(250);
@@ -224,10 +225,12 @@ impl SnackBarController {
     /// doc). A later call replaces an earlier, unfired callback.
     /// The event context belongs to this messenger's presentation. Disposal
     /// cancels callbacks that have not fired, including post-frame completions.
+    #[track_caller]
     pub fn on_closed<R: EventOutcome>(
         &self,
         callback: impl FnOnce(&mut EventContext<'_>, SnackBarClosedReason) -> R + 'static,
     ) {
+        let handler = Handler::new(callback);
         let messenger = self.messenger.clone();
         let _prev = self.on_closed.borrow_mut().replace(Box::new(move |reason| {
             let Some(messenger) = messenger.upgrade() else {
@@ -235,7 +238,7 @@ impl SnackBarController {
             };
             let writer = messenger.writer.borrow().clone();
             if let Some(writer) = writer {
-                writer.write(|ctx| callback(ctx, reason).report());
+                writer.write(|ctx| handler.enter_once(ctx)(ctx, reason).report());
             }
         }));
     }

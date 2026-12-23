@@ -252,7 +252,7 @@ impl MenuHost {
         if items.is_empty() {
             return false;
         }
-        presenter(ctx, MenuRequest::new(items, cause, position));
+        presenter.present(ctx, MenuRequest::new(items, cause, position));
         true
     }
 
@@ -321,6 +321,7 @@ fn same_menu(a: &Rc<dyn SelectionMenu>, b: &Rc<dyn SelectionMenu>) -> bool {
 /// popup, while the owner shows one. `focus` runs first: paste and the
 /// edits the menu offers act on the focused owner, and the popup gives the
 /// focus back to it.
+#[track_caller]
 pub(crate) fn show_menu_action(
     semantics: Semantics,
     host: &Rc<MenuHost>,

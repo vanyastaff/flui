@@ -567,7 +567,7 @@ app's trees, frames and input, and this crate composes that with what only the O
   only describes.
 - **An answer that holds elements has one text** (`rows::Row::text`, ADR-0486 §1), which the MCP
   server sends a model and `flui drive` prints. It is found by the output type (`Tree`, `Matches`,
-  `ActOutcome`, `WaitOutcome`), so a new method that answers with one needs no code here. The
+  `ActOutcome`, `WaitOutcome`, `Trail`), so a new method that answers with one needs no code here. The
   server gives it a budget (`mcp::budget`). `flui_protocol::tree::TextLimit` first cuts the longest
   texts to one length, so a document in a field hides nothing beside it; what then does not fit
   `outline_within` leaves out level by level.

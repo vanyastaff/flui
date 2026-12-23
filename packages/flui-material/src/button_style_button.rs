@@ -138,9 +138,8 @@ use crate::ink_well::InkWell;
 use crate::material::Material;
 use crate::shape::MaterialShape;
 use crate::theme_data::ThemeData;
+use flui_sdk::view::handler::EventCallback;
 use flui_sdk::widgets::__private::node::Description;
-
-pub(crate) use crate::event_callback::PressCallback;
 
 /// Resolves one [`ButtonStyle`] property through the widget → theme →
 /// default cascade — see the module docs.
@@ -209,7 +208,7 @@ impl DefaultStyle {
 /// text style around `child` — see the module docs.
 #[derive(Clone, StatefulView)]
 pub(crate) struct ButtonStyleButtonCore {
-    on_pressed: Option<PressCallback>,
+    on_pressed: Option<EventCallback>,
     style: Option<Rc<ButtonStyle>>,
     theme_style: Option<Rc<ButtonStyle>>,
     default_style: DefaultStyle,
@@ -239,7 +238,7 @@ impl ButtonStyleButtonCore {
     /// [`enabled`](Self::is_interactive) (a long-press handler is not part of
     /// this crate).
     #[must_use]
-    pub(crate) fn on_pressed(mut self, callback: PressCallback) -> Self {
+    pub(crate) fn on_pressed(mut self, callback: EventCallback) -> Self {
         self.on_pressed = Some(callback);
         self
     }

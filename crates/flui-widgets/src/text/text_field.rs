@@ -44,10 +44,10 @@ use flui_view::prelude::*;
 use crate::interaction::Listener;
 use crate::layout::Padding;
 use crate::paint::DecoratedBox;
-use crate::support::ref_callback;
 use crate::text::FieldLines;
 use crate::text::controller::TextEditingController;
 use crate::text::editable_text::{EditableText, SubmitCallback, TextChanged};
+use flui_view::handler::ref_callback;
 
 // ============================================================================
 // RawTextField
@@ -232,6 +232,7 @@ impl RawTextField {
     /// Call `callback` with the dispatch's `&mut EventContext<'_>` and the new
     /// text after each user edit. Forwards to [`EditableText::on_changed`].
     #[must_use]
+    #[track_caller]
     pub fn on_changed<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, &str) -> R + 'static,
@@ -254,6 +255,7 @@ impl RawTextField {
     /// `flui_material::TextField::on_submitted`, which forwards the same
     /// way. The callback receives the dispatch's `&mut EventContext<'_>` first.
     #[must_use]
+    #[track_caller]
     pub fn on_submitted<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, &str) -> R + 'static,

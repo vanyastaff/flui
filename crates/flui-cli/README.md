@@ -168,6 +168,7 @@ flui run                                    # debug, hot reload
 flui run --release                          # optimized, no hot reload
 flui run --no-hot-reload                    # build and run once
 flui run --no-build-overlay                 # rebuilds reported in the terminal only
+flui run --trail                            # print which handlers, signal writes and builds each input ran
 flui run --device 90D572B1-...              # an iOS simulator UDID from `flui devices`
 flui run --device browser:chrome            # wasm32 build, served on localhost, page reloads on rebuild
 flui run --device browser:firefox --web-port 8080 --no-open   # fixed port, URL printed only
@@ -309,7 +310,7 @@ lists the core ones, and `--caps` adds groups:
 | Group | Tools |
 |-------|-------|
 | core | `window_list`, `window_snapshot` (the accessibility tree), `window_screenshot` (an image), `window_log` (panics a view or a callback contained, dropped frames), `element_locate`, `element_tap`, `element_type_text`, `element_press_keys`, `element_scroll_into_view`, `element_perform_action`, `wait_until` |
-| `control` | `app_reload`, `app_process`, `clock_set` (pause and step animations), `wait_settled`, `wait_frames`, `window_placement` and the overlays |
+| `control` | `app_reload`, `app_process`, `app_trail` (which of the application's code ran), `clock_set` (pause and step animations), `wait_settled`, `wait_frames`, `window_placement` and the overlays |
 | `input` | the other gestures (a drag, a swipe, a pinch, a long press), raw input, `element_actionability` and the input journal |
 | `inspect` | the widget, render and layer trees |
 | `pixels` | `window_rendered_screenshot` |

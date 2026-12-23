@@ -8,6 +8,7 @@ use flui_sdk::painting::styling::BorderRadius;
 use flui_sdk::painting::styling::Color;
 use flui_sdk::rendering::BoxConstraints;
 use flui_sdk::semantics::SemanticsRole;
+use flui_sdk::view::handler::{EventCallback, event_callback};
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::__private::node::Description;
 use flui_sdk::widgets::{
@@ -15,7 +16,6 @@ use flui_sdk::widgets::{
     WidgetStates, WidgetStatesController,
 };
 
-use crate::button_style_button::PressCallback;
 use crate::elevated_button::pressed_hovered_overlay;
 use crate::ink_well::InkWell;
 use crate::material::Material;
@@ -148,7 +148,7 @@ fn fab_shape() -> MaterialShape {
 ///   defaults.
 #[derive(Clone, StatefulView)]
 pub struct FloatingActionButton {
-    on_pressed: Option<PressCallback>,
+    on_pressed: Option<EventCallback>,
     child: Option<BoxedView>,
 }
 
@@ -183,11 +183,12 @@ impl FloatingActionButton {
 
     /// Enables the button and sets its event handler.
     #[must_use]
+    #[track_caller]
     pub fn on_pressed<R: flui_sdk::view::EventOutcome>(
         mut self,
         callback: impl Fn(&mut flui_sdk::view::EventContext<'_>) -> R + 'static,
     ) -> Self {
-        self.on_pressed = Some(crate::event_callback::press_callback(callback));
+        self.on_pressed = Some(event_callback(callback));
         self
     }
 

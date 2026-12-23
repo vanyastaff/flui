@@ -118,6 +118,7 @@ fn button_padding(index: usize, count: usize) -> (f64, f64) {
 /// padding leaves, `label` heard, `tap` run on a
 /// tap. It never takes the focus, so the field keeps it and its input
 /// session.
+#[track_caller]
 fn toolbar_button(
     child: BoxedView,
     label: String,

@@ -60,7 +60,6 @@ mod dialog;
 mod divider;
 mod drawer;
 mod elevated_button;
-mod event_callback;
 mod filled_button;
 mod flexible_space_bar;
 mod floating_action_button;

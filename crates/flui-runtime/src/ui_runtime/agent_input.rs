@@ -61,6 +61,7 @@ use web_time::Instant;
 use super::UiRuntime;
 use super::agent::{AgentError, ReadingOwed, ReplySender, send_reply};
 use super::agent_held::Pass;
+use super::agent_trail::ActTrail;
 use super::input::InputOrigin;
 use crate::input_lowering::{
     self, AgentDevice, Held, Input, Script, Source, Step, Tick, modifiers_of, sample,
@@ -299,6 +300,8 @@ struct Injection {
     snapshot: Snapshot,
     before: Option<TreeSnapshot>,
     reply: ReplySender<ActOutcome>,
+    /// Where it began in the application's trail; `None` before its first input.
+    trail: Option<ActTrail>,
     /// The window's journal entries its ticks so far made, after those of the input it follows.
     observed: Option<JournalSpan>,
     /// The field whose text its answer carries.
@@ -411,6 +414,8 @@ pub(super) struct Injecting {
     pub(super) snapshot: Snapshot,
     /// The tree the input starts on, for a delta.
     pub(super) before: Option<TreeSnapshot>,
+    /// Where the act began in the application's trail, when it did something before its input.
+    pub(super) trail: Option<ActTrail>,
     /// The deadline of the act that queues it, on the presentation's clock; `None` for
     /// `input.inject`, whose asker bounds its own reply. See [`UiRuntime::expire_act_input`].
     pub(super) deadline: Option<Instant>,
@@ -457,6 +462,7 @@ impl AgentInput {
             element,
             snapshot,
             before,
+            trail,
             deadline,
             follows,
             value_of,
@@ -477,6 +483,7 @@ impl AgentInput {
             snapshot,
             before,
             reply,
+            trail,
             observed: follows,
             value_of,
             deadline,
@@ -585,12 +592,15 @@ impl AgentInput {
         self.jobs.drain(..).map(Abandoned::from).collect()
     }
 
-    /// The journal entries in `span` came of injection `id`'s tick, if it is still under way.
-    fn observe(&mut self, id: u64, span: Option<JournalSpan>) {
+    /// Injection `id`'s tick went out as `sent` says, if the injection is still under way.
+    fn observe(&mut self, id: u64, sent: &SentInput) {
         if let Some(Job::Inject(injection)) = self.jobs.front_mut()
             && injection.id == id
         {
-            injection.observed = widen(injection.observed, span);
+            injection.observed = widen(injection.observed, sent.observed);
+            if injection.trail.is_none() {
+                injection.trail.clone_from(&sent.trail);
+            }
         }
     }
 
@@ -954,7 +964,7 @@ impl UiRuntime {
                     // The tick's input left the queue with this turn: it goes out before the
                     // wake that asks for the next boundary, and a wake that panics loses none.
                     let mut sent = self.send_agent_input(state, batch);
-                    state.agent_input.borrow_mut().observe(id, sent.observed);
+                    state.agent_input.borrow_mut().observe(id, &sent);
                     sent.panic.contain(|| self.request_redraw_for(state));
                     sent.resume();
                     return;
@@ -974,6 +984,7 @@ impl UiRuntime {
                         snapshot,
                         before,
                         reply,
+                        trail,
                         observed,
                         value_of,
                         deadline,
@@ -990,7 +1001,9 @@ impl UiRuntime {
                     // the platform, so it runs behind a handler's panic, which stays first. An
                     // act's reading is still owed by the end of the act's promise, the same
                     // instant its input had to end by, whether or not the window draws.
-                    let owed = ReadingOwed::new(outcome, snapshot, before).value_of(value_of);
+                    let trail = trail.or_else(|| sent.trail.take());
+                    let owed =
+                        ReadingOwed::new(outcome, snapshot, before, trail).value_of(value_of);
                     let act_ends = deadline
                         .map(|(deadline, plays)| deadline.checked_add(plays).unwrap_or(deadline));
                     self.park_act_read(state, owed, lease, act_ends, reply, &mut sent.panic);
@@ -1012,6 +1025,9 @@ impl UiRuntime {
     #[must_use = "the first panic is resumed with `SentInput::resume`"]
     fn send_agent_input(&self, state: &PresentationState, batch: Vec<PlatformInput>) -> SentInput {
         let before = super::agent_journal::last_seq(state);
+        let trail = (!batch.is_empty())
+            .then(|| ActTrail::begin(state))
+            .flatten();
         let mut first = FirstPanic::new();
         for input in batch {
             first.contain(|| {
@@ -1024,6 +1040,7 @@ impl UiRuntime {
                 from: before.saturating_add(1),
                 to: after,
             }),
+            trail,
             panic: first,
         }
     }
@@ -1074,6 +1091,8 @@ pub(super) fn is_busy(state: &PresentationState) -> bool {
 struct SentInput {
     /// The window's journal entries it made.
     observed: Option<JournalSpan>,
+    /// Where it began in the application's trail; `None` for a batch of nothing.
+    trail: Option<ActTrail>,
     /// The first panic of a handler it reached, and of what its caller ran after it.
     panic: FirstPanic,
 }

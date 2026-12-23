@@ -77,6 +77,7 @@ impl ReorderableGrid {
     /// each item in the app's model, `item` builds its tile, and `on_reorder`
     /// moves it there when the user moves the tile (see [`Reorder`] for what
     /// `to` counts).
+    #[track_caller]
     pub fn builder<K, V, R>(
         grid_delegate: impl SliverGridDelegate + 'static,
         item_count: usize,
@@ -132,6 +133,7 @@ impl ReorderableGrid {
     /// Called as a drag of a tile moves over the tiles: where a drop would
     /// put it now.
     #[must_use]
+    #[track_caller]
     pub fn on_reorder_preview<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, ReorderPreview) -> R + 'static,

@@ -33,6 +33,8 @@
 //! - [`clock`] and [`overlay`]: `clock.set`'s animation clock and the build status `overlay.show_build_status` and the frame overlays `overlay.set_debug_overlays` draw over a window;
 //! - [`log`]: the [`LogEntry`](log::LogEntry)s for the failures a window contained, in its bounded
 //!   journal (`window.log`) and as `window.log_entry_added` events;
+//! - [`trail`]: the application's code that ran, [`TrailEntry`](trail::TrailEntry) by entry (`app.trail`, and the
+//!   `trail` of an act's answer);
 //! - [`inspect`]: the owned snapshot of an inspected tree, [`InspectNode`](inspect::InspectNode), with typed
 //!   [`InspectValue`](inspect::InspectValue) fields (ADR-0242);
 //! - [`window`], [`perf`] and [`audit`]: a window's pixels and list, frame performance and audits, each with
@@ -113,6 +115,7 @@ pub mod session;
 pub mod snapshot;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
+pub mod trail;
 pub mod tree;
 pub mod verdict;
 pub mod version;

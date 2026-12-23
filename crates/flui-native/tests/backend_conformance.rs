@@ -38,7 +38,7 @@ use flui_native::haptics::degradation::{
     windows_pattern,
 };
 use flui_native::input::android::keys as android_keys;
-use flui_native::input::apple::keys::{keycode_to_key, kvk};
+use flui_native::input::apple::keys::named_key;
 use flui_native::input::assembly::{
     ClockChoice, ContactRegistry, CounterAnchor, DecodeError, GestureComponent, GestureDelta,
     GesturePhase, GestureReading, NativeCancel, NativeClock, NativeContact, NativeDevice,
@@ -52,6 +52,7 @@ use flui_native::input::linux::wayland::wire::WireTime;
 use flui_native::input::linux::x11::decode as x11;
 use flui_native::input::linux::xkb as x11_keys;
 use flui_native::input::linux::xkb::{key_of, keysym as xkb_keysym};
+use flui_native::input::physical_keys::{MacKeyboard, code_of_mac_key};
 use flui_native::input::web::keys::key_composition;
 use flui_native::input::windows::keys::vk_to_key;
 use flui_native::testing::{HeadlessHostWindow, HeadlessPlatform};
@@ -1037,8 +1038,12 @@ impl SharedAssembly {
             (KeyDecoder::Win32, StepKey::F10) => vk_to_key(0x79, step.shift),
             (KeyDecoder::Xkb, StepKey::Menu) => key_of(xkb_keysym::MENU, ""),
             (KeyDecoder::Xkb, StepKey::F10) => key_of(xkb_keysym::F10, ""),
-            (KeyDecoder::AppKit, StepKey::Menu) => keycode_to_key(kvk::PC_MENU)?,
-            (KeyDecoder::AppKit, StepKey::F10) => keycode_to_key(kvk::F10)?,
+            (KeyDecoder::AppKit, StepKey::Menu) => {
+                named_key(code_of_mac_key(0x6E, MacKeyboard::Other))?
+            }
+            (KeyDecoder::AppKit, StepKey::F10) => {
+                named_key(code_of_mac_key(0x6D, MacKeyboard::Other))?
+            }
             _ => return None,
         };
         let key = match key {
@@ -2382,34 +2387,17 @@ fn each_conformance_row_fails_against_a_broken_backend() {
 }
 
 mod cross_backend_physical_key_agreement {
-    //! Cross-checks a curated set of physical keys that the Win32 and AppKit
-    //! conversions both claim to name explicitly (see
-    //! `flui_native::input::keys::scancode_to_code`'s and
-    //! `flui_native::input::apple::keys::keycode_to_code`'s own module docs)
-    //! against the W3C `code` each row names, so a future edit to either table
-    //! that silently retargets a shared physical key is caught here instead of
-    //! only shipping as a per-backend behavior change. Win32/AppKit scancodes
-    //! and keycodes are transcribed directly from those modules' own match
-    //! arms — read there before adding a row, since only the values THOSE
-    //! tables actually use are meaningful cross-checks.
+    //! The keys Win32 and AppKit both have, beside the W3C `code` each is: the
+    //! numbers are stated here a second time, from Microsoft's scan codes and
+    //! Apple's `Events.h`, so an edit of one number in the table
+    //! (`flui_native::input::physical_keys`) that names another key fails.
     //!
-    //! Coverage is representative, not exhaustive: only keys where a
-    //! meaning-preserving correspondence between the W3C name and both native
-    //! id spaces (a Win32 scancode, an AppKit keycode) is unambiguous. Two
-    //! families are deliberately excluded with a reason rather than silently
-    //! omitted:
-    //! - Win32's `KanaMode` (scancode `0x70`) has no AppKit counterpart —
-    //!   the AppKit table maps its Kana key straight to `Lang1` (matching
-    //!   Win32's *separate* `Lang1` scancode `0x72`), per the W3C code
-    //!   registry's own platform-conditional reuse of the `Lang1`/`Lang2`
-    //!   slots (Japanese Mac Eisu/Kana vs. Korean Hangul/Hanja) — not a
-    //!   defect, so `KanaMode` stays a Win32-only row below.
-    //! - Browser/media/launch keys (`BrowserBack`, `MediaPlayPause`, …) have
-    //!   no AppKit table entries at all; those rows carry a Win32
-    //!   scancode only.
+    //! A sample, not every row. `KanaMode` (scan code `0x70`) has no AppKit
+    //! number: a Japanese Apple keyboard's かな key is `Lang1`, as the W3C
+    //! registry has it, and so is a Korean one's 한/영 on Windows. The browser,
+    //! media and launch keys have none either.
 
-    use flui_native::input::apple::keys::keycode_to_code;
-    use flui_native::input::keys::scancode_to_code;
+    use flui_native::input::physical_keys::{MacKeyboard, code_of_mac_key, code_of_scan_code};
 
     /// `(W3C code, Win32 (scancode, extended), AppKit keycode)`.
     /// `None` means that backend has no table entry for this key.
@@ -2484,6 +2472,9 @@ mod cross_backend_physical_key_agreement {
         ("ContextMenu", Some((0x005D, true)), Some(0x6E)),
         ("Lang1", Some((0x0072, false)), Some(0x68)),
         ("Lang2", Some((0x0071, false)), Some(0x66)),
+        // As a Korean keyboard sends them.
+        ("Lang1", Some((0x00F2, true)), Some(0x68)),
+        ("Lang2", Some((0x00F1, true)), Some(0x66)),
         ("IntlBackslash", Some((0x0056, false)), Some(0x0A)),
         ("IntlRo", Some((0x0073, false)), Some(0x5E)),
         ("IntlYen", Some((0x007D, false)), Some(0x5D)),
@@ -2491,7 +2482,7 @@ mod cross_backend_physical_key_agreement {
         ("AudioVolumeUp", Some((0x0030, true)), Some(0x48)),
         ("AudioVolumeDown", Some((0x002E, true)), Some(0x49)),
         ("AudioVolumeMute", Some((0x0020, true)), Some(0x4A)),
-        // Function keys, including the F13-F20 band all three tables cover.
+        // Function keys, including the F13-F20 band both number.
         ("F1", Some((0x003B, false)), Some(0x7A)),
         ("F12", Some((0x0058, false)), Some(0x6F)),
         ("F13", Some((0x0064, false)), Some(0x69)),
@@ -2536,13 +2527,13 @@ mod cross_backend_physical_key_agreement {
         let mut disagreements = Vec::new();
         for &(code, win32, appkit) in PHYSICAL_KEYS {
             if let Some((scancode, extended)) = win32 {
-                let win32_result = scancode_to_code(scancode, extended);
+                let win32_result = code_of_scan_code(scancode, extended);
                 if win32_result.as_str() != code {
                     disagreements.push(format!("{code}: win32={win32_result:?}"));
                 }
             }
             if let Some(keycode) = appkit {
-                let appkit_result = keycode_to_code(keycode);
+                let appkit_result = code_of_mac_key(keycode, MacKeyboard::Other);
                 if appkit_result.as_str() != code {
                     disagreements.push(format!("{code}: appkit={appkit_result:?}"));
                 }

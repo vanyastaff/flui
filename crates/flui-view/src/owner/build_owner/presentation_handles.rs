@@ -198,6 +198,12 @@ impl BuildOwner {
         &self.reactive
     }
 
+    /// Journal what runs in this owner's window in `trail` from now on: the handlers
+    /// its widgets call, the signals written and the views built again (ADR-0496 §1).
+    pub fn set_trail(&self, trail: flui_foundation::trail::WindowTrail) {
+        self.reactive.set_trail(trail);
+    }
+
     /// The write capability of this owner's graph, for host code that writes
     /// a signal outside any widget: a cross-thread write delivered on the
     /// owner thread, a test harness. Each [`WriterSource::write`] opens its

@@ -1072,7 +1072,8 @@ impl InputWindow {
         input: flui_platform::PlatformInput,
     ) -> flui_platform::PlatformInput {
         match input {
-            // Scan code 0 (input injected by virtual key alone) names no key.
+            // Scan code 0 names no key: the layout has the virtual key a
+            // program sent on none (`VK_PACKET`).
             flui_platform::PlatformInput::Keyboard(event) => {
                 flui_platform::PlatformInput::Keyboard(
                     self.pressed_as

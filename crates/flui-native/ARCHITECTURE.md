@@ -713,11 +713,22 @@ trait depends on `flui-platform` instead.
   the window from inside one finds no adapter and gets the default
   procedure's answer.
 
-  NSAccessibility and the browser are not read for a departure: a window
-  there builds its tree for its life once asked
-  ([gaps](../../docs/gaps.md#a-macos-window-builds-its-accessibility-tree-for-its-life)).
+  NSAccessibility is read for the two assistive technologies macOS names,
+  `NSWorkspace`'s `voiceOverEnabled` and `switchControlEnabled`, observed by
+  key-value observing and read again on the owner lane. When neither runs,
+  the bridge replaces its adapter the same way, the old one dropped first,
+  since a view takes one subclassing adapter at a time, and not while the
+  adapter is in use on the thread, by its activation or a call through the
+  bridge, when it answers `TreeEnd::Busy` and reads again after `BUSY_RETRY`
+  (`accessibility::apple::listening`). A tree an AX client of another kind
+  started lasts until one of the two next stops
+  ([gaps](../../docs/gaps.md#a-macos-window-keeps-the-tree-a-client-other-than-voiceover-or-switch-control-started)).
+  The browser is not read for a departure: a page builds its tree for its
+  life once asked.
   Tests: `each_native_adapter_ends_its_tree_when_its_platform_says_nobody_listens`
   (the per-host table, held to the parity row),
+  `the_tree_ends_when_no_named_technology_runs_and_starts_again`,
+  `a_tree_is_not_ended_inside_a_call_on_its_adapter`,
   `the_last_service_stopping_ends_the_tree_and_tells_the_root_once`,
   `a_hover_posted_before_the_last_service_stopped_starts_nothing`,
   `a_fragment_never_reaches_a_placeholder`,
@@ -1037,10 +1048,9 @@ trait depends on `flui-platform` instead.
   no platform file and forbids `unsafe`), `availability` (each backend's
   input capabilities table), `keys` (the Win32 virtual keys and the mouse
   buttons' codes, `MouseButtonCodes`, the `adapter` from `ui-events` key
-  results that Android reads, with keyboard-types' locations
-  matched variant by variant, and the one table of key locations, whose
+  results that Android reads, and the one table of key locations, whose
   named rows give the number the DOM reports for each location and the
-  codes that imply it, which Win32 and AppKit read it from; a character no
+  codes that imply it, which every other host reads it from; a character no
   key typed is `CHARACTER_WITHOUT_A_KEY`), `regions` (a window's input
   regions projected to device pixels, rounded outward, and handed the OS only
   when the pixels, the scale or the display changed; every window that takes
@@ -1051,9 +1061,11 @@ trait depends on `flui-platform` instead.
   inside a gesture, whose phase still arrives, and no step outside one;
   Win32's and Wayland's distances counted in steps of 1/120 detent are
   read by one `DetentSteps`) and `event_timestamp_ns` (public at the crate root).
-  `input::keys::mapping` reads one table of keys through the Win32 scancode
-  table, the AppKit keycode table, the DOM's number and the keyboard-types
-  adapter; `input::scroll::mapping` reads one table of turns through the
+  `input::physical_keys` is the one table of keys, a key's W3C `code` beside the
+  number each system gives it, whose columns become arrays as the crate
+  compiles; `input::keys::mapping` reads one table of locations through the Win32
+  and AppKit columns and the DOM's
+  number; `input::scroll::mapping` reads one table of turns through the
   Win32 registry, the Web's, Android's, AppKit's, X11's and Wayland's steps. Beside it, one file per platform, each pure
   half forbidding `unsafe`: `windows/` (`mod.rs`: `InputWindows`, the
   class's input hook, which keeps each window's `InputWindow` keyed by its
@@ -1062,7 +1074,8 @@ trait depends on `flui-platform` instead.
   touchpad's DirectManipulation viewport, one OS object, with its pure
   `manipulation` decoder), `apple/` (the pure `keys`, `force`, `tablet`,
   `resting`, `title_bar`, `ios_keys`, `indirect`, `samples` and `wheel`; `macos`,
-  `ViewInputs`, the input of one content view, and its events; `ios`,
+  `ViewInputs`, the input of one content view, with its `events` and `keyboard`, the
+  arrangement of the keys an event came from; `ios`,
   `TouchInputState`, the touches of one view), `android.rs`
   (the pure `keys`, `motion` and `scroll`; `AndroidInput`), `web.rs` (the
   pure `keys`, `wheel` and `pinch`; `events`, `WebInput`),
@@ -1073,7 +1086,8 @@ trait depends on `flui-platform` instead.
   (`type Input = <Os>Loop`), whose `host::Input` (the keyboard layout and its
   change) the input file implements. The modules the tables in `tests/` decode
   with are public and hidden from the documentation (`assembly`,
-  `availability`, `keys`, `windows::keys`, `apple::keys`, `android::keys`, `web::keys`,
+  `availability`, `keys`, `physical_keys`, `windows::keys`, `apple::keys`, `android::keys`,
+  `web::keys`,
   `windows::direct_manipulation::manipulation`): the native recordings
   replay through the registry, and the allocation count of
   `pointer_assembly_allocates_nothing_per_event` needs a binary of its own,
@@ -1964,8 +1978,10 @@ conversion, stale orientation rejection and invalid conversion inputs; native
 rotation and resume additionally require a device run.
 
 Android printable keyboard keys come from the input device's `KeyCharacterMap`
-using the event's native meta-state. Physical codes and named keys keep their
-existing translation. Unavailable maps retain the legacy US keycode fallback,
+using the event's native meta-state, and named keys from the key code. The physical
+`code` comes from the kernel's scan code, in the evdev column of
+`input::physical_keys`, and from the key code where an event has no scan code or one
+the table has no key for. Unavailable maps retain the legacy US keycode fallback,
 including Shift and Caps Lock. A successful map reporting no character remains
 unidentified. `android_native_key_map_preserves_logical_keys` pins the projection,
 while actual layout and Shift mapping require live input.
