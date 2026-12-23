@@ -98,8 +98,7 @@ impl RenderView for PipelineReadingBox {
             "inspect_render is not blocked by a pipeline borrow during update: {snapshot:?}"
         );
         self.update_reads.set(self.update_reads.get() + 1);
-        let _ = (render_object, self.height);
-        RenderUpdateImpact::LAYOUT
+        render_object.set_size(None, Some(self.height))
     }
 
     fn did_unmount_render_object(
@@ -161,7 +160,7 @@ fn render_view_update_and_unmount_can_read_pipeline() {
     tree.update(root, &second, &mut build_owner.element_owner_mut());
     build_owner.schedule_build_for(root, 0, RebuildReason::ParentUpdate);
     build_owner.build_scope(&mut tree);
-    assert_eq!(update_reads.get(), 2);
+    assert_eq!(update_reads.get(), 1, "the rebuild alone updates the box");
     assert_eq!(unmount_reads.get(), 0);
     assert!(build_owner.take_recovered_panics().is_empty());
 

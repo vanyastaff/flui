@@ -282,19 +282,23 @@ it, each of which is rebuilt once more in this drain
 (`children_that_notify_one_ancestor_cost_it_one_rebuild`,
 `a_late_sibling_reaches_every_listener_built_before_it`).
 
-**Failure:** a child whose `create_element` or `create_render_object` panics is
-never mounted: the error view mounts in its place and is built there. One whose
-lifecycle hook panics during its build is replaced by the error view, which
+**Failure:** a child whose `create_element` panics is never mounted: the error
+view mounts in its place and is built there. One whose `create_render_object`
+or lifecycle hook panics during its build is replaced by the error view, which
 waits in the queue and marks the render parent for a reorder, as everything the
-queue replaces does. When that error view cannot be mounted either, its place is
-left empty and the parent is queued (`ElementTree::replace_child_with`,
-`an_error_view_that_cannot_be_mounted_leaves_the_parent_queued`); a lazy host
-leaves the index vacant and waits for the layout that asks for the item
-(`replace_failed_resident`,
-`lazy_error_view_that_fails_too_leaves_its_index_to_the_item`). Any other
-panic queues every element of the path that still misses a child, and the one
-that was building, and then goes on: the next `build_scope` mounts what is
-missing and builds no finished element again
+queue replaces does. An application's error view stands inside a component of the
+framework (`FailureSubstitute`), so a failure of the error view is known by what
+stands above it. When it fails, in its mount
+(`an_error_view_that_cannot_be_mounted_leaves_the_parent_queued`), in its build,
+in something it builds
+(`an_error_view_that_fails_too_leaves_its_place_to_the_child`) or in a later
+drain (`an_error_view_that_fails_in_a_later_drain_leaves_its_place_to_the_child`),
+the place is left empty, the panic goes on, and the parent waits to mount its
+child again: queued for a build, or marked for layout where it is a lazy host.
+Any other panic
+queues every element of the path that still misses a child, and the one that was
+building, and then goes on: the next `build_scope` mounts what is missing and
+builds no finished element again
 (`a_first_build_that_panics_is_finished_by_the_next_one`). The views no
 child was mounted from are dropped after that, each contained, since their
 `Drop` is user code
@@ -304,24 +308,58 @@ child was mounted from are dropped after that, each contained, since their
 
 **Rule:** an insert returns a child or leaves nothing of it in the tree,
 wherever it panics: in the hooks of the mount, as the `GlobalKey` is registered,
-as an ancestor's parent data is applied, or as a retaken element is activated
-and updated (`ElementTree::withdraw_insert`). A removal always finishes: a
-destructor of the application's that panics stops nothing, and the first such
-panic goes on once the whole subtree has left (`ElementTree::remove_subtree`),
-or everything the frame's last sweep unmounts (`BuildOwner::finalize_tree`).
-A removal that cleans up after a failure destroys its own panic instead, so the
-first failure is the one that is recorded and the error view still takes the
-place (`contain_cleanup`).
+or as a retaken element is activated, updated and given its new place
+(`ElementTree::withdraw_insert`). A key it took from an element of another type
+goes back to that element, whenever the taker leaves: the registration of a key
+remembers the live holders it displaced
+(`a_key_goes_back_when_its_taker_fails_to_build`). A render object an element
+creates at its first build leaves the render tree again, through
+`did_unmount_render_object`, when its place cannot give it its parent data: the
+element waits and creates another
+(`a_render_object_without_its_parent_data_is_created_again`).
+
+A removal always finishes: a destructor of the application's that panics stops
+nothing, and the first such panic goes on once the whole subtree has left
+(`ElementTree::remove_subtree`), or everything the frame's last sweep unmounts
+(`BuildOwner::finalize_tree`). A keyed child whose render object cannot be
+detached, or whose loss wakes a host that panics, waits for that sweep like any
+other, and one another parent was taking is unmounted at once
+(`a_wake_that_panics_strands_no_keyed_child`). A removal that cleans up after a failure destroys
+its own panic instead, so the first failure is the one that is recorded and the
+error view still takes the place (`contain_cleanup`).
 
 **Reason:** a child that failed is in no child list, so nothing would ever take
 it out: its key would answer for the next mount of the same view, which panics
 as a duplicate, and every retry would leave one more element and render object
 (`a_child_that_fails_after_it_mounted_leaves_nothing_behind`,
+`a_child_that_cannot_join_its_parent_gives_back_the_key_it_took`,
 `a_retaken_child_that_fails_under_its_new_parent_leaves_nothing_behind`,
 `an_error_view_that_fails_too_leaves_no_element`,
 `a_failed_child_that_panics_when_dropped_leaves_its_place_to_the_error_view`,
-`a_state_that_panics_when_dropped_leaves_nothing_of_its_subtree`,
-`a_state_that_panics_when_dropped_stops_no_sweep`).
+`a_destructor_that_panics_leaves_nothing_of_its_subtree`,
+`a_destructor_that_panics_stops_no_sweep`).
+
+### A pass that stops keeps the children it has
+
+**Rule:** a panic that leaves a pass over a parent's children leaves the parent
+with every child the pass placed and every old one it did not come to. A
+reconcile keeps the two in lists of its own (`Pass` in `tree/id_reconcile.rs`)
+and writes them to the parent on both ways out; a lazy host keeps its residents'
+map true at each step that runs code of the application
+(`SparseChildren::reconcile`). The next pass matches its views against them.
+
+**Reason:** a child mounted by the pass and listed nowhere is never found again:
+its `GlobalKey` makes the retry a duplicate, and a keyless one leaks. A child
+listed though it is gone answers for an index nothing stands at
+(`a_reconcile_that_stops_keeps_every_child_that_is_left`,
+`a_reconcile_that_a_removal_stops_keeps_the_children_around_it`,
+`an_eviction_that_panics_leaves_its_index_to_the_item`).
+
+**The work left over** is asked for again. The parent of a reconcile is still
+queued. A lazy host owes the refresh of its residents until one ran to its end,
+and each sliver the pass served is laid out again, since the pass took the
+requests of all of them
+(`a_refresh_that_stops_is_done_again_by_the_next_frame`).
 
 ### A child keeps its slot when a sibling leaves
 
@@ -504,33 +542,25 @@ under `lockState` and asserts on a `markNeedsBuild` there
 and `:5392`), so a hand-over at disposal cannot be written at all. Pinned by
 `a_rebuild_a_disposal_schedules_is_built_in_the_same_frame`.
 
-### Render children adopt themselves at mount
+### A first build creates the render object at its place
 
-**Rule:** a render child enters the render tree by adopting ITSELF at mount
-time. There is no element-side child-mutation seam (insert / move / remove /
-attach / detach of a child render object on the parent element): a seam
-of that shape had zero production callers across the workspace and was
-deleted. The audit behind this decision
-mapped every consumer family of such a seam, including the hard cases
-(multi-child reorder, GlobalKey reparent, parent-data attach).
+**Rule:** the first build of a render element creates its render object, configured in full, and
+inserts it into the render tree under the nearest render object above the element. Nothing above
+takes part: there is no element-side child-mutation seam (insert / move / remove / attach / detach
+of a child render object on the parent element), and an element keeps no copy of where it stands in
+the render tree.
 
 **The live paths, family by family:**
 
-- *Adopt/insert* — the freshly mounted element adopts itself:
-  the behavior's `on_mount` (`render_custody::mount`, shared by `RenderBehavior` and
-  `StatefulRenderBehavior`) reads the `parent_render_id` propagated
-  BEFORE mount (`ElementTree::insert` reads the parent's
-  `child_render_id()` off the node and hands it to the child via
-  `set_parent_render_id` before `mount` runs; the pass-through that
-  forwards the nearest render ancestor through component elements is
-  `ElementBase::child_render_id` / `ElementCore::child_parent_render_id`,
-  and the root passes its own render id for its child), then calls
-  `PipelineOwner::insert_child_render_object`: the node enters the render tree
-  with both link directions written and no layout, compositing or paint queue
-  entry of its own, since the work marked on its parent reaches it. The
-  sliver-slot half of adoption rides the
-  same propagation and is stamped at adoption time.
-- *Remove* — `render_custody::unmount` → `remove_render_object_from_tree`
+- *Insert*: the first build (`render_custody::create`, shared by `RenderBehavior` and
+  `StatefulRenderBehavior`) runs `create_render_object` with the tree borrowed, so inherited data
+  resolves in it, and asks the tree for the place (`ElementTree::render_place`): the nearest
+  element above that owns a render object, and, where that is a lazy sliver, the slot of the
+  sliver's direct child on the way. A parent is always built before its children, so the walk is as
+  long as the run of composite elements between the two. `PipelineOwner::insert_child_render_object`
+  then writes both link directions, with no layout, compositing or paint queue entry of the node's
+  own, since the work marked on its parent reaches it.
+- *Remove*: `render_custody::unmount` → `remove_render_object_from_tree`
   (the dispose cascade), with keyed soft-remove relocation tokens for
   children that are merely leaving view rather than dying. A reconcile
   runs the removals of its dense children in one removal batch for the
@@ -542,17 +572,14 @@ mapped every consumer family of such a seam, including the hard cases
   `ElementTree::reorder_render_children_after_build` settles only dirty
   render parents' direct frontiers into slot order in top-down depth order
   after a build.
-- *Attach/detach* — pipeline-owner wiring at mount/unmount (`on_mount` /
-  `on_unmount`) and, for GlobalKey reparent, the render-relocation tokens
+- *Move*: a GlobalKey reparent carries the render-relocation tokens
   (`PipelineOwner::detach_render_subtrees` / `attach_render_subtrees`,
-  carried through the inactive-element record).
+  carried through the inactive-element record) and takes the render object below the nearest one
+  above the new parent, which the same walk answers.
 
-**Replacement guarantee:** the loud half-state gate on the LIVE adoption
-path — `render_custody::mount`'s diagnostic when an element-tree parent
-with an active `PipelineOwner` leaves the chain with no render ancestor,
-plus its debug-build refusal test
+**The gate:** a render object whose element has a parent but no render object above it is reported
+by `render_custody::create` and refused by a debug build
 (`crates/flui-view/tests/orphaned_render_mount.rs`).
-
 
 ### Lifecycle capability types are nameable through the facade
 
@@ -677,16 +704,17 @@ dependencies of one push replace the previous push's and a provider the push no 
 pruned: a widget that reads `Directionality` only for a directional alignment stops depending on
 it once its alignment is absolute.
 
-**At mount.** `create_render_object` runs while the tree is borrowed mutably, so `depend_on`
-returns `None` there. The element is dirty from mount and its first build pushes the resolved
-configuration before the first layout; until then a widget uses its no-provider value.
+**The first build.** `create_render_object` takes the place of the push in an element's first
+build: it reads inherited data through the same context and answers an object configured in full,
+so no push follows it.
 
-**Containment.** The push runs the user hook under `catch_unwind` inside the render tree borrow and
-resumes the unwind once the borrow is released, staged through the armed lifecycle handoff, so
-`build_scope` replaces a parented element with the error view and records one `RecoveredPanic`
-with `LifecycleHook::Update` (ADR-0287); the element is not requeued.
+**Containment.** The push checks the render object out of its slot and runs the user hook contained
+(`FirstPanic::contain`), with no borrow of the pipeline held; the object is back in its slot before
+the panic goes on, staged through the armed lifecycle handoff, so `build_scope` replaces a parented
+element with the error view and records one `RecoveredPanic` with `LifecycleHook::Update`
+(ADR-0287); the element is not requeued.
 `a_render_update_panic_on_a_dependency_rebuild_shows_the_error_view`,
-`a_swapped_render_view_reconfigures_once_with_its_inherited_data` and
+`a_render_object_is_configured_once_with_its_inherited_data` and
 `a_direction_flip_reconfigures_preserved_render_objects_in_place` (flui-widgets) pin the three.
 
 ### Signal reads subscribe through a private sink

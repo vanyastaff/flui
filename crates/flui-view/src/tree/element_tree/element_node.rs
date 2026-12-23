@@ -275,6 +275,13 @@ impl ElementNode {
         self.set_child_slots(ids.len());
     }
 
+    /// Store `ids`, standing in slot order among `slots` slots some of which
+    /// are empty.
+    pub(in crate::tree) fn set_child_ids_among(&mut self, ids: &[ElementId], slots: usize) {
+        self.set_child_ids(ids);
+        self.set_child_slots(slots);
+    }
+
     fn set_child_slots(&mut self, slots: usize) {
         self.child_slots =
             u32::try_from(slots).expect("BUG: an element declares fewer than 2^32 children");

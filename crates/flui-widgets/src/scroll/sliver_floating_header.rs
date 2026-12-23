@@ -174,29 +174,39 @@ struct FloatingHeaderRenderView {
     child: BoxedView,
 }
 
-impl RenderView for FloatingHeaderRenderView {
-    type Protocol = SliverProtocol;
-    type RenderObject = RenderSliverFloatingHeader;
-
-    fn create_render_object(&self, _ctx: &RenderObjectContext<'_>) -> Self::RenderObject {
-        RenderSliverFloatingHeader::new(self.record.clone(), Some(self.controller.clone()))
-    }
-
-    /// The record and the controller are the state's for its whole life, so
-    /// each build, the first included, carries the snap mode, the snap
-    /// configuration and the latest command, which the render object applies
-    /// once per epoch.
-    fn update_render_object(
-        &self,
-        _ctx: &RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> RenderUpdateImpact {
+impl FloatingHeaderRenderView {
+    /// The snap mode, the snap configuration and the latest command, which the
+    /// render object applies once per epoch.
+    fn configure(&self, render_object: &mut RenderSliverFloatingHeader) -> RenderUpdateImpact {
         let impact = render_object.set_snap_mode(self.snap_mode);
         render_object.set_snap_configuration(self.snap.clone());
         if let Some(command) = self.command {
             return impact | render_object.apply_snap_command(command);
         }
         impact
+    }
+}
+
+impl RenderView for FloatingHeaderRenderView {
+    type Protocol = SliverProtocol;
+    type RenderObject = RenderSliverFloatingHeader;
+
+    fn create_render_object(&self, _ctx: &RenderObjectContext<'_>) -> Self::RenderObject {
+        let mut render_object =
+            RenderSliverFloatingHeader::new(self.record.clone(), Some(self.controller.clone()));
+        // A new render object is laid out and painted whatever these mark.
+        let _born_dirty = self.configure(&mut render_object);
+        render_object
+    }
+
+    /// The record and the controller are the state's for its whole life, so
+    /// only what [`configure`](Self::configure) hands over can change.
+    fn update_render_object(
+        &self,
+        _ctx: &RenderObjectContext<'_>,
+        render_object: &mut Self::RenderObject,
+    ) -> RenderUpdateImpact {
+        self.configure(render_object)
     }
 
     fn has_children(&self) -> bool {

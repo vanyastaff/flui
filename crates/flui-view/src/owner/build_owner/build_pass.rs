@@ -3,8 +3,8 @@
 use super::super::external_build_inbox::{ExternalBuildInbox, PendingBuilds};
 use super::{BuildOwner, BuildScopeTarget, raise};
 use crate::context::DependentRecord;
-use crate::tree::ElementTree;
-use crate::view::ChildViews;
+use crate::tree::{ElementNode, ElementTree, SeatedReplacement};
+use crate::view::{ChildViews, NoErrorViewAbove};
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::trail::Ran;
 use flui_foundation::{ElementId, RebuildReason, RebuildReasons, SlotSet};
@@ -30,6 +30,15 @@ pub(super) const MAX_MID_DRAIN_ABSORBS: usize = 16;
 pub(crate) struct BuildDrainResult {
     pub(crate) any_rebuilt: bool,
     pub(crate) target_rebuilt: bool,
+}
+
+/// Where an element stands as its build half runs.
+pub(super) struct BuildPlace {
+    /// Its parent and slot, which an error view can take; `None` at the root.
+    pub(super) location: Option<(ElementId, usize)>,
+    /// Whether a render object created now joins its render parent after every
+    /// one that stands before it and before every one that stands after.
+    pub(super) attaches_in_order: bool,
 }
 
 /// Whether an element due for `reasons` builds for something that happened to it, which the trail
@@ -205,19 +214,25 @@ impl BuildOwner {
     /// step before the destructive replacement transaction begins: until then
     /// the original element stays, its caller keeps it queued, and the owned
     /// staged diagnostic is dropped without touching earlier committed
-    /// records. An error view that cannot be mounted leaves the slot empty and
-    /// the parent queued (`ElementTree::replace_child_with`), and its panic
-    /// propagates.
+    /// records.
+    ///
+    /// The panic is given back as well when `failed` is an error view or stands
+    /// below one, which then leaves the tree ([`Self::withdraw_error_view`]).
     #[cold]
     pub(super) fn replace_failed_lifecycle_element(
         &mut self,
         tree: &mut ElementTree,
         failed: ElementId,
         location: Option<(ElementId, usize)>,
-        caught: FirstPanic,
+        mut caught: FirstPanic,
     ) -> Result<(), FirstPanic> {
         let staged = self.lifecycle_panic_handoff.take().into_staged();
-        let (Some((parent, slot)), Some(mut staged)) = (location, staged) else {
+        if self.withdraw_error_view(tree, failed, &mut caught) {
+            return Err(caught);
+        }
+        let (Some((parent, slot)), Some(mut staged), Some(place)) =
+            (location, staged, NoErrorViewAbove::over(tree, failed))
+        else {
             return Err(caught);
         };
         // The failed element is replaced below, after which the drain could not find it: read its
@@ -234,7 +249,7 @@ impl BuildOwner {
         drop(caught);
         let mut factory = FirstPanic::new();
         let Some(recovery_view) = factory.contain(|| {
-            crate::view::recovery_view_for(&error, self.capabilities.error_view_builder)
+            crate::view::recovery_view_for(&error, self.capabilities.error_view_builder, place)
         }) else {
             return Err(factory);
         };
@@ -242,7 +257,10 @@ impl BuildOwner {
         self.dirty_reasons.remove(&failed);
         self.pending_dependency_changes.remove(failed);
         let mut element_owner = self.element_owner_mut();
-        let substitute = crate::element::sparse_children::replace_failed_child(
+        let SeatedReplacement {
+            element: substitute,
+            wake,
+        } = crate::element::sparse_children::replace_failed_child(
             parent,
             slot,
             failed,
@@ -251,8 +269,42 @@ impl BuildOwner {
             &mut element_owner,
         );
         staged.substituted_by(substitute, parent, slot);
+        // The first failure is on record before a later one goes on.
         element_owner.commit_staged_lifecycle_panic(staged);
-        Ok(())
+        if wake.is_held() { Err(wake) } else { Ok(()) }
+    }
+
+    /// Take the error view that `failed` is or stands below out of the tree,
+    /// after a panic that `caught` holds, and answer whether there was one.
+    ///
+    /// An error view has no other error view to stand in for it. Whatever of it
+    /// fails, in the drain that mounted it or in a later one, in a build, a
+    /// mount, an update or the service of a lazy list inside it, the whole
+    /// substitute leaves, the panic goes on, and the place is empty: the parent
+    /// waits to mount its child again, as after an error view that cannot be
+    /// mounted (`ElementTree::replace_child_with`).
+    #[cold]
+    pub(super) fn withdraw_error_view(
+        &mut self,
+        tree: &mut ElementTree,
+        failed: ElementId,
+        caught: &mut FirstPanic,
+    ) -> bool {
+        let Some(substitute) = tree.failure_substitute_over(failed) else {
+            return false;
+        };
+        let Some(parent) = tree.get(substitute).and_then(ElementNode::parent) else {
+            return false;
+        };
+        caught.contain(|| {
+            crate::element::sparse_children::withdraw_failed_child(
+                parent,
+                substitute,
+                tree,
+                &mut self.element_owner_mut(),
+            );
+        });
+        true
     }
 
     pub(crate) fn drain_prepared_build_target(
@@ -502,7 +554,11 @@ impl BuildOwner {
             let built = self.run_build_half(
                 tree,
                 id,
-                replacement_location,
+                BuildPlace {
+                    location: replacement_location,
+                    // The render parent may hold render objects past this one already.
+                    attaches_in_order: false,
+                },
                 needs_did_change,
                 &mut capped_leftover.owed_frame,
                 &mut dependent_records,
@@ -520,7 +576,12 @@ impl BuildOwner {
                         replacement_location,
                         caught,
                     ) {
-                        self.dirty_elements.requeue(dirty);
+                        if tree.get(id).is_some() {
+                            self.dirty_elements.requeue(dirty);
+                        } else {
+                            self.dirty_reasons.remove(&id);
+                            self.pending_dependency_changes.remove(id);
+                        }
                         raise(caught)
                     }
                     result.any_rebuilt = true;
@@ -629,6 +690,9 @@ impl BuildOwner {
                 memo.clear();
             }
             if reconcile_outcome.is_none() {
+                if self.withdraw_error_view(tree, id, &mut caught) {
+                    raise(caught);
+                }
                 tree.mark_needs_build(id);
                 match self.dirty_reasons.entry(id) {
                     std::collections::hash_map::Entry::Vacant(entry) => {
@@ -686,7 +750,10 @@ impl BuildOwner {
         &mut self,
         tree: &mut ElementTree,
         id: ElementId,
-        location: Option<(ElementId, usize)>,
+        BuildPlace {
+            location,
+            attaches_in_order,
+        }: BuildPlace,
         needs_did_change: bool,
         owed_frame: &mut bool,
         records: &mut Vec<DependentRecord>,
@@ -694,6 +761,7 @@ impl BuildOwner {
         let mut element = tree
             .take_element(id)
             .expect("BUG: an element about to build stands in its slot");
+        let had_render_object = element.element().render_id().is_some();
         let dep_sink = std::cell::RefCell::new(std::mem::take(records));
         // Set by `build_or_recover` if this element's build panics and is
         // recovered (reset-on-build then keeps its masks).
@@ -737,7 +805,16 @@ impl BuildOwner {
 
         // The slot is whole again before anything else runs, whether the
         // build returned or unwound.
+        let created_render_object = !had_render_object && element.element().render_id().is_some();
         tree.put_element(id, element);
+        // The new render object joined its render parent last, which is its place in slot order
+        // only when everything before it is attached and nothing after it is.
+        if created_render_object
+            && !attaches_in_order
+            && let Some((parent, _)) = location
+        {
+            tree.mark_render_reorder_needed_for(parent);
+        }
         let Some(views) = views else {
             // What a build that did not finish read is dropped with the sink.
             return Err(caught);

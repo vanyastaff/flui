@@ -22,15 +22,15 @@ use crate::{ElementBase, InheritedView};
 /// `Send + Sync`, and the [`WriterSource`] those callbacks open their
 /// [`EventContext`](crate::EventContext) from (ADR-0086 §3).
 ///
-/// `build` cannot reach it: the element creates and updates the render object
-/// outside the build pass, so a render view has no path to a writer inside
-/// its own `build` either.
+/// A `build` cannot reach it: only `create_render_object` and
+/// `update_render_object` receive it, so no view has a path to a writer inside
+/// its own `build`.
 #[derive(Debug, Clone, Copy)]
 pub struct RenderObjectContext<'a> {
     interaction_dispatch: Option<&'a flui_interaction::pointer::InteractionDispatchHandle>,
     graph: Option<&'a Reactive>,
     /// The borrowed tree, present only when the context was minted during a
-    /// `build_scope` rebuild (not at mount or a view swap), so
+    /// build (not for a view swap pushed outside one), so
     /// [`depend_on`](Self::depend_on) can resolve inherited data.
     tree: Option<&'a ElementTree>,
     /// This element, for the inherited lookup's ancestry and the recorded
@@ -123,15 +123,13 @@ impl<'a> RenderObjectContext<'a> {
     /// dependency so this render element re-runs `update_render_object` when
     /// that provider notifies a change.
     ///
-    /// The read resolves in `update_render_object` while the element rebuilds
-    /// in a build pass, which is where every configuration push runs: after a
-    /// view swap, after a dependency notification and on the element's first
-    /// build. It returns `None` when no `I` ancestor is in scope, and in
-    /// `create_render_object` (the tree is borrowed mutably while an element
-    /// mounts), where the first build, which runs before the first layout,
-    /// pushes the resolved configuration. The dependencies a push records
-    /// replace the previous push's, so a provider this element stopped reading
-    /// stops rebuilding it.
+    /// The read resolves while the element builds in a build pass: in the
+    /// `create_render_object` of its first build and in the
+    /// `update_render_object` of every later one, whether a view swap or a
+    /// dependency notification caused it. It returns `None` when no `I`
+    /// ancestor is in scope. The dependencies a build records replace those of
+    /// the build before, so a provider this element stopped reading stops
+    /// rebuilding it.
     pub fn depend_on<I: InheritedView, R>(&self, f: impl FnOnce(&I) -> R) -> Option<R> {
         let tree = self.tree?;
         let element_id = self.element_id?;
@@ -771,14 +769,22 @@ pub trait RenderView: Clone + 'static + Sized {
     /// Must implement RenderObject<Self::Protocol> for RenderTree storage.
     type RenderObject: flui_rendering::traits::RenderObject<Self::Protocol> + 'static;
 
-    /// Create a new RenderObject.
+    /// Create the render object, configured in full.
     ///
-    /// Called once when the Element is first mounted.
+    /// The first build of the element calls it, and calls no
+    /// [`update_render_object`](Self::update_render_object) after it: what
+    /// that hook would set, inherited values read through `ctx` included, is
+    /// set here too, or the first frame shows an object that lacks it. An
+    /// object the `ParentDataView` above could not place is released
+    /// ([`did_unmount_render_object`](Self::did_unmount_render_object)), and
+    /// the next build creates another.
     fn create_render_object(&self, ctx: &RenderObjectContext<'_>) -> Self::RenderObject;
 
-    /// Update an existing RenderObject with new configuration.
+    /// Update the render object to this view's configuration, and return the
+    /// work the change needs.
     ///
-    /// Called when this View updates an existing Element.
+    /// Every build after the first calls it: the view was replaced, or an
+    /// inherited value the last build read changed.
     fn update_render_object(
         &self,
         ctx: &RenderObjectContext<'_>,

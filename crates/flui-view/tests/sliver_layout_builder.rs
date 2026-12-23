@@ -67,7 +67,11 @@ fn a_sliver_layout_builder_leaves_the_registry_when_it_is_unmounted() {
     );
     owner.schedule_build_for(root, 0, RebuildReason::InitialMount);
     owner.build_scope(&mut tree);
-    assert_eq!(owner.layout_builder_count(), 1, "registered at mount");
+    assert_eq!(
+        owner.layout_builder_count(),
+        1,
+        "registered in the first build"
+    );
 
     tree.update(root, &Slivers(Vec::new()), &mut owner.element_owner_mut());
     owner.schedule_build_for(root, 0, RebuildReason::ParentUpdate);

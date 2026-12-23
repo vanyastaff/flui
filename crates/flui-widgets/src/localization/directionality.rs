@@ -63,9 +63,11 @@ impl Directionality {
     /// so the render object is reconfigured when the direction changes.
     ///
     /// [`TextDirection::Ltr`] with no `Directionality` ancestor, matching
-    /// [`maybe_of`](Self::maybe_of)'s callers, and at mount, where no inherited
-    /// read is possible yet: the element's first build reconfigures the render
-    /// object with the resolved direction before its first layout.
+    /// [`maybe_of`](Self::maybe_of)'s callers.
+    ///
+    /// Both hooks have to read it: no `update_render_object` follows the
+    /// creation, and a creation that does not read the direction leaves the
+    /// element with no dependency on it.
     #[must_use]
     pub(crate) fn of_render_object(ctx: &flui_view::RenderObjectContext<'_>) -> TextDirection {
         ctx.depend_on::<Self, _>(|d| d.direction)

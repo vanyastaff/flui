@@ -129,7 +129,7 @@ fn reactivity_and_dependencies() {
             ("directionality_dependency::a_start_aligned_column_depends_on_directionality", crate::directionality_dependency::a_start_aligned_column_depends_on_directionality),
             ("directionality_dependency::directional_geometry_registers_a_direction_dependency_only_when_directional", crate::directionality_dependency::directional_geometry_registers_a_direction_dependency_only_when_directional),
             ("directionality_dependency::a_vertical_viewport_depends_on_directionality_but_a_horizontal_one_does_not", crate::directionality_dependency::a_vertical_viewport_depends_on_directionality_but_a_horizontal_one_does_not),
-            ("directionality_dependency::a_swapped_render_view_reconfigures_once_with_its_inherited_data", crate::directionality_dependency::a_swapped_render_view_reconfigures_once_with_its_inherited_data),
+            ("directionality_dependency::a_render_object_is_configured_once_with_its_inherited_data", crate::directionality_dependency::a_render_object_is_configured_once_with_its_inherited_data),
             ("directionality_dependency::a_render_update_panic_on_a_dependency_rebuild_shows_the_error_view", crate::directionality_dependency::a_render_update_panic_on_a_dependency_rebuild_shows_the_error_view),
             ("directionality_dependency::a_direction_flip_reconfigures_preserved_render_objects_in_place", crate::directionality_dependency::a_direction_flip_reconfigures_preserved_render_objects_in_place),
             ("directionality_dependency::shifted_boxes_resolve_a_directional_alignment_against_the_ambient_direction", crate::directionality_dependency::shifted_boxes_resolve_a_directional_alignment_against_the_ambient_direction),

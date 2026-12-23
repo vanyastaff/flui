@@ -47,7 +47,8 @@
 //!    ends before the next statement. No borrow into the slab is ever
 //!    alive across another slab access.
 //! 3. The parent is re-borrowed exactly once at the very end to store
-//!    the new child-id list.
+//!    the new child-id list, also when the pass panicked: what it placed
+//!    and what it did not come to are lists of their own (`Pass`).
 //!
 //! There is **no `unsafe`, no raw pointer**, and no long-lived slab
 //! reference anywhere in this file. The keyed-permutation matching is
@@ -68,10 +69,12 @@
 
 use smallvec::SmallVec;
 
+use flui_foundation::panic::FirstPanic;
 use flui_foundation::{ElementId, RenderId};
 
 use super::element_tree::{ElementTree, ProvisionalOrder};
 use super::reconcile_event::{ReconcileEvent, emit as emit_event};
+use crate::RebuildReason;
 use crate::key::hash_index::KeyHashIndex;
 use crate::view::{ElementBase, View};
 
@@ -94,8 +97,8 @@ const INLINE_CHILDREN: usize = 8;
 /// # Borrow discipline
 ///
 /// This function never holds a reference into `tree` across a second
-/// `tree` access — see the module docs. The old child-id list is cloned
-/// to an owned `Vec` before any mutation; each child mutation takes a
+/// `tree` access (see the module docs). The old child-id list is cloned
+/// to an owned list before any mutation; each child mutation takes a
 /// fresh `&mut tree`; the parent is re-borrowed only at the end. This is
 /// the property the eventual atomic swap depends on, made structurally
 /// unavoidable here.
@@ -118,9 +121,13 @@ const INLINE_CHILDREN: usize = 8;
 /// the cost of collision-resistant keyed matching. Both `n`
 /// and `m` are bounded by the parent's fan-out, not the whole tree. The
 /// index makes two allocations for the whole old middle, none per child.
-// Five phases + per-disposition ReconcileEvent emission push the body past 100
-// lines; splitting would scramble the phase-by-phase reading of the keyed
-// reconcile algorithm.
+///
+/// # Panics
+///
+/// Goes on with a panic raised inside the pass, once the parent holds every
+/// child the pass placed and every old one it did not come to: the next build
+/// of the parent matches its views against those, with their state and their
+/// `GlobalKey`s where they were.
 pub(crate) fn reconcile_children_by_id(
     tree: &mut ElementTree,
     parent_id: ElementId,
@@ -134,339 +141,378 @@ pub(crate) fn reconcile_children_by_id(
     // into the slab outlives a single statement.
     let Some(parent_node) = tree.get(parent_id) else {
         // Stale or absent parent: nothing to reconcile. (A no-op, not a
-        // panic — a caller may legitimately race a removed parent.)
+        // panic: a caller may legitimately race a removed parent.)
         return;
     };
     let old_ids: SmallVec<[ElementId; INLINE_CHILDREN]> =
         SmallVec::from_slice(parent_node.child_ids());
+    let mut pass = Pass {
+        parent: parent_id,
+        unclaimed: tree.children_by_slot(parent_node),
+        placed: SmallVec::with_capacity(new_views.len()),
+        reasons: SmallVec::with_capacity(new_views.len()),
+    };
 
-    // ── Step 2: the claim candidates, one a slot of the previous build.
-    // `Some(id)` while the child at that slot is unclaimed; `None` once a new
-    // view claims it, and from the start where the child left for another
-    // parent: an empty slot ends the scans of phases 1 and 2, as a child of
-    // another type does.
-    let mut old_slots: SmallVec<[Option<ElementId>; INLINE_CHILDREN]> =
-        tree.children_by_slot(parent_node);
-    // `parent_node` borrow ends here (not used again before re-borrow).
-    let old_len = old_slots.len();
-    let new_len = new_views.len();
-
-    // The reconciled id list, built front-to-back in new-view order.
-    let mut result: SmallVec<[ElementId; INLINE_CHILDREN]> = SmallVec::with_capacity(new_len);
-    // Scheduling cause for every surviving child, pushed beside its id in
-    // `result` (same index), so fresh mounts and in-place updates remain
-    // distinguishable when the final depth-aware scheduling pass runs.
-    let mut scheduling_reasons: SmallVec<[crate::RebuildReason; INLINE_CHILDREN]> =
-        SmallVec::with_capacity(new_len);
-
-    // ── Phase 1: sync the top of both lists while children match.
-    // Same-slot reuse: update the old child in place, keep its id.
-    let mut old_top = 0;
-    let mut new_top = 0;
-    while old_top < old_len && new_top < new_len {
-        let Some(old_id) = old_slots[old_top] else {
-            break;
-        };
-        if !can_update_by_id(tree, old_id, view_at(new_views, new_top)) {
-            break;
-        }
-        let now = update_child(
-            tree,
-            parent_id,
-            old_id,
-            view_at(new_views, new_top),
-            new_top,
-            owner,
-        );
-        if now == old_id {
-            scheduling_reasons.push(crate::RebuildReason::ParentUpdate);
-            // Top scan is same-slot (old_top == new_top throughout): the
-            // surviving child neither moved nor was recreated — a `Reuse`
-            // disposition. A recovery substitute emitted its own `Mount`.
-            emit_event(&ReconcileEvent::reuse(
-                parent_id,
-                new_top,
-                view_at(new_views, new_top).view_type_id(),
-                view_at(new_views, new_top)
-                    .key()
-                    .map(flui_foundation::ViewKey::key_hash),
-            ));
-        } else {
-            scheduling_reasons.push(crate::RebuildReason::InitialMount);
-        }
-        old_slots[old_top] = None;
-        result.push(now);
-        old_top += 1;
-        new_top += 1;
+    // ── Step 2: match, update, mount and remove.
+    let mut failure = FirstPanic::new();
+    failure.contain(|| pass.run(tree, new_views, owner));
+    pass.schedule_placed(tree, owner);
+    if failure.is_held() {
+        // The note of the new order wakes the host of the window.
+        failure.contain(|| pass.keep_what_is_left(tree));
+        failure.resume();
+        return;
     }
-
-    // ── Phase 2: scan the bottom of both lists while children match.
-    // Matches are RECORDED (the bounds shrink); the actual `update` runs
-    // in phase 5a so every update is applied strictly front-to-back
-    // (the ordering guarantee).
-    let mut old_bottom = old_len;
-    let mut new_bottom = new_len;
-    while old_top < old_bottom && new_top < new_bottom {
-        let Some(old_id) = old_slots[old_bottom - 1] else {
-            break;
-        };
-        if !can_update_by_id(tree, old_id, view_at(new_views, new_bottom - 1)) {
-            break;
-        }
-        old_bottom -= 1;
-        new_bottom -= 1;
-    }
-
-    // The removals of phases 3 and 5b each run in a removal batch for the
-    // parent's render object when they may remove anything: a parent
-    // dropping `k` of `n` render children compacts its render child list
-    // once, not once per child.
-    let batch = tree.get(parent_id).and_then(|node| {
-        let element = node.element();
-        Some(RemovalBatch {
-            pipeline: element.pipeline_owner()?,
-            parent: element.render_id()?,
-        })
-    });
-
-    // ── Phase 3: index the remaining old middle by key hash; remove any
-    // keyless old middle child (it can only match positionally, which
-    // the top/bottom scans already exhausted).
-    //
-    // A bucket holds every OLD-SLOT INDEX of its hash, so two old children
-    // with DISTINCT keys that collide on `u64` hash both stay claim
-    // candidates — the symmetric collision defense. Phase 4 disambiguates
-    // via the semantic `key_eq` inside `can_update_by_id`, and clears a
-    // claim by index in O(1) (indexing the bucket by slot, not id, is what
-    // keeps phase 4 linear rather than O(n*m) — no per-claim scan of
-    // `old_slots`). The index's positions are offsets from `old_top`.
-    let mut old_keyed = KeyHashIndex::over(old_bottom - old_top);
-    let middle_left = old_top < old_bottom;
-    batched_removals(batch.as_ref().filter(|_| middle_left), || {
-        for (idx, slot) in old_slots
-            .iter_mut()
-            .enumerate()
-            .take(old_bottom)
-            .skip(old_top)
-        {
-            let Some(old_id) = *slot else {
-                continue;
-            };
-            if let Some(hash) = key_hash_of(tree, old_id) {
-                // Keyed: defer the claim to phase 4. FIFO bucket order
-                // preserves first-wins across true duplicate keys.
-                old_keyed.insert(hash, idx - old_top);
-            } else {
-                // Keyless middle child with no positional match: remove.
-                // Capture the view type BEFORE the slab frees the slot so the
-                // `Unmount` disposition carries a stable identifier; the slot
-                // is its OLD index (`idx`), the position it is leaving.
-                let view_type = view_type_of(tree, old_id);
-                *slot = None;
-                remove_child(tree, parent_id, old_id, owner);
-                if let Some(view_type) = view_type {
-                    emit_event(&ReconcileEvent::unmount(parent_id, idx, view_type, None));
-                }
-            }
-        }
-    });
-
-    // ── Phase 4: sync the new middle front-to-back. A keyed new view
-    // claims its old match from `old_keyed`; everything else inserts a
-    // fresh child. Claimed olds are cleared from `old_slots` so phase 5b
-    // does not also remove them.
-    for new_offset in 0..(new_bottom - new_top) {
-        let new_slot = new_top + new_offset;
-        let new_view = view_at(new_views, new_slot);
-        if let Some(old_idx) = claim_old_for_new(
-            tree,
-            new_view,
-            &mut old_keyed,
-            &old_slots[old_top..old_bottom],
-        )
-        .map(|offset| old_top + offset)
-        {
-            // Clear the claim by index in O(1) and take its id; `take`
-            // leaves `None`, so phase 5b will not also remove this reused
-            // child.
-            let old_id = old_slots[old_idx]
-                .take()
-                .expect("claim_old_for_new only returns indices of Some, keyed slots");
-            // The claimed child's `slot` is still its OLD index (the
-            // tail-of-pass re-stamp has not run yet): equal to the new
-            // slot means it stayed put (`Reuse`); otherwise the keyed
-            // match pulled it across slots (`Reorder`).
-            let stayed = slot_of(tree, old_id) == Some(new_slot);
-            let now = update_child(tree, parent_id, old_id, new_view, new_slot, owner);
-            if now == old_id {
-                scheduling_reasons.push(crate::RebuildReason::ParentUpdate);
-                let key_hash = new_view.key().map(flui_foundation::ViewKey::key_hash);
-                let view_type = new_view.view_type_id();
-                emit_event(&if stayed {
-                    ReconcileEvent::reuse(parent_id, new_slot, view_type, key_hash)
-                } else {
-                    ReconcileEvent::reorder(parent_id, new_slot, view_type, key_hash)
-                });
-                if !stayed {
-                    // ADR-0040: a keyed match pulled the surviving child
-                    // across slots. A substitute emitted its own `Mount` and
-                    // has no prior identity to move.
-                    crate::owner::emit_observation(owner.tree_observer, |o| {
-                        o.element_moved(&flui_foundation::observe::ElementMoved::new(
-                            old_id, parent_id, new_slot,
-                        ));
-                    });
-                }
-            } else {
-                scheduling_reasons.push(crate::RebuildReason::InitialMount);
-            }
-            result.push(now);
-        } else {
-            // `mount_or_substitute` emits the disposition itself — `Mount`
-            // for a fresh element or substitute, or `Reparent` when it
-            // successfully retakes a GlobalKey element. Emitting here too
-            // would double-fire on either path.
-            let mounted = tree.mount_or_substitute(
-                new_view,
-                parent_id,
-                new_slot,
-                owner,
-                ProvisionalOrder::during_reconcile(&result, &old_slots),
-                "mounting child during reconcile",
-            );
-            scheduling_reasons.push(crate::RebuildReason::InitialMount);
-            result.push(mounted.id());
-        }
-    }
-
-    // ── Phase 5a: apply the bottom matches recorded in phase 2, now
-    // strictly front-to-back, keeping each reused child's id.
-    for offset in 0..(old_len - old_bottom) {
-        let old_id = old_slots[old_bottom + offset]
-            .take()
-            .expect("phase-2 bottom-scan recorded this slot as a match; it cannot be None");
-        let new_idx = new_bottom + offset;
-        let now = update_child(
-            tree,
-            parent_id,
-            old_id,
-            view_at(new_views, new_idx),
-            new_idx,
-            owner,
-        );
-        // The bottom slice stays at the tail of both lists; it shifts
-        // slot only when the middle changed size, i.e. when the deltas
-        // are asymmetric (`old_bottom != new_bottom`) — then `Reorder`,
-        // else `Reuse`. (`old_idx == new_idx` reduces to this equality
-        // because both indices are `bottom + offset`.)
-        if now == old_id {
-            scheduling_reasons.push(crate::RebuildReason::ParentUpdate);
-            let key_hash = view_at(new_views, new_idx)
-                .key()
-                .map(flui_foundation::ViewKey::key_hash);
-            let view_type = view_at(new_views, new_idx).view_type_id();
-            emit_event(&if old_bottom == new_bottom {
-                ReconcileEvent::reuse(parent_id, new_idx, view_type, key_hash)
-            } else {
-                ReconcileEvent::reorder(parent_id, new_idx, view_type, key_hash)
-            });
-            if old_bottom != new_bottom {
-                // ADR-0040: the tail slice shifted because the middle resized.
-                crate::owner::emit_observation(owner.tree_observer, |o| {
-                    o.element_moved(&flui_foundation::observe::ElementMoved::new(
-                        old_id, parent_id, new_idx,
-                    ));
-                });
-            }
-        } else {
-            scheduling_reasons.push(crate::RebuildReason::InitialMount);
-        }
-        result.push(now);
-    }
-
-    // ── Phase 5b: remove any old child never claimed.
-    let unclaimed_left = old_slots.iter().any(Option::is_some);
-    batched_removals(batch.as_ref().filter(|_| unclaimed_left), || {
-        for (idx, slot) in old_slots.iter_mut().enumerate() {
-            if let Some(old_id) = slot.take() {
-                // Capture identity before the slab frees the slot; the event
-                // slot is the child's OLD index (`idx`).
-                let view_type = view_type_of(tree, old_id);
-                let key_hash = key_hash_of(tree, old_id);
-                remove_child(tree, parent_id, old_id, owner);
-                if let Some(view_type) = view_type {
-                    emit_event(&ReconcileEvent::unmount(
-                        parent_id, idx, view_type, key_hash,
-                    ));
-                }
-            }
-        }
-    });
 
     debug_assert_eq!(
-        result.len(),
-        new_len,
+        pass.placed.len(),
+        new_views.len(),
         "id-reconcile must produce exactly one child id per new view; \
          a phase dropped or duplicated a slot"
     );
-
-    // ── Stamp each surviving child's `slot` field to its final position
-    // and schedule it for build.
-    //
-    // A reused child keeps the slot it was first inserted at unless we
-    // refresh it here; after a reorder that would leave `node.slot()`
-    // disagreeing with the child's actual index in `child_ids`.
-    //
-    // Scheduling: each child rebuilds as its OWN `build_scope` drain entry,
-    // not via a recursive build call from this parent. So every child that
-    // still needs a build is pushed onto the dirty heap here — a freshly
-    // inserted child (dirty by construction) and a reused child whose
-    // `update` re-set its dirty flag both qualify; a reused child left
-    // clean by an idempotent update is skipped (`schedule_build_for`
-    // dedups, and `build_scope`'s `can_build` guard would no-op it
-    // anyway). The child's own depth (`parent_depth + 1`, stamped by
-    // `insert`) orders the heap so parents drain before children.
-    //
-    // Each `set_child_slot` / read takes a fresh, immediately-dropped
-    // `&mut tree` borrow, so the extract-then-apply discipline still
-    // holds.
-    for (slot, &id) in result.iter().enumerate() {
-        set_child_slot(tree, id, slot);
-        if let Some(node) = tree.get(id)
-            && node.element().is_dirty()
-        {
-            let depth = node.depth();
-            let reason = scheduling_reasons
-                .get(slot)
-                .copied()
-                .expect("BUG: every reconciled child pushed its scheduling cause beside its id");
-            owner.schedule_build_for(id, depth, reason);
-        }
-    }
 
     // ── Step 3: re-borrow the parent exactly once to store the result.
     // The parent may have been soft-removed mid-reconcile (a keyed child
     // removal cannot affect the parent, but a stale parent is handled
     // defensively): if it no longer resolves we drop the result rather
     // than panic.
-    let render_children_changed = old_ids.as_slice() != result.as_slice();
     if let Some(parent_node) = tree.get_mut(parent_id) {
-        parent_node.set_child_ids(&result);
+        parent_node.set_child_ids(&pass.placed);
     }
-    if render_children_changed {
+    if old_ids != pass.placed {
         // A retake installs its destination-local provisional order before
         // update/observer callbacks. Later keyed claims may still permute the
-        // suffix, so record this parent's enclosing render frontier for
-        // post-build synchronization.
-        tree.mark_render_reorder_needed_for(parent_id);
+        // suffix, so the order is settled once the build is over.
+        note_children_reordered(tree, parent_id);
     }
-    if render_children_changed && let Some(parent_node) = tree.get(parent_id) {
-        let element = parent_node.element();
-        if let Some(render_id) = element.render_id() {
-            let pipeline = element.pipeline_owner().expect(
-                "BUG: active render element must have a PipelineOwner when children reorder",
+}
+
+/// Have the render children below `parent` put in the order of its children
+/// once the build is over.
+fn note_children_reordered(tree: &mut ElementTree, parent: ElementId) {
+    tree.mark_render_reorder_needed_for(parent);
+    let Some(parent_node) = tree.get(parent) else {
+        return;
+    };
+    let element = parent_node.element();
+    if let Some(render_id) = element.render_id() {
+        let pipeline = element
+            .pipeline_owner()
+            .expect("BUG: active render element must have a PipelineOwner when children reorder");
+        pipeline.with_mut(|owner| owner.note_render_children_reordered(render_id));
+    }
+}
+
+/// One pass over the children of a parent: what it has placed, and what is
+/// left of the children the parent had.
+///
+/// A live child is in one of the two lists at every point where the pass runs
+/// code of the application, so a panic there loses none.
+struct Pass {
+    parent: ElementId,
+    /// The claim candidates, one a slot of the previous build. `Some(id)` while
+    /// the child at that slot is unclaimed; `None` once a new view claimed it,
+    /// and from the start where the child left for another parent: an empty
+    /// slot ends the scans of phases 1 and 2, as a child of another type does.
+    unclaimed: SmallVec<[Option<ElementId>; INLINE_CHILDREN]>,
+    /// The new children, front to back in new-view order.
+    placed: SmallVec<[ElementId; INLINE_CHILDREN]>,
+    /// Why each child of `placed` is scheduled (same index), so fresh mounts
+    /// and in-place updates remain distinguishable when the final depth-aware
+    /// scheduling runs.
+    reasons: SmallVec<[RebuildReason; INLINE_CHILDREN]>,
+}
+
+impl Pass {
+    fn run(
+        &mut self,
+        tree: &mut ElementTree,
+        new_views: &crate::view::ChildViews,
+        owner: &mut crate::ElementOwner<'_>,
+    ) {
+        let parent_id = self.parent;
+        let old_len = self.unclaimed.len();
+        let new_len = new_views.len();
+
+        // ── Phase 1: sync the top of both lists while children match.
+        // Same-slot reuse: update the old child in place, keep its id.
+        let mut top = 0;
+        while top < old_len && top < new_len {
+            let view = view_at(new_views, top);
+            if !self.unclaimed[top].is_some_and(|old_id| can_update_by_id(tree, old_id, view)) {
+                break;
+            }
+            self.update(tree, top, view, owner);
+            top += 1;
+        }
+
+        // ── Phase 2: scan the bottom of both lists while children match.
+        // Matches are RECORDED (the bounds shrink); the actual `update` runs
+        // in phase 5a so every update is applied strictly front-to-back
+        // (the ordering guarantee).
+        let mut old_bottom = old_len;
+        let mut new_bottom = new_len;
+        while top < old_bottom && top < new_bottom {
+            let view = view_at(new_views, new_bottom - 1);
+            if !self.unclaimed[old_bottom - 1]
+                .is_some_and(|old_id| can_update_by_id(tree, old_id, view))
+            {
+                break;
+            }
+            old_bottom -= 1;
+            new_bottom -= 1;
+        }
+
+        // The removals of phases 3 and 5b each run in a removal batch for the
+        // parent's render object when they may remove anything: a parent
+        // dropping `k` of `n` render children compacts its render child list
+        // once, not once per child.
+        let batch = tree.get(parent_id).and_then(|node| {
+            let element = node.element();
+            Some(RemovalBatch {
+                pipeline: element.pipeline_owner()?,
+                parent: element.render_id()?,
+            })
+        });
+
+        // ── Phase 3: index the remaining old middle by key hash; remove any
+        // keyless old middle child (it can only match positionally, which
+        // the top/bottom scans already exhausted).
+        //
+        // A bucket holds every OLD-SLOT INDEX of its hash, so two old children
+        // with DISTINCT keys that collide on `u64` hash both stay claim
+        // candidates (the symmetric collision defense). Phase 4 disambiguates
+        // via the semantic `key_eq` inside `can_update_by_id`, and clears a
+        // claim by index in O(1): indexing the bucket by slot, not id, is what
+        // keeps phase 4 linear rather than O(n*m). The index's positions are
+        // offsets from `top`.
+        let mut old_keyed = KeyHashIndex::over(old_bottom - top);
+        batched_removals(batch.as_ref().filter(|_| top < old_bottom), || {
+            for old_slot in top..old_bottom {
+                let Some(old_id) = self.unclaimed[old_slot] else {
+                    continue;
+                };
+                if let Some(hash) = key_hash_of(tree, old_id) {
+                    // Keyed: defer the claim to phase 4. FIFO bucket order
+                    // preserves first-wins across true duplicate keys.
+                    old_keyed.insert(hash, old_slot - top);
+                } else {
+                    // Keyless middle child with no positional match: remove.
+                    self.remove(tree, old_slot, owner);
+                }
+            }
+        });
+
+        // ── Phase 4: sync the new middle front-to-back. A keyed new view
+        // claims its old match from `old_keyed`; everything else inserts a
+        // fresh child.
+        for new_slot in top..new_bottom {
+            let new_view = view_at(new_views, new_slot);
+            let claimed = claim_old_for_new(
+                tree,
+                new_view,
+                &mut old_keyed,
+                &self.unclaimed[top..old_bottom],
             );
-            pipeline.with_mut(|owner| owner.note_render_children_reordered(render_id));
+            if let Some(offset) = claimed {
+                self.update(tree, top + offset, new_view, owner);
+            } else {
+                // `mount_or_substitute` emits the disposition itself: `Mount`
+                // for a fresh element or substitute, or `Reparent` when it
+                // successfully retakes a GlobalKey element. Emitting here too
+                // would double-fire on either path.
+                let mounted = tree.mount_or_substitute(
+                    new_view,
+                    parent_id,
+                    new_slot,
+                    owner,
+                    ProvisionalOrder::during_reconcile(&self.placed, &self.unclaimed),
+                    "mounting child during reconcile",
+                );
+                self.place(mounted.id(), RebuildReason::InitialMount);
+            }
+        }
+
+        // ── Phase 5a: apply the bottom matches recorded in phase 2, now
+        // strictly front-to-back, keeping each reused child's id.
+        for offset in 0..(old_len - old_bottom) {
+            let view = view_at(new_views, new_bottom + offset);
+            self.update(tree, old_bottom + offset, view, owner);
+        }
+
+        // ── Phase 5b: remove any old child never claimed.
+        let unclaimed_left = self.unclaimed.iter().any(Option::is_some);
+        batched_removals(batch.as_ref().filter(|_| unclaimed_left), || {
+            for old_slot in 0..old_len {
+                self.remove(tree, old_slot, owner);
+            }
+        });
+    }
+
+    /// Append `child`, the next one of the new build.
+    fn place(&mut self, child: ElementId, reason: RebuildReason) {
+        self.placed.push(child);
+        self.reasons.push(reason);
+    }
+
+    /// Update the unclaimed child at `old_slot` with `new` through the bounded
+    /// update primitive, and place what then stands there: the child, or the
+    /// substitute for one whose hook panicked.
+    fn update(
+        &mut self,
+        tree: &mut ElementTree,
+        old_slot: usize,
+        new: &crate::BoxedView,
+        owner: &mut crate::ElementOwner<'_>,
+    ) {
+        let parent_id = self.parent;
+        let new_slot = self.placed.len();
+        let id = self.unclaimed[old_slot]
+            .expect("BUG: a pass updates only a child it found unclaimed at its slot");
+        let (old_view_type, old_key_hash) = {
+            let resident = tree
+                .get(id)
+                .expect("BUG: a reconcile update candidate must resolve before its bounded update");
+            (resident.element().view_type_id(), resident.key_hash())
+        };
+
+        let now =
+            tree.update_or_substitute(id, new, new_slot, owner, "updating child during reconcile");
+        self.unclaimed[old_slot] = None;
+        if now != id {
+            // The substitute emitted its own `Mount`, and has no prior
+            // identity to move.
+            self.place(now, RebuildReason::InitialMount);
+            emit_event(&ReconcileEvent::unmount(
+                parent_id,
+                old_slot,
+                old_view_type,
+                old_key_hash,
+            ));
+            return;
+        }
+        self.place(id, RebuildReason::ParentUpdate);
+
+        // Keeping a keyed child is a declaration of that key just as much as
+        // mounting one is: a parent that holds its `GlobalKey` child across a
+        // rebuild is still claiming the key this frame, and the frame boundary
+        // must see that claim or a second parent grafting the same element
+        // would look like a lone, legal reparent. The reservation is recorded
+        // on the reuse branch as well as on inflate.
+        let key = new.key();
+        if let Some(key) = key
+            && key.is_global_key()
+        {
+            owner.reserve_global_key(parent_id, id, key);
+        }
+        let key_hash = key.map(flui_foundation::ViewKey::key_hash);
+        let view_type = new.view_type_id();
+        if old_slot == new_slot {
+            emit_event(&ReconcileEvent::reuse(
+                parent_id, new_slot, view_type, key_hash,
+            ));
+        } else {
+            emit_event(&ReconcileEvent::reorder(
+                parent_id, new_slot, view_type, key_hash,
+            ));
+            // ADR-0040: a keyed match pulled the surviving child across slots,
+            // or the bottom slice shifted because the middle resized.
+            crate::owner::emit_observation(owner.tree_observer, |o| {
+                o.element_moved(&flui_foundation::observe::ElementMoved::new(
+                    id, parent_id, new_slot,
+                ));
+            });
+        }
+    }
+
+    /// Remove the child at `old_slot`, if it is still unclaimed.
+    fn remove(
+        &mut self,
+        tree: &mut ElementTree,
+        old_slot: usize,
+        owner: &mut crate::ElementOwner<'_>,
+    ) {
+        let Some(old_id) = self.unclaimed[old_slot] else {
+            return;
+        };
+        // Capture identity before the slab frees the slot, and hash the key, which
+        // is code of the application, while the child is in the list.
+        let view_type = view_type_of(tree, old_id);
+        let key_hash = key_hash_of(tree, old_id);
+        self.unclaimed[old_slot] = None;
+        remove_child(tree, self.parent, old_id, owner);
+        if let Some(view_type) = view_type {
+            emit_event(&ReconcileEvent::unmount(
+                self.parent,
+                old_slot,
+                view_type,
+                key_hash,
+            ));
+        }
+    }
+
+    /// Stamp each placed child's `slot` field to its final position and
+    /// schedule it for build.
+    ///
+    /// A reused child keeps the slot it was first inserted at unless it is
+    /// refreshed here; after a reorder that would leave `node.slot()`
+    /// disagreeing with the child's actual index in `child_ids`.
+    ///
+    /// Each child rebuilds as its OWN `build_scope` drain entry, not via a
+    /// recursive build call from this parent. So every child that still needs
+    /// a build is pushed onto the dirty heap here: a freshly inserted child
+    /// (dirty by construction) and a reused child whose `update` re-set its
+    /// dirty flag both qualify; a reused child left clean by an idempotent
+    /// update is skipped. The child's own depth (`parent_depth + 1`, stamped by
+    /// `insert`) orders the heap so parents drain before children.
+    fn schedule_placed(&self, tree: &mut ElementTree, owner: &mut crate::ElementOwner<'_>) {
+        for (slot, (&id, &reason)) in self.placed.iter().zip(&self.reasons).enumerate() {
+            let Some(node) = tree.get_mut(id) else {
+                continue;
+            };
+            node.slot = slot;
+            if node.element().is_dirty() {
+                let depth = node.depth();
+                owner.schedule_build_for(id, depth, reason);
+            }
+        }
+    }
+
+    /// Leave the parent of a pass that panicked with the children placed so
+    /// far, followed by the old ones the pass did not come to, each at its old
+    /// slot or, where a placed child stands there now, at the next free one.
+    #[cold]
+    #[inline(never)]
+    fn keep_what_is_left(&self, tree: &mut ElementTree) {
+        let mut children: SmallVec<[ElementId; INLINE_CHILDREN]> =
+            SmallVec::with_capacity(self.placed.len());
+        children.extend(
+            self.placed
+                .iter()
+                .copied()
+                .filter(|&id| tree.get(id).is_some()),
+        );
+        let mut slots = self.placed.len();
+        for (old_slot, id) in self.unclaimed.iter().enumerate() {
+            // An update that failed twice took its child out of the tree, and a
+            // `GlobalKey` may have moved one, here or to another parent.
+            let Some(id) = *id else {
+                continue;
+            };
+            let Some(node) = tree.get_mut(id) else {
+                continue;
+            };
+            if node.parent() != Some(self.parent) || self.placed.get(node.slot) == Some(&id) {
+                continue;
+            }
+            let slot = slots.max(old_slot);
+            node.slot = slot;
+            children.push(id);
+            slots = slot + 1;
+        }
+        if let Some(parent_node) = tree.get_mut(self.parent) {
+            parent_node.set_child_ids_among(&children, slots);
+            note_children_reordered(tree, self.parent);
         }
     }
 }
@@ -533,17 +579,6 @@ fn view_type_of(tree: &ElementTree, old_id: ElementId) -> Option<std::any::TypeI
     Some(tree.get(old_id)?.element().view_type_id())
 }
 
-/// The current slot index of the slab child `old_id`, or `None` if its
-/// id no longer resolves.
-///
-/// Used at the phase-4 keyed-claim site to tell a `Reuse` (slot
-/// unchanged) from a `Reorder` (slot moved): the value read here is the
-/// child's OLD slot, because the tail-of-pass [`set_child_slot`]
-/// re-stamping has not run yet.
-fn slot_of(tree: &ElementTree, old_id: ElementId) -> Option<usize> {
-    Some(tree.get(old_id)?.slot())
-}
-
 /// Claim the old-middle child a keyed `new_view` should reuse, returning
 /// its index in `old_middle` and removing that index from `old_keyed` so a
 /// later duplicate-key view cannot reclaim it (first-wins). The caller
@@ -565,60 +600,6 @@ fn claim_old_for_new(
     old_keyed.claim(key_hash, |offset| {
         old_middle[offset].is_some_and(|old_id| can_update_by_id(tree, old_id, new_view))
     })
-}
-
-/// Apply `new` to the reused slab child `id` through the bounded update
-/// primitive, returning the element id that now occupies `target_slot`.
-/// A successful resident update returns `id`; a caught user-hook panic
-/// finalizes it and returns the recovery substitute's id.
-fn update_child(
-    tree: &mut ElementTree,
-    parent_id: ElementId,
-    id: ElementId,
-    new: &dyn View,
-    target_slot: usize,
-    owner: &mut crate::ElementOwner<'_>,
-) -> ElementId {
-    let (old_slot, old_view_type_id, old_key_hash) = {
-        let resident = tree
-            .get(id)
-            .expect("BUG: a reconcile update candidate must resolve before its bounded update");
-        (
-            resident.slot(),
-            resident.element().view_type_id(),
-            resident.key_hash(),
-        )
-    };
-
-    let now = tree.update_or_substitute(
-        id,
-        new,
-        target_slot,
-        owner,
-        "updating child during reconcile",
-    );
-
-    // Keeping a keyed child is a declaration of that key just as much as
-    // mounting one is: a parent that holds its `GlobalKey` child across a
-    // rebuild is still claiming the key this frame, and the frame boundary
-    // must see that claim or a second parent grafting the same element
-    // would look like a lone, legal reparent. The reservation is recorded on
-    // the reuse branch as well as on inflate.
-    if now == id
-        && let Some(key) = new.key()
-        && key.is_global_key()
-    {
-        owner.reserve_global_key(parent_id, id, key);
-    }
-    if now != id {
-        emit_event(&ReconcileEvent::unmount(
-            parent_id,
-            old_slot,
-            old_view_type_id,
-            old_key_hash,
-        ));
-    }
-    now
 }
 
 /// Remove the slab child `id` AND its whole subtree.
@@ -688,22 +669,6 @@ fn remove_child(
     tree.remove_subtree(id, owner, super::SubtreeRemoval::DeactivateKeyed);
 }
 
-/// Refresh the `slot` metadata of the surviving child `id` to `slot`
-/// through a fresh `&mut tree` borrow that ends with this call.
-///
-/// Keeps `ElementNode::slot()` in lockstep with the child's index in the
-/// parent's `child_ids` list after a reorder. A stale / absent id is a
-/// no-op (`get_mut` returns `None`).
-fn set_child_slot(tree: &mut ElementTree, id: ElementId, slot: usize) {
-    if let Some(node) = tree.get_mut(id) {
-        node.slot = slot;
-    }
-}
-
-#[cfg(test)]
-#[path = "id_reconcile/tests.rs"]
-mod tests;
-
 /// The new view at `index`; every index the reconciler reads stays below
 /// `new_views.len()`.
 fn view_at(new_views: &crate::view::ChildViews, index: usize) -> &crate::BoxedView {
@@ -729,3 +694,7 @@ fn batched_removals<R>(batch: Option<&RemovalBatch>, remove: impl FnOnce() -> R)
         None => remove(),
     }
 }
+
+#[cfg(test)]
+#[path = "id_reconcile/tests.rs"]
+mod tests;

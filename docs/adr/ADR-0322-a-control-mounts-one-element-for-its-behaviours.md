@@ -8,6 +8,12 @@
 - **Superseded-by:** [ADR-0407](ADR-0407-an-annotation-names-the-control-it-holds.md)
   for the node a control's description forms (§6, Accessibility): an annotation unless the
   control's Flutter counterpart is a container.
+- **Superseded-by:** [ADR-0494](ADR-0494-an-element-s-first-build-creates-its-render-object-configured-in-full.md)
+  for the render object's creation and release (§4): the view creates it in the element's first build,
+  after `init_state`, and gives it everything the view and the state configure, the handle a repaint
+  goes through included, from the state it is lent, `create_render_object(&self, state, ctx)`; that
+  build runs no `update_render_object`; and an element whose state never initialized has no render
+  object, so nothing for `did_unmount_render_object` to release.
 - **Related:** [ADR-0023](ADR-0023-actions-shortcuts-seam.md) (the action chain a focused node
   records, which the node keeps writing);
   [ADR-0079](ADR-0079-keyboard-activation-and-focus-for-assistive-technology.md) (keyboard

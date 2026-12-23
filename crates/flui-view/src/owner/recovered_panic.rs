@@ -76,12 +76,11 @@ pub enum LifecycleHook {
     /// `ViewState::did_change_dependencies`, run when an ancestor
     /// `InheritedView` this element depends on notifies a change.
     DidChangeDependencies,
-    /// A fresh element's `View::create_element`
-    /// or `RenderView::create_render_object`. The
+    /// A fresh element's `View::create_element`, or the
+    /// `RenderView::create_render_object` its first build runs. The
     /// [`FrameworkError`] `details` breadcrumb carries which of the two
-    /// actually panicked. `create_state` and `init_state` are NOT this hook:
-    /// they run later, in the `build_scope` drain, not during `mount`. See
-    /// [`Self::InitState`].
+    /// actually panicked. `create_state` and `init_state`, which a first build
+    /// runs as well, are [`Self::InitState`].
     Mount,
     /// A bounded `GlobalKey` retake's `activate_subtree` call, reactivating
     /// an element that was queued inactive. A direct public activation panic
@@ -437,11 +436,11 @@ impl StagedRecoveredPanic {
     }
 
     /// Record that the rebuild drain replaced the failed element with `substitute` at
-    /// `(parent, slot)`. An `Update` panic (a render view's `update_render_object`, run as its
-    /// element rebuilds) is `Substituted`, as the update-window seams report it; any other hook
-    /// keeps its behavior-level attribution.
+    /// `(parent, slot)`. A panic of a render view's own hook (`create_render_object`,
+    /// `update_render_object`), run as its element builds, is `Substituted`, as the mount and
+    /// update windows report one; any other hook keeps its behavior-level attribution.
     pub(crate) fn substituted_by(&mut self, substitute: ElementId, parent: ElementId, slot: usize) {
-        if self.0.hook != LifecycleHook::Update {
+        if !matches!(self.0.hook, LifecycleHook::Mount | LifecycleHook::Update) {
             return;
         }
         if let RecoveredAt::Element { element, .. } = self.0.at {
