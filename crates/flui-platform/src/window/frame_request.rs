@@ -62,7 +62,8 @@ pub struct FrameRequest {
     /// before). The UI runtime publishes its retained scene with full damage, so the raster side
     /// draws and presents the whole window though nothing in the tree changed, and so does every
     /// later frame until one is shown. No layer is painted or recorded again. A platform whose
-    /// compositor keeps the window's last frame never sets it.
+    /// compositor keeps the window's last frame never sets it. The application's host sets it too,
+    /// for a window whose snapshot waits for a frame that leaves an image (ADR-0472 §2).
     pub content_lost: bool,
     /// The present mode the window's last presented frame was presented with, and the mode the
     /// application asked for (ADR-0462 §3). The application's host fills it from the settlement

@@ -5,7 +5,9 @@
 - **Related:** [ADR-0456](ADR-0456-off-frame-pipeline-warmup-folds-dual-source-blends-and-retains-precompiled-programs.md) (every pipeline
   here is built with the set, none on the frame path),
   [ADR-0425](ADR-0425-content-snaps-to-the-device-grid-in-its-rest-frame-and-a-transform-states-whether-it-is-moving.md)
-  (a band's edges go through `fit_ring` like any ring)
+  (a band's edges go through `fit_ring` like any ring),
+  [ADR-0488](ADR-0488-a-sealed-segment-draws-each-run-with-the-last-of-its-kind-when-it-meets-no-draw-between-them.md)
+  (the runs of a segment that holds a kind early-Z has no batch for)
 - **Sources:** `google/skia@main src/gpu/graphite/geom/BoundsManager.h` and
   `src/gpu/graphite/render/AnalyticRRectRenderStep.cpp`; `zed-industries/zed@gpui-0.2.0
   crates/gpui/src/scene.rs` (`BoundsTree`, `Quad`)

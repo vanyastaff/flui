@@ -592,7 +592,9 @@ trait depends on `flui-platform` instead.
   `rebinding_gives_the_previous_context_its_secure_hold_back`).
   UIKit's character-range queries keep UTF-16 surrogate pairs whole, including
   in protected fields: offset errors precede `Protected`, so bounded probes
-  need no plaintext (`uikit_ranges_keep_supplementary_scalars_whole`). A point
+  need no plaintext (`uikit_ranges_keep_supplementary_scalars_whole`), and a
+  position a unit away steps over the whole pair
+  (`a_step_over_an_emoji_takes_the_whole_of_it`). A point
   hit-test and its scalar range share one read session. Character ranges use
   the containing box's start; an outside point has no range, while the
   separate closest-position query keeps nearest-caret behavior
@@ -612,7 +614,9 @@ trait depends on `flui-platform` instead.
   it to the font feed, which calls it on its own thread, never the owner's
   and never in a frame. A platform that cannot answer gives
   `SystemFallback::none`, never a panic. `fonts::linux` opens fontconfig with
-  `dlopen` for the query and closes it after; `fonts::android` reads
+  `dlopen` for the query and closes it after, and names a variable font's
+  instance by the face it belongs to
+  (`a_named_instance_is_the_face_it_belongs_to`); `fonts::android` reads
   `fonts.xml` below API 29 (its parse runs on every host over AOSP's recorded
   files) and asks `AFontMatcher` from API 29, looked up like the other NDK
   functions (`owner::android::ndk::FontMatching`, all seven or none).
@@ -4108,9 +4112,17 @@ wrong per layout: on a U.S. layout a plain letter *does* reach `insertText:`.
 
 **Ranges are the field's.** `markedRange` answers the composition's span in the
 field's document and `{NSNotFound, 0}` when nothing composes; `selectedRange`
-answers the field's selection, and not-found when no field has focus or the
-store cannot grant a read now. `NSRange` is UTF-16 and so is the store's
-`Utf16Range`, so the view converts nothing.
+answers the field's selection, and not-found when no field has focus. Where a
+run loop nested in a turn asks and the store grants no lock, both answer as the
+field stood under the last one: dictation and an input method take not-found for
+a field that is gone and drop their text
+(`the_ranges_are_answered_while_the_field_grants_no_lock`). `NSRange` is UTF-16
+and so is the store's `Utf16Range`, so the view converts nothing; a range that
+names half of a surrogate pair is widened to the pair before the store sees it
+(`half_an_emoji_names_the_whole_of_it`). `firstRectForCharacterRange:` answers
+the range's first line and the part of the range on it, found from the carets
+(`a_range_is_answered_by_its_first_line_and_the_part_on_it`), so the candidate
+window stands by the first line of a composition that wraps.
 
 **Trade-off, named rather than assumed.** The class-registration block cannot run
 under a bare `cargo test` (an unbundled `NSWindow` throws

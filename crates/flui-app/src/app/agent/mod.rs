@@ -61,6 +61,13 @@
 #[cfg(driver_agent)]
 mod served;
 
+// A build without the server links nothing of its sockets, which the manifest cannot say: it knows
+// neither the profile nor the features (cargo's `unused_dependencies`).
+#[cfg(all(any(unix, windows), not(driver_agent)))]
+use interprocess as _;
+#[cfg(all(windows, not(driver_agent)))]
+use widestring as _;
+
 // `build.rs` reads the profile's debug assertions from Cargo; a build it
 // misread fails here rather than shipping, or leaving out, the agent.
 #[cfg(any(

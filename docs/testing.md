@@ -1833,7 +1833,7 @@ needs. One row per job:
 | `wasm-check` | the job's `cargo check` and `cargo clippy` lines for wasm32, its `cargo build` of the two web demos, `wasm-bindgen` over each and node's list of their import modules, then `cargo test --target wasm32-unknown-unknown` for each crate with a wasm32 `wasm-bindgen-test` dev-dependency | the tests need the `wasm-bindgen-cli` version `Cargo.lock` pins, and a crate whose tests are `run_in_browser` a ChromeDriver (`CHROMEDRIVER=<path>`) |
 | `cross-typecheck` | `cargo clippy --workspace --all-targets --locked --target <triple> -- -D warnings`, then the same command with `--all-features`, then `cargo clippy --workspace --lib --bins --locked --target <triple> -- -D warnings`, for each of `x86_64-pc-windows-msvc`, `aarch64-apple-darwin`, `x86_64-apple-darwin`, `aarch64-linux-android`, `armv7-linux-androideabi` and `aarch64-apple-ios` | needs Rust target standard libraries and native C tools; see below |
 | `ci` | — | CI only: the single check a ruleset would require; a shell step over the needed jobs' results |
-| `notify-main-red` | — | CI only: opens or updates the "CI is red on main" issue after a red run on main, and closes it after the next green one (`.github/actions/tracking-issue`, which `advisories.yml` shares) |
+| `notify-main-red` | none | CI only: opens or updates the "CI is red on main" issue after a red run on main, and closes it after the next green one (`.github/actions/tracking-issue`, which the scheduled workflows share) |
 
 The other workflows (`weekly.yml`, `release.yml`, `docs.yml`, `fuzz.yml`,
 `nightly-platforms.yml`, `store-packages.yml`) are scheduled, manual or event-driven, not per-PR gates. Release workflows build platform artifacts;
@@ -1849,7 +1849,10 @@ frames the readback helpers kept and the golden images as the `readback-frames` 
 A scheduled `weekly.yml` workflow (Mondays, or manually via
 `workflow_dispatch`) builds and tests against a fresh `cargo update`, which
 moves every dependency to its newest compatible version at least 7 days old
-(`.cargo/config.toml`) — early warning for upstream semver breakage. It is not a merge gate. New RustSec
+(`.cargo/config.toml`): early warning for upstream semver breakage. It also runs clippy over the
+workspace in the release profile, which no pull request compiles, builds a created project for the
+desktop, and checks the workspace on nightly. It is not a merge gate: a red run on main keeps the
+"Weekly run is red" issue open until a green one, the nightly check apart, which is advisory. New RustSec
 advisories have a daily workflow of their own, `advisories.yml`: it runs the
 `deps` job's advisories step against main and keeps the "RustSec advisory on
 main" issue open while a finding stands. `fuzz.yml` runs the fuzz targets every

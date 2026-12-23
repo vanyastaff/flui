@@ -12,7 +12,7 @@ use crate::{
     },
     error::Result,
     record::{
-        command_ir::{DrawSegment, ResidentMeshBatch},
+        command_ir::{DrawSegment, ResidentMeshBatch, TessellatedBatch},
         path_cache::{PathCache, ResidentMesh},
         vertex::Vertex,
     },
@@ -227,7 +227,9 @@ impl GpuReplay {
         }))
     }
 
-    /// Draws the baked batches of `range` over the `size` texels of `pass`.
+    /// Draws the baked batches of `range` over the `size` texels of `pass`,
+    /// those one draw can cover in one: runs joined at the seal bring batches
+    /// recorded apart next to each other (ADR-0488).
     #[expect(
         clippy::too_many_arguments,
         reason = "device, pipelines and the pass are independent borrows of the frame's GPU state"
@@ -245,8 +247,11 @@ impl GpuReplay {
         pass.set_vertex_buffer(0, prepared.vertex_buffer.slice(..));
         pass.set_index_buffer(prepared.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
         let mut bound = BoundPath::default();
-        for index in range {
-            let batch = &segment.tess_batches[index];
+        let mut next = range.start;
+        for joined in segment.tess_batches[range].chunk_by(TessellatedBatch::runs_on_into) {
+            let index = next;
+            next += joined.len();
+            let [batch, ..] = joined else { continue };
             if !set_clamped_scissor(pass, batch.scissor, size, self.attachment_origin) {
                 continue;
             }
@@ -261,8 +266,8 @@ impl GpuReplay {
             );
             prepared.clips.bind_after(&mut bound.clip, index, pass);
             pass.step_single_coverage(depth, size);
-            let start = batch.index_start;
-            pass.draw_indexed(start..start + batch.index_count, 0, 0..1);
+            let count: u32 = joined.iter().map(|batch| batch.index_count).sum();
+            pass.draw_indexed(batch.index_start..batch.index_start + count, 0, 0..1);
         }
     }
 

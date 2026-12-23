@@ -183,42 +183,6 @@ impl ArenaBases {
     }
 }
 
-pub(super) fn range(run: &DrawRun) -> std::ops::Range<usize> {
-    match run {
-        DrawRun::Rect(range)
-        | DrawRun::EllipticalRect(range)
-        | DrawRun::Circle(range)
-        | DrawRun::Arc(range)
-        | DrawRun::Shadow(range)
-        | DrawRun::LinearGradient(range)
-        | DrawRun::RadialGradient(range)
-        | DrawRun::SweepGradient(range)
-        | DrawRun::Tess(range)
-        | DrawRun::ResidentMesh(range)
-        | DrawRun::CachedImage(range)
-        | DrawRun::ExternalImage(range)
-        | DrawRun::Glyph(range) => range.clone(),
-    }
-}
-
-pub(super) fn with_range(run: &DrawRun, range: std::ops::Range<usize>) -> DrawRun {
-    match run {
-        DrawRun::Rect(_) => DrawRun::Rect(range),
-        DrawRun::EllipticalRect(_) => DrawRun::EllipticalRect(range),
-        DrawRun::Circle(_) => DrawRun::Circle(range),
-        DrawRun::Arc(_) => DrawRun::Arc(range),
-        DrawRun::Shadow(_) => DrawRun::Shadow(range),
-        DrawRun::LinearGradient(_) => DrawRun::LinearGradient(range),
-        DrawRun::RadialGradient(_) => DrawRun::RadialGradient(range),
-        DrawRun::SweepGradient(_) => DrawRun::SweepGradient(range),
-        DrawRun::Tess(_) => DrawRun::Tess(range),
-        DrawRun::ResidentMesh(_) => DrawRun::ResidentMesh(range),
-        DrawRun::CachedImage(_) => DrawRun::CachedImage(range),
-        DrawRun::ExternalImage(_) => DrawRun::ExternalImage(range),
-        DrawRun::Glyph(_) => DrawRun::Glyph(range),
-    }
-}
-
 /// `range` moved down by `base`; `None` when it reaches below it.
 fn relative(range: std::ops::Range<usize>, base: usize) -> Option<std::ops::Range<usize>> {
     Some(range.start.checked_sub(base)?..range.end.checked_sub(base)?)
@@ -438,7 +402,7 @@ impl DrawSegment {
             external_images: external_images.len(),
             runs: Tail {
                 len: runs.len(),
-                extent: runs.last().map(|run| range(&run.kind).end),
+                extent: runs.last().map(|run| run.kind.range().end),
             },
         }
     }
@@ -546,8 +510,8 @@ impl DrawSegment {
         }
         runs.truncate(budget, mark.runs.len);
         if let (Some(end), Some(last)) = (mark.runs.extent, runs.last_mut()) {
-            let start = range(&last.kind).start;
-            last.kind = with_range(&last.kind, start..end);
+            let start = last.kind.range().start;
+            last.kind = last.kind.with_range(start..end);
         }
     }
 
@@ -720,9 +684,9 @@ impl DrawSegment {
         let grown_run = match (mark.runs.extent, mark.runs.len.checked_sub(1)) {
             (Some(end), Some(last)) => {
                 let last = &runs.get(last)?.kind;
-                let now = range(last);
+                let now = last.range();
                 if now.end > end {
-                    Some(with_range(last, relative(end..now.end, bases.of(last))?))
+                    Some(last.with_range(relative(end..now.end, bases.of(last))?))
                 } else {
                     None
                 }
@@ -730,10 +694,10 @@ impl DrawSegment {
             _ => None,
         };
         let captured_runs = rebased(grown_run, fresh_runs, |run: &RecordedRun| {
-            Some(with_range(
-                &run.kind,
-                relative(range(&run.kind), bases.of(&run.kind))?,
-            ))
+            Some(
+                run.kind
+                    .with_range(relative(run.kind.range(), bases.of(&run.kind))?),
+            )
         })?;
 
         let mut recording = ChunkRecording {
