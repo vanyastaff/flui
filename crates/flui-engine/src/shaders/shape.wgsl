@@ -27,8 +27,7 @@ struct VertexInput {
 struct VertexOutput {
     @builtin(position) clip_position: vec4<f32>,
     @location(0) color: vec4<f32>,
-    // Device-space position, carried for the clip SDF, which maps it
-    // into clip-local space itself. `clip_position` is in
+    // Device-space position, in which the clip is measured. `clip_position` is in
     // NDC by the time the fragment stage sees it, so it cannot serve here.
     @location(1) world_pos: vec2<f32>,
 }

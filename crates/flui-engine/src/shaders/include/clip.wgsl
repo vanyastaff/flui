@@ -37,7 +37,8 @@ fn clipShapeCoverage(shape: ClipShape, position: vec2<f32>) -> f32 {
     let at = shape.axes.xy * position.x + shape.axes.zw * position.y;
     let within_first = at - shape.first;
     let within_last = shape.last - at;
-    let after = at > shape.turn;
+    let is_last = at.x > shape.turn_across;
+    let after = vec2<bool>(is_last, at.y > select(shape.turn_down.x, shape.turn_down.y, is_last));
     // The corner on this side of both axes, and the pixel from its centre.
     let across_x = select(shape.radii_x.xw, shape.radii_x.yz, after.x);
     let across_y = select(shape.radii_y.xw, shape.radii_y.yz, after.x);
@@ -112,7 +113,7 @@ fn clipAlpha(attachment_pos: vec2<f32>, world_pos: vec2<f32>, shape: ClipShape) 
     var coverage = 1.0;
     if readsClipMask() {
         coverage = finalClipCoverage(attachment_pos);
-    } else if shape.kind != 0u {
+    } else if (shape.kind & CLIP_ROUNDED) != 0u {
         coverage = clipShapeCoverage(shape, world_pos);
     }
     if coverage <= 0.0 {

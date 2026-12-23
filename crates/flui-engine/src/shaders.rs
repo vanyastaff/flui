@@ -88,7 +88,7 @@ macro_rules! coverage_shaders {
 // supplies `VertexOutput`, `shadeFragment` and `vertexStage`, a plain function
 // that both `vs_main` and `vs_isolation` call (WGSL forbids calling an entry
 // point); the macro supplies `foldedBlendMode`, where the folded-modes entry
-// reads the draw's mode: a shape's batch clip uniform (`folded_mode`), a gradient's
+// reads the draw's mode: a shape's in the high bits of its batch clip uniform, a gradient's
 // instance flags; `include/coverage.wgsl` and the entry-point files supply
 // everything else.
 
@@ -210,7 +210,7 @@ macro_rules! coverage_correct_shader {
                 wgsl_source!($module),
                 wgsl_source!("include/fragment_second_source.wgsl"),
             ),
-            folded_mode_reader: "fn foldedBlendMode(input: VertexOutput) -> u32 { return clip.folded_mode; }\n",
+            folded_mode_reader: "fn foldedBlendMode(input: VertexOutput) -> u32 { return clip.kind >> CLIP_MODE_SHIFT; }\n",
         }
     };
 }

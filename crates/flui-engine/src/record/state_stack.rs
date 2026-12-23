@@ -1036,10 +1036,9 @@ mod tests {
     /// Red-check: with a second rounded link left to the slot, which holds the
     /// last alone, "two rounded shapes" is `Slot`; with a rectangle's edges
     /// not asked for, "a rectangle in motion between two pixels" is `Scissor`;
-    /// with the mapping of the slot not asked for, "a rounded one scaled to
-    /// nothing" is `Slot`; with the slot taken wherever there is one, the rows
-    /// past an eighth of a pixel, squeezed to one and skewed by two are; with a
-    /// mask not asked what it holds, the one squeezed past it is `Mask`.
+    /// with the slot taken wherever there is one, the rows squeezed to a pixel
+    /// and skewed by two are `Slot`; with a mask not asked what it holds, "a
+    /// rounded one squeezed past what a mask holds" is `Mask`.
     #[test]
     fn a_chain_is_cut_by_what_its_draws_carry() {
         use crate::record::{

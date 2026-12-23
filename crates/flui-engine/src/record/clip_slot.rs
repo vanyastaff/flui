@@ -3,7 +3,7 @@
 
 use bytemuck::{Pod, Zeroable};
 use flui_foundation::geometry::{RRect, RSuperellipse, Radius, Rect};
-use glam::{DMat4, DVec2, dvec2};
+use glam::{DMat4, DVec2, Vec2Swizzles, dvec2};
 
 /// One rounded box, or [`ClipSlot::NONE`]: an entry of a segment's clip table,
 /// and the uniform of a path batch.
@@ -28,14 +28,20 @@ pub(crate) struct ClipSlot {
     radii_y: [f32; 4],
     /// How both coordinates change by a pixel along the screen's x, then its y.
     axes: [f32; 4],
-    /// Where each axis passes from the corners of its first side to those of its last.
-    turn: [f32; 2],
-    /// [`Self::ROUNDED`], [`Self::SUPERELLIPSE`] and [`Self::HARD`]; 0 for no clip.
+    /// Where the second axis passes from the corner of its first side to that
+    /// of its last: beside the first side of the first axis, and beside the last.
+    turn_down: [f32; 2],
+    /// Where the first axis passes from the corners of its first side to those
+    /// of its last.
+    turn_across: f32,
+    /// [`Self::ROUNDED`], [`Self::SUPERELLIPSE`] and [`Self::HARD`], 0 for no
+    /// clip; above [`Self::MODE_SHIFT`] the number a folded pipeline reads for a
+    /// path batch's blend mode (ADR-0456 §2).
     kind: u32,
-    /// The number a folded pipeline reads for a path batch's blend mode
-    /// (ADR-0456 §2).
-    folded_mode: u32,
 }
+
+const _: () =
+    assert!(size_of::<ClipSlot>() as u64 == crate::resources::uniform_pool::CLIP_UNIFORM_BYTES);
 
 /// A slot, and whether to cut by it where a mask could cut instead.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -83,9 +89,9 @@ impl ClipSlot {
         radii_x: [0.0; 4],
         radii_y: [0.0; 4],
         axes: [1.0, 0.0, 0.0, 1.0],
-        turn: [0.0; 2],
+        turn_down: [0.0; 2],
+        turn_across: 0.0,
         kind: 0,
-        folded_mode: 0,
     };
 
     /// Set in `kind` by every shape.
@@ -94,6 +100,8 @@ impl ClipSlot {
     const SUPERELLIPSE: u32 = 2;
     /// `CLIP_HARD` of the shader.
     const HARD: u32 = 4;
+    /// `CLIP_MODE_SHIFT` of the shader.
+    const MODE_SHIFT: u32 = 8;
 
     /// The slot of `rrect` under `transform`, fitted as hit testing and the mask
     /// fit it ([`RRect::normalized`]).
@@ -161,6 +169,10 @@ impl ClipSlot {
         const LONGEST: f64 = (1_u64 << 62) as f64;
         /// The product of two sides is within eleven levels of their corner.
         const LEAN: f64 = 0.2;
+        /// The width in pixels under which a corner of any length is drawn
+        /// square. The shader reads a point as at most 10^4 radii away, which
+        /// this keeps over 600 pixels.
+        const NARROWEST: f64 = 1.0 / 16.0;
 
         let (a, b) = (transform.x_axis.x, transform.x_axis.y);
         let (c, d) = (transform.y_axis.x, transform.y_axis.y);
@@ -187,15 +199,30 @@ impl ClipSlot {
                 DVec2::ZERO
             }
         });
+        let shift = dvec2(transform.w_axis.x, transform.w_axis.y);
+        let centre = bounds.center();
+        let centre =
+            dvec2(axes[0].dot(shift), axes[1].dot(shift)) + dvec2(centre.x, centre.y) * pixels;
+
+        // The corners are parted along the first axis, then the two of each
+        // side along the second, where a side's own radii always fit. So the
+        // first axis is the shape's x, or its y where opposite corners reach
+        // past each other along x.
         let [top_left, top_right, bottom_right, bottom_left] = radii;
-        // How far the corners of each side reach along the axis across it.
-        let reach_first = dvec2(top_left.x.max(bottom_left.x), top_left.y.max(top_right.y));
-        let reach_last = dvec2(
-            top_right.x.max(bottom_right.x),
-            bottom_left.y.max(bottom_right.y),
-        );
+        let along_x = top_left.x.max(bottom_left.x) + top_right.x.max(bottom_right.x);
+        let along_y = top_left.y.max(top_right.y) + bottom_left.y.max(bottom_right.y);
         // Radii that meet in the middle of a side pass it by a rounding.
-        let apart = (reach_first + reach_last).cmple(size * (1.0 + 1e-9)).all();
+        let part = dvec2(along_x, along_y).cmple(size * (1.0 + 1e-9));
+        let (axes, size, centre, radii) = if part.x || !part.y {
+            (axes, size, centre, radii)
+        } else {
+            (
+                [axes[1], axes[0]],
+                size.yx(),
+                centre.yx(),
+                [top_left, bottom_left, bottom_right, top_right].map(DVec2::yx),
+            )
+        };
 
         // An ellipse's end bends to a radius on the screen that leaning axes
         // draw out one way and squeeze the other.
@@ -203,11 +230,12 @@ impl ClipSlot {
         let squeeze = (1.0 - lean).max(0.0).sqrt() / (1.0 + lean);
         let least_bend = curve.least_bend();
         let mut left_out = 0.0;
-        let mut is_near = apart;
+        let mut is_near = part.any();
         let radii = radii.map(|radii| {
-            if radii.max_element() < least_bend {
+            let within_a_pixel = radii.max_element() < least_bend;
+            if within_a_pixel || radii.min_element() < NARROWEST {
                 left_out += curve.left_out() * radii.element_product();
-                is_near &= lean <= LEAN;
+                is_near &= within_a_pixel && lean <= LEAN;
                 DVec2::ZERO
             } else {
                 let bend = radii.min_element().powi(2) / radii.max_element() * squeeze;
@@ -216,13 +244,10 @@ impl ClipSlot {
             }
         });
 
-        let shift = dvec2(transform.w_axis.x, transform.w_axis.y);
-        let centre = bounds.center();
-        let centre =
-            dvec2(axes[0].dot(shift), axes[1].dot(shift)) + dvec2(centre.x, centre.y) * pixels;
         let half = 0.5 * size * (1.0 - left_out / size.element_product()).sqrt();
         let (first, last) = (centre - half, centre + half);
-        let turn = 0.5 * (first + reach_first + last - reach_last);
+        let [top_left, top_right, bottom_right, bottom_left] = radii;
+        let turn = |from: f64, to: f64| from.midpoint(to) as f32;
         let slot = Self {
             first: first.as_vec2().to_array(),
             last: last.as_vec2().to_array(),
@@ -234,7 +259,14 @@ impl ClipSlot {
                 axes[0].y as f32,
                 axes[1].y as f32,
             ],
-            turn: turn.as_vec2().to_array(),
+            turn_down: [
+                turn(first.y + top_left.y, last.y - bottom_left.y),
+                turn(first.y + top_right.y, last.y - bottom_right.y),
+            ],
+            turn_across: turn(
+                first.x + top_left.x.max(bottom_left.x),
+                last.x - top_right.x.max(bottom_right.x),
+            ),
             kind: Self::ROUNDED
                 | if curve == Corners::Superellipse {
                     Self::SUPERELLIPSE
@@ -242,7 +274,6 @@ impl ClipSlot {
                     0
                 }
                 | if hard { Self::HARD } else { 0 },
-            folded_mode: 0,
         };
         let finite = slot
             .first
@@ -255,7 +286,7 @@ impl ClipSlot {
     /// Whether this is [`Self::NONE`], whatever blend mode it holds.
     #[inline]
     pub(crate) const fn is_none(&self) -> bool {
-        self.kind == 0
+        self.kind & Self::ROUNDED == 0
     }
 
     /// The coordinates of the left side and the top, in which two shapes that
@@ -280,7 +311,8 @@ impl ClipSlot {
     #[must_use]
     pub(crate) fn for_key(mut self, key: crate::shaders::keys::PipelineKey) -> Self {
         if key.is_alpha_blended() {
-            self.folded_mode = crate::shaders::keys::folded_mode_number(key.blend_mode());
+            self.kind |=
+                crate::shaders::keys::folded_mode_number(key.blend_mode()) << Self::MODE_SHIFT;
         }
         self
     }

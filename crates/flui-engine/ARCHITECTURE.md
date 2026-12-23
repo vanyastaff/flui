@@ -756,10 +756,14 @@ splice. Tests: `a_grid_follows_the_rest_frame`, `two_expressions_of_one_edge_fit
   `a_slot_is_near_the_area_of_its_shape_at_a_corner`,
   `a_rounded_clip_thinner_than_a_pixel_leaves_its_area`). It holds each side by its own coordinate
   in pixels, summed in `f64` (`ClipSlot`), so neither the size of a shape nor its distance from the
-  origin costs an edge its precision (`a_rounded_clip_far_from_the_origin_cuts_where_it_stands`,
-  `a_rounded_clip_of_any_size_cuts_where_its_corners_are`). A corner far longer than wide, a square
-  corner whose sides lean and two opposite corners past each other take a mask where a mask holds
-  them (`FittedSlot::is_near`).
+  origin costs a side its precision (`a_rounded_clip_far_from_the_origin_cuts_where_it_stands`,
+  `a_rounded_clip_of_any_size_cuts_where_its_corners_are`); a corner is held to the `f32` of its
+  radius, 3 levels of 255 at 10^5 pixels. A corner far longer than wide, a square corner whose sides
+  lean and opposite corners past each other both ways take a mask where a mask holds them
+  (`FittedSlot::is_near`), and a clip squeezed to a line leaves nothing beside it
+  (`a_rounded_clip_squeezed_to_a_line_leaves_nothing_beside_it`). A run no rounded clip cuts takes the
+  pipeline whose shader holds none, in both passes
+  (`an_unclipped_run_beside_a_clipped_one_takes_the_pipeline_without_a_clip`).
 - **A clip that contains its draws needs no mask.** Under a chain only a mask holds, none is
   resolved where every pixel the draws write lies in the clip's interior (`MaskInterior`,
   `a_clip_that_contains_its_draws_resolves_no_mask`). That verdict is kept with the clip's masks

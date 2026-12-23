@@ -276,9 +276,8 @@ fn a_rounded_clip_without_area_leaves_nothing_of_its_draw() {
 /// counts by its samples, so a draw cut by a slot and one cut by a mask of the
 /// same clip agree. No row is upright, where a clip fits the device grid.
 ///
-/// Red-check: with a ramp along the side's normal in place of the area of each
-/// quarter, a side at 45 degrees is 7 levels off; with the smoothstep a fill
-/// feathers by (`sdfToAlpha`), a side near the axes is 12 off.
+/// Red-check: with a ramp along the side's normal in place of the area it
+/// leaves, a side turned by 0.4 is 5 levels off.
 #[test]
 fn a_slot_gives_a_pixel_the_area_a_side_leaves_of_it() {
     const SIZE: u32 = 128;
@@ -369,7 +368,10 @@ fn a_slot_gives_a_pixel_the_area_a_side_leaves_of_it() {
 /// (`clipShapeCoverage`), radius 1 is 20 levels off; without the opposite
 /// sides, a quarter circle is 128; with every corner drawn by its curve
 /// (`Corners::least_bend` of zero), a superellipse of radius 0.5 is 59; with
-/// the box as large beside corners drawn square, a circle 1.1 across is 32.
+/// the box as large beside corners drawn square, a circle 1.1 across is 32;
+/// with both sides of a box parted at one height, opposite corners that reach
+/// past each other are 255; with the first axis always the shape's x, the ones
+/// across a tall box are 48.
 #[test]
 fn a_slot_is_near_the_area_of_its_shape_at_a_corner() {
     const SIZE: u32 = 64;
@@ -444,11 +446,25 @@ fn a_slot_is_near_the_area_of_its_shape_at_a_corner() {
             },
         ),
         (
-            "two opposite corners past each other",
+            "two opposite corners past each other both ways",
             masked(Shape {
                 corners: [(16.0, 16.0), (0.0, 0.0), (16.0, 16.0), (0.0, 0.0)],
                 ..card(0.0, 0.0)
             }),
+        ),
+        (
+            "opposite corners past each other down a wide box",
+            Shape {
+                corners: [(11.0, 11.0), (2.0, 2.0), (11.0, 11.0), (2.0, 2.0)],
+                ..card(0.0, 7.0)
+            },
+        ),
+        (
+            "opposite corners past each other across a tall box",
+            Shape {
+                corners: [(2.0, 2.0), (11.0, 11.0), (4.0, 4.0), (11.0, 11.0)],
+                ..shape((9.0, 12.0), 0.0, 7.0)
+            },
         ),
         (
             "radius 4 stretched five times",
@@ -608,11 +624,11 @@ fn a_slot_is_near_the_area_of_its_shape_at_a_corner() {
 }
 
 /// A rounded clip in coordinates far from the origin, a chart scrolled along
-/// its time axis, cuts where the same clip near it does: the slot holds the
-/// shape about its own centre, and the mapping to it is taken in `f64`.
+/// its time axis, cuts where the same clip near it does: the slot holds each
+/// side by its own coordinate in root pixels, summed in `f64`.
 ///
-/// Red-check: with the shape held where it is recorded, 255 channels of the frame
-/// are off by more than a level at 1.0e6 already.
+/// Red-check: with the sides summed in `f32`, 441 channels of the frame are off
+/// by more than a level at 1.0e7.
 #[test]
 fn a_rounded_clip_far_from_the_origin_cuts_where_it_stands() {
     const SIZE: u32 = 64;
@@ -696,23 +712,17 @@ fn a_rounded_clip_thinner_than_a_pixel_leaves_its_area() {
 }
 
 /// A rounded clip of any size cuts where its corners are: a timeline's card of
-/// 1.2 million pixels whose end is in view, within the sixteenth of a pixel an
-/// `f32` steps by there; a card zoomed to twenty million, whose corner in view
-/// a mask holds and a slot about its centre does not; and a card that grows
-/// from nothing about a point far from its origin, whose first frames a mask
-/// would refuse.
+/// 1.2 million pixels whose end is in view, a card zoomed to twenty million,
+/// and a card that grows from nothing about a point far from its origin, whose
+/// first frames a mask would refuse.
 ///
-/// Red-check: with the slot taken at every size, the zoomed card is 158
-/// levels off; with a shape under two pixels left to a mask, the growing card
-/// takes one.
+/// Red-check: with the sides summed in `f32`, the zoomed card is 6 levels
+/// off; with a shape under two pixels left to a mask, the growing card takes
+/// one.
 #[test]
 fn a_rounded_clip_of_any_size_cuts_where_its_corners_are() {
     const SIZE: u32 = 64;
     const RADIUS: f64 = 10.0;
-    /// How far a pixel may be off: a sixteenth of its area, and what a mask's
-    /// samples leave.
-    const STEP: u8 = 16;
-    const SAMPLES: u8 = 20;
     let mut stage = Stage::new((SIZE, SIZE));
     // A card whose device bounds and radius are `scale` times these, with its
     // `corner` in view, over the whole frame.
@@ -761,15 +771,16 @@ fn a_rounded_clip_of_any_size_cuts_where_its_corners_are() {
         (0.0, 0.0),
     );
     assert_eq!(long.work.clip_masks, 0, "cut by its slot");
-    assert!(farthest(&near, &long) <= STEP, "{}", farthest(&near, &long));
+    assert!(farthest(&near, &long) <= 1, "{}", farthest(&near, &long));
     let zoomed = card(
         Rect::from_ltrb(-1000.0, -1000.0, 0.0, 0.0),
         RADIUS / 2.0e4,
         2.0e4,
         (0.0, 0.0),
     );
+    assert_eq!(zoomed.work.clip_masks, 0, "cut by its slot");
     assert!(
-        farthest(&near, &zoomed) <= SAMPLES,
+        farthest(&near, &zoomed) <= 1,
         "{}",
         farthest(&near, &zoomed)
     );
@@ -794,6 +805,98 @@ fn a_rounded_clip_of_any_size_cuts_where_its_corners_are() {
     }
 }
 
+/// A rounded clip squeezed along one axis to nothing, a card turned to its edge,
+/// leaves its area of a draw that is not squeezed with it: no pixel beside the
+/// line it has become. An exact quarter turn leaves a cosine of 6e-17 in place
+/// of zero, and no mask holds a shape under such a squeeze.
+///
+/// Red-check: with its corners drawn as the ellipses they are, the upright card
+/// squeezed by 1e-5 covers 2.8 pixels.
+#[test]
+fn a_rounded_clip_squeezed_to_a_line_leaves_nothing_beside_it() {
+    const SIZE: u32 = 96;
+    let mut stage = Stage::new((SIZE, SIZE));
+    let card = RRect::from_rect_circular(Rect::from_ltrb(-25.0, -20.0, 25.0, 20.0), 6.0);
+    for squeezed in [1.0e-5, 5.0e-7, 6.0e-17] {
+        for angle in [0.0, 0.3, std::f64::consts::FRAC_PI_4] {
+            let rendered = stage
+                .frame(|painter| {
+                    let place = Matrix4::translation(48.3, 48.7, 0.0)
+                        * Matrix4::rotation_z(angle)
+                        * Matrix4::scaling(squeezed, 1.0, 1.0);
+                    painter.state.concat(&place, flui_layer::Motion::Moving);
+                    painter.clip_rrect(card, Clip::AntiAlias);
+                    let back = Matrix4::scaling(squeezed.recip(), 1.0, 1.0);
+                    painter.state.concat(&back, flui_layer::Motion::Moving);
+                    painter.draw_rect(
+                        Rect::from_ltrb(-96.0, -96.0, 96.0, 96.0),
+                        &Paint::fill(Color::WHITE).with_anti_alias(false),
+                    );
+                })
+                .expect("a clip squeezed to a line fits a frame");
+            let what = format!("squeezed by {squeezed}, turned {angle}");
+            assert_eq!(rendered.work.clip_masks, 0, "{what}: cut by its slot");
+            let covered = rendered.pixels.as_chunks::<4>().0.iter();
+            let covered = covered.map(|pixel| u32::from(pixel[0])).sum::<u32>();
+            assert_eq!(covered, 0, "{what}: levels over the frame");
+        }
+    }
+}
+
+/// A run without a rounded clip takes the pipeline whose shader holds none,
+/// beside a clipped run of its segment in the ordered pass too: the code of a
+/// clip slows a fill down even where it cuts nothing.
+///
+/// Red-check: with the pipeline chosen by the segment, which has a clip, the
+/// second card takes the pipeline of the first.
+#[test]
+fn an_unclipped_run_beside_a_clipped_one_takes_the_pipeline_without_a_clip() {
+    use flui_foundation::geometry::Point;
+
+    let mut stage = Stage::new((96, 96));
+    let mut binds = |second: Option<RRect>| {
+        stage
+            .frame(|painter| {
+                // A path in the paint order keeps the segment out of early-Z.
+                let mut path = Path::new();
+                path.move_to(Point::new(2.0, 2.0));
+                path.line_to(Point::new(90.0, 40.0));
+                path.line_to(Point::new(20.0, 90.0));
+                path.close();
+                painter.draw_path(&path, &Paint::fill(Color::BLUE));
+                for (at, clip) in [
+                    (
+                        8.0,
+                        Some(RRect::from_rect_circular(
+                            Rect::from_xywh(8.0, 8.0, 30.0, 30.0),
+                            6.0,
+                        )),
+                    ),
+                    (40.0, second),
+                ] {
+                    painter.save();
+                    if let Some(clip) = clip {
+                        painter.clip_rrect(clip, Clip::AntiAlias);
+                    }
+                    painter.draw_rect(
+                        Rect::from_xywh(at, at, 30.0, 30.0),
+                        &Paint::fill(Color::RED),
+                    );
+                    painter.restore();
+                }
+            })
+            .expect("two cards fit a frame")
+            .work
+            .pipeline_binds
+    };
+    let clipped = binds(Some(RRect::from_rect_circular(
+        Rect::from_xywh(40.0, 40.0, 30.0, 30.0),
+        6.0,
+    )));
+    assert_eq!(binds(None), clipped + 1, "the second card binds its own");
+}
+
+/// A draw of any kind under one rounded clip is cut at the clip's contour, at
 /// A draw of any kind under one rounded clip is cut at the clip's contour, at
 /// rest and turned, alone in its frame and beside two more clips, and in a
 /// viewport that cuts the card by a rectangle on whole pixels. Where the slot
@@ -827,7 +930,6 @@ fn a_draw_of_any_kind_is_cut_at_the_contour_of_a_rounded_clip() {
     const DRIFT: i32 = 17;
     let image = Image::from_rgba8(32, 32, [255, 0, 0, 255].repeat(32 * 32));
     let mut stage = Stage::new(SIZE);
-    // A word tall enough that a stem of it is solid ink for a corner to cut,
     // and where the first such block lies from the paragraph's origin.
     const SOLID: usize = 12;
     let word = super::glyph_route::paragraph(160.0);

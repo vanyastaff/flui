@@ -814,7 +814,6 @@ fn validate_host_module(full_wgsl: &str, label: &str) -> Result<()> {
                     (AddressSpace::Uniform, 0, 2) => 1u32 << 2,
                     (AddressSpace::Uniform, 1, 0) => 1u32 << 3,
                     (AddressSpace::Handle, 1, b @ 1..=10) => 1u32 << (3 + b),
-                    (AddressSpace::Uniform, 2, 0) => 1u32 << 14,
                     _ => {
                         return Err(reject(format!(
                             "undeclared resource binding @group({}) @binding({})",
@@ -1114,6 +1113,11 @@ mod tests {
             (
                 "extra_group1_binding1",
                 "@group(1) @binding(1) var<uniform> sneak: vec4<f32>;\n\
+                 fn flui_fragment(_c: vec2<f32>, _uv: vec2<f32>) -> vec4<f32> { return sneak; }",
+            ),
+            (
+                "extra_group2",
+                "@group(2) @binding(0) var<uniform> sneak: vec4<f32>;\n\
                  fn flui_fragment(_c: vec2<f32>, _uv: vec2<f32>) -> vec4<f32> { return sneak; }",
             ),
             (

@@ -160,7 +160,7 @@ struct AmbientKey { viewport: (u32, u32) }
 
 struct SpliceAmbient<'a> {
     scissor: ScissorRect,
-    clip: ResolvedClip,
+    clip: ClipSlot,
     chain: &'a ClipChain,
     origin: PixelOrigin,
 }

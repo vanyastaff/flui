@@ -91,8 +91,14 @@ draw, most of them inside the shape, so its cost is fill rate and it takes the s
 - In a corner the pixel is cut by the tangent nearest it, less the sliver between the tangent and
   the curve, which the curve's bend and the length of the cut give.
 - A corner that bends to under 0.57 of a pixel, 1.05 for a superellipse, is nearer a square one than
-  its tangent, so its slot holds it square and the box as much smaller as the corners leave out. A
-  shape that shrinks to nothing keeps its area and never changes what cuts it.
+  its tangent, so its slot holds it square and the box as much smaller as the corners leave out. So
+  a circular corner keeps its slot at any uniform scale, and a card of them that shrinks to nothing
+  never changes what cuts it. An elliptical corner does, and one in a skew: their ends bend to less
+  than that while the corner is still longer than a pixel.
+- A corner under a sixteenth of a pixel across is held square whatever its length. A clip squeezed to
+  a line, a card turned to its edge, is then no wider than its box.
+- The corners are parted along one axis, and the two of each side along the other, where the radii of
+  a side always fit. The first axis is the one along which the corners do not reach past each other.
 
 How far each is from the area at worst, in levels of 255, over 24 000 places and turns a row for the
 slot, against a mask's 64 samples:
@@ -120,7 +126,7 @@ Three shapes take a mask, since there the slot is far from the area and not only
   or a card turned nearly edge on.
 - **A square corner whose sides lean** to within 78 degrees of each other: the area two such sides
   leave of a pixel is not the product of what each leaves.
-- **Two opposite corners that reach past each other** on both axes, so that no line parts the four
+- **Opposite corners that reach past each other** on both axes, so that no line parts the four
   corners.
 
 A mask holds no coordinate past `GPU_CLIP_LIMIT` (2^20) and refuses the frame, which a card that
@@ -157,7 +163,7 @@ A path made as a rounded shape is read as one only where a mask could hold it to
 
 - `a_draw_of_any_kind_is_cut_at_the_contour_of_a_rounded_clip`
   (`crates/flui-engine/src/painter/tests/rounded_clip.rs`) reads back nine kinds of draws under
-  four clips, at rest and turned, against their contours, and counts the masks.
+  five clips, at rest and turned, against their contours, and counts the masks.
 - `a_chain_is_cut_by_what_its_draws_carry` (`crates/flui-engine/src/record/state_stack.rs`) holds
   the table above, in every order of links, and that a draw under `Slot` carries one;
   `a_rounded_clip_installs_the_slot_of_its_shape` holds which shapes have a slot.
@@ -167,10 +173,13 @@ A path made as a rounded shape is read as one only where a mask could hold it to
   the coverage with the area: along a side at seven angles and scales, at corners of each kind in
   the table and at two squeezed to a pixel, and at widths under a pixel.
   `a_rounded_clip_of_any_size_cuts_where_its_corners_are` holds a card of 1.2 million pixels, one
-  zoomed to twenty million and one that grows from nothing.
+  zoomed to twenty million and one that grows from nothing, and
+  `a_rounded_clip_squeezed_to_a_line_leaves_nothing_beside_it` one turned to its edge.
   `a_rounded_clip_far_from_the_origin_cuts_where_it_stands` compares a clip at 10^6, 10^7 and 10^9
   pixels with the same one near the origin.
   `coverage_blend_reads_back_as_specified` blends through the slot and through a mask to one value.
+- `an_unclipped_run_beside_a_clipped_one_takes_the_pipeline_without_a_clip` counts the pipelines of
+  the ordered pass.
 - `run_clip` asserts in debug builds that each draw of a run it leaves to the slot carries one
   (`DrawSegment::draws_carry_a_slot`), so every readback of the engine checks it.
 
