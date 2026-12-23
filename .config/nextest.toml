@@ -101,10 +101,10 @@ setup = 'build-hot-reload-fixture'
 # their tail. The serial `gpu-readback` chain off Linux (below) follows at 90:
 # it is a critical path of its own if it starts late.
 #
-# Budget: 300 s slow, killed after 20 min. Measured on CI's 4-core runner:
-# 64-265 s for a trybuild suite and ~180 s for each template build, varying
-# run to run with cache state -- a 4-minute global killed both template tests
-# once.
+# Budget: 300 s slow, a template build killed after 20 min and a trybuild suite after 30. On CI's
+# 4-core runner a template build takes ~180 s. The suites of one shard build into one directory and
+# wait for each other, so each takes about as long as its shard: 400-810 s with a cache entry
+# (2026-12-23), over 930 s without one (`facade`, which the job's own limit then cut off).
 #
 # One member gets a longer budget, set ahead of the groups (a setting comes
 # from the first override that matches and sets it) and setting no group:
@@ -177,7 +177,7 @@ test-group = 'live-acceptance-app'
 
 [[profile.default.overrides]]
 filter = 'binary_id(flui-engine::compile_fail) | binary_id(flui-rendering::compile_fail) | binary_id(flui-interaction::compile_fail) | binary_id(flui-platform::compile_fail) | binary_id(flui-widgets::routable_ui) | binary_id(flui-widgets::nested_scroll_ui) | binary_id(flui-testing::scenario_ui) | binary_id(flui::thread_boundary_ui) | (binary_id(flui-painting::painting_it) & test(=compile_fail::trybuild_ui)) | test(=trybuild_ui::ui_tests)'
-slow-timeout = { period = "300s", terminate-after = 4 }
+slow-timeout = { period = "300s", terminate-after = 6 }
 priority = 100
 test-group = 'trybuild'
 

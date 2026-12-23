@@ -18,9 +18,10 @@ mod arguments;
 pub mod schema;
 mod text;
 
+pub(crate) use arguments::COVERED_BY;
+#[cfg(all(feature = "mcp", any(unix, windows)))]
+pub(crate) use arguments::PLACES;
 pub use arguments::{Arguments, qualify_refusal};
-#[cfg(feature = "mcp")]
-pub(crate) use arguments::{COVERED_BY, PLACES};
 use schema::Shape;
 
 /// One method of the table.

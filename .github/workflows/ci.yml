@@ -1148,12 +1148,16 @@ jobs:
   # the `trybuild` group's filter in .config/nextest.toml: a suite added there
   # goes into one of them. The `view` shard also runs flui-native's compiler
   # guards, which need a build of flui-native it has room for.
+  #
+  # The limit is that of a shard with no cache entry, which GitHub evicts often:
+  # `facade` then needs over 30 minutes. A job cut off saves no entry either, so
+  # a limit under that keeps the shard cold in every run after it.
   test-trybuild:
     name: test-trybuild (${{ matrix.shard }})
     needs: [checks, plan]
     if: needs.plan.outputs.lane == 'full'
     runs-on: ubuntu-26.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
