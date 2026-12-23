@@ -1579,7 +1579,8 @@ jobs:
         # `flui/testing` compiles the book's chapters that run through Tester, and
         # the catalogs compile the theme chapter and the facade's Material-gated half
         # (src/book.rs).
-        run: cargo test --workspace --locked --doc --features flui/testing,flui/material,flui/cupertino
+        # The facade comes first in the workspace, and its failure would hide every package's after it.
+        run: cargo test --workspace --locked --doc --no-fail-fast --features flui/testing,flui/material,flui/cupertino
 
   # ─────────────────────────────────────────────────────────────────────────
   # miri checks selected ownership and containment contracts without a GPU:
