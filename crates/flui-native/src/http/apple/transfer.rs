@@ -55,8 +55,8 @@ pub(super) enum Reached {
     #[default]
     Nothing,
     /// The response's head arrived, whether or not the session handed it
-    /// over: it holds back the head of a response without a type until it
-    /// has sniffed enough of the body.
+    /// over: a response whose connection ended inside its body can end its
+    /// task with no response, after the head's bytes came.
     Head,
 }
 
