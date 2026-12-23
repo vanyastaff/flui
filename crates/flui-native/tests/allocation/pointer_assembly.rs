@@ -1,14 +1,9 @@
 //! Pointer assembly allocates nothing per event once its contacts are open.
-//!
-//! The counting `#[global_allocator]` is process-wide, which is why this file is
-//! a test target of its own rather than a module of `tests/main.rs`. Counters
-//! are per-thread, so libtest's harness thread cannot add to the measured
-//! window.
 
 use std::hint::black_box;
 
 use flui_foundation::geometry::DevicePixelRatio;
-use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
+use flui_foundation::testing::heap::HeapCounts;
 use flui_native::input::assembly::{
     ContactRegistry, GestureComponent, GestureDelta, GesturePhase, GestureReading, MoveBatch,
     NativeClock, NativeContact, NativeReading, ReadingAction, ReadingTime, decode, framed,
@@ -21,9 +16,6 @@ const TWO: DevicePixelRatio = match DevicePixelRatio::try_new(2.0) {
     Some(ratio) => ratio,
     None => panic!("BUG: 2 is a ratio a screen can have"),
 };
-
-#[global_allocator]
-static ALLOCATOR: CountingAllocator = CountingAllocator;
 
 fn allocations(run: impl FnOnce()) -> u64 {
     HeapCounts::during(run).0.allocations

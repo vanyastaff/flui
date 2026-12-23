@@ -127,3 +127,6 @@ mod area_imports;
 
 #[path = "window_icon.rs"]
 mod window_icon;
+
+#[path = "stored_version.rs"]
+mod stored_version;

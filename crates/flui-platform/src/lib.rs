@@ -194,7 +194,7 @@ pub use preferences::{
 };
 pub use storage::{
     AppDataDir, CopiedAside, InvalidAppDataDir, Storage, StorageError, StorageFuture, StorageName,
-    Stored, StoredVersion, WriteMode,
+    Stored, StoredVersion, StoredVersionBuilder, WriteMode,
 };
 pub use system_chrome::{PlatformSystemChrome, SystemUiOverlayStyle};
 pub use system_failure::{BrowserException, SystemFailure};

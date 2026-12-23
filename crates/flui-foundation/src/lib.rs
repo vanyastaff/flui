@@ -175,6 +175,9 @@ mod epoch;
 // the raster boundary — see the module doc for why it exists as its own
 // builder-constructed type instead of positional constructor arguments.
 mod debug_overlays;
+// Syncing files and names to the disk, with Apple's refusal on network shares handled once.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod durable;
 mod frame_stamp;
 mod gpu_fault;
 mod gpu_frame_time;

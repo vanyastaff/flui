@@ -1,14 +1,16 @@
 //! [`FileStore`]: one file per name, replaced atomically.
 
 use std::fs::{self, File, OpenOptions, TryLockError};
-use std::io::{ErrorKind, Read, Write};
+use std::io::{self, ErrorKind, Read, Write};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use flui_foundation::durable::{sync_file, sync_folder};
+use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::{
-    CopiedAside, StorageError, StorageName, Stored, StoredVersion, Unsupported, UnsupportedReason,
-    WriteMode,
+    CopiedAside, StorageError, StorageName, Stored, StoredVersion, StoredVersionBuilder,
+    Unsupported, UnsupportedReason, WriteMode,
 };
 
 use super::DataDirs;
@@ -33,10 +35,45 @@ const STAGED_PREFIX: &str = ".flui-staged-";
 /// hold `.`, so no value is ever named like a copy.
 const COPY_INFIX: &str = ".corrupt-";
 
-/// How old a staged file must be before a based write sweeps it away as the
-/// leftover of a killed writer. A live write keeps its file younger than
-/// this: it writes, flushes and renames in one call.
+/// How old a staged file no writer holds locked must be before a sweep removes
+/// it as the leftover of a killed one. A live writer lets go of its lock only
+/// for the moment before it takes it and the one before the rename; where the
+/// file system has no locks, the age alone tells a leftover.
 const STALE_STAGED_AGE: Duration = Duration::from_secs(60);
+
+/// How much of a value is in memory at once while it is compared or copied.
+const PIECE: usize = 64 * 1024;
+
+/// One of the store's two directories.
+#[derive(Debug)]
+struct Root {
+    dir: PathBuf,
+    /// When a write of this store next sweeps `dir` of killed writers' files;
+    /// `None` once a sweep left none. Calls come from any thread.
+    sweep_from: CrossThreadMutex<Option<Instant>>,
+}
+
+impl Root {
+    fn new(dir: PathBuf) -> Self {
+        Self {
+            dir,
+            sweep_from: CrossThreadMutex::new(Some(Instant::now())),
+        }
+    }
+
+    /// Before a write into `dir`, whatever its mode, remove what killed writers
+    /// left there. The store's first write does, and one more each
+    /// [`STALE_STAGED_AGE`] while a staged file is still there that may be a
+    /// leftover: any other write costs no listing of the directory. A writer
+    /// killed later is swept up after by the next process.
+    fn sweep_if_due(&self) {
+        let now = Instant::now();
+        let due = self.sweep_from.lock().take_if(|from| *from <= now);
+        if due.is_some() && !sweep_staged_files(&self.dir) {
+            *self.sweep_from.lock() = Some(now + STALE_STAGED_AGE);
+        }
+    }
+}
 
 /// A store of named byte values, one file each, under the two roots of a
 /// [`DataDirs`].
@@ -50,8 +87,8 @@ const STALE_STAGED_AGE: Duration = Duration::from_secs(60);
 /// based on a version holds the root's lock while it compares and replaces;
 /// [`WriteMode::Replace`] takes no lock, and the last writer wins.
 pub struct FileStore {
-    roaming: PathBuf,
-    local: PathBuf,
+    roaming: Root,
+    local: Root,
     /// Called at each step of a write; a test interrupts or pauses the write
     /// there.
     #[cfg(test)]
@@ -68,8 +105,8 @@ impl FileStore {
     pub fn new(dirs: DataDirs) -> Self {
         let DataDirs { roaming, local } = dirs;
         Self {
-            roaming,
-            local: local.join(MACHINE_LOCAL_DIR),
+            roaming: Root::new(roaming),
+            local: Root::new(local.join(MACHINE_LOCAL_DIR)),
             #[cfg(test)]
             step_hook: None,
         }
@@ -90,56 +127,21 @@ impl FileStore {
     /// process holds the file; [`StorageError::Inaccessible`] when it cannot
     /// be read (no permission, a directory in its place).
     pub fn read(&self, name: &StorageName, limit: u64) -> Result<Stored, StorageError> {
-        let target = self.path_of(name);
-        let mut options = OpenOptions::new();
-        options.read(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt as _;
-            options.custom_flags(libc::O_NONBLOCK);
-        }
-        let file = match options.open(&target) {
-            Ok(file) => file,
-            Err(error) if error.kind() == ErrorKind::NotFound => {
-                return Ok(Stored {
-                    bytes: None,
-                    version: StoredVersion::ABSENT,
-                });
-            }
-            // On Windows, opening a directory without `FILE_FLAG_BACKUP_SEMANTICS`
-            // fails with `PermissionDenied`; distinguish a directory in place of
-            // the file from an actual permission failure.
-            Err(error)
-                if error.kind() == ErrorKind::PermissionDenied
-                    && fs::metadata(&target).is_ok_and(|m| m.is_dir()) =>
-            {
-                return Err(StorageError::Inaccessible {
-                    kind: ErrorKind::IsADirectory,
-                });
-            }
-            Err(error) => return Err(storage_error(&error)),
+        let target = self.root_of(name).dir.join(name.as_str());
+        let Some((value, len)) = open_value(&target)? else {
+            return Ok(Stored {
+                bytes: None,
+                version: StoredVersion::ABSENT,
+            });
         };
-        let metadata = file.metadata().map_err(|error| storage_error(&error))?;
-        if metadata.is_dir() {
-            return Err(StorageError::Inaccessible {
-                kind: ErrorKind::IsADirectory,
-            });
-        }
-        if !metadata.is_file() {
-            return Err(StorageError::Inaccessible {
-                kind: ErrorKind::InvalidInput,
-            });
-        }
-        if metadata.len() > limit {
-            return Err(StorageError::TooLarge {
-                len: metadata.len(),
-                limit,
-            });
+        if len > limit {
+            return Err(StorageError::TooLarge { len, limit });
         }
         // The file may have grown since its length was read: read one byte
         // past the limit at most, never the whole file.
-        let mut bytes = Vec::with_capacity(usize::try_from(metadata.len()).unwrap_or(0));
-        file.take(limit.saturating_add(1))
+        let mut bytes = Vec::with_capacity(usize::try_from(len).unwrap_or(0));
+        value
+            .take(limit.saturating_add(1))
             .read_to_end(&mut bytes)
             .map_err(|error| storage_error(&error))?;
         let len = u64::try_from(bytes.len()).expect("BUG: a byte length fits in u64");
@@ -181,15 +183,16 @@ impl FileStore {
         mode: WriteMode,
     ) -> Result<StoredVersion, StorageError> {
         let root = self.root_of(name);
+        create_owner_only_dirs(&root.dir).map_err(|error| storage_error(&error))?;
+        root.sweep_if_due();
+        let root = &root.dir;
         let target = root.join(name.as_str());
-        create_owner_only_dirs(root).map_err(|error| storage_error(&error))?;
 
         // Held until this function returns: past the rename.
         let _lock = match mode {
             WriteMode::Replace => None,
             WriteMode::IfUnchanged(base) => {
                 let lock = lock_root(root)?;
-                sweep_stale_staged_files(root);
                 if !holds_version(&target, base)? {
                     return Err(StorageError::Conflict);
                 }
@@ -203,13 +206,7 @@ impl FileStore {
             return Err(StorageError::Cancelled);
         }
 
-        let staged = tempfile::Builder::new()
-            .prefix(STAGED_PREFIX)
-            // `std` opens the file: it takes paths past 260 characters on
-            // Windows, and marks nothing temporary on the file that becomes
-            // the value.
-            .make_in(root, create_owner_only)
-            .map_err(|error| storage_error(&error))?;
+        let staged = stage(root).map_err(|error| storage_error(&error))?;
         if self.reach(Step::Staged).is_break() {
             return Err(interrupted(staged.into_temp_path()));
         }
@@ -224,7 +221,7 @@ impl FileStore {
         staged
             .as_file()
             .write_all(tail)
-            .and_then(|()| staged.as_file().sync_all())
+            .and_then(|()| sync_file(staged.as_file()))
             .map_err(|error| storage_error(&error))?;
         if self.reach(Step::Flushed).is_break() {
             return Err(interrupted(staged.into_temp_path()));
@@ -238,7 +235,7 @@ impl FileStore {
         // refused.
         fs::rename(&staged, &target).map_err(|error| replace_error(&error, &target))?;
         staged.disable_cleanup(true);
-        sync_directory(root);
+        sync_folder(root);
         if self.reach(Step::Replaced).is_break() {
             return Err(StorageError::Cancelled);
         }
@@ -249,10 +246,12 @@ impl FileStore {
     /// `<name>.corrupt-<n>` beside it, counting `n` from 1, and leave `name`
     /// as it is.
     ///
-    /// The copy's file is claimed with an exclusive create, so two copies,
-    /// from this process or another, never share it; it is flushed to the
-    /// disk before this returns. The value is read whole once, so the
-    /// returned version is the version of exactly the bytes copied.
+    /// The copy is staged as a write's bytes are, and takes a name it claimed
+    /// with an exclusive create: two copies, from this process or another, never
+    /// share one, and a copy cut short never has one. It is flushed to the disk
+    /// before this returns. The value is read once, a piece at a time, so one of
+    /// any length takes little memory and the returned version is the version of
+    /// exactly the bytes copied.
     ///
     /// # Errors
     ///
@@ -261,45 +260,39 @@ impl FileStore {
     /// [`StorageError::Inaccessible`] as for [`read`](Self::read) and
     /// [`write`](Self::write). A copy that fails leaves no file behind.
     pub fn copy_aside(&self, name: &StorageName) -> Result<CopiedAside, StorageError> {
-        let root = self.root_of(name);
-        let bytes = match fs::read(root.join(name.as_str())) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == ErrorKind::NotFound => {
-                return Err(StorageError::NotFound);
-            }
-            Err(error) => return Err(storage_error(&error)),
-        };
-        let (kept_as, mut file) = claim_copy(root, name)?;
-        let written = file
-            .write_all(&bytes)
-            .and_then(|()| file.sync_all())
-            .map_err(|error| storage_error(&error));
-        drop(file);
-        if let Err(error) = written {
-            if let Err(removal) = fs::remove_file(root.join(&kept_as)) {
+        let root = &self.root_of(name).dir;
+        let (value, len) = open_value(&root.join(name.as_str()))?.ok_or(StorageError::NotFound)?;
+        let staged = stage(root).map_err(|error| storage_error(&error))?;
+        // A value that grows meanwhile is copied to the length it had: the
+        // copy's version is then no longer the stored one, and a write based
+        // on it is refused.
+        let version = read_pieces(value.take(len), |piece| staged.as_file().write_all(piece))
+            .and_then(|version| sync_file(staged.as_file()).map(|()| version))
+            .map_err(|error| storage_error(&error))?;
+        if self.reach(Step::Flushed).is_break() {
+            return Err(interrupted(staged.into_temp_path()));
+        }
+        let mut staged = staged.into_temp_path();
+        let kept_as = claim_copy(root, name)?;
+        let kept = root.join(&kept_as);
+        if let Err(error) = fs::rename(&staged, &kept) {
+            if let Err(removal) = fs::remove_file(&kept) {
                 tracing::debug!(%removal, kept_as, "removing a failed copy failed");
             }
-            return Err(error);
+            return Err(replace_error(&error, &kept));
         }
-        sync_directory(root);
-        Ok(CopiedAside {
-            kept_as,
-            version: StoredVersion::of_bytes(&bytes),
-        })
+        staged.disable_cleanup(true);
+        sync_folder(root);
+        Ok(CopiedAside { kept_as, version })
     }
 
     /// The root `name` lives under.
-    fn root_of(&self, name: &StorageName) -> &Path {
+    fn root_of(&self, name: &StorageName) -> &Root {
         if name.is_machine_local() {
             &self.local
         } else {
             &self.roaming
         }
-    }
-
-    /// The file holding `name`'s value.
-    fn path_of(&self, name: &StorageName) -> PathBuf {
-        self.root_of(name).join(name.as_str())
     }
 
     #[cfg(not(test))]
@@ -343,13 +336,29 @@ fn lock_root(root: &Path) -> Result<File, StorageError> {
     }
 }
 
-/// Create the first free `<name>.corrupt-<n>` in `root`, exclusively; its
-/// file name and the open file.
-fn claim_copy(root: &Path, name: &StorageName) -> Result<(String, File), StorageError> {
+/// Create a uniquely named file in `root` to stage a write in, removed when it
+/// is dropped, and locked where the file system can: whatever its age, a sweep
+/// leaves a file its writer still holds.
+fn stage(root: &Path) -> io::Result<tempfile::NamedTempFile> {
+    let staged = tempfile::Builder::new()
+        .prefix(STAGED_PREFIX)
+        // `std` opens the file: it takes paths past 260 characters on
+        // Windows, and marks nothing temporary on the file that becomes
+        // the value.
+        .make_in(root, create_owner_only)?;
+    if let Err(error) = staged.as_file().try_lock() {
+        tracing::debug!(%error, "a staged file is not locked: its age alone keeps it from a sweep");
+    }
+    Ok(staged)
+}
+
+/// Claim the first free `<name>.corrupt-<n>` in `root` with an empty file made
+/// exclusively; its file name.
+fn claim_copy(root: &Path, name: &StorageName) -> Result<String, StorageError> {
     for n in 1_u64.. {
         let kept_as = format!("{}{COPY_INFIX}{n}", name.as_str());
         match create_owner_only(&root.join(&kept_as)) {
-            Ok(file) => return Ok((kept_as, file)),
+            Ok(_claimed) => return Ok(kept_as),
             Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
             Err(error) => return Err(storage_error(&error)),
         }
@@ -357,42 +366,92 @@ fn claim_copy(root: &Path, name: &StorageName) -> Result<(String, File), Storage
     unreachable!("BUG: a root holds fewer than 2^64 copies of one value")
 }
 
+/// Open the value at `target`; the file and its length, or `None` where
+/// nothing is stored. A pipe or a device in the value's place is refused
+/// without waiting for whoever would fill it, and so is a directory.
+fn open_value(target: &Path) -> Result<Option<(File, u64)>, StorageError> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let file = match options.open(target) {
+        Ok(file) => file,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        // On Windows, opening a directory without `FILE_FLAG_BACKUP_SEMANTICS`
+        // fails with `PermissionDenied`; distinguish a directory in place of
+        // the file from an actual permission failure.
+        Err(error)
+            if error.kind() == ErrorKind::PermissionDenied
+                && fs::metadata(target).is_ok_and(|m| m.is_dir()) =>
+        {
+            return Err(StorageError::Inaccessible {
+                kind: ErrorKind::IsADirectory,
+            });
+        }
+        Err(error) => return Err(storage_error(&error)),
+    };
+    let metadata = file.metadata().map_err(|error| storage_error(&error))?;
+    if metadata.is_dir() {
+        return Err(StorageError::Inaccessible {
+            kind: ErrorKind::IsADirectory,
+        });
+    }
+    if !metadata.is_file() {
+        return Err(StorageError::Inaccessible {
+            kind: ErrorKind::InvalidInput,
+        });
+    }
+    Ok(Some((file, metadata.len())))
+}
+
+/// Read `value` to its end a piece at a time, so one of any length takes no
+/// more memory than [`PIECE`], and hand each piece to `take`; the version of
+/// the bytes read.
+fn read_pieces(
+    mut value: impl Read,
+    mut take: impl FnMut(&[u8]) -> io::Result<()>,
+) -> io::Result<StoredVersion> {
+    let mut version = StoredVersionBuilder::default();
+    let mut piece = vec![0; PIECE];
+    loop {
+        match value.read(&mut piece) {
+            Ok(0) => return Ok(version.finish()),
+            Ok(len) => {
+                version.push(&piece[..len]);
+                take(&piece[..len])?;
+            }
+            Err(error) if error.kind() == ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+}
+
 /// Whether `target` holds the value `base` names. The lengths are compared
 /// first, so a value of another length, however long, is never read; one of
 /// the same length is read and hashed, never past that length.
 fn holds_version(target: &Path, base: StoredVersion) -> Result<bool, StorageError> {
-    let file = match File::open(target) {
-        Ok(file) => file,
-        Err(error) if error.kind() == ErrorKind::NotFound => {
-            return Ok(base == StoredVersion::ABSENT);
-        }
-        Err(error) => return Err(storage_error(&error)),
+    let Some((value, len)) = open_value(target)? else {
+        return Ok(base == StoredVersion::ABSENT);
     };
-    let len = file
-        .metadata()
-        .map_err(|error| storage_error(&error))?
-        .len();
-    let Some(base_len) = base.byte_len() else {
-        return Ok(false);
-    };
-    if len != base_len {
+    if base.byte_len() != Some(len) {
         return Ok(false);
     }
-    let mut bytes = Vec::with_capacity(usize::try_from(len).unwrap_or(0));
-    file.take(len.saturating_add(1))
-        .read_to_end(&mut bytes)
+    let stored = read_pieces(value.take(len.saturating_add(1)), |_| Ok(()))
         .map_err(|error| storage_error(&error))?;
-    Ok(StoredVersion::of_bytes(&bytes) == base)
+    Ok(stored == base)
 }
 
-/// Remove files this store staged in `root` that are older than
-/// [`STALE_STAGED_AGE`]: the leftovers of writers killed before their rename.
-/// Called under the root's lock; a file that cannot be inspected or removed
-/// is left for a later sweep.
-fn sweep_stale_staged_files(root: &Path) {
+/// Remove files staged in `root` whose writer was killed before its rename.
+/// Returns whether none is left: a live writer's, one too young to tell, and
+/// one that cannot be inspected or removed are for a later sweep.
+fn sweep_staged_files(root: &Path) -> bool {
     let Ok(entries) = fs::read_dir(root) else {
-        return;
+        return false;
     };
+    let mut none_left = true;
     for entry in entries.filter_map(Result::ok) {
         if !entry
             .file_name()
@@ -401,24 +460,35 @@ fn sweep_stale_staged_files(root: &Path) {
         {
             continue;
         }
-        let stale = entry.metadata().is_ok_and(|metadata| {
-            metadata.is_file()
-                && metadata
-                    .modified()
-                    .ok()
-                    .and_then(|modified| modified.elapsed().ok())
-                    .is_some_and(|age| age > STALE_STAGED_AGE)
-        });
-        if stale && let Err(error) = fs::remove_file(entry.path()) {
-            tracing::debug!(%error, path = %entry.path().display(), "removing a stale staged file failed");
+        if let Err(error) = remove_leftover(&entry.path()) {
+            none_left = false;
+            tracing::debug!(%error, path = %entry.path().display(), "a staged file is left for a later sweep");
         }
+    }
+    none_left
+}
+
+/// Remove the staged file at `path` unless its writer may still rename it.
+fn remove_leftover(path: &Path) -> io::Result<()> {
+    let file = File::options().read(true).write(true).open(path)?;
+    // Held until the file is gone. An error other than a holder's lock is a
+    // file system without locks, where the age decides.
+    if let Err(TryLockError::WouldBlock) = file.try_lock() {
+        return Err(ErrorKind::ResourceBusy.into());
+    }
+    let age = file.metadata()?.modified()?.elapsed();
+    // A time in the future is no age.
+    if age.is_ok_and(|age| age > STALE_STAGED_AGE) {
+        fs::remove_file(path)
+    } else {
+        Err(ErrorKind::ResourceBusy.into())
     }
 }
 
 /// Create `path`, which must not exist, for writing; on Unix readable and
 /// writable by its owner only, whatever the umask, as a value or a copy of
 /// one is the user's data.
-fn create_owner_only(path: &Path) -> std::io::Result<File> {
+fn create_owner_only(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -427,27 +497,21 @@ fn create_owner_only(path: &Path) -> std::io::Result<File> {
 }
 
 /// Create `root` and every missing directory above it; on Unix each one it
-/// creates is reachable by its owner only, whatever the umask. Directories
-/// that exist keep their permissions.
-fn create_owner_only_dirs(root: &Path) -> std::io::Result<()> {
+/// creates is reachable by its owner only, whatever the umask, and its name is
+/// synced: a value that outlasts a power loss is reached through it.
+/// Directories that exist keep their permissions.
+fn create_owner_only_dirs(root: &Path) -> io::Result<()> {
+    let missing = root.ancestors().take_while(|folder| !folder.exists());
+    let missing: Vec<&Path> = missing.collect();
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(root)
-}
-
-/// Make the rename itself durable where the file system needs the
-/// directory flushed for it. The value is already replaced: a failure here
-/// only weakens durability against power loss, so it is logged, not
-/// reported.
-fn sync_directory(root: &Path) {
-    #[cfg(unix)]
-    if let Err(error) = File::open(root).and_then(|directory| directory.sync_all()) {
-        tracing::debug!(%error, root = %root.display(), "flushing the storage directory failed");
+    builder.create(root)?;
+    for above in missing.into_iter().filter_map(Path::parent) {
+        sync_folder(above);
     }
-    #[cfg(not(unix))]
-    let _ = root;
+    Ok(())
 }
 
 /// Leave the staged file where a killed process would leave it.
@@ -490,7 +554,7 @@ impl std::fmt::Debug for FileStore {
 mod tests {
     use std::ops::ControlFlow;
     use std::sync::mpsc;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use flui_platform::{StorageError, StorageName, StoredVersion, WriteMode};
 
@@ -517,41 +581,107 @@ mod tests {
             .collect()
     }
 
-    /// A writer killed before its rename leaves its staged file; a later
-    /// based write removes it once it is older than a live write could be,
-    /// and leaves a young staged file and another program's file alone.
-    #[test]
-    fn a_based_write_sweeps_stale_staged_files() {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let root = dirs_in(&dir).roaming;
-        for _ in 0..2 {
-            assert_eq!(
-                interrupted_at(&dir, Step::Flushed).write(&NOTES, NEW, WriteMode::Replace),
-                Err(StorageError::Cancelled)
-            );
-        }
-        let orphans = staged_files(&root);
-        assert_eq!(orphans.len(), 2, "both killed writers left a file");
+    /// Make `path` look written longer ago than a leftover has to be.
+    fn age(path: &std::path::Path) {
         let old = std::time::SystemTime::now() - STALE_STAGED_AGE - Duration::from_secs(5);
         std::fs::File::options()
             .write(true)
-            .open(&orphans[0])
+            .open(path)
             .and_then(|file| file.set_modified(old))
-            .expect("age the first orphan");
-        let foreign = root.join(".tmp-another-program");
-        std::fs::write(&foreign, b"theirs").expect("another program's file");
-        std::fs::File::options()
-            .write(true)
-            .open(&foreign)
-            .and_then(|file| file.set_modified(old))
-            .expect("age it too");
+            .expect("age the file");
+    }
 
-        FileStore::new(dirs_in(&dir))
-            .write(&NOTES, OLD, WriteMode::IfUnchanged(StoredVersion::ABSENT))
-            .expect("the based write lands");
+    /// A writer killed before its rename leaves its staged file. A store's
+    /// first write into a root, in either mode, removes one of a minute and
+    /// more, and leaves a younger one and another program's file alone; the
+    /// store sweeps again a minute later, and lists nothing in between nor once
+    /// a sweep left none.
+    #[test]
+    fn a_store_sweeps_stale_staged_files_until_none_is_left() {
+        for mode in [
+            WriteMode::Replace,
+            WriteMode::IfUnchanged(StoredVersion::ABSENT),
+        ] {
+            let dir = tempfile::tempdir().expect("temp dir");
+            let root = dirs_in(&dir).roaming;
+            for _ in 0..2 {
+                assert_eq!(
+                    interrupted_at(&dir, Step::Flushed).write(&NOTES, NEW, WriteMode::Replace),
+                    Err(StorageError::Cancelled)
+                );
+            }
+            let orphans = staged_files(&root);
+            assert_eq!(orphans.len(), 2, "both killed writers left a file");
+            age(&orphans[0]);
+            let foreign = root.join(".tmp-another-program");
+            std::fs::write(&foreign, b"theirs").expect("another program's file");
+            age(&foreign);
 
-        assert_eq!(staged_files(&root), vec![orphans[1].clone()]);
-        assert!(foreign.exists(), "another program's file is not swept");
+            let store = FileStore::new(dirs_in(&dir));
+            store.write(&NOTES, OLD, mode).expect("the write lands");
+
+            assert_eq!(staged_files(&root), vec![orphans[1].clone()], "{mode:?}");
+            assert!(foreign.exists(), "another program's file is not swept");
+
+            let write = |what: &str| {
+                store
+                    .write(&NOTES, NEW, WriteMode::Replace)
+                    .unwrap_or_else(|error| panic!("the write {what} lands: {error}"));
+                staged_files(&root).len()
+            };
+            age(&orphans[1]);
+            assert_eq!(write("right after"), 1, "a sweep a minute at most");
+            let next = store.roaming.sweep_from.lock().replace(Instant::now());
+            assert!(next.is_some_and(|next| next > Instant::now()));
+            assert_eq!(write("a minute later"), 0, "swept once it is old enough");
+            assert_eq!(*store.roaming.sweep_from.lock(), None, "none was left");
+            assert!(foreign.exists(), "another program's file is not swept");
+        }
+    }
+
+    /// A write whose disk is slow keeps its staged file for longer than a
+    /// leftover has to be old. The store of another process leaves it alone,
+    /// since its writer holds it locked, and the write lands.
+    #[test]
+    fn a_sweep_leaves_a_live_writers_staged_file() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let (dirs, root) = (dirs_in(&dir), dirs_in(&dir).roaming);
+        let slow = FileStore::new(dirs_in(&dir)).with_step_hook(move |step| {
+            if step == Step::Flushed {
+                let staged = staged_files(&root);
+                age(&staged[0]);
+                FileStore::new(dirs.clone())
+                    .write(&NOTES, OLD, WriteMode::Replace)
+                    .expect("another process writes meanwhile");
+                assert_eq!(staged_files(&root), staged, "the live writer's file");
+            }
+            ControlFlow::Continue(())
+        });
+        slow.write(&NOTES, NEW, WriteMode::Replace)
+            .expect("the slow write lands");
+        let stored = slow.read(&NOTES, 1024).expect("the value reads");
+        assert_eq!(stored.bytes.as_deref(), Some(NEW));
+    }
+
+    /// A process killed while it copies a value aside leaves no copy: a cut
+    /// one under a copy's name would be taken for the whole value.
+    #[test]
+    fn a_copy_cut_short_has_no_name() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let store = FileStore::new(dirs_in(&dir));
+        store
+            .write(&NOTES, OLD, WriteMode::Replace)
+            .expect("the value is stored");
+        assert_eq!(
+            interrupted_at(&dir, Step::Flushed).copy_aside(&NOTES),
+            Err(StorageError::Cancelled)
+        );
+        let root = dirs_in(&dir).roaming;
+        assert!(!root.join("notes.corrupt-1").exists());
+        let copied = store.copy_aside(&NOTES).expect("the next copy lands");
+        assert_eq!(copied.kept_as, "notes.corrupt-1");
+        let copy = std::fs::read(root.join(copied.kept_as)).expect("the copy reads");
+        assert_eq!(copy, OLD);
     }
 
     fn dirs_in(dir: &tempfile::TempDir) -> DataDirs {
