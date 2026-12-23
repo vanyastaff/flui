@@ -16,6 +16,8 @@ mod image_gain_map;
 #[cfg(feature = "decode")]
 mod image_hdr;
 #[cfg(feature = "decode")]
+mod image_orientation;
+#[cfg(feature = "decode")]
 mod image_png;
 #[cfg(feature = "decode")]
 mod image_profile;

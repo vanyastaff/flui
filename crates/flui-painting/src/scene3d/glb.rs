@@ -440,7 +440,7 @@ fn parse_embedded_images(
                     return Some(ktx);
                 }
                 #[cfg(feature = "decode")]
-                if let Ok(img) = Image::decode(slice) {
+                if let Ok(img) = Image::decode_as_stored(slice) {
                     return Some(img);
                 }
                 None

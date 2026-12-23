@@ -351,6 +351,8 @@ mod image_decode;
 mod image_gain_map;
 #[path = "image_hdr.rs"]
 mod image_hdr;
+#[path = "image_orientation.rs"]
+mod image_orientation;
 #[path = "image_placement.rs"]
 mod image_placement;
 #[path = "image_profile.rs"]
@@ -1886,6 +1888,41 @@ fn image_gain_map_contract() {
             (
                 "an_image_with_a_range_is_a_new_image_of_pixels",
                 image_gain_map::an_image_with_a_range_is_a_new_image_of_pixels,
+            ),
+        ],
+    );
+}
+
+/// An image decodes the way its Exif says to show it: its pixels, its size, a
+/// reduction and its gain map (ADR-0422 §7).
+#[test]
+fn image_orientation_contract() {
+    run_cases(
+        "image_orientation",
+        &[
+            (
+                "each_orientation_shows_its_pixels_in_place",
+                image_orientation::each_orientation_shows_its_pixels_in_place,
+            ),
+            (
+                "a_large_image_turns_whole",
+                image_orientation::a_large_image_turns_whole,
+            ),
+            (
+                "a_turned_image_reduces_to_the_size_it_is_shown_at",
+                image_orientation::a_turned_image_reduces_to_the_size_it_is_shown_at,
+            ),
+            (
+                "a_converted_image_turns_too",
+                image_orientation::a_converted_image_turns_too,
+            ),
+            (
+                "a_models_texture_stays_as_it_is_stored",
+                image_orientation::a_models_texture_stays_as_it_is_stored,
+            ),
+            (
+                "a_gain_map_turns_with_its_base",
+                image_orientation::a_gain_map_turns_with_its_base,
             ),
         ],
     );
