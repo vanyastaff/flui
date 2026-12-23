@@ -472,6 +472,7 @@ async fn browser_contrast_and_languages_reach_their_owner() {
             .preferences()
             .expect("observation")
     };
+    next_task().await.expect("the turn a new owner has");
     assert_eq!(sample().high_contrast(), Some(false));
     for (contrast, forced, expected) in [
         ("more", Some(false), Some(true)),
@@ -579,11 +580,16 @@ async fn a_quit_posted_before_a_second_loop_runs_reaches_the_first() {
     next_task().await.expect("first quit task");
     assert!(first.preferences().is_err(), "the first loop quit");
     assert_eq!(listener_count(), LISTENERS, "the first loop let go");
+    assert_eq!(
+        second_wakes.load(Ordering::SeqCst),
+        1,
+        "the turn a new owner has"
+    );
     set_reduced(true);
     next_task().await.expect("second wake task");
     assert_eq!(
         second_wakes.load(Ordering::SeqCst),
-        1,
+        2,
         "the second loop runs"
     );
     second.proxy().request_quit().expect("second quit");
