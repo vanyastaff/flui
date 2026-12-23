@@ -595,15 +595,15 @@ fn a_replay_of_a_capture_whose_pixels_the_driver_cannot_read_matches() {
         let count = Arc::clone(&asked);
         let agent = ScriptedAgent::start(
             &["window.list", "window.screenshot"],
-            Box::new(move |name, _| match name {
-                "window.list" => Reply::Result(json!({ "windows": ["w1"] })),
-                _ => {
-                    *count.lock() += 1;
-                    Reply::Result(json!({
-                        "source": "presented", "width": 2, "height": 2, "scale": 1.0,
-                        "blob": { "id": 1, "len": 16, "media": "application/octet-stream" },
-                    }))
+            Box::new(move |name, _| {
+                if name == "window.list" {
+                    return Reply::Result(json!({ "windows": ["w1"] }));
                 }
+                *count.lock() += 1;
+                Reply::Result(json!({
+                    "source": "presented", "width": 2, "height": 2, "scale": 1.0,
+                    "blob": { "id": 1, "len": 16, "media": "application/octet-stream" },
+                }))
             }),
         )
         .expect("the stand-in binds its endpoint");
