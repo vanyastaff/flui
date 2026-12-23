@@ -259,7 +259,7 @@ fn disposal_keeps_the_sample_until_reattach() {
         .owner_mut()
         .detach_render_subtrees(&[transform])
         .expect("the transform detaches");
-    run.owner_mut().adopt_render_child(boundary, transform);
+    flui_rendering::testing::append_child(run.owner_mut(), boundary, transform);
     run.owner_mut()
         .attach_render_subtrees(token)
         .expect("the transform reattaches");

@@ -1123,7 +1123,7 @@ mod tests {
         }
     }
 
-    // A mount queues every node once and leaves its queues that wide; a
+    // A frame that marks many nodes leaves its queues that wide; a
     // release gives the room back, keeps what is still queued, and waits for
     // a running phase to finish iterating.
     fn released_room_keeps_queued_work_and_waits_out_a_running_phase() {

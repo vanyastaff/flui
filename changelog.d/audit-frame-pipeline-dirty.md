@@ -8,8 +8,8 @@
 - **Layout ran children before their parents** (`flui-rendering`): render nodes mounted by
   elements (inserted parentless, then adopted) all had depth 0, so the layout queue's
   shallow-first order was mark order. A relayout boundary marked before its ancestor laid out
-  against stale constraints and again under the ancestor's new ones. `RenderTree::adopt_child`
-  and `drop_child` now derive the depth of the moved subtree, and each layout pass re-keys its
+  against stale constraints and again under the ancestor's new ones. Every edit of a child list
+  now derives the depth of the moved subtree, and each layout pass re-keys its
   queue from current depths.
 - **A layout mark made during paint went unnoticed** (`flui-rendering`): it is now logged,
   still applied next frame, and asserted against by `run_paint` in debug builds.

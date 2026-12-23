@@ -205,11 +205,10 @@ impl flui_rendering::traits::RenderBox for CountingLeaf {
     }
 }
 
-/// Nodes mounted the way elements mount them (inserted parentless, then
-/// adopted) carry their tree depth, so a relayout boundary marked before its
-/// ancestor still lays out after it, once, against the ancestor's new
-/// constraints.
-pub(crate) fn adopted_nodes_lay_out_parents_before_children() {
+/// Nodes inserted with no parent and then moved under one carry the depth of
+/// their place in the tree, so a relayout boundary marked before its ancestor
+/// still lays out after it, once, against the ancestor's new constraints.
+pub(crate) fn moved_nodes_lay_out_parents_before_children() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
@@ -225,9 +224,9 @@ pub(crate) fn adopted_nodes_lay_out_parents_before_children() {
     let a = owner.insert(Box::new(InsetParent(Arc::clone(&inset))) as BoxedRenderObject);
     let b = owner.insert(Box::new(InsetParent(no_inset())) as BoxedRenderObject);
     let c = owner.insert(Box::new(CountingLeaf(Arc::clone(&leaf_layouts))) as BoxedRenderObject);
-    owner.adopt_render_child(root, a);
-    owner.adopt_render_child(a, b);
-    owner.adopt_render_child(b, c);
+    flui_rendering::testing::append_child(&mut owner, root, a);
+    flui_rendering::testing::append_child(&mut owner, a, b);
+    flui_rendering::testing::append_child(&mut owner, b, c);
     let depths: Vec<_> = [root, a, b, c]
         .iter()
         .map(|&id| owner.render_tree().depth(id))
@@ -304,7 +303,7 @@ fn loose_chain(
 
     (0..depth).fold(root, |parent, _| {
         let column = owner.insert(Box::new(LooseColumn) as BoxedRenderObject);
-        owner.adopt_render_child(parent, column);
+        flui_rendering::testing::append_child(owner, parent, column);
         column
     })
 }
@@ -330,7 +329,7 @@ pub(crate) fn sibling_layout_marks_share_one_ancestor_walk() {
         .map(|_| {
             let leaf = owner
                 .insert(Box::new(CountingLeaf(Arc::clone(&leaf_layouts))) as BoxedRenderObject);
-            owner.adopt_render_child(host, leaf);
+            flui_rendering::testing::append_child(&mut owner, host, leaf);
             leaf
         })
         .collect();
@@ -381,7 +380,7 @@ pub(crate) fn a_moved_node_marks_its_new_ancestors() {
     let destination = loose_chain(&mut owner, root, 2);
     let moved = loose_chain(&mut owner, donor, 1);
     let leaf = owner.insert(Box::new(CountingLeaf(Arc::clone(&leaf_layouts))) as BoxedRenderObject);
-    owner.adopt_render_child(moved, leaf);
+    flui_rendering::testing::append_child(&mut owner, moved, leaf);
     owner.set_root_id(Some(root));
     owner.set_root_constraints(Some(BoxConstraints::loose(Size::new(100.0, 100.0))));
     owner.layout_pass().run_layout().expect("first layout");
@@ -429,7 +428,7 @@ pub(crate) fn a_relayout_acquires_only_the_nodes_it_reaches() {
     let root = owner.insert(Box::new(LooseColumn) as BoxedRenderObject);
     for _ in 0..BRANCHES {
         let branch = owner.insert(Box::new(LooseColumn) as BoxedRenderObject);
-        owner.adopt_render_child(root, branch);
+        flui_rendering::testing::append_child(&mut owner, root, branch);
         loose_chain(&mut owner, branch, DEPTH);
     }
     owner.set_root_id(Some(root));
