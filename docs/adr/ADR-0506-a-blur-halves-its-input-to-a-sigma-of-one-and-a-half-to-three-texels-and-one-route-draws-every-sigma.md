@@ -142,7 +142,8 @@ times its sigma.
 - Bad, because a blur of sigma 3.3 to 12 runs 4 or 6 render passes where it ran 2, and one of 26 to 66 runs 10 or 12
   where it ran 6 to 10. The passes past the first are a quarter of the frame and less. A tile-based GPU pays for each
   pass it loads and stores; no phone has been timed.
-- Bad, because each pass rounds to the format of its target: in an 8-bit target a blur of sigma 100 rounds 12 times.
+- Bad, because each pass rounds to the format of its target: in an 8-bit target a blur of sigma 100 rounds 12 times,
+  and a step at sigma 30, after 10 roundings, is drawn up to 2.5 codes off.
 - Bad, because the passes of one blur share few textures: each level has a size of its own, and the halving to it is
   read while the doubling from it is written. Seven panels of sigma 20 to 60 hold more than sixty. While a sigma
   animates or a panel changes its size the textures change with it, and those of the frame before are held until the
@@ -161,10 +162,12 @@ times its sigma.
   `a_sliding_blurs_passes_keep_their_sizes`, `a_reduced_result_is_read_where_a_doubling_would_read_it` and
   `a_blurs_reach_stays_inside_its_read_closure`; `record::backdrop_plan`:
   `a_blur_before_a_wide_one_stays_within_the_devices_textures`.
-- `flui-engine`, `tests::blur_filter`, against a plain `f64` convolution and within 2.5 codes: each tile mode at each
-  edge, on a layer and on a backdrop of even and odd size (`a_layers_blur_extends_its_content_at_its_edges`,
-  `a_backdrops_blur_extends_the_attachment_at_its_edges`), a rect under two unequal sigmas, a period longer than the
-  viewport, and a step at sigma 100 on 10; `an_animated_sigma_draws_one_width_across_each_halving` and
+- `flui-engine`, `tests::blur_filter`, against a plain `f64` convolution, within 0.6 of a code for the kernel's shape
+  and four deviations of what the passes' rounding adds (`drawn_within`: 2.6 codes after two passes, 4.4 after ten):
+  each tile mode at each edge, on a layer and on a backdrop of even and odd size
+  (`a_layers_blur_extends_its_content_at_its_edges`, `a_backdrops_blur_extends_the_attachment_at_its_edges`), a rect
+  under two unequal sigmas, a period longer than the viewport, and a step at sigma 100 on 10;
+  `an_animated_sigma_draws_one_width_across_each_halving` and
   `a_panel_sliding_over_still_content_draws_the_same_pixels`.
 - `flui-engine`, `sliding_panels_draw_into_the_textures_of_the_frame_before`: no texture is created while blurred
   panels slide inside the attachment.
@@ -229,6 +232,26 @@ times its sigma.
   | 32 | 3.33, 0.23 | 0.21, 0.25 | 0.91, 1.73 |
   | 64 | 3.29, 0.17 | 0.21, 0.24 | 1.02, 1.84 |
 
+- GPU time on Direct3D 12 at 1920 by 1080 in milliseconds, the three routes and then this one, the median of three
+  runs of 120 frames; `cards` are 24 panels, each with a backdrop blur of its own:
+
+  | Scene | Sigma | Intel UHD 770 | NVIDIA RTX 3070 Ti |
+  |---|---|---|---|
+  | the whole window | 2 | 8.9, 7.9 | 0.50, 0.28 |
+  | | 5 | 15.9, 3.1 | 0.76, 0.22 |
+  | | 10 | 27.5, 2.8 | 1.31, 0.21 |
+  | | 20 | 3.0, 2.7 | 0.22, 0.21 |
+  | | 40 | 3.1, 2.7 | 0.23, 0.21 |
+  | cards | 2 | 10.3, 6.1 | 0.98, 0.71 |
+  | | 5 | 18.4, 6.3 | 1.47, 0.91 |
+  | | 10 | 36.0, 7.1 | 2.44, 1.23 |
+  | | 20 | 13.1, 9.7 | 1.94, 1.66 |
+  | | 40 | 20.0, 12.5 | 2.50, 2.02 |
+
+  The discrete GPU lowers its clock between light frames, so its rows of the whole window are at one clock and those
+  of the cards at sigma 20 and 40 at close ones, each scene run alone. The passes a middle sigma gains cost the
+  processor: the 24 cards at sigma 10 take 146 render passes for 74, and 2.2 ms of encoding for 1.3 on the discrete
+  GPU's run, where the whole frame went from 4.1 ms to 3.8.
 - Revisit when a phone's timing shows the passes to cost more than the fetches they save. One enlargement by the cubic
   B-spline, four bilinear fetches a pixel (Sigg and Hadwiger), would replace every doubling: it is as smooth as the
   doublings, whose limit is that spline's family, at 4 fetches a pixel in place of 1.33 and `l - 1` passes fewer.

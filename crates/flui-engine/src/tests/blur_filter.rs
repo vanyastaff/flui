@@ -213,17 +213,23 @@ mod gpu_tests {
                 }
             }
             assert!(
-                worst.0 <= DRAWN_WITHIN,
+                worst.0 <= drawn_within(f64::from(sigma_x.max(sigma_y))),
                 "sigma ({sigma_x}, {sigma_y}): {worst:?} is the largest miss, its pixel and channel"
             );
         }
     }
 
-    /// How far a drawn channel may lie from the exact Gaussian, in 8-bit
-    /// levels: each pass rounds its texels to 8 bits, and the shape of the
-    /// drawn kernel differs from a Gaussian's by up to 0.6 of a level at the
-    /// edge between black and white, for every sigma from 2 on.
-    const DRAWN_WITHIN: f64 = 2.5;
+    /// How far a drawn channel may lie from the exact Gaussian of a blur whose
+    /// wider axis has this `sigma`, in 8-bit levels. The shape of the drawn
+    /// kernel differs from a Gaussian's by up to 0.6 of a level at the edge
+    /// between black and white, for every sigma from 2 on. Each pass, and the
+    /// composite after them, rounds its texels to 8 bits: an error spread evenly
+    /// over a level, of a deviation of its twelfth's root. The errors add up,
+    /// and four deviations of their sum is the most a device is allowed.
+    fn drawn_within(sigma: f64) -> f64 {
+        let passes = 2 * flui_painting::paint::BlurAxis::of(sigma).halvings() + 2;
+        0.6 + 4.0 * (f64::from(passes + 1) / 12.0).sqrt()
+    }
 
     #[test]
     fn blur_tile_modes_address_backdrop_and_foreground_edges_distinctly() {
@@ -493,7 +499,7 @@ mod gpu_tests {
                     .enumerate()
                     .filter_map(|(at, &drawn)| {
                         let expected = 255.0 * normal_cdf((at as f64 + 0.5 - edge) / sigma);
-                        ((f64::from(drawn) - expected).abs() > DRAWN_WITHIN)
+                        ((f64::from(drawn) - expected).abs() > drawn_within(sigma_x.max(sigma_y)))
                             .then_some((at, drawn, expected))
                     })
                     .take(8)
@@ -630,8 +636,12 @@ mod gpu_tests {
     }
 
     /// The largest miss of `drawn` from `expected`, with its position, or
-    /// `None` where every pixel lies within [`DRAWN_WITHIN`].
-    fn worst_miss(drawn: &[u8], expected: impl Fn(i64) -> f64) -> Option<(usize, u8, f64)> {
+    /// `None` where every pixel lies [`drawn_within`] a blur of `sigma`.
+    fn worst_miss(
+        drawn: &[u8],
+        sigma: f64,
+        expected: impl Fn(i64) -> f64,
+    ) -> Option<(usize, u8, f64)> {
         drawn
             .iter()
             .enumerate()
@@ -641,7 +651,9 @@ mod gpu_tests {
                     |(_, drawn, expected): &(usize, u8, f64)| (f64::from(*drawn) - expected).abs();
                 miss(a).total_cmp(&miss(b))
             })
-            .filter(|(_, drawn, expected)| (f64::from(*drawn) - expected).abs() > DRAWN_WITHIN)
+            .filter(|(_, drawn, expected)| {
+                (f64::from(*drawn) - expected).abs() > drawn_within(sigma)
+            })
     }
 
     /// A layer's blur extends its content at the content's own edges: content
@@ -684,7 +696,7 @@ mod gpu_tests {
                         // The frame's white ground shows where a `Decal` blur
                         // fades out.
                         let ground: Vec<f64> = vec![255.0; length];
-                        let miss = worst_miss(&red_line(&pixels, size, along, 16), |at| {
+                        let miss = worst_miss(&red_line(&pixels, size, along, 16), sigma, |at| {
                             let at = at - START;
                             let shade = gaussian::blurred(&shades, tile_mode, sigma, at);
                             let covered = gaussian::blurred(&ground, tile_mode, sigma, at);
@@ -739,7 +751,7 @@ mod gpu_tests {
                         let pixels = renderer
                             .render_layer_tree(&tree, size)
                             .expect("a blurred backdrop renders");
-                        let miss = worst_miss(&red_line(&pixels, size, along, 16), |at| {
+                        let miss = worst_miss(&red_line(&pixels, size, along, 16), sigma, |at| {
                             gaussian::blurred(&shades, tile_mode, sigma, at)
                         });
                         assert_eq!(
@@ -915,7 +927,7 @@ mod gpu_tests {
                 let pixels = renderer
                     .render_scene(&builder.build(), size)
                     .expect("a blur after a flooding matrix renders");
-                let miss = worst_miss(&red_line(&pixels, size, Across::X, 16), |at| {
+                let miss = worst_miss(&red_line(&pixels, size, Across::X, 16), sigma, |at| {
                     let content = [1.0; LENGTH];
                     let covered = gaussian::blurred(&content, TileMode::Decal, sigma, at - START);
                     255.0 * (1.0 - f64::midpoint(1.0, covered))
@@ -977,7 +989,7 @@ mod gpu_tests {
                     let pixels = renderer
                         .render_scene(&builder.build(), size)
                         .expect("a periodic blur renders");
-                    let miss = worst_miss(&red_line(&pixels, size, along, 32), |at| {
+                    let miss = worst_miss(&red_line(&pixels, size, along, 32), sigma, |at| {
                         let shade = gaussian::blurred(&shades, tile_mode, sigma, at - START);
                         if negated { 255.0 - shade } else { shade }
                     });
