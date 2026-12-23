@@ -25,7 +25,7 @@ use crate::{
         GpuResources,
         generation::{Generation, PageGeneration},
         image_range::ImageRangeBinding,
-        uniform_pool::DynamicUniformBinding,
+        uniform_pool::{DynamicUniformBinding, RingBlock},
     },
     shaders::keys::PipelineKey,
 };
@@ -387,7 +387,7 @@ impl GpuReplay {
             batch_clip_slots.push(slot);
         }
         // Build each distinct clip binding BEFORE the vertex/index buffers:
-        // `alloc_tess_clip` needs the resources borrow and every tessellated batch
+        // `alloc_block` needs the resources borrow and every tessellated batch
         // lands in one submit, so distinct clips keep distinct ring offsets while
         // batches sharing a clip reuse one uniform slice and one persistent bind group.
         let mut clip_bindings: smallvec::SmallVec<[DynamicUniformBinding; 2]> =
@@ -423,7 +423,8 @@ impl GpuReplay {
                     .clone();
                 clip_bindings.push(DynamicUniformBinding::identity(bg));
             } else {
-                let binding = resources.uniform_pool_mut().alloc_tess_clip(
+                let binding = resources.uniform_pool_mut().alloc_block(
+                    RingBlock::TessellatedClip,
                     uniform_bytes,
                     pipelines.shape_cache_mut().clip_bind_group_layout(),
                 );
@@ -813,7 +814,8 @@ impl GpuReplay {
                     .clone();
                 clip_bindings.push(DynamicUniformBinding::identity(bg));
             } else {
-                let binding = resources.uniform_pool_mut().alloc_tess_clip(
+                let binding = resources.uniform_pool_mut().alloc_block(
+                    RingBlock::TessellatedClip,
                     uniform_bytes,
                     pipelines.shape_cache_mut().clip_bind_group_layout(),
                 );

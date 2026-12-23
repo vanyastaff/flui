@@ -43,6 +43,7 @@ pub(crate) mod glyph_coverage;
 pub(crate) mod image_range;
 pub(crate) mod memory;
 pub(crate) mod mipmap;
+pub(crate) mod recency;
 pub(crate) mod sample_attachments;
 pub(crate) mod small_lru;
 pub(crate) mod texture_cache;

@@ -498,7 +498,7 @@ mod cases {
                 .accessibility()
                 .expect("a Linux window is accessible");
             let owner = SemanticsOwner::new(Rc::new(move |update: &TreeUpdate| {
-                accessibility.publish(update.clone());
+                accessibility.publish(update);
             }));
             let mut fixture = Self {
                 host,

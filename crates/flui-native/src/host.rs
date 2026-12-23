@@ -667,9 +667,7 @@ impl<O> Input<O> for Absent<position::Input> {
 }
 
 impl PlatformAccessibility for Absent<position::Accessibility> {
-    fn publish(&self, update: accesskit::TreeUpdate) {
-        drop(update);
-    }
+    fn publish(&self, _: &accesskit::TreeUpdate) {}
 
     fn is_active(&self) -> bool {
         false

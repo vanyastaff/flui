@@ -96,7 +96,7 @@ impl std::fmt::Debug for FakeAccessibility {
 }
 
 impl flui_semantics::platform::PlatformAccessibility for FakeAccessibility {
-    fn publish(&self, update: accesskit::TreeUpdate) {
+    fn publish(&self, update: &accesskit::TreeUpdate) {
         let mut state = self.state.borrow_mut();
         state.sent = state.sent.saturating_add(1);
         if update.tree.is_some() {

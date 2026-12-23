@@ -20,13 +20,13 @@
 //! fact). The report itself tells the composition root, which builds the
 //! whole tree before the service asks for a node: a reader that connects,
 //! waits for the screen to settle, reads it once and leaves, as
-//! `uiautomator dump` does, gets no second question in. The first question
+//! `uiautomator dump` does, gets no second question in. The bridge keeps
+//! that tree and applies what is published after it. The first question
 //! that reaches the adapter (a node provider call, a touch-exploration
-//! hover) runs its activation, which answers the retained tree and tells the
-//! root again, since the changes published after that tree reached an adapter
-//! that held nothing. When the report turns to none, the adapter goes back to
+//! hover) runs its activation, which answers the tree as it is and tells the
+//! root again. When the report turns to none, the adapter goes back to
 //! its first state, which holds no tree and drops every update, the bridge
-//! drops its retained tree, and the root is told, which stops building the
+//! keeps no tree, and the root is told, which stops building the
 //! tree until a service is reported again.
 //!
 //! A question while no service is enabled (Assist structure, the autofill
@@ -48,7 +48,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use accesskit::{ActivationHandler, TreeUpdate};
 use flui_foundation::sync::CrossThreadMutex;
 
-use crate::accessibility::bridge::{Action, Activation, BridgeShared};
+use crate::accessibility::bridge::{Action, Activation, BridgeShared, Held};
 use crate::owner::panic_boundary::{AfterPanic, os_entry};
 
 /// What the tree needs of an AccessKit adapter: its first state, which holds
@@ -61,18 +61,6 @@ pub(crate) trait ProvidedAdapter: Default + Send {
     /// Apply `update` while the adapter holds a tree; drop it otherwise. An
     /// adapter holding a placeholder takes only a whole tree.
     fn update_if_active(&mut self, update: TreeUpdate) -> Option<Self::Events>;
-}
-
-/// What the adapter holds, as its activation left it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Held {
-    /// Nothing: the adapter's first state.
-    Nothing,
-    /// The placeholder the adapter shows when its activation answered no
-    /// tree; only a whole tree replaces it.
-    Placeholder,
-    /// A tree that came from a whole tree.
-    Tree,
 }
 
 /// What the tree and its activation handler share on the one thread.
@@ -393,22 +381,23 @@ mod tests {
         .expect("the adapter is free")
     }
 
-    /// The last service stops: the adapter's tree and the bridge's retained
-    /// one are dropped, the root is told once, and nothing the owner posted
+    /// The last service stops: the adapter's tree is dropped and the bridge keeps
+    /// none, the root is told once, and nothing the owner posted
     /// before it heard is applied. A repeated report tells nobody.
     /// Red-check: let the stop only tell the root (the adapter keeps its
     /// tree and applies the update posted after the stop).
     #[test]
     fn the_last_service_stopping_ends_the_tree_and_tells_the_root_once() {
         let (tree, shared, heard) = heard_tree();
-        let _ = shared.publish(whole("Submit"));
+        let _ = shared.publish(&whole("Submit"));
         ask(&tree);
         assert!(shared.is_active() && holds_tree(&tree));
         assert!(matches!(tree.apply(whole("Count 1")), Ok(Some(()))));
 
         tree.services_changed(false);
         assert!(!holds_tree(&tree), "the adapter's tree is dropped");
-        assert!(shared.retained().is_none(), "the retained tree is dropped");
+        let _ = shared.publish(&whole("racing the stop"));
+        assert!(!shared.keeps_an_answer(), "no tree outlives the stop");
         assert!(!shared.is_active(), "a publish is posted no more");
         assert!(
             matches!(tree.apply(whole("Count 2")), Ok(None)),
@@ -463,7 +452,7 @@ mod tests {
         let heard: Heard = Arc::new(CrossThreadMutex::new(Vec::new()));
         let log = Arc::clone(&heard);
         shared.set_activation_listener(Arc::new(move |active| log.lock().push(active)));
-        let _ = shared.publish(whole("Submit"));
+        let _ = shared.publish(&whole("Submit"));
         let tree = ProvidedTree::<HeldTree>::new(Arc::clone(&shared));
 
         ask(&tree);
@@ -531,9 +520,9 @@ mod tests {
                 })
             });
             log.lock()
-                .push((reached, bridge.is_active(), bridge.retained().is_some()));
+                .push((reached, bridge.is_active(), bridge.keeps_an_answer()));
         }));
-        let _ = shared.publish(whole("Submit"));
+        let _ = shared.publish(&whole("Submit"));
         ask(&tree);
 
         tree.services_changed(false);
@@ -592,12 +581,12 @@ mod tests {
 
     /// A service enabled again asks again: the root is told, the activation
     /// answers no stale tree, and the whole tree the root then builds once
-    /// replaces the placeholder. Red-check: keep the retained tree at the
+    /// replaces the placeholder. Red-check: keep a tree published before the
     /// stop (the activation answers `Submit`).
     #[test]
     fn a_service_starting_again_gets_the_whole_tree_built_for_it() {
         let (tree, shared, heard) = heard_tree();
-        let _ = shared.publish(whole("Submit"));
+        let _ = shared.publish(&whole("Submit"));
         ask(&tree);
         tree.services_changed(false);
 
@@ -606,16 +595,17 @@ mod tests {
         assert_eq!(*heard.lock(), [true, true, false, true, true]);
         assert!(holds_tree(&tree) && shown(&tree).is_none(), "a placeholder");
 
-        let update = shared
-            .publish(whole("Count 0"))
+        let update = whole("Count 0");
+        let handed = shared
+            .publish(&update)
             .expect("a publish outside the activation is handed on");
-        assert!(matches!(tree.apply(update), Ok(Some(()))));
+        assert!(matches!(tree.apply(handed.take()), Ok(Some(()))));
         assert_eq!(tree.with(|provided| provided.adapter.applied), Ok(1));
     }
 
     /// A service that reads the screen once and leaves reads all of it: the
     /// root is told as the service is reported, before its first question,
-    /// and the tree published since is the answer. Red-check: tell the root
+    /// and the tree published since, with its changes, is the answer. Red-check: tell the root
     /// from the first question alone (the answer is a placeholder).
     #[test]
     fn a_service_that_asks_once_reads_the_tree_built_as_it_was_reported() {
@@ -623,12 +613,16 @@ mod tests {
         for _ in 0..2 {
             assert_eq!(heard.lock().last(), Some(&true), "told before the question");
             assert!(!holds_tree(&tree), "the report asks the adapter nothing");
-            let _ = shared.publish(whole("Count 1"));
+            assert!(
+                shared.publish(&whole("Count 1")).is_none(),
+                "kept, not posted"
+            );
+            assert!(shared.publish(&fragment("Count 2")).is_none());
             ask(&tree);
-            assert_eq!(shown(&tree).as_deref(), Some("Count 1"));
+            assert_eq!(shown(&tree).as_deref(), Some("Count 2"));
 
             tree.services_changed(false);
-            assert!(shared.retained().is_none() && !holds_tree(&tree));
+            assert!(!shared.keeps_an_answer() && !holds_tree(&tree));
             tree.services_changed(true);
         }
     }

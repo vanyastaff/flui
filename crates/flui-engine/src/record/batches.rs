@@ -758,11 +758,9 @@ mod tests {
 
         for p in &paths {
             let key = batcher.path_cache.key(p, &paint, 1.0);
-            batcher.path_cache.insert(
-                &key,
-                vec![[0.0, 0.0], [10.0, 2.0], [4.0, 10.0]],
-                vec![0, 1, 2],
-            );
+            batcher
+                .path_cache
+                .insert(&key, &[[0.0, 0.0], [10.0, 2.0], [4.0, 10.0]], &[0, 1, 2]);
         }
 
         assert_eq!(batcher.path_cache.len(), 1000);

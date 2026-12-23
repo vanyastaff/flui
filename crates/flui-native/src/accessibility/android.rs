@@ -288,7 +288,7 @@ pub struct AndroidAccessibility {
     shared: Arc<BridgeShared>,
     provider: Arc<NodeProvider>,
     view: Arc<JavaView>,
-    /// Set by `detach`: a later publish only retains.
+    /// Set by `detach`: a later publish reaches no view.
     detached: AtomicBool,
 }
 
@@ -331,17 +331,18 @@ impl crate::host::WindowAccessibility for AndroidAccessibility {
 }
 
 impl PlatformAccessibility for AndroidAccessibility {
-    fn publish(&self, update: TreeUpdate) {
-        // Retained when self-contained; one published from inside the
-        // activation is its answer and goes no further (`BridgeShared::publish`).
-        let Some(update) = self.shared.publish(update) else {
+    fn publish(&self, update: &TreeUpdate) {
+        // One published from inside the activation is its answer and goes no
+        // further (`BridgeShared::publish`).
+        let Some(handed) = self.shared.publish(update) else {
             return;
         };
-        // An inactive adapter drops what it is handed, so nothing is posted;
-        // the activation reads the retained update instead.
+        // An inactive adapter drops what it is handed, so nothing is copied
+        // for it or posted.
         if self.detached.load(Ordering::Acquire) || !self.shared.is_active() {
             return;
         }
+        let update = handed.take();
         let provider = Arc::clone(&self.provider);
         self.view.post(move |env, view| {
             provider.apply(env, view, update);

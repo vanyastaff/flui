@@ -493,7 +493,7 @@ struct OwnershipBridge {
 }
 
 impl flui_semantics::platform::PlatformAccessibility for OwnershipBridge {
-    fn publish(&self, update: flui_semantics::TreeUpdate) {
+    fn publish(&self, update: &flui_semantics::TreeUpdate) {
         self.delegate.publish(update);
     }
     fn is_active(&self) -> bool {

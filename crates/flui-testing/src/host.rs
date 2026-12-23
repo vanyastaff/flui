@@ -1187,7 +1187,7 @@ mod tests {
             node
         };
         let bridge = super::HeadlessAccessibility::default();
-        bridge.publish(TreeUpdate {
+        bridge.publish(&TreeUpdate {
             nodes: vec![
                 (NodeId(1), parent(vec![NodeId(2)])),
                 (NodeId(2), Node::new(Role::Label)),
@@ -1196,7 +1196,7 @@ mod tests {
             tree_id: TreeId::ROOT,
             focus: NodeId(1),
         });
-        bridge.publish(TreeUpdate {
+        bridge.publish(&TreeUpdate {
             nodes: vec![
                 (NodeId(1), parent(vec![NodeId(3)])),
                 (NodeId(3), Node::new(Role::Label)),

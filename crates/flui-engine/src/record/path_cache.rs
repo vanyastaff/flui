@@ -21,9 +21,15 @@
 //!
 //! The cache is a cache-class holder of the memory ledger (ADR-0461): its
 //! geometry bytes are charged, the ledger's one order evicts the least
-//! recently used entries, and an entry no draw used for 120 draws goes. An
-//! insert at the entry count evicts the least recently used entry; bytes
+//! recently used entries, and an entry no draw used for 120 draws goes. Bytes
 //! refuse no insert.
+//!
+//! An insert at the entry count takes the least recently used entry's place,
+//! unless this draw or the one before it used that entry: every entry is then
+//! in use, and the new path is drawn from its own tessellation and not kept.
+//! Evicting there would be the worst order for a scene that draws the same
+//! paths every frame: with one path more than the cache holds, each insert
+//! takes the entry the frame asks for next, and no lookup ever hits.
 
 use std::hash::{BuildHasher, Hash, Hasher, RandomState};
 
@@ -37,19 +43,16 @@ use crate::resources::generation::{Generation, GenerationMint};
 use crate::resources::memory::{
     DrawTick, DroppedBytes, Evicted, HolderReport, MemoryClass, MemoryHolder, MemoryLedger,
 };
+use crate::resources::recency::{EntryId, RecencyList};
 
 /// The draws an entry may go unused before the memory pass evicts it.
 const EVICTION_THRESHOLD: u64 = 120;
 
-/// Maximum recycled `(vertices, indices)` buffer pairs kept for reuse across
-/// LRU evictions in dynamic-path workloads.
-const MAX_RECYCLED_BUFFERS: usize = 64;
-
-/// Maximum vertex buffer capacity retained in `recycled_buffers` so one-off
-/// huge paths still release their heap allocation on eviction.
+/// The most vertices an evicted entry's buffer has room for and is still given
+/// to the entry that takes its place: a one-off huge path frees its memory.
 const MAX_RECYCLED_VERTICES: usize = 2048;
 
-/// Maximum index buffer capacity retained in `recycled_buffers`.
+/// [`MAX_RECYCLED_VERTICES`] for the index buffer.
 const MAX_RECYCLED_INDICES: usize = 6144;
 
 /// Minimum vertex count for a cached path mesh to live on the GPU once hit on
@@ -89,7 +92,10 @@ pub(crate) enum SolidPathHit<'a> {
     /// at `generation`.
     ///
     /// [`ResidentMeshDraw`]: crate::record::command_ir::ResidentMeshDraw
-    Resident { slot: u32, generation: Generation },
+    Resident {
+        slot: EntryId,
+        generation: Generation,
+    },
 }
 
 #[inline]
@@ -121,14 +127,10 @@ fn entry_bytes(vertices: &[[f32; 2]], indices: &[u32], dash: Option<&DashPattern
     )
 )]
 pub struct PathCache<S = RandomState> {
-    /// Hash table mapping key hash to slot index in [`Self::slots`].
-    entries: HashTable<u32>,
-    /// Slot arena of live cached tessellations linked into an `O(1)` doubly
-    /// linked recency queue (`lru_head` oldest .. `lru_tail` newest).
-    slots: Vec<Option<CacheNode>>,
-    free_slots: Vec<u32>,
-    lru_head: Option<u32>,
-    lru_tail: Option<u32>,
+    /// The place of each entry in [`Self::recency`], by its key's hash.
+    entries: HashTable<EntryId>,
+    /// The entries, the least recently used first.
+    recency: RecencyList<CachedPath>,
     /// Fast O(1) index from process-minted `(commands_ptr, fill_type, params)`
     /// to precomputed SipHash. Sound because every live `CachedPath` owns a
     /// clone of its `Path` (keeping the COW command buffer alive at that
@@ -143,14 +145,10 @@ pub struct PathCache<S = RandomState> {
     generations: GenerationMint,
     /// Slots marked `wanted` during recording whose GPU buffers have not been
     /// uploaded yet; drained by [`Self::prepare_resident_meshes`].
-    pending_resident: Vec<u32>,
+    pending_resident: Vec<EntryId>,
     /// GPU bytes of resident meshes dropped since the last ledger report,
     /// retired until in-flight submissions complete (ADR-0461 §1).
     dropped: DroppedBytes,
-    /// Recycled `(vertices, indices)` allocations from evicted slots, reused by
-    /// [`Self::insert_slices`] so steady-state dynamic paths avoid per-miss
-    /// heap churn.
-    recycled_buffers: Vec<(Vec<[f32; 2]>, Vec<u32>)>,
 }
 
 impl<S> std::fmt::Debug for PathCache<S> {
@@ -212,17 +210,8 @@ struct GeometryParams {
     scale_bucket: i32,
 }
 
-struct CacheNode {
-    entry: CachedPath,
-    prev: Option<u32>,
-    next: Option<u32>,
-}
-
-enum InsertAction {
-    Reject,
-    ReplaceInPlace(u32, usize),
-    InsertFresh,
-}
+/// The geometry buffers an entry keeps: positions and indices.
+type GeometryBuffers = (Vec<[f32; 2]>, Vec<u32>);
 
 /// A single cached tessellation result and the key it answers.
 struct CachedPath {
@@ -237,10 +226,10 @@ struct CachedPath {
     vertices: Vec<[f32; 2]>,
     /// Triangle indices into `vertices`.
     indices: Vec<u32>,
-    /// Frame number when this entry was last accessed.
-    last_used_frame: u64,
-    /// Placement generation minted on insert or in-place replacement; `None`
-    /// only if the mint is exhausted.
+    /// The draw tick this entry was last used in.
+    last_used: u64,
+    /// Placement generation minted on insert; `None` only if the mint is
+    /// exhausted.
     generation: Option<Generation>,
     /// Draw tick of the last solid-path recording hit (or initial insert),
     /// used to detect two consecutive ticks (ADR-0466 §1).
@@ -257,6 +246,29 @@ impl CachedPath {
     #[inline]
     fn gpu_bytes(&self) -> usize {
         self.gpu.as_ref().map_or(0, ResidentMesh::bytes)
+    }
+
+    /// The bytes the entry is charged, its CPU and GPU halves together.
+    fn bytes(&self) -> usize {
+        entry_bytes(&self.vertices, &self.indices, self.dash.as_ref())
+            .saturating_add(self.gpu_bytes())
+    }
+
+    /// The entry's buffers, emptied, for the entry that takes its place; new
+    /// ones when these are too large to keep.
+    fn into_buffers(self) -> GeometryBuffers {
+        let Self {
+            mut vertices,
+            mut indices,
+            ..
+        } = self;
+        if vertices.capacity() > MAX_RECYCLED_VERTICES || indices.capacity() > MAX_RECYCLED_INDICES
+        {
+            return GeometryBuffers::default();
+        }
+        vertices.clear();
+        indices.clear();
+        (vertices, indices)
     }
 
     fn answers(&self, key: &TessellationKey<'_>) -> bool {
@@ -290,13 +302,9 @@ impl<S: BuildHasher> PathCache<S> {
     /// `hasher`.
     #[must_use]
     pub(crate) fn with_hasher(max_entries: usize, hasher: S) -> Self {
-        let initial = max_entries.min(512);
         Self {
-            entries: HashTable::with_capacity(initial),
-            slots: Vec::with_capacity(initial),
-            free_slots: Vec::new(),
-            lru_head: None,
-            lru_tail: None,
+            entries: HashTable::with_capacity(max_entries.min(512)),
+            recency: RecencyList::new(),
             ptr_index: rustc_hash::FxHashMap::default(),
             hasher,
             max_entries,
@@ -305,7 +313,6 @@ impl<S: BuildHasher> PathCache<S> {
             generations: GenerationMint::default(),
             pending_resident: Vec::new(),
             dropped: DroppedBytes::default(),
-            recycled_buffers: Vec::new(),
         }
     }
 
@@ -390,6 +397,24 @@ impl<S: BuildHasher> PathCache<S> {
         }
     }
 
+    /// The place of the entry that answers `key`.
+    fn find(&self, key: &TessellationKey<'_>) -> Option<EntryId> {
+        self.entries
+            .find(key.hash, |&place| {
+                self.recency
+                    .peek(place)
+                    .is_some_and(|entry| entry.answers(key))
+            })
+            .copied()
+    }
+
+    /// The entry at `place`, marked used at the current draw tick.
+    fn touch(&mut self, place: EntryId) -> &mut CachedPath {
+        let entry = self.recency.touch(place);
+        entry.last_used = self.current_frame;
+        entry
+    }
+
     /// Look up cached tessellation data for `key`.
     ///
     /// Returns `Some((positions, indices))` on a cache hit and updates the
@@ -402,15 +427,9 @@ impl<S: BuildHasher> PathCache<S> {
         )
     )]
     pub fn get(&mut self, key: &TessellationKey<'_>) -> Option<(&[[f32; 2]], &[u32])> {
-        let slot = *self.entries.find(key.hash, |&slot| {
-            self.slots
-                .get(slot as usize)
-                .and_then(Option::as_ref)
-                .is_some_and(|node| node.entry.answers(key))
-        })?;
-        self.touch_slot(slot);
-        let node = self.slots.get(slot as usize)?.as_ref()?;
-        Some((&node.entry.vertices, &node.entry.indices))
+        let place = self.find(key)?;
+        let entry = self.touch(place);
+        Some((&entry.vertices, &entry.indices))
     }
 
     /// Look up cached tessellation data for a solid-colour path draw,
@@ -418,53 +437,40 @@ impl<S: BuildHasher> PathCache<S> {
     /// [`RESIDENT_MESH_VERTICES`] and is hit on two consecutive draw ticks
     /// (ADR-0466 §1).
     pub(crate) fn get_for_solid(&mut self, key: &TessellationKey<'_>) -> Option<SolidPathHit<'_>> {
-        let slot = *self.entries.find(key.hash, |&slot| {
-            self.slots
-                .get(slot as usize)
-                .and_then(Option::as_ref)
-                .is_some_and(|node| node.entry.answers(key))
-        })?;
-        self.touch_slot(slot);
+        let place = self.find(key)?;
         let now = self.current_frame;
-        let promote = {
-            let node = self.slots.get_mut(slot as usize)?.as_mut()?;
-            let entry = &mut node.entry;
-            match entry.last_hit_tick {
-                Some(prev) if prev == now => {}
-                Some(prev) if prev.checked_add(1) == Some(now) => {
-                    entry.consecutive_hits = entry.consecutive_hits.saturating_add(1);
-                    entry.last_hit_tick = Some(now);
-                }
-                _ => {
-                    entry.consecutive_hits = 1;
-                    entry.last_hit_tick = Some(now);
-                }
+        // Not `Self::touch`: the entry's borrow is held beside `pending_resident`.
+        let entry = self.recency.touch(place);
+        entry.last_used = now;
+        match entry.last_hit_tick {
+            Some(prev) if prev == now => {}
+            Some(prev) if prev.checked_add(1) == Some(now) => {
+                entry.consecutive_hits = entry.consecutive_hits.saturating_add(1);
+                entry.last_hit_tick = Some(now);
             }
-            if !entry.wanted
-                && entry.generation.is_some()
-                && entry.vertices.len() >= RESIDENT_MESH_VERTICES
-                && !entry.indices.is_empty()
-                && entry.consecutive_hits >= 2
-            {
-                entry.wanted = true;
-                true
-            } else {
-                false
+            _ => {
+                entry.consecutive_hits = 1;
+                entry.last_hit_tick = Some(now);
             }
-        };
-        if promote {
-            self.pending_resident.push(slot);
         }
-        let node = self.slots.get(slot as usize)?.as_ref()?;
-        if node.entry.wanted
-            && let Some(generation) = node.entry.generation
+        if !entry.wanted
+            && entry.generation.is_some()
+            && entry.vertices.len() >= RESIDENT_MESH_VERTICES
+            && !entry.indices.is_empty()
+            && entry.consecutive_hits >= 2
         {
-            return Some(SolidPathHit::Resident { slot, generation });
+            entry.wanted = true;
+            self.pending_resident.push(place);
         }
-        Some(SolidPathHit::Baked(
-            &node.entry.vertices,
-            &node.entry.indices,
-        ))
+        if entry.wanted
+            && let Some(generation) = entry.generation
+        {
+            return Some(SolidPathHit::Resident {
+                slot: place,
+                generation,
+            });
+        }
+        Some(SolidPathHit::Baked(&entry.vertices, &entry.indices))
     }
 
     /// Creates and uploads GPU position and index buffers for every entry
@@ -483,11 +489,12 @@ impl<S: BuildHasher> PathCache<S> {
             return 0;
         }
         let mut uploaded = 0_u64;
-        for slot in self.pending_resident.drain(..) {
-            let Some(Some(node)) = self.slots.get_mut(slot as usize) else {
+        for place in self.pending_resident.drain(..) {
+            // An entry evicted since left its place empty, or to one that is
+            // not wanted yet or is queued on its own account.
+            let Some(entry) = self.recency.peek_mut(place) else {
                 continue;
             };
-            let entry = &mut node.entry;
             if !entry.wanted || entry.gpu.is_some() {
                 continue;
             }
@@ -551,9 +558,12 @@ impl<S: BuildHasher> PathCache<S> {
 
     /// Returns the GPU-resident mesh for `(slot, generation)` if the slot still
     /// holds that generation and its GPU buffers are prepared.
-    pub(crate) fn resident_mesh(&self, slot: u32, generation: Generation) -> Option<&ResidentMesh> {
-        let node = self.slots.get(slot as usize)?.as_ref()?;
-        let mesh = node.entry.gpu.as_ref()?;
+    pub(crate) fn resident_mesh(
+        &self,
+        slot: EntryId,
+        generation: Generation,
+    ) -> Option<&ResidentMesh> {
+        let mesh = self.recency.peek(slot)?.gpu.as_ref()?;
         (mesh.generation == generation).then_some(mesh)
     }
 
@@ -562,30 +572,31 @@ impl<S: BuildHasher> PathCache<S> {
     /// buffers are absent at flush time (ADR-0466).
     pub(crate) fn cpu_mesh(
         &self,
-        slot: u32,
+        slot: EntryId,
         generation: Generation,
     ) -> Option<(&[[f32; 2]], &[u32])> {
-        let node = self.slots.get(slot as usize)?.as_ref()?;
-        (node.entry.generation == Some(generation))
-            .then_some((&node.entry.vertices, &node.entry.indices))
+        let entry = self.recency.peek(slot)?;
+        (entry.generation == Some(generation)).then_some((&entry.vertices, &entry.indices))
     }
 
     /// Checks that every `(slot, generation)` named by a cached chunk recording
     /// is still live in this cache (ADR-0461 §3, ADR-0466 §2). When all match,
     /// marks each used at the current draw tick and returns `true`; otherwise
     /// returns `false` so the caller re-records the chunk.
-    pub(crate) fn retain(&mut self, refs: impl Iterator<Item = (u32, Generation)> + Clone) -> bool {
+    pub(crate) fn retain(
+        &mut self,
+        refs: impl Iterator<Item = (EntryId, Generation)> + Clone,
+    ) -> bool {
         let all_live = refs.clone().all(|(slot, generation)| {
-            self.slots
-                .get(slot as usize)
-                .and_then(Option::as_ref)
-                .is_some_and(|node| node.entry.wanted && node.entry.generation == Some(generation))
+            self.recency
+                .peek(slot)
+                .is_some_and(|entry| entry.wanted && entry.generation == Some(generation))
         });
         if !all_live {
             return false;
         }
         for (slot, _) in refs {
-            self.touch_slot(slot);
+            self.touch(slot);
         }
         true
     }
@@ -595,8 +606,8 @@ impl<S: BuildHasher> PathCache<S> {
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn drop_gpu_meshes_for_test(&mut self) {
         self.pending_resident.clear();
-        for node in self.slots.iter_mut().flatten() {
-            if let Some(mesh) = node.entry.gpu.take() {
+        for &place in &self.entries {
+            if let Some(mesh) = self.recency.get(place).gpu.take() {
                 let bytes = mesh.bytes();
                 self.bytes = self.bytes.saturating_sub(bytes);
                 self.dropped.add(MemoryClass::Cache, bytes as u64);
@@ -608,142 +619,38 @@ impl<S: BuildHasher> PathCache<S> {
     #[cfg(all(test, feature = "testing"))]
     #[must_use]
     pub(crate) fn resident_count(&self) -> usize {
-        self.slots
+        self.entries
             .iter()
-            .flatten()
-            .filter(|node| node.entry.gpu.is_some())
+            .filter(|&&place| {
+                self.recency
+                    .peek(place)
+                    .is_some_and(|entry| entry.gpu.is_some())
+            })
             .count()
     }
 
-    fn link_tail(&mut self, slot: u32) {
-        let prev = self.lru_tail;
-        if let Some(tail) = prev {
-            if let Some(Some(tail_node)) = self.slots.get_mut(tail as usize) {
-                tail_node.next = Some(slot);
-            }
-        } else {
-            self.lru_head = Some(slot);
+    /// Takes the entry at `place` out of the cache and answers it. Its GPU
+    /// half is retired: work already submitted may still read it.
+    fn remove(&mut self, place: EntryId) -> CachedPath {
+        let mut removed = self.recency.remove(place);
+        if let Ok(occupied) = self.entries.find_entry(removed.hash, |&held| held == place) {
+            let _ = occupied.remove();
         }
-        if let Some(Some(node)) = self.slots.get_mut(slot as usize) {
-            node.prev = prev;
-            node.next = None;
-        }
-        self.lru_tail = Some(slot);
-    }
-
-    fn unlink_slot(&mut self, slot: u32) {
-        let Some(Some(node)) = self.slots.get_mut(slot as usize) else {
-            return;
-        };
-        let (prev, next) = (node.prev, node.next);
-        node.prev = None;
-        node.next = None;
-        if let Some(p) = prev {
-            if let Some(Some(prev_node)) = self.slots.get_mut(p as usize) {
-                prev_node.next = next;
-            }
-        } else {
-            self.lru_head = next;
-        }
-        if let Some(n) = next {
-            if let Some(Some(next_node)) = self.slots.get_mut(n as usize) {
-                next_node.prev = prev;
-            }
-        } else {
-            self.lru_tail = prev;
-        }
-    }
-
-    fn touch_slot(&mut self, slot: u32) {
-        let frame = self.current_frame;
-        if let Some(Some(node)) = self.slots.get_mut(slot as usize) {
-            node.entry.last_used_frame = frame;
-        }
-        if self.lru_tail != Some(slot) {
-            self.unlink_slot(slot);
-            self.link_tail(slot);
-        }
-    }
-
-    fn retire_slot(&mut self, slot: u32, recycle: bool) {
-        self.unlink_slot(slot);
-        let Some(removed_node) = self.slots.get_mut(slot as usize).and_then(Option::take) else {
-            return;
-        };
-        let mut removed = removed_node.entry;
-        self.free_slots.push(slot);
-        let gpu_bytes = removed.gpu_bytes();
-        self.bytes = self.bytes.saturating_sub(
-            entry_bytes(&removed.vertices, &removed.indices, removed.dash.as_ref())
-                .saturating_add(gpu_bytes),
-        );
-        if gpu_bytes > 0 {
-            self.dropped.add(MemoryClass::Cache, gpu_bytes as u64);
+        self.bytes = self.bytes.saturating_sub(removed.bytes());
+        if let Some(mesh) = removed.gpu.take() {
+            self.dropped.add(MemoryClass::Cache, mesh.bytes() as u64);
         }
         if let Some(ptr) = removed.path.commands_ptr() {
             self.ptr_index
                 .remove(&(ptr, removed.path.fill_type() as u8, removed.params));
         }
-        if recycle
-            && self.recycled_buffers.len() < MAX_RECYCLED_BUFFERS
-            && removed.vertices.capacity() > 0
-            && removed.vertices.capacity() <= MAX_RECYCLED_VERTICES
-            && removed.indices.capacity() > 0
-            && removed.indices.capacity() <= MAX_RECYCLED_INDICES
-        {
-            removed.vertices.clear();
-            removed.indices.clear();
-            self.recycled_buffers
-                .push((removed.vertices, removed.indices));
-        }
+        removed
     }
 
-    /// Insert tessellated geometry for `key`, replacing an entry it already has.
-    ///
-    /// If the cache is at capacity the least recently used entry is evicted
-    /// to make room.
-    #[cfg(any(test, feature = "testing"))]
-    #[cfg_attr(
-        not(feature = "testing"),
-        expect(
-            unreachable_pub,
-            reason = "`flui_engine::testing` re-exports it only under `testing`, while unit tests call it without `testing`"
-        )
-    )]
-    pub fn insert(
-        &mut self,
-        key: &TessellationKey<'_>,
-        vertices: Vec<[f32; 2]>,
-        indices: Vec<u32>,
-    ) {
-        let incoming_bytes = entry_bytes(&vertices, &indices, key.dash);
-        match self.prepare_insert(key, incoming_bytes) {
-            InsertAction::Reject => {}
-            InsertAction::ReplaceInPlace(slot, new_bytes) => {
-                let next_gen = self.generations.next().ok();
-                let now = self.current_frame;
-                if let Some(Some(node)) = self.slots.get_mut(slot as usize) {
-                    if let Some(mesh) = node.entry.gpu.take() {
-                        self.dropped.add(MemoryClass::Cache, mesh.bytes() as u64);
-                    }
-                    node.entry.vertices = vertices;
-                    node.entry.indices = indices;
-                    node.entry.generation = next_gen;
-                    node.entry.last_hit_tick = Some(now);
-                    node.entry.consecutive_hits = 1;
-                    node.entry.wanted = false;
-                }
-                self.bytes = new_bytes;
-                self.touch_slot(slot);
-            }
-            InsertAction::InsertFresh => {
-                self.insert_fresh(key, incoming_bytes, vertices, indices);
-            }
-        }
-    }
-
-    /// Insert borrowed tessellated slices for `key`, checking admission bounds
-    /// before allocating any owned geometry buffers.
+    /// Keeps a copy of the geometry tessellated for `key`, in place of the
+    /// entry that answers it, if one does. A full cache gives it the least
+    /// recently used entry's place, and keeps nothing while that entry was used
+    /// in this draw or the one before.
     #[cfg_attr(
         not(feature = "testing"),
         expect(
@@ -751,189 +658,73 @@ impl<S: BuildHasher> PathCache<S> {
             reason = "`flui_engine::testing` re-exports it only under `testing`, for the benches"
         )
     )]
-    pub fn insert_slices(
-        &mut self,
-        key: &TessellationKey<'_>,
-        vertices: &[[f32; 2]],
-        indices: &[u32],
-    ) {
-        let incoming_bytes = entry_bytes(vertices, indices, key.dash);
-        match self.prepare_insert(key, incoming_bytes) {
-            InsertAction::Reject => {}
-            InsertAction::ReplaceInPlace(slot, new_bytes) => {
-                let next_gen = self.generations.next().ok();
-                let now = self.current_frame;
-                if let Some(Some(node)) = self.slots.get_mut(slot as usize) {
-                    if let Some(mesh) = node.entry.gpu.take() {
-                        self.dropped.add(MemoryClass::Cache, mesh.bytes() as u64);
-                    }
-                    node.entry.vertices.clear();
-                    node.entry.vertices.extend_from_slice(vertices);
-                    node.entry.indices.clear();
-                    node.entry.indices.extend_from_slice(indices);
-                    node.entry.generation = next_gen;
-                    node.entry.last_hit_tick = Some(now);
-                    node.entry.consecutive_hits = 1;
-                    node.entry.wanted = false;
-                }
-                self.bytes = new_bytes;
-                self.touch_slot(slot);
-            }
-            InsertAction::InsertFresh => {
-                self.insert_fresh_slices(key, incoming_bytes, vertices, indices);
-            }
-        }
-    }
-
-    fn prepare_insert(&self, key: &TessellationKey<'_>, incoming_bytes: usize) -> InsertAction {
+    pub fn insert(&mut self, key: &TessellationKey<'_>, vertices: &[[f32; 2]], indices: &[u32]) {
         if self.max_entries == 0 {
-            return InsertAction::Reject;
+            return;
         }
-        let existing_slot = self
-            .entries
-            .find(key.hash, |&slot| {
-                self.slots
-                    .get(slot as usize)
-                    .and_then(Option::as_ref)
-                    .is_some_and(|node| node.entry.answers(key))
-            })
-            .copied();
-
-        if let Some(slot) = existing_slot {
-            let old_bytes = self
-                .slots
-                .get(slot as usize)
-                .and_then(Option::as_ref)
-                .map_or(0, |node| {
-                    entry_bytes(
-                        &node.entry.vertices,
-                        &node.entry.indices,
-                        node.entry.dash.as_ref(),
-                    )
-                    .saturating_add(node.entry.gpu_bytes())
-                });
-            let base_bytes = self.bytes.saturating_sub(old_bytes);
-            return InsertAction::ReplaceInPlace(slot, base_bytes.saturating_add(incoming_bytes));
-        }
-
-        InsertAction::InsertFresh
-    }
-
-    fn insert_fresh_slices(
-        &mut self,
-        key: &TessellationKey<'_>,
-        incoming_bytes: usize,
-        vertices: &[[f32; 2]],
-        indices: &[u32],
-    ) {
-        while !self.entries.is_empty() && self.entries.len() >= self.max_entries {
-            if !self.evict_lru_for_insert() {
-                return;
-            }
-        }
-        let (mut vert_buf, mut idx_buf) = self.recycled_buffers.pop().unwrap_or_else(|| {
-            (
-                Vec::with_capacity(vertices.len()),
-                Vec::with_capacity(indices.len()),
-            )
-        });
-        vert_buf.clear();
-        vert_buf.extend_from_slice(vertices);
-        idx_buf.clear();
-        idx_buf.extend_from_slice(indices);
-        self.insert_fresh(key, incoming_bytes, vert_buf, idx_buf);
-    }
-
-    fn insert_fresh(
-        &mut self,
-        key: &TessellationKey<'_>,
-        incoming_bytes: usize,
-        vertices: Vec<[f32; 2]>,
-        indices: Vec<u32>,
-    ) {
-        while !self.entries.is_empty() && self.entries.len() >= self.max_entries {
-            if !self.evict_lru_for_insert() {
-                // Every slot is pinned by a resident path drawn in the current
-                // frame; leave them live and let the caller bake this path
-                // directly into the segment.
-                return;
-            }
-        }
-        let free_slot = self.free_slots.pop();
-        let next_slot = if let Some(free) = free_slot {
-            free
+        let (mut kept_vertices, mut kept_indices) = if let Some(replaced) = self.find(key) {
+            self.remove(replaced).into_buffers()
+        } else if self.recency.len() < self.max_entries {
+            GeometryBuffers::default()
+        } else if let Some(buffers) = self.make_room() {
+            buffers
         } else {
-            let Ok(idx) = u32::try_from(self.slots.len()) else {
-                return;
-            };
-            idx
+            return;
         };
-        let cloned_path = key.path.clone();
-        if let Some(ptr) = cloned_path.commands_ptr() {
+        kept_vertices.extend_from_slice(vertices);
+        kept_indices.extend_from_slice(indices);
+        let path = key.path.clone();
+        if let Some(ptr) = path.commands_ptr() {
             self.ptr_index
-                .insert((ptr, cloned_path.fill_type() as u8, key.params), key.hash);
+                .insert((ptr, path.fill_type() as u8, key.params), key.hash);
         }
-        self.bytes = self.bytes.saturating_add(incoming_bytes);
-        let generation = self.generations.next().ok();
-        let node = CacheNode {
-            entry: CachedPath {
-                path: cloned_path,
-                params: key.params,
-                dash: key.dash.map(|pattern| DashPattern {
-                    intervals: pattern.intervals.as_slice().to_vec(),
-                    phase: pattern.phase,
-                }),
-                hash: key.hash,
-                vertices,
-                indices,
-                last_used_frame: self.current_frame,
-                generation,
-                last_hit_tick: Some(self.current_frame),
-                consecutive_hits: 1,
-                wanted: false,
-                gpu: None,
-            },
-            prev: None,
-            next: None,
+        let entry = CachedPath {
+            path,
+            params: key.params,
+            dash: key.dash.cloned(),
+            hash: key.hash,
+            vertices: kept_vertices,
+            indices: kept_indices,
+            last_used: self.current_frame,
+            generation: self.generations.next().ok(),
+            last_hit_tick: Some(self.current_frame),
+            consecutive_hits: 1,
+            wanted: false,
+            gpu: None,
         };
-        if free_slot.is_some() {
-            if let Some(cell) = self.slots.get_mut(next_slot as usize) {
-                *cell = Some(node);
-            }
-        } else {
-            self.slots.push(Some(node));
-        }
-        self.link_tail(next_slot);
-        let slots = &self.slots;
-        self.entries.insert_unique(key.hash, next_slot, |&s| {
-            slots
-                .get(s as usize)
-                .and_then(Option::as_ref)
-                .map_or(0, |n| n.entry.hash)
+        self.bytes = self.bytes.saturating_add(entry.bytes());
+        let place = self.recency.push_newest(entry);
+        let recency = &self.recency;
+        self.entries.insert_unique(key.hash, place, |&held| {
+            recency.peek(held).map_or(0, |entry| entry.hash)
         });
     }
 
-    /// The draw count the least recently used entry was last used at.
-    fn oldest_used(&self) -> Option<u64> {
-        let oldest = self.lru_head?;
-        let Some(Some(node)) = self.slots.get(oldest as usize) else {
+    /// Evicts the least recently used entry and answers its buffers; `None`
+    /// when this draw or the one before used it, and so every entry, which
+    /// costs one look at the list whatever it holds.
+    fn make_room(&mut self) -> Option<GeometryBuffers> {
+        if self.oldest_used()?.saturating_add(1) >= self.current_frame {
             return None;
-        };
-        Some(node.entry.last_used_frame)
+        }
+        let oldest = self.recency.oldest()?;
+        Some(self.remove(oldest).into_buffers())
     }
 
-    /// Evicts entries last used before `before` from the head of the
-    /// monotonically ordered recency queue until `need` bytes are gone, in
-    /// `O(evicted)` time.
+    /// The draw tick the least recently used entry was last used in.
+    fn oldest_used(&self) -> Option<u64> {
+        self.recency.peek_oldest().map(|entry| entry.last_used)
+    }
+
+    /// Evicts entries last used before `before`, the oldest first, until
+    /// `need` bytes are gone, at the cost of what it evicts.
     fn evict_before(&mut self, before: u64, need: usize) -> usize {
-        self.recycled_buffers.clear();
-        self.recycled_buffers.shrink_to_fit();
         let held = self.bytes;
         while held - self.bytes < need
-            && let Some(oldest) = self.oldest_used()
-            && oldest < before
+            && self.oldest_used().is_some_and(|used| used < before)
+            && let Some(oldest) = self.recency.oldest()
         {
-            self.evict_least_recently_used();
+            self.remove(oldest);
         }
         if self.entries.is_empty() {
             self.release();
@@ -941,73 +732,12 @@ impl<S: BuildHasher> PathCache<S> {
         held - self.bytes
     }
 
-    /// Evicts the least recently used entry that is not pinned by a resident
-    /// draw in the current frame (`last_used_frame == current_frame && (wanted || gpu.is_some())`).
-    /// Returns `false` if every live slot is pinned for the current frame.
-    fn evict_lru_for_insert(&mut self) -> bool {
-        let now = self.current_frame;
-        let mut cursor = self.lru_head;
-        let victim = loop {
-            let Some(slot) = cursor else {
-                return false;
-            };
-            let Some(Some(node)) = self.slots.get(slot as usize) else {
-                return false;
-            };
-            let pinned = node.entry.last_used_frame == now
-                && (node.entry.wanted || node.entry.gpu.is_some());
-            if !pinned {
-                break slot;
-            }
-            cursor = node.next;
-        };
-        let hash = self.slots[victim as usize]
-            .as_ref()
-            .map_or(0, |node| node.entry.hash);
-        if let Ok(occupied) = self.entries.find_entry(hash, |&s| s == victim) {
-            let _ = occupied.remove();
-        }
-        self.retire_slot(victim, true);
-        true
-    }
-
-    /// Removes the oldest entry at the head of the intrusive recency queue in `O(1)`.
-    fn evict_least_recently_used(&mut self) {
-        let Some(oldest) = self.lru_head else {
-            return;
-        };
-        let Some(Some(node)) = self.slots.get(oldest as usize) else {
-            return;
-        };
-        let hash = node.entry.hash;
-        if let Ok(occupied) = self.entries.find_entry(hash, |&s| s == oldest) {
-            let _ = occupied.remove();
-        }
-        self.retire_slot(oldest, false);
-    }
-
     /// Lets the room of an empty cache go.
     fn release(&mut self) {
-        for node in self.slots.iter_mut().flatten() {
-            if let Some(mesh) = node.entry.gpu.take() {
-                self.dropped.add(MemoryClass::Cache, mesh.bytes() as u64);
-            }
-        }
-        self.entries.clear();
-        self.entries.shrink_to_fit(|_| 0);
-        self.slots.clear();
-        self.slots.shrink_to_fit();
-        self.free_slots.clear();
-        self.free_slots.shrink_to_fit();
-        self.pending_resident.clear();
-        self.pending_resident.shrink_to_fit();
-        self.lru_head = None;
-        self.lru_tail = None;
-        self.ptr_index.clear();
-        self.ptr_index.shrink_to_fit();
-        self.recycled_buffers.clear();
-        self.recycled_buffers.shrink_to_fit();
-        self.bytes = 0;
+        self.entries = HashTable::new();
+        self.recency.release();
+        self.pending_resident = Vec::new();
+        self.ptr_index = rustc_hash::FxHashMap::default();
     }
 }
 
@@ -1185,11 +915,7 @@ mod tests {
         let (low, high) = (triangle(5.0), triangle(9.0));
 
         let low_key = cache.key(&low, &paint, 1.0);
-        cache.insert(
-            &low_key,
-            vec![[0.0, 0.0], [10.0, 0.0], [5.0, 5.0]],
-            vec![0, 1, 2],
-        );
+        cache.insert(&low_key, &[[0.0, 0.0], [10.0, 0.0], [5.0, 5.0]], &[0, 1, 2]);
         let high_key = cache.key(&high, &paint, 1.0);
         assert!(
             cache.get(&high_key).is_none(),
@@ -1198,8 +924,8 @@ mod tests {
 
         cache.insert(
             &high_key,
-            vec![[0.0, 0.0], [10.0, 0.0], [5.0, 9.0]],
-            vec![0, 1, 2],
+            &[[0.0, 0.0], [10.0, 0.0], [5.0, 9.0]],
+            &[0, 1, 2],
         );
         let (low_vertices, _) = cache
             .get(&cache.key(&low, &paint, 1.0))
@@ -1218,7 +944,7 @@ mod tests {
         let mut drawn = Path::new();
         drawn.add_rect(Rect::from_ltrb(0.0, 0.0, 4.0, 4.0));
         let key = cache.key(&drawn, &paint, 1.0);
-        cache.insert(&key, vec![[0.0, 0.0]], vec![0]);
+        cache.insert(&key, &[[0.0, 0.0]], &[0]);
 
         let mut again = Path::new();
         again.add_rect(Rect::from_ltrb(0.0, 0.0, 4.0, 4.0));
@@ -1237,7 +963,7 @@ mod tests {
         let geometry = || (vec![[0.0_f32, 0.0]], vec![0_u32]);
 
         let (vertices, indices) = geometry();
-        cache.insert(&cache.key(&path, &paint, 0.005), vertices, indices);
+        cache.insert(&cache.key(&path, &paint, 0.005), &vertices, &indices);
         assert!(
             cache.get(&cache.key(&path, &paint, 0.0149)).is_none(),
             "a path at scale 0.0149 reuses the flattening made at 0.005"
@@ -1245,7 +971,7 @@ mod tests {
         assert!(cache.get(&cache.key(&path, &paint, 0.0051)).is_some());
 
         let (vertices, indices) = geometry();
-        cache.insert(&cache.key(&path, &paint, 300.0), vertices, indices);
+        cache.insert(&cache.key(&path, &paint, 300.0), &vertices, &indices);
         assert!(cache.get(&cache.key(&path, &paint, 303.0)).is_some());
         assert!(cache.get(&cache.key(&path, &paint, 340.0)).is_none());
     }
@@ -1268,14 +994,14 @@ mod tests {
         let geometry = || (vec![[0.0_f32, 0.0]], vec![0_u32]);
 
         let (vertices, indices) = geometry();
-        cache.insert(&cache.key(&path, &solid, 1.0), vertices, indices);
+        cache.insert(&cache.key(&path, &solid, 1.0), &vertices, &indices);
         let four_two = dashed(vec![4.0, 2.0], 0.0);
         assert!(
             cache.get(&cache.key(&path, &four_two, 1.0)).is_none(),
             "a dashed stroke is answered with the solid stroke's triangles"
         );
         let (vertices, indices) = geometry();
-        cache.insert(&cache.key(&path, &four_two, 1.0), vertices, indices);
+        cache.insert(&cache.key(&path, &four_two, 1.0), &vertices, &indices);
         assert!(
             cache
                 .get(&cache.key(&path, &dashed(vec![4.0, 2.0], 0.0), 1.0))
@@ -1292,7 +1018,7 @@ mod tests {
         // A fill ignores its paint's dash pattern and width.
         let fill = Paint::fill(Color::WHITE);
         let (vertices, indices) = geometry();
-        cache.insert(&cache.key(&path, &fill, 1.0), vertices, indices);
+        cache.insert(&cache.key(&path, &fill, 1.0), &vertices, &indices);
         let mut dashed_fill = fill.clone();
         dashed_fill.dash_pattern = Some(DashPattern::new(vec![4.0, 2.0], 0.0));
         dashed_fill.stroke_width = 7.0;
@@ -1302,7 +1028,7 @@ mod tests {
         // its bucket.
         let hairline = Paint::stroke(Color::WHITE, 0.0);
         let (vertices, indices) = geometry();
-        cache.insert(&cache.key(&path, &hairline, 1.0), vertices, indices);
+        cache.insert(&cache.key(&path, &hairline, 1.0), &vertices, &indices);
         assert!(cache.get(&cache.key(&path, &hairline, 1.0)).is_some());
         assert!(
             cache.get(&cache.key(&path, &hairline, 1.01)).is_none(),
@@ -1346,10 +1072,10 @@ mod tests {
         let idxs = vec![0_u32; 6];
 
         let k1 = cache.key(&p1, &paint, 1.0);
-        cache.insert(&k1, verts.clone(), idxs.clone());
+        cache.insert(&k1, &verts, &idxs);
         draws.next(&mut cache);
         let k2 = cache.key(&p2, &paint, 1.0);
-        cache.insert(&k2, verts.clone(), idxs.clone());
+        cache.insert(&k2, &verts, &idxs);
         assert_eq!((cache.len(), cache.bytes()), (2, 112));
 
         // Touch p1 so p2 becomes least recently used.
@@ -1358,7 +1084,7 @@ mod tests {
 
         // Inserting p3 (56 bytes) goes over 120 bytes; the pass evicts p2.
         let k3 = cache.key(&p3, &paint, 1.0);
-        cache.insert(&k3, verts, idxs);
+        cache.insert(&k3, &verts, &idxs);
         assert_eq!((cache.len(), cache.bytes()), (3, 168));
         draws.pass(&mut cache, 120);
         assert_eq!((cache.len(), cache.bytes()), (2, 112));
@@ -1370,7 +1096,7 @@ mod tests {
         // A geometry larger than the budget is kept for the draw that made it.
         let huge = triangle(12.0);
         let kh = cache.key(&huge, &paint, 1.0);
-        cache.insert(&kh, vec![[0.0, 0.0]; 32], vec![0_u32; 32]);
+        cache.insert(&kh, &[[0.0, 0.0]; 32], &[0_u32; 32]);
         draws.pass(&mut cache, 120);
         assert!(cache.get(&cache.key(&huge, &paint, 1.0)).is_some());
         draws.next(&mut cache);
@@ -1392,14 +1118,14 @@ mod tests {
         let (replaced, neighbour) = (triangle(2.0), triangle(4.0));
 
         let (vertices, indices) = geometry(2);
-        cache.insert(&cache.key(&replaced, &paint, 1.0), vertices, indices);
+        cache.insert(&cache.key(&replaced, &paint, 1.0), &vertices, &indices);
         let (vertices, indices) = geometry(2);
-        cache.insert(&cache.key(&neighbour, &paint, 1.0), vertices, indices);
+        cache.insert(&cache.key(&neighbour, &paint, 1.0), &vertices, &indices);
         assert_eq!((cache.len(), cache.bytes()), (2, 2 * bytes_of(2)));
 
         // Replaced in place: the old geometry's bytes leave, the new ones come.
         let (vertices, indices) = geometry(5);
-        cache.insert(&cache.key(&replaced, &paint, 1.0), vertices, indices);
+        cache.insert(&cache.key(&replaced, &paint, 1.0), &vertices, &indices);
         assert_eq!((cache.len(), cache.bytes()), (2, bytes_of(2) + bytes_of(5)));
         assert_eq!(
             cache
@@ -1410,7 +1136,7 @@ mod tests {
 
         // Replaced by larger geometry: the bytes follow, the neighbour stays.
         let (vertices, indices) = geometry(21);
-        cache.insert(&cache.key(&replaced, &paint, 1.0), vertices, indices);
+        cache.insert(&cache.key(&replaced, &paint, 1.0), &vertices, &indices);
         assert_eq!(
             (cache.len(), cache.bytes()),
             (2, bytes_of(2) + bytes_of(21))
@@ -1420,7 +1146,7 @@ mod tests {
         // while one used meanwhile keeps them.
         draws.next(&mut cache);
         let (vertices, indices) = geometry(3);
-        cache.insert(&cache.key(&replaced, &paint, 1.0), vertices, indices);
+        cache.insert(&cache.key(&replaced, &paint, 1.0), &vertices, &indices);
         for _ in 0..=super::EVICTION_THRESHOLD {
             draws.next(&mut cache);
             assert!(cache.get(&cache.key(&replaced, &paint, 1.0)).is_some());
@@ -1444,7 +1170,7 @@ mod tests {
         let indices = vec![0_u32, 1, 2];
 
         cache.begin_draw(DrawTick::from_count(1));
-        cache.insert(&cache.key(&path, &paint, 1.0), verts, indices);
+        cache.insert(&cache.key(&path, &paint, 1.0), &verts, &indices);
         // Same tick does not promote.
         assert!(matches!(
             cache.get_for_solid(&cache.key(&path, &paint, 1.0)),
@@ -1481,13 +1207,13 @@ mod tests {
         cache.begin_draw(DrawTick::from_count(1));
         cache.insert(
             &cache.key(&below, &paint, 1.0),
-            vec![[0.0_f32, 0.0]; RESIDENT_MESH_VERTICES - 1],
-            vec![0_u32, 1, 2],
+            &[[0.0_f32, 0.0]; RESIDENT_MESH_VERTICES - 1],
+            &[0_u32, 1, 2],
         );
         cache.insert(
             &cache.key(&exact, &paint, 1.0),
-            vec![[0.0_f32, 0.0]; RESIDENT_MESH_VERTICES],
-            vec![0_u32, 1, 2],
+            &[[0.0_f32, 0.0]; RESIDENT_MESH_VERTICES],
+            &[0_u32, 1, 2],
         );
 
         cache.begin_draw(DrawTick::from_count(2));
@@ -1528,11 +1254,7 @@ mod tests {
         let cpu_bytes = verts.len() * 8 + indices.len() * 4;
 
         cache.begin_draw(DrawTick::from_count(1));
-        cache.insert(
-            &cache.key(&path, &paint, 1.0),
-            verts.clone(),
-            indices.clone(),
-        );
+        cache.insert(&cache.key(&path, &paint, 1.0), &verts, &indices);
         assert_eq!(cache.bytes(), cpu_bytes);
 
         cache.begin_draw(DrawTick::from_count(2));
@@ -1554,7 +1276,7 @@ mod tests {
 
         // Replacing in place drops the GPU half, retires its bytes, and mints a
         // fresh generation.
-        cache.insert(&cache.key(&path, &paint, 1.0), verts, indices);
+        cache.insert(&cache.key(&path, &paint, 1.0), &verts, &indices);
         assert_eq!(cache.resident_count(), 0);
         assert_eq!(cache.bytes(), cpu_bytes);
         assert!(
@@ -1583,7 +1305,7 @@ mod tests {
         let gpu_bytes = (verts.len() * 8 + indices.len() * 4) as u64;
 
         cache.begin_draw(DrawTick::from_count(1));
-        cache.insert(&cache.key(&path, &paint, 1.0), verts, indices);
+        cache.insert(&cache.key(&path, &paint, 1.0), &verts, &indices);
 
         cache.begin_draw(DrawTick::from_count(2));
         let hit = cache
@@ -1613,64 +1335,101 @@ mod tests {
         assert_eq!(cache.resident_count(), 1);
     }
 
-    /// Steady-state LRU eviction followed by `insert_slices` reuses the
-    /// evicted slot's `vertices` and `indices` backing buffers without fresh
-    /// heap allocations.
+    /// The triangle each `apex` names, looked up and, on a miss, inserted, as
+    /// a draw of it does; answers how many hit.
+    fn draw_each(cache: &mut PathCache, paths: &[Path]) -> usize {
+        let paint = Paint::default();
+        let mut hits = 0;
+        for path in paths {
+            let key = cache.key(path, &paint, 1.0);
+            if cache.get(&key).is_some() {
+                hits += 1;
+            } else {
+                cache.insert(&key, &[[0.0, 0.0]], &[0]);
+            }
+        }
+        hits
+    }
+
+    /// A scene of more paths than the cache holds, drawn the same every
+    /// frame, hits on every entry the cache has room for, where evicting the
+    /// least recently used entry for each miss hits on none. Refusing an
+    /// insert reads the oldest entry and walks nothing.
     #[test]
-    fn eviction_recycles_buffers_on_insert_slices() {
-        use flui_painting::styling::Color;
-
-        let mut cache = PathCache::new(4);
-        let paint = Paint::fill(Color::BLACK);
-        let large_verts: Vec<[f32; 2]> = (0..64_u32).map(|i| [i as f32, 0.0]).collect();
-        let large_indices: Vec<u32> = (1..63_u32).flat_map(|i| [0, i, i + 1]).collect();
-        let small_verts = vec![[0.0_f32, 0.0], [10.0, 0.0], [5.0, 10.0]];
-        let small_indices = vec![0_u32, 1, 2];
-
-        let make_path = |x: f64| {
-            let mut p = Path::new();
-            p.move_to(Point::new(x, 0.0));
-            p.line_to(Point::new(x + 10.0, 0.0));
-            p.line_to(Point::new(x + 5.0, 10.0));
-            p.close();
-            p
-        };
-
-        let first = make_path(0.0);
-        let first_key = cache.key(&first, &paint, 1.0);
-        cache.insert_slices(&first_key, &large_verts, &large_indices);
-        for i in 1..4_u32 {
-            let p = make_path(f64::from(i));
-            let key = cache.key(&p, &paint, 1.0);
-            cache.insert_slices(&key, &small_verts, &small_indices);
+    fn a_scene_larger_than_the_cache_keeps_hitting_on_what_it_holds() {
+        const HELD: usize = 64;
+        let paths: Vec<Path> = (0..HELD + 16).map(|n| triangle(1.0 + n as f64)).collect();
+        let mut draws = Draws::new();
+        let mut cache = PathCache::new(HELD);
+        draws.next(&mut cache);
+        assert_eq!(draw_each(&mut cache, &paths), 0, "the first frame is cold");
+        for frame in 0..4 {
+            draws.next(&mut cache);
+            assert_eq!(draw_each(&mut cache, &paths), HELD, "frame {frame}");
         }
 
-        // Fifth insert evicts `first` (64 verts / 186 indices) and recycles
-        // its backing buffers into the new 3-vertex entry, preserving capacity.
-        let fifth = make_path(4.0);
-        let fifth_key = cache.key(&fifth, &paint, 1.0);
-        cache.insert_slices(&fifth_key, &small_verts, &small_indices);
-        let slot = *cache
-            .entries
-            .find(fifth_key.hash, |&s| {
-                cache.slots[s as usize]
-                    .as_ref()
-                    .is_some_and(|n| n.entry.answers(&fifth_key))
-            })
-            .expect("fifth path cached");
-        let entry = &cache.slots[slot as usize]
-            .as_ref()
-            .expect("slot occupied")
-            .entry;
-        assert!(
-            entry.vertices.capacity() >= 64,
-            "evicted vertex buffer capacity ({}) must be recycled",
-            entry.vertices.capacity()
-        );
-        assert!(
-            entry.indices.capacity() >= 186,
-            "evicted index buffer capacity ({}) must be recycled",
-            entry.indices.capacity()
-        );
+        let _ = cache.recency.take_visits();
+        let paint = Paint::default();
+        let refused = cache.key(&paths[HELD], &paint, 1.0);
+        cache.insert(&refused, &[[0.0, 0.0]], &[0]);
+        assert_eq!(cache.recency.take_visits(), 0, "a refusal walks no entry");
+        assert_eq!(cache.len(), HELD);
+    }
+
+    /// Once the scene changes, the entries it left give way: they are older
+    /// than the previous draw from the second frame on.
+    #[test]
+    fn a_new_scene_takes_the_entries_the_old_one_left() {
+        let old: Vec<Path> = (0..8).map(|n| triangle(1.0 + f64::from(n))).collect();
+        let new: Vec<Path> = (0..8).map(|n| triangle(101.0 + f64::from(n))).collect();
+        let mut draws = Draws::new();
+        let mut cache = PathCache::new(8);
+        draws.next(&mut cache);
+        draw_each(&mut cache, &old);
+
+        let hits: [usize; 3] = std::array::from_fn(|_| {
+            draws.next(&mut cache);
+            draw_each(&mut cache, &new)
+        });
+        assert_eq!(hits, [0, 0, 8], "refused, then kept, then hit");
+        assert_eq!(cache.len(), 8);
+    }
+
+    /// An insert into a full cache gives the evicted entry's buffers to the
+    /// entry that takes its place, unless they are too large to keep.
+    #[test]
+    fn an_insert_into_a_full_cache_reuses_the_evicted_buffers() {
+        use super::{MAX_RECYCLED_INDICES, MAX_RECYCLED_VERTICES};
+
+        let paint = Paint::default();
+        for (vertices, indices, reused) in [
+            (MAX_RECYCLED_VERTICES, MAX_RECYCLED_INDICES, true),
+            (MAX_RECYCLED_VERTICES + 1, 3, false),
+            (3, MAX_RECYCLED_INDICES + 1, false),
+        ] {
+            let mut draws = Draws::new();
+            let mut cache = PathCache::new(1);
+            let (evicted, kept) = (triangle(2.0), triangle(4.0));
+            cache.insert(
+                &cache.key(&evicted, &paint, 1.0),
+                &vec![[0.0, 0.0]; vertices],
+                &vec![0; indices],
+            );
+            draws.next(&mut cache);
+            draws.next(&mut cache);
+
+            let key = cache.key(&kept, &paint, 1.0);
+            cache.insert(&key, &[[1.0, 2.0]; 3], &[0, 1, 2]);
+            let place = cache.find(&key).expect("the new path is cached");
+            let entry = cache.recency.get(place);
+            assert_eq!(entry.vertices, [[1.0, 2.0]; 3]);
+            assert_eq!(entry.indices, [0, 1, 2]);
+            assert_eq!(
+                entry.vertices.capacity() >= vertices && entry.indices.capacity() >= indices,
+                reused,
+                "{vertices} vertices and {indices} indices"
+            );
+            assert_eq!((cache.len(), cache.bytes()), (1, 3 * 8 + 3 * 4));
+        }
     }
 }

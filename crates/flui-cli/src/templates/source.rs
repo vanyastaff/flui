@@ -85,29 +85,37 @@ impl DependencySource {
 
     /// Serialize a Cargo dependency value, preserving paths and feature names.
     pub fn dependency(&self, features: &[&str]) -> String {
-        render(FRAMEWORK_ON_CRATES_IO, self, features)
+        render(
+            FRAMEWORK_ON_CRATES_IO,
+            flui_protocol::TRAIN_VERSION,
+            self,
+            features,
+        )
     }
 }
 
 /// Where a generated project takes FLUI from when `--local` is not given.
 ///
 /// The framework is not on crates.io yet. Until it is, the dependency is the
-/// git tag of this CLI's own release (`v<version>`), which the release
-/// workflow creates for every `v*` tag, so `flui create` produces a project
-/// that builds on the day `cargo install flui-cli` works. Flip it to `true`
+/// repository at [`git_reference`], so `flui create` produces a project that
+/// builds on the day `cargo install flui-cli` works. Flip it to `true`
 /// in the CLI release that follows the framework's first publication;
 /// both shapes are pinned by the tests below.
 const FRAMEWORK_ON_CRATES_IO: bool = false;
 
 /// `"<version>"` (or `{ version, features }`) when the framework is on
-/// crates.io, `{ git = "<repository>", tag = "v<version>" }` until then,
+/// crates.io, `{ git = "<repository>", … }` at [`git_reference`] until then,
 /// `{ path }` for `--local`.
 ///
-/// Targets [`flui_protocol::TRAIN_VERSION`] rather than `flui-cli`'s own
+/// `version` is [`flui_protocol::TRAIN_VERSION`] rather than `flui-cli`'s own
 /// `CARGO_PKG_VERSION`, so a CLI patch release (such as `flui-cli 0.1.1`
 /// alongside the `0.1.0` framework train) pins the framework's actual version.
-fn render(on_crates_io: bool, source: &DependencySource, features: &[&str]) -> String {
-    let version = flui_protocol::TRAIN_VERSION;
+fn render(
+    on_crates_io: bool,
+    version: &str,
+    source: &DependencySource,
+    features: &[&str],
+) -> String {
     if matches!(source, DependencySource::Registry) && on_crates_io && features.is_empty() {
         return toml::Value::String(version.into()).to_string();
     }
@@ -118,7 +126,8 @@ fn render(on_crates_io: bool, source: &DependencySource, features: &[&str]) -> S
         }
         DependencySource::Registry => {
             dependency.insert("git".into(), env!("CARGO_PKG_REPOSITORY").into());
-            dependency.insert("tag".into(), format!("v{version}").into());
+            let (key, reference) = git_reference(version);
+            dependency.insert(key.into(), reference.into());
         }
         DependencySource::Local(source) => {
             dependency.insert("path".into(), source.root.as_str().into());
@@ -136,6 +145,18 @@ fn render(on_crates_io: bool, source: &DependencySource, features: &[&str]) -> S
         );
     }
     toml::Value::Table(dependency).to_string()
+}
+
+/// The key and value naming where in the repository the framework of `version` is: the tag
+/// the release workflow creates for a release, and `main` for a version between two releases, which
+/// has no tag. A CLI built from the repository then makes projects on the framework it is
+/// developed with.
+fn git_reference(version: &str) -> (&'static str, String) {
+    if version.ends_with("-dev") {
+        ("branch", "main".to_owned())
+    } else {
+        ("tag", format!("v{version}"))
+    }
 }
 
 fn read_manifest(path: &Path) -> CliResult<toml::Table> {
@@ -161,28 +182,31 @@ mod tests {
 
     #[test]
     fn the_registry_dependency_is_the_release_tag_until_the_framework_is_published() {
-        let version = flui_protocol::TRAIN_VERSION;
-        assert_ne!(
-            version,
-            env!("CARGO_PKG_VERSION"),
-            "flui-cli 0.1.1-dev ships apart from the 0.1.0-dev train, so templates must pin TRAIN_VERSION"
-        );
-        let tag = render(false, &DependencySource::Registry, &[]);
-        let tag: toml::Table = toml::from_str(&format!("flui = {tag}")).expect("valid TOML");
-        assert_eq!(
-            tag["flui"]["git"].as_str(),
-            Some(env!("CARGO_PKG_REPOSITORY"))
-        );
-        assert_eq!(
-            tag["flui"]["tag"].as_str(),
-            Some(format!("v{version}").as_str())
-        );
+        let table = |dependency: String| -> toml::Table {
+            toml::from_str(&format!("flui = {dependency}")).expect("valid TOML")
+        };
+        for (version, key, reference) in [
+            ("0.2.0", "tag", "v0.2.0"),
+            ("0.2.0-beta.1", "tag", "v0.2.0-beta.1"),
+            // Between two releases there is no tag to name.
+            ("0.2.0-dev", "branch", "main"),
+        ] {
+            let dependency = table(render(false, version, &DependencySource::Registry, &[]));
+            let flui = dependency["flui"].as_table().expect("a table");
+            assert_eq!(flui["git"].as_str(), Some(env!("CARGO_PKG_REPOSITORY")));
+            assert_eq!(flui[key].as_str(), Some(reference), "{version}");
+            assert_eq!(flui.len(), 2, "one reference: {flui}");
+        }
 
-        let published = render(true, &DependencySource::Registry, &[]);
+        let version = "0.2.0";
+        let published = render(true, version, &DependencySource::Registry, &[]);
         assert_eq!(published, toml::Value::String(version.into()).to_string());
-        let with_features = render(true, &DependencySource::Registry, &["testing"]);
-        let with_features: toml::Table =
-            toml::from_str(&format!("flui = {with_features}")).expect("valid TOML");
+        let with_features = table(render(
+            true,
+            version,
+            &DependencySource::Registry,
+            &["testing"],
+        ));
         assert_eq!(with_features["flui"]["version"].as_str(), Some(version));
         assert_eq!(
             with_features["flui"]["features"].as_array().map(Vec::len),
