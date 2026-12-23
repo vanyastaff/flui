@@ -29,6 +29,8 @@ mod pending_log;
 mod region;
 #[path = "scene.rs"]
 mod scene;
+#[path = "scene_bounds.rs"]
+mod scene_bounds;
 #[path = "scene_damage.rs"]
 mod scene_damage;
 #[path = "scene_effect_update.rs"]
@@ -605,6 +607,53 @@ fn pending_log_contract() {
 #[test]
 fn patch_damage_covers_diff_damage() {
     scene_damage::patch_damage_covers_diff_damage();
+}
+
+/// A boundary's stored bounds are what one patch of the same scene stores,
+/// on 4 000 random trees of six patches each (ADR-0304 §4).
+#[test]
+fn stored_bounds_are_a_function_of_the_version() {
+    scene_bounds::stored_bounds_are_a_function_of_the_version();
+}
+
+/// What a boundary drew once weighs on no later footprint, and an effect
+/// update keeps the children its content slots (ADR-0304 §3, §4).
+#[test]
+fn scene_bounds_follow_the_scene() {
+    use scene_bounds as b;
+    run_rows(
+        "scene_bounds_follow_the_scene",
+        &[
+            (
+                "a_settled_track_leaves_its_ancestors_bounded",
+                b::a_settled_track_leaves_its_ancestors_bounded,
+            ),
+            (
+                "a_child_that_drew_back_shrinks_its_ancestors",
+                b::a_child_that_drew_back_shrinks_its_ancestors,
+            ),
+            (
+                "rows_under_one_effect_keep_the_lists_bound",
+                b::rows_under_one_effect_keep_the_lists_bound,
+            ),
+            (
+                "rows_under_effects_of_their_own_keep_the_lists_bound",
+                b::rows_under_effects_of_their_own_keep_the_lists_bound,
+            ),
+            (
+                "a_patch_over_a_list_reads_only_what_it_has_to",
+                b::a_patch_over_a_list_reads_only_what_it_has_to,
+            ),
+            (
+                "a_clip_keeps_no_more_than_the_pixel_it_shares",
+                b::a_clip_keeps_no_more_than_the_pixel_it_shares,
+            ),
+            (
+                "an_effect_update_still_holds_its_children",
+                b::an_effect_update_still_holds_its_children,
+            ),
+        ],
+    );
 }
 
 /// Damage read through each node's chain folded once equals damage read

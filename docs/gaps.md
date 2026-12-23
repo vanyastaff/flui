@@ -837,6 +837,23 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - The paint walk leaves a child out of a content by the same measure: a child whose ink is clear of a fragment clip by more than a device pixel is not in the content ([ADR-0411](adr/ADR-0411-a-paint-leaves-out-the-subtrees-its-clips-hide.md) §3). The walk measures that pixel by the pixel ratio and the transforms its own fragments record, and leaves nothing with ink out under a transform that is a render object's effect (`a_clip_under_a_transform_hides_by_the_device_pixel_there`). A scale below 1 applied above the content, by a boundary above it or by the scene, is not known to a paint. A child up to `1/scale` units past the clip is then left out, and the pixel the clip's edge shares with it lacks the child's part in every frame, a full repaint included. No test pins this miss.
 - The entry closes when a stored bound carries what the surface map needs to keep the strip under any scale, with that test asserting the cull keeps the node and the placement damages the pixel, and when a content's paint is given the least scale above it, with a test of a boundary under a scaled ancestor that keeps the child.
 
+### A child that alone held a side folds its parent
+
+> **Environments:** all · **Who it hurts:** Apps where one row of a long unclipped list, or a tile at the edge of a wide grid, shrinks over several frames · **Parity:** [Quality bar](platform-parity.md#quality-bar)
+
+- A scene node's stored bound is exact ([ADR-0304](adr/ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md) §4). A child that draws back from a side leaves it to the parent's other children, and `held_beside` (`crates/flui-layer/src/scene/bounds.rs`) looks at four entries on each side of its slot for one that holds the side too. Where none does, the parent's effects and slots are all read, about 260 instructions each: once a frame while the child shrinks, and in each ancestor whose side the parent alone held. In a grid of five columns or more the nearest tile at the same edge is out of that reach.
+- `a_patch_over_a_list_reads_only_what_it_has_to` (`crates/flui-layer/tests/scene_bounds.rs`) holds the reads of each case.
+- The entry closes when a content keeps the bounds of runs of its slots, so a fold reads runs and not slots, with that test holding fewer reads than the list has rows. The cull and the damage read the same runs.
+
+### A settled motion track can stay in the scene
+
+> **Environments:** all · **Who it hurts:** Apps that scroll or move a boundary over a slide that settled while its window was hidden, or over a transform whose motion a render object of their own stated · **Parity:** [Quality bar](platform-parity.md#quality-bar)
+
+- A layer that carries a motion track has no bound, settled or not, and a move of a boundary above it repaints the window. The track leaves the scene when its producer takes it out, and a producer learns of the settling from one report of the raster side ([ADR-0439](adr/ADR-0439-a-motion-track-is-a-pure-function-of-time-in-the-scene-that-the-raster-side-samples-on-a-cadence-and-the-hit-test-reads-at-the-events-time.md) §6).
+- A slot that is hidden or configured again while a track runs drops the tracked frame without a report (`Drawn::NotShown` in `crates/flui-engine/src/executor/tracks.rs`). If the slot shows again after the settle time, its next frame has no moving track and reports nothing, and `RenderAnimatedTransform` keeps its track until its target changes.
+- `RenderTransform::set_track` (`crates/flui-objects/src/layout/transform.rs`) has no `track_settled`, so its track stays until the widget states another.
+- The entry closes when the owner settles a track from the time its version stores (`SceneVersion::tracks_settle_at`), with a test of each case.
+
 ### A repaint walks every clean render object that is in view or under no clip
 
 > **Environments:** all · **Who it hurts:** Apps with a large boundary that is mostly in view or under no clip (a canvas, a dense dashboard, a long unclipped column), where one changed node costs the paint of the others · **Parity:** [Quality bar](platform-parity.md#quality-bar)
