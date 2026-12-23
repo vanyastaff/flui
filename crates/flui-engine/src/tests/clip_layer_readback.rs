@@ -979,7 +979,7 @@ fn nested_exact_clip_geometry_and_coverage() {
     assert_eq!(sample(&nested, 32, 32), [0, 0, 255, 255]);
     // The bounds fit to the grid (ADR-0425 §4) and the corner keeps its coverage: pixel
     // (10, 10) lies a fifth of a pixel inside the arc of the corner at (16, 16).
-    let [once, twice] = [1, 2].map(|repetitions| {
+    let repeated = |repetitions: usize, between: bool| {
         capture(&|canvas| {
             for _ in 0..repetitions {
                 canvas.clip_rrect_with(
@@ -987,19 +987,30 @@ fn nested_exact_clip_geometry_and_coverage() {
                     ClipOp::Intersect,
                     Clip::AntiAlias,
                 );
+                // Cuts nothing, but a chain with it is no slot's: a mask counts each link.
+                if between {
+                    canvas.clip_rect_with(
+                        Rect::from_xywh(0.0, 0.0, f64::from(SIDE), f64::from(SIDE)),
+                        ClipOp::Intersect,
+                        Clip::AntiAlias,
+                    );
+                }
             }
         })
-    });
-    let corner = sample(&once, 10, 10);
-    assert!(
-        (8..=247).contains(&corner[0]),
-        "precondition: the corner pixel is covered in part: {corner:?}"
-    );
-    for (actual, expected) in sample(&twice, 10, 10).into_iter().zip(corner) {
+    };
+    for between in [false, true] {
+        let [once, twice] =
+            [1, 2].map(|repetitions| sample(&repeated(repetitions, between), 10, 10));
         assert!(
-            actual.abs_diff(expected) <= 1,
-            "an AA repetition preserves the corner's coverage"
+            (8..=247).contains(&once[0]),
+            "precondition: the corner pixel is covered in part: {once:?}"
         );
+        for (actual, expected) in twice.into_iter().zip(once) {
+            assert!(
+                actual.abs_diff(expected) <= 1,
+                "an AA repetition preserves the corner's coverage (a clip between: {between})"
+            );
+        }
     }
     let excluded = capture(&|canvas| {
         for operation in [ClipOp::Intersect, ClipOp::Difference] {
@@ -1121,9 +1132,9 @@ fn clip_failures_and_singular_membership_recover() {
         assert_eq!(sample(&frame, 32, 32), [0, 255, 0, 255]);
     }
     let depth = canvas_clip_tree(|c| {
-        for _ in 0..65 {
+        for past in 0..65_u32 {
             c.clip_rrect(RRect::from_rect_circular(
-                Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
+                Rect::from_xywh(0.0, 0.0, 64.0 + f64::from(past), 64.0),
                 8.0,
             ));
         }
@@ -1363,17 +1374,20 @@ fn an_antialiased_clip_resolves_its_interior_without_sampling() {
         ]
     };
 
-    // Sixteen leaves of one window-sized rounded rectangle: sampled whole,
+    // A window-sized rounded rectangle in 15 a little wider: sampled whole,
     // the mask is 1024·1024·64·16 = 1,073,741,824 membership units, over the
     // frame's 1e9 limit, so the frame and the full-surface group were
     // refused; at the edges' cost both fit.
     let side = 1024;
     let full = Rect::from_xywh(0.0, 0.0, f64::from(side), f64::from(side));
-    let window = RRect::from_rect_circular(full, 32.0);
     for group in [false, true] {
         let tree = canvas_clip_tree(|canvas| {
-            for _ in 0..16 {
-                canvas.clip_rrect_with(window, ClipOp::Intersect, Clip::AntiAlias);
+            for past in (0..16_u32).rev().map(f64::from) {
+                canvas.clip_rrect_with(
+                    RRect::from_rect_circular(full.inflate(past, past), 32.0),
+                    ClipOp::Intersect,
+                    Clip::AntiAlias,
+                );
             }
             if group {
                 canvas.save_layer_alpha(None, 128);
@@ -1405,10 +1419,11 @@ fn an_antialiased_clip_resolves_its_interior_without_sampling() {
         );
     }
 
-    // The same scene with and without a leaf the interior test cannot read
-    // (a path, here a triangle around the whole frame, which every sample is
-    // inside) must read back identically: the leaf changes no coverage and
-    // turns the fast path off.
+    // The same scene in a leaf the interior test cannot read (a path, here a
+    // triangle around the whole frame) and in one it can (a rectangle around
+    // it) must read back identically: every sample is inside either, so the
+    // leaf changes no coverage, and the path turns the fast path off. A leaf
+    // is there both times, so that a mask is what cuts the frame.
     let side = 256;
     let frame_rect = Rect::from_xywh(0.0, 0.0, f64::from(side), f64::from(side));
     type Scene = fn(&mut Canvas);
@@ -1484,6 +1499,12 @@ fn an_antialiased_clip_resolves_its_interior_without_sampling() {
                     around.line_to(Point::new(-1000.0, 3000.0));
                     around.close();
                     canvas.clip_path_with(&around, ClipOp::Intersect, Clip::AntiAlias);
+                } else {
+                    canvas.clip_rect_with(
+                        Rect::from_ltrb(-1000.0, -1000.0, 1000.0, 1000.0),
+                        ClipOp::Intersect,
+                        Clip::AntiAlias,
+                    );
                 }
                 push(canvas);
                 canvas.draw_rect(frame_rect, &blue);

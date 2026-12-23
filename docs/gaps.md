@@ -1117,6 +1117,13 @@ The limits of `flui-engine`, each stated where the code holds it:
 - a segment and a pooled texture of `layers/offscreen.rs` go back to the pool on each exit by
   hand rather than through a guard: a restructure inside accepted decisions that waits for the
   move of `compositor.rs`, `offscreen.rs` and `image_filter.rs` (ADR-0458);
+- a box or path shadow, a fragment program and an image shader under one rounded clip read a
+  coverage mask, where other draws are cut by the slot they carry (ADR-0489): a shadow's instance
+  has no slot, and the recorded fill of the other two keeps none for the uniform their shaders read;
+- a mask node holds its shape in the shape's own coordinates and the way into them at no more than
+  2^20 (`GPU_CLIP_LIMIT`), so a card that grows from under a thousandth of its size a thousand
+  pixels across the screen refuses its frame while a draw under it reads a mask: a shadow, or a
+  draw under two nested rounded clips. A slot, held about the shape's centre, does not (ADR-0489);
 - a clip mask is not reused across frames: each takes a layer-pool texture and is resolved again by the frame that draws under its clip, and no atlas packs them. The memory ledger counts each as pinned while the frame holds it, within the budget (ADR-0461 §1), and the device domain admits it as a prepared object held until the GPU has run the submission that drew it. The ledger's hard limit refuses only a frame's foreground attachments (`GpuResources::admit_foreground_target`); a mask, a layer texture or a filter's scratch past it is still made;
 - no cap covers the engine's whole memory: `DrawItem` metadata and the segment pool are CPU scratch the ledger does not count;
 - an antialiased clip to a path that is no single shape is admitted as if each of 64 samples of

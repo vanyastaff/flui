@@ -38,6 +38,83 @@ pub(crate) enum ClipOp {
     Difference,
 }
 
+/// What cuts a draw the way its clip chain does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ClipForm {
+    /// Nothing: the chain is empty.
+    #[default]
+    Unclipped,
+    /// The draw's scissor: every link is an upright hard rectangle whose edges
+    /// lie on whole root pixels.
+    Scissor,
+    /// The draw's slot of the clip table, inside its scissor: one link is a
+    /// rounded shape the slot is (`clip_geometry::rrect_slot`,
+    /// `rsuperellipse_slot`), and the scissor holds the rest.
+    Slot,
+    /// A coverage mask alone.
+    Mask,
+}
+
+impl ClipForm {
+    /// The form of a chain of form `self` under one more link.
+    fn with(self, link: Self) -> Self {
+        match (self, link) {
+            (Self::Mask, _) | (_, Self::Mask) | (Self::Slot, Self::Slot) => Self::Mask,
+            (Self::Slot, _) | (_, Self::Slot) => Self::Slot,
+            (_, link) => link,
+        }
+    }
+
+    /// The form of a chain of this link alone.
+    fn of_link(shape: &ValidatedClip, affine: ValidatedAffine, op: ClipOp, hard: bool) -> Self {
+        if op != ClipOp::Intersect {
+            return Self::Mask;
+        }
+        let slot = match shape {
+            ValidatedClip::Rect(rect) => {
+                return if hard && lies_on_root_pixels(*rect, affine) {
+                    Self::Scissor
+                } else {
+                    Self::Mask
+                };
+            }
+            ValidatedClip::RRect(rrect) => super::clip_geometry::rrect_slot(*rrect),
+            ValidatedClip::RSuperellipse(rse) => super::clip_geometry::rsuperellipse_slot(*rse),
+            ValidatedClip::Path(_) => None,
+        };
+        // The slot `GpuStateStack` installs is mapped by the same matrix. A
+        // shape no mask holds is drawn by its slot, near or not.
+        let cut_by_slot = slot.is_some_and(|slot| {
+            slot.mapped(&affine.matrix()).is_some_and(|mapping| {
+                slot.is_as_near_as_a_mask(mapping) || !mask_holds(shape, affine)
+            })
+        });
+        if cut_by_slot { Self::Slot } else { Self::Mask }
+    }
+}
+
+/// Whether `affine` keeps `rect` upright with every edge on a whole root
+/// pixel, so the scissor recorded with it (`GpuStateStack::clip_content_rect`)
+/// is the clip. Geometry and scissors are packed into the `f32` lattice, so
+/// an `f64` rounding of a device pixel ratio does not count.
+fn lies_on_root_pixels(rect: Rect<f64>, affine: ValidatedAffine) -> bool {
+    let matrix = affine.matrix();
+    if matrix.x_axis.y != 0.0
+        || matrix.y_axis.x != 0.0
+        || matrix.x_axis.x <= 0.0
+        || matrix.y_axis.y <= 0.0
+    {
+        return false;
+    }
+    affine.map_bounds(rect).is_ok_and(|bounds| {
+        bounds.is_some_and(|bounds| {
+            [bounds.left(), bounds.top(), bounds.right(), bounds.bottom()]
+                .into_iter()
+                .all(|edge| (edge as f32).fract() == 0.0)
+        })
+    })
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ClipChain(Option<Arc<ClipLink>>);
 
@@ -49,6 +126,28 @@ struct ClipLink {
     op: ClipOp,
     hard: bool,
     depth: usize,
+    /// The form of the chain that ends in this link.
+    form: ClipForm,
+}
+
+impl ClipLink {
+    /// Whether a link of these parts cuts exactly where this one does. Paths
+    /// are not compared: theirs would cost their length.
+    fn is_repeated_by(
+        &self,
+        shape: &ValidatedClip,
+        affine: ValidatedAffine,
+        op: ClipOp,
+        hard: bool,
+    ) -> bool {
+        let same_shape = match (&self.shape, shape) {
+            (ValidatedClip::Rect(a), ValidatedClip::Rect(b)) => a == b,
+            (ValidatedClip::RRect(a), ValidatedClip::RRect(b)) => a == b,
+            (ValidatedClip::RSuperellipse(a), ValidatedClip::RSuperellipse(b)) => a == b,
+            _ => false,
+        };
+        same_shape && self.op == op && self.hard == hard && self.affine.matrix() == affine.matrix()
+    }
 }
 
 const MAX_POOLED_CLIP_LINKS: usize = 256;
@@ -111,10 +210,6 @@ pub(crate) struct ClipTape {
 }
 
 impl ClipChain {
-    pub(crate) fn is_empty(&self) -> bool {
-        self.0.is_none()
-    }
-
     /// The device rectangle each rectangle link of the chain cuts at, its
     /// rectangle under the transform it was captured with, innermost first.
     #[cfg(test)]
@@ -148,52 +243,6 @@ impl ClipChain {
             cursor = link.parent.0.as_deref();
         }
         text
-    }
-
-    /// These clips have exact hardware-scissor coverage in root device pixels.
-    pub(crate) fn integral_rect_scissor(&self) -> crate::record::command_ir::ScissorRect {
-        if self.is_unclipped() {
-            return None;
-        }
-        let mut cursor = self.0.as_deref();
-        while let Some(link) = cursor {
-            let ValidatedClip::Rect(rect) = link.shape else {
-                return None;
-            };
-            let matrix = link.affine.matrix();
-            if !link.hard
-                || link.op != ClipOp::Intersect
-                || matrix.x_axis.y != 0.0
-                || matrix.y_axis.x != 0.0
-                || matrix.x_axis.x <= 0.0
-                || matrix.y_axis.y <= 0.0
-            {
-                return None;
-            }
-            let Ok(Some(bounds)) = link.affine.map_bounds(rect) else {
-                return None;
-            };
-            if [bounds.left(), bounds.top(), bounds.right(), bounds.bottom()]
-                .into_iter()
-                .any(|edge| (edge as f32).fract() != 0.0)
-            {
-                return None;
-            }
-            cursor = link.parent.0.as_deref();
-        }
-        // Geometry and scissor producers pack coordinates into the same f32
-        // device lattice. Harmless f64 DPR roundoff must not allocate a mask.
-        let bounds = self.root_bounds().ok().flatten()?;
-        let x = bounds.left() as f32 as i64;
-        let y = bounds.top() as f32 as i64;
-        let right = bounds.right() as f32 as i64;
-        let bottom = bounds.bottom() as f32 as i64;
-        Some(crate::pixel_space::RootRect::new(
-            x,
-            y,
-            u32::try_from(right.checked_sub(x)?).ok()?,
-            u32::try_from(bottom.checked_sub(y)?).ok()?,
-        ))
     }
 
     /// Conservative root-space output bound; Difference never shrinks it.
@@ -306,22 +355,12 @@ impl ClipChain {
         self.0.is_none()
     }
 
-    /// Whether the chain is one intersecting rounded rectangle, nothing above
-    /// it, whose per-draw slot is the shape (`clip_geometry::rrect_slot`):
-    /// `GpuStateStack::clip_rrect` installs that slot, so a draw that names it
-    /// in the clip table holds the whole chain without a coverage mask
-    /// (ADR-0427 §3). A rounded rectangle without area has no slot, and its
-    /// segment takes the ordered path.
-    pub(crate) fn is_one_rounded_link(&self) -> bool {
-        self.0.as_deref().is_some_and(|link| {
-            link.parent.is_unclipped()
-                && link.op == ClipOp::Intersect
-                && matches!(
-                    link.shape,
-                    ValidatedClip::RRect(rrect)
-                        if crate::record::clip_geometry::rrect_slot(rrect).is_some()
-                )
-        })
+    /// What cuts a draw the way this chain does, told link by link as the
+    /// chain is recorded.
+    pub(crate) fn form(&self) -> ClipForm {
+        self.0
+            .as_ref()
+            .map_or(ClipForm::Unclipped, |link| link.form)
     }
 
     pub(crate) fn append(
@@ -362,6 +401,15 @@ impl ClipChain {
         if affine.is_empty() && matches!(op, ClipOp::Difference) {
             return Ok(self.clone());
         }
+        // Membership in a shape twice is membership in it once, so a clip repeated
+        // over itself is the chain it repeats, slot included.
+        if self
+            .0
+            .as_ref()
+            .is_some_and(|last| last.is_repeated_by(&shape, affine, op, hard))
+        {
+            return Ok(self.clone());
+        }
         let depth = self.0.as_ref().map_or(1, |node| node.depth + 1);
         if depth > MAX_CLIP_DEPTH {
             let error = RecordError::Limit {
@@ -381,6 +429,9 @@ impl ClipChain {
             budget.record_error(error.clone());
             return Err(error);
         }
+        let form = self
+            .form()
+            .with(ClipForm::of_link(&shape, affine, op, hard));
         // Conservatively charge shared COW command storage for each admitted
         // owner, plus the Arc's two counters; this is not allocator RSS.
         let bytes = std::mem::size_of::<ClipLink>()
@@ -401,6 +452,7 @@ impl ClipChain {
                 link.op = op;
                 link.hard = hard;
                 link.depth = depth;
+                link.form = form;
                 recycled
             } else {
                 Arc::new(ClipLink {
@@ -410,6 +462,7 @@ impl ClipChain {
                     op,
                     hard,
                     depth,
+                    form,
                 })
             };
             pool.frame_links.push(Arc::clone(&arc));
@@ -422,6 +475,7 @@ impl ClipChain {
                 op,
                 hard,
                 depth,
+                form,
             })
         };
         Ok(Self(Some(arc)))
@@ -542,6 +596,12 @@ fn pack_shape(node: &mut MaskNode, shape: &ValidatedClip) -> Result<(), Geometry
 /// [`GPU_CLIP_LIMIT`]: crate::record::clip_geometry::GPU_CLIP_LIMIT
 pub(crate) fn node_holds(shape: &ValidatedClip) -> bool {
     pack_shape(&mut bytemuck::Zeroable::zeroed(), shape).is_ok()
+}
+
+/// Whether a mask holds `shape` under `affine`: neither the shape nor the way
+/// into its space refuses the frame when a chain with it is lowered.
+fn mask_holds(shape: &ValidatedClip, affine: ValidatedAffine) -> bool {
+    node_holds(shape) && affine.inverse_coefficients().is_ok()
 }
 
 fn packed(value: f64) -> Result<f32, GeometryError> {
