@@ -123,7 +123,10 @@ mod tests {
     #[test]
     fn it_takes_marks_whatever_the_sink_shows() {
         crate::testing::disarm_interest_cache();
-        let sink = tracing_subscriber::fmt::layer().with_filter(LevelFilter::ERROR);
+        // Without the time of a record: Miri, which runs this test too, reads no clock.
+        let sink = tracing_subscriber::fmt::layer()
+            .without_time()
+            .with_filter(LevelFilter::ERROR);
         let subscriber = tracing_subscriber::registry().with(sink).with(layer());
         tracing::subscriber::with_default(subscriber, || {
             let count = 4;
