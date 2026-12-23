@@ -351,6 +351,44 @@ fn union_gradient_batch<T>(
 }
 
 fn segment_bounds(segment: &DrawSegment, padded: bool) -> ContentBounds {
+    // Every field by name: an arena a new draw kind brings does not compile
+    // here until its bounds are counted.
+    let DrawSegment {
+        budget: _,
+        rect_batch,
+        elliptical_rect_batch,
+        circle_batch,
+        arc_batch,
+        shadow_batch,
+        linear_gradient_batch,
+        radial_gradient_batch,
+        sweep_gradient_batch,
+        current_gradient_stops: _,
+        gradient_mesh_vertices,
+        gradient_mesh_indices,
+        vertices,
+        indices: _,
+        tess_batches: _,
+        resident_mesh_instances,
+        resident_mesh_batches,
+        glyph_batch,
+        glyph_scissors: _,
+        rect_scissors: _,
+        elliptical_rect_scissors: _,
+        circle_scissors: _,
+        arc_scissors: _,
+        shadow_scissors: _,
+        linear_gradient_runs,
+        radial_gradient_runs,
+        sweep_gradient_runs,
+        cached_images,
+        external_images,
+        attachment_to_root: _,
+        clip_table: _,
+        runs: _,
+        record_error: _,
+    } = segment;
+
     let mut min_x = f32::INFINITY;
     let mut min_y = f32::INFINITY;
     let mut max_x = f32::NEG_INFINITY;
@@ -364,7 +402,7 @@ fn segment_bounds(segment: &DrawSegment, padded: bool) -> ContentBounds {
     };
 
     let ok = (|| -> Option<()> {
-        for v in &segment.vertices {
+        for v in vertices {
             let [x, y] = v.position;
             if !x.is_finite() || !y.is_finite() {
                 return None;
@@ -372,7 +410,20 @@ fn segment_bounds(segment: &DrawSegment, padded: bool) -> ContentBounds {
             union_aabb([x, y, x, y]);
         }
 
-        for instance in &segment.rect_batch.instances {
+        for batch in resident_mesh_batches {
+            let [left, top, right, bottom] = batch.mesh_bounds;
+            let start = batch.instance_start as usize;
+            for draw in &resident_mesh_instances[start..start + batch.instance_count as usize] {
+                let [m00, m01, m10, m11, tx, ty] = draw.affine;
+                union_aabb(transform_quad_aabb(
+                    [left, top, right - left, bottom - top],
+                    [m00, m01, m10, m11],
+                    [tx, ty],
+                )?);
+            }
+        }
+
+        for instance in &rect_batch.instances {
             union_aabb(pick_box(
                 sdf_box_bounds(
                     instance.bounds,
@@ -384,7 +435,7 @@ fn segment_bounds(segment: &DrawSegment, padded: bool) -> ContentBounds {
             ));
         }
 
-        for instance in &segment.elliptical_rect_batch.instances {
+        for instance in &elliptical_rect_batch.instances {
             union_aabb(pick_box(
                 sdf_box_bounds(
                     instance.bounds,
@@ -396,7 +447,7 @@ fn segment_bounds(segment: &DrawSegment, padded: bool) -> ContentBounds {
             ));
         }
 
-        for instance in &segment.circle_batch.instances {
+        for instance in &circle_batch.instances {
             let radius = instance.center_radius[2].max(1e-6);
             union_aabb(pick_box(
                 circle_bounds(
@@ -409,7 +460,7 @@ fn segment_bounds(segment: &DrawSegment, padded: bool) -> ContentBounds {
             ));
         }
 
-        for instance in &segment.arc_batch.instances {
+        for instance in &arc_batch.instances {
             union_aabb(pick_box(
                 circle_bounds(
                     instance.transform_translate,
@@ -421,7 +472,7 @@ fn segment_bounds(segment: &DrawSegment, padded: bool) -> ContentBounds {
             ));
         }
 
-        for instance in &segment.shadow_batch.instances {
+        for instance in &shadow_batch.instances {
             union_aabb(transform_quad_aabb(
                 instance.bounds,
                 [1.0, 0.0, 0.0, 1.0],
@@ -430,10 +481,10 @@ fn segment_bounds(segment: &DrawSegment, padded: bool) -> ContentBounds {
         }
 
         union_gradient_batch(
-            &segment.linear_gradient_runs,
-            &segment.linear_gradient_batch.instances,
-            &segment.gradient_mesh_vertices,
-            &segment.gradient_mesh_indices,
+            linear_gradient_runs,
+            &linear_gradient_batch.instances,
+            gradient_mesh_vertices,
+            gradient_mesh_indices,
             padded,
             |i| GradientPlacement {
                 bounds: i.bounds,
@@ -443,10 +494,10 @@ fn segment_bounds(segment: &DrawSegment, padded: bool) -> ContentBounds {
             &mut union_aabb,
         )?;
         union_gradient_batch(
-            &segment.radial_gradient_runs,
-            &segment.radial_gradient_batch.instances,
-            &segment.gradient_mesh_vertices,
-            &segment.gradient_mesh_indices,
+            radial_gradient_runs,
+            &radial_gradient_batch.instances,
+            gradient_mesh_vertices,
+            gradient_mesh_indices,
             padded,
             |i| GradientPlacement {
                 bounds: i.bounds,
@@ -456,10 +507,10 @@ fn segment_bounds(segment: &DrawSegment, padded: bool) -> ContentBounds {
             &mut union_aabb,
         )?;
         union_gradient_batch(
-            &segment.sweep_gradient_runs,
-            &segment.sweep_gradient_batch.instances,
-            &segment.gradient_mesh_vertices,
-            &segment.gradient_mesh_indices,
+            sweep_gradient_runs,
+            &sweep_gradient_batch.instances,
+            gradient_mesh_vertices,
+            gradient_mesh_indices,
             padded,
             |i| GradientPlacement {
                 bounds: i.bounds,
@@ -469,15 +520,15 @@ fn segment_bounds(segment: &DrawSegment, padded: bool) -> ContentBounds {
             &mut union_aabb,
         )?;
 
-        for draw in &segment.cached_images {
+        for draw in cached_images {
             union_aabb(quad_corners_aabb(draw.instance.corners())?);
         }
 
-        for (_, instance, _, _) in &segment.external_images {
+        for (_, instance, _, _) in external_images {
             union_aabb(quad_corners_aabb(instance.corners())?);
         }
 
-        for instance in &segment.glyph_batch.instances {
+        for instance in &glyph_batch.instances {
             union_aabb(transform_quad_aabb(
                 instance.dst_rect,
                 instance.transform,

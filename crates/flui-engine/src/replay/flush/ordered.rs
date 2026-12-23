@@ -1498,7 +1498,6 @@ impl super::GpuReplay {
             self.edges,
             inputs.segment,
             runs,
-            inputs.path_cache,
             viewport_size,
             whole,
             self.attachment_origin,

@@ -275,6 +275,9 @@ pub(crate) struct ResidentMeshBatch {
     pub(crate) slot: crate::resources::recency::EntryId,
     /// Placement generation checked at splice and replay (ADR-0461 §3).
     pub(crate) generation: Generation,
+    /// The box of the mesh's positions, `[left, top, right, bottom]`, in the
+    /// space each instance's transform maps from.
+    pub(crate) mesh_bounds: [f32; 4],
     /// Pipeline variant to use for this batch.
     pub(crate) pipeline_key: PipelineKey,
     /// Scissor rect active when this batch was recorded.

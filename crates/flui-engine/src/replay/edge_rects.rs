@@ -15,10 +15,7 @@ use smallvec::SmallVec;
 
 use crate::{
     pixel_space::{AttachmentOrigin, RootRect},
-    record::{
-        command_ir::{DrawRun, DrawSegment, GradientRun, ScissorRect, spans_within},
-        path_cache::PathCache,
-    },
+    record::command_ir::{DrawRun, DrawSegment, GradientRun, ScissorRect, spans_within},
     replay::sample_pass::partial_attachment_size,
 };
 
@@ -186,7 +183,6 @@ impl EdgeRects {
         policy: EdgePolicy,
         segment: &DrawSegment,
         runs: Range<usize>,
-        path_cache: Option<&PathCache>,
         size: (u32, u32),
         whole: DamageRect,
         origin: AttachmentOrigin,
@@ -210,7 +206,7 @@ impl EdgeRects {
                     return None;
                 }
             }
-            plan.add_run(segment, &run.kind, path_cache)?;
+            plan.add_run(segment, &run.kind)?;
         }
         plan.merge_neighbours();
         Some(plan)
@@ -220,12 +216,7 @@ impl EdgeRects {
         &self.rects
     }
 
-    fn add_run(
-        &mut self,
-        segment: &DrawSegment,
-        run: &DrawRun,
-        path_cache: Option<&PathCache>,
-    ) -> Option<()> {
+    fn add_run(&mut self, segment: &DrawSegment, run: &DrawRun) -> Option<()> {
         match run {
             DrawRun::Tess(range) => {
                 for batch in &segment.tess_batches[range.clone()] {
@@ -247,9 +238,7 @@ impl EdgeRects {
                     let Some(scissor) = self.cut(batch.scissor) else {
                         continue;
                     };
-                    let [left, top, right, bottom] = path_cache?
-                        .resident_mesh(batch.slot, batch.generation)?
-                        .bounds;
+                    let [left, top, right, bottom] = batch.mesh_bounds;
                     let start = batch.instance_start as usize;
                     for draw in &segment.resident_mesh_instances
                         [start..start + batch.instance_count as usize]

@@ -67,8 +67,6 @@ pub(crate) struct ResidentMesh {
     pub(crate) positions: wgpu::Buffer,
     /// Triangle indices (`u32`, 4 bytes each).
     pub(crate) indices: wgpu::Buffer,
-    /// The local box of the positions, `[left, top, right, bottom]`.
-    pub(crate) bounds: [f32; 4],
     /// Number of indices in [`Self::indices`].
     pub(crate) index_count: u32,
     /// Placement generation checked on splice and at replay (ADR-0461 §3).
@@ -95,7 +93,24 @@ pub(crate) enum SolidPathHit<'a> {
     Resident {
         slot: EntryId,
         generation: Generation,
+        /// The mesh's local box, `[left, top, right, bottom]`.
+        bounds: [f32; 4],
     },
+}
+
+/// The box of `positions`, `[left, top, right, bottom]`.
+fn position_bounds(positions: &[[f32; 2]]) -> [f32; 4] {
+    positions.iter().fold(
+        [
+            f32::INFINITY,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NEG_INFINITY,
+        ],
+        |[left, top, right, bottom], &[x, y]| {
+            [left.min(x), top.min(y), right.max(x), bottom.max(y)]
+        },
+    )
 }
 
 #[inline]
@@ -236,8 +251,9 @@ struct CachedPath {
     last_hit_tick: Option<u64>,
     /// Count of consecutive draw ticks on which this entry was recorded.
     consecutive_hits: u8,
-    /// Whether recording promoted this entry to live on the GPU.
-    wanted: bool,
+    /// The box of `vertices`, once recording promoted this entry to live on
+    /// the GPU.
+    wanted: Option<[f32; 4]>,
     /// GPU-resident position and index buffers once prepared (ADR-0466 §1).
     gpu: Option<ResidentMesh>,
 }
@@ -453,21 +469,20 @@ impl<S: BuildHasher> PathCache<S> {
                 entry.last_hit_tick = Some(now);
             }
         }
-        if !entry.wanted
+        if entry.wanted.is_none()
             && entry.generation.is_some()
             && entry.vertices.len() >= RESIDENT_MESH_VERTICES
             && !entry.indices.is_empty()
             && entry.consecutive_hits >= 2
         {
-            entry.wanted = true;
+            entry.wanted = Some(position_bounds(&entry.vertices));
             self.pending_resident.push(place);
         }
-        if entry.wanted
-            && let Some(generation) = entry.generation
-        {
+        if let (Some(bounds), Some(generation)) = (entry.wanted, entry.generation) {
             return Some(SolidPathHit::Resident {
                 slot: place,
                 generation,
+                bounds,
             });
         }
         Some(SolidPathHit::Baked(&entry.vertices, &entry.indices))
@@ -495,7 +510,7 @@ impl<S: BuildHasher> PathCache<S> {
             let Some(entry) = self.recency.peek_mut(place) else {
                 continue;
             };
-            if !entry.wanted || entry.gpu.is_some() {
+            if entry.wanted.is_none() || entry.gpu.is_some() {
                 continue;
             }
             let Some(generation) = entry.generation else {
@@ -507,17 +522,6 @@ impl<S: BuildHasher> PathCache<S> {
             let Ok(index_count) = u32::try_from(entry.indices.len()) else {
                 continue;
             };
-            let bounds = entry.vertices.iter().fold(
-                [
-                    f32::INFINITY,
-                    f32::INFINITY,
-                    f32::NEG_INFINITY,
-                    f32::NEG_INFINITY,
-                ],
-                |[left, top, right, bottom], &[x, y]| {
-                    [left.min(x), top.min(y), right.max(x), bottom.max(y)]
-                },
-            );
             let pos_bytes: &[u8] = bytemuck::cast_slice(&entry.vertices);
             let idx_bytes: &[u8] = bytemuck::cast_slice(&entry.indices);
             let gpu_bytes = pos_bytes.len().saturating_add(idx_bytes.len());
@@ -528,7 +532,7 @@ impl<S: BuildHasher> PathCache<S> {
                 // Reset `wanted` so the current frame falls back to baked CPU
                 // vertices and a later consecutive hit retries promotion once
                 // memory pressure clears.
-                entry.wanted = false;
+                entry.wanted = None;
                 continue;
             }
             let positions = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -544,7 +548,6 @@ impl<S: BuildHasher> PathCache<S> {
             let mesh = ResidentMesh {
                 positions,
                 indices,
-                bounds,
                 index_count,
                 generation,
             };
@@ -590,7 +593,7 @@ impl<S: BuildHasher> PathCache<S> {
         let all_live = refs.clone().all(|(slot, generation)| {
             self.recency
                 .peek(slot)
-                .is_some_and(|entry| entry.wanted && entry.generation == Some(generation))
+                .is_some_and(|entry| entry.wanted.is_some() && entry.generation == Some(generation))
         });
         if !all_live {
             return false;
@@ -689,7 +692,7 @@ impl<S: BuildHasher> PathCache<S> {
             generation: self.generations.next().ok(),
             last_hit_tick: Some(self.current_frame),
             consecutive_hits: 1,
-            wanted: false,
+            wanted: None,
             gpu: None,
         };
         self.bytes = self.bytes.saturating_add(entry.bytes());
@@ -1258,7 +1261,9 @@ mod tests {
         assert_eq!(cache.bytes(), cpu_bytes);
 
         cache.begin_draw(DrawTick::from_count(2));
-        let SolidPathHit::Resident { slot, generation } = cache
+        let SolidPathHit::Resident {
+            slot, generation, ..
+        } = cache
             .get_for_solid(&cache.key(&path, &paint, 1.0))
             .expect("promoted")
         else {
