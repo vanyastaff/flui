@@ -383,7 +383,7 @@ What a form of them that runs unattended would be is in
 
 One scope for the whole suite:
 `--workspace --exclude flui-native --lib --bins --tests
---features flui/material,flui/cupertino,flui/native,flui/serde`, run as the stages
+--features flui/material,flui/cupertino,flui/native,flui/serde,flui/golden`, run as the stages
 below. Text-size tests measure on Parley because the default build does
 (ADR-0416 §1); no feature selects another measurement.
 Two choices in it:
@@ -444,9 +444,9 @@ before diagnosing an intermittent leak. This command returns advisory exit code
 - The `test` job runs the workspace scope as two parts (`workspace-1`, `workspace-2`, split by
   `--partition count:N/2`) with
   `-E 'not (group(nested-cargo) | group(trybuild) | binary(perf))'`, and on a pull request also
-  without the driver's `x11_desktop::`, `orca::` and `input_methods::` cases, which main runs; both parts leave the engine's unit
-  tests, its goldens and its warm-path binary to the `gpu` part; the perf binaries run in
-  `perf.yml` on request; `test-nested` runs
+  without the driver's `x11_desktop::`, `orca::` and `input_methods::` cases, which main runs.
+  Both parts leave the engine's unit tests, its warm-path binary, its thin-shape coverage and
+  the goldens to the job's GPU steps, which run on the same two parts; the perf binaries run in
   `-p flui -p flui-cli` with `-E 'group(nested-cargo)'` and `test-trybuild`
   runs `-E 'group(trybuild)'` (ci.yml has the full lines). On main nothing is
   dropped: the three filtersets and `binary(perf)` are the whole suite; a pull request also
@@ -1674,7 +1674,7 @@ reads the run's variables below for every holder. A frame drawn on any other ada
 `CannotVerify`: the test skips and prints why, and fails when `FLUI_REQUIRE_GOLDENS` is set.
 
 ```sh
-LP_NUM_THREADS=1 LP_NATIVE_VECTOR_WIDTH=256 WGPU_BACKEND=vulkan FLUI_REQUIRE_GOLDENS=1 cargo nextest run -p flui-engine --features testing --test golden --locked --no-fail-fast --test-threads 1   # verify, as the test job's gpu part does
+LP_NUM_THREADS=1 LP_NATIVE_VECTOR_WIDTH=256 WGPU_BACKEND=vulkan FLUI_REQUIRE_GOLDENS=1 cargo nextest run -p flui-engine --features testing --test golden --locked --no-fail-fast --test-threads 1   # verify, as the test job's "Goldens on lavapipe" step does
 LP_NUM_THREADS=1 LP_NATIVE_VECTOR_WIDTH=256 WGPU_BACKEND=vulkan FLUI_BLESS=1 cargo nextest run -p flui-engine --features testing --test golden --locked --no-fail-fast --test-threads 1   # rewrite the references that changed, on the named adapter only
 LP_NUM_THREADS=1 LP_NATIVE_VECTOR_WIDTH=256 WGPU_BACKEND=vulkan FLUI_REQUIRE_GOLDENS=1 cargo nextest run -p flui --features golden --test golden --locked --no-fail-fast --test-threads 1   # the facade's, in the same step
 ```
@@ -1682,10 +1682,11 @@ LP_NUM_THREADS=1 LP_NATIVE_VECTOR_WIDTH=256 WGPU_BACKEND=vulkan FLUI_REQUIRE_GOL
 A frame that differs writes `<name>.actual.png`, `<name>.expected.png` and `<name>.diff.png`
 (differing pixels magenta over the reference's dimmed luma) into `FLUI_READBACK_DUMP_DIR`, or
 `target/tmp/goldens` when it is unset. A frame that cannot be verified writes its actual and
-prints the `[adapter]` lines of the adapter it ran on. The `test` job's `gpu` part runs the
-target with `FLUI_REQUIRE_GOLDENS` and uploads the directory as the `readback-frames` artifact
-when a step fails; CI never sets `FLUI_BLESS`. A bless writes a reference only for a test that
-reached its hold, and leaves a reference equal to the frame byte for byte untouched.
+prints the `[adapter]` lines of the adapter it ran on. The `test` job's `workspace-1` part runs
+the two golden targets with `FLUI_REQUIRE_GOLDENS` and uploads the directory in the
+`readback-frames-workspace-1` artifact when a step fails; CI never sets `FLUI_BLESS`. A bless
+writes a reference only for a test that reached its hold, and leaves a reference equal to the
+frame byte for byte untouched.
 
 A rendering change that moves a golden blesses it in the same pull request, and the body says
 which image moved and why. When the CI image moves the rasteriser, every pull request fails as
@@ -1724,7 +1725,7 @@ cargo clippy --workspace --all-targets --all-features --locked --target aarch64-
 cargo clippy --workspace --lib --bins --locked --target aarch64-linux-android -- -D warnings  # same job: what an application builds, default features; the `clippy` job runs it for Linux on main
 cargo deny --workspace --locked check bans licenses sources   # deps job: cargo-deny bans / licenses / sources
 cargo deny --workspace --locked check advisories              # same job: RustSec advisories, blocking on main, reported on a pull request; advisories.yml runs it daily on main
-cargo nextest run --workspace --exclude flui-native --locked --no-fail-fast --lib --bins --tests --features flui/material,flui/cupertino,flui/native,flui/serde -E 'not (group(nested-cargo) | group(trybuild) | binary(perf) | binary_id(flui-engine) | binary_id(flui-engine::golden) | binary_id(flui-engine::painter_warm_path_allocation))' --partition count:1/2   # test job, workspace-1 (workspace-2 runs count:2/2); ci.yml has its flui-native, Wayland, GPU and link steps
+cargo nextest run --workspace --exclude flui-native --locked --no-fail-fast --lib --bins --tests --features flui/material,flui/cupertino,flui/native,flui/serde,flui/golden -E 'not (group(nested-cargo) | group(trybuild) | binary(perf) | <what the GPU steps run>)' --partition count:1/2   # test job, workspace-1 (workspace-2 runs count:2/2); ci.yml has the filter in full and its flui-native, Wayland, GPU and link steps
 cargo nextest run -p flui -p flui-cli --locked --no-fail-fast --lib --bins --tests --features flui/material,flui/cupertino,flui/native,flui/serde -E 'group(nested-cargo)'   # test-nested: generated projects and facade consumers
 cargo test --workspace --locked --doc --features flui/testing,flui/material,flui/cupertino
 cargo +nightly miri test -p flui-foundation --lib             # miri job: every unit test of the
@@ -1807,8 +1808,8 @@ needs. One row per job:
 |---|---|---|
 | `checks` | `cargo fmt --all --check`, `typos`, `taplo fmt --check`, the lychee line, the steps "Changelog fragments", "The MSRV everywhere is the toolchain's", "Every tests/*.rs of an autotests = false crate compiles" and "No two ADRs share a number", `actionlint`, `zizmor .` | each step runs even when one before it failed; CI installs every tool, so none is skipped |
 | `plan` | — | CI only: a shell step over the pull request's changed files decides the lane |
-| `clippy` | `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo clippy -p flui-engine --all-targets --locked --features testing -- -D warnings`, then, on main only, `cargo clippy --workspace --lib --bins --locked -- -D warnings` (what an application builds) and `cargo clippy -p flui-native --locked --no-default-features [--features x11\|wayland\|testing] [--all-targets] -- -D warnings` | the last lints flui-native with default features off, once each for none, `x11`, `wayland` and `testing`, with and without `--all-targets`; from a Windows or macOS checkout add `--target x86_64-unknown-linux-gnu` |
-| `test` | the workspace nextest run above (the job is four parts: `workspace-1` and `workspace-2` split it by `--partition count:N/2`, `native`, `gpu`, which runs `flui-engine`'s unit tests for all of them; a pull request also leaves out the driver's `x11_desktop::`, `orca::` and `input_methods::` cases); `WAYLAND_DISPLAY='' FLUI_HEADLESS=1 xvfb-run -a -s '-screen 0 1280x1024x24 -noreset' cargo nextest run -p flui-native --locked --all-features --no-fail-fast -E 'not (group(trybuild) \| test(/^wayland_window::/))'`; the same without `xvfb-run` and with `-E 'test(/^wayland_window::/)'` against a Weston; `-E 'test(/^wayland_window::optional::/)'` with `--test-threads 1` under a headless sway (`FLUI_REQUIRE_COMPOSITOR`); with `FLUI_REQUIRE_GPU=1` and `WGPU_BACKEND=vulkan`, then `gl` (main only), `cargo nextest run -p flui-engine --features testing --lib --test painter_warm_path_allocation --locked --no-fail-fast` and `cargo nextest run -p flui --no-default-features --run-ignored all --test facade_it -E 'test(/^(composited_layer_update_readback::\|image_paint_readback::\|sliver_clip_readback::sliver_clip_readbacks$)/)' --locked --no-fail-fast`; then the goldens with `LP_NUM_THREADS=1`, `LP_NATIVE_VECTOR_WIDTH=256`, `WGPU_BACKEND=vulkan` and `FLUI_REQUIRE_GOLDENS=1`, `cargo nextest run -p flui-engine --features testing --test golden --locked --no-fail-fast --test-threads 1` and `cargo nextest run -p flui --features golden --test golden --locked --no-fail-fast --test-threads 1` ([Engine goldens](#engine-goldens)); then `cargo build --workspace --exclude flui-native --all-targets --locked --features flui/material,flui/cupertino,flui/native,flui/serde` (main only) | the GPU steps render on Mesa's lavapipe and llvmpipe, which the job installs; the all-targets build uses the test scope's packages and features, so it links the examples and benches without rebuilding the rest (a target whose `required-features` it leaves off is compiled by `feature-matrix`, not linked) (the facade's default feature set is linted by `feature-matrix`, not built here); the flui-native legs need `xvfb-run`, Weston and sway (Linux) |
+| `clippy` | `cargo clippy --workspace --all-targets --locked --features flui-engine/testing,flui-engine/tracy -- -D warnings`, then, on main only, `cargo clippy --workspace --lib --bins --locked -- -D warnings` (what an application builds) and `cargo clippy -p flui-native --locked --no-default-features [--features x11\|wayland\|testing] [--all-targets] -- -D warnings` | the last lints flui-native with default features off, once each for none, `x11`, `wayland` and `testing`, with and without `--all-targets`; from a Windows or macOS checkout add `--target x86_64-unknown-linux-gnu` |
+| `test` | the workspace nextest run above (the job is three parts: `workspace-1` and `workspace-2` split it by `--partition count:N/2`, then run the GPU steps of the readbacks, split the same way, and `native` runs flui-native; a pull request also leaves out the driver's `x11_desktop::`, `orca::` and `input_methods::` cases); `WAYLAND_DISPLAY='' FLUI_HEADLESS=1 xvfb-run -a -s '-screen 0 1280x1024x24 -noreset' cargo nextest run -p flui-native --locked --all-features --no-fail-fast -E 'not (group(trybuild) \| test(/^wayland_window::/))'`; the same without `xvfb-run` and with `-E 'test(/^wayland_window::/)'` against a Weston; `-E 'test(/^wayland_window::optional::/)'` with `--test-threads 1` under a headless sway (`FLUI_REQUIRE_COMPOSITOR`); with `FLUI_REQUIRE_GPU=1` and `WGPU_BACKEND=vulkan`, then `gl` (main only), `cargo nextest run -p flui-engine --features testing --lib --test painter_warm_path_allocation --locked --no-fail-fast` and `cargo nextest run -p flui --no-default-features --run-ignored all --test facade_it -E 'test(/^(composited_layer_update_readback::\|focus_ring_readback::\|image_paint_readback::\|sliver_clip_readback::sliver_clip_readbacks$)/)' --locked --no-fail-fast`; then the goldens with `LP_NUM_THREADS=1`, `LP_NATIVE_VECTOR_WIDTH=256`, `WGPU_BACKEND=vulkan` and `FLUI_REQUIRE_GOLDENS=1` on `workspace-1`, `cargo nextest run -p flui-engine --features testing --test golden --locked --no-fail-fast --test-threads 1` and `cargo nextest run -p flui --features golden --test golden --locked --no-fail-fast --test-threads 1` ([Engine goldens](#engine-goldens)); then `cargo build --workspace --exclude flui-native --all-targets --locked --features flui/material,flui/cupertino,flui/native,flui/serde,flui/golden` (main only) | the GPU steps render on Mesa's lavapipe and llvmpipe, which the job installs, and select their tests from the workspace run's packages and features, so they build nothing (a line of one package here resolves its dependencies with other features); the all-targets build uses the test scope's packages and features, so it links the examples and benches without rebuilding the rest (a target whose `required-features` it leaves off is compiled by `feature-matrix`, not linked) (the facade's default feature set is linted by `feature-matrix`, not built here); the flui-native legs need `xvfb-run`, Weston and sway (Linux) |
 | `test-nested` | the nested-cargo nextest line above | generated projects and facade consumers, beside `test` and `test-trybuild`; main only |
 | `test-trybuild` | `cargo nextest run --workspace --exclude flui-native --locked --no-fail-fast --features flui/material,flui/cupertino,flui/native -E 'group(trybuild)'`, then `cargo nextest run -p flui-native --test compiler_guards --locked --no-fail-fast` | compile-fail suites in three shards (`facade`, `core`, `view`) on three runners, because every trybuild project builds under Cargo's lock on `target/tests/trybuild` and suites on one runner wait for each other; a shard adds its `--test` list and its binaries' `binary_id` filter from the job's matrix, so it builds only its own test targets with the whole run's features; locally the command above runs every suite |
 | `test-features` | the job's `cargo nextest run` lines | — |
@@ -1830,11 +1831,14 @@ The other workflows (`weekly.yml`, `release.yml`, `docs.yml`, `fuzz.yml`,
 they do not run native validation jobs. The native runtime suites run every
 night on main in `nightly-platforms.yml` (below) and locally through
 the `desktop` job's commands of that workflow; no pull request waits for them.
-The GPU readback suites run in `test` on Mesa's software rasterizers, once on
-Vulkan and once on GL, and locally on the host's adapter with the same two
+The GPU readback suites run in `test` on Mesa's software rasterizers, on Vulkan for every
+change and on GL for main as well, and locally on the host's adapter with the same two
 `cargo nextest run` lines and `FLUI_REQUIRE_GPU=1`. The engine's goldens run once, on Vulkan,
 after the Vulkan readbacks ([Engine goldens](#engine-goldens)); a failed GPU step uploads the
-frames the readback helpers kept and the golden images as the `readback-frames` artifact.
+frames the readback helpers kept and the golden images as the `readback-frames-<part>` artifact.
+A test that only counts the pipelines built, or follows the order of builds, asks wgpu's no-op
+backend (`Backends::NOOP`), which compiles nothing: lavapipe takes about 16 ms for each pipeline
+and caches none of it, and a format's key space holds more than a hundred.
 
 A scheduled `weekly.yml` workflow (Mondays, or manually via
 `workflow_dispatch`) builds and tests against a fresh `cargo update`, which

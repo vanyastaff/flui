@@ -557,9 +557,12 @@ jobs:
         with:
           components: clippy
 
-
+      # One pass for a pull request. The workspace's own dev-dependencies turn on flui-engine's
+      # `testing`; `tracy` gates the GPU zones of each slot's timestamp ring (ADR-0459 §3) and
+      # nothing else turns it on. A pass of flui-engine alone resolves wgpu with other features
+      # and checks its dependencies again, 3 minutes a run.
       - name: cargo clippy
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked --features flui-engine/testing,flui-engine/tracy -- -D warnings
 
       # What an application builds, on main: `--all-targets` turns on the
       # features each crate's dev-dependency on itself names, so the arms an
@@ -568,19 +571,6 @@ jobs:
       - name: cargo clippy, libraries and binaries as an application builds them
         if: needs.plan.outputs.lane == 'full'
         run: cargo clippy --workspace --lib --bins --locked -- -D warnings
-
-      # Lint the feature-gated GPU suites too: `testing` gates a body of code
-      # (the readback suites, the deterministic-replay tests, the bench
-      # scaffolding) that the workspace pass never compiles, so a break there
-      # requires local GPU readbacks. CI clippy only type-checks that suite.
-      - name: cargo clippy flui-engine --features testing
-        run: cargo clippy -p flui-engine --all-targets --locked --features testing -- -D warnings
-
-      # The `tracy` feature gates the GPU zones of each slot's timestamp ring
-      # (ADR-0459 §3), here beside `testing`, whose suites read the pass
-      # scopes the zones share; no other pass turns it on.
-      - name: cargo clippy flui-engine --features testing,tracy
-        run: cargo clippy -p flui-engine --all-targets --locked --features testing,tracy -- -D warnings
 
       # Each flui-native backend alone, default features off: the workspace
       # pass above builds it with `desktop` (Wayland and X11 together), which
@@ -608,9 +598,9 @@ jobs:
 
   # ─────────────────────────────────────────────────────────────────────────
   # test — the workspace suite on Linux: nextest over the workspace but
-  # flui-native and the nested tests, then flui-native under Xvfb, then its
-  # Wayland tests against a headless Weston and a headless sway, then the GPU
-  # readbacks; on main, the build that links the examples and benches with the
+  # flui-native and the nested tests with the GPU readbacks after it, and
+  # flui-native under Xvfb, then its Wayland tests against a headless Weston
+  # and a headless sway; on main, the build that links the examples and benches with the
   # same packages and features, so it compiles nothing twice (a target whose
   # `required-features` TEST_FEATURES leaves off is compiled per feature by
   # `feature-matrix`, not linked). A pull request leaves that link to main.
@@ -623,19 +613,22 @@ jobs:
     needs: [plan]
     if: contains(fromJSON('["wide","full"]'), needs.plan.outputs.lane)
     runs-on: ubuntu-26.04
-    # The suite runs as four parts on four runners, each building what it
+    # The suite runs as three parts on three runners, each building what it
     # runs: on one runner the workspace's tests took 10 of the job's 24 min,
     # bound by its 4 cores. The parts:
     #   workspace-1, workspace-2  the workspace but flui-native, split by
-    #                             nextest's count partition
+    #                             nextest's count partition: its tests, then
+    #                             the GPU readbacks, from one build
     #   native                    flui-native's suites, and on main the link
     #                             of every example and bench
-    #   gpu                       flui-engine's unit tests and the GPU readbacks
+    # The readbacks have no part of their own, which would compile wgpu three
+    # times, 9 minutes of it (2026-12-23): `-p flui-engine` and `-p flui` each
+    # resolve its features apart from the workspace.
     # The perf scenarios run in perf.yml, on request only.
     strategy:
       fail-fast: false
       matrix:
-        part: [workspace-1, workspace-2, native, gpu]
+        part: [workspace-1, workspace-2, native]
     # A cold cache and a busy runner pool can push a part past 30 min with
     # every test passed. 60 min leaves room without hiding a hang, which
     # nextest's per-test timeouts (.config/nextest.toml) catch first.
@@ -656,11 +649,23 @@ jobs:
     # scenarios (`tests/perf.rs`), whose session document encodes a `Revision`,
     # and with it the serde feature, and serde tests, of every crate the facade
     # forwards it to.
+    # `flui/golden` builds the facade's goldens and turns on its `testing`.
     # The facade with no feature is linted by
     # `feature-matrix`, and the doctests run it without `native`.
     env:
       CARGO_PROFILE_DEV_OPT_LEVEL: 0
-      TEST_FEATURES: flui/material,flui/cupertino,flui/native,flui/serde
+      TEST_FEATURES: flui/material,flui/cupertino,flui/native,flui/serde,flui/golden
+      # What the GPU steps run, as nextest filtersets, and the workspace step leaves to them:
+      # the engine's readbacks and unit tests with its path-recording allocations, and the
+      # facade's readbacks, which need the render pipeline and the headless renderer together
+      # and are `#[ignore]`d in runs without an adapter; the readbacks of shapes thinner than a
+      # pixel against their area, on Vulkan alone; the goldens.
+      GPU_SUITES: >-
+        binary_id(flui-engine) | binary_id(flui-engine::painter_warm_path_allocation)
+        | (binary_id(flui::facade_it)
+        & test(/^(composited_layer_update_readback::|focus_ring_readback::|image_paint_readback::|sliver_clip_readback::sliver_clip_readbacks$)/))
+      GPU_COVERAGE: binary_id(flui-engine::engine_it) & test(/^thin_shape_coverage::/)
+      GOLDENS: binary_id(flui-engine::golden) | binary_id(flui::golden)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -813,8 +818,8 @@ jobs:
       # needs a lock scoped to its module (AGENTS.md). The perf binaries run
       # only in perf.yml, on request (ADR-0396 §2), and a pull request leaves
       # out the driver's `x11_desktop::`, `orca::` and `input_methods::` cases, which
-      # main runs. The binaries the `gpu` part runs whole are left to it. The two
-      # parts split what is left by nextest's count partition.
+      # main runs. What the "GPU readbacks" and "Goldens" steps below run is left to
+      # them. The two parts split each run by nextest's count partition.
       - name: cargo nextest run (the workspace but flui-native)
         if: startsWith(matrix.part, 'workspace-')
         env:
@@ -823,7 +828,7 @@ jobs:
         run: |
           set -euo pipefail
           left_out='group(nested-cargo) | group(trybuild) | binary(perf)'
-          left_out="$left_out | binary_id(flui-engine) | binary_id(flui-engine::golden) | binary_id(flui-engine::painter_warm_path_allocation)"
+          left_out="$left_out | $GPU_SUITES | $GPU_COVERAGE | $GOLDENS"
           if [ "$LANE" != full ]; then
             left_out="$left_out | (binary_id(flui-driver::driver_it) & test(/^(x11_desktop|orca|input_methods)::/))"
           fi
@@ -895,31 +900,24 @@ jobs:
       # The GPU readback suites once per backend the Linux renderer can pick:
       # Vulkan first, then the GLES fallback it takes without one. The
       # fallback runs on main only: pull requests take the Vulkan pass.
-      # `FLUI_REQUIRE_GPU` turns a missing adapter into a failure. The
-      # engine's readbacks and path-recording allocations, the readbacks of
-      # shapes thinner than a pixel against their area (`engine_it`'s
-      # `thin_shape_coverage`, which the workspace partitions skip without an
-      # adapter), then the facade's
-      # composited-layer, image-paint and sliver-clip readbacks, which need
-      # the render pipeline and the headless renderer together and are
-      # `#[ignore]`d in runs without an adapter. Several at a time, each on a
-      # device of its own: a test keeps about one core busy, and one at a time the
-      # engine's take 35 minutes (the group `gpu-readback` in
-      # .config/nextest.toml). `FLUI_READBACK_DUMP_DIR` keeps each frame a readback
-      # helper reads, which the upload below takes when a step fails.
+      # `FLUI_REQUIRE_GPU` turns a missing adapter into a failure. The packages,
+      # targets and features are the workspace step's, so nothing is built again.
+      # Several at a time, each on a device of its own: a test keeps about one core
+      # busy (the group `gpu-readback` in .config/nextest.toml). They run after a
+      # failed workspace step too: one run names every failure.
+      # `FLUI_READBACK_DUMP_DIR` keeps each frame a readback helper reads, which the
+      # upload below takes when a step fails.
       - name: GPU readbacks on Vulkan
-        if: matrix.part == 'gpu'
+        if: ${{ !cancelled() && startsWith(matrix.part, 'workspace-') }}
         env:
+          PART: ${{ matrix.part }}
           FLUI_REQUIRE_GPU: "1"
           WGPU_BACKEND: vulkan
           FLUI_READBACK_DUMP_DIR: ${{ runner.temp }}/readback-frames/vulkan
-        run: |
-          cargo nextest run -p flui-engine --features testing --lib --test painter_warm_path_allocation \
-            --locked --no-fail-fast
-          cargo nextest run -p flui-engine --features testing --test engine_it \
-            -E 'test(/^thin_shape_coverage::/)' --locked --no-fail-fast
-          cargo nextest run -p flui --no-default-features --run-ignored all \
-            --test facade_it -E 'test(/^(composited_layer_update_readback::|focus_ring_readback::|image_paint_readback::|sliver_clip_readback::sliver_clip_readbacks$)/)' --locked --no-fail-fast
+        run: >-
+          cargo nextest run --workspace --exclude flui-native --locked --no-fail-fast
+          --lib --bins --tests --features "$TEST_FEATURES" --run-ignored all
+          -E "$GPU_SUITES | $GPU_COVERAGE" --partition "count:${PART#workspace-}/2"
 
       # The goldens on the canonical adapter of ADR-0400 §6: lavapipe
       # on Vulkan with one rasteriser thread and a 256-bit vector width, held
@@ -931,24 +929,23 @@ jobs:
       # (`FLUI_REQUIRE_GOLDENS`) and writes its actual: the candidate a
       # re-bless commits when the image moves the rasteriser (docs/testing.md,
       # "Engine goldens"). It runs after a failed readback step too. CI never
-      # sets `FLUI_BLESS`.
+      # sets `FLUI_BLESS`. One part runs them: they take 15 seconds.
       - name: Goldens on lavapipe
-        if: ${{ !cancelled() && matrix.part == 'gpu' }}
+        if: ${{ !cancelled() && matrix.part == 'workspace-1' }}
         env:
           FLUI_REQUIRE_GOLDENS: "1"
           WGPU_BACKEND: vulkan
           LP_NUM_THREADS: "1"
           LP_NATIVE_VECTOR_WIDTH: "256"
           FLUI_READBACK_DUMP_DIR: ${{ runner.temp }}/readback-frames/goldens
-        run: |
-          cargo nextest run -p flui-engine --features testing --test golden \
-            --locked --no-fail-fast --test-threads 1
-          cargo nextest run -p flui --features golden --test golden \
-            --locked --no-fail-fast --test-threads 1
+        run: >-
+          cargo nextest run --workspace --exclude flui-native --locked --no-fail-fast
+          --lib --bins --tests --features "$TEST_FEATURES" -E "$GOLDENS" --test-threads 1
 
       - name: GPU readbacks on GL
-        if: needs.plan.outputs.lane == 'full' && matrix.part == 'gpu'
+        if: ${{ !cancelled() && needs.plan.outputs.lane == 'full' && startsWith(matrix.part, 'workspace-') }}
         env:
+          PART: ${{ matrix.part }}
           FLUI_REQUIRE_GPU: "1"
           WGPU_BACKEND: gl
           # llvmpipe rasterizes on the calling thread. With its worker
@@ -959,19 +956,18 @@ jobs:
           # row right with workers.
           LP_NUM_THREADS: "0"
           FLUI_READBACK_DUMP_DIR: ${{ runner.temp }}/readback-frames/gl
-        run: |
-          cargo nextest run -p flui-engine --features testing --lib --test painter_warm_path_allocation \
-            --locked --no-fail-fast
-          cargo nextest run -p flui --no-default-features --run-ignored all \
-            --test facade_it -E 'test(/^(composited_layer_update_readback::|focus_ring_readback::|image_paint_readback::|sliver_clip_readback::sliver_clip_readbacks$)/)' --locked --no-fail-fast
+        run: >-
+          cargo nextest run --workspace --exclude flui-native --locked --no-fail-fast
+          --lib --bins --tests --features "$TEST_FEATURES" --run-ignored all
+          -E "$GPU_SUITES" --partition "count:${PART#workspace-}/2"
 
       # The frames the readback steps kept and the golden images of a frame
       # that differed or could not be verified, per step.
       - name: Upload readback frames and golden images on failure
-        if: failure() && matrix.part == 'gpu'
+        if: failure() && startsWith(matrix.part, 'workspace-')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: readback-frames
+          name: readback-frames-${{ matrix.part }}
           path: ${{ runner.temp }}/readback-frames
           if-no-files-found: ignore
           retention-days: 7
@@ -1700,7 +1696,6 @@ jobs:
         uses: ./.github/actions/rust-toolchain
         with:
           components: clippy
-
 
       - name: Install cargo-hack
         uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16

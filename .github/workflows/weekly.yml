@@ -62,7 +62,7 @@ jobs:
     # run, so they compile nothing again.
     env:
       CARGO_PROFILE_DEV_OPT_LEVEL: 0
-      TEST_FEATURES: flui/material,flui/cupertino,flui/native,flui/serde
+      TEST_FEATURES: flui/material,flui/cupertino,flui/native,flui/serde,flui/golden
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

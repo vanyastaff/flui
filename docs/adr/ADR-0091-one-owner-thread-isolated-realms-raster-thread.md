@@ -192,7 +192,7 @@ first consumer (the external-content spike), not here.
   `every_slot_shares_one_device_one_glyph_atlas_and_one_pipeline_per_format`
   (`crates/flui-engine/src/gpu_context/tests.rs`) drives slots of two sizes and two formats
   through the raster executor and counts one `wgpu::Instance` and one frame painter, which owns
-  the glyph atlas, with nothing built again on a second draw; CI's `test (gpu)` job runs it on a
+  the glyph atlas, with nothing built again on a second draw; CI's `test` job runs it on a
   real adapter.
 - No `static` holds a `GpuContext`, a device or an atlas: the reader rule "No process-global
   state" of AGENTS.md, since [ADR-0371](ADR-0371-before-the-first-release-no-xtask-gate-holds-a-rule-about-the-sources.md)

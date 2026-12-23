@@ -74,7 +74,7 @@ setup = 'build-hot-reload-fixture'
 # consumers in `nested-cargo` (a native `cargo` with its own feature graph:
 # host-specific). Everything else selects the groups, never the filters.
 # CI's `test` job runs `-E 'not (group(nested-cargo) | group(trybuild) | binary(perf))'`
-# (its `gpu` part takes the engine's binaries, its other parts the rest),
+# (the binaries it runs on a GPU, the engine's among them, in steps of their own),
 # its `test-nested` job `-E 'group(nested-cargo)'`, its `test-trybuild` job
 # `-E 'group(trybuild)'` and `perf.yml` (on request) `-E 'binary(perf)'`: complements by
 # construction, so no test runs twice, and on main none is left out (a pull request leaves out
@@ -181,16 +181,16 @@ slow-timeout = { period = "300s", terminate-after = 4 }
 priority = 100
 test-group = 'nested-cargo'
 
-# The tests that have the pipeline worker build a format's whole key space do it on
+# The tests that build a format's whole key space on the adapter itself do it on
 # a software rasterizer, which compiles each pipeline into the test's own memory:
-# 2.3 to 5 GB for each of the ones over 20 s, on Vulkan and on GL (peak resident
+# 2.3 to 5 GB for each, on Vulkan and on GL (peak resident
 # memory of each alone, measured 2026-12-22; every other test over 6 s stays under 0.9 GB).
 # Four at once pass a 16 GB machine: the kernel kills one, or the runner is lost.
-# Two at a time peak near 10 GB, and they start first, since the longest takes
-# minutes. A module whose tests start that worker joins the filter, and so does a test that
-# builds a key space itself.
+# Two at a time peak near 10 GB, and they start first, since they are among the longest.
+# A test that only counts what is built asks wgpu's no-op backend, which compiles
+# nothing, and stays out; one that needs the driver joins the filter.
 [[profile.default.overrides]]
-filter = 'binary_id(flui-engine) & (test(/^(gpu_context::warm_up_tests|replay::pipeline_(deferred|warmup)::tests)::/) | test(=tests::compositing_readback::a_release_build_makes_every_pipeline_on_direct3d_12))'
+filter = 'binary_id(flui-engine) & (test(/^(replay::pipeline_deferred::tests::the_adapter_builds_every_pipeline|gpu_context::warm_up_tests::(the_adapter_draws_through_every_cache|the_worker_saves_the_pipeline_cache|device_rebuild_preserves_warmed_pipeline_cache))_/) | test(=tests::compositing_readback::a_release_build_makes_every_pipeline_on_direct3d_12))'
 test-group = 'gpu-key-space'
 priority = 90
 
@@ -324,5 +324,5 @@ test-group = 'xdnd-selection'
 slow-timeout = { period = "300s", terminate-after = 6 }
 
 [[profile.warp.overrides]]
-filter = '(binary_id(flui-engine) & not test(/^(gpu_context::warm_up_tests|replay::pipeline_(deferred|warmup)::tests)::/) & not test(=tests::compositing_readback::a_release_build_makes_every_pipeline_on_direct3d_12)) | binary_id(flui-engine::painter_warm_path_allocation) | binary_id(flui::facade_it)'
+filter = '(binary_id(flui-engine) & not test(/^(replay::pipeline_deferred::tests::the_adapter_builds_every_pipeline|gpu_context::warm_up_tests::(the_adapter_draws_through_every_cache|the_worker_saves_the_pipeline_cache|device_rebuild_preserves_warmed_pipeline_cache))_/) & not test(=tests::compositing_readback::a_release_build_makes_every_pipeline_on_direct3d_12)) | binary_id(flui-engine::painter_warm_path_allocation) | binary_id(flui::facade_it)'
 test-group = '@global'

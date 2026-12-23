@@ -22,6 +22,7 @@ use crate::{
 /// so a bind group made against one set's layout binds under another's
 /// pipelines (WebGPU's group equivalence); the painter's viewport and glyph
 /// atlas bind groups rely on that when it changes format.
+#[cfg_attr(test, derive(Clone))]
 pub(crate) struct PipelineLibrary {
     /// The built sets; never empty, the first is the painter's first format.
     sets: Vec<(wgpu::TextureFormat, PipelineSet)>,
