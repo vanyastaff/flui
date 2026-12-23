@@ -25,11 +25,13 @@
 pub(crate) mod app_process;
 pub(crate) mod browser;
 pub(crate) mod build_report;
+pub(crate) mod drive_session;
 pub(crate) mod forward;
 pub(crate) mod listener;
 pub(crate) mod record;
 pub(crate) mod reload_outcome;
 pub(crate) mod run;
+mod serving;
 pub(crate) mod supervisor;
 pub(crate) mod unwritten;
 
@@ -196,21 +198,30 @@ impl Credentials {
     /// The credentials a client uses now: the session file named on its command line, else
     /// the environment, else the nearest `target/flui-agent.json`.
     pub(crate) fn find(session: Option<&Path>) -> Result<Self, String> {
+        if let Some(path) = Self::file(session) {
+            return Self::read(&path);
+        }
+        Self::from_env().ok_or_else(|| {
+            let from = std::env::current_dir()
+                .map_or_else(|error| error.to_string(), |cwd| cwd.display().to_string());
+            format!(
+                "no running FLUI app found from {from}. Start one with `flui run --agent`, \
+                 or pass --session <file>, or set {ENDPOINT_ENV} and {TOKEN_ENV}"
+            )
+        })
+    }
+
+    /// The session file [`Self::find`] reads; `None` where the environment names the app, or
+    /// nothing does.
+    fn file(session: Option<&Path>) -> Option<PathBuf> {
         if let Some(path) = session {
-            return Self::read(path);
+            return Some(path.to_owned());
         }
-        if let Some(credentials) = Self::from_env() {
-            return Ok(credentials);
+        if Self::from_env().is_some() {
+            return None;
         }
-        let cwd = std::env::current_dir().map_err(|e| format!("no working directory: {e}"))?;
-        match find_session_file(&cwd, target_dir_override().as_deref()) {
-            Some(path) => Self::read(&path),
-            None => Err(format!(
-                "no running FLUI app found from {}. Start one with `flui run --agent`, \
-                 or pass --session <file>, or set {ENDPOINT_ENV} and {TOKEN_ENV}",
-                cwd.display()
-            )),
-        }
+        let cwd = std::env::current_dir().ok()?;
+        find_session_file(&cwd, target_dir_override().as_deref())
     }
 
     /// Reads a session file, which must be the current user's own: the search for one goes up from

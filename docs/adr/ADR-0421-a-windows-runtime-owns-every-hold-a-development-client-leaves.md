@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-12-08)
 - **Date:** 2026-12-08
-- **Revised:** 2026-12-23 (§4, input paths: a key a screen reader sends on is the lane's; §8, the connection's sink: it takes an event, one it loses is counted with the events dropped, and a line that cannot be read ends its conversation)
+- **Revised:** 2026-12-23 (§4, input paths: a key a screen reader sends on is the lane's; §7, a drive session: `session.close` ends it, its file names no epoch, and it takes no recording or subscription; §8, the connection's sink: it takes an event, one it loses is counted with the events dropped, and a line that cannot be read ends its conversation)
 - **Supersedes:** the sections §12 names, each for the clause it quotes there:
   [ADR-0238](ADR-0238-flui-driver-protocol.md) §5 and §9;
   [ADR-0239](ADR-0239-every-debug-app-hosts-the-driver-agent.md) §5's first sentence;
@@ -874,17 +874,24 @@ driver otherwise, calls once and exits; a driver refused `not_driver` exits 1 wi
   on `flui-drive.lock` beside the session file, which the operating system frees when the
   process ends (`flock` on Unix, `LockFileEx` on Windows); a second start finds it held and
   exits 1. Under the lock it holds one driver connection, binds a private endpoint as the run
-  endpoint is bound (ADR-0401 §2) and writes `flui-drive.json` by a rename: its endpoint, its
-  token, and the epoch and tag of the app it drives. The holder of the lock is the file's one
+  endpoint is bound (ADR-0401 §2) and writes `flui-drive.json` by a rename: its endpoint and its
+  token. The epoch and tag of the app it drives are in the hello it answers with, which is the
+  app's with what its driver composes added. The holder of the lock is the file's one
   writer and its one remover while it lives: it removes the file, then lets the lock go, when
-  its app connection ends (the app went or was replaced), on `flui drive session stop` and on
-  Ctrl-C, and its leases end with its connection. It serves one request at a time for at most 8
+  its app connection ends (the app went or was replaced), on `session.close`, which is
+  `flui drive session close` and, by its other name, `stop`, and on
+  Ctrl-C, and its leases end with its connection. A `session.close` is answered once they have.
+  It serves one request at a time for at most 8
   clients that present its token, forwards each under an id of its own, and answers the app's
-  answers unchanged. `flui run` alone writes the session file.
+  answers unchanged; a request whose client went before its turn is not forwarded. `flui run`
+  alone writes the session file.
 - A command that finds `flui-drive.json` tries the lock without waiting. When it gets it, the
   session that wrote the file is dead: the command removes the file under the lock and runs as
   outside a session. When it does not, the session lives, however long it is busy: the command
-  calls through it, every row included, under the lease set it holds, and waits for its turn.
+  calls through it, under the lease set it holds, and waits for its turn. Every row goes so but
+  those whose hold is `recording` or `subscription`: their events come to the session's connection,
+  where nobody reads them, so the command refuses them in a session as outside one, naming what
+  does the work instead, and the session refuses them of any other client.
   An endpoint that refuses the connection while its lock is held (a session starting or ending)
   is `busy`, retry `soon`, exit 1. No command removes the file of a session that holds
   its lock.

@@ -408,10 +408,26 @@ exits 1 when the app refuses the call, a wait runs out, an audit finds a defect
 or a reload fails to build.
 
 What a call leaves in the app (an animation clock's rate, a frame-time span, a
-recording, a key held down) belongs to the connection that made it and goes
-with it, so a command that would only change such a hold is refused, with exit
-code 2, before anything is sent. `flui perf record` and `flui record` hold
-theirs for as long as they run.
+key held down) belongs to the connection that made it and goes with it, so a
+command that would only change such a hold is refused, with exit code 2, before
+anything is sent. A drive session keeps one connection for the commands after
+it:
+
+```bash
+flui drive session start &                                  # prints a line once it drives the app
+flui drive clock set --rate 0                               # stopped, and stays stopped
+flui drive window screenshot -o shot.png
+flui drive session holds                                    # what the commands left
+flui drive session stop                                     # lets all of it go
+```
+
+While it runs, every command of the same project goes through it, one after
+another in the order they came, and the app's driver's seat is taken. It runs
+until it is stopped, interrupted with Ctrl-C, or the app goes: a restart lets go
+of everything anyway. With `--json` it writes a `drive.session` event when it
+starts and when it ends. Two holds are no use to it, since their events go to
+the connection that asked: `flui record` keeps a recording's rows, and
+`flui drive wait until` waits for a change.
 
 ### Recording
 

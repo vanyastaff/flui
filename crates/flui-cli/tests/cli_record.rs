@@ -93,6 +93,24 @@ impl Peer {
         self.send(&json!({ "id": id, "result": result }).to_string());
     }
 
+    /// Whether the client has gone, once it was given time to.
+    pub(crate) fn is_gone(&mut self) -> bool {
+        self.heard(Duration::from_secs(20)).is_none()
+    }
+
+    /// Whether the client sent more than was read, within the moment it would take.
+    pub(crate) fn has_more(&mut self) -> bool {
+        matches!(self.heard(Duration::from_millis(100)), Some(Ok(_)))
+    }
+
+    /// The next line, waited for `within`: `None` at the end of the connection.
+    fn heard(&mut self, within: Duration) -> Option<std::io::Result<String>> {
+        self.out.set_read_timeout(Some(within)).expect("a timeout");
+        let heard = self.lines.next();
+        self.out.set_read_timeout(None).expect("a timeout");
+        heard
+    }
+
     /// Refuses request `id` with `message`, as the agent answers a request it cannot serve.
     pub(crate) fn refuse(&mut self, id: &Value, message: &str) {
         self.send(

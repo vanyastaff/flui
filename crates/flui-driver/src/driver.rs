@@ -592,6 +592,12 @@ impl Driver {
                 let repeats = crate::connection::call_repeats(row.name, &params);
                 self.agent_reply(row.name, repeats, params, holds)
             }
+            // A drive session introduces what its own driver composes with the app: a session of it is
+            // closed there, and a call made of several is made there in one turn.
+            ServedBy::Driver if self.serves(row.name) => {
+                let repeats = crate::connection::call_repeats(row.name, &params);
+                self.agent_reply(row.name, repeats, params, Duration::ZERO)
+            }
             ServedBy::Driver => crate::compose::call(self, row.name, params).map(Reply::from),
             // The run that started the app speaks the same conversation at an endpoint of its own, and
             // introduces no app there. What it does not serve it refuses itself, with the reason.

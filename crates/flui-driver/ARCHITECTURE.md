@@ -542,6 +542,9 @@ app's trees, frames and input, and this crate composes that with what only the O
 - **The method table is the one list of methods.** `rows` reads each method's names, effect, hold
   and schemas from `flui_protocol::for_each_method!`, for a front end that takes a method by name:
   `flui drive`'s commands and the MCP server's tools have no list of their own.
+- **The other end is asked for what its hello lists.** An app lists what its agent serves, a `flui run`
+  what it serves itself, and a drive session of `flui drive` what its own driver composes too, so
+  `session.close` through one ends that session. What no end lists the driver composes, or refuses.
 - **The MCP server keeps sockets, not state** (`mcp`, feature `mcp`, ADR-0421 §7 to §10). What a
   call leaves is the app's, under the lease of the connection that made it, so a server that is
   killed leaves nothing. It holds two connections, an observer's and a driver's, each opened by the
