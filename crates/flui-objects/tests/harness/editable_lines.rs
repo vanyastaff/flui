@@ -12,8 +12,9 @@ use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Offset, Rect, Size};
 use flui_objects::{FieldLines, LineStep, RenderEditable, RenderRepaintBoundary};
 use flui_painting::DrawOp;
+use flui_painting::TextSizing;
 use flui_painting::styling::Color;
-use flui_painting::typography::{TextAffinity, TextPosition, TextSpan, TextStyle};
+use flui_painting::typography::{TextAffinity, TextAlign, TextPosition, TextStyle};
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::testing::{
@@ -37,7 +38,7 @@ fn numbered(count: usize) -> String {
 }
 
 fn field(text: &str, lines: FieldLines) -> RenderEditable {
-    RenderEditable::new(TextSpan::new(text), TextDirection::Ltr)
+    RenderEditable::new(text, TextStyle::default(), TextDirection::Ltr)
         .with_caret_height(None)
         .with_lines(lines, None)
 }
@@ -129,22 +130,24 @@ pub(super) fn harness_editable_lines_bound_its_height() {
 pub(super) fn harness_editable_lines_count_in_the_height_of_its_text() {
     let mut run = laid_out(field("x", FieldLines::many(3..=3)), loose(f64::INFINITY));
     let root = run.root();
-    let large = || TextSpan::styled("x", TextStyle::new().with_font_size(40.0));
-    let height_of = |run: &mut FrameRun, text: TextSpan, scale: f64| {
+    let large = TextStyle::new().with_font_size(40.0);
+    let sizing = |scale: f64| Some(TextSizing::linear(scale).expect("a finite scale"));
+    let height_of = |run: &mut FrameRun, scale: f64| {
         update_render_object::<RenderEditable>(run.owner_mut(), root, |editable| {
-            editable.set_text(text) | editable.set_text_scale_factor(scale)
+            editable.set_text("x", &large) | editable.set_text_sizing(sizing(scale))
         });
         run.pump();
         height(run)
     };
-    let one = |text: TextSpan, scale: f64| {
-        let field = RenderEditable::new(text, TextDirection::Ltr).with_text_scale_factor(scale);
+    let one = |scale: f64| {
+        let field = RenderEditable::new("x", large.clone(), TextDirection::Ltr)
+            .with_text_sizing(sizing(scale));
         height(&laid_out(field, loose(f64::INFINITY)))
     };
-    for (scale, taller) in [(1.0, line_height()), (2.0, one(large(), 1.0))] {
-        let line = one(large(), scale);
+    for (scale, taller) in [(1.0, line_height()), (2.0, one(1.0))] {
+        let line = one(scale);
         assert!(line > 1.5 * taller, "{line} against {taller}");
-        assert!((height_of(&mut run, large(), scale) - 3.0 * line).abs() < EPS);
+        assert!((height_of(&mut run, scale) - 3.0 * line).abs() < EPS);
     }
 }
 
@@ -318,10 +321,7 @@ pub(super) fn harness_editable_lines_follow_a_position_written_elsewhere() {
     let root = run.root();
     update_render_object::<RenderEditable>(run.owner_mut(), root, |editable| {
         editable.set_caret_size(2.0, None)
-            | editable.set_text(TextSpan::styled(
-                text.clone(),
-                TextStyle::new().with_color(HIGHLIGHT),
-            ))
+            | editable.set_text(&text, &TextStyle::new().with_color(HIGHLIGHT))
     });
     run.pump();
     assert!((position.pixels() - 4.0 * line).abs() < EPS);
@@ -545,7 +545,7 @@ pub(super) fn harness_editable_lines_mark_a_break_past_the_end_of_its_line() {
     ] {
         let end = text.find('\n').expect("a break");
         let run = laid_out(
-            RenderEditable::new(TextSpan::new(text), direction)
+            RenderEditable::new(text, TextStyle::default(), direction)
                 .with_lines(FieldLines::many(..), None)
                 .with_selection(Some(end..end + 1))
                 .with_selection_color(HIGHLIGHT),
@@ -617,7 +617,7 @@ pub(super) fn harness_editable_lines_show_a_caret_whose_offset_stands() {
     let text = numbered(10);
     let line = line_height();
     let changes: [fn(&mut RenderEditable) -> RenderUpdateImpact; 2] = [
-        |editable| editable.set_text(TextSpan::new(numbered(10).split_off(1))),
+        |editable| editable.set_text(&numbered(10)[1..], &TextStyle::default()),
         |editable| editable.set_caret_affinity(TextAffinity::Upstream),
     ];
     for change in changes {
@@ -639,19 +639,20 @@ pub(super) fn harness_editable_lines_show_a_caret_whose_offset_stands() {
 }
 
 /// A screen reader is told each line where the scrolled field paints it: as
-/// wide as its characters, as tall as its line, one below the other.
+/// wide as its characters, as tall as its line, one below the other, and an empty
+/// line too, however many blocks the text is laid out in.
 pub(super) fn harness_editable_lines_publish_each_line_where_it_is_painted() {
-    let text = "one\ntwo\nthree\nfour";
+    let text = format!("{0}\n\n{0}", numbered(20));
     let line = line_height();
     let scrolled = 1.5 * line;
-    let run = RenderTester::mount(box_node(field(text, FieldLines::ONE).with_lines(
+    let run = RenderTester::mount(box_node(field(&text, FieldLines::ONE).with_lines(
         FieldLines::many(2..=2),
         Some(ScrollPosition::fixed(scrolled)),
     )))
     .with_constraints(loose(f64::INFINITY))
     .with_semantics_enabled()
     .run_to_semantics();
-    let widths = laid_out(field(text, FieldLines::many(..)), loose(f64::INFINITY));
+    let widths = laid_out(field(&text, FieldLines::many(..)), loose(f64::INFINITY));
     let owner = run.semantics_owner().expect("semantics enabled");
     let content = owner
         .tree()
@@ -667,10 +668,19 @@ pub(super) fn harness_editable_lines_publish_each_line_where_it_is_painted() {
             editable.local_rect_for_range(start..end)
         })
         .expect("laid out");
+        // Its break is a line's own.
+        let bytes = start..(end + 1).min(text.len());
+        assert_eq!((published.line(), published.byte_range()), (index, bytes));
         let rect = published.rect();
+        // An empty range is drawn as a caret, which has a width.
+        let right = if words.is_empty() {
+            painted.left()
+        } else {
+            painted.right()
+        };
         for (told, expected) in [
             (rect.left(), painted.left()),
-            (rect.right(), painted.right()),
+            (rect.right(), right),
             (rect.top(), index as f64 * line - scrolled),
             (rect.bottom(), (index + 1) as f64 * line - scrolled),
         ] {
@@ -680,5 +690,130 @@ pub(super) fn harness_editable_lines_publish_each_line_where_it_is_painted() {
             );
         }
         start = end + 1;
+    }
+}
+
+/// The lines `run` painted, with how far down the field each has its baseline.
+fn painted_lines(run: &FrameRun) -> Vec<(String, f64, Color)> {
+    run.draw_list()
+        .iter()
+        .filter_map(|command| match &command.op {
+            DrawOp::Paragraph {
+                paragraph,
+                offset,
+                color,
+            } => Some((paragraph, offset.dy, *color)),
+            _ => None,
+        })
+        .flat_map(|(paragraph, dy, color)| {
+            // A line of the fixtures is one run.
+            let lines = paragraph.text().lines().zip(paragraph.runs());
+            lines.map(move |(words, run)| (words.to_owned(), dy + f64::from(run.baseline()), color))
+        })
+        .collect()
+}
+
+/// A scrolled field paints the lines in view, each in its place, whichever part
+/// of a long text that is, and records no line far from them.
+pub(super) fn harness_editable_lines_paint_what_is_in_view() {
+    let text = numbered(300);
+    let line = line_height();
+    for first in [0, 100, 297] {
+        let run = laid_out(
+            field(&text, FieldLines::ONE).with_lines(
+                FieldLines::many(3..=3),
+                Some(ScrollPosition::fixed(f64::from(first) * line)),
+            ),
+            loose(f64::INFINITY),
+        );
+        let painted = painted_lines(&run);
+        for row in 0..3 {
+            let words = format!("line {}", first + row);
+            let (_, baseline, _) = painted
+                .iter()
+                .find(|(painted, ..)| *painted == words)
+                .unwrap_or_else(|| panic!("{words} is not painted, scrolled to line {first}"));
+            let row = f64::from(row) * line;
+            assert!(
+                (row..row + line).contains(baseline),
+                "{words} has its baseline at {baseline}, scrolled to line {first}"
+            );
+        }
+        assert!(painted.len() <= 64, "{} lines painted", painted.len());
+    }
+}
+
+/// A field of many lines takes each setting as a field of one does, and keeps
+/// them all, the alignment too, when it changes from one line to many and back.
+pub(super) fn harness_editable_lines_take_the_settings_of_one_line() {
+    type Change = fn(&mut RenderEditable) -> RenderUpdateImpact;
+    let red = Color::rgb(200, 0, 0);
+    let changes: [(&str, Change); 5] = [
+        ("a colour", |editable| {
+            let red = TextStyle::default().with_color(Color::rgb(200, 0, 0));
+            editable.set_text("a line", &red)
+        }),
+        ("a size", |editable| {
+            editable.set_text("a line", &TextStyle::default().with_font_size(31.0))
+        }),
+        ("a weight", |editable| {
+            editable.set_font_weight_adjustment(300)
+        }),
+        ("a scale", |editable| {
+            editable.set_text_sizing(Some(TextSizing::linear(2.0).expect("a factor")))
+        }),
+        ("a direction", |editable| {
+            editable.set_text_direction(TextDirection::Rtl)
+        }),
+    ];
+    let weights = |run: &FrameRun| -> Vec<f32> {
+        run.draw_list()
+            .iter()
+            .filter_map(|command| match &command.op {
+                DrawOp::Paragraph { paragraph, .. } => Some(paragraph.span_weights()),
+                _ => None,
+            })
+            .flatten()
+            .collect()
+    };
+    let at = |run: &FrameRun| (caret(run), weights(run), painted_lines(run));
+    let widths = |run: &mut FrameRun, root| {
+        (
+            run.min_intrinsic_width(root, f64::INFINITY),
+            run.max_intrinsic_width(root, f64::INFINITY),
+        )
+    };
+    let tight = BoxConstraints::tight(Size::new(WIDE, 80.0));
+    for (name, change) in changes {
+        let mut measured = Vec::new();
+        for lines in [FieldLines::ONE, FieldLines::many(..)] {
+            let field = field("a line", lines).with_text_align(TextAlign::End);
+            let mut run = laid_out(field, tight);
+            let root = run.root();
+            let before = at(&run);
+            update_render_object::<RenderEditable>(run.owner_mut(), root, change);
+            run.pump();
+            let after = at(&run);
+            assert_ne!(before, after, "{name} changes nothing in {lines:?}");
+            measured.push((after, widths(&mut run, root)));
+
+            // The other number of lines, with what was set before it.
+            let other = if lines == FieldLines::ONE {
+                FieldLines::many(..)
+            } else {
+                FieldLines::ONE
+            };
+            update_render_object::<RenderEditable>(run.owner_mut(), root, |editable| {
+                editable.set_lines(other, None)
+            });
+            run.pump();
+            let after = at(&run);
+            measured.push((after, widths(&mut run, root)));
+        }
+        let colors: Vec<Color> = measured[0].0.2.iter().map(|line| line.2).collect();
+        assert_eq!(colors == [red], name == "a colour", "{name}: {colors:?}");
+        for other in &measured[1..] {
+            assert_eq!(&measured[0], other, "{name}");
+        }
     }
 }

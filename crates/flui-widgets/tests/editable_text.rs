@@ -3704,11 +3704,8 @@ pub(crate) fn a_field_lays_its_line_out_in_the_ambient_direction() {
     let laid_out = |t: &mut Tester| {
         let (_, laid_out) = t
             .frame()
-            .read_all::<RenderEditable, (Option<TextDirection>, f64)>(|editable| {
-                (
-                    editable.painter().text_direction(),
-                    editable.caret_offset().dx,
-                )
+            .read_all::<RenderEditable, (TextDirection, f64)>(|editable| {
+                (editable.text_direction(), editable.caret_offset().dx)
             })
             .into_iter()
             .next()
@@ -3718,7 +3715,7 @@ pub(crate) fn a_field_lays_its_line_out_in_the_ambient_direction() {
 
     let mut t = Tester::mount(Directionality::new(TextDirection::Rtl, field()));
     let (direction, caret_x) = laid_out(&mut t);
-    assert_eq!(direction, Some(TextDirection::Rtl));
+    assert_eq!(direction, TextDirection::Rtl);
     assert!(
         caret_x > 700.0,
         "a right-to-left field's empty line starts at its right edge, the caret at {caret_x}"
@@ -3726,11 +3723,7 @@ pub(crate) fn a_field_lays_its_line_out_in_the_ambient_direction() {
 
     t.replace_root(Directionality::new(TextDirection::Ltr, field()));
     let (direction, caret_x) = laid_out(&mut t);
-    assert_eq!(
-        direction,
-        Some(TextDirection::Ltr),
-        "the flip reaches the field"
-    );
+    assert_eq!(direction, TextDirection::Ltr, "the flip reaches the field");
     assert!(
         caret_x < 10.0,
         "a left-to-right field's empty line starts at its left edge, the caret at {caret_x}"

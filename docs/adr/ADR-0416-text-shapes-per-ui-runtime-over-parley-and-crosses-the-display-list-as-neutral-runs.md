@@ -18,7 +18,9 @@
   (`FontRasterizer` over `skrifa` and `zeno`, §5). Each of the ten stays in force for its other
   decisions, and its `Supersedes` line still names the ADR-0092 clause it replaced.
 - **Superseded-by:** [ADR-0451](ADR-0451-a-host-face-joins-the-bundled-family-at-a-heavier-weight-it-lacks.md)
-  for §7's host copy of the bundled family, at SemiBold and heavier
+  for §7's host copy of the bundled family, at SemiBold and heavier;
+  [ADR-0492](ADR-0492-a-long-text-is-laid-out-in-blocks-and-an-edit-lays-out-the-blocks-it-touches.md)
+  for §1's rule that a buffer of several paragraphs is never one layout, which no code followed
 - **Related:** [ADR-0065](ADR-0065-painting-owns-shaping-text-crosses-the-display-list-shaped.md)
   (painting owns shaping; painted as measured), [ADR-0066](ADR-0066-display-list-command-representation.md)
   (the closed `DrawOp` vocabulary), [ADR-0067](ADR-0067-engine-owned-glyph-atlas.md) (the engine's
@@ -114,7 +116,8 @@ at the policy (family rule, fallback order, neutral runs) and not at line breaki
 
 `flui-painting` shapes on Parley through `TextContext::shape(ParagraphSpec)`: one ranged builder
 per paragraph, the defaults first, then each span's style over its byte range
-(`parley_text/shape.rs`). A multi-paragraph buffer is never one `Layout`. The resulting
+(`parley_text/shape.rs`). The text of a `TextPainter` is one paragraph here, the line breaks in it
+included, and a long text that is edited is cut into blocks with a layout each (ADR-0492). The resulting
 `ParagraphLayout` answers size, baselines and intrinsics, turns into the `ShapedParagraph` paint
 records (§4), and answers every caret, selection, word-boundary and hit query
 (`parley_text/caret.rs`); a query never shapes. No build feature selects another shaper or
@@ -322,7 +325,8 @@ separating from recording.
 - Bad, because text in a host-only family, or in a script only a host face covers, is laid out in a
   fallback face first and again when the feed lands, and every text node is laid out once more then.
 - Bad, because a registration deep-copies fontique's data into each context once, and a laid-out
-  paragraph keeps about 66 bytes per character: a long document is laid out by a virtualized list.
+  paragraph keeps about 66 bytes per character: a long document is laid out by a virtualized list,
+  or, as one text that is edited, by `LongTextPainter` (ADR-0492).
 - Bad, because the raster registry keeps every blob a key named for the atlas's life.
 - Neutral, because CR LF, hard breaks, synthetic bold and alignment follow Parley where Flutter
   differs; flui-painting `ARCHITECTURE.md` lists each (mapping decisions 15 and 18).

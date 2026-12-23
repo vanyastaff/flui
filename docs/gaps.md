@@ -928,14 +928,13 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - ADR-0209 §4 offers a fling residual to the participants above the leaf that ran it (`crates/flui-widgets/src/scroll/nested/chain.rs`), never to a scrollable below it, so the "and back" half of R18's fling behaviour has no path and no row. `a_fling_handed_across_the_boundary_keeps_its_speed` flings from the inner list outward only.
 - The entry closes when ADR-0209 decides whether a residual may go down the chain, with a row in `flui-widgets` that hands a fling from the outer scrollable to the inner one at its speed.
 
-### A field of many lines lays its whole text out on every edit
+### A field of many lines describes its whole text on every edit
 
-> **Environments:** all · **Who it hurts:** Apps that edit long texts (notes, logs, source code): typing in 10 000 lines misses the frame, and a screen reader makes every caret move cost the whole text · **Parity:** none (text editing has no row)
+> **Environments:** all · **Who it hurts:** Users who edit long texts (notes, logs, source code) with a screen reader, on Android or on the Web: a key and a caret move cost in proportion to the text · **Parity:** none (text editing has no row)
 
-- One keystroke shapes and breaks every paragraph again (`RenderEditable` over `TextPainter`, [ADR-0485](adr/ADR-0485-a-field-of-many-lines-is-the-one-field-given-its-lines-as-a-value-and-scrolls-inside-its-own-layout.md) option 4): a headless frame takes 0.45 ms over 100 lines, 3.4 ms over 1 000 and 36 ms over 10 000 (99 kB), on a 2.3 GHz Xeon. Laying out one paragraph at a time, near the viewport, makes it the cost of the paragraph.
-- With semantics on, a caret move or an edit publishes a text run for every line again: 8 ms over 1 000 lines and about 110 ms over 10 000. The run of a line that did not change can be kept.
-- The text store converts offsets by walking the text, and Android and the Web are sent the whole text after an edit, which grows with it too (ADR-0090, "Interim implementation").
-- The entry closes when a keystroke in a text of 10 000 lines costs what it costs in one of 100, with semantics on and off, held by a perf scenario.
+- With semantics on, an edit or a caret move publishes a text run for every line again: 2.5 ms over 1 000 lines and about 30 ms over 10 000 (headless, 2.3 GHz Xeon), where the field without a reader takes 0.4 ms. The blocks an edit left alone ([ADR-0492](adr/ADR-0492-a-long-text-is-laid-out-in-blocks-and-an-edit-lays-out-the-blocks-it-touches.md) §2) can keep their runs.
+- Android reads the whole text for a key and for a caret move, and sends it at each edit (`Ledger::publish`, `crates/flui-native/src/text/android.rs`). The Web host reads all of it for both too (`push_text`, `push_selection`, `crates/flui-native/src/text/web.rs`), to send an `EditContext` the part that changed and a `textarea` the whole value.
+- The entry closes when a key in a text of 10 000 lines costs what it costs in one of 100 with semantics on, as `perf_scaling_a_key_in_a_long_field_costs_what_it_does_in_a_short_one` holds it without, and when neither host reads a whole text to pass on an edit of it or a caret move.
 
 ### A field of many lines lacks some of the platform's own editing
 

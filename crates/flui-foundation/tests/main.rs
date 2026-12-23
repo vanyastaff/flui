@@ -40,6 +40,9 @@ mod commit;
 #[path = "reclaim_memory.rs"]
 mod reclaim_memory;
 
+#[path = "text_edit.rs"]
+mod text_edit;
+
 #[path = "geometry/transform.rs"]
 mod transform;
 
