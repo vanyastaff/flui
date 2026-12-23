@@ -144,7 +144,7 @@ impl BuildOwner {
     ) -> bool {
         let finalize = |owner: &mut Self, tree: &mut ElementTree| match finalize {
             ServiceFinalize::Frame => owner.finalize_tree(tree),
-            ServiceFinalize::UnmountOnly => owner.unmount_inactive_elements(tree),
+            ServiceFinalize::UnmountOnly => owner.unmount_inactive_elements(tree).resume(),
         };
         // 1. Drain pending buffers from the pipeline (a brief checkout).
         let (pending_requests, retain_bands) = pipeline.with_mut(|guard| {
@@ -162,19 +162,25 @@ impl BuildOwner {
         // removed their host — must be cleaned up here. Without this, those
         // elements and their render nodes are leaked until the next
         // `service_child_requests` call that has pending layout requests.
+        let mut failure = FirstPanic::new();
         if !self.inactive_elements.is_empty() {
-            finalize(self, tree);
+            failure.contain(|| finalize(self, tree));
         }
 
         if pending_requests.is_empty() && retain_bands.is_empty() {
+            failure.resume();
             return false;
         }
 
-        tracing::debug!(
-            requests = pending_requests.len(),
-            bands = retain_bands.len(),
-            "service_child_requests: draining lazy-sliver pending buffers"
-        );
+        // The requests are taken: a subscriber that panics here is held until
+        // the lists are asked again, as a destructor of the finalize is.
+        failure.contain(|| {
+            tracing::debug!(
+                requests = pending_requests.len(),
+                bands = retain_bands.len(),
+                "service_child_requests: draining lazy-sliver pending buffers"
+            );
+        });
 
         // 2. Group requests and retain-bands by sliver RenderId.
         let mut requests_by_sliver: FxHashMap<RenderId, Vec<usize>> = FxHashMap::default();
@@ -210,6 +216,14 @@ impl BuildOwner {
                 .collect()
         };
 
+        // The requests are taken and a destructor of the finalize panicked, or
+        // the subscriber: the lists are laid out again, which asks for the same.
+        if failure.is_held() {
+            mark_slivers_for_layout(pipeline, &manager_rcs, &mut failure);
+            failure.resume();
+            return false;
+        }
+
         if manager_rcs.is_empty() {
             tracing::debug!("service_child_requests: no registered managers for affected slivers");
             return false;
@@ -225,7 +239,6 @@ impl BuildOwner {
         //    no new requests in-band) we skip `mark_needs_layout` so the sliver
         //    stays clean and the frame quiesces rather than looping forever.
         let mut any_service_did_work = false;
-        let mut failure = FirstPanic::new();
         let mut failed_host = None;
         for (sliver_id, manager_rc) in &manager_rcs {
             let requested = requests_by_sliver

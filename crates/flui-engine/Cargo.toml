@@ -160,8 +160,9 @@ wasm-bindgen-futures = { workspace = true }
 # is sound only while the wasm build has no threads (no atomics target
 # features). Still required where the engine hands a wgpu value to a
 # Send-bounded position (the device domain's submitted-work callbacks, the
-# `GpuContext` its `Arc` shares); docs/gaps.md tracks its removal. The
-# WebGL2 fallback is the `webgl2` feature above.
+# pipelines a `BuildPool` builds, the `GpuContext` its `Arc` shares);
+# docs/gaps.md tracks its removal. The WebGL2 fallback is the `webgl2` feature
+# above.
 wgpu = { workspace = true, default-features = false, features = [
     "webgpu",
     "fragile-send-sync-non-atomic-wasm",

@@ -1168,6 +1168,7 @@ struct Pair {
 }
 
 impl Pair {
+    const FIELD_FIRST: FieldMask<Self> = FieldMask::bit(0);
     const FIELD_SECOND: FieldMask<Self> = FieldMask::bit(1);
 }
 
@@ -1191,6 +1192,14 @@ impl InheritedView for Paired {
 
     fn update_should_notify(&self, old: &Self) -> bool {
         self.pair != old.pair
+    }
+
+    fn changed_fields(&self, old: &Self) -> FieldMask<Pair> {
+        let changed = |same: bool, field| if same { FieldMask::NONE } else { field };
+        changed(self.pair.first == old.pair.first, Pair::FIELD_FIRST).union(changed(
+            self.pair.second == old.pair.second,
+            Pair::FIELD_SECOND,
+        ))
     }
 }
 
@@ -1226,14 +1235,17 @@ impl View for PublishesPaired {
     }
 }
 
-/// A render view that reads the second field of the [`Paired`] above it.
+/// A render view that reads the second field of the [`Paired`] above it, through `mask`.
 #[derive(Clone)]
-struct ReadsSecond(Rc<Cell<Option<u32>>>);
+struct ReadsSecond {
+    mask: FieldMask<Pair>,
+    seen: Rc<Cell<Option<u32>>>,
+}
 
 impl ReadsSecond {
     fn read(&self, ctx: &flui_view::RenderObjectContext<'_>) {
-        self.0
-            .set(ctx.depend_on_field::<Paired, _>(Pair::FIELD_SECOND, |paired| paired.pair.second));
+        self.seen
+            .set(ctx.depend_on_field::<Paired, _>(self.mask, |paired| paired.pair.second));
     }
 }
 
@@ -1263,14 +1275,23 @@ impl View for ReadsSecond {
 }
 
 /// A render view that names a field of what it reads is updated when that field changes, whether
-/// the type stands above it as an inherited view or as a published value.
+/// the type stands above it as an inherited view or as a published value, and so is one that names
+/// no field, which follows them all.
 #[test]
 fn a_render_view_that_reads_one_field_follows_a_published_value() {
     let kinds: [fn(Paired) -> BoxedView; 2] =
         [ViewExt::boxed, |paired| PublishesPaired(paired).boxed()];
-    for provider in kinds {
+    let masks = [Pair::FIELD_SECOND, FieldMask::NONE];
+    for (provider, mask) in kinds
+        .into_iter()
+        .flat_map(|kind| masks.map(|mask| (kind, mask)))
+    {
         let seen = Rc::new(Cell::new(None));
-        let child = ReadsSecond(Rc::clone(&seen)).boxed();
+        let child = ReadsSecond {
+            mask,
+            seen: Rc::clone(&seen),
+        }
+        .boxed();
         let paired = |second| {
             provider(Paired {
                 pair: Pair { first: 0, second },
@@ -1286,6 +1307,38 @@ fn a_render_view_that_reads_one_field_follows_a_published_value() {
         trees.build();
 
         assert_eq!(seen.get(), Some(2));
+    }
+}
+
+/// A change of one field reaches each element that reads it, past the ones that read another field
+/// of the same value.
+#[test]
+fn a_reader_of_another_field_is_passed_over() {
+    let reader = |mask| {
+        let seen = Rc::new(Cell::new(None));
+        let view = ReadsSecond {
+            mask,
+            seen: Rc::clone(&seen),
+        };
+        (view.boxed(), seen)
+    };
+    let (of_first, first_saw) = reader(Pair::FIELD_FIRST);
+    let (of_second, second_saw) = reader(Pair::FIELD_SECOND);
+    let child = crate::first_build::Row {
+        children: vec![of_first, of_second],
+    }
+    .boxed();
+    let mut trees = Trees::new();
+    for second in [1, 2] {
+        trees.declare(vec![
+            Paired {
+                pair: Pair { first: 0, second },
+                child: child.clone(),
+            }
+            .boxed(),
+        ]);
+        trees.build();
+        assert_eq!((first_saw.get(), second_saw.get()), (Some(1), Some(second)));
     }
 }
 
@@ -1465,4 +1518,124 @@ fn what_a_state_read_when_created_wakes_its_element_after_later_builds() {
     let updated = reader();
     assert_eq!(show(0, &updated), 1, "it builds again and reads nothing");
     assert_eq!(show(1, &updated), 1, "the number its state read changed");
+}
+
+/// A view that reads a number or fails, as `does` says, and shows a new copy of `child`.
+#[derive(Clone)]
+struct ReadsLater {
+    does: Rc<Cell<Does>>,
+    child: ReadsNumbers,
+    builds: Rc<Cell<usize>>,
+}
+
+/// What a build of [`ReadsLater`] does.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Does {
+    Nothing,
+    Reads,
+    /// Reads, then fails.
+    Fails,
+}
+
+impl StatelessView for ReadsLater {
+    fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
+        self.builds.set(self.builds.get() + 1);
+        if self.does.get() != Does::Nothing {
+            assert!(ctx.depend_on::<Number<0>, _>(|_| ()).is_some());
+        }
+        assert!(self.does.get() != Does::Fails, "the view cannot build");
+        self.child.clone().boxed()
+    }
+}
+
+impl View for ReadsLater {
+    fn create_element(self: Rc<Self>) -> flui_view::element::ElementKind {
+        flui_view::element::ElementKind::stateless(self)
+    }
+}
+
+/// Shows a [`ReadsLater`] over `child` under a published number.
+struct ReadsLaterPage {
+    trees: Trees,
+    does: Rc<Cell<Does>>,
+    builds: Rc<Cell<usize>>,
+    child: ReadsNumbers,
+    view: BoxedView,
+}
+
+impl ReadsLaterPage {
+    fn new(child: ReadsNumbers) -> Self {
+        let (does, builds) = (Rc::new(Cell::new(Does::Nothing)), Rc::new(Cell::new(0)));
+        let view = ReadsLater {
+            does: Rc::clone(&does),
+            child: child.clone(),
+            builds: Rc::clone(&builds),
+        };
+        Self {
+            trees: Trees::new(),
+            does,
+            builds,
+            child,
+            view: view.boxed(),
+        }
+    }
+
+    /// Has the next frame offer another copy of the view, whose build `does` that.
+    fn offer(&mut self, does: Does) {
+        self.does.set(does);
+        self.view = ReadsLater {
+            does: Rc::clone(&self.does),
+            child: self.child.clone(),
+            builds: Rc::clone(&self.builds),
+        }
+        .boxed();
+    }
+
+    /// Builds the page with `number`, and answers how often the view was built.
+    fn show(&mut self, number: u32) -> usize {
+        self.builds.set(0);
+        let child = self.view.clone();
+        self.trees
+            .declare(vec![PublishesNumber::<0> { number, child }.boxed()]);
+        self.trees.build();
+        self.builds.get()
+    }
+}
+
+/// A build that failed after its element's first read of a value is tried again when that value
+/// changes: the read counts though the build did not finish.
+#[test]
+fn what_a_failed_build_read_wakes_its_element() {
+    let mut page = ReadsLaterPage::new(ReadsNumbers {
+        reads: vec![],
+        builds: Rc::default(),
+    });
+    assert_eq!(page.show(0), 1);
+    page.offer(Does::Fails);
+    assert_eq!(page.show(0), 1, "it fails, and the error view stands");
+    assert_eq!(page.trees.owner.take_recovered_panics().len(), 1);
+
+    page.does.set(Does::Reads);
+
+    assert_eq!(page.show(1), 1, "what it read changed");
+}
+
+/// The readers of a value are built from the top down when it changes, whichever read it first, so
+/// a child that its parent offers another view is not built twice.
+#[test]
+fn a_reader_above_an_earlier_one_builds_before_it() {
+    let child_builds = Rc::new(Cell::new(0));
+    let child = ReadsNumbers {
+        reads: vec![0],
+        builds: Rc::clone(&child_builds),
+    };
+    let mut page = ReadsLaterPage::new(child);
+    page.show(0);
+    page.offer(Does::Reads);
+    assert_eq!(page.show(0), 1, "the parent reads after its child did");
+    child_builds.set(0);
+
+    assert_eq!(page.show(1), 1);
+
+    assert_eq!(child_builds.get(), 1);
 }

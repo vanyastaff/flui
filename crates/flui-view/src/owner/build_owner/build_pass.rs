@@ -523,26 +523,37 @@ impl BuildOwner {
             // the reconcile below immediately re-reserves whatever this
             // build still declares, and anything it has dropped simply does
             // not come back.
-            self.global_key_reservations.note_parent_rebuild(id);
+            //
+            // It drops copies of the application's keys, and a span is the
+            // subscriber's code. The element is off the queue and has not
+            // built, so a panic of either puts it back.
+            let mut caught = FirstPanic::new();
+            let entered = caught.contain(|| {
+                self.global_key_reservations.note_parent_rebuild(id);
 
-            if has_a_cause_of_its_own(reasons_at_start)
-                && self.reactive.is_followed()
-                && let Some(node) = tree.get(id)
-            {
-                let element = node.element();
-                let (site, view) = (element.creation_site(), element.view_type_name());
-                self.reactive.ran(site, Ran::Build { view });
-            }
+                if has_a_cause_of_its_own(reasons_at_start)
+                    && self.reactive.is_followed()
+                    && let Some(node) = tree.get(id)
+                {
+                    let element = node.element();
+                    let (site, view) = (element.creation_site(), element.view_type_name());
+                    self.reactive.ran(site, Ran::Build { view });
+                }
 
-            // A per-node span: TRACE, primitives only (the element's packed id, the reasons as a
-            // bitmask over the `RebuildReason` variants in declaration order).
-            let rebuild_span = tracing::trace_span!(
-                target: "flui.tree",
-                "element_rebuild",
-                element = id.as_u64(),
-                reasons = u64::from(reasons_at_start.bits()),
-            );
-            let _rebuild_entered = rebuild_span.enter();
+                // A per-node span: TRACE, primitives only (the element's packed id, the reasons as
+                // a bitmask over the `RebuildReason` variants in declaration order).
+                tracing::trace_span!(
+                    target: "flui.tree",
+                    "element_rebuild",
+                    element = id.as_u64(),
+                    reasons = u64::from(reasons_at_start.bits()),
+                )
+                .entered()
+            });
+            let Some(_rebuild_entered) = entered else {
+                self.dirty_elements.requeue(dirty);
+                raise(caught)
+            };
 
             let replacement_location = tree
                 .get(id)
@@ -714,8 +725,8 @@ impl BuildOwner {
     /// Taking the element out frees the tree for a shared borrow, so its
     /// `build()` resolves inherited and ancestor lookups against the real
     /// tree (`ElementOwner::build_view`). The providers it reads are buffered
-    /// in `records`, which is left empty when the build unwinds: what the
-    /// state's hooks read by then is recorded here.
+    /// in `records`, which is left empty when the build unwinds: what it read
+    /// by then is recorded here.
     ///
     /// User `build()` is recovered one level down. The lifecycle calls
     /// reachable here (stateful hooks, `update_render_object`) catch only
@@ -794,8 +805,8 @@ impl BuildOwner {
         *records = dep_sink.into_inner();
         let Some(views) = views else {
             // The state may stay with its element, and its hooks do not run again for the next
-            // build: what they read is recorded now. What the build itself read goes.
-            records.retain(|record| record.lifecycle);
+            // build: what they read is recorded now. What the build itself read is forgotten when
+            // the element builds again, as the reads of any build are.
             self.record_reads(tree, records);
             return Err(caught);
         };

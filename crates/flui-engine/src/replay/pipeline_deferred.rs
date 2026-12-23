@@ -84,6 +84,38 @@ pub(crate) enum DeferredPipeline {
 }
 
 impl DeferredPipeline {
+    /// The entry that stands for every one that draws with this one's shaders: two entries
+    /// with the same answer differ in the state of their pipelines alone.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn shaders(self) -> Self {
+        match self {
+            Self::FourSampleStrokeDepth | Self::Shape(..) => Self::FourSample,
+            Self::ShapeIsolation(_) => Self::ShapeIsolation(StrokeDepth::Absent),
+            Self::Gradient(kind, ..) => {
+                Self::Gradient(kind, BlendMode::SrcOver, Samples::One, PassDepth::None)
+            }
+            Self::GradientIsolation(kind, _) => Self::GradientIsolation(kind, StrokeDepth::Absent),
+            Self::TextureComposite(key) => Self::TextureComposite(TextureCompositeKey {
+                mode: BlendMode::SrcOver,
+                route: key.route,
+                samples: Samples::One,
+                stroke_depth: StrokeDepth::Absent,
+            }),
+            Self::FilteredComposite(_, route) => Self::FilteredComposite(BlendMode::SrcOver, route),
+            Self::Programs | Self::ImageShader { .. } => Self::ImageShaders,
+            Self::ExternalYuv(..) => Self::ExternalYuv(Samples::One, StrokeDepth::Absent),
+            Self::ClipMasks
+            | Self::Filters
+            | Self::PathShadow
+            | Self::BackgroundClear
+            | Self::PortableCoverage
+            | Self::ImageIsolation { .. }
+            | Self::ImageShaders
+            | Self::FourSample
+            | Self::Scene3d => self,
+        }
+    }
+
     /// Whether the warm-up hands its set over as soon as this entry is
     /// built: the head of the list, which the set a first frame waits for
     /// leaves to it and which a first frame is likeliest to draw
@@ -561,14 +593,18 @@ impl PipelineSet {
 
 #[cfg(all(test, feature = "testing"))]
 mod tests {
+    use std::sync::atomic::AtomicBool;
+
     use flui_painting::paint::BlendMode;
 
     use super::DeferredPipeline;
     use crate::device::{
-        pipeline_device::PipelineSource,
-        samples::{Samples, StrokeDepth},
+        pipeline_device::{BuildCount, PipelineSource},
+        samples::{PassDepth, Samples, StrokeDepth},
     };
-    use crate::pipelines::{effects::GradientKind, textures::TextureCompositeKey};
+    use crate::pipelines::{
+        build_pool::Builders, effects::GradientKind, textures::TextureCompositeKey,
+    };
     use crate::replay::{pipeline_library::PipelineLibrary, pipeline_set::PipelineSet};
     use crate::resources::texture_cache::TexelRoute;
     use crate::shaders::keys::{PORTER_DUFF_MODES, PipelineKey};
@@ -593,29 +629,23 @@ mod tests {
                 &device,
                 PipelineKey::opaque(),
                 Samples::One,
-                crate::device::samples::PassDepth::None,
+                PassDepth::None,
             );
             for mode in PORTER_DUFF_MODES {
                 let _ = set.shape_pipeline(
                     &device,
                     PipelineKey::with_blend(mode),
                     Samples::One,
-                    crate::device::samples::PassDepth::None,
+                    PassDepth::None,
                 );
                 let _ = set.resident_shape_pipeline(
                     &device,
                     PipelineKey::with_blend(mode),
                     Samples::One,
-                    crate::device::samples::PassDepth::None,
+                    PassDepth::None,
                 );
                 for kind in GradientKind::ALL {
-                    set.ensure_gradient(
-                        &device,
-                        kind,
-                        mode,
-                        Samples::One,
-                        crate::device::samples::PassDepth::None,
-                    );
+                    set.ensure_gradient(&device, kind, mode, Samples::One, PassDepth::None);
                 }
             }
             assert_eq!(
@@ -656,10 +686,103 @@ mod tests {
             .sum()
     }
 
+    /// A set built on several threads is the set one thread builds: as many pipelines, those of
+    /// the caches where a draw looks for them, so a frame that asks for one builds none; and
+    /// every source is compiled once, though two pipelines of one are asked for.
+    ///
+    /// Red-check: with `GradientPipelines::hold_first` or `PipelineVariants::hold_first` holding
+    /// nothing, the frame builds its own.
+    #[test]
+    fn a_set_built_on_threads_is_the_one_a_thread_builds() {
+        let device = crate::tests::support::noop_device();
+        for helpers in [0, 1, 7] {
+            let source = PipelineSource::default();
+            let counted = BuildCount::default();
+            let mut set = PipelineSet::on_threads(
+                source.on_frame(&device, &counted),
+                FORMAT,
+                Builders::with_helpers(helpers),
+            )
+            .expect("nothing stops it");
+            assert_eq!(counted.get(), FIRST_SET_PIPELINES, "{helpers} helpers");
+            assert_eq!(source.modules().created(), FIRST_SET_SHADERS);
+            for key in [
+                PipelineKey::opaque(),
+                PipelineKey::with_blend(BlendMode::SrcOver),
+            ] {
+                let _ = set.shape_pipeline(&device, key, Samples::One, PassDepth::None);
+            }
+            for kind in GradientKind::ALL {
+                set.ensure_gradient(
+                    &device,
+                    kind,
+                    BlendMode::SrcOver,
+                    Samples::One,
+                    PassDepth::None,
+                );
+            }
+            assert_eq!(set.take_pipeline_builds(), 0, "{helpers} helpers");
+        }
+    }
+
+    /// A set whose builders are stopped is none, and no pipeline of it is built after that.
+    ///
+    /// Red-check: leave the flag out of `Shared::take` and the set is built to its end.
+    #[test]
+    fn a_stopped_set_builds_nothing_more() {
+        let device = crate::tests::support::noop_device();
+        let counted = BuildCount::default();
+        let stop = AtomicBool::new(true);
+        let set = PipelineSet::on_threads(
+            PipelineSource::default().on_frame(&device, &counted),
+            FORMAT,
+            Builders::with_the_caller(2, &stop),
+        );
+        assert!(set.is_none());
+        assert_eq!(counted.get(), 0);
+    }
+
+    /// Two entries of the list that say they draw with different shaders compile none in common
+    /// but the first set's, which are compiled by then. The worker builds such two side by side,
+    /// and Direct3D 12 compiles a shader once for each of two pipelines that ask at the same
+    /// time (`wgpu-hal`).
+    ///
+    /// Red-check: with `DeferredPipeline::shaders` answering an entry by itself, every mode of
+    /// the shape shares its source with the next.
+    #[test]
+    fn entries_built_side_by_side_compile_no_shader_twice() {
+        for features in [
+            wgpu::Features::DUAL_SOURCE_BLENDING,
+            wgpu::Features::empty(),
+        ] {
+            let (device, _queue) = crate::tests::support::noop_device_and_queue_with(features);
+            let source = PipelineSource::default();
+            let set = PipelineSet::new(source.ahead(&device), FORMAT);
+            let first = source.modules().texts();
+            let mut compiled: Vec<(DeferredPipeline, _)> = Vec::new();
+            for which in set.deferred(&device) {
+                source.modules().forget();
+                set.clone().build_deferred(&device, which);
+                let texts = source.modules().texts();
+                for (other, others) in &compiled {
+                    let common = texts
+                        .intersection(others)
+                        .filter(|text| !first.contains(*text))
+                        .count();
+                    assert!(
+                        common == 0 || which.shaders() == other.shaders(),
+                        "{which:?} and {other:?} share {common} sources"
+                    );
+                }
+                compiled.push((which, texts));
+            }
+        }
+    }
+
     #[test]
     fn building_every_deferred_pipeline_leaves_none_to_build() {
         let device = crate::tests::support::noop_device();
-        let counted = std::cell::Cell::new(0);
+        let counted = BuildCount::default();
         let mut set = PipelineSet::new(
             PipelineSource::default().on_frame(&device, &counted),
             FORMAT,

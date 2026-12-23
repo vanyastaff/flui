@@ -440,7 +440,7 @@ impl Pass {
         let view_type = view_type_of(tree, old_id);
         let key_hash = key_hash_of(tree, old_id);
         self.unclaimed[old_slot] = None;
-        remove_child(tree, self.parent, old_id, owner);
+        remove_child(tree, old_id, owner);
         if let Some(view_type) = view_type {
             emit_event(&ReconcileEvent::unmount(
                 self.parent,
@@ -647,19 +647,11 @@ fn claim_old_for_new(
 /// by the time the top's cascade would otherwise have reached it.
 ///
 /// Stale / absent ids are a no-op inside `remove` / `remove_finalized`.
-fn remove_child(
-    tree: &mut ElementTree,
-    parent_id: ElementId,
-    id: ElementId,
-    owner: &mut crate::ElementOwner<'_>,
-) {
-    // The parent is giving this child up, so whatever `GlobalKey` it
-    // declared for it earlier in the frame is withdrawn: a parent that no
-    // longer holds a keyed child is not a claimant on that key, and leaving
-    // the reservation in place would make the frame boundary report a
-    // duplicate against a claim nobody is making.
-    owner.forget_global_key_reservation(parent_id, id);
-
+///
+/// The parent claims no key for the child: its claims of this frame are
+/// dropped as its build starts (`GlobalKeyReservations::note_parent_rebuild`),
+/// and the pass has made one only for the children it keeps.
+fn remove_child(tree: &mut ElementTree, id: ElementId, owner: &mut crate::ElementOwner<'_>) {
     // One implementation, two callers: `remove_subtree` stops at a `GlobalKey`'d
     // descendant, and an ORDINARY dense parent must stop there too, so it does
     // not keep its own copy of the subtree walk.

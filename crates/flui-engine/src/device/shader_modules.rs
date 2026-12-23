@@ -1,7 +1,7 @@
 //! The shader modules of one device, each compiled once (ADR-0456 §5).
 
 use std::borrow::Cow;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use flui_foundation::sync::CrossThreadMutex;
 use rustc_hash::FxHashMap;
@@ -24,8 +24,8 @@ pub(crate) struct ShaderModules {
 
 #[derive(Debug, Default)]
 struct Compiled {
-    modules: FxHashMap<Cow<'static, str>, wgpu::ShaderModule>,
-    /// How many modules were created, a second thread's copy of one included.
+    modules: FxHashMap<Cow<'static, str>, Arc<OnceLock<wgpu::ShaderModule>>>,
+    /// How many modules were created.
     #[cfg(all(test, feature = "testing"))]
     created: usize,
 }
@@ -33,32 +33,40 @@ struct Compiled {
 impl ShaderModules {
     /// The module of `wgsl`, compiled on `device` under `label` the first time it is asked
     /// for. `device` must be the one every other module here was compiled on.
+    ///
+    /// A thread waits for a source another thread is compiling and for no other: the lock is
+    /// held for the lookup alone. Where that compilation panics, the thread that waited
+    /// compiles the source itself.
     pub(crate) fn module(
         &self,
         device: &wgpu::Device,
         label: &str,
         wgsl: Cow<'static, str>,
     ) -> wgpu::ShaderModule {
-        if let Some(module) = self.compiled.lock().modules.get(&wgsl) {
-            return module.clone();
-        }
-        // The lock is released while the source compiles, so a frame never waits for the
-        // worker's module of another source. Two threads that miss one source at once both
-        // compile it, and the first to finish is kept.
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "ADR-0456 §5: the one site that compiles the engine's own shaders"
-        )]
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some(label),
-            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(&wgsl)),
-        });
-        let mut compiled = self.compiled.lock();
-        #[cfg(all(test, feature = "testing"))]
-        {
-            compiled.created += 1;
-        }
-        compiled.modules.entry(wgsl).or_insert(module).clone()
+        let module = Arc::clone(
+            self.compiled
+                .lock()
+                .modules
+                .entry(wgsl.clone())
+                .or_default(),
+        );
+        module
+            .get_or_init(|| {
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "ADR-0456 §5: the one site that compiles the engine's own shaders"
+                )]
+                let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some(label),
+                    source: wgpu::ShaderSource::Wgsl(wgsl),
+                });
+                #[cfg(all(test, feature = "testing"))]
+                {
+                    self.compiled.lock().created += 1;
+                }
+                module
+            })
+            .clone()
     }
 
     /// Lets every module go; the next pipeline of a source compiles it again, and a pipeline
@@ -74,6 +82,12 @@ impl ShaderModules {
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn created(&self) -> usize {
         self.compiled.lock().created
+    }
+
+    /// The sources that have a module.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn texts(&self) -> rustc_hash::FxHashSet<Cow<'static, str>> {
+        self.compiled.lock().modules.keys().cloned().collect()
     }
 
     /// How many sources have a module.

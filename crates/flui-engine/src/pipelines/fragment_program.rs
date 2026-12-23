@@ -874,7 +874,7 @@ fn validate_host_module(full_wgsl: &str, label: &str) -> Result<()> {
 
 #[cfg(all(test, feature = "testing"))]
 mod tests {
-    use std::{cell::Cell, sync::Arc};
+    use std::sync::Arc;
 
     use flui_painting::paint::{BlendMode, FragmentProgram};
 
@@ -882,7 +882,7 @@ mod tests {
         FragmentProgramPipelines, ImageShaderFlags, MAX_FRAGMENT_PIPELINES, ProgramGeometry,
         ProgramUse,
     };
-    use crate::device::pipeline_device::PipelineSource;
+    use crate::device::pipeline_device::{BuildCount, PipelineSource};
     use crate::replay::pipeline_set::PipelineSet;
 
     /// Each bit [`ImageShaderFlags::bits`] packs is the one `image_shader.wgsl`
@@ -940,7 +940,7 @@ mod tests {
             set.viewport_bind_group_layout(),
         );
         // From here the cache is asked as a frame asks it.
-        let builds = Cell::new(0);
+        let builds = BuildCount::default();
         let gpu = source.on_frame(&device, &builds);
 
         let programs: Vec<FragmentProgram> = (0..=MAX_FRAGMENT_PIPELINES)
@@ -969,7 +969,7 @@ mod tests {
                 )
                 .unwrap();
         }
-        assert_eq!(builds.replace(0) as usize, MAX_FRAGMENT_PIPELINES);
+        assert_eq!(builds.take() as usize, MAX_FRAGMENT_PIPELINES);
 
         // Touch program 0 so program 1 becomes LRU.
         cache
@@ -981,7 +981,7 @@ mod tests {
                 ProgramUse::Paint,
             )
             .unwrap();
-        assert_eq!(builds.replace(0), 0);
+        assert_eq!(builds.take(), 0);
 
         // Insert 129th program: only program 1 should be evicted, not the whole cache!
         cache
@@ -993,7 +993,7 @@ mod tests {
                 ProgramUse::Paint,
             )
             .unwrap();
-        assert_eq!(builds.replace(0), 1);
+        assert_eq!(builds.take(), 1);
         assert_eq!(cache.fragment_pipelines.len(), MAX_FRAGMENT_PIPELINES);
 
         // Program 0 and program 2..128 must still hit without rebuilding!
@@ -1015,7 +1015,7 @@ mod tests {
                 ProgramUse::Paint,
             )
             .unwrap();
-        assert_eq!(builds.replace(0), 0);
+        assert_eq!(builds.take(), 0);
         let _ = Arc::strong_count(&device);
     }
 

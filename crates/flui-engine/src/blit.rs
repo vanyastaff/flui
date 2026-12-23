@@ -1,7 +1,7 @@
 //! Cached intermediate-to-surface presentation blit.
 //! Layer masks and backdrops use ordered painter IR, not this helper.
 use crate::device::domain::{DeviceDomain, PreparedCost};
-use crate::device::pipeline_device::PipelineSource;
+use crate::device::pipeline_device::{BuildCount, PipelineSource};
 use crate::error::Result;
 use std::sync::Arc;
 mod copy;
@@ -32,7 +32,7 @@ pub struct SurfaceBlitter {
     source: PipelineSource,
     /// The pipelines a frame built because no attach had built them for its
     /// format, until [`Self::take_pipeline_builds`] reports them.
-    demanded: std::cell::Cell<u32>,
+    demanded: BuildCount,
 }
 
 impl std::fmt::Debug for SurfaceBlitter {
@@ -92,7 +92,7 @@ impl SurfaceBlitter {
             #[cfg(feature = "testing")]
             refuse_next_overlay: false,
             source,
-            demanded: std::cell::Cell::new(0),
+            demanded: BuildCount::default(),
         }
     }
 
@@ -119,7 +119,7 @@ impl SurfaceBlitter {
     /// The pipelines frames built since this was last asked, which starts
     /// the count again.
     pub(crate) fn take_pipeline_builds(&self) -> u32 {
-        self.demanded.replace(0)
+        self.demanded.take()
     }
 
     /// Drop cached intermediate-texture bind groups so released retained
@@ -160,7 +160,7 @@ enum Asked {
 fn creator<'a>(
     device: &'a wgpu::Device,
     source: &'a PipelineSource,
-    demanded: &'a std::cell::Cell<u32>,
+    demanded: &'a BuildCount,
     asked: Asked,
 ) -> crate::device::pipeline_device::PipelineDevice<'a> {
     match asked {

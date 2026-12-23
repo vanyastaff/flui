@@ -160,9 +160,10 @@ fn an_insertion_under_a_parent_that_is_gone_inserts_nothing() {
         None
     );
     let pipeline = PipelineCell::new(owner);
-    assert_eq!(
-        pipeline.insert_child_render_object::<BoxProtocol>(gone, child()),
-        None
+    assert!(
+        pipeline
+            .insert_child_render_object::<BoxProtocol>(gone, child())
+            .is_none()
     );
     assert_eq!(pipeline.with(|owner| owner.render_tree().len()), 1);
 }

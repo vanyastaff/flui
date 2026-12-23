@@ -43,8 +43,10 @@ mod derive_hygiene;
 mod derived_equality;
 #[path = "derived_key.rs"]
 mod derived_key;
+mod failed_creations;
 mod failed_inserts;
 mod failed_removals;
+mod failing_global_keys;
 #[path = "finalize_rebuild.rs"]
 mod finalize_rebuild;
 mod first_build;
@@ -262,7 +264,6 @@ fn lifecycle_panic_containment_matrix() {
             ("owner_key_retirement::key_collision_same_owner_and_stale_release", owner_key_retirement::key_collision_same_owner_and_stale_release as fn()),
             ("owner_key_retirement::reservation_verification_healthy_order", owner_key_retirement::reservation_verification_healthy_order as fn()),
             ("owner_key_retirement::reservation_storage_failure", owner_key_retirement::reservation_storage_failure as fn()),
-            ("owner_key_retirement::verification_key_failure", owner_key_retirement::verification_key_failure as fn()),
             ("owner_key_retirement::reservation_verification_incoming_failure", owner_key_retirement::reservation_verification_incoming_failure as fn()),
             ("owner_key_retirement::displacement_verification_healthy_order", owner_key_retirement::displacement_verification_healthy_order as fn()),
             ("owner_key_retirement::local_clone_competing_owner_reentry", owner_key_retirement::local_clone_competing_owner_reentry as fn()),

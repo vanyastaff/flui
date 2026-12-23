@@ -1,13 +1,15 @@
-//! A `tracing` subscriber that panics at one event, as an application's own may.
+//! A `tracing` subscriber that panics at one event or span, as an application's own may.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use tracing::field::{Field, Visit};
+use tracing::span::{Attributes, Id};
 use tracing_subscriber::layer::{Context, SubscriberExt};
 use tracing_subscriber::{Layer, Registry};
 
-/// Runs `body` under a subscriber that panics once, at the first event whose message `fails_at`
-/// accepts.
+/// Runs `body` under a subscriber that panics once, at the first event or span that `fails_at`
+/// accepts. It is asked of an event's message, or its target where it has none, and of a span's
+/// name.
 pub(crate) fn with_a_subscriber_that_fails_at(
     fails_at: impl Fn(&str) -> bool + Send + Sync + 'static,
     body: impl FnOnce(),
@@ -26,6 +28,13 @@ struct FailsAt<F> {
     failed: AtomicBool,
 }
 
+impl<F: Fn(&str) -> bool> FailsAt<F> {
+    fn observe(&self, text: &str) {
+        let fails = (self.fails_at)(text) && !self.failed.swap(true, Ordering::Relaxed);
+        assert!(!fails, "the subscriber fails");
+    }
+}
+
 impl<S, F> Layer<S> for FailsAt<F>
 where
     S: tracing::Subscriber,
@@ -34,8 +43,15 @@ where
     fn on_event(&self, event: &tracing::Event<'_>, _: Context<'_, S>) {
         let mut message = Message::default();
         event.record(&mut message);
-        let fails = (self.fails_at)(&message.0) && !self.failed.swap(true, Ordering::Relaxed);
-        assert!(!fails, "the subscriber fails");
+        self.observe(if message.0.is_empty() {
+            event.metadata().target()
+        } else {
+            &message.0
+        });
+    }
+
+    fn on_new_span(&self, span: &Attributes<'_>, _: &Id, _: Context<'_, S>) {
+        self.observe(span.metadata().name());
     }
 }
 

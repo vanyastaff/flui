@@ -35,6 +35,8 @@
   the `Rgba16Float` mipmap downsampler.
   2026-12-23: an image is drawn by one of two shaders (ADR-0501), so the counts change, the first set
   holds the sampled one, and the walked `SrcOver` composites head the deferred list.
+  2026-12-23: the worker builds with several threads and stops between two builds (§5, §6, option 3,
+  Consequences), and option 11 is weighed.
 - **Sources:** `crates/flui-engine/src/pipelines.rs`,
   `crates/flui-engine/src/replay/pipeline_deferred.rs`,
   `crates/flui-engine/src/replay/pipeline_warmup.rs`,
@@ -138,6 +140,7 @@ Targets, each held by a test:
 8. Compile into the driver's cache and let the pipeline objects go.
 9. Compile offline, as Impeller does.
 10. Let the first frame wait per pipeline, for exactly the ones it draws with.
+11. Keep the compiler's output on disk, where wgpu keeps none.
 
 ## Decision
 
@@ -296,11 +299,11 @@ impl PipelineSource {
     pub(crate) fn on_frame<'a>(
         &'a self,
         device: &'a wgpu::Device,
-        demanded: &'a Cell<u32>,
+        demanded: &'a BuildCount,
     ) -> PipelineDevice<'a>;
 }
 
-pub(crate) struct PipelineDevice<'a> { /* device, source, demanded: Option<&'a Cell<u32>> */ }
+pub(crate) struct PipelineDevice<'a> { /* device, source, demanded: Option<&'a BuildCount> */ }
 
 impl PipelineDevice<'_> {
     /// The module of one of the engine's own shaders.
@@ -322,22 +325,24 @@ cache is the seam's to name: a descriptor leaves its `cache` field `None` and th
 with the device's pipeline cache. A build is counted, when the device was made by `on_frame`, once
 the create has returned, so a create that unwinds counts nothing. A site therefore states when it
 builds by the constructor it calls, and cannot build outside the cache or the count.
+Each create is a `tracing` debug event too, with the pipeline's label, whether a frame asked and the time
+it took, so a log of a start on any machine says what its driver spends.
 
 A shader is compiled by the first pipeline that asks for it and shared by the rest
 (`ShaderModules`, one store in each `DeviceDomain`, keyed by the source text): every blend mode,
 sample count, depth mode and target format of a primitive takes one module, whichever of the
 worker, a frame or the presentation blit asks first. So the set a first frame waits for compiles
-the shaders of its 23 pipelines and no other. The store's lock is held for a lookup or an insert
-and never while a source compiles, so a frame waits for no shader but its own; a source both
-threads miss at once is compiled by both and kept once. The modules live as long as the domain,
+the shaders of its 23 pipelines and no other. The store's lock is held for a lookup and never while a
+source compiles: a thread waits for a source another thread is compiling, and for no other. The modules
+live as long as the domain,
 which costs little beside the pipelines, since wgpu keeps a pipeline's module with it; a frame out
 of memory lets them go, because one of them may be the module the device had no memory for.
 `create_shader_module` is a disallowed method too. An application's `FragmentProgram` compiles its
 own module, which goes when its pipelines are evicted or it is unregistered.
 
-One cell per `PipelineSet` holds the count of builds its frames asked for
+One counter per `PipelineSet` holds the count of builds its frames asked for
 (`PipelineSet::frame_device`); the shape, gradient, program and clip mask caches take the device
-from the set and keep no cell and no cache of their own. `PipelineSet::on_frame` and
+from the set and keep no counter and no cache of their own. `PipelineSet::on_frame` and
 `PipelineLibrary::on_frame` build a whole set, or a library, as a frame's own work and count every
 pipeline of it, the mipmap downsampler of premultiplied bytes included; `GpuMipmapGenerator`'s
 downsamplers of straight bytes and of half floats build through `ahead` during deferred warm-up and
@@ -411,12 +416,26 @@ pub(crate) enum Warmed { Library(PipelineLibrary), Set(wgpu::TextureFormat, Box<
 - **First sets come first.** For an order the worker builds the format's `PipelineSet` unless it
   holds one, and answers at once. Only with no order waiting does it warm the later mipmap
   downsamplers (for `EveryKey` orders, the `Rgba16Float` one when the adapter renders and filters
-  that format, sharing the library's cells) and build deferred pipelines, one `PipelineSet::build_deferred` at a
-  time on its own copy of the set, looking for new orders before each. A copy crosses back after
+  that format, sharing the library's cells) and build deferred pipelines, looking for new orders before
+  it starts each. A copy of its set crosses back after
   each entry of the list's head (§3), at the end of a later entry once 16 or more pipelines were
   built since the last one, and when the list completes (even if the tail entries were already
   built on-frame, so the context's set receives `deferred_complete`). Lists are built in the order
   they were asked for, and none is cancelled.
+- **Pipelines are built side by side.** The worker hands the pipelines of a first set, and then the entries
+  of a list, to a few threads of its own (`pipelines::build_pool::BuildPool`, threads
+  `flui-pipeline-build`), which wait for more while the set or the list lasts and which it has joined
+  before it takes its next order. A first set, which a frame waits for, takes every core but one, up to
+  eight, the worker among the builders; a list takes a quarter of the cores, up to four, since frames are
+  drawn meanwhile, and the worker builds none of it: it looks at the orders and hands the set over as
+  entries end, which it could not do from inside an entry of a second. Where one thread is all, as on
+  OpenGL, that is the worker: OpenGL's context is current on one thread at a time, and wgpu panics where a
+  thread waits for it past a few seconds. A first set's longest shaders are asked for first, so none is
+  left for the end alone. A list's entry is built into a copy of the set, taken as it ends and not in turn,
+  so a build of a second holds none of the others; an entry waits while another compiles its shaders
+  (`DeferredPipeline::shaders`), because Direct3D 12 compiles a shader once for each of two pipelines that
+  ask at the same time. An order is answered once the entries under way have ended. A frame that builds a
+  set itself, with no worker, builds it on its own thread, under its own error scopes.
 - **The closed key space is one list.** `PipelineSet::deferred` names every pipeline a frame can
   ask a set for that `new` leaves to first use, narrowed by the rules the frame path draws by: the
   registered programs (§1), the four-sample twins of the first set, which a pass holding a
@@ -442,11 +461,12 @@ pub(crate) enum Warmed { Library(PipelineLibrary), Set(wgpu::TextureFormat, Box<
   The wait is for the whole first set (§3), the pipelines of it this frame does not draw with
   included. A deferred pipeline the worker has not reached is built by the frame, counted (§5);
   the worker is not told, so it later builds its own, which the absorb drops.
-- **Pipelines cross by value; three handles are shared.** Orders and sets cross on
+- **Pipelines cross by value; three handles and a flag are shared.** Orders and sets cross on
   `std::sync::mpsc` channels as values (`Send` by the compiler's proof, ADR-0323 §2's `job` and
   `worker-result`). `wgpu` handles are reference-counted, so a set's copy names the same
-  pipelines. The two threads share the device, its `DeviceDomain` and the storage the pipeline
-  cache is saved to (ADR-0323 §2's `handle`). The worker reads the domain's loss flag before each
+  pipelines. The worker, its builders and the context's thread share the device, its `DeviceDomain` and the
+  storage the pipeline cache is saved to (ADR-0323 §2's `handle`), and the flag that says the context is
+  going. The worker reads the domain's loss flag before each
   list entry and each save, through the mutex of the submission ledger, which a frame's
   submissions hold for a counter update; no lock is held across a pipeline's creation, and the
   frame path takes none of the worker's.
@@ -470,7 +490,8 @@ pub(crate) enum Warmed { Library(PipelineLibrary), Set(wgpu::TextureFormat, Box<
 
 Failure paths:
 
-- *The worker panics* (wgpu's error handler, a tracing subscriber). Its thread ends and the
+- *The worker panics* (wgpu's error handler, a tracing subscriber). A panic on a thread that builds for
+  it resumes on the worker, which waits for every build. Its thread ends and the
   channel closes. A frame that was waiting for the library or its format's first set resumes the
   panic (`PipelineWarmup::wait`), settles `Retry` as any panicking frame does (ADR-0305 §7), and
   the next frame builds what it needs itself. On the headless renderer the frame that waits is a
@@ -487,15 +508,14 @@ Failure paths:
   change or the installation answers what it had answered, and the slot's first frame orders its
   format and builds the presentation pipelines that were not reached, counted.
 - *The context retires or the device is rebuilt with the worker at work.* `PipelineWarmup`'s
-  `Drop` closes the order channel and joins. The worker looks for the close before each order and
-  each list entry and after a first set, and ends there: orders it had not started are dropped
-  unbuilt, a set built for a context that has gone is neither handed over nor saved, and the
-  wait is for the first set or the one entry under way, and the save that follows its hand-over
-  (0.34 s and 0.16 s at most on lavapipe, saves apart). The join precedes the request for a new
-  device, as ADR-0305's warm-up did, because the Vulkan loader races a pipeline's naming against
-  a device's creation, and no worker starts until the new device is installed. A driver that
-  hangs inside a create holds the join, and the raster thread with it, without bound: no
-  timeout is built (`docs/gaps.md`).
+  `Drop` sets the flag the builders read before each build, closes the order channel and joins. A build is
+  one pipeline of a first set, or one entry of a list: a pipeline or two, except the few entries that name
+  a whole route, such as the four-sample twins. So the wait is for what each thread builds then, and for a
+  save under way: what had not started is dropped unbuilt, and a set built for a context that has gone is
+  neither handed over nor saved. The join precedes the request for a new device, as ADR-0305's warm-up did,
+  because the Vulkan loader races a pipeline's naming against a device's creation, and no worker starts
+  until the new device is installed. A driver that hangs inside a create holds the join, and the raster
+  thread with it, without bound: no timeout is built (`docs/gaps.md`).
 - *The device is lost mid-list.* The worker builds no further entry (a lost device refuses each
   create), hands over what it has, saves nothing, and the rebuild drops it.
 - *The storage panics on a save.* The save is lost, not the warm-up (`FirstPanic::contain`), and
@@ -542,13 +562,17 @@ Failure paths:
   of that switch is not measured.
 - Bad, because a registration that races an order already sent is served only by waiting for
   that order's answer.
-- Bad, because the worker is one more thread compiling during the application's start, at the
-  default priority and on every native target, with no switch a host can turn. On a device with
-  two cores it competes with the first build; the cost is not measured. Bevy creates its
+- Good, because a first frame waits for about its longest shaders and not for the sum of them, wherever the
+  machine has the cores, and a context that goes waits for no more than the builds under way.
+- Bad, because up to eight threads compile during the application's start, at the default priority and on
+  every native target, with no switch a host can turn. One core is left to the application's first build; on
+  a device with two the worker is alone and competes with it, at a cost not measured. Bevy creates its
   pipelines on the calling thread on macOS, where it does not use its task pool for them
   (`pipeline_cache.rs:1069-1092`). FLUI's worker runs under the nightly's engine suite on Metal
   and D3D12 (`.github/workflows/nightly-platforms.yml`), which shows it works there and times
   nothing (`docs/gaps.md`, `docs/platform-parity.md`).
+- Bad, because each entry of the list is built into a copy of the set, which is handles alone, and merged
+  back.
 - Neutral, because an offscreen context still builds deferred pipelines on first use: its scope
   is `FirstFrame`.
 - Neutral, because a device without `DUAL_SOURCE_BLENDING` draws exactly as before.
@@ -607,7 +631,9 @@ Failure paths:
   `a_library_a_frame_builds_reports_its_set_and_its_downsampler`,
   `the_copy_a_warm_up_grows_carries_no_program_and_no_count`,
   `the_first_set_compiles_only_the_shaders_it_draws_with`,
-  `a_shader_is_compiled_once_for_every_pipeline_of_every_format`.
+  `a_shader_is_compiled_once_for_every_pipeline_of_every_format`,
+  `a_set_built_on_threads_is_the_one_a_thread_builds`, `a_stopped_set_builds_nothing_more`,
+  `entries_built_side_by_side_compile_no_shader_twice`.
 - `crates/flui-engine/src/gpu_context/refusal_tests.rs`:
   `an_out_of_memory_frame_lets_the_compiled_shaders_go`.
 - `crates/flui-engine/src/pipelines/registered.rs`:
@@ -624,7 +650,16 @@ Failure paths:
   `orders_still_waiting_when_the_context_goes_are_not_built`,
   `a_context_that_goes_while_a_set_is_built_is_handed_nothing`,
   `a_lost_device_ends_the_key_space_under_way`, `a_dropped_warm_up_ends_its_worker`,
-  `a_held_sets_registered_program_is_not_built_again_by_the_worker`.
+  `a_held_sets_registered_program_is_not_built_again_by_the_worker`,
+  `a_worker_told_to_stop_starts_no_further_build`,
+  `a_worker_with_threads_for_the_list_builds_none_of_it`,
+  `an_entry_waits_for_the_build_that_compiles_its_shaders`.
+- `crates/flui-engine/src/pipelines/build_pool.rs`: `a_pool_builds_on_every_thread_it_has`,
+  `builds_are_answered_as_they_end`, `a_panic_of_a_build_resumes_where_it_is_waited_for`,
+  `a_stopped_pool_starts_nothing_more`, `a_dispatcher_builds_only_without_a_helper`,
+  `a_build_asked_for_later_finds_the_thread_that_built_the_first`,
+  `a_warm_up_takes_its_share_of_the_cores`,
+  `a_thread_alone_builds_in_the_order_asked`.
 - `crates/flui-engine/src/gpu_context/tests.rs`:
   `a_device_rebuild_drops_the_warm_up_under_way_and_orders_the_new_devices`,
   `a_library_lost_with_a_torn_painter_is_ordered_and_answered_again`,
@@ -679,10 +714,11 @@ Failure paths:
   advances).
 - Bad, because a set crosses back several times and is merged; the merge has to name every
   cache, which the destructuring holds.
-- Bad, because one thread at the default priority is the simplest worker that meets the
-  drivers, not a measured choice. A pool, a lower priority, a start held until the first frame
-  is shown and a switch for the host are not weighed, for want of a timing on hardware. Bevy has
-  the switch (`synchronous_pipeline_compilation`, `pipeline_cache.rs:573-575`).
+- Good, because the pipelines of a set depend on nothing but the device, so as many threads as the machine
+  spares can build them side by side: a first set in about the time of its longest shader.
+- Bad, because a lower priority, a start held until the first frame is shown and a switch for the host are
+  not weighed, for want of a timing on a slow device. Bevy has the switch
+  (`synchronous_pipeline_compilation`, `pipeline_cache.rs:573-575`).
 
 Impeller takes the first half of this. It starts every default pipeline when its context is made,
 asynchronously (`CreateDefault`, `/*async=*/true`, `content_context.cc:121-136`), orders them
@@ -831,6 +867,21 @@ Impeller's frame waits per pipeline (`GetPipeline` calls `WaitAndGet` on the one
 Not chosen; open for the 23 pipelines the first set holds, and its gain is not measured
 (`docs/gaps.md`).
 
+### 11. Keep the compiler's output on disk
+
+wgpu has a pipeline cache on Vulkan alone: Direct3D 12 compiles every shader again at each start.
+`Features::PASSTHROUGH_SHADERS` takes compiled bytecode, so the engine could keep what the compiler
+answered and hand it back.
+
+- Good, because from the second start on nothing is compiled, whatever the number of cores.
+- Bad, because the bytecode names the registers that `wgpu-hal` lays a pipeline's bindings out in, which
+  wgpu exposes nowhere: the engine would have to copy that layout, and follow it at each release.
+- Bad, because the first start after an installation, an update or a change of adapter is as long as
+  before.
+
+Not chosen: threads shorten every start, the first among them, and depend on nothing private. Open as an
+addition, best made in wgpu, which knows the layout.
+
 ## More information
 
 - Bench `first_frame` (`crates/flui-engine/benches/first_frame.rs`, `FLUI_BENCH_BUILD_MS` 0),
@@ -839,6 +890,10 @@ Not chosen; open for the 23 pipelines the first set holds, and its gain is not m
   with 24 (§3). The device request (0.30 to 0.53 s before, 0.34 to 0.44 s after) and the second
   capture (under 1 ms) did not move. Which of the twelve pipelines that left the first set took
   the time is not split out. No other backend and no phone has been timed.
+- Direct3D's compiler over the engine's shaders (`D3DCompile` over the HLSL `wgpu-hal` 31.0.1 writes, a
+  Core i9-13900K, 2026-12-23): the 21 shaders of the first set take 2.07 s on one thread, 0.58 s on four,
+  0.34 s on eight and 0.29 s on twelve, the longest 0.23 s by itself. All 70 fragment stages take 9.6 s
+  on one thread and 2.9 s on four.
 - Measured on lavapipe (Mesa's software Vulkan, 4 cores, 2026-12-08), each pipeline created once
   on a fresh device with dual-source blending, one sample, before §2 and §3: a format's first set,
   then 33 pipelines, took 0.34 s, with the image cache's downsampler 34. What the set left to

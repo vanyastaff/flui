@@ -10,13 +10,10 @@
 //! deferred warm-up, or lazily on-frame (counted in `pipeline_builds`) if drawn before
 //! warm-up reaches them.
 
-use std::{
-    cell::Cell,
-    sync::{Arc, OnceLock},
-};
+use std::sync::{Arc, OnceLock};
 
 use super::texture_cache::{IMAGE_TEXTURE_FORMAT, WIDE_IMAGE_TEXTURE_FORMAT};
-use crate::device::pipeline_device::{PipelineDevice, PipelineSource};
+use crate::device::pipeline_device::{BuildCount, PipelineDevice, PipelineSource};
 
 /// Whether `adapter` can render mip levels of [`WIDE_IMAGE_TEXTURE_FORMAT`] and
 /// sample them through a filtering hardware sampler.
@@ -60,7 +57,7 @@ pub(crate) struct GpuMipmapGenerator {
     plain: wgpu::RenderPipeline,
     later: Arc<LaterPipelines>,
     source: PipelineSource,
-    mid_frame_builds: Cell<u32>,
+    mid_frame_builds: BuildCount,
 }
 
 impl Clone for GpuMipmapGenerator {
@@ -71,7 +68,7 @@ impl Clone for GpuMipmapGenerator {
             plain: self.plain.clone(),
             later: Arc::clone(&self.later),
             source: self.source.clone(),
-            mid_frame_builds: Cell::new(0),
+            mid_frame_builds: BuildCount::default(),
         }
     }
 }
@@ -119,7 +116,7 @@ impl GpuMipmapGenerator {
             plain,
             later: Arc::default(),
             source: gpu.owned_source(),
-            mid_frame_builds: Cell::new(0),
+            mid_frame_builds: BuildCount::default(),
         }
     }
 
@@ -217,7 +214,7 @@ impl GpuMipmapGenerator {
 
     /// Drains on-frame pipeline builds incurred by lazy [`Self::encode`] calls.
     pub(crate) fn take_pipeline_builds(&self) -> u32 {
-        self.mid_frame_builds.replace(0)
+        self.mid_frame_builds.take()
     }
 
     /// Encodes the levels after level zero of `pending`'s texture onto the frame's active
