@@ -5,10 +5,10 @@
 use flui_foundation::geometry::Rect;
 use flui_painting::paint::BlendMode;
 
-use super::bounds::{circle_bounds, sdf_box_bounds, transform_quad_aabb};
 use crate::record::command_ir::{
     DrawItem, DrawRun, DrawSegment, GroupClip, LayerFilterChain, ScissorRect, ScissorRegion,
 };
+use crate::record::ink::{circle_bounds, sdf_box_bounds, transform_quad_aabb};
 
 fn items_recording_ok(items: &[DrawItem]) -> bool {
     items.iter().all(|item| match item {

@@ -89,6 +89,8 @@ mod resident_path_readback;
 #[cfg(feature = "testing")]
 mod rsuperellipse_readback;
 #[cfg(feature = "testing")]
+mod run_order_readback;
+#[cfg(feature = "testing")]
 mod sample_pass_readback;
 #[cfg(feature = "testing")]
 mod scene3d_composite_readback;
