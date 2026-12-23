@@ -277,7 +277,7 @@ mod tests {
         }
         let unknown = [
             (json!({ "windows": "w1" }), "windows"),
-            (wait(json!({ "apears": {} })), "condition.apears"),
+            (wait(json!({ "shown": {} })), "condition.shown"),
             (
                 wait(json!({ "appears": { "rol": "button" } })),
                 "condition.appears.rol",

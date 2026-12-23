@@ -6,7 +6,7 @@
 //!
 //! ```text
 //! role=button,name=Save            the button whose name is exactly Save
-//! name*=Sav                        a name that contains Sav (^= starts with)
+//! name*=Save                       a name that contains Save (^= starts with)
 //! role=check_box,checked=false,nth=1
 //! name="Save, then close"          a text with a comma is quoted
 //! ```
@@ -398,7 +398,7 @@ mod tests {
             ("Save changes", "written `name=…`"),
             ("", "is not a locator"),
             ("role=button,", "is not a locator"),
-            ("role=buton", "`buton` is not a role: button, check_box"),
+            ("role=buttons", "`buttons` is not a role: button, check_box"),
             ("role*=but", "`role` is compared whole"),
             ("name=", "`name` needs a value"),
             ("name", "`name` needs a value"),

@@ -409,7 +409,7 @@ mod tests {
                 "--at",
             ),
             (&["element", "tap", "--name", "Save", "--require"], "--via"),
-            (&["element", "tap", "--role", "buton"], "button"),
+            (&["element", "tap", "--role", "buttons"], "button"),
             (&["element", "swipe", "--name", "List"], "--direction"),
             (&["wait", "until"], "--appears"),
             (&["wait", "until", "--settled", "--frames", "2"], "--frames"),

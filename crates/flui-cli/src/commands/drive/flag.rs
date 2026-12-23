@@ -332,7 +332,7 @@ impl Subject {
             "What to act on: an element (`w3/e12`), a locator (`role=button,name=Save`) or JSON; \
              or say it by the flags below"
         } else {
-            "What to look for: `role=button,name*=Sav`, or JSON; or say it by the flags below"
+            "What to look for: `role=button,name*=Save`, or JSON; or say it by the flags below"
         };
         let mut command = command.arg(
             Arg::new(self.property)

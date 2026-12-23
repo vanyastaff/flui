@@ -356,7 +356,7 @@ flui drive call wait.until --params @wait.json              # any method, its pa
 
 An element is named by the handle the outline prints (`e5`, or `w1/e5`), by its
 parts, or by a locator: criteria joined by commas, `name=Save` for the whole
-text, `name*=Sav` for a part of it, `name^=Sav` for its start, a text with a
+text, `name*=Save` for a part of it, `name^=Save` for its start, a text with a
 comma in quotes, and `checked`, `disabled=false`, `focused`, `nth=1`, `first`
 and `last`. A parameter with no short form takes the protocol's JSON, in place,
 from a file (`@FILE`) or from standard input (`@-`). `--window` may be left out
