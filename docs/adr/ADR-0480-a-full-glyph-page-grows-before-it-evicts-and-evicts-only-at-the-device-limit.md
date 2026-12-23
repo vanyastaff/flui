@@ -68,7 +68,7 @@ nor retire each other's recordings while the page can still grow?
 
 Chosen option: 1, because it is the only option in which a page with room left to grow evicts
 nothing, so windows sharing it keep their glyphs and their recordings whatever their damage, with
-no state beyond the page's recency list.
+no state beyond the page's recency list and the recordings the open frame spliced.
 
 `GlyphAtlas::allocate` places a new glyph on its page in this order:
 
@@ -78,9 +78,17 @@ no state beyond the page's recency list.
    recording is retired;
 3. else, at the limit, in the room left by evicting, oldest first from the page's intrusive
    recency list, the slots whose `last_used` is below the current atlas frame
-   (`evict_until_allocated(color_page, self.frame, wanted)`), retrying the packer after each;
+   (`evict_until_allocated(places, self.frame, wanted)`), retrying the packer after each;
 4. else nowhere: the glyph is dropped for this frame, a `SlotLog` that is open records the drop,
    and the frame's recordings are not kept.
+
+While both pages are below the limit nothing but a reset takes a glyph away, so
+`GlyphAtlas::retain` answers for all of a kept recording's glyphs by comparing the pages'
+`PageGeneration`, which a reset renews: a warm frame does no work per glyph in the atlas. It does
+not stamp them either. It keeps the recording's shared list of glyphs until the frame ends, and
+the grow that brings a page to the limit stamps the glyphs of every list before anything is
+evicted (`GlyphAtlas::mark_retained`), so that frame may evict from there on and never a
+glyph it drew. From the limit on `retain` checks and stamps each glyph by its place.
 
 The atlas frame counter advances in `GlyphAtlas::end_frame`, which `FramePainter::memory_pass`
 calls once per frame of any slot: a window frame, each pass of a window frame that presents
@@ -123,6 +131,10 @@ the next submit, after every submission that read them.
   development scene plugin's lent scene) replaces the atlas for every window and retires every
   recording; a plugin window drawn beside ordinary windows does so on every alternation
   ([gaps](../gaps.md#a-glyph-page-keeps-the-size-it-grew-to)).
+- Neutral, because the recency order a page brings to its limit dates a glyph by the last frame
+  that recorded it, not the last that spliced it, save for the recordings the frame that filled
+  the page had spliced by then: an idle window's
+  text can go before text its neighbour no longer draws, and is recorded again when it shows.
 - Neutral, because the image cache keeps ADR-0305 §1's clause, which it does not follow yet
   ([gaps](../gaps.md#accepted-adr-sections-not-built-yet)).
 
@@ -143,6 +155,10 @@ the next submit, after every submission that read them.
   reads back, on the machine's adapter (lavapipe on CI), a slot whose glyphs the next slot's
   frame evicted before the GPU was known to have run the first, and finds the pixels of that
   frame drawn alone. It holds the adapter to wgpu's queue order; no other backend has run it.
+- `resources::glyph_atlas::rasterizer_tests::a_recording_visits_its_glyphs_only_when_a_page_can_evict`
+  holds that a splice looks at no glyph below the limit and at each from it on, and
+  `the_frame_that_brings_a_page_to_its_limit_keeps_what_it_drew` holds the frame in between, a scope
+  rewound in it and each page alone at its limit.
 
 ## Pros and cons of the options
 

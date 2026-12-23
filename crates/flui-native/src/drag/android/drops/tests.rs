@@ -12,6 +12,7 @@ use std::time::Instant;
 use flui_foundation::DataTransferId;
 use flui_platform::DragDropEvent;
 use flui_platform::transfer::data::{
+    DropConclusion::{Failed, Taken},
     DropFeedback, RepresentationIndex, TransferActions, TransferError, TransferFormat,
     TransferLimits, TransferPayload, TransferRequest,
 };
@@ -199,7 +200,7 @@ fn a_drop_is_taken_as_the_offer_it_names() {
         Err(TransferError::StaleOffer(stale)) if stale == id
     ));
     assert!(
-        !drops.conclude(id, &mut after),
+        !drops.conclude(id, Taken, &mut after).releases,
         "a refused drop has nothing to let go of"
     );
     assert!(drops.take_drop(java_key(id), (0.0, 0.0), false).is_none());
@@ -239,7 +240,7 @@ fn a_concluded_drop_answers_its_reads() {
         && matches!(&read.descriptor.format, TransferFormat::Image { mime } if mime.as_str() == "image/png")));
 
     assert!(
-        drops.conclude(first, &mut after),
+        drops.conclude(first, Taken, &mut after).releases,
         "a taken drop lets go of its clip"
     );
     for completer in std::mem::take(&mut after.gone) {
@@ -252,40 +253,69 @@ fn a_concluded_drop_answers_its_reads() {
     assert!(poll(&mut theirs).is_pending(), "the other drop reads on");
 
     assert!(
-        !drops.conclude(first, &mut after),
+        !drops.conclude(first, Taken, &mut after).releases,
         "a concluded drop lets go of nothing again"
     );
     assert!(matches!(
         answered_now(drops.request(first, IMAGE, TransferLimits::default(), Instant::now(), &mut after)),
         Err(TransferError::StaleOffer(stale)) if stale == first
     ));
-    assert!(drops.conclude(second, &mut after));
+    assert!(drops.conclude(second, Taken, &mut after).releases);
 }
 
-/// FLUI's own drag dropped on its own target reports the action the target
-/// took, once.
-fn our_own_drop_reports_its_action() {
-    let mut drops = Drops::default();
-    drops.set_own(Some(TransferActions::COPY | TransferActions::MOVE));
+/// FLUI's own drag dropped on FLUI's own target ends once the drag is over and
+/// the target has concluded the drop, whichever comes first, and only once: a
+/// source told of a move before that deletes what the target may never get.
+fn our_own_drag_ends_as_its_target_took_the_data() {
     let types = ["text/plain".to_owned()];
-    let mut events = Vec::new();
-    assert!(drops.drag(ACTION_DRAG_ENTERED, (0.0, 0.0), &types, true, &mut events));
-    let [DragDropEvent::Entered { offer, allowed, .. }] = events.as_slice() else {
-        panic!("one offer enters, not {events:?}");
-    };
-    assert_eq!(*allowed, TransferActions::COPY | TransferActions::MOVE);
-    let id = offer.id();
-    drops.update_feedback(
-        id,
-        DropFeedback {
-            accept: Some(TransferActions::MOVE),
-        },
+    for conclusion in [Taken, Failed] {
+        for ended_first in [true, false] {
+            let case = format!("{conclusion:?}, ended first: {ended_first}");
+            let mut drops = Drops::default();
+            let mut after = After::default();
+            drops.set_own(Some(TransferActions::COPY | TransferActions::MOVE));
+            let mut events = Vec::new();
+            assert!(drops.drag(ACTION_DRAG_ENTERED, (0.0, 0.0), &types, true, &mut events));
+            let [DragDropEvent::Entered { offer, allowed, .. }] = events.as_slice() else {
+                panic!("one offer enters, not {events:?}");
+            };
+            assert_eq!(*allowed, TransferActions::COPY | TransferActions::MOVE);
+            let id = offer.id();
+            drops.update_feedback(
+                id,
+                DropFeedback {
+                    accept: Some(TransferActions::MOVE),
+                },
+            );
+            drops
+                .take_drop(java_key(id), (0.0, 0.0), true)
+                .expect("an offer hovers");
+            if ended_first {
+                assert!(!drops.own_ended(), "{case}: the target still reads");
+            }
+            let concluded = drops.conclude(id, conclusion, &mut after);
+            assert_eq!(concluded.ends_own, ended_first, "{case}");
+            if !ended_first {
+                assert!(drops.own_ended(), "{case}: concluded already");
+            }
+            assert!(
+                !drops.conclude(id, conclusion, &mut after).ends_own,
+                "{case}: once"
+            );
+            assert_eq!(
+                drops.take_own_drop(),
+                Some((TransferActions::MOVE, conclusion)),
+                "{case}"
+            );
+            assert_eq!(drops.take_own_drop(), None, "{case}: taken once");
+        }
+    }
+    let mut drops = Drops::default();
+    drops.set_own(Some(TransferActions::COPY));
+    assert!(
+        drops.own_ended(),
+        "a drag that dropped elsewhere ends at once"
     );
-    drops
-        .take_drop(java_key(id), (0.0, 0.0), true)
-        .expect("an offer hovers");
-    assert_eq!(drops.take_local_drop(), Some(TransferActions::MOVE));
-    assert_eq!(drops.take_local_drop(), None, "taken once");
 }
 
 #[test]
@@ -306,8 +336,8 @@ fn android_drop_state() {
                 a_concluded_drop_answers_its_reads,
             ),
             (
-                "our_own_drop_reports_its_action",
-                our_own_drop_reports_its_action,
+                "our_own_drag_ends_as_its_target_took_the_data",
+                our_own_drag_ends_as_its_target_took_the_data,
             ),
         ],
     );

@@ -5,20 +5,16 @@
 
 use std::io::{self, BufRead};
 use std::path::PathBuf;
-use std::time::Duration;
 
+use flui_driver::{Driver, Error};
+use flui_protocol::method::{PerfStart, PerfStop};
 use flui_protocol::perf::{PerfReport, PerfStartParams};
-use flui_protocol::session::{ClientRole, WindowParams};
+use flui_protocol::session::WindowParams;
 use flui_protocol::tree::WindowId;
-use flui_protocol::window::Windows;
 
-use crate::agent::Credentials;
-use crate::agent::client::{Connection, Failure};
+use crate::agent::observe_app;
 use crate::error::{CliError, CliResult};
 use crate::ui;
-
-/// How long the command waits for the app to accept it: it may still be building.
-const CONNECT_WAIT: Duration = Duration::from_secs(10);
 
 /// The window a span measures.
 #[derive(Debug)]
@@ -47,39 +43,23 @@ pub(super) fn measure(target: &SpanTarget, subject: &str, views: u32) -> CliResu
             })
         })
         .transpose()?;
-    let credentials = Credentials::find(target.session.as_deref()).map_err(CliError::Missing)?;
-    let mut connection = Connection::connect(&credentials, ClientRole::Observer, CONNECT_WAIT)
-        .map_err(|why| {
-            CliError::Missing(format!(
-                "{why}. Is the app running? Start it with `flui run --agent`."
-            ))
-        })?;
+    let mut app = observe_app(target.session.as_deref())?;
     let window = match window {
         Some(window) => window,
-        None => only_window(&mut connection)?,
+        None => only_window(&mut app)?,
     };
     let mut start = PerfStartParams::new(window);
     start.views = Some(views);
-    let start = serde_json::to_value(start).expect("BUG: the span's parameters serialize");
-    connection
-        .request("perf.start", start, Duration::ZERO)
-        .map_err(|failure| refused("start the span", &failure))?;
+    app.call::<PerfStart>(start)
+        .map_err(|error| refused("start the span", &error))?;
     ui::step(format!(
         "Measuring {subject} on {window}; Enter or the end of input stops"
     ))?;
     // Any input stops the span, text or not; the bytes before the line's end are dropped as
     // they arrive, so a stream with no line break holds no memory.
     wait_for_a_line(&mut io::stdin().lock())?;
-    let stop = serde_json::to_value(WindowParams::new(window))
-        .expect("BUG: the window's parameters serialize");
-    let answer = connection
-        .request("perf.stop", stop, Duration::ZERO)
-        .map_err(|failure| refused("stop the span", &failure))?;
-    serde_json::from_value::<PerfReport>(answer).map_err(|error| {
-        CliError::Missing(format!(
-            "the app's perf.stop answer is not a report: {error}"
-        ))
-    })
+    app.call::<PerfStop>(WindowParams::new(window))
+        .map_err(|error| refused("stop the span", &error))
 }
 
 /// Read `input` up to its first line break or its end, keeping none of it.
@@ -103,14 +83,11 @@ fn wait_for_a_line(input: &mut impl BufRead) -> io::Result<()> {
 }
 
 /// The app's one window; an app with none or several needs `--window`.
-fn only_window(connection: &mut Connection) -> CliResult<WindowId> {
-    let answer = connection
-        .request("window.list", serde_json::json!({}), Duration::ZERO)
-        .map_err(|failure| refused("list its windows", &failure))?;
-    let list = serde_json::from_value::<Windows>(answer).map_err(|error| {
-        CliError::Missing(format!("the app's window list did not parse: {error}"))
-    })?;
-    match list.windows.as_slice() {
+fn only_window(app: &mut Driver) -> CliResult<WindowId> {
+    let windows = app
+        .windows()
+        .map_err(|error| refused("list its windows", &error))?;
+    match windows.as_slice() {
         [window] => Ok(*window),
         windows => Err(CliError::Usage(format!(
             "the app has {} windows; name one with --window",
@@ -120,13 +97,6 @@ fn only_window(connection: &mut Connection) -> CliResult<WindowId> {
 }
 
 /// The error for a request the app refused or never answered.
-fn refused(what: &str, failure: &Failure) -> CliError {
-    let why = match failure {
-        Failure::Wire(error) => error
-            .get("message")
-            .and_then(serde_json::Value::as_str)
-            .map_or_else(|| error.to_string(), str::to_owned),
-        Failure::Transport(why) | Failure::Unsent(why) => why.clone(),
-    };
-    CliError::Missing(format!("the app did not {what}: {why}"))
+fn refused(what: &str, error: &Error) -> CliError {
+    CliError::Missing(format!("the app did not {what}: {error}"))
 }

@@ -25,7 +25,6 @@
 pub(crate) mod app_process;
 pub(crate) mod browser;
 pub(crate) mod build_report;
-pub(crate) mod client;
 pub(crate) mod forward;
 pub(crate) mod listener;
 pub(crate) mod record;
@@ -41,10 +40,13 @@ use std::io::{self, Write as _};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
+use flui_driver::Driver;
+use flui_protocol::events::Event;
 pub(crate) use flui_protocol::launch::{ENDPOINT_ENV, TOKEN_ENV};
 use flui_protocol::launch::{ENDPOINT_EXTRA, RUN_TAG_ENV, RUN_TAG_EXTRA, TOKEN_EXTRA};
-use flui_protocol::session::RunTag;
+use flui_protocol::session::{ClientRole, RunTag};
 
 use self::app_process::AppProcesses;
 use self::forward::AdbForward;
@@ -94,6 +96,46 @@ impl From<Endpoint> for flui_driver::Endpoint {
     }
 }
 
+/// How long a command waits for the app to accept it: it may still be building.
+const CONNECT_WAIT: Duration = Duration::from_secs(10);
+
+/// The app `session`, or discovery, names, watched beside the client that drives it.
+///
+/// # Errors
+///
+/// No session names an app, or the app does not accept the command in time.
+pub(crate) fn observe_app(session: Option<&Path>) -> CliResult<Driver> {
+    reach(session, |endpoint, token| {
+        Driver::observe(endpoint, token, CONNECT_WAIT)
+    })
+}
+
+/// As [`observe_app`], each event the app sends handed to `sink` as it comes.
+///
+/// # Errors
+///
+/// As [`observe_app`].
+pub(crate) fn observe_app_events(
+    session: Option<&Path>,
+    sink: impl FnMut(Event) + Send + 'static,
+) -> CliResult<Driver> {
+    reach(session, |endpoint, token| {
+        Driver::observe_events(endpoint, token, CONNECT_WAIT, sink)
+    })
+}
+
+fn reach(
+    session: Option<&Path>,
+    connect: impl FnOnce(&flui_driver::Endpoint, &str) -> Result<Driver, flui_driver::Error>,
+) -> CliResult<Driver> {
+    let credentials = Credentials::find(session).map_err(CliError::Missing)?;
+    connect(&credentials.endpoint.into(), &credentials.token).map_err(|error| {
+        CliError::Missing(format!(
+            "{error}. Is the app running? Start it with `flui run --agent`."
+        ))
+    })
+}
+
 /// Where a client reaches the app and the token that admits it. Written to
 /// the session file, so it is what `flui mcp` reads.
 #[derive(serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
@@ -134,6 +176,21 @@ impl Credentials {
             pid: 0,
             run: None,
         })
+    }
+
+    /// A driver over the app these reach, once it accepts one within `wait`: in the one seat that
+    /// drives it, or beside it for an observer.
+    pub(crate) fn connect(
+        &self,
+        role: ClientRole,
+        wait: Duration,
+    ) -> Result<Driver, flui_driver::Error> {
+        let endpoint = self.endpoint.clone().into();
+        if role == ClientRole::Observer {
+            Driver::observe(&endpoint, &self.token, wait)
+        } else {
+            Driver::attach(&endpoint, &self.token, wait)
+        }
     }
 
     /// The credentials a client uses now: the session file named on its command line, else

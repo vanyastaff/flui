@@ -15,6 +15,7 @@ use smallvec::SmallVec;
 
 use crate::{
     record::effects::GradientStop,
+    record::ink::PixelBox,
     record::instancing::{
         ArcInstance, CircleInstance, EllipticalRectInstance, GlyphInstance, InstanceBatch,
         LinearGradientInstance, RadialGradientInstance, RectInstance, ShadowInstance,
@@ -519,6 +520,18 @@ pub(crate) struct RecordedRun {
     /// `u16::MAX` (`65_535`) so every run fits in one `Depth16Unorm` pass
     /// (ADR-0481 §2).
     pub(crate) single_coverage_steps: u16,
+    /// The pixels the run may change, where the recordings it was spliced
+    /// from hold them; `None` for a run whose draws were recorded here,
+    /// measured when the segment is sealed.
+    pub(crate) ink: Option<PixelBox>,
+}
+
+impl RecordedRun {
+    /// Takes `ink` into what the run may change, as draws are added to it:
+    /// not known once either is not.
+    pub(crate) fn reach_further(&mut self, ink: Option<PixelBox>) {
+        self.ink = self.ink.zip(ink).map(|(held, more)| held.union(more));
+    }
 }
 
 /// Painter-order typed ranges, each indexing only its corresponding arena.
@@ -998,7 +1011,20 @@ impl DrawSegment {
         }
     }
 
+    /// Adds the draws `run` ranges over, after the ones recorded, to the last
+    /// run when it is of their kind and clip, and else in a run of their own.
     pub(crate) fn record_run(&mut self, run: DrawRun, clip: &crate::record::clip_chain::ClipChain) {
+        self.record_measured_run(run, clip, None);
+    }
+
+    /// [`Self::record_run`] of draws that may change no pixel out of `ink`,
+    /// when that is known.
+    pub(crate) fn record_measured_run(
+        &mut self,
+        run: DrawRun,
+        clip: &crate::record::clip_chain::ClipChain,
+        ink: Option<PixelBox>,
+    ) {
         if self.budget.error().is_some() {
             return;
         }
@@ -1035,6 +1061,7 @@ impl DrawSegment {
                     previous.single_coverage_steps =
                         (usize::from(previous.single_coverage_steps) + incoming_steps)
                             .min(SingleCoverage::MAX_STEPS_PER_PASS) as u16;
+                    previous.reach_further(ink);
                     true
                 }
                 _ => false,
@@ -1050,6 +1077,7 @@ impl DrawSegment {
                     clip: clip.clone(),
                     single_coverage_steps: incoming_steps.min(SingleCoverage::MAX_STEPS_PER_PASS)
                         as u16,
+                    ink,
                 },
             );
         }
@@ -1063,6 +1091,7 @@ impl DrawSegment {
         &mut self,
         batch: TessellatedBatch,
         chain: &crate::record::clip_chain::ClipChain,
+        ink: Option<PixelBox>,
     ) {
         let batch_index = self.tess_batches.len();
         let adjacent = self.runs.last().is_some_and(|run| {
@@ -1074,10 +1103,13 @@ impl DrawSegment {
             && last.runs_on_into(&batch)
         {
             last.index_count += batch.index_count;
+            if let Some(run) = self.runs.last_mut() {
+                run.reach_further(ink);
+            }
             return;
         }
         self.tess_batches.push(&mut self.budget, batch);
-        self.record_run(DrawRun::Tess(batch_index..batch_index + 1), chain);
+        self.record_measured_run(DrawRun::Tess(batch_index..batch_index + 1), chain, ink);
     }
 
     /// Appends a resident mesh draw batch whose instances follow the segment's
@@ -1093,6 +1125,7 @@ impl DrawSegment {
         &mut self,
         batch: ResidentMeshBatch,
         chain: &crate::record::clip_chain::ClipChain,
+        ink: Option<PixelBox>,
     ) {
         use crate::device::samples::SingleCoverage;
         let batch_index = self.resident_mesh_batches.len();
@@ -1120,7 +1153,13 @@ impl DrawSegment {
             });
         if !merged {
             self.resident_mesh_batches.push(&mut self.budget, batch);
-            self.record_run(DrawRun::ResidentMesh(batch_index..batch_index + 1), chain);
+            self.record_measured_run(
+                DrawRun::ResidentMesh(batch_index..batch_index + 1),
+                chain,
+                ink,
+            );
+        } else if let Some(run) = self.runs.last_mut() {
+            run.reach_further(ink);
         }
     }
 

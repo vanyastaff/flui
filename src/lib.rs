@@ -429,9 +429,9 @@ pub mod platform {
     /// Data a drag or a paste carries, in the formats its source offers.
     pub mod data_transfer {
         pub use flui_platform::transfer::data::{
-            DataTransferOffer, DragTransport, DropFeedback, Mime, RepresentationDescriptor,
-            RepresentationIndex, TransferCompleter, TransferError, TransferFormat, TransferLimits,
-            TransferPayload, TransferRequest,
+            DataTransferOffer, DragTransport, DropConclusion, DropFeedback, Mime,
+            RepresentationDescriptor, RepresentationIndex, TransferCompleter, TransferError,
+            TransferFormat, TransferLimits, TransferPayload, TransferRequest,
         };
     }
     /// An operating-system drag session, as the host runs it.

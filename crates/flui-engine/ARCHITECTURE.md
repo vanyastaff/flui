@@ -569,13 +569,18 @@ chunk replays it instead of recording again.
 - **The splice** gives the recording the entry's clip chain, scissor and SDF clip, drops glyphs
   wholly outside the entry scissor by the recording rule (`batches::outside_scissor`), rebases
   arena offsets, runs the merge rules at its seams, skips the glyph pass when the scissor holds
-  the recording's `GridExtent`, and charges the frame's `RecordingBudget`. One recording serves a
-  chunk scrolled under a fixed clip (`scroll_one_row_under_fixed_clip`) and one drawn under two
-  clips (`a_chunk_under_two_clips_draws_each_from_one_recording`).
+  the recording's `GridExtent`, gives each run the box of what it draws, moved and cut with it, so
+  sealing measures only the runs with a draw recorded in the frame and those of a recording moved
+  2^20 pixels from the origin (ADR-0488), and charges the frame's `RecordingBudget`. One recording
+  serves a chunk scrolled under a fixed clip
+  (`scroll_one_row_under_fixed_clip`) and one drawn under two clips
+  (`a_chunk_under_two_clips_draws_each_from_one_recording`).
 - **Invalidation.** A recording holds the generation of each glyph and image it placed
   (ADR-0461 §3). A hit checks each and marks it used (`GlyphAtlas::retain`,
-  `TextureCache::retain`); one evicted, or placed again since by an atlas reset, a repack or the
-  atlas's own LRU, is a miss, and the recording is made again
+  `TextureCache::retain`), but for the glyphs while neither glyph page can evict: the pages'
+  generation then answers for all of them
+  (`a_recording_visits_its_glyphs_only_when_a_page_can_evict`). One evicted, or placed again since
+  by an atlas reset, a repack or the atlas's own LRU, is a miss, and the recording is made again
   (`a_recording_over_an_image_placed_again_records_again_and_draws_it`). The epoch advances only
   for a font-source switch, whose new atlas packs from its first texel, and for a raster panic
   (ADR-0304 §10); either drops every entry. The target format is not an input: no recording
@@ -1169,10 +1174,11 @@ and a glyph run is a primitive family of the segment.
   shadow to the slots' unchanged positions: it rasterizes no glyph and drops none
   (`a_grow_to_4096_copies_every_slot_and_rasterizes_no_glyph`).
 - **A full glyph page grows before it evicts** (ADR-0480). A new glyph takes the page's free
-  space, else a grown page, else at the device limit the room of the least recently used slots
-  an earlier frame drew, else it is dropped for the frame. Below the limit nothing is evicted, so
-  windows sharing the atlas keep their glyphs and kept recordings across each other's frames
-  (`two_windows_whose_glyphs_overflow_a_page_together_grow_it_once_and_rasterize_each_glyph_once`,
+  space, else a grown page, else, at the device limit, the room of the least recently used slots
+  an earlier frame drew, else it is dropped for the frame
+  (`the_frame_that_brings_a_page_to_its_limit_keeps_what_it_drew`). Below the limit nothing is
+  evicted, so windows sharing the atlas keep their glyphs and kept recordings across each other's
+  frames (`two_windows_whose_glyphs_overflow_a_page_together_grow_it_once_and_rasterize_each_glyph_once`,
   `the_recordings_each_window_keeps_survive_the_other_windows_misses_below_the_page_limit`). The
   frame counter advances in each frame's memory pass, once per frame of any slot, and only
   protects the frame being recorded; the pages' age to the memory ledger is the ledger's draw tick

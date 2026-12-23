@@ -231,7 +231,8 @@ An eviction tells no other holder. Every image entry, image atlas page and glyph
 texels can change: an eviction, a repack of the image atlas, a re-placement by the glyph atlas's
 own LRU, a glyph atlas reset; a glyph page that grows keeps every slot's texels and generation.
 A recording stores the generation of each image and glyph it names, and a splice checks each
-against its holder (`TextureCache::retain`, `GlyphAtlas::retain`): all present at the same
+against its holder (`TextureCache::retain`, `GlyphAtlas::retain`, which answers for all of a
+recording's glyphs at once while no glyph page can evict, ADR-0480): all present at the same
 generation, the recording is spliced and each entry is marked used at the current tick;
 otherwise it records again. An eviction leaves the recording cache's epoch, so an animated image
 evicts only its own earlier frames and every other kept recording still splices; the epoch

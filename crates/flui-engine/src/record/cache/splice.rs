@@ -9,6 +9,7 @@ use crate::record::command_ir::{
     CachedImageDraw, DrawRun, DrawSegment, RecordedRun, ResidentMeshBatch, ScissorRect,
     TessellatedBatch,
 };
+use crate::record::ink::PixelBox;
 use crate::record::instancing::GlyphInstance;
 use crate::record::pixel_shift::{GridExtent, PixelOrigin, PixelShift, Shift};
 
@@ -89,10 +90,10 @@ impl DrawSegment {
             vertices,
             indices,
             tess_batches,
-            first_batch_grew,
+            grown_batch,
             resident_mesh_instances,
             resident_mesh_batches,
-            first_resident_batch_grew,
+            grown_resident_batch,
             glyph_scissors,
             rect_scissors,
             elliptical_rect_scissors,
@@ -106,6 +107,7 @@ impl DrawSegment {
             runs,
             clip,
             origin,
+            farthest: _,
             glyph_placements: _,
             glyph_extent,
             bytes: _,
@@ -409,12 +411,14 @@ impl DrawSegment {
             instance_start: batch.instance_start + resident_instance_base,
             ..batch.clone()
         };
-        let mut captured_runs = runs.iter();
-        let mut pending: Option<DrawRun> = None;
-        let leads = *first_batch_grew
-            || matches!(runs.first(), Some(DrawRun::Tess(range)) if range.start == 0);
-        let leads_resident = *first_resident_batch_grew
-            || matches!(runs.first(), Some(DrawRun::ResidentMesh(range)) if range.start == 0);
+        let ink_here = |ink: PixelBox| recording.ink_at(ink, shift, ambient.scissor);
+        let mut captured_runs = runs.iter().map(|run| (run.kind.clone(), ink_here(run.ink)));
+        let mut pending: Option<(DrawRun, Option<PixelBox>)> = None;
+        let first_kind = runs.first().map(|run| &run.kind);
+        let leads = grown_batch.is_some()
+            || matches!(first_kind, Some(DrawRun::Tess(range)) if range.start == 0);
+        let leads_resident = grown_resident_batch.is_some()
+            || matches!(first_kind, Some(DrawRun::ResidentMesh(range)) if range.start == 0);
         // How many of the recording's batches are appended, and how many of
         // those a batch before them absorbed, each moving every later batch
         // down one.
@@ -422,46 +426,56 @@ impl DrawSegment {
         let mut absorbed = 0;
         let mut resident_appended = 0;
         let mut resident_absorbed = 0;
+        // A first batch that grew the one before it is in no run of the
+        // recording.
         if leads && let Some(first) = tess_batches.first() {
-            if !self.push_tess_batch_apart(rebase_batch(first), ambient.chain) {
+            let mut ink = grown_batch.and_then(ink_here);
+            if grown_batch.is_none()
+                && let Some((DrawRun::Tess(range), reach)) = captured_runs.next()
+            {
+                ink = reach;
+                if range.end > 1 {
+                    pending = Some((DrawRun::Tess(1..range.end), reach));
+                }
+            }
+            if !self.push_tess_batch_apart(rebase_batch(first), ambient.chain, ink) {
                 absorbed += 1;
             }
             appended = 1;
-            if !*first_batch_grew
-                && let Some(DrawRun::Tess(range)) = captured_runs.next()
-                && range.end > 1
-            {
-                pending = Some(DrawRun::Tess(1..range.end));
-            }
         } else if leads_resident && let Some(first) = resident_mesh_batches.first() {
-            if !self.push_resident_mesh_batch_apart(rebase_resident_batch(first), ambient.chain) {
+            let mut ink = grown_resident_batch.and_then(ink_here);
+            if grown_resident_batch.is_none()
+                && let Some((DrawRun::ResidentMesh(range), reach)) = captured_runs.next()
+            {
+                ink = reach;
+                if range.end > 1 {
+                    pending = Some((DrawRun::ResidentMesh(1..range.end), reach));
+                }
+            }
+            if !self.push_resident_mesh_batch_apart(
+                rebase_resident_batch(first),
+                ambient.chain,
+                ink,
+            ) {
                 resident_absorbed += 1;
             }
             resident_appended = 1;
-            if !*first_resident_batch_grew
-                && let Some(DrawRun::ResidentMesh(range)) = captured_runs.next()
-                && range.end > 1
-            {
-                pending = Some(DrawRun::ResidentMesh(1..range.end));
-            }
         }
-        let first = match pending.as_ref() {
-            Some(pending) => Some(pending),
-            None => captured_runs.next(),
-        };
+        let first = pending.or_else(|| captured_runs.next());
         // The first run, and a run after one the cull emptied, merge by the
         // recording rule, as recorded here they would; the runs between were
         // recorded apart and stay apart.
         let mut merges = true;
         let mut after_cull = false;
-        for run in first.into_iter().chain(captured_runs) {
-            let mut run = run.clone();
+        for (mut run, ink) in first.into_iter().chain(captured_runs) {
             if let DrawRun::Tess(range) = &mut run {
                 let end = range.end.min(tess_batches.len());
                 if after_cull && range.start == appended && appended < end {
-                    if !self
-                        .push_tess_batch_apart(rebase_batch(&tess_batches[appended]), ambient.chain)
-                    {
+                    if !self.push_tess_batch_apart(
+                        rebase_batch(&tess_batches[appended]),
+                        ambient.chain,
+                        ink,
+                    ) {
                         absorbed += 1;
                     }
                     appended += 1;
@@ -484,6 +498,7 @@ impl DrawSegment {
                     if !self.push_resident_mesh_batch_apart(
                         rebase_resident_batch(&resident_mesh_batches[resident_appended]),
                         ambient.chain,
+                        ink,
                     ) {
                         resident_absorbed += 1;
                     }
@@ -509,7 +524,7 @@ impl DrawSegment {
                 }
                 None => {}
                 Some(kind) if merges => {
-                    self.record_run(kind, ambient.chain);
+                    self.record_measured_run(kind, ambient.chain, ink);
                     merges = false;
                     after_cull = false;
                 }
@@ -525,6 +540,7 @@ impl DrawSegment {
                             kind,
                             clip: ambient.chain.clone(),
                             single_coverage_steps,
+                            ink,
                         },
                     );
                 }
@@ -553,9 +569,10 @@ impl DrawSegment {
         &mut self,
         batch: TessellatedBatch,
         chain: &crate::record::clip_chain::ClipChain,
+        ink: Option<PixelBox>,
     ) -> bool {
         let before = self.tess_batches.len();
-        self.push_tess_batch(batch, chain);
+        self.push_tess_batch(batch, chain, ink);
         self.tess_batches.len() != before
     }
 
@@ -566,9 +583,10 @@ impl DrawSegment {
         &mut self,
         batch: ResidentMeshBatch,
         chain: &crate::record::clip_chain::ClipChain,
+        ink: Option<PixelBox>,
     ) -> bool {
         let before = self.resident_mesh_batches.len();
-        self.push_resident_mesh_batch(batch, chain);
+        self.push_resident_mesh_batch(batch, chain, ink);
         self.resident_mesh_batches.len() != before
     }
 }
