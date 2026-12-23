@@ -31,14 +31,13 @@ use web_time::Instant;
 
 use super::PointerOffer;
 use super::activation::{ActivationToken, LAUNCH_TOKEN_VARIABLE, launch_token};
-use super::wait::{
-    BeforePoll, Flush, FrameHold, LoopTurn, before_poll, deadline_wake, poll_timeout,
-};
+use super::wait::{BeforePoll, Flush, LoopTurn, before_poll, poll_timeout};
 use crate::error::PlatformError;
 use crate::executor::NativeExecutor;
 use crate::host;
 use crate::owner::app_delivery::AppDelivery;
 use crate::owner::call_point::Called;
+use crate::owner::frame_hold::{FrameHold, deadline_wake};
 use crate::owner::linux::single_instance::FirstInstance;
 use crate::owner::linux::{LinuxNotices, LinuxPreferences, PortalSlot, SessionLoop, earlier};
 use crate::owner::notices::{LifecycleHooks, NoticeChannel};
@@ -1075,8 +1074,8 @@ mod tests {
     use wayland_client::protocol::wl_seat::WlSeat;
     use wayland_client::protocol::wl_surface::WlSurface;
 
+    use crate::owner::frame_hold::FrameHold;
     use crate::owner::linux::wayland::user_input::UserInput;
-    use crate::owner::linux::wayland::wait::FrameHold;
 
     /// A window the table holds that does nothing on a turn.
     struct Idle;

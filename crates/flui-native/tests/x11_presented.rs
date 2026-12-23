@@ -6,24 +6,30 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
+use flui_foundation::FrameLatency;
+use flui_native::testing::app::with_log;
 use flui_native::testing::x11::run_for;
-use flui_native::{HostWindow, Platform as _};
+use flui_native::{HostWindow, Platform as _, PlatformProxy, X11Platform};
 use flui_platform::{
-    CapabilityAbsence, EventTime, FramePresented, SwapChainStatistics, WindowCapability,
-    WindowCommand, WindowOptions,
+    CapabilityAbsence, EventTime, FramePresented, NewSwapChain, SwapChainStatistics,
+    WindowCapability, WindowCommand, WindowOptions,
 };
 use flui_testing::window_commands::AdmitAndApply as _;
 use flui_testing::window_conformance::fixture_frame;
 use flui_testing::window_handler::RecordingWindowHandler;
 use x11rb::connection::Connection as _;
+use x11rb::protocol::Event;
 use x11rb::protocol::present::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::{ConfigureWindowAux, ConnectionExt as _, Pixmap, WindowClass};
 use x11rb::rust_connection::RustConnection;
 
 use crate::cases::{
-    X11Fixture, atom, counter_reader, counter_value, resize_counters, send_sync_request, turn_until,
+    X11Fixture, atom, counter_reader, counter_value, resize_counters, send_sync_request,
+    turn_until, xid_of,
 };
 
 pub(crate) const CASES: &[(&str, fn())] = &[
@@ -43,6 +49,14 @@ pub(crate) const CASES: &[(&str, fn())] = &[
         "a_resize_is_answered_once_its_frame_is_shown",
         a_resize_is_answered_once_its_frame_is_shown,
     ),
+    (
+        "a_frame_starts_once_the_swap_chain_has_room_for_it",
+        a_frame_starts_once_the_swap_chain_has_room_for_it,
+    ),
+    (
+        "a_moving_deadline_sleeps_while_a_frame_waits_for_its_chain",
+        a_moving_deadline_sleeps_while_a_frame_waits_for_its_chain,
+    ),
 ];
 
 /// A GPU driver's part in a present: its own connection, and an image the
@@ -51,6 +65,8 @@ pub(crate) struct StandInDriver {
     server: RustConnection,
     window: u32,
     image: Pixmap,
+    /// The presents made that the server has not completed.
+    in_flight: Cell<u32>,
 }
 
 impl StandInDriver {
@@ -67,15 +83,41 @@ impl StandInDriver {
         server
             .create_pixmap(depth, image, window, 16, 16)
             .expect("request");
+        let heard = server.generate_id().expect("an id");
+        server
+            .present_select_input(heard, window, present::EventMask::COMPLETE_NOTIFY)
+            .expect("request")
+            .check()
+            .expect("the driver hears its completions");
         Self {
             server,
             window,
             image,
+            in_flight: Cell::new(0),
+        }
+    }
+
+    /// Wait until the server has completed every present made, whatever else
+    /// the machine does meanwhile. The window hears of each as the driver does.
+    pub(crate) fn settle(&self) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while self.in_flight.get() > 0 {
+            match self.server.poll_for_event().expect("the server answers") {
+                Some(Event::PresentCompleteNotify(_)) => {
+                    self.in_flight.set(self.in_flight.get() - 1);
+                }
+                Some(_) => {}
+                None => {
+                    assert!(Instant::now() < deadline, "a present is not completed");
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
         }
     }
 
     /// Present the image at the next refresh, as present `serial`.
     pub(crate) fn present(&self, serial: u32) {
+        self.in_flight.set(self.in_flight.get() + 1);
         self.server
             .present_pixmap(
                 self.window,
@@ -419,4 +461,302 @@ fn a_resize_is_answered_once_its_frame_is_shown() {
         (SHOWN_LIMIT..Duration::from_secs(1)).contains(&waited),
         "a frame that is never shown held the answer for {waited:?}"
     );
+}
+
+/// How long a frame waits for a server that completes none of its window's
+/// presents before it goes ahead.
+const HOLD_GRACE: Duration = Duration::from_secs(1);
+
+/// How long the calling thread has run on a processor.
+fn time_on_processor() -> Duration {
+    let read = std::fs::read_to_string("/proc/thread-self/schedstat").expect("the kernel counts");
+    let nanos = read.split(' ').next().expect("a first field");
+    Duration::from_nanos(nanos.parse::<u64>().expect("nanoseconds"))
+}
+
+/// The frames a window drew: how many, and when the last one was.
+#[derive(Default)]
+struct Drawn {
+    frames: Cell<u32>,
+    last: Cell<Option<Instant>>,
+}
+
+impl Drawn {
+    /// A handler that counts into `drawn`.
+    fn handler(drawn: &Rc<Self>) -> Rc<RecordingWindowHandler> {
+        let handler = RecordingWindowHandler::new();
+        let drawn = Rc::clone(drawn);
+        handler.react_to_frame(move |_| {
+            drawn.frames.set(drawn.frames.get() + 1);
+            drawn.last.set(Some(Instant::now()));
+        });
+        handler
+    }
+
+    fn frames(&self) -> u32 {
+        self.frames.get()
+    }
+}
+
+/// A window whose swap chain holds as many presents as it can is asked for no
+/// frame until the server completes one, so no frame ends in a wait for the
+/// driver; meanwhile the platform's other window has its frames, and the loop
+/// sleeps. A server that completes none lets the frame go ahead after
+/// [`HOLD_GRACE`], and one that never completed a present of the chain before
+/// holds nothing of the next one. The frame a window manager waits for as it
+/// resizes the window goes to a chain of the new size, and one of a hidden window
+/// to none, so neither waits. A driver whose completions name nothing holds no
+/// frame back.
+///
+/// Red-check: hold back every frame while the chain is full, and the resized
+/// window and the hidden one each wait a grace out.
+fn a_frame_starts_once_the_swap_chain_has_room_for_it() {
+    let window = Rc::new(Drawn::default());
+    let fixture = X11Fixture::open_with("room", Drawn::handler(&window));
+    let others = Rc::new(Drawn::default());
+    let other = fixture
+        .platform
+        .open_window(WindowOptions::default(), Drawn::handler(&others))
+        .expect("an X11 window opens");
+    let driver = StandInDriver::new(fixture.xid);
+    let target = fixture.window.surface_target();
+    // The chain is about to make its present after `made` others.
+    let stamps = Cell::new(0);
+    let hand_over = |made: u32| {
+        stamps.set(stamps.get() + 1);
+        target.pre_present_notify(
+            Some(fixture_frame(stamps.get())),
+            SwapChainStatistics::Presents(u64::from(made)),
+        );
+    };
+    let turn = |millis| {
+        run_for(&fixture.platform, Duration::from_millis(millis)).expect("the loop turns");
+    };
+    let draws = |what: &str| {
+        let drawn = window.frames();
+        fixture.window.request_redraw();
+        turn_until(&fixture, what, || window.frames() > drawn);
+    };
+
+    // Before the first completion the window does not know that any will name
+    // its presents: two at once hold nothing back.
+    target.swap_chain_notify(Some(NewSwapChain::new(FrameLatency::Balanced)));
+    hand_over(0);
+    hand_over(1);
+    draws("a frame of a driver that told nothing");
+    driver.present(1);
+    driver.present(2);
+    turn_until(&fixture, "the driver's completions", || {
+        reports_presentation(fixture.window.as_ref()) == WindowCapability::Native
+    });
+
+    // Whether a round of a full chain ended before the frame's grace did: on a
+    // machine that stood still for so long the frame goes ahead by right, and the
+    // round shows nothing.
+    let round = |latency: FrameLatency| {
+        // Whatever the presents before left behind is on the screen.
+        driver.settle();
+        turn(100);
+        target.swap_chain_notify(Some(NewSwapChain::new(latency)));
+        for made in 1..latency.frames() {
+            hand_over(made - 1);
+            draws("a frame with room left");
+        }
+        hand_over(latency.frames() - 1);
+
+        let (drawn, other_drawn) = (window.frames(), others.frames());
+        let (asked, spent) = (Instant::now(), time_on_processor());
+        fixture.window.request_redraw();
+        other.request_redraw();
+        turn(300);
+        let (held, other_held) = (window.frames() == drawn, others.frames() == other_drawn);
+        let spent = time_on_processor().saturating_sub(spent);
+
+        // The server shows the oldest: the frame asked for long ago starts.
+        driver.present(1);
+        turn_until(&fixture, "the frame", || window.frames() > drawn);
+        let in_time = asked.elapsed() < HOLD_GRACE;
+        for later in 1..latency.frames() {
+            driver.present(later + 1);
+        }
+        if in_time {
+            assert!(held, "{latency:?}: the chain is full");
+            assert!(
+                !other_held,
+                "{latency:?}: the other window's frame waits for nothing"
+            );
+            assert!(
+                spent < Duration::from_millis(100),
+                "{latency:?}: the loop sleeps while the frame waits, and ran for {spent:?}"
+            );
+        }
+        in_time
+    };
+    for latency in [FrameLatency::Balanced, FrameLatency::Low] {
+        assert!(
+            (0..10).any(|_| round(latency)),
+            "{latency:?}: the completion starts the frame, before its grace is over"
+        );
+    }
+
+    // One present that is never made: the frame waits its grace out, and the
+    // loop wakes for it with nothing else to wake for.
+    driver.settle();
+    turn(100);
+    hand_over(1);
+    let drawn = window.frames();
+    fixture.window.request_redraw();
+    let asked = Instant::now();
+    turn(2_000);
+    assert!(window.frames() > drawn, "the frame goes ahead");
+    let waited = window.last.get().expect("a frame was drawn") - asked;
+    assert!(
+        (HOLD_GRACE..HOLD_GRACE * 2).contains(&waited),
+        "a present that is never shown held the frame for {waited:?}"
+    );
+
+    // The next chain has all of its own room, and that present none of it. A
+    // frame that is held back takes the grace, at least, however often it is
+    // asked for.
+    let prompt = |what: &str, ask: &dyn Fn()| {
+        let drawn = window.frames();
+        let asked = Instant::now();
+        ask();
+        turn_until(&fixture, what, || window.frames() > drawn);
+        let waited = window.last.get().expect("a frame was drawn") - asked;
+        assert!(waited < HOLD_GRACE, "{what} came after {waited:?}");
+    };
+    let redraw = || fixture.window.request_redraw();
+    target.swap_chain_notify(Some(NewSwapChain::new(FrameLatency::Low)));
+    prompt("the first frame of another chain", &redraw);
+    hand_over(0);
+
+    // Full again, and resized by a window manager that waits for the frame: the
+    // frame is drawn for a chain of the new size.
+    prompt("the frame a window manager waits for", &|| {
+        send_sync_request(&fixture.server, fixture.xid, 1, false);
+        fixture
+            .server
+            .configure_window(fixture.xid, &ConfigureWindowAux::new().width(432))
+            .expect("request");
+        fixture.server.flush().expect("flush");
+    });
+
+    // Full still, and hidden: its frame presents nothing.
+    fixture
+        .window
+        .admit_and_apply(WindowCommand::Hide)
+        .expect("a window hides");
+    turn(100);
+    prompt("a frame of a hidden window", &redraw);
+    other.close_for_cleanup();
+}
+
+/// A wake deadline that moves with each answer, as the runtime's does while a
+/// frame is on its way, does not wake the loop while the only window's frame
+/// waits for its swap chain, and the completion that ends the wait does.
+///
+/// Red-check: arm the deadline whatever the windows wait for, and the loop asks
+/// for it hundreds of times.
+fn a_moving_deadline_sleeps_while_a_frame_waits_for_its_chain() {
+    struct QuitAtEnd(PlatformProxy);
+    impl Drop for QuitAtEnd {
+        fn drop(&mut self) {
+            let _ = self.0.request_quit();
+        }
+    }
+    let platform = Box::new(X11Platform::try_new().expect("the X11 platform"));
+    let (drawn, asked) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicU32::new(0)));
+    let moving = Arc::new(AtomicBool::new(false));
+    let (opened, window) = std::sync::mpsc::channel();
+    let app = with_log({
+        let (drawn, asked, moving) = (Arc::clone(&drawn), Arc::clone(&asked), Arc::clone(&moving));
+        move |log, owner| {
+            log.answer_deadline_with(move || {
+                asked.fetch_add(1, Ordering::SeqCst);
+                moving
+                    .load(Ordering::SeqCst)
+                    .then(|| Instant::now() + Duration::from_millis(1))
+            });
+            let handler = RecordingWindowHandler::new();
+            let window = owner
+                .open_window(WindowOptions::default(), Rc::clone(&handler) as _)?
+                .try_ready()?;
+            let target = window.surface_target();
+            target.swap_chain_notify(Some(NewSwapChain::new(FrameLatency::Low)));
+            handler.react_to_frame(move |_| {
+                let made = drawn.fetch_add(1, Ordering::SeqCst);
+                target.pre_present_notify(None, SwapChainStatistics::Presents(u64::from(made)));
+            });
+            opened
+                .send((
+                    xid_of(window.as_ref()),
+                    window.redraw_requester(),
+                    owner.proxy(),
+                ))
+                .expect("the test waits for the window");
+            Ok(())
+        }
+    });
+    let display = std::thread::spawn(move || {
+        let (xid, redraw, proxy) = window
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the window opens");
+        let _quit = QuitAtEnd(proxy);
+        let settle = || std::thread::sleep(Duration::from_millis(100));
+        let wait_for = |frames: u32| {
+            let started = Instant::now();
+            while drawn.load(Ordering::SeqCst) < frames {
+                assert!(started.elapsed() < Duration::from_secs(5), "frame {frames}");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        redraw.request_redraw();
+        wait_for(1);
+        settle();
+        let driver = StandInDriver::new(xid);
+        let shown = Cell::new(0);
+        let show_up_to = |last: u32| {
+            for present in shown.replace(last) + 1..=last {
+                driver.present(present);
+            }
+        };
+        // Whether a round ended before the grace of the frame it holds back did: on
+        // a machine that stood still for so long the frame goes ahead by right, and
+        // the round shows nothing.
+        let round = || {
+            // The server completes the presents of the frames drawn so far. The
+            // first of them tells that its completions name the window's.
+            let made = drawn.load(Ordering::SeqCst);
+            show_up_to(made);
+            driver.settle();
+            settle();
+            redraw.request_redraw();
+            wait_for(made + 1);
+
+            moving.store(true, Ordering::SeqCst);
+            let held = Instant::now();
+            redraw.request_redraw();
+            settle();
+            let before = asked.load(Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(250));
+            let frames = drawn.load(Ordering::SeqCst);
+            let woke = asked.load(Ordering::SeqCst) - before;
+            moving.store(false, Ordering::SeqCst);
+            show_up_to(made + 1);
+            wait_for(made + 2);
+            let in_time = held.elapsed() < HOLD_GRACE;
+            if in_time {
+                assert_eq!(frames, made + 1, "the chain is full");
+                assert!(woke <= 5, "the loop woke {woke} times");
+            }
+            in_time
+        };
+        assert!(
+            (0..10).any(|_| round()),
+            "the completion starts the frame, before its grace is over"
+        );
+    });
+    platform.run(app).expect("the loop runs");
+    display.join().expect("the display's thread");
 }

@@ -80,12 +80,7 @@ impl<W: ?Sized> WindowRoster<W> {
 
     /// The last opened window `which` accepts. `which` runs with the roster
     /// borrowed, so it reads the window and calls no handler.
-    #[cfg(any(
-        all(windows, feature = "single-instance"),
-        x11_host,
-        wayland_host,
-        test
-    ))]
+    #[cfg(any(windows, x11_host, wayland_host, test))]
     pub(crate) fn find(&self, which: impl Fn(&W) -> bool) -> Option<Rc<W>> {
         let windows = self.windows.borrow();
         let (_, window) = windows.iter().rfind(|(_, window)| which(window))?;
@@ -290,6 +285,7 @@ mod tests {
             }
             assert_eq!(seen, met, "{case}");
             assert_eq!(host.walked(), left, "{case}: the next walk");
+            assert_eq!(host.windows.is_empty(), left.is_empty(), "{case}");
         }
     }
 

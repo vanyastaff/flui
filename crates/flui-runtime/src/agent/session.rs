@@ -433,7 +433,7 @@ impl Session {
             return;
         };
         if let Err(error) = request.check_run(self.shared.epoch) {
-            self.refuse(&Line::answer(request.id, Err(error)));
+            self.refuse(&Line::answer(request.id, Err(*error)));
             return;
         }
         let Request {

@@ -1,5 +1,5 @@
-//! The app that a screen reader reads in `tests/orca.rs` and `tests/nvda.rs`; no headless scenario
-//! drives it.
+//! The app that a screen reader reads in `tests/orca.rs` and `tests/nvda.rs`, and whose fields
+//! `tests/policy.rs` types into headless.
 
 use flui_view::prelude::*;
 use flui_view::{Signal, StatefulView, ViewState};
