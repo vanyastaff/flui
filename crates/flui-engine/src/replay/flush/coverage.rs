@@ -1,10 +1,7 @@
 //! Destination-sensitive primitive replay with independent geometric coverage.
 use super::{
     GpuReplay, GradientMesh, OpenPass,
-    ordered::{
-        PreparedSegment, QuadReplayState, ensure_gradients, gradient_arena, gradient_run,
-        scissor_covers_clip,
-    },
+    ordered::{PreparedSegment, QuadReplayState, ensure_gradients, gradient_arena, gradient_run},
     path_meshes::ResidentGeometry,
     scissor_texels,
 };
@@ -17,10 +14,7 @@ use crate::{
     pipelines::effects::GradientKind,
     pipelines::variants::needs_portable,
     pixel_space::{AttachmentOrigin, TexelRect},
-    record::{
-        clip_chain::ClipChain,
-        command_ir::{DrawRun, DrawSegment, RecordedRun, ScissorRect},
-    },
+    record::command_ir::{DrawRun, DrawSegment, RecordedRun, ScissorRect},
     replay::{
         ReplayContext,
         clip::MaskFootprint,
@@ -294,9 +288,8 @@ impl GpuReplay {
         target: RenderTarget<'_>,
     ) -> Result<()> {
         let segment = inputs.segment;
-        let RecordedRun {
-            kind: run, clip, ..
-        } = &segment.runs[index];
+        let recorded = &segment.runs[index];
+        let run = &recorded.kind;
         if let DrawRun::CachedImage(range) = run {
             for draw in &segment.cached_images[range.clone()] {
                 let crate::record::command_ir::CachedImageDraw {
@@ -432,7 +425,7 @@ impl GpuReplay {
                     self.draw_native_run(
                         inputs,
                         &DrawRun::Tess(index..index + 1),
-                        clip,
+                        recorded,
                         ctx,
                         target,
                     )?;
@@ -513,7 +506,7 @@ impl GpuReplay {
                     self.draw_native_run(
                         inputs,
                         &DrawRun::ResidentMesh(index..index + 1),
-                        clip,
+                        recorded,
                         ctx,
                         target,
                     )?;
@@ -628,7 +621,7 @@ impl GpuReplay {
             // Isolation is per instance: a shared mode does not make overlapping
             // operations one operator. Native runs retain their instancing.
             if !needs_portable(ctx.device, run.blend) {
-                self.draw_native_run(inputs, &gradient_run(kind, piece), clip, ctx, target)?;
+                self.draw_native_run(inputs, &gradient_run(kind, piece), recorded, ctx, target)?;
                 continue;
             }
             for index in piece {
@@ -710,7 +703,7 @@ impl GpuReplay {
         &mut self,
         inputs: &PreparedSegment<'_>,
         run: &DrawRun,
-        clip: &ClipChain,
+        recorded: &RecordedRun,
         ctx: &mut ReplayContext<'_>,
         target: RenderTarget<'_>,
     ) -> Result<()> {
@@ -743,8 +736,7 @@ impl GpuReplay {
             let origin = rect_pass.origin_in(self.attachment_origin);
             return self.over_attachment(origin, size, ctx, |replay, ctx| {
                 let footprint = MaskFootprint::from_run(segment, run, size, origin);
-                let covers = scissor_covers_clip(run);
-                match replay.prepare_clip_binding(segment, clip, covers, footprint, ctx) {
+                match replay.prepare_run_binding(segment, recorded, footprint, ctx) {
                     Ok(binding) => replay.viewport_bind_group = binding,
                     Err(err) => {
                         rect_pass.abort(ctx.resources);

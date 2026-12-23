@@ -87,7 +87,6 @@ impl GpuReplay {
             attachment_to_root,
             false,
             chain,
-            false,
             super::clip::MaskFootprint::from_scissor(
                 None,
                 ctx.viewport_size,

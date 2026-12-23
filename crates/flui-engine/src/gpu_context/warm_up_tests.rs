@@ -65,16 +65,18 @@ fn plain_scene() -> Scene {
     })
 }
 
-/// A square under an anti-aliased rounded clip: the clip mask's pipeline for
-/// curved geometry.
+/// A square under two anti-aliased rounded clips, which no slot holds
+/// together: the clip mask's pipeline for curved geometry.
 fn clipped_scene() -> Scene {
     picture(|canvas| {
         canvas.save();
-        canvas.clip_rrect_with(
-            RRect::from_rect_circular(Rect::from_xywh(8.0, 8.0, 48.0, 48.0), 12.0),
-            ClipOp::Intersect,
-            Clip::AntiAlias,
-        );
+        for (offset, side) in [(8.0, 48.0), (12.0, 40.0)] {
+            canvas.clip_rrect_with(
+                RRect::from_rect_circular(Rect::from_xywh(offset, offset, side, side), 12.0),
+                ClipOp::Intersect,
+                Clip::AntiAlias,
+            );
+        }
         canvas.draw_rect(
             Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
             &Paint::fill(Color::RED),
@@ -590,7 +592,7 @@ fn a_format_a_frame_drew_in_is_warmed_from_the_set_the_context_holds() {
     assert_eq!(
         builds_of(&mut context, slot, &clipped_scene()),
         1,
-        "the frame built the rounded clip's mask pipeline"
+        "the frame built the clip mask pipeline of rounded shapes"
     );
 
     context.warm_every_key(FORMAT);
@@ -618,7 +620,7 @@ fn a_frame_reports_the_clip_mask_and_3d_pipelines_it_builds() {
     assert_eq!(
         builds_of(&mut context, slot, &clipped_scene()),
         1,
-        "the frame built the rounded clip's mask pipeline"
+        "the frame built the clip mask pipeline of rounded shapes"
     );
     assert_eq!(
         builds_of(&mut context, slot, &clipped_scene()),
