@@ -457,8 +457,20 @@ fn text_counted_lines_contract() {
                 tc::a_line_whose_last_space_is_shaped_again_fits_its_own_width,
             ),
             (
+                "a_caret_behind_the_last_break_is_on_the_line_it_opens",
+                tc::a_caret_behind_the_last_break_is_on_the_line_it_opens,
+            ),
+            (
                 "a_width_that_drops_lines_sets_the_ellipsis",
                 tc::a_width_that_drops_lines_sets_the_ellipsis,
+            ),
+            (
+                "an_ellipsis_alone_in_its_box_is_one_line",
+                tc::an_ellipsis_alone_in_its_box_is_one_line,
+            ),
+            (
+                "a_line_that_fits_by_a_rounding_is_as_wide_as_each_box",
+                tc::a_line_that_fits_by_a_rounding_is_as_wide_as_each_box,
             ),
             (
                 "what_is_drawn_beside_the_glyphs_moves_with_the_lines",

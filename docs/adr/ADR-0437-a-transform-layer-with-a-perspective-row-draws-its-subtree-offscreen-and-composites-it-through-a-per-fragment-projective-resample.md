@@ -2,6 +2,8 @@
 
 - **Status:** Accepted (2026-12-10)
 - **Date:** 2026-12-10
+- **Revised:** 2026-12-23 (§1: coordinate queries, hits, semantics, the contrast audit and what a matrix hides read the same
+  flattened maps)
 - **Superseded-by:** [ADR-0465](ADR-0465-a-canvas-op-recorded-under-a-perspective-row-is-refused-at-recording-and-perspective-is-drawn-by-a-transform-layer.md)
   for §3 only (a canvas refuses an op under a perspective row when it records it, so the engine
   no longer collapses one); §3 below states the current rule
@@ -78,6 +80,13 @@ shader with one constant.
 `FramePainter::open_transform_layer` and `FramePainter::transform` (a command's matrix) take the
 map; an affine one concatenates as before. A transform is flattened at each layer, as CSS's flat
 `transform-style` flattens and as `Matrix4::project_plane_point` projects.
+What answers of a box's place composes the same flattened maps (`Matrix4::flattened`), so it stands
+where the box is drawn: coordinate queries (`PipelineOwner::transform_to`), the placement an inspector
+outlines (`presented_placement`), the transform a hit records, a semantics node's rect, the contrast
+audit's mask and the scene's damage. The product of the matrices is another place: two turns of 45° about
+Y make one of 90°, which shows nothing, and the picture stands at half its width. Whether a matrix
+hides its subtree, from the paint and from a hit alike, is the flattened map's determinant too: a scale
+that leaves no depth hides nothing.
 
 ### §2 A transform layer with a perspective row
 
@@ -166,6 +175,10 @@ layer, which §2 draws.
   projected corners' box grown by at most 6 px; its input frame exceeds the card's 200 x 100
   device pixels; the frame graph gives it a stage) and
   `painter::tests::projective::a_layer_seen_edge_on_records_nothing_and_fails_nothing`.
+- §1's reading by everything but the engine: `a_box_under_two_turns_is_answered_where_it_is_drawn` and
+  `a_hit_under_two_turns_reads_the_point_drawn_there` (`crates/flui-rendering/tests/nested_turns.rs`),
+  `a_text_under_two_turns_is_judged_on_the_fill_it_is_drawn_on` (`tests/text_contrast.rs`), and in
+  `flui-objects` `a_transform_of_no_depth_shows_and_hits_its_child`.
 - `filters::resample::homography` tests (bounds cut at the camera plane, nothing for a rect wholly
   behind it, the largest scale where the card nears the camera, a folded plane is no homography)
   and `record::plane_map` tests (a planar matrix passes unchanged, a turn about X flattens to its

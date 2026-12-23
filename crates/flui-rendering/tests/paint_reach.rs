@@ -1544,9 +1544,9 @@ struct Tight {
     inked: bool,
     /// How far up a transform scope around the children moves them, when it opens one.
     lift: Option<f64>,
-    /// The factor a transform scope around the children scales them by, when it opens one
-    /// and `lift` opens none.
-    shrink: Option<f64>,
+    /// The map of a transform scope around the children, when it opens one and `lift` opens
+    /// none.
+    mapped: Option<Matrix4>,
     /// How far right a transform effect of its own moves it, when it has one.
     moved: Option<f64>,
 }
@@ -1593,11 +1593,8 @@ impl RenderBox for Tight {
                 PaintTransform::at_rest(Matrix4::translation(0.0, -lift, 0.0)),
                 children,
             ),
-            None => match self.shrink {
-                Some(by) => ctx.with_transform(
-                    PaintTransform::at_rest(Matrix4::scaling(by, by, 1.0)),
-                    children,
-                ),
+            None => match self.mapped {
+                Some(map) => ctx.with_transform(PaintTransform::at_rest(map), children),
                 None => children(ctx),
             },
         }
@@ -2139,15 +2136,16 @@ pub(crate) fn a_paint_that_unwinds_forgets_every_reach() {
     );
 }
 
-/// Ink 3 px past a clip's edge shares no device pixel with it, and is left out; under a
-/// transform scope that shrinks by 4 a device pixel is 4 px wide there, and the same ink
-/// stays. Under a transform that is the parent's effect no measure holds, since a
-/// composited-layer update replaces it without a paint, and every strip with ink stays.
+/// Ink a pixel or more past a clip's edge shares no device pixel with it, and is left out. Under
+/// a transform scope a device pixel is as wide as the transform shrinks, or farther across where
+/// it turns or shears, and ink that near stays. Under a transform that is the parent's effect no
+/// measure holds, since a composited-layer update replaces it without a paint, and every strip
+/// with ink stays.
 pub(crate) fn a_clip_under_a_transform_hides_by_the_device_pixel_there() {
-    let mount = |above: Tight| {
+    let mount = |above: Tight, scroll: f64| {
         let mut strips = Strips::default();
         let mut window = box_node(Window {
-            scroll: 17.0,
+            scroll,
             ..Window::new()
         })
         .label("window");
@@ -2156,42 +2154,66 @@ pub(crate) fn a_clip_under_a_transform_hides_by_the_device_pixel_there() {
         }
         Stage::of(box_node(above).child(window), strips).frame()
     };
-    let in_view = vec![strip_at(0, 17.0), strip_at(1, 17.0)];
-    assert_eq!(
-        mount(Tight::default()),
-        in_view,
-        "premise: under the 100 x 20 clip, strip 2 starts 3 px below it and is left out",
-    );
-    // Where strip `i` stands under a transform that scales by `scale`.
-    let scaled = |i, scale: f64| {
-        let matrix = Matrix4::scaling(scale, scale, 1.0);
-        matrix.transform_rect(&strip_at(i, 17.0))
-    };
-    for (shrink, strips, why) in [
+    let shear = Matrix4::skew_2d(0.0, std::f64::consts::FRAC_PI_4);
+    for (scroll, map, strips, why) in [
         (
-            0.25,
+            17.0,
+            Matrix4::IDENTITY,
+            2,
+            "under the 100 x 20 clip, strip 2 starts 3 px below it and is left out",
+        ),
+        (
+            17.0,
+            Matrix4::scaling(0.25, 0.25, 1.0),
             3,
             "shrunk by 4, strip 2 is within a device pixel of the clip, and strip 3 is not",
         ),
         (
-            4.0,
+            17.0,
+            Matrix4::scaling(4.0, 4.0, 1.0),
             2,
             "a transform that enlarges leaves the edge a logical pixel",
         ),
+        (
+            18.8,
+            Matrix4::IDENTITY,
+            2,
+            "strip 2 starts 1.2 px below the clip",
+        ),
+        (
+            18.8,
+            Matrix4::rotation_z(std::f64::consts::FRAC_PI_4),
+            3,
+            "a device pixel turned by 45° is 1.4 px across",
+        ),
+        (18.2, shear, 3, "a device pixel is sheared to 2 px down"),
     ] {
         let above = Tight {
-            shrink: Some(shrink),
+            mapped: Some(map),
             ..Tight::default()
         };
-        let expected: Vec<_> = (0..strips).map(|i| scaled(i, shrink)).collect();
-        assert_eq!(mount(above), expected, "{why}");
+        let expected: Vec<_> = (0..strips)
+            .map(|i| map.transform_rect(&strip_at(i, scroll)))
+            .collect();
+        let drawn = mount(above, scroll);
+        // The scene composes a strip's place out of the maps above it, one after another.
+        let near = |(a, b): (&Rect<f64>, &Rect<f64>)| {
+            a.min.distance(b.min) < 1e-9 && a.max.distance(b.max) < 1e-9
+        };
+        assert!(
+            drawn.len() == expected.len() && drawn.iter().zip(&expected).all(near),
+            "{why}: {drawn:?}, not {expected:?}"
+        );
     }
     let every: Vec<Rect<f64>> = (0..5).map(|i| strip_at(i, 17.0)).collect();
     assert_eq!(
-        mount(Tight {
-            moved: Some(0.0),
-            ..Tight::default()
-        }),
+        mount(
+            Tight {
+                moved: Some(0.0),
+                ..Tight::default()
+            },
+            17.0
+        ),
         every,
         "under an effect transform every strip stays",
     );

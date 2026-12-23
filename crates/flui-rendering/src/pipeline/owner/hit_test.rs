@@ -319,7 +319,13 @@ impl PipelineOwner {
         // and maps the position, so the node's `hit_test` receives its
         // position already in the transformed (child) space and no object
         // re-derives or re-inverts its own matrix.
-        let hit_transform = render_object.hit_test_transform(own_size, walk.time());
+        //
+        // It is the map the matrix makes of the plane: the renderer keeps no depth from one
+        // layer to the next (ADR-0437), and a depth left in the inverse would move the entries
+        // of a subtree under a second turn out of the plane.
+        let hit_transform = render_object
+            .hit_test_transform(own_size, walk.time())
+            .map(|transform| transform.flattened());
         // A resolved follower offset rides the SAME transform-stack
         // lifecycle as `hit_test_transform` (flui-rendering ARCHITECTURE.md, follower hit-testing) — the same
         // translation the paint/GPU path applies via

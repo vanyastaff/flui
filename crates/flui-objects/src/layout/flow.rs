@@ -527,10 +527,10 @@ impl RenderBox for RenderFlow {
             let Some(transform) = record.transforms.get(index).copied().flatten() else {
                 continue;
             };
-            // A degenerate (non-invertible) transform means nothing of
+            // A transform whose map of the plane has no inverse means nothing of
             // the child is visible at any position — RenderTransform
             // parity, not a bug to propagate.
-            let Some(inverse) = transform.try_inverse() else {
+            let Some(inverse) = transform.flattened().try_inverse() else {
                 continue;
             };
             let Some((local_x, local_y)) = inverse.unproject_to_plane(position.dx, position.dy)

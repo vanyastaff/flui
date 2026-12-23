@@ -201,7 +201,7 @@ impl PipelineOwner {
         }
 
         // Deepest first, the order ADR-0304 §8 paints owed boundaries in.
-        self.scheduler.sort_paint_deep_first();
+        self.scheduler.sort_paint_deep_first(&self.render_tree);
 
         // A pass that failed or unwound cleared the flags of the nodes it
         // painted and committed none of their output, so until a pass commits,
@@ -459,14 +459,11 @@ impl PipelineOwner {
             if !self.boundary_records.contains_key(&id) {
                 continue;
             }
-            if self.slotted_by_a_repaint(id, inputs) {
-                continue;
+            match self.way_to(id, inputs) {
+                Way::Slot => {}
+                Way::Settled => self.serve_alone(composer, id, inputs),
+                Way::Unsettled => settled_later.push(id),
             }
-            if self.under_a_repaint(id, inputs) {
-                settled_later.push(id);
-                continue;
-            }
-            self.serve_alone(composer, id, inputs);
         }
         if inputs.frame_dirty {
             self.paint_frame(composer, root_id, root_is_boundary, inputs);
@@ -474,7 +471,9 @@ impl PipelineOwner {
         // Shallowest first, so a deferred boundary's placement is staged
         // before one nested in it reads it.
         for &id in settled_later.iter().rev() {
-            self.serve_alone(composer, id, inputs);
+            if self.stands_in_the_frame(composer, id, inputs) {
+                self.serve_alone(composer, id, inputs);
+            }
         }
     }
 
@@ -591,62 +590,70 @@ impl PipelineOwner {
         composer.finish_frame(self, root_id, root_is_boundary);
     }
 
-    /// Whether the walk of another content reaches the boundary `id` this
-    /// frame, so it is not served alone: its parent's content (the frame
-    /// node's, for a top-level boundary) is repainted, which paints it at its
-    /// slot. A repaint reaches only the boundaries its content slots; one
-    /// nested under a clean boundary is served alone. A boundary whose chain
-    /// no longer reaches the frame node is not served at all.
-    fn slotted_by_a_repaint(&self, id: RenderId, inputs: &PaintInputs<'_>) -> bool {
-        let Some(record) = self.boundary_records.get(&id) else {
-            return true;
-        };
-        let reached = match record.placed.parent {
-            None => inputs.frame_dirty,
-            Some(parent) => inputs.repaints(parent),
-        };
-        if reached {
-            return true;
-        }
-        let mut at = record.placed.parent;
-        while let Some(ancestor) = at {
-            let Some(record) = self.boundary_records.get(&ancestor) else {
-                // A chain broken by a removed ancestor reaches nothing.
-                return true;
+    /// How this frame comes to the queued boundary `id`, by where the last one placed it. A
+    /// repaint reaches only the boundaries its content slots; one nested under a clean boundary is
+    /// served alone, and where its slot stands or whether it still has one is settled by the
+    /// repaints above it.
+    fn way_to(&self, id: RenderId, inputs: &PaintInputs<'_>) -> Way {
+        let mut at = id;
+        let mut nested = false;
+        loop {
+            let Some(record) = self.boundary_records.get(&at) else {
+                // The boundary that slotted `at` last is gone from the tree, which took `at` or
+                // a node above it to another parent. What paints that parent slots it there, and
+                // reaches `id` no further than the first clean boundary.
+                return Way::Unsettled;
             };
-            at = record.placed.parent;
+            let parent = record.placed.parent;
+            if parent.map_or(inputs.frame_dirty, |parent| inputs.repaints(parent)) {
+                return if nested { Way::Unsettled } else { Way::Slot };
+            }
+            let Some(parent) = parent else {
+                return Way::Settled;
+            };
+            at = parent;
+            nested = true;
         }
-        false
     }
 
-    /// Whether a boundary above `id`'s parent repaints this frame, or the
-    /// frame node does above a chain of clean boundaries: that repaint may
-    /// move the clean boundaries between, so `id` is served alone only once
-    /// their placements are staged.
-    fn under_a_repaint(&self, id: RenderId, inputs: &PaintInputs<'_>) -> bool {
-        let mut at = self
-            .boundary_records
-            .get(&id)
-            .and_then(|record| record.placed.parent);
-        while let Some(ancestor) = at {
-            let Some(record) = self.boundary_records.get(&ancestor) else {
+    /// Whether the slots, as the repaints of this frame staged them, lead from the frame node to
+    /// the boundary `id`. They do not where a boundary above it moved to a parent that left it out.
+    fn stands_in_the_frame(
+        &self,
+        composer: &FragmentComposer<'_, '_, '_>,
+        id: RenderId,
+        inputs: &PaintInputs<'_>,
+    ) -> bool {
+        let mut at = Some(id);
+        while let Some(boundary) = at {
+            let Some(placed) = self.placed_of(composer, boundary, inputs) else {
                 return false;
             };
-            match record.placed.parent {
-                Some(parent) if inputs.repaints(parent) => return true,
-                Some(parent) => at = Some(parent),
-                None => return inputs.frame_dirty,
-            }
+            at = placed.parent;
         }
-        false
+        true
     }
 
-    /// Where `id`'s slot puts it: the placement staged this frame when its
-    /// parent's repaint placed it, else the one its record holds.
-    fn placed_of(&self, composer: &FragmentComposer<'_, '_, '_>, id: RenderId) -> Option<Placed> {
-        composer
-            .staged_placed(id)
-            .or_else(|| self.boundary_records.get(&id).map(|record| record.placed))
+    /// Where `id`'s slot puts it: the placement the repaint of its parent staged this frame,
+    /// else the one its record holds. `None` where nothing slots it: a parent painted again
+    /// slots in this pass each boundary it still places, so a placement of its content before
+    /// stands only for those. Read past one that lost its slot, the parents staged this frame
+    /// and those of the last could name each other in a ring. A boundary served on its own
+    /// before its parent, painted for it, left it out keeps the place it was served at: what
+    /// is below it is painted for nothing.
+    fn placed_of(
+        &self,
+        composer: &FragmentComposer<'_, '_, '_>,
+        id: RenderId,
+        inputs: &PaintInputs<'_>,
+    ) -> Option<Placed> {
+        composer.staged_placed(id).or_else(|| {
+            let record = self.boundary_records.get(&id)?;
+            let painted_again = record.placed.parent.map_or(inputs.frame_dirty, |parent| {
+                inputs.repaints(parent) || composer.repainted(parent)
+            });
+            (!painted_again || composer.slots(record.node)).then_some(record.placed)
+        })
     }
 
     /// The paint anchor a walk from the root would hand the boundary `id` at
@@ -657,11 +664,12 @@ impl PipelineOwner {
         &self,
         composer: &FragmentComposer<'_, '_, '_>,
         id: RenderId,
+        inputs: &PaintInputs<'_>,
     ) -> Option<AnchorFrame> {
         let mut chain: SmallVec<[Placed; 8]> = SmallVec::new();
         let mut at = Some(id);
         while let Some(current) = at {
-            let placed = self.placed_of(composer, current)?;
+            let placed = self.placed_of(composer, current, inputs)?;
             chain.push(placed);
             if placed.slot_anchor.is_some() {
                 break;
@@ -703,10 +711,10 @@ impl PipelineOwner {
             return;
         }
         let placement = self
-            .placed_of(composer, id)
+            .placed_of(composer, id, inputs)
             .map_or(record.placed.placement, |placed| placed.placement);
         let region_anchor = self
-            .inherited_anchor(composer, id)
+            .inherited_anchor(composer, id, inputs)
             .map(|anchor| anchor.rebased(placement));
         let fresh = self.refresh_boundary(composer, id, Some(record), region_anchor, false, inputs);
         if let Some(fresh) = fresh {
@@ -1476,6 +1484,18 @@ impl PaintSite {
             edge,
         }
     }
+}
+
+/// How a frame comes to a boundary its paint queue holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Way {
+    /// By its slot: the content that places it is painted.
+    Slot,
+    /// It is served alone, where its record says it stands: every content above it is clean.
+    Settled,
+    /// It is served alone too, if it is in the scene at all, once the repaints above it have
+    /// placed what they slot.
+    Unsettled,
 }
 
 /// The paint queue as one pass reads it.

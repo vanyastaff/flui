@@ -13,8 +13,8 @@ use flui_foundation::{RenderId, TextDirection};
 use flui_layer::Effect;
 use flui_layer::{
     AnnotatedRegionLayer, AnnotationScratch, Applied, BoundaryContent, Bounds, Chunk,
-    ContentVersion, EntryIndex, Placement, ReleasedContents, SceneNodeId, SceneOp, SceneOwner,
-    SceneVersion, SceneWriter, SurfaceKey, TransformLayer,
+    ContentVersion, EntryIndex, Placement, ReleasedContents, ResyncReason, SceneNodeId, SceneOp,
+    SceneOwner, SceneVersion, SceneWriter, SurfaceKey, TransformLayer,
 };
 use flui_painting::glyphs::FontBytes;
 use flui_painting::styling::Color;
@@ -362,6 +362,137 @@ fn what_a_painter_gives_up_drops_with_what_the_owner_releases() {
             drop(released);
             assert_eq!(dropped(), 1, "{what}, {when} and let go");
         }
+    }
+}
+
+/// A content of one annotation, whose value `value` is.
+fn annotated<T: std::any::Any + Send + Sync + std::fmt::Debug>(value: T) -> Arc<BoundaryContent> {
+    let mut content = BoundaryContent::builder();
+    content.push_effect(
+        AnnotatedRegionLayer::new(Rect::from_xywh(0.0, 0.0, 10.0, 10.0), Arc::new(value)),
+        RenderId::new(1),
+        0,
+    );
+    content.pop_effect();
+    content.finish_shared()
+}
+
+/// A content that only the patch held, one it retired or published again after, or one of a
+/// patch that is refused, drops with what the owner releases next: `apply` runs no destructor of
+/// a caller's, whose code may reach the owner a caller lent.
+#[test]
+fn a_content_only_the_patch_held_drops_after_the_apply() {
+    type Give = fn(&mut SceneWriter<'_>, Arc<BoundaryContent>);
+    let rows: [(&str, bool, Give); 3] = [
+        ("published and retired", true, |writer, content| {
+            let node = writer.mint_node();
+            writer.push(SceneOp::Publish { node, content });
+            writer.push(SceneOp::Retire { node });
+        }),
+        ("published over", true, |writer, content| {
+            let node = writer.current().root();
+            writer.push(SceneOp::Publish { node, content });
+            writer.push(SceneOp::Publish {
+                node,
+                content: Arc::new(BoundaryContent::default()),
+            });
+        }),
+        ("refused", false, |writer, content| {
+            let node = writer.current().root();
+            writer.push(SceneOp::Publish { node, content });
+            writer.push(SceneOp::Retire { node });
+        }),
+    ];
+    for (case, applies, give) in rows {
+        let drops = Arc::new(AtomicUsize::new(0));
+        let mut owner = SceneOwner::new();
+        give(&mut owner.writer(), annotated(Counted(Arc::clone(&drops))));
+        let applied = owner.apply(SURFACE);
+        assert_eq!(applied.is_ok(), applies, "{case}: {applied:?}");
+        assert_eq!(drops.load(Ordering::SeqCst), 0, "{case}: inside the apply");
+        let released = match applied {
+            Ok(applied) => applied.released,
+            Err(_) => owner.completed(Some(owner.current().id())),
+        };
+        assert_eq!(
+            drops.load(Ordering::SeqCst),
+            0,
+            "{case}: before the release"
+        );
+        owner.restock(released.reclaim());
+        assert_eq!(drops.load(Ordering::SeqCst), 1, "{case}: released");
+    }
+}
+
+/// A value whose destructor counts itself and panics with its name.
+#[derive(Debug)]
+struct Fails(&'static str, Arc<AtomicUsize>);
+
+impl Drop for Fails {
+    fn drop(&mut self) {
+        self.1.fetch_add(1, Ordering::SeqCst);
+        panic!("{}", self.0);
+    }
+}
+
+/// Contents whose destructors panic are each let go of, the first panic going on once all are:
+/// the second does not meet the unwinding of the first, which aborts the process. The owner
+/// takes the next patch.
+#[test]
+fn contents_that_panic_as_they_drop_are_each_let_go_of() {
+    type Give = fn(&mut SceneOwner, [Arc<BoundaryContent>; 3]);
+    type LetGo = fn(&mut SceneOwner);
+    let discard: Give = |owner, contents| {
+        let mut writer = owner.writer();
+        for content in contents {
+            writer.discard(content);
+        }
+    };
+    // Three boundaries the root slots, in one leaf of the version's table.
+    let publish: Give = |owner, contents| {
+        let mut writer = owner.writer();
+        let root = writer.current().root();
+        let mut slots = BoundaryContent::builder();
+        for content in contents {
+            let node = writer.mint_node();
+            slots.slot(node);
+            writer.push(SceneOp::Publish { node, content });
+        }
+        writer.push(SceneOp::Publish {
+            node: root,
+            content: slots.finish_shared(),
+        });
+        let applied = owner.apply(SURFACE).expect("the boundaries apply");
+        owner.restock(applied.released.reclaim());
+    };
+    let rows: [(&str, Give, LetGo); 3] = [
+        ("released", discard, |owner| {
+            let shown = owner.current().id();
+            let released = owner.completed(Some(shown));
+            let _ = released.reclaim();
+        }),
+        ("the next patch opens", discard, |owner| {
+            let _ = owner.writer();
+        }),
+        ("a version held them last", publish, |owner| {
+            let _ = owner.renew(ResyncReason::RasterReset).reclaim();
+        }),
+    ];
+    for (case, give, let_go) in rows {
+        let drops = Arc::new(AtomicUsize::new(0));
+        let mut owner = SceneOwner::new();
+        give(
+            &mut owner,
+            ["first", "second", "third"].map(|name| annotated(Fails(name, Arc::clone(&drops)))),
+        );
+        assert_eq!(drops.load(Ordering::SeqCst), 0, "{case}");
+        let failed = flui_foundation::panic::catch(|| let_go(&mut owner))
+            .expect_err("a destructor panicked");
+        assert_eq!(failed.text(), Some("first"), "{case}");
+        assert_eq!(drops.load(Ordering::SeqCst), 3, "{case}");
+
+        let _ = repaint_root(&mut owner, 10.0);
+        assert_eq!(drops.load(Ordering::SeqCst), 3, "{case}");
     }
 }
 

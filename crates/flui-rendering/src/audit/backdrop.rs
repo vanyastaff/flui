@@ -497,7 +497,7 @@ impl Walk<'_> {
         }
         let mut inner = scope.clone();
         if let Layer::Transform(transform) = layer {
-            inner.transform *= transform.transform();
+            inner.transform *= transform.transform().flattened();
         } else {
             let offset = layer.local_translation();
             if !offset.is_zero() {

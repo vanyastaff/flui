@@ -1852,6 +1852,8 @@ impl<'ctx, A: Arity, P: ParentData> HitTestContextApi<'ctx, BoxProtocol, A, P>
         // Keep the cached composition in sync. One mat-mult
         // per push amortizes O(stack_depth) hit-test queries down
         // to O(1).
+        // Each is drawn as a layer of its own, which keeps no depth for the next (ADR-0437).
+        let transform = transform.flattened();
         self.transform_stack.push(transform);
         self.composed_transform *= transform;
     }

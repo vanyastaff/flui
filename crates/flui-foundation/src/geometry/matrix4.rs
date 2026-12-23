@@ -585,7 +585,7 @@ impl Matrix4 {
     /// This matrix as it maps the `z = 0` plane to its parent's: the z column
     /// and the z row, which move points off the plane, are the identity's, and
     /// a positive constant other than 1 in the `w` row, with no perspective
-    /// beside it, is divided out (ADR-0437).
+    /// beside it, is divided out where the quotients are finite (ADR-0437).
     ///
     /// A chain of layers is drawn through the product of its flattened
     /// matrices, as CSS's flat `transform-style` does. Flattening the product
@@ -607,12 +607,43 @@ impl Matrix4 {
         m[10] = 1.0;
         let w = m[15];
         if m[3] == 0.0 && m[7] == 0.0 && w > 0.0 && w != 1.0 {
-            for entry in [0, 1, 4, 5, 12, 13] {
-                m[entry] /= w;
+            let plane = [0, 1, 4, 5, 12, 13];
+            if plane.iter().all(|&entry| (m[entry] / w).is_finite()) {
+                for entry in plane {
+                    m[entry] /= w;
+                }
+                m[15] = 1.0;
             }
-            m[15] = 1.0;
         }
         Self { m }
+    }
+
+    /// How far apart along x and along y two points of the plane can lie that this
+    /// matrix maps into one upright square of side 1. Of the matrix from a space to
+    /// the surface, that is how far one device pixel reaches in the space: under a
+    /// turn or a shear the pixel is a parallelogram there, which reaches farther than
+    /// the least scale says.
+    ///
+    /// `None` where no distance bounds it: under a perspective or a `w` other than 1
+    /// ([`Self::flattened`] divides out a common one), and for a matrix that leaves
+    /// the plane no area.
+    #[must_use]
+    pub fn pixel_reach(&self) -> Option<(f64, f64)> {
+        let m = &self.m;
+        // Column-major: the w row's entries for x, y and the constant.
+        if m[3] != 0.0 || m[7] != 0.0 || m[15] != 1.0 {
+            return None;
+        }
+        let [xx, xy, yx, yy] = [m[0], m[1], m[4], m[5]];
+        let area = (xx * yy - xy * yx).abs();
+        if !area.is_finite() {
+            return None;
+        }
+        // The inverse takes the square's sides to its columns, `(yy, -xy)` and
+        // `(-yx, xx)` over the determinant.
+        let along_x = (yx.abs() + yy.abs()) / area;
+        let along_y = (xx.abs() + xy.abs()) / area;
+        (along_x.is_finite() && along_y.is_finite()).then_some((along_x, along_y))
     }
 
     /// This matrix as a pure 2D translation `(dx, dy)`, or `None` if it is

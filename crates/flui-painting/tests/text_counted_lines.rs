@@ -11,7 +11,7 @@ use flui_painting::{
     TextSizing,
 };
 
-use super::text_rewrap::{NARROW, PROSE, WIDE, dragged, everything, fonts, painter};
+use super::text_rewrap::{NARROW, PROSE, WIDE, dragged, everything, fonts, painted, painter};
 
 /// A text laid out in a box as wide as it said it is has the lines it said it has, and
 /// says so again: alone in its box or widest of its lines, however long the line, at
@@ -100,8 +100,39 @@ pub(crate) fn a_line_whose_last_space_is_shaped_again_fits_its_own_width() {
     assert_eq!(kerned, 458, "the space before the T is the narrower one");
 }
 
-/// A width that no longer holds a text in the lines it may have gives it its ellipsis,
-/// after widths at which its lines were added up.
+/// The caret behind the break a text ends with stands on the line the break opens, however many
+/// lines the widths before it had.
+///
+/// Fails against a paragraph that asks how many lines there are of the layout its counted ones
+/// left behind: the caret is at the top of the text.
+pub(crate) fn a_caret_behind_the_last_break_is_on_the_line_it_opens() {
+    let text = format!("{PROSE}\n");
+    let fonts = fonts();
+    let (mut ctx, mut fresh_ctx) = (TextContext::new(&fonts), TextContext::new(&fonts));
+    let mut heights = Vec::new();
+    for width in dragged(31.0) {
+        let caret =
+            |text: &TextPainter| text.offset_for_caret(TextPosition::downstream(PROSE.len() + 1));
+        // Read at none of the widths before, so its lines are counted at each.
+        let mut moved = painter(TextSpan::new(text.as_str()));
+        for width in [WIDE, NARROW, WIDE, width] {
+            moved.layout(&mut ctx, 0.0, width).expect("lays out");
+        }
+        let mut fresh = painter(TextSpan::new(text.as_str()));
+        fresh.layout(&mut fresh_ctx, 0.0, width).expect("lays out");
+        assert_eq!(caret(&moved), caret(&fresh), "at {width}");
+        assert!(caret(&fresh).dy > 0.0);
+        heights.push(caret(&fresh).dy.to_bits());
+    }
+    heights.dedup();
+    assert!(
+        heights.len() > 2,
+        "the drag changes how many lines there are"
+    );
+}
+
+/// A width that no longer holds a text in the lines it may have gives it its ellipsis, after
+/// widths at which its lines were added up, in a text that started from a layout others share.
 pub(crate) fn a_width_that_drops_lines_sets_the_ellipsis() {
     let set = || {
         painter(TextSpan::new(PROSE))
@@ -110,6 +141,13 @@ pub(crate) fn a_width_that_drops_lines_sets_the_ellipsis() {
     };
     let fonts = fonts();
     let (mut ctx, mut fresh_ctx) = (TextContext::new(&fonts), TextContext::new(&fonts));
+    // The third shares the layout the second left, and reads where its lines may end.
+    for widths in [&[600.0][..], &[600.0], &[600.0, 400.0]] {
+        let mut other = set();
+        for &width in widths {
+            other.layout(&mut ctx, 0.0, width).expect("lays out");
+        }
+    }
     let mut moved = set();
     let mut cut = Vec::new();
     for width in [600.0, 400.0, 300.0, 230.0, 120.0, 300.0, 230.0, 100.0] {
@@ -124,6 +162,59 @@ pub(crate) fn a_width_that_drops_lines_sets_the_ellipsis() {
         cut.push(moved.did_exceed_max_lines());
     }
     assert_eq!(cut, [false, false, false, false, true, false, false, true]);
+}
+
+/// A box too narrow for any of its text beside the ellipsis holds the ellipsis alone, on one
+/// line, however many it may have.
+pub(crate) fn an_ellipsis_alone_in_its_box_is_one_line() {
+    let mut ctx = TextContext::new(&fonts());
+    let mut cut = painter(TextSpan::new(PROSE))
+        .with_max_lines(Some(3))
+        .with_ellipsis(Some("…".to_owned()));
+    cut.layout(&mut ctx, 0.0, 1.0).expect("lays out");
+    let paragraph = painted(&cut);
+    assert_eq!((paragraph.text(), paragraph.line_count()), ("…", 1));
+}
+
+/// A wrapped line whose words no sum tells is as wide as its box where a rounding decides whether
+/// it fits: moved to a box a hair wider or narrower, it is as wide as that one.
+///
+/// Fails against a painter that answers with the box the line was broken in at every width
+/// that breaks the same lines.
+pub(crate) fn a_line_that_fits_by_a_rounding_is_as_wide_as_each_box() {
+    // A family the fonts have no glyph for moves the pen once for each of its members.
+    let set = || {
+        let style = TextStyle::new().with_font_size(24.0);
+        painter(TextSpan::new("👨\u{200d}👩 👨\u{200d}👩 👨\u{200d}👩").with_style(style))
+    };
+    let fonts = fonts();
+    let (mut ctx, mut fresh_ctx) = (TextContext::new(&fonts), TextContext::new(&fonts));
+    let mut width_in = |painter: &mut TextPainter, width: f64| {
+        painter.layout(&mut ctx, 0.0, width).expect("lays out");
+        painter.width().to_bits()
+    };
+    let whole = f64::from_bits(width_in(&mut set(), WIDE));
+    // One to a line.
+    let own = f64::from_bits(width_in(&mut set(), whole / 2.0));
+    assert!(own < whole / 2.0);
+    let hair = |part: u32| own * (1.0 - f64::from(part) / 100_000.0);
+    let mut as_the_box = 0;
+    for first in [1, 3, 6] {
+        let mut moved = set();
+        for part in [first, 6, 5, 3, 1, 4, 2] {
+            let width = hair(part);
+            let kept = width_in(&mut moved, width);
+            let mut fresh = set();
+            fresh.layout(&mut fresh_ctx, 0.0, width).expect("lays out");
+            assert_eq!(
+                kept,
+                fresh.width().to_bits(),
+                "{part} parts from the box {first} parts below {own}"
+            );
+            as_the_box += u32::from(kept == f64::from(width as f32).to_bits());
+        }
+    }
+    assert!(as_the_box > 0, "the line is as wide as its box in none");
 }
 
 fn drawn(paint: impl FnOnce(&mut Canvas)) -> DisplayList {

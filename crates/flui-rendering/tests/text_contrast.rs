@@ -1898,3 +1898,27 @@ fn a_paint_whose_extent_is_not_finite_touches_every_text_before_it() {
         );
     }
 }
+
+/// A text under two turns out of the plane, one inside the other, is judged where it is drawn,
+/// on the fill drawn with it: each turn keeps no depth for the next (ADR-0437), where the
+/// product of the two has no width and shows the text nowhere.
+#[test]
+fn a_text_under_two_turns_is_judged_on_the_fill_it_is_drawn_on() {
+    let turned = |child| {
+        box_node(RenderTransform::new(Matrix4::rotation_y(
+            std::f64::consts::FRAC_PI_4,
+        )))
+        .child(child)
+    };
+    let texts = judged(around(
+        |ctx| fill(ctx, Color::BLACK),
+        turned(turned(leaf(|ctx| {
+            fill(ctx, Color::WHITE);
+            write_black(ctx);
+        }))),
+        nothing,
+    ));
+    let (meets, reading) = reading_of("two turns", &texts);
+    assert!(meets, "{reading:?}");
+    assert_eq!(reading.background, Color::WHITE);
+}

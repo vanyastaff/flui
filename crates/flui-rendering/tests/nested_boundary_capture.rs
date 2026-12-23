@@ -57,7 +57,7 @@ fn describe(layer: &Layer) -> String {
 
 /// The layer tree as a preorder list of `(depth, description)`: the structure, the order of
 /// siblings and the properties in one comparable value.
-fn fingerprint(t: &LayerTree) -> Vec<(usize, String)> {
+pub(crate) fn fingerprint(t: &LayerTree) -> Vec<(usize, String)> {
     let mut out = Vec::new();
     let mut stack = vec![(t.root(), 0usize)];
     while let Some((id, depth)) = stack.pop() {
@@ -503,10 +503,10 @@ fn a_boundary_under_a_moved_clean_boundary_reads_the_moved_anchor() {
 // ---------------------------------------------------------------------------
 
 /// A small deterministic generator, so a failing seed reproduces.
-struct Lcg(u64);
+pub(crate) struct Lcg(pub(crate) u64);
 
 impl Lcg {
-    fn next(&mut self, bound: usize) -> usize {
+    pub(crate) fn next(&mut self, bound: usize) -> usize {
         self.0 = self
             .0
             .wrapping_mul(6_364_136_223_846_793_005)

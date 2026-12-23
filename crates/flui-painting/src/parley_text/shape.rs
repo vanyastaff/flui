@@ -816,7 +816,8 @@ fn summed_height(line_heights: impl Iterator<Item = f32>) -> f32 {
 
 /// Whether no span of `paragraph` gives the line it is on a box of its own but by the
 /// font of its glyphs: they set one line height, and one that holds hard breaks alone,
-/// which have no glyph, is laid out as the one before or after it that has some.
+/// which have no glyph, is laid out as the nearest one before it that has some or as any
+/// after it.
 fn set_one_line_box(paragraph: &ParagraphSpec<'_>, spans: &[(String, Option<TextStyle>)]) -> bool {
     let height = |style: Option<&TextStyle>| {
         let of = |style: Option<&TextStyle>| style.and_then(|style| style.height);
@@ -844,9 +845,7 @@ fn set_one_line_box(paragraph: &ParagraphSpec<'_>, spans: &[(String, Option<Text
                 breaks.push(style);
             }
         } else {
-            if !breaks.drain(..).all(|broken| laid_out_alike(broken, style)) {
-                return false;
-            }
+            breaks.retain(|broken| !laid_out_alike(*broken, style));
             before = Some(style);
         }
     }
@@ -1174,32 +1173,31 @@ impl TextContext {
         let cuts = ellipsis.is_some();
         let width = break_width(paragraph.max_width);
         let broken = before.and_then(|before| {
-            let mut stable_widths = before.stable_widths;
-            if before.counted.is_some() {
-                stable_widths.forget();
-            }
-            Some((self.shaped_whole(before, paragraph)?, stable_widths))
+            let stable_widths = before.stable_widths;
+            // Counted lines stand in no layout: this one was broken at a width before theirs.
+            let placed = before.counted.is_none();
+            Some((self.shaped_whole(before, paragraph)?, stable_widths, placed))
         });
         let mut shaped_anew = broken.is_none();
         // `before` was aligned as `paragraph` is, which the alignment below sets
         // again for the new lines.
-        let (mut shaped, mut stable_widths) = if let Some((mut shaped, mut stable_widths)) = broken
-        {
-            if !stable_widths.move_to(width) {
-                #[cfg(any(test, feature = "testing"))]
-                {
-                    self.rebroken += 1;
+        let (mut shaped, mut stable_widths) =
+            if let Some((mut shaped, mut stable_widths, placed)) = broken {
+                if !(placed && stable_widths.move_to(width)) {
+                    #[cfg(any(test, feature = "testing"))]
+                    {
+                        self.rebroken += 1;
+                    }
+                    let steps_back = shaped.steps_back(paragraph);
+                    let (layout, em) = (&mut shaped.layout, paragraph.font_size);
+                    stable_widths = break_lines(layout, stable_widths, width, em, steps_back);
                 }
-                let steps_back = shaped.steps_back(paragraph);
-                let (layout, em) = (&mut shaped.layout, paragraph.font_size);
-                stable_widths = break_lines(layout, stable_widths, width, em, steps_back);
-            }
-            (shaped, stable_widths)
-        } else {
-            let shaped = self.shape_spans(paragraph, paragraph.spans, SpanSources::Own)?;
-            let stable_widths = StableWidths::of(&shaped.layout, width);
-            (shaped, stable_widths)
-        };
+                (shaped, stable_widths)
+            } else {
+                let shaped = self.shape_spans(paragraph, paragraph.spans, SpanSources::Own)?;
+                let stable_widths = StableWidths::of(&shaped.layout, width);
+                (shaped, stable_widths)
+            };
         let whole = shaped.layout.len();
         let mut kept = max_lines.map_or(whole, |limit| limit.get().min(whole));
         let dropped = kept < whole;

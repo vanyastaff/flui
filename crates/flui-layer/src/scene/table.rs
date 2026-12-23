@@ -19,6 +19,8 @@ use std::sync::Arc;
 
 use smallvec::SmallVec;
 
+use flui_foundation::panic::FirstPanic;
+
 /// Bits of the key each branch level consumes.
 const BITS: u32 = 5;
 /// Children per branch.
@@ -379,19 +381,20 @@ impl<T> Table<T> {
     /// Takes apart a table no other version reads: each node it alone holds
     /// is emptied into `spares` (up to their cap) and every value it alone
     /// holds drops here, so a caller runs this with no borrow held (a value
-    /// can hold a content whose annotations are user values). A node another
+    /// can hold a content whose annotations are user values), a panic of its
+    /// destructor held in `failed` while the rest are let go of. A node another
     /// version shares is let go.
-    pub(crate) fn harvest(mut self, spares: &mut Spares<T>) {
+    pub(crate) fn harvest(mut self, spares: &mut Spares<T>, failed: &mut FirstPanic) {
         spares.absorb(&mut self.spares);
         if let Some(root) = self.root.take() {
-            harvest_node(root, spares);
+            harvest_node(root, spares, failed);
         }
     }
 }
 
 /// Empties `node` into `spares` if nothing else holds it, its children
 /// first.
-fn harvest_node<T>(node: Node<T>, spares: &mut Spares<T>) {
+fn harvest_node<T>(node: Node<T>, spares: &mut Spares<T>, failed: &mut FirstPanic) {
     match node {
         Node::Branch(mut branch) => {
             let Some(held) = Arc::get_mut(&mut branch) else {
@@ -399,7 +402,7 @@ fn harvest_node<T>(node: Node<T>, spares: &mut Spares<T>) {
             };
             for child in &mut held.0 {
                 if let Some(child) = child.take() {
-                    harvest_node(child, spares);
+                    harvest_node(child, spares, failed);
                 }
             }
             if spares.branches.len() < SPARE_CAP {
@@ -410,8 +413,14 @@ fn harvest_node<T>(node: Node<T>, spares: &mut Spares<T>) {
             let Some(held) = Arc::get_mut(&mut leaf) else {
                 return;
             };
-            for value in &mut held.0 {
-                *value = None;
+            // A panic costs its own value: the walk goes on past it.
+            let mut values = held.0.iter_mut();
+            while values.len() > 0 {
+                failed.contain(|| {
+                    for value in values.by_ref() {
+                        *value = None;
+                    }
+                });
             }
             if spares.leaves.len() < SPARE_CAP {
                 spares.leaves.push(leaf);

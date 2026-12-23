@@ -114,7 +114,7 @@ impl PipelineOwner {
         let effects = node.paint_effects();
         // The node's own drawing is placed under its drawn transform (its effect layer, or an
         // offset its paint applies itself); its children reach theirs through
-        // `apply_paint_transform` below.
+        // `apply_paint_transform` below. Its depth goes with the placement, which takes none.
         let mut content = inherited.placement.transform;
         if let Some(own) = drawn_transform(node, size) {
             content *= own;

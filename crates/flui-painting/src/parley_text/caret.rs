@@ -211,7 +211,7 @@ impl ParagraphLayout {
                 || {
                     // Nothing follows the break: the caret is on the last line, or
                     // past it on the one left out of the paragraph.
-                    let whole = self.kept() == self.shaping.layout.len();
+                    let whole = self.kept() == self.layout().len();
                     let next = lines.len() - usize::from(whole);
                     (lines.get(next).map_or(0.0, |line| line.start), next)
                 },

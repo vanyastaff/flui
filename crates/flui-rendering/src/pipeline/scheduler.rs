@@ -1019,8 +1019,10 @@ impl DirtyTracker {
     /// Deepest-first ordering (leaves before ancestors) means boundary
     /// children emit their layers before
     /// ancestor compositing decisions are resolved.
-    pub(super) fn sort_paint_deep_first(&mut self) {
-        self.dirty.needs_paint.sort_deep_first();
+    pub(super) fn sort_paint_deep_first(&mut self, tree: &RenderTree) {
+        self.dirty
+            .needs_paint
+            .sort_deep_first(|id| tree.get(id).map(|node| usize::from(node.depth())));
     }
 
     /// Clears the paint queue without processing it.

@@ -150,6 +150,13 @@ fn draw_text(ctx: &mut PaintContext<'_, Variable>, text: TextSpan) {
 /// Fails against a measure whose panic is the node's: the row shows its filled box until
 /// something marks it again.
 pub(crate) fn a_panic_only_a_measure_meets_is_nobodys() {
+    for in_a_clip in [false, true] {
+        a_row_panics_as_it_is_measured(in_a_clip);
+    }
+}
+
+/// `in_a_clip`: whether the panic comes under a clip, which ends the run that was read.
+fn a_row_panics_as_it_is_measured(in_a_clip: bool) {
     let (fails, calls) = (Rc::new(Cell::new(true)), Rc::new(Cell::new(0)));
     let (failing, called) = (Rc::clone(&fails), Rc::clone(&calls));
     let mut stage = Stage::mount(
@@ -169,8 +176,19 @@ pub(crate) fn a_panic_only_a_measure_meets_is_nobodys() {
                 let _ = ctx.canvas().display_list();
                 assert!(!fails.get(), "this row cannot paint");
                 draw_label(ctx);
-                let text = ctx.canvas().display_list().iter().next();
-                assert!(text.is_some(), "a text is drawn");
+                let holds_text = ctx.canvas().display_list().iter().next().is_some();
+                let check = |_: &mut PaintContext<'_, Variable>| {
+                    assert!(holds_text, "a text is drawn");
+                };
+                if in_a_clip {
+                    ctx.with_clip_rect(
+                        Rect::from_ltrb(0.0, 0.0, 100.0, 20.0),
+                        Clip::HardEdge,
+                        check,
+                    );
+                } else {
+                    check(ctx);
+                }
                 draw_line(ctx, 19.0);
             })
             .label(ROW_LABELS[i])

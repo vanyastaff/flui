@@ -9,6 +9,7 @@ use std::num::NonZeroU64;
 use std::sync::Arc;
 
 use flui_foundation::geometry::Offset;
+use flui_foundation::panic::FirstPanic;
 use flui_foundation::{IdMint, RenderId, SurfaceGeneration};
 use flui_painting::DisplayList;
 use smallvec::SmallVec;
@@ -82,6 +83,16 @@ pub enum SceneOp {
         /// The node.
         node: SceneNodeId,
     },
+}
+
+impl SceneOp {
+    /// The content a publish holds; no other op has one.
+    fn into_content(self) -> Option<Arc<BoundaryContent>> {
+        match self {
+            Self::Publish { content, .. } => Some(content),
+            Self::Place { .. } | Self::Retire { .. } => None,
+        }
+    }
 }
 
 /// Why a patch was refused; the version is as it was before it.
@@ -327,9 +338,17 @@ impl SceneOwner {
     pub fn writer(&mut self) -> SceneWriter<'_> {
         self.slots.release_unused();
         // A patch buffered and never applied drops after the ledger settles.
-        self.ops.clear();
+        // Each content is let go of alone, so one whose destructor panics keeps
+        // no other from its own: the first failure goes on once all are gone.
+        let mut failed = FirstPanic::new();
+        for op in self.ops.drain(..) {
+            failed.retire(op);
+        }
+        for content in self.discarded.drain(..) {
+            failed.retire(content);
+        }
         self.background = None;
-        self.discarded.clear();
+        failed.resume();
         SceneWriter { owner: self }
     }
 
@@ -501,10 +520,7 @@ impl SceneOwner {
         self.patch_damage = DamageRegion::Full(FullReason::Resync(reason));
         self.acked = None;
         let mut contents = self.pending.clear();
-        contents.extend(ops.into_iter().filter_map(|op| match op {
-            SceneOp::Publish { content, .. } => Some(content),
-            SceneOp::Place { .. } | SceneOp::Retire { .. } => None,
-        }));
+        contents.extend(ops.into_iter().filter_map(SceneOp::into_content));
         contents.extend(self.discarded.drain(..));
         let mut versions: SmallVec<[SceneVersion; RETIRING + 1]> =
             self.retiring.drain(..).collect();
@@ -637,15 +653,17 @@ impl SceneOwner {
 
     /// Applies the operations the writer buffered, all or nothing, and
     /// returns the new version's id with what the owner let go of: the
-    /// version it replaced and the contents a fold of the pending log
-    /// released. A caller holding the owner borrowed hands those to an
-    /// `Outbox`, so no destructor runs under the borrow.
+    /// version it replaced, the contents a fold of the pending log released
+    /// and those of the patch that no version holds (published, then retired
+    /// or published over). A caller holding the owner borrowed hands those to
+    /// an `Outbox`, so no destructor runs under the borrow.
     ///
     /// # Errors
     ///
     /// A [`SceneError`] naming the first operation the patch cannot apply;
     /// the version is unchanged, and the ids and content versions minted for
-    /// the patch stay spent.
+    /// the patch stay spent. What the refused operations published goes with
+    /// what the owner releases next.
     pub fn apply(&mut self, surface: SurfaceKey) -> Result<Applied, SceneError> {
         #[cfg(feature = "testing")]
         let planted = self.planted.take();
@@ -677,10 +695,11 @@ impl SceneOwner {
             Err(error) => {
                 self.background = None;
                 self.slots.release_unused();
-                // The refused contents drop (an annotation's `Drop` is user
-                // code) once the owner's state is settled; the buffer keeps
-                // its allocation for the next patch.
-                ops.clear();
+                // The refused contents hold a caller's values, whose `Drop` is
+                // user code: they go with what the owner releases next, not
+                // here, where the caller holds the owner borrowed.
+                self.discarded
+                    .extend(ops.drain(..).filter_map(SceneOp::into_content));
                 self.ops = ops;
                 return Err(error);
             }
@@ -751,7 +770,13 @@ impl SceneOwner {
         // the owner is free.
         let evicted = (self.retiring.len() == RETIRING).then(|| self.retiring.remove(0));
         self.retiring.push(replaced);
-        ops.clear();
+        // A content the patch published and then replaced or retired is in no
+        // version: the buffer alone holds it, and it goes with the rest.
+        self.discarded.extend(
+            ops.drain(..)
+                .filter_map(SceneOp::into_content)
+                .filter(|content| Arc::strong_count(content) == 1),
+        );
         self.ops = ops;
         let mut released = self.released(folded);
         released.versions.extend(evicted);

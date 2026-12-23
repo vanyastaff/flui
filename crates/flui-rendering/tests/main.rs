@@ -81,6 +81,7 @@ mod described_scroll_position;
 mod kept_semantics;
 #[path = "kept_under_clips.rs"]
 mod kept_under_clips;
+mod nested_turns;
 #[path = "paint_before_layout.rs"]
 mod paint_before_layout;
 #[path = "paint_fragment_snapshot.rs"]
@@ -93,6 +94,7 @@ mod paint_reach;
 mod pipeline_scenarios;
 #[path = "presented_placement.rs"]
 mod presented_placement;
+mod random_edits;
 #[path = "render_viewport.rs"]
 mod render_viewport;
 #[path = "seam_records.rs"]

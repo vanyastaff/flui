@@ -471,6 +471,19 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
         }
     }
 
+    /// Whether the boundary `id` was painted again in this pass, and not taken back.
+    pub(super) fn repainted(&self, id: RenderId) -> bool {
+        matches!(
+            self.staged.records.get(&id),
+            Some(Some(Refreshed::Repainted(_)))
+        )
+    }
+
+    /// Whether a content this pass made slots `node`.
+    pub(super) fn slots(&self, node: SceneNodeId) -> bool {
+        self.work.slotted.contains(&node)
+    }
+
     pub(super) fn stage_placed(&mut self, id: RenderId, placed: Placed) {
         match self.staged.records.get_mut(&id) {
             Some(Some(refreshed)) => *refreshed.placed_mut() = placed,

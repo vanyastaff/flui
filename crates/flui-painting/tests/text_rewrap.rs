@@ -36,7 +36,7 @@ pub(crate) fn painter(text: impl Into<InlineSpan>) -> TextPainter {
 }
 
 /// The paragraph `paint` records for `painter`.
-fn painted(painter: &TextPainter) -> Arc<ShapedParagraph> {
+pub(crate) fn painted(painter: &TextPainter) -> Arc<ShapedParagraph> {
     let mut canvas = Canvas::new();
     painter.paint(&mut canvas, Offset::ZERO);
     canvas
@@ -286,6 +286,15 @@ fn edge_cases() -> Vec<(&'static str, TextSpan)> {
                 .with_child(TextSpan::new(PROSE)),
         ),
         (
+            "a break set as the text after another",
+            TextSpan::new("\n")
+                .with_style(TextStyle::new().with_letter_spacing(-0.5))
+                .with_child(
+                    TextSpan::new("A ").with_style(TextStyle::new().with_letter_spacing(0.0)),
+                )
+                .with_child(TextSpan::new(PROSE)),
+        ),
+        (
             "a mark after the last space",
             TextSpan::new("a mark on a space \u{301}").with_style(sized(24.0)),
         ),
@@ -346,7 +355,11 @@ pub(crate) fn a_dragged_paragraph_is_broken_only_where_sums_do_not_tell_its_line
             0
         };
         let expected = match name {
-            "prose" | "ligatures" | "close letters" | "spaces and hard breaks" => 0..=0,
+            "prose"
+            | "ligatures"
+            | "close letters"
+            | "spaces and hard breaks"
+            | "a break set as the text after another" => 0..=0,
             "tight letters" | "a letter set back" | "a letter wider than the line" => {
                 1..=placed + widths
             }
@@ -547,6 +560,7 @@ pub(crate) fn any_text_dragged_lays_out_what_a_fresh_one_does() {
         select(vec![TextAlign::Start, TextAlign::Center, TextAlign::End]),
         select(vec![TextDirection::Ltr, TextDirection::Rtl]),
         select(vec![None, None, Some(1), Some(2)]),
+        select(vec![None, None, Some("\u{2026}")]),
         // One size and the font's own spacing: lines that are added up.
         select(vec![None, None, Some(16.0), Some(15.4)]),
     );
@@ -566,7 +580,8 @@ pub(crate) fn any_text_dragged_lays_out_what_a_fresh_one_does() {
         1..12_u32,
         any::<bool>(),
     );
-    let case = (vec(span, 1..4), setting, 0.0..200.0_f64, vec(drag, 1..6));
+    let start = (0.0..200.0_f64, any::<bool>());
+    let case = (vec(span, 1..4), setting, start, vec(drag, 1..6));
     let config = ProptestConfig {
         cases: 200,
         failure_persistence: None,
@@ -579,7 +594,7 @@ pub(crate) fn any_text_dragged_lays_out_what_a_fresh_one_does() {
     let measuring = std::cell::RefCell::new(MeasuringCanvas::new());
     let run = runner.run(
         &case,
-        |(spans, (align, direction, max_lines, plain), start, drags)| {
+        |(spans, (align, direction, max_lines, ellipsis, plain), (start, kept), drags)| {
             let text = spans.into_iter().fold(
                 TextSpan::new(""),
                 |text, (pieces, size, letters, words)| {
@@ -597,10 +612,20 @@ pub(crate) fn any_text_dragged_lays_out_what_a_fresh_one_does() {
                     .with_text_align(align)
                     .with_text_direction(direction)
                     .with_max_lines(max_lines)
+                    .with_ellipsis(ellipsis.map(str::to_owned))
             };
             let text_len = text.to_plain_text().len();
             let (mut ctx, mut fresh_ctx) = (TextContext::new(&fonts), TextContext::new(&fonts));
             let (mut moved, mut unread, mut width, mut own) = (set(), set(), start, start);
+            if kept {
+                // The context keeps a paragraph it lays out twice, and lends it from then on.
+                for _ in 0..2 {
+                    set().layout(&mut ctx, 0.0, start).expect("lays out");
+                }
+                for lent in [&mut moved, &mut unread] {
+                    lent.layout(&mut ctx, 0.0, start).expect("lays out");
+                }
+            }
             for (step, times, tight) in drags {
                 for _ in 0..times {
                     width = step.map_or(own, |step| f64::max(width + step, 0.0));

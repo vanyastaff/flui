@@ -330,6 +330,10 @@ a content it recorded for a patch never applied, what a walk of a hidden subtree
 and a chunk `SceneWriter::truncate` takes back whose drop can run a caller's code. The owner drops
 them outside the painter's borrows, with what the next apply or completion releases, or when `writer`
 opens the next patch or `renew` returns them if neither comes first.
+`SceneOwner::apply` itself runs no destructor of a caller's: the contents of a patch it refuses,
+and those of the operations no version holds after it (published then retired, or published over,
+in one patch), go the same way. Each content is let go of even if a value in another panics as it
+drops, and the first panic goes on once the rest are gone.
 
 Pinned by `layer_it`: `pending_log_contract`, `scene_patch_damage`, `patch_damage_covers_diff_damage` (random patches,
 whose damage must cover what `LayerDiffer` finds between the flattened versions),

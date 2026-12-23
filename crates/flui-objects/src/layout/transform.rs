@@ -482,7 +482,7 @@ impl RenderBox for RenderTransform {
     }
 
     fn skip_paint(&self) -> bool {
-        // If the matrix is singular the children would be compressed to a
+        // If the plane map is singular the children would be compressed to a
         // line or single point, so paint nothing (`det == 0 || !det.is_finite()`).
         // Painting such a subtree records draw commands and composites layers for output that cannot occupy
         // a single pixel.
@@ -612,12 +612,13 @@ impl RenderBox for RenderTransform {
     }
 }
 
-/// Whether a subtree painted through `matrix` cannot occupy a pixel: a zero
-/// determinant compresses it to a line or a point, and a non-finite one
-/// leaves no geometry. `RenderTransform` and `RenderContainer` skip painting
-/// it.
+/// Whether a subtree painted through `matrix` cannot occupy a pixel: the map it makes of the
+/// plane ([`Matrix4::flattened`]) has a zero determinant, which compresses the subtree to a line
+/// or a point, or a non-finite one, which leaves no geometry. A scale of depth alone, a zero one
+/// included, hides nothing, since a layer is drawn on the plane (ADR-0437).
+/// `RenderTransform` and `RenderContainer` skip painting it.
 pub(crate) fn matrix_collapses(matrix: &Matrix4) -> bool {
-    let determinant = matrix.determinant();
+    let determinant = matrix.flattened().determinant();
     determinant == 0.0 || !determinant.is_finite()
 }
 
