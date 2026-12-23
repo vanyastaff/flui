@@ -2336,6 +2336,7 @@ dependencies = [
  "cursor-icon",
  "dirs",
  "dispatch2",
+ "flate2",
  "flui-foundation",
  "flui-native",
  "flui-painting",

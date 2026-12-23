@@ -637,6 +637,22 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - The lane belongs on Web workers: a worker pool that runs a `ComputeJob` needs shared memory (`SharedArrayBuffer`, which needs cross-origin isolation headers) or a job shape that crosses `postMessage` by value.
 - The check is a browser run of a large image decode started through `Background::compute` with the frame clock showing no frame longer than its budget.
 
+### An HTTP request has rules that some hosts have not shown
+
+> **Environments:** every host · **Who it hurts:** Applications that talk to a server · **Parity:** [System services](platform-parity.md#system-services)
+
+- `HttpUrl` takes a host name in ASCII letters alone ([ADR-0498](adr/ADR-0498-an-http-request-means-the-same-on-every-host.md) §1): a name in another script is refused until its caller writes it in Punycode. Doing that here needs the mapping tables of UTS 46 in every application, or each system's own function.
+- Android's client offers gzip, follows redirects above `HttpURLConnection` and leaves its cache off, all type-checked: no device or emulator has run it. `http::host_client_tests` runs on Linux, Windows and macOS, whose tests reach a loopback server.
+- A header's bytes past ASCII go to WinHTTP as one UTF-16 unit each, whose encoding on the wire Microsoft does not document, and Wine sends as UTF-8. The nightly Windows run of `an_address_and_a_header_are_sent_as_they_are_written` shows what Windows does.
+- `ureq` speaks HTTP/1.1, so on Linux six requests to one server run at once where HTTP/2 would carry them all on one connection.
+- WinHTTP and `NSURLSession` say whether an answer came over HTTP/2, which gives its server more places at once ([ADR-0498](adr/ADR-0498-an-http-request-means-the-same-on-every-host.md) §5): type-checked, since the loopback server speaks HTTP/1.1. `NSURLSession` says it only once a body ended.
+- A page is told neither when a request leaves the browser's own queue nor when its body is out, so in a browser the idle limit starts at the response's head, and a server silent before it is waited for up to the deadline.
+- On Linux and Android a name lookup is the system's and cannot be interrupted, so a request that ended while a dead name server is asked keeps its thread and its place at the origin until the system gives the name up (glibc: five seconds a server, twice). Android names a form's type on every method but `GET` and `HEAD` without a body, by the source of `HttpURLConnection`.
+- A wait in the queue of WinHTTP or `NSURLSession` counts as the server's silence: neither tells of it, and a server that takes fewer HTTP/2 streams at once than the client has places for it (32) makes one.
+- Apple's stacks and a browser decode a range that a server coded unasked, and FLUI's own decoder leaves it as it was sent. On Android a response header's bytes that are no UTF-8 arrive as U+FFFD: the system reads them so.
+- In a browser the page's redirects, cookies and cache apply: `fetch` hands a page no redirect to decide on.
+- The check is `http::host_client_tests` over the emulator's loopback address, and a request to a server with a Cyrillic name.
+
 ### Images decode on the UI thread without background lanes
 
 > **Environments:** hosts without `BackgroundCapability` · **Who it hurts:** Embedders whose host registers no background lanes · **Parity:** [Quality bar](platform-parity.md#quality-bar)

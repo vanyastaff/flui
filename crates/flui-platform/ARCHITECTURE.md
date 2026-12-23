@@ -518,6 +518,17 @@ a name that `runs_when_opened` (`RUNNABLE_EXTENSIONS`, a class id). That name li
 backend opens the file off the owner thread and judges what it opened, by its resolved name and
 by its own system, before it hands it on.
 
+### What an HTTP request means is decided here
+
+`http` holds the rules of a request, and a backend sends one and answers what came back
+(ADR-0498). An address is an `HttpUrl`: checked and written one way before any stack sees it, so no
+stack parses one. `HttpRequest::follow` turns a request into the next one of a redirect, or leaves
+the answer to the caller; `admit_head` and `has_body` say which answers the request admits.
+Another origin is sent only the headers that describe what is asked for, by an allow-list
+(`redirect.rs`). `Http::send` leaves out the headers that frame a message or belong to its
+connection, which the stack writes, and refuses a `GET` or a `HEAD` with a body. In a browser the
+page's own rules hold instead: `fetch` gives a page no other.
+
 ### A capability's double is built from one scenario primitive
 
 `capability::scripted`, under the `scripted` feature (which `testing` turns on), is what every

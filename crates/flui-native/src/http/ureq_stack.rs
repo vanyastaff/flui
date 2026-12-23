@@ -3,7 +3,7 @@
 //! verifier, so the system's trust store decides and the proxy comes from
 //! the environment (`HTTPS_PROXY`, `NO_PROXY`, ...).
 //!
-//! Each request runs on a thread of its own (the `blocking` module's model)
+//! Each request runs on a thread of the client (the `blocking` module's model)
 //! on an `ureq` agent of its own, because an agent is what `ureq` interrupts:
 //! [`ureq::Agent::shutdown`] closes the agent's connection under a blocked
 //! connect handshake, send or read, which is how a dropped request, a dropped
@@ -12,26 +12,39 @@
 //! its connection. Which of the two happens is decided once, under the slot's
 //! lock: an abort that comes after the agent went back to the pool finds the
 //! slot empty and reaches no later request.
+//!
+//! A shutdown does not reach a name lookup, which is libc's: a request that is
+//! gone leaves its thread there until libc gives up, and the connect after it
+//! is refused. An agent asks for a server's addresses at most once a minute
+//! ([`Names`]), not before each request.
 
 use flui_foundation::sync::{CrossThreadMutex, CrossThreadMutexGuard};
+use std::collections::VecDeque;
 use std::io::Read;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use flui_platform::http::{
     HeaderName, HeaderValue, Headers, HttpClient, HttpError, HttpFuture, HttpRequest, HttpResponse,
-    StatusCode,
+    Method, RequestBody, StatusCode,
 };
+use ureq::config::Config;
+use ureq::http::header::CONTENT_LENGTH;
 use ureq::http::{Request, Uri};
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
-use ureq::{Agent, Body, Error};
+use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
+use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
+use ureq::{Agent, Body, Error, SendBody};
 
-use super::blocking::{Abort, BlockingClient, Connection, Head, Stack};
+use super::blocking::coding::Decodes;
+use super::blocking::{Abort, BlockingClient, Connection, Head, Stack, Upload};
 
-/// The longest a connect, a name lookup or a wait for the next bytes may take
-/// before the exchange fails with [`HttpError::Timeout`], whatever its own
-/// deadline.
-const STEP_TIMEOUT: Duration = Duration::from_secs(30);
+/// The longest limit `ureq` is given on a connect: a longer one is none, and
+/// its clock cannot count to the longest there is.
+const LONGEST_LIMIT: Duration = Duration::from_hours(24);
+
+/// How long an agent goes by the addresses a lookup answered, as browsers do.
+const NAME_KEPT: Duration = Duration::from_mins(1);
 
 /// Idle agents the pool keeps, each holding the connection its last request
 /// left open.
@@ -87,39 +100,111 @@ impl Agents {
 }
 
 impl Stack for Agents {
+    const DECODES: Decodes = Decodes::Client;
+
     fn open(&self, request: &HttpRequest) -> Result<Box<dyn Connection>, HttpError> {
-        let invalid = || HttpError::InvalidUrl {
-            url: request.url.clone(),
+        // `HttpUrl` writes a subset of what `ureq` reads.
+        let refused = |error: ureq::http::Error| HttpError::Host {
+            detail: format!("ureq refuses the request: {error}"),
         };
-        let uri = Uri::try_from(request.url.as_str()).map_err(|_| invalid())?;
-        let origin = match (uri.scheme_str(), uri.authority()) {
-            (Some(scheme @ ("http" | "https")), Some(authority)) => {
-                format!("{scheme}://{authority}")
-            }
-            _ => return Err(invalid()),
-        };
-        let mut outgoing = Request::builder().method(request.method.as_str()).uri(uri);
+        let mut outgoing = Request::builder()
+            .method(request.method.as_str())
+            .uri(request.url.as_str());
         for (name, value) in request.headers.iter() {
             outgoing = outgoing.header(name.as_str(), value.as_bytes());
         }
-        let outgoing = outgoing.body(request.body.clone()).map_err(|_| invalid())?;
-        let agent = self.pool.take(&origin);
+        // `ureq` reads the body, and would send it in chunks; and would send
+        // chunks of none where a method has a body and this request has not.
+        if !request.body.is_empty()
+            || matches!(request.method, Method::Post | Method::Put | Method::Patch)
+        {
+            outgoing = outgoing.header(CONTENT_LENGTH, request.body.as_bytes().len());
+        }
+        let outgoing = outgoing.body(()).map_err(refused)?;
+        let origin = request.url.origin();
+        let agent = self.pool.take(origin);
+        // An abort closes a connection there is; a connect ends by its own
+        // limit, or it would keep the thread of a request that is gone.
+        let limit = Some(request.idle_limit).filter(|limit| *limit <= LONGEST_LIMIT);
+        let outgoing = agent
+            .configure_request(outgoing)
+            .timeout_connect(limit)
+            .build();
         Ok(Box::new(UreqConnection {
             slot: Arc::new(Slot(CrossThreadMutex::new(Some(agent.clone())))),
             agent,
             pool: Arc::clone(&self.pool),
-            origin,
-            url: request.url.clone(),
+            origin: origin.to_owned(),
             request: Some(outgoing),
-            body: None,
+            body: request.body.clone(),
+            answered: None,
         }))
     }
 }
 
-/// The idle agents, each with the origin its last request named.
+/// Looks a server's name up as libc does, on the request's own thread, and
+/// goes by the answer for [`NAME_KEPT`], and on while the system has no newer
+/// one: `ureq` asks before every request, one that a kept connection serves
+/// included.
+#[derive(Debug, Default)]
+struct Names<R = DefaultResolver> {
+    system: R,
+    /// The one server an agent serves at a time, or its proxy.
+    last: CrossThreadMutex<Option<Known>>,
+}
+
+/// What a lookup answered.
+#[derive(Debug)]
+struct Known {
+    /// The server, as `host:port`.
+    server: String,
+    addresses: ResolvedSocketAddrs,
+    since: Instant,
+}
+
+impl<R: Resolver> Resolver for Names<R> {
+    fn resolve(
+        &self,
+        uri: &Uri,
+        config: &Config,
+        _timeout: NextTimeout,
+    ) -> Result<ResolvedSocketAddrs, Error> {
+        let server = uri
+            .scheme()
+            .zip(uri.authority())
+            .and_then(|(scheme, authority)| DefaultResolver::host_and_port(scheme, authority));
+        let now = Instant::now();
+        if let Some(known) = self.last.lock().as_ref()
+            && Some(&known.server) == server.as_ref()
+            && now.duration_since(known.since) < NAME_KEPT
+        {
+            return Ok(known.addresses.clone());
+        }
+        // With a limit, which a proxy's name is looked up under, `ureq` would
+        // start a thread for the lookup and leave it behind.
+        let asked = self.system.resolve(uri, config, NextTimeout::default());
+        let mut last = self.last.lock();
+        let known = last.take_if(|known| Some(&known.server) == server.as_ref());
+        let addresses = match (asked, known) {
+            (Ok(addresses), _) => addresses,
+            // A name server that is gone ends no connection that is kept.
+            (Err(_), Some(known)) => known.addresses,
+            (Err(error), None) => return Err(error),
+        };
+        *last = server.map(|server| Known {
+            server,
+            addresses: addresses.clone(),
+            since: now,
+        });
+        Ok(addresses)
+    }
+}
+
+/// The idle agents, each with the origin its last request named, the longest
+/// idle first.
 pub(super) struct Pool {
-    config: ureq::config::Config,
-    idle: CrossThreadMutex<Vec<(String, Agent)>>,
+    config: Config,
+    idle: CrossThreadMutex<VecDeque<(String, Agent)>>,
 }
 
 impl Pool {
@@ -135,38 +220,49 @@ impl Pool {
             .tls_config(tls)
             // A status is the caller's to read, not a failure of the exchange.
             .http_status_as_error(false)
-            .timeout_resolve(Some(STEP_TIMEOUT))
-            .timeout_connect(Some(STEP_TIMEOUT))
-            .timeout_per_read(Some(STEP_TIMEOUT))
+            // A redirect too: `HttpRequest::follow` decides on every host.
+            .max_redirects(0)
             .build();
         Self {
             config,
-            idle: CrossThreadMutex::new(Vec::new()),
+            idle: CrossThreadMutex::default(),
         }
     }
 
-    fn lock(&self) -> CrossThreadMutexGuard<'_, Vec<(String, Agent)>> {
+    fn lock(&self) -> CrossThreadMutexGuard<'_, VecDeque<(String, Agent)>> {
         self.idle.lock()
     }
 
-    /// An idle agent last used for `origin`, else a new one.
+    /// The agent last used for `origin`, whose connection is the likeliest to
+    /// be open still, else a new one.
     fn take(&self, origin: &str) -> Agent {
         let reused = {
             let mut idle = self.lock();
             idle.iter()
-                .position(|(last, _)| last == origin)
-                .map(|at| idle.swap_remove(at).1)
+                .rposition(|(last, _)| last == origin)
+                .and_then(|at| idle.remove(at))
         };
-        reused.unwrap_or_else(|| Agent::new_with_config(self.config.clone()))
+        reused.map_or_else(
+            || {
+                Agent::with_parts(
+                    self.config.clone(),
+                    DefaultConnector::default(),
+                    <Names>::default(),
+                )
+            },
+            |(_, agent)| agent,
+        )
     }
 
     /// Keeps `agent`, whose last request named `origin`, for the next
-    /// request; the oldest idle agent makes room.
+    /// request; the agent idle the longest makes room.
     fn give_back(&self, origin: String, agent: Agent) {
         let evicted = {
             let mut idle = self.lock();
-            let evicted = (idle.len() == IDLE_AGENTS).then(|| idle.remove(0));
-            idle.push((origin, agent));
+            let evicted = (idle.len() == IDLE_AGENTS)
+                .then(|| idle.pop_front())
+                .flatten();
+            idle.push_back((origin, agent));
             evicted
         };
         // Outside the lock: dropping an agent closes its connection.
@@ -200,9 +296,33 @@ struct UreqConnection {
     slot: Arc<Slot>,
     pool: Arc<Pool>,
     origin: String,
-    url: String,
-    request: Option<Request<Vec<u8>>>,
-    body: Option<ureq::BodyReader<'static>>,
+    request: Option<Request<()>>,
+    body: RequestBody,
+    /// The response's body, once its head arrived and until its end.
+    answered: Option<ureq::BodyReader<'static>>,
+}
+
+/// A request's body as `ureq` takes it, which says when the first and the last
+/// of it are taken. `ureq` writes what one read gave it before the next read,
+/// so the last byte has a read of its own: by then the rest went out.
+struct Outgoing<'a> {
+    rest: &'a [u8],
+    started: bool,
+    upload: &'a dyn Fn(Upload),
+}
+
+impl Read for Outgoing<'_> {
+    fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+        if !std::mem::replace(&mut self.started, true) {
+            (self.upload)(Upload::Started);
+        }
+        let most = into.len().min(self.rest.len().saturating_sub(1).max(1));
+        let read = self.rest.read(&mut into[..most])?;
+        if read > 0 && self.rest.is_empty() {
+            (self.upload)(Upload::Finished);
+        }
+        Ok(read)
+    }
 }
 
 impl Connection for UreqConnection {
@@ -210,17 +330,22 @@ impl Connection for UreqConnection {
         self.slot.clone()
     }
 
-    fn send(&mut self) -> Result<Head, HttpError> {
+    fn send(&mut self, upload: &dyn Fn(Upload)) -> Result<Head, HttpError> {
         let request = self.request.take().ok_or_else(|| HttpError::Host {
             detail: "the request was already sent".to_owned(),
         })?;
-        let (parts, body) = request.into_parts();
-        let answer = if body.is_empty() {
-            self.agent.run(Request::from_parts(parts, ()))
+        let answer = if self.body.is_empty() {
+            self.agent.run(request)
         } else {
-            self.agent.run(Request::from_parts(parts, body))
+            let mut body = Outgoing {
+                rest: self.body.as_bytes(),
+                started: false,
+                upload,
+            };
+            self.agent
+                .run(request.map(|()| SendBody::from_reader(&mut body)))
         };
-        let response = answer.map_err(|error| failure(&error, Stage::Send, &self.url))?;
+        let response = answer.map_err(|error| failure(&error))?;
         let status = StatusCode::try_new(response.status().as_u16())?;
         let mut headers = Headers::new();
         for (name, value) in response.headers() {
@@ -232,12 +357,12 @@ impl Connection for UreqConnection {
                 HeaderValue::try_new(value.as_bytes()).map_err(|_| broken())?,
             );
         }
-        self.body = Some(Body::into_reader(response.into_body()));
+        self.answered = Some(Body::into_reader(response.into_body()));
         Ok(Head { status, headers })
     }
 
     fn read(&mut self) -> Result<Option<Vec<u8>>, HttpError> {
-        let Some(body) = self.body.as_mut() else {
+        let Some(body) = self.answered.as_mut() else {
             return Ok(None);
         };
         let mut chunk = vec![0; CHUNK];
@@ -246,7 +371,7 @@ impl Connection for UreqConnection {
                 Ok(0) => {
                     // At its end the body handed its connection back to the
                     // agent, which can go back to the pool with it.
-                    self.body = None;
+                    self.answered = None;
                     if let Some(agent) = self.slot.take() {
                         self.pool.give_back(std::mem::take(&mut self.origin), agent);
                     }
@@ -258,35 +383,27 @@ impl Connection for UreqConnection {
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
                 Err(error) => {
-                    return Err(failure(&Error::from(error), Stage::Read, &self.url));
+                    return Err(failure(&Error::from(error)));
                 }
             }
         }
     }
+
+    /// `ureq` speaks HTTP/1.1.
+    fn multiplexes(&self) -> bool {
+        false
+    }
 }
 
-/// Where in the exchange `ureq` failed: what an error means when it says
-/// nothing more.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Stage {
-    /// Sending the request and reading the response's head.
-    Send,
-    /// Reading the body.
-    Read,
-}
-
-/// The [`HttpError`] `error` stands for at `stage`, for the request to `url`.
-fn failure(error: &Error, stage: Stage, url: &str) -> HttpError {
+/// The [`HttpError`] `error` stands for.
+fn failure(error: &Error) -> HttpError {
     let detail = || error.to_string();
     match error {
         Error::Timeout(_) => HttpError::Timeout,
-        Error::BadUri(_) | Error::Http(_) | Error::RequireHttpsOnly(_) => HttpError::InvalidUrl {
-            url: url.to_owned(),
-        },
-        Error::HostNotFound
-        | Error::ConnectionFailed
-        | Error::ConnectProxyFailed(_)
-        | Error::InvalidProxyUrl => HttpError::Connect { detail: detail() },
+        // Its address and headers were checked: what ureq refuses is not theirs.
+        Error::BadUri(_) | Error::Http(_) | Error::RequireHttpsOnly(_) => {
+            HttpError::Host { detail: detail() }
+        }
         Error::Tls(_) | Error::Pem(_) | Error::Rustls(_) | Error::TlsRequired => {
             HttpError::Tls { detail: detail() }
         }
@@ -303,19 +420,12 @@ fn failure(error: &Error, stage: Stage, url: &str) -> HttpError {
             } else if io.kind() == std::io::ErrorKind::TimedOut {
                 HttpError::Timeout
             } else {
-                by_stage(stage, detail())
+                HttpError::Connect { detail: detail() }
             }
         }
-        _ => by_stage(stage, detail()),
-    }
-}
-
-/// A failure that names nothing more: a connection that failed before the
-/// head, or a body cut short.
-fn by_stage(stage: Stage, detail: String) -> HttpError {
-    match stage {
-        Stage::Send => HttpError::Connect { detail },
-        Stage::Read => HttpError::Protocol { detail },
+        // A name not found, a connect refused, a proxy that is no use, and
+        // what names nothing more: the server was not reached.
+        _ => HttpError::Connect { detail: detail() },
     }
 }
 

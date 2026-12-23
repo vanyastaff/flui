@@ -1,11 +1,12 @@
 //! [`UrlSessionClient`]: HTTP through Apple's `NSURLSession`.
 //!
-//! Each request runs on a thread of its own (the `blocking` module's model)
+//! Each request runs on a thread of the client (the `blocking` module's model)
 //! and waits there for what the session's delegate hears on the session's own
 //! serial queue: the response, the body's data and the end. The system stack
 //! brings the user's proxy settings and the keychain's trust, the certificates
 //! a user or a configuration profile installed included. The session is
-//! ephemeral: like the desktop client it keeps no cache or cookies on disk.
+//! ephemeral, with its cookies and its cache off, and answers a redirect rather
+//! than follow it (ADR-0498).
 //!
 //! `session` is the client, its `NSURLSession` and the delegate; `transfer`
 //! is what the delegate and a request's thread share, which is pure and runs

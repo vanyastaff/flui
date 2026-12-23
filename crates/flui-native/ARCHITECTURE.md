@@ -6341,6 +6341,31 @@ the native method's own environment. `flui-system` generates
 its own set (`crates/flui-system/src/android_sdk/`) with the same script
 ([gaps](../../docs/gaps.md#jni-calls-are-hand-written-signature-strings)).
 
+### An HTTP request runs on a few threads, one hop at a time
+
+`http::blocking` runs the requests of every native host: a queue, the threads that empty it, the
+head and body queues between a thread and the reader, the redirects and the decoding of a body.
+A `Stack` under it opens one connection for one hop, and answers its head and its chunks: `ureq` on
+Linux, WinHTTP, `NSURLSession`, `HttpURLConnection`. The stack follows no redirect, keeps no
+cookie and caches nothing, since those rules are the contract's (ADR-0498).
+
+- **Threads and places.** At most 64 threads for a client, each kept for ten seconds without work
+  (`blocking::workers`). An origin has six places of its own, and up to 32 while its connection
+  carries many requests at once, which `Connection::multiplexes` says; what it takes past six comes
+  out of 26 places that all origins share. The next place goes to the origin with the fewest
+  requests under way. A redirect to another origin gives its place up and waits for one there.
+- **Limits.** One watchdog thread keeps every request's deadline and idle limit and aborts the
+  connection of a hop that is late (`blocking::watchdog`). It looks at an exchange when its next
+  limit would fall, so a chunk that arrives costs it nothing. The silence counts from the hop's send
+  on, but not between the two steps a stack tells of the request's own body (`Upload`). An `Abort`
+  may be called from any thread while the hop's own thread is inside the stack, whose own time
+  limits are off; one that comes before the connection is there is kept (`Slot`, `Disconnect`), and
+  a connect it does not reach (each of `ureq`'s, and one that `HttpURLConnection` had only begun)
+  has the idle limit as its own.
+- **A decoded body** is read a piece at a time (`blocking::body`), so the request's limit counts
+  the bytes the application gets, and a body that swells ends at it. A body shorter than its
+  `Content-Length` fails.
+
 ### Android's Java side is `FluiActivity`, its queue and `FluiView`, in the APK
 
 The Java classes (`FluiActivity`, `FluiHost`, `FluiView` and its helpers) are compiled from

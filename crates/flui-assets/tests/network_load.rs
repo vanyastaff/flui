@@ -21,6 +21,11 @@ use crate::lanes::{QueuedLanes, RefusingLanes, ThreadLanes, block_on};
 const PNG: &[u8] = include_bytes!("fixtures/tiny.png");
 const URL: &str = "https://example.test/image.png";
 
+/// [`URL`] as a request takes it.
+fn address() -> flui_platform::http::HttpUrl {
+    flui_platform::http::HttpUrl::try_new(URL).expect("an address")
+}
+
 /// The kind of a failed load's error, or a panic naming what it got.
 fn failure(answered: &Result<DecodedImage, ImageLoadError>) -> &ImageLoadErrorKind {
     match answered {
@@ -320,7 +325,7 @@ fn a_held_request_may_be_polled_by_a_waker_that_reenters_the_client() {
         REENTERED.with(|reentered| *reentered.borrow_mut() = Some(client.clone()));
         let mut request = client
             .handle()
-            .send(flui_platform::http::HttpRequest::get(URL));
+            .send(flui_platform::http::HttpRequest::get(address()));
         let waker = reentering_waker();
         let poll = request
             .as_mut()
@@ -363,7 +368,7 @@ fn a_held_request_keeps_one_waker_and_lets_it_go_when_dropped() {
     http.hold(URL);
     let mut request = http
         .handle()
-        .send(flui_platform::http::HttpRequest::get(URL));
+        .send(flui_platform::http::HttpRequest::get(address()));
     let first = counting_waker(false);
     let second = counting_waker(false);
     for waker in [&first, &second] {
@@ -402,7 +407,7 @@ fn a_release_wakes_every_held_request_past_a_panicking_waker() {
         .map(|_| {
             let mut request = http
                 .handle()
-                .send(flui_platform::http::HttpRequest::get(URL));
+                .send(flui_platform::http::HttpRequest::get(address()));
             let polled = std::task::Waker::from(std::sync::Arc::clone(&waker));
             assert!(
                 request
@@ -425,13 +430,13 @@ fn a_release_wakes_every_held_request_past_a_panicking_waker() {
 }
 
 /// A URL whose conversion asks the client for its requests, as a caller's
-/// `Into<String>` may.
+/// `AsRef<str>` may.
 struct ReenteringUrl(ScriptedHttp);
 
-impl From<ReenteringUrl> for String {
-    fn from(url: ReenteringUrl) -> Self {
-        let _ = url.0.requests_to(URL);
-        URL.to_owned()
+impl AsRef<str> for ReenteringUrl {
+    fn as_ref(&self) -> &str {
+        let _ = self.0.requests_to(URL);
+        URL
     }
 }
 
