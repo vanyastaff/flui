@@ -659,18 +659,26 @@ fn captured_region(
     size: Size,
     scale: f64,
 ) -> Result<(LogicalRect, DeviceRect), AgentError> {
-    if logical_to_device_region(asked, scale).is_none() {
+    let edges = [asked.x, asked.y, asked.width, asked.height];
+    if !edges.iter().all(|edge| edge.is_finite()) || asked.width <= 0.0 || asked.height <= 0.0 {
         return Err(AgentError::InvalidArgument {
             reason: "screenshot region has zero area or non-finite bounds",
         });
     }
-    let (left, top) = (asked.x.max(0.0), asked.y.max(0.0));
-    let part = LogicalRect::new(
-        left,
-        top,
-        (asked.x + asked.width).min(size.width) - left,
-        (asked.y + asked.height).min(size.height) - top,
-    );
+    let (right, bottom) = (asked.x + asked.width, asked.y + asked.height);
+    let inside = asked.x >= 0.0 && asked.y >= 0.0 && right <= size.width && bottom <= size.height;
+    let part = if inside {
+        // As it was asked for: a width found again from its edges can differ in its last digit.
+        asked
+    } else {
+        let (left, top) = (asked.x.max(0.0), asked.y.max(0.0));
+        LogicalRect::new(
+            left,
+            top,
+            right.min(size.width) - left,
+            bottom.min(size.height) - top,
+        )
+    };
     let device = logical_to_device_region(part, scale).ok_or(AgentError::InvalidArgument {
         reason: "screenshot region lies outside the window",
     })?;

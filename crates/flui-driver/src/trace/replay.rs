@@ -86,7 +86,8 @@ pub struct Divergence {
 /// - **Redacted text** is never sent: a command of a redacted trace whose parameters hold the
 ///   redaction mark ends the replay there, refused (ADR-0215 §5, ADR-0241 §4); the trace does not
 ///   hold what was typed. A trace recorded with `keep_text` replays it.
-/// - **Times and frames** (`t_ms`, `frame`, `frames`) are left out of the comparison.
+/// - **Times, frames and payloads' numbers** (`t_ms`, `frame`, `frames`, `blob.id`) are left out of the
+///   comparison.
 /// - **Positions** (`rect`, `surface_rect`, `point`, `at`, `x`, `y`) are compared only when the
 ///   header's fidelity is exact.
 /// - **Text** in a redacted trace is compared redacted: the replay's result is redacted the same

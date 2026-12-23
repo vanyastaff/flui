@@ -4,7 +4,7 @@
 
 use std::io::{Read as _, Write as _};
 
-use flui_protocol::endpoint::{PIPE_WRITE_CHUNK, PolledStream};
+use flui_protocol::endpoint::{PIPE_WRITE_CHUNK, PollPace, PolledStream};
 use flui_protocol::testing::{PipeAnswer, ScriptedPipe};
 
 /// A quiet pipe reads as nothing yet, by an empty write; a reply larger than the pipe's buffer
@@ -21,7 +21,6 @@ fn a_polled_stream_reads_and_writes_a_windows_pipe_by_its_rule() {
         [
             PipeAnswer::Bytes(0),
             PipeAnswer::Bytes(PIPE_WRITE_CHUNK),
-            PipeAnswer::Bytes(0),
             PipeAnswer::Bytes(PIPE_WRITE_CHUNK),
             PipeAnswer::Bytes(PIPE_WRITE_CHUNK),
             PipeAnswer::Bytes(PIPE_WRITE_CHUNK),
@@ -39,7 +38,7 @@ fn a_polled_stream_reads_and_writes_a_windows_pipe_by_its_rule() {
     assert_eq!(refused, Err(ErrorKind::WouldBlock), "no room");
     (&polled).flush().expect("a flush succeeds");
     assert_eq!(pipe.flushes(), 0, "a flush reaches no pipe");
-    let chunks = [PIPE_WRITE_CHUNK; 6];
+    let chunks = [PIPE_WRITE_CHUNK; 5];
     assert_eq!(pipe.offered(), [&[0], chunks.as_slice()].concat());
     assert!(pipe.is_spent());
 }
@@ -66,4 +65,22 @@ fn a_polled_stream_passes_a_unix_socket_through() {
     assert_eq!(pipe.flushes(), 0, "a flush reaches no socket");
     assert_eq!(pipe.offered(), [4 * PIPE_WRITE_CHUNK]);
     assert!(pipe.is_spent());
+}
+
+/// A stream that moved is polled again a bounded number of times, and one that has not moved is
+/// waited for at once. Fails if a loop over a stream that stopped never waits, which holds a
+/// processor for as long as the peer is silent, or a loop waits after each part of a frame.
+#[test]
+fn a_stream_that_moved_is_polled_again_before_a_wait() {
+    let polls = |pace: &mut PollPace| (0..10_000).take_while(|_| pace.again()).count();
+    let mut pace = PollPace::default();
+    assert_eq!(polls(&mut pace), 0, "nothing has moved");
+    pace.moved();
+    let after_a_move = polls(&mut pace);
+    assert!((16..=256).contains(&after_a_move), "{after_a_move}");
+    assert_eq!(polls(&mut pace), 0, "and then it waits until the next");
+    pace.moved();
+    assert!(pace.again());
+    pace.moved();
+    assert_eq!(polls(&mut pace), after_a_move, "each move starts it anew");
 }

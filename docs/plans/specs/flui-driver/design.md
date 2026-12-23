@@ -170,7 +170,7 @@ placed by that record's procedure.
 | os | lane | `os.snapshot`, `os.compare_projection`, `os.perform_actions`, `os.screenshot` (L) |
 | device | lane | `device.list`, `device.create`, `device.boot`, `device.wipe`, `device.shutdown` (L) |
 | layout | reserved | `layout.facts`, `layout.snapshot` (A); `layout.expect`, `layout.expect_snapshot`, `layout.annotated_screenshot` (D) |
-| pixels, baseline, trace, report, explore | reserved | `pixels.expect_baseline`, `pixels.check`; `baseline.list`, `baseline.accept`, `baseline.reject`; `trace.replay`, `trace.codegen`; `report.write`; `explore.run`, `explore.shrink` (D) |
+| pixels, baseline, trace, report, explore | reserved | `pixels.expect_baseline`, `pixels.check`, `pixels.capture` (a capture the app answered, as a trace names it); `baseline.list`, `baseline.accept`, `baseline.reject`; `trace.replay`, `trace.codegen`; `report.write`; `explore.run`, `explore.shrink` (D) |
 
 `window.screenshot` is the last presented frame's image (ADR-0472) and
 `window.rendered_screenshot` the layer tree

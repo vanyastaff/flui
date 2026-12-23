@@ -52,7 +52,8 @@ impl DevAgentHook for Served {
 #[derive(Default)]
 struct Script {
     lines: RefCell<Vec<Value>>,
-    payloads: RefCell<Vec<Frame>>,
+    /// Every frame, in the order it came.
+    frames: RefCell<Vec<Frame>>,
     deaf: Cell<bool>,
     ended: Cell<bool>,
     deadline: Cell<Option<Instant>>,
@@ -65,12 +66,10 @@ impl Peer for Rc<Script> {
             return false;
         }
         let message = Frame::of_page_message(line, MAX_PAYLOAD).expect("a line or a payload");
-        match message {
-            Frame::Line(line) => {
-                let line = serde_json::from_slice(&line).expect("each line is one JSON value");
-                self.lines.borrow_mut().push(line);
-            }
-            payload @ Frame::Payload { .. } => self.payloads.borrow_mut().push(payload),
+        self.frames.borrow_mut().push(message.clone());
+        if let Frame::Line(line) = message {
+            let line = serde_json::from_slice(&line).expect("each line is one JSON value");
+            self.lines.borrow_mut().push(line);
         }
         true
     }
@@ -194,9 +193,9 @@ fn page(service: &Service) -> (HeadlessHost, HeadlessDevAgent) {
     (host, agent)
 }
 
-/// A capture reaches the script as its answer and then the message its payload is, before
-/// anything of a later request. Fails if the page's transport drops a payload or writes it as a
-/// line.
+/// A capture reaches the script as its answer and then the message its payload is, before the
+/// answer to a later request. Fails if the page's transport drops a payload, writes it as a line
+/// or hands it over out of its place.
 #[test]
 fn a_page_hands_its_script_the_payload_behind_an_answer() {
     let service = Service::new(ServiceConfig {
@@ -225,18 +224,24 @@ fn a_page_hands_its_script_the_payload_behind_an_answer() {
     let listed = connection.line_where(&mut host, |line| line["id"] == 1, "the windows");
     let params = json!({ "window": listed["result"]["windows"][0] });
     connection.send(&json!({ "id": 2, "method": "window.screenshot", "params": params }));
-    let answer = connection.line_where(&mut host, |line| line["id"] == 2, "the capture");
+    connection.send(&json!({ "id": 3, "method": "window.list", "params": {} }));
+    connection.line_where(&mut host, |line| line["id"] == 3, "the windows again");
+    let frames = connection.script.frames.borrow();
+    let [.., Frame::Line(answer), payload, Frame::Line(_)] = frames.as_slice() else {
+        panic!("an answer, its payload, the next answer: {frames:?}");
+    };
+    let answer = serde_json::from_slice::<Value>(answer).expect("JSON");
     assert_eq!(
         answer["result"]["blob"],
         json!({ "id": 1, "bytes": 8, "media": "image/x-rgba8" }),
         "{answer}"
     );
     assert_eq!(
-        *connection.script.payloads.borrow(),
-        [Frame::Payload {
+        *payload,
+        Frame::Payload {
             id: BlobId::new(1),
             bytes: vec![1, 2, 3, 255, 4, 5, 6, 255],
-        }]
+        }
     );
 }
 

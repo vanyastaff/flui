@@ -292,6 +292,13 @@ impl FrameReader {
             .map(|(id, bytes, _)| Frame::Payload { id, bytes }))
     }
 
+    /// Whether a payload has begun and its end has not come: its sender writes nothing else, and
+    /// may read nothing, until it is out.
+    #[must_use]
+    pub const fn is_in_payload(&self) -> bool {
+        self.payload.is_some()
+    }
+
     /// How many bytes are buffered and not yet taken as a frame.
     #[must_use]
     pub fn buffered(&self) -> usize {

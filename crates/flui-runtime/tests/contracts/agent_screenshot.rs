@@ -138,8 +138,25 @@ fn window_screenshot_answers_through_the_runtime() {
         let _ = runtime.drain_commands();
         reply.try_take().expect("answered").map_err(Box::new)
     };
-    let shot = ask(LogicalRect::new(-5.0, -5.0, 15.0, 10.0)).expect("part of the window");
-    assert_eq!(shot.region, Some(LogicalRect::new(0.0, 0.0, 10.0, 5.0)));
+    for (region, held) in [
+        (
+            LogicalRect::new(-5.0, -5.0, 15.0, 10.0),
+            LogicalRect::new(0.0, 0.0, 10.0, 5.0),
+        ),
+        // Inside: as it was asked for, though 0.1 + 0.2 - 0.1 is not 0.2.
+        (
+            LogicalRect::new(0.1, 0.1, 0.2, 0.2),
+            LogicalRect::new(0.1, 0.1, 0.2, 0.2),
+        ),
+        // Past what device pixels count to, with the window inside.
+        (
+            LogicalRect::new(-4.0e9, -4.0e9, 8.0e9, 4.0e9 + 5.0),
+            LogicalRect::new(0.0, 0.0, 800.0, 5.0),
+        ),
+    ] {
+        let shot = ask(region).expect("part of the window");
+        assert_eq!(shot.region, Some(held), "{region:?}");
+    }
     for outside in [
         LogicalRect::new(1.0e6, 0.0, 10.0, 10.0),
         LogicalRect::new(0.0, -20.0, 10.0, 20.0),

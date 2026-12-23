@@ -267,6 +267,8 @@ struct Page {
     events_held: Option<mpsc::Receiver<()>>,
     /// Events the tab reports next.
     events: VecDeque<LinkEvent>,
+    /// How many waits for the tab's events ended with none: one for each turn of the relay.
+    turns: usize,
     /// Set: the browser went.
     gone: bool,
 }
@@ -400,6 +402,7 @@ impl BrowserLink for Tab {
         if let Some(event) = page.events.pop_front() {
             return Ok(Some(event));
         }
+        page.turns += 1;
         drop(page);
         std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
         Ok(None)
@@ -1236,6 +1239,45 @@ fn a_payload_reaches_the_client_as_the_frame_it_is() {
         let come = client.next_frame().expect("a frame");
         assert!(come == frame, "a frame came apart on its way");
     }
+}
+
+/// A payload reaches a client that reads in a few turns of the relay, whatever a socket holds at
+/// once. Fails if a turn writes one buffer and then waits: this payload is over a hundred
+/// of a Linux socket, and thousands of a macOS one or of a Windows pipe.
+#[test]
+fn a_payload_crosses_the_relay_in_a_few_turns() {
+    const PAYLOAD: usize = 32 << 20;
+    let state = Arc::new(CrossThreadMutex::new(Page::default()));
+    let (_project, session, _relay) = relayed(Box::new(Tab(Arc::clone(&state))));
+    let (client, id) = carried(&state, &session);
+    let payload = Frame::Payload {
+        id: BlobId::new(1),
+        bytes: vec![7; PAYLOAD],
+    };
+    let report = serde_json::json!([id, payload.clone().into_page_message()]).to_string();
+    let before = {
+        let mut page = page(&state);
+        page.events.push_back(LinkEvent::Report(report));
+        page.turns
+    };
+    let sent = payload.into_runs().concat();
+    let mut come = vec![0_u8; sent.len()];
+    let mut read = 0;
+    let deadline = Instant::now() + WAIT;
+    while read < come.len() {
+        match (&client.stream).read(&mut come[read..]) {
+            Ok(0) => panic!("the relay closed the client"),
+            Ok(more) => read += more,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                assert!(Instant::now() < deadline, "the payload did not come");
+                std::thread::yield_now();
+            }
+            Err(error) => panic!("the relay closed the client: {error}"),
+        }
+    }
+    assert!(come == sent, "the payload came apart on its way");
+    let turns = page(&state).turns - before;
+    assert!(turns < 60, "{turns} turns");
 }
 
 /// A line the page reports after its own end is not the client's: it is dropped, even past what

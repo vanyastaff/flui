@@ -6,6 +6,8 @@
   the app itself, without an OS lane. A call of `window.screenshot` returns its pixels, which
   `pixels::Image::of_screenshot` reads and `pixels::encode_png` writes. `Driver::call_with_payload`
   calls any method by name and gives the bytes that follow its answer.
+- **`flui-protocol`**: `endpoint::PollPace` says when a side that polls a stream polls it again at
+  once and when it waits.
 - **`flui-protocol`**: `framing::Frame` and `FrameReader` read a conversation's lines and payloads.
   The `page` feature spells a frame as the string a web page's script takes. `Screenshot::pixels`
   holds the rows of a capture.

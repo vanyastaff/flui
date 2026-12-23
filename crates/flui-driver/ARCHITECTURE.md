@@ -41,9 +41,9 @@ app's trees, frames and input, and this crate composes that with what only the O
   connection (a close, an error returned, a panic unwinding past it) closes its channel, and the
   thread shuts the stream down and is joined, so the app sees the driver leave on every exit. At
   most `INCOMING_ROOM` frames of at most `INCOMING_BYTES` together (one payload and one line) wait
-  for the caller; past that the thread stops reading, and drops nothing. While it writes a request
-  the app has no room for, it reads what the app sends, since an app in the middle of a payload
-  takes a request only after it. Why the connection broke is recorded in one place
+  for the caller; past that the thread stops reading, and drops nothing. Where the app has no room
+  for a request, the thread takes in what the app sends; a payload on its way excuses an app that
+  takes nothing (`TakenIn::Payload`), lines do not. Why the connection broke is recorded in one place
   (`SocketConnection::take`), the first failure kept for every later call. Before why it ended, the
   thread hands over every complete line it read and those the stream has ready, reading at most
   `INCOMING_BYTES` past the failure and one more to learn whether anything followed, and why it

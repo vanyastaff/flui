@@ -13,10 +13,11 @@
 //!   closed is read before the end.
 //! - It takes a write only whole, into its free buffer or a read the peer has pending, so a write
 //!   larger than [`PIPE_WRITE_CHUNK`] would never move while the peer polls instead of blocking
-//!   in a read. A write offers at most that much at a time, and once the peer has taken some it
-//!   offers the rest at once ([`POLLS_BEFORE_WAITING`]): a caller that waited a millisecond
-//!   after each chunk would carry half a megabyte a second.
+//!   in a read. A write offers at most that much at a time, and goes on while the peer takes it.
 //! - A write it takes nothing of returns `Ok(0)`, which reads as `WouldBlock`.
+//!
+//! A side that polls also decides how soon it polls again. [`PollPace`] is that decision, one for
+//! every loop over such a stream: at once while the stream moves, and otherwise after a wait.
 //!
 //! The stream is any whose shared reference reads and writes (`&S: Read + Write`), so this
 //! crate names no OS type. It is for local endpoints only: a TCP stream (an `adb` forward) ends
@@ -28,10 +29,44 @@ use std::io::{self, Read, Write};
 /// pipe at (`interprocess`'s default, 512 bytes, in each direction).
 pub const PIPE_WRITE_CHUNK: usize = 512;
 
-/// How many polls in a row may find a stream as it was before the side that polls it waits, when
-/// the rest of a frame is known to be on its way: it yields the processor between them. A wait is
-/// a millisecond or more, and the peer needs a few microseconds.
-pub const POLLS_BEFORE_WAITING: usize = 64;
+/// The most one write of a Windows named pipe carries, however fast its peer reads: a caller that
+/// may have to stop looks between two writes.
+#[cfg(any(windows, test))]
+const PIPE_WRITE_MOST: usize = 128 * PIPE_WRITE_CHUNK;
+
+/// How many polls in a row [`PollPace`] makes at once after the stream moved.
+const POLLS_BEFORE_WAITING: usize = 64;
+
+/// How soon a side that polls a stream polls it again.
+///
+/// While a frame crosses, the peer needs a few microseconds to take or bring the next part, and a
+/// wait is a millisecond or more: a side that waited after each part would carry a pipe's 512 bytes
+/// or a socket's buffer a wait. So for the first polls after the stream [moved](Self::moved) it
+/// yields the processor and polls [again](Self::again), and after them its caller waits. A stream
+/// that has not moved is waited for from the start: a peer that stopped costs no processor time.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PollPace {
+    /// How many polls are left before the caller waits.
+    left: usize,
+}
+
+impl PollPace {
+    /// The stream moved, either way, or what the peer answers was just written.
+    pub const fn moved(&mut self) {
+        self.left = POLLS_BEFORE_WAITING;
+    }
+
+    /// After a poll that found the stream as it was: `true`, with the processor yielded, for the
+    /// caller to poll again, and `false` for it to wait.
+    pub fn again(&mut self) -> bool {
+        if self.left == 0 {
+            return false;
+        }
+        self.left -= 1;
+        std::thread::yield_now();
+        true
+    }
+}
 
 /// A local endpoint's stream in non-blocking mode, read and written through
 /// `&PolledStream`, as the [module](self) says.
@@ -102,31 +137,22 @@ fn read_pipe(pipe: &mut (impl Read + Write), buf: &mut [u8]) -> io::Result<usize
 }
 
 /// A non-blocking Windows named pipe's write, as the [module](self) says: what the peer takes of
-/// `buf` while it keeps reading.
+/// `buf` without a pause, at most [`PIPE_WRITE_MOST`].
 #[cfg(any(windows, test))]
 fn write_pipe(pipe: &mut impl Write, buf: &[u8]) -> io::Result<usize> {
     if buf.is_empty() {
         return pipe.write(buf);
     }
+    let buf = &buf[..buf.len().min(PIPE_WRITE_MOST)];
     let mut written = 0;
-    let mut refused = 0;
     while written < buf.len() {
         let rest = &buf[written..];
         match pipe.write(&rest[..rest.len().min(PIPE_WRITE_CHUNK)]) {
-            // A peer that has taken nothing yet may not be reading: the caller decides the wait.
             Ok(0) if written == 0 => return Err(io::Error::from(io::ErrorKind::WouldBlock)),
-            Ok(0) if refused == POLLS_BEFORE_WAITING => break,
-            Ok(0) => {
-                refused += 1;
-                std::thread::yield_now();
-            }
-            Ok(taken) => {
-                written += taken;
-                refused = 0;
-            }
             Err(error) if written == 0 => return Err(error),
-            // What was taken is reported first; the next write meets the failure again.
-            Err(_) => break,
+            // What was taken is reported first; the next write meets the refusal or the failure.
+            Ok(0) | Err(_) => break,
+            Ok(taken) => written += taken,
         }
     }
     Ok(written)
@@ -137,7 +163,7 @@ fn write_pipe(pipe: &mut impl Write, buf: &[u8]) -> io::Result<usize> {
 mod tests {
     use std::io;
 
-    use super::{PIPE_WRITE_CHUNK, read_pipe, write_pipe};
+    use super::{PIPE_WRITE_CHUNK, PIPE_WRITE_MOST, read_pipe, write_pipe};
     use crate::testing::{PipeAnswer, ScriptedPipe};
 
     /// What a read or a write came to: a count, or the kind of its error.
@@ -236,11 +262,11 @@ mod tests {
         offered: Vec<usize>,
     }
 
-    /// A write offers the pipe at most its buffer at a time, and goes on while the peer keeps
-    /// taking, past the moments it finds no room; one the pipe takes nothing of waits at once, and
-    /// one whose peer stops reports what was taken. Fails if a write offers more than
+    /// A write offers the pipe at most its buffer at a time, goes on while the peer takes it, and
+    /// comes back with what was taken once the pipe has no room or the write carried its most; one
+    /// the pipe takes nothing of is `WouldBlock`. Fails if a write offers more than
     /// [`PIPE_WRITE_CHUNK`], hands on a write of nothing, returns to its caller after each chunk,
-    /// or never gives up on a peer that stopped.
+    /// or keeps its caller for as long as the peer reads.
     #[test]
     fn a_pipe_write_goes_on_while_its_peer_reads() {
         use PipeAnswer::{Bytes, Closed};
@@ -255,11 +281,11 @@ mod tests {
                 offered: vec![100],
             },
             WriteCase {
-                case: "large, taken with a moment without room",
+                case: "large, taken",
                 len: 2 * CHUNK + 100,
-                answers: vec![Bytes(CHUNK), Bytes(0), Bytes(0), Bytes(CHUNK), Bytes(100)],
+                answers: vec![Bytes(CHUNK), Bytes(CHUNK), Bytes(100)],
                 written: Ok(2 * CHUNK + 100),
-                offered: vec![CHUNK, CHUNK, CHUNK, CHUNK, 100],
+                offered: vec![CHUNK, CHUNK, 100],
             },
             WriteCase {
                 case: "not taken",
@@ -269,15 +295,18 @@ mod tests {
                 offered: vec![CHUNK],
             },
             WriteCase {
-                case: "taken in part by a peer that stops",
+                case: "taken in part",
                 len: 4 * CHUNK,
-                answers: [
-                    vec![Bytes(CHUNK)],
-                    vec![Bytes(0); super::POLLS_BEFORE_WAITING + 1],
-                ]
-                .concat(),
+                answers: vec![Bytes(CHUNK), Bytes(0)],
                 written: Ok(CHUNK),
-                offered: vec![CHUNK; super::POLLS_BEFORE_WAITING + 2],
+                offered: vec![CHUNK, CHUNK],
+            },
+            WriteCase {
+                case: "more than a write carries",
+                len: PIPE_WRITE_MOST + CHUNK,
+                answers: vec![Bytes(CHUNK); PIPE_WRITE_MOST / CHUNK],
+                written: Ok(PIPE_WRITE_MOST),
+                offered: vec![CHUNK; PIPE_WRITE_MOST / CHUNK],
             },
             WriteCase {
                 case: "empty",

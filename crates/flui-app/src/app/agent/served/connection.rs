@@ -8,8 +8,9 @@
 //!
 //! Windows: a pipe takes no timeout, and a blocking read on it cannot be woken without
 //! discarding what the client has not read yet. The connection's thread reads the pipe without
-//! blocking instead, looking for input every 10 ms while nothing else wakes it, and
-//! writes it a chunk at a time, giving up after [`WRITE_TIMEOUT`] or when the agent stops.
+//! blocking instead, looking for input at once while the pipe moves
+//! ([`flui_protocol::endpoint::PollPace`]) and every 10 ms while nothing else wakes it, and writes
+//! it a part at a time, giving up after [`WRITE_TIMEOUT`] or when the agent stops.
 
 use flui_foundation::panic::catch;
 use std::sync::Arc;
@@ -208,7 +209,7 @@ mod platform {
     use std::task::Waker;
     use std::time::Duration;
 
-    use flui_protocol::endpoint::{POLLS_BEFORE_WAITING, PolledStream};
+    use flui_protocol::endpoint::{PollPace, PolledStream};
     use flui_runtime::agent::{Session, Status};
     use interprocess::local_socket::Stream;
     use interprocess::local_socket::traits::Stream as _;
@@ -247,8 +248,7 @@ mod platform {
             return;
         };
         let mut chunk = vec![0_u8; CHUNK];
-        // Polls in a row that read nothing.
-        let mut quiet = POLLS_BEFORE_WAITING;
+        let mut pace = PollPace::default();
         loop {
             let now = Instant::now();
             let mut received = false;
@@ -261,6 +261,7 @@ mod platform {
                     Ok(read) => {
                         session.receive(&chunk[..read], now);
                         received = true;
+                        pace.moved();
                     }
                     Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
                     Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
@@ -273,7 +274,7 @@ mod platform {
             session.poll(now, waker);
             while let Some(frame) = session.transmit() {
                 for run in frame.into_runs() {
-                    if write_bytes(&stream, &run, transport).is_err() {
+                    if write_bytes(&stream, &run, transport, &mut pace).is_err() {
                         return;
                     }
                 }
@@ -281,25 +282,21 @@ mod platform {
             if session.status() == Status::Closed {
                 return;
             }
-            if received {
-                quiet = 0;
-            } else if quiet < POLLS_BEFORE_WAITING {
-                // The rest of a request longer than the pipe's buffer is on its way.
-                quiet += 1;
-                std::thread::yield_now();
-            } else {
+            // The rest of a request longer than the pipe's buffer is on its way, or the request a
+            // client sends on an answer.
+            if !received && !pace.again() {
                 super::park(session.next_deadline(), Some(PIPE_POLL));
             }
         }
     }
 
-    /// Write `bytes`, a run of a frame. Gives up when the agent stops, so a
-    /// client that stops reading never holds up a detach, and after [`WRITE_TIMEOUT`] without
-    /// progress.
+    /// Write `bytes`, a run of a frame. Gives up when the agent stops, so no client, reading or
+    /// not, holds up a detach, and after [`WRITE_TIMEOUT`] without progress.
     fn write_bytes(
         stream: &PolledStream<Stream>,
         bytes: &[u8],
         transport: &Transport,
+        pace: &mut PollPace,
     ) -> io::Result<()> {
         let mut progress = Instant::now();
         let mut written = 0;
@@ -308,19 +305,23 @@ mod platform {
                 Ok(count) => {
                     written += count;
                     progress = Instant::now();
-                    continue;
+                    pace.moved();
                 }
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    if progress.elapsed() >= WRITE_TIMEOUT {
+                        return Err(io::Error::from(io::ErrorKind::TimedOut));
+                    }
+                    if !pace.again() {
+                        std::thread::park_timeout(WRITE_RETRY);
+                    }
+                }
                 Err(error) => return Err(error),
             }
-            if transport.is_stopping() {
+            // Asked after each part, taken or not: a payload takes seconds to a slow client.
+            if written < bytes.len() && transport.is_stopping() {
                 return Err(io::Error::from(io::ErrorKind::ConnectionAborted));
             }
-            if progress.elapsed() >= WRITE_TIMEOUT {
-                return Err(io::Error::from(io::ErrorKind::TimedOut));
-            }
-            std::thread::park_timeout(WRITE_RETRY);
         }
         // No flush: it waits until the client has read everything, which a client that stops
         // reading never lets happen. What is written is delivered before the pipe closes.

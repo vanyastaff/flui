@@ -25,7 +25,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use flui_protocol::endpoint::PolledStream;
+use flui_protocol::endpoint::{PollPace, PolledStream};
 use flui_protocol::framing::{Frame, LineReader, MAX_LINE, MAX_PAYLOAD};
 use interprocess::local_socket::traits::Listener as _;
 use interprocess::local_socket::{Listener, Stream};
@@ -41,7 +41,8 @@ use super::{
     Remote, SEND_FUNCTION, connect_function, read_report,
 };
 
-/// The longest pause between two turns of the relay.
+/// The longest pause between two turns of the relay, and the longest one client is read or written
+/// in its turn.
 const TICK: Duration = Duration::from_millis(10);
 
 /// How often a client waiting for the page's export tries it again.
@@ -520,15 +521,25 @@ impl Turns {
 }
 
 impl Client {
-    /// Reads what the client sent, queueing its lines; `false` once it went or broke the
-    /// protocol.
+    /// Reads what the client sent, queueing its lines, and the rest of a line that has begun while
+    /// it keeps coming, for at most its turn; `false` once it went or broke the protocol.
     fn read(&mut self) -> bool {
+        let until = Instant::now() + TICK;
+        let mut pace = PollPace::default();
         let mut chunk = [0_u8; 16 << 10];
-        loop {
+        while Instant::now() < until {
             match (&self.stream).read(&mut chunk) {
                 Ok(0) => return false,
-                Ok(read) => self.reader.push(&chunk[..read]),
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                Ok(read) => {
+                    self.reader.push(&chunk[..read]);
+                    pace.moved();
+                }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    if self.reader.buffered() > 0 && pace.again() {
+                        continue;
+                    }
+                    break;
+                }
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 Err(_) => return false,
             }
@@ -562,8 +573,9 @@ impl Client {
         true
     }
 
-    /// Writes what it can of what the client was sent: `true` once all of it is written.
+    /// Writes what the client takes in its turn of what it was sent: `true` once all of it is
+    /// written.
     fn write(&mut self) -> io::Result<bool> {
-        self.unwritten.write_to(&self.stream)
+        self.unwritten.write_for(&self.stream, TICK)
     }
 }

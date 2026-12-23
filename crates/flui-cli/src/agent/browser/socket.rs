@@ -12,6 +12,7 @@ use serde_json::{Map, Value};
 use tungstenite::protocol::WebSocketConfig;
 use tungstenite::{Message, WebSocket};
 
+use super::relay::MAX_CLIENTS;
 use super::{Late, LinkError};
 
 /// The longest message read from the browser: the base64 of a payload of the protocol's longest,
@@ -22,9 +23,9 @@ const _: () = assert!(MAX_MESSAGE as u64 > MAX_PAYLOAD / 3 * 4 + (1 << 20));
 /// The most events kept while a request waits for its answer.
 const MAX_EVENTS: usize = 4096;
 
-/// The most bytes of them: two payloads of the protocol's longest, one asked for again after its
-/// request gave up.
-const MAX_EVENT_BYTES: usize = 2 * MAX_MESSAGE;
+/// The most bytes of them: a payload of the protocol's longest for each client the relay carries. One
+/// past it ends the link for all of them, so it is no less than what they may all have asked for.
+const MAX_EVENT_BYTES: usize = MAX_CLIENTS * MAX_MESSAGE;
 
 /// The most answers kept that no request waits for any more; past it the oldest goes.
 const MAX_LATE: usize = 64;
