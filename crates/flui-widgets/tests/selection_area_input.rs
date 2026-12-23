@@ -298,14 +298,14 @@ pub(crate) fn a_drag_without_semantics_reads_where_the_texts_are_laid_out() {
     t.finish();
 }
 
-/// A text under a global key, so it moves with the key.
+/// The text [`SECOND`] under a global key, so it moves with the key.
 #[derive(Clone, StatefulView)]
-struct Moving {
+pub(crate) struct Moving {
     #[view(key)]
-    key: GlobalKey<MovingState>,
+    pub(crate) key: GlobalKey<MovingState>,
 }
 
-struct MovingState;
+pub(crate) struct MovingState;
 
 impl StatefulView for Moving {
     type State = MovingState;
@@ -327,8 +327,9 @@ impl ViewState<Moving> for MovingState {
 /// paragraph shows it throughout.
 ///
 /// Red-check: follow the area at the first build only (the text stays
-/// highlighted once it is out), or stay registered with the area it joined
-/// first (the other one selects nothing).
+/// highlighted once it is out), stay registered with the area it joined
+/// first (the other one selects nothing), or leave the paragraph selectable
+/// as the text leaves (a screen reader is still offered its runs).
 pub(crate) fn a_text_that_moves_belongs_to_the_area_above_it() {
     #[derive(Clone, Copy, PartialEq)]
     enum Under {
@@ -384,6 +385,7 @@ pub(crate) fn a_text_that_moves_belongs_to_the_area_above_it() {
     double_click(&mut t);
     let (paragraph, shown) = moving_text(&mut t);
     assert_eq!(shown.selection, Some(0..word), "selected in the first area");
+    assert!(selectable(&mut t));
     assert_eq!(last(&heard[0]).as_deref(), Some("Second"));
 
     t.replace_root(view(Under::Nothing));
@@ -392,6 +394,10 @@ pub(crate) fn a_text_that_moves_belongs_to_the_area_above_it() {
     let (alone, shown) = moving_text(&mut t);
     assert_eq!(alone, paragraph, "the paragraph moved with its text");
     assert_eq!(shown.selection, None, "no area selects a text out of it");
+    assert!(
+        !selectable(&mut t),
+        "a text out of an area publishes no runs to select"
+    );
     assert_eq!(last(&heard[0]), None, "the first area let it go");
 
     t.replace_root(view(Under::Right));
@@ -451,6 +457,17 @@ pub(crate) fn a_text_with_links_is_selected_with_the_pointer() {
     assert_eq!(scene.painted(0), Some(0..FIRST.len()));
     assert_eq!(*opened.borrow(), 0, "a selection opens no link");
     scene.t.finish();
+}
+
+/// Whether the paragraph that shows [`SECOND`] publishes its runs to select.
+fn selectable(t: &mut Tester) -> bool {
+    t.frame()
+        .read_all::<RenderParagraph, _>(|paragraph: &RenderParagraph| {
+            (&*paragraph.plain_text() == SECOND).then(|| paragraph.selectable().is_some())
+        })
+        .into_iter()
+        .find_map(|(_, selectable)| selectable)
+        .expect("a paragraph shows the text")
 }
 
 /// The render object of the paragraph that shows [`SECOND`], and what it

@@ -62,14 +62,14 @@ use flui_view::environment::GesturePolicy;
 use flui_view::handler::RefCallback;
 
 /// What a link's tap, key and assistive activation read when they fire: the
-/// latest handler, whether the paragraph is still mounted, and which links
-/// its last layout showed.
+/// latest handler and whether the paragraph is still mounted; and where the
+/// paragraph's layout says which links it shows.
 struct LiveLinks {
     on_link: RefCell<RefCallback<TextLink>>,
     mounted: Cell<bool>,
-    /// One flag per link in text order, from the paragraph's last layout;
-    /// empty until it reports, which counts every link shown.
-    shown: RefCell<Vec<bool>>,
+    /// Each link's [`LinkSlot::shown`], in text order: the paragraph reports
+    /// by a link's place in the text.
+    shown: RefCell<Vec<Rc<Cell<bool>>>>,
 }
 
 impl LiveLinks {
@@ -90,8 +90,15 @@ impl LiveLinks {
         }
     }
 
-    fn is_shown(&self, position: usize) -> bool {
-        self.shown.borrow().get(position).copied().unwrap_or(true)
+    /// Records which links the paragraph's layout shows, one flag per link
+    /// in text order, and answers whether that changed for any of them.
+    fn record_shown(&self, shown: &[bool]) -> bool {
+        let links = self.shown.borrow();
+        let mut changed = false;
+        for (link, &shown) in links.iter().zip(shown) {
+            changed |= link.replace(shown) != shown;
+        }
+        changed
     }
 }
 
@@ -215,10 +222,13 @@ struct LinkSlot {
     tap: Rc<TapGestureRecognizer>,
     node: Rc<FocusNode>,
     rect: RectProvider,
+    /// Whether the paragraph's last layout showed the link; a new link
+    /// counts as shown until a layout says otherwise.
+    shown: Rc<Cell<bool>>,
     /// The lane registrations the render view made for this link, kept
     /// with the link so they follow it when links before it come and go.
     route: Rc<RefCell<Option<TextLinkRoute>>>,
-    /// Rebuilds the paragraph when the node's focus or its visibility
+    /// Rebuilds the `LinkedText` when the node's focus or its visibility
     /// changes, so the ring and the link node follow.
     _subscription: Subscription,
 }
@@ -283,9 +293,12 @@ impl LinkedTextState {
             slot.position.set(position);
             slots.push(slot);
         }
-        // The paragraph's last report stands until a layout changes it: the
-        // paragraph repeats no report, so one dropped here would not come back.
         self.slots = slots;
+        *self.live.shown.borrow_mut() = self
+            .slots
+            .iter()
+            .map(|slot| Rc::clone(&slot.shown))
+            .collect();
         let retired: Vec<LinkSlot> = outgoing.into_iter().flatten().collect();
         cancel(&retired);
     }
@@ -323,21 +336,22 @@ fn new_slot(
         key,
         position,
         node,
+        shown: Rc::new(Cell::new(true)),
         route: Rc::new(RefCell::new(None)),
         _subscription: subscription,
     }
 }
 
 /// Records which links the paragraph's layout shows and rebuilds the
-/// paragraph when that changed, so a link the layout cut takes no focus.
+/// `LinkedText` when that changed, so the stop of a link the layout cut
+/// takes no focus.
 fn shown_links_listener(live: &Rc<LiveLinks>, rebuild: RebuildHandle) -> ShownLinksListener {
     let live = Rc::downgrade(live);
     ShownLinksListener::new(move |shown| {
         let Some(live) = live.upgrade() else {
             return;
         };
-        if live.shown.borrow().as_slice() != shown {
-            *live.shown.borrow_mut() = shown.to_vec();
+        if live.record_shown(shown) {
             rebuild.schedule(RebuildReason::StateChange);
         }
     })
@@ -461,14 +475,14 @@ impl ViewState<LinkedText> for LinkedTextState {
         // element, when links before them come and go.
         let mut children = Vec::with_capacity(self.slots.len() + 1);
         children.push(text.boxed());
-        children.extend(self.slots.iter().enumerate().map(|(position, slot)| {
+        children.extend(self.slots.iter().map(|slot| {
             LinkFocusStop {
                 key: ValueKey::new(slot.key.0),
                 live: Rc::clone(&self.live),
                 link: slot.identity.link.clone(),
                 node: Rc::clone(&slot.node),
                 rect: Rc::clone(&slot.rect),
-                shown: self.live.is_shown(position),
+                shown: slot.shown.get(),
             }
             .boxed()
         }));

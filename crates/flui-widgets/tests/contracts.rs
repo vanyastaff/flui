@@ -454,6 +454,7 @@ fn text_editing() {
             ("text::a_shadowed_link_takes_no_stop_and_a_textless_label_is_still_read", crate::text::a_shadowed_link_takes_no_stop_and_a_textless_label_is_still_read),
             ("text::select_opens_a_link_and_space_activates_nothing_around_it", crate::text::select_opens_a_link_and_space_activates_nothing_around_it),
             ("text::a_link_the_layout_cut_takes_no_focus", crate::text::a_link_the_layout_cut_takes_no_focus),
+            ("text::a_link_is_a_stop_while_the_layout_shows_it", crate::text::a_link_is_a_stop_while_the_layout_shows_it),
             ("text::links_keep_their_focus_when_links_before_them_change", crate::text::links_keep_their_focus_when_links_before_them_change),
             ("text::a_press_spanning_a_rebuild_opens_the_link_it_began_on", crate::text::a_press_spanning_a_rebuild_opens_the_link_it_began_on),
             ("text::unmounting_a_linked_paragraph_releases_its_links", crate::text::unmounting_a_linked_paragraph_releases_its_links),
@@ -1000,6 +1001,7 @@ fn selection_area_handles() {
         "selection_area_handles",
         &[
             ("selection_area_handles::a_long_press_selects_a_word_and_shows_a_handle_under_each_end", crate::selection_area_handles::a_long_press_selects_a_word_and_shows_a_handle_under_each_end as fn()),
+            ("selection_area_handles::a_text_that_leaves_its_area_publishes_no_end", crate::selection_area_handles::a_text_that_leaves_its_area_publishes_no_end),
             ("selection_area_handles::dragging_a_handle_moves_its_end", crate::selection_area_handles::dragging_a_handle_moves_its_end),
             ("selection_area_handles::a_tap_esc_or_the_mouse_hides_the_handles", crate::selection_area_handles::a_tap_esc_or_the_mouse_hides_the_handles),
             ("selection_area_handles::handles_come_from_the_area_then_the_default_and_need_an_overlay", crate::selection_area_handles::handles_come_from_the_area_then_the_default_and_need_an_overlay),

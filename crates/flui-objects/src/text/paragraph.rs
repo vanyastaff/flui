@@ -446,7 +446,8 @@ impl RenderParagraph {
     }
 
     /// Tells the listener which links the committed layout shows, when that
-    /// changed. Only a layout that truncated the text can hide a link.
+    /// changed or the text's links did. Only a layout that truncated the
+    /// text can hide a link.
     fn publish_shown_links(&mut self) {
         let Some(listener) = &self.shown_links_listener else {
             return;
@@ -582,7 +583,9 @@ impl RenderParagraph {
     ///
     /// A change to the span runs or the semantics text adds
     /// [`RenderUpdateImpact::SEMANTICS`](flui_rendering::RenderUpdateImpact::SEMANTICS)
-    /// to any of them.
+    /// to any of them, and a change to the links or to where they stand adds
+    /// `LAYOUT` while a [`ShownLinksListener`] is set, since layout is what
+    /// tells it which of them have glyphs.
     pub fn set_text(&mut self, text: impl Into<InlineSpan>) -> flui_rendering::RenderUpdateImpact {
         let text = text.into();
         let runs = SpanRuns::of(&text);
@@ -592,14 +595,25 @@ impl RenderParagraph {
                 .painter
                 .text()
                 .is_some_and(|old| old.semantics_text_eq(&text));
+        // The listener was told by place in the text, so what it heard says
+        // nothing of other links; layout is what tells it.
+        let links_changed = self.shown_links_listener.is_some()
+            && (runs != self.runs
+                || !self
+                    .painter
+                    .text()
+                    .is_some_and(|old| old.links() == text.links()));
         self.runs = runs;
         *self.plain_text.borrow_mut() = None;
-        let impact = text_invalidation_impact(self.painter.set_text(Some(text)), true);
+        let mut impact = text_invalidation_impact(self.painter.set_text(Some(text)), true);
         if semantics_changed {
-            impact | flui_rendering::RenderUpdateImpact::SEMANTICS
-        } else {
-            impact
+            impact |= flui_rendering::RenderUpdateImpact::SEMANTICS;
         }
+        if links_changed {
+            self.shown_links.clear();
+            impact |= flui_rendering::RenderUpdateImpact::LAYOUT;
+        }
+        impact
     }
 
     /// Sets the text alignment. The caller is responsible for marking the node

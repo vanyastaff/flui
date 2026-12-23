@@ -18,7 +18,7 @@
 - **`flui-objects`**: `RenderParagraph::set_anchor` publishes the paragraph's id in a `SubtreeAnchor`,
   and `RenderParagraph::plain_text` answers its flattened text.
 - **`flui-view`**: `impl_stateful_render_view!(Type, site = field, compared)` makes a view that is
-  `PartialEq` skip the rebuild of an equal one, as `#[view(compared)]` does for a derived view.
+  `PartialEq` skip the rebuild of an equal one, as a derived view that is `PartialEq` does.
 
 ### Fixed
 

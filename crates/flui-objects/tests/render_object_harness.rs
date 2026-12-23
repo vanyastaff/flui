@@ -2441,6 +2441,53 @@ fn harness_paragraph_cuts_its_runs_at_a_renamed_span() {
     }
 }
 
+/// A paragraph tells its shown-links listener which of its links have glyphs whenever the
+/// links change, where no glyph moves too: another target in the same place, or the same
+/// target on other words. An equal text tells nothing.
+fn harness_paragraph_tells_which_links_show_whenever_its_links_change() {
+    use flui_objects::ShownLinksListener;
+
+    // The first word fits the line, and the last one is cut.
+    let text = |first: Option<&'static str>, last: Option<&'static str>| {
+        let word = |word: &'static str, link: Option<&'static str>| match link {
+            Some(link) => TextSpan::new(word).with_link(link),
+            None => TextSpan::new(word),
+        };
+        TextSpan::new("")
+            .with_child(word("first", first))
+            .with_child(TextSpan::new(
+                " and words that fill the only line there is ",
+            ))
+            .with_child(word("last", last))
+    };
+    let heard = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let listener = {
+        let heard = std::rc::Rc::clone(&heard);
+        ShownLinksListener::new(move |shown| heard.borrow_mut().push(shown.to_vec()))
+    };
+    let paragraph = RenderParagraph::new(text(Some("a"), Some("b")), TextDirection::Ltr)
+        .with_max_lines(Some(1))
+        .with_shown_links_listener(listener);
+    let mut run = RenderTester::mount(box_node(paragraph).label("paragraph"))
+        .with_constraints(loose(100.0))
+        .run_frame();
+    let id = run.id("paragraph");
+    let mut hears = |first, last| {
+        heard.borrow_mut().clear();
+        update_render_object::<RenderParagraph>(run.owner_mut(), id, |paragraph| {
+            paragraph.set_text(text(first, last))
+        });
+        run.pump();
+        heard.borrow().clone()
+    };
+
+    let silent: [Vec<bool>; 0] = [];
+    assert_eq!(hears(Some("a"), Some("b")), silent, "the same links");
+    assert_eq!(hears(Some("a"), Some("c")), [[true, false]], "a new target");
+    assert_eq!(hears(Some("a"), None), [[true]], "a link less");
+    assert_eq!(hears(None, Some("a")), [[false]], "the link on other words");
+}
+
 /// A paragraph's selection paints one box per selected line, behind the
 /// glyphs, and nothing for no range, an empty range, a range past the text
 /// or a transparent colour.
@@ -17038,6 +17085,10 @@ fn family_text_and_image() {
             (
                 "paragraph_cuts_its_runs_at_a_renamed_span",
                 harness_paragraph_cuts_its_runs_at_a_renamed_span,
+            ),
+            (
+                "paragraph_tells_which_links_show_whenever_its_links_change",
+                harness_paragraph_tells_which_links_show_whenever_its_links_change,
             ),
             (
                 "paragraph_paints_its_selection_behind_the_glyphs",

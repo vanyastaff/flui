@@ -1545,6 +1545,90 @@ pub(crate) fn a_link_the_layout_cut_takes_no_focus() {
     t.finish();
 }
 
+/// Which links a layout shows is each link's own, also when others join or
+/// leave the text: on one line that shows a word before the cut, the focus
+/// stays on a link that stays in sight, a link that comes into sight becomes
+/// a stop, and one that is cut stops being one.
+///
+/// Red-check: keep the paragraph's report by a link's place in the text (the
+/// focus leaves the link behind the new one), or let the paragraph report
+/// only when the flags differ from the last ones.
+pub(crate) fn a_link_is_a_stop_while_the_layout_shows_it() {
+    use flui_painting::typography::TextSpan;
+    use flui_widgets::SizedBox;
+
+    let opened = Rc::new(RefCell::new(Vec::new()));
+    // "terms", "help" and "more" fit the line; whatever follows the filler
+    // is cut.
+    let page = |names: &[&'static str], cut: Option<&'static str>| {
+        let linked = |name: &'static str| TextSpan::new(name).with_link(format!("app://{name}"));
+        let mut spans: Vec<TextSpan> = Vec::new();
+        for name in names {
+            spans.extend([linked(name), TextSpan::new(" ")]);
+        }
+        spans.push(TextSpan::new(
+            "and a long run of words that fills the line ",
+        ));
+        spans.push(match cut {
+            Some(name) => linked(name),
+            None => TextSpan::new("cut"),
+        });
+        let record = Rc::clone(&opened);
+        loose_space(
+            400.0,
+            SizedBox::new(200.0, 100.0).child(
+                Text::rich(TextSpan::with_children(spans))
+                    .max_lines(1)
+                    .on_link(move |_ctx, link| record.borrow_mut().push(link.to_string())),
+            ),
+        )
+    };
+    let mut t = Tester::mount(page(&["terms"], Some("cut")));
+    t.settle();
+    let opens = |t: &mut Tester, keys: &[&str]| {
+        opened.borrow_mut().clear();
+        t.press_keys(keys);
+        opened.borrow().clone()
+    };
+    assert_eq!(opens(&mut t, &["Tab", "Enter"]), ["app://terms"]);
+
+    t.replace_root(page(&["help", "terms"], Some("cut")));
+    t.settle();
+    assert_eq!(opens(&mut t, &["Enter"]), ["app://terms"], "in sight still");
+    assert_eq!(
+        opens(&mut t, &["Shift+Tab", "Enter"]),
+        ["app://help"],
+        "the new link in sight is a stop"
+    );
+    assert_eq!(
+        opens(&mut t, &["Tab", "Enter", "Tab", "Enter"]),
+        ["app://terms", "app://help"],
+        "the cut link is none"
+    );
+
+    // Neither change moves a glyph: the text is the same.
+    for cut in [None, Some("cut")] {
+        t.replace_root(page(&["help", "terms"], cut));
+        t.settle();
+        assert_eq!(
+            opens(&mut t, &["Tab", "Enter", "Tab", "Enter"]),
+            ["app://terms", "app://help"],
+            "the cut words are no stop, a link or not"
+        );
+    }
+
+    t.replace_root(page(&["cut", "terms"], None));
+    t.settle();
+    let mut stops = opens(&mut t, &["Tab", "Enter", "Tab", "Enter"]);
+    stops.sort();
+    assert_eq!(
+        stops,
+        ["app://cut", "app://terms"],
+        "a link that comes into sight is a stop"
+    );
+    t.finish();
+}
+
 /// A text whose links are `names`, each linking `app://<name>`, between
 /// single spaces.
 fn named_links(opened: &Rc<RefCell<Vec<String>>>, names: &[&str]) -> flui_widgets::LinkedText {

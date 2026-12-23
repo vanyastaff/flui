@@ -2051,8 +2051,8 @@ line of the link's glyphs, so a wrapped link gets a ring per line and the letter
 uncovered. The link nodes are focusable and focused with the link, and their `Focus` action
 requests assistive focus; the stops publish no semantics of their own. A link that
 `max_lines` or an ellipsis cut takes no focus: after each layout that changes it, the
-paragraph tells a `ShownLinksListener` which links have glyphs, and the paragraph's state
-rebuilds its stops.
+paragraph tells a `ShownLinksListener` which links have glyphs, the `LinkedText`'s state
+keeps the answer in each link's slot, and rebuilds the stops when one changed.
 
 **Why:** one paragraph stop roving between its links would need to re-run outer traversal
 at its first and last link (resolution stops at the nearest `Actions`) and map entry
@@ -2064,7 +2064,7 @@ before the focused one would move the focused node to another element. **Tests:*
 `assistive_technology_focuses_a_link`, `tab_to_a_link_below_the_view_scrolls_it_into_view`,
 `a_shadowed_link_takes_no_stop_and_a_textless_label_is_still_read`,
 `select_opens_a_link_and_space_activates_nothing_around_it`,
-`a_link_the_layout_cut_takes_no_focus`,
+`a_link_the_layout_cut_takes_no_focus`, `a_link_is_a_stop_while_the_layout_shows_it`,
 `links_keep_their_focus_when_links_before_them_change`,
 `a_press_spanning_a_rebuild_opens_the_link_it_began_on`,
 `unmounting_a_linked_paragraph_releases_its_links`.

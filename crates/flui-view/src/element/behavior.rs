@@ -142,9 +142,10 @@ fn armed_hook_failed(
 /// `create_and_init` runs `create_state` and then `init_state`.
 ///
 /// A panic in either is recorded as an `init_state` panic and resumed. The
-/// half-made state unwinds out of `create_and_init` and is dropped there, and
-/// the signals it created are released: before a state exists its element
-/// owns no other slot, so a retry starts from nothing.
+/// half-made state unwinds out of `create_and_init` and is dropped there, the
+/// signals it created are released and what it read is forgotten: before a
+/// state exists its element owns no other slot, so a retry starts from
+/// nothing.
 pub(super) fn first_state<V, A, S>(
     core: &ElementCore<V, A>,
     owner: &mut crate::ElementOwner<'_>,
@@ -157,10 +158,12 @@ where
 {
     let sink_start = lifecycle_sink_len(owner);
     let mut caught = FirstPanic::new();
-    let made = caught.contain(create_and_init);
-    mark_lifecycle_records(owner, sink_start);
-    if let Some(state) = made {
+    if let Some(state) = caught.contain(create_and_init) {
+        mark_lifecycle_records(owner, sink_start);
         return state;
+    }
+    if let (Some(handle), Some(start)) = (owner.build_view, sink_start) {
+        handle.dep_sink.borrow_mut().truncate(start);
     }
     if let Some(payload) = caught.held() {
         owner.record_armed_lifecycle_panic(
