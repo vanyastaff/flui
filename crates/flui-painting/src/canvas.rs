@@ -23,7 +23,7 @@ use smallvec::SmallVec;
 use flui_foundation::geometry::{Matrix4, Offset, Rect};
 
 use crate::display_list::{
-    DisplayList, DrawOp, Paint, PaintVerdict, Payload, PayloadId, TransformRefusal,
+    ClipBox, DisplayList, DrawOp, Paint, PaintVerdict, Payload, PayloadId, TransformRefusal,
 };
 use crate::paint::Shader;
 
@@ -72,6 +72,9 @@ pub struct Canvas {
     /// Why every op recorded under `transform` is refused, `None` when ops
     /// record: `TransformRefusal::of(&transform)`, set wherever `transform` is.
     pub(crate) transform_refusal: Option<TransformRefusal>,
+
+    /// The box the clips open now leave open, which cuts what each draw is said to reach.
+    pub(crate) clip: ClipBox,
 
     /// Save/restore stack (stores previous states).
     pub(crate) save_stack: Vec<CanvasState>,
@@ -187,6 +190,7 @@ impl Canvas {
             display_list: DisplayList::new(),
             transform: Matrix4::identity(),
             transform_refusal: None,
+            clip: ClipBox::default(),
             save_stack: Vec::new(),
             paint_pool: SmallVec::new(),
             last_paint_index: 0,
@@ -206,10 +210,13 @@ impl Canvas {
     pub(crate) fn record(&mut self, op: DrawOp) {
         let pool = &self.paint_pool;
         let last_index = self.last_paint_index;
-        self.display_list
-            .record(&self.transform, self.transform_refusal, op, |paint| {
-                pooled_paint_verdict(pool, last_index, paint)
-            });
+        self.display_list.record(
+            &self.transform,
+            self.transform_refusal,
+            &mut self.clip,
+            op,
+            |paint| pooled_paint_verdict(pool, last_index, paint),
+        );
     }
 
     /// Records the op `op` builds around the id of `payload`, which the list
@@ -224,6 +231,7 @@ impl Canvas {
         self.display_list.record_with(
             &self.transform,
             self.transform_refusal,
+            &mut self.clip,
             payload,
             op,
             |paint| pooled_paint_verdict(pool, last_index, paint),
@@ -335,6 +343,7 @@ impl Canvas {
         self.transform = Matrix4::identity();
         self.transform_refusal = None;
         self.mode = Mode::Draws;
+        self.clip = ClipBox::default();
         self.moves_with_start.set(false);
         self.drawn_blind.set(false);
         self.count_in_doubt = false;
@@ -460,6 +469,7 @@ impl Canvas {
         self.transform = Matrix4::identity();
         self.transform_refusal = None;
         self.mode = Mode::Draws;
+        self.clip = ClipBox::default();
         self.moves_with_start.set(false);
         self.drawn_blind.set(false);
         self.count_in_doubt = false;

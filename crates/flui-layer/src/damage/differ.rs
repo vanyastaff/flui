@@ -13,6 +13,7 @@ use flui_painting::paint::ImageFilter;
 
 use super::DamageMode;
 use super::closure::{Closure, Closures, close_over, filter_closure, is_projective};
+use crate::scene::ToSurface;
 use crate::{
     ContentToken, DamageRect, DamageRegion, FullReason, Layer, Region, ResyncReason, StampedTree,
     resolve_follower_transform,
@@ -456,9 +457,7 @@ impl Frame {
                 _ => None,
             };
             if let (Some(extent), Some(filter)) = (extent, ctx.filter) {
-                let input = extent
-                    .transformed(&ctx.transform)
-                    .covering_rect()
+                let input = landed(extent, &ctx.transform)
                     .filter(Rect::is_finite)
                     .unwrap_or(full);
                 filters[filter].input = Some(join(filters[filter].input, input));
@@ -674,6 +673,19 @@ fn materialize_into(
     start..out.len()
 }
 
+/// The rect of the surface `extent` reaches under `transform`, the pixels that show the cut it may
+/// be at an edge of included. `None` where it bounds none.
+fn landed(extent: DamageExtent, transform: &Matrix4) -> Option<Rect<f64>> {
+    let extent = match extent {
+        DamageExtent::Bounded { rect, spread } => DamageExtent::Bounded {
+            rect: ToSurface::of(transform).reached(rect),
+            spread,
+        },
+        DamageExtent::Unbounded => extent,
+    };
+    extent.transformed(transform).covering_rect()
+}
+
 /// `extent` in surface pixels under `ctx`, clipped to the surface and, when
 /// `clipped`, to the clips above it; `None` when nothing of it is on the
 /// surface.
@@ -686,10 +698,7 @@ fn place(extent: DamageExtent, ctx: &Ctx, full: Rect<f64>, clipped: bool) -> Opt
         (Reach::Exact, DamageExtent::Bounded { .. }) => {
             // The walk marked a projective transform `Within` above, so the
             // mapped extent is bounded here.
-            let mapped = extent
-                .transformed(&ctx.transform)
-                .covering_rect()
-                .unwrap_or(full);
+            let mapped = landed(extent, &ctx.transform).unwrap_or(full);
             // A non-finite transform maps to nothing measurable; the whole
             // surface is the only answer that cannot fall short.
             if mapped.is_finite() {

@@ -61,6 +61,19 @@ that only draws changes no replay state and is appended as it stands (`DrawOp::s
 An empty run records nothing. The engine's
 `inline_picture_replay_owns_its_root_clips` pins this through readback.
 
+`DisplayList::damage_extent` is how far a list can change pixels: the ink of each draw, cut by the
+clips open where it was recorded. The canvas carries a box around what they leave open
+(`display_list/clip_box.rs`, saved and restored with the transform); an `Intersect` clip and a
+layer's bounds narrow it to their own box, a `Difference` clip leaves it, since a box cannot say
+what a hole takes, and a refused clip empties it. A draw that lies in the box keeps its extent, one
+that leaves it is cut, and one without a bound (a colour fill) takes the box. Two shapes that do
+not touch can still share a pixel, whose size only the transforms outside the list tell, so ink
+beside its clip counts as a strip of the clip along the nearest edge
+(`a_pixel_shared_by_ink_and_clip_is_in_the_extent`). A blurred draw is not cut: it keeps its extent
+where its shape lies in the box and the blur reaches less than the box has, and takes the box
+otherwise, since a shear outside the list may bring the blur of what is cut off into the clip.
+`bounds()`, the box layout reads, is not cut.
+
 A `MeasuringCanvas` lends its painter a `Canvas` (`start_at`) and answers only what it learned of the
 recording (`take`), for the paint walk's measure of a subtree a clip hides
 ([ADR-0490](../../docs/adr/ADR-0490-a-paint-draws-the-subtrees-its-clips-show-and-measures-the-ones-they-hide.md) §4).
@@ -274,7 +287,7 @@ span paints with. `TextStyle::layout_affecting_eq` and
 field is classified as shaping or not before it compiles;
 `every_style_and_span_field_is_classified_by_what_the_shaped_paragraph_holds` checks
 each classification against the shaped paragraph. A `ShapedParagraph` names no
-shaper: its text, size, baselines and ink bounds, a face table of
+shaper: its text, size, line count and ink bounds, a face table of
 `FontBlob`s (the font bytes and the blob id keys name them by), and runs of
 glyph ids and logical positions with each run's face, size, variation
 coordinates, synthesis and colour (decision 18). Truncation keeps the lines
@@ -1213,7 +1226,7 @@ travel raw and are interned by the raster side's registry
 (`FontRegistry::prepare_run`), whose `VariationId`s mean nothing to another
 registry. Native line alignment places each line within the allocated box;
 explicit direction resolves Start/End while center/right/justify retain their
-own placement rules. The paragraph's tables (lines, faces, runs, glyphs,
+own placement rules. The paragraph's tables (faces, runs, glyphs,
 coordinates, spans) are `SmallVec`s whose inline capacities fit a short
 one-line label in the bytes the boxed slices took, so painting such a label
 allocates its text and the `Arc` and nothing else; a larger table spills to

@@ -206,6 +206,8 @@ pub(crate) struct Strip {
     pub(crate) anchored: bool,
     /// Whether the paint fills the whole canvas instead of its rect.
     pub(crate) flood: bool,
+    /// Whether it clips what it draws to its own box.
+    pub(crate) clipped: bool,
     /// Whether the paint panics.
     pub(crate) fails: bool,
     /// Whether the strip rises by 30 px for each unit of the pixel ratio above 1.
@@ -246,6 +248,10 @@ impl RenderBox for Strip {
         } else {
             self.rise
         } + (ctx.size().height - STRIP_HEIGHT);
+        if self.clipped {
+            ctx.canvas()
+                .clip_rect(Rect::from_ltrb(0.0, 0.0, 100.0, STRIP_HEIGHT));
+        }
         if self.flood {
             ctx.canvas().draw_paint(&paint);
         } else {
@@ -281,6 +287,7 @@ impl Strips {
             unplaced: false,
             anchored: false,
             flood: false,
+            clipped: false,
             fails: false,
             by_ratio: false,
         })
@@ -1053,6 +1060,7 @@ fn nested_with(outer: Window, inner: Window, strip: impl Fn(usize, TreeNode) -> 
         unplaced: false,
         anchored: false,
         flood: false,
+        clipped: false,
         fails: false,
         by_ratio: false,
     }));
@@ -1355,6 +1363,37 @@ pub(crate) fn a_hidden_child_the_scene_reads_besides_its_pixels_stays_in_it() {
         stage.frame(),
         flooded,
         "clean, strip 3 is not skipped by the reach it had as a rect",
+    );
+}
+
+/// A strip that fills a clip of its own reaches its box and no farther, so the window's clip
+/// leaves it out as it leaves out one that draws a rect there, painted before or measured.
+///
+/// Fails against a reach that asks the list no clip: a fill then reaches everywhere, and the
+/// strip stays in every frame.
+pub(crate) fn a_strip_that_fills_a_clip_of_its_own_is_left_out() {
+    let mut stage = Stage::plain(Window::new());
+    let fills = |stage: &mut Stage, index: usize| {
+        update_render_object::<Strip>(&mut stage.owner, stage.strips[index], |strip| {
+            strip.flood = true;
+            strip.clipped = true;
+            RenderUpdateImpact::PAINT
+        });
+    };
+    let shown = [strip_at(0, 0.0), strip_at(1, 0.0), strip_at(2, 0.0)];
+    fills(&mut stage, 3);
+    assert_eq!(stage.frame(), shown, "first painted out of the window");
+    fills(&mut stage, 1);
+    assert_eq!(
+        stage.frame(),
+        [shown[0], FLOOD, shown[2]],
+        "in the window it stands in its place"
+    );
+    stage.update_window(|window| window.scroll = 45.0);
+    assert_eq!(
+        stage.frame(),
+        [strip_at(2, 45.0), FLOOD, strip_at(4, 45.0)],
+        "scrolled, one strip that fills its clip leaves and the other comes"
     );
 }
 
@@ -1787,6 +1826,7 @@ fn loose_strip() -> TreeNode {
         unplaced: false,
         anchored: false,
         flood: false,
+        clipped: false,
         fails: false,
         by_ratio: false,
     })

@@ -46,6 +46,8 @@ const SCALES: [f64; 4] = [0.0, 0.5, 1.0, 2.0];
 enum Kind {
     /// A leaf that draws a rect from `rise` px above its box.
     Strip { rise: f64 },
+    /// A leaf that clips to its box and fills whatever the clip leaves it.
+    Fill,
     /// A repaint boundary of one child.
     Boundary,
     /// An opacity of one child; at 0 it paints none.
@@ -85,6 +87,7 @@ fn strip(rise: f64) -> Strip {
         sunk: 0.0,
         anchored: false,
         flood: false,
+        clipped: false,
         fails: false,
         by_ratio: false,
     }
@@ -135,6 +138,7 @@ impl Model {
     fn subtree(&mut self, depth: usize) -> usize {
         let roll = if depth == 0 { 0 } else { self.rng.next(9) };
         let (kind, children) = match roll {
+            0 | 1 if self.rng.next(4) == 0 => (Kind::Fill, 0),
             0 | 1 => {
                 let rise = self.one_of(RISES);
                 (Kind::Strip { rise }, 0)
@@ -169,6 +173,11 @@ impl Model {
     fn spec(&self, item: usize, labels: &[&'static str]) -> TreeNode {
         let node = match &self.items[item].kind {
             Kind::Strip { rise } => box_node(strip(*rise)),
+            Kind::Fill => box_node(Strip {
+                flood: true,
+                clipped: true,
+                ..strip(0.0)
+            }),
             Kind::Boundary => box_node(RenderRepaintBoundary::new()),
             Kind::Opacity { alpha } => box_node(RenderOpacity::new(*alpha)),
             Kind::Scaled { scale } => box_node(RenderTransform::new(scaling(*scale))),

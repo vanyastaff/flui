@@ -16,6 +16,7 @@
 
 use std::hash::{Hash, Hasher};
 use std::mem;
+use std::sync::Arc;
 
 use flui_foundation::geometry::{Matrix4, Offset, Point, RRect, RSuperellipse, Radius, Rect, Size};
 use rustc_hash::FxHasher;
@@ -55,7 +56,9 @@ impl DisplayList {
     /// answers for certain where a hash answers almost surely. An image and a
     /// 3D mesh are compared by the allocations that hold their pixels or
     /// geometry, which never change once built: two decodings of one file, or
-    /// two meshes built from the same vertices, read apart.
+    /// two meshes built from the same vertices, read apart. A shaped paragraph that both lists
+    /// draw from one allocation is its own equal, and none of its glyphs are read; one shaped
+    /// twice is compared by its values.
     /// A path that is still the shape it was constructed as (a rectangle, an
     /// oval, a rounded rectangle) is compared by that shape and the offset it
     /// was moved by, and builds no curves. A shape moved after it was
@@ -75,16 +78,49 @@ impl DisplayList {
             values.0.reserve(FIRST_VALUE_BYTES);
         }
         self.iter().zip(other).all(|(command, theirs)| {
+            // Where a command stands and what kind it is tell most changed ones apart, before
+            // any value it holds is read.
+            if !same_bits(command.transform, theirs.transform)
+                || mem::discriminant(command.op) != mem::discriminant(theirs.op)
+            {
+                return false;
+            }
+            let shared = shared_paragraph(command.op, theirs.op);
             values.0.clear();
-            Fingerprint(Values(&mut values.0)).command(command);
+            Fingerprint(Values {
+                written: &mut values.0,
+                shared,
+            })
+            .drawn(command);
             let mut against = Fingerprint(Against {
                 expected: &values.0,
                 same: true,
+                shared,
             });
-            against.command(theirs);
+            against.drawn(theirs);
             against.0.same && against.0.expected.is_empty()
         })
     }
+}
+
+/// Whether two transforms hold the same values bit for bit.
+fn same_bits(a: &Matrix4, b: &Matrix4) -> bool {
+    std::iter::zip(&a.m, &b.m).all(|(a, b)| a.to_bits() == b.to_bits())
+}
+
+/// The paragraph both ops draw, where they hold one allocation of it: a paragraph never changes
+/// once shaped, so it is its own equal, whatever it holds.
+fn shared_paragraph<'a>(a: &'a DrawOp, b: &'a DrawOp) -> Option<&'a ShapedParagraph> {
+    fn drawn(op: &DrawOp) -> Option<&Arc<ShapedParagraph>> {
+        match op {
+            DrawOp::Paragraph { paragraph, .. } | DrawOp::ParagraphShadow { paragraph, .. } => {
+                Some(paragraph)
+            }
+            _ => None,
+        }
+    }
+    let (ours, theirs) = drawn(a).zip(drawn(b))?;
+    Arc::ptr_eq(ours, theirs).then_some(&**ours)
 }
 
 /// The room [`CommandValues`] starts with: the values of a command that holds
@@ -117,6 +153,12 @@ pub(crate) trait Sink: Hasher {
     /// that shape. A hash feeds the pixels, the mesh's content hash and the
     /// curves, so it reads the same in the next run of the program.
     const COMPARES: bool;
+
+    /// Whether a paragraph is one allocation that both commands of a comparison draw, which
+    /// then says nothing of how they differ and is not fed. A hash reads every paragraph.
+    fn shares(&self, _paragraph: &ShapedParagraph) -> bool {
+        false
+    }
 }
 
 impl Sink for FxHasher {
@@ -124,11 +166,15 @@ impl Sink for FxHasher {
 }
 
 /// The values of one command, written into the room a comparison was lent.
-struct Values<'a>(&'a mut Vec<u8>);
+struct Values<'a> {
+    written: &'a mut Vec<u8>,
+    /// The paragraph the other command draws too.
+    shared: Option<&'a ShapedParagraph>,
+}
 
 impl Hasher for Values<'_> {
     fn write(&mut self, bytes: &[u8]) {
-        self.0.extend_from_slice(bytes);
+        self.written.extend_from_slice(bytes);
     }
 
     /// Nothing reads a hash of the kept values.
@@ -139,6 +185,11 @@ impl Hasher for Values<'_> {
 
 impl Sink for Values<'_> {
     const COMPARES: bool = true;
+
+    fn shares(&self, paragraph: &ShapedParagraph) -> bool {
+        self.shared
+            .is_some_and(|shared| std::ptr::eq(shared, paragraph))
+    }
 }
 
 /// The values of one command read against the kept values of another:
@@ -146,6 +197,8 @@ impl Sink for Values<'_> {
 struct Against<'a> {
     expected: &'a [u8],
     same: bool,
+    /// The paragraph the other command draws too.
+    shared: Option<&'a ShapedParagraph>,
 }
 
 impl Hasher for Against<'_> {
@@ -164,6 +217,11 @@ impl Hasher for Against<'_> {
 
 impl Sink for Against<'_> {
     const COMPARES: bool = true;
+
+    fn shares(&self, paragraph: &ShapedParagraph) -> bool {
+        self.shared
+            .is_some_and(|shared| std::ptr::eq(shared, paragraph))
+    }
 }
 
 /// The sink a fingerprint is taken with, and how each value feeds it.
@@ -173,6 +231,11 @@ impl<S: Sink> Fingerprint<S> {
     /// One command: its transform, its op and the payload the op names.
     fn command(&mut self, command: DrawCommand<'_>) {
         self.matrix(command.transform);
+        self.drawn(command);
+    }
+
+    /// What a command draws, wherever it stands: its op and the payload the op names.
+    fn drawn(&mut self, command: DrawCommand<'_>) {
         self.op(command.op);
         match command.op.payload_index() {
             Some(index) => {
@@ -530,12 +593,12 @@ impl<S: Sink> Fingerprint<S> {
     }
 
     fn paragraph(&mut self, paragraph: &ShapedParagraph) {
+        if self.0.shares(paragraph) {
+            return;
+        }
         self.bytes(paragraph.text.as_bytes());
         self.size(paragraph.size);
-        self.len(paragraph.baselines.len());
-        for &baseline in &paragraph.baselines {
-            self.f32(baseline);
-        }
+        self.len(paragraph.lines);
         self.len(paragraph.faces.len());
         for face in &paragraph.faces {
             // By key, as the glyph caches read a face: hashing its bytes would

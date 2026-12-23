@@ -274,12 +274,12 @@ though its box does not, a shadow at the viewport's edge) therefore finds the fl
 so that paint compares every run with the previous content's and keeps none by flags (ADR-0304 §2).
 
 Some subtrees only a paint can bound: one that holds a repaint boundary, a node whose paint panics or
-one that reads back what it drew, one that is `Pinned`, one that is `Unbounded` (it fills its clip, or
-draws under a transform), one whose reach is past what §3 keeps. A measure stops at a repaint boundary, at a
-run its painter read back and at a scope the scene reads; it reads on past a transform, since a clip of the
-subtree's own around it may still bound the whole, and past a child only a paint bounds, since the paint then
-reads what was learned of the others. The walk answers a `Walked`, and one slot a child (`ReachCache`) keeps
-what of it holds for the next walk:
+one that reads back what it drew, one that is `Pinned`, one that is `Unbounded` (it fills the clips
+around it, or draws under a transform), one whose reach is past what §3 keeps. A measure stops at a
+repaint boundary, at a run its painter read back and at a scope the scene reads; it reads on past a
+transform, since a clip of the subtree's own around it may still bound the whole, and past a child
+only a paint bounds, since the paint then reads what was learned of the others. The walk answers a
+`Walked`, and one slot a child (`ReachCache`) keeps what of it holds for the next walk:
 
 ```rust
 struct Walked {

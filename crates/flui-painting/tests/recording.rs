@@ -2261,6 +2261,70 @@ pub(crate) fn a_comparison_allocates_only_for_the_room_its_values_take() {
     );
 }
 
+/// A comparison reads nothing of a paragraph both lists draw from one allocation, and nothing
+/// of one that only moved: neither outgrows the room of a short command, as the values of a
+/// long text do. Lists that draw equal paragraphs of their own are compared by their values.
+///
+/// Fails against a comparison that writes a command's values before it compares any of them.
+pub(crate) fn a_comparison_reads_no_paragraph_both_lists_draw() {
+    use flui_foundation::TextDirection;
+    use flui_painting::typography::TextSpan;
+    use flui_painting::{CommandValues, DisplayList, FontCollection, TextContext, TextPainter};
+
+    let mut painter = TextPainter::new()
+        .with_text(TextSpan::new("a page of text ".repeat(200)))
+        .with_text_direction(TextDirection::Ltr);
+    painter
+        .layout(&mut TextContext::new(&FontCollection::new()), 0.0, 400.0)
+        .expect("valid fixture lays out");
+    let page = flui_painting::testing::record(|canvas| painter.paint(canvas, Offset::ZERO));
+    let shaped = page
+        .iter()
+        .find_map(|command| match command.op {
+            DrawOp::Paragraph { paragraph, .. } => Some(Arc::clone(paragraph)),
+            _ => None,
+        })
+        .expect("a paragraph is drawn");
+    let reshaped = Arc::new(flui_painting::ShapedParagraph::clone(&shaped));
+    let draw = |paragraph: &Arc<flui_painting::ShapedParagraph>, down: f64, color: Color| {
+        flui_painting::testing::record(|canvas| {
+            canvas.translate(0.0, down);
+            canvas.draw_paragraph(paragraph, Offset::ZERO, color);
+        })
+    };
+    let compare = |list: &DisplayList, other: &DisplayList| {
+        let mut values = CommandValues::default();
+        crate::foreign_image::allocations_during(|| list.draws_as(other, &mut values))
+    };
+    let list = draw(&shaped, 5.0, Color::BLACK);
+    for (name, other, answer) in [
+        ("the same", draw(&shaped, 5.0, Color::BLACK), (1, true)),
+        ("moved", draw(&shaped, 6.0, Color::BLACK), (1, false)),
+        (
+            "in another colour",
+            draw(&shaped, 5.0, Color::RED),
+            (1, false),
+        ),
+        (
+            "shaped anew and moved",
+            draw(&reshaped, 6.0, Color::BLACK),
+            (1, false),
+        ),
+    ] {
+        assert_eq!(
+            compare(&list, &other),
+            answer,
+            "{name}: the room of a command"
+        );
+    }
+    let (blocks, same) = compare(&list, &draw(&reshaped, 5.0, Color::BLACK));
+    assert!(same, "an equal paragraph of its own draws alike");
+    assert!(
+        blocks > 1,
+        "whose values outgrow that room: the text is long"
+    );
+}
+
 /// Counts the spans and events a subscriber at the default `info` filter
 /// would hear.
 struct InfoCounter {

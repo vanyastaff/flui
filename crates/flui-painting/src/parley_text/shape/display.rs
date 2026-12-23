@@ -11,8 +11,7 @@ use smallvec::SmallVec;
 use super::{ParagraphLayout, SpanBrush, SpanSourceMap};
 use crate::display_list::{FontBlob, FontFace, RunData, ShapedGlyph, ShapedParagraph};
 use crate::display_list::{
-    INLINE_COORDS, INLINE_FACES, INLINE_GLYPHS, INLINE_LINES, INLINE_RUNS, INLINE_SPANS,
-    SpanDescription,
+    INLINE_COORDS, INLINE_FACES, INLINE_GLYPHS, INLINE_RUNS, INLINE_SPANS, SpanDescription,
 };
 use crate::glyphs::{FaceKey, Synthesis};
 use crate::parley_text::line_ends::{LineEnds, ROUNDED};
@@ -110,7 +109,6 @@ impl ParagraphLayout {
         let mut glyphs: SmallVec<[ShapedGlyph; INLINE_GLYPHS]> =
             SmallVec::with_capacity(glyph_count);
         let mut coords: SmallVec<[i16; INLINE_COORDS]> = SmallVec::new();
-        let mut baselines: SmallVec<[f32; INLINE_LINES]> = SmallVec::with_capacity(self.kept());
         let mut ink = InkBounds::default();
         // For `casts`: the line item the glyph runs come from, the byte its
         // clusters start at for each of its glyphs in glyph order, and how
@@ -119,8 +117,6 @@ impl ParagraphLayout {
         let mut starts: Vec<usize> = Vec::new();
         let mut taken = 0_usize;
         for (line_index, line) in self.layout().lines().take(self.kept()).enumerate() {
-            let line_metrics = line.metrics();
-            baselines.push(line_metrics.baseline);
             for line_item in line.items() {
                 let PositionedLayoutItem::GlyphRun(glyph_run) = line_item else {
                     continue;
@@ -209,7 +205,7 @@ impl ParagraphLayout {
         ShapedParagraph {
             text: Arc::clone(&self.shaping.text),
             size: self.painted_size(),
-            baselines,
+            lines: self.kept(),
             ink: ink.map(InkBox::rect),
             faces,
             runs,

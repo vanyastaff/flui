@@ -316,6 +316,8 @@ fn an_svg_glyph_converts_within_its_budget() {
 }
 #[path = "support/cases.rs"]
 mod cases;
+#[path = "clipped_extent.rs"]
+mod clipped_extent;
 #[path = "color_blend.rs"]
 mod color_blend;
 #[path = "color_property.rs"]
@@ -1154,6 +1156,10 @@ fn recording_contract() {
                 recording::a_comparison_allocates_only_for_the_room_its_values_take,
             ),
             (
+                "a_comparison_reads_no_paragraph_both_lists_draw",
+                recording::a_comparison_reads_no_paragraph_both_lists_draw,
+            ),
+            (
                 "a_finished_display_list_is_sendable_to_another_thread",
                 recording::a_finished_display_list_is_sendable_to_another_thread,
             ),
@@ -1299,6 +1305,48 @@ fn damage_extent_contract() {
             (
                 "transparent_black_predicates",
                 damage_extent::transparent_black_predicates,
+            ),
+        ],
+    );
+}
+
+/// What a recording's own clips cut of its damage extent.
+#[test]
+fn clipped_extent_contract() {
+    run_cases(
+        "clipped_extent",
+        &[
+            (
+                "a_clip_cuts_how_far_a_draw_reaches",
+                clipped_extent::a_clip_cuts_how_far_a_draw_reaches,
+            ),
+            (
+                "a_clip_cuts_only_what_is_drawn_under_it",
+                clipped_extent::a_clip_cuts_only_what_is_drawn_under_it,
+            ),
+            (
+                "a_refused_clip_leaves_nothing_to_reach",
+                clipped_extent::a_refused_clip_leaves_nothing_to_reach,
+            ),
+            (
+                "a_clip_cuts_the_volatile_extent",
+                clipped_extent::a_clip_cuts_the_volatile_extent,
+            ),
+            (
+                "a_pixel_shared_by_ink_and_clip_is_in_the_extent",
+                clipped_extent::a_pixel_shared_by_ink_and_clip_is_in_the_extent,
+            ),
+            (
+                "ink_beside_a_clip_reaches_a_strip_of_it",
+                clipped_extent::ink_beside_a_clip_reaches_a_strip_of_it,
+            ),
+            (
+                "a_blurred_draw_reaches_no_more_than_its_clip",
+                clipped_extent::a_blurred_draw_reaches_no_more_than_its_clip,
+            ),
+            (
+                "a_measure_cuts_as_a_recording_does",
+                clipped_extent::a_measure_cuts_as_a_recording_does,
             ),
         ],
     );

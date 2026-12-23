@@ -1,6 +1,6 @@
 //! Canvas state stack: save/restore and the save_layer family.
 //!
-//! A saved state is the transform and
+//! A saved state is the transform, the box its clips leave open and
 //! whether the save opened a layer (so `restore` emits the matching
 //! `RestoreLayer`). `restore()` on an empty save stack is a silent no-op
 //! in release builds.
@@ -9,7 +9,7 @@ use crate::{paint::BlendMode, styling::Color};
 use flui_foundation::geometry::{Matrix4, Rect};
 
 use super::Canvas;
-use crate::display_list::{DrawOp, Paint, TransformRefusal};
+use crate::display_list::{ClipBox, DrawOp, Paint, TransformRefusal};
 
 /// Saved canvas state (for save/restore).
 #[derive(Debug)]
@@ -18,6 +18,8 @@ pub(crate) struct CanvasState {
     pub(crate) transform: Matrix4,
     /// Saved refusal `transform` imposes, restored with it.
     pub(crate) transform_refusal: Option<TransformRefusal>,
+    /// Saved clip box, restored with it.
+    pub(crate) clip: ClipBox,
     /// Whether this save created a layer (for save_layer).
     pub(crate) is_layer: bool,
 }
@@ -35,6 +37,7 @@ impl Canvas {
         self.save_stack.push(CanvasState {
             transform: self.transform,
             transform_refusal: self.transform_refusal,
+            clip: self.clip,
             is_layer: false,
         });
         // The backend needs the scope marker too, not just this stack: a clip
@@ -65,6 +68,7 @@ impl Canvas {
 
             self.transform = state.transform;
             self.transform_refusal = state.transform_refusal;
+            self.clip = state.clip;
         }
     }
 
@@ -133,6 +137,7 @@ impl Canvas {
         self.save_stack.push(CanvasState {
             transform: self.transform,
             transform_refusal: self.transform_refusal,
+            clip: self.clip,
             is_layer: true,
         });
 

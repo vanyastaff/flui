@@ -17,6 +17,7 @@ use flui_foundation::inspect::{Fields, Inspect, Unit};
 
 mod blur;
 mod box_shadow;
+mod clip_box;
 mod command;
 mod command_ops;
 pub(crate) mod fingerprint;
@@ -26,6 +27,7 @@ mod payload;
 
 pub use blur::BlurSigma;
 pub use box_shadow::BoxShadowSide;
+pub(crate) use clip_box::ClipBox;
 pub use command::{DrawCommand, DrawCommandBuf, DrawOp};
 pub use command_ops::DamageExtent;
 pub(crate) use command_ops::{paragraph_box, paragraph_extent, paragraph_shadow_extent};
@@ -35,9 +37,7 @@ pub(crate) use finite::{PaintVerdict, TransformRefusal};
 use finite::{RefusalReason, Replacement, payload_finite};
 pub use paragraph::{FontBlob, FontFace, GridPlacement, ShapedGlyph, ShapedParagraph, ShapedRun};
 pub(crate) use paragraph::{GenericFamily, RunData, ShapedFamily, SpanDescription};
-pub(crate) use paragraph::{
-    INLINE_COORDS, INLINE_FACES, INLINE_GLYPHS, INLINE_LINES, INLINE_RUNS, INLINE_SPANS,
-};
+pub(crate) use paragraph::{INLINE_COORDS, INLINE_FACES, INLINE_GLYPHS, INLINE_RUNS, INLINE_SPANS};
 use payload::StoredPayload;
 pub use payload::{
     ImageNineSlicePlacement, ImageRegionPlacement, NestedRRects, Payload, PayloadId,
@@ -155,7 +155,7 @@ pub struct DisplayList {
 
 /// Folds one command's bounds into an accumulating union: the one place that
 /// decides whether a rect *seeds* the union or *joins* it, shared by
-/// [`DisplayList::push`] and [`DisplayList::append`].
+/// [`DisplayList::account`], [`DisplayList::note`] and [`DisplayList::append`].
 fn accumulate_bounds(acc: &mut Option<Rect<f64>>, cmd_bounds: Rect<f64>) {
     *acc = Some(match *acc {
         Some(current) => current.union(&cmd_bounds),
@@ -323,9 +323,17 @@ impl DisplayList {
     /// contributes its glyph overflow as well as its laid-out box, a shadow
     /// its blur, a stroke its joins, and a full-canvas fill (`drawColor`,
     /// `drawPaint`, an unbounded save-layer) makes the extent
-    /// [`DamageExtent::Unbounded`]. Clips are ignored, which only ever makes
-    /// the answer larger. This is what a damage region is built from: a rect
-    /// that misses a pixel the list changed leaves that pixel stale.
+    /// [`DamageExtent::Unbounded`]. What the list's own clips keep from
+    /// showing is cut: a draw under a clip reaches no farther than the box
+    /// around it, a full-canvas fill included. This is what a damage region
+    /// is built from: a rect that misses a pixel the list changed leaves that
+    /// pixel stale.
+    ///
+    /// A cut extent is what a draw and its clips share, or a strip of the clip where they
+    /// share nothing, so it meets every pixel that touches both while the pixels stand
+    /// upright in the list's space. One that a transform outside the list turns touches the
+    /// two beside it: a reader under such a transform takes the extent grown by
+    /// [`Matrix4::pixel_reach`] of it.
     #[must_use]
     pub fn damage_extent(&self) -> Option<DamageExtent> {
         self.damage
@@ -382,10 +390,11 @@ impl DisplayList {
         &mut self,
         ctm: &Matrix4,
         transform_refusal: Option<TransformRefusal>,
+        clip: &mut ClipBox,
         op: DrawOp,
         verdict: impl Fn(&Arc<Paint>) -> PaintVerdict,
     ) {
-        self.record_parts(ctm, transform_refusal, op, None, verdict);
+        self.record_parts(ctm, transform_refusal, clip, op, None, verdict);
     }
 
     /// Records the op `op` builds around `payload`'s id under `ctm`, as
@@ -396,6 +405,7 @@ impl DisplayList {
         &mut self,
         ctm: &Matrix4,
         transform_refusal: Option<TransformRefusal>,
+        clip: &mut ClipBox,
         payload: T,
         op: impl FnOnce(PayloadId<T>) -> DrawOp,
         verdict: impl Fn(&Arc<Paint>) -> PaintVerdict,
@@ -405,11 +415,11 @@ impl DisplayList {
             // The stored entry passed the finite check when its op was kept.
             Some(last) if last.known_equal(&stored) => {
                 let op = op(PayloadId::at(self.payloads.len() - 1));
-                self.record_parts(ctm, transform_refusal, op, None, verdict);
+                self.record_parts(ctm, transform_refusal, clip, op, None, verdict);
             }
             _ => {
                 let op = op(PayloadId::at(self.payloads.len()));
-                self.record_parts(ctm, transform_refusal, op, Some(stored), verdict);
+                self.record_parts(ctm, transform_refusal, clip, op, Some(stored), verdict);
             }
         }
     }
@@ -420,6 +430,7 @@ impl DisplayList {
         &mut self,
         ctm: &Matrix4,
         transform_refusal: Option<TransformRefusal>,
+        clip: &mut ClipBox,
         op: DrawOp,
         payload: Option<StoredPayload>,
         verdict: impl Fn(&Arc<Paint>) -> PaintVerdict,
@@ -442,6 +453,7 @@ impl DisplayList {
                 self.refused.count_dropped_mask_filter();
             }
             self.payloads.extend(payload);
+            self.account(ctm, clip, &op);
             self.push(ctm, op);
             return;
         };
@@ -458,18 +470,28 @@ impl DisplayList {
             Replacement::Omitted => self.refused.count(reason),
             Replacement::Replaced(op) => {
                 self.refused.count(reason);
+                self.account(transform, clip, &op);
                 self.push(transform, op);
             }
             Replacement::Marker(op) => self.push(transform, op),
         }
     }
 
-    /// Counts a draw that records no command under `ctm`, which is finite: its `bounds` and its
-    /// `extent`, both in its own space, are what recording the draw would have added to
-    /// [`bounds`](Self::bounds) and [`damage_extent`](Self::damage_extent).
-    pub(crate) fn note(&mut self, ctm: &Matrix4, bounds: Rect<f64>, extent: DamageExtent) {
+    /// Counts a draw that records no command under `ctm`, which is finite, and `clip`, the box the
+    /// open clips leave open: its `bounds` and its `extent`, both in its own space, are what
+    /// recording the draw would have added to [`bounds`](Self::bounds) and
+    /// [`damage_extent`](Self::damage_extent).
+    pub(crate) fn note(
+        &mut self,
+        ctm: &Matrix4,
+        clip: ClipBox,
+        bounds: Rect<f64>,
+        extent: DamageExtent,
+    ) {
         accumulate_bounds(&mut self.bounds, ctm.transform_rect(&bounds));
-        accumulate_damage(&mut self.damage, extent.transformed(ctm));
+        if let Some(extent) = clip.cut(extent.transformed(ctm)) {
+            accumulate_damage(&mut self.damage, extent);
+        }
     }
 
     /// Counts a draw refused before constructing its op (for instance, a shadow
@@ -478,6 +500,34 @@ impl DisplayList {
     pub(crate) fn refuse_non_finite_draw(&mut self, transform_refusal: Option<TransformRefusal>) {
         self.refused
             .count(transform_refusal.map_or(RefusalReason::Geometry, TransformRefusal::reason));
+    }
+
+    /// Folds `op`, recorded under `ctm` and `clip`, into the cached bounds and extents, and
+    /// has `clip` follow it. The op's payload, when it names one, is stored.
+    fn account(&mut self, ctm: &Matrix4, clip: &mut ClipBox, op: &DrawOp) {
+        let command = DrawCommand {
+            transform: ctm,
+            op,
+            payloads: &self.payloads,
+        };
+        if let Some(bounds) = command.bounds() {
+            accumulate_bounds(&mut self.bounds, bounds);
+        }
+        if let Some(extent) = command.damage_extent().and_then(|extent| clip.cut(extent)) {
+            accumulate_damage(&mut self.damage, extent);
+            let has_volatile_tex = match command.op {
+                DrawOp::Texture { .. } => true,
+                DrawOp::Spatial { spatial, .. } => match command.payload(*spatial) {
+                    payload::SpatialPlacement::Scene3d(scene) => scene.has_texture(),
+                    payload::SpatialPlacement::CardScene3d(group) => group.has_texture(),
+                },
+                _ => false,
+            };
+            if has_volatile_tex {
+                accumulate_damage(&mut self.volatile, extent);
+            }
+        }
+        clip.follow(command);
     }
 
     /// Stores `op` under `ctm`, which is finite: the identity takes no
@@ -492,16 +542,6 @@ impl DisplayList {
             }
             TransformId(NonZeroUsize::new(self.transforms.len()))
         };
-        account(
-            &mut self.bounds,
-            &mut self.damage,
-            &mut self.volatile,
-            DrawCommand {
-                transform: ctm,
-                op: &op,
-                payloads: &self.payloads,
-            },
-        );
         self.make_room(1);
         self.commands.push(RecordedOp { transform, op });
     }
@@ -607,33 +647,6 @@ impl DisplayList {
         self.push(IDENTITY, DrawOp::Save);
         self.append(other);
         self.push(IDENTITY, DrawOp::Restore);
-    }
-}
-
-/// Folds `command` into a list's cached bounds and extents, as recording it
-/// does.
-fn account(
-    bounds: &mut Option<Rect<f64>>,
-    damage: &mut Option<DamageExtent>,
-    volatile: &mut Option<DamageExtent>,
-    command: DrawCommand<'_>,
-) {
-    if let Some(cmd_bounds) = command.bounds() {
-        accumulate_bounds(bounds, cmd_bounds);
-    }
-    if let Some(extent) = command.damage_extent() {
-        accumulate_damage(damage, extent);
-        let has_volatile_tex = match command.op {
-            DrawOp::Texture { .. } => true,
-            DrawOp::Spatial { spatial, .. } => match command.payload(*spatial) {
-                payload::SpatialPlacement::Scene3d(scene) => scene.has_texture(),
-                payload::SpatialPlacement::CardScene3d(group) => group.has_texture(),
-            },
-            _ => false,
-        };
-        if has_volatile_tex {
-            accumulate_damage(volatile, extent);
-        }
     }
 }
 

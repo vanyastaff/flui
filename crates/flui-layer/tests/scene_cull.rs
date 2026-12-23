@@ -16,7 +16,7 @@ use flui_painting::paint::{BlendMode, Clip, ImageFilter};
 use crate::scene_damage::{Model, Rng, SURFACE, chunk, effect, initial, mutate, place, publish};
 
 /// Where the entry at `position` of `node` stands.
-fn address(node: SceneNodeId, position: usize) -> EntryAddress {
+pub(crate) fn address(node: SceneNodeId, position: usize) -> EntryAddress {
     EntryAddress {
         node,
         entry: EntryIndex::try_from(position).expect("a small content"),
