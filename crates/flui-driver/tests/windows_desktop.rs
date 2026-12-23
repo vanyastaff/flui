@@ -21,6 +21,7 @@
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use flui_driver::coordinates::DevicePoint;
 use flui_driver::lane::windows::job::KillOnCloseJob;
 use flui_driver::lane::windows::{
     STOPPED_WATCHING, WindowsGuard, WindowsLane, desktop_takes_input,
@@ -369,6 +370,7 @@ fn the_lanes_check_allows_chords_whose_release_is_masked() {
     let mut lane = WindowsLane::for_process(std::process::id());
     let click = || {
         let button = |pressed: bool| {
+            let at = DevicePoint::new(10, 10);
             let (pointer, device, button) = (
                 "mouse".to_owned(),
                 PointerDevice::Mouse,
@@ -379,12 +381,14 @@ fn the_lanes_check_allows_chords_whose_release_is_masked() {
                     pointer,
                     device,
                     button,
+                    at,
                 }
             } else {
                 OsEvent::PointerUp {
                     pointer,
                     device,
                     button,
+                    at,
                 }
             }
         };

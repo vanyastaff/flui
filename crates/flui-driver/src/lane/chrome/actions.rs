@@ -64,6 +64,7 @@ pub fn perform_actions(event: &OsEvent, device_pixel_ratio: f64) -> Result<Optio
             pointer,
             device,
             button,
+            ..
         } => pointer_source(
             pointer,
             *device,
@@ -73,6 +74,7 @@ pub fn perform_actions(event: &OsEvent, device_pixel_ratio: f64) -> Result<Optio
             pointer,
             device,
             button,
+            ..
         } => pointer_source(
             pointer,
             *device,

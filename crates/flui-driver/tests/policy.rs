@@ -926,12 +926,14 @@ fn a_run_ended_after_an_event_went_out_says_how_many_on_every_lane() {
             pointer: "touch".to_owned(),
             device: PointerDevice::Touch,
             button: PointerButton::Primary,
+            at,
         },
         OsEvent::Pause(Duration::from_millis(1)),
         OsEvent::PointerUp {
             pointer: "touch".to_owned(),
             device: PointerDevice::Touch,
             button: PointerButton::Primary,
+            at,
         },
     ];
     let (lane, _log) = ScriptedLane::new(Isolation::Shared);
@@ -965,6 +967,22 @@ fn a_run_ended_after_an_event_went_out_says_how_many_on_every_lane() {
         "{refused:?}"
     );
     assert!(!refused.may_have_run());
+    // A person took the focus as the text was typed: the run ends as theirs, not as an app that
+    // lost it.
+    for (keystrokes, sent) in [(2, Some(1)), (0, None)] {
+        let (lane, _log) = ScriptedLane::new(Isolation::Shared);
+        let mut lane = lane
+            .losing_focus_after_keystrokes(keystrokes)
+            .focus_taken_by("a mouse button");
+        let refused = lane::send_guarded(&mut lane, &[OsEvent::Text("hello".to_owned())])
+            .expect_err("the person took the focus");
+        assert!(refused.is_cannot_verify(), "{refused:?}");
+        assert!(refused.to_string().contains("a mouse button"), "{refused}");
+        match sent {
+            Some(sent) => partly(&refused, sent, 1),
+            None => assert!(!refused.may_have_run(), "{refused:?}"),
+        }
+    }
     // One budget across two text events: the second is cut after its first keystroke.
     let (lane, _log) = ScriptedLane::new(Isolation::Shared);
     let mut lane = lane.guarded().losing_focus_after_keystrokes(3);

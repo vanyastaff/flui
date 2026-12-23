@@ -144,6 +144,36 @@ app's trees, frames and input, and this crate composes that with what only the O
   `Lane::check` over the whole sequence before it arms the guard: a key a lane has no code for, a
   device or button it lacks, a chord the OS shell takes. Nothing is pressed, so nothing is
   released.
+- **A press carries the point it acts at.** `steps::OsEvent::PointerDown` and `PointerUp` name
+  the point the scenario put the pointer at, so no lane asks a copy of its own where a press goes,
+  and a sequence that presses a pointer it has not moved is refused for every lane where a
+  sequence is admitted (`steps`), before anything is sent. A finger goes down at that point, and
+  a macOS mouse event names it; the X11, Windows and Wayland desktops press a button and turn the
+  wheel where their one pointer is (`lane::aim`). What a lane still keeps is for what it holds: the
+  last point of a contact, a pen or the macOS mouse, where `release_all` lifts it. The Chrome lane
+  names no point either: the browser presses where that input source last moved, which no other
+  source moves. Wayland shows its pointer to no client, so its lane moves it to the point again
+  before each press and release. X11 and Windows show it, so `aim::aim_press` asks for the app's
+  window, and the guard for a person's input before and after that, brings the pointer back where
+  a scroll elsewhere or the app moved it, and begins again when it had to: the last thing read
+  before a press or a click of the wheel is the pointer at the point. Where it does not stay
+  nothing is pressed.
+- **Nothing holds a release back.** It is brought to its point and sent whatever that came to, with
+  no check of the desktop before it (`aim::aim_release`, and the macOS, Wayland and contact lanes
+  alike): the window that took the press hears its end, whatever covers the point or took the
+  keyboard by then, and held back it would leave the app with the button down. What went wrong is
+  the step's failure after it went out.
+- **What a person did is the answer to what it broke.** A check, a move or a press can fail because
+  a person moved the window or the mouse, or took the focus, after the guard was last asked.
+  `lane::send_guarded` asks it once more when an event failed, so every lane ends such a run as
+  `interrupted_by_user`, which is cannot-verify, not as a failure of the app.
+- **What is under the point is checked before a press.** On X11, Windows and macOS the app's window
+  is under every point a pointer goes to, presses or scrolls at, checked again at each press and
+  each click of an X11 wheel, and a window that moved or changed its size since the lane located it
+  takes no press and no turn, for the sequence's points name other places in it (the Android lane
+  asks the same before every event). No desktop lets a client hold the stacking still, so a window
+  that opens between the check and the press the system plays is not seen; the X11 lane does not
+  grab the server for it.
 - **A lane imports no other lane.** What more than one lane uses is a module of `lane`:
   `lane::walk` (the bounded accessibility walk), `lane::ax` (the macOS accessibility API's rules,
   such as an element's label, on every host, and its client on macOS, which the macOS lane and
@@ -310,7 +340,7 @@ app's trees, frames and input, and this crate composes that with what only the O
   names the permission in its message.
 - **The X11 lane rechecks the server before every event,** as the Windows lane does the desktop:
   the window is the app's (by the process X-Resource reports for its client, or its
-  `_NET_WM_PID`) and mapped, it has the keyboard focus, the window under the point is its own, and
+  `_NET_WM_PID`) and mapped, it has the keyboard focus, it is under a point the event lands on, and
   no button or key it did not press is held (`lane::x11::safety::Refusal`). XTEST fakes a core
   pointer and keyboard only, so touch and pen are refused before any event.
 - **Every X11 key goes through one plan over the server's keymap.** `lane::x11::held::HeldInput`
@@ -369,9 +399,9 @@ app's trees, frames and input, and this crate composes that with what only the O
   only frameworks every release has.
 - **The Windows lane rechecks the desktop before every event.** It sends nothing off the desktop
   that takes the user's input (`UOI_IO`), and that refusal is a lane the host cannot run
-  (`cannot_verify`); then the window, the foreground, the window under the point and the physical
-  input held, each refusal with its wire code (`safety::Refusal`). Every event carries the lane's
-  tag, which is how its guard tells the lane's input from anyone else's.
+  (`cannot_verify`); then the window, the foreground, what is under a point the event lands on and
+  the physical input held, each refusal with its wire code (`safety::Refusal`). Every event carries
+  the lane's tag, which is how its guard tells the lane's input from anyone else's.
 - **Every key goes through one checked plan.** A key event and typed text become keystrokes
   planned against what the lane holds (`lane::windows::held::HeldKeys`): the shell-hotkey rule
   reads those strokes before a sequence, and the lane sends them, reading the desktop again before
