@@ -1,6 +1,6 @@
 name: Nightly platforms
 
-# The platform code that ci.yml only type-checks, and only on main, run every
+# The platform code that ci.yml only type-checks, and only in its full lane, run every
 # night on GitHub's hosted runners against main (the repository is public, so
 # they are free). No pull request starts it: the hosted Macs and Windows machines
 # are few, and every open pull request waits for the same ones. The owner starts a

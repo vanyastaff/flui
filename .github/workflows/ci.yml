@@ -1,14 +1,15 @@
 name: CI
 
 # Runtime CI runs on Linux. A pull request that compiles anything runs the
-# Linux gate (clippy, test, doc); main, the merge queue and a manual run add every
-# other check: the nested, feature-gated and compile-fail suites, wasm32,
-# the platform typechecks, the sizes, miri (ADR-0375, ADR-0484); perf.yml holds
-# the perf baselines on request. This
+# Linux gate (clippy, test, doc), and a merge into main runs the same gate
+# again. Every other check, the full lane, runs over main every four hours when
+# something was merged since the last green one, and on a manual run: the nested,
+# feature-gated and compile-fail suites, wasm32, the platform typechecks, the
+# sizes, miri (ADR-0375, ADR-0484, ADR-0493); perf.yml holds the perf baselines
+# on request. This
 # workflow compiles no other target for a pull request: what a change breaks there
-# shows on main, and nightly-platforms.yml runs each host's suites.
-# There is no scheduled run: advisories.yml checks the RustSec database daily,
-# and nothing else changes without a commit.
+# shows in main's full lane, and nightly-platforms.yml runs each host's suites.
+# advisories.yml checks the RustSec database daily.
 # No label enables native application Windows/macOS or GPU jobs. Platform typechecking
 # uses Linux cross tools and macOS SDK legs; OS runtime checks are local commands.
 # test-desktop's Windows-only tests run in nightly-platforms.yml's Windows leg.
@@ -22,6 +23,10 @@ on:
     branches: [main]
   merge_group:
   workflow_dispatch:
+  schedule:
+    # The full lane over main, six times a day. GitHub starts the runs of a full hour late,
+    # so off it, and clear of the nightly workflows (01:43, 02:23, 03:17 UTC).
+    - cron: "37 */4 * * *"
 
 # Least-privilege GITHUB_TOKEN: no job in this workflow writes to the repo,
 # issues, or PRs. Artifact upload uses the separate Actions runtime token and
@@ -29,9 +34,15 @@ on:
 permissions:
   contents: read
 
-# Cancel in-flight runs when a new commit lands on the same branch.
+# Cancel in-flight runs when a new commit lands on the same branch. Over main a run waits for the one
+# before it, and a later one takes its place in the wait. A merge's gate and the full lane, scheduled or
+# started by hand, wait in queues of their own, or a merge would also take the place of a full lane that
+# waits, and wait for one that runs. A run started again waits for none: in the queue it would take the
+# place of a later commit's.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: >-
+    ${{ github.workflow }}-${{ github.event_name == 'push' && 'merge' || 'lane' }}-${{ github.ref }}${{
+    github.event_name != 'pull_request' && github.run_attempt > 1 && format('-{0}', github.run_id) || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -434,9 +445,17 @@ jobs:
             END { exit bad }' CHANGELOG.md || failed=1
           exit "$failed"
 
-      - name: actionlint (workflow semantics)
+      # What a pull request runs is a closed list, .github/pull-request-runs.txt, which grows only
+      # when the owner asks for it (docs/agents/tooling.md).
+      - name: The workflows (actionlint, the cases of their scripts, what a pull request runs)
         if: ${{ !cancelled() }}
-        run: actionlint
+        run: |
+          failed=0
+          actionlint || failed=1
+          tools/main-runs.test.sh || failed=1
+          tools/pull-request-runs.test.sh || failed=1
+          tools/pull-request-runs.sh --check || failed=1
+          exit "$failed"
 
       - name: zizmor (workflow security audit)
         if: ${{ !cancelled() }}
@@ -457,9 +476,13 @@ jobs:
 
   # ─────────────────────────────────────────────────────────────────────────
   # plan — what this run has to build: one `lane` output.
-  #   push, merge_group, workflow_dispatch   full
-  #   pull_request                           docs when every changed file is
-  #                                          documentation, otherwise wide
+  #   pull_request                     docs when every changed file is
+  #                                    documentation, otherwise wide
+  #   push                             wide: what two pull requests break
+  #                                    together, and the caches others restore
+  #   schedule                         full, or none when a full lane has already
+  #                                    passed over this commit
+  #   merge_group, workflow_dispatch   full
   # Documentation is a root `*.md` or licence text, anything under docs/ or
   # changelog.d/, a crate's ARCHITECTURE.md (or docs/ARCHITECTURE.md), CHANGELOG.md
   # or licence text (LICENSE, LICENSE-APACHE, LICENSE-MIT, NOTICE),
@@ -467,10 +490,10 @@ jobs:
   # docs/platform-parity.md and docs/version-map.md are not: flui-native's and
   # flui-cli's tests read them. Neither is
   # book/: the facade's unit tests check its chapters (src/book.rs; its doctests
-  # run on main, in doc-test). Renames count
+  # run in the full lane, in doc-test). Renames count
   # both paths, so a file moved into docs/ still runs the gate. A file another
   # crate's code includes with include_str! later is not caught here, and
-  # main's run finds what the skipped jobs would have (ADR-0376).
+  # main's own runs find what the skipped jobs would have (ADR-0376).
   #
   # Skipping is done with job-level `if:` on `plan`'s output, NOT with
   # `on.pull_request.paths-ignore`: that would make GitHub never create the
@@ -483,6 +506,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
+      actions: read # the runs over this commit, for a scheduled run
     outputs:
       lane: ${{ steps.scope.outputs.lane }}
     steps:
@@ -497,9 +521,22 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          lane=full
+          case "$EVENT" in
+            push) lane=wide ;;
+            schedule)
+              # A commit whose full lane failed takes it again: a red main stays red until one passes.
+              lane=full
+              if passed=$(tools/main-runs.sh passed); then
+                if [ -n "$passed" ]; then lane=none; echo "A full lane has passed over this commit: $passed"; fi
+              else
+                echo "::warning::the earlier runs over this commit could not be read, so this one takes the full lane"
+              fi
+              ;;
+            *) lane=full ;;
+          esac
           if [ "$EVENT" = pull_request ]; then
             # The checkout is the PR merged into its base branch's current
             # tip, its first parent: the diff against it is the PR's own.
@@ -564,7 +601,7 @@ jobs:
       - name: cargo clippy
         run: cargo clippy --workspace --all-targets --locked --features flui-engine/testing,flui-engine/tracy -- -D warnings
 
-      # What an application builds, on main: `--all-targets` turns on the
+      # What an application builds, in the full lane: `--all-targets` turns on the
       # features each crate's dev-dependency on itself names, so the arms an
       # application gets without them (flui-native's `single_instance` stub)
       # are linted only here. The other hosts' legs are `cross-typecheck`.
@@ -577,9 +614,9 @@ jobs:
       # hides a `cfg` gap in any one backend. Libs and bins as a downstream
       # crate builds them, then every target (a dev-dependency can turn on a
       # feature the library lacks). Every build runs before the step fails, so
-      # one run names each broken one. Main only, like the rest of
+      # one run names each broken one. Full lane only, like the rest of
       # `feature-matrix`: it adds 5 minutes to a pull request's slowest jobs,
-      # and a gap shows as a red main.
+      # and a gap shows within hours.
       - name: cargo clippy flui-native, one feature at a time
         if: needs.plan.outputs.lane == 'full'
         run: |
@@ -600,13 +637,13 @@ jobs:
   # test — the workspace suite on Linux: nextest over the workspace but
   # flui-native and the nested tests with the GPU readbacks after it, and
   # flui-native under Xvfb, then its Wayland tests against a headless Weston
-  # and a headless sway; on main, the build that links the examples and benches with the
+  # and a headless sway; in the full lane, the build that links the examples and benches with the
   # same packages and features, so it compiles nothing twice (a target whose
   # `required-features` TEST_FEATURES leaves off is compiled per feature by
-  # `feature-matrix`, not linked). A pull request leaves that link to main.
-  # The nested-cargo group runs on main in `test-nested`.
+  # `feature-matrix`, not linked).
+  # The nested-cargo group runs in the full lane, in `test-nested`.
   # No job of this workflow touches the AppKit/Win32/Android backends on a pull request:
-  # `cross-typecheck` type-checks them on main.
+  # `cross-typecheck` type-checks them in the full lane.
   # ─────────────────────────────────────────────────────────────────────────
   test:
     name: test (${{ matrix.part }})
@@ -619,7 +656,7 @@ jobs:
     #   workspace-1, workspace-2  the workspace but flui-native, split by
     #                             nextest's count partition: its tests, then
     #                             the GPU readbacks, from one build
-    #   native                    flui-native's suites, and on main the link
+    #   native                    flui-native's suites, and in the full lane the link
     #                             of every example and bench
     # The readbacks have no part of their own, which would compile wgpu three
     # times, 9 minutes of it (2026-12-23): `-p flui-engine` and `-p flui` each
@@ -701,9 +738,11 @@ jobs:
           # The native part builds flui-native with every feature, which the
           # workspace parts never do, so it keeps an entry of its own. Of
           # the parts sharing the workspace entry, workspace-1 saves it: the
-          # first part to finish would win the key with a smaller build.
+          # first part to finish would win the key with a smaller build. The
+          # native entry is the full lane's to save for the same reason: the
+          # wide lane does not build the examples and benches.
           shared-key: ${{ matrix.part == 'native' && 'workspace-tests-native-v1' || 'workspace-tests-v2' }}
-          save-if: ${{ github.ref == 'refs/heads/main' && (matrix.part == 'workspace-1' || matrix.part == 'native') }}
+          save-if: ${{ github.ref == 'refs/heads/main' && (matrix.part == 'workspace-1' || (matrix.part == 'native' && needs.plan.outputs.lane == 'full')) }}
 
       - name: Install cargo-nextest
         uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
@@ -739,7 +778,7 @@ jobs:
       - name: Require the AT-SPI bus
         run: echo "FLUI_REQUIRE_ATSPI=1" >> "$GITHUB_ENV"
 
-      # A pull request leaves these cases out (the step that runs the workspace says which), so
+      # The wide lane leaves these cases out (the step that runs the workspace says which), so
       # only a run that holds them downloads their packages.
       # The driver's `orca::` case has the real Orca read an app on buses of its own, its
       # speech kept in its log with no speech server; its `input_methods::` cases type Chinese
@@ -812,14 +851,14 @@ jobs:
           } >> "$GITHUB_ENV"
 
       # `--lib --bins --tests` builds and runs what has tests without linking
-      # the ~60 examples, which the last step links on main. The nested tests
-      # (groups `nested-cargo` and `trybuild` in .config/nextest.toml) run on
-      # main in test-nested and test-trybuild. nextest gives each test its own
+      # the ~60 examples, which the last step links in the full lane. The nested tests
+      # (groups `nested-cargo` and `trybuild` in .config/nextest.toml) run there too,
+      # in test-nested and test-trybuild. nextest gives each test its own
       # process, so a test that mutates a genuinely process-global resource
       # needs a lock scoped to its module (AGENTS.md). The perf binaries run
-      # only in perf.yml, on request (ADR-0396 §2), and a pull request leaves
+      # only in perf.yml, on request (ADR-0396 §2), and the wide lane leaves
       # out the driver's `x11_desktop::`, `orca::` and `input_methods::` cases, which
-      # main runs. What the "GPU readbacks" and "Goldens" steps below run is left to
+      # the full lane runs. What the "GPU readbacks" and "Goldens" steps below run is left to
       # them. The two parts split each run by nextest's count partition.
       - name: cargo nextest run (the workspace but flui-native)
         if: startsWith(matrix.part, 'workspace-')
@@ -900,7 +939,7 @@ jobs:
 
       # The GPU readback suites once per backend the Linux renderer can pick:
       # Vulkan first, then the GLES fallback it takes without one. The
-      # fallback runs on main only: pull requests take the Vulkan pass.
+      # fallback runs in the full lane only: a pull request takes the Vulkan pass.
       # `FLUI_REQUIRE_GPU` turns a missing adapter into a failure. The packages,
       # targets and features are the workspace step's, so nothing is built again.
       # Several at a time, each on a device of its own: a test keeps about one core
@@ -977,7 +1016,7 @@ jobs:
         if: needs.plan.outputs.lane == 'full' && matrix.part == 'native'
         run: cargo build --workspace --exclude flui-native --all-targets --locked --features "$TEST_FEATURES"
 
-      # On main the disk peak is the build above, which a pull request skips;
+      # In the full lane the disk peak is the build above, which a pull request skips;
       # the reclaim beside the builds is what keeps it above 0 (it failed
       # without one on 2026-10-30). Its log is printed here, after a failed
       # step too: a reclaim that failed shows nowhere else.
@@ -1092,7 +1131,7 @@ jobs:
           --lib --bins --tests --features flui/material,flui/cupertino,flui/native,flui/serde
           -E 'group(nested-cargo)'
 
-  # The compile-fail suites, on main. Locally a changed crate's
+  # The compile-fail suites, in the full lane. Locally a changed crate's
   # `cargo nextest run` still runs its suite.
   #
   # Three shards on three runners: every trybuild project builds into the one
@@ -1302,7 +1341,7 @@ jobs:
   # size — what an application costs before it does anything: the release
   # builds of a counter `flui create --local` generates, with the profile the
   # template writes (on Linux and as a wasm32 module, and the host's element
-  # code), each within 2% of perf/size.toml. Two cold release builds, so main
+  # code), each within 2% of perf/size.toml. Two cold release builds, so the full lane
   # runs them; the default graph's package counts in the same file are the
   # `deps` job's.
   # ─────────────────────────────────────────────────────────────────────────
@@ -1453,7 +1492,7 @@ jobs:
   deps:
     name: deps
     needs: [checks, plan]
-    if: needs.plan.outputs.lane != 'docs'
+    if: contains(fromJSON('["wide","full"]'), needs.plan.outputs.lane)
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
@@ -1544,7 +1583,7 @@ jobs:
   # flui-foundation and flui-log whole, the rendering storage arena,
   # rendering owner failure/publishing families, public GlobalKey migration,
   # surface-before-target destruction and cancellation of renderer construction.
-  # It runs on main. These scopes are not a full workspace memory-safety
+  # It runs in the full lane. These scopes are not a full workspace memory-safety
   # audit.
   # ─────────────────────────────────────────────────────────────────────────
   miri:
@@ -1620,7 +1659,7 @@ jobs:
   # build reads no agent launch value, from the environment or an Android
   # intent (ADR-0288 §7). No other job compiles those tests. The dev profile
   # with debug assertions off is that build, without the release profile's
-  # link time. It runs on main.
+  # link time. It runs in the full lane.
   # ─────────────────────────────────────────────────────────────────────────
   test-without-agent:
     name: test-without-agent
@@ -1683,8 +1722,8 @@ jobs:
     timeout-minutes: 30
     strategy:
       fail-fast: false
-      # The account runs 40 jobs at once and main has a full run under way most of a working
-      # day: three shards at a time leave the slots a pull request waits for.
+      # The account runs 40 jobs at once: three shards at a time leave the slots a pull request
+      # waits for.
       max-parallel: 3
       matrix:
         slice: ["1/10", "2/10", "3/10", "4/10", "5/10", "6/10", "7/10", "8/10", "9/10", "10/10", combinations]
@@ -2170,11 +2209,11 @@ jobs:
 
   # ─────────────────────────────────────────────────────────────────────────
   # ci — the one required check: red when a job it needs failed or was
-  # cancelled, when a job the lane runs skipped, or when there is no lane.
+  # cancelled, when a job the lane runs skipped, or when the event takes another lane.
+  #   none   checks, plan
   #   docs   checks, plan
   #   wide   checks, plan, deps, clippy, test, doc
-  #   full   every job it needs; a run on main, the merge queue or a manual
-  #          run takes no other lane
+  #   full   every job it needs
   # A job added to the workflow and left out of `needs` gates nothing: add it.
   ci:
     name: ci
@@ -2194,14 +2233,15 @@ jobs:
           result() { jq -r --arg job "$1" '.[$job].result' <<< "$NEEDS"; }
           failed=$(jq -r '[to_entries[] | select(.value.result == "failure" or .value.result == "cancelled") | .key] | join(" ")' <<< "$NEEDS")
           if [ -n "$failed" ]; then echo "::error::failed or cancelled: $failed"; exit 1; fi
-          if [ "$EVENT" != pull_request ] && [ "$LANE" != full ]; then
-            echo "::error::a $EVENT run takes the full lane, but plan chose '$LANE'"; exit 1
-          fi
+          case "$EVENT $LANE" in
+            "pull_request docs" | "pull_request wide" | "push wide") ;;
+            "schedule none" | "schedule full" | "merge_group full" | "workflow_dispatch full") ;;
+            *) echo "::error::a $EVENT run does not take lane '$LANE'"; exit 1 ;;
+          esac
           case "$LANE" in
-            docs) required="checks plan" ;;
+            none | docs) required="checks plan" ;;
             wide) required="checks plan deps clippy test doc" ;;
             full) required=$(jq -r 'keys | join(" ")' <<< "$NEEDS") ;;
-            *) echo "::error::no lane: plan $(result plan)"; exit 1 ;;
           esac
           for job in $required; do
             if [ "$(result "$job")" != success ]; then
@@ -2211,34 +2251,61 @@ jobs:
 
   # ─────────────────────────────────────────────────────────────────────────
   # notify-main-red -- a red `ci` on main opens (or comments on) one tracking
-  # issue, so a broken main is never silent, and the next green run on main
-  # closes it again. It runs only on main: on a PR the red check on the PR
-  # is the notification. The team rule for a red main (AGENTS.md): fix
-  # forward within the hour or revert.
+  # issue, so a broken main is never silent, and a green run closes it again. A
+  # merge's run and the full lane, scheduled or started by hand, keep an issue
+  # each: a green gate says nothing of the jobs only the full lane has. The full
+  # lane holds the whole gate, so a green one closes both. A scheduled run in the
+  # lane `none` checked nothing and says nothing. tools/main-runs.sh decides it.
+  # The job runs only on main: on a PR the red check on the PR is the
+  # notification. The team rule for a red main (AGENTS.md): fix forward within
+  # the hour or revert.
   # ─────────────────────────────────────────────────────────────────────────
   notify-main-red:
     name: notify-main-red
-    needs: [ci]
-    if: ${{ !cancelled() && github.event_name == 'push' && contains(fromJSON('["success","failure"]'), needs.ci.result) }}
+    needs: [plan, ci]
+    if: >-
+      ${{ !cancelled() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+      && needs.plan.outputs.lane != 'none' && contains(fromJSON('["success","failure"]'), needs.ci.result) }}
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
+      actions: read # the last green run
+      contents: read
       issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
     steps:
-      # Only the local action is needed from the checkout.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          sparse-checkout: .github/actions/tracking-issue
+          sparse-checkout: |
+            .github/actions/tracking-issue
+            tools
 
-      - name: Open, update or close the "main is red" issue
-        uses: ./.github/actions/tracking-issue
+      - id: verdict
+        name: Decide what this run says of main
         env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
+          RESULT: ${{ needs.ci.result }}
+        run: |
+          tools/main-runs.sh verdict "$RESULT" > verdict
+          cat verdict
+          cat verdict >> "$GITHUB_OUTPUT"
+
+      - name: Open, update or close this run's issue
+        uses: ./.github/actions/tracking-issue
         with:
-          title: CI is red on main
-          outcome: ${{ needs.ci.result }}
+          title: ${{ steps.verdict.outputs.title }}
+          outcome: ${{ steps.verdict.outputs.outcome }}
           body: |
             `ci` failed on ${{ github.sha }}: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-            Rule (AGENTS.md): fix forward within the hour or revert. The next green run on main closes this issue.
+            ${{ steps.verdict.outputs.merged }}
+            Rule (AGENTS.md): fix forward within the hour or revert. The next green ${{ steps.verdict.outputs.closing }} closes this issue.
+
+      - name: Close the merges' issue after a green full lane
+        if: steps.verdict.outputs.also_closes != ''
+        uses: ./.github/actions/tracking-issue
+        with:
+          title: ${{ steps.verdict.outputs.also_closes }}
+          outcome: success
+          body: ""

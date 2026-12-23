@@ -412,7 +412,7 @@ Two choices in it:
   (`cargo clippy --workspace --all-targets`), so a type error in one still
   fails it. What the nextest run leaves unchecked is only a *link* failure
   specific to an example; the `test` job's
-  `cargo build --workspace --exclude flui-native --all-targets` step on main
+  `cargo build --workspace --exclude flui-native --all-targets` step in the full lane
   catches it.
 
 Measured against the previous two-slice scope (2026-09-22, M1/8 GB,
@@ -449,15 +449,15 @@ before diagnosing an intermittent leak. This command returns advisory exit code
 
 - The `test` job runs the workspace scope as two parts (`workspace-1`, `workspace-2`, split by
   `--partition count:N/2`) with
-  `-E 'not (group(nested-cargo) | group(trybuild) | binary(perf))'`, and on a pull request also
-  without the driver's `x11_desktop::`, `orca::` and `input_methods::` cases, which main runs.
+  `-E 'not (group(nested-cargo) | group(trybuild) | binary(perf))'`, and in the wide lane also
+  without the driver's `x11_desktop::`, `orca::` and `input_methods::` cases, which the full lane runs.
   Both parts leave the engine's unit tests, its warm-path binary, its thin-shape coverage and
   the goldens to the job's GPU steps, which run on the same two parts; the perf binaries run in
   `perf.yml` on request; `test-nested` runs
   `-p flui -p flui-cli` with `-E 'group(nested-cargo)'` and `test-trybuild`
-  runs `-E 'group(trybuild)'` (ci.yml has the full lines). On main nothing is
-  dropped: the three filtersets and `binary(perf)` are the whole suite; a pull request also
-  leaves out those three. A local run
+  runs `-E 'group(trybuild)'` (ci.yml has the full lines). The full lane drops nothing: the three
+  filtersets and `binary(perf)` are the whole suite; the wide lane also leaves out those three. A
+  local run
   that wants the quick loop passes the first filterset alone; one that wants
   the nested tests passes `-E 'group(nested-cargo)'`, or
   `-E 'group(nested-cargo) | group(trybuild)'` for both.
@@ -855,7 +855,7 @@ accessors any test can use: `BuildOwner::last_frame_build_report()` (what the la
 across it, because `run_layout` runs several times per frame).
 
 CI builds every bench and lints it (`clippy` type-checks them on every pull request, and the `test`
-job's `cargo build --all-targets` step links them on `main`), so a bench always compiles; no job
+job's `cargo build --all-targets` step links them in the full lane), so a bench always compiles; no job
 runs one, since shared runners are too noisy to compare timings on. A comparison is local, one target at a time:
 `cargo bench -p <crate> --bench <target> [--features <its required features>] -- --save-baseline before`
 on the base commit, then the same with `--save-baseline after` on the change, and
@@ -1099,7 +1099,7 @@ count is a function of `Cargo.lock` and the manifests, so it has to equal its
 line: a change that adds a package to an application's default graph raises
 that line in the same PR and says why, and one that removes a package lowers
 it. The
-`size` job, on `main` (ADR-0375), builds projects `flui create --local`
+full lane's `size` job (ADR-0375) builds projects `flui create --local`
 generates in release, as `flui build --release` builds them: the release
 profile the templates write and the facade's `release-max-level-info`
 (ADR-0398), without the rewrites of the build machine's source paths that
@@ -1423,8 +1423,8 @@ of its own for is in its `Words`.
 
 - `orca::a_form_is_filled_in_by_ear` runs on an Xvfb, a session bus and an AT-SPI bus of its own,
   with keys through XTEST. It needs the `orca` package, skips without it unless
-  `FLUI_REQUIRE_ORCA` is set, and starts no second Orca beside one the user already runs. Main's
-  `test` job runs it.
+  `FLUI_REQUIRE_ORCA` is set, and starts no second Orca beside one the user already runs. The full
+  lane's `test` job runs it.
 - `nvda::a_form_is_filled_in_by_ear` runs on the desktop that takes the user's input
   (`FLUI_TEST_VISIBLE_DESKTOP=1`), with NVDA started from the portable copy whose `nvda.exe`
   `FLUI_NVDA` names, on settings of the test's own; without `FLUI_NVDA` it is skipped, unless
@@ -1451,8 +1451,8 @@ The real IBus and Fcitx5 write Chinese into the scenario app in
 own, on an Xvfb and a session bus of the test's own, typed by keys through XTEST as fast as they
 go. A row names the field's value after its keys, and types "nihao" where the engine has to
 choose, since both offer 你好 first. The cases need `ibus` with `ibus-libpinyin`, and `fcitx5` with
-`fcitx5-pinyin`; each skips without its program unless `FLUI_REQUIRE_INPUT_METHODS` is set. Main's
-`test` job runs them. The stand-in IBus of `text::linux::x11::bus_tests` holds the rest: what a
+`fcitx5-pinyin`; each skips without its program unless `FLUI_REQUIRE_INPUT_METHODS` is set. The full
+lane's `test` job runs them. The stand-in IBus of `text::linux::x11::bus_tests` holds the rest: what a
 daemon does late, twice, too much of or not at all.
 
 What each input method did to the fields comes back in the run's trace, as the app's native
@@ -1546,7 +1546,7 @@ steps around the Command IR, and keeps recordings and an image between frames (A
 |--------------|---------------------|
 | `recompute` parts at `Pixels` alone | what the engine kept: a recording replayed after its content changed, or damage that left a changed pixel |
 | Two captures: `Scene` equal, `Raster` different | the recording: a layer's or a command's dispatch, batching, the lowering of a clip or an effect |
-| Two captures: `Raster` equal, `Pixels` different, and `recompute` holds in both | the replay or a shader; across two adapters, the adapter. The main lane runs the readbacks on GL as well as Vulkan |
+| Two captures: `Raster` equal, `Pixels` different, and `recompute` holds in both | the replay or a shader; across two adapters, the adapter. The full lane runs the readbacks on GL as well as Vulkan |
 | A frame's raster counts (`FrameReport::raster`) moved and its other counts did not | the engine's work for a frame; its pipelines built and recordings evicted are the context's work since the previous report |
 
 The `Raster` and `Pixels` seams wait for the renderer under test
@@ -1728,7 +1728,7 @@ cargo build -p flui-web-demo -p flui-painting-demo --locked --target wasm32-unkn
 cargo test -p flui-foundation --locked --target wasm32-unknown-unknown --lib --test wasm32         # same job: one crate's line of the step that EXECUTES wasm (each target on its own, flui-native's `web_browser` among them)
 cargo clippy --workspace --all-targets --locked --target aarch64-linux-android -- -D warnings  # cross-typecheck job, for each shipped native triple (type-check only: no link, no tests)
 cargo clippy --workspace --all-targets --all-features --locked --target aarch64-linux-android -- -D warnings  # same job: every feature; off Windows the Windows leg is `cargo xwin clippy`
-cargo clippy --workspace --lib --bins --locked --target aarch64-linux-android -- -D warnings  # same job: what an application builds, default features; the `clippy` job runs it for Linux on main
+cargo clippy --workspace --lib --bins --locked --target aarch64-linux-android -- -D warnings  # same job: what an application builds, default features; the `clippy` job runs it for Linux in the full lane
 cargo deny --workspace --locked check bans licenses sources   # deps job: cargo-deny bans / licenses / sources
 cargo deny --workspace --locked check advisories              # same job: RustSec advisories, blocking on main, reported on a pull request; advisories.yml runs it daily on main
 cargo nextest run --workspace --exclude flui-native --locked --no-fail-fast --lib --bins --tests --features flui/material,flui/cupertino,flui/native,flui/serde,flui/golden -E 'not (group(nested-cargo) | group(trybuild) | binary(perf) | binary_id(flui-engine) | binary_id(flui-engine::painter_warm_path_allocation) | binary_id(flui-engine::golden) | binary_id(flui::golden) | (binary_id(flui-engine::engine_it) & test(/^thin_shape_coverage::/)))' --partition count:1/2   # test job, workspace-1 (workspace-2 runs count:2/2); ci.yml has its flui-native, Wayland, GPU and link steps
@@ -1748,16 +1748,17 @@ cargo +nightly miri test -p flui-rendering --lib pipeline::owner  # miri job; NA
 
 ### CI jobs and their local commands
 
-Each CI run takes one of three lanes. The `plan` job picks it with a shell step
-(ADR-0376), and every lane runs `checks`, `plan` and the `ci` job:
+Each CI run takes one of four lanes. The `plan` job picks it with a shell step
+(ADR-0376, ADR-0493), and every lane runs `checks`, `plan` and the `ci` job:
 
 | Lane | When | Adds |
 |---|---|---|
 | `docs` | a pull request every changed file of which is documentation (a root `*.md` or licence text, `docs/` but `gaps.md`, `platform-parity.md` and `version-map.md`, `changelog.d/`, a crate's `ARCHITECTURE.md` or `docs/ARCHITECTURE.md`, `CHANGELOG.md` or licence text, the issue templates, `CODEOWNERS`; a licence text is `LICENSE`, `LICENSE-APACHE`, `LICENSE-MIT` or `NOTICE`; a rename counts both its paths; `book/` is code, since the facade's unit tests check its chapters) | nothing |
-| `wide` | every other pull request | `deps`, `clippy`, `test` and `doc` over the whole workspace on Linux |
-| `full` | a push to `main`, the merge queue, a manual `workflow_dispatch` run | `wide` plus `feature-matrix`, `doc-test`, `test-nested`, `test-features`, `wasm-check`, `cross-typecheck`, `test-trybuild`, `size`, `miri` and `test-without-agent`; in `clippy` and `test` it also turns on the per-feature flui-native lint, the GPU readbacks on GL and the all-targets build |
+| `wide` | every other pull request, and a push to `main` | `deps`, `clippy`, `test` and `doc` over the whole workspace on Linux |
+| `none` | a scheduled run over a commit a full lane has already passed over | nothing |
+| `full` | `main` every four hours, the merge queue, a manual `workflow_dispatch` run | `wide` plus `feature-matrix`, `doc-test`, `test-nested`, `test-features`, `wasm-check`, `cross-typecheck`, `test-trybuild`, `size`, `miri` and `test-without-agent`; in `clippy` and `test` it also turns on the per-feature flui-native lint, the GPU readbacks on GL and the all-targets build |
 
-- **Wide lane**: every pull request that is not documentation alone runs
+- **Wide lane**: every pull request that is not documentation alone, and every merge into main, runs
   `deps`, `clippy`, `test` and `doc`, in parallel, over the whole workspace, and
   compiles for no other target (ADR-0375, ADR-0484). `clippy`, `test` and `doc` start once
   `plan` has picked the lane, beside `checks`. `deps`' advisories only report
@@ -1768,29 +1769,31 @@ Each CI run takes one of three lanes. The `plan` job picks it with a shell step
   (AGENTS.md, "Checking a change"), and their dependents' clippy when you
   changed a public API. CI runs the rest: the dependents' tests on the pull
   request, and the feature matrix, wasm32, cross-typecheck,
-  doctests, trybuild, the sizes and miri on main. On a pull request
+  doctests, trybuild, the sizes and miri in the full lane. On a pull request
   `flui-native`'s suite runs only on Linux and no other backend is compiled;
-  main type-checks the Windows, macOS, iOS and Android backends and the
+  the full lane type-checks the Windows, macOS, iOS and Android backends and the
   nightly platform runs reach them after the merge, so a change to one of
   them needs the `cross-typecheck` job's three `cargo clippy` lines for its
   triple by hand before it, or a run of the job on the branch
   (`gh workflow run CI --ref <branch>`), and a Windows or macOS backend change
   `cargo nextest run -p flui-native` on that host.
-- **Full lane**: main, the merge queue and manual runs add the remaining
-  Linux checks. Labels do not change the lane. `ci.yml` has no scheduled
-  run: nothing it checks changes without a commit, except the RustSec
-  database, which `advisories.yml` checks daily against main.
+- **Full lane**: main every four hours, the merge queue and manual runs add the
+  remaining Linux checks (ADR-0493). The scheduled run takes the lane `none` when a full
+  lane has already passed over main's commit; a red one is run again on the next schedule.
+  Labels do not change the lane.
 
-  A red run on main opens (or comments on) the "CI is red on main" issue,
-  and the next green run on main closes it. The rule is fix forward within
-  the hour, or revert.
+  A red run of a merge opens (or comments on) the "CI is red on main" issue, a
+  red full lane over it "The full lane is red on main"; each links what was merged
+  since the green one before it. The next green one closes it; a green full lane over
+  main's head closes both, and a run that took `none` closes neither. The rule is fix
+  forward within the hour, or revert.
 
 
 **Only `full` checks these**, so a pull request can merge green and still
 turn main red: the per-feature matrix (`feature-matrix`), miri and the
 doctests (`doc-test`) — over 171 runs
 of 2026-09-26..30 none of them failed where `clippy` and `test` passed, so
-they run after the merge and a break is fixed forward. The same holds for
+they run on the schedule and a break is fixed forward. The same holds for
 the rest of the full lane (the table above; ADR-0370 and ADR-0375 have the
 measurements): of those, `wasm-check` and `cross-typecheck` are the ones
 that fail alone, so a change to the web or a native backend is the one to
@@ -1802,8 +1805,8 @@ host-lock and platform driver regressions are not covered per pull request, and 
 does not replace application or device runtime validation.
 
 The `ci` job is the one required check: it fails when a job it needs failed or
-was cancelled, when a job the lane runs skipped, and when a run on main takes a
-lane other than `full`.
+was cancelled, when a job the lane runs skipped, and when an event takes another lane than the
+table's.
 
 Locally, the pre-PR checks are the few commands in AGENTS.md's "Checking a change". No command
 mirrors the whole of CI, and CI is the proof: a contributor runs the commands of the job they
@@ -1812,17 +1815,17 @@ needs. One row per job:
 
 | CI job | Local command | Difference, or why CI-only |
 |---|---|---|
-| `checks` | `cargo fmt --all --check`, `typos`, `taplo fmt --check`, the lychee line, the steps "Changelog fragments", "The MSRV everywhere is the toolchain's", "Every tests/*.rs of an autotests = false crate compiles" and "No two ADRs share a number", `actionlint`, `zizmor .` | each step runs even when one before it failed; CI installs every tool, so none is skipped |
+| `checks` | `cargo fmt --all --check`, `typos`, `taplo fmt --check`, the lychee line, the steps "Changelog fragments", "The MSRV everywhere is the toolchain's", "Every tests/*.rs of an autotests = false crate compiles" and "No two ADRs share a number", `actionlint`, `tools/main-runs.test.sh`, `tools/pull-request-runs.test.sh`, `tools/pull-request-runs.sh --check` (what a pull request starts against its closed list, [tooling](agents/tooling.md#before-the-change)), `zizmor .` | each step runs even when one before it failed; CI installs every tool, so none is skipped |
 | `plan` | — | CI only: a shell step over the pull request's changed files decides the lane |
-| `clippy` | `cargo clippy --workspace --all-targets --locked --features flui-engine/testing,flui-engine/tracy -- -D warnings`, then, on main only, `cargo clippy --workspace --lib --bins --locked -- -D warnings` (what an application builds) and `cargo clippy -p flui-native --locked --no-default-features [--features x11\|wayland\|testing] [--all-targets] -- -D warnings` | the last lints flui-native with default features off, once each for none, `x11`, `wayland` and `testing`, with and without `--all-targets`; from a Windows or macOS checkout add `--target x86_64-unknown-linux-gnu` |
-| `test` | the workspace nextest run above (the job is three parts: `workspace-1` and `workspace-2` split it by `--partition count:N/2`, then run the GPU steps of the readbacks, split the same way, and `native` runs flui-native; a pull request also leaves out the driver's `x11_desktop::`, `orca::` and `input_methods::` cases); `WAYLAND_DISPLAY='' FLUI_HEADLESS=1 xvfb-run -a -s '-screen 0 1280x1024x24 -noreset' cargo nextest run -p flui-native --locked --all-features --no-fail-fast -E 'not (group(trybuild) \| test(/^wayland_window::/))'`; the same without `xvfb-run` and with `-E 'test(/^wayland_window::/)'` against a Weston; `-E 'test(/^wayland_window::optional::/)'` with `--test-threads 1` under a headless sway (`FLUI_REQUIRE_COMPOSITOR`); with `FLUI_REQUIRE_GPU=1` and `WGPU_BACKEND=vulkan`, then `gl` (main only), `cargo nextest run -p flui-engine --features testing --lib --test painter_warm_path_allocation --locked --no-fail-fast`, `cargo nextest run -p flui-engine --features testing --test engine_it -E 'test(/^thin_shape_coverage::/)' --locked --no-fail-fast` (Vulkan only) and `cargo nextest run -p flui --no-default-features --run-ignored all --test facade_it -E 'test(/^(composited_layer_update_readback::\|focus_ring_readback::\|image_paint_readback::\|sliver_clip_readback::sliver_clip_readbacks$)/)' --locked --no-fail-fast`; then the goldens with `LP_NUM_THREADS=1`, `LP_NATIVE_VECTOR_WIDTH=256`, `WGPU_BACKEND=vulkan` and `FLUI_REQUIRE_GOLDENS=1` on `workspace-1`, `cargo nextest run -p flui-engine --features testing --test golden --locked --no-fail-fast --test-threads 1` and `cargo nextest run -p flui --features golden --test golden --locked --no-fail-fast --test-threads 1` ([Engine goldens](#engine-goldens)); then `cargo build --workspace --exclude flui-native --all-targets --locked --features flui/material,flui/cupertino,flui/native,flui/serde,flui/golden` (main only) | the GPU steps render on Mesa's lavapipe and llvmpipe, which the job installs, and select their tests from the workspace run's packages and features, so they build nothing (a line of one package here resolves its dependencies with other features); the all-targets build uses the test scope's packages and features, so it links the examples and benches without rebuilding the rest (a target whose `required-features` it leaves off is compiled by `feature-matrix`, not linked) (the facade's default feature set is linted by `feature-matrix`, not built here); the flui-native legs need `xvfb-run`, Weston and sway (Linux) |
-| `test-nested` | the nested-cargo nextest line above | generated projects and facade consumers, beside `test` and `test-trybuild`; main only |
+| `clippy` | `cargo clippy --workspace --all-targets --locked --features flui-engine/testing,flui-engine/tracy -- -D warnings`, then, in the full lane only, `cargo clippy --workspace --lib --bins --locked -- -D warnings` (what an application builds) and `cargo clippy -p flui-native --locked --no-default-features [--features x11\|wayland\|testing] [--all-targets] -- -D warnings` | the last lints flui-native with default features off, once each for none, `x11`, `wayland` and `testing`, with and without `--all-targets`; from a Windows or macOS checkout add `--target x86_64-unknown-linux-gnu` |
+| `test` | the workspace nextest run above (the job is three parts: `workspace-1` and `workspace-2` split it by `--partition count:N/2`, then run the GPU steps of the readbacks, split the same way, and `native` runs flui-native; the wide lane also leaves out the driver's `x11_desktop::`, `orca::` and `input_methods::` cases); `WAYLAND_DISPLAY='' FLUI_HEADLESS=1 xvfb-run -a -s '-screen 0 1280x1024x24 -noreset' cargo nextest run -p flui-native --locked --all-features --no-fail-fast -E 'not (group(trybuild) \| test(/^wayland_window::/))'`; the same without `xvfb-run` and with `-E 'test(/^wayland_window::/)'` against a Weston; `-E 'test(/^wayland_window::optional::/)'` with `--test-threads 1` under a headless sway (`FLUI_REQUIRE_COMPOSITOR`); with `FLUI_REQUIRE_GPU=1` and `WGPU_BACKEND=vulkan`, then `gl` (full lane only), `cargo nextest run -p flui-engine --features testing --lib --test painter_warm_path_allocation --locked --no-fail-fast`, `cargo nextest run -p flui-engine --features testing --test engine_it -E 'test(/^thin_shape_coverage::/)' --locked --no-fail-fast` (Vulkan only) and `cargo nextest run -p flui --no-default-features --run-ignored all --test facade_it -E 'test(/^(composited_layer_update_readback::\|focus_ring_readback::\|image_paint_readback::\|sliver_clip_readback::sliver_clip_readbacks$)/)' --locked --no-fail-fast`; then the goldens with `LP_NUM_THREADS=1`, `LP_NATIVE_VECTOR_WIDTH=256`, `WGPU_BACKEND=vulkan` and `FLUI_REQUIRE_GOLDENS=1` on `workspace-1`, `cargo nextest run -p flui-engine --features testing --test golden --locked --no-fail-fast --test-threads 1` and `cargo nextest run -p flui --features golden --test golden --locked --no-fail-fast --test-threads 1` ([Engine goldens](#engine-goldens)); then `cargo build --workspace --exclude flui-native --all-targets --locked --features flui/material,flui/cupertino,flui/native,flui/serde,flui/golden` (full lane only) | the GPU steps render on Mesa's lavapipe and llvmpipe, which the job installs, and select their tests from the workspace run's packages and features, so they build nothing (a line of one package here resolves its dependencies with other features); the all-targets build uses the test scope's packages and features, so it links the examples and benches without rebuilding the rest (a target whose `required-features` it leaves off is compiled by `feature-matrix`, not linked) (the facade's default feature set is linted by `feature-matrix`, not built here); the flui-native legs need `xvfb-run`, Weston and sway (Linux) |
+| `test-nested` | the nested-cargo nextest line above | generated projects and facade consumers, beside `test` and `test-trybuild`; full lane only |
 | `test-trybuild` | `cargo nextest run --workspace --exclude flui-native --locked --no-fail-fast --features flui/material,flui/cupertino,flui/native -E 'group(trybuild)'`, then `cargo nextest run -p flui-native --test compiler_guards --locked --no-fail-fast` | compile-fail suites in three shards (`facade`, `core`, `view`) on three runners, because every trybuild project builds under Cargo's lock on `target/tests/trybuild` and suites on one runner wait for each other; a shard adds its `--test` list and its binaries' `binary_id` filter from the job's matrix, so it builds only its own test targets with the whole run's features; locally the command above runs every suite |
 | `test-features` | the job's `cargo nextest run` lines | — |
 | `doc` | `RUSTDOCFLAGS=-D warnings cargo doc --workspace --no-deps --locked --document-private-items --keep-going --features <every package's testing feature>` | the job reads the feature list from `cargo metadata`; its step shows how |
 | `perf-counts` | `FLUI_PERF_BASELINE=check CARGO_PROFILE_DEV_OPT_LEVEL=0 cargo nextest run` over the `perf` binaries with the features of `BLESS_COMMAND` (the `test` job's without `flui/golden`), then a check that every baseline file got a record | `perf.yml`, run on request only (`gh workflow run Perf --ref <branch>`); no pull request or push to `main` runs it; the engine's scenarios count the GPU work of a frame on lavapipe, which the job installs, and `FLUI_REQUIRE_GPU=1` fails one that finds no adapter |
 | `perf-gates` | the job's `cargo nextest run --release --test perf` under `FLUI_PERF_INSTRUCTIONS=callgrind`, over every `perf` target but the 3 000-card messages resize, which holds the `instructions` lines | `perf.yml`, run on request only; needs valgrind (Linux); the other lines of the files are `perf-counts'` |
-| `size` | the job's step: `flui create --local` once, two `cargo build --release` runs (Linux and wasm32) with the facade's release ceiling (the build `flui build --release` makes, less its rewrites of the build machine's source paths) and their binaries' bytes, and the counter's element code bytes from `nm` of the same build linked again unstripped, against `perf/size.toml` | main only, CI only: two cold release builds and one more fat-LTO link on Linux x86_64, the baseline's host |
+| `size` | the job's step: `flui create --local` once, two `cargo build --release` runs (Linux and wasm32) with the facade's release ceiling (the build `flui build --release` makes, less its rewrites of the build machine's source paths) and their binaries' bytes, and the counter's element code bytes from `nm` of the same build linked again unstripped, against `perf/size.toml` | full lane only, CI only: two cold release builds and one more fat-LTO link on Linux x86_64, the baseline's host |
 | `deps` | `cargo deny --workspace --locked check bans licenses sources`, `cargo deny --workspace --locked check advisories`, then for each triple `cargo tree --locked --quiet --edges normal --prefix none --package flui --target <triple> \| awk 'NF >= 2 { print $1, $2 }' \| LC_ALL=C sort -u \| wc -l` against `perf/size.toml` | an unused or misplaced dependency is not this job's: cargo's `unused_dependencies` lint fails every build under `CARGO_BUILD_WARNINGS=deny`; every lane but `docs` runs it; the advisories step blocks on main and only reports on a pull request, because a new RustSec entry can fail a commit that passed the day before; `advisories.yml` runs the same step against main every day |
 | `doc-test` | `cargo test --workspace --locked --doc --features flui/testing,flui/material,flui/cupertino` | — |
 | `miri` | the `cargo +nightly miri test -p …` lines above | nightly + miri; ci.yml lists every one |
@@ -1830,7 +1833,7 @@ needs. One row per job:
 | `wasm-check` | the job's `cargo check` and `cargo clippy` lines for wasm32, its `cargo build` of the two web demos, `wasm-bindgen` over each and node's list of their import modules, then `cargo test --target wasm32-unknown-unknown` for each crate with a wasm32 `wasm-bindgen-test` dev-dependency | the tests need the `wasm-bindgen-cli` version `Cargo.lock` pins, and a crate whose tests are `run_in_browser` a ChromeDriver (`CHROMEDRIVER=<path>`) |
 | `cross-typecheck` | `cargo clippy --workspace --all-targets --locked --target <triple> -- -D warnings`, then the same command with `--all-features`, then `cargo clippy --workspace --lib --bins --locked --target <triple> -- -D warnings`, for each of `x86_64-pc-windows-msvc`, `aarch64-apple-darwin`, `x86_64-apple-darwin`, `aarch64-linux-android`, `armv7-linux-androideabi` and `aarch64-apple-ios` | needs Rust target standard libraries and native C tools; see below |
 | `ci` | — | CI only: the single check a ruleset would require; a shell step over the needed jobs' results |
-| `notify-main-red` | none | CI only: opens or updates the "CI is red on main" issue after a red run on main, and closes it after the next green one (`.github/actions/tracking-issue`, which the scheduled workflows share) |
+| `notify-main-red` | none | CI only: opens or updates the "CI is red on main" issue after a red run of a merge, "The full lane is red on main" after a red full lane over it. A green run closes the issue of its kind, a green full lane over main's head both (`tools/main-runs.sh`; `.github/actions/tracking-issue`, which the scheduled workflows share) |
 
 The other workflows (`weekly.yml`, `release.yml`, `docs.yml`, `fuzz.yml`,
 `nightly-platforms.yml`, `store-packages.yml`) are scheduled, manual or event-driven, not per-PR gates. Release workflows build platform artifacts;
@@ -1838,7 +1841,7 @@ they do not run native validation jobs. The native runtime suites run every
 night on main in `nightly-platforms.yml` (below) and locally through
 the `desktop` job's commands of that workflow; no pull request waits for them.
 The GPU readback suites run in `test` on Mesa's software rasterizers, on Vulkan for every
-change and on GL for main as well, and locally on the host's adapter with the `test` row's
+change and on GL in the full lane as well, and locally on the host's adapter with the `test` row's
 `cargo nextest run` lines and `FLUI_REQUIRE_GPU=1`. The goldens run once, on Vulkan,
 after the Vulkan readbacks ([Engine goldens](#engine-goldens)); a failed GPU step uploads the
 frames the readback helpers kept and the golden images as the `readback-frames-<part>` artifact.
@@ -1937,7 +1940,7 @@ once with default features, as the `clippy` job does on Linux, then with
 are needed: all-features alone hides a disabled-feature branch. Neither is an
 application's build, since `--all-targets` turns on the features a crate's
 dev-dependency on itself names, so a third run lints `--lib --bins` with
-default features, and the `clippy` job does the same for Linux on main. This is not an
+default features, and the `clippy` job does the same for Linux in the full lane. This is not an
 exhaustive optional-feature matrix: a configuration with some optional
 features on and others off is the `feature-matrix` job's, on Linux only.
 
