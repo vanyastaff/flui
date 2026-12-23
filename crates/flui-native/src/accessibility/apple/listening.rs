@@ -20,21 +20,22 @@ use flui_foundation::panic::FirstPanic;
 
 use crate::accessibility::bridge::BridgeShared;
 
-/// How long a bridge whose adapter was in use, or whose end panicked, waits
-/// before it reads who listens again, and a detached adapter AppKit was
-/// inside waits before it is dropped.
+/// How long a bridge whose adapter was in use waits before it reads who
+/// listens again, and a detached adapter AppKit was inside waits before it
+/// is dropped.
 pub(crate) const BUSY_RETRY: Duration = Duration::from_millis(250);
 
-/// How many times a bridge whose end panicked reads who listens again before
-/// it waits for the next change.
-pub(crate) const PANIC_RETRIES: u32 = 3;
+/// The activations a bridge had begun when a change of the listeners was
+/// first read: a read put off from that change ends no tree a client started
+/// since.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ChangeMark(u64);
 
-/// After an end that panicked, with `left` reads to spare: read again after
-/// [`BUSY_RETRY`] with one fewer to spare, or, with none left, wait for the
-/// next change. What the panic left (a bridge that reads active again, or a
-/// slot with no adapter) a later end or refill sets right.
-pub(crate) fn again_after_a_panic(left: u32) -> Option<(Duration, u32)> {
-    left.checked_sub(1).map(|left| (BUSY_RETRY, left))
+impl ChangeMark {
+    /// The mark of a change read now.
+    fn now(shared: &BridgeShared) -> Self {
+        Self(shared.activations_begun())
+    }
 }
 
 /// Drop `adapter`, which a window let go of while the adapter's activation
@@ -86,18 +87,24 @@ pub(crate) enum TreeEnd {
     /// The window let go of its bridge.
     Detached,
     /// The adapter is in use on this thread, by its activation or a call
-    /// through the bridge: ask again once that returns.
-    Busy,
+    /// through the bridge: read again once that returns, for the change the
+    /// mark names.
+    Busy(ChangeMark),
+    /// A read put off from a change found a client that asked since: the
+    /// tree it started stays until the next change.
+    Superseded,
 }
 
 impl TreeEnd {
-    /// When the bridge reads who listens again: after [`BUSY_RETRY`] for a
-    /// busy one, and never for the others, whose answer stands until the
-    /// next change.
-    pub(crate) fn asks_again(self) -> Option<Duration> {
+    /// When the bridge reads who listens again, and for which change: after
+    /// [`BUSY_RETRY`] for a busy one, and never for the others, whose answer
+    /// stands until the next change.
+    pub(crate) fn asks_again(self) -> Option<(Duration, ChangeMark)> {
         match self {
-            Self::Busy => Some(BUSY_RETRY),
-            Self::Ended | Self::Listened | Self::NotStarted | Self::Detached => None,
+            Self::Busy(mark) => Some((BUSY_RETRY, mark)),
+            Self::Ended | Self::Listened | Self::NotStarted | Self::Detached | Self::Superseded => {
+                None
+            }
         }
     }
 }
@@ -171,7 +178,8 @@ impl<A> AdapterSlot<A> {
     /// adapter is in use on this thread, by its activation or a call through
     /// the bridge: AppKit or the bridge is inside the adapter then, and
     /// dropping it would free state the call still uses. The answer is then
-    /// [`TreeEnd::Busy`].
+    /// [`TreeEnd::Busy`], with the mark [`read_again`](Self::read_again)
+    /// takes.
     ///
     /// With nothing to end, a slot an earlier end left empty (its adapter
     /// could not be made) takes one now, so the next client's question finds
@@ -181,11 +189,28 @@ impl<A> AdapterSlot<A> {
     /// Resumes the first panic of the asked adapter's drop, of `unasked` and
     /// of the composition root's listener, once all three ran: an adapter that
     /// could not be made leaves the slot empty, and the bridge is deactivated
-    /// anyway, so the root still stops building the tree.
+    /// anyway, so the root still stops building the tree. Nothing reads
+    /// again after a panic: what it left waits for the next change.
     pub(crate) fn listeners_changed(
         &self,
         shared: &BridgeShared,
         listeners: NamedListeners,
+        unasked: impl FnOnce(bool) -> A,
+    ) -> TreeEnd {
+        self.read_again(shared, listeners, ChangeMark::now(shared), unasked)
+    }
+
+    /// [`listeners_changed`](Self::listeners_changed) for a read put off
+    /// from the change `mark` names: a client that asked since that change
+    /// started a tree of its own, which stays ([`TreeEnd::Superseded`]).
+    ///
+    /// # Panics
+    /// As [`listeners_changed`](Self::listeners_changed).
+    pub(crate) fn read_again(
+        &self,
+        shared: &BridgeShared,
+        listeners: NamedListeners,
+        mark: ChangeMark,
         unasked: impl FnOnce(bool) -> A,
     ) -> TreeEnd {
         if self.detached.get() {
@@ -193,6 +218,8 @@ impl<A> AdapterSlot<A> {
         }
         let nothing_to_end = if listeners.any() {
             Some(TreeEnd::Listened)
+        } else if ChangeMark::now(shared) != mark {
+            Some(TreeEnd::Superseded)
         } else if !shared.may_hold_a_tree() {
             Some(TreeEnd::NotStarted)
         } else {
@@ -203,10 +230,10 @@ impl<A> AdapterSlot<A> {
             return answer;
         }
         if shared.activating_here() {
-            return TreeEnd::Busy;
+            return TreeEnd::Busy(mark);
         }
         let Ok(mut slot) = self.adapter.try_borrow_mut() else {
-            return TreeEnd::Busy;
+            return TreeEnd::Busy(mark);
         };
         let asked = slot.take();
         drop(slot);
@@ -254,9 +281,7 @@ mod tests {
 
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    use super::{
-        AdapterSlot, BUSY_RETRY, NamedListeners, PANIC_RETRIES, TreeEnd, again_after_a_panic,
-    };
+    use super::{AdapterSlot, BUSY_RETRY, NamedListeners, TreeEnd};
     use crate::accessibility::bridge::{Activation, BridgeShared};
 
     /// What the adapters of one bridge did, in order.
@@ -515,8 +540,8 @@ mod tests {
     /// The named technologies stop while a client's question runs the
     /// activation, from a nested run loop in the root's listener, or while a
     /// call through the bridge holds the adapter: the adapter stays, and the
-    /// bridge is asked again later. Red-check: leave out either check (the
-    /// adapter drops under the call).
+    /// read put off from that change ends the tree once the call returned.
+    /// Red-check: leave out either check (the adapter drops under the call).
     #[test]
     fn a_tree_is_not_ended_inside_a_call_on_its_adapter() {
         thread_local! {
@@ -537,38 +562,90 @@ mod tests {
             INSIDE.set(end);
         }));
         ask(&shared);
-        assert_eq!(INSIDE.take(), Some(TreeEnd::Busy), "inside the activation");
+        let Some(TreeEnd::Busy(mark)) = INSIDE.take() else {
+            panic!("inside the activation the end is put off");
+        };
         assert!(
             shared.is_active(),
             "the tree runs once the question returns"
         );
 
         let held = slot.with(|_| {
-            slot.listeners_changed(&shared, NamedListeners::NONE, |_| Adapters::make(&adapters))
+            slot.read_again(&shared, NamedListeners::NONE, mark, |_| {
+                Adapters::make(&adapters)
+            })
         });
         assert_eq!(
             held,
-            Some(TreeEnd::Busy),
-            "inside a call through the bridge"
+            Some(TreeEnd::Busy(mark)),
+            "inside a call through the bridge, for the same change"
         );
         assert_eq!(Adapters::log(&adapters), ["make 1"], "the adapter stayed");
 
-        let end =
-            slot.listeners_changed(&shared, NamedListeners::NONE, |_| Adapters::make(&adapters));
-        assert_eq!(end, TreeEnd::Ended, "asked again after the calls");
+        let end = slot.read_again(&shared, NamedListeners::NONE, mark, |_| {
+            Adapters::make(&adapters)
+        });
+        assert_eq!(end, TreeEnd::Ended, "read again after the calls");
     }
 
-    /// Only a busy bridge reads who listens again, after `BUSY_RETRY`: the
-    /// other answers stand until the next change. Red-check: never ask again
-    /// (a change told inside an activation is never acted on).
+    /// A read put off from a change finds that a client asked since: the tree
+    /// it started stays, and the root hears nothing. Red-check: read again
+    /// with no mark (the newer client's tree ends 250 ms after it began).
+    #[test]
+    fn a_read_put_off_leaves_a_tree_a_client_started_since() {
+        thread_local! {
+            static INSIDE: RefCell<Option<TreeEnd>> = const { RefCell::new(None) };
+        }
+        let adapters = Adapters::new();
+        let shared = Arc::new(BridgeShared::new());
+        let slot = Rc::new(AdapterSlot::new(Adapters::make(&adapters)));
+        UnderTest::set(&slot, &adapters);
+        let heard = Heard::default();
+        let log = Arc::clone(&heard);
+        let weak_shared = Arc::downgrade(&shared);
+        shared.set_activation_listener(Arc::new(move |active| {
+            log.lock().push(active);
+            let Some(shared) = weak_shared.upgrade().filter(|_| active) else {
+                return;
+            };
+            if INSIDE.with_borrow(Option::is_some) {
+                return;
+            }
+            let end = UnderTest::with(|slot, adapters| {
+                slot.listeners_changed(&shared, NamedListeners::NONE, |_| Adapters::make(adapters))
+            });
+            INSIDE.set(end);
+        }));
+        ask(&shared);
+        let Some(TreeEnd::Busy(mark)) = INSIDE.with_borrow(|end| *end) else {
+            panic!("inside the activation the end is put off");
+        };
+
+        // Another client asks before the read put off is due.
+        ask(&shared);
+        let end = slot.read_again(&shared, NamedListeners::NONE, mark, |_| {
+            Adapters::make(&adapters)
+        });
+        assert_eq!(end, TreeEnd::Superseded);
+        assert!(shared.is_active(), "the newer client's tree runs");
+        assert_eq!(*heard.lock(), [true, true], "the root heard no end");
+        assert_eq!(Adapters::log(&adapters), ["make 1"], "the adapter stayed");
+    }
+
+    /// Only a busy bridge reads who listens again, after `BUSY_RETRY` and for
+    /// the change it read: the other answers stand until the next change.
+    /// Red-check: never ask again (a change told inside an activation is
+    /// never acted on).
     #[test]
     fn only_a_busy_bridge_asks_again() {
+        let mark = super::ChangeMark(7);
         let cases = [
-            (TreeEnd::Busy, Some(BUSY_RETRY)),
+            (TreeEnd::Busy(mark), Some((BUSY_RETRY, mark))),
             (TreeEnd::Ended, None),
             (TreeEnd::Listened, None),
             (TreeEnd::NotStarted, None),
             (TreeEnd::Detached, None),
+            (TreeEnd::Superseded, None),
         ];
         for (end, again) in cases {
             assert_eq!(end.asks_again(), again, "{end:?}");
@@ -827,39 +904,26 @@ mod tests {
             );
             assert_eq!(slot.with(|_| ()).is_some(), case.adapter_in_slot, "{name}");
 
-            // The read the panic asks for (`again_after_a_panic`) sets right
-            // what it left: a bridge restored to active, or an empty slot.
-            let again = slot
+            // The next change sets right what the panic left: a root that
+            // failed to stop is told again, and an empty slot is filled.
+            let next = slot
                 .listeners_changed(&shared, NamedListeners::NONE, |_| Adapters::make(&adapters));
-            assert_ne!(again, TreeEnd::Busy, "{name}");
             assert!(
-                !shared.is_active(),
-                "{name}: the tree ended at the next read"
+                matches!(next, TreeEnd::Ended | TreeEnd::NotStarted),
+                "{name}: {next:?}"
             );
+            let told_again: &[bool] = if case.listener_panics {
+                &[true, false, false]
+            } else {
+                &[true, false]
+            };
+            assert_eq!(*heard.lock(), told_again, "{name}: what the root heard");
+            assert!(!shared.is_active(), "{name}: no tree after the next change");
             assert!(
                 slot.with(|_| ()).is_some(),
                 "{name}: an adapter waits for the next client"
             );
         }
-    }
-
-    /// A panicked end reads who listens again `PANIC_RETRIES` times, each
-    /// after `BUSY_RETRY`, then waits for the next change. Red-check: never
-    /// read again (what the panic left stays until VoiceOver or Switch
-    /// Control toggles), or read again without end (a listener that always
-    /// panics keeps the lane busy).
-    #[test]
-    fn a_panicked_end_reads_again_a_bounded_number_of_times() {
-        let mut reads = 0;
-        let mut left = PANIC_RETRIES;
-        while let Some((delay, next)) = again_after_a_panic(left) {
-            assert_eq!(delay, BUSY_RETRY);
-            assert!(next < left, "each read spends one");
-            reads += 1;
-            left = next;
-        }
-        assert_eq!(reads, PANIC_RETRIES);
-        assert_eq!(again_after_a_panic(0), None);
     }
 
     /// An adapter a window let go of inside its activation is handed back

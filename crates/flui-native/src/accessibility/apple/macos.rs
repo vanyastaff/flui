@@ -38,8 +38,8 @@
 //! every host in `listening`'s tests
 //! (`the_tree_ends_when_no_named_technology_runs_and_starts_again`,
 //! `a_tree_is_not_ended_inside_a_call_on_its_adapter` and the rest), and so
-//! do the decisions the owner-lane turns act on (`TreeEnd::asks_again`,
-//! `again_after_a_panic`, `drop_unless_inside`). A run on a Mac (the parity
+//! do the decisions the owner-lane turns act on (`TreeEnd::asks_again` with
+//! its `ChangeMark`, `drop_unless_inside`). A run on a Mac (the parity
 //! row "The tree ends when no assistive technology listens") held the
 //! key-value observation, the read of `NSWorkspace` on the owner lane and the
 //! adapter an end makes, by a tree that ended and started again. No test or
@@ -72,14 +72,12 @@ use objc2_foundation::{
 };
 
 use super::listening::{
-    AdapterSlot, BUSY_RETRY, NamedListeners, PANIC_RETRIES, TreeEnd, again_after_a_panic,
-    drop_unless_inside,
+    AdapterSlot, BUSY_RETRY, ChangeMark, NamedListeners, TreeEnd, drop_unless_inside,
 };
 use crate::accessibility::bridge::{Action, Activation, BridgeShared};
 use crate::owner::apple::NativeOwner;
 use crate::owner::apple::macos::{exec_after_on_owner, exec_async_on_owner, owner_queue};
 use crate::owner::panic_boundary::{AfterPanic, ContainedIvars, os_entry};
-use flui_foundation::panic::catch;
 use flui_semantics::{
     platform::AccessibilityActionListener, platform::AccessibilityActivationListener,
     platform::PlatformAccessibility,
@@ -134,21 +132,28 @@ impl MacosAccessibility {
     }
 
     /// Who macOS says listens may have changed: read it, and end the tree
-    /// when neither VoiceOver nor Switch Control runs. On the main thread.
-    fn listeners_changed(&self) -> TreeEnd {
+    /// when neither VoiceOver nor Switch Control runs; with `mark`, for the
+    /// change a busy read put off. On the main thread.
+    fn listeners_changed(&self, mark: Option<ChangeMark>) -> TreeEnd {
         let workspace = NSWorkspace::sharedWorkspace();
         let listeners = NamedListeners {
             voice_over: workspace.isVoiceOverEnabled(),
             switch_control: workspace.isSwitchControlEnabled(),
         };
-        let end = self
-            .adapter
-            .listeners_changed(&self.shared, listeners, |focused| {
-                // SAFETY: the slot makes an adapter only before `detach`, while
-                // the view is live (see `new`), after the one before it
-                // dropped, and on the main thread this bridge lives on.
-                unsafe { unasked_adapter(self.view, &self.shared, focused) }
-            });
+        let unasked = |focused| {
+            // SAFETY: the slot makes an adapter only before `detach`, while
+            // the view is live (see `new`), after the one before it dropped,
+            // and on the main thread this bridge lives on.
+            unsafe { unasked_adapter(self.view, &self.shared, focused) }
+        };
+        let end = match mark {
+            None => self
+                .adapter
+                .listeners_changed(&self.shared, listeners, unasked),
+            Some(mark) => self
+                .adapter
+                .read_again(&self.shared, listeners, mark, unasked),
+        };
         if end == TreeEnd::Ended {
             tracing::debug!(
                 "neither VoiceOver nor Switch Control runs: the window's accessibility tree ended"
@@ -385,14 +390,11 @@ impl Drop for ListenersObservation {
     }
 }
 
-/// Read who listens on the owner lane, where `bridge` lives, after `delay`,
-/// with `panics_left` reads to spare after an end that panicked.
-///
-/// A busy bridge reads again ([`TreeEnd::asks_again`]). An end that panicked
-/// is contained here and read again, a bounded number of times
-/// (`listening::again_after_a_panic`): what it left, a bridge that reads
-/// active again or a slot with no adapter, the next read sets right.
-fn ask_on_owner(bridge: BridgeOnMain, delay: Option<Duration>, panics_left: u32) {
+/// Read who listens on the owner lane, where `bridge` lives, after `delay`:
+/// for a new change, or, with `mark`, for the change a busy bridge put off
+/// ([`TreeEnd::asks_again`]). A panic of the end reaches the turn's own
+/// boundary, and what it left waits for the next change.
+fn ask_on_owner(bridge: BridgeOnMain, delay: Option<Duration>, mark: Option<ChangeMark>) {
     let turn = move || {
         let Some(main) = MainThreadMarker::new() else {
             return;
@@ -400,19 +402,8 @@ fn ask_on_owner(bridge: BridgeOnMain, delay: Option<Duration>, panics_left: u32)
         let Some(live) = bridge.get(main).upgrade() else {
             return;
         };
-        let again = match catch(|| live.listeners_changed()) {
-            Ok(end) => end.asks_again().map(|delay| (delay, panics_left)),
-            Err(panic) => {
-                tracing::warn!(
-                    panics_left,
-                    "the end of the window's accessibility tree panicked; who listens is read again"
-                );
-                drop(panic);
-                again_after_a_panic(panics_left)
-            }
-        };
-        if let Some((delay, left)) = again {
-            ask_on_owner(bridge, Some(delay), left);
+        if let Some((delay, mark)) = live.listeners_changed(mark).asks_again() {
+            ask_on_owner(bridge, Some(delay), Some(mark));
         }
     };
     match delay {
@@ -453,7 +444,7 @@ define_class!(
                 AfterPanic::Answer(|()| ()),
                 || {
                     let bridge: &BridgeOnMain = self.ivars();
-                    ask_on_owner(Arc::clone(bridge), None, PANIC_RETRIES);
+                    ask_on_owner(Arc::clone(bridge), None, None);
                 },
             );
         }

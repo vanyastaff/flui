@@ -238,6 +238,10 @@ struct Holding {
     /// ([`Attachment::Ended`]).
     answer: Option<Answer>,
     name: RootName,
+    /// How many activations began, so that a later read can tell a client
+    /// that asked after it from the state it read. Stops at `u64::MAX`.
+    #[cfg(not(target_arch = "wasm32"))]
+    begun: u64,
 }
 
 /// An update offered to the adapter, copied when the adapter takes it.
@@ -444,8 +448,12 @@ impl BridgeShared {
     /// drops.
     #[cfg(not(target_arch = "wasm32"))]
     fn activating(&self) -> Activating<'_> {
-        // What it holds from here on, unless this call answers a tree.
-        self.holding.lock().held = Held::Placeholder;
+        {
+            let mut holding = self.holding.lock();
+            // What it holds from here on, unless this call answers a tree.
+            holding.held = Held::Placeholder;
+            holding.begun = holding.begun.saturating_add(1);
+        }
         let thread = std::thread::current().id();
         let mut activations = self.activations.lock();
         match activations
@@ -459,6 +467,13 @@ impl BridgeShared {
             activations: &self.activations,
             thread,
         }
+    }
+
+    /// How many activations began on this bridge: a later read that finds
+    /// more knows a client asked after the state it read.
+    #[cfg(any(target_os = "macos", all(test, not(target_arch = "wasm32"))))]
+    pub(crate) fn activations_begun(&self) -> u64 {
+        self.holding.lock().begun
     }
 
     /// Whether the adapter's activation runs on the calling thread, which
