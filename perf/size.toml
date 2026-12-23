@@ -8,8 +8,8 @@
 
 [size]
 counter_element_bytes = 214870
-counter_release_bytes = 23825072
-counter_wasm_bytes = 15447622
+counter_release_bytes = 24242424
+counter_wasm_bytes = 15737725
 crates_android = 229
 crates_linux = 276
 crates_macos = 210
