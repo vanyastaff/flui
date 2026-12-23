@@ -887,7 +887,7 @@ async fn scrolling_a_scroller_asks_the_node_for_its_offset() {
     assert_eq!(top_of("item"), 220.0, "the item is where it is seen");
 
     scroll_node("list", 250.0);
-    super::wait(50).await;
+    super::two_frames_drawn().await;
     let asked: Vec<_> = actions
         .lock()
         .drain(..)
@@ -910,7 +910,7 @@ async fn scrolling_a_scroller_asks_the_node_for_its_offset() {
     );
 
     accessibility.publish(&partial(300.0));
-    super::wait(50).await;
+    super::two_frames_drawn().await;
     assert_eq!(
         scroll_of("list"),
         300.0,
@@ -927,14 +927,14 @@ async fn scrolling_a_scroller_asks_the_node_for_its_offset() {
     // A hidden scroller has no box to scroll to what is published.
     accessibility.publish(&partial(350.0));
     style_canvas("; display: block");
-    super::wait(50).await;
+    super::two_frames_drawn().await;
     assert_eq!(scroll_of("list"), 350.0, "scrolled once shown again");
 
     style_scroller("; display: none");
-    super::wait(50).await;
+    super::two_frames_drawn().await;
     accessibility.publish(&partial(380.0));
     style_scroller("; display: block");
-    super::wait(50).await;
+    super::two_frames_drawn().await;
     assert_eq!(scroll_of("list"), 380.0, "scrolled once its ancestor shows");
     assert!(actions.lock().is_empty());
     window.close_now();
@@ -983,6 +983,18 @@ fn form(value: &str, focus: NodeId) -> TreeUpdate {
     update
 }
 
+/// The text of the store served on the canvas, by its `EditContext` or, in a browser without
+/// one, by the hidden editor, which is empty while a field's own element serves the store.
+fn served_on_the_canvas() -> Option<String> {
+    if super::has_edit_context() {
+        super::edit_context_text()
+    } else {
+        super::editor()
+            .map(|editor| editor.value)
+            .filter(|text| !text.is_empty())
+    }
+}
+
 /// A window whose tree, published with the field focused, is mirrored, and
 /// the field's store, served.
 fn served_form(
@@ -1027,7 +1039,7 @@ fn a_focused_text_field_is_edited_through_its_element() {
         "iOS Safari zooms into a focused field below 16 px: {}",
         state.font_size
     );
-    assert_eq!(super::edit_context_text(), None, "no editor on the canvas");
+    assert_eq!(served_on_the_canvas(), None, "no editor on the canvas");
     assert!(super::editor().is_none(), "and none beside it");
 
     field_composition("name", "compositionstart");
@@ -1098,7 +1110,12 @@ async fn a_control_the_focus_moved_to_keeps_it_from_the_fallback_editor() {
 /// `EditContext` or, without one, by the hidden editor, which has the focus.
 #[wasm_bindgen_test]
 async fn the_canvas_keeps_the_focus_a_field_left() {
-    for edit_context in [true, false] {
+    let through: &[bool] = if super::has_edit_context() {
+        &[true, false]
+    } else {
+        &[false]
+    };
+    for &edit_context in through {
         let hidden = (!edit_context).then(super::EditContextHidden::hide);
         let store = flui_testing::text_store_kit::InMemoryTextStore::new("ab");
         let (canvas, accessibility) = served_form(&store);
@@ -1183,7 +1200,7 @@ async fn a_field_keeps_the_line_breaks_it_cannot_show() {
             ("ab", true),
             "{start:?}"
         );
-        assert_eq!(super::edit_context_text(), None, "served by the field");
+        assert_eq!(served_on_the_canvas(), None, "served by the field");
         select_field("name", 1, 1, "none");
         assert_eq!(store.text(), "a\nb", "a selection keeps it, from {start:?}");
         assert_eq!(store.selection().range().start().get(), 2, "past it");
@@ -1281,7 +1298,7 @@ async fn the_store_goes_back_to_the_canvas_when_the_field_goes() {
     accessibility.publish(&form("a", OTHER));
     super::wait(0).await;
     assert_eq!(
-        super::edit_context_text().as_deref(),
+        served_on_the_canvas().as_deref(),
         Some("ab"),
         "served on the canvas"
     );
@@ -1294,7 +1311,7 @@ async fn the_store_goes_back_to_the_canvas_when_the_field_goes() {
 
     accessibility.publish(&form("ab", FIELD));
     super::wait(0).await;
-    assert_eq!(super::edit_context_text(), None, "back on the field");
+    assert_eq!(served_on_the_canvas(), None, "back on the field");
     hold_field("name");
     let mut root = Node::new(Role::Window);
     root.set_bounds(Rect::new(0.0, 0.0, 300.0, 200.0));
@@ -1307,7 +1324,7 @@ async fn the_store_goes_back_to_the_canvas_when_the_field_goes() {
     super::wait(0).await;
     assert!(field("name").is_none(), "the field is removed");
     assert_eq!(
-        super::edit_context_text().as_deref(),
+        served_on_the_canvas().as_deref(),
         Some("ab"),
         "served on the canvas again"
     );
@@ -1541,14 +1558,14 @@ async fn a_live_region_is_given_its_text_once_rendered() {
     accessibility.publish(&status_line(Some("Queued"), polite));
     activate_placeholder();
     assert_eq!(text_of("status").as_deref(), Some(""), "created empty");
-    super::wait(100).await;
+    super::two_frames_drawn().await;
     assert_eq!(text_of("status").as_deref(), Some("Queued"), "then spoken");
 
     accessibility.publish(&status_line(None, None));
     accessibility.publish(&status_line(Some("One"), Some(accesskit::Live::Assertive)));
     accessibility.publish(&status_line(Some("Two"), Some(accesskit::Live::Assertive)));
     assert_eq!(text_of("status").as_deref(), Some(""), "still waiting");
-    super::wait(100).await;
+    super::two_frames_drawn().await;
     assert_eq!(
         text_of("status").as_deref(),
         Some("Two"),
@@ -1559,7 +1576,7 @@ async fn a_live_region_is_given_its_text_once_rendered() {
     accessibility.publish(&status_line(Some("Gone"), polite));
     hold_field("status");
     accessibility.publish(&status_line(None, None));
-    super::wait(100).await;
+    super::two_frames_drawn().await;
     assert_eq!(text_of("status"), None, "removed");
     assert_eq!(held_text(), "", "and never written");
 
@@ -1616,7 +1633,7 @@ async fn a_live_region_is_given_its_text_once_rendered() {
         Some(""),
         "the later one not yet rendered"
     );
-    super::wait(100).await;
+    super::two_frames_drawn().await;
     assert_eq!(text_of("alert").as_deref(), Some("Offline"), "then spoken");
 
     // A selection published in a live region's text is shown once the text
@@ -1629,7 +1646,7 @@ async fn a_live_region_is_given_its_text_once_rendered() {
         }
     }
     accessibility.publish(&update);
-    super::wait(100).await;
+    super::two_frames_drawn().await;
     assert_eq!(text_of("second").as_deref(), Some("Bye"), "spoken");
     assert_eq!(
         page_selection_ends(),

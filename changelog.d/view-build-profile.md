@@ -4,7 +4,7 @@
   each built, how often it was skipped, the time its own builds took, what asked for them, and the
   field that keeps it from being skipped when its parent builds (ADR-0448 §4).
 - **`flui-protocol`**: `perf.stop` reports the same as `views`, and `perf.start` takes how many to
-  report. Version 0.56.
+  report. Version 0.57.
 - **`flui-view`**: `View::uncompared` says why a view is not compared with the one before it. The view
   derives write it; a hand-written `View` that overrides `should_skip_rebuild` overrides it too.
 

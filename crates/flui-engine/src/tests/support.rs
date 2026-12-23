@@ -18,6 +18,7 @@
 #[cfg(feature = "testing")]
 use std::sync::Arc;
 
+use flui_foundation::sync::CrossThreadMutex;
 #[cfg(feature = "testing")]
 use flui_painting::{FontCollection, ShapedParagraph, typography::TextSpan};
 
@@ -134,33 +135,74 @@ pub(crate) fn noop_device() -> Arc<wgpu::Device> {
     noop_device_and_queue().0
 }
 
-/// The pipelines a painter of a test starts with: the set a first frame draws with, built once
-/// for each device and target format of the process and copied after that.
+/// The library a painter of a test starts with: the set a first frame draws with, copied from
+/// the [`KeptLibraries`] of the process and creating its later pipelines through `source`.
 ///
-/// A software rasterizer compiles a pipeline in 15 ms and more, and a table of cases makes a
-/// painter for each of its rows on one device: with the set of 25 built anew each time, one table
-/// built 763. A copy names the same pipelines, and what a painter builds later stays its
-/// own. The devices live until the process ends, as a test's one device does.
+/// A software rasterizer compiles a pipeline in 15 ms and more, a first set holds 25, and a table
+/// of cases makes a painter for each of its rows on one device. The copy compiles no shader: a
+/// test that counts the modules of a domain builds its own library.
 pub(crate) fn first_library(
     device: &wgpu::Device,
     format: wgpu::TextureFormat,
-    build: impl FnOnce() -> crate::replay::pipeline_library::PipelineLibrary,
+    source: &crate::device::pipeline_device::PipelineSource,
 ) -> crate::replay::pipeline_library::PipelineLibrary {
-    use crate::replay::pipeline_library::PipelineLibrary;
+    // A static, so that nothing drops the last device when a thread ends: a driver called from
+    // a destructor there ends the process if it panics.
+    static OF_THE_PROCESS: KeptLibraries = KeptLibraries::new();
+    OF_THE_PROCESS.library(device, format, source)
+}
 
-    static BUILT: flui_foundation::sync::CrossThreadMutex<
-        Vec<(wgpu::Device, wgpu::TextureFormat, PipelineLibrary)>,
-    > = flui_foundation::sync::CrossThreadMutex::new(Vec::new());
+/// One device's libraries, one for each target format asked of it: those of the last device a
+/// library was asked for. A process that runs many tests keeps no device but that one.
+pub(crate) struct KeptLibraries(CrossThreadMutex<Option<Kept>>);
 
-    let held = BUILT
-        .lock()
-        .iter()
-        .find_map(|(on, of, library)| (on == device && *of == format).then(|| library.clone()));
-    held.unwrap_or_else(|| {
-        let library = build();
-        BUILT.lock().push((device.clone(), format, library.clone()));
-        library
-    })
+struct Kept {
+    device: wgpu::Device,
+    libraries: Vec<(
+        wgpu::TextureFormat,
+        crate::replay::pipeline_library::PipelineLibrary,
+    )>,
+}
+
+impl KeptLibraries {
+    pub(crate) const fn new() -> Self {
+        Self(CrossThreadMutex::new(None))
+    }
+
+    /// A library over `format`: built when none is kept for it on `device`, else a copy that
+    /// names the same pipelines. What one library builds later, no other holds.
+    pub(crate) fn library(
+        &self,
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        source: &crate::device::pipeline_device::PipelineSource,
+    ) -> crate::replay::pipeline_library::PipelineLibrary {
+        let copy = self
+            .0
+            .lock()
+            .as_ref()
+            .filter(|kept| kept.device == *device)
+            .and_then(|kept| kept.libraries.iter().find(|(of, _)| *of == format))
+            .map(|(_, library)| library.copied_through(source));
+        copy.unwrap_or_else(|| {
+            let library =
+                crate::replay::pipeline_library::PipelineLibrary::new(source.ahead(device), format);
+            let copy = library.copied_through(source);
+            let replaced = match &mut *self.0.lock() {
+                Some(kept) if kept.device == *device => {
+                    kept.libraries.push((format, copy));
+                    None
+                }
+                kept => kept.replace(Kept {
+                    device: device.clone(),
+                    libraries: vec![(format, copy)],
+                }),
+            };
+            // Another device's last pipelines go here, in a test's own body, with nothing locked.
+            drop(replaced);
+            library
+        })
+    }
 }
 
 /// Acquires the shared test device + queue, panicking when no adapter exists.

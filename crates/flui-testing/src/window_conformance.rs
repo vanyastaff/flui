@@ -195,6 +195,15 @@ pub trait WindowFixture {
         None
     }
 
+    /// Whether the window system carries a grab out only while a pointer is
+    /// over the window, and none is: a Wayland compositor activates a pointer
+    /// constraint then (`zwp_pointer_constraints_v1`), so on one whose
+    /// pointer rests elsewhere, or that has none, the window rightly
+    /// publishes no grab.
+    fn grab_waits_for_a_pointer(&self) -> bool {
+        false
+    }
+
     /// Take the keyboard focus away from the window the way the user
     /// switching to another window does, and settle; `false` where the
     /// window system gives a test no such lever, which skips the check that
@@ -363,7 +372,9 @@ fn extent(width: f64, height: f64) -> WindowExtent {
 }
 
 /// A window holds the pointer only while it has the keyboard focus: a grab
-/// it takes is published and held by the window system, and once the focus
+/// it takes is published and held by the window system (published as none
+/// while the window system waits for a pointer to come over the window,
+/// [`WindowFixture::grab_waits_for_a_pointer`]), and once the focus
 /// goes the window system holds none and the snapshot says so. A window that
 /// takes no grab, cannot be focused here, or whose fixture cannot take the
 /// focus away, skips the part it cannot show.
@@ -388,7 +399,8 @@ fn a_grab_ends_with_the_focus(fixture: &mut dyn WindowFixture) -> Result<(), Str
     }
     fixture.settle();
     let held = window.state().cursor_grab;
-    if held != grab {
+    let waits = held == CursorGrab::None && fixture.grab_waits_for_a_pointer();
+    if held != grab && !waits {
         broken.push(format!(
             "a focused window asked for {grab:?} publishes {held:?}"
         ));

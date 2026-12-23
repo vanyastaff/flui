@@ -3,8 +3,8 @@
 //!
 //! ```text
 //! → {"hello":{"token":"…","protocol":"0.28","client":"flui-driver/0.1.0"}}   Greeting
-//! ← {"hello":{"protocol":"0.28","app":{…},"capabilities":{…}}}               ServerLine::Hello
-//! → {"id":7,"method":"element.locate","params":{…}}                          Request
+//! ← {"hello":{"protocol":"0.28","epoch":"3k7f2m9","run_tag":"1","app":{…},…}}  ServerLine::Hello
+//! → {"id":7,"epoch":"3k7f2m9","method":"element.locate","params":{…}}        Request
 //! ← {"id":7,"result":{…}}                                                    ServerLine::Answered
 //! ← {"id":7,"error":{"code":…,"message":…,"retry":…}}                        ServerLine::Failed
 //! ← {"error":{…}}                    a refusal that answers no request:      ServerLine::Failed
@@ -23,9 +23,9 @@
 
 use std::fmt;
 
-use crate::error::ErrorObject;
+use crate::error::{ErrorCode, ErrorObject, HandleKind};
 use crate::events::Event;
-use crate::session::{Hello, HelloReply};
+use crate::session::{Epoch, Hello, HelloReply};
 
 /// A request's id, chosen by the client and echoed in its answer: a number or a string.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -79,7 +79,7 @@ impl Greeting {
     }
 }
 
-/// One request: `{"id": …, "method": "group.verb", "params": …}`. Absent `params` read as
+/// One request: `{"id": …, "epoch": …, "method": "group.verb", "params": …}`. Absent `params` read as
 /// `P::default()`.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
@@ -93,6 +93,15 @@ impl Greeting {
 pub struct Request<P> {
     /// Echoed in the answer.
     pub id: RequestId,
+    /// The run the request is meant for, from the hello its handles came with; the app refuses a
+    /// request meant for another run `stale` (ADR-0421 §5). Absent, whichever run answers; a null is no
+    /// request, so a client that lost its epoch does not ask any run by mistake.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    #[cfg_attr(feature = "schemars", schemars(with = "Epoch"))]
+    pub epoch: Option<Epoch>,
     /// The method's wire name.
     pub method: String,
     /// The method's parameters. The `default` below is for the schema; the reader in
@@ -107,8 +116,41 @@ impl<P> Request<P> {
     pub fn new(id: impl Into<RequestId>, method: impl Into<String>, params: P) -> Self {
         Self {
             id: id.into(),
+            epoch: None,
             method: method.into(),
             params,
+        }
+    }
+
+    /// The same request, meant for run `epoch` alone.
+    #[must_use]
+    pub fn in_run(mut self, epoch: Epoch) -> Self {
+        self.epoch = Some(epoch);
+        self
+    }
+
+    /// Whether run `run` may answer the request: it names that run, or none. Every server of the
+    /// conversation asks first, before it looks at the method or the parameters, since a request
+    /// meant for another run holds that run's handles, which name something else here or nothing.
+    ///
+    /// # Errors
+    ///
+    /// `stale`, retry `never`, naming the run the request is meant for as a `process` handle.
+    #[expect(
+        clippy::result_large_err,
+        reason = "the error object is the refusal, returned once per request"
+    )]
+    pub fn check_run(&self, run: Epoch) -> Result<(), ErrorObject> {
+        match self.epoch {
+            Some(meant) if meant != run => Err(ErrorObject::new(
+                ErrorCode::Stale,
+                format!(
+                    "the request is meant for run {meant}, whose handles name nothing \
+                     here: this is run {run}"
+                ),
+            )
+            .handle(HandleKind::Process, meant.to_string())),
+            _ => Ok(()),
         }
     }
 }
@@ -197,13 +239,13 @@ impl<R> ServerLine<R> {
     /// it.
     #[must_use]
     pub fn malformed(id: Option<RequestId>) -> Self {
-        let invalid =
-            |message: &str| ErrorObject::new(crate::error::ErrorCode::InvalidArgument, message);
+        let invalid = |message: &str| ErrorObject::new(ErrorCode::InvalidArgument, message);
         match id {
             Some(id) => Self::answer(
                 id,
                 Err(invalid(
-                    "a request is a JSON object with an id, a method and its params",
+                    "a request is a JSON object with an id, a method, its params, and the epoch of \
+                     the hello its handles came with where it names one",
                 )),
             ),
             None => Self::refusal(invalid(
@@ -462,7 +504,7 @@ mod read_client {
 
     use super::read::once;
     use super::{Greeting, Request, RequestId, Unread};
-    use crate::session::Hello;
+    use crate::session::{Epoch, Hello};
 
     /// The keys a client line can carry; any other is skipped unread.
     #[derive(serde::Deserialize)]
@@ -470,6 +512,7 @@ mod read_client {
     enum Key {
         Hello,
         Id,
+        Epoch,
         Method,
         Params,
         #[serde(other)]
@@ -496,7 +539,7 @@ mod read_client {
             while let Some(key) = map.next_key::<Key>()? {
                 match key {
                     Key::Hello => once(&mut hello, "hello", map.next_value::<Hello>()?)?,
-                    Key::Id | Key::Method | Key::Params | Key::Other => {
+                    Key::Id | Key::Epoch | Key::Method | Key::Params | Key::Other => {
                         map.next_value::<IgnoredAny>()?;
                     }
                 }
@@ -524,11 +567,13 @@ mod read_client {
 
         fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Request<P>, A::Error> {
             let mut id: Option<RequestId> = None;
+            let mut epoch: Option<Epoch> = None;
             let mut method: Option<String> = None;
             let mut params: Option<P> = None;
             while let Some(key) = map.next_key::<Key>()? {
                 match key {
                     Key::Id => once(&mut id, "id", map.next_value::<RequestId>()?)?,
+                    Key::Epoch => once(&mut epoch, "epoch", map.next_value::<Epoch>()?)?,
                     Key::Method => once(&mut method, "method", map.next_value::<String>()?)?,
                     Key::Params => once(&mut params, "params", map.next_value::<P>()?)?,
                     Key::Hello | Key::Other => {
@@ -538,6 +583,7 @@ mod read_client {
             }
             Ok(Request {
                 id: id.ok_or_else(|| de::Error::missing_field("id"))?,
+                epoch,
                 method: method.ok_or_else(|| de::Error::missing_field("method"))?,
                 params: params.unwrap_or_default(),
             })
@@ -565,7 +611,7 @@ mod read_client {
             while let Some(key) = map.next_key::<Key>()? {
                 match key {
                     Key::Id => once(&mut id, "id", map.next_value::<Option<RequestId>>()?)?,
-                    Key::Hello | Key::Method | Key::Params | Key::Other => {
+                    Key::Hello | Key::Epoch | Key::Method | Key::Params | Key::Other => {
                         map.next_value::<IgnoredAny>()?;
                     }
                 }

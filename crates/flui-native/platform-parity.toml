@@ -126,11 +126,13 @@ nightly = 'macos-latest'
 id = "wayland"
 environment = 'Wayland'
 runner = 'Wayland (native)'
+nightly = 'ubuntu-26.04, headless Weston, sway, Mutter and KWin'
 
 [[host]]
 id = "x11"
 environment = 'X11'
 runner = 'X11 (native)'
+nightly = 'ubuntu-26.04, Xvfb'
 
 [[host]]
 id = "ios"
@@ -148,6 +150,7 @@ nightly = 'ubuntu-24.04, Android emulator'
 id = "web"
 environment = 'Web'
 runner = 'wasm canvas (native)'
+nightly = 'ubuntu-26.04, Chrome and Firefox'
 
 [[host]]
 id = "headless"
@@ -164,7 +167,7 @@ name = 'App lifecycle'
 
 [[group.section.row]]
 id = "event-loop-startup-and-wake-ups"
-nightly = { windows = "an_agent_presses_the_counter_on_a_live_device", macos = "an_agent_presses_the_counter_on_a_live_device", android = "an_agent_presses_the_counter_on_a_live_device" }
+nightly = { windows = "an_agent_presses_the_counter_on_a_live_device", macos = "an_agent_presses_the_counter_on_a_live_device", wayland = "an_agent_presses_the_counter_on_a_live_device", x11 = "an_agent_presses_the_counter_on_a_live_device", android = "an_agent_presses_the_counter_on_a_live_device", web = "an_agent_presses_the_counter_on_a_live_device" }
 feature = 'Event loop, startup and wake-ups'
 status = { windows = "yes", macos = "yes", wayland = "yes", x11 = "yes", ios = "yes", android = "yes", web = "yes", headless = "yes" }
 note = 'Runs: a manual Windows run, the macOS live check, an application of `flui-app` on the native Wayland host under Weston and the native X11 host under Xvfb (`native_linux`, in CI), the iOS Simulator, the Android emulator, the Web counter. Owed: idle checks on hidden and occluded windows, which may get no frame callbacks on Wayland; a window whose callbacks go unanswered is asked for frames on a doubling grace up to its ceiling, which only the pure model shows (`unanswered_callbacks_back_off_to_the_ceiling_until_one_is_answered`), and a compositor run that withholds callbacks is owed. Every native loop delivers a due wake deadline once per frame generation (`WakeDeadline`), and both Apple hosts look at it again after each run of a window: the AppKit pump and the Android loop hold it in pure tests only (`a_look_delivers_a_due_deadline_once_per_frame_generation`, `each_window_run_asks_the_pump_for_a_look`, `a_window_frame_raises_the_loop_count`, `a_declined_frame_does_not_keep_the_loop_awake`, `a_deadline_delivered_while_stopped_blocks_the_loop`), and a run on a Mac and on an Android device showing that a frame the handler declines does not keep the loop awake is owed. On a Galaxy S21 (Android 15, 2026-11-16) `android-activity` logs a spurious looper callback about sixty times a second ([gaps](gaps.md#android-activity-logs-a-spurious-looper-callback-sixty-times-a-second)).'
@@ -368,7 +371,7 @@ evidence = "Windows holds min/max size at the operating system through `WM_GETMI
 id = "live-resize-without-jitter"
 feature = 'Live resize without jitter'
 status = { windows = "unaudited", macos = "unaudited", wayland = "unaudited", x11 = "unaudited", ios = "na", android = "na", web = "unaudited", headless = "na" }
-note = "Not audited. Windows follows its size-move loop: between `WM_ENTERSIZEMOVE` and `WM_EXITSIZEMOVE` the window's pacing timer delivers what is due, each `WM_SIZE` asks for the frame at the new size inside that message, the snapshot says the user is placing the window, and a drag onto a monitor of another scale keeps the content's logical size (`WM_GETDPISCALEDSIZE`); no scripted drag has measured it. X11 answers `_NET_WM_SYNC_REQUEST` once the frame the resize asked for is handed to the GPU, and openbox on Xvfb paced a drag on a window edge by it; the answer can precede the frame on screen by a refresh, so one stale frame per step remains; owed: a drag under mutter, KWin and xfwm4 with a compositor ([gaps](gaps.md#live-resize-is-unaudited-and-unscheduled)). It passes when every frame presented during a scripted border drag has the content size of its window."
+note = "Not audited. Windows follows its size-move loop: between `WM_ENTERSIZEMOVE` and `WM_EXITSIZEMOVE` the window's pacing timer delivers what is due, each `WM_SIZE` asks for the frame at the new size inside that message, the snapshot says the user is placing the window, and a drag onto a monitor of another scale keeps the content's logical size (`WM_GETDPISCALEDSIZE`); no scripted drag has measured it. X11 answers `_NET_WM_SYNC_REQUEST` once the server shows the frame drawn for the resize, or as that frame is handed to the GPU where the driver's presents cannot be told apart, and openbox on Xvfb paced a drag on a window edge by it; owed: a drag under mutter, KWin and xfwm4 with a compositor ([gaps](gaps.md#live-resize-is-unaudited-and-unscheduled)). It passes when every frame presented during a scripted border drag has the content size of its window."
 evidence = "Windows' size-move loop is checked by `native_window_commands` with sent messages and the system's keyboard move (`a_live_resize_publishes_inside_its_modal_loop`, `the_size_move_loop_states_the_users_placement_and_ends_it`, `an_idle_modal_loop_with_no_deadline_asks_nothing`), never by a border drag; Metal `presentsWithTransaction`, the top-left placement that keeps a drawable of another size unstretched on macOS, and Wayland frame-callback pacing are not audited (macOS: type-checked only, no resize looked at by eye; with that placement a frame is laid out by the layer's `contentsScale`, which the window sets to its backing scale, so the macOS run has to look at a Retina display and at a window dragged between displays of two scales for a frame at the wrong size). Pass criteria: a scripted two-second border drag (Win32 `SendInput`, XTest, a test compositor's `xdg_toplevel.resize`) with every presented frame captured, content size equal to window size in every captured frame, callbacks counted during the modal loop, and the p99 frame time recorded. The engine presents with `Fifo`, which blocks on vsync and ghosts a stale frame during the modal resize loop on Windows; the engine's own notes name `DXGI_SCALING_NONE` as the only real fix, which wgpu 31 does not expose. A resize-jitter probe drove a 40-resize burst into the Metal swapchain in process and saw no size-mismatched acquire; the compositor-side half is unobserved."
 
 [[group.section.row]]
@@ -602,7 +605,7 @@ evidence = "No Linux test reaches the iOS display link or the Android choreograp
 
 [[group.section.row]]
 id = "gpu-surface"
-nightly = { windows = "an_agent_presses_the_counter_on_a_live_device", macos = "an_agent_presses_the_counter_on_a_live_device", android = "an_agent_presses_the_counter_on_a_live_device" }
+nightly = { windows = "an_agent_presses_the_counter_on_a_live_device", macos = "an_agent_presses_the_counter_on_a_live_device", wayland = "an_agent_presses_the_counter_on_a_live_device", x11 = "an_agent_presses_the_counter_on_a_live_device", android = "an_agent_presses_the_counter_on_a_live_device", web = "an_agent_presses_the_counter_on_a_live_device" }
 feature = 'GPU surface'
 status = { windows = "yes", macos = "yes", wayland = "yes", x11 = "yes", ios = "yes", android = "yes", web = "yes", headless = "na" }
 note = 'Rendered in every run above'

@@ -4958,24 +4958,36 @@ manager can offer to end it, and a long turn holds no answer back
 (`a_window_answers_the_window_managers_ping`); it names `WM_CLIENT_MACHINE`
 from `uname`, and `_NET_WM_PID` only beside it and only from the initial PID
 namespace, where the window manager's id for the process is the same
-(`protocols::ClientProcess`: inside Flatpak's or a container's namespace the
+(`client_process::ClientProcess`: inside Flatpak's or a container's namespace the
 id names another process outside it, and `NSpid` cannot tell where the
 sandbox mounts its own `/proc`). Where the server has SYNC it
 lists `_NET_WM_SYNC_REQUEST` and names two XSync counters, the basic one and
-the extended one. `protocols::ResizeSync` decides when they are set: a request
-waits for the configure after it; at the window's read a configure that asked
-no frame is answered at once, and otherwise the answer follows the next frame
-the loop delivers (`X11Window::deliver_frame`), on every exit of its handler,
-a panic included; under a window manager that lists `_NET_WM_FRAME_DRAWN` the
-extended counter is odd while each frame draws, and never rests above
-`i64::MAX - 1`. Each write is flushed at once, since the GPU driver may present
-on a connection of its own. The answer follows the frame's hand-over to the
-GPU, not its presentation, which the window hears later (`presented`): a FIFO
-swap chain presents at a
-later refresh and a raster thread may still be drawing, so a window manager
-may draw the new size once around content of the old size
-([gaps](../../docs/gaps.md#live-resize-is-unaudited-and-unscheduled);
+the extended one. `resize_sync::ResizeSync` decides when they are set: a request
+waits for the configure after it, and then for the next frame the loop delivers
+(`X11Window::deliver_frame`) to be shown; at the window's read a configure that
+asked no frame waits for the frame on its way to the screen, if one is, since an
+earlier read may have met its size. A frame handed to the GPU is presented at a
+later refresh by a FIFO swap chain, so an answer at the hand-over lets a window
+manager that composites (mutter, KWin), which shows the window as it was until
+the answer, draw the new size around content of the old one; the server's
+completion of the present (`presented`) is when the content is on the screen, or
+in the picture a compositor reads. xfwm4 and openbox resize the window without
+waiting and only take their next step at the answer, so one stale frame a step
+stays theirs. Where nothing will tell (the frame made no present, on every exit
+of its handler, a panic included, or the driver numbers its presents its own
+way) it is answered as the frame ends. A present the server does not complete
+within 100 ms holds the answer no longer, and the frames after it wait for none
+until the server completes one again, so a window manager never comes near its
+own limit (250 ms in KWin on X11, 500 in xfwm4, a second in mutter). Under a
+window manager that lists `_NET_WM_FRAME_DRAWN` the extended counter is odd while
+each frame draws, and stays below a request until its answer; one that waits on
+that counter without listing it hears the answer alone, since xfwm4 takes any
+change of the counter for it. The counter never rests above `i64::MAX - 1`. Each
+write is flushed at once, since the GPU driver may present on a connection of its
+own (`a_request_is_answered_once_its_frame_is_shown`,
+`a_resize_is_answered_once_its_frame_is_shown`,
 `a_synchronised_resize_is_answered_after_its_frame`,
+`a_window_manager_that_paces_no_frames_hears_the_answer_alone`,
 `a_window_manager_that_paces_frames_sees_each_one_drawn`,
 `openbox_paces_an_interactive_resize_by_the_windows_counter`).
 
@@ -6843,7 +6855,7 @@ The snapshot holds the last settled mode; it never names a transition. Past `MOD
 transition's end, for a wait that had not ended before it) the window publishes what it reads, so
 a change the window system refused or the user overtook is published then. Each host reads the
 window again when the wait ends with nothing heard: the X11 loop wakes for it and has the window
-read itself (`LoopWindows::mode_deadline`), the Wayland loop wakes for it (`LoopWindow::mode_due`)
+read itself (`LoopWindows::wait_deadline`), the Wayland loop wakes for it (`LoopWindow::mode_due`)
 and every turn reads its windows, and an AppKit window keeps one timer on the owner lane armed
 for the instant the wait ends now (`WaitEndRead`), armed again when a request, a read or a
 transition's end moves that instant. X11 records the rectangle a window returns to only from a

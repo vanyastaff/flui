@@ -23,7 +23,7 @@ use std::sync::Arc;
 use flui_protocol::error::HandleKind;
 use flui_protocol::events::{
     Event, EventFilter, EventName, FrameEvent, SemanticsEvent, SubscribeParams, Subscription,
-    WindowEvent,
+    SubscriptionNumber, WindowEvent,
 };
 use flui_protocol::method;
 use flui_protocol::session::Empty;
@@ -63,7 +63,7 @@ impl ReaderWakes {
 
 /// One subscription: a hold of one lease, numbered in its window.
 pub(crate) struct Subscriber {
-    number: u64,
+    number: SubscriptionNumber,
     filters: Vec<EventFilter>,
     /// Keeps the window collecting semantics while a subscription to `window.snapshot_changed`
     /// events lives, whoever else holds an agent.
@@ -72,7 +72,7 @@ pub(crate) struct Subscriber {
 
 impl Subscriber {
     /// The subscription's number in its window.
-    pub(super) fn number(&self) -> u64 {
+    pub(super) fn number(&self) -> SubscriptionNumber {
         self.number
     }
 
@@ -281,6 +281,7 @@ impl Serve for method::EventsSubscribe {
             let number = leases.next_number().ok_or(AgentError::NumbersSpent {
                 kind: "subscription",
             })?;
+            let number = SubscriptionNumber::new(number);
             let (holds, _) = leases
                 .observed_mut(lease)
                 .expect("BUG: the lease was found in the table above");
@@ -321,7 +322,7 @@ impl Serve for method::EventsUnsubscribe {
                 .position(|subscriber| subscriber.number == params.subscription)
                 .ok_or(AgentError::UnknownHold {
                     kind: HandleKind::Subscription,
-                    number: params.subscription,
+                    number: params.subscription.get(),
                 })?;
             Ok(holds.subscriptions.remove(at))
         });

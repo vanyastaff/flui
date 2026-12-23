@@ -80,7 +80,7 @@ impl ProtocolVersion {
 }
 
 /// The schema this build of the crate speaks.
-pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(0, 56);
+pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(0, 57);
 
 /// A published version that is not additive to the one before it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -346,6 +346,21 @@ pub const BREAKING: &[Break] = &[
         required: &[
             "/$defs/Recording/required/window",
             "/$defs/RecordStopParams/required/window",
+        ],
+    },
+    Break {
+        version: ProtocolVersion::new(0, 56),
+        adr: "ADR-0421",
+        // The answer to a hello names the run of the app it came from, by the epoch a request may
+        // carry and the count its supervisor gave it. An app speaking 0.56 refuses older clients,
+        // which would keep a handle across a restart with nothing to tell the two runs apart. The
+        // number of a recording or a subscription is 1 to 2^32 - 1, where it was any `u64`: one
+        // outside it is `invalid_argument` now, where it named no hold before.
+        renamed: &[],
+        removed: &[],
+        required: &[
+            "/$defs/HelloReply/required/epoch",
+            "/$defs/HelloReply/required/run_tag",
         ],
     },
 ];

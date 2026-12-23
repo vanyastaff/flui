@@ -10,6 +10,8 @@
     )
 )]
 
+use std::num::NonZeroU32;
+
 use flui_foundation::PresentationId;
 use flui_protocol::clock::{ClockParams, ClockRequest};
 use flui_protocol::error::{ErrorCode, ErrorObject};
@@ -18,7 +20,7 @@ use flui_protocol::input::{ActionSequence, InputParams, InputSource, JournalPara
 use flui_protocol::method;
 use flui_protocol::overlay::{BuildState, BuildStatusParams};
 use flui_protocol::perf::PerfStartParams;
-use flui_protocol::record::{RecordParams, RecordStopParams, Recording};
+use flui_protocol::record::{RecordParams, RecordStopParams, Recording, RecordingNumber};
 use flui_protocol::session::ClientRole;
 use flui_protocol::tree::WindowId;
 use flui_scheduler::{DemandKind, DemandMask};
@@ -706,7 +708,10 @@ fn a_stop_names_its_window_and_answers_the_taps_summary() {
     let refused = served(
         &ui_runtime,
         lease
-            .call::<method::RecordingStop>(RecordStopParams::new(at, recording.recording + 7))
+            .call::<method::RecordingStop>(RecordStopParams::new(
+                at,
+                RecordingNumber::new(NonZeroU32::MAX),
+            ))
             .expect("room"),
     )
     .expect_err("a number the window never gave");
@@ -715,7 +720,7 @@ fn a_stop_names_its_window_and_answers_the_taps_summary() {
         (
             ErrorCode::UnknownHandle,
             Some(flui_protocol::error::HandleKind::Recording),
-            Some((recording.recording + 7).to_string().as_str()),
+            Some(NonZeroU32::MAX.to_string().as_str()),
         ),
         "{refused:?}"
     );
@@ -1194,7 +1199,7 @@ fn a_refused_hold_spends_no_number() {
     )
     .expect("the last subscription ends");
     let next = subscribe().expect("a place came back");
-    assert_eq!(next.subscription, last + 1, "{next:?}");
+    assert_eq!(next.subscription.get(), last.get() + 1, "{next:?}");
 }
 
 /// A recording refused because the runtime registers no more input taps spends no number: after
@@ -1227,7 +1232,7 @@ fn a_recording_refused_for_its_tap_spends_no_number() {
             .expect("room"),
     )
     .expect("the subscription is made");
-    assert_eq!(first.subscription, 1, "{first:?}");
+    assert_eq!(first.subscription.get(), 1, "{first:?}");
 }
 
 /// A window numbers its recordings and subscriptions below 2^32, so a JSON reader that holds a
@@ -1254,7 +1259,7 @@ fn a_hold_number_is_minted_below_two_to_the_thirty_two() {
         )
     };
     let last = subscribe().expect("the last number");
-    assert_eq!(last.subscription, u64::from(u32::MAX), "{last:?}");
+    assert_eq!(last.subscription.get(), u32::MAX, "{last:?}");
     let refused = subscribe().expect_err("past the last number");
     assert_eq!(refused.code, ErrorCode::Busy, "{refused:?}");
     assert_eq!(

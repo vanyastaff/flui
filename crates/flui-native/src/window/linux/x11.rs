@@ -12,15 +12,15 @@
 //! - [`hints`]: the size limits a window asks in `WM_NORMAL_HINTS`, and the
 //!   decorations in `_MOTIF_WM_HINTS`, and the input focus it takes in
 //!   `WM_HINTS`;
+//! - [`client_process`]: the machine and process a window names for a window
+//!   manager that ends one that hangs (`WM_CLIENT_MACHINE`, `_NET_WM_PID`);
 //! - [`placement`]: the window's outer rectangle from its content and the
 //!   frame the window manager put around it, the display it is on, and
 //!   logical numbers as the 16-bit coordinates and extents X11 takes;
 //! - [`presented`]: which frame each present the server completes showed, and
 //!   when;
-//! - [`protocols`]: what a window answers its window manager with beyond its
-//!   close: the machine its process runs on (`WM_CLIENT_MACHINE`), and when it
-//!   sets the XSync counters a synchronised resize waits on
-//!   (`_NET_WM_SYNC_REQUEST`).
+//! - [`resize_sync`]: when a window sets the XSync counters a synchronised
+//!   resize waits on (`_NET_WM_SYNC_REQUEST`).
 //!
 //! The live half:
 //!
@@ -28,8 +28,9 @@
 //!   platform's connection, and [`X11Windows`], the platform's windows, which
 //!   the loop holds as its `LoopWindows` (`owner::linux::x11`);
 
+pub(crate) mod client_process;
 pub(crate) mod presented;
-pub(crate) mod protocols;
+pub(crate) mod resize_sync;
 #[cfg(all(target_os = "linux", feature = "x11"))]
 mod window;
 

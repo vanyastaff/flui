@@ -62,9 +62,6 @@ pub(crate) struct Call {
 
 /// A transport of the conversation, beneath the `Driver`'s typed calls.
 pub(crate) trait Transport: Send {
-    /// What the app answered the hello with.
-    fn hello(&self) -> &HelloReply;
-
     /// Send `call` and wait for its answer within its budget.
     ///
     /// # Errors

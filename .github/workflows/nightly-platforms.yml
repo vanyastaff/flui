@@ -2,9 +2,11 @@ name: Nightly platforms
 
 # The platform code that ci.yml only type-checks, and only on main, run every
 # night on GitHub's hosted runners against main (the repository is public, so
-# they are free). No pull request starts it: it runs on a schedule, by hand, and on the
-# branch of a pull request that asks for it with the label `run:nightly-platforms`
-# (run-on-request.yml).
+# they are free). No pull request starts it: the hosted Macs and Windows machines
+# are few, and every open pull request waits for the same ones. The owner starts a
+# lane on a branch by hand (Actions, "Run workflow") where a change needs it before
+# the merge: `lane` is a job below, or `all` for the nightly run, and a newer run of
+# a lane on a branch cancels the older one.
 #
 #   desktop — on windows-latest and macos-latest: flui-native's suite
 #             (Win32 on the run's own desktop, then the Win32 cases that
@@ -17,8 +19,12 @@ name: Nightly platforms
 #             acceptance scenarios on the desktop.
 #   linux  — the counter and acceptance scenarios on the native X11 host
 #             under Xvfb.
+#   wayland — the native Wayland host on Weston, sway, Mutter and KWin, each
+#             without a display: the window cases and the counter scenario.
 #   ios     — the counter scenario on a booted iOS Simulator.
 #   android — the counter scenario on an Android emulator (x86_64, KVM).
+#   web     — in Chrome, Firefox and Safari: flui-native's DOM suite, and in
+#             the first two the counter scenario.
 #   nvda    — a form of the driver's scenario app filled in by ear through NVDA, on
 #             windows-latest.
 #
@@ -41,8 +47,8 @@ name: Nightly platforms
 # official package and every facade feature that links one, and reads the export count of its
 # development dylib against the budget of ADR-0096 §4.
 #
-# The reload timing, `an_image_reload_is_timed_against_the_static_build` in the same file, runs
-# only when the workflow is started by hand with `time-reloads`, which runs it alone on Windows:
+# The reload timing, `an_image_reload_is_timed_against_the_static_build` in the same file, is
+# the lane `reload-timing`, which no nightly run holds:
 # it saves the same two edits under the static build and under images and prints each one's
 # time, the measurement ADR-0096 §2 asks of a host.
 #
@@ -77,10 +83,22 @@ on:
     - cron: "43 1 * * *"
   workflow_dispatch:
     inputs:
-      time-reloads:
-        description: "Only time an image reload against the static build on Windows (ADR-0096 §2)"
-        type: boolean
-        default: false
+      lane:
+        description: "The job to run; `all` is the nightly run, `reload-timing` runs by hand alone"
+        type: choice
+        default: all
+        options:
+          - all
+          - desktop
+          - gpu
+          - desktop-scenarios
+          - linux
+          - wayland
+          - ios
+          - android
+          - web
+          - nvda
+          - reload-timing
 
 permissions:
   contents: read
@@ -92,7 +110,7 @@ defaults:
     shell: bash
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.lane || 'all' }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
@@ -110,7 +128,7 @@ env:
 jobs:
   desktop:
     name: ${{ matrix.os }} (flui-native)
-    if: ${{ !inputs.time-reloads }}
+    if: ${{ !inputs.lane || inputs.lane == 'all' || inputs.lane == 'desktop' }}
     runs-on: ${{ matrix.os }}
     permissions:
       contents: read
@@ -200,7 +218,7 @@ jobs:
   # them on the CPU for about an hour.
   gpu:
     name: ${{ matrix.os }} (GPU readback on ${{ matrix.gpu }})
-    if: ${{ !inputs.time-reloads }}
+    if: ${{ !inputs.lane || inputs.lane == 'all' || inputs.lane == 'gpu' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 150
     strategy:
@@ -223,9 +241,10 @@ jobs:
         with:
           tool: cargo-nextest@0.9
 
-      # As ci.yml's `test` job runs them on Linux. `FLUI_REQUIRE_GPU` turns a missing adapter
-      # into a failure. A Windows runner has no GPU, so Direct3D 12 answers with WARP, the
-      # fallback ADR-0244 §1 names, and nextest's `warp` profile gives its tests their time.
+      # The suites ci.yml's `GPU_SUITES` names, selected here by package: a suite added there is
+      # added here. `FLUI_REQUIRE_GPU` turns a missing adapter into a failure. A Windows runner has
+      # no GPU, so Direct3D 12 answers with WARP, the fallback ADR-0244 §1 names, and nextest's
+      # `warp` profile gives its tests their time.
       - name: GPU readbacks on ${{ matrix.gpu }}
         # Below the job's: a step past its limit fails, a job past its own is cancelled.
         timeout-minutes: 130
@@ -247,7 +266,7 @@ jobs:
   # minutes, most of it building.
   desktop-scenarios:
     name: ${{ matrix.os }} (counter, reload and acceptance scenarios)
-    if: ${{ !inputs.time-reloads }}
+    if: ${{ !inputs.lane || inputs.lane == 'all' || inputs.lane == 'desktop-scenarios' }}
     runs-on: ${{ matrix.os }}
     # `actions: read` lists and downloads the earlier runs' frame-time artifacts.
     permissions:
@@ -305,7 +324,7 @@ jobs:
   # broken here too and not as three platform failures.
   linux:
     name: Linux X11 (counter, reload and acceptance scenarios)
-    if: ${{ !inputs.time-reloads }}
+    if: ${{ !inputs.lane || inputs.lane == 'all' || inputs.lane == 'linux' }}
     runs-on: ubuntu-26.04
     # `actions: read` lists and downloads the earlier runs' frame-time artifacts.
     permissions:
@@ -358,9 +377,129 @@ jobs:
           platform: linux-x11
           records: ${{ runner.temp }}/frame-times.jsonl
 
+  # The native Wayland host on the compositors people run, each started without a display:
+  # Weston, sway (wlroots), GNOME's Mutter and KDE's KWin. A pull request runs the window cases on
+  # Weston and the optional ones on sway; here all four run them, and the counter.
+  wayland:
+    name: Wayland on ${{ matrix.compositor }} (window cases, counter scenario)
+    if: ${{ !inputs.lane || inputs.lane == 'all' || inputs.lane == 'wayland' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - compositor: weston
+            package: weston
+            # What each compositor offers of `Optional` (tests/wayland_window.rs): a case that finds
+            # one of its names missing fails instead of saying what it skipped.
+            offers: ""
+          - compositor: sway
+            package: sway
+            offers: foreign-toplevel,fractional-scale,seat,xdg-activation,xdg-decoration,xdg-foreign
+          - compositor: mutter
+            package: mutter
+            offers: fractional-scale,seat,xdg-activation,xdg-foreign
+          - compositor: kwin
+            package: kwin-wayland
+            offers: fractional-scale,seat,xdg-activation,xdg-decoration,xdg-foreign
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust
+        uses: ./.github/actions/rust-toolchain
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        with:
+          tool: cargo-nextest@0.9
+
+      # The compositor, the libraries the Wayland host loads at run time, and Mesa's lavapipe and
+      # llvmpipe for the window's surface.
+      - name: Install ${{ matrix.compositor }}, libwayland, xkbcommon and Mesa
+        uses: ./.github/actions/apt-install
+        with:
+          packages: >-
+            ${{ matrix.package }} dbus libwayland-client0 libxkbcommon0 mesa-vulkan-drivers
+            libegl-mesa0 libgl1-mesa-dri
+
+      # Its socket lives in a runtime directory of its own. Mutter and KWin want a session bus,
+      # which `dbus-run-session` gives them. KWin's package marks it `cap_sys_nice`, which the
+      # kernel refuses to a runner's process, so the mark goes.
+      - name: Start ${{ matrix.compositor }} without a display
+        env:
+          COMPOSITOR: ${{ matrix.compositor }}
+        run: |
+          set -euo pipefail
+          runtime="$RUNNER_TEMP/compositor"
+          mkdir -p "$runtime"
+          chmod 700 "$runtime"
+          case "$COMPOSITOR" in
+            weston)
+              set -- weston --backend=headless --socket=flui --idle-time=0 ;;
+            sway)
+              # A scale that is a fraction, and the window whose request for its own frame sway
+              # honours only when it floats.
+              printf '%s\n' 'output * scale 1.5' \
+                'for_window [title="a floating frame"] floating enable' > "$runtime/sway.conf"
+              export WLR_BACKENDS=headless WLR_RENDERER=pixman
+              set -- sway --config "$runtime/sway.conf" ;;
+            mutter)
+              set -- dbus-run-session -- mutter --headless --wayland --no-x11 \
+                --virtual-monitor 1280x1024 --wayland-display flui ;;
+            kwin)
+              sudo setcap -r "$(readlink -f "$(command -v kwin_wayland)")"
+              set -- dbus-run-session -- kwin_wayland --virtual --width 1280 --height 1024 \
+                --no-lockscreen --socket flui ;;
+          esac
+          env -u DISPLAY -u WAYLAND_DISPLAY XDG_RUNTIME_DIR="$runtime" \
+            nohup "$@" > "$RUNNER_TEMP/compositor.log" 2>&1 &
+          socket=
+          for _ in $(seq 1 200); do
+            # sway names its socket itself.
+            socket="$(find "$runtime" -maxdepth 1 -type s \( -name flui -o -name 'wayland-*' \) -printf '%f\n' | head -n 1)"
+            [ -n "$socket" ] && break
+            sleep 0.1
+          done
+          [ -n "$socket" ] || { cat "$RUNNER_TEMP/compositor.log"; exit 1; }
+          {
+            echo "XDG_RUNTIME_DIR=$runtime"
+            echo "WAYLAND_DISPLAY=$socket"
+            echo "FLUI_REQUIRE_WAYLAND=1"
+          } >> "$GITHUB_ENV"
+
+      # sway tiles and maximizes nothing, so the case whose subject is a maximized window has none.
+      - name: The window cases on ${{ matrix.compositor }}
+        env:
+          FLUI_REQUIRE_COMPOSITOR: ${{ matrix.offers }}
+          LEFT_OUT: ${{ matrix.compositor == 'sway' && 'test(=wayland_window::a_window_maximized_before_fullscreen_returns_to_normal)' || 'none()' }}
+        run: >-
+          cargo nextest run -p flui-native --locked --all-features --no-fail-fast
+          --test-threads 1 --success-output final
+          -E "test(/^wayland_window::/) - $LEFT_OUT"
+
+      - name: cargo fetch (the scenario's app builds offline)
+        if: ${{ !cancelled() }}
+        run: cargo fetch --locked
+
+      - name: Counter scenario on ${{ matrix.compositor }}
+        if: ${{ !cancelled() }}
+        timeout-minutes: 45
+        env:
+          FLUI_CLI_LIVE_DEVICE: desktop
+          DISPLAY: ""
+        run: cargo nextest run -p flui-cli --locked --no-capture --test cli_it -E "test(=$SCENARIO)"
+
+      - name: What ${{ matrix.compositor }} said
+        if: ${{ failure() }}
+        run: tail -n 100 "$RUNNER_TEMP/compositor.log"
+
   ios:
     name: iOS Simulator (counter scenario)
-    if: ${{ !inputs.time-reloads }}
+    if: ${{ !inputs.lane || inputs.lane == 'all' || inputs.lane == 'ios' }}
     runs-on: macos-latest
     timeout-minutes: 90
     steps:
@@ -400,7 +539,7 @@ jobs:
 
   android:
     name: Android emulator (counter scenario)
-    if: ${{ !inputs.time-reloads }}
+    if: ${{ !inputs.lane || inputs.lane == 'all' || inputs.lane == 'android' }}
     # 24.04: the image the emulator runner's KVM and emulator dependencies are
     # documented on.
     runs-on: ubuntu-24.04
@@ -460,6 +599,78 @@ jobs:
           # in case the device has gone.
           script: cargo nextest run -p flui-cli --locked --no-capture --test cli_it -E "test(=$SCENARIO)" || { timeout 60 adb logcat -d -b crash; exit 1; }
 
+  # The web host in the three engines: flui-native's DOM suite, which main's CI runs in Chrome
+  # alone, and the counter in the two browsers `flui run --agent` drives (Safari has no remote
+  # protocol of its own, docs/gaps.md#the-driver-agent-cannot-reach-a-page-in-safari). Each is the
+  # browser the runner's image carries, a stable release its users have.
+  web:
+    name: Web in ${{ matrix.browser }} (DOM suite${{ matrix.counter && ', counter scenario' || '' }})
+    if: ${{ !inputs.lane || inputs.lane == 'all' || inputs.lane == 'web' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { browser: chrome, os: ubuntu-26.04, counter: true }
+          - { browser: firefox, os: ubuntu-26.04, counter: true }
+          - { browser: safari, os: macos-latest, counter: false }
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust
+        uses: ./.github/actions/rust-toolchain
+        with:
+          targets: wasm32-unknown-unknown
+
+      # The test runner of the wasm-bindgen the lockfile names, which it must match exactly.
+      - name: Read the locked wasm-bindgen version
+        id: wasm_bindgen
+        run: |
+          set -euo pipefail
+          version=$(cargo metadata --locked --format-version 1 --all-features \
+            | jq -r '[.packages[] | select(.name == "wasm-bindgen") | .version] | unique | .[0]')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Install cargo-nextest and wasm-bindgen-cli
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        with:
+          tool: cargo-nextest@0.9,wasm-bindgen-cli@${{ steps.wasm_bindgen.outputs.version }}
+
+      # The runner takes the driver whose variable is set, and one alone.
+      - name: DOM suite in ${{ matrix.browser }}
+        env:
+          BROWSER: ${{ matrix.browser }}
+          # The wasm32 build's warnings are ci.yml's to refuse.
+          CARGO_BUILD_WARNINGS: warn
+          WASM_BINDGEN_TEST_TIMEOUT: "120"
+        run: |
+          set -euo pipefail
+          case "$BROWSER" in
+            chrome) CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" && export CHROMEDRIVER ;;
+            firefox) GECKODRIVER="$GECKOWEBDRIVER/geckodriver" && export GECKODRIVER ;;
+            safari)
+              sudo safaridriver --enable
+              export SAFARIDRIVER=/usr/bin/safaridriver ;;
+          esac
+          cargo test -p flui-native --locked --target wasm32-unknown-unknown --test web_browser
+
+      - name: cargo fetch (the scenario's app builds offline)
+        if: ${{ !cancelled() && matrix.counter }}
+        run: cargo fetch --locked
+
+      - name: Counter scenario in ${{ matrix.browser }}
+        if: ${{ !cancelled() && matrix.counter }}
+        timeout-minutes: 45
+        env:
+          FLUI_CLI_LIVE_DEVICE: browser:${{ matrix.browser }}
+        run: >-
+          xvfb-run -a -s "-screen 0 1280x1024x24 -noreset"
+          cargo nextest run -p flui-cli --locked --no-capture --test cli_it -E "test(=$SCENARIO)"
+
   # A screen reader on Windows: NVDA speaks an app's form to a test that fills it in by ear
   # (`crates/flui-driver/tests/nvda.rs`). The copy is a portable one of a release named here, with
   # a voice that makes no sound; it is a program of its own the test starts, and nothing of it is
@@ -467,7 +678,7 @@ jobs:
   # takes the injected keys.
   nvda:
     name: Windows NVDA (a form filled in by ear)
-    if: ${{ !inputs.time-reloads }}
+    if: ${{ !inputs.lane || inputs.lane == 'all' || inputs.lane == 'nvda' }}
     runs-on: windows-latest
     permissions:
       contents: read
@@ -512,11 +723,11 @@ jobs:
           -E 'test(=nvda::a_form_is_filled_in_by_ear)'
 
   # ADR-0096 §2 times a host's image reload against its static build on the same edit, the
-  # evidence that images serve there. Run by hand with `time-reloads`, which runs this job
-  # alone; the two sessions' times are in the step's log.
+  # evidence that images serve there. A lane of its own, run by hand; the two sessions'
+  # times are in the step's log.
   reload-timing:
     name: Windows (reload timing)
-    if: ${{ inputs.time-reloads }}
+    if: ${{ inputs.lane == 'reload-timing' }}
     runs-on: windows-latest
     # Two sessions, each building the counter from cold, about 16 minutes each there.
     timeout-minutes: 120
@@ -547,10 +758,10 @@ jobs:
 
   report:
     name: report
-    needs: [desktop, desktop-scenarios, gpu, linux, ios, android, nvda]
+    needs: [desktop, desktop-scenarios, gpu, linux, wayland, ios, android, web, nvda]
     # A run someone cancelled says nothing; a job that hit its timeout is `cancelled` in a run that
     # is not, and is a failure.
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && !inputs.time-reloads }}
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (!inputs.lane || inputs.lane == 'all') }}
     runs-on: ubuntu-26.04
     permissions:
       issues: write

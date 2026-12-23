@@ -33,9 +33,16 @@ use flui_foundation::FrameStamp;
 /// than the images of any swap chain, so the driver holds no older one.
 const PRESENTS_KEPT: usize = 16;
 
+/// How many presents a window's renderer has handed over, those of every swap
+/// chain it had together: a present is named by the count it made.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct PresentCount(pub(super) u64);
+
 /// A present the renderer made and the server has not completed.
 #[derive(Debug, Clone, Copy)]
 struct InFlight {
+    /// The present, of every swap chain together.
+    count: PresentCount,
     /// The driver's number: the present's place in its swap chain, from 1.
     number: u32,
     /// The frame it shows, `None` for one that shows no frame of the window.
@@ -60,11 +67,16 @@ pub(crate) struct Completion {
 /// What a completion says of the window's presents.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Answer {
-    /// No frame of the window reached it: the present was skipped, showed no
-    /// frame of the window, or was done with before.
-    NoFrame,
-    /// The window holds this frame.
-    Frame(Shown),
+    /// No present of the window reached it: this one was skipped, so the one
+    /// that replaced it is still to come, or was done with before.
+    Nothing,
+    /// The window holds this present, and each one before it is done with.
+    Taken {
+        present: PresentCount,
+        /// The frame it carried, `None` for one that shows no frame of the
+        /// window.
+        frame: Option<Shown>,
+    },
     /// The driver numbers its presents its own way: no completion of the
     /// window names one, this one and every later one.
     Foreign,
@@ -111,6 +123,7 @@ enum Numbering {
 #[derive(Debug, Default)]
 pub(crate) struct PresentsInFlight {
     numbering: Numbering,
+    handed_over: PresentCount,
     presents: VecDeque<InFlight>,
     /// The highest number a present of the window has had.
     highest: u32,
@@ -128,7 +141,9 @@ impl PresentsInFlight {
         }
         let number = serial_after(made);
         self.highest = self.highest.max(number);
+        self.handed_over.0 += 1;
         self.presents.push_back(InFlight {
+            count: self.handed_over,
             number,
             frame,
             handed_over: now,
@@ -147,23 +162,35 @@ impl PresentsInFlight {
             return Answer::Foreign;
         }
         let Some(position) = position else {
-            return Answer::NoFrame;
+            return Answer::Nothing;
         };
         if completion.serial == FIRST {
             self.numbering = Numbering::PerChain;
         }
         if !completion.taken {
             self.presents.remove(position);
-            return Answer::NoFrame;
+            return Answer::Nothing;
         }
-        let present = self.presents.drain(..=position).next_back();
-        let shown = present.and_then(|present| {
-            Some(Shown {
-                frame: present.frame?,
+        let present = self
+            .presents
+            .drain(..=position)
+            .next_back()
+            .expect("BUG: a present found in the queue is drained from it");
+        Answer::Taken {
+            present: present.count,
+            frame: present.frame.map(|frame| Shown {
+                frame,
                 at: completion.ust.min(now).max(present.handed_over),
-            })
-        });
-        shown.map_or(Answer::NoFrame, Answer::Frame)
+            }),
+        }
+    }
+
+    /// The newest present the server has not completed, where it will tell when
+    /// it does: a completion has shown that the driver counts as the window
+    /// does.
+    pub(crate) fn on_its_way(&self) -> Option<PresentCount> {
+        let newest = self.presents.back()?;
+        (self.numbering == Numbering::PerChain).then_some(newest.count)
     }
 
     /// Whether `completion`, of a present the window keeps (`kept`) or not,
@@ -231,12 +258,24 @@ mod tests {
         }
     }
 
-    /// The answer that names frame `epoch`, shown at `at` ms.
-    fn shows(epoch: u64, at: u64) -> Answer {
-        Answer::Frame(Shown {
+    /// Frame `epoch`, shown at `at` ms.
+    fn shows(epoch: u64, at: u64) -> Shown {
+        Shown {
             frame: frame(epoch),
             at: ms(at),
-        })
+        }
+    }
+
+    /// The frame a completion heard at `now` says the window holds.
+    fn shown(
+        presents: &mut PresentsInFlight,
+        completion: Completion,
+        now: Duration,
+    ) -> Option<Shown> {
+        match presents.completed(completion, now) {
+            Answer::Taken { frame, .. } => frame,
+            Answer::Nothing | Answer::Foreign => None,
+        }
     }
 
     /// Each completion names the frame its own present carried, not the
@@ -251,16 +290,20 @@ mod tests {
         presents.presenting(3, None, ms(1003));
         presents.presenting(4, Some(frame(14)), ms(1004));
 
-        for (completion, answer, why) in [
-            (taken(1, 1016), shows(10, 1016), "the first"),
-            (skipped(2, 1033), Answer::NoFrame, "skipped"),
-            (taken(3, 1033), shows(12, 1033), "the one that replaced it"),
-            (taken(3, 1050), Answer::NoFrame, "a repeat"),
-            (taken(4, 1050), Answer::NoFrame, "no frame of the window"),
-            (taken(5, 1066), shows(14, 1066), "the last"),
+        for (completion, frame, why) in [
+            (taken(1, 1016), Some(shows(10, 1016)), "the first"),
+            (skipped(2, 1033), None, "skipped"),
+            (
+                taken(3, 1033),
+                Some(shows(12, 1033)),
+                "the one that replaced it",
+            ),
+            (taken(3, 1050), None, "a repeat"),
+            (taken(4, 1050), None, "no frame of the window"),
+            (taken(5, 1066), Some(shows(14, 1066)), "the last"),
         ] {
             let now = completion.ust + ms(1);
-            assert_eq!(presents.completed(completion, now), answer, "{why}");
+            assert_eq!(shown(&mut presents, completion, now), frame, "{why}");
         }
     }
 
@@ -273,12 +316,12 @@ mod tests {
         for made in 0..3 {
             presents.presenting(made, Some(frame(10 + made)), ms(1000 + made));
         }
-        for (completion, answer) in [
-            (skipped(2, 1003), Answer::NoFrame),
-            (taken(1, 1016), shows(10, 1016)),
-            (taken(3, 1033), shows(12, 1033)),
+        for (completion, frame) in [
+            (skipped(2, 1003), None),
+            (taken(1, 1016), Some(shows(10, 1016))),
+            (taken(3, 1033), Some(shows(12, 1033))),
         ] {
-            assert_eq!(presents.completed(completion, ms(1034)), answer);
+            assert_eq!(shown(&mut presents, completion, ms(1034)), frame);
         }
     }
 
@@ -292,16 +335,16 @@ mod tests {
             presents.presenting(made, Some(frame(10 + made)), ms(1000));
         }
         assert_eq!(
-            presents.completed(taken(1, 1016), ms(1017)),
-            shows(10, 1016)
+            shown(&mut presents, taken(1, 1016), ms(1017)),
+            Some(shows(10, 1016))
         );
         for made in 0..3 {
             presents.presenting(made, Some(frame(20 + made)), ms(1018));
         }
         for (serial, epoch) in [(2, 11), (3, 12), (1, 20), (2, 21), (3, 22)] {
             assert_eq!(
-                presents.completed(taken(serial, 1033), ms(1034)),
-                shows(epoch, 1033)
+                shown(&mut presents, taken(serial, 1033), ms(1034)),
+                Some(shows(epoch, 1033))
             );
         }
     }
@@ -317,8 +360,8 @@ mod tests {
         }
         for (serial, epoch) in [(1, 10), (1, 20), (2, 21)] {
             assert_eq!(
-                presents.completed(taken(serial, 1016), ms(1017)),
-                shows(epoch, 1016)
+                shown(&mut presents, taken(serial, 1016), ms(1017)),
+                Some(shows(epoch, 1016))
             );
         }
     }
@@ -346,8 +389,8 @@ mod tests {
                 presents.presenting(made, Some(frame(made)), ms(1000));
             }
             for &completion in named {
-                let answer = presents.completed(completion, ms(1017));
-                assert!(matches!(answer, Answer::Frame(_)), "{driver}: {answer:?}");
+                let named = shown(&mut presents, completion, ms(1017));
+                assert!(named.is_some(), "{driver}");
             }
             assert!(presents.may_name_frames(), "{driver}: not known yet");
             assert_eq!(
@@ -357,6 +400,7 @@ mod tests {
             );
             assert!(!presents.may_name_frames(), "{driver}");
             presents.presenting(1, Some(frame(9)), ms(1035));
+            assert_eq!(presents.on_its_way(), None, "{driver}");
             assert_eq!(presents.presents.len(), 0, "{driver}: nothing is kept");
             for serial in 1..=4 {
                 assert_eq!(
@@ -378,11 +422,43 @@ mod tests {
             let mut presents = PresentsInFlight::default();
             presents.presenting(0, Some(frame(1)), ms(2000));
             assert_eq!(
-                presents.completed(taken(1, ust), ms(2020)),
-                shows(1, at),
+                shown(&mut presents, taken(1, ust), ms(2020)),
+                Some(shows(1, at)),
                 "stamped {ust}"
             );
         }
+    }
+
+    /// A present can be waited for once a completion has shown that the driver
+    /// counts as the window does, and until the server completes it: the counts
+    /// go on from one swap chain to the next, and a completion names the last
+    /// present that is done with, whether it carried a frame of the window or
+    /// not. A skipped one names none: the present that replaced it is still to
+    /// come.
+    #[test]
+    fn a_present_is_waited_for_by_its_count() {
+        let taken_of = |presents: &mut PresentsInFlight, completion| match presents
+            .completed(completion, ms(1050))
+        {
+            Answer::Taken { present, .. } => Some(present),
+            Answer::Nothing | Answer::Foreign => None,
+        };
+        let mut presents = PresentsInFlight::default();
+        presents.presenting(0, None, ms(1000));
+        assert_eq!(presents.on_its_way(), None, "nothing completed yet");
+        let first = Some(PresentCount(1));
+        assert_eq!(taken_of(&mut presents, taken(1, 1016)), first);
+        assert_eq!(presents.on_its_way(), None, "it made none since");
+
+        // Two of a new swap chain: the second replaces the first.
+        presents.presenting(0, Some(frame(1)), ms(1020));
+        presents.presenting(1, Some(frame(2)), ms(1021));
+        let last = Some(PresentCount(3));
+        assert_eq!(presents.on_its_way(), last);
+        assert_eq!(taken_of(&mut presents, skipped(1, 1033)), None);
+        assert_eq!(presents.on_its_way(), last);
+        assert_eq!(taken_of(&mut presents, taken(2, 1033)), last);
+        assert_eq!(presents.on_its_way(), None);
     }
 
     /// A driver that presents without the extension completes nothing: the

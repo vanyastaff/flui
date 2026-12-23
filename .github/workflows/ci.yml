@@ -655,7 +655,8 @@ jobs:
     env:
       CARGO_PROFILE_DEV_OPT_LEVEL: 0
       TEST_FEATURES: flui/material,flui/cupertino,flui/native,flui/serde,flui/golden
-      # What the GPU steps run, as nextest filtersets, and the workspace step leaves to them:
+      # What the GPU steps run, as nextest filtersets, and the workspace step leaves to them
+      # (nightly-platforms.yml names the suites of GPU_SUITES by package):
       # the engine's readbacks and unit tests with its path-recording allocations, and the
       # facade's readbacks, which need the render pipeline and the headless renderer together
       # and are `#[ignore]`d in runs without an adapter; the readbacks of shapes thinner than a
@@ -1083,8 +1084,8 @@ jobs:
       # Built from the packages whose binaries the group's filter in
       # .config/nextest.toml names (flui, flui-cli): over the whole workspace
       # nextest would build and link about a hundred test binaries to run the
-      # group's fourteen tests. The features are the `test` job's, so the
-      # facade the tests link is the one the full run links.
+      # group's fourteen tests. The features are the `test` job's without
+      # `flui/golden`, which only its goldens need.
       - name: cargo nextest run (group nested-cargo)
         run: >-
           cargo nextest run -p flui -p flui-cli --locked --no-fail-fast

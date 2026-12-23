@@ -11,16 +11,21 @@
 //! [`HeadlessHost`]: crate::host::HeadlessHost
 
 use std::fmt;
+use std::num::NonZeroU32;
 use std::task::Waker;
 use std::time::Duration;
 
+use flui_foundation::AtomicIdMint;
 use flui_protocol::framing::Frame;
-use flui_protocol::session::AppDescription;
+use flui_protocol::session::{AppDescription, Epoch, RunTag};
 use flui_runtime::agent::{Limits, Service, ServiceConfig, Session, Status};
 use flui_view::dev_agent::{AgentWindow, DevAgentHook};
 use web_time::Instant;
 
 use crate::host::HeadlessDevAgent;
+
+/// The epochs of the services this process makes: a private counter, so no two are one run.
+static RUNS: AtomicIdMint<NonZeroU32> = AtomicIdMint::new();
 
 /// The driver agent of headless hosts, served to conversations in process.
 ///
@@ -34,11 +39,22 @@ impl HeadlessAgentService {
     /// A service that admits a hello presenting `token`, introduces itself as `app`, and answers
     /// `timeout` for a request its window has not answered within `reply_timeout` of the
     /// instants the conversation is polled at.
+    ///
+    /// Each service is a run of its own: its epoch is the count of the services this process has
+    /// made, so a process that makes them in one order names the same epochs every time.
+    ///
+    /// # Panics
+    ///
+    /// Once a process has made `u32::MAX` services.
     #[must_use]
     pub fn new(token: impl Into<String>, app: AppDescription, reply_timeout: Duration) -> Self {
+        let epoch = Epoch::try_new(|| RUNS.next().map(NonZeroU32::get))
+            .expect("BUG: a process starts fewer than u32::MAX headless agents");
         Self {
             service: Service::new(ServiceConfig {
                 token: token.into(),
+                epoch,
+                run_tag: RunTag::FIRST,
                 app,
                 limits: Limits {
                     reply_timeout,

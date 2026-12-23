@@ -934,58 +934,6 @@
         }
       ]
     },
-    "BuildCause": {
-      "oneOf": [
-        {
-          "const": "initial_mount",
-          "type": "string"
-        },
-        {
-          "const": "parent_update",
-          "type": "string"
-        },
-        {
-          "const": "state_change",
-          "type": "string"
-        },
-        {
-          "const": "dependency_change",
-          "type": "string"
-        },
-        {
-          "const": "animation_tick",
-          "type": "string"
-        },
-        {
-          "const": "async_completion",
-          "type": "string"
-        },
-        {
-          "const": "layout_change",
-          "type": "string"
-        },
-        {
-          "const": "child_list_change",
-          "type": "string"
-        },
-        {
-          "const": "root_change",
-          "type": "string"
-        },
-        {
-          "const": "hot_reload",
-          "type": "string"
-        },
-        {
-          "const": "signal_change",
-          "type": "string"
-        },
-        {
-          "const": "unknown",
-          "type": "string"
-        }
-      ]
-    },
     "BuildState": {
       "oneOf": [
         {
@@ -1235,23 +1183,6 @@
           "type": "string"
         }
       ]
-    },
-    "CauseCount": {
-      "properties": {
-        "builds": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "cause": {
-          "$ref": "#/$defs/BuildCause"
-        }
-      },
-      "required": [
-        "cause",
-        "builds"
-      ],
-      "type": "object"
     },
     "ChangedField": {
       "oneOf": [
@@ -2412,6 +2343,10 @@
         }
       ]
     },
+    "Epoch": {
+      "pattern": "^[0-3][0-9a-hjkmnp-tv-z]{6}$",
+      "type": "string"
+    },
     "ErrorCode": {
       "oneOf": [
         {
@@ -3569,12 +3504,20 @@
             }
           ]
         },
+        "epoch": {
+          "$ref": "#/$defs/Epoch"
+        },
         "protocol": {
           "$ref": "#/$defs/ProtocolVersion"
+        },
+        "run_tag": {
+          "$ref": "#/$defs/RunTag"
         }
       },
       "required": [
-        "protocol"
+        "protocol",
+        "epoch",
+        "run_tag"
       ],
       "type": "object"
     },
@@ -3598,9 +3541,7 @@
       "properties": {
         "app_subscriptions": {
           "items": {
-            "format": "uint64",
-            "minimum": 0,
-            "type": "integer"
+            "$ref": "#/$defs/SubscriptionNumber"
           },
           "type": "array"
         },
@@ -7662,12 +7603,6 @@
             "null"
           ]
         },
-        "views": {
-          "items": {
-            "$ref": "#/$defs/ViewCost"
-          },
-          "type": "array"
-        },
         "worst": {
           "items": {
             "$ref": "#/$defs/FrameSample"
@@ -7687,14 +7622,6 @@
           "format": "double",
           "type": [
             "number",
-            "null"
-          ]
-        },
-        "views": {
-          "format": "uint32",
-          "minimum": 0,
-          "type": [
-            "integer",
             "null"
           ]
         },
@@ -9111,9 +9038,7 @@
     "RecordEvent": {
       "properties": {
         "recording": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
+          "$ref": "#/$defs/RecordingNumber"
         },
         "row": {
           "$ref": "#/$defs/Row"
@@ -9147,9 +9072,7 @@
           "$ref": "#/$defs/Line"
         },
         "recording": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
+          "$ref": "#/$defs/RecordingNumber"
         },
         "stream": {
           "format": "uint32",
@@ -9198,9 +9121,7 @@
     "RecordStopParams": {
       "properties": {
         "recording": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
+          "$ref": "#/$defs/RecordingNumber"
         },
         "window": {
           "$ref": "#/$defs/WindowId"
@@ -9246,9 +9167,7 @@
           "$ref": "#/$defs/Header"
         },
         "recording": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
+          "$ref": "#/$defs/RecordingNumber"
         },
         "window": {
           "$ref": "#/$defs/WindowId"
@@ -9260,6 +9179,11 @@
         "header"
       ],
       "type": "object"
+    },
+    "RecordingNumber": {
+      "format": "uint32",
+      "minimum": 1,
+      "type": "integer"
     },
     "Rect": {
       "properties": {
@@ -9673,6 +9597,9 @@
     },
     "Request": {
       "properties": {
+        "epoch": {
+          "$ref": "#/$defs/Epoch"
+        },
         "id": {
           "$ref": "#/$defs/RequestId"
         },
@@ -10052,6 +9979,10 @@
           "type": "object"
         }
       ]
+    },
+    "RunTag": {
+      "pattern": "^[1-9a-z][0-9a-z]{0,2}$",
+      "type": "string"
     },
     "Sample": {
       "properties": {
@@ -11447,9 +11378,7 @@
     "Subscription": {
       "properties": {
         "subscription": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
+          "$ref": "#/$defs/SubscriptionNumber"
         },
         "window": {
           "anyOf": [
@@ -11466,6 +11395,11 @@
         "subscription"
       ],
       "type": "object"
+    },
+    "SubscriptionNumber": {
+      "format": "uint32",
+      "minimum": 1,
+      "type": "integer"
     },
     "Swipe": {
       "properties": {
@@ -12538,57 +12472,6 @@
         }
       ]
     },
-    "ViewCost": {
-      "properties": {
-        "builds": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "causes": {
-          "items": {
-            "$ref": "#/$defs/CauseCount"
-          },
-          "type": "array"
-        },
-        "created_at": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "ms": {
-          "format": "double",
-          "type": "number"
-        },
-        "skips": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "type_name": {
-          "type": "string"
-        },
-        "uncompared": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "view": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "view",
-        "type_name",
-        "builds",
-        "skips",
-        "ms",
-        "causes"
-      ],
-      "type": "object"
-    },
     "Viewport": {
       "oneOf": [
         {
@@ -13028,9 +12911,7 @@
         },
         "recordings": {
           "items": {
-            "format": "uint64",
-            "minimum": 0,
-            "type": "integer"
+            "$ref": "#/$defs/RecordingNumber"
           },
           "type": "array"
         },
@@ -13039,9 +12920,7 @@
         },
         "subscriptions": {
           "items": {
-            "format": "uint64",
-            "minimum": 0,
-            "type": "integer"
+            "$ref": "#/$defs/SubscriptionNumber"
           },
           "type": "array"
         },
