@@ -247,7 +247,8 @@ fn miss_native(state: &mut WriterState, stream: u32) {
     *missed = missed.saturating_add(1);
 }
 
-/// The most setup lines kept per native stream for a recording that starts later.
+/// The most setup lines kept per native stream for a recording that starts later, less those
+/// a later one replaced ([`replaces`]).
 const PREFIX_ROWS: usize = 64;
 
 /// The forms of a native line a host makes for its recordings (ADR-0215 §5).
@@ -265,9 +266,10 @@ pub struct NativeForms {
 /// each runtime it hosts with [`UiRuntime::attach_native_journal`].
 ///
 /// It hands each line to every recording of the layer, and keeps each stream's header and its
-/// last 64 setup lines, so a recording started later begins each stream with them,
-/// after a `gap` when the bound let some go. The journal calls it on its own thread, so it is
-/// shared behind a lock held only to queue or keep a line, never across a waker.
+/// last 64 setup lines, of those about one state the last alone. A recording started later
+/// begins each stream with them, after a `gap` when the bound let some go. The journal calls
+/// it on its own thread, so it is shared behind a lock held only to queue or keep a line,
+/// never across a waker.
 #[derive(Clone, Default)]
 pub struct NativeLines(Arc<CrossThreadMutex<NativeFanOut>>);
 
@@ -467,11 +469,45 @@ impl NativeFanOut {
             prefix.header = Some(Box::new(forms));
             return;
         }
+        if let native_recording::Line::Row(row) = kept {
+            prefix.setup.retain(|earlier| {
+                !matches!(&earlier.kept, native_recording::Line::Row(earlier)
+                    if replaces(row, earlier))
+            });
+        }
         prefix.setup.push_back(forms);
         if prefix.setup.len() > PREFIX_ROWS {
-            prefix.setup.pop_front();
+            // A step goes first: a state's last row is all that is left of it.
+            let step = prefix
+                .setup
+                .iter()
+                .position(|line| {
+                    !matches!(&line.kept, native_recording::Line::Row(row) if replaces(row, row))
+                })
+                .unwrap_or(0);
+            prefix.setup.remove(step);
             prefix.dropped = prefix.dropped.saturating_add(1);
         }
+    }
+}
+
+/// Whether a setup `row` leaves `earlier` nothing to tell a recording that starts later: both
+/// are about one state and `row` gives the whole of it. A device added or removed gives a
+/// step, and a read that failed says nothing of what the last one observed.
+fn replaces(row: &native_recording::Row, earlier: &native_recording::Row) -> bool {
+    use native_recording::{DisplayRead, PreferenceRead, Row};
+    match (row, earlier) {
+        (Row::ClickSettings { .. }, Row::ClickSettings { .. })
+        | (Row::State { .. }, Row::State { .. }) => true,
+        (Row::Preferences { read }, Row::Preferences { read: earlier }) => {
+            matches!(read, PreferenceRead::Observed(_))
+                || matches!(earlier, PreferenceRead::Failed(_))
+        }
+        (Row::Displays { read, .. }, Row::Displays { read: earlier, .. }) => {
+            matches!(read, DisplayRead::Observed { .. })
+                || matches!(earlier, DisplayRead::Failed(_))
+        }
+        _ => false,
     }
 }
 
@@ -960,5 +996,151 @@ mod tests {
         );
         assert_eq!(rows[0].0, 2);
         assert!(matches!(rows[0].1, native_recording::Line::Header(_)));
+    }
+
+    #[test]
+    fn a_late_recording_begins_with_the_last_of_each_state_and_every_step() {
+        let lines = NativeLines::default();
+        let at = |row: serde_json::Value| line(serde_json::json!({ "row": row }));
+        let clicks = |interval_ns: u64| {
+            at(serde_json::json!({
+                "row": "click_settings",
+                "settings": { "interval_ns": interval_ns, "width": 4.0, "height": 4.0 },
+            }))
+        };
+        let preferences = |text_scale: f64| {
+            at(serde_json::json!({
+                "row": "preferences", "read": { "observed": { "text_scale": text_scale } },
+            }))
+        };
+        let displays = |revision: u64| {
+            at(serde_json::json!({
+                "row": "displays", "read": { "observed": { "revision": revision, "displays": [] } },
+            }))
+        };
+        let state = |revision: u64| {
+            let native = [
+                "sets_title",
+                "sets_position",
+                "sets_size",
+                "sets_constraints",
+                "sets_resizable",
+                "sets_frame",
+                "app_title_bar",
+                "minimizes",
+                "maximizes",
+                "enters_fullscreen",
+                "hides",
+                "shows",
+                "activates",
+                "closes",
+                "material",
+                "reports_presentation",
+                "observes_position",
+                "observes_minimized",
+                "places_at_open",
+                "frame_rate_hint",
+            ];
+            at(serde_json::json!({ "row": "state", "state": {
+                "revision": revision,
+                "outer": {
+                    "position": { "display": 1, "at": [0.0, 0.0] }, "size": [800.0, 600.0],
+                },
+                "content_size": [800.0, 600.0],
+                "mode": "normal",
+                "visible": true,
+                "occluded": false,
+                "focused": true,
+                "constraints": {},
+                "resizable": true,
+                "frame": "system",
+                "appearance": "light",
+                "safe_area": [0.0, 0.0, 0.0, 0.0],
+                "execution": "running",
+                "hovered": false,
+                "active": true,
+                "capabilities": native
+                    .into_iter()
+                    .map(|name| (name.to_owned(), "native".into()))
+                    .collect::<serde_json::Map<_, _>>(),
+            } }))
+        };
+        let failed = |row: &str| {
+            at(serde_json::json!({ "row": row, "read": { "failed": { "kind": row } } }))
+        };
+        let setup = |line: &native_recording::Line| {
+            lines.line(3, true, Some(line), Some(line));
+        };
+        setup(&header());
+        setup(&row("sleep"));
+        // Each more often than a stream keeps lines.
+        for count in 0..100_u32 {
+            setup(&clicks(count.into()));
+            setup(&failed("preferences"));
+            setup(&preferences(1.0 + f64::from(count)));
+            setup(&failed("displays"));
+            setup(&displays(count.into()));
+            setup(&state(count.into()));
+            if count == 50 {
+                setup(&row("wake"));
+            }
+        }
+        // A failed read leaves what the last one observed, and is told once.
+        for _ in 0..100 {
+            setup(&failed("preferences"));
+            setup(&failed("displays"));
+        }
+        let queue = recording();
+
+        lines.join(&queue, Privacy::Redact);
+
+        let rows = native_rows(&queue)
+            .into_iter()
+            .map(|(_, line)| line)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            rows[1..],
+            [
+                row("sleep"),
+                row("wake"),
+                clicks(99),
+                preferences(100.0),
+                displays(99),
+                state(99),
+                failed("preferences"),
+                failed("displays"),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_steps_past_the_bound_leave_the_last_of_a_state() {
+        let lines = NativeLines::default();
+        let clicks = line(serde_json::json!({ "row": {
+            "row": "click_settings",
+            "settings": { "interval_ns": 1, "width": 4.0, "height": 4.0 },
+        } }));
+        let step = |device: u64| {
+            line(serde_json::json!({ "row": {
+                "row": "remove_device", "device": device, "time_ns": 0,
+            } }))
+        };
+        for line in std::iter::once(header())
+            .chain(std::iter::once(clicks.clone()))
+            .chain((0..100).map(step))
+        {
+            lines.line(3, true, Some(&line), Some(&line));
+        }
+        let queue = recording();
+
+        lines.join(&queue, Privacy::Redact);
+
+        let rows = native_rows(&queue)
+            .into_iter()
+            .map(|(_, line)| line)
+            .collect::<Vec<_>>();
+        let lost = native_recording::Line::Gap { rows: 37 };
+        assert_eq!(rows[1..3], [lost, clicks]);
+        assert_eq!(rows[3..], (37..100).map(step).collect::<Vec<_>>());
     }
 }

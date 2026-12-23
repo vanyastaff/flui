@@ -1161,10 +1161,6 @@ fn damage_extent_contract() {
                 damage_extent::a_mask_filter_extent_spreads_by_its_blur,
             ),
             (
-                "a_text_shadow_extent_spreads_by_its_blur",
-                damage_extent::a_text_shadow_extent_spreads_by_its_blur,
-            ),
-            (
                 "fill_style_lines_and_points_reach_their_stroke_width",
                 damage_extent::fill_style_lines_and_points_reach_their_stroke_width,
             ),
@@ -1519,6 +1515,10 @@ fn text_paint_attributes_contract() {
             (
                 "refused_shadows_are_dropped_and_the_rest_painted",
                 tpa::refused_shadows_are_dropped_and_the_rest_painted,
+            ),
+            (
+                "a_span_without_a_glyph_leaves_the_next_its_shadow",
+                tpa::a_span_without_a_glyph_leaves_the_next_its_shadow,
             ),
             (
                 "blur_sigma_converts_and_bounds_a_blur_radius",
