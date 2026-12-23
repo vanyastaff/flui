@@ -14,8 +14,9 @@ use flui_rendering::pipeline::{PipelineCell, PipelineOwner};
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::__runtime::{BuildOwner, ElementTree, LifecycleHook};
 use flui_view::{
-    BoxedView, BuildContext, GlobalKey, IntoView, LifecycleContext, RebuildHandle, RebuildReason,
-    RenderView, StatefulView, StatelessView, View, ViewExt, ViewState,
+    BoxedView, BuildContext, ErrorViewBuilder, GlobalKey, IntoView, LifecycleContext,
+    RebuildHandle, RebuildReason, RenderView, StatefulView, StatelessView, View, ViewExt,
+    ViewState,
 };
 
 /// The names of the views built so far, in order.
@@ -768,7 +769,7 @@ fn a_donor_matches_its_children_alike_before_and_after_the_move() {
         ),
     ];
     for (case, (before, after, expected)) in cases.into_iter().enumerate() {
-        for donor_first in [true, false] {
+        for (donor_first, grown) in [(true, false), (false, false), (true, true), (false, true)] {
             let log = BuildLog::default();
             let keys = [
                 GlobalKey::<KeyedState>::new(),
@@ -795,6 +796,11 @@ fn a_donor_matches_its_children_alike_before_and_after_the_move() {
                 .boxed()
             };
             let mut trees = Trees::new();
+            if grown {
+                // The last child joins the donor in a build of its own.
+                trees.declare(vec![donor(&before[..before.len() - 1])]);
+                trees.build();
+            }
             trees.declare(vec![donor(before)]);
             trees.build();
             let donor_id = trees.children(trees.root)[0];
@@ -828,7 +834,10 @@ fn a_donor_matches_its_children_alike_before_and_after_the_move() {
                 .iter()
                 .map(|child| built.iter().position(|old| old == child))
                 .collect();
-            assert_eq!(matched, expected, "case {case}, donor first: {donor_first}");
+            assert_eq!(
+                matched, expected,
+                "case {case}, donor first: {donor_first}, grown: {grown}"
+            );
             trees.assert_render_children_follow_slots(donor_id);
             assert_eq!(trees.owner.take_global_key_diagnostics(), []);
         }
@@ -1119,11 +1128,41 @@ fn a_view_that_panics_when_dropped_loses_neither_the_rebuild_nor_the_first_panic
 
 /// An error view no element can be made from.
 #[derive(Clone)]
-struct UnmountableError;
+struct NoElementError;
 
-impl View for UnmountableError {
+impl View for NoElementError {
     fn create_element(self: Rc<Self>) -> flui_view::element::ElementKind {
-        panic!("the error view cannot be mounted")
+        panic!("the error view has no element")
+    }
+}
+
+/// An error view whose render object cannot be created.
+#[derive(Clone)]
+struct NoRenderObjectError;
+
+impl RenderView for NoRenderObjectError {
+    type Protocol = BoxProtocol;
+    type RenderObject = RenderSizedBox;
+
+    fn create_render_object(
+        &self,
+        _ctx: &flui_view::RenderObjectContext<'_>,
+    ) -> Self::RenderObject {
+        panic!("the error view has no render object")
+    }
+
+    fn update_render_object(
+        &self,
+        _ctx: &flui_view::RenderObjectContext<'_>,
+        _render_object: &mut Self::RenderObject,
+    ) -> RenderUpdateImpact {
+        RenderUpdateImpact::NONE
+    }
+}
+
+impl View for NoRenderObjectError {
+    fn create_element(self: Rc<Self>) -> flui_view::element::ElementKind {
+        flui_view::element::ElementKind::render_variable(self)
     }
 }
 
@@ -1133,15 +1172,26 @@ impl View for UnmountableError {
 /// after it that a first build did not reach.
 #[test]
 fn an_error_view_that_cannot_be_mounted_leaves_the_parent_queued() {
-    for (built_before, after) in [(0, 0), (1, 0), (0, 1)] {
+    // One fails before it has an element, the other once its element stands in the tree.
+    let no_element: ErrorViewBuilder = |_| NoElementError.boxed();
+    let no_render_object: ErrorViewBuilder = |_| NoRenderObjectError.boxed();
+    let errors = [
+        (no_element, "the error view has no element"),
+        (no_render_object, "the error view has no render object"),
+    ];
+    for ((error_view, message), (built_before, after)) in errors
+        .into_iter()
+        .flat_map(|error| [(0, 0), (1, 0), (0, 1)].map(|place| (error, place)))
+    {
         let fails = Rc::new(Cell::new(true));
         let log = BuildLog::default();
         let mut trees = Trees::new();
-        trees.owner.capabilities_mut().error_view_builder = Some(|_| UnmountableError.boxed());
+        trees.owner.capabilities_mut().error_view_builder = Some(error_view);
         let rows = || vec![Row::default().boxed(); built_before];
         trees.declare(rows());
         trees.build();
         let kept = trees.children(trees.root);
+        let elements = trees.tree.len();
 
         let mut children = rows();
         children.push(
@@ -1157,9 +1207,10 @@ fn an_error_view_that_cannot_be_mounted_leaves_the_parent_queued() {
             .expect_err("the panic of the error view goes on");
         assert_eq!(
             flui_foundation::panic::payload_text(payload.as_ref()),
-            Some("the error view cannot be mounted")
+            Some(message)
         );
         assert_eq!(trees.children(trees.root), kept, "the place is empty");
+        assert_eq!(trees.tree.len(), elements, "neither view left an element");
         assert_eq!(trees.owner.dirty_count(), 1, "the root waits");
         assert_eq!(
             trees
@@ -1184,40 +1235,39 @@ fn an_error_view_that_cannot_be_mounted_leaves_the_parent_queued() {
 
 /// A child whose mount fails after its render object was attached is in no
 /// child list. The render object leaves with the panic, so the build that
-/// mounts the child again attaches the only one, and builds the sibling before
-/// it no second time.
+/// mounts the child again attaches the only one, whether that is a first build
+/// again or, with a sibling before the child, a reconcile, which builds the
+/// sibling no second time.
 #[test]
 fn a_mount_that_fails_after_it_attached_leaves_no_render_object_behind() {
-    let fails = Rc::new(Cell::new(true));
-    let log = BuildLog::default();
-    let mut trees = Trees::new();
-    trees.declare(vec![
-        Row {
-            children: vec![
-                named("before", &log, Row::default()),
-                KeyedRow {
-                    key: Rc::new(FailsToCopy {
-                        fails: Rc::clone(&fails),
-                    }),
-                }
-                .boxed(),
-            ],
-        }
-        .boxed(),
-    ]);
-    let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| trees.build()))
-        .expect_err("the panic of the key goes on");
-    assert_eq!(
-        flui_foundation::panic::payload_text(payload.as_ref()),
-        Some("the key cannot be copied")
-    );
-    let row = trees.children(trees.root)[0];
-    assert_eq!(trees.children(row).len(), 1);
+    for before in [0, 1] {
+        let fails = Rc::new(Cell::new(true));
+        let log = BuildLog::default();
+        let mut trees = Trees::new();
+        let mut children = vec![named("before", &log, Row::default()); before];
+        children.push(
+            KeyedRow {
+                key: Rc::new(FailsToCopy {
+                    fails: Rc::clone(&fails),
+                }),
+            }
+            .boxed(),
+        );
+        trees.declare(vec![Row { children }.boxed()]);
+        let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| trees.build()))
+            .expect_err("the panic of the key goes on");
+        assert_eq!(
+            flui_foundation::panic::payload_text(payload.as_ref()),
+            Some("the key cannot be copied")
+        );
+        let row = trees.children(trees.root)[0];
+        assert_eq!(trees.children(row).len(), before);
 
-    fails.set(false);
-    trees.build();
+        fails.set(false);
+        trees.build();
 
-    assert_eq!(*log.borrow(), ["before"]);
-    assert_eq!(trees.children(row).len(), 2);
-    trees.assert_render_children_follow_slots(row);
+        assert_eq!(*log.borrow(), vec!["before"; before]);
+        assert_eq!(trees.children(row).len(), before + 1);
+        trees.assert_render_children_follow_slots(row);
+    }
 }

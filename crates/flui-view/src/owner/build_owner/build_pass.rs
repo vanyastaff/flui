@@ -706,11 +706,11 @@ impl BuildOwner {
         // The slot is whole again before anything else runs, whether the
         // build returned or unwound.
         tree.put_element(id, element);
-        *records = dep_sink.into_inner();
         let Some(views) = views else {
-            records.clear();
+            // What a build that did not finish read is dropped with the sink.
             return Err(caught);
         };
+        *records = dep_sink.into_inner();
         debug_assert!(
             self.lifecycle_panic_handoff.take().is_disarmed(),
             "successful lifecycle windows must disarm their handoff immediately"
