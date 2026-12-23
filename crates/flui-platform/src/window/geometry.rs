@@ -387,3 +387,55 @@ impl WindowGeometry {
         self.extent
     }
 }
+
+/// Where a window is in normal mode, as a window away from it returns there:
+/// its outer rectangle, and the content area it has inside.
+///
+/// The two are told together because the frame of a window away from normal
+/// mode is not the frame it returns to: a fullscreen window has none, and a
+/// window manager may take the borders off a maximized one. The content size
+/// worked out from the rectangle and the frame of the moment would grow or
+/// shrink the window by the difference each time it is remembered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NormalGeometry {
+    outer: WindowGeometry,
+    content: WindowExtent,
+}
+
+impl NormalGeometry {
+    /// The rectangle `outer`, frame included, around a content area of
+    /// `content`.
+    #[must_use]
+    pub const fn new(outer: WindowGeometry, content: WindowExtent) -> Self {
+        Self { outer, content }
+    }
+
+    /// The outer rectangle, frame included.
+    #[must_use]
+    pub const fn outer(self) -> WindowGeometry {
+        self.outer
+    }
+
+    /// The content area's extent.
+    #[must_use]
+    pub const fn content_size(self) -> WindowExtent {
+        self.content
+    }
+
+    /// The outer rectangle's top-left corner, as
+    /// [`WindowGeometry::position`] gives it.
+    #[must_use]
+    pub const fn position(self) -> Option<WindowPosition> {
+        self.outer.position()
+    }
+
+    /// This geometry with its rectangle at `position`; `None` for one whose
+    /// position is not reported.
+    #[must_use]
+    pub const fn at(self, position: Option<WindowPosition>) -> Self {
+        Self {
+            outer: self.outer.at(position),
+            content: self.content,
+        }
+    }
+}

@@ -33,6 +33,8 @@ use flui_testing::window_commands::AdmitAndApply as _;
 use flui_testing::window_conformance::{self, Readback, WindowFixture};
 use flui_testing::window_handler::{HandlerCall, RecordingWindowHandler};
 
+use crate::placement::{self, Place};
+
 /// The platform on the compositor `WAYLAND_DISPLAY` names, or `None` where
 /// there is none to run against. Where `FLUI_REQUIRE_WAYLAND` is set (CI
 /// starts a headless Weston and sets it), a missing compositor fails the case
@@ -72,12 +74,13 @@ struct WaylandFixture {
 
 impl WaylandFixture {
     fn open(platform: WaylandPlatform, title: &str) -> Self {
+        Self::open_with(platform, WindowOptions::default().title(title))
+    }
+
+    fn open_with(platform: WaylandPlatform, options: WindowOptions) -> Self {
         let handler = RecordingWindowHandler::new();
         let window = platform
-            .open_window(
-                WindowOptions::default().title(title),
-                Rc::clone(&handler) as _,
-            )
+            .open_window(options, Rc::clone(&handler) as _)
             .expect("a Wayland window opens");
         let mut fixture = Self {
             platform,
@@ -421,6 +424,62 @@ fn a_window_maximized_before_fullscreen_returns_to_normal() {
         !report.states.contains(&1) && !report.states.contains(&2),
         "the compositor still sizes the window: {report:?}"
     );
+}
+
+/// A window left normal, maximized or fullscreen opens in the next run in that
+/// mode, over the content size it had in normal mode. Where it stands is the
+/// compositor's to say, which tells a client nothing of it. A compositor that
+/// carries out no maximize (sway) leaves that mode out.
+#[test]
+fn a_window_opens_where_the_last_run_left_it() {
+    use flui_platform::WindowMode::{Fullscreen, Maximized, Normal};
+
+    let case = "a_window_opens_where_the_last_run_left_it";
+    for left_in in [Normal, Maximized, Fullscreen] {
+        let Some(last) = platform(case) else {
+            return;
+        };
+        let options = placement::first_run(&last);
+        let mut last = WaylandFixture::open_with(last, options);
+        let was = Place::of(&last.platform, &last.window.state());
+        // The mode a window opens in needs no command.
+        let asked = if left_in == Normal {
+            Ok(())
+        } else {
+            last.window.admit_and_apply(WindowCommand::SetMode(left_in))
+        };
+        last.settle();
+        // xdg-shell's `maximized` (1). A compositor that maximizes no window says so and the
+        // command is refused (sway from 1.11), or answers the request with a window that is not
+        // maximized (sway 1.9).
+        let report = compositor_report(last.window.as_ref()).expect("a Wayland window");
+        if left_in == Maximized && (asked.is_err() || !report.states.contains(&1)) {
+            optional::Optional::Maximize.missing(case, "the other modes");
+            continue;
+        }
+        asked.unwrap_or_else(|refusal| panic!("SetMode({left_in:?}): {refusal:?}"));
+        let left = last.window.state();
+        assert_eq!(left.mode, left_in);
+        Place::of(&last.platform, &left).assert_same(&was, "left");
+        let stored = placement::remember(&last.platform, &left);
+        drop(last);
+
+        let next = platform(case).expect("the compositor of the last run");
+        let options = placement::next_run(&next, &stored);
+        let mut next = WaylandFixture::open_with(next, options);
+        let state = next.window.state();
+        assert_eq!(state.mode, left_in, "opened in the mode it was left in");
+        Place::of(&next.platform, &state).assert_same(&was, "opened");
+        if left_in != Normal {
+            next.window
+                .admit_and_apply(WindowCommand::SetMode(Normal))
+                .unwrap_or_else(|refusal| panic!("SetMode(Normal): {refusal:?}"));
+            next.settle();
+        }
+        let state = next.window.state();
+        assert_eq!(state.mode, Normal);
+        Place::of(&next.platform, &state).assert_same(&was, "in normal mode");
+    }
 }
 
 /// A window the compositor suspends (occluded) is given no frame, and gives up
@@ -858,7 +917,7 @@ mod optional {
 
     /// What a case needs of the compositor that one may not offer.
     #[derive(Debug, Clone, Copy)]
-    enum Optional {
+    pub(super) enum Optional {
         /// A second output.
         TwoOutputs,
         /// A seat, without which a compositor activates no window.
@@ -876,11 +935,13 @@ mod optional {
         ForeignToplevels,
         /// `xdg_toplevel_icon_manager_v1`.
         ToplevelIcon,
+        /// A maximized window: a tiling compositor has none.
+        Maximize,
     }
 
     impl Optional {
         /// Every subject, which `FLUI_REQUIRE_COMPOSITOR` names from.
-        const ALL: [Self; 8] = [
+        const ALL: [Self; 9] = [
             Self::TwoOutputs,
             Self::Seat,
             Self::XdgActivation,
@@ -889,6 +950,7 @@ mod optional {
             Self::XdgForeign,
             Self::ForeignToplevels,
             Self::ToplevelIcon,
+            Self::Maximize,
         ];
 
         /// The subjects `FLUI_REQUIRE_COMPOSITOR`, a comma-separated list,
@@ -925,6 +987,7 @@ mod optional {
                 Self::XdgForeign => "xdg-foreign",
                 Self::ForeignToplevels => "foreign-toplevel",
                 Self::ToplevelIcon => "toplevel-icon",
+                Self::Maximize => "maximize",
             }
         }
 
@@ -933,7 +996,7 @@ mod optional {
         /// `FLUI_REQUIRE_COMPOSITOR`, a comma-separated list, names it, the
         /// case fails: the run was to prove the subject on a compositor that
         /// has it.
-        fn missing(self, case: &str, instead: &str) {
+        pub(super) fn missing(self, case: &str, instead: &str) {
             assert!(
                 !Self::required()
                     .iter()

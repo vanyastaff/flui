@@ -19,11 +19,11 @@ use flui_platform::input::regions::{DeviceInputRegion, InputRegion};
 use flui_platform::text::store::TextStoreHost;
 use flui_platform::{
     AdmittedCommand, ApplyError, Brightness, Cursor, CursorError, CursorGrab, DispatchEventResult,
-    DisplayDescription, DisplayId, PlatformInput, PlatformTextInput, PlatformWindow,
-    SizeConstraints, SurfaceChange, Unsupported, UnsupportedReason, WindowCapabilities,
-    WindowCommand, WindowFocus, WindowFrame, WindowGeometry, WindowHandler, WindowId, WindowIdMint,
-    WindowInteraction, WindowLevel, WindowMaterial, WindowMode, WindowOptions, WindowPosition,
-    WindowState, haptics::PlatformHaptics,
+    DisplayDescription, DisplayId, NormalGeometry, PlatformInput, PlatformTextInput,
+    PlatformWindow, SizeConstraints, SurfaceChange, Unsupported, UnsupportedReason,
+    WindowCapabilities, WindowCommand, WindowFocus, WindowFrame, WindowGeometry, WindowHandler,
+    WindowId, WindowIdMint, WindowInteraction, WindowLevel, WindowMaterial, WindowMode,
+    WindowOptions, WindowPosition, WindowState, haptics::PlatformHaptics,
 };
 
 use crate::host::{self, ScreenBounds, WindowFacets, WindowPositions};
@@ -801,17 +801,6 @@ struct ModelBounds {
     size: Size<f64>,
 }
 
-impl From<WindowGeometry> for ModelBounds {
-    fn from(geometry: WindowGeometry) -> Self {
-        Self {
-            position: geometry
-                .position()
-                .map(|position| (position.display(), position.at())),
-            size: geometry.size(),
-        }
-    }
-}
-
 /// Where a display sits on the simulated desktop, in device pixels, and how
 /// many device pixels make one of its logical pixels: what turns a position on
 /// it into a desktop point.
@@ -984,7 +973,13 @@ fn sample_window_state(model: &HeadlessHostWindowState, hovered: bool) -> Sample
         Ok(SampledGeometry {
             outer,
             content: outer.extent(),
-            normal: model.normal_geometry.map(observed).transpose()?,
+            // No frame, so the rectangle is all content.
+            normal: model
+                .normal_geometry
+                .map(|bounds| {
+                    observed(bounds).map(|outer| NormalGeometry::new(outer, outer.extent()))
+                })
+                .transpose()?,
         })
     });
     Sample::read(geometry, |state| {
@@ -1113,13 +1108,6 @@ impl HeadlessHostWindow {
         model.size = model.clamp_size(opening.content.get(), &limits);
         if capabilities.permits(&WindowCommand::SetMode(options.mode)) {
             model.enter_mode(options.mode, &limits, display_bounds);
-        }
-        // A window that opens maximized or fullscreen returns to the rectangle
-        // it had before, which only its opener knows.
-        if model.mode != WindowMode::Normal
-            && let Some(normal) = options.normal_geometry
-        {
-            model.normal_geometry = Some(normal.into());
         }
         let window_state = Arc::new(WindowStateCell::open(sample_window_state(&model, false)));
         let state = Rc::new(RefCell::new(model));

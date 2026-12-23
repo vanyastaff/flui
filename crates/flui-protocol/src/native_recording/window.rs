@@ -389,6 +389,13 @@ pub struct WindowState {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub normal_geometry: Option<WindowGeometry>,
+    /// The content area's size in that rectangle: width and height. A recording from before
+    /// protocol 0.59 names none.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub normal_content_size: Option<[f64; 2]>,
     /// Whether it is shown.
     pub visible: bool,
     /// Whether the window system says nothing of it reaches the screen.

@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use flui_foundation::geometry::{Bounds, DevicePixelRatio, Point, Size};
 use flui_platform::{
     DisplayDescription, DisplayId, DisplayKey, DisplayRegistry, DisplaySnapshot, WindowCommand,
-    WindowExtent, WindowGeometry, WindowMode, WindowOptions, WindowPosition,
+    WindowExtent, WindowMode, WindowOptions, WindowPosition,
 };
 use flui_testing::window_commands::AdmitAndApply as _;
 use windows::Win32::Foundation::{HWND, RECT};
@@ -23,16 +23,18 @@ use crate::platform::Platform as _;
 
 const FRAME: (i32, i32) = (16, 39);
 
-fn geometry(position: Option<WindowPosition>, size: Size<f64>) -> WindowGeometry {
-    WindowGeometry::try_new(position, size).expect("a finite rectangle")
-}
-
 fn extent(width: f64, height: f64) -> WindowExtent {
     WindowExtent::try_new(Size::new(width, height)).expect("an extent")
 }
 
 fn with_frame(_dpi: u32, content: (i32, i32)) -> (i32, i32) {
     (content.0 + FRAME.0, content.1 + FRAME.1)
+}
+
+/// [`FRAME`], in the logical pixels of whatever scale it is asked at.
+fn frame_at(scale: DevicePixelRatio) -> (i32, i32) {
+    let side = |logical: i32| (f64::from(logical) * scale.get()) as i32;
+    (side(FRAME.0), side(FRAME.1))
 }
 
 fn ratio(scale: f64) -> DevicePixelRatio {
@@ -67,7 +69,6 @@ fn desktop(monitors: &[(f64, (i32, i32))]) -> (DisplaySnapshot, Vec<DisplayId>) 
 /// Where `options` open on `desktop`, with a system scale of `system`.
 fn spot(options: &WindowOptions, desktop: &DisplaySnapshot, system: f64) -> OpenSpot {
     open_spot(
-        options,
         &options.geometry().expect("valid options"),
         desktop,
         ratio(system),
@@ -113,70 +114,12 @@ fn a_position_on_a_display_that_is_gone_places_nothing() {
     assert_eq!(placed.scale, 1.5);
 }
 
-fn the_normal_rectangle_is_the_outer_geometry_it_returns_to() {
-    let (desktop, ids) = desktop(&[(1.0, (0, 0))]);
-    let options = WindowOptions::default()
-        .mode(WindowMode::Maximized)
-        .normal_geometry(Some(geometry(
-            Some(on(ids[0], 100.0, 80.0)),
-            Size::new(700.0, 500.0),
-        )));
-    assert_eq!(
-        spot(&options, &desktop, 1.0).normal,
-        Some((100, 80, 800, 580))
-    );
-}
-
-/// A window that opens on one display returns to a rectangle on another: the
-/// rectangle converts through its own display, at its own scale.
-fn the_normal_rectangle_converts_through_its_own_display() {
-    let (desktop, ids) = desktop(&[(1.0, (0, 0)), (2.0, (3840, -200))]);
-    let options = WindowOptions::default()
-        .position(Some(on(ids[0], 10.0, 10.0)))
-        .mode(WindowMode::Maximized)
-        .normal_geometry(Some(geometry(
-            Some(on(ids[1], 100.0, 80.0)),
-            Size::new(700.0, 500.0),
-        )));
-    assert_eq!(
-        spot(&options, &desktop, 1.0).normal,
-        Some((4040, -40, 4040 + 1400, -40 + 1000))
-    );
-}
-
-fn a_normal_rectangle_without_a_position_follows_the_windows_own() {
-    let (desktop, ids) = desktop(&[(1.0, (0, 0))]);
-    let options = WindowOptions::default()
-        .position(Some(on(ids[0], 30.0, 40.0)))
-        .normal_geometry(Some(geometry(None, Size::new(300.0, 200.0))));
-    assert_eq!(
-        spot(&options, &desktop, 1.0).normal,
-        Some((30, 40, 330, 240))
-    );
-    let unplaced =
-        WindowOptions::default().normal_geometry(Some(geometry(None, Size::new(300.0, 200.0))));
-    assert_eq!(spot(&unplaced, &desktop, 1.0).normal, None);
-}
-
-/// A rectangle past what a Win32 coordinate holds is refused, never
+/// A position past what a Win32 coordinate holds is refused, never
 /// saturated: a saturated one would land on another side of the desktop.
-fn an_opening_rectangle_past_the_range_places_nothing() {
+fn a_position_past_the_range_places_nothing() {
     let (desktop, ids) = desktop(&[(1.0, (0, 0))]);
-    let options = WindowOptions::default()
-        .mode(WindowMode::Maximized)
-        .normal_geometry(Some(geometry(
-            Some(on(ids[0], 3.0e9, 3.0e9)),
-            Size::new(700.0, 500.0),
-        )));
-    assert_eq!(spot(&options, &desktop, 1.0).normal, None);
-    let wide = WindowOptions::default()
-        .position(Some(on(ids[0], 0.0, 0.0)))
-        .normal_geometry(Some(geometry(None, Size::new(3.0e9, 500.0))));
-    assert_eq!(
-        spot(&wide, &desktop, 1.0).normal,
-        None,
-        "a side past the range"
-    );
+    let options = WindowOptions::default().position(Some(on(ids[0], 3.0e9, 3.0e9)));
+    assert_eq!(spot(&options, &desktop, 1.0).origin, None);
 }
 
 #[test]
@@ -197,20 +140,8 @@ fn open_geometry() {
                 a_position_on_a_display_that_is_gone_places_nothing as fn(),
             ),
             (
-                "the_normal_rectangle_is_the_outer_geometry_it_returns_to",
-                the_normal_rectangle_is_the_outer_geometry_it_returns_to as fn(),
-            ),
-            (
-                "the_normal_rectangle_converts_through_its_own_display",
-                the_normal_rectangle_converts_through_its_own_display as fn(),
-            ),
-            (
-                "an_opening_rectangle_past_the_range_places_nothing",
-                an_opening_rectangle_past_the_range_places_nothing as fn(),
-            ),
-            (
-                "a_normal_rectangle_without_a_position_follows_the_windows_own",
-                a_normal_rectangle_without_a_position_follows_the_windows_own as fn(),
+                "a_position_past_the_range_places_nothing",
+                a_position_past_the_range_places_nothing as fn(),
             ),
         ],
     );
@@ -272,7 +203,7 @@ fn a_sampled_corner_is_measured_on_its_own_display() {
         ),
     ];
     for (case, display, rects, (x, y), (width, height)) in rows {
-        let sampled = sampled_geometry(rects, Some(display), &desktop).expect(case);
+        let sampled = sampled_geometry(rects, Some(display), &desktop, frame_at).expect(case);
         assert_eq!(
             sampled.outer.position(),
             Some(on(display, x, y)),
@@ -290,6 +221,7 @@ fn a_sampled_corner_is_measured_on_its_own_display() {
 /// it, measured and sized at that display's scale: a window maximized on the
 /// primary returns to 700x500 logical pixels of the 2x display beside it,
 /// 1400x1000 device pixels, not to 1400x1000 logical ones.
+/// Its content is that less its frame, at the same scale.
 fn a_sampled_normal_rectangle_is_measured_on_the_display_holding_it() {
     let (desktop, ids) = desktop(&[(1.0, (0, 0)), (2.0, (3840, 0))]);
     let maximized = DeviceRects {
@@ -299,10 +231,16 @@ fn a_sampled_normal_rectangle_is_measured_on_the_display_holding_it() {
         )),
         ..normal_window((-8, -8), (3856, 2104), 1.0)
     };
-    let sampled = sampled_geometry(maximized, Some(ids[0]), &desktop).expect("a geometry");
+    let sampled =
+        sampled_geometry(maximized, Some(ids[0]), &desktop, frame_at).expect("a geometry");
     let normal = sampled.normal.expect("the rectangle it returns to");
     assert_eq!(normal.position(), Some(on(ids[1], 200.0, 100.0)));
-    assert_eq!(normal.size(), Size::new(700.0, 500.0));
+    assert_eq!(normal.outer().size(), Size::new(700.0, 500.0));
+    assert_eq!(
+        normal.content_size(),
+        extent(700.0 - 16.0, 500.0 - 39.0),
+        "less the frame the window has at that display's scale"
+    );
 }
 
 /// A window whose display the snapshot lacks has no position, a minimized one
@@ -316,13 +254,13 @@ fn a_sampled_window_without_a_place_publishes_none() {
         .expect("id");
     let window = normal_window((100, 100), (816, 639), 1.0);
 
-    let sampled = sampled_geometry(window, Some(gone), &desktop).expect("a geometry");
+    let sampled = sampled_geometry(window, Some(gone), &desktop, frame_at).expect("a geometry");
     assert_eq!(
         sampled.outer.position(),
         None,
         "a display the snapshot lacks"
     );
-    let sampled = sampled_geometry(window, None, &desktop).expect("a geometry");
+    let sampled = sampled_geometry(window, None, &desktop, frame_at).expect("a geometry");
     assert_eq!(sampled.outer.position(), None, "no display");
 
     let minimized = DeviceRects {
@@ -331,7 +269,8 @@ fn a_sampled_window_without_a_place_publishes_none() {
         cached: Size::new(800.0, 600.0),
         ..window
     };
-    let sampled = sampled_geometry(minimized, Some(ids[0]), &desktop).expect("a geometry");
+    let sampled =
+        sampled_geometry(minimized, Some(ids[0]), &desktop, frame_at).expect("a geometry");
     assert_eq!(sampled.outer.position(), None, "a minimized window");
     assert_eq!(sampled.content.get(), Size::new(800.0, 600.0));
 
@@ -339,7 +278,8 @@ fn a_sampled_window_without_a_place_publishes_none() {
         window: Some(rect(i32::MIN, 0, i32::MAX, 10)),
         ..window
     };
-    let sampled = sampled_geometry(whole_range, Some(ids[0]), &desktop).expect("a geometry");
+    let sampled =
+        sampled_geometry(whole_range, Some(ids[0]), &desktop, frame_at).expect("a geometry");
     assert_eq!(
         sampled.outer.size().width,
         f64::from(i32::MAX) - f64::from(i32::MIN),
@@ -351,7 +291,7 @@ fn a_sampled_window_without_a_place_publishes_none() {
         ..window
     };
     assert!(
-        sampled_geometry(inverted, Some(ids[0]), &desktop).is_err(),
+        sampled_geometry(inverted, Some(ids[0]), &desktop, frame_at).is_err(),
         "an inverted rectangle"
     );
 }
@@ -556,7 +496,7 @@ fn a_size_set_while_maximized_is_the_size_restored_to() {
     );
 }
 
-/// A window that opens maximized returns to the rectangle it was given, on
+/// A window that opens maximized returns to the size and place it was given, on
 /// the display it names.
 fn a_window_opened_maximized_returns_to_its_normal_rectangle() {
     let platform = crate::WindowsPlatform::try_new().expect("platform");
@@ -565,10 +505,8 @@ fn a_window_opened_maximized_returns_to_its_normal_rectangle() {
         .open_window(
             WindowOptions::default()
                 .mode(WindowMode::Maximized)
-                .normal_geometry(Some(geometry(
-                    Some(on(display, 120.0, 100.0)),
-                    Size::new(700.0, 500.0),
-                ))),
+                .size(extent(700.0, 500.0))
+                .position(Some(on(display, 120.0, 100.0))),
             flui_testing::window_handler::RecordingWindowHandler::new(),
         )
         .expect("window");
@@ -576,12 +514,13 @@ fn a_window_opened_maximized_returns_to_its_normal_rectangle() {
     window
         .admit_and_apply(WindowCommand::SetMode(WindowMode::Normal))
         .expect("restore");
-    let outer = window.state().outer;
+    let state = window.state();
     assert!(
-        near(outer.size().width, 700.0) && near(outer.size().height, 500.0),
-        "returned to {outer:?}"
+        near(state.content_size.width(), 700.0) && near(state.content_size.height(), 500.0),
+        "returned to {state:?}"
     );
-    let at = outer
+    let at = state
+        .outer
         .position()
         .expect("a Win32 window reports its position");
     assert_eq!(at.display(), display, "on the display it named");
@@ -607,19 +546,24 @@ fn maximized_and_fullscreen_windows_report_their_normal_rectangle() {
             flui_testing::window_handler::RecordingWindowHandler::new(),
         )
         .expect("window");
-    let normal = window.state().outer;
+    let normal = window.state();
     let same_as_normal = |state: flui_platform::WindowState, what: &str| {
         let reported = state
             .normal_geometry
             .unwrap_or_else(|| panic!("{what} reports the rectangle it returns to"));
         assert!(
-            near(reported.size().width, normal.size().width)
-                && near(reported.size().height, normal.size().height),
+            near(reported.outer().size().width, normal.outer.size().width)
+                && near(reported.outer().size().height, normal.outer.size().height)
+                && near(reported.content_size().width(), normal.content_size.width())
+                && near(
+                    reported.content_size().height(),
+                    normal.content_size.height()
+                ),
             "{what}: {reported:?} is not {normal:?}"
         );
         let (at, was) = (
             reported.position().expect("a position"),
-            normal.position().expect("a position"),
+            normal.outer.position().expect("a position"),
         );
         assert_eq!(at.display(), was.display(), "{what}: on its display");
         assert!(

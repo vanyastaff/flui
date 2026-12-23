@@ -40,10 +40,10 @@ use flui_platform::{
     AppTitleBar, Brightness, CapabilityAbsence, CloseDecision, ColorGamut, ControlsOffset,
     CursorGrab, DesktopOrigin, DisplayBounds, DisplayColor, DisplayDescription, DisplayId,
     DisplayParts, Headroom, ImeEvent, InsetCurve, InsetMotion, KeyboardPlacement,
-    MemoryPressureLevel, PlatformInput, RefreshPeriod, SessionEndPhase, SizeConstraints,
-    SoftKeyboard, SystemControls, SystemNotice, SystemPreferences, WindowExecutionState,
-    WindowExtent, WindowFrame, WindowGeometry, WindowInsets, WindowInteraction, WindowLevel,
-    WindowMode, WindowPosition, WindowState, WindowStateParts,
+    MemoryPressureLevel, NormalGeometry, PlatformInput, RefreshPeriod, SessionEndPhase,
+    SizeConstraints, SoftKeyboard, SystemControls, SystemNotice, SystemPreferences,
+    WindowExecutionState, WindowExtent, WindowFrame, WindowGeometry, WindowInsets,
+    WindowInteraction, WindowLevel, WindowMode, WindowPosition, WindowState, WindowStateParts,
 };
 use flui_protocol::native_recording as wire;
 use serde::Serialize;
@@ -534,7 +534,7 @@ impl RecordedWindowState {
         parts.outer = parts.outer.at(None);
         let normal_position = parts
             .normal_geometry
-            .and_then(WindowGeometry::position)
+            .and_then(NormalGeometry::position)
             .map(RecordedPosition::of);
         parts.normal_geometry = parts.normal_geometry.map(|normal| normal.at(None));
         Self {
@@ -2564,7 +2564,9 @@ fn window_state_to_wire(state: &RecordedWindowState) -> DtoResult<wire::WindowSt
             _ => return Err(DtoError::Unmirrored("WindowMode")),
         },
         normal_geometry: normal_geometry
-            .map(|normal| geometry_to_wire(normal, state.normal_position)),
+            .map(|normal| geometry_to_wire(normal.outer(), state.normal_position)),
+        normal_content_size: normal_geometry
+            .map(|normal| size_to_wire(normal.content_size().get())),
         visible,
         occluded,
         focused: focus.is_focused(),
@@ -2713,6 +2715,7 @@ fn window_state_from_wire(wire: wire::WindowState) -> DtoResult<RecordedWindowSt
         content_size,
         mode,
         normal_geometry,
+        normal_content_size,
         visible,
         occluded,
         focused,
@@ -2760,8 +2763,16 @@ fn window_state_from_wire(wire: wire::WindowState) -> DtoResult<RecordedWindowSt
     let (outer, outer_position) = geometry_from_wire(outer, "outer")?;
     let (normal_geometry, normal_position) = match normal_geometry {
         Some(normal) => {
-            let (normal, position) = geometry_from_wire(normal, "normal geometry")?;
-            (Some(normal), position)
+            let (outer, position) = geometry_from_wire(normal, "normal geometry")?;
+            // A recording from before protocol 0.59 names no content size: its
+            // rectangle is read as all content.
+            let content = normal_content_size.map_or(Ok(outer.extent()), |size| {
+                extent_from_wire(size, "normal content size")
+            })?;
+            (Some(NormalGeometry::new(outer, content)), position)
+        }
+        None if normal_content_size.is_some() => {
+            return Err(invalid("a normal content size with no normal geometry"));
         }
         None => (None, None),
     };

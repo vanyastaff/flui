@@ -37,8 +37,8 @@
   a platform's windows can do and how large their frame is before one exists;
   `Platform::release_session_end`; `Platform::on_host_notice` takes a `SystemNotice` (the notices
   without a session end), and a `Wake` first marks the platform's displays and every window's state
-  stale. Win32 places a window at open (`WindowOptions::{display, position, mode,
-  normal_geometry}` through `SetWindowPlacement`), sizes it by its content, resizes a maximized or
+  stale. Win32 places a window at open (`WindowOptions::{position, mode}`), sizes it by its content,
+  resizes a maximized or
   minimized window's normal bounds, and gives each display a `persistent_key`.
 - **`flui-app`**: `AppConfig::restore_placement(name)` reads the placement before the first reveal
   and keeps it in the host storage, at most once every two seconds while the window moves (a change
@@ -55,7 +55,7 @@
 - **`flui-testing`**: `window_conformance`, the checks every window backend runs against its
   `PlatformWindow`: capabilities are honest, accepted commands converge into the state, revisions
   change only with the state, bad numbers are refused, and a closed window refuses.
-- **`WindowOptions`** gains `display`, `position`, `mode` and `normal_geometry`, is
+- **`WindowOptions`** gains `position` and `mode`, is
   `#[non_exhaustive]` and is built with `with_*` methods, and its `size` is the content size;
   **`DisplayDescription`** gains `persistent_key` (`with_persistent_key`), a string that names a display
   across restarts.
