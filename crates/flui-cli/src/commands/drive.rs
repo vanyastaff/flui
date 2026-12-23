@@ -27,12 +27,15 @@ pub(crate) use command::DriveArgs;
 use std::path::Path;
 use std::time::Duration;
 
+use flui_driver::pixels::{Image, encode_png};
 use flui_driver::{Driver, Endpoint, Error};
 use flui_protocol::error::{ErrorCode, ErrorObject};
 use flui_protocol::method::{
     AppLaunch, Change, Method as _, ServedBy, SessionAttach, SessionClose, WindowList,
 };
 use flui_protocol::session::{ClientRole, Empty};
+use flui_protocol::window::Screenshot;
+use serde::Deserialize as _;
 use serde_json::{Value, json};
 
 use crate::agent::client::Failure;
@@ -76,7 +79,7 @@ pub(crate) fn execute(args: DriveArgs) -> CliResult<()> {
             .call_with_payload(row.name, params)
             .map_err(|error| refused(row, &error.to_wire(), error.to_string()))?;
         if let Some(file) = &output {
-            write_image(file, image.as_deref())?;
+            write_image(file, &answer, image)?;
         }
         answer
     };
@@ -87,12 +90,17 @@ pub(crate) fn execute(args: DriveArgs) -> CliResult<()> {
     }
 }
 
-/// Writes the PNG that followed an answer to `file`.
-fn write_image(file: &Path, image: Option<&[u8]>) -> CliResult<()> {
-    let image =
-        image.ok_or_else(|| CliError::Refused("the app answered with no image".to_owned()))?;
-    std::fs::write(file, image)
-        .map_err(|error| CliError::Refused(format!("could not write {}: {error}", file.display())))
+/// Writes the pixels that followed `answer` to `file`, as a PNG.
+fn write_image(file: &Path, answer: &Value, rows: Option<Vec<u8>>) -> CliResult<()> {
+    let refuse = |why: String| CliError::Refused(why);
+    let rows = rows.ok_or_else(|| refuse("the app answered with no image".to_owned()))?;
+    let shot = Screenshot::deserialize(answer)
+        .map_err(|error| refuse(format!("the app's answer is no screenshot: {error}")))?;
+    let png = Image::of_screenshot(&shot, rows)
+        .and_then(|image| encode_png(&image))
+        .map_err(|error| refuse(error.to_string()))?;
+    std::fs::write(file, png)
+        .map_err(|error| refuse(format!("could not write {}: {error}", file.display())))
 }
 
 /// Refuses a call before anything is connected: one that begins or ends a session, one whose

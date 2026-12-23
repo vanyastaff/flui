@@ -145,10 +145,10 @@ fn window_screenshot_answers_through_the_runtime() {
 }
 
 /// Over a conversation each `window.screenshot` is its answer's line and, right behind it, the
-/// PNG that line announces: numbered from 1, as long as it says, and holding the host's pixels.
+/// payload that line announces: numbered from 1, as long as it says, and holding the host's pixels.
 /// An answer to a later request comes after both.
 #[test]
-fn a_conversation_sends_the_png_its_answer_announces() {
+fn a_conversation_sends_the_pixels_its_answer_announces() {
     let pixels = [[10, 20, 30, 255], [40, 50, 60, 255]].concat().repeat(4);
     let scripted = Rc::new(RefCell::new(WindowSnapshotAnswer::Pixels(
         WindowSnapshotPixels::new(WindowSnapshotFormat::Bgra8Srgb, 4, 2, pixels, 7),
@@ -196,27 +196,27 @@ fn a_conversation_sends_the_png_its_answer_announces() {
         Frame::Line(first),
         Frame::Payload {
             id: first_id,
-            bytes: first_png,
+            bytes: first_rows,
         },
         Frame::Line(second),
         Frame::Payload {
             id: second_id,
-            bytes: second_png,
+            bytes: second_rows,
         },
     ] = frames.as_slice()
     else {
         panic!("each answer is followed by its payload: {frames:?}");
     };
-    for (request, line, number, id, png) in [
-        (2, first, 1, first_id, first_png),
-        (3, second, 2, second_id, second_png),
+    for (request, line, number, id, rows) in [
+        (2, first, 1, first_id, first_rows),
+        (3, second, 2, second_id, second_rows),
     ] {
         let answer = serde_json::from_slice::<Value>(line).expect("JSON");
         assert_eq!(answer["id"], json!(request), "{answer}");
         let result = &answer["result"];
         assert_eq!(
             result["blob"],
-            json!({ "id": number, "bytes": png.len(), "media": "image/png" }),
+            json!({ "id": number, "bytes": rows.len(), "media": "image/x-rgba8" }),
         );
         assert_eq!(*id, BlobId::new(number));
         assert_eq!(result.get("pixels"), None, "the pixels are not in the line");
@@ -224,14 +224,8 @@ fn a_conversation_sends_the_png_its_answer_announces() {
             (&result["width"], &result["height"]),
             (&json!(4), &json!(2))
         );
-        let mut reader = png::Decoder::new(std::io::Cursor::new(png))
-            .read_info()
-            .expect("a PNG");
-        let mut decoded = vec![0; reader.output_buffer_size().expect("a small image")];
-        let info = reader.next_frame(&mut decoded).expect("its pixels");
-        assert_eq!((info.width, info.height), (4, 2));
         assert_eq!(
-            decoded,
+            *rows,
             [[30, 20, 10, 255], [60, 50, 40, 255]].concat().repeat(4)
         );
     }

@@ -93,9 +93,9 @@ the tools and dev-dependencies only.
 
 ### Envelope
 
-NDJSON lines of at most 1 MiB on every byte transport. A binary payload (a capture's PNG) travels as
+NDJSON lines of at most 1 MiB on every byte transport. A binary payload (the pixels of a capture) travels as
 one length-prefixed frame right behind the line of the result that announces it (`"blob": {"id", "bytes",
-"media"}`), so a PNG is never base64-inflated inside a JSON line. Its first byte is zero, which no line
+"media"}`), so an image is never base64-inflated inside a JSON line. Its first byte is zero, which no line
 begins with, so a reader tells the two apart (`flui_protocol::framing::FrameReader`) and one that wants no
 payload passes over it. A page's script takes strings, so there the frame is its base64, since BiDi has
 no binary frame either.
@@ -361,8 +361,7 @@ decides. A hidden or minimised window answers the same way. Each window has four
 pending at most; a fifth answers `busy`. A window with no retained image draws one frame that
 keeps it and answers then; a map that does not complete answers `timeout`. The headless host
 answers `not_supported`. `window.rendered_screenshot` waits on a later record.
-The pixels leave the runtime as RGBA8 and the conversation encodes the PNG where it answers, so a host
-that gives each connection a thread draws frames meanwhile.
+The pixels cross the connection as they are, rows of RGBA8 (`image/x-rgba8`); a client that wants a PNG writes it.
 
 ### Snapshot delta
 

@@ -12,7 +12,7 @@ use flui_protocol::wait::Condition;
 use flui_protocol::window::{CaptureSource, ScreenshotParams};
 use serde::Serialize;
 
-use super::{Baselines, Capture, Comparison, DeviceRect, Mask, Tolerance, codec};
+use super::{Baselines, Capture, Comparison, DeviceRect, Image, Mask, Tolerance};
 use crate::driver::Driver;
 use crate::error::{Error, Result};
 use crate::window::Window;
@@ -93,7 +93,7 @@ impl Window<'_> {
     /// For `os`: [`Error::NotSupported`] naming `os_capture` without a lane that captures, and
     /// the lane's failure. For `presented` and `rendered`: [`Error::NotSupported`] naming the
     /// method when the app's agent does not serve it, and [`Error::Protocol`] for a capture that
-    /// is not the PNG its answer announced.
+    /// is not the pixels its answer announced.
     pub fn capture(&mut self, source: CaptureSource) -> Result<Capture> {
         let id = self.id;
         let command = CaptureCommand {
@@ -327,24 +327,11 @@ pub(crate) fn capture(driver: &mut Driver, id: WindowId, source: CaptureSource) 
 /// One capture of window `id` by the app itself, from `source`.
 fn app_capture(driver: &mut Driver, id: WindowId, source: CaptureSource) -> Result<Capture> {
     let params = ScreenshotParams::new(id);
-    let (shot, png) = match source {
+    let (shot, rows) = match source {
         CaptureSource::Presented => driver.agent_payload::<method::WindowScreenshot>(params)?,
         _ => driver.agent_payload::<method::WindowRenderedScreenshot>(params)?,
     };
-    let image = codec::decode(&png).map_err(|why| Error::Protocol {
-        message: format!("the app's capture does not read: {why}"),
-    })?;
-    if (image.width(), image.height()) != (shot.width, shot.height) {
-        return Err(Error::Protocol {
-            message: format!(
-                "the app announced a capture of {} x {} and sent one of {} x {}",
-                shot.width,
-                shot.height,
-                image.width(),
-                image.height()
-            ),
-        });
-    }
+    let image = Image::of_screenshot(&shot, rows)?;
     // The source is the one the app names: `rendered` where it could not read what it presented.
     let capture = Capture::new(image, shot.source, APP_BACKEND, shot.scale);
     Ok(match shot.frame {

@@ -66,7 +66,7 @@ pub struct BlobRef {
     pub id: BlobId,
     /// Its length.
     pub bytes: u64,
-    /// Its media type, such as `image/png`.
+    /// Its media type, such as [`Screenshot::MEDIA`].
     pub media: String,
 }
 
@@ -84,7 +84,7 @@ impl BlobRef {
 
 /// A capture's pixels where the answer did not cross a wire: rows of 8-bit sRGB RGBA from the
 /// top, four bytes a pixel, with no padding. They are never in the JSON: a connection sends them
-/// encoded, as the payload [`Screenshot::blob`] announces.
+/// as they are, in the payload [`Screenshot::blob`] announces.
 #[derive(Clone, PartialEq, Eq, Hash, Default)]
 pub struct Pixels(Vec<u8>);
 
@@ -135,7 +135,7 @@ pub struct Screenshot {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub region: Option<LogicalRect>,
-    /// The pixels as a connection sends them: a PNG, whose payload follows the answer.
+    /// The pixels as a connection sends them: [`Self::MEDIA`], in the payload behind the answer.
     pub blob: BlobRef,
     /// The pixels themselves, where the answer did not cross a wire.
     #[cfg_attr(feature = "serde", serde(skip))]
@@ -143,8 +143,11 @@ pub struct Screenshot {
 }
 
 impl Screenshot {
-    /// The media type of the payload a connection sends.
-    pub const MEDIA: &'static str = "image/png";
+    /// The media type of the payload a connection sends: the rows of [`Pixels`], `width` times
+    /// `height` times 4 bytes. An app sends no image format, since writing one is a client's to do:
+    /// it would put an encoder into every app, and a client would decode what it wants to compare
+    /// or scale.
+    pub const MEDIA: &'static str = "image/x-rgba8";
 
     /// A screenshot of `width` by `height` device pixels at `scale` from
     /// `source`, whose `pixels` a connection announces as it sends them ([`Self::announced`]).
@@ -170,13 +173,13 @@ impl Screenshot {
         self
     }
 
-    /// The answer as a connection writes it: payload `id` of `bytes` bytes follows, and the pixels
-    /// it encodes are let go of.
+    /// The answer as a connection writes it, and the payload `id` it announces: the pixels, which
+    /// the answer lets go of.
     #[must_use]
-    pub fn announced(mut self, id: BlobId, bytes: u64) -> Self {
-        self.blob = BlobRef::new(id, bytes, Self::MEDIA);
-        self.pixels = Pixels::default();
-        self
+    pub fn announced(mut self, id: BlobId) -> (Self, Vec<u8>) {
+        let Pixels(rows) = std::mem::take(&mut self.pixels);
+        self.blob = BlobRef::new(id, rows.len() as u64, Self::MEDIA);
+        (self, rows)
     }
 
     /// Attaches the captured logical region.

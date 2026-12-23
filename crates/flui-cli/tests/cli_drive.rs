@@ -10,6 +10,7 @@ use std::os::unix::net::UnixListener;
 use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
 
+use flui_driver::pixels::read_png;
 use flui_protocol::envelope::Greeting;
 use flui_protocol::framing::{BlobId, Frame};
 use flui_protocol::session::ClientRole;
@@ -348,15 +349,14 @@ fn an_answer_nobody_reads_to_its_end_is_no_failure() {
     }
 }
 
-/// A capture's answer names a payload and the payload is the PNG: it goes to the file `-o`
-/// names, byte for byte, and what is printed is what the file holds.
+/// A capture's answer names a payload, the rows of its pixels: they are written to the file `-o`
+/// names as a PNG, and what is printed is what the file holds.
 #[test]
 fn a_screenshot_goes_to_the_file_the_command_names() {
-    // Whatever the app sent: the command writes it and does not read it.
-    let png = b"\x89PNG\r\n\x1a\n\0 pixels\n".to_vec();
+    let rows = vec![98, 0, 238, 255, 250, 250, 252, 255];
     let result = json!({
-        "source": "presented", "width": 800, "height": 600, "scale": 2.0, "frame": 7,
-        "blob": { "id": 1, "bytes": png.len(), "media": "image/png" },
+        "source": "presented", "width": 2, "height": 1, "scale": 2.0, "frame": 7,
+        "blob": { "id": 1, "bytes": rows.len(), "media": "image/x-rgba8" },
     });
     for json_output in [false, true] {
         let (project, listener) = app();
@@ -375,12 +375,13 @@ fn a_screenshot_goes_to_the_file_the_command_names() {
         peer.answer(&id, &result);
         peer.send_frame(Frame::Payload {
             id: BlobId::new(1),
-            bytes: png.clone(),
+            bytes: rows.clone(),
         });
         let output = command.wait_with_output().expect("the command ends");
         assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
-        let written = std::fs::read(project.path().join("shot.png")).expect("the file");
-        assert_eq!(written, png);
+        let written = read_png(&project.path().join("shot.png")).expect("a PNG");
+        assert_eq!((written.width(), written.height()), (2, 1));
+        assert_eq!(written.rgba(), rows);
         if json_output {
             assert_eq!(
                 events(&output)[0]["file"],
@@ -392,7 +393,7 @@ fn a_screenshot_goes_to_the_file_the_command_names() {
         } else {
             assert_eq!(
                 text(&output.stdout),
-                "shot.png: 800 x 600 pixels of what the window presents\n"
+                "shot.png: 2 x 1 pixels of what the window presents\n"
             );
         }
     }

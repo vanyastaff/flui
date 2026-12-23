@@ -690,21 +690,16 @@ fn source_method(source: CaptureSource) -> &'static str {
     }
 }
 
-/// `image` as a PNG, written by the encoder and not by the driver.
-fn png_of(image: &Image) -> Vec<u8> {
-    let mut bytes = Vec::new();
-    let mut encoder = png::Encoder::new(&mut bytes, image.width(), image.height());
-    encoder.set_color(png::ColorType::Rgba);
-    encoder.set_depth(png::BitDepth::Eight);
-    let mut writer = encoder.write_header().expect("a header");
-    writer.write_image_data(image.rgba()).expect("the pixels");
-    writer.finish().expect("a PNG");
-    bytes
-}
+/// What an app sends behind a screenshot's answer: rows of RGBA, 8 bits each, from the top.
+const ROWS: &str = "image/x-rgba8";
 
 /// What the driver makes of an app that answers `window.screenshot` with a 2 by 1 capture whose
-/// blob is number 1 of `announced` bytes, and sends `followed` behind the answer.
-fn captured(announced: usize, followed: Vec<u8>) -> flui_driver::Result<Capture> {
+/// blob is number 1 of `announced` bytes of `media`, and sends `followed` behind the answer.
+fn captured(
+    media: &'static str,
+    announced: usize,
+    followed: Vec<u8>,
+) -> flui_driver::Result<Capture> {
     let agent = ScriptedAgent::start(
         &[method::WindowList::NAME, method::WindowScreenshot::NAME],
         Box::new(move |name, _| match name {
@@ -712,7 +707,7 @@ fn captured(announced: usize, followed: Vec<u8>) -> flui_driver::Result<Capture>
             _ => Reply::ResultThenBytes {
                 result: json!({
                     "source": "presented", "width": 2, "height": 1, "scale": 2.0, "frame": 7,
-                    "blob": { "id": 1, "bytes": announced, "media": "image/png" },
+                    "blob": { "id": 1, "bytes": announced, "media": media },
                 }),
                 bytes: followed.clone(),
             },
@@ -727,17 +722,17 @@ fn captured(announced: usize, followed: Vec<u8>) -> flui_driver::Result<Capture>
         .capture(CaptureSource::Presented)
 }
 
-/// A capture by the app is the PNG that follows its answer, with what the answer says of it.
+/// A capture by the app is the rows that follow its answer, with what the answer says of them.
 #[test]
-fn the_apps_capture_is_the_png_behind_its_answer() {
+fn the_apps_capture_is_the_rows_behind_its_answer() {
     let mut drawn = image(2, 1, WHITE);
     drawn.set_pixel(1, 0, BLACK);
-    let png = png_of(&drawn);
+    let rows = drawn.rgba().to_vec();
     let payload = Frame::Payload {
         id: BlobId::new(1),
-        bytes: png.clone(),
+        bytes: rows.clone(),
     };
-    let capture = captured(png.len(), payload.into_bytes()).expect("a capture");
+    let capture = captured(ROWS, rows.len(), payload.into_bytes()).expect("a capture");
     assert_eq!(capture.image(), &drawn);
     assert_eq!(capture.source(), CaptureSource::Presented);
     assert_eq!(capture.backend(), "app");
@@ -745,13 +740,13 @@ fn the_apps_capture_is_the_png_behind_its_answer() {
     assert!((capture.scale() - 2.0).abs() < f64::EPSILON);
 }
 
-/// What follows the answer is held to it: another payload, a line in its place, bytes that are
-/// no PNG and a PNG of another size are each a broken protocol, and an app that goes before it
+/// What follows the answer is held to it: another payload, a line in its place, another kind of
+/// payload and rows of another size are each a broken protocol, and an app that goes before it
 /// has sent the payload is gone.
 #[test]
 fn a_payload_that_is_not_what_the_answer_announced_is_no_capture() {
-    let png = png_of(&image(2, 1, WHITE));
-    let taller = png_of(&image(2, 2, WHITE));
+    let rows = image(2, 1, WHITE).rgba().to_vec();
+    let taller = image(2, 2, WHITE).rgba().to_vec();
     let payload = |id: u64, bytes: &[u8]| {
         Frame::Payload {
             id: BlobId::new(id),
@@ -760,46 +755,50 @@ fn a_payload_that_is_not_what_the_answer_announced_is_no_capture() {
         .into_bytes()
     };
     let event = Frame::Line(br#"{"event":"tree_changed","window":"w1"}"#.to_vec()).into_bytes();
-    let table: [(&str, usize, Vec<u8>, &str); 5] = [
+    for (name, media, announced, followed, says) in [
         (
             "another number",
-            png.len(),
-            payload(2, &png),
+            ROWS,
+            rows.len(),
+            payload(2, &rows),
             "announced payload 1",
         ),
         (
             "another length",
-            png.len() + 1,
-            payload(1, &png),
+            ROWS,
+            rows.len() + 1,
+            payload(1, &rows),
             "announced payload 1",
         ),
         (
             "a line in its place",
-            png.len(),
+            ROWS,
+            rows.len(),
             event,
             "announced payload 1",
         ),
         (
-            "no PNG",
-            3,
-            payload(1, b"abc"),
-            "the app's capture does not read",
+            "another kind",
+            "image/png",
+            rows.len(),
+            payload(1, &rows),
+            "it is `image/png`, and this driver reads `image/x-rgba8`",
         ),
         (
             "another size",
+            ROWS,
             taller.len(),
             payload(1, &taller),
-            "announced a capture of 2 x 1 and sent one of 2 x 2",
+            "a 2 x 1 image holds 8 bytes, not 16",
         ),
-    ];
-    for (name, announced, followed, says) in table {
-        let refused = captured(announced, followed).expect_err(name);
+    ] {
+        let refused = captured(media, announced, followed).expect_err(name);
         assert!(
             matches!(&refused, Error::Protocol { message } if message.contains(says)),
             "{name}: {refused:?}"
         );
     }
-    let cut = payload(1, &png)[..20].to_vec();
-    let refused = captured(png.len(), cut).expect_err("the app went first");
+    let cut = payload(1, &rows)[..20].to_vec();
+    let refused = captured(ROWS, rows.len(), cut).expect_err("the app went first");
     assert!(matches!(refused, Error::Gone { .. }), "{refused:?}");
 }

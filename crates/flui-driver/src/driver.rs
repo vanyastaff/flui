@@ -483,7 +483,7 @@ impl Driver {
     }
 
     /// As [`Self::call_value`], with the bytes that followed the answer for a method that
-    /// announces some: the PNG of `window.screenshot`.
+    /// announces some: the pixels of `window.screenshot` ([`Image::of_screenshot`](crate::pixels::Image::of_screenshot)).
     ///
     /// # Errors
     ///

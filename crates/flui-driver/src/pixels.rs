@@ -34,10 +34,11 @@ use std::fmt;
 
 pub use baseline::{BaselineKey, BaselineStatus, Baselines, Comparison, Environment, UpdateMode};
 pub use capture::{BaselineOptions, MAX_STABLE_CAPTURES, MAX_STABLE_FRAMES};
-pub use codec::{MAX_DECODED_BYTES, MAX_PNG_FILE_BYTES, read as read_png};
+pub use codec::{MAX_DECODED_BYTES, MAX_PNG_FILE_BYTES, encode as encode_png, read as read_png};
 use flui_protocol::geometry::{LogicalPoint, LogicalRect};
 use flui_protocol::locator::Locator;
 pub use flui_protocol::window::CaptureSource;
+use flui_protocol::window::Screenshot;
 pub use metric::{Difference, Tolerance};
 
 use crate::error::{Error, Result};
@@ -74,6 +75,27 @@ impl Image {
             height,
             rgba,
         })
+    }
+
+    /// The image of a screenshot `shot` says the size of, whose rows are the `payload` behind it.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Protocol`] when the payload is another kind than [`Screenshot::MEDIA`], or not as
+    /// long as that size takes.
+    pub fn of_screenshot(shot: &Screenshot, payload: Vec<u8>) -> Result<Self> {
+        let unreadable = |why: String| Error::Protocol {
+            message: format!("the app's capture does not read: {why}"),
+        };
+        if shot.blob.media != Screenshot::MEDIA {
+            return Err(unreadable(format!(
+                "it is `{}`, and this driver reads `{}`",
+                shot.blob.media,
+                Screenshot::MEDIA
+            )));
+        }
+        Self::try_new(shot.width, shot.height, payload)
+            .map_err(|error| unreadable(error.to_string()))
     }
 
     /// A `width` by `height` image of one colour.

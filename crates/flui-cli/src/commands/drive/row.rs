@@ -20,7 +20,7 @@ pub(super) struct Row {
     /// What a call with these parameters does to the hold the row names, when the caller's lease
     /// holds nothing (ADR-0421 §3); why the parameters are not the method's, when they are not.
     pub(super) change: fn(&Value) -> Result<Change, String>,
-    /// Whether it answers with an image, whose PNG follows the answer.
+    /// Whether it answers with an image, whose pixels follow the answer.
     pub(super) image: fn() -> bool,
     /// Gives the method's command its flags, once clap reaches it.
     pub(super) flags: fn(Command) -> Command,

@@ -445,8 +445,8 @@ app's trees, frames and input, and this crate composes that with what only the O
 - **A capture names its source, and a source the driver cannot read is named, never faked.**
   `pixels::Capture` carries its `CaptureSource`, backend, scale and frame. `os` comes from the
   lane (`Lane::capture_window`, one `pixels::Image` type for every lane); `presented` and
-  `rendered` are the app's own, the PNG that follows its answer, decoded by the bounded
-  `pixels::codec` and refused when its size is not the answer's; one the app does not serve is
+  `rendered` are the app's own, the rows of RGBA that follow its answer (`Image::of_screenshot`),
+  refused when they are not as long as the answer's size takes; one the app does not serve is
   `not_supported` naming the method.
 - **A baseline check passes only by matching.** `pixels::Baselines::compare` answers `Matched`
   or a status that fails (`Missing`, `SizeDiffers`, `Differs`, `Written`): a baseline an update
