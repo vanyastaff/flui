@@ -308,7 +308,7 @@ impl Frame {
             let mut ctx = parent;
 
             match layer {
-                Layer::Transform(transform) => ctx.transform *= transform.transform(),
+                Layer::Transform(transform) => ctx.transform *= transform.transform().flattened(),
                 Layer::Follower(_) => {
                     // Placed at composite time against its leader, which may
                     // sit in another boundary: nothing here vouches for where

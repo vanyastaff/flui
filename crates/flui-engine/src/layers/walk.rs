@@ -13,16 +13,13 @@
 //! A version is walked as the tree `SceneVersion::flatten` would build from
 //! it: each node an offset at its placement, each effect entry its layer over
 //! the entries under it, each chunk its recording, each slot the child node
-//! where it stands. A partial frame passes its damage, and a slot whose
-//! subtree or a chunk whose bounds cannot reach it is skipped
-//! ([`SceneVersion::subtree_cull`]). A run of chunks under one parent, the
-//! boundary itself or one effect, is skipped a block of them at a time
-//! ([`SubtreeCull::chunks_missed`]), so the walk tests on the order of the
-//! logarithm of such a run per chunk it enters rather than every chunk of
-//! it; chunks that each sit under an effect of their own share no block and
-//! are still tested one by one.
+//! where it stands. A partial frame passes its damage, and an entry nothing of
+//! which can reach it is stepped over: a chunk, a slot with its child's
+//! subtree, and an effect with everything under it. Many siblings are stepped
+//! over a block at a time, so the walk tests on the order of the logarithm of
+//! their number per one it enters ([`SubtreeCull::missed`]).
 //!
-//! [`SubtreeCull::chunks_missed`]: flui_layer::SubtreeCull::chunks_missed
+//! [`SubtreeCull::missed`]: flui_layer::SubtreeCull::missed
 //!
 //! The explicit stack owns traversal order; `record_scene` is the shared
 //! window/capture recorder. Shader masks and backdrops lower into ordered IR;
@@ -102,7 +99,7 @@ pub(crate) trait SceneVisitor {
 }
 
 pub(crate) use crate::painter::walk_scratch::WalkScratch;
-use crate::painter::walk_scratch::{WalkOpen as Open, WalkVisit as Visit};
+use crate::painter::walk_scratch::WalkVisit as Visit;
 
 /// Walk only the chunks of `version` that `cull`, a cull of it, does not skip, in
 /// paint order, until `on_chunk` breaks.
@@ -121,29 +118,21 @@ pub(crate) fn walk_culled_chunks<'v, F>(
         };
         let entries = node.content().entries();
         while let Some(entry) = entries.get(position) {
-            let index = EntryIndex::try_from(position)
-                .expect("BUG: a boundary's entries are indexed by u32");
-            let at = EntryAddress {
-                node: id,
-                entry: index,
-            };
+            let at = address(id, position);
+            let missed = cull.missed(at);
+            if missed > 0 {
+                position += missed;
+                continue;
+            }
             position += 1;
             match entry {
                 Entry::Effect { .. } => {}
                 Entry::Chunk { chunk, .. } => {
-                    let missed = cull.chunks_missed(at);
-                    if missed > 0 {
-                        position = index.get() + missed;
-                        continue;
-                    }
                     if on_chunk(at, chunk, &mut cull).is_break() {
                         return;
                     }
                 }
                 Entry::Slot { node: child, .. } => {
-                    if !cull.meets(*child) {
-                        continue;
-                    }
                     stack.push((id, position));
                     stack.push((*child, 0));
                     break;
@@ -153,9 +142,18 @@ pub(crate) fn walk_culled_chunks<'v, F>(
     }
 }
 
+/// Where the entry at `position` of `node` stands.
+fn address(node: SceneNodeId, position: usize) -> EntryAddress {
+    EntryAddress {
+        node,
+        entry: EntryIndex::try_from(position)
+            .expect("BUG: a boundary's entries are indexed by u32"),
+    }
+}
+
 /// Walk `version` from its root, visiting what `flatten` would build in the
-/// same order, without building it. A slot's subtree or a chunk that cannot
-/// reach `cull` is skipped, a run of chunks that cannot a block at a time.
+/// same order, without building it. What cannot reach `cull` is stepped over,
+/// an effect with its scope and many siblings a block at a time.
 /// Answers how many reaches it tested against the cull.
 ///
 /// Termination: a version's slots form a tree (`SceneOwner::apply` refuses a
@@ -219,63 +217,45 @@ pub(crate) fn walk_scene_with_scratch<V: SceneVisitor>(
                 let mut position = next;
                 let mut descended = false;
                 while let Some(entry) = entries.get(position) {
-                    let index = EntryIndex::try_from(position)
-                        .expect("BUG: a boundary's entries are indexed by u32");
-                    let at = EntryAddress {
-                        node: id,
-                        entry: index,
-                    };
+                    let at = address(id, position);
                     // The entries are in paint order and an effect's scope is
                     // contiguous: an entry whose parent is not the innermost
                     // open effect closes the effects above its parent.
                     close_until(version, id, &mut open, entry.parent(), visitor);
-                    position += 1;
-                    if open.last().is_some_and(|top| !top.entered) {
-                        if matches!(entry, Entry::Effect { .. }) {
-                            open.push(Open {
-                                entry: index,
-                                entered: false,
-                            });
+                    // What cannot land in the damage is stepped over whole, an
+                    // effect with its scope, up to a sibling that can or the
+                    // end of the parent: no effect opens or closes among it.
+                    if let Some(cull) = cull.as_mut() {
+                        let missed = cull.missed(at);
+                        if missed > 0 {
+                            position += missed;
+                            continue;
                         }
-                        continue;
                     }
                     match entry {
                         Entry::Effect { .. } => {
                             let layer = content
-                                .effect_layer(index)
+                                .effect_layer(at.entry)
                                 .expect("BUG: a boundary's effect entry holds its layer");
-                            let entered = visitor
-                                .enter(Site::Entry(version, at), &Item::Layer(layer))
-                                == Step::Descend;
-                            open.push(Open {
-                                entry: index,
-                                entered,
-                            });
+                            match visitor.enter(Site::Entry(version, at), &Item::Layer(layer)) {
+                                Step::Descend => {
+                                    open.push(at.entry);
+                                    position += 1;
+                                }
+                                Step::SkipSubtree => position = content.scope_end(position),
+                            }
                         }
                         Entry::Chunk { chunk, .. } => {
-                            // A run of chunks the cull cannot land in the
-                            // damage, this one first, is skipped whole: they
-                            // share this one's parent, so no effect opens or
-                            // closes among them.
-                            if let Some(cull) = cull.as_mut() {
-                                let missed = cull.chunks_missed(at);
-                                if missed > 0 {
-                                    position = index.get() + missed;
-                                    continue;
-                                }
-                            }
+                            position += 1;
                             let item = Item::Chunk(chunk);
                             if visitor.enter(Site::Entry(version, at), &item) == Step::Descend {
                                 visitor.exit(Site::Entry(version, at), &item);
                             }
                         }
                         Entry::Slot { node: child, .. } => {
-                            if cull.as_mut().is_some_and(|cull| !cull.meets(*child)) {
-                                continue;
-                            }
                             stack.push(Visit::Entries {
                                 node: id,
-                                next: position,
+                                next: position + 1,
                                 open: std::mem::take(&mut open),
                             });
                             stack.push(Visit::Node(*child));
@@ -304,25 +284,19 @@ pub(crate) fn walk_scene_with_scratch<V: SceneVisitor>(
 fn close_until<V: SceneVisitor>(
     version: &SceneVersion,
     node: SceneNodeId,
-    open: &mut SmallVec<[Open; 8]>,
+    open: &mut SmallVec<[EntryIndex; 8]>,
     parent: Option<EntryIndex>,
     visitor: &mut V,
 ) {
-    while let Some(&top) = open.last()
-        && Some(top.entry) != parent
+    while let Some(&entry) = open.last()
+        && Some(entry) != parent
     {
         open.pop();
-        if !top.entered {
-            continue;
-        }
         let layer = version
             .node(node)
-            .and_then(|held| held.content().effect_layer(top.entry))
+            .and_then(|held| held.content().effect_layer(entry))
             .expect("BUG: an entered effect's node and layer outlive its scope");
-        let at = EntryAddress {
-            node,
-            entry: top.entry,
-        };
+        let at = EntryAddress { node, entry };
         visitor.exit(Site::Entry(version, at), &Item::Layer(layer));
     }
 }

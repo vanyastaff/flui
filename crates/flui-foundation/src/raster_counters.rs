@@ -248,9 +248,9 @@ pub struct RasterCounters {
     /// the walk skipped is never reached), or every layer of a tree it reached,
     /// a layer that then draws nothing included.
     pub nodes_entered: u64,
-    /// The reaches the walk's cull tested (`flui_layer::SubtreeCull`): one per
-    /// attached slot asked about, and one per block of chunks and per chunk a
-    /// run of chunks was tested by, the chunk a run stopped at counted once.
+    /// The reaches the walk's cull tested (`flui_layer::SubtreeCull`): one for
+    /// each block of siblings, chunk, effect and slot it read, the entry a run
+    /// of them stopped at counted once.
     /// A full frame is culled by its surface and counts its tests too.
     pub cull_tests: u64,
     /// The chunks of a version whose commands the frame recorded into the

@@ -50,7 +50,10 @@
   through recorded its background again. 2026-12-23: §4 has a node's stored bounds and kernel follow
   from the version alone; they grew by the maximum and shrank only when the node was published
   again. §8's writer releases what a refused update gave up with the next apply, no longer only
-  when a patch opens.
+  when a patch opens. §4 has a chain take each transform by what it makes of the plane, as the
+  renderer does; it multiplied the matrices with their depth, and a clip under a map that turns
+  its sides keeps the pixels beside the corner of what it shows. §9's walk steps over effects with
+  what they hold and over blocks of siblings of every kind; it stepped over blocks of chunks alone.
 
 ## Context and problem statement
 
@@ -352,16 +355,21 @@ may be scattered or turned, so it can over-report and never under-reports. A cli
 the surface to a node cuts the node's footprint by the whole
 pixels it touches once mapped to the surface, since
 an anti-aliased clip's edge can show content in a pixel it covers in part (for a hard clip,
-which snaps, that is an over-report). A clip inside a node's own content cuts the node's stored
-bound in the node's space, where the device scale is not known: a cut that leaves something is
-exact, and rounding it once mapped matches the pixels; a clip that cuts the content away whole
-keeps the strip of itself within one device pixel of the content, a pixel the two can share. The
-strip's width is one pixel over the least scale of the maps between the clip and the surface that
-the footprint knows: the node's own content for its stored bound, which the cull and the
-footprint of a placed or slotted node read, and the whole chain for the footprint of an entry of
-the content; a follower's map counts at the scale it resolves to, and a map that moves the plane
-out of itself keeps the whole clip. A stored bound takes the chain above its node at a scale of 1
-or more ([gap](../gaps.md#a-clip-in-a-nodes-own-content-under-an-ancestors-scale-below-1)). The
+which snaps, that is an over-report). A clip inside a node's own content cuts what it holds in the
+space of the clip, and keeps there what a pixel of the surface can show of the two: a pixel's reach
+along each axis of that space is read from the map to the surface that the footprint knows. Where
+the map keeps the sides of a rect upright, a pixel that touches the clip and the content touches
+what they share, and the cut is exact. Where it turns, a pixel can touch both beside a corner of
+that, so what is kept grows by that reach, within the clip. Where they share nothing, the strip of
+the clip within that reach of the content is kept, since a pixel can touch the two; a perspective
+bounds no reach and keeps the whole clip. A footprint of an entry of the content knows the whole
+chain. A node's stored bound, which the cull and the footprint of a placed or slotted node read,
+knows the content's own maps and takes the chain above its node as upright and at a scale of 1 or
+more ([gap](../gaps.md#a-clip-in-a-nodes-own-content-under-an-ancestors-scale-below-1)). A
+follower's map counts as it resolves. A chain takes
+each transform as the renderer does, by what it makes of the plane: two turns out of the plane, one
+inside the other, flatten one after another and do not add up as their product would (ADR-0437). A
+follower and its leader are placed by the same chains, so one stands where the other is drawn. The
 engine culls with the
 same bounds. A chain, placement or
 bound that is not finite makes the frame `Full(NonFinite)`; a singular chain draws nothing and
@@ -607,10 +615,14 @@ repaints for a frame; its leaf repaints only when it is given another texture
 (`crates/flui-widgets/src/image/texture.rs`, `crates/flui-runtime/src/ui_runtime/frame.rs`).
 
 §9. **The raster side retains recordings and redraws a region rect by rect or under its box,
-whichever costs less.** The engine walks the held version and culls nodes by their subtree
-footprint and chunks by their bounds, each through the chain above it, a run of chunks under one
-parent (the boundary itself or one effect) by the union of their bounds a block at a time; chunks
-that each sit under an effect of their own share no block and are culled one by one. A partial
+whichever costs less.** The engine walks the held version and steps over what cannot land in the
+damage: a chunk by its bounds, a child boundary by its subtree footprint, and an effect with
+everything under it by what they draw together, each through the chain above it. Many siblings, the
+entries of one parent (the boundary itself or one effect), are stepped over a block at a time, by
+the union of what each block draws. An effect that holds a child boundary or a follower is entered,
+since what they draw is its version's to know and not its content's, and slots are asked about one
+by one for the same reason. What an effect draws is kept in the space around it, whatever maps that
+space, so a clip that cuts any of its content counts there whole. A partial
 frame redraws its `Region` in one pass per rect, at most `Region::MAX`, or in one pass under the
 region's bounding box, counted as `region_passes`: each pass clears its rect under that rect's
 scissor and redraws
@@ -633,8 +645,8 @@ box        = pass(bounding box)
 The cheaper is taken, the rects on a tie. One walk of the version, culled by every rect at
 once, prices the rects. The box replays at least the chunks they reach, so when those and the box's
 pixels already cost as much as the rects, the box is not walked; otherwise its walk stops at the
-chunk that brings it to their cost. Each walk still tests every child boundary, and every chunk
-under an effect of its own, once: over 3 600 boundaries planning took 0.3 to 0.8 ms of CPU in the
+chunk that brings it to their cost. Each walk still tests every child boundary once: over 3 600
+boundaries planning took 0.3 to 0.8 ms of CPU in the
 `region_cost` bench. An effect costs only
 through the chunks under it: what a pass pays for each effect it reaches (a backdrop
 snapshot, a save-layer's offscreen, an opacity group) is not weighed, so the rule prices a region

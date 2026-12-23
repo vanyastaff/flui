@@ -38,7 +38,8 @@
   §4 now has it, so it loses the pixel a motion added when the motion ends; it grew by the maximum and
   shrank only when the scope was published again. §4 names `DrawOp::BoxShadow`: a row for the outer
   shadow without a blur, and the circle whose sharp shadow, uneven border and image stand where it
-  does.
+  does. §8 reads the bound for a shrunk chain under a turning one too, as ADR-0304 §4 now keeps the
+  pixels beside a corner; it named the scale alone.
 
 ## Context and problem statement
 
@@ -748,14 +749,16 @@ can keep a pixel that unsnapped ink (a glyph, a curve) outside the clip partly c
       /// For a chain that scales by 1 or more: a clip that cut content away whole keeps the
       /// strip within one device pixel of it, by the scales inside the content (today's bound).
       unshrunk: Bounds,
-      /// For a chain that scales by less than 1 anywhere: such a clip is kept whole.
+      /// For a chain that scales by less than 1 anywhere, turns or shears: such a clip is
+      /// kept whole.
       shrunk: Bounds,
   }
   ```
 
   The cull and the footprint of a placed or slotted node already map through the chain above
-  the node and take its least scale there; they read `shrunk` when it is below 1. `shrunk` is
-  the limit of the strip as the scale falls, so it is right at every scale below 1 and
+  the node; they read `shrunk` when that chain scales by less than 1 or keeps no upright rect
+  upright (ADR-0304 §4: a turned pixel reaches beside the corner of what a clip shows). `shrunk` is
+  the limit of the strip as the scale falls, so it is right at every scale and turn and
   over-reports, which ADR-0304 §4 allows. Nothing is recomputed when an ancestor's transform
   changes.
 - **Paint.** A boundary keeps, on its paint record, how much wider the `Edge` (`reach.rs:37`)

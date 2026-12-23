@@ -24,7 +24,7 @@ Citations below name symbols, not line numbers.
 | `SceneBuilder` push/pop, `build` to a `Scene` | [`src/compositor/builder.rs`](src/compositor/builder.rs) `SceneBuilder` | Hand-authored scenes only; the production frame is a scene patch (decision 5). |
 | `Scene` | [`src/scene.rs`](src/scene.rs) `Scene` | One `SceneVersion`; `Scene::new` converts a hand-built `LayerTree` (decision 6). |
 | Retained scene | [`src/scene/`](src/scene/) `SceneOwner`, `SceneVersion`, `BoundaryContent`, `SceneOp` | A persistent version changed by typed patches (decision 9), which `flui-rendering`'s paint writes; what ADR-0304 still owes is its item of [`docs/gaps.md`](../../docs/gaps.md). |
-| Retained layers across frames | the retained scene (decision 9) | A clean repaint boundary keeps its `BoundaryContent` in the next version and costs no operation; the engine walks the version in place and skips each boundary and each chunk a partial frame's damage cannot reach (`SceneVersion::subtree_cull`). Cross-frame damage is the footprint of the patch (decision 9), not a comparison of frames. |
+| Retained layers across frames | the retained scene (decision 9) | A clean repaint boundary keeps its `BoundaryContent` in the next version and costs no operation; the engine walks the version in place and steps over each boundary, effect and chunk a partial frame's damage cannot reach (`SceneVersion::subtree_cull`). Cross-frame damage is the footprint of the patch (decision 9), not a comparison of frames. |
 | Composition callbacks | none | They would fire after a scene-add step this architecture does not have. |
 | `TextureLayer`, `PlatformViewLayer` | none | A texture is a `DrawOp::Texture` in a picture (ADR-0233), so it sits under the clips and transforms of its chunk and in its recording; a native view inside the UI has no scene form yet ([`docs/gaps.md`](../../docs/gaps.md), "No native views inside the UI"). |
 
@@ -222,11 +222,16 @@ one render object's run; its bounds and textures are read from its `DisplayList`
 layer is held beside the stream, one per effect in paint order (`BoundaryContent::effect_layer`);
 the stream sits in an `Arc` with everything that depends on the entries alone: each effect's
 entry, the effects and slots in order, each effect's scope end and the union of its direct
-chunks' bounds, the union of the top-level chunks' bounds, the slots by node, and the chunks'
-texture and closure entries. `SceneWriter::with_effects`, the composited-layer update, copies the
+chunks' bounds, the union of the top-level chunks' bounds, the slots by node, the chunks'
+texture and closure entries, and, for a parent of more than sixteen children, blocks over runs of its
+entries (`src/scene/siblings.rs`). Beside each layer the content keeps what its effect and
+everything under it draw, unless a child boundary or a follower is among them, and the blocks over
+siblings that are effects too. `SceneWriter::with_effects`, the composited-layer update, copies the
 layers into a content the owner reclaimed when it holds one, rebuilds the indexes they feed (links,
-texture layers, filter closures) and shares the stream, so it costs the content's effects and never
-its chunks. A refused update (an index that names no effect, or names one twice) hands the
+texture layers, filter closures, what each replaced effect and those around it draw) and shares the
+stream. It copies the blocks and reads again those over an effect that now draws otherwise, so it
+costs the content's effects, up to sixteen siblings of such an effect, and no other chunk. A refused
+update (an index that names no effect, or names one twice) hands the
 layers it was given to the owner, which drops them with what the next apply or completion releases,
 or when the next patch opens if neither comes first, as it does a discarded content.
 
@@ -278,10 +283,11 @@ leader's branch, and so is every follower whose chains pass through it, since hi
 them. A scope's footprint folds only its effects and slots, in one pass in paint order that keeps
 the effects open around the entry it reads, each effect starting from its direct chunks' union; a
 clip over
-filters with a kernel bounds their scope by the clip, and a clip that cuts its scope away whole
-keeps the strip of itself within one device pixel of it (`edge_of`), judged by the least scale of
-the maps between the clip and the surface that the fold knows (a map out of the plane keeps the
-whole clip), since an anti-aliased edge shows
+filters with a kernel bounds their scope by the clip. Any other clip keeps what a pixel shows of the
+scope in it (`cut_by`), by the map from it to the surface that the fold knows: what the two share
+where that map keeps the sides of a rect upright, grown by a pixel's reach there where it turns, the
+strip of the clip within a pixel's reach of the scope where they share nothing, and the whole clip
+under a perspective, since an anti-aliased edge shows
 content in a pixel the two share ([ADR-0304](../../docs/adr/ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md) §4). A node's foreground filter inputs are read
 only once the damage meets its subtree footprint, in one fold; until then only the content's
 closure entries are visited, never its other chunks. A surface
@@ -309,11 +315,12 @@ owner held alone; `SceneOwner::restock` takes them back up to `SPARE_CONTENTS` c
 `SPARE_CHUNKS` chunks, each emptied one bounded in the room it keeps: a chunk only while its
 command list's room is at most `KEPT_CHUNK_ROOM`, a content's stream while its vectors' room is at
 most `KEPT_STREAM_ROOM` and its layer vector and layer indexes while theirs is at most
-`KEPT_LAYER_ROOM`. The owner holds its emptied contents in two lists, those that kept a stream of
+`KEPT_LAYER_ROOM`, its blocks while theirs is at most `KEPT_BLOCK_ROOM`. The owner holds its emptied
+contents in two lists, those that kept a stream of
 their own and those that kept only layer room, so each taker finds its kind whatever order a frame
 released them in. A write that copies a shared table node copies it into an emptied one, an
 apply's version takes an emptied record, `with_effects` writes into an emptied content that kept
-only layer room (of the newest `LAYER_SPARES_READ`, one with room for its layers, else the
+only layer room (of the newest `LAYER_SPARES_READ`, the tightest with room for its layers, else the
 newest; one that kept a stream only when none is held), `SceneWriter::content_builder` starts a
 repainted boundary's content over one that kept a stream (else one that kept only layer room),
 and `SceneWriter::chunk` writes a repainted run into an emptied chunk and hands back its emptied
