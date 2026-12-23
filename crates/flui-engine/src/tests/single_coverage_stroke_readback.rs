@@ -21,7 +21,7 @@ use crate::{
         clear::ClearColor,
         encoder::FrameEncoder,
         phases::PhaseClock,
-        pipeline_device::PipelineDevice,
+        pipeline_device::PipelineSource,
         samples::{Samples, SingleCoverage, StrokeDepth},
     },
     frame::{
@@ -730,7 +730,7 @@ fn stroke_depth_hard_limit_downgrades_without_dropping_the_frame() {
     };
     let domain = crate::device::domain::DeviceDomain::new(Arc::clone(&device), Arc::clone(&queue));
     let mut resources = GpuResources::new(domain);
-    let mut pipelines = PipelineSet::new(PipelineDevice::uncached(&device), FORMAT);
+    let mut pipelines = PipelineSet::new(PipelineSource::default().ahead(&device), FORMAT);
     let (target_tex, target_view) = crate::tests::support::create_sampleable_target(
         &device,
         "hard limit target",
@@ -866,7 +866,7 @@ fn partial_frame_rect_sized_single_coverage_stroke() {
         FORMAT,
     );
     let mut painter = FramePainter::with_domain(Arc::clone(&domain), FORMAT, size);
-    let mut blitter = SurfaceBlitter::with_domain(Arc::clone(&domain), None);
+    let mut blitter = SurfaceBlitter::on_domain(Arc::clone(&domain));
     let mut protocol = FrameProtocol::new();
 
     let run = |protocol: &mut FrameProtocol,

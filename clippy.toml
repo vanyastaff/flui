@@ -58,6 +58,8 @@ disallowed-methods = [
     { path = "wgpu::Device::create_render_pipeline", reason = "ADR-0456 §5:create it through flui-engine's PipelineDevice::create_render_pipeline, which uses the driver's pipeline cache and counts a frame's builds" },
     { path = "wgpu::Device::create_compute_pipeline", reason = "ADR-0456 §5:the engine creates no compute pipeline; the first one comes with a method of flui-engine's PipelineDevice that creates it through the driver's pipeline cache and counts a frame's builds" },
     { path = "wgpu::Device::create_mesh_pipeline", reason = "ADR-0456 §5:the engine creates no mesh-shader pipeline; one is a render pipeline too, and its first comes with a method of flui-engine's PipelineDevice that creates it through the driver's pipeline cache and counts a frame's builds" },
+    # It compiles a shader of its own once a device (ADR-0456 §5), whichever pipelines ask for it.
+    { path = "wgpu::Device::create_shader_module", reason = "ADR-0456 §5: ask flui-engine's PipelineDevice::shader_module, which compiles each of the engine's shaders once a device" },
     { path = "wgpu::RenderPass::set_scissor_rect", reason = "a pass takes its scissor as flui-engine's TexelRect through CountedPass::set_scissor: the texels of its own attachment, which RootRect::in_attachment alone derives from a recorded scissor" },
 ]
 

@@ -1226,7 +1226,7 @@ mod tests {
             return;
         };
         let pipelines = PipelineSet::new(
-            crate::device::pipeline_device::PipelineDevice::ahead(&device, None),
+            crate::device::pipeline_device::PipelineSource::default().ahead(&device),
             wgpu::TextureFormat::Rgba8Unorm,
         );
         let mut replay = GpuReplay::new(&device, &pipelines, 64, 64);

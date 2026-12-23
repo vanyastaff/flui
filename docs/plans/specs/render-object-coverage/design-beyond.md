@@ -99,10 +99,9 @@ single commit of a lazy sliver's shown answer, which W20 and W25 both join
   reported, and each runs nothing when a delivery the panic put off finds the same report again
   (`crates/flui-widgets/ARCHITECTURE.md`, "An observer keeps what it last reported"). Dropping
   the watch with the state ends delivery. An observer whose
-  child does not move runs no callback in a frame; its leader is still a layer an
-  animation's composited-layer update in the same boundary copies, with a pass over every live
-  watch on each applied scene, a cost that grows with the observers ([gaps.md](../../../gaps.md),
-  "A composited-layer update copies every observer's leader in its boundary").
+  child does not move runs no callback in a frame; each applied scene, whatever it changed,
+  still reads every live watch, a cost that grows with the observers ([gaps.md](../../../gaps.md),
+  "Every applied scene reads every observer's leader again").
 - **The fraction.** The child's box is mapped through the chain's transform; the fraction is
   the area of that shape's bounding rectangle inside the clip, grown by the margin, over the
   bounding rectangle's area. Under a rotation it is therefore a bounding fraction, which the
