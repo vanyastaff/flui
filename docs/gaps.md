@@ -1104,6 +1104,9 @@ The limits of `flui-engine`, each stated where the code holds it:
   pixels with 40 edges asks for more than the clip membership work a frame admits
   (`GpuResources::admit_clip_work`) and its frame is refused, though the shader samples only the
   pixels an edge crosses;
+- the pipeline of a clip mask of paths builds in 4.3 s on Direct3D 12 (RTX 3070 Ti), where those
+  of its rectangles and curves build in 0.11 and 0.23 s, and a frame that clips to a free-form path
+  before the warm-up has reached it waits for that build;
 - a path made as a rectangle, a rounded rectangle whose radii fit its box, or a rounded
   superellipse with circular corners is drawn as that shape only by an antialiased `SrcOver` fill
   without a shader: its stroke, its aliased, blended or shaded fill stand where the path was
