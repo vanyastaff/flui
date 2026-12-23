@@ -656,7 +656,9 @@ pub(crate) enum WindowStep {
     Resized((i32, i32)),
     /// It is minimized, and published so: what is held in it sees no release.
     Minimized,
-    /// It lost the keyboard focus, and published so.
+    /// It is in front of the desktop with the keyboard focus.
+    FocusGained,
+    /// It lost the keyboard focus.
     FocusLost,
     /// It is about to paint a frame.
     Painting,

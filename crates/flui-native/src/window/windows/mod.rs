@@ -11,6 +11,9 @@
 //!   content at its logical size when its DPI changes;
 //! - `record`: the pure half too: what the window procedure records of a
 //!   window, which its wrappers and its context share without a lock;
+//! - `standing`: the pure half too: where the window stands in the desktop's
+//!   input, from what its messages tell of its thread's and which window is in
+//!   front;
 //! - `app_bars`: the auto-hide app bars the shell answers for a monitor, which
 //!   a maximized window without the system's title bar leaves their edge;
 //! - [`material`]: the pure half too: from which build the window draws a
@@ -88,6 +91,8 @@ mod set;
 #[cfg(any(windows, test))]
 mod show_requests;
 pub(crate) mod sizing;
+#[cfg(any(windows, test))]
+mod standing;
 #[cfg(windows)]
 mod window;
 

@@ -39,7 +39,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GA_ROOT, GetAncestor, GetClientRect, GetCursorPos, GetForegroundWindow,
     GetSystemMetrics, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
     IsWindowVisible, PT_PEN, PT_TOUCH, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_SWAPBUTTON,
-    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_RESTORE, SetForegroundWindow, ShowWindow,
+    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SPI_GETSCREENREADER, SW_RESTORE,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetForegroundWindow, ShowWindow, SystemParametersInfoW,
     WindowFromPoint,
 };
 use windows::core::BOOL;
@@ -208,6 +209,22 @@ pub(super) fn client_area(window: Hwnd) -> Result<(DevicePoint, i32, i32, u32)> 
         rect.bottom - rect.top,
         dpi,
     ))
+}
+
+/// Whether a screen reader says that it runs, as NVDA does. Narrator never does (Microsoft's
+/// reference of `SystemParametersInfoW`).
+pub(super) fn screen_reader_runs() -> bool {
+    let mut runs = BOOL(0);
+    // SAFETY: the action writes one `BOOL` through the pointer, which names a local.
+    let read = unsafe {
+        SystemParametersInfoW(
+            SPI_GETSCREENREADER,
+            0,
+            Some((&raw mut runs).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    };
+    read.is_ok() && runs.as_bool()
 }
 
 /// The window in front.

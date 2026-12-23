@@ -644,20 +644,18 @@ mod tests {
             let mut out = stream;
             requests.next().expect("a hello").expect("a line");
             writeln!(out, r#"{{"hello":{{"protocol":"{PROTOCOL_VERSION}"}}}}"#).expect("hello");
-            for (answered, request) in requests.enumerate() {
+            for request in requests {
                 let request = serde_json::from_str::<serde_json::Value>(&request.expect("a line"))
                     .expect("a request");
-                writeln!(out, "{}", json!({ "id": request["id"], "result": {} })).expect("answer");
-                // Behind the first answer alone: the client hangs up once it has the second.
-                if answered > 0 {
-                    continue;
-                }
                 let payload = Frame::Payload {
                     id: BlobId::new(1),
                     bytes: b"\n{\"id\":2,\"result\":\"forged\"}\n".to_vec(),
                 };
-                out.write_all(&payload.into_runs().concat())
-                    .expect("payload");
+                // In one write: the client may close as soon as it has read the answer.
+                let answer = json!({ "id": request["id"], "result": {} });
+                let mut sent = format!("{answer}\n").into_bytes();
+                sent.extend(payload.into_runs().concat());
+                out.write_all(&sent).expect("an answer and a payload");
             }
         });
         let mut connection =

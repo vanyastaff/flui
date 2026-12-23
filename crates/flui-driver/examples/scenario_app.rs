@@ -1,7 +1,7 @@
 //! The scenario apps in a window of their own, for the OS lanes' runs: the same trees the
 //! headless scenarios drive (`tests/apps.rs`), in an 800 by 600 window, its debug build serving
 //! the driver agent (ADR-0239). `FLUI_DRIVER_SCENARIO_APP` picks the app: `controls` (the
-//! default), `notes`, `roles`, `insets` or `form`.
+//! default), `notes`, `roles`, `insets` or `form`, which only a screen reader reads.
 //!
 //! The driver's desktop tests start it (`tests/windows_desktop.rs`, `tests/macos_desktop.rs`,
 //! `tests/x11_desktop.rs`); `flui-app` is a dev-dependency of this crate on Windows, macOS and
@@ -16,6 +16,10 @@
 mod apps;
 
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+#[path = "scenario_app/form.rs"]
+mod form;
+
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 fn main() -> Result<(), flui_app::LaunchError> {
     use flui_app::{AppConfig, Application};
     let config = AppConfig::new()
@@ -26,7 +30,7 @@ fn main() -> Result<(), flui_app::LaunchError> {
         Ok("notes") => app.run(apps::Notes),
         Ok("roles") => app.run(apps::Roles),
         Ok("insets") => app.run(apps::Insets),
-        Ok("form") => app.run(apps::Form),
+        Ok("form") => app.run(form::Form),
         _ => app.run(apps::Controls),
     }
 }
