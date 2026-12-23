@@ -643,20 +643,22 @@ mod cases {
     }
 
     /// `Activate` while the application is in front makes the window key and
-    /// asks for no attention. While another application is in front, one that
-    /// handed this one no turn, it asks AppKit to bring the application
+    /// asks for no attention. While another application is in front, one
+    /// that handed this one no turn, it asks AppKit to bring the application
     /// forward and is refused: the window takes no keyboard, the other
     /// application keeps the front, and the Dock icon asks for the user's
-    /// attention once. Red-check: leave out the attention (the refusal asks
-    /// for none).
+    /// attention once. A refused `Activate` asks for
+    /// none when the application comes forward within the system's answer,
+    /// or when its window closes first.
     ///
-    /// The grant after the application in front yields is not checked: a
-    /// yield between two unbundled processes is not honoured (macOS 27.0: the
-    /// other application's `yieldActivationToApplication:` left even a direct
+    /// The grant of the request itself is not checked: a yield between two
+    /// unbundled processes is not honoured (macOS 27.0: the other
+    /// application's `yieldActivationToApplication:` left even a direct
     /// `activate` refused), so it needs both to be bundled applications.
+    /// Where the other application cannot take the front the case cannot
+    /// verify, and fails when `FLUI_REQUIRE_APPKIT_FRONT` is set.
     fn an_activation_from_behind_asks_for_attention_and_takes_no_keyboard() {
         use objc2::sel;
-        use objc2_app_kit::NSApplicationActivationOptions;
         use objc2_foundation::NSObjectProtocol as _;
 
         let mut fixture = open("activated from behind");
@@ -666,26 +668,24 @@ mod cases {
             fixture.ns_window.isKeyWindow(),
             "the window took the keyboard"
         );
-        assert_eq!(asked, 0, "an application in front asks for no attention");
+        assert!(
+            asked.is_empty(),
+            "an application in front asks for no attention: {asked:?}"
+        );
 
-        let current = NSRunningApplication::currentApplication();
-        if !current.respondsToSelector(sel!(activateFromApplication:options:)) {
-            eprintln!("CANNOT_VERIFY: cooperative activation is macOS 14 on");
+        if !NSRunningApplication::currentApplication()
+            .respondsToSelector(sel!(activateFromApplication:options:))
+        {
+            cannot_verify("cooperative activation is macOS 14 on");
             return;
         }
-        let peer = Peer::start();
-        // The front goes to the peer as a click on it would give it.
-        peer.app
-            .activateFromApplication_options(&current, NSApplicationActivationOptions::empty());
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while (fixture.app.isActive() || !peer.app.isActive()) && Instant::now() < deadline {
-            appkit::run_for(Duration::from_millis(50));
-        }
-        if fixture.app.isActive() || !peer.app.isActive() {
-            eprintln!("CANNOT_VERIFY: the other application did not take the front");
+        let mut peer = Peer::start();
+        if !peer.take_the_front_from(&fixture.app) {
+            cannot_verify("the other application did not take the front");
             return;
         }
 
+        // Refused.
         let asked = attention_requests(|| activate(&mut fixture));
         assert!(
             !fixture.app.isActive() && peer.app.isActive(),
@@ -696,9 +696,64 @@ mod cases {
             "a refused activation took the keyboard"
         );
         assert_eq!(
-            asked, 1,
-            "a refused activation asks for the user's attention once"
+            asked.len(),
+            1,
+            "a refused activation asks for attention once"
         );
+
+        // Granted before the system's answer was due: the other application
+        // hands the front over, and the window takes the keyboard.
+        let asked = attention_requests(|| {
+            fixture
+                .window
+                .admit_and_apply(WindowCommand::Activate)
+                .unwrap_or_else(|refusal| panic!("Activate was refused: {refusal:?}"));
+            assert_eq!(
+                peer.ask(&format!("front {}", std::process::id())),
+                "fronted"
+            );
+            fixture.settle();
+        });
+        assert!(
+            fixture.app.isActive(),
+            "the other application handed the front over"
+        );
+        assert!(
+            fixture.ns_window.isKeyWindow(),
+            "the window took the keyboard"
+        );
+        assert!(
+            asked.is_empty(),
+            "an application that came forward asks for no attention: {asked:?}"
+        );
+
+        // Closed before the system's answer was due.
+        if !peer.take_the_front_from(&fixture.app) {
+            cannot_verify("the other application did not take the front again");
+            return;
+        }
+        let asked = attention_requests(|| {
+            fixture
+                .window
+                .admit_and_apply(WindowCommand::Activate)
+                .unwrap_or_else(|refusal| panic!("Activate was refused: {refusal:?}"));
+            fixture.window.close_for_cleanup();
+            appkit::run_for(Duration::from_millis(600));
+        });
+        assert!(
+            asked.is_empty(),
+            "a closed window asks for no attention: {asked:?}"
+        );
+    }
+
+    /// The case cannot verify on this host: say so, and fail where the run
+    /// must verify it (`FLUI_REQUIRE_APPKIT_FRONT`).
+    fn cannot_verify(why: &str) {
+        assert!(
+            std::env::var_os("FLUI_REQUIRE_APPKIT_FRONT").is_none(),
+            "FLUI_REQUIRE_APPKIT_FRONT is set and {why}"
+        );
+        eprintln!("CANNOT_VERIFY: {why}");
     }
 
     /// `Activate` on the fixture's window, settled.
@@ -710,28 +765,47 @@ mod cases {
         fixture.settle();
     }
 
-    /// How many times the window asked for the user's attention while `body`
-    /// ran on this thread: the lines `flui.window.activation` writes
-    /// (`window::apple::macos::activation`).
-    fn attention_requests(body: impl FnOnce()) -> usize {
+    /// The requests for the user's attention the window made while `body`
+    /// ran on this thread: the `request` AppKit answered in each line
+    /// `flui.window.activation` writes (`window::apple::macos::activation`).
+    /// AppKit answered every informational request 0 here, where a critical
+    /// one got an identifier, so the value tells nothing and the count
+    /// is of requests made.
+    fn attention_requests(body: impl FnOnce()) -> Vec<i64> {
         use std::sync::Arc;
-        use std::sync::atomic::{AtomicUsize, Ordering};
 
+        use flui_foundation::sync::CrossThreadMutex;
+        use tracing::field::{Field, Visit};
         use tracing_subscriber::layer::{Context, Layer, SubscriberExt as _};
 
-        struct Count(Arc<AtomicUsize>);
-        impl<S: tracing::Subscriber> Layer<S> for Count {
+        /// The `request` field of one line.
+        struct Request(Option<i64>);
+        impl Visit for Request {
+            fn record_i64(&mut self, field: &Field, value: i64) {
+                if field.name() == "request" {
+                    self.0 = Some(value);
+                }
+            }
+            fn record_debug(&mut self, _: &Field, _: &dyn std::fmt::Debug) {}
+        }
+
+        struct Requests(Arc<CrossThreadMutex<Vec<i64>>>);
+        impl<S: tracing::Subscriber> Layer<S> for Requests {
             fn on_event(&self, event: &tracing::Event<'_>, _: Context<'_, S>) {
                 if event.metadata().target() == "flui.window.activation" {
-                    self.0.fetch_add(1, Ordering::SeqCst);
+                    let mut request = Request(None);
+                    event.record(&mut request);
+                    self.0
+                        .lock()
+                        .push(request.0.expect("each line names its request"));
                 }
             }
         }
 
-        let count = Arc::new(AtomicUsize::new(0));
-        let subscriber = tracing_subscriber::registry().with(Count(Arc::clone(&count)));
+        let requests = Arc::new(CrossThreadMutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::registry().with(Requests(Arc::clone(&requests)));
         tracing::subscriber::with_default(subscriber, body);
-        count.load(Ordering::SeqCst)
+        std::mem::take(&mut *requests.lock())
     }
 
     /// The environment variable that starts this binary as the other
@@ -739,39 +813,71 @@ mod cases {
     pub(super) const ACTIVATION_PEER: &str = "FLUI_APPKIT_ACTIVATION_PEER";
 
     /// The other application of the activation case: a regular application
-    /// with no window. It says `ready` once launched and runs until its input
-    /// closes, which its starter's exit closes.
+    /// with no window, answering its starter one line at a time. It says
+    /// `ready` once launched; told `front <pid>`, while it is in front, it
+    /// hands that process the front (`activateFromApplication:options:`) and
+    /// says `fronted`. It ends when its input closes.
     pub(super) fn activation_peer() {
-        use std::io::{Read as _, Write as _};
+        use std::io::{BufRead as _, Write as _};
         use std::sync::mpsc::{self, TryRecvError};
+
+        use objc2_app_kit::NSApplicationActivationOptions;
 
         let mtm = MainThreadMarker::new().expect("the peer runs on the main thread");
         let app = NSApplication::sharedApplication(mtm);
         app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
         app.finishLaunching();
-        let (closed, input_closed) = mpsc::channel::<()>();
+        let (sender, lines) = mpsc::channel();
         std::thread::spawn(move || {
-            let _ = std::io::stdin().lock().read_to_end(&mut Vec::new());
-            let _ = closed.send(());
+            for line in std::io::stdin().lock().lines() {
+                let Ok(line) = line else { break };
+                if sender.send(line).is_err() {
+                    break;
+                }
+            }
         });
         let mut out = std::io::stdout().lock();
-        writeln!(out, "ready")
-            .and_then(|()| out.flush())
-            .expect("the starter reads the peer");
-        while matches!(input_closed.try_recv(), Err(TryRecvError::Empty)) {
+        let mut say = |line: &str| {
+            writeln!(out, "{line}")
+                .and_then(|()| out.flush())
+                .expect("the starter reads the peer");
+        };
+        say("ready");
+        loop {
             appkit::run_for(Duration::from_millis(20));
+            match lines.try_recv() {
+                Ok(line) => {
+                    let to = line
+                        .strip_prefix("front ")
+                        .and_then(|pid| pid.parse::<i32>().ok())
+                        .and_then(NSRunningApplication::runningApplicationWithProcessIdentifier);
+                    match to {
+                        Some(to) => {
+                            to.activateFromApplication_options(
+                                &NSRunningApplication::currentApplication(),
+                                NSApplicationActivationOptions::empty(),
+                            );
+                            say("fronted");
+                        }
+                        None => say("no such application"),
+                    }
+                }
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => return,
+            }
         }
     }
 
     /// This binary started again as [`activation_peer`]; killed when dropped.
     struct Peer {
         child: std::process::Child,
+        input: std::process::ChildStdin,
+        output: std::io::BufReader<std::process::ChildStdout>,
         app: Retained<NSRunningApplication>,
     }
 
     impl Peer {
         fn start() -> Self {
-            use std::io::BufRead as _;
             use std::process::{Command, Stdio};
 
             let mut child = Command::new(std::env::current_exe().expect("this test binary"))
@@ -780,13 +886,9 @@ mod cases {
                 .stdout(Stdio::piped())
                 .spawn()
                 .expect("the other application starts");
-            let mut output =
+            let input = child.stdin.take().expect("the peer's input is piped");
+            let output =
                 std::io::BufReader::new(child.stdout.take().expect("the peer's output is piped"));
-            let mut ready = String::new();
-            output
-                .read_line(&mut ready)
-                .expect("the peer's output reads");
-            assert_eq!(ready.trim_end(), "ready", "the other application launched");
             let pid = i32::try_from(child.id()).expect("a process id fits a pid_t");
             let mut app = None;
             let deadline = Instant::now() + Duration::from_secs(10);
@@ -794,10 +896,51 @@ mod cases {
                 appkit::run_for(Duration::from_millis(50));
                 app = NSRunningApplication::runningApplicationWithProcessIdentifier(pid);
             }
-            Self {
+            let mut peer = Self {
                 child,
+                input,
+                output,
                 app: app.expect("the other application registers with the system"),
+            };
+            assert_eq!(peer.read(), "ready", "the other application launched");
+            peer
+        }
+
+        /// Hand the peer the front from `app`, as a click on it would give it,
+        /// and whether it took it within 5 s.
+        fn take_the_front_from(&mut self, app: &NSApplication) -> bool {
+            use objc2_app_kit::NSApplicationActivationOptions;
+
+            self.app.activateFromApplication_options(
+                &NSRunningApplication::currentApplication(),
+                NSApplicationActivationOptions::empty(),
+            );
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while (app.isActive() || !self.app.isActive()) && Instant::now() < deadline {
+                appkit::run_for(Duration::from_millis(50));
             }
+            !app.isActive() && self.app.isActive()
+        }
+
+        /// The peer's next line.
+        fn read(&mut self) -> String {
+            use std::io::BufRead as _;
+
+            let mut line = String::new();
+            self.output
+                .read_line(&mut line)
+                .expect("the peer's output reads");
+            line.trim_end().to_owned()
+        }
+
+        /// Tell the peer `line`, and its answer.
+        fn ask(&mut self, line: &str) -> String {
+            use std::io::Write as _;
+
+            writeln!(self.input, "{line}")
+                .and_then(|()| self.input.flush())
+                .expect("the peer reads its input");
+            self.read()
         }
     }
 

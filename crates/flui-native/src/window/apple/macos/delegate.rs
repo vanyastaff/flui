@@ -418,6 +418,8 @@ impl MacOSWindow {
 
     /// Handle focus gained event
     fn handle_focus_gained(&self) {
+        // The application came forward: an `Activate` owes no attention.
+        self.state.borrow_mut().attention.settle();
         self.text_key_window_changed();
         self.publish_state();
         // Key-window status is what VoiceOver treats as view focus; the

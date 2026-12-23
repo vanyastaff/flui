@@ -65,6 +65,7 @@ use flui_platform::{
     WindowGeometry, WindowMode, WindowPosition, WindowState,
 };
 
+use crate::window::apple::activation::{ActivationRequest, PendingAttention};
 use crate::window::apple::geometry::{
     frame::{
         ScreenSafeArea, cocoa_frame, cocoa_frame_keeping_top, cocoa_top_left_point,
@@ -315,6 +316,10 @@ struct MacOSWindowState {
     /// or on another space is occluded in its snapshot. Starts `true` — a
     /// freshly created window is unoccluded until AppKit says otherwise.
     occlusion_visible: bool,
+
+    /// The request for attention an `Activate` from behind owes, settled when
+    /// the window takes the keyboard (`window::apple::activation`).
+    attention: PendingAttention,
 
     /// The window was opened `visible: true` with
     /// [`WindowReveal::AfterFirstFrame`] and is ordered front, but at
@@ -792,6 +797,7 @@ impl MacOSWindow {
                 normal: None,
                 sequence: ModeSequence::default(),
                 occlusion_visible: true,
+                attention: PendingAttention::default(),
                 first_reveal_pending,
                 alpha: MacOSWindowAlpha::OPAQUE,
                 frame: options.frame,
@@ -1875,15 +1881,17 @@ impl MacOSWindow {
             self.ns_window.setAlphaValue(alpha.get());
         }
         let app = NSApplication::sharedApplication(self.main);
-        let behind = !app.isActive();
-        if behind {
-            activation::request(&app, self.displays.get().map(|displays| displays.version()));
+        if !app.isActive() {
+            let version = self.displays.get().map(|displays| displays.version());
+            activation::request(&app, ActivationRequest::for_version(version));
+            // Owed before any code the window does not own runs below.
+            let ticket = self.state.borrow_mut().attention.owe();
+            if let (Some(ticket), Some(redraw)) = (ticket, self.redraw.get()) {
+                activation::ask_attention_when_due(Arc::clone(&redraw.window), ticket);
+            }
         }
         self.ns_window.makeKeyAndOrderFront(None);
         self.enter_mode_when_shown();
-        if behind && let Some(redraw) = self.redraw.get() {
-            activation::ask_attention_unless_activated(Arc::clone(&redraw.window));
-        }
     }
 
     /// Hold the pointer in place for the key window: detach the mouse from
