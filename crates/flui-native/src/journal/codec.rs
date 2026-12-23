@@ -2764,7 +2764,7 @@ fn window_state_from_wire(wire: wire::WindowState) -> DtoResult<RecordedWindowSt
     let (normal_geometry, normal_position) = match normal_geometry {
         Some(normal) => {
             let (outer, position) = geometry_from_wire(normal, "normal geometry")?;
-            // A recording from before protocol 0.58 names no content size: its
+            // A recording from before protocol 0.59 names no content size: its
             // rectangle is read as all content.
             let content = normal_content_size.map_or(Ok(outer.extent()), |size| {
                 extent_from_wire(size, "normal content size")
