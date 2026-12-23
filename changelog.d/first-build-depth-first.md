@@ -16,5 +16,8 @@
 ### Fixed
 
 - **`flui-view`**: a parent that lost a child to a `GlobalKey` elsewhere matches its remaining
-  children by the slots they were built at. They no longer take over each other's state when the
-  child moves before the old parent is built again.
+  children by the slots they were built at, so they keep the same state whether the child moves
+  before or after the old parent is built again.
+- **`flui-view`**: an error view that cannot be mounted in place of a failed child leaves the parent
+  waiting for a build, which mounts the child again. The place stayed empty until something else
+  rebuilt the parent.

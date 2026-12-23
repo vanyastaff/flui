@@ -1,6 +1,7 @@
 //! How a subtree that was never built is built: depth first, each child whole
 //! before its next sibling mounts, and nothing of it waiting in the dirty queue.
 
+use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -264,6 +265,55 @@ impl View for FailsToMount {
     fn create_element(self: Rc<Self>) -> flui_view::element::ElementKind {
         assert!(!self.fails.get(), "the element cannot be made");
         flui_view::element::ElementKind::render_variable(Rc::new(Row::default()))
+    }
+}
+
+/// A `GlobalKey` that cannot be copied while `fails` is set, so its element is
+/// mounted and never registered.
+struct FailsToCopy {
+    fails: Rc<Cell<bool>>,
+}
+
+impl ViewKey for FailsToCopy {
+    fn key_eq(&self, other: &dyn ViewKey) -> bool {
+        (other as &dyn Any)
+            .downcast_ref::<Self>()
+            .is_some_and(|other| Rc::ptr_eq(&self.fails, &other.fails))
+    }
+
+    fn key_hash(&self) -> u64 {
+        1
+    }
+
+    fn clone_key(&self) -> Box<dyn ViewKey> {
+        assert!(!self.fails.get(), "the key cannot be copied");
+        Box::new(Self {
+            fails: Rc::clone(&self.fails),
+        })
+    }
+
+    fn debug_fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("FailsToCopy")
+    }
+
+    fn is_global_key(&self) -> bool {
+        true
+    }
+}
+
+/// A render element without children under a key.
+#[derive(Clone)]
+struct KeyedRow {
+    key: Rc<FailsToCopy>,
+}
+
+impl View for KeyedRow {
+    fn create_element(self: Rc<Self>) -> flui_view::element::ElementKind {
+        flui_view::element::ElementKind::render_variable(Rc::new(Row::default()))
+    }
+
+    fn key(&self) -> Option<&dyn ViewKey> {
+        Some(&*self.key)
     }
 }
 
@@ -665,11 +715,12 @@ fn a_child_that_fails_beside_a_child_that_left_leaves_its_place_to_the_error_vie
     assert_eq!(trees.owner.dirty_count(), 0);
 }
 
-/// What a child of the parent that loses the keyed one is, by its position in
+/// What a child of the parent that loses the keyed ones is, by its position in
 /// one build.
 #[derive(Clone, Copy)]
 enum Child {
-    Keyed,
+    /// Holds one of two `GlobalKey`s.
+    Keyed(usize),
     Component,
     Render,
 }
@@ -678,12 +729,14 @@ enum Child {
 /// built at, whichever of the two parents is built first.
 #[test]
 fn a_donor_matches_its_children_alike_before_and_after_the_move() {
-    use Child::{Component, Keyed as K, Render};
+    use Child::{Component, Render};
+    const K: Child = Child::Keyed(0);
+    const L: Child = Child::Keyed(1);
 
     // The donor's children in its two builds, and which of the first ones
     // stands at each slot of the second.
     type Case = (&'static [Child], &'static [Child], &'static [Option<usize>]);
-    let cases: [Case; 4] = [
+    let cases: [Case; 5] = [
         (
             &[K, Component, Component],
             &[Component, Component, Component],
@@ -696,14 +749,22 @@ fn a_donor_matches_its_children_alike_before_and_after_the_move() {
         ),
         (&[Component, K], &[Render, Component], &[None, None]),
         (&[Component, K], &[Component], &[Some(0)]),
+        (
+            &[K, L, Component],
+            &[Component, Component, Component],
+            &[None, None, Some(2)],
+        ),
     ];
     for (case, (before, after, expected)) in cases.into_iter().enumerate() {
         for donor_first in [true, false] {
             let log = BuildLog::default();
-            let key = GlobalKey::<KeyedState>::new();
-            let keyed = || {
+            let keys = [
+                GlobalKey::<KeyedState>::new(),
+                GlobalKey::<KeyedState>::new(),
+            ];
+            let keyed = |key: usize| {
                 Keyed {
-                    key: key.clone(),
+                    key: keys[key].clone(),
                     log: Rc::clone(&log),
                 }
                 .boxed()
@@ -713,7 +774,7 @@ fn a_donor_matches_its_children_alike_before_and_after_the_move() {
                     children: children
                         .iter()
                         .map(|child| match child {
-                            K => keyed(),
+                            Child::Keyed(key) => keyed(*key),
                             Component => named("component", &log, Row::default()),
                             Render => Row::default().boxed(),
                         })
@@ -727,12 +788,18 @@ fn a_donor_matches_its_children_alike_before_and_after_the_move() {
             let donor_id = trees.children(trees.root)[0];
             let built = trees.children(donor_id);
 
-            // The new parent holds the child deeper than the donor stands.
+            // The new parent holds the children deeper than the donor stands.
             let taker = named(
                 "taker",
                 &log,
                 Row {
-                    children: vec![keyed()],
+                    children: before
+                        .iter()
+                        .filter_map(|child| match child {
+                            Child::Keyed(key) => Some(keyed(*key)),
+                            _ => None,
+                        })
+                        .collect(),
                 },
             );
             trees.declare(if donor_first {
@@ -751,7 +818,7 @@ fn a_donor_matches_its_children_alike_before_and_after_the_move() {
                 .collect();
             assert_eq!(matched, expected, "case {case}, donor first: {donor_first}");
             trees.assert_render_children_follow_slots(donor_id);
-            assert!(trees.owner.take_global_key_diagnostics().is_empty());
+            assert_eq!(trees.owner.take_global_key_diagnostics(), []);
         }
     }
 }
@@ -805,44 +872,42 @@ fn a_component_that_lost_its_child_mounts_the_next_one_in_its_slot() {
 }
 
 /// A sibling that changes a shared value as it starts reaches every listener
-/// mounted before it in the same pass: no two of them show different values.
+/// built before it in the same pass, in one frame after another: no two of
+/// them show different values.
 #[test]
-fn a_late_sibling_reaches_every_listener_mounted_before_it() {
+fn a_late_sibling_reaches_every_listener_built_before_it() {
     const LISTENERS: usize = 300;
     let channel = Rc::new(Channel::default());
     let shown: Vec<_> = (0..LISTENERS)
         .map(|_| Rc::new(RefCell::new(Vec::new())))
         .collect();
-    let log = BuildLog::default();
     let mut trees = Trees::new();
-    let mut children: Vec<BoxedView> = shown
-        .iter()
-        .map(|shown| {
-            named(
-                "row",
-                &log,
-                Listens {
-                    channel: Rc::clone(&channel),
-                    shown: Rc::clone(shown),
-                    child: Row::default().boxed(),
-                },
-            )
-        })
-        .collect();
-    children.push(
-        Raises {
-            channel: Rc::clone(&channel),
-        }
-        .boxed(),
-    );
-    trees.declare(children);
-    trees.build();
+    // The second frame adds a sibling that raises the value again, after every
+    // listener is built again.
+    for (raising, expected) in [(1, &[0, 1][..]), (2, &[0, 1, 1, 2][..])] {
+        let listeners = shown.iter().map(|shown| {
+            Listens {
+                channel: Rc::clone(&channel),
+                shown: Rc::clone(shown),
+                child: Row::default().boxed(),
+            }
+            .boxed()
+        });
+        let raising = (0..raising).map(|_| {
+            Raises {
+                channel: Rc::clone(&channel),
+            }
+            .boxed()
+        });
+        trees.declare(listeners.chain(raising).collect());
+        trees.build();
 
-    for (listener, shown) in shown.iter().enumerate() {
-        assert_eq!(*shown.borrow(), [0, 1], "listener {listener}");
+        for (listener, shown) in shown.iter().enumerate() {
+            assert_eq!(*shown.borrow(), expected, "listener {listener}");
+        }
+        assert_eq!(trees.owner.pending_external_builds(), 0);
+        assert_eq!(trees.owner.dirty_count(), 0);
     }
-    assert_eq!(trees.owner.pending_external_builds(), 0);
-    assert_eq!(trees.owner.dirty_count(), 0);
 }
 
 /// Children that notify one ancestor while they start cost it one rebuild
@@ -946,4 +1011,95 @@ fn a_view_that_panics_when_dropped_loses_neither_the_rebuild_nor_the_first_panic
 
     assert_eq!(trees.children(component).len(), 1);
     assert_eq!(trees.owner.dirty_count(), 0);
+}
+
+/// An error view no element can be made from.
+#[derive(Clone)]
+struct UnmountableError;
+
+impl View for UnmountableError {
+    fn create_element(self: Rc<Self>) -> flui_view::element::ElementKind {
+        panic!("the error view cannot be mounted")
+    }
+}
+
+/// A child that fails while it is built, whose error view cannot be mounted
+/// either, leaves its place empty and its parent waiting: the next build mounts
+/// the child, whether a first build or the queue built it.
+#[test]
+fn an_error_view_that_cannot_be_mounted_leaves_the_parent_queued() {
+    for built_before in [0, 1] {
+        let fails = Rc::new(Cell::new(true));
+        let log = BuildLog::default();
+        let mut trees = Trees::new();
+        trees.owner.capabilities_mut().error_view_builder = Some(|_| UnmountableError.boxed());
+        let rows = || vec![Row::default().boxed(); built_before];
+        trees.declare(rows());
+        trees.build();
+        let kept = trees.children(trees.root);
+
+        let mut children = rows();
+        children.push(
+            FailsToStart {
+                fails: Rc::clone(&fails),
+                log: Rc::clone(&log),
+            }
+            .boxed(),
+        );
+        trees.declare(children);
+        let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| trees.build()))
+            .expect_err("the panic of the error view goes on");
+        assert_eq!(
+            flui_foundation::panic::payload_text(payload.as_ref()),
+            Some("the error view cannot be mounted")
+        );
+        assert_eq!(trees.children(trees.root), kept, "the place is empty");
+        assert_eq!(trees.owner.dirty_count(), 1, "the root waits");
+
+        fails.set(false);
+        trees.build();
+
+        assert_eq!(*log.borrow(), ["started"]);
+        let children = trees.children(trees.root);
+        assert_eq!(children.len(), built_before + 1);
+        assert_eq!(children[..built_before], kept);
+        trees.assert_render_children_follow_slots(trees.root);
+        assert_eq!(trees.owner.dirty_count(), 0);
+    }
+}
+
+/// A child whose mount fails after its render object was attached is in no
+/// child list. The render object leaves with the panic, so the build that
+/// mounts the child again attaches the only one.
+#[test]
+fn a_mount_that_fails_after_it_attached_leaves_no_render_object_behind() {
+    let fails = Rc::new(Cell::new(true));
+    let mut trees = Trees::new();
+    trees.declare(vec![
+        Row {
+            children: vec![
+                KeyedRow {
+                    key: Rc::new(FailsToCopy {
+                        fails: Rc::clone(&fails),
+                    }),
+                }
+                .boxed(),
+            ],
+        }
+        .boxed(),
+    ]);
+    let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| trees.build()))
+        .expect_err("the panic of the key goes on");
+    assert_eq!(
+        flui_foundation::panic::payload_text(payload.as_ref()),
+        Some("the key cannot be copied")
+    );
+    let row = trees.children(trees.root)[0];
+    assert_eq!(trees.children(row), []);
+
+    fails.set(false);
+    trees.build();
+
+    assert_eq!(trees.children(row).len(), 1);
+    trees.assert_render_children_follow_slots(row);
 }

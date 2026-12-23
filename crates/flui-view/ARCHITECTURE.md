@@ -261,10 +261,13 @@ has none of these, and its parent has just handed over its view. Queued, each
 one would cost a heap entry and a table entry on the way in and out, and the room
 both grow for the largest mount would stay with the owner.
 
-**Order:** render objects attach in slot order, so a mount here does not mark
-its render parent for the reorder that a reconcile owes. The parent is still
-built before the child. Of two siblings the earlier is built with its whole
-subtree first.
+**Order:** the parent is built before the child, and of two siblings the earlier
+is built with its whole subtree first. Below a render element render objects
+therefore attach in slot order, and a mount there does not mark the render
+parent for the reorder that a reconcile owes. A first build that starts at a
+component does mark it: the render parent above may already hold the render
+objects of later siblings
+(`a_component_that_lost_its_child_mounts_the_next_one_in_its_slot`).
 
 **Limits:** a child that a `GlobalKey` brings in was built before: when dirty
 it goes through the queue. The path from the first element to the current one is
@@ -274,16 +277,22 @@ several children that notify one ancestor cost it one rebuild, and a child that
 changes a shared listenable reaches the listeners of every subtree built before
 it, each of which is rebuilt once more in this drain
 (`children_that_notify_one_ancestor_cost_it_one_rebuild`,
-`a_late_sibling_reaches_every_listener_mounted_before_it`).
+`a_late_sibling_reaches_every_listener_built_before_it`).
 
 **Failure:** a child whose `create_element` or `create_render_object` panics is
 never mounted: the error view mounts in its place and is built there. One whose
 lifecycle hook panics during its build is replaced by the error view, which
 waits in the queue and marks the render parent for a reorder, as everything the
-queue replaces does. Any other panic queues every element of the path
-that still misses a child, and the one that was building, and then goes on:
-the next `build_scope` mounts what is missing and builds no finished element
-again (`a_first_build_that_panics_is_finished_by_the_next_one`). The views no
+queue replaces does. When that error view cannot be mounted either, its place is
+left empty and the parent is queued (`ElementTree::replace_child_with`,
+`an_error_view_that_cannot_be_mounted_leaves_the_parent_queued`). Any other
+panic queues every element of the path that still misses a child, and the one
+that was building, and then goes on: the next `build_scope` mounts what is
+missing and builds no finished element again
+(`a_first_build_that_panics_is_finished_by_the_next_one`). Their render parents
+are marked for a reorder, which drops the render object of a child whose mount
+failed after it attached
+(`a_mount_that_fails_after_it_attached_leaves_no_render_object_behind`). The views no
 child was mounted from are dropped after that, each contained, since their
 `Drop` is user code
 (`a_view_that_panics_when_dropped_loses_neither_the_rebuild_nor_the_first_panic`).

@@ -190,8 +190,9 @@ impl BuildOwner {
     /// step before the destructive replacement transaction begins: until then
     /// the original element stays, its caller keeps it queued, and the owned
     /// staged diagnostic is dropped without touching earlier committed
-    /// records. Once `replace_child_with` starts, its fatal no-rollback
-    /// contract applies.
+    /// records. An error view that cannot be mounted leaves the slot empty and
+    /// the parent queued (`ElementTree::replace_child_with`), and its panic
+    /// propagates.
     #[cold]
     pub(super) fn replace_failed_lifecycle_element(
         &mut self,

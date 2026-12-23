@@ -147,7 +147,7 @@ impl ElementTree {
     /// Record the nearest enclosing render-bearing element (or the parentless
     /// non-render root above `scope` when none exists) so the post-build pass
     /// settles its direct render frontier.
-    pub(in crate::tree) fn mark_render_reorder_needed_for(&mut self, scope: ElementId) {
+    pub(crate) fn mark_render_reorder_needed_for(&mut self, scope: ElementId) {
         let mut cursor = scope;
         loop {
             let Some(node) = self.get(cursor) else {

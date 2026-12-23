@@ -6,8 +6,10 @@
 //! dirty queue orders rebuilds of unrelated elements; here the parent is always built before the
 //! child, and the child is reached through the view its parent just returned.
 //!
-//! A sibling mounts once everything before it in the child list is built, so render objects attach
-//! in slot order and no mount here marks its render parent for a reorder.
+//! A sibling mounts once everything before it in the child list is built, so below a render element
+//! render objects attach in slot order, and a mount there does not mark the render parent for a
+//! reorder. The children of a component the queue built do: their render parent may already hold
+//! the render objects of later siblings.
 
 use super::{BuildOwner, raise};
 use crate::RebuildReason;
@@ -49,8 +51,8 @@ impl BuildOwner {
     ///
     /// A child that panics while it mounts leaves its place to the error view, built here. One
     /// whose lifecycle hook panics while it is built is replaced by the error view, which waits in
-    /// the dirty queue. Any other panic leaves the elements that miss a child queued, so that the
-    /// next drain mounts the rest, and then propagates.
+    /// the dirty queue. Any other panic, one of the error view itself included, leaves the elements
+    /// that miss a child queued, so that the next drain mounts the rest, and then propagates.
     pub(super) fn build_first_children(
         &mut self,
         tree: &mut ElementTree,
@@ -209,6 +211,9 @@ impl BuildOwner {
             .map(|element| element.id);
         for id in unfinished.chain(path.building) {
             tree.mark_needs_build(id);
+            // A child whose mount failed after it attached is in no child list: the reorder takes
+            // its render object off the render parent.
+            tree.mark_render_reorder_needed_for(id);
             let Some(depth) = tree.get(id).map(crate::tree::ElementNode::depth) else {
                 continue;
             };

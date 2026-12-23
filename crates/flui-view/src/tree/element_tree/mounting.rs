@@ -252,9 +252,8 @@ impl ElementTree {
     /// its initial build.
     ///
     /// A panic from replacement creation or mounting propagates after the old
-    /// subtree has been removed but before the child-id slot, render reorder, or
-    /// build schedule is committed. That failure is fatal and has no rollback;
-    /// callers must not continue using the partially advanced tree.
+    /// subtree has been removed. The slot is then left empty and the parent
+    /// scheduled, so its next build mounts the child it declares there again.
     ///
     /// # Panics
     ///
@@ -301,7 +300,10 @@ impl ElementTree {
 
         owner.forget_global_key_reservation(parent, old_child);
         self.remove_subtree(old_child, owner, SubtreeRemoval::Finalize);
-        let replacement = self.insert(view, parent, slot, owner);
+        let replacement = self
+            .try_insert_with_provisional_order(view, parent, slot, owner, ProvisionalOrder::NONE)
+            .unwrap_or_else(|panic| self.abandon_replacement(parent, old_child, panic, owner))
+            .id();
         self.get_mut(parent)
             .expect("BUG: a replacement parent must remain live through child mount")
             .commit_child_replacement(index, old_child, replacement);
@@ -315,6 +317,31 @@ impl ElementTree {
             crate::RebuildReason::InitialMount,
         );
         replacement
+    }
+
+    /// Ends [`Self::replace_child_with`] when the replacement cannot be mounted
+    /// either: nothing stands at the slot of `old_child`, so it is left empty and
+    /// `parent` waits for the build that mounts its child again. Goes on with
+    /// `panic`.
+    #[cold]
+    #[inline(never)]
+    fn abandon_replacement(
+        &mut self,
+        parent: ElementId,
+        old_child: ElementId,
+        panic: ChildHookPanic,
+        owner: &mut crate::ElementOwner<'_>,
+    ) -> ! {
+        if let Some(stranded) = panic.inserted {
+            self.discard_unannounced(stranded.id(), owner);
+        }
+        if let Some(node) = self.get_mut(parent) {
+            node.release_child(old_child);
+            node.element_mut().mark_needs_build();
+            let depth = node.depth();
+            owner.schedule_build_for(parent, depth, crate::RebuildReason::InitialMount);
+        }
+        std::panic::resume_unwind(panic.payload)
     }
 
     /// Mount `view` as the next child of `parent`, whose child list holds the
