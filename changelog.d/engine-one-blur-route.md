@@ -12,7 +12,7 @@
   within one 8-bit level of the Gaussian where a wide one was up to four off, and an animated
   sigma changes no shape on its way. A blurred panel costs the area it shows, and one that slides
   over still content does not shimmer
-  ([ADR-0503](/docs/adr/ADR-0503-a-blur-halves-its-input-to-a-sigma-of-one-and-a-half-to-three-texels-and-one-route-draws-every-sigma.md)).
+  ([ADR-0504](/docs/adr/ADR-0504-a-blur-halves-its-input-to-a-sigma-of-one-and-a-half-to-three-texels-and-one-route-draws-every-sigma.md)).
 - **`flui-layer`**: a blur's damage reaches at most five sigmas and a pixel past what changed, where
   it reached up to ten.
 

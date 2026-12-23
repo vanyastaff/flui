@@ -1,4 +1,4 @@
-//! What each pass of a blur reads and writes (ADR-0503 §3).
+//! What each pass of a blur reads and writes (ADR-0504 §3).
 //!
 //! A blur halves its input, blurs it along each axis and doubles the result
 //! back. The passes are planned from the last to the first, each writing the

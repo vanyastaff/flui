@@ -607,7 +607,7 @@ impl ImageFilter {
 | `Transform`, and `Blur` with `Clamp`, `Repeat` or `Mirror` | none | |
 
 The renderer's reach is not linear in the sigma: it is `2^h · r + 3 · (2^h - 1)` device pixels for
-the `h` halvings and the `r` texels of kernel `BlurAxis` gives it (ADR-0503 §4). For a `Decal`
+the `h` halvings and the `r` texels of kernel `BlurAxis` gives it (ADR-0504 §4). For a `Decal`
 blur it is at most `BLUR_REACH_PER_SIGMA · σ + 1` device pixels on each axis: the largest ratio
 over the sigmas the renderer takes is just under 5. A morphology reaches its radius, rounded up,
 at most `MAX_MORPHOLOGY_RADIUS`.
@@ -809,7 +809,7 @@ where a pixel of the output reads the input at another pixel:
   footprint of its content under the filter, read and written whole
   (`filter_closure`). A stage of it that colours transparent pixels adds nothing: outside that
   footprint its input is transparent and its output is one colour, which the damage alone
-  redraws. A blur's texels are the same in a partial frame and a full one (ADR-0503 §3), which is
+  redraws. A blur's texels are the same in a partial frame and a full one (ADR-0504 §3), which is
   what shrinking such a closure to the damage grown by the kernel's reach needs; this record does
   not claim it.
 - **A filter that holds a tiled blur has the closure of its clips.** Its output at a pixel

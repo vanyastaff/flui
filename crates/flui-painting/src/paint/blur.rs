@@ -1,4 +1,4 @@
-//! How the renderer draws one axis of a Gaussian blur (ADR-0503 §1).
+//! How the renderer draws one axis of a Gaussian blur (ADR-0504 §1).
 
 /// How the renderer draws a Gaussian of some sigma along one axis: it halves
 /// its input [`halvings`](Self::halvings) times, blurs that by the

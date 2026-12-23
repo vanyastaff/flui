@@ -1,4 +1,4 @@
-# ADR-0503: A blur halves its input to a sigma of 1.5 to 3.3 texels, and one route draws every sigma
+# ADR-0504: A blur halves its input to a sigma of 1.5 to 3.3 texels, and one route draws every sigma
 
 - **Status:** Accepted (2026-12-23)
 - **Date:** 2026-12-23

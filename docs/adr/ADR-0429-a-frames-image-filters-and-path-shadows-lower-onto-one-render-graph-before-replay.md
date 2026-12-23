@@ -141,7 +141,7 @@ returns, on every exit.
 ### Consequences
 
 - Good, because a chain of input, Gaussian blur, dilation and colour matrix declares five textures
-  of one size and one of the rows the blur's second pass reads (ADR-0503 §3), and binds two and
+  of one size and one of the rows the blur's second pass reads (ADR-0504 §3), and binds two and
   that one (26 928 of 58 140 bytes at 51 by 51 texels); a second such chain in the frame binds
   nothing more.
 - Good, because a layer's content and filter chain ping-pong in two slots however long the chain

@@ -1256,7 +1256,7 @@ and a glyph run is a primitive family of the segment.
   `foreground_filter_invalid_parameters_refuse_and_recover`,
   `foreground_filter_prepared_quota_refusal_keeps_next_frame_deliverable`,
   `a_morphology_of_radius_600_draws_what_the_plan_says`.
-- **One route draws every blur** (ADR-0503). `flui_painting::paint::BlurAxis` halves an axis while
+- **One route draws every blur** (ADR-0504). `flui_painting::paint::BlurAxis` halves an axis while
   that leaves a sigma of 1.5 texels or more, so the Gaussian between the halvings and the
   doublings reads at most `BlurAxis::MAX_RADIUS` (10) texels each side of a pixel, for every tile
   mode and ratio of the axes. `filters::blur::Kernel` weighs it on the CPU to the variance the

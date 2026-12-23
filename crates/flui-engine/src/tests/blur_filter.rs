@@ -1,4 +1,4 @@
-//! Readbacks of the blur (ADR-0503): what it draws is the Gaussian of its
+//! Readbacks of the blur (ADR-0504): what it draws is the Gaussian of its
 //! sigma over its input as the tile mode extends it, on a layer and on a
 //! backdrop, whatever route its passes take.
 //!
