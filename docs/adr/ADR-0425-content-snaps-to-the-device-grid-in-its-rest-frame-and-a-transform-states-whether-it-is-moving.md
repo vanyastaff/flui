@@ -36,7 +36,9 @@
   Gitiles pages show no line numbers, so those citations name the function.
 - **Revised:** 2026-12-23: §3 and §7 have a scope's stored kernel follow from the version, as ADR-0304
   §4 now has it, so it loses the pixel a motion added when the motion ends; it grew by the maximum and
-  shrank only when the scope was published again.
+  shrank only when the scope was published again. §4 names `DrawOp::BoxShadow`: a row for the outer
+  shadow without a blur, and the circle whose sharp shadow, uneven border and image stand where it
+  does.
 
 ## Context and problem statement
 
@@ -584,10 +586,11 @@ snaps in the moving frame. Three rules hold on every row:
 | Antialiased rectangle clip | a clip link | `fit_edges`; under `Direct` it is a scissor too, since its coverage is 0 or 1 | off `Direct`, antialiased |
 | Rounded and superellipse clip | a clip link, and a per-draw slot where the slot is the shape | `fit_edges` on the shape's bounds; `fit_cover` for the scissor in front of it (`clip_rect_enclosing`, `:477-479`) | corner curves |
 | Path clip bounds, layer, blur, backdrop and filter bounds, offscreen targets | a scissor or a target's rectangle | `fit_cover`. A site that already holds a device rectangle and has no stack keeps `geometry::cover`, the same floor and ceiling: `layers/compositor.rs:269`, `:280`; `replay.rs:864`; `replay/composite.rs:270`; `filters/advanced_blend.rs:121`; damage in `flui-layer` (`scene/geometry.rs:440`) | |
+| Outer shadow of a box without a blur (`DrawOp::BoxShadow`) | the rounded rectangle fill's carrier | as that fill, at the shadow's offset. A `BoxShape::Circle` records its sharp shadow as the circle it is, drawn where it stands as the circle over it is | the corner curves |
 | Shadow or blur with a sigma above zero | its bounds | `fit_cover` | the blurred shape |
-| Inset shadow | an instance clipped to the box's silhouette (`draw_inset_shadow`, `paths.rs:455`) | `fit_edges` on the silhouette's bounds, so it is cut where the box's fill ends | the blurred shape |
+| Inset shadow | an instance clipped to the box's silhouette (`draw_box_shadow`, `paths.rs`) | `fit_edges` on the silhouette's bounds, so it is cut where the box's fill ends | the blurred shape |
 | Text and its shadow (`painter/draw.rs:300`) | glyph quads placed by `placed_glyphs` (`paragraph.rs:359`) under `Direct` with one scale on both axes; under any other grid, and under `Direct` with two scales, the affine placement (`text.rs:82-131`, `:305`) | the engine fits the paragraph's top, `whole + fit(scale × y + fraction)` in `f64`, and passes it as the whole part of the cross axis with a zero offset; `placed_glyphs` adds `round(baseline × scale)` per run and keeps its floor, of zero. The terms stay apart, so a recording and its replay at another whole pixel place glyphs from the same bits | the main axis, which keeps its quarter-pixel bins; all of it under the affine placement |
-| Oval, circle, arc, path, points, vertices, atlas, a 3D scene | their instances and tessellations; `is_axis_aligned` (`state_stack.rs:381`) keeps choosing a circle's route (`shapes.rs:704`) | | all of it |
+| Oval, circle (with a circle's border of uneven widths and the clip of its image, paths about its centre), arc, path, points, vertices, atlas, a 3D scene | their instances and tessellations; `is_axis_aligned` (`state_stack.rs:381`) keeps choosing a circle's route (`shapes.rs:704`) | | all of it |
 
 "Rounding to the device grid" of `crates/flui-engine/ARCHITECTURE.md` ("hard edges snap, bounds cover") becomes
 "content edges fit, bounds cover", with this table.

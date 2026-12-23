@@ -1832,6 +1832,9 @@ fn layout_and_render_object_wiring() {
             ("layer_inspection::backdrop_filters_in_one_group_share_a_stable_identity", crate::layer_inspection::backdrop_filters_in_one_group_share_a_stable_identity),
             ("layer_inspection::a_magnifier_shows_its_focal_point_at_its_centre_enlarged", crate::layer_inspection::a_magnifier_shows_its_focal_point_at_its_centre_enlarged),
             ("layer_inspection::a_magnifier_scale_is_finite_and_above_zero", crate::layer_inspection::a_magnifier_scale_is_finite_and_above_zero),
+            ("layer_inspection::a_magnifier_casts_its_shadow_around_its_glass", crate::layer_inspection::a_magnifier_casts_its_shadow_around_its_glass),
+            ("layer_inspection::a_round_magnifier_and_its_sharp_shadow_share_a_centre", crate::layer_inspection::a_round_magnifier_and_its_sharp_shadow_share_a_centre),
+            ("layer_inspection::a_rebuilt_magnifier_casts_its_new_shadow", crate::layer_inspection::a_rebuilt_magnifier_casts_its_new_shadow),
         ],
     );
 }

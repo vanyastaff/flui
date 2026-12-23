@@ -4,7 +4,9 @@
 //! presentation's ratio first, so the band it paints and the inset a child is placed at are
 //! one number, and the engine fits both edges of each band `width × ratio` pixels apart.
 
-use flui_foundation::geometry::{DevicePixelRatio, EdgeInsets, StrokeWidth, resolve_stroke_width};
+use flui_foundation::geometry::{
+    DevicePixelRatio, EdgeInsets, RRect, Radius, Rect, StrokeWidth, resolve_stroke_width,
+};
 
 use crate::styling::{Border, BorderSide, Color};
 
@@ -111,5 +113,31 @@ impl ResolvedBorder {
         let mut painting = self.sides().into_iter().filter(|side| side.paints());
         let first = painting.next()?.color;
         painting.all(|side| side.color == first).then_some(first)
+    }
+
+    /// The inner edge of the band this border paints inside `outer`: each side moved in by its
+    /// width, each corner's radii shrunk by the widths of the sides beside it, to zero at least.
+    /// A radius that is not a number stays one, so the draw it reaches is refused.
+    pub(crate) fn inner_edge(&self, outer: &RRect) -> RRect {
+        let [left, top, right, bottom] = self.sides().map(ResolvedSide::logical);
+        let shrink = |radius: Radius<f64>, x: f64, y: f64| {
+            let axis = |radius: f64, width: f64| {
+                let left_over = radius - width;
+                if left_over < 0.0 { 0.0 } else { left_over }
+            };
+            Radius::new(axis(radius.x, x), axis(radius.y, y))
+        };
+        RRect::from_rect_and_corners(
+            Rect::from_ltrb(
+                outer.rect.left() + left,
+                outer.rect.top() + top,
+                outer.rect.right() - right,
+                outer.rect.bottom() - bottom,
+            ),
+            shrink(outer.top_left, left, top),
+            shrink(outer.top_right, right, top),
+            shrink(outer.bottom_right, right, bottom),
+            shrink(outer.bottom_left, left, bottom),
+        )
     }
 }

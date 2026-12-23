@@ -19,7 +19,7 @@ Design decisions are recorded under [Mapping decisions](#mapping-decisions).
 | Concern | Files | What lives there |
 |---|---|---|
 | Recorder | `canvas.rs`, `canvas/{state,transform,clipping,drawing,scoped,recording,measuring}.rs` | `Canvas`: the `dart:ui` surface, save/restore, transforms, clips, `draw_*`, and the `with_*` helpers that pair a save with its restore; `RecordingCanvas`: a canvas lent to a painter, which answers what it drew and whether that moves with where it was started; `MeasuringCanvas`: one that answers how far it draws |
-| Wire vocabulary | `display_list/{mod,command,command_ops,paragraph}.rs` | `DisplayList` (interned transforms, ops, payloads and cached bounds), `DrawCommand` (the transform and op the reader yields, which resolves the op's payload ids), `DrawCommandBuf` (an owned command with its payloads), `DrawOp` (the closed enum `flui-engine` matches exhaustively), `DrawCommand::bounds`, `ShapedParagraph` (the shaped text `DrawOp::Paragraph` and `DrawOp::ParagraphShadow` carry, decision 18), `BlurSigma` (a text or inset box shadow's bounded blur) |
+| Wire vocabulary | `display_list/{mod,command,command_ops,paragraph}.rs` | `DisplayList` (interned transforms, ops, payloads and cached bounds), `DrawCommand` (the transform and op the reader yields, which resolves the op's payload ids), `DrawCommandBuf` (an owned command with its payloads), `DrawOp` (the closed enum `flui-engine` matches exhaustively), `DrawCommand::bounds`, `ShapedParagraph` (the shaped text `DrawOp::Paragraph` and `DrawOp::ParagraphShadow` carry, decision 18), `BlurSigma` (a text or box shadow's bounded blur), `BoxShadowSide` (outside a box or inside it) |
 | Text | `text_layout/{host,fallback_chain,fallback_tables,font_resolve}.rs`, `text_painter/{mod,measure,paint,baseline}.rs`, `text_painter/long_text.rs` | `TextPainter`; `LongTextPainter`, a long text of one style in blocks; `HostFonts` (the one host font scan a collection is fed from), the per-platform fallback lists and the order a fed collection falls back in, family resolution |
 | Per-UI runtime text context | `text_layout/context.rs` | `FontCollection` (the app's shared, add-only fontique collection), `HostFontFeed` (the host's faces, added off the owner thread), `HostFaceCache` (what the feed delivered, for a restart's fresh collection) and `TextContext` (one UI runtime's Parley font and layout contexts over it, used through `&mut`); constructed by the runtime, one context per UI runtime; every `TextPainter` measurement shapes on it |
 | Parley shaping | `parley_text/{shape,shape_cache,line_ends,stable_widths,caret}.rs`, `parley_text/shape/{display,widths}.rs` | `TextContext::shape`: a `ParagraphSpec` (styled spans, width, line height, direction, `max_lines`, ellipsis) to a `ParagraphLayout` which takes other widths by adding its lines up (ADR-0491), whose `metrics()` read the lines it has, whose `to_shaped()` is the paragraph paint records, and whose caret, hit-test, selection, line and word queries `TextPainter` answers from (decision 15) |
@@ -31,7 +31,7 @@ Design decisions are recorded under [Mapping decisions](#mapping-decisions).
 | Style values | `styling/*.rs`, `lerp_impls.rs` | `Color` (straight-alpha, extended-range sRGB encoding, `display_p3` for a wide colour; `lerp` in premultiplied Oklab), `LinearRgba` (unclamped linear RGBA / Display P3), borders, radii, decorations, gradients, shadows |
 | Text values | `typography/*.rs` | `TextStyle`, spans, alignment, decoration (`TextDecoration`, `DecorationThickness`), metrics |
 | Layout-facing values | `alignment.rs`, `box_fit.rs`, `typography/text_baseline.rs` | `Alignment` and its directional form, `BoxFit`/`BoxShape`/`FittedSizes` at the root; `TextBaseline` in `typography` |
-| Decorations | `styling/box_decoration_paint.rs`, `styling/table_border_paint.rs` | `BoxDecoration::paint` / `BoxDecoration::hit_test`, `TableBorder::paint`: a decoration value records itself |
+| Decorations | `styling/box_decoration_paint.rs`, `styling/{box_shadow_paint,circle_ring,table_border_paint}.rs` | `BoxDecoration::paint` / `BoxDecoration::hit_test`, `TableBorder::paint`: a decoration value records itself |
 | Test support | `testing.rs`, `testing/colr_font.rs`, `testing/bitmap_font.rs`, `testing/svg_font.rs`, `testing/font_file.rs` | `record`, the collection and host-scan queries tests read, `EVERY_BLEND_MODE`, a list a compile-time match keeps complete, and generated fonts that draw a colour glyph on any host: `colrv1_gradient_font` (a `COLRv1` gradient), `colrv1_foreground_font` (a `COLRv1` glyph painting the foreground), `colrv1_large_font` (a `COLRv1` glyph wider than the compositor draws at 256 px), `colrv1_variable_font` (a `COLRv1` glyph whose paint varies with `wght`), `sbix_strike_font` (an `sbix` bitmap strike), `sbix_strikes_font` (several, each with its origin offset), `svg_glyph_font` (an `SVG ` table of `SvgDocument`s, plain, gzip, stored as given or a prefix of the document before, with an optional `CPAL` palette), `svg_glyph_font_over_strike` (an `SVG ` glyph over an `sbix` strike), `svg_glyph_font_over_colr` (an `SVG ` glyph under `colrv1_large_font`'s paint), `svg_paths_font` (a glyph of many paths, for timing) and `gzip_member`, written by the `font_file.rs` table writer (`testing` feature) |
 | Pixel comparison | `pixels.rs`, `pixels/{diff,golden}.rs` | `compare_rgba8`, the one per-channel metric of two RGBA8 frames, and `GoldenStore`, a directory of reference PNGs beside the `goldens.toml` that names the adapter they were drawn on and its tolerance, which compares, blesses and writes the actual, expected and diff images (`pixels` feature, ADR-0400 §6) |
 
@@ -500,8 +500,8 @@ the GPU backend cannot translate.
 `Canvas` is user-facing through `CustomPaint`, so `dart:ui`'s methods stay
 even where nothing in the workspace calls them today (`drawPoints`,
 `drawColor`, `restoreToCount`, `skew`, `drawPicture`, `drawRSuperellipse`, ...),
-alongside FLUI's `draw_inset_shadow` (`DrawOp::InsetShadow`, used by
-`BoxDecoration` for single-pass inner box shadows) and `draw_scene3d` /
+alongside FLUI's `draw_box_shadow` (`DrawOp::BoxShadow`, what `BoxDecoration`
+records for its outer and its inset shadows, decision 27) and `draw_scene3d` /
 `draw_card_scene3d` entry points (`DrawOp::Spatial`). What is NOT `dart:ui`
 and had no consumer is gone: the closure helpers beyond `with_transform` /
 `with_clip_*` / `with_blend_mode` / `with_opacity`, multi-canvas composition,
@@ -559,8 +559,8 @@ rasterizes nothing either way — and one fewer display-list command.
 
 **Alternatives:**
 - Guard the whole decoration at zero size — rejected, and this is the edge case a class-level guard
-  loses: a border on a degenerate box still draws lines, and a shadow
-  still has a silhouette. Skipping the decoration wholesale would drop them silently.
+  loses: a border on a degenerate box still draws lines, and a shadow whose
+  spread gives it an area still shows. Skipping the decoration wholesale would drop them silently.
 - Give `ColoredBox` its own render object so each class can carry its own guard — rejected as
   duplication for one boolean. `RenderColoredBox` exists but is `Leaf` arity, so it cannot carry
   the child a `ColoredBox` has.
@@ -1677,12 +1677,64 @@ geometry is not finite. `BoxDecoration::paint` and `TableBorder::paint` take the
 width, and a render object that resolved the same border in layout (`RenderContainer`) lays its
 child out at `ResolvedBorder::insets`. Each band's inner edge is its outer edge moved by the
 resolved width, so the engine, which fits both edges, draws them that many pixels apart at any
-fractional offset. A uniform border is one ring; a border whose painting sides share one colour
-under a radius is one ring too, its inner shape inset per side with each corner's radii shrunk
-by the sides beside it, as Flutter's `paintNonUniformBorder` does; any other border is four
+fractional offset. A uniform border is one ring; a border whose painting sides share one colour,
+under a radius or on a circle, is one ring too, its inner shape inset per side with each corner's
+radii shrunk by the sides beside it (`ResolvedBorder::inner_edge`), as Flutter's
+`paintNonUniformBorder` does. A circle's is a path about the circle's centre
+(`styling/circle_ring.rs`): the engine fits a rounded ring's edges to the device grid and draws a
+circle where it stands (ADR-0425 §4), so a fitted ring would leave the circle's fill off centre. A
+circle whose sides differ in colour paints no border and logs it once; any other border is four
 rectangles, square. A table's interior lines are lines parallel to an axis with butt caps at the
 resolved width, which the engine fits like a rectangle; a stroked path is never fitted.
 `a_one_logical_pixel_border_is_one_device_pixel` and
 `a_divider_and_a_line_of_one_logical_pixel_are_whole_device_pixels`
 (`crates/flui-engine/src/tests/stroke_width_readback.rs`) read each band back at ratios 1.25, 1.5,
 1.75 and 2.0 and four device origins.
+
+### 27. A box shadow is one op with the authored offset, blur and colour
+
+`BoxDecoration::paint` records each `BoxShadow` whose silhouette has an area as one op, a
+`DrawOp::BoxShadow` in every case but one: a silhouette, the side of it the shadow falls on
+(`BoxShadowSide::Outer`, or `Inset` with the spread its hole is drawn in by), the offset, a
+`BlurSigma` and the colour. The one is the outer shadow of a `BoxShape::Circle` without a blur,
+which is a `DrawOp::Circle`: a sharp box shadow is a rounded fill, whose edges the engine fits to
+the device grid, and a circle is drawn where it stands (ADR-0425 §4), so the shadow and the circle
+over it keep one centre. A circle's image is clipped to the circle's path for the same reason, and
+`RawMagnifier` cuts its glass out of its shadows by it.
+
+No value of the op is derived from an elevation: `DrawOp::Shadow`, whose sigma, downward shift and
+alpha are a function of its elevation, is what `PhysicalModel` and `Material` cast (ADR-0428), and
+a box shadow at zero offset is centred on its box at its full alpha. `BlurSigma::from_blur_radius`
+is the one conversion of a blur radius (ADR-0309 §4), for text and boxes: Flutter's and Skia's,
+wider than CSS's half of the radius. A radius of zero is a hard edge.
+
+The silhouette of an outer shadow is the box's shape moved out by the spread, each corner the
+outset-adjusted border radius of CSS Backgrounds 3
+(`w3c/csswg-drafts@59cadb25386f css-backgrounds-3/Overview.bs:2510-2518`, for a shadow `:3618`;
+`styling/box_shadow_paint.rs`). With `coverage` twice the smaller of `rx / width` and
+`ry / height`, a radius `r` of at most the spread grows by
+`spread · (1 − (1 − r / spread)³ · (1 − coverage³))`; a wider one, or any corner of a coverage past
+one, grows by the spread. A square corner stays square, and a round box, whose coverage is one,
+casts the circle a `BoxShape::Circle` of its size casts. The recommendation's older curve has no
+coverage and flattens that circle. `RRect::inflate` gives a square corner a radius of the spread,
+the shape every point of which is that far from the box; it is not used here.
+
+The whole silhouette is drawn, the part under the box included: a shadow with only a spread shows as
+a ring around an opaque box, and a transparent or translucent one shows it through. That is
+Flutter's rule and the one `BoxShadow` documents, where CSS cuts the border box out. An inset shadow
+is cut to the padding box.
+
+The box's radii are fitted to its rectangle once (`fitted_rrect`), and the border's inner edge, the
+padding box and the shadow's silhouette are derived from the fitted radii. Fitted apart, a radius
+wider than the box gives the outer and the inner edge different scales, and the ring between them
+changes width along the corner. The border's hole and the inset shadow are recorded with one inner
+edge, whose radii the engine scales until they fit
+([gaps](../../docs/gaps.md#a-border-is-thinner-inside-a-corner-as-tall-as-its-box)).
+
+`an_outer_shadow_keeps_its_offset_blur_and_color`,
+`a_shadow_spread_shapes_its_corners_by_the_css_curve`,
+`overlapping_radii_are_fitted_once_for_every_edge`, `a_circle_cuts_its_image_where_it_stands` and
+`a_box_shadow_extent_is_its_moved_silhouette_and_its_blur` hold the recording. The pixels are held
+by `a_box_shadow_is_the_convolution_of_its_silhouette`,
+`a_box_shadow_without_blur_is_a_solid_shape` and `a_circle_keeps_one_centre_with_its_ring`
+(`crates/flui-engine/src/tests/shape_shadow_readback.rs`).

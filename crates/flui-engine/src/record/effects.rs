@@ -2,7 +2,7 @@
 //! instanced-batch pipelines.
 //!
 //! Nothing here is public: a gradient reaches the engine as a `Shader` on a
-//! `Paint` and a shadow as `DrawOp::Shadow`; the batches build these payloads
+//! `Paint` and a shadow as `DrawOp::Shadow` or `DrawOp::BoxShadow`; the batches build these payloads
 //! from those.
 
 pub(crate) mod blur;

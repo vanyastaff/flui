@@ -706,24 +706,23 @@ impl super::FramePainter {
         batcher.draw_shadow(&mut target, state, path, color, elevation);
     }
 
-    /// Draw an analytical single-pass inner shadow clipped to `silhouette`.
-    pub(crate) fn draw_inset_shadow(
+    /// Draw the shadow of a box on `side` of its edge, at `offset`, blurred by `sigma`, in
+    /// `color` as authored.
+    pub(crate) fn draw_box_shadow(
         &mut self,
         silhouette: flui_foundation::geometry::RRect,
+        side: flui_painting::BoxShadowSide,
         offset: flui_foundation::geometry::Offset<f64>,
         sigma: flui_painting::BlurSigma,
-        spread: f64,
         color: flui_painting::styling::Color,
     ) {
-        crate::record::batches::DrawBatcher::draw_inset_shadow(
-            &mut self.current_segment,
-            &self.state,
-            silhouette,
-            offset,
-            sigma,
-            spread,
-            color,
-        );
+        let super::RecordBorrows {
+            batcher,
+            mut target,
+            state,
+            ..
+        } = self.recording();
+        batcher.draw_box_shadow(&mut target, state, (silhouette, side), offset, sigma, color);
     }
 
     /// Draw `mesh` (ADR-0457 §2): a strip or a fan expands to a triangle list

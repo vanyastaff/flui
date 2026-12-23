@@ -142,7 +142,7 @@ impl DrawList {
                 DrawOp::Paragraph { color, .. }
                 | DrawOp::ParagraphShadow { color, .. }
                 | DrawOp::Shadow { color, .. }
-                | DrawOp::InsetShadow { color, .. }
+                | DrawOp::BoxShadow { color, .. }
                 | DrawOp::Color { color, .. } => Some(*color),
                 _ => None,
             })

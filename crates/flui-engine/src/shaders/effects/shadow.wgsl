@@ -5,7 +5,7 @@
 // the 2x2 inverse linear CTM `inv_linear`, supporting arbitrary rotation, reflection,
 // translation, and scale in one instanced pass without offscreen blur targets.
 //
-// Reached from `DrawOp::Shadow` and `DrawOp::InsetShadow` in `record/batches/paths.rs`.
+// Reached from `DrawOp::Shadow` and `DrawOp::BoxShadow` in `record/batches/paths.rs`.
 
 const SHADOW_SQRT_2: f32 = 1.41421356237;
 const SHADOW_FLAG_INSET: u32 = 1u;

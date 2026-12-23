@@ -19,7 +19,7 @@ use super::payload::{
     self, ImageNineSlicePlacement, ImageRegionPlacement, NestedRRects, Payload, PayloadId,
     SpatialPlacement, SpriteAtlas, StoredPayload, TexturePlacement, VertexMesh,
 };
-use super::{BlurSigma, ShapedParagraph};
+use super::{BlurSigma, BoxShadowSide, ShapedParagraph};
 use super::{ColorFilter, ImageRepeat};
 use crate::display_list::{BlendMode, Clip, ClipOp, Paint, PointMode, TextureId};
 
@@ -386,16 +386,22 @@ pub enum DrawOp {
         elevation: f64,
     },
 
-    /// Draw an inner shadow clipped to `silhouette`.
-    InsetShadow {
-        /// Outer box silhouette clipping the shadow.
+    /// Draw the shadow of a box, cast outside it or inside its edge
+    /// ([`BoxShadowSide`]): one silhouette at its own offset, blurred by one
+    /// Gaussian, in `color` at its authored alpha.
+    ///
+    /// A path lifted by an elevation is [`DrawOp::Shadow`], whose offset, blur
+    /// and alpha the elevation gives.
+    BoxShadow {
+        /// Outside, the shape the shadow is of, its spread already applied;
+        /// inside, the box whose edge casts the shadow and cuts it.
         silhouette: PayloadId<RRect>,
+        /// Which side of the box's edge the shadow falls on.
+        side: BoxShadowSide,
         /// Shadow offset in logical pixels.
         offset: Offset<f64>,
         /// Gaussian blur standard deviation in logical pixels.
         sigma: BlurSigma,
-        /// Inward contraction in logical pixels before blurring.
-        spread: f64,
         /// Shadow color.
         color: Color,
     },
@@ -525,7 +531,7 @@ impl DrawOp {
             }
             Self::ClipRRect { rrect, .. }
             | Self::RRect { rrect, .. }
-            | Self::InsetShadow {
+            | Self::BoxShadow {
                 silhouette: rrect, ..
             } => Some(rrect.index()),
             Self::ClipRSuperellipse { rsuperellipse, .. }
@@ -567,7 +573,7 @@ impl DrawOp {
             }
             Self::ClipRRect { rrect, .. }
             | Self::RRect { rrect, .. }
-            | Self::InsetShadow {
+            | Self::BoxShadow {
                 silhouette: rrect, ..
             } => {
                 *rrect = PayloadId::at(map(rrect.index()));

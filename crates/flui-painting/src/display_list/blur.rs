@@ -1,4 +1,4 @@
-//! [`BlurSigma`], the bounded Gaussian blur sigma a text or inset box shadow is drawn with (ADR-0309 §4).
+//! [`BlurSigma`], the bounded Gaussian blur sigma a text or box shadow is drawn with (ADR-0309 §4).
 
 /// The standard deviation of a Gaussian blur, in logical pixels: finite,
 /// non-negative and at most [`BlurSigma::MAX`]. Zero is sharp.

@@ -23,7 +23,7 @@ use flui_foundation::geometry::{Matrix4, Point, RRect, Rect};
 use flui_layer::{Chunk, Entry, EntryAddress, EntryIndex, Layer, SceneNodeId, SceneVersion};
 use flui_painting::paint::{BlendMode, ClipOp, Paint, PaintStyle};
 use flui_painting::styling::Color;
-use flui_painting::{DrawOp, ShapedParagraph};
+use flui_painting::{BoxShadowSide, DamageExtent, DrawOp, ShapedParagraph};
 use smallvec::SmallVec;
 
 use super::ContrastUnknown;
@@ -41,8 +41,8 @@ const MAX_SURE_RECTS: usize = 8;
 /// generous bound on the blur a shadow of that elevation spreads.
 const SHADOW_SPREAD_PER_ELEVATION: f64 = 4.0;
 
-/// How far past its glyphs' box a text shadow may darken, per unit of blur sigma: three sigma
-/// hold all but a negligible part of a Gaussian.
+/// How far past its glyphs' box a text shadow, or past its silhouette a box shadow, may darken,
+/// per unit of blur sigma: three sigma hold all but a negligible part of a Gaussian.
 const SHADOW_SPREAD_PER_SIGMA: f64 = 3.0;
 
 /// Whether a paragraph's spans are bold for the large-text threshold.
@@ -646,9 +646,9 @@ impl Walk<'_> {
                     sigma,
                     ..
                 } => {
+                    let glyphs = text_box(paragraph, *offset);
                     let spread = SHADOW_SPREAD_PER_SIGMA * f64::from(sigma.get());
-                    let local = text_box(paragraph, *offset).inflate(spread, spread);
-                    self.paint_other(Some(transform.transform_rect(&local)), &current);
+                    self.paint_blurred(&transform, glyphs, spread, &current);
                 }
                 DrawOp::Rect { rect, paint } => {
                     self.fill(
@@ -737,16 +737,26 @@ impl Walk<'_> {
                 DrawOp::Shadow {
                     path, elevation, ..
                 } => {
+                    let outline = command.payload(*path).compute_bounds();
                     let spread = SHADOW_SPREAD_PER_ELEVATION * elevation.abs();
-                    let local = command
-                        .payload(*path)
-                        .compute_bounds()
-                        .inflate(spread, spread);
-                    self.paint_other(Some(transform.transform_rect(&local)), &current);
+                    self.paint_blurred(&transform, outline, spread, &current);
                 }
-                DrawOp::InsetShadow { silhouette, .. } => {
-                    let local = command.payload(*silhouette).bounding_rect();
-                    self.paint_other(Some(transform.transform_rect(&local)), &current);
+                DrawOp::BoxShadow {
+                    silhouette,
+                    side,
+                    offset,
+                    sigma,
+                    ..
+                } => {
+                    let silhouette = command.payload(*silhouette).bounding_rect();
+                    let (cast, spread) = match side {
+                        BoxShadowSide::Outer => (
+                            silhouette.translate_offset(*offset),
+                            SHADOW_SPREAD_PER_SIGMA * f64::from(sigma.get()),
+                        ),
+                        BoxShadowSide::Inset { .. } => (silhouette, 0.0),
+                    };
+                    self.paint_blurred(&transform, cast, spread, &current);
                 }
                 DrawOp::Image { dst, .. }
                 | DrawOp::ImageRepeat { dst, .. }
@@ -833,6 +843,23 @@ impl Walk<'_> {
             Mark::Other(ContrastUnknown::UnresolvedBackdrop),
             current,
         );
+    }
+
+    /// A shadow of `silhouette`, in the space `transform` maps from, whose blur reaches `spread`
+    /// past it. The renderer blurs by the transform's largest scale the same along both device
+    /// axes, so the reach grows the mapped silhouette and not the local one.
+    fn paint_blurred(
+        &mut self,
+        transform: &Matrix4,
+        silhouette: Rect<f64>,
+        spread: f64,
+        current: &Scope,
+    ) {
+        let extent = DamageExtent::Bounded {
+            rect: silhouette,
+            spread,
+        };
+        self.paint_other(extent.transformed(transform).covering_rect(), current);
     }
 
     /// Keeps a paint touching `may` (`None`: anywhere) under `current`: inside its clip, or

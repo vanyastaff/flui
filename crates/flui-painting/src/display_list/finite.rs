@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 use flui_foundation::geometry::{Matrix4, Offset, Point, RRect, RSuperellipse, Radius, Rect};
 
+use super::box_shadow::BoxShadowSide;
 use super::command::DrawOp;
 use super::payload::StoredPayload;
 use crate::paint::ColorFilter;
@@ -255,7 +256,7 @@ pub(crate) fn replacement(op: DrawOp, reason: RefusalReason) -> Replacement {
         | DrawOp::ImageFiltered { .. }
         | DrawOp::Texture { .. }
         | DrawOp::Shadow { .. }
-        | DrawOp::InsetShadow { .. }
+        | DrawOp::BoxShadow { .. }
         | DrawOp::Arc { .. }
         | DrawOp::DRRect { .. }
         | DrawOp::Points { .. }
@@ -314,8 +315,12 @@ impl DrawOp {
             DrawOp::ImageFiltered { dst, paint, .. } => rect_finite(dst) && optional_paint(paint),
             DrawOp::Texture { .. } => true,
             DrawOp::Shadow { elevation, .. } => elevation.is_finite(),
-            DrawOp::InsetShadow { offset, spread, .. } => {
-                offset_finite(offset) && spread.is_finite()
+            DrawOp::BoxShadow { side, offset, .. } => {
+                offset_finite(offset)
+                    && match side {
+                        BoxShadowSide::Outer => true,
+                        BoxShadowSide::Inset { spread } => spread.is_finite(),
+                    }
             }
             DrawOp::Arc {
                 rect,
@@ -380,7 +385,7 @@ impl DrawOp {
             | DrawOp::ParagraphShadow { .. }
             | DrawOp::Texture { .. }
             | DrawOp::Shadow { .. }
-            | DrawOp::InsetShadow { .. }
+            | DrawOp::BoxShadow { .. }
             | DrawOp::Color { .. }
             | DrawOp::Spatial { .. }
             | DrawOp::RestoreLayer
@@ -420,7 +425,7 @@ impl DrawOp {
             | DrawOp::ParagraphShadow { .. }
             | DrawOp::Texture { .. }
             | DrawOp::Shadow { .. }
-            | DrawOp::InsetShadow { .. }
+            | DrawOp::BoxShadow { .. }
             | DrawOp::Points { .. }
             | DrawOp::Color { .. }
             | DrawOp::Paint { .. }

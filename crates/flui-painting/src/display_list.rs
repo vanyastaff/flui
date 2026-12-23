@@ -16,6 +16,7 @@ use flui_foundation::geometry::{Matrix4, Rect};
 use flui_foundation::inspect::{Fields, Inspect, Unit};
 
 mod blur;
+mod box_shadow;
 mod command;
 mod command_ops;
 pub(crate) mod fingerprint;
@@ -24,6 +25,7 @@ mod paragraph;
 mod payload;
 
 pub use blur::BlurSigma;
+pub use box_shadow::BoxShadowSide;
 pub use command::{DrawCommand, DrawCommandBuf, DrawOp};
 pub use command_ops::DamageExtent;
 pub(crate) use command_ops::{paragraph_box, paragraph_extent, paragraph_shadow_extent};

@@ -10,9 +10,9 @@
 //! functions and the tests below run them, naming every failing row.
 //!
 //! Convention (mirrors `flui-view/tests/main.rs`): tests that WRITE
-//! process-global state get their own [[test]] target instead. None of
-//! flui-painting's integration tests do: the crate keeps no process-global
-//! font state.
+//! process-global state get their own [[test]] target instead: the warnings a
+//! decoration gives once in a process are in `decoration_warnings`. The crate
+//! keeps no process-global font state.
 
 #![allow(
     clippy::disallowed_methods,
@@ -1251,6 +1251,10 @@ fn damage_extent_contract() {
                 damage_extent::shadow_extent_spreads_by_the_largest_scale_on_both_axes,
             ),
             (
+                "a_box_shadow_extent_is_its_moved_silhouette_and_its_blur",
+                damage_extent::a_box_shadow_extent_is_its_moved_silhouette_and_its_blur,
+            ),
+            (
                 "a_mask_filter_extent_spreads_by_its_blur",
                 damage_extent::a_mask_filter_extent_spreads_by_its_blur,
             ),
@@ -1370,6 +1374,26 @@ fn decoration_contract() {
             (
                 "inset_shadow_paints_inside_padding_box_below_border",
                 decoration_unit::inset_shadow_paints_inside_padding_box_below_border,
+            ),
+            (
+                "an_outer_shadow_keeps_its_offset_blur_and_color",
+                decoration_unit::an_outer_shadow_keeps_its_offset_blur_and_color,
+            ),
+            (
+                "a_shadow_spread_shapes_its_corners_by_the_css_curve",
+                decoration_unit::a_shadow_spread_shapes_its_corners_by_the_css_curve,
+            ),
+            (
+                "overlapping_radii_are_fitted_once_for_every_edge",
+                decoration_unit::overlapping_radii_are_fitted_once_for_every_edge,
+            ),
+            (
+                "a_circle_border_of_uneven_widths_is_one_ring",
+                decoration_unit::a_circle_border_of_uneven_widths_is_one_ring,
+            ),
+            (
+                "a_circle_cuts_its_image_where_it_stands",
+                decoration_unit::a_circle_cuts_its_image_where_it_stands,
             ),
             (
                 "decoration_image_filter_quality_propagates_to_display_list",
