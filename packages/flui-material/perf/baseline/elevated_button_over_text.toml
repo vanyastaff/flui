@@ -2,8 +2,8 @@
 # counts, not timings.
 
 [elevated_button_over_text]
-allocations = 87
-bytes = 13831
+allocations = 86
+bytes = 13856
 elements = 11
 reallocations = 1
 render_nodes = 5

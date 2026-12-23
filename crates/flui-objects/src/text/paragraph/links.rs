@@ -85,9 +85,10 @@ impl TextLinkRoute {
     }
 }
 
-/// Told, after a layout that changed it, which of a paragraph's links have
-/// glyphs: one flag per link, in [`InlineSpan::links`] order. A link that
-/// `max_lines` or an ellipsis cut has none, so nothing should focus it.
+/// Told, after a layout that changed it or that followed a change of the
+/// links, which of a paragraph's links have glyphs: one flag per link, in
+/// [`InlineSpan::links`] order. A link that `max_lines` or an ellipsis cut
+/// has none, so nothing should focus it.
 ///
 /// It runs inside layout, so it records the flags and schedules work; it
 /// does not change the tree.

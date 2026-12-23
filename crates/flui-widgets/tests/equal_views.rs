@@ -180,7 +180,7 @@ fn a_skipped_row_builds_next_from_the_view_it_was_last_offered() {
 }
 
 /// A page of `text` and one beside it, and how many elements the last frame built.
-fn text_page(text: Text) -> impl IntoView {
+fn text_page(text: impl View + Clone) -> impl IntoView {
     Column::new((text, Text::new("beside it")))
 }
 
@@ -189,7 +189,7 @@ fn built(t: &mut Tester) -> usize {
 }
 
 /// A text is built again with its parent only when something it shows changed: each part of it
-/// brings the text and its paragraph, and an equal text neither.
+/// brings the text, and an equal text does not.
 #[test]
 fn a_text_is_built_again_only_when_a_part_of_it_changes() {
     use flui_foundation::TextDirection;
@@ -220,11 +220,7 @@ fn a_text_is_built_again_only_when_a_part_of_it_changes() {
         t.replace_root(text_page(before()));
         let equal = built(&mut t);
         t.replace_root(text_page(after()));
-        assert_eq!(
-            built(&mut t),
-            equal + 2,
-            "{part}: the text and its paragraph"
-        );
+        assert_eq!(built(&mut t), equal + 1, "{part}: the text");
         t.replace_root(text_page(after()));
         assert_eq!(built(&mut t), equal, "{part}: an equal text again");
         t.finish();
@@ -255,22 +251,31 @@ fn a_text_given_another_link_handler_answers_a_tap_with_it() {
     t.finish();
 }
 
-/// A text that gains or loses its link handler is another text: a link it shows answers a tap from
-/// then on, or no longer.
+/// A link answers a tap from the build that gives its text a handler, and no longer from the one
+/// that takes the handler away.
 #[test]
-fn a_text_that_gains_or_loses_its_link_handler_is_built_again() {
+fn a_text_that_gains_or_loses_its_link_handler_starts_or_stops_opening_links() {
     use flui_painting::typography::TextSpan;
+    use flui_testing::scenario::find;
 
-    let plain = || Text::rich(TextSpan::new("terms").with_link("app://terms"));
-    let linked = plain().on_link(|_ctx, _link| {});
-    for (before, after) in [(plain(), linked.clone()), (linked, plain())] {
-        let mut t = Tester::mount(text_page(before.clone()));
-        t.replace_root(text_page(before));
-        let equal = built(&mut t);
-        t.replace_root(text_page(after));
-        assert!(built(&mut t) > equal);
-        t.finish();
+    let opened = Rc::new(Cell::new(0));
+    let page = |links_open: bool| {
+        let text = Text::rich(TextSpan::new("terms").with_link("app://terms"));
+        let opened = Rc::clone(&opened);
+        text_page(if links_open {
+            text.on_link(move |_ctx, _link| opened.set(opened.get() + 1))
+                .boxed()
+        } else {
+            text.boxed()
+        })
+    };
+    let mut t = Tester::mount(page(false));
+    for (links_open, after) in [(false, 0), (true, 1), (false, 1), (true, 2)] {
+        t.replace_root(page(links_open));
+        t.tap(&find::text("terms"));
+        assert_eq!(opened.get(), after, "links open: {links_open}");
     }
+    t.finish();
 }
 
 /// An icon and a texture are built again with their parent only when a part of them changes.

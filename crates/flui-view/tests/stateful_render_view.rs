@@ -158,7 +158,7 @@ impl RenderViewState<Fade> for FadeState {
         values.value(Tint(view.tint));
     }
 
-    fn child(&self, _view: &Fade, _ctx: &dyn BuildContext) -> impl IntoView {
+    fn child(&self, _view: &Fade, _ctx: &dyn BuildContext) -> impl Into<flui_view::Child> {
         self.wires.log.borrow_mut().push("child");
         Reader(self.wires.clone())
     }
@@ -248,6 +248,80 @@ fn a_stateful_render_view_is_one_element_with_its_state_and_render_object() {
         std::any::TypeId::of::<Reader>(),
         "no element sits between the view and the child it builds"
     );
+}
+
+/// A render object without a child, sized by its state: the view leaves
+/// `child` out.
+#[derive(Clone)]
+struct Dot {
+    side: Rc<Cell<f64>>,
+}
+
+struct DotState {
+    side: Rc<Cell<f64>>,
+}
+
+impl StatefulRenderView for Dot {
+    type Protocol = BoxProtocol;
+    type RenderObject = RenderSizedBox;
+    type State = DotState;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> DotState {
+        DotState {
+            side: Rc::clone(&self.side),
+        }
+    }
+
+    fn create_render_object(
+        &self,
+        state: &DotState,
+        _ctx: &RenderObjectContext<'_>,
+    ) -> RenderSizedBox {
+        RenderSizedBox::square(state.side.get())
+    }
+}
+
+impl RenderViewState<Dot> for DotState {
+    fn update_render_object(
+        &self,
+        _view: &Dot,
+        _ctx: &RenderObjectContext<'_>,
+        render_object: &mut RenderSizedBox,
+    ) -> RenderUpdateImpact {
+        render_object.set_size(Some(self.side.get()), Some(self.side.get()))
+    }
+}
+
+flui_view::impl_stateful_render_view!(Dot);
+
+/// A view that builds no child is one element and one render object, in its
+/// first build and in every later one.
+#[test]
+fn a_stateful_render_view_without_a_child_is_a_leaf() {
+    let side = Rc::new(Cell::new(10.0));
+    let dot = Dot {
+        side: Rc::clone(&side),
+    };
+    let mut harness = mount(dot.clone());
+    let widths = |harness: &Harness| {
+        harness.pipeline_owner().with(|owner| {
+            owner
+                .render_tree()
+                .iter()
+                .filter_map(|(_, node)| node.downcast_render_object::<RenderSizedBox>())
+                .map(RenderSizedBox::width)
+                .collect::<Vec<_>>()
+        })
+    };
+    let root = harness.root();
+    assert_eq!(harness.children_of(root), []);
+    assert_eq!(widths(&harness), [Some(10.0)]);
+
+    side.set(20.0);
+    harness.swap_root(dot);
+    let root = harness.root();
+    assert_eq!(harness.children_of(root), []);
+    assert_eq!(widths(&harness), [Some(20.0)]);
 }
 
 #[test]

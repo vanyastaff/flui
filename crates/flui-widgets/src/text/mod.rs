@@ -3,7 +3,7 @@
 
 mod animated_default_text_style;
 mod default_text_style;
-mod linked_paragraph;
+mod linked_text;
 mod primary_selection;
 mod rich_text;
 mod selection_area;
@@ -24,6 +24,7 @@ pub use editable_text::{
     CaretHandle, EditableText, EditableTextState, LongPressSelection, SubmitCallback,
 };
 pub use flui_objects::FieldLines;
+pub use linked_text::LinkedText;
 pub use rich_text::RichText;
 pub use selection_area::{
     DotHandles, HandleInfo, HandleSide, SelectError, SelectedText, SelectionArea, SelectionChange,

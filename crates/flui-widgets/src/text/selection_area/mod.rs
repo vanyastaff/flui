@@ -9,8 +9,8 @@
 //! with the `Document` role that publishes the selection as positions in
 //! those runs and takes `SetTextSelection` for the whole document. The
 //! selection is held as two ([anchor], byte) ends, so it names a text by
-//! identity, never by its place or its words. A [`RichText`]
-//! built directly reads no area, as Flutter's reads none
+//! identity, never by its place or its words. A
+//! [`RichText`](crate::RichText) reads no area, as Flutter's reads none
 //! (`flutter/flutter@3.50.1`, `packages/flutter/lib/src/widgets/text.dart`).
 //!
 //! [anchor]: SemanticsAnchor
@@ -18,6 +18,7 @@
 mod controller;
 pub(crate) mod handles;
 mod input;
+mod membership;
 mod menu;
 
 use std::cell::{Cell, RefCell};
@@ -36,7 +37,6 @@ use flui_layer::LayerLink;
 use flui_objects::{RenderParagraph, SubtreeAnchor};
 use flui_painting::styling::Color;
 use flui_painting::text_boundaries;
-use flui_painting::typography::TextLink;
 use flui_rendering::pipeline::{PipelineCell, PipelineOwner};
 use flui_scheduler::PostFrameHandle;
 use flui_semantics::{DocumentPosition, DocumentSelection, SemanticsAnchor, SemanticsRole};
@@ -51,16 +51,16 @@ pub use self::controller::{SelectError, SelectionController};
 pub use self::handles::{DotHandles, HandleInfo, HandleSide, SelectionHandles};
 use self::handles::{HandleState, Look};
 use self::input::{CaretMemory, PointerState, SelectionGestures};
+pub(super) use self::membership::SelectionMembership;
 use self::menu::AreaChain;
 use super::primary_selection::PrimarySelectionOwner;
-use super::rich_text::RichText;
 use super::selection_style::{DefaultSelectionStyle, SelectionStyle};
 use crate::anchored_box::AnchoredBox;
 use crate::interaction::Focus;
 use crate::interaction::actions::{ActionScope, EnclosingActions};
 use crate::text::{MagnifierChoice, MenuSettings, SelectionMagnifier, show_menu_action};
 use crate::{DefaultSelectionControls, Overlay, Semantics};
-use flui_view::handler::{RefCallback, ref_callback};
+use flui_view::handler::ref_callback;
 
 /// What a [`SelectionArea`] holds selected, in reading order.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -114,9 +114,9 @@ type SelectionCallback = Rc<dyn Fn(&mut EventContext<'_>, &SelectionChange)>;
 
 /// Makes the static text beneath it selectable as one document.
 ///
-/// Every [`Text`](crate::Text) and [`RichText`] beneath the
-/// area joins it, except beneath a [`SelectionContainer::disabled`]. A
-/// selection runs from one text to another in the order the published
+/// Every [`Text`](crate::Text) beneath the area joins it, except beneath a
+/// [`SelectionContainer::disabled`]; a [`RichText`](crate::RichText) stays
+/// out. A selection runs from one text to another in the order the published
 /// document reads them, and every text between its two ends is selected
 /// whole.
 ///
@@ -985,7 +985,7 @@ impl SelectionModel {
             .and_then(|pipeline| {
                 pipeline.try_with_layout(|owner| {
                     let shown = |index: usize| {
-                        paragraph_beneath(owner, &entries[index].subtree)
+                        paragraph_of(owner, &entries[index].subtree)
                             .and_then(|(_, paragraph)| shown_end(paragraph))
                     };
                     if let Some(published) = owner.semantics_owner().and_then(|semantics| {
@@ -1076,27 +1076,20 @@ impl SelectionModel {
 /// the laid-out ones.
 const UNPLACED: Rect = Rect::from_ltrb(f64::NAN, f64::NAN, f64::NAN, f64::NAN);
 
-/// The paragraph beneath `subtree` and its render node: the first render
-/// object beneath the anchor that is one; link routing may wrap it, but only
-/// in a few single-child boxes.
-fn paragraph_beneath<'a>(
+/// The paragraph of a registered text and its render node, which it
+/// publishes in `subtree` while it is mounted.
+fn paragraph_of<'a>(
     owner: &'a PipelineOwner,
     subtree: &SubtreeAnchor,
 ) -> Option<(RenderId, &'a RenderParagraph)> {
-    let tree = owner.render_tree();
-    let mut at = subtree.get()?;
-    for _ in 0..8 {
-        at = *tree.children(at).first()?;
-        if let Some(paragraph) = tree
-            .get(at)?
-            .as_box()?
-            .render_object()
-            .downcast_ref::<RenderParagraph>()
-        {
-            return Some((at, paragraph));
-        }
-    }
-    None
+    let id = subtree.get()?;
+    let paragraph = owner
+        .render_tree()
+        .get(id)?
+        .as_box()?
+        .render_object()
+        .downcast_ref::<RenderParagraph>()?;
+    Some((id, paragraph))
 }
 
 /// Where `paragraph`'s laid-out text ends: its last shown line's end, which
@@ -1113,10 +1106,10 @@ fn shown_end(paragraph: &RenderParagraph) -> Option<usize> {
         .max()
 }
 
-/// The box the paragraph beneath `subtree` lays its text out in, in the
+/// The box the paragraph published in `subtree` lays its text out in, in the
 /// render root's space; `None` before its layout.
 fn laid_out_box(owner: &PipelineOwner, subtree: &SubtreeAnchor) -> Option<Rect> {
-    let (node, paragraph) = paragraph_beneath(owner, subtree)?;
+    let (node, paragraph) = paragraph_of(owner, subtree)?;
     let painter = paragraph.painter();
     if !painter.has_layout() {
         return None;
@@ -1127,8 +1120,8 @@ fn laid_out_box(owner: &PipelineOwner, subtree: &SubtreeAnchor) -> Option<Rect> 
     rect.is_finite().then_some(rect)
 }
 
-/// Whether the text beneath `subtree` is mounted beneath an ancestor that
-/// leaves its subtree out of semantics. A text not in the render tree yet is
+/// Whether the paragraph published in `subtree` is mounted beneath an
+/// ancestor that leaves its subtree out of semantics. A text not in the render tree yet is
 /// not hidden: it reads after the laid-out ones.
 fn hidden(owner: &PipelineOwner, subtree: &SubtreeAnchor) -> bool {
     let tree = owner.render_tree();
@@ -1205,19 +1198,21 @@ impl SelectionRegistry {
         ))
     }
 }
-/// One registered text: the anchor its node declares, its plain text, the
-/// box that measures it, the part of it the selection highlights and what
+/// One registered text: the anchor its node declares, its plain text, where
+/// its paragraph is read, the part of it the selection highlights and what
 /// rebuilds it when that part changes.
 struct SelectableEntry {
     anchor: SemanticsAnchor,
-    text: RefCell<String>,
+    /// The paragraph's own flattened text, shared with it.
+    text: RefCell<Rc<str>>,
+    /// Holds the paragraph's id while it is mounted.
     subtree: SubtreeAnchor,
     highlight: RefCell<Option<Range<usize>>>,
     /// The links it publishes the selection's start and end under, for the
     /// handles, while it holds them.
     handles: Cell<HandleEnds>,
-    /// Made in `create_state`; `dispose` takes it, since the area's registry
-    /// can still hold the entry.
+    /// Made when the text joins; a text that leaves takes it, since what
+    /// reads the area can still hold the entry.
     rebuild: RefCell<Option<RebuildHandle>>,
 }
 
@@ -1342,121 +1337,5 @@ impl StatelessView for SelectionContainer {
             },
             child: self.child.clone(),
         }
-    }
-}
-
-/// A text beneath a [`SelectionArea`], registered with it while mounted.
-#[derive(Clone)]
-pub(super) struct SelectableParagraph {
-    paragraph: RichText,
-    on_link: Option<RefCallback<TextLink>>,
-    registry: Rc<SelectionRegistry>,
-    /// The colour the area highlights with.
-    color: Color,
-}
-
-impl SelectableParagraph {
-    pub(super) fn new(
-        paragraph: RichText,
-        on_link: Option<RefCallback<TextLink>>,
-        registry: Rc<SelectionRegistry>,
-        color: Color,
-    ) -> Self {
-        Self {
-            paragraph,
-            on_link,
-            registry,
-            color,
-        }
-    }
-
-    fn plain_text(&self) -> String {
-        self.paragraph.text.to_plain_text()
-    }
-}
-
-impl std::fmt::Debug for SelectableParagraph {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SelectableParagraph")
-            .field("paragraph", &self.paragraph)
-            .finish_non_exhaustive()
-    }
-}
-
-impl View for SelectableParagraph {
-    fn create_element(self: std::rc::Rc<Self>) -> ElementKind {
-        ElementKind::stateful(self)
-    }
-}
-
-impl StatefulView for SelectableParagraph {
-    type State = SelectableParagraphState;
-
-    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        SelectableParagraphState {
-            entry: Rc::new(SelectableEntry {
-                anchor: SemanticsAnchor::new(),
-                text: RefCell::new(self.plain_text()),
-                subtree: SubtreeAnchor::new(),
-                highlight: RefCell::new(None),
-                handles: Cell::new((None, None)),
-                rebuild: RefCell::new(Some(ctx.rebuild_handle())),
-            }),
-            registry: Rc::clone(&self.registry),
-        }
-    }
-}
-
-#[doc(hidden)]
-pub struct SelectableParagraphState {
-    entry: Rc<SelectableEntry>,
-    registry: Rc<SelectionRegistry>,
-}
-
-impl std::fmt::Debug for SelectableParagraphState {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SelectableParagraphState")
-            .field("text", &self.entry.text.borrow())
-            .finish_non_exhaustive()
-    }
-}
-
-impl ViewState<SelectableParagraph> for SelectableParagraphState {
-    fn init_state(&mut self, _ctx: &dyn LifecycleContext) {
-        self.registry.register(&self.entry);
-    }
-
-    fn did_update_view(&mut self, _old_view: &SelectableParagraph, new_view: &SelectableParagraph) {
-        *self.entry.text.borrow_mut() = new_view.plain_text();
-        if !Rc::ptr_eq(&self.registry, &new_view.registry) {
-            self.registry.unregister(&self.entry);
-            self.registry = Rc::clone(&new_view.registry);
-            self.registry.register(&self.entry);
-        }
-    }
-
-    fn build(&self, view: &SelectableParagraph, _ctx: &dyn BuildContext) -> impl IntoView {
-        let paragraph = RichText {
-            selectable: Some(self.entry.anchor.clone()),
-            highlight: self.entry.highlight.borrow().clone().and_then(|range| {
-                let length = self.entry.text.borrow().len();
-                let range = range.start.min(length)..range.end.min(length);
-                (!range.is_empty()).then_some(Highlight {
-                    range,
-                    color: view.color,
-                    handles: self.entry.handles.get(),
-                })
-            }),
-            ..view.paragraph.clone()
-        };
-        AnchoredBox::new(
-            self.entry.subtree.clone(),
-            paragraph.linked(view.on_link.as_ref()),
-        )
-    }
-
-    fn dispose(&mut self) {
-        self.entry.rebuild.borrow_mut().take();
-        self.registry.unregister(&self.entry);
     }
 }

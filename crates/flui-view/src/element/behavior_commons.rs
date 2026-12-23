@@ -162,16 +162,21 @@ pub(crate) fn stamp_sliver_slot(
 /// hand-rolled element that bypassed `ElementTree::insert`; test fixtures
 /// only), there is no slab id to attach the record to, so the push is
 /// skipped and a `tracing::error!` is the only signal.
-pub(crate) fn build_or_recover_begun<V, A, F>(
+///
+/// `T` is what the build answers: the one child of most behaviors, or a
+/// [`Child`](crate::Child) where there may be none. The `ErrorView` of a
+/// failed build is a child in either.
+pub(crate) fn build_or_recover_begun<V, A, F, T>(
     core: &mut ElementCore<V, A>,
     owner: &mut crate::ElementOwner<'_>,
     behavior_name: &'static str,
     build: F,
-) -> BoxedView
+) -> T
 where
     V: Clone + 'static,
     A: ElementArity,
-    F: FnOnce() -> BoxedView,
+    F: FnOnce() -> T,
+    T: From<BoxedView>,
 {
     // Only `build()` is inside the catch — see the panic-safety note.
     // The typed `impl IntoView` from `StatelessView::build` /
@@ -196,13 +201,13 @@ where
             }
             child_view
         }
-        None => recover_build(
+        None => T::from(recover_build(
             core.state(),
             owner,
             behavior_name,
             TypeId::of::<V>(),
             caught,
-        ),
+        )),
     }
 }
 
@@ -339,6 +344,21 @@ where
 {
     let child = crate::view::ChildViews::one(child_view.into_view());
     finish_child_views(core.state(), behavior_name);
+    child
+}
+
+/// [`single_child_views`] for a behavior whose build half may produce no
+/// child, a render object that takes none.
+#[must_use]
+pub(crate) fn optional_child_views(
+    core: &CoreState,
+    child: crate::Child,
+    behavior_name: &'static str,
+) -> crate::view::ChildViews {
+    let child = child
+        .into_inner()
+        .map_or_else(crate::view::ChildViews::none, crate::view::ChildViews::one);
+    finish_child_views(core, behavior_name);
     child
 }
 

@@ -2025,8 +2025,9 @@ edits but not the caller's own, and `set_value` on a text form field seen by
 
 ### A paragraph's links are focus stops of their own
 
-**Choice:** `Text` with `on_link` lays its paragraph in a `Stack` (constraints passed
-through) beside one zero-size focus stop per link. Each stop hosts a node whose rect is the
+**Choice:** `Text::on_link` makes a `LinkedText`, which lays its `Text` in a `Stack`
+(constraints passed through) beside one zero-size focus stop per link; a text without
+links stays one element. Each stop hosts a node whose rect is the
 link's glyph bounds from the committed layout, kept within the paragraph's box
 (`Focus::rect_provider`, `RenderParagraph::link_bounds`; a last line's box can end a
 rounding error past the paragraph, which would put the link in one row with whatever
@@ -2050,8 +2051,8 @@ line of the link's glyphs, so a wrapped link gets a ring per line and the letter
 uncovered. The link nodes are focusable and focused with the link, and their `Focus` action
 requests assistive focus; the stops publish no semantics of their own. A link that
 `max_lines` or an ellipsis cut takes no focus: after each layout that changes it, the
-paragraph tells a `ShownLinksListener` which links have glyphs, and the paragraph's state
-rebuilds its stops.
+paragraph tells a `ShownLinksListener` which links have glyphs, the `LinkedText`'s state
+keeps the answer in each link's slot, and rebuilds the stops when one changed.
 
 **Why:** one paragraph stop roving between its links would need to re-run outer traversal
 at its first and last link (resolution stops at the nearest `Actions`) and map entry
@@ -2063,7 +2064,7 @@ before the focused one would move the focused node to another element. **Tests:*
 `assistive_technology_focuses_a_link`, `tab_to_a_link_below_the_view_scrolls_it_into_view`,
 `a_shadowed_link_takes_no_stop_and_a_textless_label_is_still_read`,
 `select_opens_a_link_and_space_activates_nothing_around_it`,
-`a_link_the_layout_cut_takes_no_focus`,
+`a_link_the_layout_cut_takes_no_focus`, `a_link_is_a_stop_while_the_layout_shows_it`,
 `links_keep_their_focus_when_links_before_them_change`,
 `a_press_spanning_a_rebuild_opens_the_link_it_began_on`,
 `unmounting_a_linked_paragraph_releases_its_links`.
@@ -4129,27 +4130,28 @@ replacement; it does not fall through to an ancestor for an unavailable field.
 removal and nested-provider precedence. The runtime's
 `preferred_locales_select_resources_and_direction` exercises loaded resources.
 
-`Text` reads inherited text sizing and weight adjustment during its stateless build,
-as Flutter's `Text` reads `MediaQuery.textScalerOf` and `boldTextOf`
+`Text` is one element that owns its paragraph. It reads inherited text sizing and weight
+adjustment while it configures the paragraph, as Flutter's `Text` reads
+`MediaQuery.textScalerOf` and `boldTextOf` in its build
 (`flutter/flutter@3.50.1`, `packages/flutter/lib/src/widgets/text.dart:757` and
-`:729`), and passes them with its spans to `RichText`, the render view of the
-paragraph. `RichText` reads the ambient `Directionality` through
-`RenderObjectContext::depend_on` when it names no direction of its own, as Flutter's
-reads it in `createRenderObject` and `updateRenderObject` (`basic.dart:6665` and
+`:729`). It and `RichText`, the paragraph without what is around it, read the ambient
+`Directionality` through `RenderObjectContext::depend_on` where they name no direction of
+their own, as Flutter's `RichText` reads it in `createRenderObject` and
+`updateRenderObject` (`basic.dart:6665` and
 `:6687`): a direction change reconfigures the same render object
 (`a_text_run_reads_the_ambient_direction_unless_it_names_one`), and a run that names a
 direction takes no dependency (`a_named_direction_takes_no_dependency_on_the_ambient_one`). A `RichText` built
 directly reads no `MediaQuery` and lays its spans out at their authored sizes unless it
 is given a sizing, as Flutter's defaults to `TextScaler.noScaling` (`basic.dart:6535`),
-so the ambient direction is its only dependency; `Text` gives it the `MediaQuery`'s
-sizing, or leaves it to the presentation's with no `MediaQuery` above
+so the ambient direction is its only dependency; `Text` lays out at the `MediaQuery`'s
+sizing, or at the presentation's with no `MediaQuery` above
 (`media_text_scaling_changes_the_laid_out_text`,
 `the_system_text_scale_grows_each_span_once`). Native settings never enter
 `RenderObjectContext`. The paragraph update reports layout and semantics invalidation
 when sizing changes, so the same render object produces updated geometry. Weight
 changes likewise invalidate layout and semantics; EditableText forwards the same inherited adjustment to its painter.
 The common shaping policy runs after authored span inheritance (ADR-0174).
-`Text` composes this path after merging its ambient style. `MediaQueryData`
+`Text` merges its style over the ambient one first. `MediaQueryData`
 carries one validated numeric sizing policy rather than a writable scalar.
 The nearest provider replaces the outer policy, including fixed sizing;
 copying parent data preserves its policy while changing another field.

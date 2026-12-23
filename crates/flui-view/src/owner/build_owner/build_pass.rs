@@ -739,7 +739,8 @@ impl BuildOwner {
     /// Taking the element out frees the tree for a shared borrow, so its
     /// `build()` resolves inherited and ancestor lookups against the real
     /// tree (`ElementOwner::build_view`). The providers it reads are buffered
-    /// in `records`, which is left empty when the build unwinds.
+    /// in `records`, which is left empty when the build unwinds: what the
+    /// state's hooks read by then is recorded here.
     ///
     /// User `build()` is recovered one level down. The lifecycle calls
     /// reachable here (stateful hooks, `update_render_object`) catch only
@@ -815,11 +816,14 @@ impl BuildOwner {
         {
             tree.mark_render_reorder_needed_for(parent);
         }
+        *records = dep_sink.into_inner();
         let Some(views) = views else {
-            // What a build that did not finish read is dropped with the sink.
+            // The state may stay with its element, and its hooks do not run again for the next
+            // build: what they read is recorded now. What the build itself read goes.
+            records.retain(|record| record.lifecycle);
+            self.record_reads(tree, records);
             return Err(caught);
         };
-        *records = dep_sink.into_inner();
         debug_assert!(
             self.lifecycle_panic_handoff.take().is_disarmed(),
             "successful lifecycle windows must disarm their handoff immediately"

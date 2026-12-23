@@ -16,9 +16,9 @@ use flui_rendering::parent_data::BoxParentData;
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::__runtime::LifecycleHook;
 use flui_view::{
-    AnimatedView, BoxedView, BuildContext, ErrorViewBuilder, FrameworkError, GlobalKey, IntoView,
-    LifecycleContext, ParentDataView, RenderView, RenderViewState, StatefulRenderView,
-    StatefulView, StatelessView, View, ViewExt, ViewState,
+    AnimatedView, BoxedView, BuildContext, BuildContextExt, ErrorViewBuilder, FrameworkError,
+    GlobalKey, InheritedView, IntoView, LifecycleContext, ParentDataView, RenderView,
+    RenderViewState, StatefulRenderView, StatefulView, StatelessView, View, ViewExt, ViewState,
 };
 
 use crate::first_build::{BuildLog, FailsToMount, FailsToStart, PanicsWhenDropped, Row, Trees};
@@ -322,7 +322,11 @@ impl RenderViewState<HoldsWithState> for Holding {
         RenderUpdateImpact::NONE
     }
 
-    fn child(&self, _view: &HoldsWithState, _ctx: &dyn BuildContext) -> impl IntoView {
+    fn child(
+        &self,
+        _view: &HoldsWithState,
+        _ctx: &dyn BuildContext,
+    ) -> impl Into<flui_view::Child> {
         Row::default()
     }
 }
@@ -802,6 +806,161 @@ fn a_render_object_without_its_parent_data_is_created_again() {
         held.set(0);
         is_created_again(child, &held);
     }
+}
+
+/// Publishes a number to the subtree of `child`.
+#[derive(Clone)]
+struct Shade {
+    value: u32,
+    child: BoxedView,
+}
+
+impl InheritedView for Shade {
+    type Data = u32;
+
+    fn data(&self) -> &u32 {
+        &self.value
+    }
+
+    fn child(&self) -> &BoxedView {
+        &self.child
+    }
+
+    fn update_should_notify(&self, old: &Self) -> bool {
+        self.value != old.value
+    }
+}
+
+impl View for Shade {
+    fn create_element(self: Rc<Self>) -> flui_view::element::ElementKind {
+        flui_view::element::ElementKind::inherited(self)
+    }
+}
+
+/// What a [`Following`] does with the [`Shade`] above it as it starts.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Start {
+    Reads,
+    /// Fails after the read.
+    FailsOver,
+    Ignores,
+}
+
+/// A render object whose state reads the [`Shade`] above it as it starts, and nowhere else.
+#[derive(Clone)]
+struct FollowsShade {
+    start: Rc<Cell<Start>>,
+    /// How many states started, and how many changes one was told of.
+    started: Rc<Cell<usize>>,
+    told: Rc<Cell<usize>>,
+}
+
+impl FollowsShade {
+    fn new(start: Start) -> Self {
+        Self {
+            start: Rc::new(Cell::new(start)),
+            started: Rc::default(),
+            told: Rc::default(),
+        }
+    }
+}
+
+/// The state of a [`FollowsShade`].
+struct Following(FollowsShade);
+
+impl StatefulRenderView for FollowsShade {
+    type Protocol = BoxProtocol;
+    type RenderObject = RenderSizedBox;
+    type State = Following;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Following {
+        Following(self.clone())
+    }
+
+    fn create_render_object(
+        &self,
+        _state: &Following,
+        _ctx: &flui_view::RenderObjectContext<'_>,
+    ) -> RenderSizedBox {
+        RenderSizedBox::shrink()
+    }
+}
+
+impl RenderViewState<FollowsShade> for Following {
+    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
+        let start = self.0.start.get();
+        if start != Start::Ignores {
+            assert!(ctx.depend_on::<Shade, _>(|_| ()).is_some());
+        }
+        assert!(start != Start::FailsOver, "the state cannot start");
+        self.0.started.set(self.0.started.get() + 1);
+    }
+
+    fn did_change_dependencies(&mut self, _ctx: &dyn LifecycleContext) {
+        self.0.told.set(self.0.told.get() + 1);
+    }
+
+    fn update_render_object(
+        &self,
+        _view: &FollowsShade,
+        _ctx: &flui_view::RenderObjectContext<'_>,
+        _render_object: &mut RenderSizedBox,
+    ) -> RenderUpdateImpact {
+        RenderUpdateImpact::NONE
+    }
+}
+
+flui_view::impl_stateful_render_view!(FollowsShade);
+
+/// A state that started in a build that did not finish stays, and is told when what it read as it
+/// started changes: the builds that follow do not start it again.
+#[test]
+fn a_state_whose_first_build_failed_follows_what_it_read_as_it_started() {
+    let fails = Rc::new(Cell::new(true));
+    let follows = FollowsShade::new(Start::Reads);
+    let placed = Placed {
+        fails: Rc::clone(&fails),
+        child: follows.clone().boxed(),
+    }
+    .boxed();
+    let shaded = |value| {
+        let child = placed.clone();
+        vec![Shade { value, child }.boxed()]
+    };
+    let mut trees = Trees::new();
+    trees.declare(shaded(1));
+    assert_eq!(failure(&mut trees), "the parent data cannot be made");
+    fails.set(false);
+    trees.build();
+    assert_eq!((follows.started.get(), follows.told.get()), (1, 0));
+
+    trees.declare(shaded(2));
+    trees.build();
+
+    assert_eq!((follows.started.get(), follows.told.get()), (1, 1));
+}
+
+/// What a state read before it failed to start goes with it: the state that starts in its place is
+/// not told of a change to a value it never read.
+#[test]
+fn a_state_that_failed_to_start_leaves_none_of_its_reads_to_the_next() {
+    let follows = FollowsShade::new(Start::FailsOver);
+    let shaded = |value| {
+        let child = follows.clone().boxed();
+        vec![Shade { value, child }.boxed()]
+    };
+    let mut trees = Trees::new();
+    trees.owner.capabilities_mut().error_view_builder = Some(no_error_view);
+    trees.declare(shaded(1));
+    assert_eq!(failure(&mut trees), "the error view cannot be made");
+    follows.start.set(Start::Ignores);
+    trees.build();
+    assert_eq!((follows.started.get(), follows.told.get()), (1, 0));
+
+    trees.declare(shaded(2));
+    trees.build();
+
+    assert_eq!((follows.started.get(), follows.told.get()), (1, 0));
 }
 
 /// Fails to give `child` its parent data twice, and gives it the third time. `held` is how many

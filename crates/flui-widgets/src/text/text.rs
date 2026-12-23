@@ -1,24 +1,31 @@
-//! [`Text`] — displays a run of text in the style around it.
+//! [`Text`]: displays a run of text in the style around it.
 
 use std::rc::Rc;
 use std::sync::Arc;
 
 use flui_foundation::{CreationSite, TextDirection};
+use flui_objects::{RenderParagraph, SubtreeAnchor, TextLinkFocus};
 use flui_painting::typography::{InlineSpan, TextAlign, TextLink, TextSpan, TextStyle};
-use flui_view::environment::MediaQuery;
+use flui_rendering::RenderUpdateImpact;
+use flui_rendering::protocol::BoxProtocol;
+use flui_view::environment::{MediaQuery, MediaQueryData};
 use flui_view::prelude::*;
-use flui_view::{EventContext, EventOutcome};
+use flui_view::{
+    EventContext, EventOutcome, LifecycleContext, RenderObjectContext, RenderView, RenderViewState,
+    StatefulRenderView, impl_stateful_render_view,
+};
 
 use super::default_text_style::DefaultTextStyle;
+use super::linked_text::{LinkRouting, LinkedText};
 use super::rich_text::RichText;
-use super::selection_area::{SelectableParagraph, SelectionScope};
-use flui_view::handler::{RefCallback, ref_callback};
+use super::selection_area::SelectionMembership;
+use flui_view::handler::ref_callback;
 
 /// Displays a string, or a tree of styled spans, in the style around it.
 ///
 /// The widget an application writes for text, as Flutter's `Text` is
 /// (`flutter/flutter@3.50.1`, `packages/flutter/lib/src/widgets/text.dart:723`).
-/// It reads what is around it and builds a [`RichText`] from it:
+/// It is one element that owns its paragraph, and reads what is around it:
 ///
 /// - the ambient [`DefaultTextStyle`], merged under its own style, and that
 ///   style's alignment and line cap where it sets none;
@@ -29,20 +36,19 @@ use flui_view::handler::{RefCallback, ref_callback};
 ///   (`text.dart:752`).
 ///
 /// [`Text::rich`] displays a span tree, each span with its own style, under
-/// the ambient one.
+/// the ambient one. A [`RichText`] reads none of these.
 ///
 /// # Links
 ///
 /// A span made a link with
 /// [`TextSpan::with_link`](flui_painting::typography::TextSpan::with_link)
-/// does something only through [`on_link`](Self::on_link): a tap on the
-/// link's glyphs, or assistive technology activating the link, calls it with
-/// the span's [`TextLink`]. While it is set, the pointer over a link is a
-/// pointing hand, each link is an accessible link node, and each link is a
-/// focus stop: Tab reaches it in reading order, Enter or Select opens it
-/// ([`ActivateLinkIntent`](crate::ActivateLinkIntent)), and a
-/// [`FocusRing`](crate::FocusRing)-styled ring outlines each line of its
-/// glyphs while the focus is visible. Without it, links are plain text.
+/// does something only through [`on_link`](Self::on_link), which makes the
+/// text a [`LinkedText`]. Without it, links are plain text.
+///
+/// The two are different views, so a text that gains a handler or loses it is
+/// mounted anew: what a selection covered of it is let go, and the focus on a
+/// link too. A text whose links open only at times keeps one handler that does
+/// nothing at the others.
 ///
 /// # Examples
 ///
@@ -65,18 +71,27 @@ use flui_view::handler::{RefCallback, ref_callback};
 /// # Rebuilds
 ///
 /// A text equal to the one its element shows is not built again with its parent (ADR-0412). A span
-/// tree is compared span by span and an `on_link` handler by instance, so a text given a new closure
-/// each time is built each time.
-#[derive(Clone, StatelessView)]
+/// tree is compared span by span, and the handler of a [`LinkedText`] by instance, so one given a
+/// new closure each time is built each time.
+#[derive(Clone)]
 pub struct Text {
     content: Content,
     style: Option<TextStyle>,
     align: Option<TextAlign>,
     direction: Option<TextDirection>,
     max_lines: Option<u32>,
-    on_link: Option<RefCallback<TextLink>>,
-    #[view(site)]
+    links: Option<Rc<ReachedLinks>>,
     site: CreationSite,
+}
+
+/// How the links of a [`LinkedText`]'s paragraph are reached.
+pub(super) struct ReachedLinks {
+    pub(super) routing: LinkRouting,
+    /// The link holding the primary keyboard focus.
+    pub(super) focus: Option<TextLinkFocus>,
+    /// Where the paragraph publishes its id, for the links' focus stops to
+    /// measure their glyphs by.
+    pub(super) anchor: SubtreeAnchor,
 }
 
 /// What a [`Text`] displays.
@@ -96,7 +111,7 @@ impl std::fmt::Debug for Text {
             .field("align", &self.align)
             .field("direction", &self.direction)
             .field("max_lines", &self.max_lines)
-            .field("on_link", &self.on_link.is_some())
+            .field("links", &self.links.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -125,7 +140,7 @@ impl Text {
             align: None,
             direction: None,
             max_lines: None,
-            on_link: None,
+            links: None,
             site: CreationSite::here(),
         }
     }
@@ -162,18 +177,44 @@ impl Text {
         self
     }
 
-    /// Call `handler` with a link's [`TextLink`] when a tap or assistive
-    /// technology activates that link. It receives the activation's
+    /// Call `handler` with a link's [`TextLink`] when a tap, a key or
+    /// assistive technology activates that link. It receives the activation's
     /// [`EventContext`], so it writes signals as any event callback does.
+    ///
+    /// The [`LinkedText`] this makes displays the text as it is configured
+    /// here, so `on_link` comes last.
     #[must_use]
     #[track_caller]
-    pub fn on_link<F, R>(mut self, handler: F) -> Self
+    pub fn on_link<F, R>(self, handler: F) -> LinkedText
     where
         F: Fn(&mut EventContext<'_>, &TextLink) -> R + 'static,
         R: EventOutcome,
     {
-        self.on_link = Some(ref_callback(handler));
-        self
+        LinkedText::new(self, ref_callback(handler))
+    }
+
+    /// This text, with its links reached through `links`.
+    pub(super) fn reached(&self, links: ReachedLinks) -> Self {
+        Self {
+            links: Some(Rc::new(links)),
+            ..self.clone()
+        }
+    }
+
+    pub(super) fn site(&self) -> CreationSite {
+        self.site
+    }
+
+    /// The links of its spans, in text order.
+    pub(super) fn links(&self) -> Vec<TextLink> {
+        match &self.content {
+            Content::Plain(_) => Vec::new(),
+            Content::Rich(span) => InlineSpan::Text(Arc::clone(span))
+                .links()
+                .into_iter()
+                .cloned()
+                .collect(),
+        }
     }
 
     /// The span the paragraph displays: the content under `style`. An
@@ -191,9 +232,8 @@ impl Text {
     }
 }
 
-/// Two texts are equal when they show the same thing and answer a link with the same handler: one
-/// allocation, since a handler runs on a tap and never in a build. Where each was created is not
-/// compared, since an element keeps the place of the view that mounted it.
+/// Two texts are equal when they show the same thing, and reach the links of it the same way. Where
+/// each was created is not compared, since an element keeps the place of the view that mounted it.
 impl PartialEq for Text {
     fn eq(&self, other: &Self) -> bool {
         self.content == other.content
@@ -201,19 +241,29 @@ impl PartialEq for Text {
             && self.align == other.align
             && self.direction == other.direction
             && self.max_lines == other.max_lines
-            && match (&self.on_link, &other.on_link) {
-                (Some(handler), Some(others)) => Rc::ptr_eq(handler, others),
+            && match (&self.links, &other.links) {
+                (Some(links), Some(others)) => Rc::ptr_eq(links, others),
                 (None, None) => true,
                 _ => false,
             }
     }
 }
 
-impl StatelessView for Text {
-    fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
+impl Text {
+    /// The paragraph this text is in the style and at the sizes around `ctx`.
+    fn paragraph(&self, ctx: &RenderObjectContext<'_>) -> RichText {
         // No scope above behaves as an empty style with no alignment or cap.
         let (ambient_style, ambient_align, ambient_max_lines) = ctx
             .depend_on::<DefaultTextStyle, _>(DefaultTextStyle::ambient)
+            .unwrap_or_default();
+        let (sizing, weight) = ctx
+            .depend_on_field::<MediaQuery, _>(
+                MediaQueryData::FIELD_TEXT_SIZING | MediaQueryData::FIELD_FONT_WEIGHT_ADJUSTMENT,
+                |media| {
+                    let data = media.data();
+                    (Some(data.text_sizing.clone()), data.font_weight_adjustment)
+                },
+            )
             .unwrap_or_default();
 
         // `TextStyle` has no `inherit` flag, so the merge is unconditional (all
@@ -222,22 +272,143 @@ impl StatelessView for Text {
             Some(own) => ambient_style.merge(own),
             None => ambient_style,
         };
-        let mut paragraph = RichText::new(self.span(style))
-            .align(self.align.or(ambient_align).unwrap_or(TextAlign::Start))
-            .with_text_sizing(MediaQuery::text_sizing_of(ctx))
-            .font_weight_adjustment(MediaQuery::font_weight_adjustment_of(ctx).unwrap_or(0));
-        if let Some(direction) = self.direction {
-            paragraph = paragraph.direction(direction);
+        RichText {
+            text: self.span(style),
+            align: self.align.or(ambient_align).unwrap_or(TextAlign::Start),
+            direction: self.direction,
+            max_lines: self.max_lines.or(ambient_max_lines),
+            text_sizing: sizing,
+            font_weight_adjustment: weight,
+            site: self.site,
         }
-        if let Some(max_lines) = self.max_lines.or(ambient_max_lines) {
-            paragraph = paragraph.max_lines(max_lines);
-        }
-        // Inside a selection area the text registers itself, which takes a
-        // mounted state of its own.
-        if let Some((registry, color)) = SelectionScope::registry_of(ctx) {
-            return SelectableParagraph::new(paragraph, self.on_link.clone(), registry, color)
-                .boxed();
-        }
-        paragraph.linked(self.on_link.as_ref())
+    }
+
+    /// Configures what a [`RichText`]'s paragraph has none of: the links that
+    /// are reached and the selection of the area around the text.
+    fn configure(
+        &self,
+        state: &TextState,
+        ctx: &RenderObjectContext<'_>,
+        paragraph: &mut RenderParagraph,
+    ) -> RenderUpdateImpact {
+        let links = self.links.as_deref();
+        let routing = links.map(|links| &links.routing);
+        let routes = LinkRouting::sync(routing, ctx, paragraph.link_routes());
+        paragraph.set_shown_links_listener(
+            routing.map(|routing| routing.shown_links_listener().clone()),
+        );
+        paragraph.set_anchor(state.anchor());
+        let impact = paragraph.set_link_routes(routes)
+            | paragraph.set_link_focus(links.and_then(|links| links.focus));
+        let Some(selection) = &state.selection else {
+            return impact
+                | paragraph.set_selectable(None)
+                | paragraph.set_selection(None)
+                | paragraph.set_selection_handles(None, None);
+        };
+        selection.set_text(paragraph.plain_text());
+        let highlight = selection.highlight();
+        let (start, end) = highlight
+            .as_ref()
+            .map_or((None, None), |shown| shown.handles);
+        impact
+            | paragraph.set_selectable(Some(selection.anchor().clone()))
+            | highlight
+                .as_ref()
+                .map_or(RenderUpdateImpact::NONE, |shown| {
+                    paragraph.set_selection_color(shown.color)
+                })
+            | paragraph.set_selection(highlight.map(|shown| shown.range))
+            | paragraph.set_selection_handles(start, end)
     }
 }
+
+/// What a mounted [`Text`] keeps: its place in the selection area around it.
+#[doc(hidden)]
+pub struct TextState {
+    /// Where the links' owner reads the paragraph's id, when the text is a
+    /// [`LinkedText`]'s.
+    links_anchor: Option<SubtreeAnchor>,
+    selection: Option<SelectionMembership>,
+}
+
+impl std::fmt::Debug for TextState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TextState")
+            .field("selectable", &self.selection.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl TextState {
+    /// Where the paragraph publishes its id: one anchor serves the links and
+    /// the selection area, and a text with neither publishes nowhere.
+    fn anchor(&self) -> Option<SubtreeAnchor> {
+        self.links_anchor.clone().or_else(|| {
+            self.selection
+                .as_ref()
+                .map(|selection| selection.subtree().clone())
+        })
+    }
+}
+
+impl StatefulRenderView for Text {
+    type Protocol = BoxProtocol;
+    type RenderObject = RenderParagraph;
+    type State = TextState;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> TextState {
+        TextState {
+            links_anchor: self.links.as_ref().map(|links| links.anchor.clone()),
+            selection: None,
+        }
+    }
+
+    fn create_render_object(
+        &self,
+        state: &TextState,
+        ctx: &RenderObjectContext<'_>,
+    ) -> RenderParagraph {
+        let mut paragraph = self.paragraph(ctx).create_render_object(ctx);
+        let _: RenderUpdateImpact = self.configure(state, ctx, &mut paragraph);
+        paragraph
+    }
+
+    fn did_unmount_render_object(
+        &self,
+        ctx: &RenderObjectContext<'_>,
+        paragraph: &mut RenderParagraph,
+    ) {
+        let routing = self.links.as_deref().map(|links| &links.routing);
+        LinkRouting::release(routing, ctx, paragraph.link_routes());
+        let _: RenderUpdateImpact = paragraph.set_link_routes(Vec::new());
+    }
+}
+
+impl RenderViewState<Text> for TextState {
+    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
+        SelectionMembership::follow(&mut self.selection, self.links_anchor.as_ref(), ctx);
+    }
+
+    fn did_change_dependencies(&mut self, ctx: &dyn LifecycleContext) {
+        SelectionMembership::follow(&mut self.selection, self.links_anchor.as_ref(), ctx);
+    }
+
+    fn update_render_object(
+        &self,
+        view: &Text,
+        ctx: &RenderObjectContext<'_>,
+        paragraph: &mut RenderParagraph,
+    ) -> RenderUpdateImpact {
+        view.paragraph(ctx).update_render_object(ctx, paragraph)
+            | view.configure(self, ctx, paragraph)
+    }
+
+    fn dispose(&mut self) {
+        if let Some(selection) = self.selection.take() {
+            selection.leave();
+        }
+    }
+}
+
+impl_stateful_render_view!(Text, site = site, compared);

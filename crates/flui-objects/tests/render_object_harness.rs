@@ -1791,26 +1791,56 @@ fn harness_interactive_preserves_child_baselines() {
     );
 }
 
-/// The control publishes the id the pipeline knows it by into its anchor,
-/// which is how its owner measures it; without an anchor it publishes nowhere.
-fn harness_interactive_publishes_its_identity_into_its_anchor() {
-    let anchor = SubtreeAnchor::new();
-    let mut interactive =
-        RenderInteractive::new(RenderListener::new(None, HitTestBehavior::Opaque));
-    interactive.set_anchor(Some(anchor.clone()));
-    assert_eq!(anchor.get(), None, "nothing is named before mount");
+/// `object` names itself, by the id the pipeline knows it by, in the anchor
+/// `set_anchor` gives it: from its mount on, no longer in an anchor another one
+/// replaced, and in none once it is removed.
+#[track_caller]
+fn publishes_its_identity_while_mounted<T: RenderBox>(
+    mut object: T,
+    set_anchor: fn(&mut T, Option<SubtreeAnchor>),
+) {
+    use flui_rendering::RenderUpdateImpact;
+    use flui_rendering::pipeline::PipelineOwner;
+    use flui_rendering::protocol::BoxProtocol;
 
-    let run = RenderTester::mount(
-        box_node(interactive)
-            .label("interactive")
-            .child(box_node(RenderColoredBox::red(40.0, 24.0))),
-    )
-    .with_constraints(loose(200.0))
-    .run_layout();
-    assert_eq!(
-        anchor.get(),
-        Some(run.id("interactive")),
-        "the published id is the control's own RenderId"
+    let (first, second) = (SubtreeAnchor::new(), SubtreeAnchor::new());
+    set_anchor(&mut object, Some(first.clone()));
+    assert_eq!(first.get(), None, "nothing is named before mount");
+
+    let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+    let id = owner.insert::<BoxProtocol>(Box::new(object));
+    assert_eq!(first.get(), Some(id));
+
+    let give = |owner: &mut PipelineOwner, anchor: Option<&SubtreeAnchor>| {
+        update_render_object::<T>(owner, id, |object| {
+            set_anchor(object, anchor.cloned());
+            RenderUpdateImpact::NONE
+        });
+    };
+    give(&mut owner, Some(&second));
+    assert_eq!((first.get(), second.get()), (None, Some(id)));
+    give(&mut owner, None);
+    assert_eq!((first.get(), second.get()), (None, None));
+
+    give(&mut owner, Some(&first));
+    owner.remove_render_object(id);
+    assert_eq!(first.get(), None, "a removed object is named nowhere");
+}
+
+/// The control's owner measures it through its anchor.
+fn harness_interactive_publishes_its_identity_into_its_anchor() {
+    publishes_its_identity_while_mounted(
+        RenderInteractive::new(RenderListener::new(None, HitTestBehavior::Opaque)),
+        RenderInteractive::set_anchor,
+    );
+}
+
+/// A selection area and a text's links read the glyphs through the paragraph's
+/// anchor.
+fn harness_paragraph_publishes_its_identity_into_its_anchor() {
+    publishes_its_identity_while_mounted(
+        RenderParagraph::new(TextSpan::new("named"), TextDirection::Ltr),
+        RenderParagraph::set_anchor,
     );
 }
 
@@ -2409,6 +2439,53 @@ fn harness_paragraph_cuts_its_runs_at_a_renamed_span() {
             .collect();
         assert_eq!(bytes, [0..4, 4..7], "{before:?}");
     }
+}
+
+/// A paragraph tells its shown-links listener which of its links have glyphs whenever the
+/// links change, where no glyph moves too: another target in the same place, or the same
+/// target on other words. An equal text tells nothing.
+fn harness_paragraph_tells_which_links_show_whenever_its_links_change() {
+    use flui_objects::ShownLinksListener;
+
+    // The first word fits the line, and the last one is cut.
+    let text = |first: Option<&'static str>, last: Option<&'static str>| {
+        let word = |word: &'static str, link: Option<&'static str>| match link {
+            Some(link) => TextSpan::new(word).with_link(link),
+            None => TextSpan::new(word),
+        };
+        TextSpan::new("")
+            .with_child(word("first", first))
+            .with_child(TextSpan::new(
+                " and words that fill the only line there is ",
+            ))
+            .with_child(word("last", last))
+    };
+    let heard = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let listener = {
+        let heard = std::rc::Rc::clone(&heard);
+        ShownLinksListener::new(move |shown| heard.borrow_mut().push(shown.to_vec()))
+    };
+    let paragraph = RenderParagraph::new(text(Some("a"), Some("b")), TextDirection::Ltr)
+        .with_max_lines(Some(1))
+        .with_shown_links_listener(listener);
+    let mut run = RenderTester::mount(box_node(paragraph).label("paragraph"))
+        .with_constraints(loose(100.0))
+        .run_frame();
+    let id = run.id("paragraph");
+    let mut hears = |first, last| {
+        heard.borrow_mut().clear();
+        update_render_object::<RenderParagraph>(run.owner_mut(), id, |paragraph| {
+            paragraph.set_text(text(first, last))
+        });
+        run.pump();
+        heard.borrow().clone()
+    };
+
+    let silent: [Vec<bool>; 0] = [];
+    assert_eq!(hears(Some("a"), Some("b")), silent, "the same links");
+    assert_eq!(hears(Some("a"), Some("c")), [[true, false]], "a new target");
+    assert_eq!(hears(Some("a"), None), [[true]], "a link less");
+    assert_eq!(hears(None, Some("a")), [[false]], "the link on other words");
 }
 
 /// A paragraph's selection paints one box per selected line, behind the
@@ -17010,6 +17087,10 @@ fn family_text_and_image() {
                 harness_paragraph_cuts_its_runs_at_a_renamed_span,
             ),
             (
+                "paragraph_tells_which_links_show_whenever_its_links_change",
+                harness_paragraph_tells_which_links_show_whenever_its_links_change,
+            ),
+            (
                 "paragraph_paints_its_selection_behind_the_glyphs",
                 harness_paragraph_paints_its_selection_behind_the_glyphs,
             ),
@@ -17589,6 +17670,10 @@ fn family_pointer() {
             (
                 "interactive_publishes_its_identity_into_its_anchor",
                 harness_interactive_publishes_its_identity_into_its_anchor,
+            ),
+            (
+                "paragraph_publishes_its_identity_into_its_anchor",
+                harness_paragraph_publishes_its_identity_into_its_anchor,
             ),
             (
                 "listener_passes_layout_through_and_attaches_handler",

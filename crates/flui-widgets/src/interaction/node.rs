@@ -1270,7 +1270,11 @@ impl RenderViewState<InteractiveNode> for InteractiveNodeState {
         }
     }
 
-    fn child(&self, view: &InteractiveNode, _ctx: &dyn BuildContext) -> impl IntoView {
+    fn child(
+        &self,
+        view: &InteractiveNode,
+        _ctx: &dyn BuildContext,
+    ) -> impl Into<flui_view::Child> {
         view.child.clone()
     }
 

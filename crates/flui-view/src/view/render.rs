@@ -8,10 +8,10 @@ use std::any::TypeId;
 
 use flui_foundation::ElementId;
 
-use crate::context::DependentRecord;
+use crate::InheritedView;
+use crate::context::{DependentRecord, read_inherited};
 use crate::reactive::{Reactive, WriterSource};
-use crate::tree::{ElementNode, ElementTree};
-use crate::{ElementBase, InheritedView};
+use crate::tree::ElementTree;
 
 /// Owner-runtime capabilities available while a [`RenderView`] creates or
 /// updates its render object.
@@ -131,32 +131,35 @@ impl<'a> RenderObjectContext<'a> {
     /// the build before, so a provider this element stopped reading stops
     /// rebuilding it.
     pub fn depend_on<I: InheritedView, R>(&self, f: impl FnOnce(&I) -> R) -> Option<R> {
-        let tree = self.tree?;
-        let element_id = self.element_id?;
-        let provider_id = tree.enclosing_provider(element_id, TypeId::of::<I>());
-        // Buffer the dependent before invoking the callback, mirroring
-        // `BuildContext::depend_on_inherited`: the tree is read-only here, so the
-        // write is deferred to the `build_scope` drain. A missed provider records
-        // the miss, so a later mount reschedules this element.
-        if let Some(sink) = self.dep_sink {
-            sink.borrow_mut().push(DependentRecord {
-                provider: provider_id,
-                dependent: element_id,
-                depth: self.depth,
-                mask: crate::view::FieldSet::ALL,
-                lifecycle: false,
-            });
-        }
-        let provider_id = provider_id?;
-        let accessor = tree
-            .get(provider_id)
-            .and_then(ElementNode::element_opt)
-            .and_then(ElementBase::as_inherited)?;
-        let data = accessor
-            .provided(TypeId::of::<I>())?
-            .value
-            .downcast_ref::<I>()?;
-        Some(f(data))
+        self.depend_on_set(crate::view::FieldSet::ALL, f)
+    }
+
+    /// [`depend_on`](Self::depend_on) at field granularity, as
+    /// [`BuildContextExt::depend_on_field`](crate::BuildContextExt::depend_on_field)
+    /// is: the element rebuilds only when a field in `mask` changes. An empty
+    /// mask depends on the whole provider.
+    pub fn depend_on_field<I: InheritedView, R>(
+        &self,
+        mask: crate::view::FieldMask<I::Data>,
+        f: impl FnOnce(&I) -> R,
+    ) -> Option<R> {
+        self.depend_on_set(mask.followed(), f)
+    }
+
+    fn depend_on_set<I: InheritedView, R>(
+        &self,
+        mask: crate::view::FieldSet,
+        f: impl FnOnce(&I) -> R,
+    ) -> Option<R> {
+        let value = read_inherited(
+            self.tree?,
+            self.element_id?,
+            self.depth,
+            self.dep_sink?,
+            TypeId::of::<I>(),
+            mask,
+        )?;
+        value.downcast_ref::<I>().map(f)
     }
 
     /// The writer source of the owner the render object is mounted under, for

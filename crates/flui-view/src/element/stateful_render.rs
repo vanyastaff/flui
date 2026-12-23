@@ -9,14 +9,15 @@ use super::{
         ElementBehavior, armed_state_hook, contained_state_hook, first_state, make_build_ctx,
         publish_provided,
     },
-    behavior_commons::{build_or_recover_begun, should_build_with_trace, single_child_views},
+    behavior_commons::{build_or_recover_begun, optional_child_views, should_build_with_trace},
     generic::ElementCore,
     provided::Publication,
     render_custody,
 };
 use crate::{
+    Child,
     owner::LifecycleHook,
-    view::{BoxedView, IntoView, RenderViewState, StatefulRenderView},
+    view::{RenderViewState, StatefulRenderView},
 };
 
 /// Behavior of a [`StatefulRenderView`] element.
@@ -174,11 +175,11 @@ where
         publish_provided(&mut self.publication, core, owner, |values| {
             state.provide(&view, ctx, values);
         });
-        let child_view = build_or_recover_begun(core, owner, "StatefulRenderElement", move || {
-            let opaque = state.child(&view, ctx);
-            BoxedView::new(IntoView::into_view(opaque))
+        let child = build_or_recover_begun(core, owner, "StatefulRenderElement", move || {
+            let child: Child = state.child(&view, ctx).into();
+            child
         });
-        single_child_views(core, child_view, "StatefulRenderBehavior")
+        optional_child_views(core.state(), child, "StatefulRenderBehavior")
     }
 
     /// Releases the published values, disposes an initialized state, then

@@ -11,10 +11,12 @@ use flui_objects::RenderSizedBox;
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::__runtime::{BuildOwner, ElementTree, LifecycleHook};
 use flui_view::{
-    BoxedView, BuildContext, BuildContextExt, GlobalKey, InheritedView, IntoView, LifecycleContext,
-    Provided, ProvidedValue, RebuildReason, RenderView, Signal, SignalWriteExt, StatefulView,
-    StatelessView, View, ViewExt, ViewState,
+    BoxedView, BuildContext, BuildContextExt, FieldMask, GlobalKey, InheritedView, IntoView,
+    LifecycleContext, Provided, ProvidedValue, RebuildReason, RenderView, Signal, SignalWriteExt,
+    StatefulView, StatelessView, View, ViewExt, ViewState,
 };
+
+use crate::first_build::Trees;
 
 // ============================================================================
 // Values
@@ -1154,4 +1156,136 @@ pub(crate) fn a_failure_after_provide_ends_the_build_phase() {
     writer
         .write(|ctx| signal.set(ctx, 1))
         .expect("no build is in progress");
+}
+
+// ============================================================================
+// A type published both ways
+// ============================================================================
+
+#[derive(Clone, Debug, PartialEq)]
+struct Pair {
+    first: u32,
+    second: u32,
+}
+
+impl Pair {
+    const FIELD_SECOND: FieldMask<Self> = FieldMask::bit(1);
+}
+
+/// An inherited view that a view may also publish as a value.
+#[derive(Clone)]
+struct Paired {
+    pair: Pair,
+    child: BoxedView,
+}
+
+impl InheritedView for Paired {
+    type Data = Pair;
+
+    fn data(&self) -> &Pair {
+        &self.pair
+    }
+
+    fn child(&self) -> &BoxedView {
+        &self.child
+    }
+
+    fn update_should_notify(&self, old: &Self) -> bool {
+        self.pair != old.pair
+    }
+}
+
+impl View for Paired {
+    fn create_element(self: Rc<Self>) -> flui_view::element::ElementKind {
+        flui_view::element::ElementKind::inherited(self)
+    }
+}
+
+impl ProvidedValue for Paired {
+    fn update_should_notify(&self, old: &Self) -> bool {
+        self.pair != old.pair
+    }
+}
+
+/// Publishes a [`Paired`] as a value instead of mounting it.
+#[derive(Clone)]
+struct PublishesPaired(Paired);
+
+impl StatelessView for PublishesPaired {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        self.0.child.clone()
+    }
+
+    fn provide(&self, _ctx: &dyn BuildContext, values: &mut Provided<'_>) {
+        values.value(self.0.clone());
+    }
+}
+
+impl View for PublishesPaired {
+    fn create_element(self: Rc<Self>) -> flui_view::element::ElementKind {
+        flui_view::element::ElementKind::stateless(self)
+    }
+}
+
+/// A render view that reads the second field of the [`Paired`] above it.
+#[derive(Clone)]
+struct ReadsSecond(Rc<Cell<Option<u32>>>);
+
+impl ReadsSecond {
+    fn read(&self, ctx: &flui_view::RenderObjectContext<'_>) {
+        self.0
+            .set(ctx.depend_on_field::<Paired, _>(Pair::FIELD_SECOND, |paired| paired.pair.second));
+    }
+}
+
+impl RenderView for ReadsSecond {
+    type Protocol = BoxProtocol;
+    type RenderObject = RenderSizedBox;
+
+    fn create_render_object(&self, ctx: &flui_view::RenderObjectContext<'_>) -> Self::RenderObject {
+        self.read(ctx);
+        RenderSizedBox::shrink()
+    }
+
+    fn update_render_object(
+        &self,
+        ctx: &flui_view::RenderObjectContext<'_>,
+        _render_object: &mut Self::RenderObject,
+    ) -> flui_rendering::RenderUpdateImpact {
+        self.read(ctx);
+        flui_rendering::RenderUpdateImpact::NONE
+    }
+}
+
+impl View for ReadsSecond {
+    fn create_element(self: Rc<Self>) -> flui_view::element::ElementKind {
+        flui_view::element::ElementKind::render_variable(self)
+    }
+}
+
+/// A render view that names a field of what it reads is updated when that field changes, whether
+/// the type stands above it as an inherited view or as a published value.
+#[test]
+fn a_render_view_that_reads_one_field_follows_a_published_value() {
+    let kinds: [fn(Paired) -> BoxedView; 2] =
+        [ViewExt::boxed, |paired| PublishesPaired(paired).boxed()];
+    for provider in kinds {
+        let seen = Rc::new(Cell::new(None));
+        let child = ReadsSecond(Rc::clone(&seen)).boxed();
+        let paired = |second| {
+            provider(Paired {
+                pair: Pair { first: 0, second },
+                child: child.clone(),
+            })
+        };
+        let mut trees = Trees::new();
+        trees.declare(vec![paired(1)]);
+        trees.build();
+        assert_eq!(seen.get(), Some(1));
+
+        trees.declare(vec![paired(2)]);
+        trees.build();
+
+        assert_eq!(seen.get(), Some(2));
+    }
 }

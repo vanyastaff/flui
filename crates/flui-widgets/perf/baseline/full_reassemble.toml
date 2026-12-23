@@ -3,13 +3,13 @@
 # counts, not timings.
 
 [full_reassemble]
-allocated_bytes = 240166
-allocations = 643
-builds_run = 277
+allocated_bytes = 239846
+allocations = 642
+builds_run = 276
 damage_full = 0
 damage_rects = 0
 elements_mounted = 0
-elements_rebuilt = 151
+elements_rebuilt = 150
 elements_unmounted = 0
 frames_produced = 1
 hit_test_nodes_visited = 0

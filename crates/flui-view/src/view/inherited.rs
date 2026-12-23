@@ -174,6 +174,21 @@ impl<D> FieldMask<D> {
     pub(crate) const fn erase(self) -> FieldSet {
         self.set
     }
+
+    /// The fields a dependency read through this mask follows. An empty mask
+    /// follows them all: a read that names no field would never rebuild its
+    /// reader, and every public read is a dependency.
+    pub(crate) fn followed(self) -> FieldSet {
+        if self.is_empty() {
+            tracing::debug!(
+                target: "flui.signals",
+                data = std::any::type_name::<D>(),
+                "a read with an empty mask is recorded as a dependency on the whole provider"
+            );
+            return FieldSet::ALL;
+        }
+        self.erase()
+    }
 }
 
 // Manual impls: a derive would demand `D: Clone`/`D: PartialEq`/…, but the
