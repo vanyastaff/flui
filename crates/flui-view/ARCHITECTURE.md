@@ -427,8 +427,9 @@ mapped every consumer family of such a seam, including the hard cases
   forwards the nearest render ancestor through component elements is
   `ElementBase::child_render_id` / `ElementCore::child_parent_render_id`,
   and the root passes its own render id for its child), then calls
-  `PipelineOwner::adopt_render_child`, which writes both link directions
-  in one call. The sliver-slot half of adoption rides the
+  `PipelineOwner::insert_child_render_object`: the node enters the render tree
+  with both link directions written, its parent the one node queued. The
+  sliver-slot half of adoption rides the
   same propagation and is stamped at adoption time.
 - *Remove* — `render_custody::unmount` → `remove_render_object_from_tree`
   (the dispose cascade), with keyed soft-remove relocation tokens for

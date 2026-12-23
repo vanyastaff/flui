@@ -346,21 +346,6 @@ impl PipelineOwner {
         former_parent
     }
 
-    /// Adopt an existing render node and invalidate every parent phase whose
-    /// output depends on child membership.
-    pub fn adopt_render_child(&mut self, parent_id: RenderId, child_id: RenderId) {
-        let former_parent = self.render_tree.parent(child_id);
-        if former_parent == Some(parent_id) {
-            return;
-        }
-        if let Some(former_parent_id) = former_parent {
-            self.render_tree.drop_child(former_parent_id, child_id);
-        }
-        self.render_tree.adopt_child(parent_id, child_id);
-        let changed = former_parent.into_iter().chain([parent_id]);
-        self.apply_render_update_impacts(changed.map(|id| (id, MEMBERSHIP_IMPACT)));
-    }
-
     /// Invalidates every parent phase whose output depends on child membership.
     pub(crate) fn note_render_child_membership_changed(&mut self, parent_id: RenderId) {
         self.apply_render_update_impact(parent_id, MEMBERSHIP_IMPACT);

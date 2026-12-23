@@ -1591,7 +1591,7 @@ fn a_child_whose_move_failed_to_wake_the_host_leaves_its_old_parent() {
             run.owner_mut()
                 .edit_render_children(|edit| edit.set_children(b, &[b1, b2, a1]));
         },
-        |run, [_, b, _, _, a1]| run.owner_mut().adopt_render_child(b, a1),
+        |run, [_, b, _, _, a1]| flui_rendering::testing::append_child(run.owner_mut(), b, a1),
     ];
     for change in moves {
         let mut run = page([group("a", ["a1", "a2"]), group("b", ["b1", "b2"])]);

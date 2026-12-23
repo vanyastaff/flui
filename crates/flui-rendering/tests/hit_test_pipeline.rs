@@ -214,7 +214,7 @@ pub(crate) fn a_subtree_walk_from_an_unreached_root_hits_nothing() {
         flui_rendering::view::ScrollPosition::fixed(0.0),
     )) as BoxedRenderObject);
     let sliver = owner
-        .insert_sliver_child_render_object(
+        .insert_child_render_object(
             viewport,
             Box::new(flui_objects::RenderSliverToBoxAdapter::new())
                 as crate::common::BoxedSliverObject,

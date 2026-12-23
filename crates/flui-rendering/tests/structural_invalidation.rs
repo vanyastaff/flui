@@ -1,4 +1,8 @@
-use flui_objects::RenderColoredBox;
+use flui_foundation::geometry::{AxisDirection, EdgeInsets, Size};
+use flui_objects::{RenderColoredBox, RenderPadding, RenderSliverToBoxAdapter, RenderViewport};
+use flui_rendering::constraints::BoxConstraints;
+use flui_rendering::protocol::{BoxProtocol, SliverProtocol};
+use flui_rendering::testing::SceneHost;
 use flui_rendering::{pipeline::PipelineOwner, storage::RenderNode, testing::raw_tree};
 
 fn clear_node_dirty_flags(owner: &mut PipelineOwner, id: flui_foundation::RenderId) {
@@ -28,6 +32,54 @@ pub(crate) fn pure_reorder_marks_layout_only() {
     assert_eq!(owner.queued_for_compositing_bits(), []);
     assert_eq!(owner.queued_for_semantics(), []);
     assert_eq!(owner.queued_for_paint(), []);
+}
+
+/// A subtree built top-down under a parent that is on screen queues the parent's work and none of
+/// its own nodes', whichever protocol each has. The parent's next frame serves that one entry of
+/// each queue, and lays out and paints every node once.
+#[test]
+fn a_subtree_built_under_a_parent_queues_the_parent_alone() {
+    let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+    let viewport =
+        owner.set_root_render_object(Box::new(RenderViewport::new(AxisDirection::TopToBottom)));
+    owner.set_root_constraints(Some(BoxConstraints::tight(Size::new(100.0, 100.0))));
+    let mut scene = SceneHost::new();
+    scene.run_frame(&mut owner).expect("the empty viewport");
+
+    let adapter = owner
+        .insert_child_render_object::<SliverProtocol>(
+            viewport,
+            Box::new(RenderSliverToBoxAdapter::new()),
+        )
+        .expect("a sliver under the viewport");
+    let padding = owner
+        .insert_child_render_object::<BoxProtocol>(
+            adapter,
+            Box::new(RenderPadding::new(EdgeInsets::all(4.0))),
+        )
+        .expect("a box under the sliver");
+    let filled = owner
+        .insert_child_render_object::<BoxProtocol>(
+            padding,
+            Box::new(RenderColoredBox::red(10.0, 10.0)),
+        )
+        .expect("a box under the box");
+
+    assert_eq!(owner.queued_for_layout(), [viewport]);
+    assert_eq!(owner.queued_for_paint(), []);
+    assert_eq!(owner.queued_for_compositing_bits(), [viewport]);
+    let before = owner.counters();
+    scene.run_frame(&mut owner).expect("the built subtree");
+    let work = owner.counters().since(before);
+    assert_eq!(
+        (work.layout_roots, work.nodes_laid_out, work.nodes_painted),
+        (1, 4, 4),
+        "one layout entry, and the viewport and its three descendants laid out and painted"
+    );
+    assert!(
+        laid_out(&owner, &[viewport, adapter, padding, filled]).is_empty(),
+        "no node is left in need of layout"
+    );
 }
 
 /// A root over two holders, `left` with two children and `right` with one,

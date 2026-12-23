@@ -138,7 +138,7 @@ fn build_grid_tree(
 
     let root_id = owner.insert(Box::new(SliverHost { constraints }) as BoxedRenderObject);
     let grid_id = owner
-        .insert_sliver_child_render_object(
+        .insert_child_render_object(
             root_id,
             Box::new(RenderSliverGrid::new(delegate, child_count)) as BoxedSliverObject,
         )

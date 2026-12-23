@@ -244,126 +244,46 @@ impl RenderTree {
         self.insert(RenderNode::new_sliver(render_object))
     }
 
-    /// Inserts a Box protocol render object as a child of the given parent.
+    /// Inserts `node` as the last child of `parent_id`, writing both directions
+    /// of the edge and the node's depth. `None` when `parent_id` is not in the
+    /// tree.
     ///
-    /// Returns the RenderId of the inserted child.
+    /// The parent may be of either protocol: a sliver child of a box parent is
+    /// the viewport's shape, and a box child of a sliver parent is laid out
+    /// through the bridge between the two.
+    pub(crate) fn insert_child(
+        &mut self,
+        parent_id: RenderId,
+        mut node: RenderNode,
+    ) -> Option<RenderId> {
+        node.links_mut()
+            .set_depth(child_depth(self.get(parent_id)?.depth()));
+        let child_id = self.insert_node(node);
+        self.slab_mut().set_parent(child_id, Some(parent_id));
+        if let Some(parent) = self.get_mut(parent_id) {
+            parent.add_child(child_id);
+        }
+        Some(child_id)
+    }
+
+    /// [`Self::insert_child`] of a Box protocol render object.
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn insert_box_child(
         &mut self,
         parent_id: RenderId,
         render_object: Box<dyn RenderObject<BoxProtocol>>,
     ) -> Option<RenderId> {
-        let child_depth = child_depth(self.get(parent_id)?.depth());
-
-        // Protocol compatibility: Box children can go under both Box and
-        // Sliver parents. Under Sliver parents, the child should be
-        // wrapped in SliverToBoxAdapter at the widget layer — the render
-        // tree accepts it directly because the sliver layout bridge
-        // handles the cross-protocol dispatch.
-        let child_node = RenderNode::new_box_at_depth(render_object, child_depth);
-        let child_id = self.insert_node(child_node);
-        self.slab_mut().set_parent(child_id, Some(parent_id));
-
-        if let Some(parent) = self.get_mut(parent_id) {
-            parent.add_child(child_id);
-        }
-
-        Some(child_id)
+        self.insert_child(parent_id, RenderNode::new_box(render_object))
     }
 
-    /// Inserts a Sliver protocol render object as a child of the given parent.
-    ///
-    /// Sliver children under Box parents are the Viewport pattern — the
-    /// box parent drives sliver layout through the cross-protocol bridge.
+    /// [`Self::insert_child`] of a Sliver protocol render object.
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn insert_sliver_child(
         &mut self,
         parent_id: RenderId,
         render_object: Box<dyn RenderObject<SliverProtocol>>,
     ) -> Option<RenderId> {
-        let child_depth = child_depth(self.get(parent_id)?.depth());
-
-        let child_node = RenderNode::new_sliver_at_depth(render_object, child_depth);
-        let child_id = self.insert_node(child_node);
-        self.slab_mut().set_parent(child_id, Some(parent_id));
-
-        if let Some(parent) = self.get_mut(parent_id) {
-            parent.add_child(child_id);
-        }
-
-        Some(child_id)
-    }
-
-    /// Adopts `child_id` under `parent_id`: sets the child's parent link AND
-    /// appends it to the parent's children list in one call, so the two
-    /// directions of a render-tree edge can never be written independently.
-    ///
-    /// The method asserts that the child has no parent yet and that adopting
-    /// will not introduce a cycle before wiring both links as one primitive.
-    ///
-    /// [`insert_box_child`](Self::insert_box_child) /
-    /// [`insert_sliver_child`](Self::insert_sliver_child) already bake the
-    /// parent link into construction (`RenderNode::new_*_with_parent`), so
-    /// they do not need this. This primitive is for the shape
-    /// `RenderBehavior::on_mount` needs instead: the `RenderObject` is
-    /// minted with [`insert`](Self::insert) — no parent yet, because the
-    /// element does not know its render parent until after the object
-    /// exists — and is adopted under its parent as a second step. Before
-    /// this primitive existed, every such call site wrote `set_parent` and
-    /// `add_child` as two independent statements, which made the
-    /// parent-link / child-link asymmetry representable (and, at the root
-    /// hop, real: see `RootRenderElement`'s `ElementBase::render_id`
-    /// history).
-    ///
-    /// Both ids must resolve for either link to be written: if either is
-    /// stale, this is a no-op on BOTH sides, never just one — a one-sided
-    /// write (child's parent set while the old parent's stale entry stays
-    /// resolvable, or vice versa) would recreate exactly the asymmetry this
-    /// primitive exists to prevent.
-    ///
-    /// # Panics (debug only)
-    ///
-    /// - if `parent_id == child_id` — a self-adoption would write a
-    ///   self-cycle that the ancestor walk below cannot see (it starts at
-    ///   the descendant's parent).
-    /// - if `child_id` already has a parent. Re-parenting through this
-    ///   primitive would leave the OLD parent's children list with a stale
-    ///   entry — the same asymmetry this primitive exists to prevent, just
-    ///   moved to the donor side. A call site that legitimately moves a
-    ///   child must [`drop_child`](Self::drop_child) it from its old parent
-    ///   first.
-    /// - if `parent_id` is a descendant of `child_id` — adopting would
-    ///   close a cycle (`child_id` would become its own indirect ancestor).
-    pub(crate) fn adopt_child(&mut self, parent_id: RenderId, child_id: RenderId) {
-        // Both must resolve BEFORE either link is written — a stale id on
-        // either side must leave both directions untouched.
-        if self.get(parent_id).is_none() || self.get(child_id).is_none() {
-            return;
-        }
-
-        debug_assert_ne!(
-            parent_id, child_id,
-            "adopt_child: a node cannot adopt itself — the ancestor walk below starts at the \
-             descendant's parent, so this degenerate self-cycle would slip past it"
-        );
-        debug_assert!(
-            self.parent(child_id).is_none(),
-            "adopt_child: {child_id:?} already has a parent — re-parenting through this \
-             primitive would leave the OLD parent's children list with a stale entry; drop it \
-             from its old parent first (see `drop_child`)"
-        );
-        debug_assert!(
-            !self.is_ancestor(child_id, parent_id),
-            "adopt_child: {parent_id:?} is already a descendant of {child_id:?} — adopting would \
-             close a cycle"
-        );
-
-        self.set_parent_link(child_id, Some(parent_id));
-        let parent_depth = self.get_mut(parent_id).map(|parent| {
-            parent.add_child(child_id);
-            parent.depth()
-        });
-        if let Some(parent_depth) = parent_depth {
-            self.redepth_subtree(child_id, child_depth(parent_depth));
-        }
+        self.insert_child(parent_id, RenderNode::new_sliver(render_object))
     }
 
     /// Appends `child_id` to `parent_id`'s child list and writes nothing
@@ -380,17 +300,16 @@ impl RenderTree {
     }
 
     /// Drops `child_id` from `parent_id`: removes it from the parent's
-    /// children list AND clears the child's parent link in one call — the
-    /// inverse of [`adopt_child`](Self::adopt_child).
+    /// children list AND clears the child's parent link in one call, so the
+    /// two directions of an edge are never written independently.
     ///
     /// The method asserts the child's current parent is `parent_id` before
     /// clearing the link and removing it from the child list as one
     /// primitive.
     ///
     /// Both ids must resolve for either link to be cleared: if either is
-    /// stale, this is a no-op on BOTH sides, for the same reason
-    /// `adopt_child` requires it — a one-sided clear is the asymmetry these
-    /// primitives exist to make unrepresentable.
+    /// stale, this is a no-op on BOTH sides. A one-sided clear is the
+    /// asymmetry the edge primitives exist to make unrepresentable.
     ///
     /// # Panics (debug only)
     ///
@@ -1240,7 +1159,7 @@ mod tests {
     }
 
     // ========================================================================
-    // adopt_child / drop_child
+    // drop_child / set_children
     // ========================================================================
 
     /// Adopting a node's own ancestor would close a cycle and is rejected.
@@ -1249,14 +1168,14 @@ mod tests {
     // would otherwise report "did not panic as expected".
     #[cfg(debug_assertions)]
     #[should_panic(expected = "close a cycle")]
-    fn adopt_child_rejects_a_cycle() {
+    fn set_children_rejects_a_cycle() {
         let mut tree = RenderTree::new();
         let root = tree.insert_box(make_leaf());
         let child = tree.insert_box_child(root, make_leaf()).unwrap();
 
-        // `root` is already `child`'s ancestor; adopting `root` under
+        // `root` is already `child`'s ancestor; moving `root` under
         // `child` would close a cycle.
-        tree.adopt_child(child, root);
+        let _ = tree.set_children(child, &[root]);
     }
 
     /// Re-adopting a subtree whose deepest leaf sits at the last representable
@@ -1280,7 +1199,7 @@ mod tests {
         }
 
         tree.drop_child(root, top);
-        tree.adopt_child(root, top);
+        let _ = tree.set_children(root, &[top]);
 
         assert_eq!(tree.depth(top), Some(1));
         assert_eq!(tree.depth(leaf), Some(u16::MAX));

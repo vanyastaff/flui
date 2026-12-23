@@ -72,7 +72,7 @@ fn object(label: &'static str, log: &DropLog) -> BoxedRenderObject {
     })
 }
 
-/// Where [`build`] inserts: a bare tree, or an owner that queues each node it inserts.
+/// Where [`build`] inserts: a bare tree, or an owner that marks the parent of each node it inserts.
 trait Holds: RawTree {
     fn add(&mut self, parent: Option<RenderId>, object: BoxedRenderObject) -> RenderId;
 }
@@ -155,32 +155,36 @@ fn a_subtree_leaves_the_tree_once_children_first() {
 }
 
 /// `PipelineOwner::remove_render_object` drops the same nodes in the same order and forgets the
-/// dirty records of exactly them: a sibling outside the subtree keeps its own.
+/// dirty records of exactly them: a sibling outside the subtree keeps its own. Semantics is the
+/// phase whose mark queues the marked node itself, so each node of the subtree is queued.
 #[test]
 fn removing_a_subtree_forgets_the_records_of_exactly_its_nodes() {
-    let reference = {
-        let log = DropLog::default();
+    let owner_of_a_queued_child = |log: &DropLog| {
         let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
-        let top = owner.insert(object("top", &log));
-        owner
-            .insert_child_render_object(top, object("kept", &log))
+        owner.set_semantics_enabled(true);
+        let top = owner.insert(object("top", log));
+        let kept = owner
+            .insert_child_render_object(top, object("kept", log))
             .expect("live parent");
         owner.set_root_id(Some(top));
-        owner.dirty_node_count()
+        owner.mark_needs_semantics(kept);
+        (owner, top, kept)
     };
+    let reference = owner_of_a_queued_child(&DropLog::default())
+        .0
+        .dirty_node_count();
 
     for shape in SHAPES {
         let log = DropLog::default();
-        let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
-        let top = owner.insert(object("top", &log));
-        let kept = owner
-            .insert_child_render_object(top, object("kept", &log))
-            .expect("live parent");
-        owner.set_root_id(Some(top));
+        let (mut owner, top, kept) = owner_of_a_queued_child(&log);
         let root = build(&mut owner, Some(top), shape, &log);
-        assert!(
-            owner.dirty_node_count() > reference,
-            "{shape:?}: the subtree is queued"
+        for id in owner.render_tree().collect_subtree_ids(root) {
+            owner.mark_needs_semantics(id);
+        }
+        assert_eq!(
+            owner.dirty_node_count(),
+            reference + 4,
+            "{shape:?}: each node of the subtree is queued"
         );
 
         assert_eq!(owner.remove_render_object(root), 4, "{shape:?}");

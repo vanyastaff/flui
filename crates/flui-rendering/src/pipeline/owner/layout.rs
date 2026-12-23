@@ -188,10 +188,9 @@ impl PipelineOwner {
             // Skip entries whose NEEDS_LAYOUT flag was already
             // cleared earlier in this iteration. Common case: a
             // parent's layout_child callback recursively lays out
-            // a child whose dirty-queue entry was queued
-            // separately (e.g., insert_child_render_object
-            // enqueues both). Re-laying out the child would be
-            // redundant + potentially side-effectful.
+            // a child whose own mark queued it, being a relayout
+            // boundary. Re-laying out the child would be redundant +
+            // potentially side-effectful.
             let already_clean = self
                 .render_tree
                 .get(dirty_node.id)
