@@ -314,13 +314,13 @@ fn a_stateful_render_view_without_a_child_is_a_leaf() {
         })
     };
     let root = harness.root();
-    assert!(harness.children_of(root).is_empty());
+    assert_eq!(harness.children_of(root), []);
     assert_eq!(widths(&harness), [Some(10.0)]);
 
     side.set(20.0);
     harness.swap_root(dot);
     let root = harness.root();
-    assert!(harness.children_of(root).is_empty());
+    assert_eq!(harness.children_of(root), []);
     assert_eq!(widths(&harness), [Some(20.0)]);
 }
 

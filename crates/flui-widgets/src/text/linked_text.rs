@@ -283,10 +283,9 @@ impl LinkedTextState {
             slot.position.set(position);
             slots.push(slot);
         }
+        // The paragraph's last report stands until a layout changes it: the
+        // paragraph repeats no report, so one dropped here would not come back.
         self.slots = slots;
-        // The paragraph's last report addressed the links by their old
-        // places; the next layout reports again.
-        self.live.shown.borrow_mut().clear();
         let retired: Vec<LinkSlot> = outgoing.into_iter().flatten().collect();
         cancel(&retired);
     }

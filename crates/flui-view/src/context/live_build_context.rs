@@ -35,6 +35,40 @@ pub(crate) struct DependentRecord {
     pub(crate) lifecycle: bool,
 }
 
+/// Read the nearest value of `type_id` above `reader`, which stands at `depth`, and record in
+/// `sink` that it depends on the fields in `mask`. `None` when nothing above publishes the type,
+/// which is recorded as a miss, so a later mount reschedules the reader.
+///
+/// The read is recorded before the value is returned, so a build that panics over the value stays
+/// registered as a dependent and a later change recovers it.
+pub(crate) fn read_inherited<'t>(
+    tree: &'t ElementTree,
+    reader: ElementId,
+    depth: usize,
+    sink: &std::cell::RefCell<Vec<DependentRecord>>,
+    type_id: TypeId,
+    mask: crate::view::FieldSet,
+) -> Option<&'t dyn Any> {
+    let provider = tree.enclosing_provider(reader, type_id);
+    let provided = provider
+        .and_then(|provider| tree.get(provider))
+        .and_then(crate::tree::ElementNode::element_opt)
+        .and_then(crate::view::ElementBase::as_inherited)
+        .and_then(|accessor| accessor.provided(type_id));
+    // An element that publishes several values keeps one field per type: the dependent records
+    // that field, whatever the caller named.
+    let mask = provided.and_then(|provided| provided.field).unwrap_or(mask);
+    // The tree is read-only during a build, so the write is deferred to the drain.
+    sink.borrow_mut().push(DependentRecord {
+        provider,
+        dependent: reader,
+        depth,
+        mask,
+        lifecycle: false,
+    });
+    provided.map(|provided| provided.value)
+}
+
 /// Build-time [`BuildContext`] backed by a live, borrowed read view of the
 /// real [`ElementTree`].
 ///
@@ -211,37 +245,18 @@ impl BuildContext for LiveBuildContext<'_> {
         mask: crate::view::FieldSet,
         callback: &mut dyn FnMut(&dyn Any),
     ) -> bool {
-        let provider_id = self.find_inherited_provider(type_id);
-        let provided = provider_id.and_then(|provider_id| {
-            self.tree
-                .get(provider_id)
-                .and_then(super::super::tree::ElementNode::element_opt)
-                .and_then(crate::view::ElementBase::as_inherited)
-                .and_then(|accessor| accessor.provided(type_id))
-        });
-        // An element that publishes several values keeps one field per type:
-        // the dependent records that field, whatever the caller named.
-        let mask = provided.and_then(|provided| provided.field).unwrap_or(mask);
-        // Buffer the dependent BEFORE invoking the user callback. The tree is
-        // read-only here, so the write itself is deferred to the `build_scope`
-        // drain (see [`DependentRecord`]) — but it is *recorded* first:
-        // registration precedes returning the provider's value. This matters on the error path: if the user
-        // `build()` panics after this `depend_on` (caught by `build_or_recover`,
-        // which substitutes an `ErrorView`), the element stays registered as a
-        // dependent, so a later inherited change reschedules it and it recovers.
-        // Recording only after the callback would drop the registration on that
-        // panic and strand the element on the `ErrorView`.
-        self.dep_sink.borrow_mut().push(DependentRecord {
-            provider: provider_id,
-            dependent: self.element_id,
-            depth: self.depth,
+        let read = read_inherited(
+            self.tree,
+            self.element_id,
+            self.depth,
+            self.dep_sink,
+            type_id,
             mask,
-            lifecycle: false,
-        });
-        let Some(provided) = provided else {
+        );
+        let Some(value) = read else {
             return false;
         };
-        callback(provided.value);
+        callback(value);
         true
     }
 

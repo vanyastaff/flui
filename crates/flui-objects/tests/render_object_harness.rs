@@ -1791,26 +1791,56 @@ fn harness_interactive_preserves_child_baselines() {
     );
 }
 
-/// The control publishes the id the pipeline knows it by into its anchor,
-/// which is how its owner measures it; without an anchor it publishes nowhere.
-fn harness_interactive_publishes_its_identity_into_its_anchor() {
-    let anchor = SubtreeAnchor::new();
-    let mut interactive =
-        RenderInteractive::new(RenderListener::new(None, HitTestBehavior::Opaque));
-    interactive.set_anchor(Some(anchor.clone()));
-    assert_eq!(anchor.get(), None, "nothing is named before mount");
+/// `object` names itself, by the id the pipeline knows it by, in the anchor
+/// `set_anchor` gives it: from its mount on, no longer in an anchor another one
+/// replaced, and in none once it is removed.
+#[track_caller]
+fn publishes_its_identity_while_mounted<T: RenderBox>(
+    mut object: T,
+    set_anchor: fn(&mut T, Option<SubtreeAnchor>),
+) {
+    use flui_rendering::RenderUpdateImpact;
+    use flui_rendering::pipeline::PipelineOwner;
+    use flui_rendering::protocol::BoxProtocol;
 
-    let run = RenderTester::mount(
-        box_node(interactive)
-            .label("interactive")
-            .child(box_node(RenderColoredBox::red(40.0, 24.0))),
-    )
-    .with_constraints(loose(200.0))
-    .run_layout();
-    assert_eq!(
-        anchor.get(),
-        Some(run.id("interactive")),
-        "the published id is the control's own RenderId"
+    let (first, second) = (SubtreeAnchor::new(), SubtreeAnchor::new());
+    set_anchor(&mut object, Some(first.clone()));
+    assert_eq!(first.get(), None, "nothing is named before mount");
+
+    let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+    let id = owner.insert::<BoxProtocol>(Box::new(object));
+    assert_eq!(first.get(), Some(id));
+
+    let give = |owner: &mut PipelineOwner, anchor: Option<&SubtreeAnchor>| {
+        update_render_object::<T>(owner, id, |object| {
+            set_anchor(object, anchor.cloned());
+            RenderUpdateImpact::NONE
+        });
+    };
+    give(&mut owner, Some(&second));
+    assert_eq!((first.get(), second.get()), (None, Some(id)));
+    give(&mut owner, None);
+    assert_eq!((first.get(), second.get()), (None, None));
+
+    give(&mut owner, Some(&first));
+    owner.remove_render_object(id);
+    assert_eq!(first.get(), None, "a removed object is named nowhere");
+}
+
+/// The control's owner measures it through its anchor.
+fn harness_interactive_publishes_its_identity_into_its_anchor() {
+    publishes_its_identity_while_mounted(
+        RenderInteractive::new(RenderListener::new(None, HitTestBehavior::Opaque)),
+        RenderInteractive::set_anchor,
+    );
+}
+
+/// A selection area and a text's links read the glyphs through the paragraph's
+/// anchor.
+fn harness_paragraph_publishes_its_identity_into_its_anchor() {
+    publishes_its_identity_while_mounted(
+        RenderParagraph::new(TextSpan::new("named"), TextDirection::Ltr),
+        RenderParagraph::set_anchor,
     );
 }
 
@@ -17589,6 +17619,10 @@ fn family_pointer() {
             (
                 "interactive_publishes_its_identity_into_its_anchor",
                 harness_interactive_publishes_its_identity_into_its_anchor,
+            ),
+            (
+                "paragraph_publishes_its_identity_into_its_anchor",
+                harness_paragraph_publishes_its_identity_into_its_anchor,
             ),
             (
                 "listener_passes_layout_through_and_attaches_handler",

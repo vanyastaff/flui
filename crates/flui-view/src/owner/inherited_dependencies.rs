@@ -12,7 +12,8 @@ use flui_foundation::ElementId;
 use smallvec::SmallVec;
 
 /// The usual element reads one inherited value. A text reads three, the style, the sizing and the
-/// direction around it, and a page is mostly text, so three stay inline.
+/// direction around it, and a page is mostly text, so three stay inline. A text in a selection area
+/// reads that too and keeps its list on the heap.
 const INLINE_PROVIDERS: usize = 3;
 
 /// The providers one dependent reads.

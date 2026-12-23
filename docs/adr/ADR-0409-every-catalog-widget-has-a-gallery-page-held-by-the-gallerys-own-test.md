@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-12-02)
 - **Date:** 2026-12-02
+- **Revised:** 2026-12-23 (§2: a `Text` is one element and builds no `RichText`; the rule stands)
 - **Related:** [ADR-0303](ADR-0303-a-rule-takes-the-first-rung-that-states-it-and-an-xtask-gate-is-the-last.md)
   §2 (the ladder a rule climbs; this one takes the compiler, a lint level and a test of the
   owning crate),

@@ -780,10 +780,11 @@ impl RenderBox for RenderParagraph {
     }
 
     fn detach(&mut self) {
-        if let (Some(anchor), Some(id)) = (&self.anchor, self.mounted.take()) {
+        if let Some(id) = self.mounted.take()
+            && let Some(anchor) = &self.anchor
+        {
             anchor.clear(id);
         }
-        self.mounted = None;
     }
 
     fn perform_layout(

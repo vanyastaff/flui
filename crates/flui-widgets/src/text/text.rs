@@ -45,6 +45,11 @@ use flui_view::handler::ref_callback;
 /// does something only through [`on_link`](Self::on_link), which makes the
 /// text a [`LinkedText`]. Without it, links are plain text.
 ///
+/// The two are different views, so a text that gains a handler or loses it is
+/// mounted anew: what a selection covered of it is let go, and the focus on a
+/// link too. A text whose links open only at times keeps one handler that does
+/// nothing at the others.
+///
 /// # Examples
 ///
 /// ```rust

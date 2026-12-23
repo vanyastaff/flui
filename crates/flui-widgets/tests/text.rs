@@ -1488,8 +1488,11 @@ pub(crate) fn select_opens_a_link_and_space_activates_nothing_around_it() {
 /// A link that `max_lines` cut is no Tab stop: it shows nothing to focus,
 /// ring or announce. The link the line keeps still is one.
 ///
+/// It stays none when it links elsewhere, which moves no glyph and so makes
+/// the paragraph report nothing new.
+///
 /// Red-check: leave every link focusable (Tab stops on the cut link and
-/// Enter opens it).
+/// Enter opens it), or forget the paragraph's report when the links change.
 pub(crate) fn a_link_the_layout_cut_takes_no_focus() {
     use flui_painting::typography::TextSpan;
     use flui_view::ViewExt;
@@ -1497,36 +1500,48 @@ pub(crate) fn a_link_the_layout_cut_takes_no_focus() {
 
     let opened = Rc::new(RefCell::new(Vec::new()));
     let after = Rc::new(std::cell::Cell::new(0));
-    let (record, pressed) = (Rc::clone(&opened), Rc::clone(&after));
-    let mut t = Tester::mount(loose_space(
-        400.0,
-        Column::new(vec![
-            RawButton::new(Text::new("before"))
-                .on_pressed(|_ctx| {})
-                .boxed(),
-            SizedBox::new(80.0, 100.0)
-                .child(
-                    Text::rich(
-                        TextSpan::new("")
-                            .with_child(TextSpan::new("shown").with_link("app://shown"))
-                            .with_child(TextSpan::new(" and a long run of words before "))
-                            .with_child(TextSpan::new("cut").with_link("app://cut")),
+    let page = |cut: &'static str| {
+        let (record, pressed) = (Rc::clone(&opened), Rc::clone(&after));
+        loose_space(
+            400.0,
+            Column::new(vec![
+                RawButton::new(Text::new("before"))
+                    .on_pressed(|_ctx| {})
+                    .boxed(),
+                SizedBox::new(80.0, 100.0)
+                    .child(
+                        Text::rich(
+                            TextSpan::new("")
+                                .with_child(TextSpan::new("shown").with_link("app://shown"))
+                                .with_child(TextSpan::new(" and a long run of words before "))
+                                .with_child(TextSpan::new("cut").with_link(cut)),
+                        )
+                        .max_lines(1)
+                        .on_link(move |_ctx, link| record.borrow_mut().push(link.to_string())),
                     )
-                    .max_lines(1)
-                    .on_link(move |_ctx, link| record.borrow_mut().push(link.to_string())),
-                )
-                .boxed(),
-            RawButton::new(Text::new("after"))
-                .on_pressed(move |_ctx| pressed.set(pressed.get() + 1))
-                .boxed(),
-        ]),
-    ));
+                    .boxed(),
+                RawButton::new(Text::new("after"))
+                    .on_pressed(move |_ctx| pressed.set(pressed.get() + 1))
+                    .boxed(),
+            ]),
+        )
+    };
+    let mut t = Tester::mount(page("app://cut"));
 
     t.press_keys(&["Tab", "Tab", "Enter"]);
     assert_eq!(*opened.borrow(), ["app://shown"], "the kept link is a stop");
     t.press_keys(&["Tab", "Enter"]);
     assert_eq!(after.get(), 1, "the next stop is the button after");
     assert_eq!(opened.borrow().len(), 1, "the cut link never opened");
+
+    t.replace_root(page("app://elsewhere"));
+    t.settle();
+    t.press_keys(&["Shift+Tab", "Enter"]);
+    assert_eq!(
+        *opened.borrow(),
+        ["app://shown", "app://shown"],
+        "the stop before the button is the kept link still"
+    );
     t.finish();
 }
 

@@ -39,8 +39,8 @@ const HOVERED_ROW: Color = Color::rgb(241, 245, 249);
 /// The elements one order's row mounts, and one message's card: what a
 /// window that mounts or unmounts every row or card asks of the tree at
 /// least (`dashboard_mounted_*` and `dashboard_page_messages_*`).
-const ROW_ELEMENTS: usize = 28;
-const CARD_ELEMENTS: usize = 12;
+const ROW_ELEMENTS: usize = 23;
+const CARD_ELEMENTS: usize = 10;
 
 /// The window a resize starts from and the one it ends at, in logical pixels,
 /// and the frames it spans: one second at 60 Hz.

@@ -323,10 +323,12 @@ impl ViewState<Moving> for MovingState {
 
 /// A text belongs to the area above it as it moves: out of an area it drops
 /// the highlight and the area drops it, and in the next one it is selected
-/// there. The same paragraph shows it throughout.
+/// there, whether it stood outside both between them or not. The same
+/// paragraph shows it throughout.
 ///
 /// Red-check: follow the area at the first build only (the text stays
-/// highlighted once it is out).
+/// highlighted once it is out), or stay registered with the area it joined
+/// first (the other one selects nothing).
 pub(crate) fn a_text_that_moves_belongs_to_the_area_above_it() {
     #[derive(Clone, Copy, PartialEq)]
     enum Under {
@@ -404,7 +406,51 @@ pub(crate) fn a_text_that_moves_belongs_to_the_area_above_it() {
     );
     assert_eq!(last(&heard[0]), None);
     assert_eq!(last(&heard[1]).as_deref(), Some("Second"));
+
+    t.replace_root(view(Under::Left));
+    t.pump_for(Duration::from_millis(16));
+    let (moved, shown) = moving_text(&mut t);
+    assert_eq!(moved, paragraph, "the paragraph moved with its text");
+    assert_eq!(shown.selection, None, "the second area let it go");
+    assert_eq!(last(&heard[1]), None);
+    double_click(&mut t);
+    let (_, shown) = moving_text(&mut t);
+    assert_eq!(shown.selection, Some(0..word), "selected in the first area");
+    assert_eq!(last(&heard[0]).as_deref(), Some("Second"));
+    assert_eq!(last(&heard[1]), None);
     t.finish();
+}
+
+/// A text whose links open is selected with the pointer like any other: the
+/// area reads the glyphs of the paragraph its links read them of.
+///
+/// Red-check: give the area an anchor of its own, which the paragraph does
+/// not publish into (nothing is selected).
+pub(crate) fn a_text_with_links_is_selected_with_the_pointer() {
+    use flui_painting::typography::TextSpan;
+
+    let opened = Rc::new(RefCell::new(0));
+    let count = Rc::clone(&opened);
+    let linked = Text::rich(
+        TextSpan::new("Hello ").with_child(TextSpan::new("world").with_link("app://world")),
+    )
+    .on_link(move |_ctx, _link| *count.borrow_mut() += 1);
+    let mut scene = Scene::over(Column::new((linked, Text::new(SECOND))).boxed());
+
+    let at = scene.at(0, 0.2);
+    scene.clicks(at, 2);
+    assert_eq!(scene.selected().as_deref(), Some("Hello"));
+    assert_eq!(scene.painted(0), Some(0.."Hello".len()));
+
+    let (from, to) = (scene.at(0, 0.0), scene.at(1, 1.0));
+    scene.drag(shifted(from, -2.0), shifted(to, 2.0));
+    assert_eq!(
+        scene.selected().as_deref(),
+        Some("Hello world\nSecond line")
+    );
+    assert_eq!(scene.painted(0), Some(0..FIRST.len()));
+    assert_eq!(*opened.borrow(), 0, "a selection opens no link");
+    scene.t.finish();
 }
 
 /// The render object of the paragraph that shows [`SECOND`], and what it

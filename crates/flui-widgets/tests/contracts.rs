@@ -1044,6 +1044,7 @@ fn selection_area_input() {
             ("selection_area_input::a_blur_dims_the_highlight_and_keeps_the_selection", crate::selection_area_input::a_blur_dims_the_highlight_and_keeps_the_selection),
             ("selection_area_input::a_removed_text_hands_its_end_to_the_text_beside_it", crate::selection_area_input::a_removed_text_hands_its_end_to_the_text_beside_it),
             ("selection_area_input::a_text_that_moves_belongs_to_the_area_above_it", crate::selection_area_input::a_text_that_moves_belongs_to_the_area_above_it),
+            ("selection_area_input::a_text_with_links_is_selected_with_the_pointer", crate::selection_area_input::a_text_with_links_is_selected_with_the_pointer),
             ("selection_area_input::a_drag_ends_where_it_is_released", crate::selection_area_input::a_drag_ends_where_it_is_released),
             ("selection_area_input::a_click_targets_the_keys_which_cross_at_the_shown_end", crate::selection_area_input::a_click_targets_the_keys_which_cross_at_the_shown_end),
             ("selection_area_input::a_panicking_blur_listener_keeps_the_clicked_selection", crate::selection_area_input::a_panicking_blur_listener_keeps_the_clicked_selection),

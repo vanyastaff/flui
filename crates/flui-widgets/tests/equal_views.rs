@@ -251,23 +251,31 @@ fn a_text_given_another_link_handler_answers_a_tap_with_it() {
     t.finish();
 }
 
-/// A text that gains or loses its link handler is another text: a link it shows answers a tap from
-/// then on, or no longer.
+/// A link answers a tap from the build that gives its text a handler, and no longer from the one
+/// that takes the handler away.
 #[test]
-fn a_text_that_gains_or_loses_its_link_handler_is_built_again() {
+fn a_text_that_gains_or_loses_its_link_handler_starts_or_stops_opening_links() {
     use flui_painting::typography::TextSpan;
+    use flui_testing::scenario::find;
 
-    let plain = || Text::rich(TextSpan::new("terms").with_link("app://terms"));
-    let linked = plain().on_link(|_ctx, _link| {}).boxed();
-    let plain = || plain().boxed();
-    for (before, after) in [(plain(), linked.clone()), (linked, plain())] {
-        let mut t = Tester::mount(text_page(before.clone()));
-        t.replace_root(text_page(before));
-        let equal = built(&mut t);
-        t.replace_root(text_page(after));
-        assert!(built(&mut t) > equal);
-        t.finish();
+    let opened = Rc::new(Cell::new(0));
+    let page = |links_open: bool| {
+        let text = Text::rich(TextSpan::new("terms").with_link("app://terms"));
+        let opened = Rc::clone(&opened);
+        text_page(if links_open {
+            text.on_link(move |_ctx, _link| opened.set(opened.get() + 1))
+                .boxed()
+        } else {
+            text.boxed()
+        })
+    };
+    let mut t = Tester::mount(page(false));
+    for (links_open, after) in [(false, 0), (true, 1), (false, 1), (true, 2)] {
+        t.replace_root(page(links_open));
+        t.tap(&find::text("terms"));
+        assert_eq!(opened.get(), after, "links open: {links_open}");
     }
+    t.finish();
 }
 
 /// An icon and a texture are built again with their parent only when a part of them changes.
