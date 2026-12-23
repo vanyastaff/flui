@@ -236,7 +236,7 @@ fn names(node: &Value, name: &str) -> bool {
 }
 
 /// The count the counter shows: the one node named with a number alone.
-fn count(tree: &Value) -> Option<u64> {
+pub(crate) fn count(tree: &Value) -> Option<u64> {
     nodes(tree).into_iter().find_map(|node| {
         let label = node["name"].as_str().or(node["value"].as_str())?;
         label.parse::<u64>().ok()

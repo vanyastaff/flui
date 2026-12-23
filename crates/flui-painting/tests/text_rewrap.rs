@@ -9,10 +9,10 @@ use flui_foundation::geometry::{Offset, Rect};
 use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
 use flui_painting::styling::{Color, Shadow};
 use flui_painting::testing::{text_context_rebreaks, text_context_shapings};
-use flui_painting::typography::{InlineSpan, TextAlign, TextSpan, TextStyle};
+use flui_painting::typography::{InlineSpan, TextAlign, TextDecoration, TextSpan, TextStyle};
 use flui_painting::{
-    Canvas, DrawOp, FontCollection, Invalidation, ShapedParagraph, TextContext, TextLayoutError,
-    TextMeasurement, TextMeasurementError, TextPainter, TextSizing,
+    Canvas, DamageExtent, DrawOp, FontCollection, Invalidation, MeasuringCanvas, ShapedParagraph,
+    TextContext, TextLayoutError, TextMeasurement, TextMeasurementError, TextPainter, TextSizing,
 };
 use proptest::collection::vec;
 use proptest::prelude::{ProptestConfig, any, prop_assert_eq};
@@ -926,6 +926,163 @@ pub(crate) fn a_subscriber_may_draw_the_text_whose_drawing_it_hears_of() {
             paragraph.ink_bounds(),
             Some(Rect::ZERO),
             "{name}: a paragraph that draws nothing inks nothing"
+        );
+    }
+}
+
+/// A canvas that measures learns of a drawn text the extent its drawing has, and counts the
+/// draws and answers the box it does, in every setting a layout depends on and wherever the
+/// text is drawn, and collects no glyph for it: not of the text, and not of the shadow it casts.
+pub(crate) fn a_measuring_canvas_learns_the_extent_a_drawing_has() {
+    assert!(CountingAllocator::is_installed());
+    let shadow = |blur: f64| Shadow {
+        color: Color::BLACK,
+        offset: Offset::new(4.0, 40.0),
+        blur_radius: blur,
+    };
+    let styled = |style: TextStyle| painter(TextSpan::styled(PROSE, style));
+    let mut painters = cases()
+        .into_iter()
+        .map(|(name, painter, _)| (name, painter))
+        .collect::<Vec<_>>();
+    painters.extend(
+        edge_cases()
+            .into_iter()
+            .map(|(name, text)| (name, painter(text))),
+    );
+    painters.extend([
+        ("no text", painter(TextSpan::new(""))),
+        (
+            "shadowed",
+            styled(TextStyle::new().with_shadow(shadow(6.0))),
+        ),
+        (
+            "sharp shadow",
+            styled(TextStyle::new().with_shadow(shadow(0.0))),
+        ),
+        (
+            "underlined",
+            styled(TextStyle::new().with_decoration(TextDecoration::UNDERLINE)),
+        ),
+        (
+            "highlighted",
+            styled(TextStyle {
+                background_color: Some(Color::GREEN),
+                ..TextStyle::new()
+            }),
+        ),
+    ]);
+    type Placed = fn(&mut Canvas);
+    let placements: [(&str, Offset<f64>, Placed); 5] = [
+        ("at the origin", Offset::ZERO, |_| {}),
+        ("moved and clipped", Offset::new(-30.5, 12.25), |canvas| {
+            canvas.clip_rect(Rect::from_ltrb(0.0, 0.0, 20.0, 20.0));
+        }),
+        ("turned", Offset::new(3.0, 4.0), |canvas| {
+            canvas.translate(50.0, 60.0);
+            canvas.rotate(0.7);
+        }),
+        ("under a map that is not finite", Offset::ZERO, |canvas| {
+            canvas.scale(f64::NAN, 1.0);
+        }),
+        (
+            "at no finite place",
+            Offset::new(f64::INFINITY, 0.0),
+            |_| {},
+        ),
+    ];
+    let fonts = fonts();
+    let mut ctx = TextContext::new(&fonts);
+    let mut measuring = MeasuringCanvas::new();
+    for (name, mut painter) in painters {
+        for width in [WIDE, NARROW] {
+            painter.layout(&mut ctx, 0.0, width).expect("lays out");
+            for (place, offset, placed) in placements {
+                let mut measure = || {
+                    placed(measuring.canvas());
+                    painter.paint(measuring.canvas(), offset);
+                    let asked = (measuring.canvas().len(), measuring.canvas().bounds());
+                    (measuring.take().extent, asked)
+                };
+                let measured = measure();
+                let (spent, again) = HeapCounts::during(measure);
+                assert_eq!(again, measured, "{name} {place}");
+                assert_eq!(spent.allocations, 0, "{name} {place} measured again");
+                let mut drawing = Canvas::new();
+                placed(&mut drawing);
+                painter.paint(&mut drawing, offset);
+                let drawn = drawing.finish();
+                assert_eq!(
+                    measured,
+                    (drawn.damage_extent(), (drawn.len(), drawn.bounds())),
+                    "{name} at a width of {width}, {place}"
+                );
+            }
+        }
+    }
+}
+
+/// A measure leaves the glyphs of a text and of its shadows for a drawing to collect: the
+/// first drawing after it builds as much as the first drawing of a text nothing measured.
+/// Of a shadow only some spans cast it holds the drawn extent, which it learns no glyph to
+/// tell apart.
+pub(crate) fn a_measure_collects_no_glyph() {
+    assert!(CountingAllocator::is_installed());
+    let shadowed = || {
+        TextStyle::new().with_shadow(Shadow {
+            color: Color::BLACK,
+            offset: Offset::new(4.0, 40.0),
+            blur_radius: 6.0,
+        })
+    };
+    let fonts = fonts();
+    let mut ctx = TextContext::new(&fonts);
+    let mut measuring = MeasuringCanvas::new();
+    let draw = |painter: &TextPainter| {
+        HeapCounts::during(|| {
+            let mut canvas = Canvas::new();
+            painter.paint(&mut canvas, Offset::ZERO);
+            canvas.finish().damage_extent()
+        })
+    };
+    for (name, text) in [
+        ("plain", TextSpan::new(PROSE)),
+        ("shadowed", TextSpan::styled(PROSE, shadowed())),
+        (
+            "one word shadowed",
+            TextSpan::new("root ")
+                .with_child(TextSpan::styled("word", shadowed()))
+                .with_child(TextSpan::new(PROSE)),
+        ),
+    ] {
+        let mut unmeasured = painter(text.clone());
+        let mut measured = painter(text);
+        for painter in [&mut unmeasured, &mut measured] {
+            painter.layout(&mut ctx, 0.0, NARROW).expect("lays out");
+        }
+        measured.paint(measuring.canvas(), Offset::ZERO);
+        let Some(DamageExtent::Bounded { rect, spread }) = measuring.take().extent else {
+            panic!("{name}: a face with bounds bounds its text");
+        };
+        let (first, _) = draw(&unmeasured);
+        let (after, extent) = draw(&measured);
+        assert_eq!(after.allocations, first.allocations, "{name}");
+        assert!(
+            draw(&measured).0.allocations < first.allocations,
+            "{name}: premise: the first drawing builds what later ones share"
+        );
+        let Some(DamageExtent::Bounded {
+            rect: ink,
+            spread: blur,
+        }) = extent
+        else {
+            panic!("{name}: a face with bounds bounds its text");
+        };
+        let (reach, drawn) = (rect.expand(spread), ink.expand(blur));
+        assert_eq!(
+            reach.union(&drawn),
+            reach,
+            "{name}: {reach:?} holds {drawn:?}"
         );
     }
 }

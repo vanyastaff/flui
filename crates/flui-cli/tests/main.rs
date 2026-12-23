@@ -42,6 +42,8 @@ mod cli_live_agent;
 mod cli_live_device;
 #[path = "cli_live_package.rs"]
 mod cli_live_package;
+#[path = "cli_live_talkback.rs"]
+mod cli_live_talkback;
 #[path = "cli_perf.rs"]
 mod cli_perf;
 #[path = "cli_platform.rs"]
