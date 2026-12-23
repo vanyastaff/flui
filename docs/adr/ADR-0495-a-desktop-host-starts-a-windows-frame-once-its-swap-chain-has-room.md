@@ -158,6 +158,7 @@ presents before may have left it, and no signal the loop waits on would say so.
   `a_loop_of_the_applications_paints_what_was_held_back`,
   `a_full_chain_leaves_another_loop_its_input`,
   `a_live_resize_waits_for_its_chain_in_its_own_message`,
+  `a_minimized_window_waits_for_no_room`, `no_other_code_runs_while_the_loop_hides_a_paint`,
   `a_deadline_is_met_after_the_present_before_it_left` and
   `a_moving_deadline_sleeps_while_the_window_waits_for_its_chain`.
 - `owner::windows::room::tests`, `a_chain_set_to_hold_fewer_presents_gives_no_more_room_than_that`

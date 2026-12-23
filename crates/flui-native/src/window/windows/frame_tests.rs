@@ -11,21 +11,23 @@ use std::time::{Duration, Instant};
 
 use flui_foundation::FrameLatency;
 use flui_platform::{
-    CloseDecision, RedrawRequester, SurfaceTarget, SwapChainStatistics, WindowOptions,
+    CloseDecision, RedrawRequester, SurfaceTarget, SwapChainStatistics, WindowCommand, WindowMode,
+    WindowOptions,
 };
 use flui_testing::window_commands::AdmitAndApply as _;
 use flui_testing::window_handler::RecordingWindowHandler;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, SIZE_RESTORED, SMTO_NORMAL,
-    SendMessageTimeoutW, SendMessageW, SendNotifyMessageW, WM_CLOSE, WM_ENTERSIZEMOVE,
-    WM_EXITSIZEMOVE, WM_NULL, WM_SIZE,
+    SendMessageTimeoutW, SendMessageW, SendNotifyMessageW, SetTimer, USER_TIMER_MINIMUM, WM_CLOSE,
+    WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_NULL, WM_PAINT, WM_SIZE,
 };
 
 use crate::WindowsPlatform;
 use crate::host_window::HostWindow;
 use crate::owner::frame_hold::HOLD_GRACE;
-use crate::owner::windows::room::testing::StandInChain;
+use crate::owner::panic_boundary::{AfterPanic, os_entry};
+use crate::owner::windows::room::testing::{StandInChain, hides_a_paint};
 use crate::owner::{OwnerPlatform, PlatformProxy};
 use crate::platform::Platform as _;
 use crate::testing::app::AppLog;
@@ -289,6 +291,74 @@ fn a_loop_of_the_applications_paints_what_was_held_back() {
     );
 }
 
+/// The main loop gives a hidden paint back before any code but its own runs: a
+/// message sent while it looks for its next one, and one it dispatches past
+/// FLUI's window procedures, here a timer's. Many messages are sent, since only
+/// one that comes between two looks at the queue finds a paint hidden.
+///
+/// Red-check: keep the paint hidden in the class's procedure, or while a message
+/// is dispatched.
+#[test]
+fn no_other_code_runs_while_the_loop_hides_a_paint() {
+    /// What each kind of code saw, by its place: how often it ran, and how often
+    /// with a paint hidden.
+    static SENT: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
+    static TIMER: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
+    const MESSAGES: usize = 4000;
+
+    fn look([ran, hidden]: &[AtomicUsize; 2]) {
+        hidden.fetch_add(usize::from(hides_a_paint()), Ordering::SeqCst);
+        ran.fetch_add(1, Ordering::SeqCst);
+    }
+    extern "system" fn on_timer(_: HWND, _: u32, _: usize, _: u32) {
+        os_entry("a test's timer", (), AfterPanic::Abort, || look(&TIMER));
+    }
+
+    let drawn = Drawn::default();
+    let chain = StandInChain::new(FrameLatency::Low);
+    run(
+        {
+            let drawn = drawn.clone();
+            move |_, owner| {
+                open_animated(owner, &drawn, &chain);
+                let handler = RecordingWindowHandler::new();
+                handler.react_to_close_request(|| {
+                    look(&SENT);
+                    CloseDecision::KeepOpen
+                });
+                let asked = owner
+                    .open_window(WindowOptions::default().title("asked to close"), handler)
+                    .expect("a window opens")
+                    .try_ready()
+                    .expect("at once");
+                start_timer(on_timer);
+                (chain, address(asked.as_ref()))
+            }
+        },
+        move |(_chain, asked): (StandInChain, usize)| {
+            drawn.wait_for(1);
+            for _message in 0..MESSAGES {
+                send_and_return(asked, WM_CLOSE);
+            }
+            let started = Instant::now();
+            for (what, [ran, hidden], enough) in [("sent", &SENT, MESSAGES), ("timer", &TIMER, 5)] {
+                while ran.load(Ordering::SeqCst) < enough {
+                    assert!(
+                        started.elapsed() < Duration::from_secs(20),
+                        "{what}: too few"
+                    );
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                assert_eq!(
+                    hidden.load(Ordering::SeqCst),
+                    0,
+                    "{what}: a paint was hidden"
+                );
+            }
+        },
+    );
+}
+
 /// A chain that shows nothing keeps a loop that is not the main one from its
 /// input for no longer than a slice at a time, though the paint is the window's
 /// for all of the grace.
@@ -456,6 +526,55 @@ fn a_live_resize_waits_for_its_chain_in_its_own_message() {
     }
     send(hwnd, WM_EXITSIZEMOVE, 0, 0);
     window.close_for_cleanup();
+}
+
+/// A window that shows nothing waits for no room: its frame runs the
+/// application's timers and draws nothing, and the present of the frame before
+/// may never leave a chain nobody looks at.
+///
+/// Red-check: hold back the frame of every window whose chain is full, and the
+/// minimized one is asked for none.
+#[test]
+fn a_minimized_window_waits_for_no_room() {
+    let platform = WindowsPlatform::try_new().expect("native platform");
+    let (drawn, chain) = (Drawn::default(), StandInChain::new(FrameLatency::Low));
+    let handler = RecordingWindowHandler::new();
+    let window = platform
+        .open_window(WindowOptions::default(), Rc::clone(&handler) as _)
+        .expect("a window opens");
+    let target = window.surface_target();
+    target.swap_chain_notify(Some(chain.told(FrameLatency::Low)));
+    handler.react_to_frame({
+        let drawn = drawn.clone();
+        move |_| {
+            if drawn.0.fetch_add(1, Ordering::SeqCst) == 0 {
+                target.pre_present_notify(None, SwapChainStatistics::None);
+            }
+        }
+    });
+    let hwnd = hwnd_of(window.as_ref());
+    send(hwnd, WM_PAINT, 0, 0);
+    assert_eq!(drawn.count(), 1, "the chain has room");
+    send(hwnd, WM_PAINT, 0, 0);
+    assert_eq!(drawn.count(), 1, "the chain is full");
+    window
+        .admit_and_apply(WindowCommand::SetMode(WindowMode::Minimized))
+        .expect("a window is minimized");
+    assert!(!window.state().is_seen(), "the window shows nothing");
+    let before = drawn.count();
+    send(hwnd, WM_PAINT, 0, 0);
+    assert_eq!(drawn.count(), before + 1, "its frame started at once");
+    window.close_for_cleanup();
+}
+
+/// Have the messages of this thread call `on_timer` every ten milliseconds, as
+/// long as the thread lives.
+#[expect(unsafe_code, reason = "a timer of the test's")]
+fn start_timer(on_timer: unsafe extern "system" fn(HWND, u32, usize, u32)) {
+    // SAFETY: a timer of no window, whose callback is a function of the test's
+    // and reads statics alone.
+    let timer = unsafe { SetTimer(None, 0, USER_TIMER_MINIMUM, Some(on_timer)) };
+    assert_ne!(timer, 0, "the system gives a timer");
 }
 
 /// Send window `hwnd` of another thread a message, and wait for no answer.

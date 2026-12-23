@@ -270,7 +270,8 @@ pub(super) fn release_held_paints() {
 
 #[cfg(test)]
 pub(crate) mod testing {
-    //! A semaphore in place of a swap chain's waitable object, which is one.
+    //! A semaphore in place of a swap chain's waitable object, which is one, and
+    //! a look at what the main loop hides.
 
     use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
 
@@ -279,6 +280,11 @@ pub(crate) mod testing {
     use windows::Win32::Foundation::HANDLE;
     use windows::Win32::System::Threading::{CreateSemaphoreW, ReleaseSemaphore};
     use windows::core::PCWSTR;
+
+    /// Whether the main loop of this thread hides a paint from the system now.
+    pub(crate) fn hides_a_paint() -> bool {
+        !super::super::thread_held_paints().held().is_empty()
+    }
 
     /// A swap chain that holds as many presents as its latency and lets go of one
     /// when the test says so.
