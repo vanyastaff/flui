@@ -1653,7 +1653,7 @@ pub(crate) mod title {
     }
 }
 
-#[cfg(all(target_os = "linux", feature = "wayland"))]
+#[cfg(wayland_host)]
 pub(crate) mod surfaces {
     //! The frame on the compositor: a subsurface of the content's surface
     //! for each piece, drawn into shared memory on the owner thread, and the

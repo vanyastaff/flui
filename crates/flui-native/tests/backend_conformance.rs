@@ -56,7 +56,7 @@ use flui_native::input::physical_keys::{MacKeyboard, code_of_mac_key};
 use flui_native::input::web::keys::key_composition;
 use flui_native::input::windows::keys::vk_to_key;
 use flui_native::testing::{HeadlessHostWindow, HeadlessPlatform};
-#[cfg(all(target_os = "linux", any(feature = "wayland", feature = "x11")))]
+#[cfg(linux_host)]
 use flui_native::text::conformance::TextInputV3;
 use flui_native::text::conformance::{
     AndroidMirror, AppKitClient, TsfDocument, WebEditContext, WebTextarea,
@@ -191,7 +191,7 @@ enum Ime {
 
 /// The field a backend's input method path edits.
 enum ImeField {
-    #[cfg(all(target_os = "linux", any(feature = "wayland", feature = "x11")))]
+    #[cfg(linux_host)]
     TextInputV3(TextInputV3),
     Apple(AppKitClient),
     Android(AndroidMirror, Editable),
@@ -227,9 +227,9 @@ impl ImeDriver {
     fn focus(&mut self, store: Rc<dyn TextStore>) -> TextInputPath {
         self.restart();
         let field = match self.path {
-            #[cfg(all(target_os = "linux", any(feature = "wayland", feature = "x11")))]
+            #[cfg(linux_host)]
             Ime::TextInputV3 => ImeField::TextInputV3(TextInputV3::focus(store)),
-            #[cfg(not(all(target_os = "linux", any(feature = "wayland", feature = "x11"))))]
+            #[cfg(not(linux_host))]
             Ime::TextInputV3 => return TextInputPath::None(NO_LINUX_HOST),
             Ime::AppKit | Ime::UiKit => ImeField::Apple(AppKitClient::focus(store)),
             Ime::Android => {
@@ -268,7 +268,7 @@ impl ImeDriver {
             self.preedit = text;
         }
         match (self.field.as_mut(), self.path) {
-            #[cfg(all(target_os = "linux", any(feature = "wayland", feature = "x11")))]
+            #[cfg(linux_host)]
             (Some(ImeField::TextInputV3(field)), _) => match step {
                 CompositionStep::Preedit { text, caret } => {
                     if fault == Some(Fault::ImeStepInTwoEdits) {
@@ -444,7 +444,7 @@ impl Editable {
     }
 }
 
-#[cfg(all(target_os = "linux", any(feature = "wayland", feature = "x11")))]
+#[cfg(linux_host)]
 /// The byte offset of the UTF-16 offset `units` into `text`.
 fn byte_offset(text: &str, units: usize) -> usize {
     let mut counted = 0;
@@ -1951,7 +1951,7 @@ fn wayland_decoders_conform() {
 /// there when `FLUI_REQUIRE_WAYLAND` is set. Run by
 /// `wayland_window::the_wayland_window_input_conforms`, in the Wayland suite
 /// that has a compositor, not in this table, which runs where none is named.
-#[cfg(all(target_os = "linux", feature = "wayland"))]
+#[cfg(wayland_host)]
 pub(crate) fn wayland_window_conforms() {
     if std::env::var_os("WAYLAND_DISPLAY").is_none_or(|name| name.is_empty()) {
         assert!(

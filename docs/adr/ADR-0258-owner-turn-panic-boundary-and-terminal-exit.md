@@ -231,11 +231,13 @@ Why the abort stays for a host defect, instead of a parked payload and 101 (4a):
 
 The exit-code matrix therefore has no abort row reachable from application code. The total catch
 is what makes that hold, and `an_application_panic_never_leaves_a_handler` proves it: one row per
-method of `AppHandler` and `WindowHandler`, each with application code that panics inside it, each
-failing if the panic leaves the method. The proof is the same on every host, because the methods
-are `flui-app`'s and the call point is shared, so the native run does not repeat it per path; it
-proves the outcomes a user sees (see Confirmation). A host defect aborting is a documented
-outcome of a framework bug, not a row a user can reach.
+method of `AppHandler` and `WindowHandler` that a route of the run answers, each with application
+code that panics inside it, each failing if the panic leaves the method. `session_end` and
+`host_notice` have none: they go to the UI runtimes, whose dispatch contains each step of its own.
+The proof is the same on every host, because the methods are `flui-app`'s and the call point is
+shared, so the native run does not repeat it per path; it proves the outcomes a user sees (see
+Confirmation). A host defect aborting is a documented outcome of a framework bug, not a row a user
+can reach.
 
 ### §5. A destructor does not resume a panic while user values live
 
@@ -412,11 +414,11 @@ was flushed before the panic resumed is what tells the fix from the old code, no
   `a_write_past_the_deadline_leaves_a_whole_file_and_exits_ok`, and `user_panic_exit_code_matrix`,
   one row per path of PANIC-POLICY's table; no row expects an abort.
 - §4: `an_application_panic_never_leaves_a_handler` (`flui-app`, headless): one row per method of
-  `flui-app`'s `AppHandler` and `WindowHandler`, each driven through the headless platform with an
-  application operation that panics, and one more per method with the panic in `flui-app`'s own
-  routing code before the operation is dispatched (the total catch); the row fails when the panic
-  unwinds out of the platform's call (the call point's `or_resume`), which on Win32, AppKit and
-  UIKit is the abort. `cargo xtask panic-boundary` keeps every OS entry behind `os_entry`
+  `flui-app`'s `AppHandler` and `WindowHandler` that a route answers, each called as the platform
+  calls it with an application operation that panics, and one more per method with the panic in
+  `flui-app`'s own routing code before the operation is dispatched (the total catch); the row fails
+  when the panic unwinds out of the platform's call (the call point's `or_resume`), which on Win32,
+  AppKit and UIKit is the abort. `cargo xtask panic-boundary` keeps every OS entry behind `os_entry`
   (ADR-0151 §16).
 - §5: `a_runtime_dropped_inside_an_unwind_destroys_its_values` (a child: `dispose` panics and a future's
   `Drop` panics during the same unwind, without an abort).

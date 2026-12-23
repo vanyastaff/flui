@@ -10,10 +10,10 @@
 
 #[cfg(target_os = "android")]
 pub(crate) mod android;
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(apple_host)]
 pub(crate) mod apple;
 pub(crate) mod headless;
-#[cfg(any(wayland_host, x11_host))]
+#[cfg(linux_host)]
 pub(crate) mod linux;
 #[cfg(target_arch = "wasm32")]
 pub(crate) mod web;

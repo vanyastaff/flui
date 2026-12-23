@@ -375,8 +375,8 @@ pub trait Platform: sealed::Sealed + 'static {
 
     /// The application delivered `values`, which [`preferences`](Self::preferences)
     /// returned, to its runtimes. Call on the owner thread once the delivery
-    /// is accepted. A host that counts a change as delivered only then (macOS,
-    /// Android, the Web) reads a change it handed out and never heard confirmed
+    /// is accepted. A host that counts a change as delivered only then (Windows,
+    /// macOS, Android, the Web) reads a change it handed out and never heard confirmed
     /// again in the next owner turn; the rest ignore the call. A confirmation of
     /// a read older than one already confirmed is ignored.
     fn preferences_delivered(&self, values: &flui_platform::SystemPreferences);
@@ -546,14 +546,7 @@ impl<H: Host> HostPlatform<H> {
     ///
     /// # Errors
     /// What `owner` reports.
-    #[cfg(any(
-        windows,
-        target_os = "macos",
-        target_os = "ios",
-        target_arch = "wasm32",
-        wayland_host,
-        x11_host
-    ))]
+    #[cfg(any(windows, apple_host, target_arch = "wasm32", linux_host))]
     pub(crate) fn try_from_parts<E>(
         window_shared: impl FnOnce(WindowPositions<WindowRefOf<H>>) -> WindowShared<H>,
         owner: impl FnOnce(&Rc<WindowShared<H>>) -> Result<H::Loop, E>,

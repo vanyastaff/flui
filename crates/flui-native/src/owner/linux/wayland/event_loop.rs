@@ -13,8 +13,6 @@ use flui_platform::transfer::data::DragTransport;
 use flui_platform::{
     DisplayId, DisplaySnapshot, SessionEndAnswer, SessionEndPhase, SystemNotice, WindowId,
 };
-use rustix::event::{PollFd, PollFlags, Timespec, poll};
-use rustix::io::Errno;
 use wayland_client::backend::WaylandError;
 use wayland_client::protocol::wl_compositor::WlCompositor;
 use wayland_client::protocol::wl_output::WlOutput;
@@ -38,6 +36,7 @@ use crate::host;
 use crate::owner::app_delivery::AppDelivery;
 use crate::owner::call_point::Called;
 use crate::owner::frame_hold::{FrameHold, deadline_wake};
+use crate::owner::linux::ready::wait_for_work;
 use crate::owner::linux::single_instance::FirstInstance;
 use crate::owner::linux::{LinuxNotices, LinuxPreferences, PortalSlot, SessionLoop, earlier};
 use crate::owner::notices::{LifecycleHooks, NoticeChannel};
@@ -236,14 +235,6 @@ impl std::fmt::Debug for WaylandLoop {
 fn lost(error: impl std::fmt::Display) -> PlatformError {
     PlatformError::EventLoop {
         message: format!("the Wayland connection: {error}"),
-    }
-}
-
-/// `duration` as `poll` takes it.
-fn timespec(duration: Duration) -> Timespec {
-    Timespec {
-        tv_sec: i64::try_from(duration.as_secs()).unwrap_or(i64::MAX),
-        tv_nsec: duration.subsec_nanos().into(),
     }
 }
 
@@ -786,33 +777,9 @@ impl WaylandLoop {
         let (BeforePoll::Poll { writable }, Some(guard)) = (next, guard) else {
             return Ok(());
         };
-        let (compositor, woken) = {
-            let connection = guard.connection_fd();
-            let watched = if writable {
-                PollFlags::IN | PollFlags::OUT
-            } else {
-                PollFlags::IN
-            };
-            let mut descriptors = [
-                PollFd::new(&connection, watched),
-                PollFd::new(&self.waker.0, PollFlags::IN),
-            ];
-            let timeout = timeout.map(timespec);
-            loop {
-                match poll(&mut descriptors, timeout.as_ref()) {
-                    Ok(_) => break,
-                    Err(Errno::INTR) => {}
-                    Err(error) => return Err(lost(error)),
-                }
-            }
-            let ready = |descriptor: &PollFd<'_>| {
-                descriptor
-                    .revents()
-                    .intersects(PollFlags::IN | PollFlags::HUP | PollFlags::ERR)
-            };
-            (ready(&descriptors[0]), ready(&descriptors[1]))
-        };
-        if compositor {
+        let ready = wait_for_work(&guard.connection_fd(), writable, &self.waker.0, timeout)
+            .map_err(lost)?;
+        if ready.server {
             match guard.read() {
                 Ok(_) => {}
                 Err(WaylandError::Io(error)) if error.kind() == std::io::ErrorKind::WouldBlock => {}
@@ -822,7 +789,7 @@ impl WaylandLoop {
             // Dropping the guard cancels the read.
             drop(guard);
         }
-        if woken {
+        if ready.doorbell {
             self.waker.drain();
         }
         Ok(())

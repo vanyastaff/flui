@@ -22,28 +22,25 @@
 //! Which protocol is read follows the session rule ([`protocol`]), so the
 //! source reads the compositor the windows live on.
 
-#[cfg(any(
-    all(target_os = "linux", any(feature = "wayland", feature = "x11")),
-    test
-))]
+#[cfg(any(linux_host, test))]
 pub(crate) mod view;
 
 pub(crate) mod protocol;
 
-#[cfg(any(all(target_os = "linux", feature = "wayland"), test))]
+#[cfg(any(wayland_host, test))]
 pub(crate) mod wayland_model;
 
-#[cfg(any(all(target_os = "linux", feature = "x11"), test))]
+#[cfg(any(x11_host, test))]
 pub(crate) mod x11_model;
 
-#[cfg(all(target_os = "linux", any(feature = "wayland", feature = "x11")))]
+#[cfg(linux_host)]
 mod session;
 
-#[cfg(all(target_os = "linux", feature = "wayland"))]
+#[cfg(wayland_host)]
 pub(crate) mod wayland;
 
-#[cfg(all(target_os = "linux", feature = "x11"))]
+#[cfg(x11_host)]
 mod x11;
 
-#[cfg(all(target_os = "linux", any(feature = "wayland", feature = "x11")))]
+#[cfg(linux_host)]
 pub(crate) mod source;

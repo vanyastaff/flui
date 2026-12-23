@@ -45,10 +45,10 @@ pub(crate) fn pictures(icon: &WindowIcon, sizes: &[u16]) -> Vec<(IconImage, u16)
     pictures
 }
 
-#[cfg(all(target_os = "linux", feature = "wayland"))]
+#[cfg(wayland_host)]
 pub(crate) use live::show;
 
-#[cfg(all(target_os = "linux", feature = "wayland"))]
+#[cfg(wayland_host)]
 mod live {
     use std::fs::File;
     use std::os::fd::AsFd;

@@ -235,18 +235,20 @@ async fn browser_motion_observations_wake_replace_and_retire_their_owner() {
         }))
         .expect("browser loop");
     assert_eq!(listener_count(), LISTENERS);
-    set_reduced(true);
-    assert_eq!(
-        wakes.load(Ordering::SeqCst),
-        0,
-        "DOM invalidation cannot run owner code inline"
-    );
-    next_task().await.expect("owner tasks");
+    next_task().await.expect("the turn a new owner has");
     assert_eq!(
         wakes.load(Ordering::SeqCst),
         2,
         "reentry is delivered on another turn"
     );
+    set_reduced(true);
+    assert_eq!(
+        wakes.load(Ordering::SeqCst),
+        2,
+        "DOM invalidation cannot run owner code inline"
+    );
+    next_task().await.expect("owner task");
+    assert_eq!(wakes.load(Ordering::SeqCst), 3, "the change is a turn");
     assert_eq!(
         owner
             .borrow()
@@ -271,7 +273,7 @@ async fn browser_motion_observations_wake_replace_and_retire_their_owner() {
     assert_eq!(replacement.load(Ordering::SeqCst), 1);
     assert_eq!(
         wakes.load(Ordering::SeqCst),
-        2,
+        3,
         "outgoing hook stays retired"
     );
     owner
@@ -322,9 +324,11 @@ async fn browser_motion_observations_wake_replace_and_retire_their_owner() {
     assert!(retiring.preferences().is_err());
     refuse_removal(false);
     let (successor, successor_wakes) = counter_owner();
+    next_task().await.expect("the turn a new owner has");
+    assert_eq!(successor_wakes.load(Ordering::SeqCst), 1);
     set_reduced(false);
     next_task().await.expect("successor task");
-    assert_eq!(successor_wakes.load(Ordering::SeqCst), 1);
+    assert_eq!(successor_wakes.load(Ordering::SeqCst), 2);
     assert_eq!(
         retiring_wakes.load(Ordering::SeqCst),
         0,

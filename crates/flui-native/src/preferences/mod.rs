@@ -25,18 +25,12 @@
 #[cfg(any(
     target_arch = "wasm32",
     linux_host,
-    target_os = "macos",
-    target_os = "ios",
+    apple_host,
     target_os = "android",
     test
 ))]
 pub(crate) mod locales;
-#[cfg(any(
-    target_arch = "wasm32",
-    target_os = "android",
-    target_os = "macos",
-    test
-))]
+#[cfg(any(noticed_preferences, test))]
 pub(crate) mod read;
 #[cfg(any(native_loop, test))]
 pub(crate) mod regional;
@@ -52,7 +46,7 @@ pub(crate) mod retries;
 
 #[cfg(any(target_os = "android", test))]
 pub(crate) mod android;
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(apple_host)]
 pub(crate) mod apple;
 pub(crate) mod headless;
 #[cfg(linux_host)]

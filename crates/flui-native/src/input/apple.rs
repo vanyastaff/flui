@@ -47,5 +47,5 @@ pub(crate) mod samples;
 pub(crate) mod tablet;
 #[cfg(any(target_os = "macos", test))]
 pub(crate) mod title_bar;
-#[cfg(any(target_os = "macos", target_os = "ios", test))]
+#[cfg(any(apple_host, test))]
 pub(crate) mod wheel;

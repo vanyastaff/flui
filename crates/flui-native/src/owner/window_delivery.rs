@@ -525,7 +525,7 @@ impl WindowDelivery {
     /// touch batch), AppKit's wake pump (a display pass, a window callback)
     /// and the web's page loop (an animation frame, a DOM event) do. `hook`
     /// runs no user code: it may run while a panic unwinds.
-    #[cfg(any(target_os = "ios", target_os = "macos", target_arch = "wasm32", test))]
+    #[cfg(any(apple_host, target_arch = "wasm32", test))]
     #[must_use]
     pub(crate) fn after_each_run(mut self, hook: impl Fn() + 'static) -> Self {
         self.run_hook = Some(Rc::new(hook));

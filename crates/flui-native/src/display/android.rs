@@ -760,7 +760,7 @@ pub(crate) mod source {
             let before = self.source.published().revision();
             let mut missing_activity = None;
             let mut refusals = Vec::new();
-            let snapshot = self.source.snapshot_with(|| {
+            let read = || {
                 let sample = sample(app, self.api).map_err(|error| PlatformError::Displays {
                     message: error.to_string(),
                 })?;
@@ -786,16 +786,20 @@ pub(crate) mod source {
                 if activity.is_none() {
                     missing_activity = Some(sample.activity_display_id);
                 }
-                self.cross_window_blur
-                    .store(sample.cross_window_blur, Ordering::Release);
-                let previous = std::mem::replace(&mut *self.activity.lock(), activity);
-                if previous.and_then(|display| display.max_hz)
-                    != activity.and_then(|display| display.max_hz)
-                {
-                    self.max_rate_changed.store(true, Ordering::Release);
-                }
-                Ok(infos)
-            })?;
+                Ok((infos, (activity, sample.cross_window_blur)))
+            };
+            let snapshot =
+                self.source
+                    .snapshot_with_aux(read, |(activity, cross_window_blur)| {
+                        self.cross_window_blur
+                            .store(cross_window_blur, Ordering::Release);
+                        let previous = std::mem::replace(&mut *self.activity.lock(), activity);
+                        if previous.and_then(|display| display.max_hz)
+                            != activity.and_then(|display| display.max_hz)
+                        {
+                            self.max_rate_changed.store(true, Ordering::Release);
+                        }
+                    })?;
             for refused in refusals {
                 refused.report();
             }

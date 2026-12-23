@@ -33,7 +33,7 @@ use flui_platform::text::store::TextStoreHost;
 use crate::host::{Absent, position};
 
 pub(crate) mod android;
-#[cfg(any(target_os = "macos", target_os = "ios", test, feature = "testing"))]
+#[cfg(any(apple_host, test, feature = "testing"))]
 pub(crate) mod apple;
 #[cfg(feature = "testing")]
 #[doc(hidden)]
@@ -55,7 +55,7 @@ pub(crate) mod host_queue;
     )
 )]
 pub(crate) mod ime;
-#[cfg(any(wayland_host, x11_host, test))]
+#[cfg(any(linux_host, test))]
 pub(crate) mod linux;
 // Every host that commits a composition in place: TSF, the web and Android
 // mirrors, AppKit and UIKit, the Wayland text input.

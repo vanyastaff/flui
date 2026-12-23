@@ -498,6 +498,7 @@ pub(crate) struct Jammed<'a> {
     _close_requested: std::cell::RefMut<'a, Option<Route<(), CloseDecision>>>,
     _closed: std::cell::RefMut<'a, Option<Box<dyn FnOnce()>>>,
     _surface_changed: std::cell::RefMut<'a, Option<Route<SurfaceChange, ()>>>,
+    _back_requested: std::cell::RefMut<'a, Option<Route<(), ()>>>,
     _held: std::cell::RefMut<'a, Held>,
 }
 
@@ -512,6 +513,7 @@ impl WindowRoutes {
             _close_requested: self.close_requested.0.borrow_mut(),
             _closed: self.closed.borrow_mut(),
             _surface_changed: self.surface_changed.0.borrow_mut(),
+            _back_requested: self.back_requested.0.borrow_mut(),
             _held: self.held.borrow_mut(),
         }
     }

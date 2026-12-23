@@ -197,11 +197,9 @@ struct InputWindow {
     /// did not initialise (the window then has no precise scrolling or
     /// trackpad gestures), after it failed, or once the window is destroyed.
     touchpad: direct_manipulation::TouchpadSlot,
-    /// High half of a UTF-16 surrogate pair from an out-of-band `WM_CHAR`,
-    /// held until its low half arrives in the next message (Windows splits
-    /// astral-plane characters across two `WM_CHAR`s). Only the stray-char
-    /// path uses this; the `WM_KEYDOWN` drain sees a whole burst at once and
-    /// never needs cross-message state.
+    /// The high half of a character outside the BMP whose low half comes with
+    /// the next message: a `WM_CHAR` with no keydown of its own, or a packet of
+    /// a program that types (`keys::join_wm_chars`).
     pending_high_surrogate: Cell<Option<u16>>,
     /// Keys held down that were pressed as a dead key or whose scancode names
     /// no code, with the key each was pressed as, so its repeats and release
@@ -785,7 +783,16 @@ impl InputWindows {
                         // characters.
                         let owns_burst = InSendMessageEx(None) == ISMEX_NOSEND;
                         let translated = if owns_burst {
-                            drain_translated_chars(hwnd)
+                            let units = drain_translated_chars(hwnd);
+                            // Half a character waits for the other half, which
+                            // the program that types it sends next.
+                            let held = ctx
+                                .pending_high_surrogate
+                                .take()
+                                .filter(|_| self::keys::is_typed_unit(key.vk));
+                            let (held, text) = self::keys::join_wm_chars(held, &units);
+                            ctx.pending_high_surrogate.set(held);
+                            text
                         } else {
                             None
                         };
@@ -876,15 +883,13 @@ impl InputWindows {
                     // TranslateMessage of the Alt KEYUP) or a directly-sent
                     // message — dispatched as its own key-down instead of
                     // being discarded, so the text lane still receives it.
-                    // Astral-plane characters arrive as two WM_CHARs; the
-                    // high surrogate is parked in the window's input until
-                    // its low half arrives.
+                    // A character outside the BMP arrives as two WM_CHARs.
                     if let Some(ctx) = ctx {
-                        let (pending, text) = self::keys::assemble_stray_wm_char(
-                            ctx.pending_high_surrogate.get(),
-                            wparam.0 as u16,
+                        let (held, text) = self::keys::join_wm_chars(
+                            ctx.pending_high_surrogate.take(),
+                            &[wparam.0 as u16],
                         );
-                        ctx.pending_high_surrogate.set(pending);
+                        ctx.pending_high_surrogate.set(held);
                         if let Some(text) = text {
                             use raw::stray_char_event;
                             let time = ctx.message_clock.message_time();
@@ -947,7 +952,7 @@ mod keystroke_queue {
     };
 
     /// Drain the `WM_CHAR` burst `TranslateMessage` queued for the keydown
-    /// currently being handled, and decode it into typeable text.
+    /// currently being handled: its UTF-16 units, in order.
     ///
     /// Called from `window_proc`'s `WM_KEYDOWN`/`WM_SYSKEYDOWN` arm. The burst
     /// is complete at that point — the message loop runs `TranslateMessage`
@@ -957,9 +962,9 @@ mod keystroke_queue {
     /// left queued so Alt+mnemonic accelerators still flow to `DefWindowProcW`
     /// (held across the keydown's dispatch: [`take_translated_sys_chars`]),
     /// and `WM_DEADCHAR` is taken separately by [`drain_dead_char`] (the dead-key state
-    /// itself stays Windows' business). Returns `None` for keystrokes with no typeable translation
-    /// (navigation keys, Ctrl chords; see `keys::wm_char_text`).
-    pub(super) fn drain_translated_chars(hwnd: HWND) -> Option<String> {
+    /// itself stays Windows' business). Empty for a keystroke Windows translates to nothing (a
+    /// navigation key).
+    pub(super) fn drain_translated_chars(hwnd: HWND) -> Vec<u16> {
         let mut units: Vec<u16> = Vec::new();
         let mut msg = MSG::default();
 
@@ -985,7 +990,7 @@ mod keystroke_queue {
             }
         }
 
-        super::keys::wm_char_text(&units)
+        units
     }
 
     /// Remove the dead-character message `TranslateMessage` queued for the keydown

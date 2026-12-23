@@ -36,7 +36,7 @@
 #[cfg(any(target_os = "android", test))]
 pub(crate) mod android;
 pub(crate) mod headless;
-#[cfg(any(wayland_host, x11_host))]
+#[cfg(linux_host)]
 pub(crate) mod linux {
     //! The Linux drags: the native Wayland host's (`wayland`) and the native
     //! X11 host's (`x11`).

@@ -24,13 +24,13 @@ use flui_platform::text::store::{TextStore, TextStoreHost};
 
 /// A field focused on the Linux hosts' text input client, with a seat's
 /// `zwp_text_input_v3` in its window.
-#[cfg(any(wayland_host, x11_host))]
+#[cfg(linux_host)]
 pub struct TextInputV3 {
     client: Rc<crate::text::linux::text_input::TextInputClient>,
     wire: Rc<v3::Wire>,
 }
 
-#[cfg(any(wayland_host, x11_host))]
+#[cfg(linux_host)]
 impl TextInputV3 {
     /// A client serving `store`, its seat's text input entered and enabled.
     #[must_use]
@@ -67,7 +67,7 @@ impl TextInputV3 {
     }
 }
 
-#[cfg(any(wayland_host, x11_host))]
+#[cfg(linux_host)]
 mod v3 {
     use std::cell::Cell;
 
@@ -176,7 +176,7 @@ mod appkit {
     }
 }
 
-#[cfg(any(wayland_host, x11_host))]
+#[cfg(linux_host)]
 impl std::fmt::Debug for TextInputV3 {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TextInputV3").finish_non_exhaustive()

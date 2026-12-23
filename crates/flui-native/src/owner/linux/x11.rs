@@ -90,7 +90,7 @@ use flui_platform::{
     Brightness, DisplayRevision, DisplaySnapshot, SessionEndAnswer, SessionEndPhase, SystemNotice,
     SystemPreferences, WindowId,
 };
-use rustix::event::{EventfdFlags, PollFd, PollFlags, Timespec, eventfd, poll};
+use rustix::event::{EventfdFlags, eventfd};
 use rustix::io::Errno;
 use x11rb::connection::{Connection as _, RequestConnection};
 use x11rb::cookie::VoidCookie;
@@ -105,6 +105,7 @@ use crate::host;
 use crate::owner::OpenWindows;
 use crate::owner::app_delivery::AppDelivery;
 use crate::owner::frame_hold::{FrameHold, deadline_wake};
+use crate::owner::linux::ready::wait_for_work;
 use crate::owner::linux::single_instance::FirstInstance;
 use crate::owner::linux::{LinuxNotices, LinuxPreferences, PortalSlot, SessionLoop, earlier};
 use crate::owner::notices::{LifecycleHooks, NoticeChannel, StaleOnWake};
@@ -1210,17 +1211,13 @@ impl X11Loop {
             BeforeWait::Sleep => {}
         }
         let timeout =
-            deadline.and_then(|deadline| poll_timeout(deadline, web_time::Instant::now()));
-        let mut fds = [
-            PollFd::new(connection, PollFlags::IN),
-            PollFd::new(&*self.doorbell.0, PollFlags::IN),
-        ];
-        match poll(&mut fds, timeout.as_ref()) {
-            Ok(_) | Err(Errno::INTR) => Ok(()),
-            Err(error) => Err(PlatformError::EventLoop {
+            deadline.map(|deadline| deadline.saturating_duration_since(web_time::Instant::now()));
+        // Whatever it came back for, the next turn reads both.
+        wait_for_work(connection, false, &self.doorbell.0, timeout)
+            .map(|_| ())
+            .map_err(|error| PlatformError::EventLoop {
                 message: format!("waiting on the X server failed: {error}"),
-            }),
-        }
+            })
     }
 
     /// The loop proper, after the application's bootstrap: until a quit, an
@@ -1400,14 +1397,6 @@ fn before_wait<S: WaitSource>(
         return Ok(BeforeWait::Frame);
     }
     Ok(BeforeWait::Sleep)
-}
-
-/// How long the loop waits for `deadline` at `now`, to the nanosecond:
-/// `ppoll` never returns before its time, so nothing is rounded up to avoid
-/// a busy wait, and a frame of a 144 Hz display (6.94 ms) is not waited for
-/// as 7. `None`, no limit, for a deadline too far away to be told.
-fn poll_timeout(deadline: web_time::Instant, now: web_time::Instant) -> Option<Timespec> {
-    Timespec::try_from(deadline.saturating_duration_since(now)).ok()
 }
 
 /// The loop's end, run as `run` returns or unwinds: the owner stops admitting
@@ -1615,14 +1604,12 @@ pub struct WindowRef {
 mod tests {
     use std::cell::{Cell, RefCell};
     use std::collections::VecDeque;
-    use std::time::Duration;
 
     use x11rb::protocol::Event;
     use x11rb::protocol::xinput::ButtonPressEvent;
 
     use super::{
-        BeforeWait, MAX_TURN_EVENTS, WaitSource, before_wait, heard_events, poll_timeout,
-        read_turn_events,
+        BeforeWait, MAX_TURN_EVENTS, WaitSource, before_wait, heard_events, read_turn_events,
     };
 
     /// A window of `platform` and its X id. Hidden: the server is other
@@ -2397,27 +2384,5 @@ mod tests {
             assert_eq!(outcome, expected, "{case}");
             assert_eq!(source.flushes.get(), 1, "{case}: one flush");
         }
-    }
-
-    /// The wait for a deadline is what is left until it, no part of a
-    /// millisecond added: at 144 Hz one added to each wait is a frame lost
-    /// every few. A deadline that passed is no wait.
-    #[test]
-    fn the_wait_for_a_deadline_is_what_is_left_until_it() {
-        let now = web_time::Instant::now();
-        for (case, left) in [
-            ("due", Duration::ZERO),
-            ("a nanosecond away", Duration::from_nanos(1)),
-            (
-                "the rest of a 144 Hz frame",
-                Duration::from_nanos(6_597_222),
-            ),
-            ("seconds away", Duration::from_secs(3)),
-        ] {
-            let wait = poll_timeout(now + left, now).expect("a deadline near enough to tell");
-            assert_eq!(Duration::try_from(wait).ok(), Some(left), "{case}");
-        }
-        let passed = poll_timeout(now, now + Duration::from_secs(1));
-        assert_eq!(passed.map(|wait| (wait.tv_sec, wait.tv_nsec)), Some((0, 0)));
     }
 }

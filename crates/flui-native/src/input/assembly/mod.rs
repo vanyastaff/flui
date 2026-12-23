@@ -123,7 +123,7 @@ impl NativeSurface {
     /// of a surface finds it among the windows it holds, so a surface whose
     /// window closed names none.
     #[cfg_attr(
-        not(any(wayland_host, x11_host)),
+        not(linux_host),
         expect(
             dead_code,
             reason = "only the Wayland and X11 registries serve several windows"

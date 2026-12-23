@@ -11,9 +11,9 @@
 
 // Built on every host with `testing` too, for the conformance table's
 // AppKit row (`text::conformance`), which reaches only its input-method verbs.
-#[cfg(any(target_os = "macos", target_os = "ios", test, feature = "testing"))]
+#[cfg(any(apple_host, test, feature = "testing"))]
 #[cfg_attr(
-    not(any(target_os = "macos", target_os = "ios", test)),
+    not(any(apple_host, test)),
     allow(
         dead_code,
         reason = "off Apple hosts only the conformance table's verbs are reached"
@@ -24,7 +24,7 @@ pub(crate) mod client;
 pub(crate) mod floating_cursor;
 #[cfg(target_os = "ios")]
 pub(crate) mod ios;
-#[cfg(any(target_os = "macos", target_os = "ios", test, feature = "testing"))]
+#[cfg(any(apple_host, test, feature = "testing"))]
 mod lines;
 #[cfg(target_os = "macos")]
 pub(crate) mod macos;

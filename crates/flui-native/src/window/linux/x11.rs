@@ -31,12 +31,12 @@
 pub(crate) mod client_process;
 pub(crate) mod presented;
 pub(crate) mod resize_sync;
-#[cfg(all(target_os = "linux", feature = "x11"))]
+#[cfg(x11_host)]
 mod window;
 
-#[cfg(all(target_os = "linux", feature = "x11"))]
+#[cfg(x11_host)]
 pub(crate) use window::WindowAtoms;
-#[cfg(all(target_os = "linux", feature = "x11"))]
+#[cfg(x11_host)]
 pub use window::{X11Window, X11Windows};
 
 pub(crate) mod mode {

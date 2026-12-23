@@ -4,17 +4,14 @@
 //! the workspace's accessibility display options (reduce motion, increase
 //! contrast), the current locale (preferred languages and regional formats),
 //! the system colours and a switch between light and dark (the accent), the
-//! preferred scroller style, and the application becoming active. AppKit posts nothing when the double-click
-//! interval or "Click in the scroll bar to" changes. The user changes them in
-//! System Settings, another application, so they are read again when this
-//! one is active again; a change written while it stays active
-//! (`defaults write`) waits for the next activation. Nothing polls: the source
-//! is the model the Android host shares (`preferences::read`), and a failed
-//! read is retried on its bounded schedule only while the application is
-//! active.
-//!
-//! The native AppKit loop keeps the observers and the source together
-//! ([`AppKitPreferences`]).
+//! preferred scroller style, and the application becoming active. AppKit posts
+//! nothing when the double-click interval or "Click in the scroll bar to"
+//! changes. The user changes them in System Settings, another application, so
+//! they are read again when this one is active again; a change written while it
+//! stays active (`defaults write`) waits for the next activation. Nothing
+//! polls: the source is the model the Windows, Android and Web hosts share
+//! (`preferences::read`), and a failed read is retried on its bounded schedule
+//! only while the application is active.
 
 // The notification-name constants are AppKit's and Foundation's statics.
 #![expect(
@@ -46,73 +43,41 @@ use objc2_foundation::{
 use crate::owner::apple::macos::observation::Observation;
 use crate::{
     PlatformError,
-    owner::sources::SystemPreferenceSource,
-    owner::{
-        panic_boundary::{AfterPanic, contain_owner_callback},
-        signal::OwnerSignal,
-    },
+    owner::{panic_boundary::AfterPanic, signal::OwnerSignal, sources::SystemPreferenceSource},
     preferences::{
         apple::regional,
         locales as preferred_locales,
-        read::{NoticedPreferences, RetryTimer, Retrying, SystemReads},
+        read::{NoticedPreferences, Notices, RetryTimer, Retrying, Sample, SystemReads},
     },
 };
 
-/// The macOS host's preference source: AppKit read through the model the
-/// Android host shares.
-type AppKitSource = NoticedPreferences<AppKitReads>;
-
-/// What a loop keeps of AppKit's preferences: the observers, then the source,
-/// so native observation ends before the source goes.
-pub(crate) struct AppKitPreferences {
-    _observers: PreferenceObservers,
-    source: Arc<AppKitSource>,
-}
-
-impl std::fmt::Debug for AppKitPreferences {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("AppKitPreferences").finish_non_exhaustive()
-    }
-}
-
-impl AppKitPreferences {
-    /// Observe AppKit's preferences, waking the owner behind `signal` when one
-    /// changes, and read them once.
-    pub(crate) fn new(signal: &Arc<OwnerSignal>) -> Self {
-        let source = Arc::new(NoticedPreferences::new(AppKitReads, signal));
-        // Registration precedes the first getter: a change during the cold
-        // read still wakes the owner, and a failed or contained read leaves
-        // the observers in place for the next one.
-        let observers = PreferenceObservers::new(&source);
-        contain_owner_callback(|| {
-            if let Err(error) = source.sample() {
-                tracing::warn!(%error, "initial AppKit preference query failed");
-            }
-        });
-        Self {
-            _observers: observers,
-            source,
-        }
-    }
-}
-
-impl SystemPreferenceSource for AppKitPreferences {
-    fn sample(&self) -> Result<SystemPreferences, PlatformError> {
-        self.source.sample()
-    }
-
-    fn delivered(&self, values: &SystemPreferences) {
-        self.source.delivered(values);
+/// The macOS host's preference source: AppKit's preferences, waking the owner
+/// behind `signal` when one changes.
+pub(crate) fn appkit_preferences(signal: &Arc<OwnerSignal>) -> impl SystemPreferenceSource + use<> {
+    // Registration precedes the first getter, so a change during the cold
+    // read still wakes the owner.
+    let source = NoticedPreferences::try_observing(signal, |notices| {
+        Ok::<_, std::convert::Infallible>(AppKitReads {
+            _observations: observe(notices),
+        })
+    });
+    match source {
+        Ok(source) => source,
+        Err(never) => match never {},
     }
 }
 
 /// AppKit's side of the source: the getters on the main thread, and a retry
 /// on the owner queue while the application is active.
-struct AppKitReads;
+struct AppKitReads {
+    /// The notifications that say something changed. Owned on the main thread
+    /// and removed when dropped.
+    _observations: [Observation; 6],
+}
 
 impl SystemReads for AppKitReads {
-    fn read(&self) -> Result<SystemPreferences, PlatformError> {
-        sample()
+    fn read(&self, _: Option<&SystemPreferences>) -> Result<Sample, PlatformError> {
+        sample().map(Sample::from)
     }
 
     fn now(&self) -> web_time::Instant {
@@ -144,65 +109,59 @@ impl RetryTimer for AppKitReads {
     }
 }
 
-/// The notifications that invalidate the source. Owned on the main thread
-/// beside it and removed when dropped.
-struct PreferenceObservers {
-    _observations: [Observation; 6],
-}
-
-impl PreferenceObservers {
-    fn new(source: &Arc<AppKitSource>) -> Self {
-        let workspace = NSWorkspace::sharedWorkspace().notificationCenter();
-        let center = NSNotificationCenter::defaultCenter();
-        // SAFETY: the names are AppKit's and Foundation's immutable
-        // notification-name constants.
-        let observations = unsafe {
-            [
-                Observation::new(
-                    workspace,
-                    NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
-                    AfterPanic::Answer(|()| ()),
-                    source.notice_handler(),
-                ),
-                Observation::new(
-                    center.clone(),
-                    NSApplicationDidBecomeActiveNotification,
-                    AfterPanic::Answer(|()| ()),
-                    source.notice_handler(),
-                ),
-                Observation::new(
-                    center.clone(),
-                    NSCurrentLocaleDidChangeNotification,
-                    AfterPanic::Answer(|()| ()),
-                    source.notice_handler(),
-                ),
-                Observation::new(
-                    center.clone(),
-                    NSSystemColorsDidChangeNotification,
-                    AfterPanic::Answer(|()| ()),
-                    source.notice_handler(),
-                ),
-                Observation::new(
-                    center,
-                    NSPreferredScrollerStyleDidChangeNotification,
-                    AfterPanic::Answer(|()| ()),
-                    source.notice_handler(),
-                ),
-                // A switch between light and dark changes the accent the
-                // appearance resolves; AppKit posts it to other applications
-                // only through the distributed centre, and while this one is
-                // inactive the activation notice reads it again.
-                Observation::new(
-                    NSDistributedNotificationCenter::defaultCenter().into_super(),
-                    ns_string!("AppleInterfaceThemeChangedNotification"),
-                    AfterPanic::Answer(|()| ()),
-                    source.notice_handler(),
-                ),
-            ]
-        };
-        Self {
-            _observations: observations,
-        }
+/// Tell `notices` of every notification that invalidates the preferences.
+fn observe(notices: &Notices) -> [Observation; 6] {
+    let notify = || {
+        let notices = notices.clone();
+        move || notices.notice_and_wake()
+    };
+    let workspace = NSWorkspace::sharedWorkspace().notificationCenter();
+    let center = NSNotificationCenter::defaultCenter();
+    // SAFETY: the names are AppKit's and Foundation's immutable
+    // notification-name constants.
+    unsafe {
+        [
+            Observation::new(
+                workspace,
+                NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
+                AfterPanic::Answer(|()| ()),
+                notify(),
+            ),
+            Observation::new(
+                center.clone(),
+                NSApplicationDidBecomeActiveNotification,
+                AfterPanic::Answer(|()| ()),
+                notify(),
+            ),
+            Observation::new(
+                center.clone(),
+                NSCurrentLocaleDidChangeNotification,
+                AfterPanic::Answer(|()| ()),
+                notify(),
+            ),
+            Observation::new(
+                center.clone(),
+                NSSystemColorsDidChangeNotification,
+                AfterPanic::Answer(|()| ()),
+                notify(),
+            ),
+            Observation::new(
+                center,
+                NSPreferredScrollerStyleDidChangeNotification,
+                AfterPanic::Answer(|()| ()),
+                notify(),
+            ),
+            // A switch between light and dark changes the accent the
+            // appearance resolves; AppKit posts it to other applications only
+            // through the distributed centre, and while this one is inactive
+            // the activation notice reads it again.
+            Observation::new(
+                NSDistributedNotificationCenter::defaultCenter().into_super(),
+                ns_string!("AppleInterfaceThemeChangedNotification"),
+                AfterPanic::Answer(|()| ()),
+                notify(),
+            ),
+        ]
     }
 }
 

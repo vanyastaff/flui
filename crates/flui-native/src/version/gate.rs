@@ -197,10 +197,10 @@ mod read_build {
 
 /// The Apple operating-system versions: iOS's ([`AppleVersion`]) and macOS's
 /// ([`MacOSVersion`]), the same three components over separate floors.
-#[cfg(any(target_os = "ios", target_os = "macos", test))]
+#[cfg(any(apple_host, test))]
 #[forbid(unsafe_code)]
 pub(crate) mod apple {
-    #[cfg(any(target_os = "ios", target_os = "macos"))]
+    #[cfg(apple_host)]
     use objc2_foundation::NSProcessInfo;
 
     #[cfg(any(target_os = "ios", test))]
@@ -236,7 +236,7 @@ pub(crate) mod apple {
         /// The version the process runs on: `NSProcessInfo.operatingSystemVersion`. The
         /// platform reads it when it is built and keeps the value; a feature newer than the
         /// deployment target is then gated on a proof from [`since`](Self::since).
-        #[cfg(any(target_os = "ios", target_os = "macos"))]
+        #[cfg(apple_host)]
         pub(crate) fn read() -> Self {
             let version = NSProcessInfo::processInfo().operatingSystemVersion();
             let component = |value: isize| i64::try_from(value).unwrap_or(0);

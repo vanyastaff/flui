@@ -13,28 +13,10 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
-#[cfg(any(
-    target_os = "android",
-    target_os = "ios",
-    target_os = "macos",
-    wayland_host,
-    x11_host,
-    target_arch = "wasm32",
-    test,
-    feature = "testing"
-))]
+#[cfg(any(mirrored_text, test, feature = "testing"))]
 use std::rc::Rc;
 
-#[cfg(any(
-    target_os = "android",
-    target_os = "ios",
-    target_os = "macos",
-    wayland_host,
-    x11_host,
-    target_arch = "wasm32",
-    test,
-    feature = "testing"
-))]
+#[cfg(any(mirrored_text, test, feature = "testing"))]
 use flui_platform::text::store::TextStore;
 
 #[cfg(test)]
@@ -121,13 +103,7 @@ impl<Op> HostQueue<Op> {
     }
 
     /// Forget every queued request: the host retired with its window.
-    #[cfg(any(
-        target_os = "android",
-        wayland_host,
-        x11_host,
-        target_arch = "wasm32",
-        test
-    ))]
+    #[cfg(any(target_os = "android", linux_host, target_arch = "wasm32", test))]
     pub(crate) fn clear(&self) {
         // Taken out before dropping, so a store a request held cannot reach
         // the queue from its destructor while it is borrowed.
@@ -136,16 +112,7 @@ impl<Op> HostQueue<Op> {
     }
 }
 
-#[cfg(any(
-    target_os = "android",
-    target_os = "ios",
-    target_os = "macos",
-    wayland_host,
-    x11_host,
-    target_arch = "wasm32",
-    test,
-    feature = "testing"
-))]
+#[cfg(any(mirrored_text, test, feature = "testing"))]
 /// A request of a host that mirrors one field to the platform (Android's
 /// view, the browser's surface).
 pub(crate) enum MirrorHostOp {
@@ -156,16 +123,7 @@ pub(crate) enum MirrorHostOp {
     Complete(Rc<dyn TextStore>),
 }
 
-#[cfg(any(
-    target_os = "android",
-    target_os = "ios",
-    target_os = "macos",
-    wayland_host,
-    x11_host,
-    target_arch = "wasm32",
-    test,
-    feature = "testing"
-))]
+#[cfg(any(mirrored_text, test, feature = "testing"))]
 impl HostQueue<MirrorHostOp> {
     /// The store focused once the queue has run: the newest queued focus
     /// change's, else `current`'s.

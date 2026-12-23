@@ -156,14 +156,14 @@ pub(crate) fn platform_data(token: Option<&str>) -> Vec<(&'static str, String)> 
     }
 }
 
-#[cfg(all(any(x11_host, wayland_host), feature = "single-instance"))]
+#[cfg(all(linux_host, feature = "single-instance"))]
 pub(crate) use bus::{Claim, FirstInstance, claim};
-#[cfg(all(any(x11_host, wayland_host), not(feature = "single-instance")))]
+#[cfg(all(linux_host, not(feature = "single-instance")))]
 pub(crate) use off::FirstInstance;
 
 /// A build without the `single-instance` feature claims no name on the bus:
 /// the first instance the hosts name has no value, and they deliver nothing.
-#[cfg(all(any(x11_host, wayland_host), not(feature = "single-instance")))]
+#[cfg(all(linux_host, not(feature = "single-instance")))]
 mod off {
     use std::sync::Arc;
 
@@ -193,7 +193,7 @@ mod off {
     }
 }
 
-#[cfg(all(any(x11_host, wayland_host), feature = "single-instance"))]
+#[cfg(all(linux_host, feature = "single-instance"))]
 mod bus {
     use std::sync::{Arc, Weak};
     use std::time::{Duration, Instant};
@@ -885,7 +885,7 @@ mod tests {
 
 /// The claim against a `dbus-daemon` of the test's own (skipped when none is
 /// installed): two launches of one application, as two processes make them.
-#[cfg(all(test, any(x11_host, wayland_host)))]
+#[cfg(all(test, linux_host))]
 mod bus_tests {
     use std::io::{BufRead as _, BufReader};
     use std::process::{Child, Command, Stdio};

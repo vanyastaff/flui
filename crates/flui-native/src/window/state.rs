@@ -325,7 +325,7 @@ pub(crate) fn held_to(
 /// mask and flags, the X11 window manager's properties, the Wayland
 /// toplevel's configured states, the Win32 window's tracked mode) and
 /// [`mode_of`] decides.
-#[cfg(any(windows, target_os = "macos", x11_host, wayland_host, test))]
+#[cfg(any(windows, target_os = "macos", linux_host, test))]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct ModeFlags {
     /// The window is minimized: iconic, in the Dock or on the taskbar.
@@ -339,7 +339,7 @@ pub(crate) struct ModeFlags {
 /// The mode of a window with these flags. A minimized window is hidden
 /// whatever else is set; a fullscreen one often keeps its maximized flag, so
 /// fullscreen comes before maximized.
-#[cfg(any(windows, target_os = "macos", x11_host, wayland_host, test))]
+#[cfg(any(windows, target_os = "macos", linux_host, test))]
 pub(crate) const fn mode_of(flags: ModeFlags) -> flui_platform::WindowMode {
     use flui_platform::WindowMode;
     if flags.minimized {
@@ -361,7 +361,7 @@ pub(crate) const fn mode_of(flags: ModeFlags) -> flui_platform::WindowMode {
 /// [`MAX_SURFACE_EXTENT`](flui_platform::MAX_SURFACE_EXTENT), past which the
 /// side is clamped, since no host gives a window a larger surface. `None` for a
 /// side that is not finite or not positive.
-#[cfg(any(windows, x11_host, wayland_host, test))]
+#[cfg(any(windows, linux_host, test))]
 pub(crate) fn device_extent(
     logical: f64,
     ratio: flui_foundation::geometry::DevicePixelRatio,
@@ -477,7 +477,7 @@ struct Slot {
     unreported_note: Option<Note>,
     /// The mode change the host asked its window system for, which the window
     /// system is still carrying out ([`WindowStateCell::expect_mode`]).
-    #[cfg(any(target_os = "macos", x11_host, wayland_host, test))]
+    #[cfg(any(target_os = "macos", linux_host, test))]
     mode_change: Option<ModeChange>,
 }
 
@@ -488,20 +488,20 @@ struct Slot {
 /// was refused or overtaken, and the window publishes what it reads. AppKit's
 /// full-screen transition animates for longer: its window waits the
 /// transition out first, and this long after its end.
-#[cfg(any(target_os = "macos", x11_host, wayland_host))]
+#[cfg(any(target_os = "macos", linux_host))]
 pub(crate) const MODE_ANSWER_LIMIT: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// How long a window that read the mode asked keeps it against the steps the
 /// window system still had to take: openbox, leaving fullscreen for normal
 /// mode on a window that was maximized before, reads normal, maximizes the
 /// window again and only then carries out the request that leaves maximized.
-#[cfg(any(target_os = "macos", x11_host, wayland_host, test))]
+#[cfg(any(target_os = "macos", linux_host, test))]
 const MODE_SETTLE: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// A mode the host asked its window system for, the instant the window stops
 /// waiting for the window system to carry it out, whether a read found the
 /// window in it, and the rectangle the window returns to as the change began.
-#[cfg(any(target_os = "macos", x11_host, wayland_host, test))]
+#[cfg(any(target_os = "macos", linux_host, test))]
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct ModeChange {
     asked: WindowMode,
@@ -522,7 +522,7 @@ struct ModeChange {
     restore: Option<NormalGeometry>,
 }
 
-#[cfg(any(target_os = "macos", x11_host, wayland_host, test))]
+#[cfg(any(target_os = "macos", linux_host, test))]
 impl ModeChange {
     /// `sample`, read at `now` while the snapshot shows `published`, as the
     /// change publishes it ([`WindowStateCell::expect_mode`]). A read in the
@@ -618,7 +618,7 @@ impl WindowStateCell {
     }
 
     /// A cell publishing `initial`, stale: the first read asks the OS.
-    #[cfg(any(test, target_vendor = "apple", x11_host, wayland_host))]
+    #[cfg(any(test, target_vendor = "apple", linux_host))]
     pub(crate) fn new(initial: WindowState) -> Self {
         Self::open(Sample::from(initial))
     }
@@ -688,7 +688,7 @@ impl WindowStateCell {
                 unreported_freeze: frozen.then_some(flui_platform::WindowRevisionExhausted),
                 unreported_withdrawal: withdrawn,
                 unreported_note: note,
-                #[cfg(any(target_os = "macos", x11_host, wayland_host, test))]
+                #[cfg(any(target_os = "macos", linux_host, test))]
                 mode_change: None,
             }),
             invalidations: AtomicU64::new(1),
@@ -745,7 +745,7 @@ impl WindowStateCell {
     /// again once the wait ends ([`Self::mode_deadline`]), so a change the
     /// window system refused, or a later one of the user's, is published
     /// then.
-    #[cfg(any(target_os = "macos", x11_host, wayland_host, test))]
+    #[cfg(any(target_os = "macos", linux_host, test))]
     pub(crate) fn expect_mode(&self, asked: WindowMode, until: web_time::Instant) {
         let now = web_time::Instant::now();
         let mut slot = self.last.lock();
@@ -771,7 +771,7 @@ impl WindowStateCell {
     /// unmapped X11 window writes into its own properties, a frame AppKit
     /// gave a zoomed window at once. No answer is waited for, and a change
     /// before it ends.
-    #[cfg(any(target_os = "macos", x11_host, wayland_host, test))]
+    #[cfg(any(target_os = "macos", linux_host, test))]
     pub(crate) fn end_mode_wait(&self) {
         self.last.lock().mode_change = None;
     }
@@ -795,7 +795,7 @@ impl WindowStateCell {
 
     /// When the window stops waiting for the mode change in flight, while
     /// one is: the host reads it again then.
-    #[cfg(any(target_os = "macos", x11_host, wayland_host, test))]
+    #[cfg(any(target_os = "macos", linux_host, test))]
     pub(crate) fn mode_deadline(&self) -> Option<web_time::Instant> {
         self.last.lock().mode_change.map(|change| change.until)
     }
@@ -842,7 +842,7 @@ impl WindowStateCell {
     }
 
     /// The last published snapshot, without reading the OS.
-    #[cfg(any(windows, x11_host, wayland_host))]
+    #[cfg(any(windows, linux_host))]
     pub(crate) fn published(&self) -> WindowState {
         self.last.lock().state.clone()
     }
@@ -985,9 +985,9 @@ impl WindowStateCell {
         let mut slot = self.last.lock();
         // A change the window system did not carry out in time stops holding
         // the mode, whether or not this read publishes.
-        #[cfg(any(target_os = "macos", x11_host, wayland_host, test))]
+        #[cfg(any(target_os = "macos", linux_host, test))]
         let now = web_time::Instant::now();
-        #[cfg(any(target_os = "macos", x11_host, wayland_host, test))]
+        #[cfg(any(target_os = "macos", linux_host, test))]
         if slot.mode_change.is_some_and(|change| now >= change.until) {
             slot.mode_change = None;
         }
@@ -1021,7 +1021,7 @@ impl WindowStateCell {
         // A read on the way to the mode asked, or past it while the window
         // system settles, is a step of the window system's, not a mode the
         // window settled in.
-        #[cfg(any(target_os = "macos", x11_host, wayland_host, test))]
+        #[cfg(any(target_os = "macos", linux_host, test))]
         {
             let slot = &mut *slot;
             if let Some(change) = &mut slot.mode_change {

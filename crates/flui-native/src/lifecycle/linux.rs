@@ -190,7 +190,7 @@ impl Drop for HostNoticeSource {
 
 /// The native Linux loops, Wayland's and X11's, start the sources once their
 /// owner can deliver what they queue, and deliver it on each of their turns.
-#[cfg(any(wayland_host, x11_host))]
+#[cfg(linux_host)]
 impl crate::owner::linux::LinuxNotices for HostNoticeSource {
     /// The source holds a sleep or shutdown until its event has been
     /// delivered, so each runs to the end here before the next; a handler that

@@ -111,7 +111,7 @@ built from all of it, a preference of its own; until one exists, `accent_color` 
 Each source follows ADR-0172's rules. Every value of a snapshot stands alone: a getter that
 fails keeps the value accepted before it and owes a retry, and the others stand. A read that
 fails or leaves a value unread is retried on a bounded schedule of `flui_platform::Backoff`
-pauses (`Retries`: Windows 0.1 to 3.2 s, six retries; the Linux watch 1 to 16 s, five), then not
+pauses (`Retries`: Windows 0.5 to 16 s, six retries; the Linux watch 1 to 16 s, five), then not
 until the system next reports a change; nothing polls.
 
 Windows registers `ColorValuesChanged` and `AutoHideScrollBarsChanged` beside its text-scale and
@@ -163,9 +163,8 @@ runtime) and `scroll_bars: ScrollBarPreferences`, with the field-scoped readers
   `preferences_contract`; `preferences_round_trip_through_their_parts`.
 - Windows: `windows_reads_preferences_before_a_user_window_exists` compares the snapshot with
   `UISettings`' own answers; `a_colorization_change_wakes_the_owner_without_a_user_window`;
-  `failed_reads_retry_on_a_doubling_schedule_and_stop`,
-  `an_unreadable_value_keeps_the_others_and_owes_a_retry` and `every_settings_event_is_observed`
-  in `native_preference_read_recovery`.
+  `failed_reads_back_off_and_stop_until_the_next_notice`,
+  `an_unread_value_keeps_the_others_and_is_retried`, `every_settings_event_is_observed`.
 - Linux: `the_portals_settings` (an accent in range, "unset" outside it, scroll bars that show while
   scrolling, a setting the answer lacks before and after the portal changed hands), and the stand-in
   portal cases `accent-color`, `overlay-scrolling` and `accent-withdrawn` of `linux_preferences`.

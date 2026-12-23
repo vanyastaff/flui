@@ -1,8 +1,7 @@
 //! The bounded retries of a preference read that came to nothing: the
 //! platform layer's one doubling schedule ([`flui_platform::Backoff`]),
 //! counted, so a failure that never heals costs a bounded number of attempts
-//! and never a poll. The Windows source, the Linux settings watch and the
-//! AppKit, Android and Web sources (`read`) take it.
+//! and never a poll. The sources of `read` and the Linux settings watch take it.
 
 use std::time::Duration;
 

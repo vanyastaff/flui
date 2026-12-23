@@ -88,7 +88,7 @@
 //! the renderer it owns) let go, and the surface itself goes with the last
 //! target.
 
-#[cfg(all(target_os = "linux", feature = "wayland"))]
+#[cfg(wayland_host)]
 pub(crate) use toplevel::{WaylandWindow, WaylandWindows};
 
 pub(crate) mod activation;
@@ -100,7 +100,7 @@ pub(crate) mod icon;
 pub(crate) mod presented;
 pub(crate) mod scale;
 
-#[cfg(all(target_os = "linux", feature = "wayland"))]
+#[cfg(wayland_host)]
 mod toplevel {
     use std::cell::{Cell, RefCell};
     use std::ffi::c_void;

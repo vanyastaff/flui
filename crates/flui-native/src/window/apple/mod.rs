@@ -12,7 +12,7 @@
 // The view a surface target keeps is retained and released through
 // Objective-C, behind the safe `MainRetainedView`.
 #![cfg_attr(
-    any(target_os = "macos", target_os = "ios"),
+    apple_host,
     expect(
         unsafe_code,
         reason = "the surface view is retained and released through Objective-C"
@@ -344,18 +344,18 @@ pub(crate) mod teardown {
 /// when the target is made, and released on the main thread whichever thread
 /// drops the target ([`main_release`]). Its pointer is read on the main
 /// thread only.
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(apple_host)]
 pub(crate) struct MainRetainedView(Option<KeptView>);
 
 /// The retained view, moved to the main thread to be released there.
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(apple_host)]
 struct KeptView(objc2::rc::Retained<objc2::runtime::AnyObject>);
 
 // SAFETY: a `KeptView` is a +1 reference to a view of the main thread. Nothing
 // messages the view through it: it leaves its thread only to be released, and
 // `MainRetainedView::drop` routes that release to the main thread
 // (`release_on_main`), the only thread a view may be released on.
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(apple_host)]
 unsafe impl Send for KeptView {}
 
 // SAFETY: a shared `MainRetainedView` hands out its view, or the view's address,
@@ -363,10 +363,10 @@ unsafe impl Send for KeptView {}
 // `MainThreadMarker`), and
 // releases the view on the main thread only (see `KeptView`): no thread but the
 // main thread reaches the view through it.
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(apple_host)]
 unsafe impl Sync for MainRetainedView {}
 
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(apple_host)]
 impl MainRetainedView {
     /// Keep `view` alive. `None` inside when `view` is nil or the caller is
     /// not on the main thread, where a view is retained.
@@ -415,7 +415,7 @@ impl MainRetainedView {
 /// +1 is never released: a raster thread that did not answer may still
 /// present to its Metal layer. Otherwise the view is released on the main
 /// thread.
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(apple_host)]
 pub(crate) fn clear_then_keep_if_kept(
     delivery: &crate::owner::window_delivery::WindowDelivery,
     view: MainRetainedView,
@@ -441,7 +441,7 @@ pub(crate) fn clear_then_keep_if_kept(
     });
 }
 
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(apple_host)]
 impl Drop for MainRetainedView {
     fn drop(&mut self) {
         if let Some(kept) = self.0.take() {
@@ -451,10 +451,10 @@ impl Drop for MainRetainedView {
 }
 
 /// The main thread of an Apple process and its main queue.
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(apple_host)]
 struct AppleMain;
 
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(apple_host)]
 impl main_release::MainThread for AppleMain {
     fn is_main(&self) -> bool {
         objc2::MainThreadMarker::new().is_some()

@@ -570,18 +570,7 @@ impl<C: NativePrimarySelection + ?Sized> NativePrimarySelection for Arc<C> {
     }
 }
 
-#[cfg(all(
-    test,
-    any(
-        windows,
-        target_os = "android",
-        target_os = "macos",
-        target_os = "ios",
-        target_arch = "wasm32",
-        wayland_host,
-        x11_host,
-    )
-))]
+#[cfg(all(test, native_loop))]
 mod tests {
     use flui_platform::ClipboardError;
 

@@ -49,7 +49,7 @@ mod configuration {
     use crate::owner::signal::OwnerSignal;
     use crate::preferences::{
         locales,
-        read::{NoticedPreferences, Retrying, SystemReads},
+        read::{NoticedPreferences, Retrying, Sample, SystemReads},
         regional,
     };
     use crate::version::gate::android::{AndroidApi, LocaleList, SystemContrast, TextWeight};
@@ -88,10 +88,12 @@ mod configuration {
     }
 
     impl SystemReads for ActivityReads {
-        fn read(&self) -> Result<SystemPreferences, PlatformError> {
-            sample(&self.app, self.api).map_err(|error| PlatformError::Preferences {
-                message: error.to_string(),
-            })
+        fn read(&self, _: Option<&SystemPreferences>) -> Result<Sample, PlatformError> {
+            sample(&self.app, self.api)
+                .map(Sample::from)
+                .map_err(|error| PlatformError::Preferences {
+                    message: error.to_string(),
+                })
         }
 
         fn now(&self) -> web_time::Instant {

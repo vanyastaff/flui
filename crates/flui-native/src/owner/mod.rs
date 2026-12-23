@@ -72,31 +72,23 @@ pub(crate) mod android;
 #[cfg(any(target_arch = "wasm32", test))]
 pub(crate) mod animation_frame;
 pub(crate) mod app_delivery;
-#[cfg(any(target_os = "macos", target_os = "ios", test))]
+#[cfg(any(apple_host, test))]
 pub(crate) mod apple;
 #[cfg(any(target_os = "android", target_os = "ios", test))]
 pub(crate) mod background;
 pub(crate) mod call_point;
-#[cfg(any(
-    windows,
-    x11_host,
-    wayland_host,
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "android",
-    test
-))]
+#[cfg(any(windows, linux_host, apple_host, target_os = "android", test))]
 pub(crate) mod file_uri;
 #[cfg(any(target_os = "android", target_os = "ios", target_arch = "wasm32", test))]
 pub(crate) mod frame_demand;
-#[cfg(any(windows, x11_host, wayland_host, test))]
+#[cfg(any(windows, linux_host, test))]
 pub(crate) mod frame_hold;
 pub mod frame_timing;
 pub(crate) mod headless;
-#[cfg(any(windows, x11_host, wayland_host, test))]
+#[cfg(any(windows, linux_host, test))]
 pub(crate) mod launch_arguments;
 pub(crate) mod layout_callback;
-#[cfg(any(wayland_host, x11_host, test))]
+#[cfg(any(linux_host, test))]
 pub(crate) mod linux;
 #[cfg(any(test, windows))]
 pub(crate) mod modal_pace;
@@ -115,23 +107,17 @@ pub(crate) mod panic_boundary;
 #[cfg(any(test, target_os = "android"))]
 pub(crate) mod redraw_poll;
 pub(crate) mod signal;
-#[cfg(any(windows, x11_host, wayland_host, test))]
+#[cfg(any(windows, linux_host, test))]
 pub(crate) mod single_instance;
 #[cfg(any(windows, test))]
 pub(crate) mod slot;
 #[cfg(any(target_os = "macos", windows, test))]
 pub(crate) mod timed_frame;
 pub(crate) mod wake_deadline;
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "android",
-    target_arch = "wasm32",
-    linux_host
-))]
+#[cfg(any(apple_host, target_os = "android", target_arch = "wasm32", linux_host))]
 pub(crate) mod watch;
 pub(crate) mod window_delivery;
-#[cfg(any(windows, x11_host, wayland_host, target_os = "macos", test))]
+#[cfg(any(windows, linux_host, target_os = "macos", test))]
 pub(crate) mod window_roster;
 // Every native host keeps a source; the headless host keeps none, so a Linux
 // build without a Linux host has no loop to keep one.

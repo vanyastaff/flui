@@ -46,14 +46,14 @@ pub(crate) fn opened_by_arguments(
 
 /// The process's launch arguments, without its own name: what a desktop
 /// host table hands its loop.
-#[cfg(any(windows, x11_host, wayland_host))]
+#[cfg(any(windows, linux_host))]
 pub(crate) fn process_arguments() -> Vec<OsString> {
     std::env::args_os().skip(1).collect()
 }
 
 /// What `arguments`, a desktop host table's launch arguments, open on this
 /// host, judged against its file system.
-#[cfg(any(windows, x11_host, wayland_host))]
+#[cfg(any(windows, linux_host))]
 pub(crate) fn launched_by(arguments: Vec<OsString>) -> Opened {
     opened_by_arguments(arguments, PathConvention::HOST, Path::is_file, |path| {
         std::path::absolute(path).ok()
