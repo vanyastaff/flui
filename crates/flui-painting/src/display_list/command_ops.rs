@@ -2,8 +2,9 @@
 //! contributes to its [`DisplayList`](super::DisplayList)'s cached extent —
 //! and `DrawCommand::damage_extent`, its conservative ink-covering sibling.
 
-use flui_foundation::geometry::{Matrix4, Rect, Size};
+use flui_foundation::geometry::{Matrix4, Offset, Rect, Size};
 
+use super::BlurSigma;
 use super::command::{DrawCommand, DrawOp};
 use super::payload::{StoredPayload, resolve};
 
@@ -211,6 +212,42 @@ fn mask_blurred(extent: Option<DamageExtent>, paint: &crate::paint::Paint) -> Op
     }
 }
 
+/// The laid-out box, `size`, of a paragraph or a shadow of one drawn at `offset`.
+pub(crate) fn paragraph_box(size: Size<f64>, offset: Offset<f64>) -> Rect<f64> {
+    Rect::from_xywh(offset.dx, offset.dy, size.width, size.height)
+}
+
+/// How far a paragraph drawn at `offset` reaches: its laid-out box, `size`, with
+/// the box its glyphs ink within, `ink`; anywhere when a face gave no bounds to take
+/// the ink from.
+pub(crate) fn paragraph_extent(
+    size: Size<f64>,
+    ink: Option<Rect<f64>>,
+    offset: Offset<f64>,
+) -> DamageExtent {
+    ink.map_or(DamageExtent::Unbounded, |ink| {
+        let laid_out = paragraph_box(size, offset);
+        DamageExtent::rect(laid_out.union(&ink.translate_offset(offset)))
+    })
+}
+
+/// How far the shadow, blurred by `sigma`, of the glyphs of a paragraph drawn at
+/// `offset` reaches: what [`paragraph_extent`] says of them, grown by the blur.
+pub(crate) fn paragraph_shadow_extent(
+    size: Size<f64>,
+    ink: Option<Rect<f64>>,
+    offset: Offset<f64>,
+    sigma: BlurSigma,
+) -> DamageExtent {
+    match paragraph_extent(size, ink, offset) {
+        DamageExtent::Bounded { rect, .. } => DamageExtent::Bounded {
+            rect,
+            spread: sigma.reach(),
+        },
+        DamageExtent::Unbounded => DamageExtent::Unbounded,
+    }
+}
+
 /// How many elevations a shadow's ink reaches past its path. The GPU's
 /// shadow, the analytic instance (`flui-engine`'s
 /// `try_draw_analytic_box_shadow`) and the blurred path alike (ADR-0428),
@@ -260,6 +297,64 @@ impl DrawOp {
             | Self::Paint { .. }
             | Self::Atlas { .. }
             | Self::Spatial { .. } => false,
+        }
+    }
+
+    /// Whether dropping this op can run a caller's code: a paragraph's font bytes may be a
+    /// caller's `Arc<dyn AsRef<[u8]>>`, and a scene's materials hold lists recorded elsewhere.
+    /// Every other value an op holds is the framework's own data.
+    pub(crate) fn holds_callers_value(&self) -> bool {
+        match self {
+            Self::Paragraph { .. } | Self::ParagraphShadow { .. } | Self::Spatial { .. } => true,
+            Self::ClipRect { .. }
+            | Self::ClipRRect { .. }
+            | Self::ClipRSuperellipse { .. }
+            | Self::ClipPath { .. }
+            | Self::SaveLayer { .. }
+            | Self::RestoreLayer
+            | Self::Save
+            | Self::Restore
+            | Self::Line { .. }
+            | Self::Rect { .. }
+            | Self::RRect { .. }
+            | Self::RSuperellipse { .. }
+            | Self::Circle { .. }
+            | Self::Oval { .. }
+            | Self::Path { .. }
+            | Self::Image { .. }
+            | Self::ImageRegion { .. }
+            | Self::ImageRepeat { .. }
+            | Self::ImageNineSlice { .. }
+            | Self::ImageFiltered { .. }
+            | Self::Texture { .. }
+            | Self::Shadow { .. }
+            | Self::InsetShadow { .. }
+            | Self::Arc { .. }
+            | Self::DRRect { .. }
+            | Self::Points { .. }
+            | Self::Vertices { .. }
+            | Self::Color { .. }
+            | Self::Paint { .. }
+            | Self::Atlas { .. } => false,
+        }
+    }
+
+    /// Whether this op and `other` draw one paragraph, held in common, in the same way.
+    pub(crate) fn shares_paragraph(&self, other: &Self) -> bool {
+        match (self, other) {
+            (
+                Self::Paragraph { paragraph, .. },
+                Self::Paragraph {
+                    paragraph: held, ..
+                },
+            )
+            | (
+                Self::ParagraphShadow { paragraph, .. },
+                Self::ParagraphShadow {
+                    paragraph: held, ..
+                },
+            ) => std::sync::Arc::ptr_eq(paragraph, held),
+            _ => false,
         }
     }
 
@@ -388,30 +483,22 @@ impl DrawOp {
             }
             DrawOp::Paragraph {
                 paragraph, offset, ..
-            } => {
-                let size = paragraph.size();
-                let layout_box = Rect::from_xywh(offset.dx, offset.dy, size.width, size.height);
-                match paragraph.ink_bounds() {
-                    Some(ink) => bounded(layout_box.union(&ink.translate_offset(*offset))),
-                    None => Some(DamageExtent::Unbounded),
-                }
-            }
+            } => Some(paragraph_extent(
+                paragraph.size(),
+                paragraph.ink_bounds(),
+                *offset,
+            )),
             DrawOp::ParagraphShadow {
                 paragraph,
                 offset,
                 sigma,
                 ..
-            } => {
-                let size = paragraph.size();
-                let layout_box = Rect::from_xywh(offset.dx, offset.dy, size.width, size.height);
-                match paragraph.ink_bounds() {
-                    Some(ink) => Some(DamageExtent::Bounded {
-                        rect: layout_box.union(&ink.translate_offset(*offset)),
-                        spread: sigma.reach(),
-                    }),
-                    None => Some(DamageExtent::Unbounded),
-                }
-            }
+            } => Some(paragraph_shadow_extent(
+                paragraph.size(),
+                paragraph.ink_bounds(),
+                *offset,
+                *sigma,
+            )),
             DrawOp::SaveLayer { bounds: None, .. }
             | DrawOp::Color { .. }
             | DrawOp::Paint { .. }
@@ -557,15 +644,7 @@ impl DrawOp {
             }
             | DrawOp::ParagraphShadow {
                 paragraph, offset, ..
-            } => {
-                let size = paragraph.size();
-                Some(Rect::from_xywh(
-                    offset.dx,
-                    offset.dy,
-                    size.width,
-                    size.height,
-                ))
-            }
+            } => Some(paragraph_box(paragraph.size(), *offset)),
             DrawOp::SaveLayer { bounds, .. } => *bounds,
             // Full-target fills, clips, and scope markers contribute no
             // bounds of their own.

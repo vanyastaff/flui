@@ -39,7 +39,7 @@ impl FrameReport {
     /// names are the perf baseline's keys, so renaming one is a baseline
     /// change.
     #[must_use]
-    pub fn counters(&self) -> [(&'static str, u64); 20] {
+    pub fn counters(&self) -> [(&'static str, u64); 21] {
         COUNTERS.map(|counter| (counter.key, (counter.read)(self)))
     }
 
@@ -135,7 +135,7 @@ impl Counter {
 
 /// Each counter of a [`FrameReport`]: its baseline key, its section and how
 /// it is read, in the order [`FrameReport::counters`] lists them.
-const COUNTERS: [Counter; 20] = {
+const COUNTERS: [Counter; 21] = {
     use ReportSection::{Build, Pipeline, Probes, Scene};
     [
         Counter::new("elements_rebuilt", Build, |r| r.build.elements_built as u64),
@@ -150,6 +150,7 @@ const COUNTERS: [Counter; 20] = {
         Counter::new("layout_roots", Pipeline, |r| r.pipeline.layout_roots),
         Counter::new("nodes_laid_out", Pipeline, |r| r.pipeline.nodes_laid_out),
         Counter::new("nodes_painted", Pipeline, |r| r.pipeline.nodes_painted),
+        Counter::new("nodes_measured", Pipeline, |r| r.pipeline.nodes_measured),
         Counter::new("layers_produced", Pipeline, |r| r.pipeline.layers_produced),
         Counter::new("layers_reused", Pipeline, |r| r.pipeline.layers_reused),
         Counter::new("semantics_nodes_updated", Pipeline, |r| {
@@ -375,6 +376,7 @@ mod tests {
         p.layout_roots = 6;
         p.nodes_laid_out = 7;
         p.nodes_painted = 8;
+        p.nodes_measured = 21;
         p.layers_produced = 9;
         p.layers_reused = 10;
         p.semantics_nodes_updated = 11;
@@ -402,6 +404,7 @@ mod tests {
                 ("layout_roots", 6),
                 ("nodes_laid_out", 7),
                 ("nodes_painted", 8),
+                ("nodes_measured", 21),
                 ("layers_produced", 9),
                 ("layers_reused", 10),
                 ("semantics_nodes_updated", 11),
@@ -446,6 +449,7 @@ mod tests {
             &mut p.layout_roots,
             &mut p.nodes_laid_out,
             &mut p.nodes_painted,
+            &mut p.nodes_measured,
             &mut p.layers_produced,
             &mut p.layers_reused,
             &mut p.semantics_nodes_updated,

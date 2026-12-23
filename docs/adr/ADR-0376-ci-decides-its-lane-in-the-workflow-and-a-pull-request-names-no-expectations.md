@@ -10,6 +10,9 @@
   its Confirmation (the `ci` job's rule is a shell step, not `cargo xtask ci-verify`);
   [ADR-0303](ADR-0303-a-rule-takes-the-first-rung-that-states-it-and-an-xtask-gate-is-the-last.md)
   §1 only for the CI lanes and change scope it lists as xtask's.
+- **Superseded-by:** [ADR-0493](ADR-0493-a-merge-runs-the-pull-requests-gate-and-the-full-lane-reads-main-on-a-schedule.md)
+  for §1 and §2 only for which event takes which lane: a push to main takes `wide`, a schedule
+  over main `full` or `none`.
 - **Related:** [ADR-0371](ADR-0371-before-the-first-release-no-xtask-gate-holds-a-rule-about-the-sources.md)
   and ADR-0375 (the same reduction of `tools/xtask` before the first release).
 

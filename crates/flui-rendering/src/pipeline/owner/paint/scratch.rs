@@ -19,7 +19,8 @@ use super::{
     effect_layers::EffectSlots,
     kept_chunks::ChunkIndex,
     reach::ReachCache,
-    records::{Placed, Refreshed},
+    records::{Orphan, Placed, Refreshed},
+    retire::Retiring,
 };
 
 /// The collections a paint pass fills and empties, kept by the owner across
@@ -60,9 +61,9 @@ impl PaintScratch {
         recycle_vec(&mut composer.regrown);
         recycle_vec(&mut composer.layer_patches);
         recycle_set(&mut composer.republished);
-        recycle_vec(&mut composer.retired);
-        recycle_set(&mut composer.retired_set);
-        recycle_vec(&mut composer.unslotted);
+        recycle_vec(&mut composer.retiring.nodes);
+        recycle_set(&mut composer.retiring.found);
+        recycle_vec(&mut composer.retiring.boundaries);
         recycle_map(&mut composer.records);
         recycle_map(&mut composer.placed);
         recycle_vec(&mut composer.stale);
@@ -91,7 +92,7 @@ impl PaintScratch {
         mut records: FxHashMap<RenderId, Option<Refreshed>>,
         mut placed: FxHashMap<RenderId, Placed>,
         mut stale: Vec<RenderId>,
-        mut orphans: Vec<SceneNodeId>,
+        mut orphans: Vec<Orphan>,
     ) {
         recycle_map(&mut records);
         recycle_map(&mut placed);
@@ -240,23 +241,21 @@ pub(super) struct ComposerScratch {
     pub(super) visited: FxHashSet<RenderId>,
     pub(super) ordinals: FxHashMap<(u64, RenderId), (u32, u32)>,
     pub(super) effect_owner: FxHashMap<(u64, RenderId), usize>,
-    /// The records of the innermost content's effect slots that took one more
-    /// index after they were made, in the order they took them: what a
-    /// subtree left out gives back of a render object painted before it.
-    /// Empty between passes.
+    /// The records of the open contents' effect slots that took one more
+    /// index after they were made, in the order they took them, each content's
+    /// after its outer one's: what a subtree left out gives back of a render
+    /// object painted before it. Empty between passes.
     pub(super) regrown: Vec<usize>,
     pub(super) layer_patches: Vec<(EntryIndex, Effect)>,
     pub(super) republished: FxHashSet<SceneNodeId>,
-    pub(super) retired: Vec<SceneNodeId>,
-    pub(super) retired_set: FxHashSet<SceneNodeId>,
-    pub(super) unslotted: Vec<RenderId>,
+    pub(super) retiring: Retiring,
     /// A staged patch's maps, handed back by `scene_applied`.
     pub(super) records: FxHashMap<RenderId, Option<Refreshed>>,
     pub(super) placed: FxHashMap<RenderId, Placed>,
     pub(super) stale: Vec<RenderId>,
     /// The orphan list the owner held before the last applied patch
     /// replaced it, emptied, for the next pass to collect into.
-    pub(super) orphans: Vec<SceneNodeId>,
+    pub(super) orphans: Vec<Orphan>,
     /// The recorder every node of the pass records into, in turn: its
     /// buffer holds the fragments of the nodes on the path being painted,
     /// each after its parent's, and its canvas keeps the last shader-free
@@ -282,11 +281,11 @@ pub(super) struct ComposerScratch {
     /// The room a run that is not clean reads its commands into, to compare
     /// the previous chunk's with.
     pub(super) command_values: CommandValues,
-    /// What each child of a clipped parent with several drew when it was last painted,
-    /// kept from pass to pass. A reach is forgotten before its child is painted and kept
-    /// after. A pass that fails or unwinds leaves none at all: its walk cleared paint flags
-    /// and recorded layer requests no commit applied, and the retry reaches them only by
-    /// walking every child again.
+    /// How far each child of a clipped parent with several was last learned to reach, by a
+    /// paint or a measure, kept from pass to pass: each walk of the child writes over what the
+    /// one before it learned. A pass that fails or unwinds leaves none at all: its walk cleared
+    /// paint flags and recorded layer requests no commit applied, and the retry reaches them
+    /// only by walking every child again.
     pub(super) reach: ReachCache,
     /// The boundaries the pass served, in the order it served them: what a boundary left out
     /// for a clip takes back of the pass, its own serve and those of the boundaries its
@@ -296,7 +295,7 @@ pub(super) struct ComposerScratch {
     /// so on: their reaches may grow with the content this pass gives the queued one. Empty
     /// between passes.
     pub(super) unsettled: FxHashSet<RenderId>,
-    /// The boundaries the pass left out for a clip (ADR-0442 §1): they keep no record and no
+    /// The boundaries the pass left out for a clip (ADR-0490 §6): they keep no record and no
     /// retained layer. Empty between passes.
     pub(super) left_out: FxHashSet<RenderId>,
     /// The boundaries a take-back unserved after their serve painted or patched them: that
@@ -342,9 +341,7 @@ impl ComposerScratch {
         self.regrown.clear();
         self.layer_patches.clear();
         self.republished.clear();
-        self.retired.clear();
-        self.retired_set.clear();
-        self.unslotted.clear();
+        self.retiring.clear();
         self.records.clear();
         self.placed.clear();
         self.stale.clear();

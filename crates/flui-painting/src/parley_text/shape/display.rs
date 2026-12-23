@@ -19,6 +19,47 @@ use crate::styling::Color;
 use flui_foundation::geometry::{Rect, Size};
 
 impl ParagraphLayout {
+    /// The box of the kept lines as a painting of them states it: as high as the
+    /// metrics say, and as wide as [`painted_width`](Self::painted_width).
+    pub(crate) fn painted_size(&self) -> Size<f64> {
+        Size::new(
+            f64::from(self.painted_width()),
+            f64::from(self.lines.height),
+        )
+    }
+
+    /// A box every glyph of the kept lines inks within, relative to the
+    /// paragraph's origin: what [`ShapedParagraph::ink_bounds`] says of its
+    /// painting, read off the lines without collecting it. `None` when a face
+    /// gives no bounds to take it from.
+    pub(crate) fn ink(&self) -> Option<Rect<f64>> {
+        let ink = self.shaping.ink.get_or_init(|| {
+            let mut faces = Faces::default();
+            let mut ink = InkBounds::default();
+            for line in self.shaping.layout.lines().take(self.kept()) {
+                for item in line.items() {
+                    let PositionedLayoutItem::GlyphRun(glyph_run) = item else {
+                        continue;
+                    };
+                    let mut pens = Pens::NONE;
+                    for glyph in glyph_run.positioned_glyphs() {
+                        // A glyph past `u16` is not painted.
+                        if u16::try_from(glyph.id).is_ok() {
+                            pens.add(glyph.x, glyph.y);
+                        }
+                    }
+                    let run = glyph_run.run();
+                    let traits = faces.traits(run.font()).1;
+                    let synthesis =
+                        synthesis_of(&run.synthesis(), run.font_attrs().weight.value(), &traits);
+                    ink.add(traits.em_bounds, pens, run.font_size(), synthesis);
+                }
+            }
+            ink.finish()
+        });
+        ink.map(InkBox::rect)
+    }
+
     /// The paragraph with its paint runs coloured `runs`; with `casts`, only
     /// the glyphs whose cluster starts in a paragraph span it names.
     pub(super) fn shaped_with(
@@ -35,8 +76,7 @@ impl ParagraphLayout {
         };
         let sources = casts.map(|_| SpanSourceMap::of(&self.shaping.spans));
         // Sized from the kept lines up front, so a paragraph that casts every
-        // glyph fills each list once and boxes it without reallocating. A
-        // paragraph names a face or two: they are found by a scan.
+        // glyph fills each list once and boxes it without reallocating.
         let (run_count, glyph_count) = self
             .shaping
             .layout
@@ -50,8 +90,7 @@ impl ParagraphLayout {
                 PositionedLayoutItem::InlineBox(_) => (runs, glyphs),
             });
         let mut faces: SmallVec<[FontFace; INLINE_FACES]> = SmallVec::new();
-        // Each face's tables, read once per paragraph: `face_traits[i]` is `faces[i]`'s.
-        let mut face_traits: SmallVec<[FaceTraits; INLINE_FACES]> = SmallVec::new();
+        let mut known_faces = Faces::default();
         let mut runs: SmallVec<[RunData; INLINE_RUNS]> = SmallVec::with_capacity(run_count);
         let mut glyphs: SmallVec<[ShapedGlyph; INLINE_GLYPHS]> =
             SmallVec::with_capacity(glyph_count);
@@ -90,20 +129,11 @@ impl ParagraphLayout {
                     0
                 };
                 let font = run.font();
-                let key = FaceKey {
-                    blob_id: font.data.id(),
-                    index: font.index,
-                };
-                let position = faces
-                    .iter()
-                    .position(|face| face.key() == key)
-                    .unwrap_or_else(|| {
-                        faces.push(face_of(font));
-                        face_traits.push(FaceTraits::of(font));
-                        faces.len() - 1
-                    });
+                let (position, traits) = known_faces.traits(font);
+                if position == faces.len() {
+                    faces.push(face_of(font));
+                }
                 let face = u32::try_from(position).unwrap_or(u32::MAX);
-                let traits = face_traits[position];
                 let em_bounds = traits.em_bounds;
                 let synthesis =
                     synthesis_of(&run.synthesis(), run.font_attrs().weight.value(), &traits);
@@ -155,20 +185,49 @@ impl ParagraphLayout {
             .iter()
             .map(|span| span.description(span.paint_run.and_then(run_color)))
             .collect::<SmallVec<[SpanDescription; INLINE_SPANS]>>();
+        let ink = ink.finish();
+        if casts.is_none() {
+            // Every glyph kept: the box `ink` would walk them again for.
+            let known = self.shaping.ink.get_or_init(|| ink);
+            debug_assert_eq!(*known, ink, "BUG: a painting inks where its layout says");
+        }
         ShapedParagraph {
             text: Arc::clone(&self.shaping.text),
-            size: Size::new(
-                f64::from(self.painted_width()),
-                f64::from(self.lines.height),
-            ),
+            size: self.painted_size(),
             baselines,
-            ink: ink.finish(),
+            ink: ink.map(InkBox::rect),
             faces,
             runs,
             glyphs,
             coords,
             spans,
         }
+    }
+}
+
+/// The faces a paragraph's runs name, each with what a run's paint reads of its
+/// tables, read once per paragraph. A paragraph names a face or two: they are
+/// found by a scan.
+#[derive(Default)]
+struct Faces(SmallVec<[(FaceKey, FaceTraits); INLINE_FACES]>);
+
+impl Faces {
+    /// Where `font` stands among the faces met so far, after them when it is a new
+    /// one, and its traits.
+    fn traits(&mut self, font: &FontData) -> (usize, FaceTraits) {
+        let key = FaceKey {
+            blob_id: font.data.id(),
+            index: font.index,
+        };
+        let position = self
+            .0
+            .iter()
+            .position(|(known, _)| *known == key)
+            .unwrap_or_else(|| {
+                self.0.push((key, FaceTraits::of(font)));
+                self.0.len() - 1
+            });
+        (position, self.0[position].1)
     }
 }
 
@@ -369,10 +428,48 @@ impl InkBounds {
 
     /// The box, `None` when a face gave no bounds; a paragraph with no glyph
     /// inks nothing.
-    fn finish(self) -> Option<Rect<f64>> {
+    fn finish(self) -> Option<InkBox> {
         if self.unbounded {
             return None;
         }
-        Some(self.rect.unwrap_or(Rect::from_ltrb(0.0, 0.0, 0.0, 0.0)))
+        Some(self.rect.map_or(InkBox([0.0; 4]), InkBox::around))
+    }
+}
+
+/// The box a paragraph inks within, held in the 16 bytes every laid-out
+/// paragraph has room for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(in crate::parley_text) struct InkBox([f32; 4]);
+
+impl InkBox {
+    /// The narrowest box of `f32`s that holds `rect`. A side past their range stands at its
+    /// end: a glyph is placed in `f32`, so nothing is drawn past it.
+    fn around(rect: Rect<f64>) -> Self {
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "stepped to the `f32` below when the nearest one is above"
+        )]
+        let below = |value: f64| {
+            let near = value as f32;
+            if f64::from(near) > value {
+                near.next_down()
+            } else {
+                near
+            }
+        };
+        Self(
+            [
+                below(rect.min.x),
+                below(rect.min.y),
+                -below(-rect.max.x),
+                -below(-rect.max.y),
+            ]
+            .map(|side: f32| side.clamp(f32::MIN, f32::MAX)),
+        )
+    }
+
+    fn rect(self) -> Rect<f64> {
+        let [min_x, min_y, max_x, max_y] = self.0.map(f64::from);
+        Rect::from_ltrb(min_x, min_y, max_x, max_y)
     }
 }

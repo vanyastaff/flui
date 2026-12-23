@@ -22,6 +22,7 @@ use crate::parley_text::ParagraphLayout;
 
 mod decor;
 mod decoration;
+mod footprint;
 mod long_text;
 mod measure;
 mod measurement;

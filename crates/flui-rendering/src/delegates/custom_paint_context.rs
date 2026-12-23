@@ -64,6 +64,10 @@ impl<'a> CustomPaintContext<'a> {
     }
 
     /// The canvas, with its origin at the top left of the box.
+    ///
+    /// A painter out of view may be handed one that only measures, whose
+    /// [`display_list`](Canvas::display_list) lacks the texts drawn: see
+    /// [`PaintContext::canvas`] for what a painter may read back.
     pub fn canvas(&mut self) -> &mut Canvas {
         self.canvas
     }

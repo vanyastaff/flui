@@ -9,6 +9,7 @@ use flui_foundation::geometry::{Offset, Rect};
 
 use super::built_once;
 use super::decoration::Drawn;
+use super::footprint::Footprint;
 use crate::canvas::Canvas;
 use crate::display_list::{BlurSigma, ShapedParagraph};
 use crate::paint::Paint;
@@ -211,28 +212,37 @@ impl SpanDecor {
             cached_silhouette,
         } in &self.shadows
         {
-            let Some(silhouette) = built_once(cached_silhouette, || {
-                let casts = |span: usize| casters.binary_search(&span).is_ok();
-                layout.silhouette(&casts).map(Arc::new)
-            })
-            .as_ref() else {
-                continue;
+            let silhouette = || {
+                built_once(cached_silhouette, || {
+                    let casts = |span: usize| casters.binary_search(&span).is_ok();
+                    layout.silhouette(&casts).map(Arc::new)
+                })
             };
             for shadow in list {
-                paint_shadow(canvas, silhouette, offset, shadow);
+                // Of every glyph: which ones the spans cast, if any, is known once their
+                // silhouette is built.
+                paint_shadow(
+                    canvas,
+                    || Footprint::of(layout),
+                    || silhouette().clone(),
+                    offset,
+                    shadow,
+                );
             }
         }
     }
 }
 
-/// Records `shadow` as the glyphs of `paragraph`, whose top-left is at `offset`,
-/// cast it.
+/// Records `shadow` as the glyphs `cast` collects cast it, if it collects any: glyphs of a text
+/// that reaches `footprint` and has its top-left at `offset`.
 ///
 /// It is skipped when it [draws nothing](drawn_blur);
-/// [`Canvas::draw_paragraph_shadow`] refuses one whose offset sum is not finite.
+/// [`Canvas::draw_paragraph_shadow`] refuses one whose offset sum is not finite. A canvas that
+/// only measures collects no glyph.
 pub(super) fn paint_shadow(
     canvas: &mut Canvas,
-    paragraph: &Arc<ShapedParagraph>,
+    footprint: impl FnOnce() -> Footprint,
+    cast: impl FnOnce() -> Option<Arc<ShapedParagraph>>,
     offset: Offset<f64>,
     shadow: &Shadow,
 ) {
@@ -240,7 +250,14 @@ pub(super) fn paint_shadow(
         return;
     };
     let at = Offset::new(offset.dx + shadow.offset.dx, offset.dy + shadow.offset.dy);
-    canvas.draw_paragraph_shadow(paragraph, at, shadow.color, sigma);
+    canvas.draw_or_measure_in_doubt(
+        || footprint().shadow_at(at, sigma),
+        |canvas| {
+            if let Some(paragraph) = cast() {
+                canvas.draw_paragraph_shadow(&paragraph, at, shadow.color, sigma);
+            }
+        },
+    );
 }
 
 /// How far above or below the glyphs that cast it [`paint_shadow`] draws `shadow`:
