@@ -711,8 +711,8 @@ fn a_decoration_image_filter_preserves_fractional_alpha_before_modulation() {
             ("mode", decoration_mode_filter_precision),
             ("matrix", decoration_matrix_filter_precision),
             (
-                "tap order and batch identity",
-                decoration_filters_preserve_tap_order_and_batch_identity,
+                "interpolated colour and batch identity",
+                decoration_filters_read_the_interpolated_colour_and_keep_batch_identity,
             ),
         ],
     );
@@ -725,13 +725,15 @@ fn decoration_mode_filter_precision() {
     });
 }
 
-fn decoration_filters_preserve_tap_order_and_batch_identity() {
+fn decoration_filters_read_the_interpolated_colour_and_keep_batch_identity() {
     use flui::painting::{CustomPaintContext, CustomPainter};
     use flui_foundation::geometry::Rect;
     use flui_objects::RenderCustomPaint;
     use flui_painting::BoxFit;
     use flui_painting::paint::{BlendMode, ColorFilter, Image};
-    use flui_painting::styling::{BoxDecoration, Color, DecorationImage};
+    use flui_painting::styling::{
+        BoxDecoration, Color, DecorationImage, linear_to_srgb, srgb_to_linear,
+    };
     use flui_painting::{paint::Paint, styling::DecorationPaintOptions};
     use std::rc::Rc;
 
@@ -744,8 +746,9 @@ fn decoration_filters_preserve_tap_order_and_batch_identity() {
                 Rect::from_xywh(0.0, 0.0, 16.0, 16.0),
                 &Paint::fill(Color::BLACK),
             );
-            // Each middle pixel mixes opaque black and white equally. Applying
-            // gamma or ColorDodge after interpolation gives a different result.
+            // Each middle pixel mixes opaque black and white equally. The filters
+            // leave both as they are, so one that ran on each texel would draw the
+            // grey of no filter.
             for (x, filter) in [
                 (1.0, ColorFilter::SrgbToLinearGamma),
                 (5.0, ColorFilter::LinearToSrgbGamma),
@@ -801,12 +804,19 @@ fn decoration_filters_preserve_tap_order_and_batch_identity() {
     let pixels = renderer
         .render_layer_tree(&layers, (16, 16))
         .expect("filtered source readback");
-    for x in [2_usize, 6, 10] {
+    // The dodge of a half by a half is white.
+    for (x, filtered) in [
+        (2_usize, srgb_to_linear(0.5)),
+        (6, linear_to_srgb(0.5)),
+        (10, 1.0),
+    ] {
         let index = (8 * 16 + x) * 4;
         let pixel = &pixels[index..index + 4];
         assert!(
-            pixel[..3].iter().all(|channel| channel.abs_diff(128) <= 1),
-            "per-tap filtering at {x}: {pixel:?}"
+            pixel[..3]
+                .iter()
+                .all(|&channel| (f32::from(channel) - filtered * 255.0).abs() <= 1.5),
+            "the filter of the interpolated colour at {x}: {pixel:?} against {filtered}"
         );
         assert_eq!(pixel[3], 255);
     }

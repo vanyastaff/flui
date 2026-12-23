@@ -142,7 +142,7 @@ impl GpuReplay {
             })()
         } else {
             let o = opacity.clamp(0.0, 1.0);
-            let instance = crate::record::instancing::TextureInstance::with_uv_tint_f32(
+            let instance = crate::record::instancing::TextureInstance::new(
                 bounds,
                 uv,
                 [tint[0] * o, tint[1] * o, tint[2] * o, o],
@@ -154,7 +154,8 @@ impl GpuReplay {
                     target,
                     texture_view: texture,
                     range: None,
-                    sampling: crate::replay::BatchSampling::composite(foreground_sampling),
+                    route: crate::resources::texture_cache::TexelRoute::Sampled,
+                    sampling: foreground_sampling,
                     scissor,
                 },
                 None,

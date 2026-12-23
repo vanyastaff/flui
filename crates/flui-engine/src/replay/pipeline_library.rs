@@ -136,13 +136,12 @@ impl PipelineLibrary {
     }
 
     /// Takes every set of `other`, a library a warm-up built on the same
-    /// device, as [`Self::adopt`] takes one, sharing `other`'s mipmap generator
-    /// when this library has not built its wide mipmap pipeline yet.
+    /// device, as [`Self::adopt`] takes one, and its mipmap generator, with the
+    /// pipelines this library's had built.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn adopt_library(&mut self, other: Self) {
-        if !self.mipmaps.has_wide_pipeline() {
-            self.mipmaps = other.mipmaps;
-        }
+        other.mipmaps.take_built(&self.mipmaps);
+        self.mipmaps = other.mipmaps;
         for (format, set) in other.sets {
             self.adopt(format, set);
         }
@@ -192,10 +191,10 @@ impl PipelineLibrary {
             })
     }
 
-    /// Whether every held set has finished its deferred warm-up and the wide
-    /// mipmap downsampler is built whenever `can_mipmap_wide` holds.
+    /// Whether every held set has finished its deferred warm-up and the mipmap
+    /// generator its own, the wide downsampler included where `can_mipmap_wide` holds.
     pub(crate) fn is_deferred_complete(&self, can_mipmap_wide: bool) -> bool {
-        (!can_mipmap_wide || self.mipmaps.has_wide_pipeline())
+        self.mipmaps.is_warm(can_mipmap_wide)
             && self.sets.iter().all(|(_, set)| set.is_deferred_complete())
     }
 

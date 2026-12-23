@@ -5,6 +5,7 @@
 - **Supersedes:** [ADR-0098](ADR-0098-owned-f64-geometry-values.md), the implementation-status deferral of normalized `Color` storage only.
 - **Superseded-by:** [ADR-0470](ADR-0470-a-colour-and-an-image-carry-wide-gamut-into-the-working-encoding-and-gradients-dither.md) for the Decision only in the range of the colour
   channels: they hold extended range (finite, within ±65504), alpha stays in `[0, 1]`.
+- **Superseded-by:** [ADR-0501](ADR-0501-an-image-is-premultiplied-as-it-is-uploaded-and-the-sampler-reads-the-levels-and-texels-the-host-names.md) for the image filter on each straight texel, before it is interpolated.
 - **Related:** [ADR-0149](ADR-0149-interpolation-contracts.md), [ADR-0190](ADR-0190-owner-local-render-invalidation.md).
 
 ## Context

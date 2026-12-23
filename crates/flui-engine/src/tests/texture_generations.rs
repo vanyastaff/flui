@@ -552,7 +552,7 @@ fn an_emptied_atlas_page_is_released_individually_while_another_page_keeps_live_
 /// before `create_texture`, leaves the cache clean, and uploads once the
 /// budget rises.
 ///
-/// Red-check: skip `ledger.admit` in `TextureCache::load_image_admitted`, and
+/// Red-check: skip `ledger.admit` in `TextureCache::load_inner`, and
 /// the frame allocates the texture past the hard limit instead of returning
 /// `Error::PreparedResourceLimit`.
 #[test]

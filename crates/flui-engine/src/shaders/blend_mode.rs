@@ -159,7 +159,7 @@ mod tests {
 
     /// The shader side and the Rust side number every mode alike. The shared
     /// module and the shaders that dispatch every mode (the advanced-blend
-    /// composite, the mode filter and the decoded-image taps that run it)
+    /// composite, the mode filter and the filtered image that runs it)
     /// declare all of them; the portable coverage composite declares the
     /// Porter-Duff ones; any other pipeline text that declares one has the
     /// number `blend_mode_number` puts in its uniform.
@@ -170,10 +170,14 @@ mod tests {
             ("blend_math.wgsl", shaders::BLEND_MATH, true),
             ("ADVANCED_BLEND", shaders::ADVANCED_BLEND, true),
             ("MODE", shaders::MODE, true),
-            ("TEXTURE_FILTERED", shaders::TEXTURE_FILTERED, true),
             (
-                "TEXTURE_FILTERED_ISOLATION",
-                shaders::TEXTURE_FILTERED_ISOLATION,
+                "TEXTURE_SAMPLED_FILTERED",
+                shaders::TEXTURE_SAMPLED_FILTERED,
+                true,
+            ),
+            (
+                "TEXTURE_WALKED_FILTERED_ISOLATION",
+                shaders::TEXTURE_WALKED_FILTERED_ISOLATION,
                 true,
             ),
             ("PORTABLE_COVERAGE", shaders::PORTABLE_COVERAGE, false),

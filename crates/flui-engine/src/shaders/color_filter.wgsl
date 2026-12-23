@@ -51,7 +51,7 @@ fn filter_gamma(straight: vec4<f32>, direction: u32) -> vec4<f32> {
 }
 
 // `ColorFilter::Mode` of a straight filter color `src` over a premultiplied
-// texel `dst`, for layer effects and decoded image taps alike, clamped to the
+// texel `dst`, for layer effects and image draws alike, clamped to the
 // unit range.
 fn filter_mode(src: vec4<f32>, dst: vec4<f32>, mode: u32) -> vec4<f32> {
     let source = vec4<f32>(src.rgb * src.a, src.a);

@@ -9,7 +9,7 @@ use wgpu::{
     TextureDescriptor, TextureDimension, TextureUsages, TextureView,
 };
 
-use super::{IMAGE_TEXTURE_FORMAT, WIDE_IMAGE_TEXTURE_FORMAT};
+use super::{IMAGE_TEXTURE_FORMAT, TexelAlpha, WIDE_IMAGE_TEXTURE_FORMAT, premultiply_rgba8};
 
 /// The texels each tile of a tiled image carries past its own on every side: two, the
 /// reach of the 4x4 cubic past the texel it samples between. An inner edge's apron holds
@@ -144,12 +144,14 @@ impl TileGrid {
     /// Uploads each tile of `image`'s pixels `data` under textures of at most
     /// `max_side` texels a side, with its apron: an inner edge's apron copies the
     /// neighbouring texels, an image edge's repeats the edge texel, as the clamp of one
-    /// texture would read it.
+    /// texture would read it. The texels carry `alpha` once uploaded: `data` is straight, and
+    /// each tile of [`TexelAlpha::Premultiplied`] texels is premultiplied on its way.
     pub(super) fn upload(
         device: &Device,
         queue: &Queue,
         image: &Image,
         data: &[u8],
+        alpha: TexelAlpha,
         max_side: u32,
     ) -> Result<UploadedTiles, String> {
         let (width, height) = (image.width(), image.height());
@@ -197,6 +199,9 @@ impl TileGrid {
                                 [source_x * bytes_per_pixel..(source_x + 1) * bytes_per_pixel],
                         );
                     }
+                }
+                if alpha == TexelAlpha::Premultiplied {
+                    premultiply_rgba8(&mut staging);
                 }
                 let extent = Extent3d {
                     width: tile_width,

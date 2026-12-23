@@ -103,7 +103,7 @@ impl GpuReplay {
         };
 
         // Step 2: Build card bind groups and classify into Opaque (Z-write) vs Translucent (WBOIT).
-        let card_sampler = self.default_sampler.bind().clone();
+        let card_sampler = self.linear_sampler.clone();
         let white_fallback = replay_resources
             .scene3d_mut()
             .ensure_fallbacks(device, queue)

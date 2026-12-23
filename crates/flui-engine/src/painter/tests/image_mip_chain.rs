@@ -139,7 +139,7 @@ fn a_decoded_image_drawn_at_medium_or_high_samples_a_mip_chain_built_once() {
                 "{quality:?} draw {draw}: the chain is generated on the first draw only"
             );
             assert_eq!(
-                cache.textures_contains_test(&TextureKey::with_options(&image, true)),
+                cache.textures_contains_test(&TextureKey::drawn(&image, true)),
                 chained,
                 "{quality:?} draw {draw}: a chained texture exists only for Medium and High"
             );
@@ -149,7 +149,7 @@ fn a_decoded_image_drawn_at_medium_or_high_samples_a_mip_chain_built_once() {
                 "{quality:?} draw {draw}: a one-level texture exists only for Low and None"
             );
             let levels = cache
-                .get(&TextureKey::with_options(&image, chained))
+                .get(&TextureKey::drawn(&image, chained))
                 .map(|texture| texture.mip_count);
             assert_eq!(
                 levels,

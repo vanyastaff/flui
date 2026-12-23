@@ -104,7 +104,7 @@ pub struct FramePainter {
     // ===== Segment-flush replay / GPU plumbing =====
     /// Owns the five static GPU plumbing fields (`viewport_buffer`,
     /// `viewport_bind_group`, `unit_quad_buffer`, `unit_quad_index_buffer`,
-    /// `default_sampler`), the per-frame texture-instance scratch batch, all
+    /// `linear_sampler`), the per-frame texture-instance scratch batch, all
     /// six segment-flush methods, the frame's `submit` and its item loop, and
     /// opacity-layer recursion (`flush_opacity_layer`).  Separated so the
     /// flush path can borrow `&mut replay` independently of the remaining
@@ -717,17 +717,15 @@ impl FramePainter {
         &mut self.pipelines
     }
 
-    /// Adopts `other`, a library built by the warm-up worker, aligning both the
-    /// pipeline library and the texture cache on `other`'s mipmap generator
-    /// whenever this painter's wide mipmap pipeline has not been built yet.
+    /// Adopts `other`, a library built by the warm-up worker, with its mipmap generator,
+    /// which the worker goes on building: the painter's library and texture cache share it
+    /// from now on, with what a frame built in the painter's own.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn adopt_library(&mut self, other: PipelineLibrary) {
-        if !self.pipelines.mipmaps().has_wide_pipeline() {
-            self.resources
-                .texture_cache_mut()
-                .replace_mipmaps(other.mipmaps().clone());
-        }
         self.pipelines.adopt_library(other);
+        self.resources
+            .texture_cache_mut()
+            .replace_mipmaps(self.pipelines.mipmaps().clone());
     }
 
     /// How many pipeline sets this painter has built, one per target format.

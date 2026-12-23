@@ -28,6 +28,7 @@ use crate::{
     device::slot::SlotId,
     error::{ExternalTextureError, Result},
     resources::memory::{DrawTick, DroppedBytes, Evicted, HolderReport, MemoryClass, MemoryHolder},
+    resources::texture_cache::TexelRoute,
 };
 use flui_foundation::MemoryHolderKind;
 use flui_foundation::geometry::{Point, Rect};
@@ -65,6 +66,16 @@ pub enum ExternalAlpha {
     Straight,
     /// Encoded RGB has already been multiplied by alpha.
     Premultiplied,
+}
+
+impl ExternalAlpha {
+    /// How a draw reads texels of this alpha.
+    pub(crate) const fn route(self) -> TexelRoute {
+        match self {
+            Self::Opaque | Self::Premultiplied => TexelRoute::Sampled,
+            Self::Straight => TexelRoute::Walked,
+        }
+    }
 }
 
 /// Color representation admitted by the current texture pipeline.

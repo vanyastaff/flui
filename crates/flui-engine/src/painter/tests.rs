@@ -19,6 +19,7 @@ mod glyph_coverage;
 mod glyph_route;
 mod image_boundary;
 mod image_mip_chain;
+mod image_routes;
 mod image_sampling;
 mod image_tiles;
 mod mask_filter_miter_points;

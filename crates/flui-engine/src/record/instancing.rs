@@ -10,7 +10,10 @@
 //! bytes, and each exposes the `wgpu::VertexBufferLayout` its pipeline is
 //! built with.
 
-use crate::record::state_stack::{Fitted, NotSnapped};
+use crate::record::{
+    state_stack::{Fitted, NotSnapped},
+    texel_read::TexelRead,
+};
 use bytemuck::{Pod, Zeroable};
 use flui_foundation::geometry::{Point, Rect};
 use flui_painting::styling::Color;
@@ -713,127 +716,30 @@ pub(crate) struct TextureInstance {
     /// Source UV coordinates `[u_min, v_min, u_max, v_max]` in `0.0..=1.0`.
     pub src_uv: [f32; 4],
 
-    /// Color tint `[r, g, b, a]` in `0.0..=1.0`.
+    /// Premultiplied tint `[r, g, b, a]` in `0.0..=1.0`.
     pub tint: [f32; 4],
 
     /// Vertical basis `[yx, yy]` in device pixels.
     pub axis_y: [f32; 2],
 
-    /// `[clip_id, source_mode]` where `clip_id` indexes `@group(2)` `clip_table`
-    /// (`0` = unclipped) and `source_mode` is `0` (premultiplied/default), `1` (opaque),
-    /// `2` (premultiply straight mip-0 texels before software bilinear filtering),
-    /// `3` (premultiply straight mip-chain/compressed texels per tap across trilinear and
-    /// anisotropic samples) or `4` (the nearest straight mip-0 texel, premultiplied). Bit 3
-    /// over mode `2` or `3` ([`Self::with_bicubic_magnification`]) reads the Mitchell cubic of
-    /// level zero where the draw magnifies along both axes (`FilterQuality::High`, ADR-0457 §1).
-    /// From bit 8 up mode `3` carries the texture's level count, which GLSL ES 3.0 and WebGL2
-    /// have no query for ([`Self::with_hardware_straight_source`]).
-    pub clip_and_mode: [u32; 2],
+    /// `[clip_id, read]` where `clip_id` indexes `@group(2)` `clip_table`
+    /// (`0` = unclipped) and `read` is [`TexelRead::bits`].
+    pub clip_and_read: [u32; 2],
 
-    /// Source sub-rectangle clamp bounds `[u_min, v_min, u_max, v_max]` in texture UVs.
-    /// Every tap clamps to these texels so crops, sprites, nine-slices and atlas slots never
-    /// bleed across boundaries, while tiled oversized draws map the draw's source bounds into
-    /// each tile so interior seams still read their two-texel apron.
-    pub original_image_uv: [f32; 4],
+    /// [`TexelRead::near`].
+    pub near: [f32; 4],
+
+    /// [`TexelRead::far`].
+    pub far: [f32; 4],
 }
 
-static_assertions::const_assert_eq!(std::mem::size_of::<TextureInstance>(), 80);
-
-/// The constants of the same names in `texture_instanced.wgsl`.
-const SOURCE_BICUBIC: u32 = 8;
-const SOURCE_MODE_MASK: u32 = 7;
-const SOURCE_LEVELS_SHIFT: u32 = 8;
+static_assertions::const_assert_eq!(std::mem::size_of::<TextureInstance>(), 96);
 
 impl TextureInstance {
-    /// Attach a segment `ClipTable` slot index (`0` = unclipped).
+    /// A quad over `dst_rect` showing `src_uv` of a texture, every texel of it as its sampler
+    /// reads it, times the premultiplied `tint`.
     #[must_use]
-    #[inline]
-    pub(crate) const fn with_clip_id(mut self, clip_id: u32) -> Self {
-        self.clip_and_mode[0] = clip_id;
-        self
-    }
-
-    /// Declare an opaque source whose sampled alpha channel is ignored.
-    pub(crate) fn with_opaque_source(mut self) -> Self {
-        self.clip_and_mode[1] = 1;
-        self
-    }
-
-    #[must_use]
-    #[inline]
-    fn with_straight_source(mut self, mode: u32) -> Self {
-        self.clip_and_mode[1] = mode;
-        let alpha = self.tint[3];
-        self.tint = [
-            self.tint[0] * alpha,
-            self.tint[1] * alpha,
-            self.tint[2] * alpha,
-            alpha,
-        ];
-        self
-    }
-
-    /// Bilinear straight sources interpolate premultiplied coverage, so the
-    /// shader output and opacity tint must both use the premultiplied path.
-    #[must_use]
-    pub(crate) fn with_linear_straight_source(self) -> Self {
-        self.with_straight_source(2)
-    }
-
-    /// Multi-level straight-alpha sources (mipmapped `Rgba8Unorm`/`Rgba16Float` pyramids and
-    /// block-compressed `KTX2` textures, drawn at `Medium` or `High`) filter premultiplied
-    /// taps trilinearly across the uncontaminated ones of the texture's `levels` mip levels,
-    /// with up to 4x anisotropy.
-    #[must_use]
-    pub(crate) fn with_hardware_straight_source(self, levels: u32) -> Self {
-        self.with_straight_source(3 | (levels << SOURCE_LEVELS_SHIFT))
-    }
-
-    /// Straight sources read at their nearest level-zero texel
-    /// (`FilterQuality::None`), premultiplied like the bilinear taps.
-    #[must_use]
-    pub(crate) fn with_nearest_straight_source(self) -> Self {
-        self.with_straight_source(4)
-    }
-
-    /// A straight source at `FilterQuality::High`: where the draw magnifies along both
-    /// axes, the shader reads the 16 Mitchell taps of level zero instead of the mode's own
-    /// read (`SOURCE_BICUBIC` in `texture_instanced.wgsl`).
-    #[must_use]
-    pub(crate) fn with_bicubic_magnification(mut self) -> Self {
-        self.clip_and_mode[1] |= SOURCE_BICUBIC;
-        self
-    }
-
-    pub(crate) fn filters_straight_as_premultiplied(&self) -> bool {
-        matches!(self.clip_and_mode[1] & SOURCE_MODE_MASK, 2..=4)
-    }
-
-    /// Create a textured quad with custom UV coordinates (for texture atlas).
-    #[must_use]
-    pub(crate) fn with_uv(
-        dst_rect: flui_foundation::geometry::Rect<f64>,
-        src_uv: [f32; 4],
-        tint: Color,
-    ) -> Self {
-        Self {
-            origin_and_x: [
-                (dst_rect.left() as f32),
-                (dst_rect.top() as f32),
-                (dst_rect.width() as f32),
-                0.0,
-            ],
-            src_uv,
-            tint: tint.to_rgba_f32_array(),
-            axis_y: [0.0, dst_rect.height() as f32],
-            clip_and_mode: [0; 2],
-            original_image_uv: [0.0, 0.0, 1.0, 1.0],
-        }
-    }
-
-    /// Create a textured quad with custom UV and a raw `[f32; 4]` tint.
-    #[must_use]
-    pub(crate) fn with_uv_tint_f32(
+    pub(crate) fn new(
         dst_rect: flui_foundation::geometry::Rect<f64>,
         src_uv: [f32; 4],
         tint: [f32; 4],
@@ -848,20 +754,35 @@ impl TextureInstance {
             src_uv,
             tint,
             axis_y: [0.0, dst_rect.height() as f32],
-            clip_and_mode: [0; 2],
-            original_image_uv: [0.0, 0.0, 1.0, 1.0],
+            clip_and_read: [0; 2],
+            near: [0.0; 4],
+            far: [0.0; 4],
         }
+        .with_read(TexelRead::WHOLE)
+    }
+
+    /// Attach a segment `ClipTable` slot index (`0` = unclipped).
+    #[must_use]
+    #[inline]
+    pub(crate) const fn with_clip_id(mut self, clip_id: u32) -> Self {
+        self.clip_and_read[0] = clip_id;
+        self
+    }
+
+    /// The same quad reading its texels as `read` says.
+    #[must_use]
+    pub(crate) const fn with_read(mut self, read: TexelRead) -> Self {
+        let TexelRead { bits, near, far } = read;
+        self.clip_and_read[1] = bits;
+        self.near = near;
+        self.far = far;
+        self
     }
 
     /// Set a validated device-space affine quad while preserving UV and clip.
     pub(crate) fn with_quad(mut self, origin: [f32; 2], x: [f32; 2], y: [f32; 2]) -> Self {
         self.origin_and_x = [origin[0], origin[1], x[0], x[1]];
         self.axis_y = y;
-        self
-    }
-
-    pub(crate) fn with_original_image_uv(mut self, bounds: [f32; 4]) -> Self {
-        self.original_image_uv = bounds;
         self
     }
 
@@ -876,7 +797,7 @@ impl TextureInstance {
         ]
     }
 
-    /// Get wgpu vertex buffer layout for instance data (80 bytes).
+    /// Get wgpu vertex buffer layout for instance data (96 bytes).
     #[must_use]
     pub(crate) const fn layout() -> wgpu::VertexBufferLayout<'static> {
         const ATTRIBUTES: &[wgpu::VertexAttribute] = &wgpu::vertex_attr_array![
@@ -886,6 +807,7 @@ impl TextureInstance {
             5 => Float32x2,
             6 => Uint32x2,
             7 => Float32x4,
+            8 => Float32x4,
         ];
 
         wgpu::VertexBufferLayout {
@@ -1469,22 +1391,5 @@ impl<T> InstanceBatch<T> {
 impl<T> Default for InstanceBatch<T> {
     fn default() -> Self {
         Self::new(1024) // Default: 1024 instances per batch
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{SOURCE_BICUBIC, SOURCE_LEVELS_SHIFT, SOURCE_MODE_MASK};
-    use crate::shaders::{TEXTURE_INSTANCED, wgsl_u32_const};
-
-    #[test]
-    fn the_source_mode_packs_where_the_texture_shader_unpacks() {
-        for (name, value) in [
-            ("SOURCE_BICUBIC", SOURCE_BICUBIC),
-            ("SOURCE_MODE_MASK", SOURCE_MODE_MASK),
-            ("SOURCE_LEVELS_SHIFT", SOURCE_LEVELS_SHIFT),
-        ] {
-            assert_eq!(wgsl_u32_const(TEXTURE_INSTANCED, name), value, "{name}");
-        }
     }
 }

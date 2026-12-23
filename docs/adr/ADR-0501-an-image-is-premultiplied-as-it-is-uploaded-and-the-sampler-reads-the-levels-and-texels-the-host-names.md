@@ -1,0 +1,274 @@
+# ADR-0501: An image is premultiplied as it is uploaded, and the sampler reads the levels and texels the host names
+
+- **Status:** Accepted (2026-12-23)
+- **Date:** 2026-12-23
+- **Supersedes:** [ADR-0457](ADR-0457-high-quality-images-use-mitchell-bicubic-textured-meshes-use-u32-indices-and-oversized-images-tile.md)
+  for the taps an image draw loads one by one (option 2, §1), the colour filter on each (option 2, §1)
+  and the anisotropic image sampler with its target (option 5, §1);
+  [ADR-0115](ADR-0115-image-source-affine-paint-boundary.md) for the colour filter of each texel before
+  it is interpolated and for how an image draw reads its texels;
+  [ADR-0194](ADR-0194-continuous-color-and-opacity.md) for the image filter on each straight texel,
+  before it is interpolated;
+  [ADR-0477](ADR-0477-an-hdr-image-is-scene-referred-in-the-working-target-and-a-gain-map-is-weighted-by-its-windows-headroom-where-the-image-is-sampled.md)
+  §2 only for a range applied to each texel before it is filtered, in an image draw
+- **Related:** [ADR-0456](ADR-0456-off-frame-pipeline-warmup-folds-dual-source-blends-and-retains-precompiled-programs.md) (the pipelines a process builds at its start)
+- **Sources:** `crates/flui-engine/src/resources/texture_cache.rs` (`TextureKey`, `TexelAlpha`),
+  `crates/flui-engine/src/record/texel_read.rs` (`TexelRead`),
+  `crates/flui-engine/src/shaders/{texture_image,texture_sampled,texture_walked}.wgsl`;
+  `flutter/flutter@44a626f4f0027bc38a46dc68aed5964b05a83c18` and
+  `google/skia@b88b661b7fca3a45cf6d5d684d1259939eca1c71`, cited in More information
+
+## Context and problem statement
+
+An image kept straight alpha on the GPU, and straight colour cannot be interpolated: a transparent
+texel would lend its colour to an opaque neighbour. So every image draw loaded its texels one by one,
+premultiplied each and weighed them in the shader.
+
+| Fact | What it cost |
+|---|---|
+| A photograph, a cover or an icon was read texel by texel | 4 loads a pixel at `Low`, up to 32 at `Medium`, 16 at `High` where it magnifies |
+| Each pixel derived its footprint, its level and the points along it again, although the map from pixels to texels is affine and one answer serves the whole draw | derivatives, square roots and logarithms at every pixel |
+| A chain's levels read from a crop stopped where the shader's estimate said a neighbour begins, which holds only for sides a power of two halves | a crop of an image of 509 texels took a share of the texel beside it |
+| Each quality had loops of its own, and each loop held the image's range and the colour filter | the two pipelines of a filtered image took the Direct3D 12 compiler 10 of the 22 s in which a process builds its 343 pipelines, at every start |
+| An image with a range (ADR-0477) passed each texel through it | a photograph with a gain map took 4 to 32 decodings, map reads, powers and encodings a pixel |
+| A filtered image draw filtered each texel, a filter layer over the same image the pixel it had drawn | two pictures of one request |
+| The image sampler asked for 4x anisotropy, and no read of an image let the sampler choose a level | a sampler, its binding and two tests that changed no pixel |
+
+How does an image draw read its texels, and where do an image's range and a colour filter apply?
+
+Targets, each held by a test in Confirmation unless it says otherwise:
+
+| Target | Bar |
+|---|---|
+| What the sampler reads beside the same picture walked texel by texel | within 3 codes at every quality, whole and cropped, magnified, minified, turned and stretched, opaque and translucent |
+| The images the sampler reads | every decoded image of bytes, and any other that its format or its plain pixels show to be opaque, with a range or without |
+| An image at its own size | its own texels, exactly, whole and cropped |
+| A crop, a sprite, a nine-slice part or an atlas slot beside its neighbours | no share of a neighbour's texel, at any scale and any side, on both routes, in a chain the engine generates |
+| A filtered image beside the image under a layer of the same filter | within 2.5 codes at every quality |
+| A gain between two texels | the metadata's formula over the interpolated colour and the interpolated map, within 0.01 of the encoded range |
+| GPU time of a window of images the sampler reads, and the time the Direct3D 12 compiler takes over the image pipelines | no scene slower than before; measured on hardware, not gated (Consequences) |
+
+## Decision drivers
+
+- **The common image is the fast one:** bytes from a decoder, translucent or not.
+- **One picture for one request**, whichever route draws it (`AGENTS.md`, recurring defect 7).
+- **What is the same for a whole draw is worked out once,** on the host, in `f64`, where a unit test
+  reads it.
+- **A shader's size is a start's time** on Direct3D 12, where no cache keeps a compiled shader between
+  two processes.
+
+## Considered options
+
+1. An image of bytes premultiplied as it is uploaded and read by the sampler, any other walked texel by
+   texel.
+2. Straight texels kept, the sampler for an opaque image alone and the walk for any other.
+3. The colour of transparent texels bled from their neighbours, straight texels interpolated.
+4. The image premultiplied by its decoder.
+5. `textureSampleGrad` with an anisotropic sampler.
+6. The level and the points worked out at each pixel.
+7. The range and the colour filter on each texel.
+
+## Decision
+
+Chosen: option 1, with the level and the points worked out once a draw on the host, and the range and
+the filter on the interpolated sample, because the images an application draws then cost one fetch a
+pixel and every picture is still the one the walk draws.
+
+### §1. What a texture holds
+
+- `TexelAlpha` says it for each texture: `Opaque`, `Premultiplied` or `Straight`. The upload reads the
+  bytes once: an image whose every texel is opaque is uploaded as it is, one of `RGBA8` pixels is
+  premultiplied in the copy it uploads, a tile and a mip chain with it (`mipmap_downsample.wgsl`
+  halves premultiplied texels as they are and straight ones weighed by their alpha). The scan and the
+  copy run where the upload does, in the frame that first draws the image, and the copy lives until the
+  queue has taken it.
+- An image of wide-gamut half floats stays straight, since its sixteen-bit product is a conversion of
+  every channel each way, and so does one in a `KTX2` container, whose levels its author made: a
+  translucent one of either is rare beside decoded bytes.
+- A block format with an alpha channel counts as straight, whatever its blocks hold: they are not read.
+- A shader that takes the image's texels as they are given (the image shader, a fragment program, a 3D
+  material) asks for `TextureKey::as_given`, which is never premultiplied. The key says which of the two
+  an entry is, so an image used both ways has two entries.
+- `CachedTexture::route` answers `TexelRoute::Sampled` for opaque and premultiplied texels and
+  `TexelRoute::Walked` for straight ones. The route is part of the pipeline's key, so a batch breaks
+  where it changes and neither shader carries the other's code. The first set of a format holds the
+  sampled route, and the walked one heads the list its worker builds (ADR-0456 §3, §6).
+
+### §2. The host names what a draw reads
+
+- `TexelRead::new` takes the draw's `ImageSampling` (its quality over the levels its texture has), its
+  `Footprint` (the step in texels from a pixel to the next, along a row and down a column) and its
+  `TexelWindow` (the whole texels of the source rectangle), and answers the instance's read: the kernel,
+  up to four points along the longer axis, one level or two with the share of the second, and for each
+  level the first and the last texel centre a point may take.
+- `TexelWindow::halved` gives the texels of the next level that are averaged from the window's alone, by
+  the downsampler's own arithmetic, whatever the side. The read stops at the last level that holds at
+  least three quarters of the source's span there, or two texels, along both axes: with fewer, one texel
+  would be stretched over the whole draw.
+- Two reads are outside that rule: the levels of a `KTX2` image, whose author's filter may have reached
+  past the crop, and a gain map, which is interpolated at the texel's place by a bilinear read of its
+  own.
+- An image at one texel a pixel or larger reads level zero at one point, and `FilterQuality::High` takes
+  the Mitchell cubic of ADR-0457 where the draw magnifies along both axes.
+
+### §3. Two shaders over one read
+
+- `texture_image.wgsl` reads the levels and the points, passes their mean through the image's range and
+  the filter, applies the tint, and decides nothing.
+- `texture_sampled.wgsl` fetches each level at its own clamp. `FilterQuality::None` fetches at the
+  texel's centre. The cubic takes nine fetches for its sixteen texels: along each axis the two middle
+  weights are positive, so one fetch between the two texels weighs both. On both routes its overshoot
+  stops at `0..=1` or, where the texels it weighs hold colours past that, at the furthest of them: the
+  range reads the sum, and a highlight cut to white before it would lose its hue.
+- `texture_walked.wgsl` loads the texels of a kernel, premultiplies each and weighs them.
+- An image shader walks its texels at every quality: its tile modes wrap inside a kernel.
+
+### §4. The range and the colour filter read the sample
+
+- An image's range (ADR-0477 §2) applies to the mean of the points, its alpha divided out: the gain map
+  is interpolated at the same points, at the level of its own nearest the one the colour was read at,
+  and the metadata's formula runs once a pixel; an HDR colour on a window with no headroom is scaled by
+  the peak of the sample. The 3D shaders apply it so already. An image shader still applies it to each
+  texel; the two agree where neighbouring texels do.
+- A `KTX2` image still takes no range (ADR-0477 §1). The reason given there, that a gain acts on a
+  texel's own pixels before they are filtered, now holds for the image shader alone.
+- `filterSampledImage` divides the alpha out of the interpolated sample, runs the filter and
+  premultiplies, before the tint. It is the function a filter layer runs on a pixel, so
+  `Canvas::draw_image_filtered` under an opaque paint and a `ColorFilter` layer over the image draw the
+  same picture. Under a translucent paint they differ by design: the draw filters the image and then
+  fades it, the layer filters what was faded.
+
+### §5. No anisotropic sampler
+
+- An image binds `samplers::LINEAR`, as a composited layer does. The points of §2 are the anisotropy,
+  up to 4x, on every adapter alike.
+
+### Consequences
+
+- **Good:** an image of bytes costs one fetch a pixel at `None`, `Low` and an unscaled `Medium` or `High`,
+  two between two levels, nine where the cubic magnifies. A draw minified along one axis more than the
+  other takes up to four points, so at most eight fetches where the shader loaded thirty-two texels.
+- **Good:** a crop is exact at every level the engine generates and an image at its own size is its own
+  texels.
+- **Good:** a filtered image and its filter layer agree, and the filter runs once a pixel.
+- **Good:** a photograph with a gain map is read as any other, with one fetch of its map a point and the
+  gain's arithmetic once a pixel.
+- **Good:** every image keeps its picture on every adapter: no read depends on
+  `DownlevelFlags::ANISOTROPIC_FILTERING`.
+- **Good:** on Direct3D 12, over 1920x1080 of images, no image draw is slower on a UHD 770 or an RTX
+  3070 Ti. Against main an image of bytes takes 0.32 to 0.96 of the GPU time, one with a range 0.24 to
+  0.82, a walked one 0.46 to 0.85.
+- **Bad:** the frame that first draws an image reads its bytes once more, and writes a translucent
+  image's once more: for 1024x1024 texels 0.3 ms to find every one opaque, 1.0 ms to copy and
+  premultiply them (the container's CPU, optimised build), with a second copy of the image in memory
+  until then.
+- **Bad:** an image drawn both by an image draw and by an image shader, a fragment program or a 3D
+  material holds two textures, even where every texel is opaque: the key is made before the bytes are
+  read.
+- **Bad:** a block-compressed photograph in `BC3`, `BC7`, `ETC2` RGBA or `ASTC` is walked though it is
+  opaque.
+- **Bad:** a gain between two texels is the gain of their mean and not the mean of their gains: an edge
+  under a steep map moves by a fraction of a texel. The reference of a gain map is its image at its own
+  size, where the two are one.
+- **Bad:** on a window with no headroom the edge of an HDR highlight is steeper and lies further out: the
+  colours past white on its ramp are all shown as white, where each texel was scaled before. A window
+  with headroom shows the same ramp, since its presentation blit has always scaled what was drawn.
+- **Bad:** premultiplied bytes keep fewer codes of a faint colour, which a filter that raises alpha
+  shows: at an alpha of a quarter a step of the sample is four of the filtered colour. Skia and Impeller
+  keep the same bytes.
+- **Bad:** a filtered image whose filter is not linear changes along edges of translucent parts.
+- **Bad:** an offscreen slot and a headless renderer build the first set alone, so the first walked
+  image they draw costs its frame a pipeline.
+- **Bad:** the first set's shader asks each pixel whether the image has a range. Without the question
+  an image that has none takes 1 to 5 % less there; composites of their own for them would save it, at
+  as many pipelines again.
+- **Bad:** an image shader still weighs its texels itself, and takes 6 to 8 % longer on the UHD 770
+  than it did, with no difference on the RTX 3070 Ti.
+- **Neutral:** the instance grows from 80 to 96 bytes for the second level's clamp.
+
+### Confirmation
+
+- `flui-engine`:
+  - `the_sampler_and_the_walk_read_the_same_picture`,
+    `the_sampler_reads_premultiplied_and_opaque_images_and_the_walk_any_other`,
+    `an_image_at_its_own_size_shows_its_texels` and
+    `a_minified_crop_takes_nothing_from_its_neighbours` (`painter/tests/image_routes.rs`);
+  - `subregion_sprite_and_nine_slice_clamp_with_zero_neighbor_bleed` and
+    `bicubic_high_quality_matches_mitchell_weights_and_clamps_premul`
+    (`painter/tests/image_sampling.rs`);
+  - `a_filtered_image_is_what_the_filter_layer_over_it_draws` (`tests/mode_filter_readback.rs`);
+  - the unit tests of `record/texel_read.rs`, which read the level, the share, the points and the
+    clamps of a draw, and hold the constants the host packs a read with to the shader's;
+  - `a_premultiplied_channel_is_the_nearest_code` (`resources/texture_cache.rs`);
+  - `a_gain_applies_to_the_interpolated_sample`, `an_hdr_colour_is_scaled_after_it_is_interpolated` and
+    `the_cubic_keeps_a_highlight` (`tests/image_range_readback.rs`);
+  - `the_first_set_draws_an_image_of_bytes_at_every_quality` (`gpu_context/warm_up_tests.rs`): a first
+    frame waits for no pipeline to draw a translucent image, with a range or without.
+- The PC's timings are taken by hand before a change of these shaders is merged; no test reads a time.
+
+## Pros and cons of the options
+
+### 1. An image of bytes premultiplied as it is uploaded
+
+- Good, because the sampler reads what a decoder gives, translucent or not, and the common image needs
+  no loop in a shader.
+- Bad, because a walk stays beside the sampler for the straight texels the upload does not rewrite, and
+  an image used both ways is held twice.
+
+### 2. Straight texels kept, the sampler for an opaque image alone
+
+- Good, because an image has one texture, whoever reads it.
+- Bad, because every translucent image is walked. Built and measured first: on a UHD 770 and an RTX
+  3070 Ti a walk whose one loop took its bounds from the instance and passed each texel through its range
+  took 1.4 to 2.6 times as long as the loops it replaced over a translucent image at `Low` and `Medium`,
+  and 1.5 to 3.3 times over the cubic. Kept for the images with a range alone, it took 2.0 times as long
+  as `main` on the first and 1.2 to 1.3 times on the second.
+
+### 3. The colour of transparent texels bled from their neighbours
+
+- Good, because the texture still holds straight colour, which every shader can read.
+- Bad, because colour and alpha interpolated apart and multiplied afterwards are not the interpolation
+  of their product, so the edge of a cut-out is still wrong.
+
+### 4. The image premultiplied by its decoder
+
+- Good, because it runs off the frame's thread and the upload copies bytes as they are; Impeller does
+  it there.
+- Bad, because `Image` is what an application makes from pixels of its own and reads back: its bytes are
+  straight by contract, and an image built with `Image::from_rgba8` has no decoder. A decoder that also
+  says whether every texel is opaque would take the scan off the frame and let an opaque image keep one
+  texture; it is open ([gaps](../gaps.md#image-sampling-limits-adr-0457-leaves)).
+
+### 5. `textureSampleGrad` with an anisotropic sampler
+
+- Good, because one instruction does the whole read.
+- Bad, because the adapter chooses the level, the number of probes and their places, so a crop cannot be
+  kept off its neighbours, and two adapters draw two pictures.
+
+### 6. The level and the points worked out at each pixel
+
+- Good, because the instance carries no second clamp.
+- Bad, because the map is affine, so every pixel finds one answer again, in `f32`, where the host knows
+  the crop and every level's side.
+
+### 7. The range and the colour filter on each texel
+
+- Good, because each reads the colour the image gives a texel, as ISO 21496-1 applies a gain map to an
+  image at its own size.
+- Bad, because each runs 4 to 32 times a pixel, a filter disagrees with the filter layer, and an image
+  with a range cannot be read by the sampler; Skia applies both to the sampled colour, and Impeller its
+  filter.
+
+## More information
+
+- Impeller premultiplies at decode:
+  `flutter/flutter@44a626f4f0027bc38a46dc68aed5964b05a83c18 engine/src/flutter/lib/ui/painting/image_decoder_impeller.cc:200-222`
+  (3.41.0), and filters the sampled colour: `engine/src/flutter/impeller/entity/shaders/filters/color_matrix_color_filter.frag:47-55`
+  there.
+- Skia's colour filter takes the source colour of a draw:
+  `google/skia@b88b661b7fca3a45cf6d5d684d1259939eca1c71 include/core/SkColorFilter.h:27-31`
+  (`chrome/m143`).
+- Skia applies a gain map to the sampled base and the sampled map: `src/shaders/SkGainmapShader.cpp:41-43`
+  and `146-151` there.
+- To revisit when block-compressed images with an alpha channel are what an application's frames are made
+  of: whether a photograph in `BC7` is opaque could be read from its blocks at load.

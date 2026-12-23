@@ -749,6 +749,34 @@ impl tracing::Subscriber for EventCounter {
     fn exit(&self, _span: &tracing::span::Id) {}
 }
 
+/// The straight `RGBA8` texels `bytes` as an image of half floats, which no upload
+/// premultiplies: with a translucent texel in it, an image draw walks its texels where the
+/// sampler reads the same picture in bytes (ADR-0501 §1).
+#[cfg(feature = "testing")]
+pub(crate) fn half_float_image(
+    width: u32,
+    height: u32,
+    bytes: &[u8],
+) -> flui_painting::paint::Image {
+    // A byte over 255 as an IEEE half, rounded to the nearest. Every quotient but zero is a
+    // normal half: the exponent moves from a bias of 127 to one of 15, and the mantissa keeps
+    // ten of its bits.
+    let half = |value: &u8| match value {
+        0 => 0,
+        value => {
+            let bits = (f32::from(*value) / 255.0).to_bits() + 0x1000;
+            ((bits >> 13) - (112 << 10)) as u16
+        }
+    };
+    flui_painting::paint::Image::try_from_pixels(
+        width,
+        height,
+        bytes.iter().map(half).flat_map(u16::to_le_bytes).collect(),
+        flui_painting::paint::ImagePixels::Rgba16Float,
+    )
+    .expect("finite half floats")
+}
+
 #[cfg(test)]
 mod adapter_gate_tests {
     use super::resolve_unavailable_gpu;

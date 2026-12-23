@@ -33,6 +33,8 @@
   registration through the raster executor and `flui-app`, reseeds `PipelineStore` on device
   rebuild, saves once on `step_warmup` completion with zero post-completion allocations, and warms
   the `Rgba16Float` mipmap downsampler.
+  2026-12-23: an image is drawn by one of two shaders (ADR-0501), so the counts change, the first set
+  holds the sampled one, and the walked `SrcOver` composites head the deferred list.
 - **Sources:** `crates/flui-engine/src/pipelines.rs`,
   `crates/flui-engine/src/replay/pipeline_deferred.rs`,
   `crates/flui-engine/src/replay/pipeline_warmup.rs`,
@@ -88,7 +90,7 @@ Targets, each held by a test:
 
 | Target | Bar | Held by |
 |---|---|---|
-| Pipelines a format's first frame waits for | 24 (36 before §3); the first capture of bench `first_frame` drops (More information) | `FIRST_SET_PIPELINES`, `building_every_deferred_pipeline_leaves_none_to_build`, `a_frame_that_builds_its_own_library_reports_every_pipeline_of_it` |
+| Pipelines a format's first frame waits for | 23 (36 before §3); the first capture of bench `first_frame` drops (More information) | `FIRST_SET_PIPELINES`, `building_every_deferred_pipeline_leaves_none_to_build`, `a_frame_that_builds_its_own_library_reports_every_pipeline_of_it` |
 | Pipelines for the 14 Porter-Duff modes of the shape and of each gradient kind, per sample count, on a device with `DUAL_SOURCE_BLENDING` | 8 (14 before §2) | `a_two_source_device_draws_fourteen_modes_with_eight_pipelines` |
 | A folded mode against the coverage-correct definition at coverage 0, the fringe's and 1, for the shape and each gradient kind | within the oracle's tolerance, on the folding device and on one without the feature | `coverage_blend_reads_back_as_specified` (its folded case), `gradients_read_back_as_specified` |
 | `pipeline_builds` of a window format's first frame through every cache once warmed, a registered program included | 0 | `a_warmed_formats_first_frame_through_every_cache_builds_no_pipeline` |
@@ -142,12 +144,12 @@ Targets, each held by a test:
 Chosen: option 3, with option 1's count (§5), option 7 (§2), the declared form of option 4 for an
 application's programs (§1), a first set cut to what a plain frame draws (§3), and the same lists
 built between frames where no thread exists (§4). Together they meet the first, second and tenth
-drivers: the first frame waits for 24 pipelines, the other 315 (two blend sources) or 335 (one
+drivers: the first frame waits for 23 pipelines, the other 371 (two blend sources) or 391 (one
 blend source) of a format on a device that isolates and filters (including ADR-0466's instanced
 resident-path shape variants and ADR-0481's `StrokeDepth::Present` twins) are built while the
 application builds and shows its first frames, and a draw that outruns the worker is still drawn,
 by a build the frame makes and reports. Option 10
-stays open for the 24 ([gaps](../gaps.md#a-frame-can-still-build-a-pipeline)).
+stays open for the 23 ([gaps](../gaps.md#a-frame-can-still-build-a-pipeline)).
 
 ### §1. An application registers its programs with the context
 
@@ -248,7 +250,7 @@ pipeline per mode and its isolated path for the modes whose coverage does not fo
 
 ### §3. The first set holds what a plain frame draws
 
-`PipelineSet::new` builds 24 pipelines on a device that isolates, filters and blends from two
+`PipelineSet::new` builds 23 pipelines on a device that isolates, filters and blends from two
 sources. The filter and advanced blend pipelines (`filters::PassSet`) and the filtered image's
 `SrcOver` composite are left to the head of the deferred list, after the registered programs, the
 four-sample twins, the background clear and the clip masks, and before the path shadow. Each
@@ -267,12 +269,12 @@ impl GpuContext {
 
 Where no worker serves the context (wasm32, which has no thread, or a worker the OS refused or
 that ended, whether or not a frame has found that yet: `PipelineWarmup::serves` reads the worker
-thread), each call warms the `Rgba16Float` mipmap downsampler (when the adapter renders and
-filters `Rgba16Float`) and walks the deferred lists of the uncompleted sets the context holds,
-building entries until `budget` has passed, at least one entry that builds anything, and answers
+thread), each call warms the mipmap downsamplers of straight and of `Rgba16Float` texels (the second
+when the adapter renders and filters `Rgba16Float`) and walks the deferred lists of the uncompleted
+sets the context holds, building entries until `budget` has passed, at least one that builds anything, and answers
 whether it stopped before the end of the lists. Each `PipelineSet` marks itself complete once its
 deferred list finishes and clears that flag only when `adopt_programs` introduces a registered
-pipeline key the set does not yet hold; once every held set and the wide mipmap downsampler are
+pipeline key the set does not yet hold; once every held set and those downsamplers are
 complete, `step_warmup` returns `false` in `O(1)` with zero heap allocations. On native targets
 where no worker serves the context, `step_warmup` saves `PipelineStore` once when deferred warm-up
 transitions to complete (including when a previously drawn unregistered program is promoted into
@@ -325,7 +327,7 @@ A shader is compiled by the first pipeline that asks for it and shared by the re
 (`ShaderModules`, one store in each `DeviceDomain`, keyed by the source text): every blend mode,
 sample count, depth mode and target format of a primitive takes one module, whichever of the
 worker, a frame or the presentation blit asks first. So the set a first frame waits for compiles
-the shaders of its 24 pipelines and no other. The store's lock is held for a lookup or an insert
+the shaders of its 23 pipelines and no other. The store's lock is held for a lookup or an insert
 and never while a source compiles, so a frame waits for no shader but its own; a source both
 threads miss at once is compiled by both and kept once. The modules live as long as the domain,
 which costs little beside the pipelines, since wgpu keeps a pipeline's module with it; a frame out
@@ -337,9 +339,10 @@ One cell per `PipelineSet` holds the count of builds its frames asked for
 (`PipelineSet::frame_device`); the shape, gradient, program and clip mask caches take the device
 from the set and keep no cell and no cache of their own. `PipelineSet::on_frame` and
 `PipelineLibrary::on_frame` build a whole set, or a library, as a frame's own work and count every
-pipeline of it, the `Rgba8Unorm` mipmap downsampler included; `GpuMipmapGenerator`'s `Rgba16Float`
-downsampler likewise builds through `ahead` during deferred warm-up and through `on_frame` when
-reached lazily before warm-up finishes. The presentation blit states who asks the same
+pipeline of it, the mipmap downsampler of premultiplied bytes included; `GpuMipmapGenerator`'s
+downsamplers of straight bytes and of half floats build through `ahead` during deferred warm-up and
+through `on_frame` when reached lazily before it finishes, and the one of a one-channel gain map always
+through `on_frame`: no warm-up builds it. The presentation blit states who asks the same
 way: the two pipelines a slot's warm-up builds go through `ahead`, and the ones a frame builds for
 a format no warm-up reached go through `on_frame`. `RasterCounters::pipeline_builds` is their sum
 since the previous report. A worker's or a registration's builds are never a frame's:
@@ -406,9 +409,9 @@ pub(crate) enum Warmed { Library(PipelineLibrary), Set(wgpu::TextureFormat, Box<
   the context has no library to put it in is dropped, and the frame that draws in its format
   orders it again.
 - **First sets come first.** For an order the worker builds the format's `PipelineSet` unless it
-  holds one, and answers at once. Only with no order waiting does it warm the `Rgba16Float` mipmap
-  downsampler (for `EveryKey` orders when the adapter renders and filters `Rgba16Float`, sharing
-  the library's `OnceLock`) and build deferred pipelines, one `PipelineSet::build_deferred` at a
+  holds one, and answers at once. Only with no order waiting does it warm the later mipmap
+  downsamplers (for `EveryKey` orders, the `Rgba16Float` one when the adapter renders and filters
+  that format, sharing the library's cells) and build deferred pipelines, one `PipelineSet::build_deferred` at a
   time on its own copy of the set, looking for new orders before each. A copy crosses back after
   each entry of the list's head (§3), at the end of a later entry once 16 or more pipelines were
   built since the last one, and when the list completes (even if the tail entries were already
@@ -418,7 +421,8 @@ pub(crate) enum Warmed { Library(PipelineLibrary), Set(wgpu::TextureFormat, Box<
   ask a set for that `new` leaves to first use, narrowed by the rules the frame path draws by: the
   registered programs (§1), the four-sample twins of the first set, which a pass holding a
   tessellated edge draws with (ADR-0454 §1), the partial frame's background clear (ADR-0469), the
-  clip masks, the filter passes and the filtered image's `SrcOver` composite (§3), the path
+  clip masks, the filter passes, the filtered image's `SrcOver` composite and those of an image walked
+  texel by texel ([ADR-0501](ADR-0501-an-image-is-premultiplied-as-it-is-uploaded-and-the-sampler-reads-the-levels-and-texels-the-host-names.md) §1), the path
   shadow's mask and blur (ADR-0428), the isolation pipelines and their composite, the image-shader
   cache, the shape and the gradients under each blend state §2 leaves them, the texture composite
   under each fixed-function mode (`PORTER_DUFF_MODES`, `Plus` first), an image shader over a quad,
@@ -507,10 +511,10 @@ Failure paths:
 
 - Good, because a window's frames build no pipeline once its format is warmed, for the price of
   one background thread's work at launch.
-- Good, because a first frame waits for 24 pipelines instead of 36, and a format's list holds 315
-  pipelines with two blend sources or 335 with one on a device that isolates and filters (including
+- Good, because a first frame waits for 23 pipelines instead of 36, and a format's list holds 371
+  pipelines with two blend sources or 391 with one on a device that isolates and filters (including
   ADR-0466's instanced resident-path shape variants and ADR-0481's `StrokeDepth::Present` twins, up
-  from 174 before those two ADRs).
+  from 174 before those two ADRs, and ADR-0501's second route over an image).
 - Good, because a pipeline built by a frame is counted at the one place it can be created, so
   `pipeline_builds` is a number a perf scenario can hold at zero.
 - Good, because an application's programs, configured through `AppConfig::fragment_program` on
@@ -662,7 +666,7 @@ Failure paths:
 
 - Good, because no frame ever builds a pipeline, with no hand-over of partial sets.
 - Bad, because the first frame waits for the whole key space, 197 pipelines on a device that
-  isolates and filters, where it waits for 24. On lavapipe, at the key space of 2026-12-08, that
+  isolates and filters, where it waits for 23. On lavapipe, at the key space of 2026-12-08, that
   was 2.7 s against 0.34 s. Impeller, which starts its pipelines when its context is made, holds
   its first frame only for a pipeline that frame draws with (option 10).
 
@@ -824,7 +828,7 @@ Impeller's frame waits per pipeline (`GetPipeline` calls `WaitAndGet` on the one
 - Bad, because a set becomes a structure of futures each cache consults, where §3 gets most of
   the gain by moving twelve pipelines and leaves the set one value.
 
-Not chosen; open for the 24 pipelines the first set holds, and its gain is not measured
+Not chosen; open for the 23 pipelines the first set holds, and its gain is not measured
 (`docs/gaps.md`).
 
 ## More information

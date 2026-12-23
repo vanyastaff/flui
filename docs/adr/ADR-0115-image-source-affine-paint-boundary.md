@@ -2,6 +2,8 @@
 
 - **Status:** Accepted (2026-10-04)
 - **Date:** 2026-10-04
+- **Superseded-by:** [ADR-0501](ADR-0501-an-image-is-premultiplied-as-it-is-uploaded-and-the-sampler-reads-the-levels-and-texels-the-host-names.md) for the colour filter of each texel before it is interpolated, and for how
+  an image draw reads its texels
 - **Related:** ADR-0098 (logical and device geometry)
 
 ## Context

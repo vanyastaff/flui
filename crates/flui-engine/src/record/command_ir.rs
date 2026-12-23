@@ -341,6 +341,8 @@ pub(crate) struct CachedImageDraw {
     /// replay binds only that placement, and a kept recording splices only
     /// while the texture cache still holds it (ADR-0461 §3).
     pub(crate) generation: Generation,
+    /// Which program reads that placement's texels.
+    pub(crate) route: crate::resources::texture_cache::TexelRoute,
     pub(crate) instance: TextureInstance,
     pub(crate) scissor: ScissorRect,
     pub(crate) mode: flui_painting::paint::BlendMode,
@@ -430,8 +432,8 @@ pub(crate) struct DrawSegment {
     /// Cached image draws queued for this segment.
     ///
     /// Advanced groups record SrcOver internally and apply their operator once
-    /// at the group boundary. Each decoded tap is filtered before interpolation
-    /// and tint.
+    /// at the group boundary. An image's filter reads its interpolated sample, before the
+    /// tint.
     pub(crate) cached_images: crate::record::budget::BudgetVec<CachedImageDraw>,
     /// Allocation, alpha and sampling are frozen at recording. Texel contents
     /// remain live: writes into the same allocation are visible at submission.

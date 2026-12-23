@@ -67,7 +67,10 @@ pub(crate) fn resolve_program_slots(
         // so requesting mipmaps would allocate unused pyramids in the cache.
         let loaded = {
             let (cache, ledger) = resources.texture_cache_and_memory_mut();
-            match cache.load_image_admitted(image, false, ledger) {
+            match cache.load_admitted(
+                crate::resources::texture_cache::TextureKey::as_given(image, false),
+                ledger,
+            ) {
                 Ok(entry) => {
                     let is_standalone = entry.uv_rect.is_none();
                     let mut flags = FragmentProgramSlot::FLAG_BOUND;
@@ -142,9 +145,9 @@ pub(crate) fn build_program_bind_group(
     };
     let slot_sampler = |i: usize| -> &wgpu::Sampler {
         if slots.nearest[i] {
-            frag_pipes.nearest_sampler.bind()
+            &frag_pipes.nearest_sampler
         } else {
-            frag_pipes.image_sampler.bind()
+            &frag_pipes.linear_sampler
         }
     };
     let input_tex = input_view.unwrap_or(&frag_pipes.transparent_1x1_view);
@@ -195,7 +198,7 @@ pub(crate) fn build_program_bind_group(
             },
             wgpu::BindGroupEntry {
                 binding: 10,
-                resource: wgpu::BindingResource::Sampler(frag_pipes.image_sampler.bind()),
+                resource: wgpu::BindingResource::Sampler(&frag_pipes.linear_sampler),
             },
         ],
     })

@@ -46,10 +46,10 @@ impl DrawSegment {
                 .all(|batch| holds(&batch.clip)),
             DrawRun::CachedImage(range) => self.cached_images[range.clone()]
                 .iter()
-                .all(|draw| draw.instance.clip_and_mode[0] != 0),
+                .all(|draw| draw.instance.clip_and_read[0] != 0),
             DrawRun::ExternalImage(range) => self.external_images[range.clone()]
                 .iter()
-                .all(|(_, instance, _, _)| instance.clip_and_mode[0] != 0),
+                .all(|(_, instance, _, _)| instance.clip_and_read[0] != 0),
         }
     }
 }

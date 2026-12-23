@@ -39,13 +39,16 @@ use crate::{
         effects::GradientPipelines,
         registered::Programs,
         runs::{FourSamplePipelines, RunLayouts, RunPipelines},
-        textures::{TextureBasePipelines, TextureCompositePipelines, TextureLayouts},
+        textures::{
+            TextureBasePipelines, TextureCompositeKey, TextureCompositePipelines, TextureLayouts,
+        },
         unit_quad::{
             QuadPipelineSpec, blended_target, create_unit_quad_pipeline, opaque_depth_write,
             translucent_depth_test,
         },
         variants::PipelineVariants,
     },
+    resources::texture_cache::TexelRoute,
     shaders::keys::PipelineKey,
 };
 
@@ -273,6 +276,7 @@ impl PipelineSet {
     pub(crate) fn image_isolation(
         &mut self,
         device: &wgpu::Device,
+        route: TexelRoute,
         filtered: bool,
     ) -> &(wgpu::BindGroupLayout, wgpu::RenderPipeline) {
         let gpu = self.source.on_frame(device, &self.mid_frame_builds);
@@ -283,7 +287,7 @@ impl PipelineSet {
             image_filter: &self.image_filter_layout,
         };
         self.textures
-            .image_isolation(gpu, self.surface_format, layouts, filtered)
+            .image_isolation(gpu, self.surface_format, layouts, route, filtered)
     }
 
     pub(crate) fn portable_coverage(
@@ -563,8 +567,7 @@ impl PipelineSet {
         ))
     }
 
-    /// Ensure the premultiplied composite pipeline for `mode` at `samples`
-    /// is cached.
+    /// Ensure the pipeline that composites a texture as `key` says is cached.
     ///
     /// Separate from [`Self::texture_composite_for`] so replay flushes can
     /// split `&mut self` (creation) from `&self` (borrowing
@@ -572,50 +575,39 @@ impl PipelineSet {
     pub(crate) fn ensure_texture_composite(
         &mut self,
         device: &wgpu::Device,
-        mode: BlendMode,
-        samples: Samples,
-        stroke_depth: StrokeDepth,
+        key: TextureCompositeKey,
     ) {
-        if mode == BlendMode::SrcOver {
-            self.ensure_runs_for(device, samples, stroke_depth);
+        if key.is_run_pipeline() {
+            self.ensure_runs_for(device, key.samples, key.stroke_depth);
             return;
         }
         let gpu = self.source.on_frame(device, &self.mid_frame_builds);
         self.textures
-            .ensure_composite(gpu, self.surface_format, mode, samples, stroke_depth);
+            .ensure_composite(gpu, self.surface_format, key);
     }
 
-    /// Return the premultiplied composite pipeline for `mode` at `samples` and
-    /// `stroke_depth`.
+    /// The pipeline that composites a texture as `key` says.
     ///
     /// # Panics
     ///
-    /// Panics if `mode != BlendMode::SrcOver` and
-    /// [`Self::ensure_texture_composite`] has not been called for `mode`,
-    /// `samples` and `stroke_depth`, or before [`Self::ensure_runs_for`].
-    pub(crate) fn texture_composite_for(
-        &self,
-        mode: BlendMode,
-        samples: Samples,
-        stroke_depth: StrokeDepth,
-    ) -> &wgpu::RenderPipeline {
-        if mode == BlendMode::SrcOver {
-            return &self.runs(samples, stroke_depth).texture_premul;
+    /// Panics before [`Self::ensure_texture_composite`] has been called for `key`.
+    pub(crate) fn texture_composite_for(&self, key: TextureCompositeKey) -> &wgpu::RenderPipeline {
+        if key.is_run_pipeline() {
+            return &self.runs(key.samples, key.stroke_depth).texture;
         }
-        self.textures
-            .composite_for(mode, samples, stroke_depth)
-            .unwrap_or_else(|| {
-                panic!(
-                    "BUG: texture_composite_for: no cached pipeline for {mode:?} at {samples:?} ({stroke_depth:?}); \
-                     call ensure_texture_composite first"
-                )
-            })
+        self.textures.composite_for(key).unwrap_or_else(|| {
+            panic!(
+                "BUG: texture_composite_for: no cached pipeline for {key:?}; \
+                 call ensure_texture_composite first"
+            )
+        })
     }
 
     pub(crate) fn filtered_texture_composite(
         &mut self,
         device: &wgpu::Device,
         mode: BlendMode,
+        route: TexelRoute,
     ) -> &wgpu::RenderPipeline {
         let gpu = self.source.on_frame(device, &self.mid_frame_builds);
         let layouts = TextureLayouts {
@@ -625,7 +617,7 @@ impl PipelineSet {
             image_filter: &self.image_filter_layout,
         };
         self.textures
-            .filtered_composite(gpu, self.surface_format, layouts, mode)
+            .filtered_composite(gpu, self.surface_format, layouts, mode, route)
     }
 
     /// Construct the full pipeline set for `surface_format`.

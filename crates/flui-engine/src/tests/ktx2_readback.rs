@@ -513,7 +513,7 @@ fn a_ktx2_without_a_cpu_decoder_is_refused_no_decoder() {
 /// quality: one refusal counted and warned over 100 frames, and frames that do not draw it
 /// leave the refusal standing. A build that decodes `ASTC` decodes its two levels once.
 ///
-/// Red-check: drop the store's `insert` from `TextureCache::load_image_with_options` and
+/// Red-check: drop the store's `insert` from `TextureCache::load_inner` and
 /// every frame warns; clear the store at a frame end and the draw after the undrawn frames
 /// warns again.
 #[test]

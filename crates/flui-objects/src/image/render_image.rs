@@ -435,7 +435,7 @@ impl RenderBox for RenderImage {
         // The recorder pre-translates to this node's origin, so the box is
         // local; its laid-out size comes from `ctx.size()`.
         let size = ctx.size();
-        // The engine filters each source texel before it multiplies by the
+        // The engine filters the image's colour before it multiplies by the
         // paint's colour, so the tint applies first and the opacity after it,
         // as Flutter 3.50.1's Impeller draws an image with a colour filter
         // (`Canvas::DrawImageRect` defers the opacity to the filter).

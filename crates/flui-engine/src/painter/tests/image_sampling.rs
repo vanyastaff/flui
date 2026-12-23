@@ -3,6 +3,7 @@
 //! under a rotation and a scale that differs per axis. The image, placement and frame
 //! helpers are shared with `image_tiles`.
 use super::*;
+use crate::resources::texture_cache::TexelRoute;
 use flui_foundation::geometry::Matrix4;
 use flui_painting::{
     Canvas,
@@ -60,6 +61,11 @@ impl Texels {
 
     pub(super) fn image(&self) -> Image {
         Image::from_rgba8(self.width, self.height, self.rgba.concat())
+    }
+
+    /// The same texels in half floats.
+    pub(super) fn half_floats(&self) -> Image {
+        crate::tests::support::half_float_image(self.width, self.height, &self.rgba.concat())
     }
 
     /// The straight texel at `(x, y)`, clamped to the image.
@@ -248,6 +254,19 @@ pub(super) fn draw_placed(
     canvas.restore();
 }
 
+/// `texels` as an image that `route` reads: for the walk in half floats, whose first texel is
+/// a code short of opaque.
+pub(super) fn on_route(texels: &Texels, route: TexelRoute) -> Image {
+    match route {
+        TexelRoute::Sampled => texels.image(),
+        TexelRoute::Walked => {
+            let mut rgba = texels.rgba.clone();
+            rgba[0][3] = rgba[0][3].min(254);
+            Texels { rgba, ..*texels }.half_floats()
+        }
+    }
+}
+
 /// A pixel that misses its oracle.
 #[derive(Debug)]
 #[expect(
@@ -261,14 +280,19 @@ struct Miss {
     expected: [u8; 4],
 }
 
+/// How many codes the cubic of an image draw may miss its oracle by: the sampler, which weighs
+/// two of its four texels along each axis, keeps eight bits of their weights.
+const NINE_FETCHES: u8 = 2;
+
 /// Compares each pixel whose centre lies half a texel or more inside the image with
 /// `expected` (premultiplied) composited over `clear` (premultiplied). Answers how many
-/// pixels it compared and the ones that differ by more than one code.
+/// pixels it compared and the ones that differ by more than `within` codes.
 fn compare(
     pixels: &[u8],
     placement: &Placement,
     texels: &Texels,
     clear: [f64; 4],
+    within: u8,
     expected: impl Fn(f64, f64) -> [f64; 4],
 ) -> (usize, Vec<Miss>) {
     let inside = [
@@ -277,7 +301,7 @@ fn compare(
         f64::from(texels.width) - 0.5,
         f64::from(texels.height) - 0.5,
     ];
-    compare_in(pixels, placement, inside, clear, expected)
+    compare_in(pixels, placement, inside, clear, within, expected)
 }
 
 /// [`compare`] over the pixels whose centres lie in `region`, `[u0, v0, u1, v1]` in image
@@ -287,6 +311,7 @@ fn compare_in(
     placement: &Placement,
     region: [f64; 4],
     clear: [f64; 4],
+    within: u8,
     expected: impl Fn(f64, f64) -> [f64; 4],
 ) -> (usize, Vec<Miss>) {
     let mut compared = 0;
@@ -305,7 +330,7 @@ fn compare_in(
                     .clamp(0.0, 255.0) as u8
             });
             let read = pixel_at(pixels, SIZE, x, y);
-            if read.iter().zip(want).any(|(g, w)| g.abs_diff(w) > 1) {
+            if read.iter().zip(want).any(|(g, w)| g.abs_diff(w) > within) {
                 differing.push(Miss {
                     x,
                     y,
@@ -335,14 +360,14 @@ fn magnified() -> Placement {
 }
 
 /// `FilterQuality::High` magnified along both axes reads the 4x4 Mitchell taps
-/// (`B = C = 1/3`): each pixel matches the kernel computed here in `f64` within one code,
+/// (`B = C = 1/3`): each pixel matches the kernel computed here in `f64` within two codes,
 /// over a transparent target, where every pixel keeps `rgb <= alpha`, and over an opaque
 /// grey one, where an alpha the negative lobes left above one or below zero would brighten
 /// or darken the grey beside the step. `Low`'s bilinear taps miss the oracle, and the cubic
 /// costs no render pass or draw `Low` does not.
 ///
-/// Red-check: drop the `bicubic` branch of `sampledImage` in `texture_instanced.wgsl`, or
-/// the `clamp_premultiplied` of `filter_bicubic_coverage`, and the comparison fails.
+/// Red-check: drop the `KERNEL_CUBIC` branch of `read_point` in `texture_image.wgsl`, or
+/// answer an unclamped `sum` from `read_cubic`, and the comparison fails.
 #[test]
 fn bicubic_high_quality_matches_mitchell_weights_and_clamps_premul() {
     let (device, queue) = test_device_and_queue();
@@ -361,7 +386,14 @@ fn bicubic_high_quality_matches_mitchell_weights_and_clamps_premul() {
         wgpu::Color::TRANSPARENT,
         |canvas| draw_placed(canvas, image.clone(), &placement, FilterQuality::High, None),
     );
-    let (compared, differing) = compare(&transparent.pixels, &placement, &texels, [0.0; 4], oracle);
+    let (compared, differing) = compare(
+        &transparent.pixels,
+        &placement,
+        &texels,
+        [0.0; 4],
+        NINE_FETCHES,
+        oracle,
+    );
     assert!(compared > 2000, "the image covers the target: {compared}");
     assert!(
         differing.is_empty(),
@@ -386,7 +418,14 @@ fn bicubic_high_quality_matches_mitchell_weights_and_clamps_premul() {
         draw_placed(canvas, image, &placement, FilterQuality::High, None);
     });
     let cleared = pixel_at(&over_grey.pixels, SIZE, 0, 0).map(|c| f64::from(c) / 255.0);
-    let (compared, differing) = compare(&over_grey.pixels, &placement, &texels, cleared, oracle);
+    let (compared, differing) = compare(
+        &over_grey.pixels,
+        &placement,
+        &texels,
+        cleared,
+        NINE_FETCHES,
+        oracle,
+    );
     assert!(compared > 2000);
     assert!(
         differing.is_empty(),
@@ -402,7 +441,14 @@ fn bicubic_high_quality_matches_mitchell_weights_and_clamps_premul() {
         wgpu::Color::TRANSPARENT,
         |canvas| draw_placed(canvas, texels.image(), &placement, FilterQuality::Low, None),
     );
-    let (_, bilinear_misses) = compare(&low.pixels, &placement, &texels, [0.0; 4], oracle);
+    let (_, bilinear_misses) = compare(
+        &low.pixels,
+        &placement,
+        &texels,
+        [0.0; 4],
+        NINE_FETCHES,
+        oracle,
+    );
     assert!(
         bilinear_misses.len() > 100,
         "the oracle tells the cubic from the bilinear read: {} misses",
@@ -415,23 +461,23 @@ fn bicubic_high_quality_matches_mitchell_weights_and_clamps_premul() {
     );
 }
 
-/// The colour filter of a filtered image draw runs on each of the sixteen taps before it is
-/// weighed, and each tap is clamped to the image's own texels: a matrix that makes every
-/// texel opaque turns the transparent half black before the cubic mixes it with the red,
-/// which a filter after the sum would leave red, and the taps past the image's edge repeat
-/// its edge texels rather than read what lies beside it in its texture.
+/// The colour filter of a filtered image draw runs once, on the interpolated sample with its
+/// alpha divided out, as a filter layer over the image does: a matrix that makes every colour
+/// opaque leaves the blue the alpha weighed less of, which a filter of each tap would mix in
+/// at its full weight. The taps past the image's edge repeat its edge texels rather than read
+/// what lies beside it in its texture.
 ///
-/// Red-check: weigh `textureLoad` straight in `filter_bicubic_coverage` instead of
-/// `load_filtered_premultiplied_texel`, or drop the clamp to `bounds` there, and the
-/// comparison fails.
+/// Red-check: filter each fetch of `read_cubic` in `texture_sampled.wgsl` instead of the
+/// sample in `sampledImage`, or leave out the clamp of `read_level`, and the comparison
+/// fails.
 #[test]
-fn bicubic_high_quality_applies_color_filter_per_tap_and_clamps_to_image_bounds() {
+fn bicubic_high_quality_filters_the_sample_and_clamps_to_image_bounds() {
     let (device, queue) = test_device_and_queue();
     let texels = Texels::new(8, 8, |x, y| {
         if x < 4 && y % 4 != 3 {
             [255, 0, 0, 255]
         } else {
-            [0, 0, 0, 0]
+            [0, 0, 255, 64]
         }
     });
     let placement = magnified();
@@ -444,7 +490,7 @@ fn bicubic_high_quality_applies_color_filter_per_tap_and_clamps_to_image_bounds(
     ]);
     // Another image drawn first shares the atlas page, so a tap that left the image's
     // texels could read it.
-    let neighbour = Texels::new(8, 8, |_, _| [0, 0, 255, 255]);
+    let neighbour = Texels::new(8, 8, |_, _| [0, 255, 0, 255]);
     let frame = render(
         &mut painter(&device, &queue),
         &device,
@@ -465,13 +511,16 @@ fn bicubic_high_quality_applies_color_filter_per_tap_and_clamps_to_image_bounds(
             );
         },
     );
-    let (compared, differing) = compare(&frame.pixels, &placement, &texels, [0.0; 4], |u, v| {
-        texels.mitchell(u, v, |[r, g, b, _]| [r, g, b, 1.0])
+    // The filter reads the sample over its alpha, a quarter where the image is glass, so a
+    // code the sampler misses there is four.
+    let (compared, differing) = compare(&frame.pixels, &placement, &texels, [0.0; 4], 4, |u, v| {
+        let [r, g, b, a] = texels.mitchell(u, v, premultiplied);
+        [r / a, g / a, b / a, 1.0]
     });
     assert!(compared > 2000);
     assert!(
         differing.is_empty(),
-        "{} of {compared} pixels miss the per-tap filtered oracle: {:?}",
+        "{} of {compared} pixels miss the oracle of the filtered sample: {:?}",
         differing.len(),
         &differing[..differing.len().min(8)]
     );
@@ -481,7 +530,7 @@ fn bicubic_high_quality_applies_color_filter_per_tap_and_clamps_to_image_bounds(
 /// magnified along both axes: a rectangle filled with the clamped image under the rotated,
 /// unevenly scaled placement matches the `f64` kernel, with `rgb <= alpha` at every pixel.
 ///
-/// Red-check: drop the `bicubicImage` branch of `shadeFragment` in `image_shader.wgsl` and
+/// Red-check: drop the `FLAG_BICUBIC` branch of `shadeFragment` in `image_shader.wgsl` and
 /// the comparison fails.
 #[test]
 fn image_shader_high_quality_matches_mitchell_weights() {
@@ -511,7 +560,7 @@ fn image_shader_high_quality_matches_mitchell_weights() {
             canvas.restore();
         },
     );
-    let (compared, differing) = compare(&frame.pixels, &placement, &texels, [0.0; 4], |u, v| {
+    let (compared, differing) = compare(&frame.pixels, &placement, &texels, [0.0; 4], 1, |u, v| {
         texels.mitchell(u, v, premultiplied)
     });
     assert!(compared > 2000, "the shader covers the target: {compared}");
@@ -529,19 +578,19 @@ fn image_shader_high_quality_matches_mitchell_weights() {
     }
 }
 
-/// Opaque white beside transparent red: the taps are premultiplied before they are
-/// weighed, so the red of a transparent texel never tints the white, over a transparent
+/// Opaque grey beside transparent red: the taps are premultiplied before they are
+/// weighed, so the red of a transparent texel never tints the grey, over a transparent
 /// target and over an opaque white one. A read that weighed straight texels would leave
-/// red above green and blue at the edge.
+/// red above green and blue at the edge. Opaque white would hide it: the sum is
+/// clamped to its alpha.
 ///
-/// Red-check: return `textureLoad(...)` straight from `load_filtered_premultiplied_texel`'s
-/// caller in `filter_bicubic_coverage` and the edge turns pink.
+/// Red-check: leave the texels as they are given in `uploaded` and the edge turns pink.
 #[test]
 fn bicubic_weights_premultiplied_taps_at_a_transparent_edge() {
     let (device, queue) = test_device_and_queue();
     let texels = Texels::new(8, 8, |x, _| {
         if x < 4 {
-            [255, 255, 255, 255]
+            [120, 120, 120, 255]
         } else {
             [255, 0, 0, 0]
         }
@@ -572,15 +621,13 @@ fn bicubic_weights_premultiplied_taps_at_a_transparent_edge() {
             "a transparent red texel tints {pixel:?}"
         );
     }
-    assert!(
-        covered > 1000,
-        "the white half covers the target: {covered}"
-    );
+    assert!(covered > 1000, "the grey half covers the target: {covered}");
     let (compared, differing) = compare(
         &transparent.pixels,
         &placement,
         &texels,
         [0.0; 4],
+        NINE_FETCHES,
         |u, v| texels.mitchell(u, v, premultiplied),
     );
     assert!(compared > 2000);
@@ -607,8 +654,8 @@ fn bicubic_weights_premultiplied_taps_at_a_transparent_edge() {
     );
     for pixel in white.pixels.as_chunks::<4>().0 {
         assert!(
-            pixel.iter().all(|&c| c >= 254),
-            "white over white stays white: {pixel:?}"
+            pixel[0].abs_diff(pixel[1]) <= 1 && pixel[0].abs_diff(pixel[2]) <= 1,
+            "a transparent red texel tints {pixel:?} over white"
         );
     }
 }
@@ -637,7 +684,7 @@ fn draw_shader(
 /// pixels outside the image draw nothing. Each mode, and a repeat along x with a mirror
 /// along y, matches the `f64` kernel over the same tiling, the seams included.
 ///
-/// Red-check: drop `+ size` from the repeat branch of `tileTexel` in `image_shader.wgsl`,
+/// Red-check: drop `+ size` from the repeat branch of `tileTexel` in `tile_texel.wgsl`,
 /// fold the mirror at `size` instead of `period - 1 - m`, return `index` for a decal tap,
 /// or tile the taps along x by `flags.y`, and the comparison fails.
 #[test]
@@ -679,7 +726,7 @@ fn image_shader_cubic_taps_follow_the_tile_modes() {
             ([-3.5, -3.5, 11.5, 11.5], 2000)
         };
         let (compared, differing) =
-            compare_in(&frame.pixels, &placement, region, [0.0; 4], |u, v| {
+            compare_in(&frame.pixels, &placement, region, [0.0; 4], 1, |u, v| {
                 texels.mitchell_tiled(u, v, modes, premultiplied)
             });
         assert!(
@@ -691,7 +738,9 @@ fn image_shader_cubic_taps_follow_the_tile_modes() {
             // leaves the pixel clear.
             for beside in [[-3.5, -3.5, -0.3, 11.5], [8.3, -3.5, 11.5, 11.5]] {
                 let (outside, drawn) =
-                    compare_in(&frame.pixels, &placement, beside, [0.0; 4], |_, _| [0.0; 4]);
+                    compare_in(&frame.pixels, &placement, beside, [0.0; 4], 1, |_, _| {
+                        [0.0; 4]
+                    });
                 assert!(outside > 200, "{modes:?}: the margin is read: {outside}");
                 assert!(
                     drawn.is_empty(),
@@ -711,13 +760,13 @@ fn image_shader_cubic_taps_follow_the_tile_modes() {
 
 /// `FilterQuality::High` at one texel per pixel keeps the bilinear read, which reads each
 /// texel centre as that texel: the cubic would weigh its neighbours by `1/18` there and
-/// soften the image's steps. An image draw reads the texels exactly. An image shader reads
-/// them through the anisotropic sampler, whose footprint is the adapter's to choose (a
-/// software rasterizer probes it apart from the texel centre), so its `High` read is held
-/// to its `Medium` one, which never takes the cubic.
+/// soften the image's steps. An image draw reads the texels exactly. An image shader takes
+/// its footprint from the adapter's derivatives, so its `High` read is held to its `Medium`
+/// one, which never takes the cubic.
 ///
-/// Red-check: compare the larger singular value in `magnifies_for_cubic` of `cubic.wgsl`
-/// with `1.01` instead of `0.999`, and the steps soften on both routes.
+/// Red-check: compare the larger singular value with `1.01` instead of `0.999`, in
+/// `TexelRead::new` for the image draw and in `magnifies_for_cubic` of `cubic.wgsl` for the
+/// shader, and the steps soften.
 #[test]
 fn high_quality_at_one_texel_per_pixel_reads_the_texels() {
     let (device, queue) = test_device_and_queue();
@@ -739,7 +788,8 @@ fn high_quality_at_one_texel_per_pixel_reads_the_texels() {
             );
         },
     );
-    let (compared, differing) = compare(&image_draw.pixels, &placement, &texels, [0.0; 4], exact);
+    let (compared, differing) =
+        compare(&image_draw.pixels, &placement, &texels, [0.0; 4], 1, exact);
     assert_eq!(compared, 64, "image draw: every texel is a pixel");
     assert!(
         differing.is_empty(),
@@ -791,8 +841,8 @@ fn high_quality_at_one_texel_per_pixel_reads_the_texels() {
 /// the larger singular value of the pixel-to-texel map. One-texel stripes squeezed two and
 /// a half to a pixel average to grey through the chain, where level zero's taps would alias.
 ///
-/// Red-check: take the smaller singular value in `magnifies_for_cubic` of `cubic.wgsl`, and
-/// `High` differs from `Medium` on both routes.
+/// Red-check: answer the smaller singular value from `Footprint::largest`, and take it in
+/// `magnifies_for_cubic` of `cubic.wgsl`, and `High` differs from `Medium` on either route.
 #[test]
 fn high_quality_minified_along_one_axis_reads_as_medium() {
     let (device, queue) = test_device_and_queue();
@@ -863,122 +913,11 @@ fn high_quality_minified_along_one_axis_reads_as_medium() {
     }
 }
 
-/// A decoded image's draws at `Medium` bind the anisotropic trilinear sampler, never the
-/// replay's linear one: an image draw through the cached batch, one under a blend whose
-/// coverage is composited apart, and an image shader. `None` binds the nearest sampler.
-///
-/// Red-check: bind `default_sampler` in place of `image_sampler` in
-/// `prepare_segment_cached_images`, `flush_coverage_run` or the batch's `BatchSampling::Image`,
-/// or `nearest_sampler` in place of the image shader's `image_sampler`, and a case fails.
-#[test]
-fn decoded_image_draws_bind_the_anisotropic_sampler() {
-    use crate::pipelines::samplers::{LINEAR, NEAREST, TRILINEAR_IMAGE, bound};
-    use flui_foundation::geometry::RRect;
-    use flui_painting::paint::{BlendMode, Clip, ClipOp};
-
-    let (device, queue) = test_device_and_queue();
-    let texels = steps();
-    let placement = magnified();
-    let label = |descriptor: &wgpu::SamplerDescriptor<'static>| {
-        descriptor.label.expect("every replay sampler is labelled")
-    };
-    /// A case's name, its quality and the drawing it records.
-    type Case<'a> = (&'static str, FilterQuality, Box<dyn Fn(&mut Canvas) + 'a>);
-    let cases: [Case<'_>; 4] = [
-        (
-            "image draw",
-            FilterQuality::Medium,
-            Box::new(|canvas: &mut Canvas| {
-                draw_placed(
-                    canvas,
-                    texels.image(),
-                    &placement,
-                    FilterQuality::Medium,
-                    None,
-                );
-            }),
-        ),
-        (
-            "image draw composited apart",
-            FilterQuality::Medium,
-            Box::new(|canvas: &mut Canvas| {
-                canvas.save();
-                canvas.transform(placement.matrix);
-                canvas.clip_rrect_with(
-                    RRect::from_rect_xy(Rect::from_ltrb(0.5, 0.5, 7.5, 7.5), 2.0, 1.5),
-                    ClipOp::Intersect,
-                    Clip::AntiAlias,
-                );
-                canvas.draw_image(
-                    texels.image(),
-                    Rect::from_xywh(0.0, 0.0, 8.0, 8.0),
-                    Some(
-                        &Paint::fill(Color::WHITE)
-                            .with_filter_quality(FilterQuality::Medium)
-                            .with_blend_mode(BlendMode::Src),
-                    ),
-                );
-                canvas.restore();
-            }),
-        ),
-        (
-            "image shader",
-            FilterQuality::Medium,
-            Box::new(|canvas: &mut Canvas| {
-                draw_shader(
-                    canvas,
-                    texels.image(),
-                    &placement,
-                    Rect::from_xywh(0.0, 0.0, 8.0, 8.0),
-                    [TileMode::Clamp; 2],
-                    FilterQuality::Medium,
-                );
-            }),
-        ),
-        (
-            "image shader at None",
-            FilterQuality::None,
-            Box::new(|canvas: &mut Canvas| {
-                draw_shader(
-                    canvas,
-                    texels.image(),
-                    &placement,
-                    Rect::from_xywh(0.0, 0.0, 8.0, 8.0),
-                    [TileMode::Clamp; 2],
-                    FilterQuality::None,
-                );
-            }),
-        ),
-    ];
-    for (case, quality, draw) in cases {
-        let _earlier = bound::take();
-        let frame = render(
-            &mut painter(&device, &queue),
-            &device,
-            &queue,
-            wgpu::Color::TRANSPARENT,
-            |canvas| draw(canvas),
-        );
-        let bound = bound::take();
-        assert!(
-            frame.pixels.as_chunks::<4>().0.iter().any(|p| p[3] > 0),
-            "{case}: the image is drawn"
-        );
-        let expected = if quality == FilterQuality::None {
-            label(&NEAREST)
-        } else {
-            label(&TRILINEAR_IMAGE)
-        };
-        assert!(bound.contains(&expected), "{case}: bound {bound:?}");
-        assert!(!bound.contains(&label(&LINEAR)), "{case}: bound {bound:?}");
-    }
-}
-
 /// `FilterQuality::High` over a `KTX2` image the sampler reads through its own levels takes
 /// the cubic of level zero where the draw magnifies, as over a decoded image.
 ///
-/// Red-check: drop `with_bicubic_magnification` for the hardware-sampled read in
-/// `LoadedImage`'s sampling and the comparison fails.
+/// Red-check: drop the cubic where a texture has levels in `TexelRead::new` and the
+/// comparison fails.
 #[test]
 fn high_quality_reads_the_cubic_over_a_ktx2_image() {
     use flui_painting::paint::{Ktx2Format, Ktx2Image};
@@ -1002,7 +941,7 @@ fn high_quality_reads_the_cubic_over_a_ktx2_image() {
         wgpu::Color::TRANSPARENT,
         |canvas| draw_placed(canvas, image, &placement, FilterQuality::High, None),
     );
-    let (compared, differing) = compare(&frame.pixels, &placement, &texels, [0.0; 4], |u, v| {
+    let (compared, differing) = compare(&frame.pixels, &placement, &texels, [0.0; 4], 1, |u, v| {
         texels.mitchell(u, v, premultiplied)
     });
     assert!(compared > 2000, "the image covers the target: {compared}");
@@ -1040,8 +979,7 @@ fn subregion_sprite_and_nine_slice_clamp_with_zero_neighbor_bleed() {
         } else {
             [0, 255, 0, 255]
         }
-    })
-    .image();
+    });
     let nine_sheet = Texels::new(8, 8, |x, y| {
         if (2..6).contains(&x) && (2..6).contains(&y) {
             if x < 4 {
@@ -1052,8 +990,7 @@ fn subregion_sprite_and_nine_slice_clamp_with_zero_neighbor_bleed() {
         } else {
             [0, 255, 0, 255]
         }
-    })
-    .image();
+    });
     let sprite_src = Rect::from_xywh(512.0, 2.0, 4.0, 4.0);
 
     let cases = [
@@ -1064,7 +1001,13 @@ fn subregion_sprite_and_nine_slice_clamp_with_zero_neighbor_bleed() {
         ("High magnified 4x", FilterQuality::High, 4.0),
     ];
 
-    for (label, quality, scale) in cases {
+    // The sampler reads bytes, and the shader walks straight half floats.
+    for (route, (label, quality, scale)) in [TexelRoute::Sampled, TexelRoute::Walked]
+        .into_iter()
+        .flat_map(|route| cases.map(|case| (route, case)))
+    {
+        let (standalone, nine_sheet) = (on_route(&standalone, route), on_route(&nine_sheet, route));
+        let label = format!("{label}, {route:?}");
         let paint = Paint::fill(Color::WHITE).with_filter_quality(quality);
         let side = 4.0 * scale;
 

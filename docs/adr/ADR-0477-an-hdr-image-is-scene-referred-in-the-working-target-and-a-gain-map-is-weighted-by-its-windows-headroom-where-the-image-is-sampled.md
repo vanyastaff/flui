@@ -14,6 +14,9 @@
   and
   [ADR-0472](ADR-0472-a-window-snapshot-is-a-ticketed-copy-of-its-retained-image-answered-once-on-the-owners-thread.md)
   (copies of a window's image)
+- **Superseded-by:** [ADR-0501](ADR-0501-an-image-is-premultiplied-as-it-is-uploaded-and-the-sampler-reads-the-levels-and-texels-the-host-names.md)
+  for §2 only for a range applied to each texel before it is filtered, in an image draw: it applies to
+  the interpolated colour
 
 ## Context and problem statement
 

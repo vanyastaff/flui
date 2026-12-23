@@ -53,8 +53,8 @@ pub enum FilterQuality {
     #[default]
     Low,
 
-    /// Trilinear interpolation through a mip chain, with up to 4x anisotropic
-    /// filtering where the device offers it.
+    /// Trilinear interpolation through a mip chain, averaging up to four points along the
+    /// longer axis of a pixel's footprint.
     ///
     /// A decoded image is sampled through a mip chain the engine builds on its
     /// first draw at this quality, which adds a third to its texture memory. A
