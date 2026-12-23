@@ -279,7 +279,8 @@ run it by hand.
 
 The native Wayland host's window cases (`wayland_window::`) run against the
 compositor `WAYLAND_DISPLAY` names. Every night `nightly-platforms.yml` runs them, and the
-counter scenario, on Weston, sway, Mutter and KWin, each headless; a pull request runs them
+counter scenario, on Weston, sway, Mutter and KWin, each headless, and on Mutter the scenario that
+reloads an edited counter; a pull request runs them
 on Weston, and the `optional` ones on sway. No one compositor runs them all:
 
 | Cases | In CI | Why there |

@@ -21,7 +21,7 @@ name: Nightly platforms
 #   linux  — the counter and acceptance scenarios on the native X11 host
 #             under Xvfb.
 #   wayland — the native Wayland host on Weston, sway, Mutter and KWin, each
-#             without a display: the window cases and the counter scenario.
+#             without a display: the window cases and the counter scenario, and on Mutter the reload.
 #   ios     — the counter scenario and the Simulator's own on a booted iOS Simulator.
 #   android — the counter scenario and the emulator's own on an Android emulator
 #             (x86_64, KVM), and the counter used by ear there through TalkBack.
@@ -41,7 +41,7 @@ name: Nightly platforms
 # `simctl`: input, the home screen and back, a rotation, dark mode, a link, a copy.
 #
 # The reload scenario, `an_edited_counter_keeps_its_count_across_two_images` in the same file,
-# runs on the desktop legs: it presses Increment, saves two edits
+# runs on the desktop legs and on Mutter: it presses Increment, saves two edits
 # of the counter's label and reads the new label with the count kept after each reload, saves
 # the size its own render object lays out at and reads the node at the new size with the count
 # kept, doubles the state of a view a macro declares in a body and reads the restart its refused
@@ -427,6 +427,7 @@ jobs:
             offers: foreign-toplevel,fractional-scale,seat,xdg-activation,xdg-decoration,xdg-foreign
           - compositor: mutter
             package: mutter
+            reload: true
             offers: fractional-scale,maximize,seat,xdg-activation,xdg-foreign
           - compositor: kwin
             package: kwin-wayland
@@ -513,13 +514,17 @@ jobs:
         if: ${{ !cancelled() }}
         run: cargo fetch --locked
 
-      - name: Counter scenario on ${{ matrix.compositor }}
+      # The reload scenario runs on one compositor: it edits the app, which no compositor sees.
+      - name: Counter scenario on ${{ matrix.compositor }}${{ matrix.reload && ', and an edited counter' || '' }}
         if: ${{ !cancelled() }}
-        timeout-minutes: 45
+        timeout-minutes: 60
         env:
           FLUI_CLI_LIVE_DEVICE: desktop
           DISPLAY: ""
-        run: cargo nextest run -p flui-cli --locked --no-capture --test cli_it -E "test(=$SCENARIO)"
+          RELOAD: ${{ matrix.reload && 'test(=cli_live_agent::an_edited_counter_keeps_its_count_across_two_images)' || 'none()' }}
+        run: >-
+          cargo nextest run -p flui-cli --locked --no-capture --no-fail-fast --test cli_it
+          -E "test(=$SCENARIO) | $RELOAD"
 
       - name: What ${{ matrix.compositor }} said
         if: ${{ failure() }}
