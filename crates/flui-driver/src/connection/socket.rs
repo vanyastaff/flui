@@ -514,7 +514,7 @@ impl HandOver {
     }
 
     /// Hand `last` over once the caller makes room for it, whatever its length: what is left when
-    /// the conversation ends is bounded by what [`finish`] reads. Whether the caller is still
+    /// the conversation ends is bounded by what [`finish`](Conversation::finish) reads. Whether the caller is still
     /// there.
     fn send(&self, last: Incoming) -> bool {
         let len = last.as_ref().map_or(0, frame_len);
