@@ -179,7 +179,7 @@ pub(crate) fn find(session: Option<&Path>) -> Result<Option<Live>, Box<ErrorObje
             }));
         }
         if Instant::now() >= until {
-            return Err(busy("the drive session is starting or ending"));
+            return Err(busy("the drive session is starting or ending").into());
         }
         thread::sleep(LOOK);
     }
@@ -204,7 +204,7 @@ impl Live {
                 .connect(role, ACCEPT_WAIT)
                 .map_err(|error| match error {
                     Error::Io(_) | Error::Protocol { .. } => {
-                        busy(&format!("the drive session is ending, or full: {error}"))
+                        busy(&format!("the drive session is ending, or full: {error}")).into()
                     }
                     refused => Box::new(refused.to_wire()),
                 })?;
@@ -637,7 +637,7 @@ impl Turnstile {
         is_waiting: bool,
     ) -> Result<Awaited, Box<ErrorObject>> {
         if is_waiting {
-            return Err(busy("this connection waits for an answer already"));
+            return Err(busy("this connection waits for an answer already").into());
         }
         let row = method::find(&method).ok_or_else(|| {
             refused(
@@ -649,10 +649,11 @@ impl Turnstile {
             return Err(refused(
                 ErrorCode::NotDriver,
                 format!("`{method}` changes the app; connect as a driver"),
-            ));
+            )
+            .into());
         }
         if let Some(why) = unread(row) {
-            return Err(refused(ErrorCode::NotSupported, why));
+            return Err(refused(ErrorCode::NotSupported, why).into());
         }
         let (answer, awaited) = handed_on("the drive session ended before it answered this call");
         self.queue.add(Asked {
