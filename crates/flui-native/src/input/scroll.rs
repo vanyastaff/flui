@@ -280,7 +280,12 @@ mod mapping {
             assert_eq!(android((0.0, amount)), None, "Android: {amount}");
             assert_eq!(x11((0.0, amount)), None, "X11: {amount}");
             assert_eq!(appkit((amount, 0.0)), None, "AppKit: {amount}");
-            let notches = crate::input::apple::wheel::notched_points(0.0, amount);
+            // UIKit's recognizer reports a sum, and the change of one that is not
+            // finite is none.
+            let mut pan = crate::input::apple::indirect::IndirectGestures::default();
+            let (dx, dy) =
+                pan.translate(crate::input::assembly::GesturePhase::Changed, (0.0, amount));
+            let notches = crate::input::apple::wheel::notched_points(dx, dy);
             assert_eq!(notches, None, "UIKit: {amount}");
             let ended = Some(ScrollPhase::Ended);
             assert_eq!(

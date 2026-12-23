@@ -505,7 +505,7 @@ pub struct Wheel {
     pub modifiers: Vec<Modifier>,
 }
 
-/// One scroll step under an open contact, in the owned sign and unit, its phase resolved.
+/// One scroll step of a contact, in the owned sign and unit, its phase resolved.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(

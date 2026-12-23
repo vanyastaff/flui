@@ -6,15 +6,17 @@
 use std::time::Duration;
 
 use crate::input::assembly::{
-    ContactRegistry, ContentTransform, CounterAnchor, NativeClock, NativeSurface, NativeTime,
-    QpcTicks, ReadingTime, TouchpadFrame, ViewportReading, ViewportStatus,
+    ContactRegistry, ContentTransform, CounterAnchor, NativeClock, NativeDevice, NativeReading,
+    NativeSurface, NativeTime, QpcTicks, ReadingAction, ReadingTime, TouchpadFrame,
+    ViewportReading, ViewportStatus, decode,
 };
+use crate::input::windows::MOUSE_CONTACT;
 use crate::input::windows::direct_manipulation::manipulation::TouchpadAssembler;
 use flui_foundation::geometry::DevicePixelRatio;
 use flui_platform::EventTime;
 use flui_platform::PlatformInput;
 use flui_platform::input::keyboard::Modifiers;
-use flui_platform::input::pointer::{PanZoomPhase, PointerEvent};
+use flui_platform::input::pointer::{PanZoomPhase, PointerEvent, PointerKind};
 use std::num::NonZeroU64;
 
 const EPOCH: EventTime = EventTime::from_nanos(1_000_000_000);
@@ -123,6 +125,59 @@ fn a_two_finger_pan_is_a_phased_scroll_with_momentum() {
             "scroll MomentumEnded (0, 0)",
             "reset",
         ]
+    );
+}
+
+/// Every step of one pan names one pointer, so the target that took its first
+/// step keeps the rest: a mouse moved during the pan or its momentum is
+/// another device of the same cursor, and starts no other scroll.
+fn a_mouse_moved_during_a_pan_leaves_the_pan_one_scroll() {
+    let mut contacts = ContactRegistry::new(clock()).with_reserved_contact(MOUSE_CONTACT);
+    let mut assembler = TouchpadAssembler::new(NativeSurface(0));
+    let moved = |contacts: &mut ContactRegistry, device: u64, tick: u32| {
+        let time = ReadingTime::coarse(NativeTime::TickMillis {
+            tick,
+            observed_ms: u64::from(tick),
+        });
+        let reading =
+            NativeReading::new(MOUSE_CONTACT, PointerKind::Mouse, ReadingAction::Move, time)
+                .with_primary(true)
+                .from_device(NativeDevice(device))
+                .at_logical(300.0, 240.0);
+        let delivered = decode(contacts, &reading).expect("a mouse move");
+        assert!(!delivered.as_slice().is_empty(), "the mouse moved");
+    };
+    let mut scrolls = Vec::new();
+    moved(&mut contacts, 1, 1);
+    for (index, reading) in [
+        status(Running),
+        content(1.0, 0.0, -6.0),
+        content(1.0, 0.0, -16.0),
+        status(Inertia),
+        content(1.0, 0.0, -26.0),
+        status(Ready),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let at = frame(index as u64 * 1000, 1.0);
+        let delivered = assembler.assemble(&mut contacts, reading, at);
+        scrolls.extend(
+            delivered
+                .inputs
+                .iter()
+                .filter_map(|input| match input.as_pointer()? {
+                    PointerEvent::Scroll(scroll) => Some((scroll.pointer, scroll.phase)),
+                    _ => None,
+                }),
+        );
+        moved(&mut contacts, 2 + index as u64, 2);
+    }
+    assert_eq!(scrolls.len(), 6, "{scrolls:?}");
+    let first = scrolls[0].0;
+    assert!(
+        scrolls.iter().all(|(pointer, _)| *pointer == first),
+        "{scrolls:?}"
     );
 }
 
@@ -367,6 +422,10 @@ fn direct_manipulation_contracts() {
             (
                 "a_two_finger_pan_is_a_phased_scroll_with_momentum",
                 a_two_finger_pan_is_a_phased_scroll_with_momentum,
+            ),
+            (
+                "a_mouse_moved_during_a_pan_leaves_the_pan_one_scroll",
+                a_mouse_moved_during_a_pan_leaves_the_pan_one_scroll,
             ),
             (
                 "a_pinch_is_scale_and_its_translation_is_not_a_scroll",

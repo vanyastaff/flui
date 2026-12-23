@@ -155,8 +155,20 @@ impl ContactRegistry {
     ///
     /// A cursor can scroll before its first move opens its contact: a step
     /// that says where it is is then the primary mouse's.
+    ///
+    /// A step inside a gesture is the cursor's, whichever device moved the
+    /// cursor last, unless the reading names one: a mouse moved during a
+    /// touchpad's pan or its momentum starts no other gesture.
     #[must_use]
     pub fn scroll(&self, reading: &ContactScroll) -> Option<PlatformInput> {
+        // A place no recording can hold says nothing, live or replayed.
+        let position = reading
+            .position
+            .filter(|at| at.x.is_finite() && at.y.is_finite());
+        let reading = &ContactScroll {
+            position,
+            ..*reading
+        };
         journal!(self.journal, super::capture::Captured::Scroll(reading));
         self.scroll_derived(reading)
     }
@@ -170,9 +182,12 @@ impl ContactRegistry {
             .position
             .and_then(|at| PointerPosition::try_new(Point::new(at.x, at.y)).ok())
             .or_else(|| Some(self.position(surface, device, contact)?.0))?;
-        let info = self
+        let mut info = self
             .pointer(surface, device, contact)
             .unwrap_or_else(primary_mouse_info);
+        if reading.phase.is_some() && device.is_none() {
+            info.device = None;
+        }
         let mut scroll = ScrollEvent::new(info, reading.time, position, reading.delta)
             .with_precision(reading.precision)
             .with_inversion(reading.inversion)

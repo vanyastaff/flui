@@ -404,11 +404,21 @@ pub fn a_scroll_is_recorded_with_the_place_its_event_names() {
     };
     let mouse = |x: f64, y: f64| Some((1_u64, PointerKind::Mouse, x, y));
     let named = Some(RawPoint { x: 30.0, y: 40.0 });
+    let unreadable = Some(RawPoint {
+        x: f64::NAN,
+        y: 40.0,
+    });
     for (case, hovers, position, expected) in [
         ("the event's place", true, named, mouse(30.0, 40.0)),
         ("no place named", true, None, mouse(10.0, 20.0)),
         ("no cursor yet", false, named, mouse(30.0, 40.0)),
         ("neither", false, None, None),
+        (
+            "a place that is not finite",
+            true,
+            unreadable,
+            mouse(10.0, 20.0),
+        ),
     ] {
         let (input, recorded) =
             record(Backend::AppKit, || registry(hovers).scroll(&step(position)));
@@ -419,16 +429,6 @@ pub fn a_scroll_is_recorded_with_the_place_its_event_names() {
         let replayed = read.replay().expect("a registry's recording replays");
         assert_eq!(scrolled(&replayed), expected, "{case}: replayed");
     }
-    let unreadable = Some(RawPoint {
-        x: f64::NAN,
-        y: 40.0,
-    });
-    let input = registry(true).scroll(&step(unreadable));
-    assert_eq!(
-        scrolled(input.as_slice()),
-        mouse(10.0, 20.0),
-        "a place that is not finite"
-    );
 }
 
 /// A registry reports to the capture installed when it was created, for as

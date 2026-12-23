@@ -15,5 +15,5 @@
 - **`flui-native`**: a native recording made on macOS, iOS or the Web holds the scrolls of the mouse
   and the trackpad, so its replay scrolls too.
 - **`flui-native`**: a scroll amount that is not finite does the same on every host: it moves nothing,
-  and inside a trackpad gesture its phase still arrives. Android dropped the phase, and macOS and
-  Wayland turned such a wheel notch into a scroll of zero.
+  and inside a trackpad gesture its phase still arrives. Android dropped the phase, and macOS and iOS
+  turned such a wheel notch into a scroll of zero.

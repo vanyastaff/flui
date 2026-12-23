@@ -2213,7 +2213,7 @@ Under `EnableMouseInPointer` a mouse's presses arrive as `WM_POINTER` with the
 mouse's pointer id, but a cursor moved by `SetCursorPos` (or a host that keeps
 the legacy route) arrives as `WM_MOUSEMOVE`, and the wheel always arrives as
 `WM_MOUSEWHEEL`/`WM_MOUSEHWHEEL`. Every one of them reads as the one reserved
-mouse contact (`MOUSE_CONTACT` in `events.rs`), so a consumer sees the hover, the
+mouse contact (`MOUSE_CONTACT` in `input/windows/mod.rs`), so a consumer sees the hover, the
 presses and the scrolls of one pointer. The injected recording
 `win32_sent_mouse_and_wheel.jsonl` pins it: run on a Windows host, its live
 session (`a_captured_native_mouse_session_replays_to_what_it_delivered`) fails

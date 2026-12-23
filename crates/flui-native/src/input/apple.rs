@@ -641,9 +641,13 @@ pub(crate) mod wheel {
     }
 
     /// The step of a UIKit discrete scroll (a mouse wheel's notches), which
-    /// the pan recognizer reports as a translation in points.
+    /// the pan recognizer reports as a translation in points. A translation that
+    /// did not change, as when UIKit's was not finite, turned no notch.
     #[cfg(any(target_os = "ios", test))]
     pub(crate) fn notched_points(dx: f64, dy: f64) -> Option<(ScrollDelta, ScrollPrecision)> {
+        if dx == 0.0 && dy == 0.0 {
+            return None;
+        }
         let delta = wheel_step(
             None,
             ScrollUnit::Pixels,
