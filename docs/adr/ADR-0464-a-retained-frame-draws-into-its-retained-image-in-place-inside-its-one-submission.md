@@ -113,7 +113,7 @@ The whole-target seed and resolve a partial frame's four-sample pass takes today
 (`frame/sample_pass.rs:182-302`) go: a partial frame's rect whose first pass draws at `Four` clears
 its rect-sized attachment and draws its background clear inside that pass without a seed copy
 (ADR-0454 §3, ADR-0469 §2), seeding from the retained image's rect only on a later `Four` pass after
-a break, while `GpuReplay::draw_background_clears` clears in a one-sample pass into the retained
+a break, while `ReplayContext::clear_waiting_rect` clears in a one-sample pass into the retained
 image in place only for damage rects whose first pass draws at `One`. The seed of a loaded root that
 is not a partial frame (`FramePainter::render` and `render_to_texture` with `LoadOp::Load`) and of a
 later `Four` pass on a target stays, as ADR-0454 §3 decides. A full frame clears and needs no seed.

@@ -11,8 +11,9 @@
 
 use std::sync::Arc;
 
-use super::GpuReplay;
+use super::{GpuReplay, ReplayContext};
 use crate::{
+    device::encoder::CountedPass,
     pipelines::effects::GradientKind,
     pipelines::textures::texture_bind_group,
     pixel_space::{AttachmentOrigin, TexelRect},
@@ -25,6 +26,17 @@ use crate::{
         uniform_pool::DynamicUniformBinding,
     },
 };
+
+/// An open pass, and what the runs drawn in it read beside it.
+struct OpenPass<'e, 'g> {
+    pass: CountedPass<'e>,
+    /// The size of its attachment in texels.
+    size: (u32, u32),
+    /// Builds a pipeline of `pipelines` a run is the first to bind.
+    device: &'g wgpu::Device,
+    /// The pipelines of its attachment's format.
+    pipelines: &'g mut PipelineSet,
+}
 
 /// Target, sampling, blend mode, and scissor for a texture-batch flush.
 #[derive(Clone, Copy)]
@@ -191,20 +203,16 @@ struct GradientMesh {
 }
 
 impl GradientMesh {
-    fn prepare(
-        segment: &DrawSegment,
-        device: &wgpu::Device,
-        encoder: &mut crate::device::encoder::FrameEncoder,
-        resources: &mut GpuResources,
-    ) -> Option<Self> {
+    fn prepare(segment: &DrawSegment, ctx: &mut ReplayContext<'_>) -> Option<Self> {
         if segment.gradient_mesh_indices.is_empty() {
             return None;
         }
-        let (vertex_buffer, index_buffer) = resources
+        let (vertex_buffer, index_buffer) = ctx
+            .resources
             .buffer_pool_mut()
             .acquire_vertex_and_index_buffers_with_belt(
-                device,
-                encoder.untallied(),
+                ctx.device,
+                ctx.encoder.untallied(),
                 "Gradient Mesh Vertex Buffer",
                 bytemuck::cast_slice(&segment.gradient_mesh_vertices),
                 "Gradient Mesh Index Buffer",
@@ -281,11 +289,15 @@ impl GpuReplay {
     pub(super) fn prepare_segment_cached_images(
         &mut self,
         segment: &DrawSegment,
-        device: &Arc<wgpu::Device>,
-        encoder: &mut crate::device::encoder::FrameEncoder,
-        pipelines: &mut PipelineSet,
-        resources: &mut GpuResources,
+        ctx: &mut ReplayContext<'_>,
     ) -> Option<PreparedCachedImages> {
+        let ReplayContext {
+            device,
+            pipelines,
+            resources,
+            encoder,
+            ..
+        } = ctx.reborrow();
         if segment.cached_images.is_empty() {
             return None;
         }
@@ -340,21 +352,25 @@ impl GpuReplay {
         Some(PreparedCachedImages { instance_buffer })
     }
 
-    pub(super) fn replay_cached_images_in_pass(
+    fn replay_cached_images_in_pass(
         &self,
         segment: &DrawSegment,
         range: std::ops::Range<usize>,
-        viewport_size: (u32, u32),
-        pipelines: &PipelineSet,
-        render_pass: &mut crate::device::encoder::CountedPass<'_>,
+        open: &mut OpenPass<'_, '_>,
     ) {
+        let OpenPass {
+            pass: render_pass,
+            size,
+            pipelines,
+            ..
+        } = open;
         enum BoundTexture<'a> {
             None,
             Atlas(PageGeneration),
             Standalone(&'a crate::resources::texture_cache::TextureKey),
         }
 
-        let (vp_w, vp_h) = viewport_size;
+        let (vp_w, vp_h) = *size;
         let mut active_mode: Option<flui_painting::paint::BlendMode> = None;
         let mut bound_texture = BoundTexture::None;
         let mut active_scissor: Option<TexelRect> = None;
@@ -435,7 +451,7 @@ impl GpuReplay {
         range: std::ops::Range<usize>,
         clip_table_binding: &DynamicUniformBinding,
         target: crate::device::RenderTarget<'_>,
-        ctx: &mut crate::replay::ReplayContext<'_>,
+        ctx: &mut ReplayContext<'_>,
     ) -> crate::error::Result<()> {
         let pending_images = &segment.cached_images[range];
 
@@ -538,11 +554,15 @@ impl GpuReplay {
     pub(super) fn prepare_segment_external_images(
         &mut self,
         segment: &DrawSegment,
-        device: &Arc<wgpu::Device>,
-        encoder: &mut crate::device::encoder::FrameEncoder,
-        pipelines: &mut PipelineSet,
-        resources: &mut GpuResources,
+        ctx: &mut ReplayContext<'_>,
     ) -> crate::error::Result<Option<wgpu::Buffer>> {
+        let ReplayContext {
+            device,
+            pipelines,
+            resources,
+            encoder,
+            ..
+        } = ctx.reborrow();
         let draws = &segment.external_images;
         if draws.is_empty() {
             return Ok(None);
@@ -690,14 +710,18 @@ impl GpuReplay {
         Ok(Some(instance_buffer))
     }
 
-    pub(super) fn replay_external_images_in_pass(
+    fn replay_external_images_in_pass(
         &self,
         segment: &DrawSegment,
         range: std::ops::Range<usize>,
-        viewport_size: (u32, u32),
-        pipelines: &PipelineSet,
-        render_pass: &mut crate::device::encoder::CountedPass<'_>,
+        open: &mut OpenPass<'_, '_>,
     ) {
+        let OpenPass {
+            pass: render_pass,
+            size,
+            pipelines,
+            ..
+        } = open;
         /// The pipeline an external image draws with.
         #[derive(Clone, Copy, PartialEq, Eq)]
         enum Source {
@@ -720,7 +744,7 @@ impl GpuReplay {
                     Source::Straight
                 }
             };
-        let (vp_w, vp_h) = viewport_size;
+        let (vp_w, vp_h) = *size;
         let mut active_source: Option<Source> = None;
         let mut active_key: Option<(usize, crate::resources::external_textures::ExternalSampling)> =
             None;
@@ -796,7 +820,7 @@ impl GpuReplay {
         &mut self,
         draw: TextureBatchDraw<'_>,
         clip_table_binding: Option<&DynamicUniformBinding>,
-        ctx: &mut crate::replay::ReplayContext<'_>,
+        ctx: &mut ReplayContext<'_>,
     ) {
         self.flush_texture_batch_with_filter_binding(draw, None, clip_table_binding, ctx);
     }
@@ -806,7 +830,7 @@ impl GpuReplay {
         draw: TextureBatchDraw<'_>,
         filter: Option<crate::record::image_source::ImageSourceFilter>,
         clip_table_binding: &DynamicUniformBinding,
-        ctx: &mut crate::replay::ReplayContext<'_>,
+        ctx: &mut ReplayContext<'_>,
     ) -> crate::error::Result<()> {
         let binding = match filter
             .map(|filter| {
@@ -838,7 +862,7 @@ impl GpuReplay {
         draw: TextureBatchDraw<'_>,
         filter_binding: Option<&wgpu::BindGroup>,
         clip_table_binding: Option<&DynamicUniformBinding>,
-        ctx: &mut crate::replay::ReplayContext<'_>,
+        ctx: &mut ReplayContext<'_>,
     ) {
         let TextureBatchDraw {
             mode,
@@ -848,18 +872,14 @@ impl GpuReplay {
             sampling,
             scissor,
         } = draw;
-        let viewport_size = ctx.viewport_size;
-        let crate::replay::ReplayContext {
+        let ReplayContext {
+            viewport_size,
             device,
             pipelines,
             resources,
             encoder,
             ..
-        } = ctx;
-        let device = *device;
-        let pipelines: &mut PipelineSet = pipelines;
-        let resources: &mut GpuResources = resources;
-        let encoder: &mut crate::device::encoder::FrameEncoder = encoder;
+        } = ctx.reborrow();
         if self.texture_batch.is_empty() {
             return;
         }

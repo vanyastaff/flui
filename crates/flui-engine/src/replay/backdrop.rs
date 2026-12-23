@@ -1,7 +1,5 @@
 //! Backdrop filter replay on [`GpuReplay`] (ADR-0468, ADR-0458 §3 M11).
 
-use std::sync::Arc;
-
 use smallvec::SmallVec;
 
 use crate::{
@@ -13,7 +11,7 @@ use crate::{
         backdrop_plan::{Draw, Geometry, Plan},
         command_ir::{BackdropOp, ImageFilterPass},
     },
-    replay::{GpuReplay, filter_chain as chain, pipeline_set::PipelineSet},
+    replay::{GpuReplay, ReplayContext, filter_chain as chain},
     resources::GpuResources,
 };
 
@@ -38,37 +36,26 @@ pub(crate) fn backdrop_backing(
 }
 
 impl GpuReplay {
-    /// Replays `op` onto `target`, an attachment of `viewport_size`: the
+    /// Replays `op` onto `target`, an attachment of `ctx.viewport_size`: the
     /// group snapshot it captures, the one copy of the rect it reads, each
     /// step of its chain and the composite, each into the texture the frame
     /// graph bound to its stage.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "device, queue, pipelines, resources and encoder are independent borrows of the frame's GPU state that the caller holds as separate locals"
-    )]
     pub(crate) fn replay_backdrop(
         &mut self,
         op: &BackdropOp,
-        viewport_size: (u32, u32),
-        surface_format: wgpu::TextureFormat,
-        device: &Arc<wgpu::Device>,
-        queue: &Arc<wgpu::Queue>,
-        pipelines: &mut PipelineSet,
-        resources: &mut GpuResources,
-        replay_resources: &mut crate::replay::ReplayResources,
-        encoder: &mut FrameEncoder,
+        ctx: &mut ReplayContext<'_>,
         target: RenderTarget<'_>,
     ) -> Result<()> {
-        let backing = backdrop_backing(target, surface_format);
+        let backing = backdrop_backing(target, ctx.surface_format);
         let geometry = match Geometry::plan(
             op,
             self.attachment_origin,
-            viewport_size,
+            ctx.viewport_size,
             backing
                 .as_ref()
                 .ok()
                 .map(|texture| (texture.width(), texture.height())),
-            device.limits().max_texture_dimension_2d,
+            ctx.device.limits().max_texture_dimension_2d,
         )? {
             Plan::Skip => return Ok(()),
             Plan::Unbacked => return backing.map(|_| ()),
@@ -76,17 +63,17 @@ impl GpuReplay {
         };
         let backing = backing?;
         let attachment_size = (backing.width(), backing.height());
-        let (snapshot, steps) = replay_resources.frame_graph().backdrop(op.stage);
+        let (snapshot, steps) = ctx.replay_resources.frame_graph().backdrop(op.stage);
         let snapshot = match snapshot {
-            Some((step, captures)) if replay_resources.frame_graph().is_scheduled(step) => {
-                let snapshot = replay_resources.frame_graph().target(step);
+            Some((step, captures)) if ctx.replay_resources.frame_graph().is_scheduled(step) => {
+                let snapshot = ctx.replay_resources.frame_graph().target(step);
                 if captures {
                     capture_snapshot(
                         backing,
                         &snapshot,
                         geometry.snapshot_extent,
-                        resources,
-                        encoder,
+                        ctx.resources,
+                        ctx.encoder,
                     )?;
                 }
                 Some(snapshot)
@@ -96,17 +83,17 @@ impl GpuReplay {
         let Some(draw) = geometry.draw else {
             return Ok(());
         };
-        Self::admit_backdrop(op, &draw, resources)?;
-        pipelines.ensure_filters(device);
+        Self::admit_backdrop(op, &draw, ctx.resources)?;
+        ctx.pipelines.ensure_filters(ctx.device);
 
         let pad = draw
             .read
             .map(|read| read.pad(draw.copy, self.attachment_origin));
         let steps =
             steps.expect("BUG: the frame lowering declares the copy of a backdrop that writes");
-        let source = replay_resources.frame_graph().target(steps.copy);
+        let source = ctx.replay_resources.frame_graph().target(steps.copy);
         if pad.is_none_or(|pad| pad.iter().any(|&texels| texels > 0)) {
-            let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let _clear = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("FLUI Backdrop Resample Halo Clear"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &source.view,
@@ -121,7 +108,7 @@ impl GpuReplay {
             });
         }
         if let (Some(read), Some(pad)) = (draw.read, pad) {
-            encoder.copy_texture_to_texture(
+            ctx.encoder.copy_texture_to_texture(
                 wgpu::TexelCopyTextureInfo {
                     texture: snapshot
                         .as_ref()
@@ -157,7 +144,7 @@ impl GpuReplay {
             let count =
                 pass_target_sizes(pass, step.input.dim, step.output.dim, step.terminal).len();
             let targets: SmallVec<[PassTarget; 10]> = {
-                let frame_graph = replay_resources.frame_graph();
+                let frame_graph = ctx.replay_resources.frame_graph();
                 frame_graph.backdrop_effect(steps)[next..next + count]
                     .iter()
                     .map(|&step| frame_graph.target(step))
@@ -176,12 +163,7 @@ impl GpuReplay {
                     terminal: step.terminal,
                 },
                 chain::Gpu {
-                    pipelines,
-                    resources,
-                    replay_resources,
-                    device,
-                    queue,
-                    encoder,
+                    ctx: ctx.reborrow(),
                     viewport_bind_group: &self.viewport_bind_group,
                     clip_table_bind_group: &self.identity_clip_table_bind_group,
                 },
@@ -222,7 +204,7 @@ impl GpuReplay {
             ((output.right() - origin_x) / size.0) as f32,
             ((output.bottom() - origin_y) / size.1) as f32,
         ];
-        self.composite_group_texture_mapped(
+        self.composite_group_texture(
             &current.view,
             crate::replay::GroupCompositeSpec {
                 bounds: output,
@@ -236,17 +218,7 @@ impl GpuReplay {
                 scissor: op.scissor,
                 foreground_is_coverage: false,
             },
-            &mut crate::replay::ReplayContext {
-                viewport_size: attachment_size,
-                surface_format,
-                device,
-                queue,
-                pipelines,
-                resources,
-                replay_resources,
-                path_cache: None,
-                encoder,
-            },
+            &mut ctx.for_attachment(attachment_size),
             target,
         )
     }

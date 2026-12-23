@@ -103,7 +103,10 @@ impl PortableCoveragePipeline {
     }
 }
 
-pub(crate) struct PreparedCoverage {
+/// The scratch of one draw whose coverage is isolated from its colour, and the
+/// copy of the pixels of `target` it blends with.
+pub(crate) struct PreparedCoverage<'t> {
+    target: RenderTarget<'t>,
     source_tex: Option<PooledTexture>,
     coverage_tex: Option<PooledTexture>,
     destination_tex: PooledTexture,
@@ -116,11 +119,11 @@ pub(crate) struct PreparedCoverage {
     format: wgpu::TextureFormat,
 }
 
-impl PreparedCoverage {
+impl<'t> PreparedCoverage<'t> {
     pub(crate) fn prepare(
         device: &wgpu::Device,
         resources: &mut GpuResources,
-        target: RenderTarget<'_>,
+        target: RenderTarget<'t>,
         region: TexelRect,
         encoder: &mut crate::device::encoder::FrameEncoder,
     ) -> Result<Self> {
@@ -192,6 +195,7 @@ impl PreparedCoverage {
             },
         );
         Ok(Self {
+            target,
             source: source.view().clone(),
             coverage: coverage.view().clone(),
             destination: destination.view().clone(),
@@ -222,19 +226,16 @@ impl PreparedCoverage {
         pool.release(self.destination_tex);
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "disjoint borrows of pipeline, device, resources, encoder, and target"
-    )]
+    /// Blends the isolated draw onto its target by `mode` where `scissor`, in
+    /// the target's texels, lets it, and gives its textures back to the pool.
     pub(crate) fn composite(
         self,
         pipeline: &PortableCoveragePipeline,
         device: &wgpu::Device,
         resources: &mut GpuResources,
         encoder: &mut crate::device::encoder::FrameEncoder,
-        target: RenderTarget<'_>,
         mode: BlendMode,
-        scissor: Option<TexelRect>,
+        scissor: TexelRect,
     ) -> Result<()> {
         let result = (|| -> Result<()> {
             if !mode.is_porter_duff() {
@@ -244,9 +245,6 @@ impl PreparedCoverage {
             if pipeline.format != self.format {
                 return Err(Error::CompositeBackdropUnavailable);
             }
-            let Some(scissor) = scissor.or_else(|| TexelRect::whole(self.target_size)) else {
-                return Ok(());
-            };
             if scissor
                 .x()
                 .checked_add(scissor.width())
@@ -300,7 +298,7 @@ impl PreparedCoverage {
                     },
                 ],
             });
-            let mut pass = target.begin_single_sample_pass(
+            let mut pass = self.target.begin_single_sample_pass(
                 encoder,
                 "Portable Coverage Composite",
                 wgpu::LoadOp::Load,
@@ -367,9 +365,8 @@ mod tests {
                 &device,
                 &mut resources,
                 &mut encoder,
-                target,
                 mode,
-                None,
+                region,
             );
             assert!(
                 matches!(outcome, Err(Error::UnsupportedCoverageBlend { mode: refused_mode }) if refused_mode == mode),

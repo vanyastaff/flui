@@ -14,9 +14,7 @@ use smallvec::SmallVec;
 use crate::{
     error::Result,
     graph::{CompiledPass, PassKind, TransientTextureDesc},
-    replay::GpuReplay,
-    replay::pipeline_set::PipelineSet,
-    resources::GpuResources,
+    replay::{GpuReplay, ReplayContext},
 };
 
 use super::{
@@ -50,7 +48,7 @@ impl GpuReplay {
         instance_surfaces: &[Option<u16>],
         viewport: SpatialViewport,
         mut segment_pool: Option<&mut crate::record::batches::SegmentPool>,
-        ctx: &mut crate::replay::ReplayContext<'_>,
+        ctx: &mut ReplayContext<'_>,
     ) -> Result<PreparedScene3d> {
         let key = SceneImageKey::of(scene, viewport, ctx.surface_format, self.output_headroom);
         if let Some(key) = &key
@@ -106,8 +104,8 @@ impl GpuReplay {
             }
         }
 
-        let surface_format = ctx.surface_format;
-        let crate::replay::ReplayContext {
+        let ReplayContext {
+            surface_format,
             device,
             queue,
             pipelines,
@@ -115,12 +113,7 @@ impl GpuReplay {
             replay_resources,
             encoder,
             ..
-        } = ctx;
-        let device: &Arc<wgpu::Device> = device;
-        let queue: &Arc<wgpu::Queue> = queue;
-        let pipelines: &mut PipelineSet = pipelines;
-        let resources: &mut GpuResources = resources;
-        let encoder: &mut crate::device::encoder::FrameEncoder = encoder;
+        } = ctx.reborrow();
 
         let Some(pipes_3d) = pipelines.ensure_scene3d(device) else {
             let pool = resources.layer_texture_pool_mut();
@@ -508,8 +501,8 @@ impl GpuReplay {
                 continue;
             };
             let at = region_index(SCENE_UNIFORMS_STRIDE + u64::from(position) * MESH_INSTANCE_SIZE);
-            let surface_samples_linear = ctx.surface_format.has_srgb_suffix()
-                || matches!(ctx.surface_format, wgpu::TextureFormat::Rgba16Float);
+            let surface_samples_linear = surface_format.has_srgb_suffix()
+                || matches!(surface_format, wgpu::TextureFormat::Rgba16Float);
             region[at..at + std::mem::size_of::<MeshInstance>()].copy_from_slice(bytes_of(
                 &mesh_instance(inst, views, surface_samples_linear),
             ));

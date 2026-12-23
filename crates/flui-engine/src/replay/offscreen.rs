@@ -16,28 +16,19 @@
 //! `flush_texture_batch*` drains `self.texture_batch` before it returns, so a
 //! nested layer's instances never reach its parent's composite.
 
-use crate::pixel_space::AttachmentOrigin;
-use std::sync::Arc;
-
-use crate::error::Result;
-
+use super::{GpuReplay, ReplayContext, composite::GroupCompositeSpec};
 use crate::{
     device::RenderTarget,
-    filters::advanced_blend::{AdvancedBlendOp, flush_advanced_layer},
+    error::Result,
     filters::color_matrix::apply_color_matrix,
     filters::gamma::apply_gamma,
     filters::mode::apply_mode,
     graph::PassTarget,
+    pixel_space::AttachmentOrigin,
+    record::batches::SegmentPool,
     record::command_ir::{DrawSegment, LayerFilter, LayerFilterChain, PendingOpacityLayer},
-    replay::GpuReplay,
-    replay::pipeline_set::PipelineSet,
-    resources::GpuResources,
 };
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the replay methods take device, queue, pipelines, resources and encoder as independent borrows of the frame's GPU state that the caller holds as separate locals"
-)]
 impl GpuReplay {
     /// Computes the integer-aligned intersection of `bounds` with the current
     /// attachment `[origin .. origin + viewport_size]`. Returns `None` when
@@ -79,98 +70,80 @@ impl GpuReplay {
         }
     }
 
+    /// Runs `draw` with the replay's attachment set to one of `size` texels
+    /// whose texel (0, 0) is root pixel `origin`, in a context of that size,
+    /// and puts the attachment and the binding of the caller's back after it.
+    pub(super) fn over_attachment<R>(
+        &mut self,
+        origin: AttachmentOrigin,
+        size: (u32, u32),
+        ctx: &mut ReplayContext<'_>,
+        draw: impl FnOnce(&mut Self, &mut ReplayContext<'_>) -> R,
+    ) -> R {
+        let outer_origin = std::mem::replace(&mut self.attachment_origin, origin);
+        let outer_size = std::mem::replace(&mut self.uniform_size, size);
+        let outer_binding = self.viewport_bind_group.clone();
+        let drawn = draw(self, &mut ctx.for_attachment(size));
+        self.attachment_origin = outer_origin;
+        self.uniform_size = outer_size;
+        self.viewport_bind_group = outer_binding;
+        drawn
+    }
+
     /// Renders an `AdvancedShapeOp` into the foreground transient the frame
     /// graph bound to its stage, sized to the whole pixels of
-    /// `op.device_bounds ∩ attachment`,
-    /// and composites it via `flush_advanced_layer`.
+    /// `op.device_bounds ∩ attachment`, and blends it onto `target`.
     pub(crate) fn flush_advanced_shape(
         &mut self,
         op: &crate::record::command_ir::AdvancedShapeOp,
-        backdrop_texture: &wgpu::Texture,
+        ctx: &mut ReplayContext<'_>,
         target: RenderTarget<'_>,
-        viewport_size: (u32, u32),
-        surface_format: wgpu::TextureFormat,
-        device: &Arc<wgpu::Device>,
-        queue: &Arc<wgpu::Queue>,
-        pipelines: &mut PipelineSet,
-        resources: &mut GpuResources,
-        replay_resources: &mut crate::replay::ReplayResources,
-        path_cache: Option<&crate::record::path_cache::PathCache>,
-        encoder: &mut crate::device::encoder::FrameEncoder,
     ) -> Result<()> {
-        let Some((tight_origin, tight_dim)) =
-            Self::tight_attachment_bounds(op.device_bounds, self.attachment_origin, viewport_size)
-        else {
+        let Some((tight_origin, tight_dim)) = Self::tight_attachment_bounds(
+            op.device_bounds,
+            self.attachment_origin,
+            ctx.viewport_size,
+        ) else {
             return Ok(());
         };
-        let previous_origin = std::mem::replace(&mut self.attachment_origin, tight_origin);
-        let previous_size = std::mem::replace(&mut self.uniform_size, tight_dim);
-        let previous_binding = self.viewport_bind_group.clone();
-        let foreground = replay_resources
-            .frame_graph()
-            .target(replay_resources.frame_graph().foreground(op.stage));
-        let fg_result = self.render_segment_to_offscreen(
-            &op.segment,
-            RenderTarget::sampleable(&foreground.view, &foreground.texture),
-            tight_dim,
-            device,
-            queue,
-            pipelines,
-            resources,
-            replay_resources,
-            path_cache,
-            encoder,
-        );
-        self.attachment_origin = previous_origin;
-        self.uniform_size = previous_size;
-        self.viewport_bind_group = previous_binding;
-
-        // The composite covers every pixel of the foreground, whose integer
-        // bounds hold the shape's edge pixels: the shape's own fractional
-        // bounds would leave out an edge pixel whose centre lies outside them.
-        let draw_bounds = flui_foundation::geometry::Rect::from_xywh(
-            tight_origin.x as f64,
-            tight_origin.y as f64,
-            f64::from(tight_dim.0),
-            f64::from(tight_dim.1),
-        );
-        let blend_op = AdvancedBlendOp {
-            foreground: &foreground.view,
-            foreground_sampling: wgpu::FilterMode::Nearest,
-            mode: op.mode,
-            device_bounds: draw_bounds,
-            opacity: 1.0,
-            tint: [1.0, 1.0, 1.0],
-            src_uv_min: [0.0, 0.0],
-            src_uv_max: [1.0, 1.0],
-            clip: None,
-            foreground_is_coverage: false,
-        };
-        let prepared = fg_result.and_then(|()| {
-            self.prepare_viewport_binding(device, pipelines, resources)
-                .and_then(|()| self.admit_filter_composite(viewport_size, resources))
-        });
-        if prepared.is_ok() {
-            pipelines.ensure_filters(device);
-            flush_advanced_layer(
-                blend_op,
-                backdrop_texture,
-                target,
-                surface_format,
-                viewport_size,
-                &pipelines.filters().advanced_blend,
-                resources,
-                device,
-                encoder,
-                Some(&self.viewport_bind_group),
-                self.attachment_origin,
-            );
-        }
-        prepared
+        let frame_graph = ctx.replay_resources.frame_graph();
+        let foreground = frame_graph.target(frame_graph.foreground(op.stage));
+        self.over_attachment(tight_origin, tight_dim, ctx, |replay, ctx| {
+            replay.render_segment_to_offscreen(
+                &op.segment,
+                RenderTarget::sampleable(&foreground.view, &foreground.texture),
+                ctx,
+            )
+        })?;
+        self.composite_group_texture(
+            &foreground.view,
+            GroupCompositeSpec {
+                // Every pixel of the foreground, whose integer bounds hold the
+                // shape's edge pixels: the shape's own fractional bounds would
+                // leave out an edge pixel whose centre lies outside them.
+                bounds: flui_foundation::geometry::Rect::from_xywh(
+                    tight_origin.x as f64,
+                    tight_origin.y as f64,
+                    f64::from(tight_dim.0),
+                    f64::from(tight_dim.1),
+                ),
+                uv: [0.0, 0.0, 1.0, 1.0],
+                foreground_sampling: wgpu::FilterMode::Nearest,
+                opacity: 1.0,
+                tint: [1.0; 3],
+                mode: op.mode,
+                clip: None,
+                attachment_to_root: op.segment.attachment_to_root,
+                scissor: None,
+                foreground_is_coverage: false,
+            },
+            ctx,
+            target,
+        )
     }
 
     /// Render a single [`DrawSegment`] into `destination`, an attachment of
-    /// `viewport_size` its caller bound.
+    /// `ctx.viewport_size` its caller bound.
     ///
     /// This is the primitive building block used by both:
     /// - `render_filter_input` in `layers/image_filter.rs` (an image filter's input),
@@ -187,37 +160,23 @@ impl GpuReplay {
         &mut self,
         segment: &DrawSegment,
         destination: RenderTarget<'_>,
-        viewport_size: (u32, u32),
-        device: &Arc<wgpu::Device>,
-        queue: &Arc<wgpu::Queue>,
-        pipelines: &mut PipelineSet,
-        resources: &mut GpuResources,
-        replay_resources: &mut crate::replay::ReplayResources,
-        path_cache: Option<&crate::record::path_cache::PathCache>,
-        encoder: &mut crate::device::encoder::FrameEncoder,
+        ctx: &mut ReplayContext<'_>,
     ) -> Result<()> {
         if self.filter_attachment_depth != 0 {
-            resources.admit_foreground_target(viewport_size, 1)?;
+            ctx.resources
+                .admit_foreground_target(ctx.viewport_size, 1)?;
         }
         self.flush_segment(
             segment,
-            viewport_size,
-            device,
-            queue,
-            pipelines,
-            resources,
-            replay_resources,
-            path_cache,
-            encoder,
+            ctx,
             destination,
             wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-            None,
         )
     }
 
     /// Render a pending opacity layer's content into `offscreen_target`.
     ///
-    /// Clears `offscreen_target`, an attachment of `viewport_size` its caller
+    /// Clears `offscreen_target`, an attachment of `ctx.viewport_size` its caller
     /// bound, to transparent, then flushes all items in `layer` (including the
     /// `final_segment`) to it.
     ///
@@ -239,41 +198,23 @@ impl GpuReplay {
         &mut self,
         layer: &mut PendingOpacityLayer,
         offscreen_target: RenderTarget<'_>,
-        viewport_size: (u32, u32),
-        surface_format: wgpu::TextureFormat,
-        device: &Arc<wgpu::Device>,
-        queue: &Arc<wgpu::Queue>,
-        pipelines: &mut PipelineSet,
-        resources: &mut GpuResources,
-        replay_resources: &mut crate::replay::ReplayResources,
-        path_cache: Option<&crate::record::path_cache::PathCache>,
-        encoder: &mut crate::device::encoder::FrameEncoder,
-        segment_pool: Option<&mut crate::record::batches::SegmentPool>,
+        ctx: &mut ReplayContext<'_>,
+        segment_pool: Option<&mut SegmentPool>,
     ) -> Result<()> {
         if self.filter_attachment_depth != 0 {
-            resources.admit_foreground_target(viewport_size, 1)?;
+            ctx.resources
+                .admit_foreground_target(ctx.viewport_size, 1)?;
         }
 
         self.replay_items(
             &mut layer.items,
             Some(&layer.final_segment),
-            &mut crate::replay::ReplayContext {
-                viewport_size,
-                surface_format,
-                device,
-                queue,
-                pipelines,
-                resources,
-                replay_resources,
-                path_cache,
-                encoder,
-            },
+            ctx,
             crate::replay::items::ItemRun {
                 target: offscreen_target,
                 first_load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
                 pool: segment_pool,
                 ahead: None,
-                partial_rect: None,
             },
         )
     }
@@ -305,32 +246,20 @@ impl GpuReplay {
     /// call drains and clears `self.texture_batch` before returning, so a
     /// depth-N+1 flush cannot leave instances that appear in the depth-N
     /// composite.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "device, queue, pipelines, resources and encoder are independent borrows of the frame's GPU state that the caller holds as separate locals"
-    )]
     pub(crate) fn flush_opacity_layer(
         &mut self,
         mut layer: PendingOpacityLayer,
-        viewport_size: (u32, u32),
-        surface_format: wgpu::TextureFormat,
-        device: &Arc<wgpu::Device>,
-        queue: &Arc<wgpu::Queue>,
-        pipelines: &mut PipelineSet,
-        resources: &mut GpuResources,
-        replay_resources: &mut crate::replay::ReplayResources,
-        path_cache: Option<&crate::record::path_cache::PathCache>,
-        encoder: &mut crate::device::encoder::FrameEncoder,
+        ctx: &mut ReplayContext<'_>,
         main_target: RenderTarget<'_>,
-        mut segment_pool: Option<&mut crate::record::batches::SegmentPool>,
+        mut segment_pool: Option<&mut SegmentPool>,
     ) -> Result<()> {
         // Zero-size viewports produce no visible pixels; skip GPU work entirely.
         // The UV composite below divides by vp_w/vp_h, so proceeding would push
         // inf/NaN into texture instances.  The pool clamps acquire to 1×1 but
         // the resulting composite would be meaningless.
-        let (vp_w, vp_h) = viewport_size;
+        let (vp_w, vp_h) = ctx.viewport_size;
         let Some((tight_origin, tight_dim)) =
-            Self::tight_attachment_bounds(layer.bounds, self.attachment_origin, viewport_size)
+            Self::tight_attachment_bounds(layer.bounds, self.attachment_origin, ctx.viewport_size)
         else {
             if let Some(pool) = segment_pool {
                 pool.park_segment(layer.final_segment.into_boxed());
@@ -338,29 +267,16 @@ impl GpuReplay {
             return Ok(());
         };
 
-        let previous_origin = std::mem::replace(&mut self.attachment_origin, tight_origin);
-        let previous_size = std::mem::replace(&mut self.uniform_size, tight_dim);
-        let previous_binding = self.viewport_bind_group.clone();
-        let (content_step, _) = replay_resources.frame_graph().layer(layer.stage);
-        let content = replay_resources.frame_graph().target(content_step);
-        let content_result = self.render_layer_to_offscreen(
-            &mut layer,
-            RenderTarget::sampleable(&content.view, &content.texture),
-            tight_dim,
-            surface_format,
-            device,
-            queue,
-            pipelines,
-            resources,
-            replay_resources,
-            path_cache,
-            encoder,
-            segment_pool.as_deref_mut(),
-        );
-        self.attachment_origin = previous_origin;
-        self.uniform_size = previous_size;
-        self.viewport_bind_group = previous_binding;
-        content_result?;
+        let frame_graph = ctx.replay_resources.frame_graph();
+        let content = frame_graph.target(frame_graph.layer(layer.stage).0);
+        self.over_attachment(tight_origin, tight_dim, ctx, |replay, ctx| {
+            replay.render_layer_to_offscreen(
+                &mut layer,
+                RenderTarget::sampleable(&content.view, &content.texture),
+                ctx,
+                segment_pool.as_deref_mut(),
+            )
+        })?;
 
         if self.filter_attachment_depth != 0 && !layer.filters.is_empty() {
             let passes = crate::filters::color_chain::fused_pass_count(layer.filters.len());
@@ -368,27 +284,20 @@ impl GpuReplay {
                 .checked_mul(tight_dim.1 as usize)
                 .and_then(|pixels| pixels.checked_mul(layer.filters.len()))
                 .ok_or(crate::error::Error::PreparedResourceOverflow)?;
-            resources.admit_effect_work(work)?;
-            resources.admit_foreground_target(tight_dim, passes)?;
-            resources.reserve_prepared(crate::device::domain::PreparedCost::objects(
-                passes
-                    .checked_mul(6)
-                    .ok_or(crate::error::Error::PreparedResourceOverflow)?,
-            ))?;
+            ctx.resources.admit_effect_work(work)?;
+            ctx.resources.admit_foreground_target(tight_dim, passes)?;
+            ctx.resources
+                .reserve_prepared(crate::device::domain::PreparedCost::objects(
+                    passes
+                        .checked_mul(6)
+                        .ok_or(crate::error::Error::PreparedResourceOverflow)?,
+                ))?;
         }
 
         if !layer.filters.is_empty() {
-            pipelines.ensure_filters(device);
+            ctx.pipelines.ensure_filters(ctx.device);
         }
-        let offscreen = fold_layer_filter_chain(
-            &layer.filters,
-            layer.stage,
-            content,
-            pipelines,
-            (resources, replay_resources),
-            device,
-            encoder,
-        );
+        let offscreen = fold_layer_filter_chain(&layer.filters, layer.stage, content, ctx);
 
         let att_rect = flui_foundation::geometry::Rect::from_xywh(
             self.attachment_origin.x as f64,
@@ -411,23 +320,20 @@ impl GpuReplay {
         ];
         let composite_result = self.composite_group_texture(
             &offscreen.view,
-            composite_bounds,
-            uv,
-            wgpu::FilterMode::Nearest,
-            layer.opacity,
-            layer.blend,
-            layer.composite_clip.as_ref(),
-            &layer.final_segment,
-            viewport_size,
-            surface_format,
-            device,
-            queue,
-            pipelines,
-            resources,
-            replay_resources,
-            encoder,
+            GroupCompositeSpec {
+                bounds: composite_bounds,
+                uv,
+                foreground_sampling: wgpu::FilterMode::Nearest,
+                opacity: layer.opacity,
+                tint: [1.0; 3],
+                mode: layer.blend,
+                clip: layer.composite_clip.as_ref(),
+                attachment_to_root: layer.final_segment.attachment_to_root,
+                scissor: None,
+                foreground_is_coverage: false,
+            },
+            ctx,
             main_target,
-            None,
         );
         if let Some(pool) = segment_pool {
             pool.park_segment(layer.final_segment.into_boxed());
@@ -454,14 +360,16 @@ fn fold_layer_filter_chain(
     filters: &LayerFilterChain,
     stage: Option<crate::graph::frame::StageId>,
     content: PassTarget,
-    pipelines: &crate::replay::pipeline_set::PipelineSet,
-    (resources, replay_resources): (
-        &mut crate::resources::GpuResources,
-        &crate::replay::ReplayResources,
-    ),
-    device: &std::sync::Arc<wgpu::Device>,
-    encoder: &mut crate::device::encoder::FrameEncoder,
+    ctx: &mut ReplayContext<'_>,
 ) -> PassTarget {
+    let ReplayContext {
+        device,
+        pipelines,
+        resources,
+        replay_resources,
+        encoder,
+        ..
+    } = ctx.reborrow();
     let mut acc = content;
     if filters.len() > 1 {
         for (index, chunk) in filters
