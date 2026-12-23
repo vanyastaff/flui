@@ -117,8 +117,8 @@ itself and calls `draw_paragraph`.
 Parley splits shaping items on font properties, never on the brush. The brush a
 glyph run carries is the index of its paint run (adjacent non-empty spans that
 paint one colour), and the layout keeps each paint run's colour beside its runs.
-`TextPainter::set_text` gives a span recolour's colours to the cached layout and
-builds a new `Arc<ShapedParagraph>` from that same layout, so painted-as-measured
+`TextPainter::set_text` gives a span recolour's colours to the cached layout, and the
+next paint builds an `Arc<ShapedParagraph>` from that same layout, so painted-as-measured
 still holds by the identity of the layout that measured (ADR-0416 §4), and the
 recolour is `Invalidation::Paint`. A root-only recolour keeps the very `Arc`, as
 before. A recolour that gives two spans of one paint run different colours

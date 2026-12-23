@@ -482,6 +482,22 @@ fn text_rewrap_contract() {
                 "a_recoloured_layout_broken_again_paints_its_new_colours",
                 tr::a_recoloured_layout_broken_again_paints_its_new_colours,
             ),
+            (
+                "a_recolour_before_the_first_drawing_is_drawn",
+                tr::a_recolour_before_the_first_drawing_is_drawn,
+            ),
+            (
+                "a_paragraph_collects_its_glyphs_when_it_is_drawn",
+                tr::a_paragraph_collects_its_glyphs_when_it_is_drawn,
+            ),
+            (
+                "a_width_that_moves_no_line_asks_the_heap_for_nothing",
+                tr::a_width_that_moves_no_line_asks_the_heap_for_nothing,
+            ),
+            (
+                "a_subscriber_may_draw_the_text_whose_drawing_it_hears_of",
+                tr::a_subscriber_may_draw_the_text_whose_drawing_it_hears_of,
+            ),
         ],
     );
 }
@@ -1113,6 +1129,10 @@ fn damage_extent_contract() {
             (
                 "paragraph_extent_covers_every_rasterized_glyph",
                 damage_extent::paragraph_extent_covers_every_rasterized_glyph,
+            ),
+            (
+                "a_mark_off_the_baseline_takes_the_ink_with_it",
+                damage_extent::a_mark_off_the_baseline_takes_the_ink_with_it,
             ),
             (
                 "stroke_and_shadow_extents_cover_their_outsets",

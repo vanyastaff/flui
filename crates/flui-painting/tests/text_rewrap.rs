@@ -5,8 +5,9 @@
 use std::sync::Arc;
 
 use flui_foundation::TextDirection;
-use flui_foundation::geometry::Offset;
-use flui_painting::styling::Color;
+use flui_foundation::geometry::{Offset, Rect};
+use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
+use flui_painting::styling::{Color, Shadow};
 use flui_painting::testing::{text_context_rebreaks, text_context_shapings};
 use flui_painting::typography::{InlineSpan, TextAlign, TextSpan, TextStyle};
 use flui_painting::{Canvas, DrawOp, FontCollection, ShapedParagraph, TextContext, TextPainter};
@@ -626,4 +627,238 @@ pub(crate) fn a_recoloured_layout_broken_again_paints_its_new_colours() {
         format!("{:?}", moved.boxes_for_selection(0, text_len)),
         format!("{:?}", fresh.boxes_for_selection(0, text_len))
     );
+}
+
+/// A width that moves nothing asks the heap for nothing: the text, its styles
+/// and its decorations stand as they were prepared. A wrapped text knows such
+/// widths once a drag broke it.
+pub(crate) fn a_width_that_moves_no_line_asks_the_heap_for_nothing() {
+    assert!(CountingAllocator::is_installed());
+    let shadowed = TextStyle::new().with_shadow(Shadow {
+        color: Color::BLACK,
+        offset: Offset::new(1.0, 1.0),
+        blur_radius: 2.0,
+    });
+    for (name, text) in [
+        ("plain", TextSpan::new("A label")),
+        ("rich", rich()),
+        ("shadowed", TextSpan::styled("A label", shadowed)),
+    ] {
+        let mut ctx = TextContext::new(&fonts());
+        let mut painter = painter(text).with_text_scale_factor(1.25);
+        painter.layout(&mut ctx, 0.0, 2_000.0).expect("lays out");
+        let size = painter.size();
+        let (spent, ()) = HeapCounts::during(|| {
+            for step in 1..20 {
+                let width = 2_000.0 + f64::from(step);
+                painter.layout(&mut ctx, 0.0, width).expect("lays out");
+            }
+        });
+        assert_eq!((spent.allocations, spent.reallocations), (0, 0), "{name}");
+        assert_eq!(painter.size(), size, "{name}");
+    }
+
+    let mut ctx = TextContext::new(&fonts());
+    let mut dragged = painter(TextSpan::new(PROSE));
+    for width in [WIDE, WIDE + 0.25] {
+        dragged.layout(&mut ctx, 0.0, width).expect("lays out");
+    }
+    let lines = dragged.line_metrics().len();
+    assert!(lines > 1, "the text wraps");
+    let (spent, ()) = HeapCounts::during(|| {
+        dragged.layout(&mut ctx, 0.0, WIDE + 0.5).expect("lays out");
+    });
+    assert_eq!((spent.allocations, spent.reallocations), (0, 0), "wrapped");
+}
+
+/// A paragraph collects its glyphs when it is first drawn and once: laying it
+/// out again unseen, or recolouring it, builds nothing to draw.
+pub(crate) fn a_paragraph_collects_its_glyphs_when_it_is_drawn() {
+    assert!(CountingAllocator::is_installed());
+    let mut ctx = TextContext::new(&fonts());
+    let mut unseen = painter(TextSpan::new(PROSE));
+    unseen.layout(&mut ctx, 0.0, WIDE).expect("lays out");
+    let draw = |painter: &TextPainter| HeapCounts::during(|| painted(painter)).0.allocations;
+    let (first, again) = (draw(&unseen), draw(&unseen));
+    assert!(
+        first > again,
+        "the first drawing builds the paragraph: {first} blocks, then {again}"
+    );
+
+    // The lines move, then a span takes another colour: each time the painting is
+    // another, and the next drawing is what builds it.
+    let tail = |color: Color| {
+        TextSpan::new("root ")
+            .with_child(TextSpan::styled(PROSE, TextStyle::new().with_color(color)))
+    };
+    let mut unseen = painter(tail(Color::BLUE));
+    let layout = |painter: &mut TextPainter, ctx: &mut TextContext, width: f64| {
+        painter.layout(ctx, 0.0, width).expect("lays out");
+    };
+    layout(&mut unseen, &mut ctx, WIDE);
+    let first = draw(&unseen);
+    let kept = draw(&unseen);
+    layout(&mut unseen, &mut ctx, NARROW);
+    let rebroken = draw(&unseen);
+    unseen.set_text(Some(tail(Color::RED).into()));
+    let recoloured = draw(&unseen);
+    for (name, drawn) in [("broken again", rebroken), ("recoloured", recoloured)] {
+        assert!(
+            drawn > kept,
+            "{name}: the drawing builds the paragraph: {drawn} blocks, {first} at first, \
+             {kept} when nothing changed"
+        );
+    }
+}
+
+/// A recolour between a layout and its first drawing is drawn, over the root
+/// colour the text has by then.
+pub(crate) fn a_recolour_before_the_first_drawing_is_drawn() {
+    let colored = |root: Color, tail: Color| {
+        TextSpan::styled("root ", TextStyle::new().with_color(root)).with_child(TextSpan::styled(
+            "tail",
+            TextStyle::new().with_color(tail).with_font_size(22.0),
+        ))
+    };
+    let runs = |painter: &TextPainter| {
+        painted(painter)
+            .runs()
+            .map(|run| run.color())
+            .collect::<Vec<_>>()
+    };
+    let (red, blue) = (Color::RED, Color::BLUE);
+    let mut ctx = TextContext::new(&fonts());
+    for (name, (root, tail)) in [
+        ("the root's", (blue, blue)),
+        ("the tail's", (red, red)),
+        ("both, swapped", (blue, red)),
+    ] {
+        let mut painter = painter(colored(red, blue));
+        painter.layout(&mut ctx, 0.0, WIDE).expect("lays out");
+        painter.set_text(Some(colored(root, tail).into()));
+        let tail = (tail != root).then_some(tail);
+        assert_eq!(runs(&painter), [None, tail], "{name} colour changed");
+    }
+}
+
+/// Roboto under the family name `Rebato`, whose Latin letters are glyphs past
+/// the 65 535 a font may hold: what a damaged or hostile `cmap` names.
+fn face_with_glyphs_past_u16() -> Vec<u8> {
+    let mut face = flui_painting::fonts::ROBOTO_REGULAR.to_vec();
+    let u16_at = |face: &[u8], at: usize| usize::from(u16::from_be_bytes([face[at], face[at + 1]]));
+    let u32_at = |face: &[u8], at: usize| {
+        u32::from_be_bytes([face[at], face[at + 1], face[at + 2], face[at + 3]])
+    };
+    let offset = |face: &[u8], at: usize| usize::try_from(u32_at(face, at)).expect("a file offset");
+    let cmap = (0..u16_at(&face, 4))
+        .map(|table| 12 + 16 * table)
+        .find(|&record| &face[record..record + 4] == b"cmap")
+        .map(|record| offset(&face, record + 8))
+        .expect("Roboto maps its characters");
+    let mut moved = false;
+    for encoding in 0..u16_at(&face, cmap + 2) {
+        let subtable = cmap + offset(&face, cmap + 4 + 8 * encoding + 4);
+        // Segmented coverage: groups of a first and last character and the
+        // first one's glyph.
+        if u16_at(&face, subtable) != 12 {
+            continue;
+        }
+        for group in 0..offset(&face, subtable + 12) {
+            let group = subtable + 16 + 12 * group;
+            let (first, last) = (u32_at(&face, group), u32_at(&face, group + 4));
+            let glyph = u32_at(&face, group + 8);
+            if (first..=last).contains(&u32::from('A')) && glyph < 0x1_0000 {
+                face[group + 8..group + 12].copy_from_slice(&(glyph + 0x1_0000).to_be_bytes());
+                moved = true;
+            }
+        }
+    }
+    assert!(moved, "a segmented coverage table maps `A`");
+    let utf16 = |name: &str| {
+        name.encode_utf16()
+            .flat_map(u16::to_be_bytes)
+            .collect::<Vec<u8>>()
+    };
+    let (own, other) = (utf16("Roboto"), utf16("Rebato"));
+    let mut at = 0;
+    while let Some(found) = face[at..].windows(own.len()).position(|bytes| bytes == own) {
+        at += found;
+        face[at..at + own.len()].copy_from_slice(&other);
+    }
+    face
+}
+
+thread_local! {
+    /// The text [`PaintsWhatItHearsOf`] paints when an event reaches it.
+    static HEARD_OF: std::cell::RefCell<Option<std::rc::Rc<TextPainter>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Paints [`HEARD_OF`]'s text once, at the first event, as a log view that shows its own
+/// label would.
+struct PaintsWhatItHearsOf;
+
+impl tracing::Subscriber for PaintsWhatItHearsOf {
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        *metadata.level() == tracing::Level::WARN
+    }
+
+    fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+
+    fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+
+    fn event(&self, _event: &tracing::Event<'_>) {
+        let heard_of = HEARD_OF.with(|cell| cell.borrow_mut().take());
+        if let Some(painter) = heard_of {
+            painted(&painter);
+        }
+    }
+
+    fn enter(&self, _span: &tracing::span::Id) {}
+
+    fn exit(&self, _span: &tracing::span::Id) {}
+}
+
+/// A drawing that reports a glyph no font can hold does so with nothing held: the
+/// subscriber may draw the same text, shadow and all.
+///
+/// Fails by hanging: a `OnceLock` entered from its own closure never returns.
+pub(crate) fn a_subscriber_may_draw_the_text_whose_drawing_it_hears_of() {
+    let fonts = fonts();
+    fonts
+        .register_font(face_with_glyphs_past_u16())
+        .expect("the face loads");
+    let plain = TextStyle::new().with_font_family("Rebato");
+    let shadowed = plain.clone().with_shadow(Shadow {
+        color: Color::BLACK,
+        offset: Offset::new(1.0, 1.0),
+        blur_radius: 2.0,
+    });
+    for (name, style) in [("plain", plain), ("shadowed", shadowed)] {
+        let mut ctx = TextContext::new(&fonts);
+        let mut text = painter(TextSpan::styled("A label", style));
+        text.layout(&mut ctx, 0.0, WIDE).expect("lays out");
+        let text = std::rc::Rc::new(text);
+        HEARD_OF.with(|cell| *cell.borrow_mut() = Some(std::rc::Rc::clone(&text)));
+        let paragraph = tracing::subscriber::with_default(PaintsWhatItHearsOf, || {
+            // Interest cached by an earlier dispatcher would hide this one.
+            tracing::callsite::rebuild_interest_cache();
+            painted(&text)
+        });
+        assert!(
+            HEARD_OF.with(|cell| cell.borrow().is_none()),
+            "{name}: the drawing reported a glyph"
+        );
+        let glyphs: usize = paragraph.runs().map(|run| run.glyphs().len()).sum();
+        assert_eq!(glyphs, 0, "{name}: no face holds such a glyph");
+        assert_eq!(
+            paragraph.ink_bounds(),
+            Some(Rect::ZERO),
+            "{name}: a paragraph that draws nothing inks nothing"
+        );
+    }
 }

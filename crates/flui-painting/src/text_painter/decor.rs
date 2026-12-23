@@ -7,6 +7,7 @@ use std::sync::{Arc, OnceLock};
 
 use flui_foundation::geometry::{Offset, Rect};
 
+use super::built_once;
 use super::decoration::Drawn;
 use crate::canvas::Canvas;
 use crate::display_list::{BlurSigma, ShapedParagraph};
@@ -197,13 +198,11 @@ impl SpanDecor {
             cached_silhouette,
         } in &self.shadows
         {
-            let Some(silhouette) = cached_silhouette
-                .get_or_init(|| {
-                    let casts = |span: usize| casters.binary_search(&span).is_ok();
-                    layout.silhouette(&casts).map(Arc::new)
-                })
-                .as_ref()
-            else {
+            let Some(silhouette) = built_once(cached_silhouette, || {
+                let casts = |span: usize| casters.binary_search(&span).is_ok();
+                layout.silhouette(&casts).map(Arc::new)
+            })
+            .as_ref() else {
                 continue;
             };
             for shadow in list {
