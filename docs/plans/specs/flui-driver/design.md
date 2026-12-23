@@ -93,10 +93,12 @@ the tools and dev-dependencies only.
 
 ### Envelope
 
-NDJSON lines of at most 1 MiB on every byte transport. Binary payloads (captures) travel as
-separate length-prefixed frames announced by the result (`"blob": {"id", "bytes", "media"}`), so a
-PNG is never base64-inflated inside a JSON line. The BiDi transport carries blobs as base64 strings,
-since BiDi has no binary frame.
+NDJSON lines of at most 1 MiB on every byte transport. A binary payload (the pixels of a capture) travels as
+one length-prefixed frame right behind the line of the result that announces it (`"blob": {"id", "bytes",
+"media"}`), so an image is never base64-inflated inside a JSON line. Its first byte is zero, which no line
+begins with, so a reader tells the two apart (`flui_protocol::framing::FrameReader`) and one that wants no
+payload passes over it. A page's script takes strings, so there the frame is its base64, since BiDi has
+no binary frame either.
 
 ```text
 → {"hello":{"token":"…","protocol":"0.5","client":"flui-driver/0.1.0"}}
@@ -168,7 +170,7 @@ placed by that record's procedure.
 | os | lane | `os.snapshot`, `os.compare_projection`, `os.perform_actions`, `os.screenshot` (L) |
 | device | lane | `device.list`, `device.create`, `device.boot`, `device.wipe`, `device.shutdown` (L) |
 | layout | reserved | `layout.facts`, `layout.snapshot` (A); `layout.expect`, `layout.expect_snapshot`, `layout.annotated_screenshot` (D) |
-| pixels, baseline, trace, report, explore | reserved | `pixels.expect_baseline`, `pixels.check`; `baseline.list`, `baseline.accept`, `baseline.reject`; `trace.replay`, `trace.codegen`; `report.write`; `explore.run`, `explore.shrink` (D) |
+| pixels, baseline, trace, report, explore | reserved | `pixels.capture` (a capture the app answered, as a trace names it), `pixels.capture_stable`, `pixels.expect_baseline`, `pixels.check`; `baseline.list`, `baseline.accept`, `baseline.reject`; `trace.replay`, `trace.codegen`; `report.write`; `explore.run`, `explore.shrink` (D) |
 
 `window.screenshot` is the last presented frame's image (ADR-0472) and
 `window.rendered_screenshot` the layer tree
@@ -235,7 +237,8 @@ pub struct InspectNode { pub id: InspectId, pub type_name: String, pub propertie
                          pub omitted_children: u32 }
 pub struct Screenshot { pub source: CaptureSource, pub width: u32, pub height: u32,
                         pub scale: f64, pub frame: Option<u64>,
-                        pub region: Option<LogicalRect>, pub blob: BlobRef }
+                        pub region: Option<LogicalRect>, pub blob: BlobRef,
+                        pub pixels: Pixels }   // RGBA8 in process; not in the JSON
 ```
 
 `Node` gains `identifier` (schema 0.5). `Tree` stays ADR-0080's. `outline` stays the agent-facing
@@ -358,6 +361,7 @@ decides. A hidden or minimised window answers the same way. Each window has four
 pending at most; a fifth answers `busy`. A window with no retained image draws one frame that
 keeps it and answers then; a map that does not complete answers `timeout`. The headless host
 answers `not_supported`. `window.rendered_screenshot` waits on a later record.
+The pixels cross the connection as they are, rows of RGBA8 (`image/x-rgba8`); a client that wants a PNG writes it.
 
 ### Snapshot delta
 
@@ -409,7 +413,7 @@ virtual time has no latency.
 `recording.start{layers}` installs the ADR-0215 recording tap (input layer) and, where the build
 carries `flui-native`'s `native-capture`, the native capture hook (native layer). Rows stream to
 the driver as `recording.row` events. `recording.stop` ends the recording with its `End` row. Privacy
-follows ADR-0215 §5: text is redacted unless `keep_text` is set.
+follows ADR-0215 §5: text, and the keys that spell it, are redacted unless `keep_text` is set.
 
 ### Transports and launch contract
 
@@ -701,13 +705,17 @@ with `end`, and a crash leaves an incomplete trace that readers report as such (
 Modes: `off`, `on`, `retain_on_failure` (written in place, removed when the report passes; a
 `cannot_verify` run keeps it).
 
-- `trace.replay(trace, target)` re-issues the commands and compares each result with the recorded
-  one modulo volatile fields: handles renumbered by first appearance, times, frame ids. Evidence is
-  compared through `pixels` with the trace's recorded tolerances. It answers a divergence report
-  (first divergent seq, expected against actual).
-- `trace.codegen(trace)` emits a Rust test using the API above: locators become `Locator`
-  builders, waits become `expect`/`wait`, and captures become `expect_baseline` with the trace's
-  evidence as the new baseline.
+Text is redacted unless `keep_text` is set, and the captures that show it are left out and counted
+(`withheld`) unless `keep_captures` keeps them alone (ADR-0241 §4).
+
+- `trace::replay(trace, target)` re-issues the commands and compares each result with the recorded
+  one modulo volatile fields: times and frame ids. The names a run mints (handles, the numbers of
+  recordings and subscriptions) are paired by first appearance. It answers a divergence report
+  (first divergent seq, expected against actual); captures and events are not compared
+  (ADR-0241 §6).
+- `trace::codegen(trace)` emits a Rust test using the API above: locators become `Locator`
+  builders, checks become assertions, and what cannot be written, a capture among it, is a marked
+  comment (ADR-0241 §7).
 
 ### Accessibility audit
 

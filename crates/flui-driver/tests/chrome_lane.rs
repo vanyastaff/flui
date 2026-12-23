@@ -18,7 +18,7 @@ use flui_driver::protocol::input::{
 };
 use flui_driver::protocol::method::{self, Method};
 use flui_driver::protocol::tree::WindowId;
-use flui_driver::protocol::window::CaptureSource;
+use flui_driver::protocol::window::{CaptureSource, Pixels, Screenshot};
 use flui_driver::steps::OsEvent;
 use flui_driver::testing::{BrowserReply, Reply, Script, ScriptedBrowser};
 use flui_driver::{Driver, Error, InputPath, InputPolicy, Isolation};
@@ -754,6 +754,44 @@ fn a_page_that_sends_more_lines_than_the_driver_reads_breaks_its_connection() {
         matches!(&broken, Err(Error::Gone { message, .. }) if message.contains(&format!("more than {PAGE_ROOM} lines"))),
         "{broken:?}"
     );
+}
+
+/// A page's app hands its pixels over as one more message behind the answer, and the driver reads
+/// them as it does from a socket. Fails if the page's payload is taken for a line.
+#[test]
+fn a_pages_own_capture_is_the_message_behind_its_answer() {
+    let rows = [[10, 20, 30, 255], [0, 0, 0, 0]].concat();
+    let drawn = rows.clone();
+    let mut agent = page_agent();
+    let browser = ScriptedBrowser::start(
+        &[
+            method::WindowList::NAME,
+            method::WindowPlacement::NAME,
+            method::WindowScreenshot::NAME,
+        ],
+        Box::new(move |name, params| match name {
+            "window.screenshot" => Reply::Screenshot(Screenshot::new(
+                CaptureSource::Presented,
+                2,
+                1,
+                1.0,
+                Pixels::rgba8(drawn.clone()),
+            )),
+            _ => agent(name, params),
+        }),
+        Box::new(|_, _| BrowserReply::Played),
+    )
+    .expect("the stand-in binds");
+    let mut driver = attach(&browser);
+    for _ in 0..2 {
+        let capture = driver
+            .main_window()
+            .expect("the page's window")
+            .capture(CaptureSource::Presented)
+            .expect("the app's own capture");
+        assert_eq!(capture.image().rgba(), rows);
+        assert_eq!(capture.backend(), "app");
+    }
 }
 
 #[test]

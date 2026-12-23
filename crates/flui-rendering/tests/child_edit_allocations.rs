@@ -1,5 +1,6 @@
-//! Process-isolated allocator witness for the parents a batch of child-list
-//! edits marks: what a batch asks of the heap does not grow with the tree.
+//! Process-isolated allocator witness for edits of the render tree. For a batch of child-list
+//! edits, what the parents it marks ask of the heap does not grow with the tree; a removal asks
+//! for nothing once warm.
 
 use flui_foundation::geometry::Size;
 use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
@@ -7,7 +8,7 @@ use flui_foundation::{Leaf, RenderId, Variable};
 use flui_rendering::RenderResult;
 use flui_rendering::context::BoxLayoutContext;
 use flui_rendering::parent_data::BoxParentData;
-use flui_rendering::pipeline::PipelineOwner;
+use flui_rendering::pipeline::{PipelineCell, PipelineOwner};
 use flui_rendering::testing::raw_tree;
 use flui_rendering::traits::RenderBox;
 
@@ -162,4 +163,48 @@ fn a_warm_child_edit_batch_asks_the_heap_for_no_more_than_its_edit() {
         (unmarked.allocations, unmarked.allocated_bytes),
         "{COUNTED_BATCHES} batches against the same swaps made unmarked: (allocations, bytes)"
     );
+}
+
+/// Once warm, removing a subtree asks the heap for nothing, whether through
+/// the owner or through the shared cell: the ids it collects and the nodes it
+/// takes out go into the room the removal before it left, and dropping them
+/// outside the cell's borrow gives that room back.
+#[test]
+fn a_warm_subtree_removal_asks_the_heap_for_nothing() {
+    let through_owner: fn(&PipelineCell, RenderId) -> usize =
+        |pipeline, row| pipeline.with_mut(|owner| owner.remove_render_object(row));
+    let through_cell: fn(&PipelineCell, RenderId) -> usize =
+        |pipeline, row| pipeline.remove_render_object(row);
+    for (name, remove) in [("owner", through_owner), ("cell", through_cell)] {
+        let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+        let root = owner.set_root_render_object(Box::new(Holder));
+        let mut rows: Vec<RenderId> = (0..WARM_BATCHES + COUNTED_BATCHES)
+            .map(|_| {
+                let row = owner
+                    .insert_child_render_object(root, Box::new(Holder))
+                    .expect("BUG: the root is live");
+                for _ in 0..8 {
+                    owner
+                        .insert_child_render_object(row, Box::new(Cell))
+                        .expect("BUG: the row is live");
+                }
+                row
+            })
+            .collect();
+        let pipeline = PipelineCell::new(owner);
+
+        for row in rows.split_off(COUNTED_BATCHES) {
+            assert_eq!(remove(&pipeline, row), 9);
+        }
+        let (heap, ()) = HeapCounts::during(|| {
+            for &row in &rows {
+                assert_eq!(remove(&pipeline, row), 9);
+            }
+        });
+        assert_eq!(
+            (heap.allocations, heap.allocated_bytes),
+            (0, 0),
+            "{COUNTED_BATCHES} removals through the {name}: (allocations, bytes)"
+        );
+    }
 }

@@ -274,6 +274,30 @@ pub(crate) fn a_reassemble_lifts_poison_and_layout_recovers() {
     run.pump_idle_frames(2);
 }
 
+/// A child that enters under a poisoned node changes what that node lays out, so the insertion
+/// lifts the poison and the next frame tries the node again.
+pub(crate) fn a_child_inserted_under_a_poisoned_node_lifts_its_poison() {
+    let (mut run, root, leaf, attempts) = mount_failing(FailMode::Structural);
+    run.owner_mut().mark_needs_layout(root);
+    run.pump();
+    assert_eq!(
+        attempts.load(Ordering::Relaxed),
+        1,
+        "precondition: the node is poisoned, a relayout of its parent does not try it",
+    );
+
+    let child = run
+        .owner_mut()
+        .insert_child_render_object::<BoxProtocol>(leaf, Box::new(RenderPadding::all(1.0)));
+    assert!(child.is_some(), "the poisoned node is live");
+    run.pump();
+    assert_eq!(
+        attempts.load(Ordering::Relaxed),
+        2,
+        "the insertion lifted the poison, so the frame tried the node",
+    );
+}
+
 /// What a reassemble runs that the owner does not own is contained, so the reload reaches every
 /// node whichever of it panics: the host's wake, which the first mark of the root delivers
 /// before the leaf is reached, or the leaf's own hook. The poisoned leaf is tried by the next

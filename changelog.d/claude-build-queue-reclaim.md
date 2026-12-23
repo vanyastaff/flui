@@ -8,5 +8,5 @@
 ### Changed
 
 - A memory-pressure notice now frees each presentation's build-queue room as
-  well: about 450 bytes per dashboard row, 9.3 MB at 3 000 rows where the
-  notice freed 7.9 MB. Builds between notices keep the room as before.
+  well: about 450 bytes per dashboard row, 1.4 MB at 3 000 rows. Builds between
+  notices keep the room as before.

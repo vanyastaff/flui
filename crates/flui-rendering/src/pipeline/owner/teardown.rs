@@ -13,6 +13,7 @@
 use flui_foundation::RenderId;
 
 use super::PipelineOwner;
+use super::removed_nodes::RemovedNodes;
 
 /// The teardown open on an owner. One owner for this state: it changes only
 /// in `PipelineOwner`'s teardown methods.
@@ -62,18 +63,20 @@ impl PipelineOwner {
                 .is_some_and(|parent| self.teardown.has(parent))
     }
 
-    /// Closes the open teardown, removes each member still in the tree (one
+    /// Closes the open teardown and removes each member still in the tree (one
     /// whose element left its render object for an ancestor that then kept
-    /// its own), and hands the members' buffer back, empty.
-    pub(super) fn end_teardown(&mut self) -> Vec<RenderId> {
+    /// its own), whatever the hooks of another do. Hands back the members'
+    /// buffer, empty, and the removed nodes, which the caller destroys.
+    pub(super) fn end_teardown(&mut self) -> (Vec<RenderId>, RemovedNodes) {
         let mut members = std::mem::take(&mut self.teardown).members;
+        let mut removed = self.start_removal();
         for &id in &members {
             if self.render_tree.contains(id) {
-                self.remove_render_object(id);
+                self.remove_into(id, &mut removed);
             }
         }
         members.clear();
-        members
+        (members, removed)
     }
 
     /// Closes the open teardown without removing anything: its scope unwound,

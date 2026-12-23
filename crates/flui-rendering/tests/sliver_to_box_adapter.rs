@@ -113,7 +113,7 @@ pub(crate) fn sliver_to_box_adapter_lays_out_box_child_and_commits_geometry() {
         constraints: vertical_constraints(40.0),
     }) as BoxedRenderObject);
     let adapter_id = owner
-        .insert_sliver_child_render_object(
+        .insert_child_render_object(
             root_id,
             Box::new(RenderSliverToBoxAdapter::new()) as BoxedSliverObject,
         )

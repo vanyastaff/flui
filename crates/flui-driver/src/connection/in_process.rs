@@ -26,13 +26,13 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use flui_protocol::events::Event;
+use flui_protocol::framing::Frame;
 use flui_protocol::session::{AppDescription, ClientRole, HelloReply};
 use flui_testing::agent_service::{HeadlessAgentService, HeadlessConversation};
 use flui_testing::host::{HeadlessHost, HeadlessWindow};
-use serde_json::Value;
 use web_time::Instant;
 
-use super::{Call, Events, Heard, Transport};
+use super::{Call, Events, Heard, PendingReply, Reply, Transport};
 use crate::error::{Error, Result};
 use crate::launch::HeadlessLaunch;
 
@@ -55,8 +55,8 @@ enum ToApp {
 
 /// What the app's thread sends back.
 enum FromApp {
-    /// A line the agent wrote, without its newline.
-    Line(Vec<u8>),
+    /// A frame the agent wrote.
+    Frame(Frame),
     /// The frames asked for ran, and every line they produced was sent before this.
     Ran,
     /// The app ended: why.
@@ -104,7 +104,7 @@ impl InProcess {
         connection.send(ToApp::Line(super::hello_line(&token, ClientRole::Driver)?))?;
         let mut hello = None;
         let mut refused = None;
-        connection.run(0, None, |heard| match heard {
+        connection.run(0, &mut PendingReply::default(), |heard| match heard {
             Heard::Hello(reply) => hello = Some(reply),
             Heard::Answer(Err(error)) => refused = Some(error),
             Heard::Answer(Ok(_)) | Heard::Event(_) | Heard::Other => {}
@@ -135,7 +135,7 @@ impl InProcess {
                 .try_iter()
                 .find_map(|message| match message {
                     FromApp::Ended(why) => Some(why),
-                    FromApp::Line(_) | FromApp::Ran => None,
+                    FromApp::Frame(_) | FromApp::Ran => None,
                 })
                 .unwrap_or_else(|| "the headless app's thread ended".to_owned());
             Err(self.end(why))
@@ -143,12 +143,12 @@ impl InProcess {
     }
 
     /// Ask for `frames` frames and hand `heard` every line until they ran or the app ended,
-    /// reading answers for request `waiting`. Once the app ended, [`Self::ended`] says why: the
+    /// reading the answer `awaited` waits for. Once the app ended, [`Self::ended`] says why: the
     /// lines it sent before are heard first.
     fn run(
         &mut self,
         frames: u32,
-        waiting: Option<u64>,
+        awaited: &mut PendingReply,
         mut heard: impl FnMut(Heard),
     ) -> Result<()> {
         self.send(ToApp::Run { frames })?;
@@ -157,7 +157,7 @@ impl InProcess {
             .saturating_add(self.frame.saturating_mul(frames));
         loop {
             match self.from_app.recv() {
-                Ok(FromApp::Line(line)) => match super::hear(&line, waiting)? {
+                Ok(FromApp::Frame(frame)) => match awaited.hear(frame)? {
                     Heard::Event(event) => self.events.push(event),
                     other => heard(other),
                 },
@@ -193,16 +193,17 @@ impl Transport for InProcess {
         &self.hello
     }
 
-    fn call(&mut self, call: Call) -> Result<Value> {
+    fn call(&mut self, call: Call) -> Result<Reply> {
         let id = self.next_id;
         self.next_id += 1;
+        let mut awaited = PendingReply::answer_to(id);
         self.send(ToApp::Line(super::request_line(id, &call)?))?;
         let mut waited = Duration::ZERO;
         let mut frames = 0;
         loop {
             let mut answer = None;
             let mut broken = None;
-            self.run(frames, Some(id), |heard| match heard {
+            self.run(frames, &mut awaited, |heard| match heard {
                 Heard::Answer(outcome) => answer = Some(outcome),
                 Heard::Hello(_) => {
                     broken = Some(Error::Protocol {
@@ -357,13 +358,10 @@ fn frame(host: &mut HeadlessHost, dt: Duration) {
     }));
 }
 
-/// Send every line the conversation has; whether the driver is still there to take them.
+/// Send every frame the conversation has; whether the driver is still there to take them.
 fn flush(conversation: &mut HeadlessConversation, outbox: &Sender<FromApp>) -> bool {
-    while let Some(mut line) = conversation.transmit() {
-        if line.last() == Some(&b'\n') {
-            line.pop();
-        }
-        if outbox.send(FromApp::Line(line)).is_err() {
+    while let Some(frame) = conversation.transmit() {
+        if outbox.send(FromApp::Frame(frame)).is_err() {
             return false;
         }
     }

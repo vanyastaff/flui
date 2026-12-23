@@ -423,15 +423,16 @@ published as `CN=<name>` with the organization ID Windows requires of an unsigne
 (`an_msix_test_package_is_announced_before_the_compile`) and in its `--json` result's `signing`,
 which is `signed`, `unsigned` or `test-package` for an MSIX package
 (`the_json_result_says_how_a_package_was_signed`). `msix::Plan::try_new` makes, before the
-application compiles, every refusal the project or the host decides: the identity, the signing
-key, the packager and `signtool`, the logos, the assets, a URL scheme longer than the 2048
-characters of a protocol's name, and a directory at `<output>/msix` the build did not make; after
+application compiles, every refusal the project or the host decides: the identity, the Windows
+floor, the signing key, the packager and `signtool`, the logos, the assets, a URL scheme longer than
+the 2048 characters of a protocol's name, and a directory at `<output>/msix` the build did not make; after
 the compile only an executable whose name is not UTF-8, a tool's own failure, or the file
 system's, remains (`the_plan_refuses_what_the_project_decides`,
-`without_a_packager_the_plan_is_refused`, `an_msix_identity_refusal_comes_before_the_compile`,
+`without_a_packager_the_plan_is_refused`, `an_msix_refusal_of_the_project_comes_before_the_compile`,
 `an_executable_name_that_is_not_utf8_is_refused`). `AppxManifest.xml` names one full-trust
-application with `runFullTrust`, targets Windows 10 1809 (build 17763, the first to install MSIX
-itself; FLUI's own floor stays lower for the unpackaged application), and declares each URL
+application with `runFullTrust`, installs from the higher of `[platforms.windows] min` and Windows 10
+1809 (build 17763, the first to install MSIX itself; FLUI's own floor stays lower for the unpackaged
+application; `a_package_installs_from_the_windows_floor_the_project_asks_for`), and declares each URL
 scheme as a `uap:Protocol` (`a_protocol_name_is_at_most_2048_characters`) and each file type as a
 `uap:FileTypeAssociation` named by its extension, which the declarations already keep to lower-case
 letters and digits, one type per extension, with `desktop2:AllowSilentDefaultTakeOver`, so the
@@ -721,7 +722,9 @@ the contract crate `flui-protocol`: the launch variables and the shortest token
   make or release a hold is refused before it is sent, since the hold ends with
   the connection (ADR-0421 §7). `drive::answer` reads each answer as its method's
   output type and says whether the check it answers passed; one it cannot read
-  passes nothing.
+  passes nothing. A row whose output is a `Screenshot` takes `-o`, the file its pixels
+  go to as a PNG, and no other row does; `agent::client`, which asks for no image, passes
+  over payloads, and the browser relay writes the page's base64 as the frame it spells.
 - **Record.** `flui record` (`agent::record`) connects in the `observer` role
   (ADR-0288 §8), so it records beside the driver `flui mcp` is, and asks
   `recording.start` for the input layer (§11). The answer's header and every row

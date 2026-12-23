@@ -9,10 +9,10 @@ use flui_protocol::error::Retry;
 use flui_protocol::method::{self, Method as _};
 use flui_protocol::session::{Capabilities, HelloReply, Isolation};
 use flui_protocol::version::PROTOCOL_VERSION;
-use serde_json::{Value, json};
+use serde_json::json;
 
 use super::Driver;
-use crate::connection::{Call, Transport, unanswered};
+use crate::connection::{Call, Reply, Transport, unanswered};
 use crate::error::{Error, Result};
 
 /// The calls a [`Silent`] transport was sent: each one's method and whether it repeats.
@@ -30,7 +30,7 @@ impl Transport for Silent {
         &self.hello
     }
 
-    fn call(&mut self, call: Call) -> Result<Value> {
+    fn call(&mut self, call: Call) -> Result<Reply> {
         self.sent.lock().push((call.method, call.repeats));
         Err(unanswered(&call))
     }

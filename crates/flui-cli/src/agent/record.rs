@@ -65,7 +65,9 @@ pub(crate) enum RecordFailure {
         /// What broke.
         why: Failure,
     },
-    /// A line could not be written.
+    /// The recording's first line could not be written, so nothing of it was kept.
+    Create(io::Error),
+    /// A later line could not be written.
     Write(io::Error),
     /// A native stream's line could not be written; the error names the file.
     Native(io::Error),
@@ -93,7 +95,7 @@ pub(crate) fn record(
     })
     .map_err(RecordFailure::Start)?;
     let ours = started.recording;
-    line(out, &started.header)?;
+    line(out, &started.header).map_err(RecordFailure::Create)?;
 
     let mut file = Written {
         out,
@@ -199,7 +201,7 @@ impl<W: Write> Written<'_, W> {
         if event.window != self.window || event.recording != self.ours || self.ended {
             return Ok(());
         }
-        line(self.out, &event.row)?;
+        line(self.out, &event.row).map_err(RecordFailure::Write)?;
         match event.row {
             Row::End { lost_rows } => {
                 self.lost_rows = lost_rows;
@@ -231,10 +233,9 @@ where
 }
 
 /// Writes `value` as one line and flushes it.
-fn line(out: &mut impl Write, value: &impl Serialize) -> Result<(), RecordFailure> {
+fn line(out: &mut impl Write, value: &impl Serialize) -> io::Result<()> {
     serde_json::to_writer(&mut *out, value)
         .map_err(io::Error::from)
         .and_then(|()| out.write_all(b"\n"))
         .and_then(|()| out.flush())
-        .map_err(RecordFailure::Write)
 }

@@ -40,6 +40,9 @@ use flui_protocol::native_recording::{
 };
 use serde::Serialize;
 
+/// The file of a recording's directory that names its streams' files.
+pub(super) const INDEX_FILE: &str = "index.json";
+
 /// The native streams of one recording, as they are written.
 #[derive(Debug)]
 pub struct NativeFiles {
@@ -156,17 +159,14 @@ struct Index<'a> {
 }
 
 impl NativeFiles {
-    /// The streams of a recording written into `dir`, which is created when missing.
-    ///
-    /// # Errors
-    ///
-    /// When `dir` cannot be created.
-    pub fn create(dir: &Path) -> io::Result<Self> {
-        fs::create_dir_all(dir).map_err(|e| at(dir, e))?;
-        Ok(Self {
-            dir: dir.to_owned(),
+    /// The streams of a recording written into `dir`, which is made with the first file of it: a
+    /// recording that never starts leaves nothing behind.
+    #[must_use]
+    pub fn new(dir: impl Into<PathBuf>) -> Self {
+        Self {
+            dir: dir.into(),
             streams: BTreeMap::new(),
-        })
+        }
     }
 
     /// The directory the streams go to.
@@ -178,12 +178,13 @@ impl NativeFiles {
     ///
     /// # Errors
     ///
-    /// When the stream's part file cannot be created or written.
+    /// When the directory or the stream's part file cannot be created or written.
     pub fn take(&mut self, stream: u32, line: &Line) -> io::Result<()> {
         let path = self.dir.join(part_name(stream));
         let file = match self.streams.entry(stream) {
             std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::btree_map::Entry::Vacant(entry) => {
+                fs::create_dir_all(&self.dir).map_err(|e| at(&self.dir, e))?;
                 let part = File::create(&path).map_err(|e| at(&path, e))?;
                 entry.insert(StreamFile {
                     state: State::Unopened,
@@ -268,7 +269,8 @@ impl NativeFiles {
             entry.cut = cut;
             written.push(entry);
         }
-        let path = self.dir.join("index.json");
+        fs::create_dir_all(&self.dir).map_err(|e| at(&self.dir, e))?;
+        let path = self.dir.join(INDEX_FILE);
         let mut index = BufWriter::new(File::create(&path).map_err(|e| at(&path, e))?);
         serde_json::to_writer_pretty(&mut index, &Index { streams: &written })
             .map_err(io::Error::from)
@@ -481,7 +483,7 @@ fn write_flushed(out: &mut impl Write, line: &[u8]) -> io::Result<()> {
 }
 
 /// `error`, naming `path`.
-fn at(path: &Path, error: io::Error) -> io::Error {
+pub(super) fn at(path: &Path, error: io::Error) -> io::Error {
     io::Error::new(error.kind(), format!("{}: {error}", path.display()))
 }
 

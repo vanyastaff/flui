@@ -47,7 +47,8 @@
   [ADR-0097](ADR-0097-no-process-global-state-gate.md) (the lineage mint is a granted `counter`)
 - **Revised:** 2026-12-07: §2 keeps the chunk of a paint that is not clean when its run draws as
   the previous chunk (`DisplayList::draws_as`), since by flags alone every ancestor a mark walked
-  through recorded its background again.
+  through recorded its background again. 2026-12-23: §4 has a node's stored bounds and kernel follow
+  from the version alone; they grew by the maximum and shrank only when the node was published again.
 
 ## Context and problem statement
 
@@ -276,9 +277,10 @@ read), an unknown or stale id, a retired node a slot still names, a node named b
 slot that names its own ancestor (found by walking up from the parent, at most as many nodes as
 the version holds) and a depth past `u32`. `apply` runs no code the scene does not own and hashes
 nothing: its working sets are slot-indexed, kept by the owner and cleared per patch. A republished
-content costs the slots it gains or loses, since a child named before and after keeps its parent
-unwritten. On `Ok` it hands back, beside the new id, the version it replaced and the contents a
-fold of the pending log let go of (§7), to drop once the owner is free. On `Err` the version and
+content reads its old and its new slots and writes only the children it gains or loses, since a child
+named before and after keeps its parent; one that keeps its predecessor's stream reads none. On `Ok`
+it hands back, beside the new id, the version it replaced and the contents a fold of the pending log
+let go of (§7), to drop once the owner is free. On `Err` the version and
 the pending log are as they were, and the node ids and content
 versions minted for the refused patch stay spent.
 
@@ -325,11 +327,26 @@ part, which it reads whole, and a transform filter that is not a uniform scale h
 inside its boundary. A filter adds its own kernel to the maximum of its
 children's, so kernels sum along a chain and take the maximum across siblings; inside a boundary a
 filter moves what it takes and leaves its spread to the kernel, and a clip over a scope with a kernel
-bounds it by the clip, its kernel spent. `Publish`
-recomputes both from the children (O(children)); every other change grows the ancestors'
-bounds by union and their kernel by maximum
-up to the root (O(depth)) and never shrinks them, so a footprint can over-report and never
-under-report. A clip on the chain from the surface to a node cuts the node's footprint by the whole
+bounds it by the clip, its kernel spent. Both follow from the version alone, whatever patches led to
+it: a boundary that drew far away once, or held a motion track its producer has taken out, weighs on
+no later footprint. A track weighs for as long as the content holds it, settled or not
+([gap](../gaps.md#a-settled-motion-track-can-stay-in-the-scene)). A patch refits the nodes whose
+content, transform or children's bounds it changed, deepest first. Content that changed is folded
+over its effects and slots, O(entries). Where the content stands, the change of a child is taken on
+its own, O(depth), as long as another part of the parent reaches as far as the child did on each side
+the child gave up: the parent's bound lies further out there, or one of the few entries next to its
+slot holds that side too, as the rows of a list do. Otherwise the parent is folded, and so it is when
+the child's kernel changed, when a map that mixes the four sides, a filter or a clip that cuts the
+child away stands above its slot, and when half of the parent's effects and slots changed at once
+(`bounds_reads` counts the effects and slots read). A fold on each change would be exact and simple,
+and reads a list of 10,000 rows for a row that repaints inside it; bounds that only grow, as this
+record had them, read O(depth) and keep every place a boundary ever drew; an extreme kept for each
+side over the slots, in a tree beside the content, answers any change in O(log entries), and makes
+each content carry and copy that tree whether or not a child ever draws back. The refit pays the fold
+only for the child that alone held a side
+([gap](../gaps.md#a-child-that-alone-held-a-side-folds-its-parent)). A footprint is a rect over what
+may be scattered or turned, so it can over-report and never under-reports. A clip on the chain from
+the surface to a node cuts the node's footprint by the whole
 pixels it touches once mapped to the surface, since
 an anti-aliased clip's edge can show content in a pixel it covers in part (for a hard clip,
 which snaps, that is an over-report). A clip inside a node's own content cuts the node's stored
@@ -341,9 +358,7 @@ the footprint knows: the node's own content for its stored bound, which the cull
 footprint of a placed or slotted node read, and the whole chain for the footprint of an entry of
 the content; a follower's map counts at the scale it resolves to, and a map that moves the plane
 out of itself keeps the whole clip. A stored bound takes the chain above its node at a scale of 1
-or more ([gap](../gaps.md#a-clip-in-a-nodes-own-content-under-an-ancestors-scale-below-1)). A
-child's growth takes its own strip, which the fold of a parent's content can leave out where
-the parent's other content already meets the clip: an over-report, as any growth may be. The
+or more ([gap](../gaps.md#a-clip-in-a-nodes-own-content-under-an-ancestors-scale-below-1)). The
 engine culls with the
 same bounds. A chain, placement or
 bound that is not finite makes the frame `Full(NonFinite)`; a singular chain draws nothing and
@@ -741,8 +756,9 @@ consecutive versions. The patch damage must cover the diff damage.
 
 ### Consequences
 
-- Good, because a frame costs O(patch) in paint, damage and recording, plus O(followers × depth)
-  for follower resolution and O(filtered × depth) for the closure; nothing walks the whole scene.
+- Good, because a frame costs O(patch) in paint and recording, and in damage O(patch) plus
+  O(followers × depth) for follower resolution, O(filtered × depth) for the closure and one fold of
+  the effects and slots of each parent §4 names; nothing walks the whole scene.
 - Good, because two distant changes repaint two rects, and a boundary holding a follower and the
   performance overlay stop being repainted or damaged every frame.
 - Good, because the pixels redrawn, the damage reported and the filter reads come from one function.
@@ -752,7 +768,9 @@ consecutive versions. The patch damage must cover the diff damage.
   the owner and raster threads, and a table `flui-layer` has to write and test itself.
 - Bad, because the contract spans `flui-layer`, `flui-rendering`, `flui-runtime`, `flui-app` and
   `flui-engine` and changes as one.
-- Bad, because grow-only bounds and a folded log over-report, which costs pixels, and the recording
+- Bad, because a child that draws back from a side it alone held has its parent folded over all its
+  effects and slots, on every frame it shrinks (§4).
+- Bad, because bounding rects and a folded log over-report, which costs pixels, and the recording
   cache costs memory under a budget still to measure.
 - Good, because a retry after an unshown frame republishes the held version and re-records
   nothing (§7), where ADR-0068 §3 repainted the whole tree.
@@ -785,7 +803,10 @@ consecutive versions. The patch damage must cover the diff damage.
   `a_lost_completion_over_reports_and_never_under_reports`,
   `a_surface_change_in_the_log_publishes_full`); and the property test
   `patch_damage_covers_diff_damage`, which runs random trees, marks, moves and followers against the
-  §11 oracle and fails on a planted patch that drops one operation's footprint. The existing
+  §11 oracle and fails on a planted patch that drops one operation's footprint;
+  `stored_bounds_are_a_function_of_the_version`, which compares the bounds of random patched trees
+  with those of the same scene published at once; and the `scene_bounds_follow_the_scene` table (a
+  settled track and a child that drew back leave their ancestors as small as they are). The existing
   `union_table` and `bounds_round_outward_with_aa_margin` (`scene_snapshot.rs:213`, `:227`) are
   rewritten for `Region`.
 - `flui-rendering` (to be added): `a_clean_boundary_emits_no_operation`,
@@ -896,8 +917,8 @@ consecutive versions. The patch damage must cover the diff damage.
 
 ### 3. A retained scene changed by typed operations (chosen)
 
-- Good, because paint, damage and recording are each O(patch), and the raster side needs only the
-  version and its base.
+- Good, because paint and recording are each O(patch), damage adds only the folds §4 names, and the
+  raster side needs only the version and its base.
 - Good, because footprints are computed where the structure is, before the hand-over, and the full
   diff stays as an oracle for them.
 - Bad, because it adds a persistent structure and its invariants (parent, depth, links, bounds) to

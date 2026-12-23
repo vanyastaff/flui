@@ -1,5 +1,6 @@
-//! Where a method's parameters and output hold a window or element handle, read from the
-//! protocol's own schema of that method: the positions a replay renumbers, and no other.
+//! What the protocol's own schema says stands at each place of a method's parameters and output:
+//! which strings are handles, the positions a replay renumbers, and which are text or a word of
+//! the protocol's, which a redaction tells apart.
 //!
 //! A handle is a field whose schema is `WindowId`, `ElementId` or `ElementRef`, alone, optional
 //! or in a list. The same field name can be a handle in one type and text in another (a node's
@@ -12,6 +13,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use flui_protocol::method::{
+    EventsSubscribe, EventsUnsubscribe, Method as _, PerfStart, PerfStop, RecordingStart,
+    RecordingStop,
+};
 use serde_json::{Map, Value};
 
 /// The definitions a handle's schema refers to.
@@ -25,9 +30,12 @@ const HANDLE_DEFINITIONS: [&str; 3] = [
 /// past it names no handle a replay pairs.
 const MAX_DEPTH: usize = 256;
 
-/// Each method's parameter and output schemas and the definitions they refer to.
+/// The schemas of each method's parameters and output and of an event line, and the definitions
+/// they refer to.
+#[derive(Debug)]
 pub(crate) struct WireSchema {
     methods: BTreeMap<&'static str, (Value, Value)>,
+    event: Value,
     definitions: Map<String, Value>,
 }
 
@@ -53,10 +61,50 @@ impl WireSchema {
             )+};
         }
         flui_protocol::for_each_method!(method_schemas);
+        let event = to_value(generator.subschema_for::<flui_protocol::events::Event>());
         Self {
             methods,
+            event,
             definitions: generator.take_definitions(true),
         }
+    }
+
+    /// The place of `method`'s output when `output`, else of its parameters; none for a method the
+    /// table does not have.
+    pub(crate) fn method(&self, method: &str, output: bool) -> Option<Place<'_>> {
+        let (params, result) = self.methods.get(method)?;
+        Some(self.place([if output { result } else { params }]))
+    }
+
+    /// The place of a whole event line.
+    pub(crate) fn event(&self) -> Place<'_> {
+        self.place([&self.event])
+    }
+
+    /// The place `schemas` describe, every alternative of each in it.
+    fn place<'a>(&'a self, schemas: impl IntoIterator<Item = &'a Value>) -> Place<'a> {
+        let mut place = Place {
+            wire: self,
+            schemas: Vec::new(),
+        };
+        let mut open: Vec<&Value> = schemas.into_iter().collect();
+        while let Some(schema) = open.pop() {
+            let schema = self.resolve(schema);
+            // A choice that comes back to itself adds nothing the second time.
+            if place
+                .schemas
+                .iter()
+                .any(|known| std::ptr::eq(*known, schema))
+            {
+                continue;
+            }
+            place.schemas.push(schema);
+            for key in ["anyOf", "oneOf", "allOf"] {
+                let options = schema.get(key).and_then(Value::as_array);
+                open.extend(options.into_iter().flatten());
+            }
+        }
+        place
     }
 
     /// The JSON pointers of the handles in `value`, `method`'s output when `output`, else its
@@ -153,5 +201,152 @@ impl WireSchema {
             }
             _ => {}
         }
+    }
+}
+
+/// What a string of the wire is, by its schema.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WireString {
+    /// Any string.
+    Free,
+    /// One of the protocol's own: a word of a vocabulary, a handle, a string of a pattern.
+    Closed,
+}
+
+/// A place in a value of the wire: every schema that may describe what stands there.
+pub(crate) struct Place<'a> {
+    wire: &'a WireSchema,
+    schemas: Vec<&'a Value>,
+}
+
+impl<'a> Place<'a> {
+    /// The place of the field `name` of what stands here; one the protocol does not describe
+    /// when it has no such field.
+    pub(crate) fn field(&self, name: &str) -> Place<'a> {
+        self.wire.place(self.schemas.iter().filter_map(|schema| {
+            schema
+                .get("properties")
+                .and_then(|properties| properties.get(name))
+                // A type that takes no other field has none here.
+                .or_else(|| schema.get("additionalProperties").filter(|extra| **extra != Value::Bool(false)))
+        }))
+    }
+
+    /// The place of an item of the list that stands here.
+    pub(crate) fn item(&self) -> Place<'a> {
+        self.wire
+            .place(self.schemas.iter().filter_map(|schema| schema.get("items")))
+    }
+
+    /// Whether the protocol describes what stands here.
+    pub(crate) fn is_known(&self) -> bool {
+        !self.schemas.is_empty()
+    }
+
+    /// Whether a text match stands here, whose `match` is a word of the protocol's.
+    pub(crate) fn is_text_match(&self) -> bool {
+        self.field("match").string() == Some(WireString::Closed)
+    }
+
+    /// What a string that stands here is; none when the protocol has no string here.
+    pub(crate) fn string(&self) -> Option<WireString> {
+        let mut found = None;
+        for schema in &self.schemas {
+            let closed = ["const", "pattern"]
+                .iter()
+                .any(|key| schema.get(*key).is_some());
+            let string = match schema.get("type") {
+                Some(Value::String(kind)) => kind == "string",
+                Some(Value::Array(kinds)) => kinds.iter().any(|kind| kind == "string"),
+                _ => closed,
+            };
+            if string && !closed {
+                return Some(WireString::Free);
+            }
+            if string {
+                found = Some(WireString::Closed);
+            }
+        }
+        found
+    }
+}
+
+/// A call that leaves something held until a later call names it: by the number its window minted,
+/// which is the run's as a handle is, though its schema is a plain integer, or by the window
+/// alone, which holds one.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Hold {
+    /// The field its number stands in, in the answer that starts it and the parameters that stop
+    /// it; none for a hold a window has once.
+    pub(crate) number: Option<&'static str>,
+    started_by: &'static str,
+    stopped_by: &'static str,
+}
+
+const HOLDS: [Hold; 3] = [
+    Hold {
+        number: Some("recording"),
+        started_by: RecordingStart::NAME,
+        stopped_by: RecordingStop::NAME,
+    },
+    Hold {
+        number: Some("subscription"),
+        started_by: EventsSubscribe::NAME,
+        stopped_by: EventsUnsubscribe::NAME,
+    },
+    Hold {
+        number: None,
+        started_by: PerfStart::NAME,
+        stopped_by: PerfStop::NAME,
+    },
+];
+
+/// One hold of a run.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct HeldAs {
+    /// The method that starts it.
+    pub(crate) started_by: &'static str,
+    /// The window that holds it; none for a subscription to the app's events.
+    pub(crate) window: Option<String>,
+    /// Its number there, where it has one.
+    pub(crate) number: Option<u64>,
+}
+
+impl Hold {
+    /// The hold a call to `method` starts, when it starts one.
+    pub(crate) fn started_by(method: &str) -> Option<&'static Self> {
+        HOLDS.iter().find(|hold| hold.started_by == method)
+    }
+
+    /// The hold a call to `method` stops, when it stops one.
+    pub(crate) fn stopped_by(method: &str) -> Option<&'static Self> {
+        HOLDS.iter().find(|hold| hold.stopped_by == method)
+    }
+
+    /// What a start of `params` that answered `answer` left held.
+    pub(crate) fn started(&self, params: &Value, answer: &Value) -> Option<HeldAs> {
+        self.read(if self.number.is_some() {
+            answer
+        } else {
+            params
+        })
+    }
+
+    /// What a stop of `params` names.
+    pub(crate) fn stopped(&self, params: &Value) -> Option<HeldAs> {
+        self.read(params)
+    }
+
+    fn read(&self, value: &Value) -> Option<HeldAs> {
+        let number = match self.number {
+            Some(field) => Some(value.get(field)?.as_u64()?),
+            None => None,
+        };
+        let window = value.get("window").and_then(Value::as_str);
+        Some(HeldAs {
+            started_by: self.started_by,
+            window: window.map(str::to_owned),
+            number,
+        })
     }
 }

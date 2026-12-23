@@ -61,6 +61,7 @@ use flui_runtime::presentation::PresentationWindow;
 use flui_runtime::pump::FrameOutcome;
 
 use flui_foundation::sync::CrossThreadMutex;
+use flui_runtime::snapshot::WindowSnapshotAnswer;
 use flui_runtime::ui_runtime::{RuntimeHostServices, UiRuntime};
 use flui_scheduler::{ClockSource, PostFrameHandle};
 use flui_semantics::platform::PlatformAccessibility;
@@ -364,6 +365,7 @@ impl HeadlessHost {
         let window_system = window.window_system();
         let close_handler = window.close_request_handler.take();
         let assets = window.assets.clone();
+        let snapshot = window.snapshot.take();
         let window_ids = WindowIdMint::new();
         window.id = window_ids
             .next()
@@ -418,6 +420,11 @@ impl HeadlessHost {
             ),
         };
         host = host.with_capabilities(registry);
+        if let Some(pixels) = snapshot {
+            host = host.with_window_snapshot(move |_, _, answer| {
+                answer(WindowSnapshotAnswer::Pixels(pixels.clone()));
+            });
+        }
         if let Some(flush) = &flush {
             host = host.with_flush_registry(flush.registry());
         }

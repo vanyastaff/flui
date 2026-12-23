@@ -9,7 +9,7 @@ use flui_foundation::geometry::{Matrix4, Point, Rect, Size};
 
 use super::content::{BlockHolds, BoundaryContent, Bounds, Entry, EntryIndex, LinkRole};
 use super::footprint::TextureDamageScratch;
-use super::geometry::{Folded, Geometry, Links, Reach};
+use super::geometry::{Folded, Geometry, Links, Reach, Scope};
 use super::id::{Lineage, NodeKey, SceneNodeId, SceneVersionId};
 use super::owner::Placement;
 use super::table::{Spares, Table, TableCost};
@@ -58,11 +58,11 @@ pub(crate) struct NodeRecord {
     depth: u32,
     placement: Placement,
     content: Arc<BoundaryContent>,
-    /// What the node and its subtree can change, in its own space: exact
-    /// when its content is published, grown by union after (ADR-0304 §4).
+    /// What the node and its subtree draw, in its own space: its content folded
+    /// over its children's, whatever patches led here (ADR-0304 §4).
     subtree: Bounds,
     /// How far, in device pixels, the filters in the subtree spread past
-    /// `subtree` once it is mapped to the surface; grown with it.
+    /// `subtree` once it is mapped to the surface; folded with it.
     kernel: f64,
 }
 
@@ -77,6 +77,11 @@ impl NodeRecord {
             subtree: Bounds::Finite(Rect::ZERO),
             kernel: 0.0,
         }
+    }
+
+    /// Whether this is `key`'s record, its slot not reused since.
+    pub(crate) fn is(&self, key: NodeKey) -> bool {
+        self.key == key
     }
 
     pub(crate) fn parent(&self) -> Option<NodeKey> {
@@ -111,15 +116,20 @@ impl NodeRecord {
         self.subtree
     }
 
-    pub(crate) fn set_subtree(&mut self, subtree: Bounds) {
-        self.subtree = subtree;
-    }
-
     pub(crate) fn kernel(&self) -> f64 {
         self.kernel
     }
 
-    pub(crate) fn set_kernel(&mut self, kernel: f64) {
+    /// What the node and its subtree draw in its own space, as stored.
+    pub(crate) fn scope(&self) -> Scope {
+        Scope {
+            local: Reach::of(self.subtree),
+            kernel: self.kernel,
+        }
+    }
+
+    pub(crate) fn set_subtree(&mut self, subtree: Bounds, kernel: f64) {
+        self.subtree = subtree;
         self.kernel = kernel;
     }
 
@@ -168,6 +178,15 @@ impl<'a> SceneNode<'a> {
     #[must_use]
     pub fn content(self) -> &'a Arc<BoundaryContent> {
         &self.record.content
+    }
+
+    /// What the node and its subtree draw in its own space, as the version
+    /// stores it for footprints and the cull (ADR-0304 §4), and how far, in
+    /// device pixels, their filters spread that on the surface.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn subtree_bounds(self) -> (Bounds, f64) {
+        (self.record.subtree, self.record.kernel)
     }
 }
 
@@ -993,7 +1012,7 @@ impl VersionInner {
     pub(crate) fn record(&self, key: NodeKey) -> Option<&NodeRecord> {
         self.nodes
             .get(key.table_key())
-            .filter(|record| record.key == key)
+            .filter(|record| record.is(key))
     }
 
     /// Takes every address of a removed node out of the named link and

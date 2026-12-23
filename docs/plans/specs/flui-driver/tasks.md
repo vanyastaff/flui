@@ -29,7 +29,7 @@
 | FD5 | Runtime agent: owner jobs, snapshot delta, waits, events | done | #1968, #1980, #1995, #2139, #2148, #2153; `crates/flui-runtime/src/ui_runtime/agent_serve.rs` |
 | FD6 | Synthetic input, input journal, recording taps | done | #2291, #2294, #2295, #2298, #2301, #2305, #2307, #2311, #2313 |
 | FD7 | Agent server in `flui-app` | done | `crates/flui-app/src/app/agent/served/`, `served/tests.rs` |
-| FD8 | Presented-frame capture | done | `flui_protocol::window::CaptureSource`; `crates/flui-driver/tests/pixels.rs` |
+| FD8 | Presented-frame capture | done | `a_conversation_sends_the_pixels_its_answer_announces` (`crates/flui-runtime/tests/contracts/agent_screenshot.rs`), `the_apps_capture_is_the_rows_behind_its_answer` (`crates/flui-driver/tests/pixels.rs`), `a_payload_reaches_the_client_as_the_frame_it_is` (the browser relay) |
 | FD9 | `flui-driver` core | done | #2902; `crates/flui-driver/tests/main.rs`, `failure_matrix.rs`; the `Driver`/`Window`/`expect` surface was replaced by `Device` under `flui_testing::Tester`, moved to testing-platform TP18 |
 | FD10 | Pixels and trace | done | #2948; `crates/flui-driver/tests/pixels.rs`, `trace.rs` |
 | FD11 | Windows lane | done | `crates/flui-driver/tests/windows_lane.rs`; device runs: `docs/gaps.md` |
@@ -38,7 +38,7 @@
 | FD14 | macOS lane | done | #2927; `crates/flui-driver/tests/macos_lane.rs`; device runs: `docs/gaps.md` |
 | FD15 | iOS Simulator lane | partly | `crates/flui-driver/tests/ios_simulator_lane.rs`; sends no input (no go on the HID spike) and Simulator runs are owed: `docs/gaps.md` |
 | FD16 | Linux lanes (X11, Wayland) | done | `crates/flui-driver/tests/x11_lane.rs`, `wayland_lane.rs`; device runs: `docs/gaps.md` |
-| FD17 | `flui drive` CLI and `flui mcp` adapter | in progress | ADR-0421 §1–§2 (window leases) built; `flui drive <group> <member>` and `flui drive call` built (`crates/flui-cli/src/commands/drive/`), without `flui drive session`, `launch`, `trace` and `window screenshot -o`; `flui mcp` is still the hand-written server (`docs/gaps.md`, ADR-0421) |
+| FD17 | `flui drive` CLI and `flui mcp` adapter | in progress | ADR-0421 §1–§2 (window leases) built; `flui drive <group> <member>` and `flui drive call` built (`crates/flui-cli/src/commands/drive/`), without `flui drive session`, `launch` and `trace`; `flui mcp` is still the hand-written server (`docs/gaps.md`, ADR-0421) |
 | FD18 | Inspector app and `flui inspect` | not started | no `tools/flui-inspector` |
 | FD19 | Gallery suite, deletions, docs | not started | `tools/desktop-mcp` still exists; the old gallery, probes, device checks and `cargo xtask device` went with #1827 |
 | FD20 | Performance: samples, `PerfReport`, budgets, `perf.expect` | partly | protocol types in `crates/flui-protocol/src/perf.rs`; the runtime's part moved to testing-platform TP2; per-target budgets and the driver's `perf.expect` are missing |

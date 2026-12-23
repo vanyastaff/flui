@@ -31,11 +31,16 @@ use std::path::Path;
 /// A declared `cdylib` would be linked on every desktop build too, a second
 /// link of the whole framework per edit that nothing runs.
 ///
+/// A release for Windows is linked as a windowed program: a console one opens
+/// a console beside its window when the desktop starts it. A debug build keeps
+/// the console, and other systems ignore the attribute.
+///
 /// A debug build also serves the app to an AI agent (`flui mcp`) when
 /// `flui run --agent` launched it; that takes no code here (ADR-0239).
 pub(super) fn main_rs(lib_name: &str) -> String {
     format!(
-        "fn main() -> Result<(), flui::LaunchError> {{\n\
+        "#![cfg_attr(not(debug_assertions), windows_subsystem = \"windows\")]\n\n\
+         fn main() -> Result<(), flui::LaunchError> {{\n\
          \x20   {lib_name}::run()\n\
          }}\n"
     )

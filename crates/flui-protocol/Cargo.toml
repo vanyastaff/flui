@@ -23,14 +23,18 @@ serde = ["dep:serde"]
 schemars = ["dep:schemars", "serde"]
 # Test support (ADR-0243): `testing::ScriptedPipe`, a scripted local-endpoint stream.
 testing = []
+# A frame as the string a page's script is handed (`Frame::into_page_message`).
+page = ["dep:base64"]
 
 [dependencies]
 serde = { workspace = true, optional = true }
 schemars = { workspace = true, optional = true }
+base64 = { version = "0.23", optional = true }
 
 [dev-dependencies]
-flui-protocol = { path = ".", features = ["serde", "testing"] }
+flui-protocol = { path = ".", features = ["page", "serde", "testing"] }
 serde_json = { workspace = true }
+base64 = "0.23"
 
 [[test]]
 name = "protocol_it"

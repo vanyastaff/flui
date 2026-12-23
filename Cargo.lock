@@ -2506,6 +2506,7 @@ dependencies = [
 name = "flui-protocol"
 version = "0.1.0-dev"
 dependencies = [
+ "base64",
  "flui-protocol",
  "schemars",
  "serde",
