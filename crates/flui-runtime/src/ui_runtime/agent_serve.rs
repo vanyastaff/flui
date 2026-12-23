@@ -45,7 +45,7 @@ use flui_protocol::{
     wait::WaitParams, window::CaptureSource, window::Pixels, window::Screenshot,
     window::ScreenshotParams,
 };
-use flui_view::__runtime::{LeaseId, Reply, WindowCall};
+use flui_view::__runtime::{LeaseId, Reply, TakenCall, WindowCall};
 
 use super::UiRuntime;
 use super::agent::{
@@ -412,9 +412,9 @@ impl UiRuntime {
         }
     }
 
-    /// Answers `call`, asked through `lease`, at the owner's drain: the window method it is, run
+    /// Answers `call`, asked through `lease`, at the drain that takes it: the window method it is, run
     /// in `presentation`. A lease no longer in the table (its end or the window's close took it)
-    /// is answered `gone`.
+    /// is answered `gone`, and a call its asker withdrew is passed over.
     pub(super) fn serve_lease_call(
         &self,
         presentation: PresentationId,
@@ -422,6 +422,10 @@ impl UiRuntime {
         call: WindowCall,
         report: &mut DrainReport,
     ) {
+        let Some(call) = call.take() else {
+            report.dropped_stale += 1;
+            return;
+        };
         // The ask of what the lease holds is the one call that is no window method.
         let call = match call.open_holds() {
             Ok(reply) => return self.serve_holds(presentation, lease, &reply, report),
@@ -505,7 +509,7 @@ impl UiRuntime {
 }
 
 /// Answers `call` with `error`, whichever window method it is, or the ask of a lease's holds.
-fn refuse_call(call: WindowCall, error: &ErrorObject) {
+fn refuse_call(call: TakenCall, error: &ErrorObject) {
     let call = match call.open_holds() {
         Ok(reply) => {
             reply.send(Err(error.clone()));

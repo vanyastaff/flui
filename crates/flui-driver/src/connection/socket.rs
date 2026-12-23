@@ -19,7 +19,7 @@
 //!   An app that sends lines and takes nothing has stopped reading, and is given up on. A driver
 //!   that leaves in the middle of a write is let go after [`LEAVING`].
 //! - **One owner of the broken state.** Every line reaches the caller through
-//!   [`SocketConnection::receive`], and why the connection broke is recorded in one place
+//!   [`SocketConnection::next_frame`], and why the connection broke is recorded in one place
 //!   ([`SocketConnection::take`]) the first time it is heard; once broken, every later call fails
 //!   at once as the app's process gone, never waiting. The lines that came before the break still
 //!   reach the caller, in order: whether the app closed or a write to it failed, the thread hands
@@ -34,6 +34,8 @@
 //!   it ends a conversation with a sink there, and no event reaches the sink past a hole. Without a
 //!   sink the caller takes the events: the call that meets such a line fails, and one met between
 //!   two calls is counted with the events dropped.
+//! - A call whose caller stops waiting, or whose budget ends, is withdrawn by a line of its own
+//!   (ADR-0421 §4): the app says within a moment whether it had begun, or drops it unrun.
 //! - A call takes the first line that answers its id: a late answer to an earlier call that timed
 //!   out is passed over.
 
@@ -49,6 +51,7 @@ use std::time::{Duration, Instant};
 use flui_foundation::panic::catch;
 use flui_protocol::endpoint::{PollPace, PolledStream};
 use flui_protocol::envelope::ServerLine;
+use flui_protocol::error::Retry;
 use flui_protocol::events::Event;
 use flui_protocol::framing::{Frame, FrameReader, FramingError, MAX_PAYLOAD};
 use flui_protocol::session::{ClientRole, HelloReply};
@@ -58,8 +61,10 @@ use interprocess::local_socket::traits::Stream as _;
 use interprocess::local_socket::traits::StreamCommon as _;
 use serde_json::Value;
 
+use super::waiting::{self, LOOK, Wire};
 use super::{Call, EventSink, Events, Heard, MAX_REPLY, PendingReply, Reply, Requests, Transport};
-use crate::error::{Error, Result};
+use crate::Interrupt;
+use crate::error::{Awaited, Error, Result};
 
 /// The longest one hello waits for its answer, before the endpoint is opened and greeted again.
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
@@ -164,30 +169,42 @@ pub(crate) struct SocketConnection {
 
 impl SocketConnection {
     /// Connect to `endpoint` and present `token` in `role`, trying again while nothing answers
-    /// there until `wait` has passed or `alive` says the app it waits for is gone: a launched app may
-    /// still be starting.
+    /// there until `wait` has passed, `interrupt` is raised or `alive` says the app it waits for is gone:
+    /// a launched app may still be starting.
     pub(crate) fn connect(
         endpoint: &Endpoint,
         token: &str,
         role: ClientRole,
         wait: Duration,
+        interrupt: &Interrupt,
         alive: &mut dyn FnMut() -> bool,
     ) -> Result<(Self, HelloReply)> {
         // A wait past what an `Instant` names waits for as long as the app lives.
         let deadline = Instant::now().checked_add(wait);
         loop {
+            if interrupt.is_raised() {
+                return Err(Error::Timeout {
+                    awaited: Awaited::Agent,
+                    effect: None,
+                    message: "nobody waits for the connection to the app any more".into(),
+                    retry: Retry::Soon,
+                });
+            }
             let begun = Instant::now();
             let answered_by = deadline
                 .map_or(begun + HELLO_TIMEOUT, |deadline| {
                     deadline.min(begun + HELLO_TIMEOUT)
                 })
                 .max(begun + HELLO_LEAST);
-            let (error, pause) = match Self::meet(endpoint, token, role, answered_by) {
+            let (error, pause) = match Self::meet(endpoint, token, role, answered_by, interrupt) {
                 Ok(met) => return Ok(met),
                 Err(NotMet::Refused(error)) => return Err(error),
                 Err(NotMet::Unheard(error)) => (error, REOPEN),
                 Err(NotMet::Closed(error)) => (error, REGREET),
             };
+            if interrupt.is_raised() {
+                continue;
+            }
             if deadline.is_some_and(|deadline| Instant::now() >= deadline) || !alive() {
                 return Err(error);
             }
@@ -195,12 +212,14 @@ impl SocketConnection {
         }
     }
 
-    /// One attempt to connect to `endpoint` and be greeted there by `answered_by`.
+    /// One attempt to connect to `endpoint` and be greeted there by `answered_by`, or until `interrupt`
+    /// is raised.
     fn meet(
         endpoint: &Endpoint,
         token: &str,
         role: ClientRole,
         answered_by: Instant,
+        interrupt: &Interrupt,
     ) -> std::result::Result<(Self, HelloReply), NotMet> {
         let stream = Io::open(endpoint).map_err(|error| {
             let error = Error::Io(io::Error::new(
@@ -231,17 +250,19 @@ impl SocketConnection {
             held: VecDeque::new(),
             opened: Instant::now(),
         };
-        let hello = connection.greet(token, role, answered_by)?;
+        let hello = connection.greet(token, role, answered_by, interrupt)?;
         connection.requests.greeted(&hello);
         Ok((connection, hello))
     }
 
-    /// Present `token`: what the agent introduces itself with by `deadline`.
+    /// Present `token`: what the agent introduces itself with by `deadline`, or until
+    /// `interrupt` is raised.
     fn greet(
         &mut self,
         token: &str,
         role: ClientRole,
         deadline: Instant,
+        interrupt: &Interrupt,
     ) -> std::result::Result<HelloReply, NotMet> {
         let closed = |why: &dyn std::fmt::Display| {
             let error = Error::Protocol {
@@ -255,7 +276,11 @@ impl SocketConnection {
         self.send(super::hello_line(token, role)?, deadline)
             .map_err(|why| closed(&why))?;
         loop {
-            let Some(line) = self.receive(Some(deadline)).map_err(|why| closed(&why))? else {
+            let look = deadline.min(Instant::now() + LOOK);
+            let Some(line) = self.next_frame(Some(look)).map_err(|why| closed(&why))? else {
+                if Instant::now() < deadline && !interrupt.is_raised() {
+                    continue;
+                }
                 return Err(NotMet::Unheard(Error::Protocol {
                     message: "the app did not answer the hello".into(),
                 }));
@@ -305,14 +330,17 @@ impl SocketConnection {
     /// The next line, waiting until `deadline` for it (not at all with `None`): `Ok(None)` when
     /// none came by then, `Err` with why once the connection broke and every line before the break
     /// was taken.
-    fn receive(&mut self, deadline: Option<Instant>) -> std::result::Result<Option<Frame>, String> {
+    fn next_frame(
+        &mut self,
+        deadline: Option<Instant>,
+    ) -> std::result::Result<Option<Frame>, String> {
         if let Some(line) = self.held.pop_front() {
             return Ok(Some(line));
         }
         self.take(deadline)
     }
 
-    /// The next line off the thread's channel, as [`Self::receive`] answers it: the one place the
+    /// The next line off the thread's channel, as [`Self::next_frame`] answers it: the one place the
     /// broken state is recorded, the first failure kept.
     fn take(&mut self, deadline: Option<Instant>) -> std::result::Result<Option<Frame>, String> {
         if let Some(why) = &self.broken {
@@ -352,7 +380,7 @@ impl SocketConnection {
     /// and learns of a break they end with. A line that cannot be read may have been an event, and is
     /// counted as one dropped.
     fn keep_events(&mut self) {
-        while let Ok(Some(line)) = self.receive(None) {
+        while let Ok(Some(line)) = self.next_frame(None) {
             match PendingReply::default().hear(line) {
                 Ok(Heard::Event(event)) => self.events.push(event),
                 Ok(_) => {}
@@ -362,31 +390,29 @@ impl SocketConnection {
     }
 }
 
+impl Wire for SocketConnection {
+    fn withdraw(&mut self, line: &[u8]) {
+        if let Some(outgoing) = &self.outgoing {
+            let _ = outgoing.send(ToSend::Line(line.to_vec()));
+        }
+    }
+
+    fn receive(&mut self, until: Instant) -> std::result::Result<Option<Frame>, String> {
+        self.next_frame(Some(until))
+    }
+
+    fn keep(&mut self, event: Event) {
+        self.events.push(event);
+    }
+}
+
 impl Transport for SocketConnection {
     fn call(&mut self, call: Call) -> Result<Reply> {
         let (id, line) = self.requests.line(&call)?;
-        // The agent holds a request at most a day (a wait's longest timeout) past its reply bound.
-        let deadline = Instant::now() + call.budget.min(super::MAX_BUDGET);
-        self.send(line, deadline)
+        let until = Instant::now() + call.longest();
+        self.send(line, until)
             .map_err(|why| Error::process_gone(why, None))?;
-        let mut awaited = PendingReply::answer_to(id);
-        loop {
-            let line = match self.receive(Some(deadline)) {
-                Ok(Some(line)) => line,
-                Ok(None) => return Err(super::unanswered(&call)),
-                Err(why) => return Err(super::broken_off(&call, why)),
-            };
-            match awaited.hear(line)? {
-                Heard::Answer(answer) => return answer,
-                Heard::Event(event) => self.events.push(event),
-                Heard::Hello(_) => {
-                    return Err(Error::Protocol {
-                        message: "the app said hello again".into(),
-                    });
-                }
-                Heard::Other => {}
-            }
-        }
+        waiting::answer(self, id, &call, until)
     }
 
     fn ended(&mut self) -> Option<String> {

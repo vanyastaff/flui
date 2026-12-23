@@ -26,10 +26,11 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use flui_foundation::panic::FirstPanic;
+use flui_foundation::panic::{FirstPanic, catch};
 
 use crate::connection::{Call, Events, Reply, Transport};
 use crate::error::{Error, Result};
+use crate::interrupt::Interrupt;
 use crate::lane::{Lane, LaneWorker};
 use crate::launch::{AppProcess, Launch};
 use crate::os_input::OsInputLock;
@@ -87,6 +88,10 @@ pub struct Driver {
     announcements: Vec<String>,
     /// How long a call waits past what the app may hold it.
     reply_budget: Duration,
+    /// Raised by those who wait for the calls being made, once they stop.
+    interrupts: Vec<Interrupt>,
+    /// Whether the call being made is answered rather than withdrawn once one is raised.
+    outlasts_interrupts: bool,
     pub(crate) timeout: Duration,
     /// The trace being recorded, between `start_trace` and `finish_trace`.
     trace: Option<TraceWriter>,
@@ -196,6 +201,7 @@ impl Driver {
             &launched.token,
             ClientRole::Driver,
             launch.connect_timeout(),
+            &Interrupt::new(),
             &mut || process.is_running(),
         );
         match connected {
@@ -244,7 +250,7 @@ impl Driver {
         token: &str,
         wait: Duration,
     ) -> Result<Self> {
-        Self::over_socket(endpoint, token, ClientRole::Driver, wait, None)
+        Self::connect(endpoint, token, ClientRole::Driver, wait, &Interrupt::new())
     }
 
     /// Connect to an app already running with its agent at `endpoint`, presenting `token`, as an
@@ -260,7 +266,31 @@ impl Driver {
         token: &str,
         wait: Duration,
     ) -> Result<Self> {
-        Self::over_socket(endpoint, token, ClientRole::Observer, wait, None)
+        Self::connect(
+            endpoint,
+            token,
+            ClientRole::Observer,
+            wait,
+            &Interrupt::new(),
+        )
+    }
+
+    /// Connect in `role`, as [`Self::attach`] or [`Self::observe`] does, for as long as `interrupt` is
+    /// not raised.
+    ///
+    /// # Errors
+    ///
+    /// As those two; [`Error::Timeout`] within a moment of `interrupt`, or once a forwarded port that
+    /// neither takes nor refuses the connection was given up, two seconds at the most.
+    #[cfg(any(unix, windows))]
+    pub fn connect(
+        endpoint: &crate::connection::socket::Endpoint,
+        token: &str,
+        role: ClientRole,
+        wait: Duration,
+        interrupt: &Interrupt,
+    ) -> Result<Self> {
+        Self::over_socket(endpoint, token, role, wait, interrupt, None)
     }
 
     /// As [`Self::observe`], handing each event the app sends to `sink` as it comes, on the
@@ -288,6 +318,7 @@ impl Driver {
             token,
             ClientRole::Observer,
             wait,
+            &Interrupt::new(),
             Some(Box::new(sink)),
         )?;
         session.has_sink = true;
@@ -300,6 +331,7 @@ impl Driver {
         token: &str,
         role: ClientRole,
         wait: Duration,
+        interrupt: &Interrupt,
         sink: Option<crate::connection::EventSink>,
     ) -> Result<Self> {
         let (mut connection, hello) = crate::connection::socket::SocketConnection::connect(
@@ -307,6 +339,7 @@ impl Driver {
             token,
             role,
             wait,
+            interrupt,
             &mut || true,
         )?;
         if let Some(sink) = sink {
@@ -343,6 +376,8 @@ impl Driver {
             announced: false,
             announcements: Vec::new(),
             reply_budget,
+            interrupts: Vec::new(),
+            outlasts_interrupts: false,
             timeout: DEFAULT_TIMEOUT,
             trace: None,
             command_depth: 0,
@@ -603,6 +638,38 @@ impl Driver {
         Ok((output, payload))
     }
 
+    /// Run `run`, whose calls another thread may stop waiting for by raising `interrupt`. The one
+    /// under way is withdrawn: it does not run where the app had not begun it, and its error says
+    /// whether it may have. Every later one in `run` is refused unsent, as [`Error::Timeout`]
+    /// without an effect; only what the driver itself must do to leave the app as it was, a release of
+    /// held input and the stop of a trace's recording, is still asked for, with a moment to be answered in.
+    /// Once `run` returned, the session goes on as before.
+    ///
+    /// A lane's own work, the events it sends the OS among it, is not cut short: it ends by its
+    /// own rules, and the next call to the app is the one refused.
+    ///
+    /// # Panics
+    ///
+    /// With what `run` panicked with.
+    pub fn interruptible<T>(
+        &mut self,
+        interrupt: &Interrupt,
+        run: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        self.interrupts.push(interrupt.clone());
+        self.run_then(run, |driver| {
+            driver.interrupts.pop();
+        })
+    }
+
+    /// Run `run`, whose calls are made though nobody waits for the driver's any more: each has a
+    /// moment to be answered in. It is for what puts the app back as it was, and for what the driver
+    /// must know the end of to do so later.
+    pub(crate) fn outlasting_interrupts<T>(&mut self, run: impl FnOnce(&mut Self) -> T) -> T {
+        let outer = std::mem::replace(&mut self.outlasts_interrupts, true);
+        self.run_then(run, |driver| driver.outlasts_interrupts = outer)
+    }
+
     /// Send `row`'s method to whoever serves it.
     fn dispatch_value(&mut self, row: &'static method::MethodRow, params: Value) -> Result<Reply> {
         match row.served_by {
@@ -673,11 +740,17 @@ impl Driver {
         params: Value,
         holds: Duration,
     ) -> Result<Reply> {
+        let interrupts = self.interrupts.clone();
+        if !self.outlasts_interrupts && interrupts.iter().any(Interrupt::is_raised) {
+            return Err(crate::connection::not_sent(method));
+        }
         let call = Call {
             method,
             repeats,
             params,
             budget: self.reply_budget.saturating_add(holds),
+            interrupts,
+            outlasts_interrupts: self.outlasts_interrupts,
         };
         self.connection
             .call(call)
@@ -754,20 +827,21 @@ impl Driver {
         result
     }
 
-    /// Run `run` as the work of the command being traced: what it calls is no row of its own. A
-    /// panic out of it is resumed after the depth is restored.
+    /// Run `run` as the work of the command being traced: what it calls is no row of its own.
     fn inside_a_command<T>(&mut self, run: impl FnOnce(&mut Self) -> T) -> T {
         self.command_depth += 1;
-        let mut first = FirstPanic::new();
-        let result = first.contain(|| run(&mut *self));
-        self.command_depth -= 1;
-        result.unwrap_or_else(|| {
-            std::panic::resume_unwind(
-                first
-                    .into_payload()
-                    .expect("BUG: a command that returned nothing held its panic"),
-            )
-        })
+        self.run_then(run, |driver| driver.command_depth -= 1)
+    }
+
+    /// Run `run`, then `after`, which also follows a panic out of `run` before it is resumed.
+    fn run_then<T>(
+        &mut self,
+        run: impl FnOnce(&mut Self) -> T,
+        after: impl FnOnce(&mut Self),
+    ) -> T {
+        let ran = catch(|| run(&mut *self));
+        after(self);
+        ran.unwrap_or_else(|panic| std::panic::resume_unwind(panic.into_payload()))
     }
 
     /// The locators the app derives for the elements `named`, for a trace to hold beside their
@@ -871,7 +945,15 @@ impl Driver {
         use flui_protocol::record::{RecordLayer, RecordParams};
 
         let main = match self.main_window() {
-            Ok(mut window) => Some((window.id(), window.placement().ok())),
+            Ok(mut window) => {
+                let placement = match window.placement() {
+                    Ok(placement) => Some(placement),
+                    // The window is not known to be there, so neither is what the trace is of.
+                    Err(error @ (Error::Timeout { .. } | Error::Gone { .. })) => return Err(error),
+                    Err(_) => None,
+                };
+                Some((window.id(), placement))
+            }
             // Nothing to record: no window, or an app that lists none.
             Err(Error::NotFound { .. } | Error::NotSupported { .. }) => None,
             Err(error) => return Err(error),
@@ -902,7 +984,11 @@ impl Driver {
             self.trace = Some(writer);
             return Ok(());
         };
-        let started = match self.agent::<method::RecordingStart>(params, Duration::ZERO) {
+        // Its answer is waited out: a recording nobody has the number of is one nobody stops.
+        let started = self.outlasting_interrupts(|driver| {
+            driver.agent::<method::RecordingStart>(params, Duration::ZERO)
+        });
+        let started = match started {
             Ok(started) => started,
             Err(error) => {
                 writer.abandon();
@@ -975,10 +1061,10 @@ impl Driver {
             self.trace.is_none(),
             "a trace's own stop is no command of it"
         );
-        self.agent::<method::RecordingStop>(
-            flui_protocol::record::RecordStopParams::new(window, number),
-            Duration::ZERO,
-        )
+        let stop = flui_protocol::record::RecordStopParams::new(window, number);
+        self.outlasting_interrupts(|driver| {
+            driver.agent::<method::RecordingStop>(stop, Duration::ZERO)
+        })
         .ok()
     }
 

@@ -5,10 +5,11 @@
 
 use flui_protocol::version::BREAKING;
 use flui_protocol::{
-    envelope::Greeting, envelope::Request, envelope::RequestId, envelope::ServerLine,
-    envelope::Unread, error::ErrorCode, error::ErrorObject, error::HandleKind, error::Retry,
-    events::Event, events::FrameEvent, events::GapEvent, session::Epoch, session::Hello,
-    session::HelloReply, tree::WindowId, version::PROTOCOL_VERSION, version::ProtocolVersion,
+    envelope::Cancel, envelope::ClientLine, envelope::Greeting, envelope::Request,
+    envelope::RequestId, envelope::ServerLine, envelope::Unread, error::ErrorCode,
+    error::ErrorObject, error::HandleKind, error::Retry, events::Event, events::FrameEvent,
+    events::GapEvent, session::Epoch, session::Hello, session::HelloReply, tree::WindowId,
+    version::PROTOCOL_VERSION, version::ProtocolVersion,
 };
 use serde_json::{Value, json};
 
@@ -339,4 +340,45 @@ fn a_run_answers_only_requests_meant_for_it_or_for_none() {
         said.contains("3k7f2ma") && !said.contains("3k7f2m9"),
         "{said}"
     );
+}
+
+/// A line after the hello withdraws a request where it names `cancel`, and is a request
+/// otherwise. One that names both says nothing a server could do.
+#[test]
+fn a_client_line_is_a_request_or_the_withdrawal_of_one() {
+    let read = |line: &str| serde_json::from_str::<ClientLine<Value>>(line);
+    let withdrawn = Cancel::new(7_u64);
+    assert_eq!(
+        serde_json::to_string(&withdrawn).expect("it writes"),
+        r#"{"cancel":7}"#
+    );
+    for (line, id) in [
+        (r#"{"cancel": 7}"#, RequestId::Number(7)),
+        (r#"{"cancel": "x"}"#, RequestId::Text("x".into())),
+        // A key the reader does not know is skipped, and the line's own id is nobody's.
+        (r#"{"id": 9, "cancel": 7, "why": []}"#, RequestId::Number(7)),
+    ] {
+        assert_eq!(read(line).ok(), Some(ClientLine::Cancel(Cancel::new(id))));
+        assert!(serde_json::from_str::<Cancel>(line).is_ok(), "{line}");
+    }
+    assert_eq!(
+        read(r#"{"id": 7, "method": "window.list"}"#).ok(),
+        Some(ClientLine::Request(Request::new(
+            7_u64,
+            "window.list",
+            Value::Null
+        )))
+    );
+    for refused in [
+        r#"{"id": 7, "method": "window.list", "cancel": 6}"#,
+        r#"{"cancel": null}"#,
+        r#"{"cancel": [7]}"#,
+        r#"{"cancel": 7, "cancel": 8}"#,
+        r#"{"id": 7}"#,
+        r#"["window.list", 7]"#,
+        r#"{"can"#,
+    ] {
+        assert!(read(refused).is_err(), "{refused} is no line of a client");
+    }
+    assert!(serde_json::from_str::<Cancel>(r#"{"id": 7}"#).is_err());
 }

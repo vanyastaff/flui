@@ -60,14 +60,22 @@ app's trees, frames and input, and this crate composes that with what only the O
   a sink the connection keeps the newest `EVENT_ROOM` events for `take_events`. A trace is made of its
   recording's events, so a session with a sink records none.
 - **An endpoint nobody greets at is met again.** A session is connected once the hello is answered.
-  Until its wait is over (or the launched process is gone) `SocketConnection::connect` opens and
-  greets again after a refused connection, one closed at the hello and one left silent for
-  `HELLO_TIMEOUT`: a forwarded port accepts before the app has bound its socket, an app being replaced
+  Until its wait is over (or the launched process is gone, or the `Interrupt` of `Driver::connect` is
+  raised) `SocketConnection::connect` opens and greets again after a refused connection, one closed at
+  the hello and one left silent for `HELLO_TIMEOUT`: a forwarded port accepts before the app has bound its socket, an app being replaced
   takes a connection it will not read, and an endpoint with no room closes one. A wrong token reads
   the same, so it is told once the wait is over. An answer that refuses the client is final. The last
   hello has what is left of the wait and at least `HELLO_LEAST`.
 - **What was not sent is not reported as sent.** The thread closes its channel of requests before
   it tells anybody of the end, so a call made after that fails without `may_have_run`.
+- **A call nobody waits for is withdrawn** (`connection::waiting`, ADR-0421 §4). `Driver::interruptible`
+  makes calls until an `Interrupt` is raised, by a Ctrl-C handler, a server whose client cancelled or a
+  test's own timeout, on any thread. The call under way is withdrawn with a `cancel` line, the app says
+  within `WITHDRAWN` (1 s) whether it had begun, and every later call is refused unsent. A call whose
+  budget ends is withdrawn too, without waiting for the answer: an app that was stopped reads the
+  request and its withdrawal together when it goes on. One loop waits over every transport on the wall
+  clock (`Wire`), and looks at its interrupts every 10 ms, events or none; the in-process connection
+  looks once a frame. The interrupts nest: a call ends when any of those around it is raised.
 - **A timed-out call is resent only when it repeats.** A call with no answer in its budget is
   `timeout`, with `may_have_run` and retry `never` for a call that does not repeat
   (`Method::repeats`, ADR-0421 §4: an act, a start, a stop), and retry `soon` for one that does
@@ -313,9 +321,12 @@ app's trees, frames and input, and this crate composes that with what only the O
 - **The iOS Simulator lane reads what the Simulator serves the Mac, and matches it.** The
   Simulator vends the iOS app's elements to AppKit as elements of the device's window (Apple's
   private translation framework), which the public `AXUIElement` API reads; the lane takes no
-  private framework. Apple documents none of it: the roles the bridge gives each trait are
-  inferred, whether it carries the app's identifier is unconfirmed, and until runs on a Mac pin
-  both the read stands for VoiceOver on iOS only as far as they confirm it (`docs/gaps.md`).
+  private framework. Apple documents none of it: DeviceHub's trees (Xcode 27.1) are recorded
+  through the lane's own reader and checked in as fixtures (`tests/ios/`,
+  `testing::SimulatorRecording`, written by `examples/ios_simulator_record.rs`), which pin the
+  role each row of the table is served as and the app's identifier as `AXIdentifier`;
+  Simulator.app's are not recorded, and the read stands for VoiceOver on iOS only as far as
+  they confirm it (`docs/gaps.md`).
   The read hands back the elements as served (`accessibility::ScreenElement`), and everything
   after it is pure code both the Mac and the scripted window go through (`ios_simulator::tree`).
   The window is one on screen titled `<device> – <runtime>`, found without looking the
@@ -341,9 +352,12 @@ app's trees, frames and input, and this crate composes that with what only the O
   element its call was asked of, or says that element refused it. A window's identity texts are
   read whole up to `accessibility::IDENTITY_TEXT_LIMIT` by the pure `window_identity`, every
   host's, and a longer one names something else, so a window that names the UDID is still taken
-  beside it. No run has recorded either Simulator window's tree yet (vanyastaff/flui#3152), so
-  the screen search holds for both shapes a plain group can take, the screen or a wrapper of the
-  `iOSContentGroup` (`tree::find_screen`): it reads the window's chrome first, breadth first
+  beside it. DeviceHub's window shows a plain wrapper of the `iOSContentGroup`; a plain group
+  that is the screen is Simulator.app's shape, which is not recorded, so the screen search holds
+  for both (`tree::find_screen`), a group of the app window's shape or of that window turned a
+  quarter, which DeviceHub keeps upright as the device turns (`tree::screen_scale`), and a
+  subrole the API fails to answer read as none on an element that is no group, a group's failing
+  the read (`tree::window_facts`): it reads the window's chrome first, breadth first
   within ten levels, each element's children listed by the bounded listing the screen's walk
   shares (`accessibility::list_children`), then goes into each plain group of the app window's
   shape with what is left of the budget to look for an `iOSContentGroup` under it, never into an
@@ -647,9 +661,19 @@ app's trees, frames and input, and this crate composes that with what only the O
 - **A call holds up no other request** (`mcp::calls`). One thread makes the calls in the order they
   came and owns the connections; the serving loop answers the rest, keeps the calls that wait (64,
   the next is refused `busy`), and says what a lost connection held on the first result it sends,
-  which the call that found out may not be: its client may have cancelled it. The loop ends
-  5 seconds after its input at most, whatever the thread is at, as long as the client takes the lines
-  written to it.
+  which the call that found out may not be: its client may have cancelled it.
+- **A cancelled call is withdrawn.** Each call has an `Interrupt`, which `notifications/cancelled`
+  raises: a press the app had not begun is never made, one still waiting for its app to answer is not
+  sent, and the client gets no response to either.
+- **The server ends with its calls ended.** Whichever way its client leaves, the thread of the calls is
+  let finish, so every trace has its end: the loop answers what was asked while each answer comes within
+  `ENDING` (1.5 s) of the one before, then withdraws the rest; a client that is gone, and a stop
+  the process was told, withdraw at once. `LEAVING` (2 s), over `WITHDRAWN`, bounds the wait after that.
+- **The client's streams each have a thread** (`mcp::streams`). The loop that serves waits for neither a
+  line to come nor one to be taken, so it hears that it is to end under a full pipe. The lines wait in a
+  channel without a bound of its own; what bounds them is what the loop asks for: the thread that reads
+  takes a message for each word it is given, withheld while 64 answers are unread, and the next call is
+  made while at most one is.
 - **A tool's parameters are the method's schema, shortened for a model** (`mcp::schema`): a
   description keeps its first sentence, alternatives of one kind are joined, and a definition over
   640 bytes is written once and referred to. `with_no_flag_the_core_methods_are_the_tools` holds

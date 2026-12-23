@@ -12,6 +12,7 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use clap::builder::{PossibleValuesParser, TypedValueParser as _};
+use flui_driver::Interrupt;
 use flui_driver::mcp::{App, Grant, Host, IDLE_TIMEOUT, groups, serve};
 use flui_driver::trace::{TraceOptions, TraceSummary};
 use flui_protocol::error::ErrorObject;
@@ -125,7 +126,7 @@ impl std::fmt::Display for IdleTimeout {
     }
 }
 
-/// Serves MCP on stdio until the client closes stdin.
+/// Serves MCP on stdio until the client closes stdin or the process is told to stop.
 ///
 /// # Errors
 ///
@@ -154,9 +155,10 @@ pub(crate) fn execute(args: McpArgs) -> CliResult<()> {
     };
     serve(
         io::BufReader::new(io::stdin()),
-        io::stdout().lock(),
+        io::stdout(),
         &grant,
         project,
+        crate::interrupt::for_calls(),
     )
     .context("the MCP session ended with an I/O error")
 }
@@ -176,8 +178,14 @@ impl Host for Project {
         })
     }
 
-    fn run(&mut self, method: &str, params: Value) -> Result<Value, Box<ErrorObject>> {
-        run::call(self.session.as_deref(), method, params)
+    fn run(
+        &mut self,
+        method: &str,
+        params: Value,
+        interrupt: &Interrupt,
+    ) -> Result<Value, Box<ErrorObject>> {
+        let mut run = run::connect(self.session.as_deref(), interrupt)?;
+        run::call(&mut run, method, params, interrupt)
     }
 
     fn kept(&mut self, trace: flui_driver::Result<TraceSummary>) {

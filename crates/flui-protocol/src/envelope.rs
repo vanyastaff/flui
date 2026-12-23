@@ -1,10 +1,11 @@
-//! The lines of a conversation (ADR-0238 §2): what a client sends, a [`Greeting`] and then
-//! [`Request`]s, and every [`ServerLine`] an app sends back.
+//! The lines of a conversation (ADR-0238 §2): what a client sends, a [`Greeting`] and then a
+//! [`ClientLine`] each, and every [`ServerLine`] an app sends back.
 //!
 //! ```text
 //! → {"hello":{"token":"…","protocol":"0.28","client":"flui-driver/0.1.0"}}   Greeting
 //! ← {"hello":{"protocol":"0.28","epoch":"3k7f2m9","app":{…},…}}  ServerLine::Hello
 //! → {"id":7,"epoch":"3k7f2m9","method":"element.locate","params":{…}}        Request
+//! → {"cancel":7}                      the client waits for it no longer:     Cancel
 //! ← {"id":7,"result":{…}}                                                    ServerLine::Answered
 //! ← {"id":7,"error":{"code":…,"message":…,"retry":…}}                        ServerLine::Failed
 //! ← {"error":{…}}                    a refusal that answers no request:      ServerLine::Failed
@@ -153,7 +154,39 @@ impl<P> Request<P> {
     }
 }
 
-/// What a server reads of a line that is not a [`Request`]: its id, when it carries one, so the
+/// A client's withdrawal of a request it no longer waits for: `{"cancel": 7}` (ADR-0421 §4). The
+/// server reads it ahead of the requests that wait, and answers the request it names, once, as one
+/// that was withdrawn. An id the server does not hold, or has answered, is passed over in silence:
+/// the two may have crossed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[non_exhaustive]
+pub struct Cancel {
+    /// The request withdrawn, by the id the client gave it.
+    pub cancel: RequestId,
+}
+
+impl Cancel {
+    /// The withdrawal of request `id`.
+    #[must_use]
+    pub fn new(id: impl Into<RequestId>) -> Self {
+        Self { cancel: id.into() }
+    }
+}
+
+/// Every line a client sends after its [`Greeting`], told apart by its keys: one that names
+/// `cancel` withdraws a request, and any other is a request. One that names both is neither.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum ClientLine<P> {
+    /// A request to answer.
+    Request(Request<P>),
+    /// A request to withdraw.
+    Cancel(Cancel),
+}
+
+/// What a server reads of a line that is no [`ClientLine`]: its id, when it carries one, so the
 /// refusal answers the request that broke ([`ServerLine::malformed`]). A line that is not a JSON
 /// object, or whose id is neither a number nor a string, reads as no id.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -489,7 +522,7 @@ mod read {
 
 #[cfg(feature = "serde")]
 mod read_client {
-    //! Reading a client's lines, a [`Greeting`], a [`Request`] and the [`Unread`] id of a line
+    //! Reading a client's lines, a [`Greeting`], a [`ClientLine`] and the [`Unread`] id of a line
     //! that is neither, from a JSON object alone. serde's derive also reads a struct from an
     //! array of its fields in order, so `[6, "m"]` would read as request 6; no line of the
     //! protocol is an array, and a reader that takes one answers an id the client never named.
@@ -501,7 +534,7 @@ mod read_client {
     use serde::de::{self, Deserializer, IgnoredAny, MapAccess, Visitor};
 
     use super::read::once;
-    use super::{Greeting, Request, RequestId, Unread};
+    use super::{Cancel, ClientLine, Greeting, Request, RequestId, Unread};
     use crate::session::{Epoch, Hello};
 
     /// The keys a client line can carry; any other is skipped unread.
@@ -513,6 +546,7 @@ mod read_client {
         Epoch,
         Method,
         Params,
+        Cancel,
         #[serde(other)]
         Other,
     }
@@ -537,7 +571,7 @@ mod read_client {
             while let Some(key) = map.next_key::<Key>()? {
                 match key {
                     Key::Hello => once(&mut hello, "hello", map.next_value::<Hello>()?)?,
-                    Key::Id | Key::Epoch | Key::Method | Key::Params | Key::Other => {
+                    Key::Id | Key::Epoch | Key::Method | Key::Params | Key::Cancel | Key::Other => {
                         map.next_value::<IgnoredAny>()?;
                     }
                 }
@@ -550,41 +584,100 @@ mod read_client {
 
     impl<'de, P: serde::Deserialize<'de> + Default> serde::Deserialize<'de> for Request<P> {
         fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-            deserializer.deserialize_map(RequestVisitor(PhantomData))
+            let expected = "a request: an object naming `id`, `method` and its `params`";
+            deserializer
+                .deserialize_map(FieldsVisitor::expecting(expected))?
+                .into_request()
         }
     }
 
-    struct RequestVisitor<P>(PhantomData<P>);
+    impl<'de> serde::Deserialize<'de> for Cancel {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            let expected = "the withdrawal of a request: an object naming `cancel`";
+            deserializer
+                .deserialize_map(FieldsVisitor::<IgnoredAny>::expecting(expected))?
+                .cancel
+                .map(Self::new)
+                .ok_or_else(|| de::Error::missing_field("cancel"))
+        }
+    }
 
-    impl<'de, P: serde::Deserialize<'de> + Default> Visitor<'de> for RequestVisitor<P> {
-        type Value = Request<P>;
+    impl<'de, P: serde::Deserialize<'de> + Default> serde::Deserialize<'de> for ClientLine<P> {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            let expected = "a client line: a request, or an object naming `cancel`";
+            let mut fields = deserializer.deserialize_map(FieldsVisitor::expecting(expected))?;
+            match fields.cancel.take() {
+                None => fields.into_request().map(Self::Request),
+                Some(_) if fields.method.is_some() => Err(de::Error::custom(
+                    "a client line names `method` or `cancel`; this one names both",
+                )),
+                Some(id) => Ok(Self::Cancel(Cancel::new(id))),
+            }
+        }
+    }
+
+    /// What a client line after the hello holds.
+    struct Fields<P> {
+        id: Option<RequestId>,
+        epoch: Option<Epoch>,
+        method: Option<String>,
+        params: Option<P>,
+        cancel: Option<RequestId>,
+    }
+
+    impl<P: Default> Fields<P> {
+        fn into_request<E: de::Error>(self) -> Result<Request<P>, E> {
+            Ok(Request {
+                id: self.id.ok_or_else(|| E::missing_field("id"))?,
+                epoch: self.epoch,
+                method: self.method.ok_or_else(|| E::missing_field("method"))?,
+                params: self.params.unwrap_or_default(),
+            })
+        }
+    }
+
+    struct FieldsVisitor<P> {
+        expected: &'static str,
+        params: PhantomData<P>,
+    }
+
+    impl<P> FieldsVisitor<P> {
+        fn expecting(expected: &'static str) -> Self {
+            Self {
+                expected,
+                params: PhantomData,
+            }
+        }
+    }
+
+    impl<'de, P: serde::Deserialize<'de>> Visitor<'de> for FieldsVisitor<P> {
+        type Value = Fields<P>;
 
         fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str("a request: an object naming `id`, `method` and its `params`")
+            f.write_str(self.expected)
         }
 
-        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Request<P>, A::Error> {
-            let mut id: Option<RequestId> = None;
-            let mut epoch: Option<Epoch> = None;
-            let mut method: Option<String> = None;
-            let mut params: Option<P> = None;
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Fields<P>, A::Error> {
+            let mut fields = Fields {
+                id: None,
+                epoch: None,
+                method: None,
+                params: None,
+                cancel: None,
+            };
             while let Some(key) = map.next_key::<Key>()? {
                 match key {
-                    Key::Id => once(&mut id, "id", map.next_value::<RequestId>()?)?,
-                    Key::Epoch => once(&mut epoch, "epoch", map.next_value::<Epoch>()?)?,
-                    Key::Method => once(&mut method, "method", map.next_value::<String>()?)?,
-                    Key::Params => once(&mut params, "params", map.next_value::<P>()?)?,
+                    Key::Id => once(&mut fields.id, "id", map.next_value()?)?,
+                    Key::Epoch => once(&mut fields.epoch, "epoch", map.next_value()?)?,
+                    Key::Method => once(&mut fields.method, "method", map.next_value()?)?,
+                    Key::Params => once(&mut fields.params, "params", map.next_value()?)?,
+                    Key::Cancel => once(&mut fields.cancel, "cancel", map.next_value()?)?,
                     Key::Hello | Key::Other => {
                         map.next_value::<IgnoredAny>()?;
                     }
                 }
             }
-            Ok(Request {
-                id: id.ok_or_else(|| de::Error::missing_field("id"))?,
-                epoch,
-                method: method.ok_or_else(|| de::Error::missing_field("method"))?,
-                params: params.unwrap_or_default(),
-            })
+            Ok(fields)
         }
     }
 
@@ -609,7 +702,12 @@ mod read_client {
             while let Some(key) = map.next_key::<Key>()? {
                 match key {
                     Key::Id => once(&mut id, "id", map.next_value::<Option<RequestId>>()?)?,
-                    Key::Hello | Key::Epoch | Key::Method | Key::Params | Key::Other => {
+                    Key::Hello
+                    | Key::Epoch
+                    | Key::Method
+                    | Key::Params
+                    | Key::Cancel
+                    | Key::Other => {
                         map.next_value::<IgnoredAny>()?;
                     }
                 }

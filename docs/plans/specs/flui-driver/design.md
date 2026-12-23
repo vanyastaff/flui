@@ -101,10 +101,11 @@ payload passes over it. A page's script takes strings, so there the frame is its
 no binary frame either.
 
 ```text
-→ {"hello":{"token":"…","protocol":"0.63","client":"flui-driver/0.1.0"}}
-← {"hello":{"protocol":"0.63","epoch":"3k7f2m9","app":{…},"capabilities":{…}}}
+→ {"hello":{"token":"…","protocol":"0.64","client":"flui-driver/0.1.0"}}
+← {"hello":{"protocol":"0.64","epoch":"3k7f2m9","app":{…},"capabilities":{…}}}
 → {"id":7,"epoch":"3k7f2m9","method":"element.locate","params":{…}}   (another run answers `stale`)
 ← {"id":7,"result":{…}}            | {"id":7,"error":{"code":…,"message":…,"retry":…,"effect":…}}
+→ {"cancel":7}                             (nobody waits for request 7: it does not run if it had not begun)
 ← {"event":"window.frame","params":{…}}   (only after events.subscribe)
 ```
 
@@ -1066,9 +1067,9 @@ fixture, with an identifier on every interactive widget.
   directory on Windows; `busy` only while another handle holds the lock, a lock file this user
   may only read opened for reading, one it cannot open the driver's I/O failure, never retried),
   so two drivers never interleave real input on one desktop.
-- Accepted work stays deliverable (F3). An action enqueued before its deadline stays queued; the
-  reply says `may_have_run`. The driver never resends an `Acts` method on timeout; front ends
-  surface the effect.
+- An action past its deadline is withdrawn (F3, ADR-0421 §4). One its window had not taken never
+  runs, and the reply names no effect; one it had taken runs, and the reply says `may_have_run`. The
+  driver never resends an `Acts` method on timeout; front ends surface the effect.
 - Injected contacts and keys are held by the window's runtime under the caller's lease and released
   when the lease ends (F2, R14, ADR-0421). OS
   lanes release what they pressed on drop and on error, as desktop-mcp's `input_held` recovery does.
@@ -1181,10 +1182,12 @@ fixture, with an identifier on every interactive widget.
   a Simulator.** The Chrome lane reads none of a page's. The Simulator bridges `accesskit_ios`'s
   tree into the Mac's accessibility API on the device's window, through Apple's private
   translation framework, which the public API serves without documenting it: Apple can change
-  what it serves, and only a run on a Mac pins the roles it gives (`lane::ios_simulator::roles`).
-  Android serves its tree without the identifier and the bridge with one no run has confirmed, so
-  both lanes match the OS tree to the app's own (`lane::android::tree`,
-  `lane::ios_simulator::tree`). R17's cross-check runs on the desktops, Android and the iOS
+  what it serves, and a recording on a Mac pins the roles it gives (`lane::ios_simulator::roles`):
+  DeviceHub's are recorded (Xcode 27.1, `crates/flui-driver/tests/ios/`), Simulator.app's are
+  not. Android serves its tree without the identifier, and the bridge serves it as `AXIdentifier`
+  where DeviceHub was recorded, so both lanes match the OS tree to the app's own
+  (`lane::android::tree`, `lane::ios_simulator::tree`), an identifier an element carries checked
+  against its node. R17's cross-check runs on the desktops, Android and the iOS
   Simulator; the selector still works on a device and the web through the agent.
 - **Tier H publishing.** `flui-driver` is the first published tier-H crate besides the facade. If
   `cargo xtask workspace` refuses an Evolving kind in tier H, the task amends ADR-0081's kind table

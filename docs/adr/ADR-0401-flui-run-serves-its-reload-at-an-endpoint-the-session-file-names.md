@@ -5,7 +5,9 @@
 - **Superseded-by:** [ADR-0403](ADR-0403-a-protocol-method-is-named-for-its-subject-or-its-instrument.md)
   for the method name `run.reload` and the tier name `session` (§1) and the tool name
   `flui_reload` (§4) only: the method is `app.reload`, its tier is named `control`, and its
-  tool is named for it; §3's `run.reload` event of `flui run --json` keeps its name.
+  tool is named for it; §3's `run.reload` event of `flui run --json` keeps its name;
+  [ADR-0421](ADR-0421-a-windows-runtime-owns-every-hold-a-development-client-leaves.md) §4 for what
+  becomes of the reload of a client that goes (§2) only.
 - **Related:** [ADR-0238](ADR-0238-flui-driver-protocol.md) (the method table and its
   conversation), [ADR-0239](ADR-0239-every-debug-app-hosts-the-driver-agent.md) (the session
   `flui run --agent` writes), [ADR-0288](ADR-0288-the-development-agent-is-one-sans-io-service.md)
@@ -96,7 +98,8 @@ machine; a device or a page answers it `not_supported`); then requests. One thre
 - every reload handed to the loop is answered: with its report, or `shutting_down` when the loop
   drops it unanswered (the run ended, or the step failed), which says `may_have_run` once the loop
   had taken it. One a client sent before the run ended that the loop never took is answered so too.
-  A client that goes leaves its reload to run.
+  A reload whose client went, or withdrew it, before the loop took it is not made, and one the loop
+  had goes on (ADR-0421 §4).
 
 §3. **One report.** Every step of the loop that builds returns a `Reloaded`, and the loop
 writes one `ReloadReport` from it: the `run.reload` event, timed from the moment the loop took what

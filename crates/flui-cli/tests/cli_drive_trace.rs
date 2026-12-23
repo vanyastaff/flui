@@ -2,6 +2,8 @@
 //! the command line, written as a test that finds the elements again, and done again in another run.
 
 use std::io::Write as _;
+#[cfg(unix)]
+use std::io::{BufRead as _, BufReader};
 use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
 use std::thread::{self, JoinHandle};
@@ -56,10 +58,18 @@ impl Shop {
 
     fn serve(self, mut peer: Peer) -> Vec<(String, Value)> {
         let mut asked = Vec::new();
-        while let Some((id, method, params)) = peer.next_request() {
+        while let Some(line) = peer.next_line() {
+            let withdrawn = &line["cancel"];
+            if !withdrawn.is_null() {
+                let over = json!({ "code": "timeout", "message": "withdrawn", "retry": "soon" });
+                peer.refuse_with(withdrawn, &over);
+                continue;
+            }
+            let method = line["method"].as_str().expect("a method").to_owned();
+            let params = line["params"].clone();
             // It has no such thing for as long as anyone waits.
             if params["condition"]["appears"]["name"]["text"] != "Never" {
-                peer.answer(&id, &self.answer(&method, &params));
+                peer.answer(&line["id"], &self.answer(&method, &params));
             }
             asked.push((method, params));
         }
@@ -278,28 +288,16 @@ fn a_replay_shows_what_a_trace_holds_as_text() {
     assert!(!why.contains(raw), "{why:?}");
 }
 
-/// A trace ends with its session, however that ends. An interrupt waits a moment for the call under
-/// way and no longer; the trace then stops at that call, and says so.
 #[cfg(unix)]
-#[test]
-fn an_interrupted_session_ends_its_trace() {
-    let interrupt = |session: &Session| {
-        let pid = rustix::process::Pid::from_child(&session.process);
-        rustix::process::kill_process(pid, rustix::process::Signal::INT).expect("signalled");
-    };
-    let project = Project::new();
-    let (session, _shop) = traced(&project, &[]);
-    succeeded(project.drive(&TAP));
-    interrupt(&session);
-    let (ended, code) = session.ended();
-    assert_eq!((&ended["why"], code), (&json!("interrupted"), Some(0)));
-    assert_eq!(ended["trace"]["complete"], true, "{ended}");
-    assert_eq!(ended["trace"]["commands"], 2, "{ended}");
-    assert_eq!(ended["trace"]["gaps"], 0, "{ended}");
+fn interrupt(session: &Session) {
+    let pid = rustix::process::Pid::from_child(&session.process);
+    rustix::process::kill_process(pid, rustix::process::Signal::INT).expect("signalled");
+}
 
-    let project = Project::new();
-    let (session, _shop) = traced(&project, &[]);
-    succeeded(project.drive(&TAP));
+/// Interrupts `session` in a wait the app never answers, whose command fails; what the session said as
+/// it ended, and its exit code.
+#[cfg(unix)]
+fn interrupted_in_a_wait(project: &Project, session: Session) -> (Value, Option<i32>) {
     let never = [
         "wait",
         "until",
@@ -316,15 +314,63 @@ fn an_interrupted_session_ends_its_trace() {
         thread::sleep(Duration::from_millis(5));
     }
     interrupt(&session);
+    let ended = session.ended();
+    refused(&wait.wait_with_output().expect("the command ends"), 1);
+    ended
+}
+
+/// A trace ends with its session, however that ends. An interrupt withdraws the call under way, which
+/// is then the last in the trace.
+#[cfg(unix)]
+#[test]
+fn an_interrupted_session_ends_its_trace() {
+    let project = Project::new();
+    let (session, _shop) = traced(&project, &[]);
+    succeeded(project.drive(&TAP));
+    interrupt(&session);
     let (ended, code) = session.ended();
+    assert_eq!((&ended["why"], code), (&json!("interrupted"), Some(0)));
+    assert_eq!(ended["trace"]["complete"], true, "{ended}");
+    assert_eq!(ended["trace"]["commands"], 2, "{ended}");
+    assert_eq!(ended["trace"]["gaps"], 0, "{ended}");
+
+    let project = Project::new();
+    let (session, _shop) = traced(&project, &[]);
+    succeeded(project.drive(&TAP));
+    let (ended, code) = interrupted_in_a_wait(&project, session);
+    assert_eq!((&ended["why"], code), (&json!("interrupted"), Some(0)));
+    assert_eq!(ended["trace"]["complete"], true, "{ended}");
+    assert_eq!(ended["trace"]["commands"], 3, "{ended}");
+}
+
+/// An app that answers nothing more does not keep an interrupted session: the trace stops where the
+/// app did, and says so.
+#[cfg(unix)]
+#[test]
+fn an_interrupted_session_does_not_wait_for_an_app_that_hangs() {
+    let project = Project::new();
+    let process = project.drive(&["--json", "session", "start", "--trace", TRACE]);
+    let recording = [RecordingStart::NAME, RecordingStop::NAME];
+    let methods = [&Shop::METHODS[..], &recording].concat();
+    let mut peer = Peer::serving(&project.app, &methods);
+    let _shop = thread::spawn(move || {
+        while let Some((id, method, params)) = peer.next_request() {
+            let answer = match &*method {
+                RecordingStart::NAME => json!({
+                    "window": "w1", "recording": 1,
+                    "header": { "flui_recording": 1, "clock": "monotonic" },
+                }),
+                WaitUntil::NAME => break,
+                _ => SHOP.answer(&method, &params),
+            };
+            peer.answer(&id, &answer);
+        }
+        while peer.next_line().is_some() {}
+    });
+    let session = project.started(process);
+    let (ended, code) = interrupted_in_a_wait(&project, session);
     assert_eq!((&ended["why"], code), (&json!("interrupted"), Some(1)));
     assert_eq!(ended["trace"]["complete"], false, "{ended}");
-    refused(&wait.wait_with_output().expect("the command ends"), 1);
-    let launch = ["--launch", "Launch::headless(|| Shop)"];
-    let written = project.ended(&[&["trace", "codegen", TRACE], &launch[..]].concat());
-    let test = said(&written.stdout);
-    let unanswered = "// not generated: wait.until (seq 3): the trace holds no answer to it";
-    assert!(test.contains(unanswered), "{test}");
 }
 
 /// `flui mcp` with `args`, over `project`'s app.
@@ -391,6 +437,53 @@ fn what_a_model_did_through_the_server_becomes_a_test() {
     let ended = server.wait_with_output().expect("it ends with its input");
     let told = said(&ended.stderr);
     assert!(told.contains("--keep-text"), "{told}");
+}
+
+/// A client that has the server's process told to end, as one does whose server did not exit at the end
+/// of its input, leaves a whole trace too: the call under way is withdrawn, and is the last in it.
+#[cfg(unix)]
+#[test]
+fn a_server_told_to_end_ends_its_trace() {
+    use rustix::process::{Pid, Signal, kill_process};
+
+    let project = Project::new();
+    let mut server = serve(&project, &["--traces", "kept"]);
+    let mut client = server.stdin.take().expect("its input");
+    let never = json!({ "name": { "match": "exact", "text": "Never" } });
+    let call = json!({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": { "name": "wait_until", "arguments": { "condition": { "appears": never } } },
+    });
+    writeln!(client, "{call}").expect("the server reads");
+    let (asked, waits) = std::sync::mpsc::channel();
+    let mut peer = Peer::serving(&project.app, &Shop::METHODS);
+    let shop = thread::spawn(move || {
+        while let Some((id, method, params)) = peer.next_request() {
+            if method == WaitUntil::NAME {
+                asked.send(()).expect("the test waits");
+                assert_eq!(peer.withdrawn(), id);
+                let over = json!({ "code": "timeout", "message": "over", "retry": "soon" });
+                peer.refuse_with(&id, &over);
+            } else {
+                peer.answer(&id, &SHOP.answer(&method, &params));
+            }
+        }
+    });
+    waits
+        .recv_timeout(Duration::from_secs(20))
+        .expect("the call is made");
+    kill_process(Pid::from_child(&server), Signal::TERM).expect("signalled");
+    let ended = server.wait_with_output().expect("it ends");
+    // Open until now: the server did not end with its input.
+    drop(client);
+    shop.join().expect("the call was withdrawn");
+    assert!(ended.status.success(), "{}", said(&ended.stderr));
+    let trace = project.dir.path().join("kept/mcp-1.flui-trace/trace.jsonl");
+    let rows = std::fs::read_to_string(trace).expect("the trace");
+    let last = rows.lines().last().expect("its rows");
+    assert!(last.contains("end"), "{rows}");
+    let answered = rows.lines().rev().nth(1).expect("a result");
+    assert!(answered.contains("timeout"), "{rows}");
 }
 
 /// A trace outlives its app, whose end is what the person most wants to see.
@@ -504,4 +597,49 @@ fn a_session_that_cannot_write_its_file_leaves_no_trace() {
     let why = refused(&start.wait_with_output().expect("it ends"), 1);
     assert!(why.contains("the drive session's file"), "{why}");
     assert!(!project.dir.path().join(TRACE).exists(), "{why}");
+}
+
+/// So does a client that has the process told to end and reads nothing it asked for: the full pipe
+/// holds up neither the trace nor the exit.
+#[cfg(unix)]
+#[test]
+fn a_server_whose_client_reads_nothing_ends_as_it_is_told() {
+    use rustix::process::{Pid, Signal, kill_process};
+
+    let project = Project::new();
+    let mut server = serve(&project, &["--traces", "kept"]);
+    let mut client = server.stdin.take().expect("its input");
+    let tap = json!({ "target": { "element": "w1/e4@0001" } });
+    let call = json!({
+        "jsonrpc": "2.0", "id": 0, "method": "tools/call",
+        "params": { "name": "element_tap", "arguments": tap },
+    });
+    writeln!(client, "{call}").expect("the server reads");
+    let shop = SHOP.open(&project);
+    let mut answers = BufReader::new(server.stdout.take().expect("its output"));
+    let mut answered = String::new();
+    answers.read_line(&mut answered).expect("the tap's answer");
+    // More than a pipe holds.
+    for id in 1..=32 {
+        let list = json!({ "jsonrpc": "2.0", "id": id, "method": "tools/list" });
+        writeln!(client, "{list}").expect("the server reads");
+    }
+    let begins = answers.fill_buf().expect("the first of the lists");
+    assert_ne!(begins, b"");
+    kill_process(Pid::from_child(&server), Signal::TERM).expect("signalled");
+    let since = Instant::now();
+    let ended = loop {
+        if let Some(status) = server.try_wait().expect("its state") {
+            break status;
+        }
+        assert!(since.elapsed() < Duration::from_secs(10), "it goes on");
+        thread::sleep(Duration::from_millis(10));
+    };
+    assert!(ended.success(), "{ended:?}");
+    assert_eq!(shop.taps().len(), 1);
+    let trace = project.dir.path().join("kept/mcp-1.flui-trace/trace.jsonl");
+    let rows = std::fs::read_to_string(trace).expect("the trace");
+    let last = rows.lines().last().expect("its rows");
+    assert!(last.contains("end"), "{rows}");
+    drop((client, answers));
 }

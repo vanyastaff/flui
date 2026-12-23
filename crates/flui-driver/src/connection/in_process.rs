@@ -194,6 +194,7 @@ impl Transport for InProcess {
         self.send(ToApp::Line(line))?;
         let mut waited = Duration::ZERO;
         let mut frames = 0;
+        let mut is_withdrawn = false;
         loop {
             let mut answer = None;
             let mut broken = None;
@@ -216,8 +217,16 @@ impl Transport for InProcess {
             if let Some(why) = &self.ended {
                 return Err(super::broken_off(&call, why.clone()));
             }
-            if waited >= call.budget {
+            if is_withdrawn {
                 return Err(super::unanswered(&call));
+            }
+            if waited >= call.budget || (!call.outlasts_interrupts && call.is_interrupted()) {
+                // The agent answers as it hears this, and the turn after hands the answer over.
+                self.send(ToApp::Line(super::cancel_line(id)?))
+                    .map_err(|why| super::broken_off(&call, why))?;
+                is_withdrawn = true;
+                frames = 0;
+                continue;
             }
             waited += self.frame;
             frames = 1;

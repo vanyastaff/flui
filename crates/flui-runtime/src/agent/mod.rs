@@ -24,6 +24,7 @@
 //! ← {"hello":{"protocol":"0.24","epoch":"3k7f2m9","app":{…},"capabilities":{…}}}
 //! → {"id":7,"method":"element.locate","params":{…}}
 //! ← {"id":7,"result":{…}}  |  {"id":7,"error":{"code":…,"message":…,"retry":…}}
+//! → {"cancel":7}                            (request 7 is not waited for any more)
 //! ← {"event":"window.frame","params":{…}}   (after events.subscribe)
 //! ```
 //!
@@ -31,14 +32,17 @@
 //! closes the conversation without a word; a hello in a protocol the app cannot serve is answered
 //! `version` and closed. Requests run in order, one at a time, so an act followed by a read reads
 //! the act's effect. A conversation holds at most [`Limits::queue`] requests, those answered and
-//! not yet transmitted included, and one beyond that is answered `busy` at once. An answer the
-//! window has not given within the reply timeout, and as long again as the window may hold the
-//! request (a wait's timeout), answers `timeout`. A request not yet sent to its window is not
-//! run and is retried `soon`. One sent is still queued and runs at the owner's next drain: a
-//! call that repeats (`Method::repeats`, ADR-0421 §4: it changes nothing of the app and passes or
-//! sets its hold) is retried `soon`, and any other answers the `may_have_run` effect, so a start
-//! is not made twice and a stop's report is not lost. A build status repeats: the window keeps
-//! only the last report, so a resend shows what the queued one does.
+//! not yet transmitted included, and one beyond that is answered `busy` at once.
+//!
+//! A request is withdrawn (ADR-0421 §4) when its window has not answered within the reply timeout,
+//! and as long again as the window may hold the request (a wait's timeout); when a `cancel` line
+//! names it, which is read ahead of the requests that wait; and when the conversation closes. The
+//! first two answer `timeout`, once. A request its window had not taken never runs, and is retried
+//! `soon`. Of those the window had taken, a call that repeats (`Method::repeats`: it changes nothing
+//! of the app and passes or sets its hold) is retried `soon`, and any other answers the
+//! `may_have_run` effect, so a start is not made twice and a stop's report is not lost. A withdrawn
+//! request keeps its place among the [`Limits::queue`] until its call has left the window's inbox. A
+//! `cancel` that names no request the conversation holds is passed over: it crossed the answer.
 //!
 //! The hello names the run of the app: the [epoch](flui_protocol::session::Epoch) the host drew as
 //! it started. A request may carry the epoch of the hello its handles came

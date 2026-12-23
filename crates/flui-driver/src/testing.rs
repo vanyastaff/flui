@@ -12,7 +12,10 @@
 //! - [`ScriptedXcrun`]: a Simulator scripted for the iOS Simulator lane; [`host_xcrun_with`], the
 //!   host's `xcrun` door in an environment a test names, and [`simulator_lock_in`], a hold on a
 //!   simulator whose lock file is in a test's own directory; [`ScriptedSimulatorScreen`], the
-//!   Simulator's window as the Mac's accessibility API shows it, for the lane's tree read.
+//!   Simulator's window as the Mac's accessibility API shows it, for the lane's tree read;
+//!   [`SimulatorRecording`], the Simulator's windows as a Mac served them, recorded, and
+//!   [`RecordedWindows`], a recording served again to the lane's screen search and walk; and
+//!   [`wait_for_committed_window`], the wait for an app's first window and semantics tree.
 //! - `ScriptedBrowser` (with the `chrome` feature): a stand-in for a ChromeDriver's WebDriver BiDi session on
 //!   a loopback WebSocket, playing a page whose agent a [`Script`] answers, so the Chrome lane and
 //!   the page's connection run without a browser, and `chrome`, the lane's host side (the page's
@@ -27,10 +30,18 @@ pub mod chrome;
 pub use browser::{BrowserLog, BrowserReply, BrowserScript, ScriptedBrowser};
 
 mod adb;
+mod simulator_recording;
 mod simulator_screen;
 mod xcrun;
 
 pub use adb::{Responder, ScriptedAdb};
+#[cfg(target_os = "macos")]
+pub use simulator_recording::record_simulator_windows;
+pub use simulator_recording::{
+    RECORD_MAX_DEPTH, RECORD_MAX_NODES, RecordSource, RecordedDevice, RecordedElement,
+    RecordedWindows, SimulatorRecording, record_tree, wait_for_committed_window,
+    wait_for_committed_window_on,
+};
 pub use simulator_screen::ScriptedSimulatorScreen;
 pub use xcrun::{ScriptedXcrun, host_xcrun_with, simulator_lock_in};
 
@@ -43,7 +54,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use flui_protocol::act::{Effect, EffectKind};
-use flui_protocol::envelope::{Greeting, Request, ServerLine};
+use flui_protocol::envelope::{ClientLine, Greeting, Request, RequestId, ServerLine};
 use flui_protocol::error::{ErrorCode, ErrorObject, Retry};
 use flui_protocol::framing::{BlobId, Frame, LineReader};
 use flui_protocol::input::PointerDevice;
@@ -510,6 +521,9 @@ pub enum Reply {
         /// The answer.
         result: Value,
     },
+    /// With this error once its client withdraws it, and not before (ADR-0421 §4): a wait that
+    /// never holds, say.
+    ErrorOnceWithdrawn(ErrorObject),
     /// By closing the connection, unanswered.
     Close,
 }
@@ -741,6 +755,7 @@ fn serve(
     let mut lines = LineReader::new(crate::connection::MAX_REPLY);
     let mut chunk = vec![0_u8; 8192];
     let mut admitted: Option<ClientRole> = None;
+    let mut held = Held::default();
     let greeted = match hello {
         ServerLine::Hello { hello } => Some(hello.epoch),
         _ => None,
@@ -778,8 +793,15 @@ fn serve(
         let mut then: Vec<Value> = Vec::new();
         let mut raw: Vec<u8> = Vec::new();
         let answer = if let Some(role) = admitted {
-            let Ok(request) = serde_json::from_slice::<Request<Value>>(&line) else {
-                return Ok(());
+            let request = match serde_json::from_slice::<ClientLine<Value>>(&line) {
+                Ok(ClientLine::Request(request)) => request,
+                Ok(ClientLine::Cancel(withdrawn)) => {
+                    if let Some(answer) = held.withdrawn(&withdrawn.cancel) {
+                        write_line(writing, &answer, written)?;
+                    }
+                    continue;
+                }
+                Ok(_) | Err(_) => return Ok(()),
             };
             let refused = greeted
                 .and_then(|epoch| not_meant_for(epoch, &request))
@@ -822,6 +844,10 @@ fn serve(
                     before = lines;
                     ServerLine::answer(request.id, Ok(result))
                 }
+                Reply::ErrorOnceWithdrawn(error) => {
+                    held.hold(request.id, error);
+                    continue;
+                }
                 Reply::Close => return Ok(()),
             }
         } else {
@@ -843,10 +869,7 @@ fn serve(
             .chain(std::iter::once(answer))
             .chain(then)
         {
-            let mut bytes = serde_json::to_vec(&line).map_err(io::Error::other)?;
-            bytes.push(b'\n');
-            writing.write_all(&bytes)?;
-            written.fetch_add(1, Ordering::SeqCst);
+            write_line(writing, &line, written)?;
         }
         writing.write_all(&raw)?;
         match after {
@@ -858,6 +881,36 @@ fn serve(
             }
         }
     }
+}
+
+/// The request a stand-in holds until its client withdraws it, and the error it then answers.
+#[derive(Default)]
+struct Held(Option<(RequestId, ErrorObject)>);
+
+impl Held {
+    fn hold(&mut self, id: RequestId, error: ErrorObject) {
+        self.0 = Some((id, error));
+    }
+
+    /// The answer to request `id`, which its client withdrew, when it is the one held.
+    fn withdrawn(&mut self, id: &RequestId) -> Option<ServerLine<Value>> {
+        self.0
+            .take_if(|(held, _)| held == id)
+            .map(|(id, error)| ServerLine::answer(id, Err(error)))
+    }
+}
+
+/// Writes `line` whole, one more of those `written`.
+fn write_line(
+    mut writing: impl io::Write,
+    line: &impl serde::Serialize,
+    written: &AtomicUsize,
+) -> io::Result<()> {
+    let mut bytes = serde_json::to_vec(line).map_err(io::Error::other)?;
+    bytes.push(b'\n');
+    writing.write_all(&bytes)?;
+    written.fetch_add(1, Ordering::SeqCst);
+    Ok(())
 }
 
 /// The answer to a capture of `shot` and the payload behind it, one more than the `sent` before.

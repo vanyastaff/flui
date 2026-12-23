@@ -13,8 +13,12 @@
 //! refused before anything is sent, unless `flui drive session start` runs: every command then
 //! goes through its connection ([`crate::agent::drive_session`]), and what it leaves stays.
 //!
+//! Ctrl-C withdraws the call: it does not run where the app had not begun it, and the command says
+//! whether it had, within a second or so.
+//!
 //! Exit codes: 0 when the app answered and what it was asked to check holds, 1 when it refused
-//! or the check does not hold, 2 when the line is wrong or asks for what one command cannot do.
+//! or the check does not hold, 2 when the line is wrong or asks for what one command cannot do, 130
+//! when it was interrupted.
 
 mod answer;
 mod command;
@@ -42,7 +46,7 @@ use serde_json::{Value, json};
 use crate::agent::drive_session::{self, Ended, Session, Traced};
 use crate::agent::{Credentials, run};
 use crate::error::{CliError, CliResult};
-use crate::ui;
+use crate::{interrupt, ui};
 use command::{Call, Task};
 use flui_driver::rows::{Arguments, Row, qualify_refusal};
 use trace::Kept;
@@ -59,7 +63,7 @@ const CONNECT_WAIT: Duration = Duration::from_secs(10);
 /// [`CliError::Unsupported`] for a call one command cannot make; [`CliError::Missing`] when no
 /// app answers; [`CliError::Refused`] when the app refuses the call, or answers a check that
 /// does not hold, when another session drives the app, and when it goes before the session is
-/// closed.
+/// closed; [`CliError::Interrupted`] when Ctrl-C withdrew the call.
 pub(crate) fn execute(args: DriveArgs) -> CliResult<()> {
     let session = args.session.as_deref();
     match args.task {
@@ -85,9 +89,14 @@ fn make(call: Call, session: Option<&Path>) -> CliResult<()> {
         None
     };
     let arguments = admit(row, params, live.is_some())?;
-    let (answer, run) = if row.method().served_by == ServedBy::Supervisor {
+    // Ctrl-C ends a command that has asked nothing yet, and withdraws what one asked.
+    let made = if row.method().served_by == ServedBy::Supervisor {
         let params = params_for(row, &arguments, None)?;
-        (ask_the_run(session, row, params)?, None)
+        let interrupt = interrupt::for_calls();
+        run::connect(session, interrupt)
+            .and_then(|mut run| run::call(&mut run, row.name, params, interrupt))
+            .map(|answer| (answer, None, None))
+            .map_err(|error| refused_by_the_run(row, *error))
     } else {
         let mut driver = match live {
             Some(live) => live
@@ -101,23 +110,33 @@ fn make(call: Call, session: Option<&Path>) -> CliResult<()> {
             let window = only_window(&mut driver, row)?;
             row.name_window(&mut params, Some(&window));
         }
-        let (answer, image) = driver
-            .call_with_payload(row.name, params)
-            .map_err(|error| refused_in(row, error, &driver))?;
+        driver
+            .interruptible(interrupt::for_calls(), |driver| {
+                driver.call_with_payload(row.name, params)
+            })
+            .map(|(answer, image)| (answer, image, run))
+            .map_err(|error| refused_in(row, error, &driver))
+    };
+    interrupt::ends_a_writer();
+    let told = made.and_then(|(answer, image, run)| {
         if let Some(file) = &output {
             write_image(file, &answer, image).map_err(|why| {
                 let error = ErrorObject::new(ErrorCode::Platform, why.clone());
                 refused(row, &error, why)
             })?;
         }
-        (answer, run)
-    };
-    let unmet = answer::unmet(row.name, &answer);
-    answer::print(row, answer, run, output.as_deref())?;
-    match unmet {
-        Some(why) => Err(CliError::Refused(why)),
-        None => Ok(()),
+        let unmet = answer::unmet(row.name, &answer);
+        answer::print(row, answer, run, output.as_deref())?;
+        unmet.map_or(Ok(()), |why| Err(CliError::Refused(why)))
+    });
+    if !interrupt::is_set() {
+        return told;
     }
+    if let Err(why) = told {
+        // Whether the call ran is what an interrupted person has to know.
+        let _ = ui::warning(&why);
+    }
+    Err(CliError::Interrupted)
 }
 
 /// Whether a drive session makes calls of `row`: not of one the run serves, which answers while the
@@ -131,7 +150,7 @@ fn goes_through_a_session(row: &Row) -> bool {
 /// Runs a drive session until it is closed or interrupted, or its app goes, and keeps a trace of it
 /// as `kept` asks.
 fn keep_session(session: Option<&Path>, kept: &Kept) -> CliResult<()> {
-    let stop = crate::interrupt::listen();
+    let stop = interrupt::listen();
     let held = Session::start(session, kept.options(), connect_to_drive)?;
     let app = held.app().unwrap_or("the app").to_owned();
     ui::emit("drive.session", &json!({ "state": "started", "app": app }));
@@ -194,8 +213,11 @@ fn app(session: Option<&Path>) -> CliResult<Credentials> {
 
 /// The driver's seat of `app`.
 fn connect_to_drive(app: &Credentials) -> CliResult<Driver> {
-    app.connect(ClientRole::Driver, CONNECT_WAIT)
+    app.connect_until(ClientRole::Driver, CONNECT_WAIT, interrupt::for_calls())
         .map_err(|error| {
+            if interrupt::is_set() {
+                return CliError::Interrupted;
+            }
             unreachable_app(&error).unwrap_or_else(|| CliError::Refused(error.to_string()))
         })
 }
@@ -299,17 +321,15 @@ fn unreachable_app(error: &Error) -> Option<CliError> {
     })
 }
 
-/// Makes a call the run serves, at the run endpoint its session file names.
-fn ask_the_run(session: Option<&Path>, row: &Row, params: Value) -> CliResult<Value> {
-    run::call(session, row.name, params).map_err(|error| {
-        report(row, &error);
-        // No run took it; one that may have is an app whose state has to be read.
-        if error.code == ErrorCode::Gone && error.effect.is_none() {
-            CliError::Missing(error.message)
-        } else {
-            CliError::Refused(error.message)
-        }
-    })
+/// The error for a call the run refused, or that found no run.
+fn refused_by_the_run(row: &Row, error: ErrorObject) -> CliError {
+    report(row, &error);
+    // No run took it; one that may have is an app whose state has to be read.
+    if error.code == ErrorCode::Gone && error.effect.is_none() {
+        CliError::Missing(error.message)
+    } else {
+        CliError::Refused(error.message)
+    }
 }
 
 /// The app's window, for a call of `row` that names none.

@@ -6,10 +6,12 @@
 //! app for each element and serves it as an `NSAccessibilityElement` (`AXPMacPlatformElement`, as
 //! `idb`'s class dump of the framework shows), so a client of the public `AXUIElement` API reads
 //! the iOS app's elements as the children of a group in the window that is the device's screen,
-//! framed in the Mac's global points, and presses them with `AXPress`. `idb` reads the same
-//! translation through the framework itself; the lane reads only what the public API serves.
-//! Apple documents none of it: what the bridge serves is measured by others and pinned by no run
-//! of this lane yet (`docs/gaps.md`).
+//! framed in the Mac's points, and presses them with `AXPress`. `idb` reads the same translation
+//! through the framework itself; the lane reads only what the public API serves. Apple documents
+//! none of it: what DeviceHub serves (Xcode 27.1) is recorded in `tests/ios/` through this
+//! module's own reader, and Simulator.app's is not (`docs/gaps.md`). DeviceHub frames the screen
+//! and the app's elements outside its window, so only their places relative to the screen's
+//! group are read.
 //!
 //! [`HostAccessibility`] is that read, kept apart so the lane is held against a scripted Simulator
 //! (`testing::ScriptedSimulatorScreen`) on every host; `MacAccessibility` is the Mac's, on macOS.
@@ -28,6 +30,8 @@ use flui_protocol::geometry::LogicalSize;
 
 #[cfg(target_os = "macos")]
 pub use self::mac::MacAccessibility;
+#[cfg(all(target_os = "macos", feature = "testing"))]
+pub(crate) use self::mac::record_windows;
 use super::device::{Simulator, Udid};
 use crate::error::{Error, Result};
 use crate::lane::ax;
@@ -255,8 +259,10 @@ pub enum WindowIdentity {
 /// so a run glued to the text around it (`SimDevice<UUID>`, `<UUID>abc`) never reads as naming
 /// none. A text longer than [`IDENTITY_TEXT_LIMIT`] UTF-16 units is not read at all and names
 /// something else, so a window that answers one is taken only when another of its texts names
-/// `udid`, and never on a text read in part. Every host's window goes through here. No run has
-/// shown which attribute, if any, carries a UDID, or in what form.
+/// `udid`, and never on a text read in part. Every host's window goes through here. DeviceHub's
+/// window names none (Xcode 27.1: its `AXIdentifier` is
+/// `com.apple.dt.DeviceKit.DeviceManagementWindow-AppWindow-1`, its `AXDocument` absent; the
+/// recordings in `tests/ios/`), and Simulator.app's is not recorded.
 #[must_use]
 pub fn window_identity(udid: &Udid, attributes: &[Option<String>]) -> WindowIdentity {
     let mut names_other = false;

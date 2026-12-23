@@ -42,7 +42,7 @@ use flui_protocol::{
     method::ServedBy, session::ClientRole, session::Empty, session::Holds, session::WindowHolds,
     tree::WindowId, window::Windows,
 };
-use flui_view::dev_agent::{AgentAnswer, AgentWindow, WindowLease};
+use flui_view::dev_agent::{AgentAnswer, AgentWindow, QueuedCall, WindowLease, Withdrawal};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -127,7 +127,7 @@ pub(super) struct Running {
     pub(super) id: RequestId,
     pub(super) method: &'static MethodRow,
     pub(super) started: Instant,
-    /// When it answers `timeout`; `None` waits without a deadline.
+    /// When it is withdrawn; `None` waits without a deadline.
     pub(super) deadline: Option<Instant>,
     /// The window it was asked of: every line that window's lease stream holds when the answer
     /// comes goes out before the answer, so a recording's `end` row precedes the answer to the
@@ -135,7 +135,23 @@ pub(super) struct Running {
     pub(super) window: Option<WindowId>,
     /// Whether the call may be sent again when its answer does not arrive ([`Method::repeats`]).
     repeats: bool,
+    /// Whether its client withdrew it.
+    is_cancelled: bool,
     work: Work,
+    /// What it left queued with the windows' owner when it was withdrawn.
+    pub(super) left: Withdrawn,
+}
+
+/// The calls of a withdrawn request that wait in the inbox of the windows' owner.
+#[derive(Default)]
+pub(super) struct Withdrawn(Vec<QueuedCall>);
+
+impl Withdrawn {
+    /// Whether the owner has yet to pass over one of them. The request keeps its place in the
+    /// conversation until then, so a client that asks and withdraws in a loop fills no inbox.
+    pub(super) fn is_queued(&self) -> bool {
+        self.0.iter().any(QueuedCall::is_queued)
+    }
 }
 
 enum Work {
@@ -148,9 +164,29 @@ enum Work {
     Holds(HoldsAsked),
 }
 
+/// Why a conversation waits for a request's answer no longer.
+#[derive(Clone, Copy)]
+enum Why {
+    /// Its budget ran out.
+    OutOfTime,
+    /// Its client withdrew it.
+    Cancelled,
+}
+
 impl Running {
-    /// Its answer, once the owner gave it or the deadline passed; `None` while it waits, with
-    /// `waker` registered to be woken when the owner answers.
+    /// Its client waits for it no longer: the next poll withdraws it, unless its answer has come.
+    pub(super) fn cancel(&mut self) {
+        self.is_cancelled = true;
+    }
+
+    /// Whether its client withdrew it.
+    pub(super) const fn is_cancelled(&self) -> bool {
+        self.is_cancelled
+    }
+
+    /// Its answer, once the owner gave it, or its withdrawal's, once its client withdrew it or its
+    /// deadline passed; `None` while it waits, with `waker` registered to be woken when the owner
+    /// answers.
     pub(super) fn poll(
         &mut self,
         leases: &mut Leases,
@@ -158,8 +194,17 @@ impl Running {
         now: Instant,
         waker: &Waker,
     ) -> Option<Result<Answered, ErrorObject>> {
+        let why = if self.is_cancelled {
+            Some(Why::Cancelled)
+        } else if self.deadline.is_some_and(|deadline| now >= deadline) {
+            Some(Why::OutOfTime)
+        } else {
+            None
+        };
         let answered = match &mut self.work {
             Work::Done(outcome) => outcome.take(),
+            // Its lease may have come meanwhile: nothing is sent that nobody waits for.
+            Work::Window(answer) if why.is_some() && !answer.is_sent() => None,
             Work::Window(answer) => answer.poll(leases, payloads, waker),
             Work::Holds(asked) => asked
                 .poll(leases, waker)
@@ -168,52 +213,77 @@ impl Running {
         if answered.is_some() {
             return answered;
         }
-        if self.deadline.is_some_and(|deadline| now >= deadline) {
-            let sent = match &self.work {
-                // A read: the asks it sent are let go with it, and a lease it waited on stays
-                // the conversation's.
-                Work::Done(_) | Work::Holds(_) => true,
-                Work::Window(answer) => answer.is_sent(),
-            };
-            if !sent && let Some(window) = self.window {
-                // The open it waited on is let go with it: a refusal meant for this request is
-                // never handed to the next, which asks for the lease again.
-                leases.forget_opening(window);
+        let why = why?;
+        let was_taken = self.withdraw(leases);
+        Some(Err(let_go(why, was_taken, self.repeats)))
+    }
+
+    /// Withdraws what it asked of the windows; whether an owner had taken any of it.
+    pub(super) fn withdraw(&mut self, leases: &mut Leases) -> bool {
+        match std::mem::replace(&mut self.work, Work::Done(None)) {
+            Work::Done(_) => false,
+            // A lease it waited on stays the conversation's.
+            Work::Holds(asked) => {
+                let mut was_taken = !asked.answered.is_empty();
+                for ask in asked.asked.into_values() {
+                    match ask.withdraw() {
+                        Withdrawal::Taken => was_taken = true,
+                        Withdrawal::Unrun(queued) => self.left.0.push(queued),
+                    }
+                }
+                was_taken
             }
-            // Dropping the work drops its answers: the owner forgets a request it holds.
-            self.work = Work::Done(None);
-            return Some(Err(timed_out(sent, self.repeats)));
+            Work::Window(answer) => match answer.withdraw() {
+                Some(Withdrawal::Taken) => true,
+                Some(Withdrawal::Unrun(queued)) => {
+                    self.left.0.push(queued);
+                    false
+                }
+                // The lease it waited on is withdrawn with it: a refusal meant for this request is
+                // never handed to the next, which asks for the lease again.
+                None => {
+                    let opening = self
+                        .window
+                        .and_then(|window| leases.withdraw_opening(window));
+                    self.left.0.extend(opening);
+                    false
+                }
+            },
         }
-        None
     }
 }
 
-/// What a timeout answers (ADR-0421 §4). A request still waiting for its window's lease was never
-/// sent: it is not run, and is retried `soon`. One sent is still queued and runs at the owner's
-/// next drain: a call that [repeats](Method::repeats) is retried `soon`, and any other answers the
-/// `may_have_run` effect with retry `never`, so a start is not made twice and a stop's report is
-/// not lost to a repeat that finds nothing to stop.
+/// What a request that was withdrawn answers (ADR-0421 §4). One its window had not taken never
+/// runs, whatever it asks, and is retried `soon`. Of those the window had taken, a call that
+/// [repeats](Method::repeats) is retried `soon`, and any other answers the `may_have_run` effect
+/// with retry `never`, so a start is not made twice and a stop's report is not lost to a repeat
+/// that finds nothing to stop.
 ///
 /// A build status repeats: the window keeps only the last report it took for the lease
 /// (`overlay.show_build_status` sets it), and the conversation runs its requests in order, so the
 /// resend cannot put an older report over a newer one the client sends after it.
-fn timed_out(sent: bool, repeats: bool) -> ErrorObject {
-    if !sent {
-        ErrorObject::new(
-            ErrorCode::Timeout,
-            "the window did not open the connection's lease in time; the request was not sent",
-        )
-        .retry(Retry::Soon)
-    } else if !repeats {
-        ErrorObject::new(
-            ErrorCode::Timeout,
-            "the window did not answer in time; the request is still queued",
-        )
-        .retry(Retry::Never)
-        .effect(Effect::new(EffectKind::MayHaveRun))
+fn let_go(why: Why, was_taken: bool, repeats: bool) -> ErrorObject {
+    let message = match (why, was_taken) {
+        (Why::OutOfTime, false) => {
+            "the window did not take the request in time; it was withdrawn and never runs"
+        }
+        (Why::OutOfTime, true) => "the window did not answer in time",
+        (Why::Cancelled, false) => "withdrawn before the window took it; it never runs",
+        (Why::Cancelled, true) => "withdrawn after the window took it",
+    };
+    let error = ErrorObject::new(ErrorCode::Timeout, message);
+    if was_taken && !repeats {
+        error
+            .retry(Retry::Never)
+            .effect(Effect::new(EffectKind::MayHaveRun))
     } else {
-        ErrorObject::new(ErrorCode::Timeout, "the window did not answer in time").retry(Retry::Soon)
+        error.retry(Retry::Soon)
     }
+}
+
+/// The answer to a request its client withdrew before its turn came.
+pub(super) fn never_started() -> ErrorObject {
+    let_go(Why::Cancelled, false, true)
 }
 
 /// Start `admitted` at `now`, for a conversation admitted as `role`.
@@ -269,7 +339,9 @@ pub(super) fn start(
         deadline,
         window: routed.window,
         repeats: routed.repeats,
+        is_cancelled: false,
         work: routed.work,
+        left: Withdrawn::default(),
     }
 }
 
@@ -396,6 +468,9 @@ trait WindowAnswer: Send {
     /// Whether the call went to the window: false while it waits for the lease.
     fn is_sent(&self) -> bool;
 
+    /// Withdraws the call; `None` when it was still waiting for the lease, and was never sent.
+    fn withdraw(self: Box<Self>) -> Option<Withdrawal>;
+
     /// The answer once the owner gave it, registering `waker` while it has not.
     fn poll(
         &mut self,
@@ -424,6 +499,10 @@ where
 {
     fn is_sent(&self) -> bool {
         self.answer.is_some()
+    }
+
+    fn withdraw(self: Box<Self>) -> Option<Withdrawal> {
+        self.answer.map(AgentAnswer::withdraw)
     }
 
     fn poll(
@@ -790,11 +869,18 @@ impl Leases {
         }
     }
 
-    /// Let go of the lease asked for on `window` while it is not delivered: its asker went, and
-    /// the owner takes back a lease nobody holds.
-    fn forget_opening(&mut self, window: WindowId) {
-        if matches!(self.0.get(&window), Some(Slot::Opening(_))) {
-            self.0.remove(&window);
+    /// Withdraw the ask for the lease on `window` while it is not delivered: the owner takes back
+    /// a lease nobody holds. What it still has in the owner's inbox.
+    fn withdraw_opening(&mut self, window: WindowId) -> Option<QueuedCall> {
+        match self.0.remove(&window)? {
+            Slot::Opening(answer) => match answer.withdraw() {
+                Withdrawal::Unrun(queued) => Some(queued),
+                Withdrawal::Taken => None,
+            },
+            open @ Slot::Open(_) => {
+                self.0.insert(window, open);
+                None
+            }
         }
     }
 

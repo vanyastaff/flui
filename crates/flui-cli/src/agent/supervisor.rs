@@ -10,8 +10,8 @@
 //! Each reload goes to the run's loop as a [`ReloadRequest`] ([`RunEndpoint::next_request`]). It is
 //! answered with the report the loop writes for it, or `shutting_down` when it was dropped
 //! unanswered: the run ended before the loop took it, or the step that took it failed, which says
-//! `may_have_run`. A client that goes while its reload runs leaves the reload to run; only the
-//! answer is lost.
+//! `may_have_run`. A reload whose client withdrew it, or went, before the loop took it is not made;
+//! one that runs goes on, and only the answer is lost.
 //!
 //! `app.process` is answered at once, to any client, from the [`AppProcesses`] the run's loop,
 //! the thread that watches the app exit and the app's forwarders keep; an endpoint started without
@@ -80,9 +80,8 @@ impl RunEndpoint {
         greeting_wait: Duration,
     ) -> CliResult<Self> {
         let epoch = Epoch::try_new(getrandom::u32).context("could not name this run")?;
-        // One reload waits for each client, and the loop holds at most this many untaken: a reload
-        // whose client went still runs and counts until the loop takes it, and one past them is
-        // refused `busy`.
+        // One reload waits for each client, and the loop holds at most this many untaken: one that its
+        // client withdrew counts until the loop looks, and one past them is refused `busy`.
         let (handed, requests) = mpsc::sync_channel(MAX_CLIENTS);
         let run = Run {
             epoch,
@@ -98,12 +97,15 @@ impl RunEndpoint {
         self.served.address()
     }
 
-    /// The next reload a client asked for, without waiting. It is made whether or not that client
-    /// still waits for its report.
+    /// The next reload a client asked for, without waiting, past those whose clients withdrew them or
+    /// went. Once taken it is made whether or not its client still waits for the report.
     pub(crate) fn next_request(&self) -> Option<ReloadRequest> {
-        let request = self.requests.try_recv().ok()?;
-        let _ = request.answer.begin();
-        Some(request)
+        loop {
+            let request = self.requests.try_recv().ok()?;
+            if request.answer.begin() {
+                return Some(request);
+            }
+        }
     }
 }
 
@@ -198,7 +200,7 @@ impl Run {
         } else {
             read::<AppReload>(params)?
         };
-        let (answer, awaited) = handed_on("the run ended before the reload did");
+        let (answer, awaited) = handed_on("the run ended before the reload did", false);
         let handing = ReloadRequest {
             at_least: params.at_least,
             answer,
@@ -740,8 +742,47 @@ mod tests {
         );
     }
 
-    /// A reload whose client went still waits for the loop and counts: once the loop holds as
-    /// many as it takes, the next is refused `busy` without reaching it.
+    /// A reload whose client withdrew it, or went, before the loop took it is not made. One the loop had
+    /// taken goes on, and its client is told within a moment that it may have run.
+    #[test]
+    fn a_reload_nobody_waits_for_is_made_only_when_the_loop_had_taken_it() {
+        let (endpoint, _) = serving();
+        let (gone, _) = greeted(&endpoint, "driver");
+        let (stream, _) = greeted(&endpoint, "driver");
+        writeln!(&gone, r#"{{"id":1,"method":"app.reload"}}"#).unwrap();
+        drop(gone);
+        let mut writer = &stream;
+        writeln!(writer, r#"{{"id":2,"method":"app.reload"}}"#).unwrap();
+        writeln!(writer, r#"{{"cancel":2}}"#).unwrap();
+        let told = read_line(&stream);
+        assert_eq!(
+            (&told["id"], &told["error"]["code"]),
+            (&json!(2), &json!("timeout"))
+        );
+        assert!(told["error"]["effect"].is_null(), "it is not made: {told}");
+        // Answered in a turn of the endpoint that read the end of the first client before.
+        writeln!(writer, r#"{{"id":"later","method":"app.process"}}"#).unwrap();
+        assert_eq!(read_line(&stream)["id"], "later");
+
+        writeln!(
+            writer,
+            r#"{{"id":3,"method":"app.reload","params":{{"at_least":"restart"}}}}"#
+        )
+        .unwrap();
+        let taken = taken(&endpoint);
+        assert_eq!(
+            taken.at_least(),
+            Some(ReloadTier::Restart),
+            "the third alone"
+        );
+        writeln!(writer, r#"{{"cancel":3}}"#).unwrap();
+        let told = read_line(&stream);
+        assert_eq!(told["error"]["effect"]["kind"], "may_have_run", "{told}");
+        assert!(endpoint.next_request().is_none());
+    }
+
+    /// A reload whose client went counts until the loop looks: once the loop holds as many as it takes,
+    /// the next is refused `busy` without reaching it.
     #[test]
     fn the_loop_holds_a_bounded_number_of_reloads() {
         let (endpoint, _) = serving();
@@ -757,12 +798,9 @@ mod tests {
         assert_eq!(busy["id"], "past", "{busy}");
         assert_eq!(busy["error"]["code"], "busy", "{busy}");
         assert_eq!(busy["error"]["retry"], "soon", "{busy}");
-        for _ in 0..super::MAX_CLIENTS {
-            drop(taken(&endpoint));
-        }
         assert!(
             endpoint.next_request().is_none(),
-            "the refused one never reached the loop"
+            "nobody waits for the others, and the refused one never reached the loop"
         );
     }
 }

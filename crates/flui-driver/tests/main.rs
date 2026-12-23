@@ -30,11 +30,14 @@ mod gesture_conformance;
 mod input_method_recording;
 #[cfg(target_os = "linux")]
 mod input_methods;
+#[cfg(any(unix, windows))]
+mod interrupt;
 #[cfg(unix)]
 mod ios_simulator;
 #[cfg(unix)]
 mod ios_simulator_host;
 mod ios_simulator_lane;
+mod ios_simulator_recorded;
 mod ios_simulator_tree;
 #[cfg(any(unix, windows))]
 mod launch;

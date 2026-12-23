@@ -879,7 +879,7 @@ fn a_client_leaving_mid_request_does_not_stall_the_next() {
     });
 }
 
-fn an_unanswered_request_times_out_and_a_timed_out_act_still_runs() {
+fn an_unanswered_request_times_out_and_never_runs() {
     let address = Address::new();
     let launch = address.launch().with_limits(Limits {
         reply_timeout: Duration::from_millis(200),
@@ -888,7 +888,6 @@ fn an_unanswered_request_times_out_and_a_timed_out_act_still_runs() {
     let (agent, _, _) = driver_agent(launch);
     let mut owner = Owner::new(agent);
     let at = address.address;
-    let presses = Arc::clone(&owner.presses);
     owner.drive(move |owner| {
         let mut client = Client::hello(&at);
         let window = client.only_window();
@@ -896,22 +895,18 @@ fn an_unanswered_request_times_out_and_a_timed_out_act_still_runs() {
 
         owner.ask(Command::Pause);
         let act = client.tap(&button);
-        assert_eq!(act["error"]["code"], "timeout", "{act}");
-        assert_eq!(act["error"]["effect"]["kind"], "may_have_run", "{act}");
-        assert_eq!(act["error"]["retry"], "never", "{act}");
         let read = client.call("window.snapshot", json!({ "window": window }));
-        assert_eq!(read["error"]["code"], "timeout", "{read}");
-        assert_eq!(read["error"]["retry"], "soon", "{read}");
-        assert_eq!(presses.load(Ordering::SeqCst), 0, "nothing ran unpumped");
+        for answer in [act, read] {
+            assert_eq!(answer["error"]["code"], "timeout", "{answer}");
+            assert_eq!(answer["error"]["effect"], Value::Null, "{answer}");
+            assert_eq!(answer["error"]["retry"], "soon", "{answer}");
+        }
 
         owner.ask(Command::Resume);
-        client.wait_for_count(&window, 1);
+        // Answered at a turn that came past the tap.
+        client.button(&window);
     });
-    assert_eq!(
-        owner.presses(),
-        1,
-        "the timed-out action ran at the next drain, once"
-    );
+    assert_eq!(owner.presses(), 0, "the act nobody waited for never ran");
 }
 
 fn a_full_queue_answers_busy_and_keeps_what_it_took() {
@@ -1708,8 +1703,8 @@ fn the_driver_agent_contains_every_failure() {
             a_client_leaving_mid_request_does_not_stall_the_next,
         ),
         (
-            "an_unanswered_request_times_out_and_a_timed_out_act_still_runs",
-            an_unanswered_request_times_out_and_a_timed_out_act_still_runs,
+            "an_unanswered_request_times_out_and_never_runs",
+            an_unanswered_request_times_out_and_never_runs,
         ),
         (
             "a_full_queue_answers_busy_and_keeps_what_it_took",

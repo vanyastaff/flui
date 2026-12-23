@@ -4,7 +4,9 @@
 //! The conversation is the app's (ADR-0238 §2): a [`Greeting`] with the endpoint's token, a hello,
 //! then requests, each checked to name this run. One thread serves every client, polling. What the
 //! endpoint answers is its [`Answers`]: at once, or later, by whoever it handed the call to. A
-//! client that goes leaves a call already taken to run; only the answer is lost.
+//! client may withdraw its call (`cancel`, ADR-0421 §4), and one that goes withdraws it too: a call
+//! whose turn has not come is never made, and whoever makes one that was begun is told that nobody
+//! waits for it ([`Answering::interrupt`]).
 
 use std::collections::BTreeMap;
 use std::io::{self, Read as _};
@@ -14,9 +16,10 @@ use std::sync::{Arc, OnceLock};
 use std::thread::{self, JoinHandle, Thread};
 use std::time::{Duration, Instant};
 
+use flui_driver::Interrupt;
 use flui_protocol::act::{Effect, EffectKind};
 use flui_protocol::endpoint::PolledStream;
-use flui_protocol::envelope::{Greeting, Request, RequestId, ServerLine, Unread};
+use flui_protocol::envelope::{ClientLine, Greeting, RequestId, ServerLine, Unread};
 use flui_protocol::error::{ErrorCode, ErrorObject, Retry};
 use flui_protocol::framing::{Frame, LineReader, MAX_LINE};
 use flui_protocol::launch::same_token;
@@ -50,6 +53,10 @@ const MAX_ACCEPTS_PER_TURN: usize = MAX_CLIENTS * 2;
 
 /// How long a client may take to send its hello before it is closed.
 pub(super) const GREETING_WAIT: Duration = Duration::from_secs(10);
+
+/// How long a call that was withdrawn once it was begun may take to be answered by whoever makes it:
+/// less than the client that withdrew it waits.
+const WITHDRAWN_WAIT: Duration = Duration::from_millis(500);
 
 /// How long an endpoint, once dropped, keeps writing the answers it owes.
 pub(super) const FLUSH_WAIT: Duration = Duration::from_secs(1);
@@ -150,44 +157,93 @@ pub(super) fn busy(why: &str) -> ErrorObject {
 enum Turn {
     /// Whoever it was handed to makes it.
     Begun,
-    /// Nobody waits for it: its client went, or the endpoint ended before its turn.
+    /// Nobody waits for it: its client withdrew it or went, or the endpoint ended before its turn.
     LetGo,
+}
+
+/// A call on its way to whoever makes it.
+#[derive(Debug, Default)]
+struct Handed {
+    turn: OnceLock<Turn>,
+    /// Raised once nobody waits for a call that was begun.
+    interrupt: Interrupt,
 }
 
 /// A call that is answered later. Dropped, its client is one that went.
 #[derive(Debug)]
 pub(super) struct Awaited {
     answer: Receiver<Answer>,
-    /// What the client is told when the call is let go unanswered.
-    unanswered: &'static str,
-    turn: Arc<OnceLock<Turn>>,
+    /// What the client is told of a call that is not answered before the endpoint ends.
+    at_the_end: &'static str,
+    /// Whether the call does the same twice, so one that may have run is asked again.
+    repeats: bool,
+    handed: Arc<Handed>,
+    /// When its client withdrew it.
+    withdrawn: Option<Instant>,
 }
 
 impl Awaited {
-    /// The answer, once there is one. A call that is let go unanswered has one, and so has a call
-    /// whose turn has not come when the endpoint `is_ending`.
-    fn answer(&self, is_ending: bool) -> Option<Answer> {
+    /// The answer, once there is one: a call that is let go unanswered has one, and so has one that its
+    /// client withdrew and that whoever makes it does not answer in a moment.
+    fn answer(&self) -> Option<Answer> {
+        let is_over = self
+            .withdrawn
+            .is_some_and(|since| since.elapsed() >= WITHDRAWN_WAIT);
         match self.answer.try_recv() {
-            Ok(answer) => return Some(answer),
-            Err(TryRecvError::Empty) if !(is_ending && self.let_go()) => return None,
-            Err(TryRecvError::Empty | TryRecvError::Disconnected) => {}
+            Ok(answer) => Some(answer),
+            Err(TryRecvError::Empty) if !is_over && !self.is(Turn::LetGo) => None,
+            Err(TryRecvError::Empty | TryRecvError::Disconnected) => Some(self.unanswered().into()),
         }
-        let mut error = ErrorObject::new(ErrorCode::ShuttingDown, self.unanswered);
-        if self.turn.get() == Some(&Turn::Begun) {
-            error = error.effect(Effect::new(EffectKind::MayHaveRun));
-        }
-        Some(error.into())
     }
 
-    /// Whether the call is one that will not be made, now or before.
-    fn let_go(&self) -> bool {
-        *self.turn.get_or_init(|| Turn::LetGo) == Turn::LetGo
+    /// What the client is told of a call that nobody answered.
+    fn unanswered(&self) -> ErrorObject {
+        // What it may have changed, asking it again would change once more.
+        let may_have_run = self.is(Turn::Begun) && !self.repeats;
+        let error = if self.withdrawn.is_none() {
+            ErrorObject::new(ErrorCode::ShuttingDown, self.at_the_end)
+        } else {
+            let why = if self.is(Turn::Begun) {
+                "withdrawn after its turn came"
+            } else {
+                "withdrawn before its turn came; it is not made"
+            };
+            let retry = if may_have_run {
+                Retry::Never
+            } else {
+                Retry::Soon
+            };
+            ErrorObject::new(ErrorCode::Timeout, why).retry(retry)
+        };
+        if may_have_run {
+            error.effect(Effect::new(EffectKind::MayHaveRun))
+        } else {
+            error
+        }
+    }
+
+    fn is(&self, turn: Turn) -> bool {
+        self.handed.turn.get() == Some(&turn)
+    }
+
+    /// Withdraws the call: its client waits only to hear whether it was made.
+    fn withdraw(&mut self) {
+        self.withdrawn.get_or_insert_with(Instant::now);
+        self.stop_waiting();
+    }
+
+    /// Lets the call go, or tells whoever makes it that nobody waits for it.
+    fn stop_waiting(&self) {
+        match self.handed.turn.get_or_init(|| Turn::LetGo) {
+            Turn::Begun => self.handed.interrupt.raise(),
+            Turn::LetGo => {}
+        }
     }
 }
 
 impl Drop for Awaited {
     fn drop(&mut self) {
-        self.let_go();
+        self.stop_waiting();
     }
 }
 
@@ -196,41 +252,48 @@ impl Drop for Awaited {
 #[derive(Debug)]
 pub(super) struct Answering {
     answer: Sender<Answer>,
-    turn: Arc<OnceLock<Turn>>,
+    handed: Arc<Handed>,
     /// The endpoint's, which waits for the answer among its clients.
     endpoint: Thread,
 }
 
-/// A call to hand on, answered `shutting_down` with `unanswered` when it is let go. Called on the
-/// endpoint's thread.
-pub(super) fn handed_on(unanswered: &'static str) -> (Answering, Awaited) {
+/// A call to hand on, which does the same twice where it `repeats`, answered `shutting_down` with
+/// `at_the_end` when the endpoint ends first. Called on the endpoint's thread.
+pub(super) fn handed_on(at_the_end: &'static str, repeats: bool) -> (Answering, Awaited) {
     let (answer, answered) = mpsc::channel();
-    let turn = Arc::new(OnceLock::new());
+    let handed = Arc::new(Handed::default());
     (
         Answering {
             answer,
-            turn: Arc::clone(&turn),
+            handed: Arc::clone(&handed),
             endpoint: thread::current(),
         },
         Awaited {
             answer: answered,
-            unanswered,
-            turn,
+            at_the_end,
+            repeats,
+            handed,
+            withdrawn: None,
         },
     )
 }
 
 impl Answering {
-    /// Whether the call is still to be made: false once its client went.
+    /// Whether the call is still to be made: false once its client withdrew it, or went.
     pub(super) fn is_awaited(&self) -> bool {
-        self.turn.get() != Some(&Turn::LetGo)
+        self.handed.turn.get() != Some(&Turn::LetGo)
     }
 
-    /// Takes the call to be made. `false` when nobody waits for it any more: its client went, or
-    /// was told that it was not made.
+    /// Takes the call to be made. `false` when nobody waits for it any more: its client went, withdrew
+    /// it, or was told that it was not made.
     #[must_use]
     pub(super) fn begin(&self) -> bool {
-        *self.turn.get_or_init(|| Turn::Begun) == Turn::Begun
+        *self.handed.turn.get_or_init(|| Turn::Begun) == Turn::Begun
+    }
+
+    /// Raised once nobody waits for the call any more, though it was begun.
+    pub(super) fn interrupt(&self) -> &Interrupt {
+        &self.handed.interrupt
     }
 
     /// Answers the call. A client that went meanwhile left nobody to tell.
@@ -380,9 +443,9 @@ impl<A: Answers> Turns<A> {
             self.pause();
         }
         // What is owed is answered. A call whose turn has not come is let go, so its client reads
-        // `shutting_down` now and it is never made; one that was begun has until the end of the wait
-        // to be answered. A request a client sent before the end that no turn has read yet reads the
-        // same, its connection still waiting to be accepted included.
+        // `shutting_down` now and it is never made; whoever makes one that was begun is told to stop,
+        // and has until the end of the wait to answer it. A request a client sent before the end that
+        // no turn has read yet reads the same, its connection still waiting to be accepted included.
         self.admission.is_ending = true;
         self.accept(listener);
         let until = Instant::now() + FLUSH_WAIT;
@@ -482,8 +545,13 @@ impl Client {
                 return false;
             }
         }
+        if admission.is_ending
+            && let Some((_, awaited)) = &self.waiting
+        {
+            awaited.stop_waiting();
+        }
         if let Some((request, awaited)) = &self.waiting
-            && let Some(answer) = awaited.answer(admission.is_ending)
+            && let Some(answer) = awaited.answer()
         {
             let request = request.clone();
             self.has_moved = true;
@@ -505,7 +573,7 @@ impl Client {
         let mut chunk = [0_u8; 4 << 10];
         loop {
             match (&self.stream).read(&mut chunk) {
-                // A call already handed on still runs; only its answer has nobody to read it.
+                // Dropped, the client withdraws the call it waited for.
                 Ok(0) => return false,
                 Ok(read) => {
                     self.has_moved = true;
@@ -556,10 +624,22 @@ impl Client {
     }
 
     fn hear(&mut self, line: &[u8], role: ClientRole, answers: &mut impl Answers) {
-        let Ok(request) = serde_json::from_slice::<Request<Value>>(line) else {
-            let unread = serde_json::from_slice::<Unread>(line).unwrap_or_default();
-            self.send(&ServerLine::<Empty>::malformed(unread.id));
-            return;
+        let request = match serde_json::from_slice::<ClientLine<Value>>(line) {
+            Ok(ClientLine::Request(request)) => request,
+            Ok(ClientLine::Cancel(withdrawn)) => {
+                // One that names another client's call, or none, is passed over.
+                if let Some((id, awaited)) = &mut self.waiting
+                    && *id == withdrawn.cancel
+                {
+                    awaited.withdraw();
+                }
+                return;
+            }
+            Ok(_) | Err(_) => {
+                let unread = serde_json::from_slice::<Unread>(line).unwrap_or_default();
+                self.send(&ServerLine::<Empty>::malformed(unread.id));
+                return;
+            }
         };
         if let Err(stale) = request.check_run(answers.epoch()) {
             self.answer(request.id, stale.into());
@@ -624,19 +704,20 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use std::io::Read as _;
-    use std::time::Duration;
+    use std::thread;
+    use std::time::{Duration, Instant};
 
     use flui_driver::local_name;
     use flui_protocol::act::EffectKind;
     use flui_protocol::envelope::{RequestId, ServerLine};
-    use flui_protocol::error::{ErrorCode, ErrorObject};
+    use flui_protocol::error::{ErrorCode, ErrorObject, Retry};
     use flui_protocol::session::{ClientRole, Empty, Epoch, HelloReply};
     use interprocess::local_socket::Stream;
     use interprocess::local_socket::traits::{Listener as _, Stream as _};
 
     use super::{
-        Admission, Answer, Answers, Awaited, Call, Client, Phase, Service, Taken, bind, handed_on,
-        polled,
+        Admission, Answer, Answers, Awaited, Call, Client, Phase, Service, TICK, Taken,
+        WITHDRAWN_WAIT, bind, handed_on, polled,
     };
     use crate::testing::until_ready;
 
@@ -671,7 +752,7 @@ mod tests {
         let listener = bind(&address).expect("bind");
         let peer = Stream::connect(local_name(&address).expect("a name")).expect("connect");
         let served = until_ready(WAIT, "accepted client", || listener.accept()).expect("accept");
-        let (answering, awaited) = handed_on("nobody answered");
+        let (answering, awaited) = handed_on("nobody answered", false);
         let mut client = Client::greeting(
             polled(served).expect("non-blocking"),
             Silent::MOST_UNWRITTEN,
@@ -715,36 +796,71 @@ mod tests {
         );
     }
 
-    /// What the endpoint answers for a call that nobody answered.
-    fn told(awaited: &Awaited, is_ending: bool) -> Option<Box<ErrorObject>> {
-        awaited
-            .answer(is_ending)
-            .map(|answer| answer.result.expect_err("nobody answered it"))
+    /// What the client is told of a call that nobody answered; `None` while it waits.
+    fn told(awaited: &Awaited) -> Option<ErrorObject> {
+        let answer = awaited.answer()?;
+        Some(*answer.result.expect_err("nobody answered it"))
     }
 
     /// A call is made, or answered as one that was not, and never both, whichever comes first: its
-    /// turn, the endpoint's end or its client's going.
+    /// turn, or the end of anyone waiting for it. Whoever makes one is told of that end.
     #[test]
     fn a_call_that_is_let_go_is_not_made_and_one_that_is_made_is_not_let_go() {
-        let (answering, awaited) = handed_on("ended");
-        assert!(told(&awaited, false).is_none(), "its turn may still come");
-        let error = told(&awaited, true).expect("the endpoint ends");
-        assert_eq!((error.code, error.effect), (ErrorCode::ShuttingDown, None));
-        assert!(
-            !answering.begin(),
-            "its client was told that it did not run"
-        );
+        let ends: [fn(&mut Awaited); 2] = [|call| call.stop_waiting(), Awaited::withdraw];
+        for (ends, code) in ends
+            .into_iter()
+            .zip([ErrorCode::ShuttingDown, ErrorCode::Timeout])
+        {
+            let (answering, mut awaited) = handed_on("ended", false);
+            assert!(told(&awaited).is_none(), "its turn may still come");
+            ends(&mut awaited);
+            let error = told(&awaited).expect("nobody waits for it");
+            assert_eq!((error.code, error.effect), (code, None));
+            assert!(
+                !answering.begin(),
+                "its client was told that it did not run"
+            );
 
-        let (answering, awaited) = handed_on("ended");
-        assert!(answering.begin());
-        assert!(told(&awaited, true).is_none(), "its answer may still come");
-        drop(answering);
-        let error = told(&awaited, true).expect("whoever made it went");
-        let effect = error.effect.expect("it may have run");
-        assert_eq!(effect.kind, EffectKind::MayHaveRun);
+            for repeats in [false, true] {
+                let (answering, mut awaited) = handed_on("ended", repeats);
+                assert!(answering.begin());
+                assert!(!answering.interrupt().is_raised(), "it is waited for");
+                ends(&mut awaited);
+                assert!(told(&awaited).is_none(), "its answer may still come");
+                assert!(answering.interrupt().is_raised(), "whoever makes it stops");
+                drop(answering);
+                let error = told(&awaited).expect("whoever made it went");
+                let effect = error.effect.map(|effect| effect.kind);
+                let ran = (!repeats).then_some(EffectKind::MayHaveRun);
+                assert_eq!((error.code, effect), (code, ran));
+            }
+        }
 
-        let (answering, awaited) = handed_on("ended");
+        let (answering, awaited) = handed_on("ended", false);
         drop(awaited);
         assert!(!answering.begin(), "its client went");
+    }
+
+    /// Whoever makes a withdrawn call and cannot stop, as a run that rebuilds its app, does not keep
+    /// the client that withdrew it.
+    #[test]
+    fn a_withdrawn_call_is_answered_in_a_moment_though_it_goes_on() {
+        let (answering, mut awaited) = handed_on("ended", false);
+        assert!(answering.begin());
+        let since = Instant::now();
+        awaited.withdraw();
+        let error = loop {
+            if let Some(error) = told(&awaited) {
+                break error;
+            }
+            assert!(since.elapsed() < WAIT, "it is still waited for");
+            thread::sleep(TICK);
+        };
+        assert!(since.elapsed() >= WITHDRAWN_WAIT, "it had its moment");
+        assert_eq!(
+            (error.code, error.retry),
+            (ErrorCode::Timeout, Retry::Never)
+        );
+        answering.with(Answer::of(&"done"));
     }
 }

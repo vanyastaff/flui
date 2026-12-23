@@ -1497,3 +1497,38 @@ fn a_recording_whose_start_answer_was_dropped_writes_to_the_stream() {
         "{rows:?}"
     );
 }
+
+/// A recording whose start was withdrawn after the window took it writes its rows into the
+/// lease's stream and is among the lease's holds, so the client that was told the start may have
+/// run finds it and can stop it.
+///
+/// Fails if withdrawing a call the window had taken undoes it, or leaves a hold nobody names.
+#[test]
+fn a_recording_whose_start_was_withdrawn_still_writes_to_its_stream_and_is_listed() {
+    use flui_protocol::events::Event;
+    use flui_view::dev_agent::Withdrawal;
+
+    let (ui_runtime, window) = shown();
+    let at = window.id();
+    let lease = open(&ui_runtime, &window, ClientRole::Observer).expect("an observer");
+    let asked = lease
+        .call::<method::RecordingStart>(RecordParams::input(Some(at)))
+        .expect("room");
+    let _report = ui_runtime.drain_commands();
+    assert!(
+        matches!(asked.withdraw(), Withdrawal::Taken),
+        "the window took the call as it drained"
+    );
+    ui_runtime.record_preferences(
+        1,
+        std::sync::Arc::new(flui_platform::SystemPreferences::default()),
+    );
+    let _report = ui_runtime.drain_commands();
+    let recorded = std::iter::from_fn(|| lease.stream().try_next()).any(|event| {
+        matches!(event, Event::RecordingRow(row)
+            if matches!(row.row, flui_protocol::input_recording::Row::Preferences(_)))
+    });
+    assert!(recorded, "the rows are in the stream");
+    let holds = served(&ui_runtime, lease.holds().expect("room")).expect("the holds");
+    assert_eq!(holds.recordings.len(), 1, "{holds:?}");
+}

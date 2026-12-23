@@ -43,6 +43,7 @@ pub mod coordinates;
 mod driver;
 mod error;
 mod expect;
+mod interrupt;
 pub mod lane;
 mod launch;
 #[cfg(all(feature = "mcp", any(unix, windows)))]
@@ -69,6 +70,7 @@ pub use flui_protocol::input::{InputPath, InputPolicy, TypeMode};
 pub use flui_protocol::locator::{Locator, Pick, StateFilter, TextMatch};
 pub use flui_protocol::session::Isolation;
 pub use flui_protocol::wire::Role;
+pub use interrupt::Interrupt;
 pub use lane::Lane;
 pub use launch::{Artifact, Launch};
 pub use scenario::{Scenario, WindowSpec};
