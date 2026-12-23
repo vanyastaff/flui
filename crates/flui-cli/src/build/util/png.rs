@@ -145,6 +145,8 @@ pub(crate) fn header_only(width: u32, height: u32, color: u8, chunks: &[&[u8; 4]
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    use super::read;
     use super::{Header, has_transparency, header_only};
 
     /// The colour types and the `tRNS` chunk are the format's two ways to a
@@ -178,5 +180,32 @@ mod tests {
         png.extend_from_slice(b"pHYs");
         png.extend_from_slice(b"\0\0\0\0tRNS");
         assert!(!has_transparency(&png));
+    }
+
+    /// A file that ends inside its header states no size: it is no picture.
+    #[test]
+    fn a_header_cut_short_is_none() {
+        let whole = header_only(8, 8, 6, &[]);
+        assert!(Header::of(&whole).is_some());
+        for length in 0..whole.len() {
+            let cut = &whole[..length];
+            assert_eq!(Header::of(cut), None, "{length} bytes");
+            assert!(!has_transparency(cut), "{length} bytes");
+        }
+    }
+
+    /// Only a file that is not there is read as none. A path the system
+    /// cannot follow is refused with what the system says of it.
+    #[cfg(unix)]
+    #[test]
+    fn a_path_through_a_file_is_refused() {
+        let dir = tempfile::tempdir().expect("a directory");
+        assert_eq!(read(&dir.path().join("icon.png"), 1024), Ok(None));
+        std::fs::write(dir.path().join("assets"), "a file").expect("a file");
+        let through = dir.path().join("assets/icon.png");
+        let said = std::fs::metadata(&through)
+            .expect_err("a file holds no other")
+            .to_string();
+        assert_eq!(read(&through, 1024), Err(said));
     }
 }
