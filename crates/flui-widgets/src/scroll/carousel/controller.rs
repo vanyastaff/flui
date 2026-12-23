@@ -11,7 +11,7 @@ use flui_objects::{CarouselGeometry, CarouselItemFrames, CarouselLayout};
 use flui_view::{EventContext, EventOutcome};
 
 use crate::scroll::ScrollController;
-use crate::support::{ValueCallback, value_callback};
+use flui_view::handler::{ValueCallback, value_callback};
 
 /// How long [`CarouselController::animate_to_item`] takes.
 const MOVE_DURATION: Duration = Duration::from_millis(400);
@@ -179,6 +179,7 @@ impl CarouselController {
 
     /// Calls `callback` with the new active item after each change, once per change; it
     /// replaces any callback set before.
+    #[track_caller]
     pub fn on_index_changed<F, R>(&self, callback: F)
     where
         F: Fn(&mut EventContext<'_>, usize) -> R + 'static,

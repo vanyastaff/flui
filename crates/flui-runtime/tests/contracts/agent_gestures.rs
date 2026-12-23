@@ -12,6 +12,7 @@ use std::time::Duration;
 use flui_foundation::geometry::{Axis, EdgeInsets};
 use flui_foundation::sync::CrossThreadMutex;
 use flui_foundation::testing::CountingWaker;
+use flui_foundation::trail::Trail;
 use flui_interaction::focus::FocusNode;
 use flui_interaction::pointer::HitTestBehavior;
 use flui_protocol::input::gestures;
@@ -3327,7 +3328,7 @@ fn every_windows_acts_are_attempted_and_wake_the_owner() {
         .expect("mount the second window");
     let other = rig
         .runtime
-        .dev_agent_window(second)
+        .dev_agent_window(second, &Trail::new())
         .expect("the runtime hosts its second presentation");
     let other_lease = rig.lease_on(&other, ClientRole::Driver).expect("leased");
     for _ in 0..4 {

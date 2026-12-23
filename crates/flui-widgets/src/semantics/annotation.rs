@@ -24,7 +24,7 @@ use flui_view::{
     RenderView, impl_render_view,
 };
 
-use crate::support::{ref_callback, value_callback};
+use flui_view::handler::{Handler, ref_callback, value_callback};
 
 use super::actions::{
     CustomEntry, EventActionHandler, EventActions, SemanticsActionCell, deliver,
@@ -598,6 +598,7 @@ impl Semantics {
     /// the platform as a click — this is what makes a custom-drawn control
     /// pressable without a pointer.
     #[must_use]
+    #[track_caller]
     pub fn on_click<F, R>(self, handler: F) -> Self
     where
         F: Fn(&mut EventContext<'_>) -> R + 'static,
@@ -609,6 +610,7 @@ impl Semantics {
     /// Invoke `handler` when assistive technology asks for this node's context
     /// menu.
     #[must_use]
+    #[track_caller]
     pub fn on_show_context_menu<F, R>(self, handler: F) -> Self
     where
         F: Fn(&mut EventContext<'_>) -> R + 'static,
@@ -620,6 +622,7 @@ impl Semantics {
     /// Invoke `handler` when assistive technology scrolls this node left, by
     /// the [`ScrollUnit`] it asked for.
     #[must_use]
+    #[track_caller]
     pub fn on_scroll_left<F, R>(self, handler: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, ScrollUnit) -> R + 'static,
@@ -631,6 +634,7 @@ impl Semantics {
     /// Invoke `handler` when assistive technology scrolls this node right, by
     /// the [`ScrollUnit`] it asked for.
     #[must_use]
+    #[track_caller]
     pub fn on_scroll_right<F, R>(self, handler: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, ScrollUnit) -> R + 'static,
@@ -642,6 +646,7 @@ impl Semantics {
     /// Invoke `handler` when assistive technology scrolls this node up, by the
     /// [`ScrollUnit`] it asked for.
     #[must_use]
+    #[track_caller]
     pub fn on_scroll_up<F, R>(self, handler: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, ScrollUnit) -> R + 'static,
@@ -653,6 +658,7 @@ impl Semantics {
     /// Invoke `handler` when assistive technology scrolls this node down, by
     /// the [`ScrollUnit`] it asked for.
     #[must_use]
+    #[track_caller]
     pub fn on_scroll_down<F, R>(self, handler: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, ScrollUnit) -> R + 'static,
@@ -662,6 +668,7 @@ impl Semantics {
     }
 
     /// Registers a directional scroll handler, which receives the call's unit.
+    #[track_caller]
     fn on_scroll_action<F, R>(mut self, action: SemanticsAction, handler: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, ScrollUnit) -> R + 'static,
@@ -716,6 +723,7 @@ impl Semantics {
     /// let _ = flui_widgets::Semantics::new().expandable(false, |_ctx| {}, |_ctx| {});
     /// ```
     #[must_use]
+    #[track_caller]
     pub fn expandable<E, RE, C, RC>(self, expanded: bool, on_expand: E, on_collapse: C) -> Self
     where
         E: Fn(&mut EventContext<'_>) -> RE + 'static,
@@ -731,6 +739,7 @@ impl Semantics {
     /// Receives the exact finite numeric value admitted by the current range.
     /// Step metadata does not quantize assistive-technology values.
     #[must_use]
+    #[track_caller]
     pub fn on_set_numeric_value<F, R>(mut self, handler: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, f64) -> R + 'static,
@@ -754,6 +763,7 @@ impl Semantics {
     /// The counterpart to [`Self::on_decrement`], for sliders and steppers
     /// whose value a screen reader can adjust without a pointer.
     #[must_use]
+    #[track_caller]
     pub fn on_increment<F, R>(self, handler: F) -> Self
     where
         F: Fn(&mut EventContext<'_>) -> R + 'static,
@@ -765,6 +775,7 @@ impl Semantics {
     /// Invoke `handler` when assistive technology lowers this node's value
     /// one step.
     #[must_use]
+    #[track_caller]
     pub fn on_decrement<F, R>(self, handler: F) -> Self
     where
         F: Fn(&mut EventContext<'_>) -> R + 'static,
@@ -781,6 +792,7 @@ impl Semantics {
     /// *next*, which is not always something the pointer path can trigger —
     /// the platform asks for a node that is currently offscreen.
     #[must_use]
+    #[track_caller]
     pub fn on_scroll_into_view<F, R>(mut self, handler: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, Option<Reveal>) -> R + 'static,
@@ -801,6 +813,7 @@ impl Semantics {
     /// Invoke `handler` when assistive technology moves keyboard focus to this
     /// node.
     #[must_use]
+    #[track_caller]
     pub fn on_focus<F, R>(self, handler: F) -> Self
     where
         F: Fn(&mut EventContext<'_>) -> R + 'static,
@@ -815,6 +828,7 @@ impl Semantics {
     /// The one action a node with blocked user actions still offers: a
     /// control the user cannot operate can still be left.
     #[must_use]
+    #[track_caller]
     pub fn on_blur<F, R>(self, handler: F) -> Self
     where
         F: Fn(&mut EventContext<'_>) -> R + 'static,
@@ -828,6 +842,7 @@ impl Semantics {
     /// How a screen reader enters text into a custom-drawn field. A request
     /// without its text never reaches here: it is refused when it is decoded.
     #[must_use]
+    #[track_caller]
     pub fn on_set_value<F, R>(mut self, handler: F) -> Self
     where
         F: for<'a> Fn(&mut EventContext<'_>, &'a str) -> R + 'static,
@@ -850,6 +865,7 @@ impl Semantics {
     /// published text runs, and refused one whose
     /// ends lie outside them before it reaches here.
     #[must_use]
+    #[track_caller]
     pub fn on_set_text_selection<F, R>(mut self, handler: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, flui_semantics::TextSelection) -> R + 'static,
@@ -906,6 +922,7 @@ impl Semantics {
     /// [`on_set_text_selection`](Self::on_set_text_selection): a node takes
     /// selections as a field or as a document, not both.
     #[must_use]
+    #[track_caller]
     pub fn on_set_document_selection<F, R>(mut self, handler: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, flui_semantics::DocumentSelection) -> R + 'static,
@@ -930,6 +947,7 @@ impl Semantics {
     /// adapter reports the cursor calls it; ask
     /// `LifecycleContext::assistive_focus_support` before relying on it.
     #[must_use]
+    #[track_caller]
     pub fn on_assistive_focus_within<F, R>(mut self, handler: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, bool) -> R + 'static,
@@ -942,6 +960,7 @@ impl Semantics {
     /// Invoke `handler` with the text a platform asked this field to put in
     /// place of its selection.
     #[must_use]
+    #[track_caller]
     pub fn on_replace_selected_text<F, R>(mut self, handler: F) -> Self
     where
         F: for<'a> Fn(&mut EventContext<'_>, &'a str) -> R + 'static,
@@ -962,6 +981,7 @@ impl Semantics {
     /// Invoke `handler` with the offset, in this node's coordinates, a
     /// platform asked this node to scroll its content to.
     #[must_use]
+    #[track_caller]
     pub fn on_set_scroll_offset<F, R>(mut self, handler: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, Offset<f64>) -> R + 'static,
@@ -988,6 +1008,7 @@ impl Semantics {
     /// action's handler in place. A fresh closure on every `build` raises no
     /// semantics update; a changed label or count does.
     #[must_use]
+    #[track_caller]
     pub fn custom_action<F, R>(self, label: impl Into<String>, handler: F) -> Self
     where
         F: Fn(&mut EventContext<'_>) -> R + 'static,
@@ -1006,6 +1027,7 @@ impl Semantics {
     /// page) is withdrawn and restored by naming what changes it in
     /// [`Self::refresh_on`].
     #[must_use]
+    #[track_caller]
     pub fn custom_action_when<F, R>(
         self,
         label: impl Into<String>,
@@ -1028,6 +1050,7 @@ impl Semantics {
         self
     }
 
+    #[track_caller]
     fn push_custom_action<F, R>(
         mut self,
         label: String,
@@ -1038,8 +1061,7 @@ impl Semantics {
         F: Fn(&mut EventContext<'_>) -> R + 'static,
         R: EventOutcome,
     {
-        let handler: EventActionHandler =
-            Rc::new(move |ctx: &mut EventContext<'_>, _call| handler(ctx).report());
+        let handler = plain_action(handler);
         let entry = CustomEntry {
             label,
             handler,
@@ -1075,6 +1097,7 @@ impl Semantics {
     /// action through one handler it keeps across rebuilds, so a rebuild that
     /// changes only the closure raises no semantics update.
     #[must_use]
+    #[track_caller]
     pub fn on_action<F, R>(mut self, action: SemanticsAction, handler: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, ActionCall) -> R + 'static,
@@ -1085,17 +1108,13 @@ impl Semantics {
     }
 
     /// Registers a handler for an action that takes no payload.
+    #[track_caller]
     fn on_plain_action<F, R>(mut self, action: SemanticsAction, handler: F) -> Self
     where
         F: Fn(&mut EventContext<'_>) -> R + 'static,
         R: EventOutcome,
     {
-        // One allocation: the outcome is reported here, as `event_callback`
-        // reports it (ADR-0086).
-        self.event_actions.insert(
-            action,
-            Rc::new(move |ctx: &mut EventContext<'_>, _call| handler(ctx).report()),
-        );
+        self.event_actions.insert(action, plain_action(handler));
         self
     }
 
@@ -1254,6 +1273,17 @@ impl Semantics {
         self.child = Child::some(child.into_view());
         self
     }
+}
+
+/// Keeps a handler that reads nothing of the call that invokes it.
+#[track_caller]
+fn plain_action<F, R>(handler: F) -> EventActionHandler
+where
+    F: Fn(&mut EventContext<'_>) -> R + 'static,
+    R: EventOutcome,
+{
+    let handler = Handler::new(handler);
+    Rc::new(move |ctx: &mut EventContext<'_>, _call| handler.enter(ctx)(ctx).report())
 }
 
 /// Release the action table `part` holds in the owner lane: what a

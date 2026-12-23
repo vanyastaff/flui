@@ -40,6 +40,7 @@ use super::gesture_alternatives::{
     AlternativeKind, CommandAppearance, GestureAlternatives, GestureAlternativesError,
 };
 use crate::localization::Directionality;
+use flui_view::handler::Handler;
 
 /// Whether drags hover a [`DropTarget`], and what a drop would do: what its
 /// builder shows.
@@ -195,13 +196,15 @@ impl DropTarget {
     /// dropped and the action it was dropped with. A paste is dropped at the
     /// target's reading-start top corner.
     #[must_use]
+    #[track_caller]
     pub fn on_drop<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, &DragView<'_>, DragPoint, TransferActions) -> R + 'static,
         R: EventOutcome,
     {
+        let handler = Handler::new(callback);
         self.on_drop = Some(Rc::new(move |ctx, drag, at, action| {
-            callback(ctx, drag, at, action).report();
+            handler.enter(ctx)(ctx, drag, at, action).report();
         }));
         self
     }
@@ -217,13 +220,17 @@ impl DropTarget {
     /// Spring-load: once a drag has hovered the target for `policy`'s delay,
     /// `callback` runs, once per hover (it opens a folder, switches a tab).
     #[must_use]
+    #[track_caller]
     pub fn spring_loaded<F, R>(mut self, policy: SpringLoading, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, &DragView<'_>) -> R + 'static,
         R: EventOutcome,
     {
         self.spring_loading = Some(policy);
-        self.on_spring_loaded = Some(Rc::new(move |ctx, drag| callback(ctx, drag).report()));
+        let handler = Handler::new(callback);
+        self.on_spring_loaded = Some(Rc::new(move |ctx, drag| {
+            handler.enter(ctx)(ctx, drag).report();
+        }));
         self
     }
 }
@@ -276,6 +283,7 @@ impl TargetReceiver {
             .schedule(flui_view::RebuildReason::StateChange);
     }
 
+    #[track_caller]
     fn write(&self, invoke: impl FnOnce(&mut EventContext<'_>)) {
         self.writer.write(invoke);
     }

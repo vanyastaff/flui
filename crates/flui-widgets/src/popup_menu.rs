@@ -778,6 +778,7 @@ impl SelectionMenu for PlainSelectionMenu {
 }
 
 /// One toolbar button: `text` shown, `label` heard, `tap` run on a tap.
+#[track_caller]
 fn toolbar_button(
     text: String,
     label: String,
@@ -841,7 +842,7 @@ impl SelectionPopup for PlainPopup {
             offset: Offset::ZERO,
             name: "ContextMenuArea",
         };
-        Rc::new(move |_ctx, request| presenter.present(request))
+        MenuPresenter::new(move |_ctx, request| presenter.present(request))
     }
 
     fn close(&self) {

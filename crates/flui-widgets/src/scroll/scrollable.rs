@@ -1251,6 +1251,7 @@ impl ScrollableState {
     /// scrollable drives, as a press does (ADR-0208 rule 4): the fling stops
     /// and the position settles through its physics from rest. A notched
     /// wheel's easing goes on, as it does under a click.
+    #[track_caller]
     fn touchpad_hold(
         &self,
         applied: &Applied,
@@ -1495,6 +1496,7 @@ impl ScrollableState {
     }
 
     /// The keyboard handler of the scrollable's focus.
+    #[track_caller]
     fn key_handler(
         &self,
         view: &Scrollable,

@@ -744,6 +744,15 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - Each test runs in a process group of its own, which `flui` ends. Killed itself, `flui` ends none, and the limit of the test goes with it. On macOS and the BSDs a closed terminal kills it so: `flui` cannot tell there whether `nohup` started it, and does not listen for the closed terminal (`crates/flui-cli/src/interrupt.rs`). A cargo that builds is stopped by `SIGTERM` alone, and the compilers it started end by themselves.
 - The check is a terminal closed on macOS that leaves no test process.
 
+### The trail of an act misses what runs without an event context
+
+> **Environments:** all · **Who it hurts:** Agents and people who ask which code of the application an input ran · **Parity:** none (a development tool)
+
+- An act answers with the handlers, keys, writes and builds that ran for it (ADR-0496). A handler is seen where a widget keeps it in a `flui_view::handler::Handler` and calls it with an `EventContext`. A recognizer or a pointer route of `flui-interaction` registered without a widget, a timer, an animation's listener and a future are called without one, so each shows only by the write it opens (`WriterSource::write`, which names it) and the `mark!`s in it. An entry of its own needs the caller's line at each of those registrations, and the window's trail where they are called.
+- An act sent through the operating system's own input (`flui-driver`'s `os` lane) has no `trail` in its answer: the lane does not read the journal around the input it sends. `app.trail` read before and after it has what ran.
+- `flui run --trail` prints on this desktop alone: an Android application and a page have no `RUST_LOG` to add the target to. Their agent's `app.trail` has the same entries.
+- The entry closes when a timer's callback and an animation's listener name their lines, and `flui run --device <device> --trail` prints the trail.
+
 ### A pointer's hit test walks every row of a table
 
 > **Environments:** all · **Who it hurts:** Apps with a long `Table`, `Wrap` or `Grid` of rows, or a `Row`, `Column` or `ListBody` holding a child that does not declare it stays in its size, under a mouse: every pointer event, and the check of a resting pointer after each frame, costs time in proportion to the rows · **Parity:** [Quality bar](platform-parity.md#quality-bar)

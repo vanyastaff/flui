@@ -21,7 +21,8 @@ use flui_view::prelude::*;
 
 use crate::anchored_box::AnchoredBox;
 use crate::interaction::{
-    Alternative, GestureAlternatives, GestureAlternativesError, GestureCommand, Listener, MenuSpec,
+    Alternative, GestureAlternatives, GestureAlternativesError, GestureCommand, Listener,
+    MenuPresenter, MenuSpec,
 };
 use crate::localization::Directionality;
 use crate::navigator::NavigatorHandle;
@@ -190,7 +191,7 @@ impl ViewState<ContextMenuArea> for ContextMenuAreaState {
         view.alternatives
             .clone()
             .present_menu_with(
-                Rc::new(move |_ctx, request| presenter.present(request)),
+                MenuPresenter::new(move |_ctx, request| presenter.present(request)),
                 move |_ctx| session.close_current(),
             )
             .child(content)

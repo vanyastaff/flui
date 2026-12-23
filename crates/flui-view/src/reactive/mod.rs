@@ -85,12 +85,13 @@ use std::num::NonZeroU32;
 use std::rc::Rc;
 
 use flui_foundation::generation::GenSlots;
-use flui_foundation::panic::FirstPanic;
+use flui_foundation::panic::{FirstPanic, catch};
 pub use flui_foundation::read_scope::{
     ReadGraph, ReadScope, ReaderSink, ScopeRef, Signal, SignalError, SignalSender, SignalSlot,
 };
+use flui_foundation::trail::{Place, Ran, TRAIL_TARGET, WindowTrail};
 use flui_foundation::{
-    AtomicIdMint, BuildPhase, BuildPhaseGuard, ElementId, IdExhausted, RebuildReason,
+    AtomicIdMint, BuildPhase, BuildPhaseGuard, CreationSite, ElementId, IdExhausted, RebuildReason,
 };
 use smallvec::SmallVec;
 
@@ -218,6 +219,9 @@ struct Inner {
     /// about what it reads).
     previous_reads: Vec<u32>,
     scheduler: Option<ExternalBuildScheduler>,
+    /// Where what runs for this graph's window is journaled, while a development agent is
+    /// attached (ADR-0496).
+    trail: Option<WindowTrail>,
     /// Elements whose `release_element` is running: they admit no new owned
     /// slot.
     retiring: SmallVec<[ElementId; 1]>,
@@ -286,6 +290,12 @@ pub struct SlotInfo {
     pub owner: Option<ElementId>,
 }
 
+/// Whether the log takes the trail's events. A subscriber that panics as it is asked takes none:
+/// what runs next is the application's, and runs all the same.
+fn is_trail_logged() -> bool {
+    catch(|| tracing::enabled!(target: TRAIL_TARGET, tracing::Level::DEBUG)).unwrap_or(false)
+}
+
 impl Reactive {
     /// A graph with no scheduler: writes still update values, but no element
     /// is scheduled until the crate-private `set_scheduler` is called (the
@@ -310,6 +320,44 @@ impl Reactive {
     /// inbox).
     pub(crate) fn set_scheduler(&self, scheduler: ExternalBuildScheduler) {
         self.inner.borrow_mut().scheduler = Some(scheduler);
+    }
+
+    /// Journal what runs for this graph's window in `trail` from now on.
+    pub(crate) fn set_trail(&self, trail: WindowTrail) {
+        self.inner.borrow_mut().trail = Some(trail);
+    }
+
+    /// Whether anyone reads what runs: an agent's trail, or a terminal that asked for its target.
+    pub(crate) fn is_followed(&self) -> bool {
+        // Read out of the graph's borrow, which the subscriber is not asked under.
+        let has_trail = self.inner.borrow().trail.is_some();
+        CreationSite::KEPT && (has_trail || is_trail_logged())
+    }
+
+    /// Say in the window's trail what `ran` at `site`, and in the log on the trail's target: the
+    /// framework's own code at TRACE, since a person follows the application's. Called
+    /// with nothing of the graph borrowed: a subscriber is user code, and one that panics keeps
+    /// neither the handler from running nor the write from being told.
+    pub(crate) fn ran(&self, site: CreationSite, ran: Ran) {
+        if !CreationSite::KEPT {
+            return;
+        }
+        let trail = self.inner.borrow().trail.clone();
+        if let Some(trail) = trail {
+            trail.add(site, ran.clone());
+        }
+        if is_trail_logged() {
+            let place = Place::of(site);
+            let framework = ran.is_framework(place.as_ref());
+            let place = place.map(|place| place.to_string());
+            drop(catch(|| {
+                if framework {
+                    tracing::trace!(target: TRAIL_TARGET, at = place, "{ran}");
+                } else {
+                    tracing::debug!(target: TRAIL_TARGET, at = place, "{ran}");
+                }
+            }));
+        }
     }
 
     pub(crate) fn withdraw_owner(&self, preserving: bool) {
@@ -1048,6 +1096,7 @@ impl Reactive {
     fn write<T: 'static, R>(
         &self,
         slot: SignalSlot,
+        site: CreationSite,
         mut f: impl FnMut(&mut T) -> R,
     ) -> Result<R, SignalError> {
         // Preparation can execute tracing subscribers while refusing a build
@@ -1080,7 +1129,7 @@ impl Reactive {
         let outcome = first.contain(|| f(typed));
         let failed = outcome.is_none();
         first.contain(|| loan.finish(failed));
-        first.contain(|| self.mark(slot));
+        first.contain(|| self.mark(slot, site));
         Ok(settle_opaque(first, outcome, f))
     }
 }
@@ -1117,7 +1166,7 @@ impl ReadGraph for Reactive {
 impl Reactive {
     /// `slot` changed: schedule its element readers through the owner's inbox
     /// (one frame request for the burst; the inbox dedups by element).
-    fn mark(&self, slot: SignalSlot) {
+    fn mark(&self, slot: SignalSlot, site: CreationSite) {
         let (readers, scheduler) = {
             let inner = self.inner.borrow();
             let Ok(()) = self.check(&inner, slot) else {
@@ -1133,10 +1182,12 @@ impl Reactive {
         if let Some(scheduler) = &scheduler {
             scheduler.schedule_many(readers.iter().copied(), RebuildReason::SignalChange);
         }
+        let read_by = readers.len();
+        self.ran(site, Ran::Write { readers: read_by });
         tracing::debug!(
             target: "flui.signals",
             slot = ?slot,
-            readers = readers.len(),
+            readers = read_by,
             scheduled = scheduler.is_some(),
             "signal written"
         );
@@ -1177,6 +1228,7 @@ pub trait SignalWriteExt<T: 'static>: Copy + sealed::Sealed {
     ///
     /// [`SignalError::WrittenDuringBuild`] from inside a `build`, plus the
     /// handle errors of [`Signal::try_with`].
+    #[track_caller]
     fn set<W: WriteTarget + ?Sized>(self, w: &W, value: T) -> Result<(), SignalError>;
 
     /// Mutate in place and mark every reader.
@@ -1195,6 +1247,7 @@ pub trait SignalWriteExt<T: 'static>: Copy + sealed::Sealed {
     /// # Errors
     ///
     /// As [`SignalWriteExt::set`].
+    #[track_caller]
     fn update<W: WriteTarget + ?Sized, R>(
         self,
         w: &W,
@@ -1209,6 +1262,7 @@ pub trait SignalWriteExt<T: 'static>: Copy + sealed::Sealed {
     /// # Errors
     ///
     /// As [`SignalWriteExt::set`].
+    #[track_caller]
     fn set_if_changed<W: WriteTarget + ?Sized>(self, w: &W, value: T) -> Result<bool, SignalError>
     where
         T: PartialEq;
@@ -1216,6 +1270,7 @@ pub trait SignalWriteExt<T: 'static>: Copy + sealed::Sealed {
 
 impl<T: 'static> SignalWriteExt<T> for Signal<T> {
     fn set<W: WriteTarget + ?Sized>(self, w: &W, value: T) -> Result<(), SignalError> {
+        let site = CreationSite::here();
         let graph = w.graph(writer::sealed::Token::new());
         let slot = self.slot();
         let mut pending = Some(value);
@@ -1254,7 +1309,7 @@ impl<T: 'static> SignalWriteExt<T> for Signal<T> {
                 .expect("BUG: a signal replacement is consumed only once"),
         );
         first.contain(|| loan.finish(false));
-        first.contain(|| graph.mark(slot));
+        first.contain(|| graph.mark(slot, site));
         if first.is_held() {
             crate::drop_contained(retired);
             raise(first);
@@ -1269,7 +1324,8 @@ impl<T: 'static> SignalWriteExt<T> for Signal<T> {
         w: &W,
         f: impl FnMut(&mut T) -> R,
     ) -> Result<R, SignalError> {
-        w.graph(writer::sealed::Token::new()).write(self.slot(), f)
+        let graph = w.graph(writer::sealed::Token::new());
+        graph.write(self.slot(), CreationSite::here(), f)
     }
 
     fn set_if_changed<W: WriteTarget + ?Sized>(self, w: &W, value: T) -> Result<bool, SignalError>
@@ -1348,7 +1404,7 @@ mod tests {
     /// A writer on `r`, as a `WriterSource` lends one: the graph itself is
     /// not a write target.
     fn w(r: &Reactive) -> Writer {
-        Writer::new(r.clone())
+        Writer::new(r.clone(), writer::Opening::of(&((|| ()) as fn())))
     }
 
     struct DropBomb(&'static str);

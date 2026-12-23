@@ -2171,3 +2171,45 @@ fn a_reload_subscriber_that_falls_behind_reads_a_gap_then_the_latest() {
         "the latest, in order, after the ones it missed"
     );
 }
+
+/// The app's trail is the conversation's to read: it answers with the owner taking no turn, as
+/// while a handler hangs, and only what came after `since`.
+#[test]
+fn the_apps_trail_is_read_without_a_turn_of_the_owner() {
+    let service = service(Limits::default(), None);
+    let waker = Waker::noop().clone();
+    let now = Instant::now();
+    let trail = |session: &mut Session, id: u64, params: Value| {
+        session.receive(
+            &line(&json!({ "id": id, "method": "app.trail", "params": params })),
+            now,
+        );
+        let answered = until_answered(session, id, now, &waker);
+        answer_of(&answered, id)["result"].clone()
+    };
+    let mut session = greeted(&service, now, &waker);
+    assert_eq!(
+        trail(&mut session, 1, json!({})),
+        json!({ "entries": [] }),
+        "no window has opened yet"
+    );
+
+    let (mut host, _agent, _presses) = shown(&service);
+    let window = listed_window(&mut session, &mut host, now, &waker);
+    leased(&mut session, &mut host, now, &waker);
+    session.receive(&press_go(2), now);
+    exchange(&mut session, &mut host, now, &waker);
+
+    let read = trail(&mut session, 3, json!({}));
+    let handler = &read["entries"][0];
+    assert_eq!(handler["kind"], "handler", "{read}");
+    assert_eq!(handler["window"], window, "{read}");
+    assert_eq!(read["marks_unseen"], "no_layer", "{read}");
+    let last = read["entries"].as_array().and_then(|all| all.last());
+    let last = &last.expect("entries")["seq"];
+    let after = trail(&mut session, 4, json!({ "since": last }));
+    assert_eq!(after["entries"], json!([]), "{after}");
+    let one = trail(&mut session, 5, json!({ "max_entries": 0 }));
+    assert_eq!(one["entries"], json!([]), "{one}");
+    assert!(one["omitted"].as_u64() > Some(0), "{one}");
+}

@@ -30,6 +30,7 @@ use flui_sdk::painting::{CustomPaintContext, CustomPainter};
 use flui_sdk::rendering::BoxConstraints;
 use flui_sdk::rendering::objects::{CrossAxisAlignment, MainAxisSize};
 use flui_sdk::semantics::{SemanticsRole, Toggled};
+use flui_sdk::view::handler::{event_callback, value_callback};
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::__private::node::Description;
 use flui_sdk::widgets::IconData;
@@ -430,22 +431,24 @@ impl Chip {
     /// Sets the press handler. Presence of a handler is what makes this
     /// chip tappable — see [`Chip`]'s "Scope" section.
     #[must_use]
+    #[track_caller]
     pub fn on_pressed<R: flui_sdk::view::EventOutcome>(
         mut self,
         callback: impl Fn(&mut flui_sdk::view::EventContext<'_>) -> R + 'static,
     ) -> Self {
-        self.on_pressed = Some(crate::event_callback::press_callback(callback));
+        self.on_pressed = Some(event_callback(callback));
         self
     }
 
     /// Sets the delete handler. Presence of a handler is what shows the
     /// trailing delete icon.
     #[must_use]
+    #[track_caller]
     pub fn on_deleted<R: flui_sdk::view::EventOutcome>(
         mut self,
         callback: impl Fn(&mut flui_sdk::view::EventContext<'_>) -> R + 'static,
     ) -> Self {
-        self.on_deleted = Some(crate::event_callback::press_callback(callback));
+        self.on_deleted = Some(event_callback(callback));
         self
     }
 
@@ -672,22 +675,24 @@ impl FilterChip {
     /// value on tap. Presence of a handler is what makes this chip
     /// interactive.
     #[must_use]
+    #[track_caller]
     pub fn on_selected<R: flui_sdk::view::EventOutcome>(
         mut self,
         callback: impl Fn(&mut flui_sdk::view::EventContext<'_>, bool) -> R + 'static,
     ) -> Self {
-        self.on_selected = Some(crate::event_callback::value_callback(callback));
+        self.on_selected = Some(value_callback(callback));
         self
     }
 
     /// Sets the delete handler. Presence of a handler is what shows the
     /// trailing delete icon.
     #[must_use]
+    #[track_caller]
     pub fn on_deleted<R: flui_sdk::view::EventOutcome>(
         mut self,
         callback: impl Fn(&mut flui_sdk::view::EventContext<'_>) -> R + 'static,
     ) -> Self {
-        self.on_deleted = Some(crate::event_callback::press_callback(callback));
+        self.on_deleted = Some(event_callback(callback));
         self
     }
 

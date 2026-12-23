@@ -21,6 +21,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use flui_view::element::ElementKind;
+use flui_view::handler::value_callback;
 use flui_view::impl_inherited_view;
 use flui_view::prelude::*;
 use std::cell::RefCell;
@@ -224,11 +225,12 @@ impl PopScope {
     /// Called after every pop attempt on the enclosing route: `true` when it
     /// actually popped, `false` when a veto refused it. Carries no popped value.
     #[must_use]
+    #[track_caller]
     pub fn on_pop_invoked<R: EventOutcome>(
         mut self,
         callback: impl Fn(&mut EventContext<'_>, bool) -> R + 'static,
     ) -> Self {
-        self.on_pop_invoked = Some(Rc::new(move |ctx, did_pop| callback(ctx, did_pop).report()));
+        self.on_pop_invoked = Some(value_callback(callback));
         self
     }
 }

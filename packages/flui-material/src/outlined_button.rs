@@ -5,12 +5,13 @@ use std::sync::Arc;
 
 use flui_sdk::geometry::{EdgeInsets, Size};
 use flui_sdk::painting::styling::{BorderSide, BorderStyle};
+use flui_sdk::view::handler::{EventCallback, event_callback};
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{WidgetState, WidgetStateProperty};
 
 use crate::ThemeData;
 use crate::button_style::ButtonStyle;
-use crate::button_style_button::{ButtonStyleButtonCore, DefaultStyle, PressCallback};
+use crate::button_style_button::{ButtonStyleButtonCore, DefaultStyle};
 use crate::elevated_button::pressed_hovered_overlay;
 use crate::shape::MaterialShape;
 use crate::theme::Theme;
@@ -44,7 +45,7 @@ use crate::theme::Theme;
 /// one introduced here.
 #[derive(Clone, StatelessView)]
 pub struct OutlinedButton {
-    on_pressed: Option<PressCallback>,
+    on_pressed: Option<EventCallback>,
     style: Option<Rc<ButtonStyle>>,
     identifier: Option<Arc<str>>,
     child: BoxedView,
@@ -74,11 +75,12 @@ impl OutlinedButton {
     /// Sets the press handler. Presence of a handler is what makes this
     /// button enabled.
     #[must_use]
+    #[track_caller]
     pub fn on_pressed<R: flui_sdk::view::EventOutcome>(
         mut self,
         callback: impl Fn(&mut flui_sdk::view::EventContext<'_>) -> R + 'static,
     ) -> Self {
-        self.on_pressed = Some(crate::event_callback::press_callback(callback));
+        self.on_pressed = Some(event_callback(callback));
         self
     }
 

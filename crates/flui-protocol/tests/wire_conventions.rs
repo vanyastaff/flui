@@ -225,6 +225,7 @@ fn every_read_names_its_bound_or_is_fixed_size() {
     use Bound::{FixedSize, Parameter, Stream, Unbounded};
     let table: &[(&str, Bound)] = &[
         ("app.process", FixedSize),
+        ("app.trail", Parameter("max_entries")),
         ("audit.accessibility", Unbounded),
         ("audit.screen", Unbounded),
         ("element.actionability", FixedSize),
@@ -291,7 +292,12 @@ fn every_read_names_its_bound_or_is_fixed_size() {
 #[test]
 fn every_journal_is_read_since_a_sequence_number() {
     let schema = schema();
-    for name in ["input.journal", "window.announcements", "window.log"] {
+    for name in [
+        "app.trail",
+        "input.journal",
+        "window.announcements",
+        "window.log",
+    ] {
         let params = params_of(&schema, name);
         for field in ["since", "max_entries"] {
             assert!(has_property(params, field), "`{name}` takes `{field}`");

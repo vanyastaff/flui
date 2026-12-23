@@ -22,6 +22,7 @@ use flui_objects::{RenderTapRegion, RenderTapRegionScope, SubtreeAnchor};
 use flui_rendering::pipeline::PipelineCell;
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::element::ElementKind;
+use flui_view::handler::{Handler, ref_callback};
 use flui_view::prelude::*;
 use flui_view::{
     BoxedView, Child, EventContext, EventOutcome, Provided, ProvidedValue, RenderView, ViewExt,
@@ -32,17 +33,6 @@ use flui_view::{
 type TapCallback = Rc<dyn Fn(&mut EventContext<'_>, &TapRegionEvent)>;
 /// A callback a region runs for every event, with its side.
 type EventCallback = Rc<dyn Fn(&mut EventContext<'_>, &TapRegionEvent, TapSide)>;
-
-/// Store a tap callback, adapted to report its outcome.
-fn tap_callback<F, R>(callback: F) -> TapCallback
-where
-    F: Fn(&mut EventContext<'_>, &TapRegionEvent) -> R + 'static,
-    R: EventOutcome,
-{
-    Rc::new(move |ctx: &mut EventContext<'_>, event: &TapRegionEvent| {
-        callback(ctx, event).report();
-    })
-}
 
 /// A subtree that hears, for every pointer contact of its window, whether the contact's down
 /// was inside or outside it.
@@ -118,36 +108,40 @@ impl TapRegion {
 
     /// Runs `callback` on the `Tap` of a contact whose down was outside the region.
     #[must_use]
+    #[track_caller]
     pub fn on_tap_outside<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, &TapRegionEvent) -> R + 'static,
         R: EventOutcome,
     {
-        self.on_tap_outside = Some(tap_callback(callback));
+        self.on_tap_outside = Some(ref_callback(callback));
         self
     }
 
     /// Runs `callback` on the `Tap` of a contact whose down was inside the region.
     #[must_use]
+    #[track_caller]
     pub fn on_tap_inside<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, &TapRegionEvent) -> R + 'static,
         R: EventOutcome,
     {
-        self.on_tap_inside = Some(tap_callback(callback));
+        self.on_tap_inside = Some(ref_callback(callback));
         self
     }
 
     /// Runs `callback` on every event the region hears, with the side of the contact.
     #[must_use]
+    #[track_caller]
     pub fn on_event<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, &TapRegionEvent, TapSide) -> R + 'static,
         R: EventOutcome,
     {
+        let handler = Handler::new(callback);
         self.on_event = Some(Rc::new(
             move |ctx: &mut EventContext<'_>, event: &TapRegionEvent, side: TapSide| {
-                callback(ctx, event, side).report();
+                handler.enter(ctx)(ctx, event, side).report();
             },
         ));
         self

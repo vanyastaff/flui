@@ -364,6 +364,10 @@ pub(crate) fn held_input_waits_for_the_settlement_that_commits_the_tree() {
         1,
         "the Down waits for a commit"
     );
+    assert!(
+        super::agent_trail::input_waits(ui_runtime.presentations.primary()),
+        "an agent is told that the press has code still to reach"
+    );
 
     assert_eq!(settle(&mut ui_runtime, first), Settled::Applied);
     assert_eq!(

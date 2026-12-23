@@ -433,6 +433,7 @@ fn inject(
         element,
         snapshot,
         before,
+        trail: None,
         deadline: Some(ctx.deadline),
         follows: None,
         value_of: None,

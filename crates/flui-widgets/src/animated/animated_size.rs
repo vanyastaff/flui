@@ -32,6 +32,7 @@ type EndCallback = Rc<dyn Fn(&mut EventContext<'_>)>;
 
 use crate::animated::implicitly_animated::MotionBuilder;
 use flui_view::environment::VsyncScope;
+use flui_view::handler::event_callback;
 
 /// Animates its size toward its child's natural size whenever that size
 /// changes, clipping overflow while the resize animation is in flight.
@@ -95,11 +96,12 @@ impl AnimatedSize {
 
     /// Sets a callback fired each time a resize run completes.
     #[must_use]
+    #[track_caller]
     pub fn on_end<R: EventOutcome>(
         mut self,
         on_end: impl Fn(&mut EventContext<'_>) -> R + 'static,
     ) -> Self {
-        self.on_end = Some(Rc::new(move |ctx| on_end(ctx).report()));
+        self.on_end = Some(event_callback(on_end));
         self
     }
 }

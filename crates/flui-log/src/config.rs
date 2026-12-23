@@ -128,7 +128,11 @@ impl LogConfig {
         filter: Targets,
     ) -> impl Subscriber + for<'lookup> LookupSpan<'lookup> + Send + Sync + 'static + use<> {
         let platform = PlatformLayer::platform_default(self);
-        Registry::default().with(platform.with_filter(filter))
+        // `mark!` is nothing without debug assertions, and so is its layer.
+        let marks = cfg!(debug_assertions).then(crate::marks::layer);
+        Registry::default()
+            .with(platform.with_filter(filter))
+            .with(marks)
     }
 }
 

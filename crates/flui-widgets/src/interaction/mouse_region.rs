@@ -14,6 +14,7 @@ use flui_interaction::{
 use flui_objects::RenderMouseRegion;
 use flui_platform::input::pointer::PointerSource;
 use flui_rendering::protocol::BoxProtocol;
+use flui_view::handler::Handler;
 use flui_view::{
     Child, EventContext, EventOutcome, IntoView, RenderView, WriterSource, impl_render_view,
 };
@@ -23,13 +24,15 @@ use flui_view::{
 type MouseCallback = Rc<dyn Fn(&mut EventContext<'_>, PointerSource, Offset)>;
 
 /// Store a mouse callback, adapted to report its outcome.
+#[track_caller]
 fn mouse_callback<F, R>(callback: F) -> MouseCallback
 where
     F: Fn(&mut EventContext<'_>, PointerSource, Offset) -> R + 'static,
     R: EventOutcome,
 {
+    let handler = Handler::new(callback);
     Rc::new(move |ctx: &mut EventContext<'_>, pointer, position| {
-        callback(ctx, pointer, position).report();
+        handler.enter(ctx)(ctx, pointer, position).report();
     })
 }
 
@@ -99,6 +102,7 @@ impl MouseRegion {
 
     /// Called when the mouse enters this region.
     #[must_use]
+    #[track_caller]
     pub fn on_enter<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, PointerSource, Offset) -> R + 'static,
@@ -110,6 +114,7 @@ impl MouseRegion {
 
     /// Called when the mouse moves within this region.
     #[must_use]
+    #[track_caller]
     pub fn on_hover<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, PointerSource, Offset) -> R + 'static,
@@ -121,6 +126,7 @@ impl MouseRegion {
 
     /// Called when the mouse exits this region.
     #[must_use]
+    #[track_caller]
     pub fn on_exit<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, PointerSource, Offset) -> R + 'static,

@@ -61,6 +61,7 @@ use super::agent_input::{self, Injecting};
 use super::agent_journal;
 use super::agent_serve::{Answer, Serve, ServeContext};
 use super::agent_step::{Step, Stepped};
+use super::agent_trail::ActTrail;
 use crate::input_lowering::Script;
 use crate::presentation::PresentationState;
 
@@ -112,6 +113,8 @@ struct Focusing {
     /// The act has done something in the window: a tap that has begun or the action moved the
     /// focus, or the field was asked to end its composition.
     acted: bool,
+    /// Where the act began in the application's trail: what the focus it moves runs is its own.
+    trail: Option<ActTrail>,
     /// The journal's entries of the tap.
     observed: Option<JournalSpan>,
 }
@@ -242,6 +245,7 @@ impl TypingAct {
         let mut focusing = Focusing {
             on,
             tap: None,
+            trail: ActTrail::begin(ctx.state),
             acted: false,
             observed: None,
         };
@@ -317,6 +321,7 @@ impl TypingAct {
             element: focusing.on.element(),
             snapshot: self.snapshot,
             before: self.before.take(),
+            trail: focusing.trail.take(),
             deadline: Some(ctx.deadline),
             follows: focusing.observed,
             value_of: Some(focused),
@@ -555,6 +560,7 @@ impl Serve for method::ElementPressKeys {
             element: None,
             snapshot: params.options.snapshot,
             before,
+            trail: None,
             deadline: Some(deadline_of(ctx.state.clock().now(), &params.options)),
             follows: None,
             value_of: None,

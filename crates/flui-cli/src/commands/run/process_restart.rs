@@ -19,8 +19,8 @@ use flui_protocol::reload::{ReloadTier, Reloaded};
 use super::launch::{self, BuiltExecutable};
 use super::staged::{StagedExecutable, Staging};
 use super::{
-    AppChild, DesktopBuild, Reload, ReloadStrategy, announce_started, env, reap_exited,
-    spawn_child, stop_and_report, timed_build, with_asset_root, with_build, with_registration,
+    AppAsks, AppChild, DesktopBuild, Reload, ReloadStrategy, announce_started, env, reap_exited,
+    spawn_child, stop_and_report, timed_build, with_asset_root, with_build,
 };
 use crate::agent::Session;
 use crate::agent::build_report::{self, BuildReporter};
@@ -40,9 +40,8 @@ pub(super) struct ProcessRestart {
     /// Shows each rebuild over the running app's windows: the session's
     /// agent, as an observer. `None` with `--no-build-overlay`, or when it could not start.
     pub(super) build_report: Option<BuildReporter>,
-    /// `--register-associations`: the app registers its URL schemes and file
-    /// types with Windows.
-    pub(super) register_associations: bool,
+    /// What each start of the application asks of it.
+    pub(super) asks: AppAsks,
     /// This run's staging directory, opened at its first build.
     pub(super) staging: Option<Staging>,
     /// The staged copy the running child was started from.
@@ -178,7 +177,7 @@ impl ProcessRestart {
         if let Some(session) = &self.agent {
             session.next_run()?.apply(&mut cmd);
         }
-        with_registration(&mut cmd, self.register_associations);
+        self.asks.hand_to(&mut cmd);
         with_asset_root(&mut cmd, &root);
         cmd.env(env::HOT_RELOAD, "1");
         let processes = self.agent.as_ref().and_then(Session::processes);
