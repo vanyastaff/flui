@@ -2385,6 +2385,32 @@ fn harness_paragraph_publishes_runs_only_while_selectable() {
     }
 }
 
+/// A selectable paragraph cuts its runs where a span read by another name starts, and one
+/// that starts a line needs no cut: every run holds text.
+fn harness_paragraph_cuts_its_runs_at_a_renamed_span() {
+    for before in ["one ", "one\n"] {
+        let text = TextSpan::new(before).with_child(TextSpan::new("two").with_semantics_label("2"));
+        let mut paragraph = RenderParagraph::new(text, TextDirection::Ltr);
+        let _ = paragraph.set_selectable(Some(flui_semantics::SemanticsAnchor::new()));
+        let run = RenderTester::mount(box_node(paragraph))
+            .with_constraints(loose(200.0))
+            .with_semantics_enabled()
+            .run_to_semantics();
+        let owner = run.semantics_owner().expect("semantics enabled");
+        let content = owner
+            .tree()
+            .iter()
+            .find_map(|(_, node)| node.config().text_content())
+            .expect("the paragraph publishes its text");
+        let bytes: Vec<_> = content
+            .runs()
+            .iter()
+            .map(flui_semantics::TextRun::byte_range)
+            .collect();
+        assert_eq!(bytes, [0..4, 4..7], "{before:?}");
+    }
+}
+
 /// A paragraph's selection paints one box per selected line, behind the
 /// glyphs, and nothing for no range, an empty range, a range past the text
 /// or a transparent colour.
@@ -16980,6 +17006,10 @@ fn family_text_and_image() {
                 harness_paragraph_publishes_runs_only_while_selectable,
             ),
             (
+                "paragraph_cuts_its_runs_at_a_renamed_span",
+                harness_paragraph_cuts_its_runs_at_a_renamed_span,
+            ),
+            (
                 "paragraph_paints_its_selection_behind_the_glyphs",
                 harness_paragraph_paints_its_selection_behind_the_glyphs,
             ),
@@ -17090,6 +17120,14 @@ fn family_text_and_image() {
             (
                 "editable_lines_publish_each_line_where_it_is_painted",
                 editable_lines::harness_editable_lines_publish_each_line_where_it_is_painted,
+            ),
+            (
+                "editable_lines_cut_a_long_line_into_runs",
+                editable_lines::harness_editable_lines_cut_a_long_line_into_runs,
+            ),
+            (
+                "editable_lines_keep_the_selection_inside_a_shorter_text",
+                editable_lines::harness_editable_lines_keep_the_selection_inside_a_shorter_text,
             ),
             (
                 "editable_lines_paint_what_is_in_view",
