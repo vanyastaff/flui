@@ -544,6 +544,21 @@ impl BridgeShared {
         self.attachment() == Attachment::Attached
     }
 
+    /// Whether the composition root may be building the tree: assistive
+    /// technology is attached, or an activation began that its last
+    /// assistive technology has not ended. The second covers a root whose
+    /// listener turned semantics on and then panicked: the bridge reads
+    /// inactive, the adapter holds a placeholder that takes the root's next
+    /// whole tree, and only [`deactivate`](Self::deactivate) turns it off. A
+    /// host that ends the tree when nobody listens asks this, not
+    /// [`is_active`](Self::is_active).
+    #[cfg(any(windows, target_os = "macos", all(test, not(target_arch = "wasm32"))))]
+    pub(crate) fn may_hold_a_tree(&self) -> bool {
+        // The attachment ends under this lock (`deactivate`).
+        let holding = self.holding.lock();
+        self.attachment() == Attachment::Attached || holding.held != Held::Nothing
+    }
+
     fn attachment(&self) -> Attachment {
         Attachment::from_u8(self.attachment.load(Ordering::SeqCst))
     }
@@ -934,6 +949,40 @@ mod activation_tests {
 
         shared.deactivate();
         assert!(!*building.lock(), "the root stopped building");
+    }
+
+    /// The bridge may hold a tree while assistive technology is attached and
+    /// after an activation whose listener panicked, and holds none before any
+    /// activation and after the last assistive technology left. Red-check:
+    /// answer `is_active` (the half-taken activation reads as none).
+    #[test]
+    fn a_half_taken_activation_may_hold_a_tree() {
+        let shared = Arc::new(BridgeShared::new());
+        assert!(!shared.may_hold_a_tree(), "before any activation");
+
+        shared.set_activation_listener(Arc::new(|active| {
+            assert!(
+                !active,
+                "the root's wake failed after it turned semantics on"
+            );
+        }));
+        assert!(
+            Activation(Arc::clone(&shared))
+                .request_initial_tree()
+                .is_none()
+        );
+        assert!(
+            !shared.is_active(),
+            "the panicked activation reads inactive"
+        );
+        assert!(shared.may_hold_a_tree(), "after the panicked activation");
+
+        shared.deactivate();
+        assert!(!shared.may_hold_a_tree(), "after the deactivation");
+
+        shared.set_activation_listener(Arc::new(|_| {}));
+        let _ = Activation(Arc::clone(&shared)).request_initial_tree();
+        assert!(shared.is_active() && shared.may_hold_a_tree(), "attached");
     }
 
     /// The activation marks only its own thread: a publish another thread

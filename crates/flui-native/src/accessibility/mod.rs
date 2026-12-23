@@ -157,13 +157,13 @@ mod tests {
                 "NSAccessibility",
                 &["macos"],
                 Some(|shared| {
-                    use super::apple::renewal::{NamedListeners, Renewable, Renewal};
-                    let renewal = Renewable::new(NoTree).listeners_changed(
+                    use super::apple::renewal::{AdapterSlot, NamedListeners, TreeEnd};
+                    let end = AdapterSlot::new(NoTree).listeners_changed(
                         shared,
                         NamedListeners::NONE,
                         NoTree::default,
                     );
-                    assert_eq!(renewal, Renewal::Ended, "NSAccessibility: the renewal");
+                    assert_eq!(end, TreeEnd::Ended, "NSAccessibility: the end");
                 }),
             ),
             #[cfg(target_os = "ios")]

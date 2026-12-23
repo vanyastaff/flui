@@ -34,9 +34,16 @@
 //! The native exit-policy check executes adapter creation and
 //! last-window/explicit-quit teardown on macOS. Its native weak references
 //! must clear after autorelease-pool drain. `BridgeShared` tests cover retention
-//! and dispatch mechanics independently, and `renewal`'s the end of a tree.
-//! These checks do not certify a VoiceOver client session, tree
-//! announcements, or action delivery end to end.
+//! and dispatch mechanics independently. The rules of a tree's end run on
+//! every host in `renewal`'s tests
+//! (`the_tree_ends_when_no_named_technology_runs_and_starts_again`,
+//! `a_tree_is_not_renewed_inside_its_own_activation` and the rest). What only
+//! a live AppKit bridge reaches, the key-value observation, the read of
+//! `NSWorkspace` on the owner lane and the adapter a renewal makes over the
+//! view with the focus last told, is held by a run on a Mac (the parity row
+//! "The tree ends when no assistive technology listens"). These checks do not
+//! certify a VoiceOver client session, tree announcements, or action delivery
+//! end to end.
 
 #![expect(
     unsafe_code,
@@ -60,7 +67,7 @@ use objc2_foundation::{
     NSString, ns_string,
 };
 
-use super::renewal::{NamedListeners, Renewable, Renewal};
+use super::renewal::{AdapterSlot, NamedListeners, TreeEnd};
 use crate::accessibility::bridge::{Action, Activation, BridgeShared};
 use crate::owner::apple::NativeOwner;
 use crate::owner::apple::macos::{exec_after_on_owner, exec_async_on_owner, owner_queue};
@@ -70,14 +77,10 @@ use flui_semantics::{
     platform::PlatformAccessibility,
 };
 
-/// How long a bridge whose adapter was in use waits before it reads who
-/// listens again.
-const BUSY_RETRY: Duration = Duration::from_millis(250);
-
 /// NSAccessibility for one window.
 pub struct MacosAccessibility {
     shared: Arc<BridgeShared>,
-    /// The adapter, which a renewal replaces when the tree ends. The adapter
+    /// The adapter, which the tree's end replaces. The adapter
     /// needs `&mut` to publish, and the capability is shared behind an `Rc`,
     /// so the mutability lives here rather than in the trait. Its lifetime is
     /// deliberately shorter than the capability's: `detach` (window teardown,
@@ -85,7 +88,7 @@ pub struct MacosAccessibility {
     /// call through a still-live `Rc` clone is a guarded no-op instead of a
     /// dereference of a dead view. A bridge dropped without a `detach` drops
     /// it with its other fields; the adapter keeps the view retained.
-    adapter: Renewable<SubclassingAdapter>,
+    adapter: AdapterSlot<SubclassingAdapter>,
     /// The subclassed content view, which a renewed adapter subclasses again.
     /// Live until `detach`, after which no adapter is made.
     view: *mut c_void,
@@ -105,8 +108,8 @@ impl MacosAccessibility {
     /// subclasses yet, and it must outlive the returned value's `detach`:
     /// the adapter unhooks its dynamic subclass on drop, which dereferences
     /// the view, and a renewal subclasses it again. The window constructor
-    /// satisfies both: it passes
-    /// the content view it just installed, and the window's `Drop` calls
+    /// satisfies both: it passes the content view it just installed, and the
+    /// window's `Drop` calls
     /// [`detach`](crate::host::WindowAccessibility::detach) before it
     /// releases the view, and keeps the view if that detach fails; the order
     /// the window's fields drop in plays no part.
@@ -118,7 +121,7 @@ impl MacosAccessibility {
         let adapter = unsafe { unasked_adapter(view, &shared, false) };
         Self {
             shared,
-            adapter: Renewable::new(adapter),
+            adapter: AdapterSlot::new(adapter),
             view,
             focused: Cell::new(false),
             listeners: RefCell::new(Some(ListenersObservation::new(this, main))),
@@ -127,23 +130,24 @@ impl MacosAccessibility {
 
     /// Who macOS says listens may have changed: read it, and end the tree
     /// when neither VoiceOver nor Switch Control runs. On the main thread.
-    fn listeners_changed(&self) -> Renewal {
+    fn listeners_changed(&self) -> TreeEnd {
         let workspace = NSWorkspace::sharedWorkspace();
         let listeners = NamedListeners {
             voice_over: workspace.isVoiceOverEnabled(),
             switch_control: workspace.isSwitchControlEnabled(),
         };
-        let renewal = self.adapter.listeners_changed(&self.shared, listeners, || {
-            // SAFETY: a renewal makes an adapter only before `detach`, while
-            // the view is live (see `new`), and on the main thread.
+        let end = self.adapter.listeners_changed(&self.shared, listeners, || {
+            // SAFETY: the slot makes an adapter only before `detach`, while
+            // the view is live (see `new`), after the one before it dropped,
+            // and on the main thread this bridge lives on.
             unsafe { unasked_adapter(self.view, &self.shared, self.focused.get()) }
         });
-        if renewal == Renewal::Ended {
+        if end == TreeEnd::Ended {
             tracing::debug!(
                 "neither VoiceOver nor Switch Control runs: the window's accessibility tree ended"
             );
         }
-        renewal
+        end
     }
 }
 
@@ -351,8 +355,8 @@ fn ask_on_owner(bridge: BridgeOnMain, delay: Option<Duration>) {
         let Some(live) = bridge.get(main).upgrade() else {
             return;
         };
-        if live.listeners_changed() == Renewal::Busy {
-            ask_on_owner(bridge, Some(BUSY_RETRY));
+        if let Some(delay) = live.listeners_changed().asks_again() {
+            ask_on_owner(bridge, Some(delay));
         }
     };
     match delay {

@@ -261,10 +261,11 @@ impl WindowsAccessibility {
         }
     }
 
-    /// A system setting changed: while a tree runs, ask Windows who still
-    /// listens to it.
+    /// A system setting changed: while the root may be building a tree, a
+    /// half-taken activation's included (`BridgeShared::may_hold_a_tree`), ask
+    /// Windows who still listens to it.
     fn setting_changed(&self) {
-        if self.shared.is_active() {
+        if self.shared.may_hold_a_tree() {
             let (screen_reader, uia_client) = query_windows_assistive_listening();
             self.listeners_changed(screen_reader, uia_client);
         }
