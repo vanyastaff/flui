@@ -1421,7 +1421,8 @@ of its own for is in its `Words`.
   `test` job runs it.
 - `nvda::a_form_is_filled_in_by_ear` runs on the desktop that takes the user's input
   (`FLUI_TEST_VISIBLE_DESKTOP=1`), with NVDA started from the portable copy whose `nvda.exe`
-  `FLUI_NVDA` names, on settings of the test's own; without `FLUI_NVDA` it is skipped. A second
+  `FLUI_NVDA` names, on settings of the test's own; without `FLUI_NVDA` it is skipped, unless
+  `FLUI_REQUIRE_NVDA` is set. A second
   NVDA ends the first, so the test fails where the user already runs one. The nightly `nvda` job
   makes the copy from the release it names and runs the test five times over. From the second run on,
   the window opens behind the runner's console, since Windows lets no program take the front for a

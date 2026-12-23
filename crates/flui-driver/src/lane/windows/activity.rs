@@ -12,7 +12,9 @@
 //!
 //! A screen reader makes one exception, for keys. NVDA takes each key it has a command for and sends
 //! it on itself, without the tag, once the command has run; so while a screen reader says that it
-//! runs, an injected key is taken for one of the lane's sent on. A key from a device stays the person's.
+//! runs, an injected key is taken for the lane's when the lane sent that same key before
+//! ([`LaneKeys`]). Another program that injects one of those keys meanwhile is not told apart. Any
+//! other injected key, and every key from a device, stays the person's.
 //!
 //! A mouse event Windows promotes from touch or pen carries the pointer signature instead of the
 //! tag, whether the lane's synthetic device or a digitizer sent the contact, so the mouse hook does
@@ -54,6 +56,8 @@ pub enum Observed {
     },
     /// From the low-level keyboard hook.
     Key {
+        /// The virtual key.
+        key: u8,
         /// `LLKHF_INJECTED`.
         injected: bool,
         /// `dwExtraInfo`.
@@ -68,31 +72,55 @@ pub enum Observed {
     },
 }
 
-/// What `observed` was, for people, when it is not the lane's own; `None` for the lane's own, and
-/// for a key a screen reader sends on (`screen_reader`: one says that it runs).
-#[must_use]
-pub fn foreign(observed: Observed, screen_reader: bool) -> Option<&'static str> {
-    match observed {
-        Observed::Mouse {
-            motion,
-            injected,
-            extra,
-        } => {
-            // A promoted pointer contact is judged by where its contact came from, not here.
-            let promoted = extra & PROMOTED_MASK == PROMOTED_SIGNATURE;
-            let ours = promoted || (injected && extra == LANE_TAG);
-            (!ours).then_some(match motion {
-                MouseMotion::Move => "a mouse move",
-                MouseMotion::Button => "a mouse button",
-                MouseMotion::Wheel => "a turn of the wheel",
-            })
-        }
-        Observed::Key { injected, extra } => {
-            let ours = injected && (screen_reader || extra == LANE_TAG);
-            (!ours).then_some("a key press")
-        }
-        Observed::Digitizer { pen, from_device } => {
-            from_device.then_some(if pen { "a pen" } else { "a touch" })
+/// The keys the lane sent while a guard watched, as the keyboard hook saw them: the ones a screen
+/// reader may send on.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LaneKeys([u128; 2]);
+
+impl LaneKeys {
+    /// None sent.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn holds(self, key: u8) -> bool {
+        self.0[usize::from(key >> 7)] & (1 << (key & 0x7F)) != 0
+    }
+
+    /// What `observed` was, for people, when it is not the lane's own; `None` for the lane's own,
+    /// whose keys it keeps, and for one of those keys sent on by a screen reader (`screen_reader`:
+    /// one says that it runs).
+    pub fn foreign(&mut self, observed: Observed, screen_reader: bool) -> Option<&'static str> {
+        match observed {
+            Observed::Mouse {
+                motion,
+                injected,
+                extra,
+            } => {
+                // A promoted pointer contact is judged by where its contact came from, not here.
+                let promoted = extra & PROMOTED_MASK == PROMOTED_SIGNATURE;
+                let ours = promoted || (injected && extra == LANE_TAG);
+                (!ours).then_some(match motion {
+                    MouseMotion::Move => "a mouse move",
+                    MouseMotion::Button => "a mouse button",
+                    MouseMotion::Wheel => "a turn of the wheel",
+                })
+            }
+            Observed::Key {
+                key,
+                injected,
+                extra,
+            } => {
+                if injected && extra == LANE_TAG {
+                    self.0[usize::from(key >> 7)] |= 1 << (key & 0x7F);
+                }
+                let ours = injected && (extra == LANE_TAG || (screen_reader && self.holds(key)));
+                (!ours).then_some("a key press")
+            }
+            Observed::Digitizer { pen, from_device } => {
+                from_device.then_some(if pen { "a pen" } else { "a touch" })
+            }
         }
     }
 }
@@ -105,7 +133,9 @@ pub fn is_echo(observed: Observed) -> bool {
         Observed::Mouse {
             injected, extra, ..
         }
-        | Observed::Key { injected, extra } => injected && extra == LANE_TAG,
+        | Observed::Key {
+            injected, extra, ..
+        } => injected && extra == LANE_TAG,
         Observed::Digitizer { .. } => false,
     }
 }

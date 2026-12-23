@@ -25,13 +25,18 @@ pub struct Words {
     pub hides: &'static str,
     /// Said for each character typed into it.
     pub typed: &'static str,
-    /// Said for each character erased from it.
+    /// Said of a character in it that the caret passes or that is erased.
     pub erased: &'static str,
 }
 
 /// A screen reader that runs.
 pub trait ScreenReader {
     const WORDS: Words;
+
+    /// Whether it says that the last character of a line is erased. A position at the end of a line
+    /// that gets shorter is lost to a reader that took it before the edit (docs/gaps.md,
+    /// "Accessibility bridge fidelity").
+    const HEARS_THE_LAST_CHARACTER_GO: bool;
 
     /// The log it writes what it says to, as it says it.
     fn log(&self) -> PathBuf;
@@ -179,9 +184,9 @@ pub fn fill_in_the_form<R: ScreenReader>(driver: &mut Driver, ear: &mut Ear<R>) 
     let pin = step(&["Tab"], &format!("pin {hides}"));
     step(&["7"], typed);
     step(&["3"], typed);
-    // From before the last one: a position at the end of a line that gets shorter is lost
-    // (docs/gaps.md, "Accessibility bridge fidelity").
-    step(&["ArrowLeft"], erased);
+    if !R::HEARS_THE_LAST_CHARACTER_GO {
+        step(&["ArrowLeft"], erased);
+    }
     let past_pin = step(&["Backspace"], erased);
 
     // A field of many lines, read a line at a time.

@@ -87,6 +87,8 @@ impl ScreenReader for Orca {
         erased: "•",
     };
 
+    const HEARS_THE_LAST_CHARACTER_GO: bool = true;
+
     fn log(&self) -> PathBuf {
         self.log.clone()
     }

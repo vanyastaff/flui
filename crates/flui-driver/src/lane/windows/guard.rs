@@ -1,6 +1,6 @@
 //! The Windows lane's user-activity guard: the low-level mouse and keyboard hooks and raw input
 //! from the touch and pen digitizers, on a thread of its own while armed, each event classified
-//! by [`activity::foreign`].
+//! by [`LaneKeys::foreign`].
 //!
 //! A low-level hook procedure receives no context, and a process-global cell to find one would be
 //! a trampoline this crate may not hold (ADR-0097). So a hook procedure only posts what it saw to
@@ -43,14 +43,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::w;
 
 use crate::error::Result;
-use crate::lane::windows::activity::{self, MouseMotion, Observed};
+use crate::lane::windows::activity::{self, LaneKeys, MouseMotion, Observed};
 use crate::lane::windows::win32::{lane_error, screen_reader_runs};
 use crate::lane::{ActivityGuard, ForeignInput};
 
 /// What the mouse hook posts: `WPARAM` the motion and the injected flag, `LPARAM` the extra
 /// information.
 const SAW_MOUSE: u32 = WM_APP + 1;
-/// What the keyboard hook posts, as [`SAW_MOUSE`].
+/// What the keyboard hook posts: `WPARAM` the virtual key and the injected flag, `LPARAM` as
+/// [`SAW_MOUSE`].
 const SAW_KEY: u32 = WM_APP + 2;
 
 /// The bit of a posted `WPARAM` that says the event was injected.
@@ -74,13 +75,17 @@ pub const STOPPED_WATCHING: &str = "the user-activity guard stopped watching";
 #[derive(Debug, Default)]
 pub struct WindowsGuard {
     watching: Option<Watch>,
+    /// The keys the lane sent under this guard, but for those of the watch that runs: a screen reader
+    /// may send one on after the action that sent it ended.
+    keys: LaneKeys,
     reported: bool,
 }
 
 #[derive(Debug)]
 struct Watch {
     thread_id: u32,
-    thread: JoinHandle<()>,
+    /// Answers with the keys the lane sent until it ended.
+    thread: JoinHandle<LaneKeys>,
     seen: Receiver<&'static str>,
     /// How many of the lane's own `SendInput` events the hooks have seen.
     echoes: Arc<AtomicU64>,
@@ -103,9 +108,9 @@ fn post_quit(thread_id: u32) -> bool {
     unsafe { PostThreadMessageW(thread_id, WM_QUIT, WPARAM(0), LPARAM(0)) }.is_ok()
 }
 
-fn stop(thread_id: u32, thread: JoinHandle<()>) {
+fn stop(thread_id: u32, thread: JoinHandle<LaneKeys>) -> Option<LaneKeys> {
     let _ = post_quit(thread_id);
-    let _ = thread.join();
+    thread.join().ok()
 }
 
 impl WindowsGuard {
@@ -140,9 +145,10 @@ impl ActivityGuard for WindowsGuard {
         let (report, seen) = mpsc::channel::<&'static str>();
         let echoes = Arc::new(AtomicU64::new(0));
         let counted = Arc::clone(&echoes);
+        let keys = self.keys;
         let thread = thread::Builder::new()
             .name("flui-driver-windows-guard".into())
-            .spawn(move || watch(&ready, &report, &counted))?;
+            .spawn(move || watch(&ready, &report, &counted, keys))?;
         let deadline = Instant::now() + ARM_WITHIN;
         let mut thread_id = None;
         let failure = loop {
@@ -174,7 +180,9 @@ impl ActivityGuard for WindowsGuard {
         // hooks after this finds its `Watching` undelivered and removes them.
         drop(armed);
         match thread_id {
-            Some(id) => stop(id, thread),
+            Some(id) => {
+                let _ = stop(id, thread);
+            }
             None => {
                 let _ = thread.join();
             }
@@ -198,7 +206,7 @@ impl ActivityGuard for WindowsGuard {
 
     fn disarm(&mut self) {
         if let Some(watch) = self.watching.take() {
-            stop(watch.thread_id, watch.thread);
+            self.keys = stop(watch.thread_id, watch.thread).unwrap_or(self.keys);
         }
     }
 }
@@ -229,8 +237,14 @@ impl Drop for Installed {
 }
 
 /// The watching thread: make its queue, say its id, install, say it watches, then classify until
-/// `WM_QUIT`. A watcher nobody waits for any more removes what it installed and ends.
-fn watch(ready: &mpsc::Sender<Start>, report: &mpsc::Sender<&'static str>, echoes: &AtomicU64) {
+/// `WM_QUIT`, and answer with `keys` and those the lane sent meanwhile. A watcher nobody waits for
+/// any more removes what it installed and ends.
+fn watch(
+    ready: &mpsc::Sender<Start>,
+    report: &mpsc::Sender<&'static str>,
+    echoes: &AtomicU64,
+    mut keys: LaneKeys,
+) -> LaneKeys {
     let mut message = MSG::default();
     // SAFETY: `message` is a local; the call makes the thread's queue exist before its id is
     // handed out, so a quit posted right after is not lost.
@@ -238,19 +252,19 @@ fn watch(ready: &mpsc::Sender<Start>, report: &mpsc::Sender<&'static str>, echoe
     // SAFETY: no arguments.
     let thread_id = unsafe { GetCurrentThreadId() };
     if ready.send(Start::Started(thread_id)).is_err() {
-        return;
+        return keys;
     }
     let installed = match install() {
         Ok(installed) => installed,
         Err(why) => {
             let _ = ready.send(Start::Failed(why));
-            return;
+            return keys;
         }
     };
     if ready.send(Start::Watching).is_err() {
         // `arm` gave up waiting: unhook, and end.
         drop(installed);
-        return;
+        return keys;
     }
     let mut sent = false;
     loop {
@@ -270,6 +284,7 @@ fn watch(ready: &mpsc::Sender<Start>, report: &mpsc::Sender<&'static str>, echoe
                 extra: message.lParam.0.cast_unsigned(),
             }),
             SAW_KEY => Some(Observed::Key {
+                key: (message.wParam.0 & 0xFF) as u8,
                 injected: message.wParam.0 & INJECTED != 0,
                 extra: message.lParam.0.cast_unsigned(),
             }),
@@ -285,12 +300,14 @@ fn watch(ready: &mpsc::Sender<Start>, report: &mpsc::Sender<&'static str>, echoe
             if activity::is_echo(observed) {
                 echoes.fetch_add(1, Ordering::AcqRel);
             }
-            if !sent && let Some(what) = activity::foreign(observed, screen_reader_runs()) {
+            let foreign = keys.foreign(observed, screen_reader_runs());
+            if !sent && let Some(what) = foreign {
                 sent = report.send(what).is_ok();
             }
         }
     }
     drop(installed);
+    keys
 }
 
 fn install() -> std::result::Result<Installed, String> {
@@ -399,7 +416,7 @@ unsafe extern "system" fn key_hook(code: i32, wparam: WPARAM, lparam: LPARAM) ->
             PostThreadMessageW(
                 GetCurrentThreadId(),
                 SAW_KEY,
-                WPARAM(injected),
+                WPARAM(event.vkCode as usize & 0xFF | injected),
                 LPARAM(event.dwExtraInfo.cast_signed()),
             )
         };

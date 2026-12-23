@@ -7,7 +7,7 @@ use std::time::Duration;
 use flui_driver::coordinates::{DevicePoint, to_device};
 use flui_driver::lane::pacing;
 use flui_driver::lane::walk::{self, Properties, Provider, ProviderError};
-use flui_driver::lane::windows::activity::{self, LANE_TAG, MouseMotion, Observed};
+use flui_driver::lane::windows::activity::{LANE_TAG, LaneKeys, MouseMotion, Observed};
 use flui_driver::lane::windows::contacts::{Contacts, Frame, Phase, PointerKind};
 use flui_driver::lane::windows::held::{HeldButtons, HeldKeys, KeyInput, Keystroke, MASK};
 use flui_driver::lane::windows::keys::{self, KeyName, Modifier, TextStroke, VirtualKey};
@@ -1341,6 +1341,7 @@ fn only_input_with_both_of_the_lanes_marks_is_its_own() {
         (
             "the lane's key",
             Observed::Key {
+                key: 0x41,
                 injected: true,
                 extra: LANE_TAG,
             },
@@ -1349,6 +1350,7 @@ fn only_input_with_both_of_the_lanes_marks_is_its_own() {
         (
             "a physical key",
             Observed::Key {
+                key: 0x41,
                 injected: false,
                 extra: 0,
             },
@@ -1357,6 +1359,7 @@ fn only_input_with_both_of_the_lanes_marks_is_its_own() {
         (
             "another program's key",
             Observed::Key {
+                key: 0x41,
                 injected: true,
                 extra: 7,
             },
@@ -1388,29 +1391,59 @@ fn only_input_with_both_of_the_lanes_marks_is_its_own() {
         ),
     ];
     for (row, observed, expected) in rows {
-        assert_eq!(activity::foreign(*observed, false), *expected, "{row}");
+        let said = LaneKeys::new().foreign(*observed, false);
+        assert_eq!(said, *expected, "{row}");
     }
 }
 
+/// A screen reader sends on the keys it took: those the lane sent, and no others. Its word that it
+/// runs outlives one that was killed, so another program's key still ends the run.
 #[test]
 fn a_key_a_screen_reader_sends_on_is_not_the_persons() {
-    let key = |injected, extra| Observed::Key { injected, extra };
+    const PRESSED: Option<&str> = Some("a key press");
+    /// Keys at both ends of the set's two halves.
+    const SENT: [u8; 4] = [0x00, 0x7F, 0x80, 0xFF];
+    const NOT_SENT: [u8; 4] = [0x01, 0x7E, 0x81, 0xFE];
+    let key = |key, injected, extra| Observed::Key {
+        key,
+        injected,
+        extra,
+    };
+    let mut keys = LaneKeys::new();
+    for sent in SENT {
+        assert_eq!(
+            keys.foreign(key(sent, true, 0), true),
+            PRESSED,
+            "{sent:#x} before the lane sent it"
+        );
+        assert_eq!(keys.foreign(key(sent, true, LANE_TAG), true), None);
+    }
+    for sent in SENT {
+        assert_eq!(keys.foreign(key(sent, true, 0), true), None, "{sent:#x}");
+        assert_eq!(
+            keys.foreign(key(sent, true, 0), false),
+            PRESSED,
+            "{sent:#x} with no screen reader"
+        );
+        assert_eq!(
+            keys.foreign(key(sent, false, LANE_TAG), true),
+            PRESSED,
+            "{sent:#x} from a device"
+        );
+    }
+    for other in NOT_SENT {
+        assert_eq!(
+            keys.foreign(key(other, true, 0), true),
+            PRESSED,
+            "{other:#x}"
+        );
+    }
     let click = Observed::Mouse {
         motion: MouseMotion::Button,
         injected: true,
         extra: 0,
     };
-    // A row: what was seen, then what the guard says of it with no screen reader and with one.
-    let rows = [
-        (key(true, LANE_TAG), None, None),
-        (key(true, 0), Some("a key press"), None),
-        (key(false, 0), Some("a key press"), Some("a key press")),
-        (click, Some("a mouse button"), Some("a mouse button")),
-    ];
-    for (observed, alone, beside) in rows {
-        assert_eq!(activity::foreign(observed, false), alone, "{observed:?}");
-        assert_eq!(activity::foreign(observed, true), beside, "{observed:?}");
-    }
+    assert_eq!(keys.foreign(click, true), Some("a mouse button"));
 }
 
 fn point(x: i32, y: i32) -> DevicePoint {

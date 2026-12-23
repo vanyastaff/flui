@@ -2,7 +2,8 @@
 //! user's input.
 //!
 //! `FLUI_NVDA` names the `nvda.exe` of a portable copy, which the test starts with settings of
-//! its own and a voice that makes no sound; without it the test is skipped. NVDA runs once per
+//! its own and a voice that makes no sound; without it the test is skipped, unless
+//! `FLUI_REQUIRE_NVDA` is set. NVDA runs once per
 //! desktop, and a second one ends the first, so a test that finds the person's own running
 //! starts nothing and fails.
 
@@ -50,9 +51,14 @@ struct Nvda {
 }
 
 impl Nvda {
-    /// NVDA, once it runs. `None` where `FLUI_NVDA` names none.
+    /// NVDA, once it runs. `None` where `FLUI_NVDA` names none, which fails where
+    /// `FLUI_REQUIRE_NVDA` is set.
     fn start(live: &LiveDesktop) -> Option<Self> {
         let Some(program) = std::env::var_os("FLUI_NVDA").map(PathBuf::from) else {
+            assert!(
+                std::env::var_os("FLUI_REQUIRE_NVDA").is_none(),
+                "FLUI_REQUIRE_NVDA is set, and FLUI_NVDA names no nvda.exe"
+            );
             eprintln!("skipped: FLUI_NVDA names no nvda.exe");
             return None;
         };
@@ -123,6 +129,8 @@ impl ScreenReader for Nvda {
         typed: "star",
         erased: "bullet",
     };
+
+    const HEARS_THE_LAST_CHARACTER_GO: bool = false;
 
     fn log(&self) -> PathBuf {
         self.home.path().join("nvda.log")

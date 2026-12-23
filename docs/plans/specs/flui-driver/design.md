@@ -1096,7 +1096,8 @@ fixture, with an identifier on every interactive widget.
   or devices, and the PR says which ran (AGENTS.md platform rule).
 - **Guards and determinism.**
   - User-activity guard: per lane, a foreign event injected through the OS's own test path (a
-    second `SendInput` caller on W, a second XTEST client on X) aborts the run with
+    second `SendInput` caller on W, but for a key the lane sent that a screen reader sends on, and a
+    second XTEST client on X) aborts the run with
     `interrupted_by_user` and releases everything.
   - A lane with no guard refuses on a `shared` desktop.
   - A wrong window size refuses.
