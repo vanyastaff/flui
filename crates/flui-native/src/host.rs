@@ -86,7 +86,7 @@ pub(crate) use clipboard::{admit_text, host_text};
     test
 ))]
 pub(crate) use drag::{MAX_OFFERED_TYPES, MAX_TYPE_LEN};
-#[cfg(any(target_os = "android", test))]
+#[cfg(any(windows, target_os = "android", test))]
 pub(crate) use provider::MAX_PROVIDER_READS;
 
 use std::marker::PhantomData;
