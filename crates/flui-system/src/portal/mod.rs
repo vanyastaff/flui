@@ -26,6 +26,7 @@ mod dialogs;
 mod grants;
 mod launcher;
 mod launcher_entry;
+mod os;
 mod request;
 mod shortcuts;
 mod user_dirs;
@@ -56,6 +57,7 @@ use crate::autostart::Autostart;
 use crate::dialog::FileDialogs;
 use crate::grant::Grants;
 use crate::off_owner::{OffOwner, Place};
+use crate::os::Os;
 use crate::providers::{Providers, Provision};
 use crate::shortcuts::GlobalShortcuts;
 use crate::taskbar::TaskbarEntry;
@@ -742,7 +744,8 @@ pub(crate) fn providers(reach: Reach) -> Providers {
         message_boxes: Provision::Refused(UnsupportedReason::NotOnThisPlatform),
         share: Provision::Refused(UnsupportedReason::NotOnThisPlatform),
         jump_list: Provision::Refused(UnsupportedReason::NotOnThisPlatform),
-        // The system information has no Linux provider yet.
-        os: Provision::Refused(UnsupportedReason::NotYetOnThisHost),
+        os: Provision::provided(|ctx: &ProviderContext<'_>| {
+            Ok::<_, Unsupported>(Os::new(os::LinuxOs::read(), ctx))
+        }),
     }
 }
