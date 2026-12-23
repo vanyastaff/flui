@@ -138,7 +138,7 @@ mod gunzip {
         /// Before the first member: a server may name a coding on a body of
         /// none.
         Start(Coded<'a>),
-        Member(GzDecoder<Coded<'a>>),
+        Member(Box<GzDecoder<Coded<'a>>>),
         End,
     }
 
@@ -160,7 +160,7 @@ mod gunzip {
                         if coded.peek(1)?.is_empty() {
                             return Ok(None);
                         }
-                        *self = Self::Member(GzDecoder::new(coded));
+                        *self = Self::Member(Box::new(GzDecoder::new(coded)));
                     }
                     Self::Member(mut decoder) => {
                         let mut chunk = vec![0; CHUNK];
@@ -170,7 +170,7 @@ mod gunzip {
                                 if coded.peek(MAGIC.len())? != MAGIC {
                                     return Ok(None);
                                 }
-                                *self = Self::Member(GzDecoder::new(coded));
+                                *self = Self::Member(Box::new(GzDecoder::new(coded)));
                             }
                             Ok(read) => {
                                 decoder.get_mut().quiet = 0;
