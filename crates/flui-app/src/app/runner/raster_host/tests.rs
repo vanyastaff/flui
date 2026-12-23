@@ -182,7 +182,7 @@ impl TestScene {
     }
 
     /// Submit the newest version and acknowledge it once shown.
-    fn submit(&mut self, host: &mut RasterHost) -> SubmitVerdict {
+    pub(super) fn submit(&mut self, host: &mut RasterHost) -> SubmitVerdict {
         let publication = self.publication();
         let id = publication.scene.id();
         let verdict = host.submit(address(), SIZE, self.next_epoch(), publication);

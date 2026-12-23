@@ -2,14 +2,25 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::atomic::Ordering;
 
 use flui_engine::{
+    RasterPlacement,
     executor::{LIFECYCLE_CAPACITY, MAX_PENDING_SNAPSHOTS, SnapshotAnswer, SnapshotRefusal},
-    testing::{ScriptedSnapshot, SlotCall},
+    testing::{CallHold, ScriptedSlots, ScriptedSnapshot, SlotCall},
 };
+use flui_foundation::{
+    FrameEpoch, PresentationAddress, PresentationId,
+    geometry::{DeviceRect, Point},
+};
+use flui_runtime::sink::{FrameSettlement, SubmitVerdict};
 
 use super::snapshot::KEPT_IMAGE_DEADLINE;
-use super::tests::{window_frame, window_shown};
+use super::tests::{
+    AT, THREAD_WAIT, TestScene, address, attach_two, settle_threaded, submit_threaded,
+    threaded_host, window_frame, window_shown,
+};
+use super::{RasterFactory, SharedRasterHost};
 
 /// At most four snapshot requests may be pending per window; a fifth is
 /// refused `Busy` immediately before anything is sent (ADR-0472 §1).
@@ -215,9 +226,9 @@ fn a_full_lifecycle_queue_refuses_busy() {
 /// frame, on both inline and threaded placements (ADR-0472 §2, §3).
 #[test]
 fn an_idle_or_hidden_windows_pending_snapshot_completes_via_owner_turn_without_a_frame() {
-    use super::tests::{THREAD_WAIT, threaded_host_at};
+    use super::tests::threaded_host_at;
     use flui_engine::executor::{SlotVisibility, SnapshotPixels};
-    use flui_foundation::{FrameEpoch, FrameStamp, PresentationAddress, SurfaceGeneration};
+    use flui_foundation::{FrameStamp, SurfaceGeneration};
 
     // 1. Inline placement: hidden window with a pending snapshot arms
     //    `turn_deadline`, progresses via `release_idle` with no frame pumped,
@@ -416,9 +427,7 @@ fn a_snapshot_whose_window_draws_no_frame_is_refused_at_the_end_of_its_wait() {
 /// presented frame, and the one retry is spent on the earlier frame.
 #[test]
 fn a_frame_submitted_before_the_kept_one_does_not_answer_the_snapshot() {
-    use super::tests::{TestScene, settle_threaded, submit_threaded, threaded_host};
-
-    fn snapshots(slots: &flui_engine::testing::ScriptedSlots) -> usize {
+    fn snapshots(slots: &ScriptedSlots) -> usize {
         slots
             .calls()
             .iter()
@@ -427,7 +436,7 @@ fn a_frame_submitted_before_the_kept_one_does_not_answer_the_snapshot() {
     }
 
     let (host, slots, _wakes) = threaded_host();
-    let mut scene = TestScene::new(super::tests::AT);
+    let mut scene = TestScene::new(AT);
     slots.script_snapshot(ScriptedSnapshot::Immediate(SnapshotAnswer::Refused(
         SnapshotRefusal::NoImage,
     )));
@@ -435,7 +444,7 @@ fn a_frame_submitted_before_the_kept_one_does_not_answer_the_snapshot() {
     let out = Rc::clone(&received);
     host.try_with(|host| {
         host.request_snapshot(
-            super::tests::address(),
+            address(),
             None,
             Box::new(move |answer| out.borrow_mut().push(answer)),
         );
@@ -454,7 +463,7 @@ fn a_frame_submitted_before_the_kept_one_does_not_answer_the_snapshot() {
     let _kept = submit_threaded(&host, &mut scene);
     assert_eq!(settle_threaded(&host, 1).len(), 1);
     let waiting = std::time::Instant::now();
-    while received.borrow().is_empty() && waiting.elapsed() < super::tests::THREAD_WAIT {
+    while received.borrow().is_empty() && waiting.elapsed() < THREAD_WAIT {
         host.release_idle(web_time::Instant::now());
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
@@ -464,4 +473,186 @@ fn a_frame_submitted_before_the_kept_one_does_not_answer_the_snapshot() {
         "{:?}",
         received.borrow()
     );
+}
+
+type Answers = Rc<RefCell<Vec<SnapshotAnswer>>>;
+
+const NO_IMAGE: ScriptedSnapshot =
+    ScriptedSnapshot::Immediate(SnapshotAnswer::Refused(SnapshotRefusal::NoImage));
+
+/// The address of the window numbered `number`; [`address`] is number 1.
+fn address_of(number: usize) -> PresentationAddress {
+    PresentationAddress {
+        presentation_id: PresentationId::new(number),
+        ..address()
+    }
+}
+
+/// Asks for `region` of the window at `at`, its answer pushed to `answers`. Whether the owner's
+/// loop is asked for a turn.
+fn request(
+    host: &SharedRasterHost,
+    at: PresentationAddress,
+    region: Option<DeviceRect>,
+    answers: &Answers,
+) -> bool {
+    let answers = Rc::clone(answers);
+    host.try_with(|host| {
+        host.request_snapshot(
+            at,
+            region,
+            Box::new(move |answer| answers.borrow_mut().push(answer)),
+        );
+        host.take_owner_turn_owed()
+    })
+    .expect("the host is idle")
+}
+
+/// When the first snapshot waiting for a frame stops waiting; `None` when none waits.
+fn wait_ends(host: &SharedRasterHost) -> Option<web_time::Instant> {
+    host.try_read(super::RasterHost::snapshot_turn_at).flatten()
+}
+
+/// The regions of the snapshots the backend was asked for, in order.
+fn regions(slots: &ScriptedSlots) -> Vec<Option<DeviceRect>> {
+    slots
+        .calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            SlotCall::Snapshot(_, _, region) => Some(region),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A host whose executor turns inline, over scripted slots, with no window.
+fn inline_host() -> (SharedRasterHost, ScriptedSlots) {
+    let slots = ScriptedSlots::new();
+    let host = SharedRasterHost::new(
+        RasterFactory::Scripted(slots.clone()),
+        RasterPlacement::Inline,
+    );
+    (host, slots)
+}
+
+/// A snapshot that waits for a frame asks its window to draw one, which an idle window does not
+/// do by itself, and the owner's loop for a turn, at which it reads when the wait ends: a hidden
+/// window serves no redraw. The first wait to end, of every window's, is the one the loop is
+/// told, and ends the wait of that snapshot alone.
+#[test]
+fn a_snapshot_waiting_for_a_frame_asks_for_the_frame_and_for_the_end_of_its_wait() {
+    let (host, slots) = inline_host();
+    assert_eq!(wait_ends(&host), None, "no window, no snapshot");
+    let (first, second) = (address_of(1), address_of(2));
+    let redraws = attach_two(&host, first, second);
+    let answers = [Answers::default(), Answers::default(), Answers::default()];
+    let asked = redraws.load(Ordering::SeqCst);
+
+    // One answered at once asks for neither.
+    slots.script_snapshot(ScriptedSnapshot::Immediate(SnapshotAnswer::Refused(
+        SnapshotRefusal::DeviceLost,
+    )));
+    assert!(!request(&host, first, None, &Answers::default()));
+    assert_eq!(redraws.load(Ordering::SeqCst), asked);
+
+    let mut ends = None;
+    for (at, answers) in [first, first, second].into_iter().zip(&answers) {
+        slots.script_snapshot(NO_IMAGE);
+        assert!(request(&host, at, None, answers), "the loop takes a turn");
+        ends = ends.or(wait_ends(&host));
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert_eq!(redraws.load(Ordering::SeqCst), asked + 2, "one a snapshot");
+    let ends = ends.expect("the first snapshot waits");
+    assert_eq!(wait_ends(&host), Some(ends), "the first wait ends first");
+
+    host.release_idle(ends);
+    assert_eq!(
+        answers.each_ref().map(|answers| answers.borrow().len()),
+        [1, 0, 0],
+        "only the first snapshot's wait ended"
+    );
+    assert!(
+        host.owes_kept_image(first),
+        "the window's other snapshot still waits for the frame"
+    );
+}
+
+/// The frame a waiting snapshot asked for sends that snapshot again, for the region it was asked
+/// for, and no other of the window's: one the executor holds is answered from where it is. An
+/// inline executor that holds the snapshot sent again is polled, so the loop is asked for a turn.
+#[test]
+fn only_the_snapshots_that_wait_are_sent_again_each_for_its_region() {
+    let (host, slots) = inline_host();
+    let (at, other) = (address(), address_of(2));
+    let _redraws = attach_two(&host, at, other);
+    // The first frame leaves the executor an idle release to run, which asks for a turn itself.
+    let mut scene = TestScene::new(AT);
+    host.try_with(|host| scene.submit(host));
+    let region = Some(DeviceRect::from_min_max(Point::new(1, 2), Point::new(4, 6)));
+    let answers = Answers::default();
+    slots.script_snapshot(NO_IMAGE);
+    request(&host, at, region, &answers);
+    slots.script_snapshot(ScriptedSnapshot::Pending);
+    request(&host, at, None, &answers);
+    assert_eq!(regions(&slots), [region, None]);
+
+    slots.script_snapshot(ScriptedSnapshot::Pending);
+    let (verdict, turn_owed) = host
+        .try_with(|host| (scene.submit(host), host.take_owner_turn_owed()))
+        .expect("the host is idle");
+    assert_eq!(verdict, SubmitVerdict::Presented);
+    assert_eq!(regions(&slots), [region, None, region]);
+    assert!(turn_owed, "the executor holds what was sent again");
+    assert!(answers.borrow().is_empty());
+}
+
+/// The snapshot is sent again after the frame drawn for it presented, however the frames around
+/// it settle: one submitted before it presents while the snapshot waits, one submitted after it
+/// is not waited for.
+#[test]
+fn a_waiting_snapshot_follows_the_frame_drawn_for_it_and_no_other() {
+    let at = address();
+    let (host, slots, _wakes) = threaded_host();
+    let mut scene = TestScene::new(AT);
+    let begun = |render: &CallHold| {
+        assert!(render.has_begun_within(THREAD_WAIT), "the thread renders");
+    };
+
+    // The earlier frame is drawn, and the owner has not read that it presented.
+    let render = slots.hold_next_render();
+    let (earlier, _) = submit_threaded(&host, &mut scene);
+    begun(&render);
+    render.release();
+    let answers = Answers::default();
+    slots.script_snapshot(NO_IMAGE);
+    request(&host, at, None, &answers);
+    let started = std::time::Instant::now();
+    while !host.owes_kept_image(at) {
+        assert!(started.elapsed() < THREAD_WAIT, "the snapshot is refused");
+        host.try_with(|host| host.drain_snapshots(at));
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+
+    let render = slots.hold_next_render();
+    let (kept, _) = submit_threaded(&host, &mut scene);
+    begun(&render);
+    assert_eq!(epochs(&settle_threaded(&host, 1)), [earlier]);
+    assert!(
+        wait_ends(&host).is_some(),
+        "the earlier frame left no image"
+    );
+
+    let later_render = slots.hold_next_render();
+    let (later, _) = submit_threaded(&host, &mut scene);
+    render.release();
+    begun(&later_render);
+    assert_eq!(epochs(&settle_threaded(&host, 1)), [kept]);
+    assert_eq!(wait_ends(&host), None, "sent again after the kept frame");
+    later_render.release();
+    assert_eq!(epochs(&settle_threaded(&host, 1)), [later]);
+}
+
+fn epochs(settled: &[FrameSettlement]) -> Vec<FrameEpoch> {
+    settled.iter().map(|settlement| settlement.epoch).collect()
 }
