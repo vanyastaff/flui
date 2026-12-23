@@ -1099,10 +1099,14 @@ The limits of `flui-engine`, each stated where the code holds it:
   move of `compositor.rs`, `offscreen.rs` and `image_filter.rs` (ADR-0458);
 - a clip mask is not reused across frames: each takes a layer-pool texture and is resolved again by the frame that draws under its clip, and no atlas packs them. The memory ledger counts each as pinned while the frame holds it, within the budget (ADR-0461 §1), and the device domain admits it as a prepared object held until the GPU has run the submission that drew it. The ledger's hard limit refuses only a frame's foreground attachments (`GpuResources::admit_foreground_target`); a mask, a layer texture or a filter's scratch past it is still made;
 - no cap covers the engine's whole memory: `DrawItem` metadata and the segment pool are CPU scratch the ledger does not count;
-- an antialiased clip to a path that is no single shape tests each of 64 samples of every pixel
-  of its box against every edge of the path, so one of 780 by 500 device pixels with 40 edges
-  asks for more than the clip membership work a frame admits (`GpuResources::admit_clip_work`)
-  and its frame is refused; a mask that samples only the pixels an edge crosses is not built;
+- an antialiased clip to a path that is no single shape is admitted as if each of 64 samples of
+  every pixel of its box were tested against every edge of the path, so one of 780 by 500 device
+  pixels with 40 edges asks for more than the clip membership work a frame admits
+  (`GpuResources::admit_clip_work`) and its frame is refused, though the shader samples only the
+  pixels an edge crosses;
+- the pipeline of a clip mask of paths builds in 4.3 s on Direct3D 12 (RTX 3070 Ti), where those
+  of its rectangles and curves build in 0.11 and 0.23 s, and a frame that clips to a free-form path
+  before the warm-up has reached it waits for that build;
 - a path made as a rectangle, a rounded rectangle whose radii fit its box, or a rounded
   superellipse with circular corners is drawn as that shape only by an antialiased `SrcOver` fill
   without a shader: its stroke, its aliased, blended or shaded fill stand where the path was
