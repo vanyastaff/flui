@@ -81,9 +81,10 @@ pub struct MacosAccessibility {
     /// needs `&mut` to publish, and the capability is shared behind an `Rc`,
     /// so the mutability lives here rather than in the trait. Its lifetime is
     /// deliberately shorter than the capability's: `detach` (window teardown,
-    /// **before** the content view is released) or [`Drop`] takes it out, and
-    /// every later call through a still-live `Rc` clone is a guarded no-op
-    /// instead of a dereference of a dead view.
+    /// **before** the content view is released) takes it out, and every later
+    /// call through a still-live `Rc` clone is a guarded no-op instead of a
+    /// dereference of a dead view. A bridge dropped without a `detach` drops
+    /// it with its other fields; the adapter keeps the view retained.
     adapter: Renewable<SubclassingAdapter>,
     /// The subclassed content view, which a renewed adapter subclasses again.
     /// Live until `detach`, after which no adapter is made.
@@ -92,12 +93,6 @@ pub struct MacosAccessibility {
     focused: Cell<bool>,
     /// The observation of who macOS says listens, removed at `detach`.
     listeners: RefCell<Option<ListenersObservation>>,
-}
-
-impl Drop for MacosAccessibility {
-    fn drop(&mut self) {
-        crate::host::WindowAccessibility::detach(self);
-    }
 }
 
 impl MacosAccessibility {
